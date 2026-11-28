@@ -1,6 +1,6 @@
 {
   "changedSurfaces": ["prompt"],
-  "digest": "sha256:353dcb5d4e3a5ba9d0f4192e3f8b268e56bbe410e37bbbb728b45988e2fd1da6",
+  "digest": "sha256:661f14296e7bb41d56d2da0177a936316a3b04c82e1301e2641e560e093f16ac",
   "evaluation": {
     "decision": {
       "contributingChecks": [
@@ -4882,7 +4882,7 @@
     ],
     "metadata": {
       "fixture": "agent-improvement-proposal",
-      "runtimeVersion": "10.0.20"
+      "runtimeVersion": "10.0.21"
     },
     "objectives": [
       {
@@ -4993,8 +4993,8 @@
       "baselineContentHash": "sha256:5c21ee53e513fc604cb09754e21c392b24a424da0ef37dbf8f1ee4a8a0b08f09",
       "candidateContentHash": "sha256:60fcbb1c728194bd51d7d19cb732d1c3f1881dce7e0a6266b41c8b98cfd65693",
       "kind": "agent-eval-loop",
-      "recordDigest": "sha256:a6423c98ab33d93bcce0db511de13ca3547b4820ee75d5f50eddd38dc623be6d",
-      "runId": "agent-runtime-10.0.20-proposal-fixture",
+      "recordDigest": "sha256:1ca28f665dc6525c5d04690a2348b089320ff332fdf922e52ceacaf598eea7bf",
+      "runId": "agent-runtime-10.0.21-proposal-fixture",
       "schema": "agent-candidate-experiment"
     }
   },
@@ -5021,5 +5021,5 @@
   ],
   "kind": "agent-improvement-proposal",
   "proposedAt": "2026-07-10T01:00:00.000Z",
-  "runId": "agent-runtime-10.0.20-proposal-fixture"
+  "runId": "agent-runtime-10.0.21-proposal-fixture"
 }

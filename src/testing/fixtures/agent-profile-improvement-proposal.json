@@ -1,6 +1,6 @@
 {
   "changedSurfaces": ["prompt", "skills"],
-  "digest": "sha256:ac6f0a96e97a6d3c6402918869cde95dce8417a9fed6a41de9e31c7a5fcb1b46",
+  "digest": "sha256:f28501342f70b42cec9cd0ae3201cd48a37941577e4032bd937f2bbd30e17cfb",
   "evaluation": {
     "decision": {
       "contributingChecks": [
@@ -1715,7 +1715,7 @@
     ],
     "metadata": {
       "fixture": "agent-profile-improvement-proposal",
-      "runtimeVersion": "10.0.20"
+      "runtimeVersion": "10.0.21"
     },
     "objectives": [
       {
@@ -1826,7 +1826,7 @@
       "baselineContentHash": "sha256:21c495a37c418c10bde64fbaa188beddeed31f1f051ea60a6a6582a9ee0db704",
       "candidateContentHash": "sha256:103f77bc8481601eef1ad5fe6ba84a40dffabc3a44f421f8c8559121edab84e9",
       "kind": "agent-eval-loop",
-      "recordDigest": "sha256:e12034ee9e7339b05db891fd13e5486377386932a2edfde39779f9cfd5c0d6e2",
+      "recordDigest": "sha256:b19c6206167849647f108b9a7a63ccb413e9bdd586f3a963a450b7a77f0a805a",
       "runId": "profile-improvement-1",
       "schema": "agent-profile-improvement-experiment"
     }
