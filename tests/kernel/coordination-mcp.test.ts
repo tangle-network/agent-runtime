@@ -256,6 +256,7 @@ describe('coordination MCP over a live Scope — the real keystone (HTTP → MCP
         error: 'unknown-tool',
         reason: expect.stringContaining(JSON.stringify(bare)),
       })
+      expect((replies[tool] as { reason: string }).reason).toContain('tool of your own harness')
     }
     expect(workersMade).toBe(0)
     const children = ((await journal.loadTree('probe-grant')) ?? []).filter(
