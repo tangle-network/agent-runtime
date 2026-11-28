@@ -155,7 +155,9 @@ it('a turn aborted while its box answers reads its session before the box is des
   expect(atAbort, JSON.stringify(captures)).toMatchObject({ status: 'available' })
   const artifact = await harnessTranscriptArtifact(atAbort!, context.blobs)
   expect(artifact?.files).toEqual(
-    expect.arrayContaining([expect.objectContaining({ path: sessionPath, content: sessionContent })]),
+    expect.arrayContaining([
+      expect.objectContaining({ path: sessionPath, content: sessionContent }),
+    ]),
   )
   // The box was destroyed after it was read.
   expect(
