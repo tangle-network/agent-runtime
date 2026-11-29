@@ -113,6 +113,7 @@ export function officialGepa<TScenario extends { id: string; kind: string }, TAr
     'gepa',
     options,
     (config) => gepaOptimizationMethod(config),
+    'gepa',
   )
 }
 
@@ -127,10 +128,14 @@ export function officialSkillOpt<
     'skillopt',
     options,
     (config) => skillOptOptimizationMethod(config),
+    'skillopt',
   )
 }
 
-type PreparedOptimizerContext<TScenario extends { id: string; kind: string }, TArtifact> = Pick<
+export type ExternalTextOptimizerContext<
+  TScenario extends { id: string; kind: string },
+  TArtifact,
+> = Pick<
   GepaOptimizationMethodConfig<TScenario, TArtifact>,
   | 'objective'
   | 'evaluationId'
@@ -140,25 +145,78 @@ type PreparedOptimizerContext<TScenario extends { id: string; kind: string }, TA
   | 'searchLedger'
 >
 
-/** Keep evidence redaction, identity, dependency errors, and candidate controls identical for both wrappers. */
+type RuntimeOptimizerBindingOptions<
+  TScenario extends { id: string; kind: string },
+  TArtifact,
+> = OfficialOptimizerContextOptions &
+  Pick<
+    ExternalTextOptimizerContext<TScenario, TArtifact>,
+    'objective' | 'describeScenario' | 'describeArtifact'
+  >
+
+export interface ExternalTextOptimizerOptions<
+  TScenario extends { id: string; kind: string },
+  TArtifact,
+> extends RuntimeOptimizerBindingOptions<TScenario, TArtifact> {
+  /** Stable machine name of the external method, for example prism. */
+  name: string
+  /** Exact model execution identity, excluding the transport or its credentials. */
+  optimizer: { model: string; callRef: string }
+  /** Finite JSON settings that affect the method's search identity. */
+  settings: Record<string, unknown>
+  /** The caller binds its Eval adapter to the prepared redacted evidence and ledger. */
+  create: (
+    context: ExternalTextOptimizerContext<TScenario, TArtifact>,
+  ) => OptimizationMethod<TScenario, TArtifact>
+}
+
+/**
+ * Bind an external text optimizer to Runtime's standard evidence and candidate controls.
+ * Use structured artifacts with `describeArtifact` for protected evidence. Some supported
+ * Eval versions use raw strings as optimizer evidence before consulting that hook, so this
+ * binding refuses string artifacts unless the caller explicitly uses `redact: false`.
+ */
+export function externalTextOptimizer<
+  TScenario extends { id: string; kind: string },
+  TArtifact = unknown,
+>(
+  options: ExternalTextOptimizerOptions<TScenario, TArtifact>,
+): ImproveMethodFactory<TScenario, TArtifact> {
+  const { name, create, ...binding } = options
+  if (!/^[a-z][a-z0-9-]*$/.test(name))
+    throw new ConfigError('External optimizer needs a stable lowercase name')
+  const snapshot = {
+    ...binding,
+    optimizer: { ...binding.optimizer },
+    settings: structuredClone(binding.settings),
+  }
+  canonicalCandidateDigest(snapshot.settings)
+  return officialOptimizer<TScenario, TArtifact, typeof snapshot>(name, snapshot, create)
+}
+
+/** Share evidence redaction, identity, and candidate controls across external optimizers. */
 function officialOptimizer<
   TScenario extends { id: string; kind: string },
   TArtifact,
-  TOptions extends
-    | OfficialGepaOptions<TScenario, TArtifact>
-    | OfficialSkillOptOptions<TScenario, TArtifact>,
+  TOptions extends RuntimeOptimizerBindingOptions<TScenario, TArtifact>,
 >(
-  optimizer: 'gepa' | 'skillopt',
+  optimizer: string,
   options: TOptions,
   create: (
     config: Omit<
       TOptions,
       keyof OfficialOptimizerContextOptions | 'describeScenario' | 'describeArtifact'
     > &
-      PreparedOptimizerContext<TScenario, TArtifact>,
+      ExternalTextOptimizerContext<TScenario, TArtifact>,
   ) => OptimizationMethod<TScenario, TArtifact>,
+  builtin?: 'gepa' | 'skillopt',
 ): ImproveMethodFactory<TScenario, TArtifact> {
-  const label = optimizer === 'gepa' ? 'officialGepa' : 'officialSkillOpt'
+  const label =
+    builtin === 'gepa'
+      ? 'officialGepa'
+      : builtin === 'skillopt'
+        ? 'officialSkillOpt'
+        : `externalTextOptimizer(${optimizer})`
   const {
     background,
     includeFindings = true,
@@ -171,21 +229,25 @@ function officialOptimizer<
   } = options
   const redactor = resolveRedactor(redact)
   const redactionPolicyRef = optimizerRedactionPolicyRef(redact)
+  const guardStringArtifacts = builtin === undefined && redact !== false
   assertMaxFindingsChars(label, maxFindingsChars)
   const objective = redactOptimizerText(label, 'objective', config.objective, redactor)
   return (context) => {
     const externalEvaluationRef = optimizerEvidencePolicyRef({
       runtimeEvaluationRef: context.evaluationRef,
       redactionPolicyRef,
+      guardStringArtifacts,
       describeScenario,
       describeArtifact,
       authorizeSensitiveCandidate,
     })
-    const method = withDependencyHelp(
-      optimizer,
+    const method = withOptimizerEvidence(
+      label,
+      builtin,
       externalEvaluationRef,
       redactor,
       redactionPolicyRef,
+      guardStringArtifacts,
       create({
         ...config,
         objective,
@@ -240,7 +302,7 @@ function officialOptimizer<
  * optimizer model Eval's proxy meters, or GEPA's own reflection model.
  */
 function optimizerSearchIdentity(
-  optimizer: 'gepa' | 'skillopt',
+  optimizer: string,
   context: ImproveMethodContext,
   evaluationId: string,
   config: object,
@@ -474,6 +536,7 @@ function optimizerRedactionPolicyRef(
 function optimizerEvidencePolicyRef(input: {
   runtimeEvaluationRef: ImproveMethodContext['evaluationRef']
   redactionPolicyRef: string
+  guardStringArtifacts: boolean
   describeScenario: unknown
   describeArtifact: unknown
   authorizeSensitiveCandidate: unknown
@@ -481,6 +544,7 @@ function optimizerEvidencePolicyRef(input: {
   return canonicalCandidateDigest({
     runtimeEvaluationRef: input.runtimeEvaluationRef,
     redactionPolicyRef: input.redactionPolicyRef,
+    ...(input.guardStringArtifacts ? { stringArtifactPolicy: 'refuse-before-eval' } : {}),
     describeScenario: callbackSource(input.describeScenario),
     describeArtifact: callbackSource(input.describeArtifact),
     authorizeSensitiveCandidate: callbackSource(input.authorizeSensitiveCandidate),
@@ -491,20 +555,31 @@ function callbackSource(callback: unknown): string | null {
   return typeof callback === 'function' ? Function.prototype.toString.call(callback) : null
 }
 
-function withDependencyHelp<TScenario extends { id: string; kind: string }, TArtifact>(
-  optimizer: 'gepa' | 'skillopt',
+function withOptimizerEvidence<TScenario extends { id: string; kind: string }, TArtifact>(
+  label: string,
+  builtin: 'gepa' | 'skillopt' | undefined,
   evaluationRef: ImproveMethodContext['evaluationRef'],
   redactor: Redactor,
   redactionPolicyRef: string,
+  guardStringArtifacts: boolean,
   method: OptimizationMethod<TScenario, TArtifact>,
 ): OptimizationMethod<TScenario, TArtifact> {
   return {
     ...method,
     async optimize(input) {
-      assertNoCallerArtifactDescriptor(
-        input,
-        optimizer === 'gepa' ? 'officialGepa' : 'officialSkillOpt',
-      )
+      assertNoCallerArtifactDescriptor(input, label)
+      let artifactRefusal: ConfigError | undefined
+      const guardedDispatch: typeof input.dispatchWithSurface = async (surface, scenario, ctx) => {
+        if (artifactRefusal) throw artifactRefusal
+        const artifact = await input.dispatchWithSurface(surface, scenario, ctx)
+        if (typeof artifact === 'string') {
+          artifactRefusal ??= new ConfigError(
+            `${label}: protected string artifacts are unsupported; return a structured artifact and describe it with describeArtifact`,
+          )
+          throw artifactRefusal
+        }
+        return artifact
+      }
       try {
         const judges = input.judges.map((judge) =>
           Object.freeze({
@@ -521,13 +596,17 @@ function withDependencyHelp<TScenario extends { id: string; kind: string }, TArt
             },
           }),
         )
-        return await method.optimize({
+        const result = await method.optimize({
           ...input,
+          ...(guardStringArtifacts ? { dispatchWithSurface: guardedDispatch } : {}),
           judges: Object.freeze(judges),
         })
+        if (artifactRefusal) throw artifactRefusal
+        return result
       } catch (cause) {
-        if (isMissingDependency(optimizer, cause)) {
-          throw new OfficialOptimizerUnavailableError(optimizer, cause)
+        if (artifactRefusal) throw artifactRefusal
+        if (builtin && isMissingDependency(builtin, cause)) {
+          throw new OfficialOptimizerUnavailableError(builtin, cause)
         }
         throw cause
       }

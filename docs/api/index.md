@@ -2516,6 +2516,131 @@ Exact materialized profile presented for validation before any candidate run.
 
 ***
 
+### ExternalTextOptimizerOptions
+
+#### Extends
+
+- `RuntimeOptimizerBindingOptions`\<`TScenario`, `TArtifact`\>
+
+#### Type Parameters
+
+##### TScenario
+
+`TScenario` *extends* `object`
+
+##### TArtifact
+
+`TArtifact`
+
+#### Properties
+
+##### background?
+
+> `optional` **background?**: `string`
+
+Context supplied to the optimizer before Runtime appends the profile surface and findings.
+
+###### Inherited from
+
+`RuntimeOptimizerBindingOptions.background`
+
+##### includeFindings?
+
+> `optional` **includeFindings?**: `boolean`
+
+Include current trace or analyst findings in the optimizer background. Default true.
+
+###### Inherited from
+
+`RuntimeOptimizerBindingOptions.includeFindings`
+
+##### maxFindingsChars?
+
+> `optional` **maxFindingsChars?**: `number`
+
+Reject oversized serialized findings before starting Python. Default 50,000 characters.
+
+###### Inherited from
+
+`RuntimeOptimizerBindingOptions.maxFindingsChars`
+
+##### redact?
+
+> `optional` **redact?**: `false` \| [`Redactor`](intelligence.md#redactor)
+
+Redact caller-supplied context and descriptors before they leave Runtime.
+The built-in redactor is the default. Pass `false` only for public data
+that has already been reviewed.
+
+###### Inherited from
+
+`RuntimeOptimizerBindingOptions.redact`
+
+##### authorizeSensitiveCandidate?
+
+> `optional` **authorizeSensitiveCandidate?**: (`input`) => `boolean`
+
+Authorize one exact candidate containing structurally sensitive fields.
+The callback must return true for every accepted baseline and candidate.
+
+###### Parameters
+
+###### input
+
+[`OfficialSensitiveCandidateInput`](#officialsensitivecandidateinput)
+
+###### Returns
+
+`boolean`
+
+###### Inherited from
+
+`RuntimeOptimizerBindingOptions.authorizeSensitiveCandidate`
+
+##### name
+
+> **name**: `string`
+
+Stable machine name of the external method, for example prism.
+
+##### optimizer
+
+> **optimizer**: `object`
+
+Exact model execution identity, excluding the transport or its credentials.
+
+###### model
+
+> **model**: `string`
+
+###### callRef
+
+> **callRef**: `string`
+
+##### settings
+
+> **settings**: `Record`\<`string`, `unknown`\>
+
+Finite JSON settings that affect the method's search identity.
+
+##### create
+
+> **create**: (`context`) => `OptimizationMethod`\<`TScenario`, `TArtifact`\>
+
+The caller binds its Eval adapter to the prepared redacted evidence and ledger.
+
+###### Parameters
+
+###### context
+
+[`ExternalTextOptimizerContext`](#externaltextoptimizercontext)\<`TScenario`, `TArtifact`\>
+
+###### Returns
+
+`OptimizationMethod`\<`TScenario`, `TArtifact`\>
+
+***
+
 ### CreateProfileImprovementHarnessOptions
 
 #### Type Parameters
@@ -3081,7 +3206,7 @@ A lane of workers packed into shared Sandbox boxes. Close `placement` when the r
 
 ###### Inherited from
 
-[`SearchLane`](#searchlane).[`name`](#name-2)
+[`SearchLane`](#searchlane).[`name`](#name-3)
 
 ##### capacity
 
@@ -6778,6 +6903,22 @@ Official SkillOpt configuration plus bounded Runtime findings context.
 
 ***
 
+### ExternalTextOptimizerContext
+
+> **ExternalTextOptimizerContext**\<`TScenario`, `TArtifact`\> = `Pick`\<`GepaOptimizationMethodConfig`\<`TScenario`, `TArtifact`\>, `"objective"` \| `"evaluationId"` \| `"background"` \| `"describeScenario"` \| `"describeArtifact"` \| `"searchLedger"`\>
+
+#### Type Parameters
+
+##### TScenario
+
+`TScenario` *extends* `object`
+
+##### TArtifact
+
+`TArtifact`
+
+***
+
 ### ProfileImprovementHarnessTrainOptions
 
 > **ProfileImprovementHarnessTrainOptions** = `Omit`\<[`ImproveTrainingOptions`](#improvetrainingoptions), `"mode"`\>
@@ -8119,6 +8260,37 @@ Build a complete method backed by Microsoft's official SkillOpt trainer.
 ##### options
 
 [`OfficialSkillOptOptions`](#officialskilloptoptions)\<`TScenario`, `TArtifact`\>
+
+#### Returns
+
+[`ImproveMethodFactory`](#improvemethodfactory)\<`TScenario`, `TArtifact`\>
+
+***
+
+### externalTextOptimizer()
+
+> **externalTextOptimizer**\<`TScenario`, `TArtifact`\>(`options`): [`ImproveMethodFactory`](#improvemethodfactory)\<`TScenario`, `TArtifact`\>
+
+Bind an external text optimizer to Runtime's standard evidence and candidate controls.
+Use structured artifacts with `describeArtifact` for protected evidence. Some supported
+Eval versions use raw strings as optimizer evidence before consulting that hook, so this
+binding refuses string artifacts unless the caller explicitly uses `redact: false`.
+
+#### Type Parameters
+
+##### TScenario
+
+`TScenario` *extends* `object`
+
+##### TArtifact
+
+`TArtifact` = `unknown`
+
+#### Parameters
+
+##### options
+
+[`ExternalTextOptimizerOptions`](#externaltextoptimizeroptions)\<`TScenario`, `TArtifact`\>
 
 #### Returns
 

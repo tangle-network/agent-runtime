@@ -142,6 +142,9 @@ export type {
 } from './improvement/improve-types'
 export type { CandidateGenerator } from './improvement/improvement-driver'
 export {
+  type ExternalTextOptimizerContext,
+  type ExternalTextOptimizerOptions,
+  externalTextOptimizer,
   type OfficialGepaOptions,
   type OfficialOptimizerContextOptions,
   type OfficialSensitiveCandidateInput,
