@@ -188,7 +188,12 @@ describe('improve code execution', () => {
             contributingGates: [],
           }),
         },
-        budget: { generations: 1, populationSize: 2, candidateConcurrency: 2, holdoutFraction: 0.25 },
+        budget: {
+          generations: 1,
+          populationSize: 2,
+          candidateConcurrency: 2,
+          holdoutFraction: 0.25,
+        },
       })
 
       expect(generatorCalls).toBe(2)

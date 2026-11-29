@@ -117,7 +117,10 @@ export function improvementDriver(opts: ImprovementDriverOptions): ManagedImprov
       // and still runs the full populationSize even on an empty findings set —
       // otherwise the FIRST generation (whose seed findings are empty and whose
       // rawTraceDistiller has not run yet) would always generate ZERO candidates.
-      if (ctx.signal.aborted || (findings.length === 0 && !opts.generator.proposesWithoutFindings)) {
+      if (
+        ctx.signal.aborted ||
+        (findings.length === 0 && !opts.generator.proposesWithoutFindings)
+      ) {
         return []
       }
 
