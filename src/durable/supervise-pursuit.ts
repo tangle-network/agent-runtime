@@ -57,10 +57,11 @@ export interface SupervisePursuitOptions extends SuperviseOptions {
    * Intelligence joins those isolated projections without a shared write head.
    */
   readonly runDir: string
-  /** What settlement keeps for a later `reopen`. Default `'reopen'`: everything is released
-   * except the root owner's restore point, its newest workspace checkpoint and the environment it
-   * was taken from, so a reopen continues that workspace. `'release'` keeps nothing, for a
-   * pursuit no one will reopen. `'keep'` is refused: a reopen continues the root owner alone. */
+  /** What settlement keeps for a later `reopen`. Default `'release'`: nothing, so a reopen starts
+   * the root owner in a new environment with no workspace. `'reopen'` keeps the root owner's restore
+   * point (its newest checkpoint) and its latest environment, so a reopen continues that workspace;
+   * pass it only when something ends what it keeps (Discovery's retire step does). `'keep'` is
+   * refused: a reopen continues the root owner alone. */
   readonly retainedAtSettlement?: 'release' | 'reopen'
   /**
    * Run this pursuit as a version of a settled run: `profile`, `task` and `budget` must equal the
@@ -190,8 +191,8 @@ export async function supervisePursuit(
           : { resume: true, ...(reopen.budget === undefined ? {} : { budget: reopen.budget }) }),
         steerDir,
         // Settlement seals this segment; a later reopen replays its journal and continues the
-        // root owner from the workspace the settlement kept.
-        retainedAtSettlement: opts.retainedAtSettlement ?? 'reopen',
+        // root owner from any workspace the settlement kept.
+        retainedAtSettlement: opts.retainedAtSettlement ?? 'release',
         hooks,
       }),
     (result) => result,
@@ -248,7 +249,7 @@ export async function superviseGraphPursuit(
           runId: graphOptions.runId ?? 'supervise',
           ...(reopen === undefined ? {} : { resume: true }),
           steerDir,
-          retainedAtSettlement: opts.retainedAtSettlement ?? 'reopen',
+          retainedAtSettlement: opts.retainedAtSettlement ?? 'release',
           hooks,
         }),
         brain,

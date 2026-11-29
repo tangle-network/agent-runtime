@@ -305,9 +305,10 @@ export interface SuperviseOptions {
    * retained execution: `'release'` them with one `environment-teardown` receipt each and close
    * each released child's cursor slot with a terminal record marked `retainedExecution:
    * 'released'`, or `'keep'` them for a later call that resumes this run. `'reopen'` releases as
-   * `'release'` does except the root owner's restore point: its newest workspace checkpoint and
-   * the environment it was taken from stay, so a later reopen continues that workspace (the
-   * environment, or a new one created from the checkpoint once it is gone). Default: `'keep'` with
+   * `'release'` does except the root owner's restore point: its newest workspace checkpoint, the
+   * environment it was taken from and its latest environment stay, so a later reopen continues
+   * that workspace (in the kept environment while the provider reports it running, else in a new
+   * one created from the checkpoint). The caller owns their end. Default: `'keep'` with
    * `runDir` (re-running the same `runDir` and `runId` resumes), `'release'` without it (nothing
    * can resume an in-memory run). See `SupervisorOpts.retainedAtSettlement`.
    */

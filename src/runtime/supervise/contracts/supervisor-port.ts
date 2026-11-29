@@ -124,8 +124,8 @@ export interface SupervisorOpts {
    * crash between confirmed teardown and terminal publication from its durable floor.
    * Keep preserves environments for resume and is the default when resume is enabled;
    * otherwise release is the default. Reopen releases as release does, except the root owner's
-   * newest workspace checkpoint and the environment it came from, which a reopen continues;
-   * supervisePursuit settles this way by default. Process death does not itself release
+   * newest workspace checkpoint, the environment it came from and its latest environment, which a
+   * reopen continues; the caller owns their end. Process death does not itself release
    * environments. Missing receipts always leave measured terminal usage incomplete. */
   readonly retainedAtSettlement?: 'release' | 'keep' | 'reopen'
   readonly now?: () => number

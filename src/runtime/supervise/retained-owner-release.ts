@@ -9,6 +9,7 @@ import {
 import { runAbortable } from './abortable'
 import { causeChain, errMessage } from './error-message'
 import {
+  byTakenAt,
   cleanCheckpoints,
   deleteSentCheckpointIds,
   settleCaptureForks,
@@ -19,7 +20,7 @@ import {
   pendingCheckpoints,
   reconcileCheckpointRequests,
 } from './retained-owner-checkpoint-requests'
-import { ownerWorkspaceRetentionFailures } from './retained-owner-evidence'
+import { ownerWorkspaceRetentionFailures, unusableEnvironmentIds } from './retained-owner-evidence'
 import { type OwnerState, owners } from './retained-owner-state'
 import { ownerDriveEnded, scopeRetainedOwnerTurnEnded } from './retained-owner-turn-lifecycle'
 import type { NodeId, Scope, SpawnEvent, UnconfirmedTeardown } from './types'
@@ -128,17 +129,14 @@ async function releaseOwnerEnvironment(
   let lastDetail: string | undefined
   let retriable = false
   const checkpointFailures: { readonly event: CheckpointEvent; readonly reason: string }[] = []
-  // Under `keepRestorePoint`, the checkpoint `restoreBefore` would restore a reopened owner from:
-  // the newest one whose delete was never sent, counting any a request lookup just recovered.
   let restorePoint: CheckpointEvent | undefined
+  let reopenBoxes: ReadonlySet<string> = new Set()
   try {
     requestFailures = await reconcileCheckpointRequests(state, events, captures.signal)
     for (const { event } of requestFailures) pendingSources.add(event.environmentId)
-    const owned = pendingCheckpoints(events, state)
-    if (state.keepRestorePoint === true) {
-      const sent = deleteSentCheckpointIds(events.filter((event) => event.id === args.nodeId))
-      restorePoint = owned.filter((event) => !sent.has(event.checkpoint.checkpointId)).at(-1)
-    }
+    const owned = byTakenAt(pendingCheckpoints(events, state))
+    if (state.keepRestorePoint === true)
+      ({ restorePoint, boxes: reopenBoxes } = reopenKeep(args.nodeId, events, owned, released))
     const pending = owned.filter(
       (event) => event !== restorePoint && !retentionFailures.has(event.environmentId),
     )
@@ -164,7 +162,8 @@ async function releaseOwnerEnvironment(
       // An already destroyed box is not standing, so nothing is kept for it.
       const standing =
         !released.has(sourceEnvironmentId) &&
-        (failed.length > 0 ||
+        (reopenBoxes.has(sourceEnvironmentId) ||
+          failed.length > 0 ||
           pendingSources.has(sourceEnvironmentId) ||
           state.held?.has(sourceEnvironmentId) === true)
       if (newest !== undefined && !standing)
@@ -184,7 +183,7 @@ async function releaseOwnerEnvironment(
       !retentionFailures.has(id) &&
       !pendingSources.has(id) &&
       !held.has(id) &&
-      id !== restorePoint?.environmentId,
+      !reopenBoxes.has(id),
   )
   // Every destroy starts at once under one deadline; receipts are still journaled in order. In a
   // settling run, an owner's first destroys get one full wait from when they are asked, so the
@@ -223,7 +222,7 @@ async function releaseOwnerEnvironment(
     const heldBefore = asked === undefined ? held.get(environmentId) : undefined
     const retentionReason = retentionFailures.get(environmentId) ?? heldBefore
     const nativeHold = retentionReason?.startsWith('native session copy incomplete:') === true
-    const keptForReopen = environmentId === restorePoint?.environmentId ? restorePoint : undefined
+    const keptForReopen = reopenBoxes.has(environmentId) ? restorePoint : undefined
     if (retentionReason !== undefined || pendingSources.has(environmentId)) {
       detail =
         !nativeHold && pendingSources.has(environmentId)
@@ -358,6 +357,37 @@ async function releaseOwnerEnvironment(
         ...checkpointTeardowns,
       ]
     : checkpointTeardowns
+}
+
+/**
+ * Under `keepRestorePoint`, what a reopened owner continues from: the checkpoint `restoreBefore`
+ * would restore, the newest whose delete was never sent (counting any a request lookup just
+ * recovered), and the boxes that stay with it: its own, and the owner's latest usable box, whose
+ * work may be newer than any checkpoint. A reopen continues in that box and restores the
+ * checkpoint only once it is gone.
+ */
+function reopenKeep(
+  nodeId: NodeId,
+  events: readonly SpawnEvent[],
+  owned: readonly CheckpointEvent[],
+  released: ReadonlySet<string>,
+): { readonly restorePoint: CheckpointEvent | undefined; readonly boxes: ReadonlySet<string> } {
+  const own = events.filter((event) => event.id === nodeId)
+  const sent = deleteSentCheckpointIds(own)
+  const restorePoint = owned.filter((event) => !sent.has(event.checkpoint.checkpointId)).at(-1)
+  const boxes = new Set<string>()
+  if (restorePoint === undefined) return { restorePoint, boxes }
+  if (!released.has(restorePoint.environmentId)) boxes.add(restorePoint.environmentId)
+  const latest = own
+    .flatMap((event) =>
+      event.kind === 'execution-admitted' && event.admission.phase === 'environment'
+        ? [event.admission.environmentId]
+        : [],
+    )
+    .at(-1)
+  // A retired latest box is never continued, so only a usable one stays.
+  if (latest !== undefined && !unusableEnvironmentIds(own).has(latest)) boxes.add(latest)
+  return { restorePoint, boxes }
 }
 
 class PermanentReleaseRefusal extends Error {}

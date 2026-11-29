@@ -16,6 +16,21 @@ const CLEANUP_CANCELLED = 'cancelled before checkpoint cleanup'
 const CLEANUP_UNREACHABLE = 'source-scoped checkpoint handle unavailable'
 
 /**
+ * Checkpoints oldest first by when each was asked for. Journal order is not age: a request lookup
+ * journals a checkpoint it recovers after any taken since, so the newest is the last of these.
+ */
+export function byTakenAt<T extends { readonly at: string }>(events: readonly T[]): T[] {
+  const taken = (at: string) => {
+    const time = Date.parse(at)
+    return Number.isFinite(time) ? time : Number.NEGATIVE_INFINITY
+  }
+  return events
+    .map((event, index) => ({ event, index, at: taken(event.at) }))
+    .sort((a, b) => (a.at === b.at ? a.index - b.index : a.at - b.at))
+    .map(({ event }) => event)
+}
+
+/**
  * The checkpoints whose delete reached the provider, confirmed or not. None is a restore source: a
  * provider can remove a checkpoint and still not confirm it (Sandbox answers a 200 it cannot
  * attest as `unknown`), and a create from a removed checkpoint is refused. On

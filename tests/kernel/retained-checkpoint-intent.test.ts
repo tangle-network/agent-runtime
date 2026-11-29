@@ -193,14 +193,14 @@ function fixture(boundary: Boundary, initialLookup: Lookup = 'found') {
     stopDeletesWhenAborted: () => {
       stopOnAbort = true
     },
-    async seedOlderCheckpoint(checkpointId = 'older-snapshot') {
+    async seedOlderCheckpoint(checkpointId = 'older-snapshot', at = new Date(0).toISOString()) {
       const older: WorkspaceCheckpointRef = {
         checkpointId,
         provider: source.provider,
         source,
         idempotencyKey: `${checkpointId}-key`,
         requestDigest: `sha256:${'b'.repeat(64)}`,
-        createdAt: new Date(0).toISOString(),
+        createdAt: at,
       }
       events.push({
         kind: 'workspace-checkpoint',
@@ -209,7 +209,7 @@ function fixture(boundary: Boundary, initialLookup: Lookup = 'found') {
         environmentId: source.environmentId,
         checkpoint: older,
         seq: events.length + 1,
-        at: new Date(0).toISOString(),
+        at,
       })
     },
     setNow: (next: number) => {
@@ -372,6 +372,20 @@ describe('retained checkpoint effects with unresolved outcomes', () => {
     expect(probe.state()).toMatchObject({ destroys: 0, live: true })
     expect(cleanups.map((event) => event.checkpointId)).toEqual(['older-snapshot', 'last-snapshot'])
     expect(probe.state().checkpoint?.checkpointId).toBe('intent-snapshot')
+  })
+
+  it('keeps the checkpoint requested last, not the one its lookup recovered last', async () => {
+    // A lookup journals a recovered checkpoint after any taken since: by journal order the
+    // recovered intent would be the newest, and a later request's checkpoint would be deleted.
+    const probe = fixture('journal-append-failure')
+    probe.stopDeletesWhenAborted()
+    await probe.checkpoint()
+    const later = new Date(Date.now() + 3_600_000).toISOString()
+    await probe.seedOlderCheckpoint('later-snapshot', later)
+    await releaseScopeRetainedOwnerEnvironment(probe.scope, { capturesMs: 0 })
+    const cleanups = probe.events.filter((event) => event.kind === 'workspace-checkpoint-cleanup')
+    expect(probe.state()).toMatchObject({ deletes: 1, destroys: 0, live: true })
+    expect(cleanups.map((event) => event.checkpointId)).toEqual(['intent-snapshot'])
   })
 
   it('names what the lookup answered for a request it keeps the source for', async () => {

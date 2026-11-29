@@ -24,7 +24,7 @@ function ofKind<K extends SpawnEvent['kind']>(
 const DELETED = 'Snapshot not found — The requested snapshot was deleted'
 
 /**
- * A settled pursuit whose root box is gone by the time it is reopened.
+ * A settled pursuit reopened with its root box still running, or gone.
  *
  * Record: Discovery run real-work-benchmark-20261129b (Runtime 10.0.22 on Tangle Sandbox,
  * retention preserve). Its root driver's turns failed (spawn journal rows 358 and 365) and the run
@@ -40,12 +40,15 @@ const DELETED = 'Snapshot not found — The requested snapshot was deleted'
  * listener (each call it serves takes the owner's checkpoint), and Sandbox's checkpoint
  * semantics: a delete removes the checkpoint even when its answer is `unknown`, and a create from
  * a removed checkpoint is refused as above.
- * - keeps: the default settlement keeps the root's restore point, and the reopen restores it.
- * - release: a pursuit settled to release keeps nothing, and the reopen never creates from the
+ * - keeps: settlement under `retainedAtSettlement: 'reopen'` keeps the root's restore point and
+ *   box; the box is gone by the reopen, which restores the checkpoint in a new box.
+ * - survives: the same settlement, and the box is still running at the reopen, which continues in
+ *   it.
+ * - release: the default settlement keeps nothing, and the reopen never creates from the
  *   checkpoint whose delete was answered `unknown`; it starts in a fresh box.
  */
-it.each(['keeps', 'release'] as const)(
-  'a reopened pursuit whose root box is gone never restores a deleted checkpoint (%s)',
+it.each(['keeps', 'survives', 'release'] as const)(
+  'a reopened pursuit continues its root workspace and never restores a deleted checkpoint (%s)',
   async (mode) => {
     const directory = await mkdtemp(join(tmpdir(), 'settled-restore-point-'))
     onTestFinished(() => rm(directory, { recursive: true, force: true }))
@@ -249,7 +252,7 @@ it.each(['keeps', 'release'] as const)(
         return wrap(environment)
       },
       get: async (id, options) => {
-        if (phase === 'gone' && id === firstBox) return null
+        if (phase === 'gone' && id === firstBox && mode !== 'survives') return null
         const environment = await native().get!(id, options)
         return environment && wrap(environment)
       },
@@ -271,7 +274,7 @@ it.each(['keeps', 'release'] as const)(
       continuation: testContinuation(),
       maxDepth: 0,
       now: () => Date.now() + clockOffset,
-      ...(mode === 'release' ? { retainedAtSettlement: 'release' as const } : {}),
+      ...(mode === 'release' ? {} : { retainedAtSettlement: 'reopen' as const }),
       coordination: {
         authentication: {
           signingKeys: {
@@ -285,7 +288,8 @@ it.each(['keeps', 'release'] as const)(
         },
       },
       finalizer: () => 'done',
-      // The reopened builder's work passes in a new box: with its saved state where it was kept.
+      // The reopened builder's work passes in the kept box or a new one, with its saved state
+      // wherever it was kept.
       deliverable: {
         check: async (value: unknown) => {
           const last = dispatched.at(-1)
@@ -293,8 +297,8 @@ it.each(['keeps', 'release'] as const)(
             value === 'done' &&
             phase === 'gone' &&
             last !== undefined &&
-            last.environmentId !== firstBox &&
-            last.state === (mode === 'keeps' ? '{"stage":2}' : undefined)
+            (last.environmentId === firstBox) === (mode === 'survives') &&
+            last.state === (mode === 'release' ? undefined : '{"stage":2}')
           )
         },
       },
@@ -321,7 +325,7 @@ it.each(['keeps', 'release'] as const)(
     const boxReceipts = ofKind(settled, 'environment-teardown').filter(
       (event) => event.environmentId === firstBox,
     )
-    if (mode === 'keeps') {
+    if (mode !== 'release') {
       // Settlement deleted the superseded checkpoint and kept the restore point and its box.
       expect(deleted, `the restore point was deleted at settlement: ${await story()}`).toEqual([
         'checkpoint-1',
@@ -349,7 +353,7 @@ it.each(['keeps', 'release'] as const)(
     const createsBefore = creates.length
     const attemptsBefore = attempts.length
     // The reopen retries its driver, as disco's does: its first attempt answers the settled
-    // segment's recorded failure, and the retry runs the next turn in a new box.
+    // segment's recorded failure, and the retry runs the next turn in the kept box or a new one.
     const reopened = await supervisePursuit(profile, task, {
       ...options,
       driverRetry: { initialBackoffMs: 10, maxBackoffMs: 10 },
@@ -360,17 +364,20 @@ it.each(['keeps', 'release'] as const)(
       .flatMap((record) => (record.error?.includes(DELETED) ? [record.error] : []))
     expect(refused, `the reopen created from a deleted checkpoint: ${await story()}`).toEqual([])
     expect(reopened.result.kind, await story()).toBe('winner')
-    // One new box: from the kept checkpoint, or, with nothing kept, from no checkpoint at all.
+    // The kept box when it still runs; else one new box, from the kept checkpoint or, with nothing
+    // kept, from no checkpoint at all.
     const reopenedCreates = creates.slice(createsBefore)
-    expect(reopenedCreates).toEqual([
-      {
-        environmentId: expect.any(String),
-        ...(mode === 'keeps' ? { checkpointId: 'checkpoint-2' } : {}),
-      },
-    ])
+    if (mode === 'survives') expect(reopenedCreates, await story()).toEqual([])
+    else
+      expect(reopenedCreates, await story()).toEqual([
+        {
+          environmentId: expect.any(String),
+          ...(mode === 'keeps' ? { checkpointId: 'checkpoint-2' } : {}),
+        },
+      ])
     expect(dispatched.at(-1)).toEqual({
-      environmentId: reopenedCreates[0]?.environmentId,
-      state: mode === 'keeps' ? '{"stage":2}' : undefined,
+      environmentId: mode === 'survives' ? firstBox : reopenedCreates[0]?.environmentId,
+      state: mode === 'release' ? undefined : '{"stage":2}',
     })
   },
   240_000,
