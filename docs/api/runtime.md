@@ -20228,9 +20228,16 @@ Held execution fate at root settlement. Release journals environment teardown an
 each cursor, marking unconfirmed teardown release-unconfirmed. A later resume heals a
 crash between confirmed teardown and terminal publication from its durable floor.
 Keep preserves environments for resume and is the default when resume is enabled;
-otherwise release is the default. supervisePursuit always releases because its sealed
-result refuses re-entry. Process death does not itself release environments.
+otherwise release is the default. Process death does not itself release environments.
 Missing receipts always leave measured terminal usage incomplete.
+
+##### retainRestorePoint?
+
+> `readonly` `optional` **retainRestorePoint?**: `boolean`
+
+With a releasing settlement, keep the root owner's newest workspace checkpoint, the
+environment it came from and its latest environment, which a reopen continues; the caller owns
+their end. Default false.
 
 ##### now?
 
@@ -23533,6 +23540,21 @@ can resume an in-memory run). See `SupervisorOpts.retainedAtSettlement`.
 ###### Inherited from
 
 [`SuperviseOptions`](#superviseoptions).[`retainedAtSettlement`](#retainedatsettlement-2)
+
+##### retainRestorePoint?
+
+> `readonly` `optional` **retainRestorePoint?**: `boolean`
+
+With a releasing settlement, keep the root owner's restore point for a later reopen: its newest
+workspace checkpoint whose delete was never sent, the environment it was taken from and the
+owner's latest environment, each journaled `kept for reopen: restore point <id>`. A reopen
+continues in the kept environment while the provider reports it running, else in a new one
+created from the checkpoint. The caller owns their end. Default `false`.
+See `SupervisorOpts.retainRestorePoint`.
+
+###### Inherited from
+
+[`SuperviseOptions`](#superviseoptions).[`retainRestorePoint`](#retainrestorepoint-2)
 
 ##### resolveDriveHarness?
 
@@ -29200,6 +29222,17 @@ each released child's cursor slot with a terminal record marked `retainedExecuti
 'released'`, or `'keep'` them for a later call that resumes this run. Default: `'keep'` with
 `runDir` (re-running the same `runDir` and `runId` resumes), `'release'` without it (nothing
 can resume an in-memory run). See `SupervisorOpts.retainedAtSettlement`.
+
+##### retainRestorePoint?
+
+> `readonly` `optional` **retainRestorePoint?**: `boolean`
+
+With a releasing settlement, keep the root owner's restore point for a later reopen: its newest
+workspace checkpoint whose delete was never sent, the environment it was taken from and the
+owner's latest environment, each journaled `kept for reopen: restore point <id>`. A reopen
+continues in the kept environment while the provider reports it running, else in a new one
+created from the checkpoint. The caller owns their end. Default `false`.
+See `SupervisorOpts.retainRestorePoint`.
 
 ##### resolveDriveHarness?
 

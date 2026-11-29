@@ -1344,6 +1344,21 @@ can resume an in-memory run). See `SupervisorOpts.retainedAtSettlement`.
 
 [`SuperviseOptions`](runtime.md#superviseoptions).[`retainedAtSettlement`](runtime.md#retainedatsettlement-2)
 
+##### retainRestorePoint?
+
+> `readonly` `optional` **retainRestorePoint?**: `boolean`
+
+With a releasing settlement, keep the root owner's restore point for a later reopen: its newest
+workspace checkpoint whose delete was never sent, the environment it was taken from and the
+owner's latest environment, each journaled `kept for reopen: restore point <id>`. A reopen
+continues in the kept environment while the provider reports it running, else in a new one
+created from the checkpoint. The caller owns their end. Default `false`.
+See `SupervisorOpts.retainRestorePoint`.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`retainRestorePoint`](runtime.md#retainrestorepoint-2)
+
 ##### resolveDriveHarness?
 
 > `readonly` `optional` **resolveDriveHarness?**: [`ResolveDriveHarness`](durable.md#resolvedriveharness-2)
@@ -2436,6 +2451,21 @@ can resume an in-memory run). See `SupervisorOpts.retainedAtSettlement`.
 ###### Inherited from
 
 [`SuperviseOptions`](runtime.md#superviseoptions).[`retainedAtSettlement`](runtime.md#retainedatsettlement-2)
+
+##### retainRestorePoint?
+
+> `readonly` `optional` **retainRestorePoint?**: `boolean`
+
+With a releasing settlement, keep the root owner's restore point for a later reopen: its newest
+workspace checkpoint whose delete was never sent, the environment it was taken from and the
+owner's latest environment, each journaled `kept for reopen: restore point <id>`. A reopen
+continues in the kept environment while the provider reports it running, else in a new one
+created from the checkpoint. The caller owns their end. Default `false`.
+See `SupervisorOpts.retainRestorePoint`.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`retainRestorePoint`](runtime.md#retainrestorepoint-2)
 
 ##### resolveDriveHarness?
 

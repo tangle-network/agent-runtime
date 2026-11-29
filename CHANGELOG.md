@@ -1,3 +1,15 @@
+## 10.0.24
+
+Bind external text optimizers to Runtime's candidate validation, evidence redaction, and search-ledger identity through `externalTextOptimizer`.
+
+A give-up's `failure.providerCode` no longer carries Runtime's own error code: `DriverAttemptsExhaustedError` reported `validation`, its wrapper's agent-eval code, as the provider's. Sandbox's harness failure codes now name who must act ahead of their HTTP status: `EGRESS_REQUEST_REFUSED` is `request-rejected` owned by the platform (it read `credential-refused` owned by the caller), `EGRESS_DOMAIN_NOT_ALLOWED` is `request-rejected` owned by the caller, `TRANSPORT_LOST` is `transport` owned by the platform (it read `unknown`), and `context_length_exceeded` is `request-rejected` owned by the work. Retry classification is unchanged (#2821).
+
+A settled pursuit can now be reopened with its workspace. The new `retainRestorePoint` option of `supervise`, `supervisePursuit` and `superviseGraphPursuit` makes a releasing settlement keep the root owner's newest checkpoint, its box and the owner's latest box, journaled `kept for reopen: restore point <id>`; a reopen continues in the kept box while the provider reports it running, else restores the checkpoint in a new one, and the caller ends what it keeps. Every release now deletes a box's newest checkpoint only with a box it destroys, and a restore never picks a checkpoint whose delete was sent, even unconfirmed, so a reopen is no longer refused with "Snapshot not found" after a delete the provider performed but could not attest.
+
+Model prices from the Router's catalog stay current: a scheduled workflow copies the card every six hours and opens a pull request when it changes, a harness CLI id that drops its vendor's prefix is priced as the vendor's own id (the Kimi seat's `k3.1-pro`), the copy records its Router commit's date, and a release is prepared only from a copy at most three days old.
+
+Model prices from the Router catalog at 836217bcf5 (committed 2026-11-29): 125 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+
 ## 10.0.23
 
 Code improvement uses `budget.candidateConcurrency` to generate candidates in parallel in isolated worktrees, joins started generators on failure, and keeps proposal order stable.
