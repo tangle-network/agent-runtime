@@ -266,6 +266,7 @@ it.each(['keeps', 'release'] as const)(
       backend,
       driverBackend: backend,
       budget: { maxTokens: 1000, maxIterations: 20 },
+      // The first segment settles on its first driver failure, as the record's did after retries.
       driverRetry: { enabled: false },
       continuation: testContinuation(),
       maxDepth: 0,
@@ -347,8 +348,11 @@ it.each(['keeps', 'release'] as const)(
     phase = 'gone'
     const createsBefore = creates.length
     const attemptsBefore = attempts.length
+    // The reopen retries its driver, as disco's does: its first attempt answers the settled
+    // segment's recorded failure, and the retry runs the next turn in a new box.
     const reopened = await supervisePursuit(profile, task, {
       ...options,
+      driverRetry: { initialBackoffMs: 10, maxBackoffMs: 10 },
       reopen: { operator: 'integration', reason: 'continue the builder', operationId: 'reopen-1' },
     })
     const refused = attempts
