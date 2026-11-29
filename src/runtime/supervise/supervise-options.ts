@@ -304,11 +304,14 @@ export interface SuperviseOptions {
    * What root settlement does with provider environments that settled children still hold for a
    * retained execution: `'release'` them with one `environment-teardown` receipt each and close
    * each released child's cursor slot with a terminal record marked `retainedExecution:
-   * 'released'`, or `'keep'` them for a later call that resumes this run. Default: `'keep'` with
+   * 'released'`, or `'keep'` them for a later call that resumes this run. `'reopen'` releases as
+   * `'release'` does except the root owner's restore point: its newest workspace checkpoint and
+   * the environment it was taken from stay, so a later reopen continues that workspace (the
+   * environment, or a new one created from the checkpoint once it is gone). Default: `'keep'` with
    * `runDir` (re-running the same `runDir` and `runId` resumes), `'release'` without it (nothing
    * can resume an in-memory run). See `SupervisorOpts.retainedAtSettlement`.
    */
-  readonly retainedAtSettlement?: 'release' | 'keep'
+  readonly retainedAtSettlement?: 'release' | 'keep' | 'reopen'
   /** Resolve one custom external-harness session per trusted manager identity. Use this instead of
    * `driveHarness` when recursive managers must be independently steerable. */
   readonly resolveDriveHarness?: ResolveDriveHarness

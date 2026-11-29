@@ -193,12 +193,12 @@ function fixture(boundary: Boundary, initialLookup: Lookup = 'found') {
     stopDeletesWhenAborted: () => {
       stopOnAbort = true
     },
-    async seedOlderCheckpoint() {
+    async seedOlderCheckpoint(checkpointId = 'older-snapshot') {
       const older: WorkspaceCheckpointRef = {
-        checkpointId: 'older-snapshot',
+        checkpointId,
         provider: source.provider,
         source,
-        idempotencyKey: 'older-key',
+        idempotencyKey: `${checkpointId}-key`,
         requestDigest: `sha256:${'b'.repeat(64)}`,
         createdAt: new Date(0).toISOString(),
       }
@@ -354,11 +354,12 @@ describe('retained checkpoint effects with unresolved outcomes', () => {
     )
   })
 
-  it('stops the next checkpoint delete when cleanup is aborted', async () => {
+  it('stops the next checkpoint delete when cleanup is aborted, and the kept box keeps its newest', async () => {
     const probe = fixture('journal-append-failure')
     probe.stopDeletesWhenAborted()
     await probe.checkpoint()
     await probe.seedOlderCheckpoint()
+    await probe.seedOlderCheckpoint('last-snapshot')
     await releaseScopeRetainedOwnerEnvironment(probe.scope, { capturesMs: 0 })
     const cleanups = probe.events.filter((event) => event.kind === 'workspace-checkpoint-cleanup')
     expect(probe.state().deletes).toBe(1)
@@ -366,6 +367,9 @@ describe('retained checkpoint effects with unresolved outcomes', () => {
       expect.objectContaining({ confirmed: false, refused: 'cancelled before checkpoint cleanup' }),
     )
     expect(cleanups.every((event) => event.confirmed === false)).toBe(true)
+    // The box stays, so its newest checkpoint is never asked to go: a later owner restores it.
+    expect(probe.state()).toMatchObject({ destroys: 0, live: true })
+    expect(cleanups.map((event) => event.checkpointId)).not.toContain('last-snapshot')
   })
 
   it('names what the lookup answered for a request it keeps the source for', async () => {

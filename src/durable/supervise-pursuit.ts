@@ -57,9 +57,11 @@ export interface SupervisePursuitOptions extends SuperviseOptions {
    * Intelligence joins those isolated projections without a shared write head.
    */
   readonly runDir: string
-  /** Always `'release'`: settlement seals the segment, so retained environments are released.
-   * `'keep'` is refused. A reopen replays the journal rather than retaining environments. */
-  readonly retainedAtSettlement?: 'release'
+  /** What settlement keeps for a later `reopen`. Default `'reopen'`: everything is released
+   * except the root owner's restore point, its newest workspace checkpoint and the environment it
+   * was taken from, so a reopen continues that workspace. `'release'` keeps nothing, for a
+   * pursuit no one will reopen. `'keep'` is refused: a reopen continues the root owner alone. */
+  readonly retainedAtSettlement?: 'release' | 'reopen'
   /**
    * Run this pursuit as a version of a settled run: `profile`, `task` and `budget` must equal the
    * parent's recorded root, and Runtime executes the parent's profile with `fork.change` applied.
@@ -138,7 +140,8 @@ export class SupervisePursuitError extends Error {
  * Each `runDir` owns its lock and journals; Intelligence joins directories by `pursuitId`.
  * Agents never receive the observer path or projection.
  *
- * `result.json` seals a segment and refuses re-entry before compute; `failure.json` records
+ * `result.json` seals a segment and refuses re-entry before compute unless an explicit `reopen`
+ * continues it from the workspace settlement kept; `failure.json` records
  * the latest throw and permits a corrected retry. Both pursuit entrypoints use the same
  * directory lifecycle below. A competing process is refused with the lock holder's identity;
  * an abandoned `supervise.lock.guard` requires confirmation of inactivity before removal.
@@ -186,8 +189,9 @@ export async function supervisePursuit(
           ? {}
           : { resume: true, ...(reopen.budget === undefined ? {} : { budget: reopen.budget }) }),
         steerDir,
-        // Settlement seals this segment; a later reopen replays its journal.
-        retainedAtSettlement: 'release',
+        // Settlement seals this segment; a later reopen replays its journal and continues the
+        // root owner from the workspace the settlement kept.
+        retainedAtSettlement: opts.retainedAtSettlement ?? 'reopen',
         hooks,
       }),
     (result) => result,
@@ -204,8 +208,8 @@ export interface SuperviseGraphPursuitOptions extends RunGraphOptions {
    *  records. Re-running the same `runDir` and `runId` resumes an unsettled graph; a settled
    *  graph requires an explicit `reopen`. */
   readonly runDir: string
-  /** Always `'release'`: a reopened segment reuses its journal, not retired environments. */
-  readonly retainedAtSettlement?: 'release'
+  /** As for {@link supervisePursuit}. */
+  readonly retainedAtSettlement?: 'release' | 'reopen'
   /** As for {@link supervisePursuit}. */
   readonly observerDelivery?: PursuitObserverDelivery
   /** Explicitly reopen a settled segment under this graph's existing run id and journal. */
@@ -244,7 +248,7 @@ export async function superviseGraphPursuit(
           runId: graphOptions.runId ?? 'supervise',
           ...(reopen === undefined ? {} : { resume: true }),
           steerDir,
-          retainedAtSettlement: 'release',
+          retainedAtSettlement: opts.retainedAtSettlement ?? 'reopen',
           hooks,
         }),
         brain,
@@ -268,7 +272,7 @@ function assertPursuitDirectory(
   }
   if (opts.retainedAtSettlement === 'keep') {
     throw new TypeError(
-      `${entry}: retainedAtSettlement 'keep' cannot hold, because a settled pursuit is never re-entered`,
+      `${entry}: retainedAtSettlement 'keep' cannot hold, because a reopen continues the root owner alone; 'reopen' keeps its workspace`,
     )
   }
 }

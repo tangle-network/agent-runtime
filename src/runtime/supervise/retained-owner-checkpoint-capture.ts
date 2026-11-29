@@ -11,6 +11,29 @@ import type { SpawnEvent } from './types'
 
 type ForkTeardownEvent = Extract<SpawnEvent, { kind: 'workspace-checkpoint-fork-teardown' }>
 
+/** The two cleanups that never reached the provider, so the checkpoint is as it was. */
+const CLEANUP_CANCELLED = 'cancelled before checkpoint cleanup'
+const CLEANUP_UNREACHABLE = 'source-scoped checkpoint handle unavailable'
+
+/**
+ * The checkpoints whose delete reached the provider, confirmed or not. None is a restore source: a
+ * provider can remove a checkpoint and still not confirm it (Sandbox answers a 200 it cannot
+ * attest as `unknown`), and a create from a removed checkpoint is refused. On
+ * real-work-benchmark-20261129b a reopen created from one and was refused with HTTP 404 "Snapshot
+ * not found". Pass one node's events: checkpoint ids are the provider's, not the node's.
+ */
+export function deleteSentCheckpointIds(events: readonly SpawnEvent[]): ReadonlySet<string> {
+  return new Set(
+    events.flatMap((event) =>
+      event.kind === 'workspace-checkpoint-cleanup' &&
+      (event.confirmed ||
+        (event.refused !== CLEANUP_CANCELLED && event.refused !== CLEANUP_UNREACHABLE))
+        ? [event.checkpointId]
+        : [],
+    ),
+  )
+}
+
 /**
  * Delete restore-point checkpoints. A checkpoint is a restore point for a live owner, never
  * evidence: the turn's workspace capture and native session export are the evidence, and the
@@ -38,9 +61,8 @@ export async function cleanCheckpoints(
     let reason: string | undefined
     const signal = deadlineSignal(parent, 30_000)
     try {
-      if (parent?.aborted) reason = 'cancelled before checkpoint cleanup'
-      else if (branching === undefined)
-        throw new Error('source-scoped checkpoint handle unavailable')
+      if (parent?.aborted) reason = CLEANUP_CANCELLED
+      else if (branching === undefined) throw new Error(CLEANUP_UNREACHABLE)
       else {
         const acknowledgement = await runAbortable(
           () => branching.deleteCheckpoint(request, { signal }),

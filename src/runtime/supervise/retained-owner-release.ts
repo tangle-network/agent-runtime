@@ -8,7 +8,11 @@ import {
 } from '../retained-native-stop'
 import { runAbortable } from './abortable'
 import { causeChain, errMessage } from './error-message'
-import { cleanCheckpoints, settleCaptureForks } from './retained-owner-checkpoint-capture'
+import {
+  cleanCheckpoints,
+  deleteSentCheckpointIds,
+  settleCaptureForks,
+} from './retained-owner-checkpoint-capture'
 import {
   type CheckpointEvent,
   checkpointHandle,
@@ -23,6 +27,19 @@ import type { NodeId, Scope, SpawnEvent, UnconfirmedTeardown } from './types'
 /** @internal Whether another owner release could still destroy what the last one left. */
 export function retainedOwnerReleaseRetriable(scope: Scope<unknown>): boolean {
   return owners.get(scope)?.releaseRetriable ?? false
+}
+
+/**
+ * @internal Make every later release of this scope's owner keep its restore point: the newest
+ * workspace checkpoint not yet deleted, and the environment it was taken from. A reopened run's
+ * owner continues in that environment, or, once the environment is gone, in a new one created
+ * from that checkpoint (`restoreBefore`). The environment stays because deleting a checkpoint
+ * needs its source, and only a live source is sure to restore it. Superseded checkpoints and
+ * every other environment are still released.
+ */
+export function keepScopeRetainedOwnerRestorePoint(scope: Scope<unknown>): void {
+  const state = owners.get(scope)
+  if (state !== undefined) state.keepRestorePoint = true
 }
 
 /** One budget for every checkpoint lookup, delete and fork cleanup this release starts. Work cut short keeps its checkpoint and source. */
@@ -111,11 +128,19 @@ async function releaseOwnerEnvironment(
   let lastDetail: string | undefined
   let retriable = false
   const checkpointFailures: { readonly event: CheckpointEvent; readonly reason: string }[] = []
+  // Under `keepRestorePoint`, the checkpoint `restoreBefore` would restore a reopened owner from:
+  // the newest one whose delete was never sent, counting any a request lookup just recovered.
+  let restorePoint: CheckpointEvent | undefined
   try {
     requestFailures = await reconcileCheckpointRequests(state, events, captures.signal)
     for (const { event } of requestFailures) pendingSources.add(event.environmentId)
-    const pending = pendingCheckpoints(events, state).filter(
-      (event) => !retentionFailures.has(event.environmentId),
+    const owned = pendingCheckpoints(events, state)
+    if (state.keepRestorePoint === true) {
+      const sent = deleteSentCheckpointIds(events.filter((event) => event.id === args.nodeId))
+      restorePoint = owned.filter((event) => !sent.has(event.checkpoint.checkpointId)).at(-1)
+    }
+    const pending = owned.filter(
+      (event) => event !== restorePoint && !retentionFailures.has(event.environmentId),
     )
     for (const sourceEnvironmentId of new Set(pending.map((event) => event.environmentId))) {
       const branching = await checkpointHandle(
@@ -123,14 +148,28 @@ async function releaseOwnerEnvironment(
         sourceEnvironmentId,
         AbortSignal.any([captures.signal, AbortSignal.timeout(30_000)]),
       )
-      checkpointFailures.push(
-        ...(await cleanCheckpoints(
-          state,
-          branching,
-          pending.filter((event) => event.environmentId === sourceEnvironmentId),
-          captures.signal,
-        )),
+      const ofSource = pending.filter((event) => event.environmentId === sourceEnvironmentId)
+      // A box left standing keeps its newest checkpoint, so a later owner that finds the box gone
+      // still restores from it; that checkpoint goes only with a box this release destroys. The
+      // restore point already stands for its own box, which makes all its others superseded.
+      const newest =
+        sourceEnvironmentId === restorePoint?.environmentId ? undefined : ofSource.at(-1)
+      const failed = await cleanCheckpoints(
+        state,
+        branching,
+        newest === undefined ? ofSource : ofSource.slice(0, -1),
+        captures.signal,
       )
+      checkpointFailures.push(...failed)
+      if (
+        newest !== undefined &&
+        failed.length === 0 &&
+        !pendingSources.has(sourceEnvironmentId) &&
+        state.held?.has(sourceEnvironmentId) !== true
+      )
+        checkpointFailures.push(
+          ...(await cleanCheckpoints(state, branching, [newest], captures.signal)),
+        )
     }
   } finally {
     clearTimeout(capturesTimer)
@@ -140,7 +179,11 @@ async function releaseOwnerEnvironment(
   const held = (state.held ??= new Map())
   const asking = [...environments].filter(
     (id) =>
-      !released.has(id) && !retentionFailures.has(id) && !pendingSources.has(id) && !held.has(id),
+      !released.has(id) &&
+      !retentionFailures.has(id) &&
+      !pendingSources.has(id) &&
+      !held.has(id) &&
+      id !== restorePoint?.environmentId,
   )
   // Every destroy starts at once under one deadline; receipts are still journaled in order. In a
   // settling run, an owner's first destroys get one full wait from when they are asked, so the
@@ -179,6 +222,7 @@ async function releaseOwnerEnvironment(
     const heldBefore = asked === undefined ? held.get(environmentId) : undefined
     const retentionReason = retentionFailures.get(environmentId) ?? heldBefore
     const nativeHold = retentionReason?.startsWith('native session copy incomplete:') === true
+    const keptForReopen = environmentId === restorePoint?.environmentId ? restorePoint : undefined
     if (retentionReason !== undefined || pendingSources.has(environmentId)) {
       detail =
         !nativeHold && pendingSources.has(environmentId)
@@ -186,6 +230,10 @@ async function releaseOwnerEnvironment(
           : retentionReason
       preserved.push(environmentId)
       lastDetail = detail
+    } else if (keptForReopen !== undefined) {
+      // Kept on purpose, as `'keep'` keeps it, so it is no unconfirmed teardown; this receipt
+      // names it, and a later release of a reopened run destroys it once it is superseded.
+      detail = `kept for reopen: restore point ${keptForReopen.checkpoint.checkpointId}`
     } else {
       try {
         await asked
@@ -233,6 +281,9 @@ async function releaseOwnerEnvironment(
         detail = `${detail}; ${describeRetainedNativeStops(stops)}`
         lastDetail = detail
       }
+      // A kept box whose harness may still run is named, as any other preserved source is.
+      if (keptForReopen !== undefined && detail?.includes(NATIVE_STOP_UNCONFIRMED) === true)
+        preserved.push(environmentId)
     }
     await args.journal.appendEvent(args.rootId, {
       kind: 'environment-teardown',
