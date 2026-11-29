@@ -281,8 +281,7 @@ function parseProposals(
     }
     if (typeof value !== 'object' || value === null) continue
     const record = value as Record<string, unknown>
-    const candidates =
-      limit > 1 && Array.isArray(record.candidates) ? record.candidates : [record]
+    const candidates = limit > 1 && Array.isArray(record.candidates) ? record.candidates : [record]
     const proposals = []
     const seen = new Set<string>()
     for (const candidate of candidates) {

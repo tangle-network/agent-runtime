@@ -156,7 +156,12 @@ describe('reflectiveProfileProposer', () => {
         usage: { inputTokens: 500, outputTokens: 180 },
       }
     }
-    const proposer = reflectiveProfileProposer({ model: 'm', chat, pricing: PRICING, frame: 'frame' })
+    const proposer = reflectiveProfileProposer({
+      model: 'm',
+      chat,
+      pricing: PRICING,
+      frame: 'frame',
+    })
     const proposed = await proposer.propose({
       ...context(ledger, { kind: 'components', components: { prompt: 'start' } }),
       populationSize: 2,
