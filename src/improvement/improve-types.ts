@@ -42,6 +42,7 @@ import type { AgenticGeneratorExecutorForWorktree, Verifier } from './agentic-ge
 import type { CandidateGenerator } from './improvement-driver'
 import type { ReadonlyAgentProfile } from './profile-types'
 import type { SearchCellContext, SearchLane, SearchTraceOptions } from './search-executor'
+import type { SearchImprovementMemoryOptions } from './search-improvement-memory'
 
 /** The executable agent lever `improve` optimizes — every surface a proposal can name
  * (`AgentImprovementSurface`) except `knowledge`, which the corpus lane owns and `improve`
@@ -172,6 +173,8 @@ export interface ImproveSearchMethod {
   readonly policy: SearchPolicy
   readonly allocation: SearchAllocator
   readonly proposer: SurfaceProposer<ProposalFinding>
+  /** Verified prior searches that can supply train evidence for proposals. */
+  readonly memory?: SearchImprovementMemoryOptions & { readonly maxAttempts: number }
   /** Proposals the search may make. */
   readonly maxExpansions: number
   /** Children one proposal asks for. */

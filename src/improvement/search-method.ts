@@ -80,6 +80,11 @@ import {
   taggedLedger,
 } from './search-executor'
 import {
+  captureSearchImprovementMemory,
+  readSearchImprovementMemory,
+  type SearchImprovementMemoryOptions,
+} from './search-improvement-memory'
+import {
   type ProfileNode,
   profileNodeOf,
   registeringProfileCodec,
@@ -91,6 +96,8 @@ export interface SearchMethodOptions {
   /** Writes each child surface from the parents the policy chose. It reads the
    * train split only (`ProposeContext.train` and `summary`); `history` is empty. */
   proposer: SurfaceProposer<ProposalFinding>
+  /** Earlier closed searches the proposer may learn from. Optional. */
+  memory?: SearchImprovementMemoryOptions
   /** Proposals the search may make. */
   maxExpansions: number
   /** Which node each proposal extends, and which node the search keeps.
@@ -162,6 +169,7 @@ export function searchMethod(options: SearchMethodOptions): ImproveSearchMethod 
     policy: options.policy ?? aide(),
     allocation: options.allocation ?? asha(),
     proposer,
+    ...(options.memory ? { memory: captureSearchImprovementMemory(options.memory) } : {}),
     maxExpansions: count('maxExpansions', options.maxExpansions, Number.NaN, 0),
     childrenPerProposal: count('childrenPerProposal', options.childrenPerProposal, 1, 1),
     lanes: Object.freeze([...options.lanes]),
@@ -247,11 +255,23 @@ export async function runSearchImprovement<TScenario extends Scenario, TArtifact
   })
   const { evaluationRef } = prepared.identity
   const storage: CampaignStorage = campaignOptions.storage ?? fsCampaignStorage()
+  const splits = searchSplits(claim, splitScenarios)
+  const memorySummary = method.memory
+    ? readSearchImprovementMemory({
+        memory: method.memory,
+        storage,
+        subject: prepared.searchIdentity.subject,
+        judge: prepared.searchIdentity.judge,
+        surface: prepared.surface,
+        selection: splits.selection,
+        test: splits.test,
+      })
+    : ''
   const runDir = resolveRunDir(campaignOptions.runDir, campaignOptions.repo)
   const searchKey = canonicalCandidateDigest({
     evaluationRef,
     process: SEARCH_METHOD_SOURCE,
-    method: searchMethodDescriptor(method),
+    method: searchMethodDescriptor(method, memorySummary),
     ...(finalEvidencePolicy
       ? {
           finalEvidence: {
@@ -271,7 +291,7 @@ export async function runSearchImprovement<TScenario extends Scenario, TArtifact
     method,
     prepared,
     claim,
-    splits: searchSplits(claim, splitScenarios),
+    splits,
     storage,
     searchId,
     searchDir,
@@ -295,6 +315,7 @@ export async function runSearchImprovement<TScenario extends Scenario, TArtifact
     searchId,
     costLedger,
     recorder,
+    memorySummary,
   }
 
   const profiles = new Map<string, AgentProfile | null>()
@@ -588,13 +609,22 @@ async function decideSearchResult<TScenario extends Scenario, TArtifact>(input: 
 }
 
 /** Everything that decides which search a call continues. */
-function searchMethodDescriptor(method: ImproveSearchMethod): unknown {
+function searchMethodDescriptor(method: ImproveSearchMethod, memorySummary: string): unknown {
   return {
     name: method.name,
     policy: method.policy.name,
     allocation: method.allocation.name,
     reps: method.allocation.reps,
     proposer: method.proposer.kind,
+    ...(method.memory
+      ? {
+          memory: {
+            receipts: method.memory.receipts.map(({ receiptDigest }) => receiptDigest),
+            maxAttempts: method.memory.maxAttempts,
+            digest: canonicalCandidateDigest(memorySummary),
+          },
+        }
+      : {}),
     maxExpansions: method.maxExpansions,
     childrenPerProposal: method.childrenPerProposal,
     lanes: method.lanes.map(({ name, kind, capacity, costCap, cellUsd }) => ({
@@ -646,7 +676,9 @@ function searchProposerPort<TScenario extends Scenario, TArtifact>(
         operator: request.operator,
         parents,
         train: searchProposerView(state),
-        summary: renderSearchSummary(state, { split: 'train' }),
+        summary: [renderSearchSummary(state, { split: 'train' }), session.memorySummary]
+          .filter(Boolean)
+          .join('\n\n'),
         history: [],
         findings: prepared.findings,
         populationSize: method.childrenPerProposal,

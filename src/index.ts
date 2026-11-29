@@ -115,6 +115,7 @@ export {
   sharedBoxLane,
   subscriptionLane,
 } from './improvement/improve'
+export type { SearchImprovementMemoryOptions } from './improvement/search-improvement-memory'
 export type {
   ImproveCandidateValidationInput,
   ImproveCandidateValidator,

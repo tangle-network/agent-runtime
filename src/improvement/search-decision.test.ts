@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync } from 'node:fs'
+import { appendFileSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { CostLedger } from '@tangle-network/agent-eval'
@@ -84,6 +84,13 @@ async function runSearch(
   failOnce: readonly string[],
   costCeiling: number,
   finalEvidence?: FinalEvidencePolicy,
+  options?: {
+    proposer?: SurfaceProposer
+    childrenPerProposal?: number
+    memory?: NonNullable<Parameters<typeof searchMethod>[0]['memory']>
+    trainScenarios?: RuleScenario[]
+    testScenarios?: RuleScenario[]
+  },
 ) {
   const failed = new Set<string>()
   const agent = async (
@@ -117,7 +124,9 @@ async function runSearch(
     surface: 'prompt',
     executionRef: canonicalCandidateDigest({ test: 'search-decision' }),
     method: searchMethod({
-      proposer,
+      proposer: options?.proposer ?? proposer,
+      ...(options?.childrenPerProposal ? { childrenPerProposal: options.childrenPerProposal } : {}),
+      ...(options?.memory ? { memory: options.memory } : {}),
       maxExpansions: 1,
       // The hill climb runs the child on every train and selection task, so it can be a finalist.
       policy: incumbent(),
@@ -125,10 +134,10 @@ async function runSearch(
       lanes: [routerLane({ capacity: 8, cellUsd: CALL_USD })],
     }),
     claim,
-    trainScenarios: tasks('train', 1),
+    trainScenarios: options?.trainScenarios ?? tasks('train', 1),
     selectionScenarios: tasks('selection', 6),
     // A continuous paired test needs 20 units to resolve.
-    testScenarios: tasks('test', 20),
+    testScenarios: options?.testScenarios ?? tasks('test', 20),
     judges: [judge],
     agent,
     costCeiling,
@@ -143,6 +152,82 @@ const searchDirOf = (runDir: string) => {
 }
 
 describe('a search whose calls failed with no receipt', () => {
+  it('carries exact earlier training attempts into a fresh campaign without exposing its sealed cases', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'search-improvement-memory-'))
+    const prior = await runSearch(join(directory, 'prior'), [], 1, undefined, {
+      trainScenarios: tasks('prior-train', 2),
+      testScenarios: tasks('prior-sealed-case', 20),
+      childrenPerProposal: 2,
+      proposer: {
+        kind: 'memory-source',
+        async propose({ currentSurface }) {
+          return [
+            {
+              surface: `${currentSurface}\n${RULE}`,
+              label: 'require evidence',
+              rationale: 'Missing citations cause failure.',
+            },
+            {
+              surface: `${currentSurface}\nWrite in bold.`,
+              label: 'bold only',
+              rationale: 'Formatting might improve the score.',
+            },
+          ]
+        },
+      },
+    })
+    expect(prior.searchHistory.complete).toBe(true)
+    const memory = { receipts: [prior.searchHistory] }
+    const summaries: string[] = []
+    const next = await runSearch(join(directory, 'next'), [], 1, undefined, {
+      memory,
+      proposer: {
+        ...proposer,
+        async propose(context) {
+          summaries.push(context.summary ?? '')
+          return proposer.propose(context)
+        },
+      },
+    })
+    expect(next.searchHistory.complete).toBe(true)
+    expect(summaries).toHaveLength(1)
+    const recall = summaries[0]!.split('\n').filter((line) => line.startsWith('{'))
+    const attempts = recall.map((line) => JSON.parse(line))
+    expect(attempts).toHaveLength(2)
+    expect(attempts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          hypothesis: 'Missing citations cause failure.',
+          pairedTrainUnits: 2,
+          pairedTrainDelta: expect.any(Number),
+        }),
+        expect.objectContaining({
+          hypothesis: 'Formatting might improve the score.',
+          pairedTrainUnits: 2,
+          pairedTrainDelta: 0,
+        }),
+      ]),
+    )
+    expect(summaries[0]).not.toContain('prior-sealed-case')
+    expect(summaries[0]).not.toContain('claim:')
+
+    await expect(
+      runSearch(join(directory, 'overlap'), [], 1, undefined, {
+        memory,
+        testScenarios: tasks('prior-train', 20),
+      }),
+    ).rejects.toThrow('Search memory ledger overlaps the current sealed units')
+    await expect(
+      runSearch(join(directory, 'too-recent'), [], 1, undefined, {
+        memory: { ...memory, notAfter: 1 },
+      }),
+    ).rejects.toThrow('Search memory ledger closed after the current campaign began')
+    appendFileSync(new URL(prior.searchHistory.ledger.uri), '\n')
+    await expect(
+      runSearch(join(directory, 'damaged'), [], 1, undefined, { memory }),
+    ).rejects.toThrow('search history ledger byte length mismatch')
+  }, 240_000)
+
   it('resumes an exposed sealed claim and refuses the same evidence in a fresh search directory', async () => {
     const runDir = mkdtempSync(join(tmpdir(), 'search-final-evidence-'))
     const ledger = openFinalEvidenceLedger({ path: join(runDir, 'shared-final-evidence.jsonl') })
