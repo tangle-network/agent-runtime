@@ -1,3 +1,7 @@
+## 10.0.24
+
+Bind external text optimizers to Runtime's candidate validation, evidence redaction, and search-ledger identity through `externalTextOptimizer`.
+
 ## 10.0.23
 
 Code improvement uses `budget.candidateConcurrency` to generate candidates in parallel in isolated worktrees, joins started generators on failure, and keeps proposal order stable.
