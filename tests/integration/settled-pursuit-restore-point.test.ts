@@ -1,0 +1,330 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type {
+  AgentEnvironment,
+  AgentEnvironmentProvider,
+} from '@tangle-network/agent-interface/environment-provider'
+import { expect, it, onTestFinished } from 'vitest'
+import { supervisePursuit } from '../../src/durable/supervise-pursuit'
+import type { DriverAttemptRecord } from '../../src/runtime/supervise/driver-attempt-evidence'
+import { createFileRunContext } from '../../src/runtime/supervise/run-context'
+import type { SpawnEvent } from '../../src/runtime/supervise/types'
+import { testContinuation } from '../helpers/continuation'
+import { nativeSeatProvider } from '../helpers/native-seat-provider'
+import { testAgentProfile } from '../kernel/test-agent-profile'
+
+function ofKind<K extends SpawnEvent['kind']>(
+  events: readonly SpawnEvent[],
+  kind: K,
+): Array<Extract<SpawnEvent, { kind: K }>> {
+  return events.filter((event): event is Extract<SpawnEvent, { kind: K }> => event.kind === kind)
+}
+
+const DELETED = 'Snapshot not found — The requested snapshot was deleted'
+
+/**
+ * A settled pursuit whose root box is gone by the time it is reopened.
+ *
+ * Record: Discovery run real-work-benchmark-20261129b (Runtime 10.0.22 on Tangle Sandbox,
+ * retention preserve). Its root driver's turns failed (spawn journal rows 358 and 365) and the run
+ * settled. The settlement release deleted the root's two newest checkpoints at
+ * 20:37:59-20:38:00Z (rows 367-368). Sandbox answered both deletes 200 and removed both, but
+ * answered the first one's outcome `unknown`, which Runtime journaled as unconfirmed. At 20:45Z,
+ * `disco resume --reopen` found the box, lost its session, and retired the box (row 383). It then
+ * created a new box from that unconfirmed checkpoint, the newest one the journal did not show as
+ * deleted. Sandbox refused the create with HTTP 404 "Snapshot not found — The requested snapshot
+ * was deleted" (row 388), and the run's workspace was lost, the builder's state.json with it.
+ *
+ * The provider is the offline native seat with a workspace per box, the real coordination
+ * listener (each call it serves takes the owner's checkpoint), and Sandbox's checkpoint
+ * semantics: a delete removes the checkpoint even when its answer is `unknown`, and a create from
+ * a removed checkpoint is refused as above.
+ * - keeps: the default settlement keeps the root's restore point, and the reopen restores it.
+ * - release: a pursuit settled to release keeps nothing, and the reopen never creates from the
+ *   checkpoint whose delete was answered `unknown`; it starts in a fresh box.
+ */
+it.each(['keeps', 'release'] as const)(
+  'a reopened pursuit whose root box is gone never restores a deleted checkpoint (%s)',
+  async (mode) => {
+    const directory = await mkdtemp(join(tmpdir(), 'settled-restore-point-'))
+    onTestFinished(() => rm(directory, { recursive: true, force: true }))
+    const runId = 'settled-restore-point'
+    const runDir = join(directory, 'run')
+    // first: the segment whose driver fails and settles. gone: the first box no longer exists.
+    let phase: 'first' | 'gone' = 'first'
+    let clockOffset = 0
+    let port = 0
+    let token = ''
+    const files = new Map<string, Map<string, string>>()
+    const filesOf = (id: string) => {
+      const held = files.get(id) ?? new Map<string, string>()
+      files.set(id, held)
+      return held
+    }
+    let taken = 0
+    const checkpoints = new Map<string, ReadonlyMap<string, string>>()
+    const deleted: string[] = []
+    const creates: Array<{ environmentId: string; checkpointId?: string }> = []
+    const dispatched: Array<{ environmentId: string; state: string | undefined }> = []
+    const attempts: DriverAttemptRecord[] = []
+    let firstBox: string | undefined
+    let firstTurn: Promise<void> | undefined
+
+    const journal = async () =>
+      (await createFileRunContext(runDir).journal.loadTree(runId)) ?? ([] as SpawnEvent[])
+    const rootCheckpoints = async () =>
+      ofKind(await journal(), 'workspace-checkpoint').filter((event) => event.id === runId)
+    // One coordination call, as the builder's tool calls make them.
+    const coordinate = async () => {
+      const response = await fetch(`http://127.0.0.1:${port}/manager`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: `read-${Date.now()}`,
+          method: 'tools/call',
+          params: { name: 'read_journal', arguments: {} },
+        }),
+      })
+      await response.arrayBuffer()
+    }
+    const untilCheckpoints = async (count: number) => {
+      for (let waited = 0; (await rootCheckpoints()).length < count; waited += 20) {
+        if (waited > 10_000) throw new Error(`workspace checkpoint ${count} was never journaled`)
+        await coordinate()
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+    }
+    // The builder saves its state twice, a checkpoint after each; the second supersedes the first.
+    const firstTurnWork = async (environmentId: string) => {
+      filesOf(environmentId).set('state.json', '{"stage":1}')
+      await untilCheckpoints(1)
+      clockOffset += 61_000
+      filesOf(environmentId).set('state.json', '{"stage":2}')
+      await untilCheckpoints(2)
+    }
+
+    // The first segment's turns fail as real-work-benchmark-20261129b's did; the reopen's succeed.
+    const failing = nativeSeatProvider(directory, { recordOutput: true, success: false })
+    const working = nativeSeatProvider(directory, { recordOutput: true })
+    const native = () => (phase === 'first' ? failing : working)
+    const wrap = (environment: AgentEnvironment): AgentEnvironment => ({
+      ...environment,
+      read: async (path) => {
+        const content = filesOf(environment.id).get(path)
+        if (content === undefined) throw new Error(`${path} does not exist`)
+        return content
+      },
+      write: async (path, content) => {
+        filesOf(environment.id).set(path, content)
+      },
+      workspaceBranching: {
+        checkpoint: async (request) => {
+          taken += 1
+          const checkpointId = `checkpoint-${taken}`
+          checkpoints.set(checkpointId, new Map(filesOf(environment.id)))
+          return {
+            status: 'created',
+            idempotencyKey: request.idempotencyKey,
+            requestDigest: request.requestDigest,
+            checkpoint: {
+              checkpointId,
+              provider: environment.provider,
+              source: request.source,
+              idempotencyKey: request.idempotencyKey,
+              requestDigest: request.requestDigest,
+              createdAt: new Date().toISOString(),
+            },
+          }
+        },
+        lookupCheckpoint: async (input) => ({ ...input, status: 'not_found' }),
+        deleteCheckpoint: async (request) => {
+          checkpoints.delete(request.targetId)
+          deleted.push(request.targetId)
+          // Sandbox removes the newest one and answers that it cannot say which.
+          const unattested = mode === 'release' && request.targetId === 'checkpoint-2'
+          return unattested
+            ? { ...request, status: 'unknown', message: 'deletion not attested', retryable: true }
+            : { ...request, status: 'deleted' }
+        },
+        fork: async () => {
+          throw new Error('not used')
+        },
+        lookupFork: async () => {
+          throw new Error('not used')
+        },
+        destroyFork: async () => {
+          throw new Error('not used')
+        },
+      },
+      dispatch: async (turn) => {
+        dispatched.push({
+          environmentId: environment.id,
+          state: filesOf(environment.id).get('state.json'),
+        })
+        return environment.dispatch!(turn)
+      },
+      session: (id, options) => {
+        const session = environment.session!(id, options)
+        if (phase !== 'first') return session
+        const work = () => {
+          firstTurn ??= firstTurnWork(environment.id)
+          return firstTurn
+        }
+        return {
+          ...session,
+          async *events(eventOptions) {
+            await work()
+            yield* session.events!(eventOptions)
+          },
+          result: async () => {
+            await work()
+            return session.result()
+          },
+        }
+      },
+    })
+    const provider: AgentEnvironmentProvider = {
+      ...working,
+      capabilities: async () => ({
+        ...(await native().capabilities()),
+        create: { runtimeAttachments: { mcp: true }, workspaceCheckpoint: true },
+      }),
+      create: async (input) => {
+        token = input.env?.AGENT_RUNTIME_COORDINATION_TOKEN ?? token
+        const checkpointId = input.workspace?.checkpoint?.checkpointId
+        creates.push({
+          environmentId: '',
+          ...(checkpointId === undefined ? {} : { checkpointId }),
+        })
+        const restored = checkpointId === undefined ? undefined : checkpoints.get(checkpointId)
+        if (checkpointId !== undefined && restored === undefined)
+          throw Object.assign(new Error(DELETED), { name: 'NotFoundError', status: 404 })
+        const environment = await native().create(input)
+        creates[creates.length - 1] = {
+          environmentId: environment.id,
+          ...(checkpointId === undefined ? {} : { checkpointId }),
+        }
+        if (restored !== undefined) files.set(environment.id, new Map(restored))
+        return wrap(environment)
+      },
+      get: async (id, options) => {
+        if (phase === 'gone' && id === firstBox) return null
+        const environment = await native().get!(id, options)
+        return environment && wrap(environment)
+      },
+    }
+    const backend = { backend: 'provider' as const, provider }
+    const profile = testAgentProfile('root', {
+      harness: 'opencode',
+      model: { provider: 'fixture', default: 'fixture/native' },
+    })
+    const options = {
+      pursuitId: runId,
+      runId,
+      runDir,
+      backend,
+      driverBackend: backend,
+      budget: { maxTokens: 1000, maxIterations: 20 },
+      driverRetry: { enabled: false },
+      continuation: testContinuation(),
+      maxDepth: 0,
+      now: () => Date.now() + clockOffset,
+      ...(mode === 'release' ? { retainedAtSettlement: 'release' as const } : {}),
+      coordination: {
+        authentication: {
+          signingKeys: {
+            activeKeyId: 'integration',
+            keys: { integration: 'integration-secret-'.repeat(4) },
+          },
+        },
+        publicUrl: (address: { port: number }) => {
+          port = address.port
+          return `http://127.0.0.1:${address.port}/manager`
+        },
+      },
+      finalizer: () => 'done',
+      // The reopened builder's work passes in a new box: with its saved state where it was kept.
+      deliverable: {
+        check: async (value: unknown) => {
+          const last = dispatched.at(-1)
+          return (
+            value === 'done' &&
+            phase === 'gone' &&
+            last !== undefined &&
+            last.environmentId !== firstBox &&
+            last.state === (mode === 'keeps' ? '{"stage":2}' : undefined)
+          )
+        },
+      },
+      onDriverAttempt: (record: DriverAttemptRecord) => {
+        attempts.push(record)
+      },
+    }
+    const task = 'Continue the builder from its saved state.'
+
+    const first = await supervisePursuit(profile, task, options)
+    expect(first.result.kind, JSON.stringify(first.result)).toBe('no-winner')
+    expect(attempts.some((record) => record.error?.includes('native fixture work failed'))).toBe(
+      true,
+    )
+    firstBox = creates[0]?.environmentId
+    expect(firstBox).toBeTruthy()
+    expect((await rootCheckpoints()).map((event) => event.checkpoint.checkpointId)).toEqual([
+      'checkpoint-1',
+      'checkpoint-2',
+    ])
+    const settled = await journal()
+    const boxReceipts = ofKind(settled, 'environment-teardown').filter(
+      (event) => event.environmentId === firstBox,
+    )
+    if (mode === 'keeps') {
+      // Settlement deleted the superseded checkpoint and kept the restore point and its box.
+      expect(deleted, 'the restore point was deleted at settlement').toEqual(['checkpoint-1'])
+      expect(boxReceipts).toMatchObject([
+        { destroyed: false, detail: 'kept for reopen: restore point checkpoint-2' },
+      ])
+      expect(boxReceipts[0]?.retired).toBeUndefined()
+      expect(ofKind(settled, 'teardown-unconfirmed')).toEqual([])
+    } else {
+      // Both were deleted; the newest one's answer could not say so, which keeps the box.
+      expect(deleted).toEqual(['checkpoint-1', 'checkpoint-2'])
+      expect(
+        ofKind(settled, 'workspace-checkpoint-cleanup').map((event) => [
+          event.checkpointId,
+          event.confirmed,
+        ]),
+      ).toEqual([
+        ['checkpoint-1', true],
+        ['checkpoint-2', false],
+      ])
+    }
+
+    phase = 'gone'
+    const createsBefore = creates.length
+    const attemptsBefore = attempts.length
+    const reopened = await supervisePursuit(profile, task, {
+      ...options,
+      reopen: { operator: 'integration', reason: 'continue the builder', operationId: 'reopen-1' },
+    })
+    const refused = attempts
+      .slice(attemptsBefore)
+      .flatMap((record) => (record.error?.includes(DELETED) ? [record.error] : []))
+    expect(refused, 'the reopen created from a deleted checkpoint').toEqual([])
+    expect(reopened.result.kind, JSON.stringify(reopened.result)).toBe('winner')
+    // One new box: from the kept checkpoint, or, with nothing kept, from no checkpoint at all.
+    const reopenedCreates = creates.slice(createsBefore)
+    expect(reopenedCreates).toEqual([
+      {
+        environmentId: expect.any(String),
+        ...(mode === 'keeps' ? { checkpointId: 'checkpoint-2' } : {}),
+      },
+    ])
+    expect(dispatched.at(-1)).toEqual({
+      environmentId: reopenedCreates[0]?.environmentId,
+      state: mode === 'keeps' ? '{"stage":2}' : undefined,
+    })
+  },
+  240_000,
+)
