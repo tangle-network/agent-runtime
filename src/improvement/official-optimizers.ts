@@ -132,7 +132,10 @@ export function officialSkillOpt<
   )
 }
 
-export type ExternalTextOptimizerContext<TScenario extends { id: string; kind: string }, TArtifact> = Pick<
+export type ExternalTextOptimizerContext<
+  TScenario extends { id: string; kind: string },
+  TArtifact,
+> = Pick<
   GepaOptimizationMethodConfig<TScenario, TArtifact>,
   | 'objective'
   | 'evaluationId'
@@ -142,9 +145,14 @@ export type ExternalTextOptimizerContext<TScenario extends { id: string; kind: s
   | 'searchLedger'
 >
 
-type RuntimeOptimizerBindingOptions<TScenario extends { id: string; kind: string }, TArtifact> =
-  OfficialOptimizerContextOptions &
-  Pick<ExternalTextOptimizerContext<TScenario, TArtifact>, 'objective' | 'describeScenario' | 'describeArtifact'>
+type RuntimeOptimizerBindingOptions<
+  TScenario extends { id: string; kind: string },
+  TArtifact,
+> = OfficialOptimizerContextOptions &
+  Pick<
+    ExternalTextOptimizerContext<TScenario, TArtifact>,
+    'objective' | 'describeScenario' | 'describeArtifact'
+  >
 
 export interface ExternalTextOptimizerOptions<
   TScenario extends { id: string; kind: string },
@@ -166,10 +174,17 @@ export interface ExternalTextOptimizerOptions<
 export function externalTextOptimizer<
   TScenario extends { id: string; kind: string },
   TArtifact = unknown,
->(options: ExternalTextOptimizerOptions<TScenario, TArtifact>): ImproveMethodFactory<TScenario, TArtifact> {
+>(
+  options: ExternalTextOptimizerOptions<TScenario, TArtifact>,
+): ImproveMethodFactory<TScenario, TArtifact> {
   const { name, create, ...binding } = options
-  if (!/^[a-z][a-z0-9-]*$/.test(name)) throw new ConfigError('External optimizer needs a stable lowercase name')
-  const snapshot = { ...binding, optimizer: { ...binding.optimizer }, settings: structuredClone(binding.settings) }
+  if (!/^[a-z][a-z0-9-]*$/.test(name))
+    throw new ConfigError('External optimizer needs a stable lowercase name')
+  const snapshot = {
+    ...binding,
+    optimizer: { ...binding.optimizer },
+    settings: structuredClone(binding.settings),
+  }
   canonicalCandidateDigest(snapshot.settings)
   return officialOptimizer<TScenario, TArtifact, typeof snapshot>(name, snapshot, create)
 }
@@ -191,7 +206,12 @@ function officialOptimizer<
   ) => OptimizationMethod<TScenario, TArtifact>,
   builtin?: 'gepa' | 'skillopt',
 ): ImproveMethodFactory<TScenario, TArtifact> {
-  const label = builtin === 'gepa' ? 'officialGepa' : builtin === 'skillopt' ? 'officialSkillOpt' : `externalTextOptimizer(${optimizer})`
+  const label =
+    builtin === 'gepa'
+      ? 'officialGepa'
+      : builtin === 'skillopt'
+        ? 'officialSkillOpt'
+        : `externalTextOptimizer(${optimizer})`
   const {
     background,
     includeFindings = true,
