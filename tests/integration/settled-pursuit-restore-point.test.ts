@@ -75,6 +75,45 @@ it.each(['keeps', 'release'] as const)(
       (await createFileRunContext(runDir).journal.loadTree(runId)) ?? ([] as SpawnEvent[])
     const rootCheckpoints = async () =>
       ofKind(await journal(), 'workspace-checkpoint').filter((event) => event.id === runId)
+    // What a failure message shows: each box, checkpoint, delete, teardown and driver attempt.
+    const field = (value: unknown, ...path: string[]): unknown =>
+      path.reduce<unknown>(
+        (at, key) =>
+          at !== null && typeof at === 'object' ? (at as Record<string, unknown>)[key] : undefined,
+        value,
+      )
+    const told = [
+      'execution-admitted',
+      'environment-teardown',
+      'workspace-checkpoint',
+      'workspace-checkpoint-cleanup',
+      'driver-attempt',
+      'reopened',
+      'root-reentered',
+    ]
+    const story = async () =>
+      JSON.stringify({
+        creates,
+        events: (await journal())
+          .filter((event) => told.includes(event.kind))
+          .map((event) =>
+            [
+              event.kind,
+              field(event, 'admission', 'phase'),
+              field(event, 'environmentId') ??
+                field(event, 'admission', 'environmentId') ??
+                field(event, 'admission', 'controlRef', 'environmentId'),
+              field(event, 'checkpoint', 'checkpointId') ?? field(event, 'checkpointId'),
+              field(event, 'destroyed') ?? field(event, 'confirmed'),
+              String(
+                field(event, 'detail') ??
+                  field(event, 'refused') ??
+                  field(event, 'record', 'error') ??
+                  '',
+              ).slice(0, 160),
+            ].filter((part) => part !== undefined && part !== ''),
+          ),
+      })
     // One coordination call, as the builder's tool calls make them.
     const coordinate = async () => {
       const response = await fetch(`http://127.0.0.1:${port}/manager`, {
@@ -269,6 +308,8 @@ it.each(['keeps', 'release'] as const)(
     expect(attempts.some((record) => record.error?.includes('native fixture work failed'))).toBe(
       true,
     )
+    // The first segment ran in one box, and its driver failure settled it there.
+    expect(creates, await story()).toHaveLength(1)
     firstBox = creates[0]?.environmentId
     expect(firstBox).toBeTruthy()
     expect((await rootCheckpoints()).map((event) => event.checkpoint.checkpointId)).toEqual([
@@ -281,7 +322,9 @@ it.each(['keeps', 'release'] as const)(
     )
     if (mode === 'keeps') {
       // Settlement deleted the superseded checkpoint and kept the restore point and its box.
-      expect(deleted, 'the restore point was deleted at settlement').toEqual(['checkpoint-1'])
+      expect(deleted, `the restore point was deleted at settlement: ${await story()}`).toEqual([
+        'checkpoint-1',
+      ])
       expect(boxReceipts).toMatchObject([
         { destroyed: false, detail: 'kept for reopen: restore point checkpoint-2' },
       ])
@@ -311,8 +354,8 @@ it.each(['keeps', 'release'] as const)(
     const refused = attempts
       .slice(attemptsBefore)
       .flatMap((record) => (record.error?.includes(DELETED) ? [record.error] : []))
-    expect(refused, 'the reopen created from a deleted checkpoint').toEqual([])
-    expect(reopened.result.kind, JSON.stringify(reopened.result)).toBe('winner')
+    expect(refused, `the reopen created from a deleted checkpoint: ${await story()}`).toEqual([])
+    expect(reopened.result.kind, await story()).toBe('winner')
     // One new box: from the kept checkpoint, or, with nothing kept, from no checkpoint at all.
     const reopenedCreates = creates.slice(createsBefore)
     expect(reopenedCreates).toEqual([
