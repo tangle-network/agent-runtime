@@ -6,8 +6,8 @@
  * Each proposal is one model call under Runtime's optimizer method
  * (`optimizerMethod`). The model reads the parents the policy chose, their
  * train results, the caller's train-only evidence beside them, and the train
- * summary of the search, and returns one complete replacement surface with a
- * label and a hypothesis. It never sees selection or test data: the search
+ * summary of the search, and returns up to the requested number of complete
+ * replacement surfaces with labels and hypotheses. The search
  * hands a proposer the train split only, and `evidence` must keep to it.
  *
  * The call is a paid call on the proposal's cost ledger, priced at `pricing`,
@@ -145,6 +145,7 @@ export function reflectiveProfileProposer(
         trainCells: parent.nodeId && ctx.train ? [...ctx.train.scoredCells(parent.nodeId)] : [],
       }))
       const shape = surfaceShape(ctx.currentSurface)
+      const limit = ctx.populationSize ?? 1
       const sections: string[] = []
       for (const [index, parent] of parents.entries()) {
         const evidence = await evidenceOf(parent)
@@ -162,7 +163,7 @@ export function reflectiveProfileProposer(
         '',
         options.frame.trim(),
         '',
-        outputContract(shape, maxSurfaceChars),
+        outputContract(shape, maxSurfaceChars, limit),
       ].join('\n')
       const user = [
         OPERATOR[ctx.operator ?? 'improve'],
@@ -216,8 +217,7 @@ export function reflectiveProfileProposer(
               },
       })
       if (!paid.succeeded) throw paid.error
-      const proposal = parseProposal(paid.value.content, shape, maxSurfaceChars)
-      return proposal === null ? [] : [proposal]
+      return parseProposals(paid.value.content, shape, maxSurfaceChars, limit)
     },
   }
 }
@@ -243,26 +243,33 @@ function renderSurface(surface: MutableSurface): string {
     .join('\n')
 }
 
-function outputContract(shape: SurfaceShape, maxChars: number): string {
+function outputContract(shape: SurfaceShape, maxChars: number, limit: number): string {
   const surface =
     shape.kind === 'text'
       ? '"surface": "<the complete new text>"'
       : `"surface": { ${shape.names.map((name) => `"${name}": "<its complete new text>"`).join(', ')} }`
+  const candidate = `{"label": "<at most 8 words naming the change>", "hypothesis": "<the dominant failure mode, the mechanism, and the predicted effect on the score>", ${surface}}`
   return [
-    'OUTPUT. Reply with one JSON object and nothing else:',
-    `{"label": "<at most 8 words naming the change>", "hypothesis": "<the dominant failure mode, the mechanism, and the predicted effect on the score>", ${surface}}`,
+    ...(limit === 1
+      ? ['OUTPUT. Reply with one JSON object and nothing else:', candidate]
+      : [
+          `OUTPUT. Reply with one JSON object containing up to ${limit} distinct candidates and nothing else:`,
+          `{"candidates": [${candidate}]}`,
+          'Try different mechanisms that can be evaluated independently. Each candidate replaces the parent on its own.',
+        ]),
     shape.kind === 'text'
       ? `The surface must stand alone, at most ${maxChars} characters: the agent sees nothing else from you.`
       : `Return every component, each complete, at most ${maxChars} characters in all: the agent sees nothing else from you.`,
   ].join('\n')
 }
 
-/** The proposal in a reply: the whole reply as JSON, else its outermost {...} span. */
-function parseProposal(
+/** The whole JSON reply, else its outermost object (for example in a code fence). */
+function parseProposals(
   content: string,
   shape: SurfaceShape,
   maxChars: number,
-): { surface: MutableSurface; label: string; rationale: string } | null {
+  limit: number,
+): { surface: MutableSurface; label: string; rationale: string }[] {
   const start = content.indexOf('{')
   const end = content.lastIndexOf('}')
   for (const text of [content, start >= 0 && end > start ? content.slice(start, end + 1) : '']) {
@@ -273,16 +280,29 @@ function parseProposal(
       continue
     }
     if (typeof value !== 'object' || value === null) continue
-    const { label, hypothesis, surface } = value as Record<string, unknown>
-    const parsed = surfaceOf(surface, shape, maxChars)
-    if (parsed === null) continue
-    return {
-      surface: parsed,
-      label: String(label ?? '').slice(0, 80),
-      rationale: String(hypothesis ?? '').slice(0, 4000),
+    const record = value as Record<string, unknown>
+    const candidates =
+      limit > 1 && Array.isArray(record.candidates) ? record.candidates : [record]
+    const proposals = []
+    const seen = new Set<string>()
+    for (const candidate of candidates) {
+      if (typeof candidate !== 'object' || candidate === null) continue
+      const { label, hypothesis, surface } = candidate as Record<string, unknown>
+      const parsed = surfaceOf(surface, shape, maxChars)
+      if (parsed === null) continue
+      const key = JSON.stringify(parsed)
+      if (seen.has(key)) continue
+      seen.add(key)
+      proposals.push({
+        surface: parsed,
+        label: String(label ?? '').slice(0, 80),
+        rationale: String(hypothesis ?? '').slice(0, 4000),
+      })
+      if (proposals.length >= limit) break
     }
+    return proposals
   }
-  return null
+  return []
 }
 
 function surfaceOf(value: unknown, shape: SurfaceShape, maxChars: number): MutableSurface | null {
