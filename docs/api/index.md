@@ -8272,6 +8272,9 @@ Build a complete method backed by Microsoft's official SkillOpt trainer.
 > **externalTextOptimizer**\<`TScenario`, `TArtifact`\>(`options`): [`ImproveMethodFactory`](#improvemethodfactory)\<`TScenario`, `TArtifact`\>
 
 Bind an external text optimizer to Runtime's standard evidence and candidate controls.
+Use structured artifacts with `describeArtifact` for protected evidence. Some supported
+Eval versions use raw strings as optimizer evidence before consulting that hook, so this
+binding refuses string artifacts unless the caller explicitly uses `redact: false`.
 
 #### Type Parameters
 
