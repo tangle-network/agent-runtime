@@ -305,8 +305,10 @@ const unpack = (archive, directory) => {
   mkdirSync(directory, { recursive: true })
   execFileSync('tar', ['-xzf', archive, '-C', directory])
   const root = join(directory, 'package')
+  // Nothing is installed beside an archive; a dependency whose heritage an interface reads is fetched once for both.
   execFileSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'check-api-surface.mjs'), '--write', '.'],
-    { env: { ...process.env, API_SURFACE_ROOT: root }, stdio: ['ignore', 'ignore', 'inherit'] })
+    { env: { ...process.env, API_SURFACE_ROOT: root, API_SURFACE_DEPENDENCIES: join(dirname(directory), 'dependencies') },
+      stdio: ['ignore', 'ignore', 'inherit'] })
   // Packages whose types a consumer compiles against through these declarations.
   const imports = new Set(declarations(root).flatMap((file) =>
     [...readFileSync(file, 'utf8').matchAll(/(?:from|import\()\s*['"]([^'"./][^'"]*)['"]/g)]
