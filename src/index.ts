@@ -115,7 +115,6 @@ export {
   sharedBoxLane,
   subscriptionLane,
 } from './improvement/improve'
-export type { SearchImprovementMemoryOptions } from './improvement/search-improvement-memory'
 export type {
   ImproveCandidateValidationInput,
   ImproveCandidateValidator,
@@ -180,6 +179,7 @@ export type {
   SearchTraceOptions,
   SharedBoxSearchLane,
 } from './improvement/search-executor'
+export type { SearchImprovementMemoryOptions } from './improvement/search-improvement-memory'
 export type { SearchMethodOptions } from './improvement/search-method'
 export type {
   CheckpointServingPort,
