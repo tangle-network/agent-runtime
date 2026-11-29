@@ -1,3 +1,7 @@
+## 10.0.22
+
+`report_blocked` on a name that is not one of the caller's coordination tools now says the coordinator cannot run it for the caller. If the name is a tool of the caller's own harness (`bash`, `read`, `edit` and the like), the reply tells the caller to run it again itself and to keep the exact command and its output in its pages or its turn's text. Before, the reply said no tool by that name was served to the caller, which told a worker that had just run its own `bash` that the tool did not exist.
+
 ## 10.0.21
 
 A turn the caller aborts now reads its harness session before its environment is destroyed. The failure path used to pass the turn's own signal to the session read. The abort had already fired that signal, so the environment's `exec` refused the listing at once and the evidence row recorded `enumeration-failed`, even while the box still answered. The read now runs under its own bound when the source signal is already aborted, as the native capture path already does.
@@ -9,6 +13,8 @@ A turn whose fresh environment was created and then deleted before Runtime admit
 ## 10.0.19
 
 A reopened or restarted run whose last turn was admitted for a kept environment, but never reached it, no longer replays that turn into a new environment once the kept one is lost or retired. Runtime closes the turn and starts a new one in a fresh environment restored from the newest checkpoint. Before, each attempt was refused with "retained run intent conflicts with replay material", and the run settled with no model work.
+
+When `supervisePursuit` cannot journal or record a Runtime failure, its error now names both failures. The observer-completeness, failure-record and settle-record errors carry the Runtime failure's message and the refusal's, each with its cause chain, bounded and redacted; the `cause` is unchanged. Before, the message was only `supervisePursuit: Runtime failed and durable observer completeness could not be proven`, and a process log, which keeps only the message, lost both.
 
 ## 10.0.18
 
