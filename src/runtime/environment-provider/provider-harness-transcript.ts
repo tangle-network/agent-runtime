@@ -24,10 +24,17 @@ async function readEnvironmentHarnessTranscript(
   environment: AgentEnvironment,
   sourceSignal?: AbortSignal,
 ): Promise<HarnessTranscriptCapture> {
+  // A turn's abort fires its signal before the turn's failure reads the session, and a box's
+  // `exec` refuses an aborted signal at once: record-first-autocorrelation-inequality-20261127a's
+  // keeper abort recorded `enumeration-failed` while its box still answered, and the box was
+  // destroyed 7 s later. As on the native path, a stopped source reads under its own bound.
+  const signal = sourceSignal?.aborted
+    ? AbortSignal.timeout(HARNESS_TRANSCRIPT_SETTLE_TIMEOUT_MS)
+    : sourceSignal
   const fallback = await captureHarnessTranscript(
     environment as Parameters<typeof captureHarnessTranscript>[0],
     scope.profile.harness,
-    sourceSignal,
+    signal,
   )
   const controlRef = scope.state.workspaceControlRef
   if (fallback.status !== 'captured' || !scope.node || controlRef?.environmentId !== environment.id)
