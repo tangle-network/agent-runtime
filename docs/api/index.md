@@ -1363,6 +1363,18 @@ Recorded as the ledger's process name and the result's method.
 
 > `readonly` **proposer**: `SurfaceProposer`\<`ProposalFinding`\>
 
+##### memory?
+
+> `readonly` `optional` **memory?**: [`SearchImprovementMemoryOptions`](#searchimprovementmemoryoptions) & `object`
+
+Verified prior searches that can supply train evidence for proposals.
+
+###### Type Declaration
+
+###### maxAttempts
+
+> `readonly` **maxAttempts**: `number`
+
 ##### maxExpansions
 
 > `readonly` **maxExpansions**: `number`
@@ -2340,6 +2352,8 @@ Whether this generator can produce a candidate from an empty findings set
 
 > **generate**(`args`): `Promise`\<\{ `applied`: `boolean`; `summary`: `string`; `label?`: `string`; `rationale?`: `string`; \}\>
 
+Parallel calls receive distinct worktrees and share the campaign cost account.
+
 ###### Parameters
 
 ###### args
@@ -3212,6 +3226,36 @@ The attempt's trace. Parent your own spans on `spanId`. Null when tracing is off
 
 ***
 
+### SearchImprovementMemoryOptions
+
+Earlier searches this proposer may learn from, ordered from oldest to newest.
+
+#### Properties
+
+##### receipts
+
+> `readonly` **receipts**: readonly `SearchHistoryReceipt`[]
+
+##### maxAttempts?
+
+> `readonly` `optional` **maxAttempts?**: `number`
+
+Maximum number of earlier attempts in the proposal prompt. Default 8.
+
+##### notAfter?
+
+> `readonly` `optional` **notAfter?**: `number`
+
+Only accept searches closed by this campaign's start, as epoch milliseconds.
+
+##### storage?
+
+> `readonly` `optional` **storage?**: `Pick`\<`CampaignStorage`, `"read"`\>
+
+Storage holding earlier ledgers and blobs. Defaults to the current campaign's storage.
+
+***
+
 ### SearchMethodOptions
 
 #### Properties
@@ -3222,6 +3266,12 @@ The attempt's trace. Parent your own spans on `spanId`. Null when tracing is off
 
 Writes each child surface from the parents the policy chose. It reads the
 train split only (`ProposeContext.train` and `summary`); `history` is empty.
+
+##### memory?
+
+> `optional` **memory?**: [`SearchImprovementMemoryOptions`](#searchimprovementmemoryoptions)
+
+Earlier closed searches the proposer may learn from. Optional.
 
 ##### maxExpansions
 
@@ -6640,7 +6690,8 @@ Runtime-owned code search in isolated git worktrees.
 
 > `optional` **budget?**: `Omit`\<`SelfImproveBudget`, `"selectionFraction"`\>
 
-Local code-search budget. Method-only selection controls do not apply.
+Local code-search budget. `candidateConcurrency` also bounds parallel
+worktree generation. Method-only selection controls do not apply.
 
 ##### findings?
 

@@ -1,3 +1,11 @@
+## 10.0.23
+
+Code improvement uses `budget.candidateConcurrency` to generate candidates in parallel in isolated worktrees, joins started generators on failure, and keeps proposal order stable.
+
+Reflective profile search can produce several distinct candidate surfaces per priced proposal when `childrenPerProposal` requests it.
+
+Native profile searches can reuse verified proposal and training records from earlier searches without exposing their final evaluations.
+
 ## 10.0.22
 
 `report_blocked` on a name that is not one of the caller's coordination tools now says the coordinator cannot run it for the caller. If the name is a tool of the caller's own harness (`bash`, `read`, `edit` and the like), the reply tells the caller to run it again itself and to keep the exact command and its output in its pages or its turn's text. Before, the reply said no tool by that name was served to the caller, which told a worker that had just run its own `bash` that the tool did not exist.
