@@ -161,12 +161,13 @@ async function releaseOwnerEnvironment(
         captures.signal,
       )
       checkpointFailures.push(...failed)
-      if (
-        newest !== undefined &&
-        failed.length === 0 &&
-        !pendingSources.has(sourceEnvironmentId) &&
-        state.held?.has(sourceEnvironmentId) !== true
-      )
+      // An already destroyed box is not standing, so nothing is kept for it.
+      const standing =
+        !released.has(sourceEnvironmentId) &&
+        (failed.length > 0 ||
+          pendingSources.has(sourceEnvironmentId) ||
+          state.held?.has(sourceEnvironmentId) === true)
+      if (newest !== undefined && !standing)
         checkpointFailures.push(
           ...(await cleanCheckpoints(state, branching, [newest], captures.signal)),
         )
