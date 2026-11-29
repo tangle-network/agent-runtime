@@ -224,6 +224,9 @@ function pendingCancellationRun(profile: SupervisorProfile, task: unknown, opts:
         : { teardownConfirmMs: options.teardownConfirmMs }),
       ...(context.resume === true || options.resume === true ? { resume: true } : {}),
       retainedAtSettlement: options.retainedAtSettlement ?? 'release',
+      ...(options.retainRestorePoint === undefined
+        ? {}
+        : { retainRestorePoint: options.retainRestorePoint }),
       hooks: options.hooks,
       now,
       signal:
@@ -498,6 +501,9 @@ function rootRunOptions(
       : {}),
     ...(options.retainedAtSettlement !== undefined
       ? { retainedAtSettlement: options.retainedAtSettlement }
+      : {}),
+    ...(options.retainRestorePoint !== undefined
+      ? { retainRestorePoint: options.retainRestorePoint }
       : {}),
     ...(options.workerSlots !== undefined ? { workerSlots: options.workerSlots } : {}),
     ...(options.reservationPolicy ? { reservationPolicy: options.reservationPolicy } : {}),

@@ -46,6 +46,7 @@ export function admitSupervisorRun<Task>(
     teardownConfirmMs,
     resume,
     retainedAtSettlement: requestedRetainedAtSettlement,
+    retainRestorePoint,
     now: suppliedNow,
     signal,
     hooks,
@@ -74,6 +75,7 @@ export function admitSupervisorRun<Task>(
         ...(requestedRetainedAtSettlement === undefined
           ? {}
           : { retainedAtSettlement: requestedRetainedAtSettlement }),
+        ...(retainRestorePoint === undefined ? {} : { retainRestorePoint }),
         ...(interactiveBindingDir === undefined ? {} : { interactiveBindingDir }),
       },
     },
@@ -95,11 +97,15 @@ export function admitSupervisorRun<Task>(
   if (
     requestedRetainedAtSettlement !== undefined &&
     requestedRetainedAtSettlement !== 'release' &&
-    requestedRetainedAtSettlement !== 'keep' &&
-    requestedRetainedAtSettlement !== 'reopen'
+    requestedRetainedAtSettlement !== 'keep'
   ) {
     throw new ValidationError(
-      `supervisor: retainedAtSettlement must be 'release', 'keep' or 'reopen', got ${JSON.stringify(requestedRetainedAtSettlement)}`,
+      `supervisor: retainedAtSettlement must be 'release' or 'keep', got ${JSON.stringify(requestedRetainedAtSettlement)}`,
+    )
+  }
+  if (retainRestorePoint !== undefined && typeof retainRestorePoint !== 'boolean') {
+    throw new ValidationError(
+      `supervisor: retainRestorePoint must be a boolean, got ${JSON.stringify(retainRestorePoint)}`,
     )
   }
   const controller = new AbortController()

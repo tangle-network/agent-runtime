@@ -302,20 +302,20 @@ export interface TreeView {
  *   `Settled` and the first `agent.child` payload; the journal states it as the `reconciled`
  *   record and replay never yields it. For an executor without `releaseRetained` it means only
  *   that nothing could be released.
- * - `'released'`: root settlement under `retainedAtSettlement: 'release'` or `'reopen'`
- *   destroyed the environment (executor-confirmed) before any process recovered the execution;
- *   this is the node's terminal record, written by the release sweep in the settling process or by
+ * - `'released'`: root settlement under `retainedAtSettlement: 'release'` destroyed the
+ *   environment (executor-confirmed) before any process recovered the execution; this is the
+ *   node's terminal record, written by the release sweep in the settling process or by
  *   `healReleasedSlots` on the next resume when that process died between the last
  *   `destroyed: true` receipt and the record (same builder, `seq` and `at`, from the
  *   `reconciled` record). The pool's own admission fault, if the reconcile raised one, is not
  *   on this record.
- * - `'release-unconfirmed'`: root settlement under `retainedAtSettlement: 'release'` or
- *   `'reopen'` ended with the execution unrecovered and its environment NOT confirmed destroyed:
- *   the provider refused the delete, the executor could not confirm it, or the admission never
- *   named an environment (a create that timed out). The settlement is final, so no process will
- *   recover the execution and the slot closes anyway, with the same builder, `seq` and `at` as
- *   `'released'`. What the node may still hold stays named by its `teardown-unconfirmed` record
- *   and in `teardownUnconfirmed`, for a sweeper.
+ * - `'release-unconfirmed'`: root settlement under `retainedAtSettlement: 'release'` ended with
+ *   the execution unrecovered and its environment NOT confirmed destroyed: the provider refused
+ *   the delete, the executor could not confirm it, or the admission never named an environment
+ *   (a create that timed out). The settlement is final, so no process will recover the execution
+ *   and the slot closes anyway, with the same builder, `seq` and `at` as `'released'`. What the
+ *   node may still hold stays named by its `teardown-unconfirmed` record and in
+ *   `teardownUnconfirmed`, for a sweeper.
  *
  * Absent = an ordinary child. The live `Settled` a driver branched on carried `'pending'` where
  * replay yields `'released'` or `'release-unconfirmed'` for the same seq, so a resume-aware driver
