@@ -28,7 +28,7 @@ export interface RunJoin {
   readonly opts: SupervisorOpts
   readonly now: () => number
   readonly persistence: ReturnType<typeof guardRunPersistence>
-  readonly retainedAtSettlement: 'release' | 'keep' | 'reopen'
+  readonly retainedAtSettlement: 'release' | 'keep'
   readonly resumeFrom: ScopeResumeState | undefined
   /** Settled children whose executor teardown was never acknowledged, surfaced on every result arm
    *  so the leak is loud without voiding the run. A throwing barrier leaves what it had read. */
@@ -56,9 +56,9 @@ export async function joinRunChildren(
   // execution. When the run will not be resumed nothing would: four settled `no-winner` runs held 18
   // of a 60-slot fleet for 19 to 37 hours. The caller knows whether a later process
   // resumes, so the policy decides; the unconfirmed set is re-read so released nodes drop out.
-  const releasing = !persistence.failed && join.retainedAtSettlement !== 'keep'
+  const releasing = !persistence.failed && join.retainedAtSettlement === 'release'
   // A reopen continues the root's owner from its last workspace, so that much stays (#1999).
-  if (releasing && join.retainedAtSettlement === 'reopen') keepScopeRetainedOwnerRestorePoint(scope)
+  if (releasing && join.opts.retainRestorePoint === true) keepScopeRetainedOwnerRestorePoint(scope)
   // Every level of the tree releases at once under one clock, started by the tree's first destroy
   // request: each owner's destroys get one destroy wait from when it asks, after its captures, and
   // retries end with the clock's window. Releasing the tree one level after another, each level

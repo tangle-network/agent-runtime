@@ -40,7 +40,7 @@ const DELETED = 'Snapshot not found — The requested snapshot was deleted'
  * listener (each call it serves takes the owner's checkpoint), and Sandbox's checkpoint
  * semantics: a delete removes the checkpoint even when its answer is `unknown`, and a create from
  * a removed checkpoint is refused as above.
- * - keeps: settlement under `retainedAtSettlement: 'reopen'` keeps the root's restore point and
+ * - keeps: settlement with `retainRestorePoint` keeps the root's restore point and
  *   box; the box is gone by the reopen, which restores the checkpoint in a new box.
  * - survives: the same settlement, and the box is still running at the reopen, which continues in
  *   it.
@@ -274,7 +274,7 @@ it.each(['keeps', 'survives', 'release'] as const)(
       continuation: testContinuation(),
       maxDepth: 0,
       now: () => Date.now() + clockOffset,
-      ...(mode === 'release' ? {} : { retainedAtSettlement: 'reopen' as const }),
+      ...(mode === 'release' ? {} : { retainRestorePoint: true }),
       coordination: {
         authentication: {
           signingKeys: {

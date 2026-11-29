@@ -50,7 +50,7 @@ export interface OwnerState {
   releaseClock?: ReleaseClock
   /** When this owner first asked its provider to delete under `releaseClock` (epoch ms). */
   releaseDestroysAt?: number
-  /** Settlement under `retainedAtSettlement: 'reopen'`: every release of this owner keeps its
+  /** A releasing settlement with `retainRestorePoint`: every release of this owner keeps its
    *  restore point and the environment it was taken from. */
   keepRestorePoint?: true
   taskRef?: string

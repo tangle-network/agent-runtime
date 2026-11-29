@@ -37,6 +37,7 @@ const superviseOptionKeys = [
   'childSettleGraceMs',
   'teardownConfirmMs',
   'retainedAtSettlement',
+  'retainRestorePoint',
   'compaction',
   'continuityByProfile',
   'coordination',
