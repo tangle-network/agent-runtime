@@ -25,7 +25,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const TARGET = join(ROOT, 'src', 'pricing', 'router-prices.generated.ts')
 
 // The repository's own formatter, so the copy passes `biome check` exactly as written.
-const formatted = (text) => execFileSync(join(ROOT, 'node_modules', '.bin', 'biome'), ['format', `--stdin-file-path=${TARGET}`], { cwd: ROOT, input: text, encoding: 'utf8' })
+export const formatted = (text) => execFileSync(join(ROOT, 'node_modules', '.bin', 'biome'), ['format', `--stdin-file-path=${TARGET}`], { cwd: ROOT, input: text, encoding: 'utf8' })
 
 const rate = (value) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null)
 
