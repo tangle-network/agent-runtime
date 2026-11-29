@@ -357,32 +357,59 @@ describe('improvementDriver — reflective generator', () => {
     }
   }, 120_000)
 
-  it('wraps labeled generator results into ProposedCandidate so the loop keeps attribution', async () => {
+  it('bounds simultaneous authors and returns their labeled proposals in admission order', async () => {
     // Gen-3 proposer fan-out contract: a generator that names its proposer
     // (label + rationale) must reach the optimization loop as a
     // `ProposedCandidate`, not a bare surface — otherwise the label is lost
     // and the candidate becomes unattributable in staircase/provenance rows.
+    let active = 0
+    let peak = 0
+    const completionOrder: Array<number | undefined> = []
+    let finishSecond = () => {}
+    const secondFinished = new Promise<void>((resolve) => {
+      finishSecond = resolve
+    })
+    const costLedger = new CostLedger()
     const driver = improvementDriver({
       generator: {
         kind: 'labeled-stub',
         proposesWithoutFindings: true,
-        async generate({ worktreePath, candidateIndex }) {
-          writeFileSync(join(worktreePath, 'prompt.md'), `edit ${candidateIndex}\n`)
-          return {
-            applied: true,
-            summary: 'labeled edit',
-            label: `proposer-${candidateIndex}`,
-            rationale: 'targets the placement failure',
+        async generate({ worktreePath, candidateIndex, costLedger: ledger, costPhase }) {
+          expect(ledger).toBe(costLedger)
+          expect(costPhase).toBe('search.proposal')
+          active += 1
+          peak = Math.max(peak, active)
+          try {
+            if (candidateIndex === 0) await secondFinished
+            writeFileSync(join(worktreePath, 'prompt.md'), `edit ${candidateIndex}\n`)
+            return {
+              applied: true,
+              summary: 'labeled edit',
+              label: `proposer-${candidateIndex}`,
+              rationale: 'targets the placement failure',
+            }
+          } finally {
+            active -= 1
+            completionOrder.push(candidateIndex)
+            if (candidateIndex === 1) finishSecond()
           }
         },
       },
       worktree: gitWorktreeAdapter({ repoRoot }),
       baseRef: 'main',
+      candidateConcurrency: 2,
     })
 
-    const proposals = await driver.propose({ ...ctxWith([]), populationSize: 2 })
+    const proposals = await driver.propose({
+      ...ctxWith([]),
+      populationSize: 4,
+      costLedger,
+      costPhase: 'search.proposal',
+    })
 
-    expect(proposals).toHaveLength(2)
+    expect(peak).toBe(2)
+    expect(completionOrder.slice(0, 2)).toEqual([1, 0])
+    expect(proposals).toHaveLength(4)
     proposals.forEach((proposal, i) => {
       if (typeof proposal === 'string' || !('label' in proposal)) {
         throw new Error('expected a ProposedCandidate wrapper')
@@ -394,6 +421,8 @@ describe('improvementDriver — reflective generator', () => {
       expect(surface.kind).toBe('code')
       verifyCodeSurface(surface)
     })
+    await driver.cleanup()
+    expect(git(['worktree', 'list'], repoRoot).split('\n')).toHaveLength(1)
   }, 120_000)
 
   it('forks isolated generation-two candidates from the promoted generation-one surface', async () => {
@@ -511,6 +540,67 @@ describe('improvementDriver — reflective generator', () => {
     // worktree remains.
     expect(git(['worktree', 'list'], repoRoot).split('\n').length).toBe(1)
   })
+
+  it('drains a cancelled sibling before discarding the batch and retains earlier candidates', async () => {
+    let siblingStarted = () => {}
+    const entered = new Promise<void>((resolve) => {
+      siblingStarted = resolve
+    })
+    let siblingAborted = () => {}
+    const interrupted = new Promise<void>((resolve) => {
+      siblingAborted = resolve
+    })
+    let releaseSibling = () => {}
+    const release = new Promise<void>((resolve) => {
+      releaseSibling = resolve
+    })
+    let siblingPath: string | undefined
+    const started: Array<number | undefined> = []
+    const driver = improvementDriver({
+      generator: {
+        kind: 'parallel-failure',
+        async generate({ worktreePath, generation, candidateIndex, signal }) {
+          if (generation === 0) {
+            writeFileSync(join(worktreePath, 'prompt.md'), 'earlier candidate\n')
+            return { applied: true, summary: 'earlier candidate' }
+          }
+          started.push(candidateIndex)
+          if (candidateIndex === 0) {
+            await entered
+            throw new Error('parallel generator failed')
+          }
+          siblingPath = worktreePath
+          signal.addEventListener('abort', siblingAborted, { once: true })
+          siblingStarted()
+          await release
+          // A generator may need time to unwind after receiving cancellation.
+          expect(existsSync(worktreePath)).toBe(true)
+          return { applied: false, summary: '' }
+        },
+      },
+      worktree: gitWorktreeAdapter({ repoRoot }),
+      candidateConcurrency: 2,
+    })
+    const context = ctxWith(FINDINGS)
+    const [earlier] = await driver.propose(context)
+    if (!earlier || typeof earlier !== 'object' || !('worktreeRef' in earlier)) {
+      throw new Error('expected earlier code candidate')
+    }
+    const failed = driver.propose({ ...context, generation: 1, populationSize: 4 })
+    const expectedFailure = expect(failed).rejects.toThrow('parallel generator failed')
+    try {
+      await interrupted
+      expect(siblingPath && existsSync(siblingPath)).toBe(true)
+      expect(started).toEqual([0, 1])
+    } finally {
+      releaseSibling()
+      await expectedFailure
+    }
+    expect(git(['worktree', 'list'], repoRoot).split('\n')).toHaveLength(2)
+    expect(existsSync(earlier.worktreeRef)).toBe(true)
+    await driver.cleanup()
+    expect(git(['worktree', 'list'], repoRoot).split('\n')).toHaveLength(1)
+  }, 30_000)
 
   it('retries candidate cleanup when generation and the first discard both fail', async () => {
     const realWorktree = gitWorktreeAdapter({ repoRoot })
