@@ -1363,6 +1363,18 @@ Recorded as the ledger's process name and the result's method.
 
 > `readonly` **proposer**: `SurfaceProposer`\<`ProposalFinding`\>
 
+##### memory?
+
+> `readonly` `optional` **memory?**: [`SearchImprovementMemoryOptions`](#searchimprovementmemoryoptions) & `object`
+
+Verified prior searches that can supply train evidence for proposals.
+
+###### Type Declaration
+
+###### maxAttempts
+
+> `readonly` **maxAttempts**: `number`
+
 ##### maxExpansions
 
 > `readonly` **maxExpansions**: `number`
@@ -2340,6 +2352,8 @@ Whether this generator can produce a candidate from an empty findings set
 
 > **generate**(`args`): `Promise`\<\{ `applied`: `boolean`; `summary`: `string`; `label?`: `string`; `rationale?`: `string`; \}\>
 
+Parallel calls receive distinct worktrees and share the campaign cost account.
+
 ###### Parameters
 
 ###### args
@@ -2499,6 +2513,131 @@ Exact materialized profile presented for validation before any candidate run.
 ##### sensitivePaths
 
 > **sensitivePaths**: readonly `string`[]
+
+***
+
+### ExternalTextOptimizerOptions
+
+#### Extends
+
+- `RuntimeOptimizerBindingOptions`\<`TScenario`, `TArtifact`\>
+
+#### Type Parameters
+
+##### TScenario
+
+`TScenario` *extends* `object`
+
+##### TArtifact
+
+`TArtifact`
+
+#### Properties
+
+##### background?
+
+> `optional` **background?**: `string`
+
+Context supplied to the optimizer before Runtime appends the profile surface and findings.
+
+###### Inherited from
+
+`RuntimeOptimizerBindingOptions.background`
+
+##### includeFindings?
+
+> `optional` **includeFindings?**: `boolean`
+
+Include current trace or analyst findings in the optimizer background. Default true.
+
+###### Inherited from
+
+`RuntimeOptimizerBindingOptions.includeFindings`
+
+##### maxFindingsChars?
+
+> `optional` **maxFindingsChars?**: `number`
+
+Reject oversized serialized findings before starting Python. Default 50,000 characters.
+
+###### Inherited from
+
+`RuntimeOptimizerBindingOptions.maxFindingsChars`
+
+##### redact?
+
+> `optional` **redact?**: `false` \| [`Redactor`](intelligence.md#redactor)
+
+Redact caller-supplied context and descriptors before they leave Runtime.
+The built-in redactor is the default. Pass `false` only for public data
+that has already been reviewed.
+
+###### Inherited from
+
+`RuntimeOptimizerBindingOptions.redact`
+
+##### authorizeSensitiveCandidate?
+
+> `optional` **authorizeSensitiveCandidate?**: (`input`) => `boolean`
+
+Authorize one exact candidate containing structurally sensitive fields.
+The callback must return true for every accepted baseline and candidate.
+
+###### Parameters
+
+###### input
+
+[`OfficialSensitiveCandidateInput`](#officialsensitivecandidateinput)
+
+###### Returns
+
+`boolean`
+
+###### Inherited from
+
+`RuntimeOptimizerBindingOptions.authorizeSensitiveCandidate`
+
+##### name
+
+> **name**: `string`
+
+Stable machine name of the external method, for example prism.
+
+##### optimizer
+
+> **optimizer**: `object`
+
+Exact model execution identity, excluding the transport or its credentials.
+
+###### model
+
+> **model**: `string`
+
+###### callRef
+
+> **callRef**: `string`
+
+##### settings
+
+> **settings**: `Record`\<`string`, `unknown`\>
+
+Finite JSON settings that affect the method's search identity.
+
+##### create
+
+> **create**: (`context`) => `OptimizationMethod`\<`TScenario`, `TArtifact`\>
+
+The caller binds its Eval adapter to the prepared redacted evidence and ledger.
+
+###### Parameters
+
+###### context
+
+[`ExternalTextOptimizerContext`](#externaltextoptimizercontext)\<`TScenario`, `TArtifact`\>
+
+###### Returns
+
+`OptimizationMethod`\<`TScenario`, `TArtifact`\>
 
 ***
 
@@ -3067,7 +3206,7 @@ A lane of workers packed into shared Sandbox boxes. Close `placement` when the r
 
 ###### Inherited from
 
-[`SearchLane`](#searchlane).[`name`](#name-2)
+[`SearchLane`](#searchlane).[`name`](#name-3)
 
 ##### capacity
 
@@ -3212,6 +3351,36 @@ The attempt's trace. Parent your own spans on `spanId`. Null when tracing is off
 
 ***
 
+### SearchImprovementMemoryOptions
+
+Earlier searches this proposer may learn from, ordered from oldest to newest.
+
+#### Properties
+
+##### receipts
+
+> `readonly` **receipts**: readonly `SearchHistoryReceipt`[]
+
+##### maxAttempts?
+
+> `readonly` `optional` **maxAttempts?**: `number`
+
+Maximum number of earlier attempts in the proposal prompt. Default 8.
+
+##### notAfter?
+
+> `readonly` `optional` **notAfter?**: `number`
+
+Only accept searches closed by this campaign's start, as epoch milliseconds.
+
+##### storage?
+
+> `readonly` `optional` **storage?**: `Pick`\<`CampaignStorage`, `"read"`\>
+
+Storage holding earlier ledgers and blobs. Defaults to the current campaign's storage.
+
+***
+
 ### SearchMethodOptions
 
 #### Properties
@@ -3222,6 +3391,12 @@ The attempt's trace. Parent your own spans on `spanId`. Null when tracing is off
 
 Writes each child surface from the parents the policy chose. It reads the
 train split only (`ProposeContext.train` and `summary`); `history` is empty.
+
+##### memory?
+
+> `optional` **memory?**: [`SearchImprovementMemoryOptions`](#searchimprovementmemoryoptions)
+
+Earlier closed searches the proposer may learn from. Optional.
 
 ##### maxExpansions
 
@@ -6640,7 +6815,8 @@ Runtime-owned code search in isolated git worktrees.
 
 > `optional` **budget?**: `Omit`\<`SelfImproveBudget`, `"selectionFraction"`\>
 
-Local code-search budget. Method-only selection controls do not apply.
+Local code-search budget. `candidateConcurrency` also bounds parallel
+worktree generation. Method-only selection controls do not apply.
 
 ##### findings?
 
@@ -6724,6 +6900,22 @@ Official SkillOpt configuration plus bounded Runtime findings context.
 ##### TArtifact
 
 `TArtifact` = `unknown`
+
+***
+
+### ExternalTextOptimizerContext
+
+> **ExternalTextOptimizerContext**\<`TScenario`, `TArtifact`\> = `Pick`\<`GepaOptimizationMethodConfig`\<`TScenario`, `TArtifact`\>, `"objective"` \| `"evaluationId"` \| `"background"` \| `"describeScenario"` \| `"describeArtifact"` \| `"searchLedger"`\>
+
+#### Type Parameters
+
+##### TScenario
+
+`TScenario` *extends* `object`
+
+##### TArtifact
+
+`TArtifact`
 
 ***
 
@@ -8068,6 +8260,34 @@ Build a complete method backed by Microsoft's official SkillOpt trainer.
 ##### options
 
 [`OfficialSkillOptOptions`](#officialskilloptoptions)\<`TScenario`, `TArtifact`\>
+
+#### Returns
+
+[`ImproveMethodFactory`](#improvemethodfactory)\<`TScenario`, `TArtifact`\>
+
+***
+
+### externalTextOptimizer()
+
+> **externalTextOptimizer**\<`TScenario`, `TArtifact`\>(`options`): [`ImproveMethodFactory`](#improvemethodfactory)\<`TScenario`, `TArtifact`\>
+
+Bind an external text optimizer to Runtime's standard evidence and candidate controls.
+
+#### Type Parameters
+
+##### TScenario
+
+`TScenario` *extends* `object`
+
+##### TArtifact
+
+`TArtifact` = `unknown`
+
+#### Parameters
+
+##### options
+
+[`ExternalTextOptimizerOptions`](#externaltextoptimizeroptions)\<`TScenario`, `TArtifact`\>
 
 #### Returns
 
