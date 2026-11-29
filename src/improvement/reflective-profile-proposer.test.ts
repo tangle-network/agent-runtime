@@ -166,9 +166,17 @@ describe('reflectiveProfileProposer', () => {
       ...context(ledger, { kind: 'components', components: { prompt: 'start' } }),
       populationSize: 2,
     })
-    expect(proposed.map(({ surface }) => surface)).toEqual([
-      { kind: 'components', components: { prompt: 'Use a check' } },
-      { kind: 'components', components: { prompt: 'Use a calculation' } },
+    expect(proposed).toEqual([
+      {
+        surface: { kind: 'components', components: { prompt: 'Use a check' } },
+        label: 'check',
+        rationale: '',
+      },
+      {
+        surface: { kind: 'components', components: { prompt: 'Use a calculation' } },
+        label: 'calculate',
+        rationale: '',
+      },
     ])
     expect(ledger.list()).toHaveLength(1)
   })
