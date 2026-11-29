@@ -170,7 +170,12 @@ export interface ExternalTextOptimizerOptions<
   ) => OptimizationMethod<TScenario, TArtifact>
 }
 
-/** Bind an external text optimizer to Runtime's standard evidence and candidate controls. */
+/**
+ * Bind an external text optimizer to Runtime's standard evidence and candidate controls.
+ * Use structured artifacts with `describeArtifact` for protected evidence. Some supported
+ * Eval versions use raw strings as optimizer evidence before consulting that hook, so this
+ * binding refuses string artifacts unless the caller explicitly uses `redact: false`.
+ */
 export function externalTextOptimizer<
   TScenario extends { id: string; kind: string },
   TArtifact = unknown,
@@ -224,12 +229,14 @@ function officialOptimizer<
   } = options
   const redactor = resolveRedactor(redact)
   const redactionPolicyRef = optimizerRedactionPolicyRef(redact)
+  const guardStringArtifacts = builtin === undefined && redact !== false
   assertMaxFindingsChars(label, maxFindingsChars)
   const objective = redactOptimizerText(label, 'objective', config.objective, redactor)
   return (context) => {
     const externalEvaluationRef = optimizerEvidencePolicyRef({
       runtimeEvaluationRef: context.evaluationRef,
       redactionPolicyRef,
+      guardStringArtifacts,
       describeScenario,
       describeArtifact,
       authorizeSensitiveCandidate,
@@ -240,6 +247,7 @@ function officialOptimizer<
       externalEvaluationRef,
       redactor,
       redactionPolicyRef,
+      guardStringArtifacts,
       create({
         ...config,
         objective,
@@ -528,6 +536,7 @@ function optimizerRedactionPolicyRef(
 function optimizerEvidencePolicyRef(input: {
   runtimeEvaluationRef: ImproveMethodContext['evaluationRef']
   redactionPolicyRef: string
+  guardStringArtifacts: boolean
   describeScenario: unknown
   describeArtifact: unknown
   authorizeSensitiveCandidate: unknown
@@ -535,6 +544,7 @@ function optimizerEvidencePolicyRef(input: {
   return canonicalCandidateDigest({
     runtimeEvaluationRef: input.runtimeEvaluationRef,
     redactionPolicyRef: input.redactionPolicyRef,
+    ...(input.guardStringArtifacts ? { stringArtifactPolicy: 'refuse-before-eval' } : {}),
     describeScenario: callbackSource(input.describeScenario),
     describeArtifact: callbackSource(input.describeArtifact),
     authorizeSensitiveCandidate: callbackSource(input.authorizeSensitiveCandidate),
@@ -551,12 +561,25 @@ function withOptimizerEvidence<TScenario extends { id: string; kind: string }, T
   evaluationRef: ImproveMethodContext['evaluationRef'],
   redactor: Redactor,
   redactionPolicyRef: string,
+  guardStringArtifacts: boolean,
   method: OptimizationMethod<TScenario, TArtifact>,
 ): OptimizationMethod<TScenario, TArtifact> {
   return {
     ...method,
     async optimize(input) {
       assertNoCallerArtifactDescriptor(input, label)
+      let artifactRefusal: ConfigError | undefined
+      const guardedDispatch: typeof input.dispatchWithSurface = async (surface, scenario, ctx) => {
+        if (artifactRefusal) throw artifactRefusal
+        const artifact = await input.dispatchWithSurface(surface, scenario, ctx)
+        if (typeof artifact === 'string') {
+          artifactRefusal ??= new ConfigError(
+            `${label}: protected string artifacts are unsupported; return a structured artifact and describe it with describeArtifact`,
+          )
+          throw artifactRefusal
+        }
+        return artifact
+      }
       try {
         const judges = input.judges.map((judge) =>
           Object.freeze({
@@ -573,11 +596,15 @@ function withOptimizerEvidence<TScenario extends { id: string; kind: string }, T
             },
           }),
         )
-        return await method.optimize({
+        const result = await method.optimize({
           ...input,
+          ...(guardStringArtifacts ? { dispatchWithSurface: guardedDispatch } : {}),
           judges: Object.freeze(judges),
         })
+        if (artifactRefusal) throw artifactRefusal
+        return result
       } catch (cause) {
+        if (artifactRefusal) throw artifactRefusal
         if (builtin && isMissingDependency(builtin, cause)) {
           throw new OfficialOptimizerUnavailableError(builtin, cause)
         }

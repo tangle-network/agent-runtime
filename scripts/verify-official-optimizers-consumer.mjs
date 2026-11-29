@@ -1,3 +1,4 @@
+import { rejects } from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -7,11 +8,13 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   externalSurface,
+  gepaOptimizationMethod,
   readGepaCandidatePopulationArtifact,
   replaySearchLedgerText,
   surfaceContentHash,
 } from '@tangle-network/agent-eval/campaign'
 import {
+  externalTextOptimizer,
   improve,
   officialGepa,
   officialSkillOpt,
@@ -47,6 +50,7 @@ async function runWheelVerification() {
   const gepaRunDir = await mkdtemp(join(tmpdir(), 'packed-runtime-gepa-'))
   const concurrentGepaRunDir = await mkdtemp(join(tmpdir(), 'packed-runtime-gepa-concurrent-'))
   const skillOptRunDir = await mkdtemp(join(tmpdir(), 'packed-runtime-skillopt-'))
+  const guardedArtifactRunDir = await mkdtemp(join(tmpdir(), 'packed-runtime-redaction-'))
   const gepaModel = await startModelServer('```\n{"k":2}\n```')
   const concurrentGepaModel = await startModelServer('```\n{"k":2}\n```', 750)
   const skillOptModel = await startModelServer(
@@ -213,6 +217,7 @@ async function runWheelVerification() {
       'completed concurrent GEPA run produced the wrong candidate',
     )
 
+    const privateArtifactRefused = await verifyExternalStringArtifact(guardedArtifactRunDir, gepaModel)
     const skillOpt = await runSkillOpt(skillOptRunDir, skillOptModel.baseUrl)
     assert(skillOpt.provenance?.source.package === 'skillopt', 'SkillOpt source was not observed')
     assert(
@@ -233,6 +238,7 @@ async function runWheelVerification() {
     process.stdout.write(
       `${JSON.stringify({
         runtimeImport: '@tangle-network/agent-runtime',
+        privateArtifactRefused,
         gepa: {
           bridge: firstGepa.provenance.bridge.version,
           optimizerModel: firstGepa.provenance.optimizerModel,
@@ -263,6 +269,7 @@ async function runWheelVerification() {
       rm(gepaRunDir, { recursive: true, force: true }),
       rm(concurrentGepaRunDir, { recursive: true, force: true }),
       rm(skillOptRunDir, { recursive: true, force: true }),
+      rm(guardedArtifactRunDir, { recursive: true, force: true }),
     ])
   }
 }
@@ -383,6 +390,7 @@ function runGepa({
   modelUrl,
   objective = 'Return a JSON configuration whose k value is 2.',
   resume,
+  overrides,
 }) {
   const profile = {
     name: 'packed-official-gepa',
@@ -423,7 +431,47 @@ function runGepa({
     resamples: 40,
     expectUsage: 'off',
     optimizationRunOptions: { expectUsage: 'off' },
+    ...overrides,
   })
+}
+
+async function verifyExternalStringArtifact(runDir, model) {
+  const marker = 'private-packed-consumer-artifact-marker'
+  const optimizer = optimizerModel(model.baseUrl, 2_000)
+  const recipe = { kind: 'engine', run: gepaEngineRun(5) }
+  const runner = { command: python, args: ['-m', 'agent_eval_rpc.gepa_bridge'] }
+  const initialRequests = model.requests.length
+  let dispatched = 0
+  const method = externalTextOptimizer({
+    name: 'gepa',
+    objective: 'Return a JSON configuration whose k value is 2.',
+    optimizer: { model: optimizer.model, callRef: optimizer.callRef },
+    settings: { recipe },
+    describeArtifact: () => 'redacted evidence',
+    create: (context) => gepaOptimizationMethod({ ...context, optimizer, recipe, runner }),
+  })
+  // This invokes the installed Runtime and Eval packages and the real GEPA
+  // Python callback. Old Eval takes string evidence before its descriptor.
+  await rejects(
+    runGepa({
+      runDir,
+      modelUrl: model.baseUrl,
+      overrides: {
+        method,
+        agent: async () => {
+          dispatched += 1
+          return marker
+        },
+      },
+    }),
+    /protected string artifacts are unsupported/,
+  )
+  assert(dispatched > 0, 'GEPA did not reach the evaluated artifact')
+  assert(
+    !JSON.stringify(model.requests.slice(initialRequests)).includes(marker),
+    'raw artifact reached the optimizer model',
+  )
+  return true
 }
 
 // The run seed owns `engine.seed`: Eval refuses a caller-supplied one on both
