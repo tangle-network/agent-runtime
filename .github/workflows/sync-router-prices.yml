@@ -1,0 +1,70 @@
+name: Sync Router prices
+
+# Runtime prices every token no provider billed from src/pricing/router-prices.generated.ts, a copy of the
+# Router's price card. The Router refreshes that card every four hours; this keeps the copy within hours of it by
+# opening one pull request whenever the two differ. That copy had not been refreshed from 2026-10-07 to 2026-11-28,
+# so every card the Router added in seven weeks was invisible to priceTokens.
+on:
+  schedule:
+    - cron: '50 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync-router-prices
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: [self-hosted, ci-public]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      # The Router is readable with this repository's own token, as qualify-release.yml reads agent-sdk and agent-eval.
+      - uses: actions/checkout@v5
+        with:
+          repository: tangle-network/tangle-router
+          ref: main
+          path: tangle-router
+          token: ${{ github.token }}
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.18.0
+          cache: pnpm
+      # The script formats the copy with the repository's own biome, so the install precedes it.
+      - run: pnpm install --frozen-lockfile
+      - name: Copy the Router's card
+        run: node scripts/sync-router-prices.mjs --router tangle-router --ref origin/main --release-note .release-notes/router-prices-sync.md
+      - name: Is the copy current?
+        id: diff
+        run: git diff --quiet -- src/pricing/router-prices.generated.ts && echo "changed=false" >> "$GITHUB_OUTPUT" || echo "changed=true" >> "$GITHUB_OUTPUT"
+      - name: Commit the copy and its release note on a branch of its own
+        if: steps.diff.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          router_sha="$(git -C tangle-router rev-parse HEAD)"
+          branch="chore/router-prices-sync/$(date -u +%Y%m%dT%H%M%SZ)-${router_sha:0:7}"
+          echo "branch=$branch" >> "$GITHUB_ENV"
+          git switch -c "$branch"
+          git add src/pricing/router-prices.generated.ts .release-notes/router-prices-sync.md
+          git commit -m "chore(pricing): copy the Router price card at ${router_sha:0:10}"
+          git push origin "$branch"
+      - name: Open the pull request, closing the sync requests it supersedes
+        if: steps.diff.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          router_sha="$(git -C tangle-router rev-parse HEAD)"
+          title="chore(pricing): copy the Router price card at ${router_sha:0:10}"
+          body="$(sed '1,/^---$/d' .release-notes/router-prices-sync.md)"
+          number="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // ""')"
+          if [ -z "$number" ]; then number="$(gh pr create --base main --head "$branch" --title "$title" --body "$body" | grep -o '[0-9]*$')"; fi
+          for older in $(gh pr list --state open --json number,headRefName --jq ".[] | select((.headRefName | startswith(\"chore/router-prices-sync/\")) and .headRefName != \"$branch\") | .number"); do
+            gh pr close "$older" --comment "superseded by #$number, which copies a newer Router card"
+          done
+          echo "pull request #$number copies the Router card at ${router_sha:0:10}"

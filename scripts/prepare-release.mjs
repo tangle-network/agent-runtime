@@ -17,6 +17,9 @@ const raw = readFileSync(packagePath, 'utf8')
 const { name, version: current } = JSON.parse(raw)
 const notes = readReleaseNotes()
 if (notes.length === 0) throw new Error('no pending .release-notes/*.md entries')
+// A release ships the Router price copy it holds: refuse one synced from a Router commit older than three days, so
+// no card added in between stays invisible to priceTokens after the release (scripts/sync-router-prices.mjs).
+execFileSync(process.execPath, [join(repoRoot, 'scripts', 'sync-router-prices.mjs'), '--max-age-days', '3'], { stdio: 'inherit' })
 
 const rank = { patch: 0, minor: 1, major: 2 }
 const level = notes.reduce((best, note) => rank[note.type] > rank[best] ? note.type : best, 'patch')

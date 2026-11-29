@@ -5,9 +5,15 @@
  * no provider billed (a subscription seat, a harness that reports no cost) from this copy and from
  * nothing else, so a run's API-equivalent cost and the Router's charge for the same tokens agree.
  *
- *   node scripts/sync-router-prices.mjs --router <tangle-router checkout> [--ref origin/main] [--check]
+ *   node scripts/sync-router-prices.mjs --router <tangle-router checkout> [--ref origin/main] [--check] [--release-note FILE]
+ *   node scripts/sync-router-prices.mjs --max-age-days N
  *
- * `--check` fails when the committed copy differs from the catalog at that ref.
+ * `--check` fails when the committed copy differs from the catalog at that ref. `--release-note` also writes
+ * `.release-notes/router-prices-sync.md` for the pull request the scheduled workflow opens.
+ * `--max-age-days` fails when the committed copy was synced from a Router commit older than N days: a release is
+ * prepared only after a fresh copy is merged (scripts/prepare-release.mjs). The copy had not been refreshed from
+ * 2026-10-07 to 2026-11-28 while the Router refreshed its card every four hours, so every card added in seven weeks
+ * was invisible to the Runtime's priceTokens.
  */
 import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -22,6 +28,15 @@ const TARGET = join(ROOT, 'src', 'pricing', 'router-prices.generated.ts')
 const formatted = (text) => execFileSync(join(ROOT, 'node_modules', '.bin', 'biome'), ['format', `--stdin-file-path=${TARGET}`], { cwd: ROOT, input: text, encoding: 'utf8' })
 
 const rate = (value) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null)
+
+/**
+ * Model ids as a harness CLI reports them, for the CLIs that drop the vendor's prefix: each is priced as the
+ * Router's own id beside it, when the Router prices that id. The Lab's Kimi seat reports `k3.1-pro`; the Router's
+ * card is `kimi-k3.1-pro`. A CLI id the Router prices directly is left alone.
+ */
+export const CLI_ID_ALIASES = { k3: 'kimi-k3', 'k3.1-pro': 'kimi-k3.1-pro' }
+
+const DAY_MS = 86_400_000
 
 /**
  * One price per model id. A row states its rates directly or under `policy` (the rates the Router
@@ -53,8 +68,34 @@ export function routerPrices(rows) {
       (price.official === prior.official && String(price.effectiveFrom) > String(prior.effectiveFrom))
     if (better) chosen.set(row.modelId, price)
   }
+  for (const [cliId, routerId] of Object.entries(CLI_ID_ALIASES)) {
+    if (chosen.has(cliId) || !chosen.has(routerId)) continue
+    chosen.set(cliId, chosen.get(routerId))
+  }
   return Object.fromEntries([...chosen.entries()].sort(([a], [b]) => a.localeCompare(b))
     .map(([id, { official: _official, effectiveFrom: _from, ...price }]) => [id, price]))
+}
+
+/** Why a copy synced from `source` is too old to release with, or null when it is fresh enough. Pure. */
+export function staleCopy(source, { now = Date.now(), maxAgeDays }) {
+  const at = Date.parse(String(source?.committedAt ?? ''))
+  if (!Number.isFinite(at)) {
+    return 'the committed copy names no Router commit date: run node scripts/sync-router-prices.mjs --router <tangle-router checkout>, merge the copy, then prepare the release'
+  }
+  const ageDays = (now - at) / DAY_MS
+  if (ageDays > maxAgeDays) {
+    return `the Router price copy is ${ageDays.toFixed(1)} days old, past ${maxAgeDays}: run node scripts/sync-router-prices.mjs --router <tangle-router checkout>, merge the copy, then prepare the release`
+  }
+  return null
+}
+
+/** The source the committed copy names, read as text: the generated file is TypeScript, not JSON. */
+export function committedSource(text) {
+  const line = text.split('\n').find((row) => row.startsWith('export const ROUTER_PRICE_SOURCE = '))
+  if (line === undefined) return null
+  const match = /= (\{.*\}) as const$/u.exec(line)
+  if (match === null) return null
+  try { return JSON.parse(match[1]) } catch { return null }
 }
 
 export function render(prices, source) {
@@ -72,14 +113,22 @@ export const ROUTER_TOKEN_PRICES: Readonly<Record<string, RouterTokenPrice>> = $
 
 function main(argv) {
   const value = (name, fallback) => { const index = argv.indexOf(name); return index >= 0 ? argv[index + 1] : fallback }
+  if (argv.includes('--max-age-days')) {
+    const maxAgeDays = Number(value('--max-age-days', '3'))
+    if (!Number.isFinite(maxAgeDays) || maxAgeDays < 0) throw new Error('--max-age-days takes a non-negative number of days')
+    const why = staleCopy(committedSource(readFileSync(TARGET, 'utf8')), { maxAgeDays })
+    if (why !== null) { process.stderr.write(`${why}\n`); process.exitCode = 1 } else process.stdout.write(`the Router price copy is at most ${maxAgeDays} days old\n`)
+    return
+  }
   const router = value('--router', process.env.TANGLE_ROUTER_DIR)
   if (!router) throw new Error('usage: sync-router-prices.mjs --router <tangle-router checkout> [--ref origin/main] [--check]')
   const ref = value('--ref', 'origin/main')
   const git = (...args) => execFileSync('git', ['-C', resolve(router), ...args], { encoding: 'utf8', maxBuffer: 64 << 20 })
   const commit = git('rev-parse', ref).trim()
+  const committedAt = git('show', '-s', '--format=%cI', commit).trim()
   const rows = JSON.parse(git('show', `${commit}:${CATALOG}`))
   const prices = routerPrices(rows)
-  const text = formatted(render(prices, { repository: 'tangle-network/tangle-router', path: CATALOG, commit }))
+  const text = formatted(render(prices, { repository: 'tangle-network/tangle-router', path: CATALOG, commit, committedAt }))
   if (argv.includes('--check')) {
     const current = readFileSync(TARGET, 'utf8')
     if (current !== text) {
@@ -89,7 +138,11 @@ function main(argv) {
     return
   }
   writeFileSync(TARGET, text)
-  process.stdout.write(`wrote ${Object.keys(prices).length} model prices from ${commit}\n`)
+  const note = value('--release-note', null)
+  if (note !== null) {
+    writeFileSync(note, `type: patch\n---\nModel prices from the Router catalog at ${commit.slice(0, 10)} (committed ${committedAt.slice(0, 10)}): ${Object.keys(prices).length} model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.\n`)
+  }
+  process.stdout.write(`wrote ${Object.keys(prices).length} model prices from ${commit} (${committedAt})\n`)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2))
