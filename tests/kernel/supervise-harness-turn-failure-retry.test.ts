@@ -46,6 +46,8 @@ interface TurnFailure {
   readonly error: string
   /** A machine code the provider reports on its own error frame, before the terminal result. */
   readonly code?: string
+  /** The HTTP status the provider's error frame carries with its code, as Sandbox delivers it. */
+  readonly statusCode?: number
   /** The turn submits the deliverable before its terminal result reports the failure. */
   readonly afterSubmit?: boolean
   /** The provider loses both its event stream and exact result before a terminal receipt exists. */
@@ -106,7 +108,11 @@ async function harnessFailureFixture(options: HarnessFixtureOptions) {
             yield {
               id: 'event-error',
               type: 'error',
-              data: { message: failure.error, code: failure.code },
+              data: {
+                message: failure.error,
+                code: failure.code,
+                ...(failure.statusCode === undefined ? {} : { statusCode: failure.statusCode }),
+              },
             }
           }
         },
@@ -736,3 +742,58 @@ async function credentialCommandExit1(): Promise<Error> {
   }
   throw new Error('the credential command resolver did not reject its failing command')
 }
+
+// The last causes that ended four Discovery roots, 2026-11-25..28, as each run's journal recorded them. Sandbox
+// delivered each as text alone, so every root settled `unknown`, and the give-up reported its own wrapper's
+// `validation` code as the provider's.
+const EGRESS_REFUSAL =
+  'opencode execution failed: OpenCode prompt returned an invalid assistant message (APIError 403): Forbidden: ' +
+  '{"code":"EGRESS_REQUEST_REFUSED","host":"open.bigmodel.cn","nextStep":"The secrets policy refused this request; ' +
+  'box.egress.denials() lists every refusal.","policy":"secrets"} (exit code 1)'
+const CONNECTION_RESET =
+  'opencode execution failed: OpenCode session error (APIError): Connection reset by server (exit code 1)'
+const PROMPT_TOO_LONG =
+  'opencode execution failed: OpenCode prompt returned an invalid assistant message (APIError 400) ' +
+  '(upstream code 1261): Prompt 超长 (exit code 1)'
+
+describe('the give-up names the failure classes that ended four Discovery roots', () => {
+  it.each([
+    // As recorded: text alone says nothing structural, so the root stays unknown, with no provider code.
+    ['the recorded egress refusal', { error: EGRESS_REFUSAL }, { code: 'unknown', owner: 'unknown' }],
+    ['the recorded connection reset', { error: CONNECTION_RESET }, { code: 'unknown', owner: 'unknown' }],
+    ['the recorded prompt overflow', { error: PROMPT_TOO_LONG }, { code: 'unknown', owner: 'unknown' }],
+    // As Sandbox delivers them once the OpenCode harness types them (agent-container error catalog codes).
+    [
+      'a typed egress policy refusal',
+      { error: EGRESS_REFUSAL, code: 'EGRESS_REQUEST_REFUSED', statusCode: 403 },
+      { code: 'request-rejected', owner: 'platform', providerCode: 'EGRESS_REQUEST_REFUSED', providerStatus: 403 },
+    ],
+    [
+      'a typed egress allowlist refusal',
+      { error: 'Forbidden: {"code":"EGRESS_DOMAIN_NOT_ALLOWED"}', code: 'EGRESS_DOMAIN_NOT_ALLOWED', statusCode: 403 },
+      { code: 'request-rejected', owner: 'caller', providerCode: 'EGRESS_DOMAIN_NOT_ALLOWED', providerStatus: 403 },
+    ],
+    [
+      'a typed lost transport',
+      { error: CONNECTION_RESET, code: 'TRANSPORT_LOST' },
+      { code: 'transport', owner: 'platform', providerCode: 'TRANSPORT_LOST' },
+    ],
+    [
+      'a typed context overflow',
+      { error: PROMPT_TOO_LONG, code: 'context_length_exceeded', statusCode: 400 },
+      { code: 'request-rejected', owner: 'work', providerCode: 'context_length_exceeded', providerStatus: 400 },
+    ],
+  ] as const)('%s settles the root with its class', async (name, failure, expected) => {
+    const fixture = await harnessFailureFixture({
+      runId: `named-class-${name.replaceAll(' ', '-')}`,
+      failures: () => failure,
+    })
+    const { result } = await fixture.run({ maxConsecutiveFailures: 2, maxAttempts: 4 })
+    expect(result).toMatchObject({ kind: 'no-winner', reason: 'driver-failed' })
+    if (result.kind !== 'no-winner' || result.reason !== 'driver-failed')
+      throw new Error('expected a driver failure')
+    expect(result.error.name).toBe('DriverAttemptsExhaustedError')
+    const { cause: _cause, providerTraceId: _trace, ...typed } = result.error.failure ?? {}
+    expect(typed).toEqual(expected)
+  })
+})
