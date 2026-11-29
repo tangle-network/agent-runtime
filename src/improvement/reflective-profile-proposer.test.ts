@@ -139,6 +139,48 @@ describe('reflectiveProfileProposer', () => {
     ])
   })
 
+  it('returns distinct complete candidates up to the search population from one priced response', async () => {
+    const ledger = new CostLedger()
+    const chat: ReflectiveProposerChat = async ({ messages }) => {
+      expect(messages[0]?.content).toContain('up to 2 distinct candidates')
+      return {
+        content: JSON.stringify({
+          candidates: [
+            { surface: { prompt: 'Use a check' }, label: 'check' },
+            { surface: { prompt: 'Use a check' }, label: 'duplicate' },
+            { surface: { other: 'Wrong template' } },
+            { surface: { prompt: 'Use a calculation' }, label: 'calculate' },
+            { surface: { prompt: 'Use a third method' }, label: 'over the limit' },
+          ],
+        }),
+        usage: { inputTokens: 500, outputTokens: 180 },
+      }
+    }
+    const proposer = reflectiveProfileProposer({
+      model: 'm',
+      chat,
+      pricing: PRICING,
+      frame: 'frame',
+    })
+    const proposed = await proposer.propose({
+      ...context(ledger, { kind: 'components', components: { prompt: 'start' } }),
+      populationSize: 2,
+    })
+    expect(proposed).toEqual([
+      {
+        surface: { kind: 'components', components: { prompt: 'Use a check' } },
+        label: 'check',
+        rationale: '',
+      },
+      {
+        surface: { kind: 'components', components: { prompt: 'Use a calculation' } },
+        label: 'calculate',
+        rationale: '',
+      },
+    ])
+    expect(ledger.list()).toHaveLength(1)
+  })
+
   it('proposes nothing for a reply without a usable surface, and keeps its cost', async () => {
     const ledger = new CostLedger()
     for (const content of [
