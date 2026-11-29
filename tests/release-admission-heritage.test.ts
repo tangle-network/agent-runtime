@@ -74,16 +74,17 @@ async function setup() {
     await registry.close()
     await rm(work, { recursive: true, force: true })
   })
-  const npmrc = join(work, 'npmrc')
-  await writeFile(npmrc, '')
+  const userconfig = join(work, 'user.npmrc')
+  const globalconfig = join(work, 'global.npmrc')
+  await Promise.all([writeFile(userconfig, ''), writeFile(globalconfig, '')])
   // Only this registry answers: no inherited npm configuration, user file or shared cache.
   const inherited = Object.entries(process.env).filter(([key]) => !/^npm_config_/i.test(key))
   const env = {
     ...Object.fromEntries(inherited),
     npm_config_registry: registry.url,
     npm_config_cache: join(work, 'npm-cache'),
-    npm_config_userconfig: npmrc,
-    npm_config_globalconfig: npmrc,
+    npm_config_userconfig: userconfig,
+    npm_config_globalconfig: globalconfig,
     npm_config_update_notifier: 'false',
   }
   return { work, registry, env }
@@ -119,10 +120,10 @@ async function pack(work: string, manifest: Manifest, declarations: string) {
 describe('release admission reads own members beside a heritage clause over a dependency', () => {
   it('admits sandbox-ui 5f9263c8 as a patch over 11.0.5', { timeout: 120_000 }, async () => {
     const { registry, env } = await setup()
-    const read = (name: string) => readFile(join(fixtures, `${name}-types.tgz`))
+    const read = (name: string) => readFile(join(fixtures, `${name}-types.tar.gz`))
     registry.publish('@tangle-network/sandbox-ui', '11.0.5', await read('sandbox-ui-11.0.5'))
     registry.publish('@tangle-network/charts', '4.0.29', await read('charts-4.0.29'))
-    const candidate = join(fixtures, 'sandbox-ui-11.0.6-5f9263c8-types.tgz')
+    const candidate = join(fixtures, 'sandbox-ui-11.0.6-5f9263c8-types.tar.gz')
 
     const patch = await admit(env, candidate)
     expect(patch.output).toContain('@tangle-network/sandbox-ui@11.0.6 admitted over 11.0.5')
