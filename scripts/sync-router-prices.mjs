@@ -89,13 +89,18 @@ export function staleCopy(source, { now = Date.now(), maxAgeDays }) {
   return null
 }
 
-/** The source the committed copy names, read as text: the generated file is TypeScript, not JSON. */
+/**
+ * The source the committed copy names, read as text: the generated file is TypeScript, not JSON, and Biome writes the declaration
+ * over several lines with bare keys, single-quoted strings and a trailing comma, as well as the one-line form render() returns.
+ */
 export function committedSource(text) {
-  const line = text.split('\n').find((row) => row.startsWith('export const ROUTER_PRICE_SOURCE = '))
-  if (line === undefined) return null
-  const match = /= (\{.*\}) as const$/u.exec(line)
+  const match = /^export const ROUTER_PRICE_SOURCE = (\{[^{}]*\}) as const$/mu.exec(text)
   if (match === null) return null
-  try { return JSON.parse(match[1]) } catch { return null }
+  const json = match[1]
+    .replace(/'((?:[^'\\]|\\.)*)'/gu, (_, body) => JSON.stringify(body.replace(/\\'/gu, "'")))
+    .replace(/([{,]\s*)([A-Za-z_$][\w$]*)\s*:/gu, '$1"$2":')
+    .replace(/,(\s*\})$/u, '$1')
+  try { return JSON.parse(json) } catch { return null }
 }
 
 export function render(prices, source) {
