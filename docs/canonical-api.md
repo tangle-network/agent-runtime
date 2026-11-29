@@ -511,7 +511,9 @@ Cleanup uses the source-scoped provider handle, even when that source is lost.
 A checkpoint a provider refuses is journaled as `workspace-checkpoint-refused`, and the previous one stays the restore point.
 A checkpoint is a restore point, not evidence: rotation deletes those beyond the newest protected ones, and release deletes the rest, each recorded with the exact provider acknowledgement.
 Release keeps the checkpoints of a source whose workspace or native-session evidence is incomplete, along with the source itself.
-A restore picks the newest checkpoint before its input that no confirmed cleanup deleted.
+Release deletes a box's newest checkpoint only with a box it destroys, so a box it leaves standing keeps one to restore from.
+Under `retainedAtSettlement: 'reopen'` root settlement also keeps the root owner's restore point, its box and its latest box, journaled `kept for reopen: restore point <id>`; the caller ends them.
+A restore picks the newest checkpoint, by when it was requested, before its input whose delete was never sent: a provider can remove a checkpoint without confirming the delete.
 When the provider refuses a new checkpoint at its capacity, rotation deletes the oldest beyond the protected newest checkpoints and retries once.
 Runtime creates no new checkpoint-capture forks; historical fork requests and ready receipts still require confirmed cleanup.
 Unconfirmed cleanup names the remaining snapshot in the settle result and remains pending across resume.

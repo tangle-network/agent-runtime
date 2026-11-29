@@ -258,9 +258,10 @@ export async function settleManagerWork(scope: Scope<unknown>): Promise<void> {
  * admission that timed out before `create` named an environment. Measured on the Discovery fleet
  * of 2026-09-23/24 (Runtime 0.249.1 to 0.261.0): 338 of 1,620 agents never settled, so they had no
  * terminal record, no spend but the reservation ceiling, and no transcript receipt (#1301). A
- * settlement under `retainedAtSettlement: 'release'` is final, so no process will recover these
- * executions. Each slot closes with the settlement the driver already received, under the seq it
- * saw, marked `retainedExecution: 'release-unconfirmed'`. The environment it may still hold stays
+ * settlement under `retainedAtSettlement: 'release'` or `'reopen'` is final for them: a reopen
+ * continues the root's owner alone, so no process will recover these executions. Each slot
+ * closes with the settlement the driver already received, under the seq it saw, marked
+ * `retainedExecution: 'release-unconfirmed'`. The environment it may still hold stays
  * named by its `teardown-unconfirmed` record for a sweeper. Never call this on a run a later
  * process may resume.
  */

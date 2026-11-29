@@ -123,10 +123,11 @@ export interface SupervisorOpts {
    * each cursor, marking unconfirmed teardown release-unconfirmed. A later resume heals a
    * crash between confirmed teardown and terminal publication from its durable floor.
    * Keep preserves environments for resume and is the default when resume is enabled;
-   * otherwise release is the default. supervisePursuit always releases because its sealed
-   * result refuses re-entry. Process death does not itself release environments.
-   * Missing receipts always leave measured terminal usage incomplete. */
-  readonly retainedAtSettlement?: 'release' | 'keep'
+   * otherwise release is the default. Reopen releases as release does, except the root owner's
+   * newest workspace checkpoint, the environment it came from and its latest environment, which a
+   * reopen continues; the caller owns their end. Process death does not itself release
+   * environments. Missing receipts always leave measured terminal usage incomplete. */
+  readonly retainedAtSettlement?: 'release' | 'keep' | 'reopen'
   readonly now?: () => number
   readonly signal?: AbortSignal
   /** Lifecycle stream sink, threaded into the root `Scope` so every `spawn`/settle emits on the

@@ -95,10 +95,11 @@ export function admitSupervisorRun<Task>(
   if (
     requestedRetainedAtSettlement !== undefined &&
     requestedRetainedAtSettlement !== 'release' &&
-    requestedRetainedAtSettlement !== 'keep'
+    requestedRetainedAtSettlement !== 'keep' &&
+    requestedRetainedAtSettlement !== 'reopen'
   ) {
     throw new ValidationError(
-      `supervisor: retainedAtSettlement must be 'release' or 'keep', got ${JSON.stringify(requestedRetainedAtSettlement)}`,
+      `supervisor: retainedAtSettlement must be 'release', 'keep' or 'reopen', got ${JSON.stringify(requestedRetainedAtSettlement)}`,
     )
   }
   const controller = new AbortController()

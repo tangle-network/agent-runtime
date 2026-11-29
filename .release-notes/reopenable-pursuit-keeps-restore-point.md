@@ -1,0 +1,3 @@
+type: patch
+---
+A settled pursuit can now be reopened with its workspace. `retainedAtSettlement: 'reopen'`, accepted by `supervise`, `supervisePursuit` and `superviseGraphPursuit`, releases as `'release'` does except the root owner's newest checkpoint, its box and the owner's latest box, journaled `kept for reopen: restore point <id>`; a reopen continues in the kept box while the provider reports it running, else restores the checkpoint in a new one, and the caller ends what it keeps. Every release now deletes a box's newest checkpoint only with a box it destroys, and a restore never picks a checkpoint whose delete was sent, even unconfirmed, so a reopen is no longer refused with "Snapshot not found" after a delete the provider performed but could not attest.

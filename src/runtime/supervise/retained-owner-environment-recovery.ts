@@ -4,6 +4,7 @@ import { ENVIRONMENT_LOOKUP_TIMEOUT_MS } from '../retained-interactive-lifecycle
 import type { RetainedRunEnvironmentAdmission } from '../retained-run-types'
 import { runAbortable } from './abortable'
 import { errMessage } from './error-message'
+import { byTakenAt, deleteSentCheckpointIds } from './retained-owner-checkpoint-capture'
 import type { CheckpointEvent } from './retained-owner-checkpoint-requests'
 import { unusableEnvironmentIds } from './retained-owner-evidence'
 import { owners } from './retained-owner-state'
@@ -14,21 +15,19 @@ export function restoreBefore(
   inputIndex: number,
 ): CheckpointEvent | undefined {
   const unusable = unusableEnvironmentIds(owned)
-  // Rotation deletes superseded checkpoints; restore from the newest one still held.
-  const deleted = new Set(
-    owned.flatMap((event) =>
-      event.kind === 'workspace-checkpoint-cleanup' && event.confirmed ? [event.checkpointId] : [],
-    ),
-  )
-  return owned
-    .slice(0, inputIndex < 0 ? owned.length : inputIndex)
-    .filter(
-      (event): event is CheckpointEvent =>
-        event.kind === 'workspace-checkpoint' &&
-        unusable.has(event.environmentId) &&
-        !deleted.has(event.checkpoint.checkpointId),
-    )
-    .at(-1)
+  // Rotation and release delete superseded checkpoints; restore from the newest one whose delete
+  // was never sent, since a sent one may be gone even when its delete went unconfirmed.
+  const deleted = deleteSentCheckpointIds(owned)
+  return byTakenAt(
+    owned
+      .slice(0, inputIndex < 0 ? owned.length : inputIndex)
+      .filter(
+        (event): event is CheckpointEvent =>
+          event.kind === 'workspace-checkpoint' &&
+          unusable.has(event.environmentId) &&
+          !deleted.has(event.checkpoint.checkpointId),
+      ),
+  ).at(-1)
 }
 
 export async function restoreCapable(
