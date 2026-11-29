@@ -118,12 +118,29 @@ type Classified = { code: RuntimeFailureCode; owner: RuntimeFailureOwner }
 
 const UNATTRIBUTED: Classified = { code: 'unknown', owner: 'unknown' }
 
+/**
+ * Sandbox's error-catalog codes a harness turn carries (agent-container
+ * packages/runtime-contracts/src/error-catalog.ts), each more exact than its HTTP status. An egress
+ * policy refusal is the platform refusing the box's own request: four Discovery roots ended on it
+ * when their boxes outlived a six-hour proxy secret grant (2026-11-25..27), and as a 403 it read as
+ * a refused credential. An allowlist refusal is the caller's egress policy. A lost transport is the
+ * platform's, and a prompt longer than the model's window is the agent's own context.
+ */
+const SANDBOX_HARNESS_FAILURES: Readonly<Record<string, Classified>> = {
+  EGRESS_REQUEST_REFUSED: { code: 'request-rejected', owner: 'platform' },
+  EGRESS_DOMAIN_NOT_ALLOWED: { code: 'request-rejected', owner: 'caller' },
+  TRANSPORT_LOST: { code: 'transport', owner: 'platform' },
+  context_length_exceeded: { code: 'request-rejected', owner: 'work' },
+}
+
 /** One link's own structure: budget refusal, credential refusal, machine code, HTTP status. */
 function structuralFailure(link: object): Classified | undefined {
   if (link instanceof ReservationWaitRefused || read(link, 'reason') === 'budget-exhausted') {
     return { code: 'budget-exhausted', owner: 'caller' }
   }
   const code = upstreamMachineCode([link])
+  if (typeof code === 'string' && Object.hasOwn(SANDBOX_HARNESS_FAILURES, code))
+    return SANDBOX_HARNESS_FAILURES[code]
   if (isCredentialRefusal(link) || code === 'SEAT_NOT_LOGGED_IN')
     return { code: 'credential-refused', owner: 'caller' }
   const status = read(link, 'status') ?? read(link, 'statusCode')
@@ -155,11 +172,21 @@ export function runtimeProviderCode(value: unknown): string | undefined {
   return typeof value === 'string' && MACHINE_CODE_PATTERN.test(value) ? value : undefined
 }
 
+/**
+ * Runtime's and agent-eval's own errors carry their own codes (`validation` on every give-up), never
+ * an upstream's; a Bridge transport error carries the upstream's. Four Discovery roots reported
+ * `providerCode: validation` from the give-up's own wrapper (2026-11-25..28).
+ */
+function ownErrorCode(link: object): boolean {
+  return link instanceof AgentEvalError && !(link instanceof BackendTransportError)
+}
+
 function upstreamMachineCode(links: readonly object[]): string | undefined {
   const typed = links.map(turnFailureOf).find((value) => value !== undefined)
   if (typed) return runtimeProviderCode(typed.code)
+  const upstream = links.filter((link) => !ownErrorCode(link))
   return ['upstreamCode', 'errorCode', 'code']
-    .flatMap((field) => links.map((link) => runtimeProviderCode(read(link, field))))
+    .flatMap((field) => upstream.map((link) => runtimeProviderCode(read(link, field))))
     .find((code) => code !== undefined)
 }
 
@@ -170,8 +197,10 @@ function upstreamResponse(
 ): Pick<RuntimeFailureCause, 'providerStatus' | 'retryAfterMs'> {
   const typed = links.map(turnFailureOf).find((value) => value !== undefined)
   if (typed?.retryAfterMs !== undefined) return { retryAfterMs: typed.retryAfterMs }
-  const link = links.find((each) =>
-    ['upstreamCode', 'errorCode', 'code'].some((field) => read(each, field) === providerCode),
+  const link = links.find(
+    (each) =>
+      !ownErrorCode(each) &&
+      ['upstreamCode', 'errorCode', 'code'].some((field) => read(each, field) === providerCode),
   )
   if (providerCode === undefined || link === undefined) return {}
   const status = read(link, 'status') ?? read(link, 'statusCode')
