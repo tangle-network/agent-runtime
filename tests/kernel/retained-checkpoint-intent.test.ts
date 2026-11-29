@@ -367,9 +367,11 @@ describe('retained checkpoint effects with unresolved outcomes', () => {
       expect.objectContaining({ confirmed: false, refused: 'cancelled before checkpoint cleanup' }),
     )
     expect(cleanups.every((event) => event.confirmed === false)).toBe(true)
-    // The box stays, so its newest checkpoint is never asked to go: a later owner restores it.
+    // The box stays, so its newest checkpoint (the recovered intent, journaled last) is never
+    // asked to go: a later owner restores it.
     expect(probe.state()).toMatchObject({ destroys: 0, live: true })
-    expect(cleanups.map((event) => event.checkpointId)).not.toContain('last-snapshot')
+    expect(cleanups.map((event) => event.checkpointId)).toEqual(['older-snapshot', 'last-snapshot'])
+    expect(probe.state().checkpoint?.checkpointId).toBe('intent-snapshot')
   })
 
   it('names what the lookup answered for a request it keeps the source for', async () => {

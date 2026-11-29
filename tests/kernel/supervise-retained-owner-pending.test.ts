@@ -600,7 +600,8 @@ describe('supervised root with a pending retained turn', () => {
     expect(run.environments).toHaveLength(2)
     expect(run.restoredCheckpointIds).toEqual([`checkpoint-${source}`])
     // Before the new box exists the oldest goes to make room and rotation keeps the newest two;
-    // the restore point survives until the run's release deletes every restore point with the boxes.
+    // the restore point survives the run's release, which keeps a box's newest checkpoint while it
+    // leaves the box standing: here the refused request's lookup is still unresolved.
     const switched = run.events.findIndex(
       (event) =>
         event.kind === 'execution-admitted' &&
@@ -615,7 +616,8 @@ describe('supervised root with a pending retained turn', () => {
           : [],
       )
     expect(deletedBefore).toEqual(['earlier-0', 'earlier-1'])
-    expect(run.stored(source)).toEqual([])
+    expect(run.destroyed).not.toContain(source)
+    expect(run.stored(source)).toEqual([`checkpoint-${source}`])
     expect(count(run.events, 'seat-paused')).toBe(0)
   })
 
