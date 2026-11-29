@@ -41,14 +41,17 @@
  *
  * Usage:
  *   node scripts/check-api-surface.mjs [--write] [packageDirectory...]
- *   API_SURFACE_ROOT  repository to inspect (default: this repo)
+ *   API_SURFACE_ROOT          repository to inspect (default: this repo)
+ *   API_SURFACE_DEPENDENCIES  directory where a dependency not installed beside the package is
+ *                             fetched, so heritage from it can be read (release admission sets it)
  *
  * Default package directory is the repository root. `--write` regenerates the
  * records; without it the command compares and fails on any difference.
  */
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseSync } from 'oxc-parser'
 import {
@@ -278,6 +281,89 @@ const exportsOfFile = (file, ctx, visiting = new Set()) => {
   return names
 }
 
+/** A dependency that could not be read from the registry: admission stops rather than guess. */
+class DependencyUnavailable extends Error {}
+
+const npmJson = (args) => {
+  try {
+    const output = execFileSync('npm', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 }).trim()
+    return output === '' ? null : JSON.parse(output)
+  } catch (error) {
+    if (/E404/.test(String(error.stderr))) return null
+    throw new DependencyUnavailable(`npm ${args.join(' ')} failed: ${String(error.stderr || error.message).trim()}`)
+  }
+}
+
+/**
+ * The newest version of `name` that the manifest's one stated range admits, fetched with
+ * `npm pack` (which runs no package code) into `cache`. Within one release line a member is only
+ * ever added, so that version names every member any admitted version names. A range spanning
+ * lines, stated differently in two fields, or not resolving through the registry gives `null`.
+ */
+const fetchDependency = (name, manifest, cache) => {
+  const ranges = new Set(['dependencies', 'peerDependencies', 'optionalDependencies']
+    .map((field) => manifest[field]?.[name]).filter((range) => range !== undefined))
+  if (ranges.size !== 1) return null
+  const [range] = ranges
+  if (typeof range !== 'string' || /^[a-z]+:/i.test(range) || range.includes('/')) return null
+  const versions = [npmJson(['view', `${name}@${range}`, 'version', '--json'])].flat()
+    .map((version) => /^(\d+)\.(\d+)\.(\d+)$/.exec(String(version))?.slice(1).map(Number)).filter(Boolean)
+  if (versions.length === 0) return null
+  if (new Set(versions.map(([major, minor]) => (major >= 1 ? `${major}` : `0.${minor}`))).size !== 1) return null
+  const version = versions.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]).at(-1).join('.')
+  const directory = join(cache, `${name.replace('/', '+')}@${version}`)
+  if (!existsSync(join(directory, 'package', 'package.json'))) {
+    mkdirSync(directory, { recursive: true })
+    let tarball
+    try {
+      tarball = execFileSync('npm', ['pack', `${name}@${version}`, '--pack-destination', directory, '--silent'],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 }).trim().split('\n').at(-1)
+    } catch (error) {
+      throw new DependencyUnavailable(`npm pack ${name}@${version} failed: ${String(error.stderr || error.message).trim()}`)
+    }
+    execFileSync('tar', ['-xzf', join(directory, tarball), '-C', directory])
+  }
+  return join(directory, 'package')
+}
+
+/**
+ * Where a dependency's declarations are read: a copy installed under the inspected package, else,
+ * when `API_SURFACE_DEPENDENCIES` names a directory, a fetched one. `null` leaves it unread.
+ */
+const dependencyRoot = (name, ctx) => {
+  if (ctx.dependencies.has(name)) return ctx.dependencies.get(name)
+  let root = null
+  for (let directory = ctx.packageDir; ; directory = dirname(directory)) {
+    const installed = join(directory, 'node_modules', name)
+    if (existsSync(join(installed, 'package.json'))) {
+      root = installed
+      break
+    }
+    if (directory === repoRoot || dirname(directory) === directory) break
+  }
+  const cache = process.env.API_SURFACE_DEPENDENCIES
+  if (root === null && cache) root = fetchDependency(name, ctx.manifest, resolve(cache))
+  ctx.dependencies.set(name, root)
+  return root
+}
+
+/** The declaration a dependency's entry point `specifier` exports as `name`, or `null`. */
+const dependencyOrigin = (specifier, name, ctx) => {
+  const segments = specifier.split('/')
+  const packageName = segments.slice(0, specifier.startsWith('@') ? 2 : 1).join('/')
+  const subpath = ['.', ...segments.slice(packageName.split('/').length)].join('/')
+  const root = dependencyRoot(packageName, ctx)
+  if (root === null) return null
+  const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+  const types = manifest.types ?? manifest.typings
+  const entries = manifest.exports !== undefined ? resolveExportEntries(manifest, root).entries
+    : subpath === '.' && types ? [{ subpath, file: resolve(root, types) }] : []
+  const entry = entries.find((item) => item.subpath === subpath)
+  if (entry === undefined || !existsSync(entry.file)) return null
+  const origin = resolveExport(entry.file, name, ctx)
+  return origin?.file !== undefined && origin.name !== undefined ? origin : null
+}
+
 const REFERENCE_FIELDS = {
   ClassDeclaration: 'superClass', TSTypeReference: 'typeName', TSTypeQuery: 'exprName',
   TSInterfaceHeritage: 'expression', TSClassImplements: 'expression',
@@ -430,6 +516,102 @@ const shapeOfOrigin = (origin, ctx, inlining = new Set()) => {
 
 const unwrap = (type) => (type?.type === 'TSParenthesizedType' ? unwrap(type.typeAnnotation) : type)
 
+// Pick's exact key set lets own members be compared without expanding the generic parent.
+const literalKeys = (type, file, ctx, names = new Set()) => {
+  type = unwrap(type)
+  if (type?.type === 'TSLiteralType' && typeof type.literal.value === 'string') return [type.literal.value]
+  const list = type?.type === 'TSUnionType' ? type.types
+    : type?.type === 'TSTupleType' ? type.elementTypes : null
+  if (list) {
+    const keys = list.map((item) => literalKeys(item, file, ctx, names))
+    return keys.every((item) => item !== null) ? keys.flat() : null
+  }
+  if (type?.type === 'TSTypeOperator' && type.operator === 'readonly') return literalKeys(type.typeAnnotation, file, ctx, names)
+  if (type?.type === 'TSTypeReference' && type.typeName.type === 'Identifier' &&
+      type.typeName.name === 'Exclude' && resolveBinding(file, 'Exclude', ctx) === null &&
+      type.typeArguments?.params.length === 2) {
+    const all = literalKeys(type.typeArguments.params[0], file, ctx, names)
+    const removed = literalKeys(type.typeArguments.params[1], file, ctx, names)
+    return all && removed ? all.filter((key) => !removed.includes(key)) : null
+  }
+  const query = type?.type === 'TSIndexedAccessType' && type.indexType.type === 'TSNumberKeyword'
+    ? unwrap(type.objectType) : null
+  const name = query?.type === 'TSTypeQuery' ? query.exprName
+    : type?.type === 'TSTypeReference' && !type.typeArguments ? type.typeName : null
+  if (name?.type !== 'Identifier' || names.size >= 64) return null
+  const target = resolveBinding(file, name.name, ctx)
+  if (!target?.file || names.has(originKey(target))) return null
+  const nodes = readModule(target.file, ctx.modules).declarations.get(target.name)
+  if (nodes?.length !== 1) return null
+  const node = nodes[0]
+  const annotation = query ? node.type === 'VariableDeclaration' && node.kind === 'const' && node.declarations.length === 1 && node.declarations[0].id.typeAnnotation?.typeAnnotation
+    : node.type === 'TSTypeAliasDeclaration' && node.typeAnnotation
+  return annotation ? literalKeys(annotation, target.file, ctx, new Set([...names, originKey(target)])) : null
+}
+
+// The member names a heritage clause makes an interface inherit, read through `Omit`, `Pick`,
+// plain aliases, intersections and interfaces, local or in a dependency; each dependency
+// declaration read is pushed onto `reached`. An index signature, a computed key, a generic alias
+// or anything else whose names are not stated gives `null`.
+const statedNames = (members) => members.every((member) =>
+  (member.type === 'TSPropertySignature' || (member.type === 'TSMethodSignature' && member.kind === 'method')) &&
+  !member.computed && (member.key.type === 'Identifier' || typeof member.key.value === 'string'))
+  ? members.map((member) => (member.key.type === 'Identifier' ? member.key.name : member.key.value)) : null
+const typeNames = (type, file, ctx, reached, depth) => {
+  type = unwrap(type)
+  if (type?.type === 'TSTypeLiteral') return statedNames(type.members)
+  if (type?.type === 'TSIntersectionType') {
+    const names = type.types.map((member) => typeNames(member, file, ctx, reached, depth + 1))
+    return names.every((item) => item !== null) ? [...new Set(names.flat())] : null
+  }
+  return type?.type === 'TSTypeReference' && type.typeName.type === 'Identifier'
+    ? heritageNames(type.typeName.name, type.typeArguments, file, ctx, reached, depth + 1) : null
+}
+const heritageNames = (name, typeArguments, file, ctx, reached, depth) => {
+  if (depth > 16) return null
+  const params = typeArguments?.params ?? []
+  let target = resolveBinding(file, name, ctx)
+  if (target === null && name === 'Omit' && params.length === 2) {
+    const names = typeNames(params[0], file, ctx, reached, depth + 1)
+    const removed = literalKeys(params[1], file, ctx)
+    return names && removed ? names.filter((key) => !removed.includes(key)) : null
+  }
+  if (target === null && name === 'Pick' && params.length === 2) return literalKeys(params[1], file, ctx)
+  if (target?.external !== undefined) {
+    target = dependencyOrigin(target.external, target.name, ctx)
+    if (target !== null) reached.push(target)
+  }
+  if (target?.file === undefined || target.name === undefined) return null
+  const nodes = readModule(target.file, ctx.modules).declarations.get(target.name)
+  if (nodes?.length !== 1) return null
+  const [base] = nodes
+  if (base.type === 'TSInterfaceDeclaration') {
+    const inherited = (base.extends ?? []).map((parent) => parent.expression.type === 'Identifier'
+      ? heritageNames(parent.expression.name, parent.typeArguments, target.file, ctx, reached, depth + 1) : null)
+    const own = statedNames(base.body.body)
+    return own && inherited.every((item) => item !== null) ? [...new Set([...own, ...inherited.flat()])] : null
+  }
+  // A generic alias can compute its keys from its arguments, so only a plain one is read.
+  return base.type === 'TSTypeAliasDeclaration' && !base.typeParameters && params.length === 0
+    ? typeNames(base.typeAnnotation, target.file, ctx, reached, depth + 1) : null
+}
+
+/**
+ * What a heritage clause makes an interface inherit: its member names (`keys`) and the digests of
+ * the dependency declarations they were read from (`reached`), or `null` when they cannot be read.
+ */
+const heritageOf = (parent, file, ctx) => {
+  if (parent.expression.type !== 'Identifier') return null
+  const reached = []
+  try {
+    const keys = heritageNames(parent.expression.name, parent.typeArguments, file, ctx, reached, 0)
+    return keys === null ? null : { keys, reached: reached.map((origin) => shapeOfOrigin(origin, ctx)) }
+  } catch (error) {
+    if (error instanceof DependencyUnavailable) throw error
+    return null
+  }
+}
+
 /**
  * The parts of one exported declaration a consumer depends on separately, so
  * the comparison can tell an added optional member from a removed one. A part
@@ -447,6 +629,8 @@ const unwrap = (type) => (type?.type === 'TSParenthesizedType' ? unwrap(type.typ
  *
  * Unsupported, cyclic or ambiguous declarations stay opaque. Only bounded local
  * non-generic aliases, private heritage and intersection members, and exact mutable const maps expand.
+ * An interface keeps its own members beside a heritage clause whose inherited member names can be
+ * read, from a dependency's declarations too; `extends <n>` binds the clause and what it reached.
  */
 const partsOfOrigin = (origin, ctx, visiting = new Set(), mutable = false) => {
   if (origin?.file === undefined || origin.name === undefined) return null
@@ -470,39 +654,7 @@ const partsOfOrigin = (origin, ctx, visiting = new Set(), mutable = false) => {
     const { '~form': _form, ...body } = parts
     return body
   }
-  // Pick's exact key set lets own members be compared without expanding the generic parent.
   // A shadowing member stays opaque: an optional redeclaration could narrow an inherited value.
-  const literalKeys = (type, file = module.file, names = new Set()) => {
-    type = unwrap(type)
-    if (type?.type === 'TSLiteralType' && typeof type.literal.value === 'string') return [type.literal.value]
-    const list = type?.type === 'TSUnionType' ? type.types
-      : type?.type === 'TSTupleType' ? type.elementTypes : null
-    if (list) {
-      const keys = list.map((item) => literalKeys(item, file, names))
-      return keys.every((item) => item !== null) ? keys.flat() : null
-    }
-    if (type?.type === 'TSTypeOperator' && type.operator === 'readonly') return literalKeys(type.typeAnnotation, file, names)
-    if (type?.type === 'TSTypeReference' && type.typeName.type === 'Identifier' &&
-        type.typeName.name === 'Exclude' && resolveBinding(file, 'Exclude', ctx) === null &&
-        type.typeArguments?.params.length === 2) {
-      const all = literalKeys(type.typeArguments.params[0], file, names)
-      const removed = literalKeys(type.typeArguments.params[1], file, names)
-      return all && removed ? all.filter((key) => !removed.includes(key)) : null
-    }
-    const query = type?.type === 'TSIndexedAccessType' && type.indexType.type === 'TSNumberKeyword'
-      ? unwrap(type.objectType) : null
-    const name = query?.type === 'TSTypeQuery' ? query.exprName
-      : type?.type === 'TSTypeReference' && !type.typeArguments ? type.typeName : null
-    if (name?.type !== 'Identifier' || names.size >= 64) return null
-    const target = resolveBinding(file, name.name, ctx)
-    if (!target?.file || names.has(originKey(target))) return null
-    const nodes = readModule(target.file, ctx.modules).declarations.get(target.name)
-    if (nodes?.length !== 1) return null
-    const node = nodes[0]
-    const annotation = query ? node.type === 'VariableDeclaration' && node.kind === 'const' && node.declarations.length === 1 && node.declarations[0].id.typeAnnotation?.typeAnnotation
-      : node.type === 'TSTypeAliasDeclaration' && node.typeAnnotation
-    return annotation ? literalKeys(annotation, target.file, new Set([...names, originKey(target)])) : null
-  }
   const typePart = (type) => {
     const parts = typeParts(unwrap(type))
     return parts === null ? digest(unwrap(type)) : [digest(unwrap(type)), parts]
@@ -532,7 +684,7 @@ const partsOfOrigin = (origin, ctx, visiting = new Set(), mutable = false) => {
     type.typeArguments?.params.length === 2
   // An optional redeclaration can narrow a field the projection already supplies.
   const disjointPickMembers = (members, projection) => {
-    const names = literalKeys(projection.typeArguments.params[1])
+    const names = literalKeys(projection.typeArguments.params[1], module.file, ctx)
     if (names === null) return false
     const used = new Set(names)
     for (const member of members) {
@@ -673,7 +825,7 @@ const partsOfOrigin = (origin, ctx, visiting = new Set(), mutable = false) => {
         let keys = null
         if (parent.expression.type === 'Identifier' && parent.expression.name === 'Pick' &&
             resolveBinding(module.file, 'Pick', ctx) === null && parent.typeArguments?.params.length === 2)
-          keys = literalKeys(parent.typeArguments.params[1])
+          keys = literalKeys(parent.typeArguments.params[1], module.file, ctx)
         else if (parent.expression.type === 'Identifier') {
           const target = resolveBinding(module.file, parent.expression.name, ctx)
           if (parent.typeArguments && target?.file) {
@@ -691,9 +843,16 @@ const partsOfOrigin = (origin, ctx, visiting = new Set(), mutable = false) => {
               keys = Object.keys(stated).filter((key) => key !== '~form').map((key) => key.replace(/^readonly /, '').replace(/\?$/, ''))
           }
         }
+        // Any other clause, such as `Omit` over a dependency's props, is read for its member names,
+        // so an own member compares by itself and one redeclaring an inherited name stays an
+        // override. The part binds each dependency declaration read, so a base that changes under
+        // the same clause text still moves it.
+        const read = keys === null ? heritageOf(parent, module.file, ctx) : null
+        if (read !== null) keys = read.keys
         if (keys === null || keys.some((key) => inheritedNames.has(key))) return null
         for (const name of keys) inheritedNames.add(name)
-        parts[`extends ${index}`] = digest(parent)
+        parts[`extends ${index}`] = read?.reached.length
+          ? digestOf([digest(parent), ...read.reached].join(' ')).slice(0, 8) : digest(parent)
         continue
       }
       if (Object.keys(inherited).some((key) =>
@@ -743,7 +902,10 @@ const surfaceOfPackage = (packageDirectory) => {
         `not built: ${missing.map((entry) => entry.subpath).join(', ')}. Build the package first.`,
     )
   }
-  const ctx = { modules: new Map(), exports: new Map(), publicNames: new Map(), shapes: new Map() }
+  const ctx = {
+    modules: new Map(), exports: new Map(), publicNames: new Map(), shapes: new Map(),
+    packageDir, manifest, dependencies: new Map(),
+  }
   // Every public name is read first, because a reference contributes the name a
   // consumer knows the symbol by, and that is only settled once every entry
   // point has been read.
