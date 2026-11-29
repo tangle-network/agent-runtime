@@ -1,0 +1,3 @@
+type: patch
+---
+A give-up's `failure.providerCode` no longer carries Runtime's own error code: `DriverAttemptsExhaustedError` reported `validation`, its wrapper's agent-eval code, as the provider's. Sandbox's harness failure codes now name who must act ahead of their HTTP status: `EGRESS_REQUEST_REFUSED` is `request-rejected` owned by the platform (it read `credential-refused` owned by the caller), `EGRESS_DOMAIN_NOT_ALLOWED` is `request-rejected` owned by the caller, `TRANSPORT_LOST` is `transport` owned by the platform (it read `unknown`), and `context_length_exceeded` is `request-rejected` owned by the work. Retry classification is unchanged (#2821).
