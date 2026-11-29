@@ -221,6 +221,8 @@ describe('coordination MCP over a live Scope — the real keystone (HTTP → MCP
           for (const [tool, args] of [
             ['spawn_worker', { profile: {}, task: 'go' }],
             ['mcp__coordination__list_questions', {}],
+            // A board root's own harness tool (board-conference-matrix-20261128a): the coordinator cannot run it.
+            ['bash', { command: 'python3 inputs/sources/checker.py --claim construction.json' }],
             ['read_journal', {}],
           ] as const) {
             const response = await jsonRpc(
@@ -250,12 +252,15 @@ describe('coordination MCP over a live Scope — the real keystone (HTTP → MCP
     for (const [tool, bare] of [
       ['spawn_worker', 'spawn_worker'],
       ['mcp__coordination__list_questions', 'list_questions'],
+      ['bash', 'bash'],
     ]) {
       expect(replies[tool]).toEqual({
         blocked: false,
         error: 'unknown-tool',
         reason: expect.stringContaining(JSON.stringify(bare)),
       })
+      expect((replies[tool] as { reason: string }).reason).toContain('tool of your own harness')
+      expect((replies[tool] as { reason: string }).reason).not.toContain('is served to you')
     }
     expect(workersMade).toBe(0)
     const children = ((await journal.loadTree('probe-grant')) ?? []).filter(

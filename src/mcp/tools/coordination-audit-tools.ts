@@ -58,7 +58,7 @@ export function createAuditTools({
           return {
             blocked: false,
             error: 'unknown-tool' as const,
-            reason: `no tool named ${JSON.stringify(bare)} is served to you, so there is nothing to probe; call the tools you were given`,
+            reason: `${JSON.stringify(bare)} is not one of the coordination tools of your grant, so the coordinator cannot run it for you. If it is a tool of your own harness (bash, read, edit and the like), run it again yourself and keep the exact command and its output in your pages or your turn's text; otherwise call the tools you were given`,
           }
         }
         const args =
