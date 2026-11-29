@@ -164,7 +164,10 @@ async function realRoot(path: string): Promise<string> {
 }
 
 /** Create a clean incumbent checkout and the candidate producer for a code run. */
-async function prepareCodeRun(code: ImproveCodeOptions): Promise<PreparedCodeRun> {
+async function prepareCodeRun(
+  code: ImproveCodeOptions,
+  candidateConcurrency: number | undefined,
+): Promise<PreparedCodeRun> {
   const authorProfile = agentProfileSchema.parse(code.profile)
   assertExecutableAgentProfile(authorProfile, 'improve(code) author')
   const baseRef = code.baseRef ?? 'main'
@@ -188,7 +191,12 @@ async function prepareCodeRun(code: ImproveCodeOptions): Promise<PreparedCodeRun
           ...(code.timeoutMs !== undefined ? { timeoutMs: code.timeoutMs } : {}),
           ...(code.maximumCharge ? { maximumCharge: code.maximumCharge } : {}),
         })
-    const managed: ManagedImprovementDriver = improvementDriver({ worktree, generator, baseRef })
+    const managed: ManagedImprovementDriver = improvementDriver({
+      worktree,
+      generator,
+      baseRef,
+      ...(candidateConcurrency === undefined ? {} : { candidateConcurrency }),
+    })
 
     return {
       baseline,
@@ -255,7 +263,7 @@ export async function runCodeImprovement<TScenario extends Scenario, TArtifact>(
   const findings = immutableCandidateValue([
     ...assertProposalFindings(inputFindings, 'improve() code findings'),
   ])
-  const preparedCode = await prepareCodeRun(code)
+  const preparedCode = await prepareCodeRun(code, sharedOptions.budget?.candidateConcurrency)
 
   const budget: SelfImproveBudget =
     gate === 'none' ? { ...sharedOptions.budget, generations: 0 } : { ...sharedOptions.budget }

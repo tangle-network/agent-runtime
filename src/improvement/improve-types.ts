@@ -265,7 +265,8 @@ export type ImproveCodeRunOptions<TScenario extends Scenario, TArtifact> = Omit<
   | 'selectionScenarios'
 > & {
   surface: 'code'
-  /** Local code-search budget. Method-only selection controls do not apply. */
+  /** Local code-search budget. `candidateConcurrency` also bounds parallel
+   * worktree generation. Method-only selection controls do not apply. */
   budget?: Omit<SelfImproveBudget, 'selectionFraction'>
   /** Findings supplied to Runtime's code candidate driver. */
   findings?: ReadonlyArray<ProposalFinding>

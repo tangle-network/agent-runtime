@@ -18,6 +18,8 @@ import {
   type Worktree,
   type WorktreeAdapter,
 } from '@tangle-network/agent-eval/campaign'
+import { ConfigError } from '../errors'
+import { runTaskQueue } from '../runtime/task-queue'
 import { rethrowAfterCleanup } from './cleanup'
 
 /** The byte-producing path that differs between the cheap
@@ -34,6 +36,7 @@ export interface CandidateGenerator {
    *  patch to draft, so the driver short-circuits rather than spin up worktrees
    *  for a guaranteed no-op. Default `false`. */
   proposesWithoutFindings?: boolean
+  /** Parallel calls receive distinct worktrees and share the campaign cost account. */
   generate(args: {
     /** The candidate worktree — a clean checkout of the current incumbent. */
     worktreePath: string
@@ -69,6 +72,8 @@ interface ImprovementDriverOptions {
   /** Root ref for first-generation/direct callers. Default `main`.
    *  Later code generations retain the incumbent's original root. */
   baseRef?: string
+  /** Candidate worktrees whose generators can run concurrently. Defaults to one. */
+  candidateConcurrency?: number
 }
 
 export interface ManagedImprovementDriver extends SurfaceProposer<ProposalFinding> {
@@ -79,7 +84,27 @@ export interface ManagedImprovementDriver extends SurfaceProposer<ProposalFindin
 /** Build the code-only proposer used internally by `improve({ surface: 'code' })`. */
 export function improvementDriver(opts: ImprovementDriverOptions): ManagedImprovementDriver {
   const baseRef = opts.baseRef ?? 'main'
-  const owned = new Map<string, Worktree>()
+  const concurrency = opts.candidateConcurrency ?? 1
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
+    throw new ConfigError('improve(): candidateConcurrency must be a positive safe integer')
+  }
+  const owned = new Map<Worktree, string>()
+
+  async function discardWhere(predicate: (worktree: Worktree, ref: string) => boolean) {
+    const errors: unknown[] = []
+    for (const [worktree, ref] of owned) {
+      if (!predicate(worktree, ref)) continue
+      try {
+        await opts.worktree.discard(worktree)
+        owned.delete(worktree)
+      } catch (cause) {
+        errors.push(cause)
+      }
+    }
+    if (errors.length > 0) {
+      throw new AggregateError(errors, 'improvementDriver: failed to discard candidate worktrees')
+    }
+  }
 
   return {
     kind: `improvement:${opts.generator.kind}`,
@@ -92,81 +117,84 @@ export function improvementDriver(opts: ImprovementDriverOptions): ManagedImprov
       // and still runs the full populationSize even on an empty findings set —
       // otherwise the FIRST generation (whose seed findings are empty and whose
       // rawTraceDistiller has not run yet) would always generate ZERO candidates.
-      if (findings.length === 0 && !opts.generator.proposesWithoutFindings) {
+      if (
+        ctx.signal.aborted ||
+        (findings.length === 0 && !opts.generator.proposesWithoutFindings)
+      ) {
         return []
       }
 
       const surfaces: Array<CodeSurface | ProposedCandidate> = []
       const incumbent = verifiedCodeIncumbent(ctx.currentSurface)
       const proposalBaseRef = incumbent?.baseCommit ?? baseRef
-      for (let i = 0; i < ctx.populationSize; i++) {
-        if (ctx.signal.aborted) break
-        const wt = await opts.worktree.create({
-          baseRef: proposalBaseRef,
-          label: `${opts.generator.kind}-gen${ctx.generation}-cand${i}`,
-        })
-        owned.set(wt.path, wt)
-        // Once a worktree exists it MUST be accounted for: finalized into a
-        // surface, or discarded. A throw from generate()/finalize() must not
-        // leak the worktree + branch — discard best-effort, then rethrow loud.
-        try {
-          if (incumbent) advanceToIncumbent(wt, incumbent)
-          const { applied, summary, label, rationale } = await opts.generator.generate({
-            worktreePath: wt.path,
-            findings,
-            maxShots: ctx.maxImprovementShots ?? 1,
-            signal: ctx.signal,
-            generation: ctx.generation,
-            candidateIndex: i,
-            ...(ctx.costLedger ? { costLedger: ctx.costLedger } : {}),
-            ...(ctx.costPhase ? { costPhase: ctx.costPhase } : {}),
-          })
-          if (!applied) {
-            await opts.worktree.discard(wt)
-            owned.delete(wt.path)
-            continue
-          }
-          const surface = await opts.worktree.finalize(wt, summary)
-          // A generator that attributes its change gets a `ProposedCandidate`
-          // wrapper — the loop normalizes both forms and threads {label,
-          // rationale} into `GenerationRecord` + the provenance record. A bare
-          // surface stays bare (blind generators remain unattributed).
-          surfaces.push(
-            label || rationale
+      const batch = new Set<Worktree>()
+      const stop = new AbortController()
+      const signal = AbortSignal.any([ctx.signal, stop.signal])
+      let next = 0
+
+      try {
+        for await (const result of runTaskQueue({
+          concurrency,
+          take() {
+            if (signal.aborted || next >= ctx.populationSize) return undefined
+            const index = next++
+            return { id: String(index), value: index }
+          },
+          async execute({ value: index }) {
+            signal.throwIfAborted()
+            const worktree = await opts.worktree.create({
+              baseRef: proposalBaseRef,
+              label: `${opts.generator.kind}-gen${ctx.generation}-cand${index}`,
+            })
+            batch.add(worktree)
+            owned.set(worktree, worktree.path)
+            signal.throwIfAborted()
+            if (incumbent) advanceToIncumbent(worktree, incumbent)
+            const { applied, summary, label, rationale } = await opts.generator.generate({
+              worktreePath: worktree.path,
+              findings,
+              maxShots: ctx.maxImprovementShots ?? 1,
+              signal,
+              generation: ctx.generation,
+              candidateIndex: index,
+              ...(ctx.costLedger ? { costLedger: ctx.costLedger } : {}),
+              ...(ctx.costPhase ? { costPhase: ctx.costPhase } : {}),
+            })
+            signal.throwIfAborted()
+            if (!applied) {
+              await opts.worktree.discard(worktree)
+              owned.delete(worktree)
+              return undefined
+            }
+            const surface = await opts.worktree.finalize(worktree, summary)
+            owned.set(worktree, surface.worktreeRef)
+            return label || rationale
               ? { surface, label: label ?? '', rationale: rationale ?? '' }
-              : surface,
-          )
-          owned.delete(wt.path)
-          owned.set(surface.worktreeRef, wt)
-        } catch (err) {
-          const failure = err instanceof Error ? err.message : String(err)
-          return rethrowAfterCleanup(
-            err,
-            async () => {
-              await opts.worktree.discard(wt)
-              owned.delete(wt.path)
-            },
-            `improvementDriver: ${failure}`,
-          )
+              : surface
+          },
+        })) {
+          if (result.status === 'rejected') {
+            stop.abort(result.reason)
+            throw result.reason
+          }
+          if (result.value) surfaces[result.task.value] = result.value
         }
+        ctx.signal.throwIfAborted()
+        return surfaces.filter(Boolean)
+      } catch (cause) {
+        // The queue has joined every started generator before we remove any of
+        // this generation's worktrees. Earlier candidates can still be measured.
+        const failure = cause instanceof Error ? cause.message : String(cause)
+        return rethrowAfterCleanup(
+          cause,
+          () => discardWhere((worktree) => batch.has(worktree)),
+          `improvementDriver: ${failure}`,
+        )
       }
-      return surfaces
     },
     async cleanup(retainWorktreeRefs = []) {
       const retained = new Set(retainWorktreeRefs)
-      const errors: unknown[] = []
-      for (const [worktreeRef, worktree] of owned) {
-        if (retained.has(worktreeRef)) continue
-        try {
-          await opts.worktree.discard(worktree)
-          owned.delete(worktreeRef)
-        } catch (cause) {
-          errors.push(cause)
-        }
-      }
-      if (errors.length > 0) {
-        throw new AggregateError(errors, 'improvementDriver: failed to discard candidate worktrees')
-      }
+      await discardWhere((_worktree, ref) => !retained.has(ref))
     },
   }
 }

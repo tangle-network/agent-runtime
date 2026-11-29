@@ -134,10 +134,15 @@ describe('improve code execution', () => {
     ).rejects.toThrow(/improve\(\) code findings/)
   })
 
-  it('runs candidate generation in isolated worktrees and retains only the winner', async () => {
+  it('generates code candidates concurrently in isolated worktrees and retains only the winner', async () => {
     const repo = createRepo('improve-code-')
     try {
       let generatorCalls = 0
+      let secondAuthorStarted = () => {}
+      const bothAuthorsStarted = new Promise<void>((resolve) => {
+        secondAuthorStarted = resolve
+      })
+      const worktrees = new Set<string>()
       const result = await improve({
         surface: 'code',
         findings: [
@@ -159,9 +164,18 @@ describe('improve code execution', () => {
           profile: codeAuthorProfile(),
           generator: {
             kind: 'test-generator',
-            async generate({ worktreePath }: { worktreePath: string }) {
+            async generate({ worktreePath, candidateIndex }) {
               generatorCalls += 1
-              writeFileSync(join(worktreePath, 'module.txt'), 'improved contents\n')
+              worktrees.add(worktreePath)
+              if (candidateIndex === 0) await bothAuthorsStarted
+              else secondAuthorStarted()
+              expect(readFileSync(join(worktreePath, 'module.txt'), 'utf8')).toBe(
+                'baseline contents\n',
+              )
+              writeFileSync(
+                join(worktreePath, 'module.txt'),
+                candidateIndex === 0 ? 'improved contents\n' : 'alternative contents\n',
+              )
               return { applied: true, summary: 'updated module' }
             },
           },
@@ -174,10 +188,16 @@ describe('improve code execution', () => {
             contributingGates: [],
           }),
         },
-        budget: { generations: 1, populationSize: 1, holdoutFraction: 0.25 },
+        budget: {
+          generations: 1,
+          populationSize: 2,
+          candidateConcurrency: 2,
+          holdoutFraction: 0.25,
+        },
       })
 
-      expect(generatorCalls).toBe(1)
+      expect(generatorCalls).toBe(2)
+      expect(worktrees.size).toBe(2)
       expect(result.mode).toBe('code')
       expect(result.candidate.profile).toBeUndefined()
       expect(typeof result.candidate.value).toBe('object')
