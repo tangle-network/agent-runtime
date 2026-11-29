@@ -179,6 +179,7 @@ export type {
   SearchTraceOptions,
   SharedBoxSearchLane,
 } from './improvement/search-executor'
+export type { SearchImprovementMemoryOptions } from './improvement/search-improvement-memory'
 export type { SearchMethodOptions } from './improvement/search-method'
 export type {
   CheckpointServingPort,

@@ -42,6 +42,7 @@ export interface SearchSession<TScenario extends Scenario, TArtifact> {
   readonly searchId: string
   readonly costLedger: CostLedgerHandle
   readonly recorder: SearchRecorder
+  readonly memorySummary: string
 }
 
 /** A refusal as the ledger stores it: redacted with the share profile. */
