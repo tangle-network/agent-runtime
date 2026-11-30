@@ -1,5 +1,11 @@
 ## 10.0.25
 
+Retain redacted tool results, failures, timing, and call identities from canonical provider tool parts in durable graph traces.
+
+Admit Runtime's nested flow coordinator without requiring a provider model. Every executable child still goes through the provider's model and profile checks.
+
+Preserve a completed child flow's output when its native workers have no assignment verdict. The parent still applies its own completion check.
+
 Read and materialize the exact AgentProfile of a node in an inline maps item graph.
 
 Model prices from the Router catalog at d4b4719772 (committed 2026-11-30): 125 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
