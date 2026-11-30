@@ -20,6 +20,7 @@
 
 import type { ToolSpan } from '@tangle-network/agent-eval'
 import type { HarnessType, ToolPart, ToolState } from '@tangle-network/agent-interface'
+import { defaultRedactor } from '../../redact'
 
 export interface ToolStepInput {
   readonly toolName: string
@@ -72,6 +73,7 @@ export function toToolSpan(input: ToolStepInput, runId: string, seq: number, at:
     args: input.args,
     ...(input.argsCaptured === false ? { argsCaptured: false } : {}),
     ...(status === undefined ? {} : { status }),
+    ...(input.callId === undefined ? {} : { attributes: { toolCallId: input.callId } }),
     ...(input.error !== undefined ? { error: input.error } : {}),
     startedAt,
     endedAt,
@@ -98,14 +100,25 @@ const decodeOpencodePart: ToolPartDecoder = (raw) => {
   if (str(raw.type)?.toLowerCase() !== 'tool' || !str(raw.tool)) return undefined
   const part = raw as Partial<ToolPart>
   const state = obj(part.state) as ToolState | undefined
-  const status = state?.status
-  if (!status || status === 'pending' || status === 'running') return undefined
+  if (
+    !state ||
+    (state.status !== 'completed' && state.status !== 'error' && state.status !== 'failed')
+  )
+    return undefined
+  const argsCaptured = state.metadata?.argsCaptured !== false
+  const result = state.metadata?.outputCaptured === false ? undefined : state.output
+  const failure = state.status === 'completed' ? undefined : state.error
   return {
     toolName: part.tool as string,
-    args: state?.input ?? {},
+    args: argsCaptured ? defaultRedactor(state.input ?? {}) : undefined,
+    ...(argsCaptured ? {} : { argsCaptured: false }),
     // ToolStateError carries 'error' OR 'failed' — the reverse-engineered decoder missed 'failed'.
-    status: status === 'error' || status === 'failed' ? 'error' : 'ok',
+    status: state.status === 'completed' ? 'ok' : 'error',
     ...(str(part.callID) ? { callId: part.callID as string } : {}),
+    ...(result === undefined ? {} : { result: defaultRedactor(result) }),
+    ...(typeof failure === 'string' ? { error: String(defaultRedactor(failure)) } : {}),
+    ...(Number.isFinite(state.time?.start) ? { startedAt: state.time?.start } : {}),
+    ...(Number.isFinite(state.time?.end) ? { endedAt: state.time?.end } : {}),
   }
 }
 

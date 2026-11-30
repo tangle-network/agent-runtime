@@ -174,7 +174,7 @@ function managedWorker(
       childExecution.ref,
       () => child.acceptedSubmission,
       env.recoveryFactories.get(child.childFactory),
-      () => child.unassessedOutput,
+      () => child.unassessedOutput || ownFlow?.run.unassessedOutput() === true,
       admitted.seatManagedLeaf ? child.managerDeliverable : undefined,
       ownGraph ? (out) => graphSubtaskOutput(ownGraph, out, ownFlow?.run.failure) : undefined,
     ),

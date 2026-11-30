@@ -9,6 +9,8 @@
  */
 
 import { mkdtemp, rm } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -69,6 +71,7 @@ interface Shot {
   readonly fail?: string
   readonly delayMs?: number
   readonly valid?: boolean
+  readonly unassessed?: boolean
   /** Called as the leaf settles, with the nodes spawned so far. */
   readonly probe?: (spawned: ReadonlyArray<string>) => void
   /** Hold this leaf until the named node's leaf has started executing; a leaf that waits 5 s fails,
@@ -129,7 +132,7 @@ function leaves(
         artifact = {
           outRef: `w:${name}:${attempt}`,
           out: shot.outOf ? shot.outOf(context?.task) : shot.out,
-          verdict: { valid: shot.valid ?? true, score: 1 },
+          ...(shot.unassessed ? {} : { verdict: { valid: shot.valid ?? true, score: 1 } }),
           spent: { iterations: 1, tokens: LEAF_TOKENS, usd: 0, ms: 0 },
         }
         return artifact
@@ -763,6 +766,61 @@ describe('flow graphs — a flow inside a maps item and a run_graph subtask', ()
     expect(res.ledger.filter((row) => row.kind === 'routes').map((row) => row.edge)).toEqual([
       'routes:entry->plan',
     ])
+  })
+
+  it('admits a nested flow locally and probes its real workers before they run on Bridge', async () => {
+    const requested: string[] = []
+    const server = createServer((request, response) => {
+      const url = new URL(request.url ?? '/', 'http://localhost')
+      if (url.pathname === '/v1/capabilities') {
+        const model = url.searchParams.get('model') ?? ''
+        requested.push(model)
+        response.statusCode = model.endsWith('missing') ? 404 : 200
+      }
+      response.end('{}')
+    })
+    await new Promise<void>((ready) => server.listen(0, '127.0.0.1', ready))
+    try {
+      const bridgeUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+      const bridged = ({ id, profile }: GraphNode, suffix = id): GraphNode => ({
+        id,
+        profile: {
+          ...profile,
+          harness: 'claude-code',
+          model: { provider: 'anthropic', default: `claude-${suffix}` },
+        },
+      })
+      for (const route of ['critic', 'missing']) {
+        const item = {
+          nodes: [bridged(node('critic'), route)],
+          entry: [{ node: 'critic', task: { item: true } }],
+          edges: [],
+        }
+        const graph = mapped(item, 'all-or-refuse')
+        const { res, spawns } = await run(
+          {
+            ...graph,
+            nodes: [...graph.nodes.map((item) => bridged(item)), bridged(node('flow'), 'unused')],
+            edges: [
+              ...graph.edges,
+              routes('collect', 'flow', { when: { pointer: '/fallback', equals: true } }),
+              routes('collect', { finish: 'collected' }),
+            ],
+          },
+          {
+            plan: [{ out: { assignments: ['a'] } }],
+            critic: [{ out: { reviewed: true }, unassessed: true }],
+          },
+          { backend: { backend: 'bridge', bridgeUrl, bridgeBearer: 'fixture-bridge' } },
+        )
+        expect(res.result.kind).toBe(route === 'critic' ? 'winner' : 'no-winner')
+        expect(spawns.some(({ node }) => node === 'critic')).toBe(route === 'critic')
+        expect(requested).toContain(`claude-code/anthropic/claude-${route}`)
+      }
+      expect(requested).not.toContain('claude-code/anthropic/claude-unused')
+    } finally {
+      await new Promise<void>((closed) => server.close(() => closed()))
+    }
   })
 
   it('runs both nodes of an item whose pool is smaller than two full default draws', async () => {
