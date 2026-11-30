@@ -1,7 +1,7 @@
 // The Router price copy: a harness CLI id is priced as its vendor's own id, the copy carries its Router commit's
 // date, and a release is refused a copy older than its limit.
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 
 import { readFileSync } from 'node:fs'
 
