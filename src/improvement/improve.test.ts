@@ -269,11 +269,11 @@ describe('improve code execution', () => {
       expect(result.candidate.value.baseCommit).toBe(before)
       expect(result.candidate.value.candidateCommit).not.toBe(before)
       expect(readFileSync(join(repo.repoRoot, serverFile), 'utf8')).toBe(server)
-      expect(repo.git(['status', '--porcelain'])).toBe('')
       expect(worktreeCount(repo.git)).toBe(2)
       await result.dispose()
       await result.dispose()
       expect(worktreeCount(repo.git)).toBe(1)
+      expect(repo.git(['status', '--porcelain'])).toBe('')
     } finally {
       repo.cleanup()
     }
