@@ -71,6 +71,7 @@ interface Shot {
   readonly fail?: string
   readonly delayMs?: number
   readonly valid?: boolean
+  readonly unassessed?: boolean
   /** Called as the leaf settles, with the nodes spawned so far. */
   readonly probe?: (spawned: ReadonlyArray<string>) => void
   /** Hold this leaf until the named node's leaf has started executing; a leaf that waits 5 s fails,
@@ -131,7 +132,7 @@ function leaves(
         artifact = {
           outRef: `w:${name}:${attempt}`,
           out: shot.outOf ? shot.outOf(context?.task) : shot.out,
-          verdict: { valid: shot.valid ?? true, score: 1 },
+          ...(shot.unassessed ? {} : { verdict: { valid: shot.valid ?? true, score: 1 } }),
           spent: { iterations: 1, tokens: LEAF_TOKENS, usd: 0, ms: 0 },
         }
         return artifact
@@ -806,7 +807,10 @@ describe('flow graphs — a flow inside a maps item and a run_graph subtask', ()
               routes('collect', { finish: 'collected' }),
             ],
           },
-          { plan: [{ out: { assignments: ['a'] } }], critic: [{ out: { reviewed: true } }] },
+          {
+            plan: [{ out: { assignments: ['a'] } }],
+            critic: [{ out: { reviewed: true }, unassessed: true }],
+          },
           { backend: { backend: 'bridge', bridgeUrl, bridgeBearer: 'fixture-bridge' } },
         )
         expect(res.result.kind).toBe(route === 'critic' ? 'winner' : 'no-winner')
