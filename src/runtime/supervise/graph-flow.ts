@@ -33,6 +33,7 @@ import type {
   RunGraphOptions,
 } from './graph'
 import {
+  type AnalyzesEdge,
   defaultEdgeTraversalCap,
   edgeId,
   type ValidatedGraph,
@@ -54,8 +55,10 @@ export interface ValidatedFlow {
     readonly node: NodeId
     readonly task: unknown
   }>
-  /** Every routes edge by its ledger id, in declaration order. */
+  /** Every deterministic transition by its ledger id, in declaration order. */
   readonly routes: ReadonlyMap<string, RoutesEdge>
+  /** Registry lenses that supply the task evidence for their deterministic route. */
+  readonly analyses: ReadonlyMap<string, AnalyzesEdge>
   /** The nodes each entry or routes edge starts, by ledger id: what route-spawn pinning admits. */
   readonly starts: ReadonlyMap<string, ReadonlySet<NodeId>>
   /** Nodes Runtime spawns through an entry or a routes edge. */
@@ -179,6 +182,7 @@ export function validateFlowGraph(
 
   const routes: RoutesEdge[] = []
   const maps: MapsEdge[] = []
+  const analyses = new Map<RoutesEdge, AnalyzesEdge>()
   for (const edge of graph.edges) {
     const kind = (edge as { kind?: unknown }).kind
     if (kind === 'delegates') {
@@ -188,16 +192,17 @@ export function validateFlowGraph(
       )
     }
     if (kind === 'analyzes') {
-      throw new ValidationError(
-        `runGraph: ${edgeId(edge)} — findings go to a root or a live worker, and a flow graph has ` +
-          'no root; make the analyst a routes node that reads its subject as evidence',
-      )
+      const analysis = edge as AnalyzesEdge
+      const route = flowAnalysisRoute(analysis, byId, requireNode, analysts)
+      routes.push(route)
+      analyses.set(route, analysis)
+      continue
     }
     if (kind === 'routes') routes.push(edge as RoutesEdge)
     else if (kind === 'maps') maps.push(edge as MapsEdge)
     else {
       throw new ValidationError(
-        `runGraph: edge kind ${JSON.stringify(kind)} is not 'routes' or 'maps' in a flow graph`,
+        `runGraph: edge kind ${JSON.stringify(kind)} is not 'routes', 'maps' or 'analyzes' in a flow graph`,
       )
     }
   }
@@ -207,6 +212,7 @@ export function validateFlowGraph(
   // is its members, joined by '+'; a fork's target is its nodes, joined by '+'.
   for (const edge of routes) validateRouteEnds(edge, requireNode, requireVertex, gates)
   const routesById = new Map<string, RoutesEdge>()
+  const analysesById = new Map<string, AnalyzesEdge>()
   const bySource = new Map<string, RoutesEdge[]>()
   const routesFrom = new Map<NodeId, RoutesEdge[]>()
   const idOf = new Map<RoutesEdge, string>()
@@ -217,15 +223,27 @@ export function validateFlowGraph(
     for (const from of routeSources(edge.from)) {
       routesFrom.set(from, [...(routesFrom.get(from) ?? []), edge])
     }
-    const id = `routes:${source}#${leaving.length}->${routeTargetName(edge.to)}`
+    const analysis = analyses.get(edge)
+    const id = analysis
+      ? edgeId(analysis)
+      : `routes:${source}#${leaving.length}->${routeTargetName(edge.to)}`
     idOf.set(edge, id)
     routesById.set(id, edge)
+    if (analysis) analysesById.set(id, analysis)
   }
   for (const edge of routes) {
     validateRoutesEdge(edge, idOf.get(edge) as string, requireNode, requireVertex, gates)
   }
   for (const gate of gates.values()) validateGateExits(gate, routesFrom.get(gate.id) ?? [], idOf)
   for (const [from, leaving] of routesFrom) {
+    if (
+      leaving.some((edge) => analyses.has(edge)) &&
+      (leaving.length > 1 || maps.some((edge) => edge.from === from))
+    ) {
+      throw new ValidationError(
+        `runGraph: flow node '${from}' with an analyzes edge cannot have another outgoing edge`,
+      )
+    }
     const join = leaving.find((edge) => routeSources(edge.from).length > 1)
     if (join !== undefined && leaving.length > 1) {
       throw new ValidationError(
@@ -379,7 +397,45 @@ export function validateFlowGraph(
     maps,
     mapNodes,
     mapItemNames,
-    flow: { entries, routes: routesById, starts, nodes: flowNodes, routed, terminals, gates },
+    flow: {
+      entries,
+      routes: routesById,
+      analyses: analysesById,
+      starts,
+      nodes: flowNodes,
+      routed,
+      terminals,
+      gates,
+    },
+  }
+}
+
+function flowAnalysisRoute(
+  edge: AnalyzesEdge,
+  nodes: ReadonlyMap<NodeId, GraphNode>,
+  requireNode: (id: unknown, where: string) => GraphNode,
+  analysts: AnalystRegistry | undefined,
+): RoutesEdge {
+  if (!Array.isArray(edge.over) || edge.over.length !== 1) {
+    throw new ValidationError('runGraph: a flow analyzes edge requires exactly one source in over')
+  }
+  const id = edgeId(edge)
+  const source = requireNode(edge.over[0], id)
+  const to = requireNode(edge.to, id).id
+  if (source.check !== undefined)
+    throw new ValidationError(`runGraph: ${id} requires an agent source with a tool trace`)
+  if ((edge as { continuity?: unknown }).continuity !== undefined)
+    throw new ValidationError(`runGraph: ${id} carries continuity; analysis starts a fresh node`)
+  if (nodes.has(edge.analyst))
+    throw new ValidationError(`runGraph: ${id} requires a registry lens distinct from graph nodes`)
+  if (!analysts?.kinds.some((kind) => kind.id === edge.analyst))
+    throw new ValidationError(`runGraph: ${id} names unknown analyst lens '${edge.analyst}'`)
+  return {
+    kind: 'routes',
+    from: source.id,
+    to,
+    directive: edge.directive,
+    ...(edge.maxTraversals === undefined ? {} : { maxTraversals: edge.maxTraversals }),
   }
 }
 
@@ -661,20 +717,26 @@ export function routeFlowOf(validated: ValidatedGraph): RouteFlow {
   const profileOf = (id: NodeId): AgentProfile => (flow.nodes.get(id) as GraphNode).profile
   return {
     entries: flow.entries.map((item) => ({ ...item, profile: profileOf(item.node) })),
-    routes: [...flow.routes].map(([edge, route]) => ({
-      edge,
-      from: routeSources(route.from),
-      to:
-        typeof route.to === 'string' && flow.gates.has(route.to)
-          ? { gate: route.to }
-          : typeof route.to === 'string' || Array.isArray(route.to)
-            ? { nodes: routeTargets(route.to).map((node) => ({ node, profile: profileOf(node) })) }
-            : (route.to as { readonly stop: string } | { readonly finish: string }),
-      ...(route.when === undefined ? {} : { when: route.when }),
-      evidence: route.evidence ?? [],
-      maxTraversals: route.maxTraversals ?? defaultEdgeTraversalCap,
-      continuity: route.continuity ?? 'fresh',
-    })),
+    routes: [...flow.routes].map(([edge, route]) => {
+      const analysis = flow.analyses.get(edge)
+      return {
+        edge,
+        from: routeSources(route.from),
+        to:
+          typeof route.to === 'string' && flow.gates.has(route.to)
+            ? { gate: route.to }
+            : typeof route.to === 'string' || Array.isArray(route.to)
+              ? {
+                  nodes: routeTargets(route.to).map((node) => ({ node, profile: profileOf(node) })),
+                }
+              : (route.to as { readonly stop: string } | { readonly finish: string }),
+        ...(route.when === undefined ? {} : { when: route.when }),
+        ...(analysis === undefined ? {} : { analyst: analysis.analyst }),
+        evidence: route.evidence ?? [],
+        maxTraversals: route.maxTraversals ?? defaultEdgeTraversalCap,
+        continuity: route.continuity ?? 'fresh',
+      }
+    }),
     nodes: flow.routed,
     terminals: [...flow.terminals],
     ...(flow.gates.size === 0 ? {} : { gates: [...flow.gates.values()] }),
@@ -686,12 +748,13 @@ export function routeLedgerEntry(
   step: Extract<RouteFlowEvent, { kind: 'traversal' }>,
   edge: RoutesEdge | undefined,
   registry: PromptRegistry,
+  kind: 'routes' | 'analyzes' = 'routes',
 ): Omit<EdgeTraversal, 'traversal'> {
   const source = step.workerId ?? step.sourceWorker
   const gate = step.gate
   return {
     edge: step.edge,
-    kind: 'routes',
+    kind,
     from: step.from,
     to: step.to,
     // An entry row and a gate decision have no routes edge, so they cross no directive.

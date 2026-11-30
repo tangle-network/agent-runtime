@@ -293,7 +293,9 @@ function routerSupervisorAgent(arm: RouterSupervisorBuild): Agent<unknown, unkno
       const context = nodeContextSeed
         ? supervisorNodeContext(nodeContextSeed, stableProfile, task, scope)
         : undefined
-      const priorCoordination = await deps.loadPriorCoordination?.()
+      const priorCoordination = deps.loadPriorCoordination
+        ? await deps.loadPriorCoordination()
+        : deps.priorCoordination
       // Filled by `driverAgent` the moment it builds this manager's coordination tools, which
       // is after the product tools are bound — hence the slot rather than a value.
       const slot = createVerbSlot()

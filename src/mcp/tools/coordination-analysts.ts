@@ -123,6 +123,8 @@ export interface DefinedAnalystRecord {
 
 /** What the coordination layer hands one registry lens run. */
 export interface AnalystRunContext {
+  /** The owning run's deadline or cancellation signal, when available. */
+  readonly signal?: AbortSignal
   /**
    * Charge the model spend this lens run made to the run's conserved pool — the pool an agent
    * analyst reserves from. A registry whose lens calls a model calls this with the spend it

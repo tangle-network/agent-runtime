@@ -1,5 +1,20 @@
 import type { Budget, Scope } from './types'
 
+/** Whether the current pool or deadline prevents an additional invocation. */
+export function budgetAdmissionStop(
+  budget: Scope<unknown>['budget'],
+  atMs: number,
+): 'deadline' | 'budget-exhausted' | undefined {
+  if (budget.deadlineMs > 0 && atMs >= budget.deadlineMs) return 'deadline'
+  // A dollar-capped pool that has seen an unknown-cost turn closes admission permanently.
+  const exhausted =
+    (budget.tokensCapped !== false && budget.tokensLeft <= 0) ||
+    (budget.iterationsCapped !== false && budget.iterationsLeft <= 0) ||
+    (budget.usdCapped && (budget.usdLeft <= 0 || budget.usdKnown === false)) ||
+    Object.values(budget.resources ?? {}).some((r) => !r.known || r.remaining <= 0)
+  return exhausted ? 'budget-exhausted' : undefined
+}
+
 /** Stop when no work is in flight and a capped channel cannot fund another worker.
  * Owner inference also debits the pool, so a turn limit alone cannot enforce its ceilings. */
 export function poolStarved(

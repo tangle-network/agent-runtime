@@ -16,7 +16,7 @@
 
 import { type AgentProfile, canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import { ValidationError } from '../../errors'
-import type { AnalyzeOnSettleRoute } from '../../mcp/tools/coordination-analysts'
+import type { AnalystRegistry, AnalyzeOnSettleRoute } from '../../mcp/tools/coordination-analysts'
 import type { CoordinationEvent } from '../../mcp/tools/coordination-events'
 import { safeJsonText as stringifyPayload } from '../../mcp/tools/coordination-json'
 import type { MapOnSettleRoute } from '../../mcp/tools/coordination-map-contracts'
@@ -403,13 +403,14 @@ export function graphFlowSpawnProfile(
   traversal: Extract<RouteFlowEvent, { kind: 'traversal' }>,
   options: {
     registry?: PromptRegistry
+    analysts?: AnalystRegistry
     profileGuidance?: SuperviseOptions['profileGuidance']
   } = {},
 ): AgentProfile {
   if (traversal.kind !== 'traversal' || traversal.outcome !== 'delivered' || !traversal.workerId)
     throw new ValidationError('graphFlowSpawnProfile requires an admitted worker traversal')
   const registry = options.registry ?? kernelPromptRegistry()
-  const validated = validateFlowGraph(graph, registry, undefined)
+  const validated = validateFlowGraph(graph, registry, options.analysts)
   const profile = flowSpawnProfile(
     validated.flow,
     registry,
@@ -489,7 +490,12 @@ function ledgerRouteStep(
   if (step.workerId !== undefined) ledger.nodeByWorkerId.set(step.workerId, step.to)
   if (step.reason?.startsWith('traversal-cap-exhausted') === true) ledger.exhausted.add(step.edge)
   // A replayed gate decision is already journaled: its row rides the result, not the journal.
-  const entry = routeLedgerEntry(step, validated.flow?.routes.get(step.edge), registry)
+  const entry = routeLedgerEntry(
+    step,
+    validated.flow?.routes.get(step.edge),
+    registry,
+    validated.flow?.analyses.has(step.edge) ? 'analyzes' : 'routes',
+  )
   ledger.record(entry, step.gate?.replayed !== true)
 }
 

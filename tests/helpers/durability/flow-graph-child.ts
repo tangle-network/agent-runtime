@@ -2,7 +2,7 @@
  * One PHASE of the flow-graph kill-and-resume conformance run, as its own OS process: the flow
  * twin of `graph-child.ts`, driven through `superviseGraphPursuit`.
  *
- * Usage: `[FLOW_GRAPH=pipeline|session-pipeline] node --import tsx flow-graph-child.ts <dir> <phase:1|2> [killAt]`
+ * Usage: `[FLOW_GRAPH=pipeline|session-pipeline|analysis] node --import tsx flow-graph-child.ts <dir> <phase:1|2> [killAt]`
  */
 
 const [dir, phase, killAt] = process.argv.slice(2)
@@ -14,7 +14,9 @@ if (phase === '2' && killAt !== undefined) {
 }
 
 const graph =
-  process.env.FLOW_GRAPH === 'pipeline' || process.env.FLOW_GRAPH === 'session-pipeline'
+  process.env.FLOW_GRAPH === 'pipeline' ||
+  process.env.FLOW_GRAPH === 'session-pipeline' ||
+  process.env.FLOW_GRAPH === 'analysis'
     ? process.env.FLOW_GRAPH
     : 'conformance'
 

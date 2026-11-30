@@ -22,11 +22,15 @@
  */
 
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { OUTPUT_VALUE, type ToolSpan } from '@tangle-network/agent-eval'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { superviseGraphPursuit } from '../../../src/durable/supervise-pursuit'
+import type { AnalystRegistry } from '../../../src/mcp/tools/coordination-analysts'
 import type { MakeWorkerAgent } from '../../../src/mcp/tools/coordination-contracts'
 import type { GateRequest } from '../../../src/mcp/tools/coordination-route-contracts'
+import { graphFromStored } from '../../../src/runtime'
 import type { AgentGraph } from '../../../src/runtime/supervise/graph'
+import { loadGraphFile } from '../../../src/runtime/supervise/graph-file'
 import { promptHandle } from '../../../src/runtime/supervise/prompt-registry'
 import type {
   Agent,
@@ -142,7 +146,58 @@ export function flowPipelineGraph(): AgentGraph {
 
 /** The graph a child phase runs, named by `FLOW_GRAPH` in its environment. `session-pipeline` is
  *  the pipeline with a session-backed `draft` entry that a resume recovers mid-session. */
-export type FlowGraphName = 'conformance' | 'pipeline' | 'session-pipeline'
+export type FlowGraphName = 'conformance' | 'pipeline' | 'session-pipeline' | 'analysis'
+
+export const FLOW_ANALYSIS_SPAN: ToolSpan = {
+  kind: 'tool',
+  runId: 'draft-trace',
+  spanId: 'check-result',
+  name: 'read_file',
+  toolName: 'read_file',
+  args: { path: 'verification.log' },
+  result: 'verified bytes visible only in the tool result',
+  status: 'ok',
+  startedAt: 100,
+  endedAt: 105,
+}
+
+export const FLOW_ANALYSIS_SOURCE = `
+nodes:
+  - id: draft
+    profile: {name: draft, harness: cli-base, model: {provider: offline, default: offline/draft}}
+  - id: publish
+    profile: {name: publish, harness: cli-base, model: {provider: offline, default: offline/publish}}
+entry: [draft]
+edges:
+  - kind: analyzes
+    analyst: verification
+    over: [draft]
+    to: publish
+    directive: {surface: analyzes/findings-report, version: 1}
+check: {node: publish, pointer: /analysis/findings/summary, exists: true}
+budget: {maxIterations: 200, maxTokens: 1000000}
+`
+
+function flowAnalysts(dir: string, phase: string, kill: KillSwitch): AnalystRegistry {
+  return {
+    kinds: [{ id: 'verification', description: 'Read the retained check', area: 'verification' }],
+    async run(_kind, trace, context) {
+      appendFileSync(`${dir}/analyst-calls.log`, `${phase}\n`)
+      kill('analysis:called')
+      const { runId, spanId } = FLOW_ANALYSIS_SPAN
+      const { spans } = await trace.viewSpans({ trace_id: runId, span_ids: [spanId] })
+      const summary = spans[0]?.attributes[OUTPUT_VALUE]
+      if (typeof summary !== 'string') throw new Error('retained tool result is missing')
+      await context?.charge({
+        iterations: 1,
+        tokens: { input: 7, output: 3 },
+        usd: 0,
+        ms: 0,
+      })
+      return { summary }
+    },
+  }
+}
 
 interface RouteTask {
   readonly from: { readonly node: string; readonly result: Record<string, unknown> }
@@ -184,7 +239,15 @@ function leafStep(name: string, task: unknown): { readonly tag: string; readonly
         out: { text: `edited ${String(from?.result.text ?? from?.result.node)}` },
       }
     case 'publish':
-      return { tag: name, out: { published: from?.result.text } }
+      return {
+        tag: name,
+        out: {
+          published: from?.result.text,
+          ...((task as { analysis?: unknown }).analysis === undefined
+            ? {}
+            : { analysis: (task as { analysis?: unknown }).analysis }),
+        },
+      }
     default:
       throw new Error(`flow conformance graph has no node '${name}'`)
   }
@@ -207,15 +270,25 @@ function flowLeafSeam(
   phase: string,
   kill: KillSwitch,
   tagByKey: Map<string, string>,
+  withAnalysis = false,
 ): MakeWorkerAgent {
   return (profile, context) => {
     const name = profile.name ?? 'leaf'
+    if (withAnalysis && name === 'publish') kill('analysis:committed')
     const step = leafStep(name, context?.task)
     const key = context?.key ?? ''
     tagByKey.set(key, step.tag)
     let artifact: ExecutorResult<unknown> | undefined
     const executor: Executor<unknown> = {
       runtime: 'inline',
+      ...(withAnalysis && name === 'draft'
+        ? {
+            traceSource: () => ({
+              onSpan: () => () => {},
+              collect: async () => [FLOW_ANALYSIS_SPAN],
+            }),
+          }
+        : {}),
       async execute() {
         appendFileSync(
           flowExecLogPath(dir, phase),
@@ -292,8 +365,17 @@ export async function runFlowGraphPhase(
   }
   const tagByKey = new Map<string, string>()
   const tagByChild = new Map<string, string>()
-  const topology = graph === 'conformance' ? flowConformanceGraph() : flowPipelineGraph()
-  const leaf = flowLeafSeam(dir, phase, kill, tagByKey)
+  const analysts = graph === 'analysis' ? flowAnalysts(dir, phase, kill) : undefined
+  const topology =
+    analysts === undefined
+      ? graph === 'conformance'
+        ? flowConformanceGraph()
+        : flowPipelineGraph()
+      : graphFromStored(
+          (await loadGraphFile('analysis.graph.yaml', { source: FLOW_ANALYSIS_SOURCE, analysts }))
+            .graph,
+        )
+  const leaf = flowLeafSeam(dir, phase, kill, tagByKey, analysts !== undefined)
   const session = graph === 'session-pipeline' ? sessionBackedLeafSeam(dir, phase, kill) : undefined
   const { result } = await superviseGraphPursuit(topology, {
     pursuitId: 'flow-graph-conformance',
@@ -306,6 +388,7 @@ export async function runFlowGraphPhase(
       session === undefined
         ? { maxIterations: 60, maxTokens: 500_000 }
         : { maxIterations: 30, maxTokens: 300_000 },
+    ...(analysts === undefined ? {} : { analysts }),
     makeLeafAgent:
       session === undefined
         ? leaf
