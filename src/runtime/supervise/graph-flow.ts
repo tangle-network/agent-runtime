@@ -781,6 +781,7 @@ type FlowConclusion =
 export function createFlowRun(nodeOfWorker: (workerId: string) => NodeId | undefined) {
   const outputs = new Map<NodeId, unknown>()
   let settled: Readonly<Record<string, unknown>> = {}
+  let unassessedOutput = false
   let stopped: NonNullable<GraphResult['stopped']> | undefined
   let unrouted: Extract<FlowConclusion, { kind: 'unrouted' }>['unrouted'] | undefined
   const observe = (event: CoordinationEvent): void => {
@@ -792,7 +793,7 @@ export function createFlowRun(nodeOfWorker: (workerId: string) => NodeId | undef
       stopped ??= detail
     } else if (step.kind === 'unrouted') unrouted ??= step
   }
-  const finalizer: SupervisorFinalizer = ({ delivered }) => {
+  const finalizer: SupervisorFinalizer = ({ delivered, allSettled }) => {
     settled = Object.fromEntries(
       delivered.flatMap((worker) => {
         // The overlay's ledger names every worker's node: routes, delegates, map items and joins.
@@ -800,9 +801,10 @@ export function createFlowRun(nodeOfWorker: (workerId: string) => NodeId | undef
         return node === undefined || !('out' in worker) ? [] : [[node, worker.out]]
       }),
     )
-    return stopped !== undefined || unrouted !== undefined || outputs.size === 0
-      ? undefined
-      : Object.fromEntries(outputs)
+    const complete = stopped === undefined && unrouted === undefined && outputs.size > 0
+    // Route completion can produce a result from native leaves with no assignment evaluator.
+    unassessedOutput = complete && allSettled.every((worker) => worker.valid === undefined)
+    return complete ? Object.fromEntries(outputs) : undefined
   }
   const conclude = (result: SupervisedResult<unknown>): FlowConclusion => {
     if (unrouted !== undefined) return { kind: 'unrouted', unrouted }
@@ -851,5 +853,12 @@ export function createFlowRun(nodeOfWorker: (workerId: string) => NodeId | undef
           check: (out, context) =>
             d.check(context === undefined && isRecord(out) ? { ...settled, ...out } : out, context),
         }
-  return { observe, finalizer, conclude, failure, routeCheck }
+  return {
+    observe,
+    finalizer,
+    conclude,
+    failure,
+    routeCheck,
+    unassessedOutput: () => unassessedOutput,
+  }
 }
