@@ -1,11 +1,15 @@
 import { readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { agentCandidateWorkspaceSnapshotEvidenceSchema } from '@tangle-network/agent-interface'
+import {
+  agentCandidateWorkspaceSnapshotEvidenceSchema,
+  type ToolPart,
+} from '@tangle-network/agent-interface'
 import { createTangleProvider } from '@tangle-network/agent-provider-tangle'
 import { Sandbox } from '@tangle-network/sandbox'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import { verifyWorkspaceSnapshotArtifacts } from '../../src/candidate-execution/artifacts'
 import { contentAddress } from '../../src/durable/content-address'
+import { durableRunToolSpans } from '../../src/durable/run-tool-spans'
 import { createExecutor, FileResultBlobStore, type SpawnEvent } from '../../src/runtime'
 import { createPrivateCasArtifactPort } from '../../src/runtime/private-cas'
 import { testAgentProfile } from '../kernel/test-agent-profile'
@@ -191,6 +195,31 @@ it.each<Scenario>([
           expect(row.spent.usdKnown).toBe(false)
         }
         expect(envelopes.every((out) => Array.isArray(out.events))).toBe(true)
+        if (scenario === 'json-output') {
+          const spans = await durableRunToolSpans(join(fixture.directory, 'run'))
+          const tools = spans.filter((span) => span.toolName === 'node-process')
+          expect(tools).not.toHaveLength(0)
+          const observations = envelopes.flatMap((envelope) =>
+            (envelope.events as Array<{ data: { part?: unknown } }>).flatMap((event) => {
+              const part = event.data.part as ToolPart | undefined
+              return part?.type === 'tool' && part.state.status === 'completed'
+                ? [{ callId: part.callID, output: part.state.output, time: part.state.time }]
+                : []
+            }),
+          )
+          for (const span of tools) {
+            const received = observations.find(
+              (part) => part.callId === span.attributes?.toolCallId,
+            )
+            expect(received).toBeDefined()
+            expect(span).toMatchObject({
+              status: 'ok',
+              result: received?.output,
+              startedAt: received?.time?.start,
+              endedAt: received?.time?.end,
+            })
+          }
+        }
         if (scenario === 'json-output')
           expect(
             envelopes.every((out) =>
