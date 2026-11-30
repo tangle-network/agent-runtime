@@ -2414,7 +2414,9 @@ Intelligence joins those isolated projections without a shared write head.
 > `readonly` `optional` **retainedAtSettlement?**: `"release"`
 
 Always `'release'`: settlement seals the segment, so retained environments are released.
-`'keep'` is refused. A reopen replays the journal rather than retaining environments.
+`'keep'` is refused: a reopen continues the root owner alone. Pass `retainRestorePoint` to keep
+the root owner's restore point and latest environment for a reopen; pass it only when something
+ends what it keeps (Discovery's retire step does).
 
 ###### Overrides
 
@@ -3060,6 +3062,21 @@ See `SupervisorOpts.teardownConfirmMs`.
 ###### Inherited from
 
 [`SuperviseOptions`](runtime.md#superviseoptions).[`teardownConfirmMs`](runtime.md#teardownconfirmms-4)
+
+##### retainRestorePoint?
+
+> `readonly` `optional` **retainRestorePoint?**: `boolean`
+
+With a releasing settlement, keep the root owner's restore point for a later reopen: its newest
+workspace checkpoint whose delete was never sent, the environment it was taken from and the
+owner's latest environment, each journaled `kept for reopen: restore point <id>`. A reopen
+continues in the kept environment while the provider reports it running, else in a new one
+created from the checkpoint. The caller owns their end. Default `false`.
+See `SupervisorOpts.retainRestorePoint`.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`retainRestorePoint`](runtime.md#retainrestorepoint-2)
 
 ##### resolveDriveHarness?
 
@@ -3730,7 +3747,7 @@ The directory this execution owns: journal, blobs, observer journal, lock and te
 
 > `readonly` `optional` **retainedAtSettlement?**: `"release"`
 
-Always `'release'`: a reopened segment reuses its journal, not retired environments.
+Always `'release'`, as for [supervisePursuit](#supervisepursuit).
 
 ###### Overrides
 
@@ -4363,6 +4380,21 @@ See `SupervisorOpts.teardownConfirmMs`.
 ###### Inherited from
 
 [`SuperviseOptions`](runtime.md#superviseoptions).[`teardownConfirmMs`](runtime.md#teardownconfirmms-4)
+
+##### retainRestorePoint?
+
+> `readonly` `optional` **retainRestorePoint?**: `boolean`
+
+With a releasing settlement, keep the root owner's restore point for a later reopen: its newest
+workspace checkpoint whose delete was never sent, the environment it was taken from and the
+owner's latest environment, each journaled `kept for reopen: restore point <id>`. A reopen
+continues in the kept environment while the provider reports it running, else in a new one
+created from the checkpoint. The caller owns their end. Default `false`.
+See `SupervisorOpts.retainRestorePoint`.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`retainRestorePoint`](runtime.md#retainrestorepoint-2)
 
 ##### resolveDriveHarness?
 
@@ -6365,7 +6397,8 @@ Execute `supervise()` with a durable observer and return its verified pursuit pr
 Each `runDir` owns its lock and journals; Intelligence joins directories by `pursuitId`.
 Agents never receive the observer path or projection.
 
-`result.json` seals a segment and refuses re-entry before compute; `failure.json` records
+`result.json` seals a segment and refuses re-entry before compute unless an explicit `reopen`
+continues it from the workspace settlement kept; `failure.json` records
 the latest throw and permits a corrected retry. Both pursuit entrypoints use the same
 directory lifecycle below. A competing process is refused with the lock holder's identity;
 an abandoned `supervise.lock.guard` requires confirmation of inactivity before removal.

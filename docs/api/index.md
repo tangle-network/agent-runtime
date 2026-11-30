@@ -7784,7 +7784,11 @@ The Router catalog file and commit these prices were copied from.
 
 ##### commit
 
-> `readonly` **commit**: `"e3445f270eba5234a2f7e85dda1a88743c20f322"` = `'e3445f270eba5234a2f7e85dda1a88743c20f322'`
+> `readonly` **commit**: `"836217bcf57b860a83b43cf0921d8a23234885a0"` = `'836217bcf57b860a83b43cf0921d8a23234885a0'`
+
+##### committedAt
+
+> `readonly` **committedAt**: `"2026-11-29T12:23:30-08:00"` = `'2026-11-29T12:23:30-08:00'`
 
 ***
 
