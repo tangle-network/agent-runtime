@@ -82,6 +82,7 @@ export {
   type RunBenchmarksReport,
 } from './run-benchmarks'
 export {
+  createPierCandidateExecutionOptions,
   createPierCandidateRecoveryExecutor,
   executePreparedPierCandidate,
   type ExecutePreparedPierCandidateOptions,

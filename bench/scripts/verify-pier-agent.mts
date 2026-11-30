@@ -19,6 +19,7 @@ import { canonicalJson, InMemoryTraceStore } from '@tangle-network/agent-eval'
 import {
   sealCandidateBenchmarkSuite,
   sealCandidateBenchmarkTask,
+  sealCandidateExperiment,
 } from '@tangle-network/agent-eval/contract'
 import type {
   AgentCandidateArtifactRef,
@@ -38,8 +39,9 @@ import {
   sealAgentCandidateBundle,
   verifyAgentCandidateBundle,
 } from '@tangle-network/agent-runtime/candidate-execution'
+import { executeAgentCandidateExperimentCell } from '@tangle-network/agent-runtime/intelligence'
 
-import { executePreparedPierCandidate } from '../src/pier-agent'
+import { createPierCandidateExecutionOptions } from '../src/pier-agent'
 import { createPierResultGrader } from '../src/pier-result-grader'
 import { FilePierCandidateTrialController } from '../src/pier-trial-controller'
 
@@ -529,9 +531,9 @@ ${proofArm === 'success' ? "(task / 'src/status.txt').write_text('ready\\nowner=
     },
   }
 
-  const verified = await verifyAgentCandidateBundle(bundle, ports)
-  const prepared = await prepareAgentCandidateExecution(verified, task, ports)
   if (prepareOnly) {
+    const verified = await verifyAgentCandidateBundle(bundle, ports)
+    const prepared = await prepareAgentCandidateExecution(verified, task, ports)
     const disposal = await disposePreparedAgentCandidateExecution(prepared)
     if (disposal.disposed !== true) throw new Error('prepared candidate was not disposed')
     process.stdout.write(
@@ -647,32 +649,64 @@ ${proofArm === 'success' ? "(task / 'src/status.txt').write_text('ready\\nowner=
       }
     },
   })
-  const finalized = await executePreparedPierCandidate({
-    prepared,
-    directory: path.join(scratch, 'sealed'),
-    pierVersion: pinnedPierVersion,
-    traceStore,
-    claimStore,
-    outputArtifacts,
-    grader,
-    controller,
+  const experiment = sealCandidateExperiment({
+    kind: 'agent-candidate-experiment',
+    digestAlgorithm: 'rfc8785-sha256',
+    baseline: sealAgentCandidateBundle({
+      ...bundleWithoutDigest,
+      profile: { ...bundleWithoutDigest.profile, name: 'pier-control-baseline' },
+    }),
+    candidate: bundle,
+    candidateLineage: { source: 'human' },
+    benchmark,
+    policy: {
+      confidenceLevel: 0.95,
+      resamples: 500,
+      bootstrapSeed: 42,
+      deltaThreshold: 0,
+      minProductiveRuns: 3,
+      budgetUsd: 0,
+      criticalDimensions: [],
+      regressionTolerance: 0,
+    },
   })
-  if (!finalized.succeeded) {
-    throw new Error(`runtime rejected the protected Pier capture: ${finalized.reason}`)
-  }
+  const evidence = await executeAgentCandidateExperimentCell({
+    experiment,
+    arm: 'candidate',
+    bundle,
+    task: benchmarkTask,
+    benchmarkCell: { suiteDigest: benchmark.suite.digest, taskIndex: 0, repetition: 0 },
+    seed: 42,
+    executionId,
+    executionRoots: task.executionRoots,
+    stagingRoots: task.stagingRoots,
+    ports,
+    execution: (prepared) =>
+      createPierCandidateExecutionOptions({
+        prepared,
+        directory: path.join(scratch, 'sealed'),
+        pierVersion: pinnedPierVersion,
+        traceStore,
+        claimStore,
+        outputArtifacts,
+        grader,
+        controller,
+      }),
+  })
+  const { materializationReceipt, receipt } = evidence
   if (!acceptedRewards || !acceptedTrialPath) {
     throw new Error('atomic Pier executor returned without accepted verifier evidence')
   }
   if (
-    finalized.receipt.value.benchmarkResult.material.score !== expectedReward ||
-    finalized.receipt.value.benchmarkResult.material.passed !== (expectedReward === 1)
+    receipt.benchmarkResult.material.score !== expectedReward ||
+    receipt.benchmarkResult.material.passed !== (expectedReward === 1)
   ) {
     throw new Error(
-      `runtime receipt rejected the official Pier result: ${JSON.stringify(finalized.receipt.value.benchmarkResult.material)}`,
+      `runtime receipt rejected the official Pier result: ${JSON.stringify(receipt.benchmarkResult.material)}`,
     )
   }
   assertTreeOmits(scratch, 'zero-model-proof')
-  const usage = finalized.receipt.value.modelSettlement.material.usage
+  const usage = receipt.modelSettlement.material.usage
   if (
     usage.modelCalls !== 0 ||
     usage.inputTokens !== 0 ||
@@ -680,7 +714,7 @@ ${proofArm === 'success' ? "(task / 'src/status.txt').write_text('ready\\nowner=
     usage.cachedInputTokens !== 0 ||
     usage.reasoningTokens !== 0 ||
     usage.costUsdNanos !== 0 ||
-    finalized.receipt.value.trace.modelCallCount !== 0
+    receipt.trace.modelCallCount !== 0
   ) {
     throw new Error(`runtime minted nonzero usage for a zero-model run: ${JSON.stringify(usage)}`)
   }
@@ -703,9 +737,10 @@ ${proofArm === 'success' ? "(task / 'src/status.txt').write_text('ready\\nowner=
           manifestDigest: identity.manifestDigest,
           platform,
         },
-        executionPlanDigest: prepared.executionPlan.value.digest,
-        materializationReceiptDigest: prepared.materializationReceipt.digest,
-        runReceiptDigest: finalized.receipt.digest,
+        experimentDigest: experiment.digest,
+        executionPlanDigest: materializationReceipt.executionPlan.digest,
+        materializationReceiptDigest: materializationReceipt.digest,
+        runReceiptDigest: receipt.digest,
         trial: acceptedTrialPath,
       },
       null,

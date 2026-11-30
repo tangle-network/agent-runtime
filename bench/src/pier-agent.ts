@@ -13,6 +13,7 @@ import type {
   AgentCandidateOutputArtifactPort,
   AgentCandidateProtectedRunCapture,
   AgentCandidateRunFinalization,
+  ExecutePreparedAgentCandidateOptions,
   PreparedAgentCandidateExecution,
 } from '@tangle-network/agent-runtime/candidate-execution'
 
@@ -547,10 +548,10 @@ export async function awaitAbortableTrial<T>(
   })
 }
 
-/** Execute and finalize through the runtime's only gradable candidate path. */
-export async function executePreparedPierCandidate(
+/** Bind Pier and its separate verifier to Runtime's prepared experiment cell. */
+export function createPierCandidateExecutionOptions(
   options: ExecutePreparedPierCandidateOptions,
-): Promise<AgentCandidateRunFinalization> {
+): ExecutePreparedAgentCandidateOptions {
   const trials = new Map<
     string,
     { readonly handle: PierCandidateTrialHandle; result?: PierCandidateTrialResult }
@@ -561,6 +562,12 @@ export async function executePreparedPierCandidate(
   const executor: AgentCandidateExecutorPort = {
     execute: async (request, context) => {
       context.signal.throwIfAborted()
+      if (
+        request.executionId !== options.prepared.executionId ||
+        request.materializationReceipt.digest !== options.prepared.materializationReceipt.digest
+      ) {
+        throw new Error('Pier executor received a different prepared candidate')
+      }
       const staged = await stagePreparedPierCandidateExecution(options, request)
       context.signal.throwIfAborted()
       const identity = trialIdentity(request.executionId, request.executionPlan.value.digest)
@@ -638,25 +645,34 @@ export async function executePreparedPierCandidate(
     run: async (input) => {
       const official = officialResults.get(input.executionId)
       if (!official) throw new Error('Pier official result is missing for executable grading')
-      return await options.grader.run({
-        ...input,
-        officialResult: {
-          value: parseExactJson(official.resultBytes, 'Pier result.json'),
-          bytes: Uint8Array.from(official.resultBytes),
-        },
-      })
+      try {
+        return await options.grader.run({
+          ...input,
+          officialResult: {
+            value: parseExactJson(official.resultBytes, 'Pier result.json'),
+            bytes: Uint8Array.from(official.resultBytes),
+          },
+        })
+      } finally {
+        officialResults.delete(input.executionId)
+      }
     },
   }
-  try {
-    return await executePreparedAgentCandidate(options.prepared, {
-      executor,
-      grader,
-      outputArtifacts: options.outputArtifacts,
-      traceStore: options.traceStore,
-      claimStore: options.claimStore,
-    })
-  } finally {
-    officialResults.clear()
-    trials.clear()
+  return {
+    executor,
+    grader,
+    outputArtifacts: options.outputArtifacts,
+    traceStore: options.traceStore,
+    claimStore: options.claimStore,
   }
+}
+
+/** Execute and finalize through the runtime's only gradable candidate path. */
+export async function executePreparedPierCandidate(
+  options: ExecutePreparedPierCandidateOptions,
+): Promise<AgentCandidateRunFinalization> {
+  return await executePreparedAgentCandidate(
+    options.prepared,
+    createPierCandidateExecutionOptions(options),
+  )
 }
