@@ -122,6 +122,64 @@ it('materializes JSON and flow YAML profiles through the real loader too', async
   expect((await load(written, 'json')).graph.nodes[1]!.profile).toEqual(candidate)
 })
 
+it('materializes exactly one nested skill in the canonical maps item graph', async () => {
+  const load = await loader()
+  const profile = readGraphProfile(SOURCE, 'build')
+  const directive = { surface: 'delegates/worker-brief', version: 1 }
+  const skill = { kind: 'inline' as const, name: 'method', content: '# Method\nBaseline.' }
+  const source = JSON.stringify({
+    nodes: [
+      { id: 'build', profile },
+      { id: 'join', check: { command: 'true' } },
+    ],
+    entry: ['build'],
+    edges: [
+      {
+        kind: 'maps',
+        from: 'build',
+        pointer: '/items',
+        join: 'join',
+        directive,
+        maxItems: 3,
+        concurrency: 2,
+        onItemFailure: 'all-or-refuse',
+        graph: {
+          nodes: [
+            {
+              id: 'build',
+              profile: { ...profile, resources: { failOnError: true, skills: [skill] } },
+            },
+          ],
+          entry: [{ node: 'build', task: { item: true } }],
+          edges: [{ kind: 'routes', from: 'build', to: { finish: 'child' }, directive }],
+        },
+      },
+      { kind: 'routes', from: 'join', to: { finish: 'parent' }, directive },
+    ],
+    budget: { maxTokens: 10000, maxIterations: 10 },
+    check: { node: 'join', pointer: '/pass', equals: true },
+  })
+  const scope = [{ from: 'build', join: 'join' }]
+  const original = readGraphProfile(source, 'build', scope)
+  const candidate: AgentProfile = {
+    ...original,
+    resources: { ...original.resources, skills: [{ ...skill, content: '# Method\nMeasured.' }] },
+  }
+  const next = setGraphProfile(source, 'build', candidate, scope)
+  const originalGraph = (await load(source, 'json')).graph
+  const changedGraph = (await load(next, 'json')).graph
+  const [before] = originalGraph.edges
+  const [after] = changedGraph.edges
+  expect(before?.kind === 'maps' && before.graph?.nodes[0]?.profile).toEqual(original)
+  expect(after?.kind === 'maps' && after.graph?.nodes[0]?.profile).toEqual(candidate)
+  expect(changedGraph.nodes).toEqual(originalGraph.nodes)
+  expect(changedGraph.digest).not.toBe(originalGraph.digest)
+  expect(readGraphProfile(next, 'build')).toEqual(profile)
+  expect(() =>
+    setGraphProfile(source, 'build', candidate, [{ from: 'build', join: 'wrong' }]),
+  ).toThrow(/maps edge/)
+})
+
 it('refuses shared, host-dependent and malformed source instead of rewriting another owner', async () => {
   const load = await loader()
   const anchored = SOURCE.replace('    profile:\n', '    profile: &shared\n')
