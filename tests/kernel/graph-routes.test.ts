@@ -797,7 +797,15 @@ describe('flow graphs — a flow inside a maps item and a run_graph subtask', ()
         }
         const graph = mapped(item, 'all-or-refuse')
         const { res, spawns } = await run(
-          { ...graph, nodes: graph.nodes.map((item) => bridged(item)) },
+          {
+            ...graph,
+            nodes: [...graph.nodes.map((item) => bridged(item)), bridged(node('flow'), 'unused')],
+            edges: [
+              ...graph.edges,
+              routes('collect', 'flow', { when: { pointer: '/fallback', equals: true } }),
+              routes('collect', { finish: 'collected' }),
+            ],
+          },
           { plan: [{ out: { assignments: ['a'] } }], critic: [{ out: { reviewed: true } }] },
           { backend: { backend: 'bridge', bridgeUrl, bridgeBearer: 'fixture-bridge' } },
         )
@@ -805,6 +813,7 @@ describe('flow graphs — a flow inside a maps item and a run_graph subtask', ()
         expect(spawns.some(({ node }) => node === 'critic')).toBe(route === 'critic')
         expect(requested).toContain(`claude-code/anthropic/claude-${route}`)
       }
+      expect(requested).not.toContain('claude-code/anthropic/claude-unused')
     } finally {
       await new Promise<void>((closed) => server.close(() => closed()))
     }

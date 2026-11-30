@@ -182,6 +182,9 @@ export function createGraphOverlay(
   // not the `{ name }` stub, or every graph spawn over a bridge is refused `model-route`. PURE: the
   // gate may refuse and nothing may be journaled for a refusal.
   const resolveSpawnProfile = (authored: AgentProfile): AgentProfile => {
+    // A maps item has its own scope. Its prepared coordinator already carries the exact
+    // topology pinNode verifies, even when the outer graph has a node with the same name.
+    if (authored.metadata?.[runtimeGraphMetadataKey] !== undefined) return authored
     const requested = typeof authored.name === 'string' ? authored.name : undefined
     const node =
       requested === undefined
