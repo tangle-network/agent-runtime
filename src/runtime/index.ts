@@ -624,6 +624,7 @@ export { graphFlowSpawnProfile } from './supervise/graph-overlay'
 export * from './supervise/graph-registry'
 export * from './supervise/graph-session-observation'
 export {
+  type GraphProfileMap,
   readGraphProfile,
   readGraphStrings,
   setGraphProfile,

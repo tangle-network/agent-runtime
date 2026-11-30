@@ -106,28 +106,55 @@ function sharedYaml(item: unknown): boolean {
   )
 }
 
-function ownProfile(graphText: string, nodeId: string) {
+/** One authored maps edge on the path to an inline child graph. */
+export interface GraphProfileMap {
+  readonly from: string
+  readonly join: string
+}
+
+function ownProfile(graphText: string, nodeId: string, maps: readonly GraphProfileMap[]) {
   const document = parseGraphYaml(graphText, 'graph profile')
   const value: unknown = document.toJS({ maxAliasCount: 100 })
   assertJsonData(value, 'graph profile')
-  if (!isMap(document.contents))
-    throw new ValidationError('graph profile: requires a graph mapping')
+  if (!isMap(document.contents) || sharedYaml(document.contents))
+    throw new ValidationError('graph profile: requires an unshared graph mapping')
+  let graph = value as Record<string, unknown>
+  const path: Array<string | number> = []
+  for (const step of maps) {
+    const edges = graphFileSchema.shape.edges.parse(graph.edges)
+    const matches = edges.flatMap((edge, index) =>
+      edge.kind === 'maps' && edge.from === step.from && edge.join === step.join ? [index] : [],
+    )
+    if (matches.length !== 1)
+      throw new ValidationError('graph profile: requires exactly one matching maps edge')
+    const index = matches[0]!
+    const edgesPath = [...path, 'edges']
+    const edgePath = [...edgesPath, index]
+    const childPath = [...edgePath, 'graph']
+    const child = document.getIn(childPath, true)
+    if (
+      !isMap(child) ||
+      [document.getIn(edgesPath, true), document.getIn(edgePath, true), child].some(sharedYaml)
+    )
+      throw new ValidationError('graph profile: maps edge requires an unshared inline graph')
+    graph = (graph.edges as Array<{ graph: Record<string, unknown> }>)[index]!.graph
+    path.push('edges', index, 'graph')
+  }
   // Other graph fields may still contain authored bindings; only this profile must be static.
-  const graphNodes = graphFileSchema.shape.nodes.parse((value as Record<string, unknown>).nodes)
+  const graphNodes = graphFileSchema.shape.nodes.parse(graph.nodes)
   const matches = graphNodes.flatMap((node, index) => (node.id === nodeId ? [index] : []))
   if (matches.length !== 1)
     throw new ValidationError('graph profile: requires exactly one matching node')
   const index = matches[0]!
   const node = graphNodes[index]!
-  const nodes = document.getIn(['nodes'], true)
-  const own = document.getIn(['nodes', index], true)
-  const profile = document.getIn(['nodes', index, 'profile'], true)
-  const parents = [document.contents, nodes, own]
+  const nodes = document.getIn([...path, 'nodes'], true)
+  const own = document.getIn([...path, 'nodes', index], true)
+  const profile = document.getIn([...path, 'nodes', index, 'profile'], true)
   if (
     !isSeq(nodes) ||
     !isMap(own) ||
     !isMap(profile) ||
-    parents.some(sharedYaml) ||
+    [nodes, own].some(sharedYaml) ||
     node.seat !== undefined ||
     node.needs !== undefined ||
     node.check !== undefined
@@ -142,13 +169,17 @@ function ownProfile(graphText: string, nodeId: string) {
       )
   })
   const canonical = exactProfile({ ...node.profile, name: nodeId }, nodeId)
-  return { document, index, profile, canonical }
+  return { document, owner: graph, index, profile, canonical, value }
 }
 
 /** Read the exact executable profile owned by one inline graph node. Refuses shared YAML,
  * host overlays, dynamic bindings, incomplete identities and private literals; never resolves them. */
-export function readGraphProfile(graphText: string, nodeId: string): AgentProfile {
-  return ownProfile(graphText, nodeId).canonical
+export function readGraphProfile(
+  graphText: string,
+  nodeId: string,
+  maps: readonly GraphProfileMap[] = [],
+): AgentProfile {
+  return ownProfile(graphText, nodeId, maps).canonical
 }
 
 /** Materialize a measured profile in its owning node. Other source bytes and graph semantics
@@ -157,8 +188,9 @@ export function setGraphProfile(
   graphText: string,
   nodeId: string,
   profile: ReadonlyAgentProfile,
+  maps: readonly GraphProfileMap[] = [],
 ): string {
-  const parsed = ownProfile(graphText, nodeId)
+  const parsed = ownProfile(graphText, nodeId, maps)
   const candidate = exactProfile(profile, nodeId)
   if (canonicalCandidateDigest(candidate) === canonicalCandidateDigest(parsed.canonical))
     return graphText
@@ -170,11 +202,11 @@ export function setGraphProfile(
   const trailing = /\s*$/.exec(graphText.slice(start, end))![0].length
   const next =
     graphText.slice(0, start) + JSON.stringify(candidate) + graphText.slice(end - trailing)
-  const readback = ownProfile(next, nodeId)
+  const readback = ownProfile(next, nodeId, maps)
   const masked = (source: typeof parsed) => {
-    const value = source.document.toJS({ maxAliasCount: 100 })
-    value.nodes[source.index].profile = null
-    return canonicalCandidateDigest(value)
+    const nodes = source.owner.nodes as Array<{ profile: unknown }>
+    nodes[source.index]!.profile = null
+    return canonicalCandidateDigest(source.value)
   }
   if (
     masked(parsed) !== masked(readback) ||
