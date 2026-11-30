@@ -23,13 +23,29 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
-      # The Router is readable with this repository's own token, as qualify-release.yml reads agent-sdk and agent-eval.
+      # The Router is private, and this repository's own token reads only this repository: qualify-release.yml reads
+      # agent-sdk and agent-eval with it only because they are public. Every scheduled run from 2026-11-28 to 11-30
+      # failed with `Repository not found` here, and the copy was refreshed by hand (#2823, #2829) until a release was
+      # refused on 12-02. The checkout below needs TANGLE_ROUTER_READ_TOKEN, a fine-grained token with Contents:
+      # read-only on tangle-network/tangle-router, stored as a repository secret. This workflow has no pull_request
+      # trigger, so a fork never receives it; the ci-public pool is one Unix user across the organization's public
+      # repositories, so the token is read-only and is not persisted into the workspace.
+      - name: The Router read credential is configured
+        env:
+          ROUTER_READ_TOKEN: ${{ secrets.TANGLE_ROUTER_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ -n "$ROUTER_READ_TOKEN" ] || {
+            echo "::error title=Router price copy cannot sync::secrets.TANGLE_ROUTER_READ_TOKEN is not set in tangle-network/agent-runtime. Add a fine-grained token with Contents: read-only on tangle-network/tangle-router, or the release gate refuses every release three days after the last hand copy (scripts/sync-router-prices.mjs --max-age-days 3)."
+            exit 1
+          }
       - uses: actions/checkout@v5
         with:
           repository: tangle-network/tangle-router
           ref: main
           path: tangle-router
-          token: ${{ github.token }}
+          token: ${{ secrets.TANGLE_ROUTER_READ_TOKEN }}
+          persist-credentials: false
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v6
         with:
