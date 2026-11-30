@@ -148,6 +148,9 @@ describe('improve code execution', () => {
         'capabilities: { tools: {} },',
       )
       const serverFile = 'mcp-server.cjs'
+      const formatterFile = 'reply.cjs'
+      const formatter = "module.exports = (name) => 'improved ' + name\n"
+      const withFormatter = server.replace('`hello ${name}`', "require('./reply.cjs')(name)")
       writeFileSync(join(repo.repoRoot, serverFile), server)
       repo.git(['add', serverFile])
       repo.git(['commit', '-qm', 'Add the greeting tool'])
@@ -222,8 +225,12 @@ describe('improve code execution', () => {
               else secondAuthorStarted()
               const file = join(worktreePath, serverFile)
               expect(readFileSync(file, 'utf8')).toBe(server)
-              const prefix = candidateIndex === 0 ? 'improved' : 'alternative'
-              writeFileSync(file, server.replace('hello ${name}', `${prefix} \${name}`))
+              if (candidateIndex === 0) {
+                writeFileSync(join(worktreePath, formatterFile), formatter)
+                writeFileSync(file, withFormatter)
+              } else {
+                writeFileSync(file, server.replace('hello ${name}', 'alternative ${name}'))
+              }
               return { applied: true, summary: 'updated the greeting implementation' }
             },
           },
@@ -254,11 +261,15 @@ describe('improve code execution', () => {
       }
       expect(observedReplies).toEqual(new Set(['hello', 'improved', 'alternative']))
       expect(readFileSync(join(result.candidate.value.worktreeRef, serverFile), 'utf8')).toBe(
-        server.replace('hello ${name}', 'improved ${name}'),
+        withFormatter,
+      )
+      expect(readFileSync(join(result.candidate.value.worktreeRef, formatterFile), 'utf8')).toBe(
+        formatter,
       )
       expect(result.candidate.value.baseCommit).toBe(before)
       expect(result.candidate.value.candidateCommit).not.toBe(before)
       expect(readFileSync(join(repo.repoRoot, serverFile), 'utf8')).toBe(server)
+      expect(repo.git(['status', '--porcelain'])).toBe('')
       expect(worktreeCount(repo.git)).toBe(2)
       await result.dispose()
       await result.dispose()
