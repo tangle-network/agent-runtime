@@ -9,6 +9,8 @@
  */
 
 import { mkdtemp, rm } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -763,6 +765,49 @@ describe('flow graphs — a flow inside a maps item and a run_graph subtask', ()
     expect(res.ledger.filter((row) => row.kind === 'routes').map((row) => row.edge)).toEqual([
       'routes:entry->plan',
     ])
+  })
+
+  it('admits a nested flow locally and probes its real workers before they run on Bridge', async () => {
+    const requested: string[] = []
+    const server = createServer((request, response) => {
+      const url = new URL(request.url ?? '/', 'http://localhost')
+      if (url.pathname === '/v1/capabilities') {
+        const model = url.searchParams.get('model') ?? ''
+        requested.push(model)
+        response.statusCode = model.endsWith('missing') ? 404 : 200
+      }
+      response.end('{}')
+    })
+    await new Promise<void>((ready) => server.listen(0, '127.0.0.1', ready))
+    try {
+      const bridgeUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+      const bridged = ({ id, profile }: GraphNode, suffix = id): GraphNode => ({
+        id,
+        profile: {
+          ...profile,
+          harness: 'claude-code',
+          model: { provider: 'anthropic', default: `claude-${suffix}` },
+        },
+      })
+      for (const route of ['critic', 'missing']) {
+        const item = {
+          nodes: [bridged(node('critic'), route)],
+          entry: [{ node: 'critic', task: { item: true } }],
+          edges: [],
+        }
+        const graph = mapped(item, 'all-or-refuse')
+        const { res, spawns } = await run(
+          { ...graph, nodes: graph.nodes.map((item) => bridged(item)) },
+          { plan: [{ out: { assignments: ['a'] } }], critic: [{ out: { reviewed: true } }] },
+          { backend: { backend: 'bridge', bridgeUrl, bridgeBearer: 'fixture-bridge' } },
+        )
+        expect(res.result.kind).toBe(route === 'critic' ? 'winner' : 'no-winner')
+        expect(spawns.some(({ node }) => node === 'critic')).toBe(route === 'critic')
+        expect(requested).toContain(`claude-code/anthropic/claude-${route}`)
+      }
+    } finally {
+      await new Promise<void>((closed) => server.close(() => closed()))
+    }
   })
 
   it('runs both nodes of an item whose pool is smaller than two full default draws', async () => {

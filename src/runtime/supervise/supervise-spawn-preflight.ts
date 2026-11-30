@@ -4,6 +4,7 @@ import type { SpawnPreflight } from '../../mcp/tools/coordination-contracts'
 import { coordinationVerbNames } from '../../mcp/tools/coordination-events'
 import { resolveAgentEnvironmentProvider } from '../environment-provider/provider-registry'
 import { unservedToolsRefusal } from './coordination-mcp-tools'
+import { graphSubtaskOf } from './graph-topology'
 import { profileBridgeWireModel, profileModelExecutionSettings } from './model-policy'
 import { providerVisibleProfile } from './provider-visible-profile'
 import {
@@ -37,6 +38,8 @@ import {
  */
 export function bridgeSpawnPreflight(seam: BridgeSeam): SpawnPreflight {
   return async (profile) => {
+    // Runtime executes a flow subtask's coordinator in process. Its leaves still pass this gate.
+    if (graphSubtaskOf(profile)?.entry !== undefined) return undefined
     const wireModel = profileBridgeWireModel(profile)
     if (wireModel === undefined) {
       return {
@@ -66,6 +69,7 @@ export function providerSpawnPreflight(
   const validate = provider.validateProfile?.bind(provider)
   if (validate === undefined) return undefined
   return async (profile) => {
+    if (graphSubtaskOf(profile)?.entry !== undefined) return undefined
     // Judge what create receives. Seats and coordination grants are Runtime's and never reach the
     // provider; judging them refused every worker the Lab's own example profile describes.
     const result = await validate(providerVisibleProfile(profile))
