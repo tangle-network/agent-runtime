@@ -38,7 +38,7 @@ const source = {
 const identity: SearchExecutionIdentity = {
   agent: source,
   benchmark: source,
-  model: { provider: 'test', snapshot: 'no-model-subprocess' },
+  model: { provider: 'test', alias: 'local-node', unknown: 'no model runs in this fixture' },
 }
 
 it('chooses a combined change on paired final tasks and resumes without running it again', async () => {
