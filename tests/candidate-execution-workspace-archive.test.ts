@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   statSync,
@@ -18,6 +19,10 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
+import {
+  agentCandidateWorkspaceManifestMaterialSchema,
+  candidateWorkspaceSymlinkMode,
+} from '@tangle-network/agent-interface'
 import { type Headers, pack } from 'tar-stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -339,18 +344,26 @@ describe('candidate workspace archive', () => {
         includeRepository: true,
         repositoryContents: 'working-tree',
       }),
-    ).rejects.toThrow('resolved regular-file Git index')
+    ).rejects.toThrow('invalid symlink target')
   })
 
   it.each(['sha1', 'sha256'] as const)(
     'captures and restores exact Git HEAD files for %s repositories',
     async (objectFormat) => {
       const source = repository(objectFormat)
+      symlinkSync('../README.md', join(source, 'bin', 'instructions'))
+      git(source, ['add', 'bin/instructions'])
+      git(source, ['commit', '-m', 'share the repository instructions'])
       writeFileSync(join(source, 'README.md'), 'uncommitted change\n', { mode: 0o644 })
       const expectedHead = git(source, ['rev-parse', 'HEAD'])
       const expectedTree = git(source, ['rev-parse', 'HEAD^{tree}'])
       const captured = await captureAgentCandidateWorkspace(source, {
         includeRepository: true,
+      })
+      expect(agentCandidateWorkspaceManifestMaterialSchema.parse(captured.snapshot.material))
+        .toEqual(captured.snapshot.material)
+      expect(captured.snapshot.material.files.find(({ path }) => path === 'bin/instructions')).toMatchObject({
+        mode: candidateWorkspaceSymlinkMode, sha256: sha256Bytes(Buffer.from('../README.md')),
       })
       const destination = join(temporaryRoot('candidate-workspace-parent-'), 'restored')
 
@@ -362,6 +375,7 @@ describe('candidate workspace archive', () => {
       })
 
       expect(readFileSync(join(destination, 'README.md'), 'utf8')).toBe('workspace\n')
+      expect(readlinkSync(join(destination, 'bin', 'instructions'))).toBe('../README.md')
       expect([...readFileSync(join(destination, 'bin', 'run'))]).toEqual([0, 1, 2, 255])
       expect(git(destination, ['rev-parse', 'HEAD'])).toBe(expectedHead)
       expect(git(destination, ['rev-parse', 'HEAD^{tree}'])).toBe(expectedTree)

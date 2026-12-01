@@ -159,3 +159,4 @@ export type {
   WorkspaceTreeExclusion,
   WorkspaceTreeExclusionReason,
 } from './workspace-tree'
+export { readCandidateGitTreeFiles } from './git-materialize'

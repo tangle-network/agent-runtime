@@ -11,9 +11,11 @@ import type {
   AgentCandidateWorkspaceSnapshotEvidence,
   Sha256Digest,
 } from '@tangle-network/agent-interface'
+import { candidateWorkspaceSymlinkMode } from '@tangle-network/agent-interface'
 
 import { canonicalCandidateBytes, sha256Bytes } from './digest'
 import type { AgentCandidateArtifactPort } from './types'
+import { readWorkspaceSymlink } from './workspace-symlinks'
 
 export function artifactCacheKey(artifact: AgentCandidateCapturedArtifact): string {
   return `${artifact.sha256}:${artifact.byteLength}`
@@ -77,6 +79,8 @@ export class WorkspaceScanLimitError extends Error {}
 /** What a workspace scan reads and how it records a file's permission bits. */
 export interface WorkspaceScanOptions {
   readonly signal?: AbortSignal
+  /** Capture contained symbolic links as exact target bytes in a Git workspace. */
+  readonly allowSymlinks?: boolean
   readonly ignoredProtectedRootEntries?: readonly ('.git' | '.sidecar')[]
   /**
    * Root-relative files or directories left out, each by its exact path (`__retention__` or
@@ -111,7 +115,9 @@ export async function verifyMaterializedWorkspace(
   expected: AgentCandidateWorkspaceManifestMaterial,
   options: Omit<WorkspaceScanOptions, 'limits'> = {},
 ): Promise<void> {
-  assertWorkspaceManifest(await scanMaterializedWorkspaceManifest(root, options), expected)
+  assertWorkspaceManifest(await scanMaterializedWorkspaceManifest(root, {
+    ...options, allowSymlinks: expected.files.some((file) => file.mode === candidateWorkspaceSymlinkMode),
+  }), expected)
 }
 
 /**
@@ -158,13 +164,15 @@ export async function captureMaterializedWorkspace(
   }
 }
 
-/** Capture exact verified regular-file bytes for fresh isolated materialization. */
+/** Capture exact verified file and link bytes for fresh isolated materialization. */
 export async function readMaterializedWorkspaceFiles(
   root: string,
   expected: AgentCandidateWorkspaceManifestMaterial,
   options: WorkspaceScanOptions = {},
 ): Promise<ReadonlyArray<{ path: string; mode: number; bytes: Uint8Array }>> {
-  const observed = await captureMaterializedWorkspace(root, options)
+  const observed = await captureMaterializedWorkspace(root, {
+    ...options, allowSymlinks: expected.files.some((file) => file.mode === candidateWorkspaceSymlinkMode),
+  })
   assertWorkspaceManifest(observed.manifest, expected)
   return observed.files.map((file) =>
     Object.freeze({ path: file.path, mode: file.mode, bytes: Uint8Array.from(file.bytes) }),
@@ -211,8 +219,9 @@ function workspaceManifestFromEntries(
   }
 }
 
-/** Git records exactly two file modes, and a portable-tree scan records the same two. */
+/** Normalize regular Git modes and preserve the link's distinct type. */
 function portableFileMode(mode: number): number {
+  if (mode === candidateWorkspaceSymlinkMode) return mode
   return (mode & 0o111) !== 0 ? 0o755 : 0o644
 }
 
@@ -368,7 +377,24 @@ async function walkWorkspace(
       if (selected && !selected.has(relPath) && !selectedDirectories.has(relPath)) continue
       const stats = await lstat(absolute)
       if (stats.isSymbolicLink()) {
-        throw new Error(await symlinkRefusal(absolute, relPath, absoluteRoot))
+        if (!options.allowSymlinks)
+          throw new Error(await symlinkRefusal(absolute, relPath, absoluteRoot))
+        const bytes = await readWorkspaceSymlink(absoluteRoot, absolute, relPath)
+        if (limits && scanned.length >= limits.maxFiles) {
+          throw new WorkspaceScanLimitError('workspace exceeds maxFiles')
+        }
+        if (limits && bytes.byteLength > limits.maxFileBytes) {
+          throw new WorkspaceScanLimitError(`workspace file exceeds maxFileBytes: ${relPath}`)
+        }
+        totalBytes += bytes.byteLength
+        if (limits && totalBytes > limits.maxTotalFileBytes) {
+          throw new WorkspaceScanLimitError('workspace exceeds maxTotalFileBytes')
+        }
+        scanned.push({
+          path: relPath, mode: candidateWorkspaceSymlinkMode,
+          sha256: sha256Bytes(bytes), byteLength: bytes.byteLength, ...(keepBytes ? { bytes } : {}),
+        })
+        continue
       }
       if (stats.isDirectory()) {
         if (selected?.has(relPath))

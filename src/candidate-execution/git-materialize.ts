@@ -8,12 +8,14 @@ import type {
   AgentCandidateGitHubResource,
   AgentCandidateWorkspaceManifestMaterial,
 } from '@tangle-network/agent-interface'
+import { candidateWorkspaceSymlinkMode } from '@tangle-network/agent-interface'
 import { hasControlCharacter } from '../path-control-characters'
 
 import { assertWorkspaceManifest, candidateWorkspaceManifest, verifyBytes } from './artifacts'
 import { canonicalCandidateBytes } from './digest'
 import type { AgentCandidateRepositoryPort } from './types'
 import { workspaceLimits } from './workspace-archive'
+import { assertWorkspaceSymlinks } from './workspace-symlinks'
 
 interface GitResult {
   stdout: Buffer
@@ -329,14 +331,18 @@ async function assertSafeTree(
   ).stdout
   const entries = parseTreeEntries(listing)
   if (entries.length === 0) throw new Error('candidate Git tree cannot be empty')
-  for (const entry of entries) {
-    if (entry.type !== 'blob' || (entry.mode !== '100644' && entry.mode !== '100755')) {
-      throw new Error(
-        `candidate Git tree contains a symlink, submodule, or non-blob: ${entry.path}`,
-      )
+  const files: Array<{ path: string; mode: number; bytes: Uint8Array }> = entries.map((entry) => ({
+    path: entry.path, mode: workspaceGitFileMode(entry), bytes: Buffer.alloc(0),
+  }))
+  for (const [index, entry] of entries.entries()) {
+    const file = files[index]!
+    if (file.mode === candidateWorkspaceSymlinkMode) {
+      file.bytes = (await runCandidateGit(
+        repositoryRoot, ['cat-file', 'blob', entry.object], undefined, environment,
+      )).stdout
     }
-    assertSafeGitPath(entry.path)
   }
+  assertWorkspaceSymlinks(files)
 }
 
 async function workspaceManifestFromGitTree(
@@ -349,31 +355,31 @@ async function workspaceManifestFromGitTree(
   )
 }
 
+/** Read the exact regular files and contained symbolic links of one signed Git tree. */
 export async function readCandidateGitTreeFiles(
   repositoryRoot: string,
   tree: string,
   environment: Record<string, string> = {},
   limits?: { maxFiles: number; maxFileBytes: number; maxTotalFileBytes: number },
-): Promise<Array<{ path: string; mode: 0o644 | 0o755; bytes: Uint8Array }>> {
+  options: { maxOutputBytes?: number; signal?: AbortSignal } = {},
+): Promise<Array<{ path: string; mode: number; bytes: Uint8Array }>> {
   const listing = (
     await runCandidateGit(
       repositoryRoot,
       ['ls-tree', '-rzl', '--full-tree', tree],
       undefined,
       environment,
+      options,
     )
   ).stdout
-  const files: Array<{ path: string; mode: 0o644 | 0o755; bytes: Uint8Array }> = []
+  const files: Array<{ path: string; mode: number; bytes: Uint8Array }> = []
   const entries = parseTreeEntries(listing)
   if (limits && entries.length > limits.maxFiles) {
     throw new Error('candidate Git tree exceeds maxFiles')
   }
   let totalBytes = 0
   for (const entry of entries) {
-    if (entry.type !== 'blob' || (entry.mode !== '100644' && entry.mode !== '100755')) {
-      throw new Error(`candidate Git tree contains a non-regular file: ${entry.path}`)
-    }
-    assertSafeGitPath(entry.path)
+    const mode = workspaceGitFileMode(entry)
     if (entry.size === undefined) {
       throw new Error(`candidate Git tree is missing blob size: ${entry.path}`)
     }
@@ -390,6 +396,7 @@ export async function readCandidateGitTreeFiles(
         ['cat-file', 'blob', entry.object],
         undefined,
         environment,
+        options,
       )
     ).stdout
     if (bytes.byteLength !== entry.size) {
@@ -397,11 +404,22 @@ export async function readCandidateGitTreeFiles(
     }
     files.push({
       path: entry.path,
-      mode: entry.mode === '100755' ? 0o755 : 0o644,
+      mode,
       bytes: Uint8Array.from(bytes),
     })
   }
+  assertWorkspaceSymlinks(files)
   return files.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0))
+}
+
+function workspaceGitFileMode(entry: { type: string; mode: string; path: string }): number {
+  assertSafeGitPath(entry.path)
+  if (entry.type === 'blob') {
+    if (entry.mode === '100644') return 0o644
+    if (entry.mode === '100755') return 0o755
+    if (entry.mode === '120000') return candidateWorkspaceSymlinkMode
+  }
+  throw new Error(`candidate Git tree contains a submodule or unsupported file: ${entry.path}`)
 }
 
 function parseTreeEntries(bytes: Uint8Array): Array<{
@@ -460,8 +478,9 @@ export async function runCandidateGit(
   args: string[],
   input?: Uint8Array,
   extraEnv: Record<string, string> = {},
-  options: { maxOutputBytes?: number; readUserExclusions?: boolean } = {},
+  options: { maxOutputBytes?: number; readUserExclusions?: boolean; signal?: AbortSignal | undefined } = {},
 ): Promise<GitResult> {
+  options.signal?.throwIfAborted()
   if (
     options.readUserExclusions &&
     (args.length !== 7 ||
@@ -510,7 +529,7 @@ export async function runCandidateGit(
     ...args,
   ]
   return await new Promise((resolveResult, reject) => {
-    const child = spawn('git', fullArgs, { env, stdio: ['pipe', 'pipe', 'pipe'] })
+    const child = spawn('git', fullArgs, { env, stdio: ['pipe', 'pipe', 'pipe'], signal: options.signal })
     const stdout: Buffer[] = []
     const stderr: Buffer[] = []
     let outputBytes = 0

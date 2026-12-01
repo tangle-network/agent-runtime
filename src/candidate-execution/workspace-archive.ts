@@ -5,6 +5,7 @@ import type {
   AgentCandidateCapturedArtifact,
   AgentCandidateWorkspaceSnapshotEvidence,
 } from '@tangle-network/agent-interface'
+import { candidateWorkspaceSymlinkMode } from '@tangle-network/agent-interface'
 import { extract, type Pack, pack, type Extract as TarExtract } from 'tar-stream'
 import { hasControlCharacter } from '../path-control-characters'
 import { candidateWorkspaceManifest, verifyBytes } from './artifacts'
@@ -19,13 +20,16 @@ import { isWellFormedUnicode } from './exact-object'
 import { persistCandidateOutputArtifact } from './output-artifacts'
 import type { AgentCandidateExecutorWorkspaceFile } from './types'
 import type { CaptureAgentCandidateWorkspaceOptions } from './workspace-archive-local'
+import { assertWorkspaceSymlinks, DEFAULT_WORKSPACE_PATH_BYTES } from './workspace-symlinks'
 
 const archiveKind = 'agent-candidate-workspace-archive' as const
 const workspaceEntryPrefix = 'workspace/'
+const workspaceLinkPrefix = 'workspace-link/'
 const repositoryMetadataEntry = 'metadata/repository.json'
 const repositoryBundleEntry = 'metadata/repository.bundle'
 const repositoryIndexEntry = 'metadata/repository.index.json'
 const repositoryIndexPrefix = 'index/'
+const repositoryIndexLinkPrefix = 'index-link/'
 const fixedTarTime = new Date(0)
 
 export interface AgentCandidateWorkspaceArchiveLimits {
@@ -44,7 +48,7 @@ const defaultLimits: AgentCandidateWorkspaceArchiveLimits = Object.freeze({
   maxFiles: 50_000,
   maxFileBytes: 128 * 1024 * 1024,
   maxTotalFileBytes: 256 * 1024 * 1024,
-  maxPathBytes: 4_096,
+  maxPathBytes: DEFAULT_WORKSPACE_PATH_BYTES,
   maxRepositoryBundleBytes: 128 * 1024 * 1024,
 })
 
@@ -106,6 +110,8 @@ export async function captureWorkspaceFiles(
   limits: AgentCandidateWorkspaceArchiveLimits,
   artifactPersistence: CaptureAgentCandidateWorkspaceOptions['artifactPersistence'],
 ): Promise<CapturedAgentCandidateWorkspace> {
+  assertWorkspaceSymlinks(files)
+  if (repository?.workingTree) assertWorkspaceSymlinks(repository.workingTree.files)
   const material = candidateWorkspaceManifest(files)
   const manifest = canonicalCandidateBytes(material)
   const archive = await encodeWorkspaceArchive(files, repository, limits.maxArchiveBytes)
@@ -173,6 +179,11 @@ export async function decodeVerifiedWorkspaceArchive(input: {
   if (decoded.repository && input.role !== 'task') {
     throw new Error('only task workspaces may carry a Git repository')
   }
+  if (input.role === 'knowledge' || input.role === 'memory') {
+    if (decoded.files.some((file) => file.mode === candidateWorkspaceSymlinkMode)) {
+      throw new Error('candidate knowledge and memory archives require regular files')
+    }
+  }
   assertArchiveMatchesSnapshot(decoded.files, input.snapshot)
   return decoded
 }
@@ -225,7 +236,11 @@ async function writeWorkspaceArchiveEntries(
   repository: WorkspaceArchiveRepository | undefined,
 ): Promise<void> {
   for (const file of files) {
-    await writeTarEntry(archive, `${workspaceEntryPrefix}${file.path}`, file.mode, file.bytes)
+    const link = file.mode === candidateWorkspaceSymlinkMode
+    await writeTarEntry(
+      archive, `${link ? workspaceLinkPrefix : workspaceEntryPrefix}${file.path}`,
+      link ? 0o600 : file.mode, file.bytes,
+    )
   }
   if (!repository) return
   const indexManifest = repository.workingTree
@@ -258,7 +273,11 @@ async function writeWorkspaceArchiveEntries(
   if (repository.workingTree && indexManifest) {
     await writeTarEntry(archive, repositoryIndexEntry, 0o600, indexManifest)
     for (const file of repository.workingTree.files) {
-      await writeTarEntry(archive, `${repositoryIndexPrefix}${file.path}`, file.mode, file.bytes)
+      const link = file.mode === candidateWorkspaceSymlinkMode
+      await writeTarEntry(
+        archive, `${link ? repositoryIndexLinkPrefix : repositoryIndexPrefix}${file.path}`,
+        link ? 0o600 : file.mode, file.bytes,
+      )
     }
   }
 }
@@ -295,12 +314,15 @@ async function parseWorkspaceArchive(
         throw new Error('candidate workspace tar contains an invalid entry')
       }
       observedEntryNames.add(name)
-      if (name.startsWith(workspaceEntryPrefix)) {
+      const workspaceLink = name.startsWith(workspaceLinkPrefix)
+      const indexLink = name.startsWith(repositoryIndexLinkPrefix)
+      if (workspaceLink || name.startsWith(workspaceEntryPrefix)) {
         if (files.length >= limits.maxFiles) {
           throw new Error('candidate workspace archive has an invalid file count')
         }
-        const path = safeArchivePath(name.slice(workspaceEntryPrefix.length), limits.maxPathBytes)
-        if (!isWorkspaceFileMode(entry.header.mode)) {
+        const prefix = workspaceLink ? workspaceLinkPrefix : workspaceEntryPrefix
+        const path = safeArchivePath(name.slice(prefix.length), limits.maxPathBytes)
+        if (workspaceLink ? entry.header.mode !== 0o600 : !isRegularFileMode(entry.header.mode)) {
           throw new Error(`candidate workspace archive has an unsupported mode: ${path}`)
         }
         assertRetainedArchiveSize(bytes.byteLength, retainedEntryBytes, entry.header.size, limits)
@@ -317,7 +339,7 @@ async function parseWorkspaceArchive(
           throw new Error('candidate workspace archive exceeds maxTotalFileBytes')
         }
         totalBytes += fileBytes.byteLength
-        files.push({ path, mode: entry.header.mode, bytes: fileBytes })
+        files.push({ path, mode: workspaceLink ? candidateWorkspaceSymlinkMode : entry.header.mode!, bytes: fileBytes })
       } else if (name === repositoryMetadataEntry) {
         if (entry.header.mode !== 0o600 || repositoryMetadata) {
           throw new Error('candidate workspace archive repository metadata is invalid')
@@ -352,7 +374,7 @@ async function parseWorkspaceArchive(
           'candidate Git index manifest',
         )
         retainedEntryBytes += repositoryIndex.byteLength
-      } else if (name.startsWith(repositoryIndexPrefix)) {
+      } else if (indexLink || name.startsWith(repositoryIndexPrefix)) {
         if (
           !repositoryMetadata?.workingTree ||
           !repositoryIndex ||
@@ -360,8 +382,9 @@ async function parseWorkspaceArchive(
         ) {
           throw new Error('candidate Git index evidence is incomplete or exceeds maxFiles')
         }
-        const path = safeArchivePath(name.slice(repositoryIndexPrefix.length), limits.maxPathBytes)
-        if (entry.header.mode !== 0o644 && entry.header.mode !== 0o755) {
+        const prefix = indexLink ? repositoryIndexLinkPrefix : repositoryIndexPrefix
+        const path = safeArchivePath(name.slice(prefix.length), limits.maxPathBytes)
+        if (indexLink ? entry.header.mode !== 0o600 : entry.header.mode !== 0o644 && entry.header.mode !== 0o755) {
           throw new Error('candidate Git index contains an unsupported mode')
         }
         assertWorkspacePathOrder(
@@ -383,7 +406,7 @@ async function parseWorkspaceArchive(
         const fileBytes = await readTarEntry(entry, limits.maxFileBytes, `Git index file ${path}`)
         retainedEntryBytes += fileBytes.byteLength
         indexBytes += fileBytes.byteLength
-        indexFiles.push({ path, mode: entry.header.mode, bytes: fileBytes })
+        indexFiles.push({ path, mode: indexLink ? candidateWorkspaceSymlinkMode : entry.header.mode!, bytes: fileBytes })
       } else {
         throw new Error(`candidate workspace tar contains an unsupported entry: ${name}`)
       }
@@ -402,6 +425,8 @@ async function parseWorkspaceArchive(
   })()
   parser.end(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength))
   const result = await decoded
+  assertWorkspaceSymlinks(result.files)
+  if (result.repository?.workingTree) assertWorkspaceSymlinks(result.repository.workingTree.files)
   await verifyCanonicalWorkspaceArchive(
     result.files,
     result.repository,
@@ -736,6 +761,10 @@ function normalizeWorkspaceFiles(
 }
 
 function isWorkspaceFileMode(value: unknown): value is number {
+  return value === candidateWorkspaceSymlinkMode || isRegularFileMode(value)
+}
+
+function isRegularFileMode(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= 0o777
 }
 
