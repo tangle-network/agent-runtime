@@ -159,28 +159,12 @@ Runtime rejects a reported total above the limit.
 `officialGepa(...)` delegates the complete search to GEPA's upstream Optimize Anything API through agent-eval.
 Pass one explicit `engine`, `sequential`, `adaptive-sequential`, `best-of`, `vote`, or `omni` recipe.
 There is no local fallback.
-Install its optional Python process first:
+Install the Python bridge that matches the Agent Eval version in your application.
+Agent Eval maintains the install choices for the direct GEPA engine and the
+source-only engines and recipes, including Omni. [GEPA bridge setup](https://github.com/tangle-network/agent-eval/tree/main/clients/python#gepa)
 
-```bash
-python -m pip install "agent-eval-rpc==0.198.0"
-python -m pip install "gepa[full]==0.1.4"
-```
-
-The published GEPA 0.1.4 wheel supports the direct `gepa` engine.
-Sequential, adaptive, best-of, vote, Omni, AutoResearch, Meta Harness, and Best-of-N require the tested official source revision:
-
-```bash
-python -m pip install "gepa[full] @ git+https://github.com/gepa-ai/gepa.git@f919db0a622e2e9f9204779b81fe00cc1b2d808f"
-```
-
-Use `officialSkillOpt(...)` for Microsoft's SkillOpt:
-
-```bash
-python -m pip install "agent-eval-rpc==0.198.0"
-python -m pip install "skillopt @ git+https://github.com/microsoft/SkillOpt.git@61735e3922efc2b90c6d6cab561e62e98452ca90"
-```
-
-SkillOpt 0.2.0's published wheel omits prompt files that `ReflACTTrainer` requires, so the tested SkillOpt source revision stays necessary.
+Use `officialSkillOpt(...)` for Microsoft's SkillOpt. Its verified source package
+includes the prompt files required by `ReflACTTrainer`. [SkillOpt bridge setup](https://github.com/tangle-network/agent-eval/tree/main/clients/python#skillopt)
 
 ### Resume and provenance
 
