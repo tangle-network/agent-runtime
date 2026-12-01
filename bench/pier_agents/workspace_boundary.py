@@ -18,9 +18,10 @@ from .candidate_contract import (
     sha256_bytes,
 )
 
+_OCI_PATH_COMPONENT = r"[a-z0-9]+(?:(?:[.]|_{1,2}|-+)[a-z0-9]+)*"
 _PREBOUND_OCI = re.compile(
-    r"127\.0\.0\.1:([1-9][0-9]{0,4})/"
-    r"[a-z0-9]+(?:[._/-][a-z0-9]+)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?"
+    rf"127\.0\.0\.1:([1-9][0-9]{{0,4}})/{_OCI_PATH_COMPONENT}"
+    rf"(?:/{_OCI_PATH_COMPONENT})*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{{0,127}})?"
     r"@(sha256:[0-9a-f]{64})"
 )
 
@@ -224,8 +225,8 @@ class CandidateWorkspaceBoundary:
         ):
             from pier.environments.docker.docker import DockerEnvironment
 
-            # A digest-only evaluator image can be prebound to the local Docker registry.
-            # Docker pulls the signed index, then selects the signed platform.
+            # Pin the signed platform manifest directly so Docker uses the exact image.
+            pinned_image = f"127.0.0.1:<port>/<repository>@{expected['manifestDigest']}"
             local = (
                 _PREBOUND_OCI.fullmatch(configured_image)
                 if isinstance(configured_image, str)
@@ -235,7 +236,7 @@ class CandidateWorkspaceBoundary:
                 isinstance(environment, DockerEnvironment)
                 and local is not None
                 and int(local.group(1)) <= 65535
-                and local.group(2) == expected["indexDigest"]
+                and local.group(2) == expected["manifestDigest"]
             )
         if not matched:
             raise self._error(
