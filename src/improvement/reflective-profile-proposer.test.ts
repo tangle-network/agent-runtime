@@ -17,7 +17,7 @@ const cells: SearchScoredCell[] = [
   { cellId: 'c2', unitId: 'task-b', attempt: 1, score: 1 },
 ]
 
-/** A train view that retires on the first await, as the search's does. */
+/** Require the proposer to capture training evidence before its first await. */
 function retiringTrain(): SearchProposerView {
   let live = true
   queueMicrotask(() => {
@@ -31,6 +31,7 @@ function retiringTrain(): SearchProposerView {
       return nodeId === 'node-1' ? cells : []
     },
     unitScores: () => [],
+    methodYield: () => [],
   }
 }
 
