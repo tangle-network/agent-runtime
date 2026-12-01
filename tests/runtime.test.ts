@@ -130,9 +130,9 @@ describe('runAgentTask', () => {
 
     const result = await resultPromise
     expect(result.status).toBe('aborted')
-    expect(result.runRecords.every((r) => r.failureClass === 'cancelled' || r.failureClass === undefined)).toBe(
-      true,
-    )
+    for (const record of result.runRecords) {
+      expect(record.failureClass === 'cancelled' || record.failureClass === undefined).toBe(true)
+    }
     // Must not charge the cancel to a wall/budget timeout.
     expect(result.control.stoppedBy).not.toBe('budget')
     expect(result.control.failureClass).not.toBe('timeout')
