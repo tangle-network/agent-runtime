@@ -19,7 +19,7 @@ import { verifyTaskCheckout } from './git-materialize'
 import { candidateProfileAgentPaths, materializeAgentCandidateProfilePlan } from './profile'
 import type {
   AgentCandidateExecutionPorts,
-  AgentCandidateTaskExecution,
+  ProtectedCandidateTask,
   VerifiedAgentCandidate,
 } from './types'
 import { verifiedArtifactBytes, verifiedResourceTextByDigest } from './verify'
@@ -35,7 +35,7 @@ export interface MaterializedCandidateProfile {
 }
 
 export async function materializeTaskWorkspace(
-  task: AgentCandidateTaskExecution,
+  task: ProtectedCandidateTask,
   ports: AgentCandidateExecutionPorts,
 ): Promise<ExecutorWorkspaceFiles> {
   const benchmarkTask = task.task
@@ -67,7 +67,7 @@ export async function materializeTaskWorkspace(
 /** The candidate's own workspace files, or undefined when its code is disabled. */
 export async function materializeCandidateWorkspace(
   candidate: VerifiedAgentCandidate,
-  task: AgentCandidateTaskExecution,
+  task: ProtectedCandidateTask,
   ports: AgentCandidateExecutionPorts,
 ): Promise<ExecutorWorkspaceFiles | undefined> {
   const workspace = candidate.bundle.execution.workspace
@@ -94,7 +94,7 @@ export async function materializeCandidateWorkspace(
 /** Materialize the profile into its empty staging root and check the plan's exact bytes. */
 export async function stageCandidateProfile(
   candidate: VerifiedAgentCandidate,
-  task: AgentCandidateTaskExecution,
+  task: ProtectedCandidateTask,
   ports: AgentCandidateExecutionPorts,
 ): Promise<MaterializedCandidateProfile> {
   const { bundle } = candidate

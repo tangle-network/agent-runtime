@@ -13,10 +13,14 @@ import type {
   AgentCandidateBundle,
   AgentCandidateExperiment,
   AgentCandidateKnowledge,
+  AgentCandidateSearchExecutionEvidence,
   AgentCandidateTermination,
   CandidateExecutionEvidence,
 } from '@tangle-network/agent-interface'
-import { sha256DigestSchema } from '@tangle-network/agent-interface'
+import {
+  sealAgentCandidateSearchAdmission,
+  sha256DigestSchema,
+} from '@tangle-network/agent-interface'
 import type {
   AgentEnvironmentCapabilities,
   AgentEnvironmentProvider,
@@ -69,6 +73,14 @@ import { materializedContextFile } from './helpers/materialized-context'
 import { makeTempRoot } from './helpers/temp-root'
 
 const TEST_RESOURCES = Object.freeze({ cpu: 2, memoryMb: 2_048, diskMb: 8_192 })
+const PROTECTED_CODE_CASES = [
+  'no-op',
+  'git-patch',
+  'standalone',
+  'profile overlap',
+  'wrong root',
+  'changed bytes',
+] as const
 
 afterEach(cleanupCandidateFixtures)
 
@@ -285,7 +297,7 @@ describe('exact process candidate experiment executor', () => {
     ).toEqual(retrievalConfigBytes)
   })
 
-  it.each(['no-op', 'git-patch', 'profile overlap', 'wrong root', 'changed bytes'] as const)(
+  it.each(PROTECTED_CODE_CASES)(
     'enforces the sealed code, profile, and Knowledge contract (%s)',
     async (variant) => {
       const fixture = createCandidateOutputExecutionFixture('application/json', 1_024)
@@ -317,7 +329,7 @@ process.stdout.write(JSON.stringify({
         branchPrefix: 'exact-process-code',
       })
       const worktree =
-        variant === 'git-patch'
+        variant === 'git-patch' || variant === 'standalone'
           ? await worktrees.create({ baseRef: 'HEAD', label: 'candidate' })
           : undefined
       try {
@@ -420,10 +432,10 @@ process.stdout.write(JSON.stringify({
             )
           })
         }
-        const experiment = candidateExperiment(fixture, candidate)
-        const cell = candidateCell(experiment, fixture)
-        const run =
-          variant === 'git-patch'
+        const paired = () => {
+          const experiment = candidateExperiment(fixture, candidate)
+          const cell = candidateCell(experiment, fixture)
+          return variant === 'git-patch'
             ? searchCell(
                 experiment,
                 cell,
@@ -434,12 +446,18 @@ process.stdout.write(JSON.stringify({
                 outputArtifacts,
               )
             : adapter.execute(cell)
+        }
+        const run =
+          variant === 'standalone'
+            ? executeStandaloneCell(adapter, candidate, fixture, claimsDirectory, outputArtifacts)
+            : paired()
         const expectedFailure = {
           'profile overlap': /candidate code paths overlap profile or instruction files/,
           'wrong root': /candidate workspace does not match the sealed execution plan and receipt/,
           'changed bytes': /workspace executor files do not match the signed manifest/,
           'no-op': undefined,
           'git-patch': undefined,
+          standalone: undefined,
         }[variant]
         if (expectedFailure) {
           await expect(run).rejects.toThrow(expectedFailure)
@@ -452,7 +470,7 @@ process.stdout.write(JSON.stringify({
         )
         expect(result.receipt.termination).toEqual({ kind: 'exit', exitCode: 0 })
         expect(result.materializationReceipt).toMatchObject({
-          codeKind: variant,
+          codeKind: variant === 'standalone' ? 'git-patch' : variant,
           candidateWorkspace: workspace.snapshot,
         })
         const outcome = result.receipt.taskOutcome.material.outcome
@@ -1055,6 +1073,121 @@ async function executionOnDisk(
     claimStore,
   })
   return { adapter, create, outputArtifacts }
+}
+
+async function executeStandaloneCell(
+  adapter: ReturnType<typeof createExactProcessCandidateExperimentExecutor>,
+  bundle: AgentCandidateBundle,
+  fixture: ReturnType<typeof createCandidateOutputExecutionFixture>,
+  claimsDirectory: string,
+  artifacts: Awaited<ReturnType<typeof executionOnDisk>>['outputArtifacts'],
+) {
+  const task = fixture.task.task
+  const benchmark = sealCandidateBenchmarkSuite({ tasks: [task], reps: 1, seeds: [101] })
+  const scope = {
+    searchId: 'standalone-code-and-knowledge',
+    cellId: 'root-candidate-check',
+    split: 'train' as const,
+    unitId: task.scenario.id,
+    taskId: task.scenario.id,
+    repetition: 0,
+    bundleDigest: bundle.digest,
+    knowledgeRole: 'candidate' as const,
+  }
+  const admission = sealAgentCandidateSearchAdmission({
+    kind: 'agent-candidate-search-admission-v1',
+    ...scope,
+    taskIndex: 0,
+    taskDigest: task.digest,
+    suiteDigest: benchmark.suite.digest,
+    seed: 101,
+  })
+  const input = {
+    bundle,
+    admission,
+    approved: { ...scope, benchmark },
+    executionRoots: fixture.task.executionRoots,
+    stagingRoots: fixture.task.stagingRoots,
+  }
+  await expect(
+    adapter.executeSearch({
+      ...input,
+      approved: { ...input.approved, bundleDigest: candidateSha('a') },
+    }),
+  ).rejects.toThrow('does not match the approved cell and benchmark')
+
+  const work: SearchCellWork<AgentCandidateBundle> = {
+    ...scope,
+    artifact: bundle,
+    nodeId: 'root',
+    rep: 0,
+    stage: 'root',
+    lane: 'deterministic',
+    attempt: 1,
+    runId: `${scope.cellId}:1`,
+    signal: new AbortController().signal,
+  }
+  const pinned = {
+    taskId: work.taskId,
+    unitId: work.unitId,
+    source: { uri: 'test://exact-candidate-search', revision: task.scenario.scenarioDigest },
+  }
+  const search = {
+    lanes: [{ name: work.lane, costCap: 'hard' as const, capacity: 2, cellUsd: 0 }],
+    place: () => work.lane,
+    splits: { train: [pinned], selection: [], test: [pinned] },
+    admit: async () => ({ admission, approved: input.approved }),
+    async execute() {
+      throw new Error('a standalone search must not construct an experiment')
+    },
+    retainedArtifacts: artifacts,
+    verification: fixture.ports,
+  }
+  const claims = new FileAgentCandidateExecutionClaimStore({ directory: claimsDirectory })
+  let executed: AgentCandidateSearchExecutionEvidence | undefined
+  const searchExecutor = createExactCandidateSearchExecutor({
+    ...search,
+    claimStore: claims,
+    async executeSearch(cell) {
+      executed = await adapter.executeSearch({ ...input, ...cell })
+      return executed
+    },
+  })
+  await expect(searchExecutor.run({ ...work, split: 'test', stage: 'claim' })).rejects.toThrow(
+    'final cells require a paired experiment',
+  )
+  const outcome = await searchExecutor.run(work)
+  expect(outcome).toMatchObject({
+    outcome: { status: 'passed', score: 1, metrics: { tests: 1 } },
+    accounting: { cost: { status: 'known', usd: 0, source: 'free' } },
+  })
+  const reopened = createExactCandidateSearchExecutor({
+    ...search,
+    claimStore: new FileAgentCandidateExecutionClaimStore({ directory: claimsDirectory }),
+    async executeSearch() {
+      throw new Error('a settled search cell must not launch twice')
+    },
+  })
+  expect(await reopened.adopt(work)).toEqual(outcome)
+  expect(await reopened.run(work)).toEqual(outcome)
+  if (!executed) throw new Error('standalone candidate did not execute')
+  const result = executed
+  const plan = result.materializationReceipt.executionPlan.material
+  expect(plan.runCell.admission).toEqual(admission)
+  expect(result.receipt.benchmarkResult.material).toMatchObject({ score: 1, passed: true })
+  expect(result.receipt.modelSettlement.material.usage).toMatchObject({
+    modelCalls: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    costUsdNanos: 0,
+  })
+  const record = await claims.getAttempt({ executionId: plan.executionId, attempt: 1 })
+  if (record?.terminal?.status !== 'succeeded') throw new Error('standalone attempt did not settle')
+  expect(sha256Bytes(await artifacts.read(record.terminal.runReceipt))).toBe(result.receipt.digest)
+  expect(sha256Bytes(await artifacts.read(record.claim.preparationEvidence.executionPlan))).toBe(
+    result.materializationReceipt.executionPlan.digest,
+  )
+  return result
 }
 
 async function searchCell(

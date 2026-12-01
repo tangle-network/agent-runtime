@@ -17,9 +17,9 @@ import {
   sealAgentCandidateProtectedRunCapture,
 } from './executor-capture'
 import type {
-  AgentCandidateExecutorPort,
-  AgentCandidateExecutorRequest,
   AgentCandidateProtectedRunCapture,
+  ProtectedCandidateExecutor,
+  ProtectedCandidateRequest,
 } from './types'
 
 export type ExecutorOutcome =
@@ -58,8 +58,8 @@ interface ExecutorRun {
 
 /** Run the executor until it returns or the deadline passes, then stop and capture it. */
 export async function runAndStopExecutor(
-  executor: AgentCandidateExecutorPort,
-  request: AgentCandidateExecutorRequest,
+  executor: ProtectedCandidateExecutor,
+  request: ProtectedCandidateRequest,
   expectedOutcome: AgentCandidateTaskOutcomeSpec,
   traceStore: TraceStore,
   deadlineAtMs: number,
@@ -151,8 +151,8 @@ export async function runAndStopExecutor(
 }
 
 async function executeUntilDeadline(
-  executor: AgentCandidateExecutorPort,
-  request: AgentCandidateExecutorRequest,
+  executor: ProtectedCandidateExecutor,
+  request: ProtectedCandidateRequest,
   traceStore: TraceStore,
   deadlineAtMs: number,
   timeoutError: CandidateExecutionDeadlineError,
@@ -199,7 +199,7 @@ async function executeUntilDeadline(
 /** Refuse a capture for another execution, one at the deadline, or one that claims the timeout. */
 function rejectAmbiguousCapture(
   run: ExecutorRun,
-  request: AgentCandidateExecutorRequest,
+  request: ProtectedCandidateRequest,
   deadlineAtMs: number,
 ): void {
   const { capture } = run
@@ -219,8 +219,8 @@ function rejectAmbiguousCapture(
 }
 
 async function stopExecutor(
-  executor: AgentCandidateExecutorPort,
-  request: AgentCandidateExecutorRequest,
+  executor: ProtectedCandidateExecutor,
+  request: ProtectedCandidateRequest,
   traceStore: TraceStore,
   reason: 'timeout' | 'completed' | 'failed',
   cleanupDeadlineAtMs: number,
@@ -245,8 +245,8 @@ async function stopExecutor(
 }
 
 async function captureFinalEvidence(
-  executor: AgentCandidateExecutorPort,
-  request: AgentCandidateExecutorRequest,
+  executor: ProtectedCandidateExecutor,
+  request: ProtectedCandidateRequest,
   traceStore: TraceStore,
   expectedOutcome: AgentCandidateTaskOutcomeSpec,
   cleanupDeadlineAtMs: number,
@@ -270,8 +270,8 @@ async function captureFinalEvidence(
 
 /** The error disposal threw, or undefined when the executor's resources were disposed. */
 async function disposalFailure(
-  executor: AgentCandidateExecutorPort,
-  request: AgentCandidateExecutorRequest,
+  executor: ProtectedCandidateExecutor,
+  request: ProtectedCandidateRequest,
   cleanupDeadlineAtMs: number,
 ): Promise<unknown> {
   try {
@@ -292,7 +292,7 @@ async function disposalFailure(
   }
 }
 
-const executionTarget = (request: AgentCandidateExecutorRequest) => ({
+const executionTarget = (request: ProtectedCandidateRequest) => ({
   executionId: request.executionId,
   executionPlanDigest: request.executionPlan.value.digest,
 })

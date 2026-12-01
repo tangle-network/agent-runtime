@@ -98,6 +98,7 @@ export type {
 export { runAgentCandidateSearch } from './candidate-search'
 export {
   type CreateExactCandidateSearchExecutorOptions,
+  type CreateExactCandidateSearchExecutorWithStandaloneOptions,
   createExactCandidateSearchExecutor,
 } from './candidate-search-executor'
 export type {
@@ -134,6 +135,8 @@ export type {
   CreateProtectedExactProcessCandidateExperimentExecutorOptions,
   ExactProcessCandidateExperimentExecution,
   ExactProcessCandidateExperimentExecutor,
+  ExactProcessCandidateSearchExecution,
+  ExactProcessCandidateSearchExecutor,
   ProtectedExactProcessCandidateExperimentExecutor,
 } from './exact-process-candidate'
 export {
@@ -205,6 +208,11 @@ export type {
   ProposeAgentProfileImprovementResult,
   RecordAgentProfileImprovementOptions,
 } from './profile-improvement-experiment'
+export {
+  type ExecuteAgentCandidateSearchCellOptions,
+  executeAgentCandidateSearchCell,
+  verifyAgentCandidateSearchExecutionEvidence,
+} from './standalone-candidate-cell'
 export type {
   AppliedIntelligence,
   IntelligenceAgent,

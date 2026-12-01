@@ -10,6 +10,7 @@ import {
   agentCandidateExecutionLimitsSchema,
   agentCandidateModelAccessNetworkSchema,
   agentCandidateRunCellSchema,
+  agentCandidateSearchRunCellSchema,
   agentCandidateTaskOutcomeSpecSchema,
   agentCandidateWorkspaceSnapshotEvidenceSchema,
   type Sha256Digest,
@@ -54,6 +55,8 @@ import type {
   AgentCandidateExecutionPorts,
   AgentCandidateTaskExecution,
   PreparedAgentCandidateExecution,
+  ProtectedCandidatePreparation,
+  ProtectedCandidateTask,
   ResolvedAgentCandidateContainer,
   VerifiedAgentCandidate,
 } from './types'
@@ -75,6 +78,23 @@ export async function prepareAgentCandidateExecution(
   ports: AgentCandidateExecutionPorts,
   options: PrepareAgentCandidateExecutionOptions = {},
 ): Promise<PreparedAgentCandidateExecution> {
+  const prepared = await prepareProtectedCandidateExecution(candidate, task, ports, options)
+  if (
+    prepared.executionPlan.value.kind !== 'agent-candidate-execution-plan' ||
+    prepared.materializationReceipt.value.kind !== 'agent-candidate-materialization'
+  ) {
+    throw new Error('paired preparation did not produce paired candidate evidence')
+  }
+  return prepared as PreparedAgentCandidateExecution
+}
+
+/** Shared mechanics after the caller verifies its paired or standalone admission. */
+export async function prepareProtectedCandidateExecution(
+  candidate: VerifiedAgentCandidate,
+  task: ProtectedCandidateTask,
+  ports: AgentCandidateExecutionPorts,
+  options: PrepareAgentCandidateExecutionOptions = {},
+): Promise<ProtectedCandidatePreparation> {
   const { cleanupTimeoutMs, resultTimeoutMs, reservationWindowMs } = checkPreparation(
     candidate,
     task,
@@ -163,7 +183,7 @@ export async function prepareAgentCandidateExecution(
   }
 }
 
-const attemptOf = (task: AgentCandidateTaskExecution) =>
+const attemptOf = (task: ProtectedCandidateTask) =>
   ({
     number: task.runCell.attempt,
     maxAttempts: task.task.attempt.maxAttempts,
@@ -173,7 +193,7 @@ const attemptOf = (task: AgentCandidateTaskExecution) =>
 /** Check the call before any compute, and size its timeouts and reservation window. */
 function checkPreparation(
   candidate: VerifiedAgentCandidate,
-  task: AgentCandidateTaskExecution,
+  task: ProtectedCandidateTask,
   ports: AgentCandidateExecutionPorts,
   options: PrepareAgentCandidateExecutionOptions,
 ): { cleanupTimeoutMs: number; resultTimeoutMs: number; reservationWindowMs: number } {
@@ -181,8 +201,16 @@ function checkPreparation(
   const verifiedState = getVerifiedCandidateState(candidate)
   assertSameVerificationPorts(verifiedState.ports, ports)
   const bundle = candidate.bundle
-  if (task.runCell.bundleDigest !== bundle.digest) {
+  const cell = task.runCell
+  const binding = cell.kind === 'agent-candidate-search-run-cell-v1' ? cell.admission : cell
+  if (binding.bundleDigest !== bundle.digest) {
     throw new Error('candidate experiment cell does not bind the verified bundle')
+  }
+  if (
+    cell.kind === 'agent-candidate-search-run-cell-v1' &&
+    Boolean(cell.admission.knowledgeRole) !== Boolean(bundle.knowledge)
+  ) {
+    throw new Error('candidate search cell must bind the measured Knowledge role when supplied')
   }
   const benchmarkTask = task.task
   assertTaskInput(task, bundle.execution.instructionDelivery)
@@ -206,7 +234,7 @@ function checkPreparation(
 /** Everything a preparation holds once its protected access is reserved. */
 interface PreparationHold {
   candidate: VerifiedAgentCandidate
-  task: AgentCandidateTaskExecution
+  task: ProtectedCandidateTask
   ports: AgentCandidateExecutionPorts
   cleanupTimeoutMs: number
   resultTimeoutMs: number
@@ -223,11 +251,16 @@ interface PreparationHold {
 }
 
 /** Seal the plan and receipt over what the preparation staged and reserved, and freeze it. */
-async function assemblePrepared(hold: PreparationHold): Promise<PreparedAgentCandidateExecution> {
+async function assemblePrepared(hold: PreparationHold): Promise<ProtectedCandidatePreparation> {
   const { candidate, task, ports, profile, container, resolvedModel, preparedMemory } = hold
   const { bundle } = candidate
   const memory = preparedMemory.value
-  const knowledge = await prepareAgentCandidateKnowledge(candidate, ports, task.runCell.arm)
+  const cell = task.runCell
+  const knowledgeRole =
+    cell.kind === 'agent-candidate-run-cell' ? cell.arm : cell.admission.knowledgeRole
+  const knowledge = knowledgeRole
+    ? await prepareAgentCandidateKnowledge(candidate, ports, knowledgeRole)
+    : undefined
   const knowledgePaths = knowledge
     ? candidateKnowledgeExecutionPaths(
         task.executionRoots.taskRoot,
@@ -351,12 +384,17 @@ function assertSameVerificationPorts(
 }
 
 function assertTaskInput(
-  task: AgentCandidateTaskExecution,
+  task: ProtectedCandidateTask,
   delivery: VerifiedAgentCandidate['bundle']['execution']['instructionDelivery'],
 ): void {
   const benchmarkTask = agentCandidateBenchmarkTaskSchema.parse(task.task)
   const benchmarkSuite = agentCandidateBenchmarkSuiteSchema.parse(task.benchmarkSuite)
-  const runCell = agentCandidateRunCellSchema.parse(task.runCell)
+  const runCell =
+    task.runCell.kind === 'agent-candidate-search-run-cell-v1'
+      ? agentCandidateSearchRunCellSchema.parse(task.runCell)
+      : agentCandidateRunCellSchema.parse(task.runCell)
+  const binding =
+    runCell.kind === 'agent-candidate-search-run-cell-v1' ? runCell.admission : runCell
   const requiredStrings: Array<[string, string]> = [
     ['executionId', task.executionId],
     ['benchmark', benchmarkTask.benchmark.name],
@@ -388,13 +426,13 @@ function assertTaskInput(
   ) {
     throw new Error('candidate experiment cell contains an invalid content digest')
   }
-  const cellIndex = runCell.taskIndex * benchmarkSuite.reps + runCell.repetition
+  const cellIndex = binding.taskIndex * benchmarkSuite.reps + binding.repetition
   if (
-    runCell.suiteDigest !== benchmarkSuite.digest ||
-    runCell.taskDigest !== benchmarkTask.digest ||
-    benchmarkSuite.taskDigests[runCell.taskIndex] !== benchmarkTask.digest ||
-    runCell.repetition >= benchmarkSuite.reps ||
-    benchmarkSuite.seeds[cellIndex] !== runCell.seed ||
+    binding.suiteDigest !== benchmarkSuite.digest ||
+    binding.taskDigest !== benchmarkTask.digest ||
+    benchmarkSuite.taskDigests[binding.taskIndex] !== benchmarkTask.digest ||
+    binding.repetition >= benchmarkSuite.reps ||
+    benchmarkSuite.seeds[cellIndex] !== binding.seed ||
     runCell.attempt > benchmarkTask.attempt.maxAttempts
   ) {
     throw new Error('candidate experiment cell does not match its signed suite and task')
@@ -494,7 +532,7 @@ function assertTaskInput(
   }
 }
 
-function assertDisjointHostStagingRoots(task: AgentCandidateTaskExecution): void {
+function assertDisjointHostStagingRoots(task: ProtectedCandidateTask): void {
   const roots = [
     task.stagingRoots.taskRoot,
     task.stagingRoots.candidateRoot,
@@ -520,7 +558,7 @@ function isContainedPath(parent: string, child: string): boolean {
 
 async function resolveContainer(
   candidate: VerifiedAgentCandidate,
-  task: AgentCandidateTaskExecution,
+  task: ProtectedCandidateTask,
   ports: AgentCandidateExecutionPorts,
 ): Promise<ResolvedAgentCandidateContainer> {
   const environment = candidate.bundle.execution.environment
@@ -551,7 +589,7 @@ async function resolveContainer(
 
 async function resolveModel(
   candidate: VerifiedAgentCandidate,
-  task: AgentCandidateTaskExecution,
+  task: ProtectedCandidateTask,
   ports: AgentCandidateExecutionPorts,
 ): Promise<AgentCandidateResolvedModel> {
   const hints = candidate.bundle.profile.model
@@ -575,7 +613,7 @@ async function resolveModel(
 
 async function prepareMemory(
   candidate: VerifiedAgentCandidate,
-  task: AgentCandidateTaskExecution,
+  task: ProtectedCandidateTask,
   ports: AgentCandidateExecutionPorts,
   preparationId: string,
   expiresAtMs: number,
@@ -680,7 +718,7 @@ function validateProtectedModelReservation(
 
 /** The reservations a preparation holds, as far as it got. */
 interface HeldPreparationAccess {
-  readonly task: AgentCandidateTaskExecution
+  readonly task: ProtectedCandidateTask
   readonly ports: AgentCandidateExecutionPorts
   readonly preparationId: string
   readonly cleanupTimeoutMs: number

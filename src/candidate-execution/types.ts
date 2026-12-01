@@ -24,6 +24,9 @@ import type {
   AgentCandidateResolvedModel,
   AgentCandidateRunCell,
   AgentCandidateRunReceipt,
+  AgentCandidateSearchExecutionPlanEvidence,
+  AgentCandidateSearchMaterializationReceipt,
+  AgentCandidateSearchRunCell,
   AgentCandidateTaskOutcomeEvidence,
   AgentCandidateTaskOutcomeMaterial,
   AgentCandidateTaskOutputSpec,
@@ -281,10 +284,27 @@ export interface AgentCandidateExecutionPorts extends AgentCandidateVerification
   memory: AgentCandidateMemoryPort
 }
 
-/** Runtime placement for one exact cell from a signed candidate experiment. */
-export interface AgentCandidateTaskExecution {
+export type AgentCandidateExecutionFormat = 'experiment' | 'search'
+
+type ProtectedCandidateDocuments = {
+  experiment: {
+    cell: AgentCandidateRunCell
+    plan: AgentCandidateExecutionPlanEvidence
+    materialization: AgentCandidateMaterializationReceipt
+  }
+  search: {
+    cell: AgentCandidateSearchRunCell
+    plan: AgentCandidateSearchExecutionPlanEvidence
+    materialization: AgentCandidateSearchMaterializationReceipt
+  }
+}
+
+/** Runtime placement for one exact evaluator-admitted cell. */
+export interface AgentCandidateTaskExecution<
+  Format extends AgentCandidateExecutionFormat = 'experiment',
+> {
   executionId: string
-  runCell: AgentCandidateRunCell
+  runCell: ProtectedCandidateDocuments[Format]['cell']
   benchmarkSuite: AgentCandidateBenchmarkSuite
   task: AgentCandidateBenchmarkTask
   /** Absolute paths inside the evaluator-owned execution environment. */
@@ -340,7 +360,9 @@ export interface PreparedAgentCandidateTrace {
   env: Readonly<Record<string, string>>
 }
 
-export interface PreparedAgentCandidateExecution {
+export interface PreparedAgentCandidateExecution<
+  Format extends AgentCandidateExecutionFormat = 'experiment',
+> {
   readonly bundle: AgentCandidateBundle
   readonly benchmark: {
     readonly suite: AgentCandidateBenchmarkSuite
@@ -362,10 +384,12 @@ export interface PreparedAgentCandidateExecution {
   }
   readonly profileActivation: AgentCandidateProfileActivation
   readonly executionPlan: {
-    value: AgentCandidateExecutionPlanEvidence
+    value: ProtectedCandidateDocuments[Format]['plan']
     bytes: Uint8Array
   }
-  readonly materializationReceipt: CanonicalCandidateDocument<AgentCandidateMaterializationReceipt>
+  readonly materializationReceipt: CanonicalCandidateDocument<
+    ProtectedCandidateDocuments[Format]['materialization']
+  >
   readonly launch: PreparedAgentCandidateLaunch
   readonly instruction: PreparedAgentCandidateInstruction
   readonly resolvedModel: AgentCandidateResolvedModel
@@ -481,7 +505,9 @@ export interface AgentCandidateBenchmarkGraderPort {
 }
 
 /** One detached request passed to the trusted environment-specific executor. */
-export interface AgentCandidateExecutorRequest {
+export interface AgentCandidateExecutorRequest<
+  Format extends AgentCandidateExecutionFormat = 'experiment',
+> {
   readonly executionId: string
   readonly benchmark: PreparedAgentCandidateExecution['benchmark']
   /** Immutable bytes from which the executor creates fresh isolated workspaces. */
@@ -495,8 +521,8 @@ export interface AgentCandidateExecutorRequest {
   readonly roots: PreparedAgentCandidateExecution['roots']['execution']
   readonly profilePlan: PreparedAgentCandidateExecution['profilePlan']
   readonly profileActivation: AgentCandidateProfileActivation
-  readonly executionPlan: PreparedAgentCandidateExecution['executionPlan']
-  readonly materializationReceipt: CanonicalCandidateDocument<AgentCandidateMaterializationReceipt>
+  readonly executionPlan: PreparedAgentCandidateExecution<Format>['executionPlan']
+  readonly materializationReceipt: PreparedAgentCandidateExecution<Format>['materializationReceipt']
   readonly launch: PreparedAgentCandidateLaunch
   readonly instruction: PreparedAgentCandidateInstruction
   readonly resolvedModel: AgentCandidateResolvedModel
@@ -517,9 +543,11 @@ export interface AgentCandidateExecutorRequest {
  * ambient host variables into it. The returned capture deliberately contains
  * no candidate-authored usage or score fields.
  */
-export interface AgentCandidateExecutorPort {
+export interface AgentCandidateExecutorPort<
+  Format extends AgentCandidateExecutionFormat = 'experiment',
+> {
   execute(
-    request: AgentCandidateExecutorRequest,
+    request: AgentCandidateExecutorRequest<Format>,
     context: {
       traceStore: TraceStore
       /** Aborted by the runtime at the exact frozen wall-time deadline. */
@@ -557,6 +585,12 @@ export interface AgentCandidateExecutorPort {
     },
   ): Promise<{ readonly disposed: true }>
 }
+
+export type ProtectedCandidateTask = AgentCandidateTaskExecution<AgentCandidateExecutionFormat>
+export type ProtectedCandidatePreparation =
+  PreparedAgentCandidateExecution<AgentCandidateExecutionFormat>
+export type ProtectedCandidateRequest = AgentCandidateExecutorRequest<AgentCandidateExecutionFormat>
+export type ProtectedCandidateExecutor = AgentCandidateExecutorPort<AgentCandidateExecutionFormat>
 
 /** Opaque process identity used for termination without re-exposing launch credentials. */
 export interface AgentCandidateExecutorStopRequest {
