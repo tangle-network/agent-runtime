@@ -360,9 +360,9 @@ describe('candidate workspace archive', () => {
       const captured = await captureAgentCandidateWorkspace(source, {
         includeRepository: true,
       })
-      expect(agentCandidateWorkspaceManifestMaterialSchema.parse(captured.snapshot.material)).toEqual(
-        captured.snapshot.material,
-      )
+      expect(
+        agentCandidateWorkspaceManifestMaterialSchema.parse(captured.snapshot.material),
+      ).toEqual(captured.snapshot.material)
       expect(
         captured.snapshot.material.files.find(({ path }) => path === 'bin/instructions'),
       ).toMatchObject({

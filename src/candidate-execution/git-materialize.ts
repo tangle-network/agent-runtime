@@ -75,7 +75,12 @@ async function verifyCodeTree(
   expectedWorkspace?: AgentCandidateWorkspaceManifestMaterial,
 ): Promise<void> {
   if (!expectedWorkspace) return assertSafeTree(repositoryRoot, tree)
-  const files = await readCandidateGitTreeFiles(repositoryRoot, tree, {}, workspaceLimits(undefined))
+  const files = await readCandidateGitTreeFiles(
+    repositoryRoot,
+    tree,
+    {},
+    workspaceLimits(undefined),
+  )
   assertWorkspaceManifest(candidateWorkspaceManifest(files), expectedWorkspace)
 }
 
@@ -336,7 +341,12 @@ async function assertSafeTree(
     const file = files[index]!
     if (file.mode === candidateWorkspaceSymlinkMode) {
       file.bytes = (
-        await runCandidateGit(repositoryRoot, ['cat-file', 'blob', entry.object], undefined, environment)
+        await runCandidateGit(
+          repositoryRoot,
+          ['cat-file', 'blob', entry.object],
+          undefined,
+          environment,
+        )
       ).stdout
     }
   }
@@ -466,7 +476,11 @@ export async function runCandidateGit(
   args: string[],
   input?: Uint8Array,
   extraEnv: Record<string, string> = {},
-  options: { maxOutputBytes?: number; readUserExclusions?: boolean; signal?: AbortSignal | undefined } = {},
+  options: {
+    maxOutputBytes?: number
+    readUserExclusions?: boolean
+    signal?: AbortSignal | undefined
+  } = {},
 ): Promise<GitResult> {
   options.signal?.throwIfAborted()
   if (
@@ -517,7 +531,11 @@ export async function runCandidateGit(
     ...args,
   ]
   return await new Promise((resolveResult, reject) => {
-    const child = spawn('git', fullArgs, { env, stdio: ['pipe', 'pipe', 'pipe'], signal: options.signal })
+    const child = spawn('git', fullArgs, {
+      env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      signal: options.signal,
+    })
     const stdout: Buffer[] = []
     const stderr: Buffer[] = []
     let outputBytes = 0

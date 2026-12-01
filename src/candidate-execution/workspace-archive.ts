@@ -238,8 +238,10 @@ async function writeWorkspaceArchiveEntries(
   for (const file of files) {
     const link = file.mode === candidateWorkspaceSymlinkMode
     await writeTarEntry(
-      archive, `${link ? workspaceLinkPrefix : workspaceEntryPrefix}${file.path}`,
-      link ? 0o600 : file.mode, file.bytes,
+      archive,
+      `${link ? workspaceLinkPrefix : workspaceEntryPrefix}${file.path}`,
+      link ? 0o600 : file.mode,
+      file.bytes,
     )
   }
   if (!repository) return
@@ -275,8 +277,10 @@ async function writeWorkspaceArchiveEntries(
     for (const file of repository.workingTree.files) {
       const link = file.mode === candidateWorkspaceSymlinkMode
       await writeTarEntry(
-        archive, `${link ? repositoryIndexLinkPrefix : repositoryIndexPrefix}${file.path}`,
-        link ? 0o600 : file.mode, file.bytes,
+        archive,
+        `${link ? repositoryIndexLinkPrefix : repositoryIndexPrefix}${file.path}`,
+        link ? 0o600 : file.mode,
+        file.bytes,
       )
     }
   }
@@ -339,7 +343,11 @@ async function parseWorkspaceArchive(
           throw new Error('candidate workspace archive exceeds maxTotalFileBytes')
         }
         totalBytes += fileBytes.byteLength
-        files.push({ path, mode: workspaceLink ? candidateWorkspaceSymlinkMode : entry.header.mode!, bytes: fileBytes })
+        files.push({
+          path,
+          mode: workspaceLink ? candidateWorkspaceSymlinkMode : entry.header.mode!,
+          bytes: fileBytes,
+        })
       } else if (name === repositoryMetadataEntry) {
         if (entry.header.mode !== 0o600 || repositoryMetadata) {
           throw new Error('candidate workspace archive repository metadata is invalid')
@@ -384,7 +392,11 @@ async function parseWorkspaceArchive(
         }
         const prefix = indexLink ? repositoryIndexLinkPrefix : repositoryIndexPrefix
         const path = safeArchivePath(name.slice(prefix.length), limits.maxPathBytes)
-        if (indexLink ? entry.header.mode !== 0o600 : entry.header.mode !== 0o644 && entry.header.mode !== 0o755) {
+        if (
+          indexLink
+            ? entry.header.mode !== 0o600
+            : entry.header.mode !== 0o644 && entry.header.mode !== 0o755
+        ) {
           throw new Error('candidate Git index contains an unsupported mode')
         }
         assertWorkspacePathOrder(
@@ -406,7 +418,11 @@ async function parseWorkspaceArchive(
         const fileBytes = await readTarEntry(entry, limits.maxFileBytes, `Git index file ${path}`)
         retainedEntryBytes += fileBytes.byteLength
         indexBytes += fileBytes.byteLength
-        indexFiles.push({ path, mode: indexLink ? candidateWorkspaceSymlinkMode : entry.header.mode!, bytes: fileBytes })
+        indexFiles.push({
+          path,
+          mode: indexLink ? candidateWorkspaceSymlinkMode : entry.header.mode!,
+          bytes: fileBytes,
+        })
       } else {
         throw new Error(`candidate workspace tar contains an unsupported entry: ${name}`)
       }

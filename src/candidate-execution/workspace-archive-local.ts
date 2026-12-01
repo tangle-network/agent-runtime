@@ -318,7 +318,9 @@ async function readRepositoryWorkingState(
     .map((entry) => {
       const match = /^(100644|100755|120000) ([a-f0-9]{40}|[a-f0-9]{64}) 0\t(.+)$/u.exec(entry)
       if (!match)
-        throw new Error('candidate working-tree capture requires a resolved Git index without submodules')
+        throw new Error(
+          'candidate working-tree capture requires a resolved Git index without submodules',
+        )
       const [, mode, object, path] = match
       if (!object || !path) throw new Error('candidate Git index is invalid')
       return {
@@ -343,7 +345,7 @@ async function readRepositoryWorkingState(
         await runCandidateGit(
           root,
           ['cat-file', '--batch-check'],
-          Buffer.from(entries.map((entry) => entry.object).join('\n') + '\n'),
+          Buffer.from(`${entries.map((entry) => entry.object).join('\n')}\n`),
           env,
           { maxOutputBytes: listingLimit },
         )
@@ -474,7 +476,7 @@ export async function prepareEmptyDestination(
     recursive: true,
     mode: 0o700,
   })
-  let stats
+  let stats: Awaited<ReturnType<typeof lstat>>
   try {
     stats = await lstat(destination)
   } catch (error) {
@@ -605,7 +607,12 @@ async function materializeRepository(
           .toString('utf8')
           .trim()
         assertGitObjectId(object, 'staged blob')
-        const mode = file.mode === candidateWorkspaceSymlinkMode ? '120000' : file.mode === 0o755 ? '100755' : '100644'
+        const mode =
+          file.mode === candidateWorkspaceSymlinkMode
+            ? '120000'
+            : file.mode === 0o755
+              ? '100755'
+              : '100644'
         entries.push(`${mode} ${object}\t${file.path}\0`)
       }
       if (entries.length)

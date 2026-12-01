@@ -115,9 +115,13 @@ export async function verifyMaterializedWorkspace(
   expected: AgentCandidateWorkspaceManifestMaterial,
   options: Omit<WorkspaceScanOptions, 'limits'> = {},
 ): Promise<void> {
-  assertWorkspaceManifest(await scanMaterializedWorkspaceManifest(root, {
-    ...options, allowSymlinks: expected.files.some((file) => file.mode === candidateWorkspaceSymlinkMode),
-  }), expected)
+  assertWorkspaceManifest(
+    await scanMaterializedWorkspaceManifest(root, {
+      ...options,
+      allowSymlinks: expected.files.some((file) => file.mode === candidateWorkspaceSymlinkMode),
+    }),
+    expected,
+  )
 }
 
 /**
@@ -171,7 +175,8 @@ export async function readMaterializedWorkspaceFiles(
   options: WorkspaceScanOptions = {},
 ): Promise<ReadonlyArray<{ path: string; mode: number; bytes: Uint8Array }>> {
   const observed = await captureMaterializedWorkspace(root, {
-    ...options, allowSymlinks: expected.files.some((file) => file.mode === candidateWorkspaceSymlinkMode),
+    ...options,
+    allowSymlinks: expected.files.some((file) => file.mode === candidateWorkspaceSymlinkMode),
   })
   assertWorkspaceManifest(observed.manifest, expected)
   return observed.files.map((file) =>
@@ -391,8 +396,11 @@ async function walkWorkspace(
           throw new WorkspaceScanLimitError('workspace exceeds maxTotalFileBytes')
         }
         scanned.push({
-          path: relPath, mode: candidateWorkspaceSymlinkMode,
-          sha256: sha256Bytes(bytes), byteLength: bytes.byteLength, ...(keepBytes ? { bytes } : {}),
+          path: relPath,
+          mode: candidateWorkspaceSymlinkMode,
+          sha256: sha256Bytes(bytes),
+          byteLength: bytes.byteLength,
+          ...(keepBytes ? { bytes } : {}),
         })
         continue
       }
