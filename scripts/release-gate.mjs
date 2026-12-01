@@ -29,6 +29,9 @@ export function attestReleaseGate(commit, gated) {
     applicable.some((row) => row.at === receipt.at && row.gate_id !== receipt.gate_id) ||
     !/^beelink[12]$/.test(receipt.host ?? '') ||
     !new RegExp(`^${receipt.host}-[a-f0-9]{32}$`).test(receipt.gate_id ?? '')) throw new Error('no successful detached normal/install release:check receipt for the gated commit')
+  if (receipt.tested_sha !== gated || receipt.merge === 'merged') {
+    throw new Error('release:check tested a different commit; qualify the exact release revision after it is on main')
+  }
   const tree = git('rev-parse', `${commit}^{tree}`)
   for (const sha of new Set([gated, commit])) {
     const status = JSON.parse(execFileSync('gh-drew', ['api', `repos/${repository}/statuses/${sha}`, '--method', 'POST',

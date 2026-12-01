@@ -2139,6 +2139,12 @@ What the coordination layer hands one registry lens run.
 
 #### Properties
 
+##### signal?
+
+> `readonly` `optional` **signal?**: `AbortSignal`
+
+The owning run's deadline or cancellation signal, when available.
+
 ##### charge
 
 > `readonly` **charge**: (`spend`) => `Promise`\<`void`\>
@@ -20440,7 +20446,7 @@ Cancel the live tree. Unsupported signals from older callers throw a validation 
 
 ###### Inherited from
 
-[`RootHandle`](#roothandle).[`signal`](#signal-28)
+[`RootHandle`](#roothandle).[`signal`](#signal-29)
 
 ##### abort()
 
@@ -23156,7 +23162,7 @@ root scope and every live child, including acquisition and backend execution.
 
 ###### Inherited from
 
-[`SuperviseOptions`](#superviseoptions).[`signal`](#signal-34)
+[`SuperviseOptions`](#superviseoptions).[`signal`](#signal-35)
 
 ##### execution?
 
@@ -34208,7 +34214,7 @@ The caller's answer to one gate visit: route on a choice, or end the run. `by` n
 
 ### RouteFlowEvent
 
-> **RouteFlowEvent** = \{ `kind`: `"traversal"`; `edge`: `string`; `from`: `string`; `to`: `string`; `outcome`: `"delivered"` \| `"unpropagated"`; `continuity`: [`ContinuityMode`](durable.md#continuitymode); `bytes`: `number`; `reason?`: `string`; `workerId?`: `string`; `sourceWorker?`: `string`; `gate?`: [`GateDecisionRecord`](https://github.com/tangle-network/agent-runtime/blob/main/src/mcp/tools/coordination-route-contracts.ts) & `object`; \} \| \{ `kind`: `"output"`; `node`: `string`; `workerId`: `string`; `result`: `unknown`; `edge?`: `string`; \} \| \{ `kind`: `"stopped"`; `code?`: `string`; `at`: `string`; `workerId`: `string`; `reason`: `string`; `edge?`: `string`; \} \| \{ `kind`: `"unrouted"`; `reason`: `"unrouted"` \| `"target-live"`; `node`: `string`; `workerId`: `string`; `detail`: `string`; `result?`: `unknown`; \}
+> **RouteFlowEvent** = \{ `kind`: `"analysis-attempt"`; `edge`: `string`; `assignmentId`: `string`; `traceRef`: `string`; \} \| \{ `kind`: `"traversal"`; `edge`: `string`; `from`: `string`; `to`: `string`; `outcome`: `"delivered"` \| `"unpropagated"`; `continuity`: [`ContinuityMode`](durable.md#continuitymode); `bytes`: `number`; `reason?`: `string`; `workerId?`: `string`; `sourceWorker?`: `string`; `gate?`: [`GateDecisionRecord`](https://github.com/tangle-network/agent-runtime/blob/main/src/mcp/tools/coordination-route-contracts.ts) & `object`; \} \| \{ `kind`: `"output"`; `node`: `string`; `workerId`: `string`; `result`: `unknown`; `edge?`: `string`; \} \| \{ `kind`: `"stopped"`; `code?`: `string`; `at`: `string`; `workerId`: `string`; `reason`: `string`; `edge?`: `string`; \} \| \{ `kind`: `"unrouted"`; `reason`: `"unrouted"` \| `"target-live"`; `node`: `string`; `workerId`: `string`; `detail`: `string`; `result?`: `unknown`; \}
 
 One flow step, published as a record-only `route` event (the settle that caused it already woke
 the manager):
@@ -34221,8 +34227,15 @@ the manager):
   spawns nothing more;
 - `unrouted`: a flow node's usable settle matched no edge (`unrouted`), or a fired edge named a
   node that still has a running worker (`target-live`); converging branches use a join.
+- `analysis-attempt`: exact source trace admitted for a lens; its result is the correlated finding.
 
 #### Union Members
+
+##### Type Literal
+
+\{ `kind`: `"analysis-attempt"`; `edge`: `string`; `assignmentId`: `string`; `traceRef`: `string`; \}
+
+***
 
 ##### Type Literal
 
@@ -39593,6 +39606,7 @@ Default continuity for this edge's SPAWN traversals. `'resume'` makes every spaw
 Findings flow anywhere: an analyst over N nodes' settled traces, delivered to ONE node.
  With a LENS analyst the directive wraps the findings for the recipient; with a NODE analyst
  the directive is the analyst agent's task and the findings are its settle output.
+ In a flow, a registered lens analyzes one source and starts the destination with its findings.
 
 ###### kind
 
@@ -39625,8 +39639,8 @@ The analyst REFERENCE, in one of two forms: a lens id resolved against
 
 > `readonly` `optional` **maxTraversals?**: `number`
 
-Observability cap: traversals beyond this are LEDGERED as exhausted (`unpropagated`).
- Only delegates caps refuse traversal — they are what close the spawn cycle.
+Traversals beyond this are ledgered as exhausted (`unpropagated`). In a flow the cap
+ also prevents invoking the lens or starting the destination.
 
 ***
 
@@ -45097,6 +45111,10 @@ A gate decision: who decided and what. `replayed` decisions are already journale
 
 [`PromptRegistry`](#promptregistry)
 
+###### analysts?
+
+[`AnalystRegistry`](#analystregistry)
+
 ###### profileGuidance?
 
 `"profile-kb"`
@@ -47511,7 +47529,7 @@ and a watched path that was also mounted compares against its mount (never repor
 
 The harvest takes no `AbortSignal`: it is pure fan-out over the read seam and waits on nothing
 itself, so every cancellable moment belongs to the reader. Pass a signal to the reader instead
-([BoxSurfaceReaderOptions.signal](#signal-37), or close over one in a custom [SurfaceReader](#surfacereader)) —
+([BoxSurfaceReaderOptions.signal](#signal-38), or close over one in a custom [SurfaceReader](#surfacereader)) —
 that cuts the backoff waits, and the harvest still returns the diffs it did establish rather
 than discarding settle-time evidence on a late cancellation.
 
