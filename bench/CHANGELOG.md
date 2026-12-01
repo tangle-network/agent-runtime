@@ -1,6 +1,9 @@
 # Changelog
 
-## 3.0.1
+## 4.0.0
+
+Bench's public candidate-execution types move to Runtime 11. Consumers that
+import Runtime types alongside Bench should use the same major.
 
 Pier can run an exact candidate from a standalone train or selection admission. The transport verifies the signed search, cell, and workspace identities before staging and retains the same protected results used by paired experiments.
 
