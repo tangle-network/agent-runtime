@@ -2,13 +2,13 @@ import { spawn } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import type {
-  AgentCandidateCode,
-  AgentCandidateGitHubRepository,
-  AgentCandidateGitHubResource,
-  AgentCandidateWorkspaceManifestMaterial,
+import {
+  type AgentCandidateCode,
+  type AgentCandidateGitHubRepository,
+  type AgentCandidateGitHubResource,
+  type AgentCandidateWorkspaceManifestMaterial,
+  candidateWorkspaceSymlinkMode,
 } from '@tangle-network/agent-interface'
-import { candidateWorkspaceSymlinkMode } from '@tangle-network/agent-interface'
 import { hasControlCharacter } from '../path-control-characters'
 
 import { assertWorkspaceManifest, candidateWorkspaceManifest, verifyBytes } from './artifacts'
@@ -75,12 +75,7 @@ async function verifyCodeTree(
   expectedWorkspace?: AgentCandidateWorkspaceManifestMaterial,
 ): Promise<void> {
   if (!expectedWorkspace) return assertSafeTree(repositoryRoot, tree)
-  const files = await readCandidateGitTreeFiles(
-    repositoryRoot,
-    tree,
-    {},
-    workspaceLimits(undefined),
-  )
+  const files = await readCandidateGitTreeFiles(repositoryRoot, tree, {}, workspaceLimits(undefined))
   assertWorkspaceManifest(candidateWorkspaceManifest(files), expectedWorkspace)
 }
 
@@ -183,8 +178,9 @@ export async function verifyTaskOutcomePatch(input: {
         `task outcome patch materialized tree ${resultTree} does not match ${input.resultTree}`,
       )
     }
-    await assertSafeTree(repositoryRoot, resultTree, gitEnvironment)
-    const observed = await workspaceManifestFromGitTree(repositoryRoot, resultTree, gitEnvironment)
+    const files = await readCandidateGitTreeFiles(repositoryRoot, resultTree, gitEnvironment)
+    if (files.length === 0) throw new Error('candidate Git tree cannot be empty')
+    const observed = candidateWorkspaceManifest(files)
     if (
       !Buffer.from(canonicalCandidateBytes(observed)).equals(
         Buffer.from(canonicalCandidateBytes(input.afterState)),
@@ -332,27 +328,19 @@ async function assertSafeTree(
   const entries = parseTreeEntries(listing)
   if (entries.length === 0) throw new Error('candidate Git tree cannot be empty')
   const files: Array<{ path: string; mode: number; bytes: Uint8Array }> = entries.map((entry) => ({
-    path: entry.path, mode: workspaceGitFileMode(entry), bytes: Buffer.alloc(0),
+    path: entry.path,
+    mode: workspaceGitFileMode(entry),
+    bytes: Buffer.alloc(0),
   }))
   for (const [index, entry] of entries.entries()) {
     const file = files[index]!
     if (file.mode === candidateWorkspaceSymlinkMode) {
-      file.bytes = (await runCandidateGit(
-        repositoryRoot, ['cat-file', 'blob', entry.object], undefined, environment,
-      )).stdout
+      file.bytes = (
+        await runCandidateGit(repositoryRoot, ['cat-file', 'blob', entry.object], undefined, environment)
+      ).stdout
     }
   }
   assertWorkspaceSymlinks(files)
-}
-
-async function workspaceManifestFromGitTree(
-  repositoryRoot: string,
-  tree: string,
-  environment: Record<string, string>,
-): Promise<AgentCandidateWorkspaceManifestMaterial> {
-  return candidateWorkspaceManifest(
-    await readCandidateGitTreeFiles(repositoryRoot, tree, environment),
-  )
 }
 
 /** Read the exact regular files and contained symbolic links of one signed Git tree. */
