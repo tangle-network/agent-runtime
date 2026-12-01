@@ -61,6 +61,8 @@ pnpm run run-benchmarks
 
 `src/run-benchmarks-cli.mts` runs a selected subset of registered adapters across explicit agent cells. Each adapter owns task loading, output extraction, preflight, and judging. A missing dependency or failed gold self-check makes the benchmark unavailable; it never becomes a zero score.
 
+Set `TERMINAL_BENCH_EVIDENCE_DIR` to an absolute directory to retain each Terminal-Bench verifier run and process output, including runs that stopped without a verdict.
+
 Use `LOOP_ATTEMPTS=N` only when the benchmark's own visible feedback is allowed to enter later attempts. Hidden or gold material must remain outside the agent context.
 
 `runBenchmarks()` returns each judged artifact, worker events, and observed usage in `perTask`.

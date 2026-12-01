@@ -16,7 +16,8 @@
  * argv, and the results.json shape.
  */
 
-import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { isAbsolute, join } from 'node:path'
 import {
   benchRoot,
   preflightVenvImports,
@@ -61,7 +62,12 @@ interface TbTaskRow {
 
 interface TbReport {
   resolved_ids?: string[]
-  results?: Array<{ task_id: string; is_resolved: boolean | null; parser_results?: unknown }>
+  results?: Array<{
+    task_id: string
+    is_resolved: boolean | null
+    failure_mode?: string
+    parser_results?: Record<string, string> | null
+  }>
 }
 
 /** Enumerate dataset tasks via tb's Dataset loader (caches from the registry on
@@ -138,11 +144,16 @@ export function createTerminalBenchAdapter(): RuntimeBenchmark {
     },
 
     async evaluate(task: BenchTask, artifact: string): Promise<BenchEvaluation> {
-      const runId = safeRunId('bench', `${task.id}-${Date.now()}`)
+      const runId = safeRunId('bench', `${task.id}-${randomUUID()}`)
+      const evidenceRoot = process.env.TERMINAL_BENCH_EVIDENCE_DIR
+      if (evidenceRoot && !isAbsolute(evidenceRoot)) {
+        throw new Error('TERMINAL_BENCH_EVIDENCE_DIR must be an absolute path')
+      }
       return runStagedJudge({
         tmpPrefix: 'tbench-',
         bin: terminalBenchBin(),
         cwd: () => benchRoot,
+        ...(evidenceRoot && { capture: { destination: join(evidenceRoot, runId) } }),
         async stage(dir) {
           await stageFile(join(dir, 'attempt.sh'), artifact)
         },
@@ -163,12 +174,34 @@ export function createTerminalBenchAdapter(): RuntimeBenchmark {
         ],
         async parseReport(dir) {
           const report = await readJsonReport<TbReport>(join(dir, 'runs', runId, 'results.json'))
-          const resolved = (report.resolved_ids ?? []).includes(task.id)
-          const trial = report.results?.find((r) => r.task_id === task.id)
+          const trials = report?.results
+          const trial = trials?.[0]
+          if (!Array.isArray(trials) || trials.length !== 1 || trial?.task_id !== task.id) {
+            throw new Error(`terminal-bench: report has no unique trial for ${task.id}`)
+          }
+          const checks = trial.parser_results
+          if (
+            typeof trial.is_resolved !== 'boolean' ||
+            !checks || Array.isArray(checks) || typeof checks !== 'object' ||
+            Object.keys(checks).length === 0
+          ) {
+            throw new Error(`terminal-bench: no verifier verdict for ${task.id} (${trial.failure_mode ?? 'unknown'})`)
+          }
+          const resolved = trial.is_resolved
+          const statuses = Object.values(checks)
+          if (
+            statuses.some((status) => status !== 'passed' && status !== 'failed') ||
+            statuses.every((status) => status === 'passed') !== resolved ||
+            !Array.isArray(report.resolved_ids) ||
+            report.resolved_ids.length !== Number(resolved) ||
+            report.resolved_ids.includes(task.id) !== resolved
+          ) {
+            throw new Error(`terminal-bench: report outcome disagrees with trial ${task.id}`)
+          }
           return {
             passed: resolved,
             score: resolved ? 1 : 0,
-            notes: JSON.stringify(trial?.parser_results ?? report.resolved_ids ?? {}),
+            notes: JSON.stringify(checks),
             raw: {},
           }
         },
