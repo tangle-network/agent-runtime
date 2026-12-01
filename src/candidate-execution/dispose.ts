@@ -5,7 +5,7 @@ import {
   beginPreparedCandidateDisposal,
   consumePreparedCandidateExecution,
 } from './prepared-state'
-import type { PreparedAgentCandidateExecution } from './types'
+import type { ProtectedCandidatePreparation } from './types'
 
 export interface DisposePreparedAgentCandidateOptions {
   cleanupTimeoutMs?: number
@@ -13,7 +13,7 @@ export interface DisposePreparedAgentCandidateOptions {
 
 /** Revoke reservations held by a prepared candidate that will not be executed. */
 export async function disposePreparedAgentCandidateExecution(
-  prepared: PreparedAgentCandidateExecution,
+  prepared: ProtectedCandidatePreparation,
   options: DisposePreparedAgentCandidateOptions = {},
 ): Promise<{ disposed: true }> {
   const initialState = assertPreparedCandidateIntegrity(prepared)

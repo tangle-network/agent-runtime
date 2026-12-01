@@ -15,12 +15,16 @@ import {
 } from '@tangle-network/agent-eval/contract'
 import type {
   AgentCandidateBenchmarkCellRef,
+  AgentCandidateBenchmarkSuite,
+  AgentCandidateBenchmarkTask,
   AgentCandidateBundle,
   AgentCandidateExperiment,
   AgentCandidateExperimentMaterial,
   AgentCandidateExperimentMeasurement,
   AgentCandidateLineage,
+  AgentCandidateMaterializationReceipt,
   AgentCandidateRunCell,
+  AgentCandidateSearchMaterializationReceipt,
   AgentImprovementMeasuredComparison,
   AgentImprovementProposal,
   AgentProfile,
@@ -45,10 +49,9 @@ import {
   omitTopLevelDigest,
   verifyCanonicalCandidateDocument,
 } from '../candidate-execution/digest'
-import { disposePreparedAgentCandidateExecution } from '../candidate-execution/dispose'
 import {
-  type ExecutePreparedAgentCandidateOptions,
-  executePreparedAgentCandidate,
+  type CandidateExecutionPlacement,
+  executePlacedCandidate,
 } from '../candidate-execution/execute'
 import {
   type PrepareAgentCandidateExecutionOptions,
@@ -65,7 +68,6 @@ import type {
   AgentCandidateExecutionPorts,
   AgentCandidateRunFinalization,
   AgentCandidateTaskExecution,
-  PreparedAgentCandidateExecution,
 } from '../candidate-execution/types'
 import {
   verifiedResourceTextByDigest,
@@ -115,9 +117,7 @@ export interface AgentCandidateExperimentCellPlacement {
   ports: AgentCandidateExecutionPorts
   preparation?: PrepareAgentCandidateExecutionOptions
   /** A transport may bind its ports to the verified preparation for this cell. */
-  execution:
-    | ExecutePreparedAgentCandidateOptions
-    | ((prepared: PreparedAgentCandidateExecution) => ExecutePreparedAgentCandidateOptions)
+  execution: CandidateExecutionPlacement<'experiment'>
 }
 
 export interface RunAgentCandidateExperimentOptions
@@ -326,19 +326,7 @@ export async function executeAgentCandidateExperimentCell(
     options.ports,
     options.preparation,
   )
-  let execution: ExecutePreparedAgentCandidateOptions
-  try {
-    execution =
-      typeof options.execution === 'function' ? options.execution(prepared) : options.execution
-  } catch (error) {
-    try {
-      await disposePreparedAgentCandidateExecution(prepared)
-    } catch (cleanup) {
-      throw new AggregateError([error, cleanup], 'candidate cell placement and disposal failed')
-    }
-    throw error
-  }
-  const finalization = await executePreparedAgentCandidate(prepared, execution)
+  const finalization = await executePlacedCandidate(prepared, options.execution, options.signal)
   if (!finalization.succeeded) {
     throw new AgentCandidateExperimentCellExecutionError(finalization)
   }
@@ -809,12 +797,41 @@ export function verifyCandidateExecutionEvidence(
   ) {
     throw new Error('candidate execution receipt substituted its signed experiment cell')
   }
-  assertCapturedInput(
-    materialization.benchmark.suite,
-    experiment.benchmark.suite,
-    'benchmark suite',
-  )
-  assertCapturedInput(materialization.benchmark.task, task, 'benchmark task')
+  assertCandidateMaterialization({
+    materialization,
+    bundle,
+    suite: experiment.benchmark.suite,
+    task,
+    resolvedResources: options.resolvedResources,
+  })
+  if (
+    receipt.bundleDigest !== bundle.digest ||
+    receipt.runCellDigest !== cell.digest ||
+    receipt.materializationReceiptDigest !== materialization.digest ||
+    receipt.executionPlanDigest !== plan.digest
+  ) {
+    throw new Error('candidate execution evidence does not bind one exact Runtime run')
+  }
+  assertEvidenceMaterialDigest(receipt.modelSettlement, 'candidate model settlement')
+  assertEvidenceMaterialDigest(receipt.taskOutcome, 'candidate task outcome')
+  assertEvidenceMaterialDigest(receipt.benchmarkResult, 'candidate benchmark result')
+  return immutableCandidateValue(evidence)
+}
+
+export function assertCandidateMaterialization(input: {
+  materialization: AgentCandidateMaterializationReceipt | AgentCandidateSearchMaterializationReceipt
+  suite: AgentCandidateBenchmarkSuite
+  task: AgentCandidateBenchmarkTask
+  bundle: AgentCandidateBundle
+  resolvedResources?: ReadonlyMap<Sha256Digest, string>
+}): void {
+  const { materialization, bundle } = input
+  const plan = materialization.executionPlan
+  if (materialization.bundleDigest !== bundle.digest) {
+    throw new Error('candidate execution evidence does not bind one exact Runtime run')
+  }
+  assertCapturedInput(materialization.benchmark.suite, input.suite, 'benchmark suite')
+  assertCapturedInput(materialization.benchmark.task, input.task, 'benchmark task')
   assertEvidenceMaterialDigest(plan, 'candidate execution plan')
   assertEvidenceMaterialDigest(
     materialization.profileActivation.profilePlan,
@@ -826,7 +843,7 @@ export function verifyCandidateExecutionEvidence(
     launch: bundle.execution.launch,
     workspace: bundle.execution.cwd.workspace,
     workspaces: plan.material.workspaces,
-    resolvedResources: options.resolvedResources,
+    resolvedResources: input.resolvedResources,
   })
   const activation = parseAgentCandidateProfileActivation(
     materialization.profileActivation,
@@ -839,19 +856,6 @@ export function verifyCandidateExecutionEvidence(
   if (activation.digest !== regeneratedActivation.digest) {
     throw new Error('candidate profile activation does not match the experiment bundle')
   }
-  if (
-    materialization.bundleDigest !== bundle.digest ||
-    receipt.bundleDigest !== bundle.digest ||
-    receipt.runCellDigest !== cell.digest ||
-    receipt.materializationReceiptDigest !== materialization.digest ||
-    receipt.executionPlanDigest !== plan.digest
-  ) {
-    throw new Error('candidate execution evidence does not bind one exact Runtime run')
-  }
-  assertEvidenceMaterialDigest(receipt.modelSettlement, 'candidate model settlement')
-  assertEvidenceMaterialDigest(receipt.taskOutcome, 'candidate task outcome')
-  assertEvidenceMaterialDigest(receipt.benchmarkResult, 'candidate benchmark result')
-  return immutableCandidateValue(evidence)
 }
 
 function assertExactExperimentInput(

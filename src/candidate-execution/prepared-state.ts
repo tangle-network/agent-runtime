@@ -4,8 +4,6 @@ import {
   type AgentCandidateWorkspaceManifestMaterial,
   agentCandidateBenchmarkSuiteSchema,
   agentCandidateBenchmarkTaskSchema,
-  agentCandidateExecutionPlanEvidenceSchema,
-  agentCandidateMaterializationReceiptSchema,
   agentCandidateProfilePlanEvidenceSchema,
 } from '@tangle-network/agent-interface'
 import { verifyMaterializedProfileWorkspace, verifyMaterializedWorkspace } from './artifacts'
@@ -17,34 +15,38 @@ import {
   omitTopLevelDigest,
   sha256Bytes,
 } from './digest'
+import {
+  parseProtectedExecutionPlanEvidence,
+  parseProtectedMaterializationReceipt,
+} from './execution-documents'
 import { assertAgentCandidateExecutionRoots } from './execution-roots'
 import { verifyTaskCheckout } from './git-materialize'
 import { parseAgentCandidateProfileActivation } from './profile'
 import { modelLimits } from './protected-model-port'
 import type {
   AgentCandidateExecutionPorts,
-  AgentCandidateExecutorRequest,
   AgentCandidateExecutorWorkspaceFile,
   AgentCandidateProtectedModelActivation,
   AgentCandidateProtectedModelReservation,
-  PreparedAgentCandidateExecution,
+  ProtectedCandidatePreparation,
+  ProtectedCandidateRequest,
 } from './types'
 import { CANDIDATE_TRACE_ENV, CANDIDATE_TRACE_TAGS, preparedCandidateBrand } from './types'
 
 export interface PreparedCandidateState {
   ports: AgentCandidateExecutionPorts
-  bundle: PreparedAgentCandidateExecution['bundle']
+  bundle: ProtectedCandidatePreparation['bundle']
   benchmarkSuite: AgentCandidateBenchmarkSuite
   benchmarkTask: AgentCandidateBenchmarkTask
   executionId: string
-  roots: PreparedAgentCandidateExecution['roots']
-  profilePlan: PreparedAgentCandidateExecution['profilePlan']
-  profileActivation: PreparedAgentCandidateExecution['profileActivation']
-  executionPlan: PreparedAgentCandidateExecution['executionPlan']
-  materializationReceipt: PreparedAgentCandidateExecution['materializationReceipt']
-  launch: PreparedAgentCandidateExecution['launch']
-  instruction: PreparedAgentCandidateExecution['instruction']
-  resolvedModel: PreparedAgentCandidateExecution['resolvedModel']
+  roots: ProtectedCandidatePreparation['roots']
+  profilePlan: ProtectedCandidatePreparation['profilePlan']
+  profileActivation: ProtectedCandidatePreparation['profileActivation']
+  executionPlan: ProtectedCandidatePreparation['executionPlan']
+  materializationReceipt: ProtectedCandidatePreparation['materializationReceipt']
+  launch: ProtectedCandidatePreparation['launch']
+  instruction: ProtectedCandidatePreparation['instruction']
+  resolvedModel: ProtectedCandidatePreparation['resolvedModel']
   preparationId: string
   reservationExpiresAtMs: number
   cleanupTimeoutMs: number
@@ -74,14 +76,14 @@ export interface PreparedCandidateState {
     expiresAtMs: number
     effectiveNamespace: string
   }
-  knowledge?: PreparedAgentCandidateExecution['knowledge']
-  trace: PreparedAgentCandidateExecution['trace']
-  memory: PreparedAgentCandidateExecution['memory']
+  knowledge?: ProtectedCandidatePreparation['knowledge']
+  trace: ProtectedCandidatePreparation['trace']
+  memory: ProtectedCandidatePreparation['memory']
 }
 
-const stateByExecution = new WeakMap<PreparedAgentCandidateExecution, PreparedCandidateState>()
+const stateByExecution = new WeakMap<ProtectedCandidatePreparation, PreparedCandidateState>()
 const lifecycleByExecution = new WeakMap<
-  PreparedAgentCandidateExecution,
+  ProtectedCandidatePreparation,
   {
     status:
       | 'prepared'
@@ -100,7 +102,7 @@ const lifecycleByExecution = new WeakMap<
 
 export function createPreparedCandidateExecution(
   input: PreparedCandidateState,
-): PreparedAgentCandidateExecution {
+): ProtectedCandidatePreparation {
   const state = detachPreparedCandidateState(input)
   assertPrivateCandidateIntegrity(state)
   const prepared = Object.freeze({
@@ -126,7 +128,7 @@ export function createPreparedCandidateExecution(
 }
 
 function getPreparedCandidateState(
-  prepared: PreparedAgentCandidateExecution,
+  prepared: ProtectedCandidatePreparation,
 ): PreparedCandidateState {
   const state = stateByExecution.get(prepared)
   if (!state || prepared[preparedCandidateBrand] !== true) {
@@ -137,7 +139,7 @@ function getPreparedCandidateState(
 
 /** Revalidates the exact private bytes immediately before execution or finalization. */
 export function assertPreparedCandidateIntegrity(
-  prepared: PreparedAgentCandidateExecution,
+  prepared: ProtectedCandidatePreparation,
 ): PreparedCandidateState {
   const state = getPreparedCandidateState(prepared)
   assertPrivateCandidateIntegrity(state)
@@ -146,7 +148,7 @@ export function assertPreparedCandidateIntegrity(
 
 /** Atomically reserves this in-memory prepared value before the first await. */
 export function beginPreparedCandidateClaim(
-  prepared: PreparedAgentCandidateExecution,
+  prepared: ProtectedCandidatePreparation,
 ): PreparedCandidateState {
   const state = assertPreparedCandidateIntegrity(prepared)
   transitionLifecycle(prepared, ['prepared'], 'claiming')
@@ -155,23 +157,23 @@ export function beginPreparedCandidateClaim(
 
 /** Claim an unexecuted preparation for explicit resource disposal. */
 export function beginPreparedCandidateDisposal(
-  prepared: PreparedAgentCandidateExecution,
+  prepared: ProtectedCandidatePreparation,
 ): PreparedCandidateState {
   const state = assertPreparedCandidateIntegrity(prepared)
   transitionLifecycle(prepared, ['prepared', 'disposal-failed', 'cleanup-failed'], 'disposing')
   return state
 }
 
-export function markPreparedCandidateClaimed(prepared: PreparedAgentCandidateExecution): void {
+export function markPreparedCandidateClaimed(prepared: ProtectedCandidatePreparation): void {
   transitionLifecycle(prepared, ['claiming'], 'claimed')
 }
 
 /** Reveal protected values only after the durable claim and workspace checks succeed. */
 export function beginPreparedCandidateRun(
-  prepared: PreparedAgentCandidateExecution,
+  prepared: ProtectedCandidatePreparation,
   modelAccess: AgentCandidateProtectedModelActivation,
   memoryAccess?: { env: Readonly<Record<string, string>> },
-): { state: PreparedCandidateState; request: AgentCandidateExecutorRequest } {
+): { state: PreparedCandidateState; request: ProtectedCandidateRequest } {
   const state = assertPreparedCandidateIntegrity(prepared)
   assertProtectedEnvironment(state, modelAccess.env, memoryAccess?.env)
   transitionLifecycle(prepared, ['claimed'], 'running')
@@ -220,12 +222,12 @@ export function beginPreparedCandidateRun(
 
 function preparedBenchmark(
   state: PreparedCandidateState,
-): PreparedAgentCandidateExecution['benchmark'] {
+): ProtectedCandidatePreparation['benchmark'] {
   return Object.freeze({ suite: state.benchmarkSuite, task: state.benchmarkTask })
 }
 
 export function consumePreparedCandidateExecution(
-  prepared: PreparedAgentCandidateExecution,
+  prepared: ProtectedCandidatePreparation,
   outcome: 'succeeded' | 'failed' | 'disposed' | 'disposal-failed' | 'cleanup-failed',
 ): void {
   transitionLifecycle(
@@ -235,7 +237,7 @@ export function consumePreparedCandidateExecution(
   )
 }
 
-export function beginPreparedCandidateSettlement(prepared: PreparedAgentCandidateExecution): void {
+export function beginPreparedCandidateSettlement(prepared: ProtectedCandidatePreparation): void {
   transitionLifecycle(prepared, ['claiming', 'claimed', 'running'], 'settling')
 }
 
@@ -282,14 +284,14 @@ function detachPreparedCandidateState(input: PreparedCandidateState): PreparedCa
     profilePlan.digest,
   )
   const executionPlan = immutableCandidateValue(
-    agentCandidateExecutionPlanEvidenceSchema.parse(input.executionPlan.value),
+    parseProtectedExecutionPlanEvidence(input.executionPlan.value),
   )
   const receiptValue = immutableCandidateValue(
-    agentCandidateMaterializationReceiptSchema.parse(input.materializationReceipt.value),
+    parseProtectedMaterializationReceipt(input.materializationReceipt.value),
   )
   const materializationReceipt = canonicalCandidateDocument(
     omitTopLevelDigest(receiptValue),
-  ) as PreparedAgentCandidateExecution['materializationReceipt']
+  ) as ProtectedCandidatePreparation['materializationReceipt']
   if (materializationReceipt.digest !== input.materializationReceipt.digest) {
     throw new Error('materialization receipt digest changed while sealing prepared execution')
   }
@@ -361,11 +363,9 @@ function assertPrivateCandidateIntegrity(state: PreparedCandidateState): void {
   assertPlanEvidence(state.profilePlan.value, state.profilePlan.bytes, 'profile plan')
   parseAgentCandidateProfileActivation(state.profileActivation, state.profilePlan.value.digest)
   assertPlanEvidence(state.executionPlan.value, state.executionPlan.bytes, 'execution plan')
-  agentCandidateExecutionPlanEvidenceSchema.parse(state.executionPlan.value)
+  parseProtectedExecutionPlanEvidence(state.executionPlan.value)
 
-  const receipt = agentCandidateMaterializationReceiptSchema.parse(
-    state.materializationReceipt.value,
-  )
+  const receipt = parseProtectedMaterializationReceipt(state.materializationReceipt.value)
   const receiptBytes = canonicalCandidateBytes(omitTopLevelDigest(receipt))
   if (
     canonicalCandidateDigest(omitTopLevelDigest(receipt)) !== state.materializationReceipt.digest ||
@@ -450,8 +450,8 @@ function assertPrivateCandidateIntegrity(state: PreparedCandidateState): void {
 
 function assertPlanEvidence(
   evidence:
-    | PreparedAgentCandidateExecution['profilePlan']['value']
-    | PreparedAgentCandidateExecution['executionPlan']['value'],
+    | ProtectedCandidatePreparation['profilePlan']['value']
+    | ProtectedCandidatePreparation['executionPlan']['value'],
   bytes: Uint8Array,
   label: string,
 ): void {
@@ -489,8 +489,8 @@ function bytesView<T extends { bytes: Uint8Array }>(value: T, key: 'bytes'): T {
 }
 
 function knowledgeView(
-  knowledge: NonNullable<PreparedAgentCandidateExecution['knowledge']>,
-): NonNullable<PreparedAgentCandidateExecution['knowledge']> {
+  knowledge: NonNullable<ProtectedCandidatePreparation['knowledge']>,
+): NonNullable<ProtectedCandidatePreparation['knowledge']> {
   const retrievalConfig = knowledge.retrievalConfig
     ? Uint8Array.from(knowledge.retrievalConfig)
     : undefined
@@ -509,9 +509,9 @@ function knowledgeView(
   })
 }
 function workspaceInputView(
-  snapshot: AgentCandidateExecutorRequest['inputs']['task']['snapshot'],
+  snapshot: ProtectedCandidateRequest['inputs']['task']['snapshot'],
   sourceFiles: PreparedCandidateState['executorInputs']['taskFiles'],
-): AgentCandidateExecutorRequest['inputs']['task'] {
+): ProtectedCandidateRequest['inputs']['task'] {
   return Object.freeze({
     snapshot,
     files: Object.freeze(sourceFiles.map((file) => executorFileView(file))),
@@ -523,7 +523,7 @@ function profileFileView(source: {
   mode: number
   root?: 'agent'
   bytes: Uint8Array
-}): AgentCandidateExecutorRequest['inputs']['profile']['files'][number] {
+}): ProtectedCandidateRequest['inputs']['profile']['files'][number] {
   const bytes = Uint8Array.from(source.bytes)
   return Object.freeze({
     path: source.path,
@@ -644,20 +644,21 @@ export function assertWorkspaceExecutorFiles(
 function assertSignedBenchmarkInput(state: PreparedCandidateState): void {
   const plan = state.executionPlan.value.material
   const cell = plan.runCell
+  const binding = cell.kind === 'agent-candidate-run-cell' ? cell : cell.admission
   const suite = state.benchmarkSuite
   const task = state.benchmarkTask
   const receipt = state.materializationReceipt.value
-  const cellIndex = cell.taskIndex * suite.reps + cell.repetition
+  const cellIndex = binding.taskIndex * suite.reps + binding.repetition
   if (
     canonicalCandidateDigest(omitTopLevelDigest(suite)) !== suite.digest ||
     canonicalCandidateDigest(omitTopLevelDigest(task)) !== task.digest ||
     canonicalCandidateDigest(omitTopLevelDigest(cell)) !== cell.digest ||
-    cell.bundleDigest !== state.bundle.digest ||
-    cell.suiteDigest !== suite.digest ||
-    cell.taskDigest !== task.digest ||
-    suite.taskDigests[cell.taskIndex] !== task.digest ||
-    suite.seeds[cellIndex] !== cell.seed ||
-    cell.repetition >= suite.reps ||
+    binding.bundleDigest !== state.bundle.digest ||
+    binding.suiteDigest !== suite.digest ||
+    binding.taskDigest !== task.digest ||
+    suite.taskDigests[binding.taskIndex] !== task.digest ||
+    suite.seeds[cellIndex] !== binding.seed ||
+    binding.repetition >= suite.reps ||
     cell.attempt < 1 ||
     cell.attempt > task.attempt.maxAttempts
   ) {
@@ -686,7 +687,7 @@ function immutableExecutorFiles<
 }
 
 function transitionLifecycle(
-  prepared: PreparedAgentCandidateExecution,
+  prepared: ProtectedCandidatePreparation,
   expected: ReadonlyArray<
     | 'prepared'
     | 'claiming'

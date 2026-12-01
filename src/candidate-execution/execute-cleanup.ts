@@ -27,12 +27,12 @@ import type {
   AgentCandidateOutputArtifactPort,
   AgentCandidateProtectedModelActivation,
   AgentCandidateRunFinalization,
-  PreparedAgentCandidateExecution,
+  ProtectedCandidatePreparation,
 } from './types'
 
 /** What every phase of one execution reads. */
 export interface ExecutionRun {
-  readonly prepared: PreparedAgentCandidateExecution
+  readonly prepared: ProtectedCandidatePreparation
   readonly state: PreparedCandidateState
   readonly claimStore: AgentCandidateExecutionClaimStore
   readonly outputArtifacts: AgentCandidateOutputArtifactPort

@@ -47,7 +47,7 @@ import {
 } from './digest'
 import { requirePublicCandidateConfigValue } from './public-config'
 import { projectCandidatePromptIntents } from './system-prompt'
-import type { AgentCandidateTaskExecution, VerifiedAgentCandidate } from './types'
+import type { ProtectedCandidateTask, VerifiedAgentCandidate } from './types'
 
 export function candidateMaterializerHarness(harness: HarnessType): HarnessId {
   if (!isMaterializerHarness(harness)) {
@@ -609,7 +609,7 @@ function unsupportedProfileField(path: string): never {
 
 export function buildLaunch(
   candidate: VerifiedAgentCandidate,
-  task: AgentCandidateTaskExecution,
+  task: ProtectedCandidateTask,
   profileFlags: AgentCandidateConfigValue[],
 ): { executable: string; args: AgentCandidateConfigValue[] } {
   const launch = candidate.bundle.execution.launch
@@ -659,7 +659,7 @@ export function candidateEntrypointReceipt(
 
 export function absoluteExecutionCwd(
   cwd: VerifiedAgentCandidate['bundle']['execution']['cwd'],
-  roots: AgentCandidateTaskExecution['executionRoots'],
+  roots: ProtectedCandidateTask['executionRoots'],
 ): string {
   const root = workspaceExecutionRoot(cwd.workspace, roots)
   const absolute = cwd.path === '.' ? root : posix.join(root, cwd.path)
@@ -671,7 +671,7 @@ export function absoluteExecutionCwd(
 
 function workspaceExecutionRoot(
   workspace: 'task' | 'candidate',
-  roots: AgentCandidateTaskExecution['executionRoots'],
+  roots: ProtectedCandidateTask['executionRoots'],
 ): string {
   const root = workspace === 'task' ? roots.taskRoot : roots.candidateRoot
   if (!root) throw new Error(`candidate ${workspace} workspace root is missing`)

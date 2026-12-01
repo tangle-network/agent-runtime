@@ -4,11 +4,11 @@ import { type AgentCandidateExecutionClaim, candidateClaimFileInternals } from '
 import { canonicalCandidateDigest } from './digest'
 import { candidateExecutionOwnerWindowMs } from './execution-window'
 import { assertPreparedCandidateIntegrity } from './prepared-state'
-import type { PreparedAgentCandidateExecution } from './types'
+import type { ProtectedCandidatePreparation } from './types'
 
 /** Extract the complete durable claim from a prepared execution. */
 export function candidateExecutionClaim(
-  prepared: PreparedAgentCandidateExecution,
+  prepared: ProtectedCandidatePreparation,
   preparationEvidence: {
     executionPlan: AgentCandidateArtifactRef
     materializationReceipt: AgentCandidateArtifactRef
@@ -85,7 +85,7 @@ export function candidateExecutionClaim(
 }
 
 function retryLineageDigest(
-  prepared: PreparedAgentCandidateExecution,
+  prepared: ProtectedCandidatePreparation,
   resultTimeoutMs: number,
 ): Sha256Digest {
   const material = prepared.executionPlan.value.material

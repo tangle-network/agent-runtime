@@ -1,13 +1,4 @@
 import type { TraceStore } from '@tangle-network/agent-eval'
-import type {
-  AgentCandidateExecutionPlanMaterial,
-  AgentCandidateMaterializationReceipt,
-} from '@tangle-network/agent-interface'
-import {
-  agentCandidateExecutionPlanMaterialSchema,
-  agentCandidateMaterializationReceiptSchema,
-} from '@tangle-network/agent-interface'
-
 import { readVerifiedArtifact } from './artifacts'
 import type {
   AgentCandidateExecutionAttemptRef,
@@ -21,6 +12,10 @@ import {
   withinCandidateCleanupDeadline,
 } from './cleanup'
 import { canonicalCandidateBytes } from './digest'
+import {
+  parseProtectedExecutionPlanMaterial,
+  parseProtectedMaterializationReceipt,
+} from './execution-documents'
 import { sealAgentCandidateExecutorStopAcknowledgement } from './executor-capture'
 import { sealAgentCandidateModelSettlement } from './model-settlement'
 import { persistCandidateModelSettlementEvidence } from './outcome-evidence'
@@ -28,14 +23,14 @@ import { persistCandidateOutputArtifact } from './output-artifacts'
 import { RecoveryAgentCandidateTraceStore } from './protected-trace-store'
 import type {
   AgentCandidateExecutionPorts,
-  AgentCandidateExecutorPort,
   AgentCandidateOutputArtifactPort,
+  ProtectedCandidateExecutor,
 } from './types'
 
 interface RecoverExpiredAgentCandidateOptions {
   attempt: AgentCandidateExecutionAttemptRef
   claimStore: AgentCandidateExecutionClaimStore
-  executor: AgentCandidateExecutorPort
+  executor: ProtectedCandidateExecutor
   traceStore: TraceStore
   ports: Pick<AgentCandidateExecutionPorts, 'models' | 'memory'>
   outputArtifacts: AgentCandidateOutputArtifactPort
@@ -242,28 +237,28 @@ async function readRecoveryPreparation(
   claim: AgentCandidateExecutionClaim,
   artifacts: AgentCandidateOutputArtifactPort,
 ): Promise<{
-  plan: AgentCandidateExecutionPlanMaterial
-  receipt: AgentCandidateMaterializationReceipt
+  plan: ReturnType<typeof parseProtectedExecutionPlanMaterial>
+  receipt: ReturnType<typeof parseProtectedMaterializationReceipt>
 }> {
   const [planBytes, receiptBytes] = await Promise.all([
     readVerifiedArtifact(claim.preparationEvidence.executionPlan, artifacts),
     readVerifiedArtifact(claim.preparationEvidence.materializationReceipt, artifacts),
   ])
-  const plan = agentCandidateExecutionPlanMaterialSchema.parse(
-    parseCanonicalBytes(planBytes, 'plan'),
-  )
+  const plan = parseProtectedExecutionPlanMaterial(parseCanonicalBytes(planBytes, 'plan'))
   if (claim.preparationEvidence.executionPlan.sha256 !== claim.executionPlanDigest) {
     throw new Error('recovery execution plan artifact does not match the claimed digest')
   }
   const receiptMaterial = parseCanonicalBytes(receiptBytes, 'materialization receipt')
-  const receipt = agentCandidateMaterializationReceiptSchema.parse({
+  const receipt = parseProtectedMaterializationReceipt({
     ...receiptMaterial,
     digest: claim.preparationEvidence.materializationReceipt.sha256,
   })
   if (
     receipt.bundleDigest !== claim.bundleDigest ||
     receipt.executionPlan.digest !== claim.executionPlanDigest ||
-    plan.runCell.bundleDigest !== claim.bundleDigest ||
+    (plan.runCell.kind === 'agent-candidate-run-cell'
+      ? plan.runCell.bundleDigest
+      : plan.runCell.admission.bundleDigest) !== claim.bundleDigest ||
     plan.executionId !== claim.executionId
   ) {
     throw new Error('recovery preparation evidence does not match the durable claim')
