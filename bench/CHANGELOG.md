@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.0.3
+
+Terminal-Bench leaves interrupted verifiers unscored. Set
+`TERMINAL_BENCH_EVIDENCE_DIR` to an absolute directory to retain the verifier
+files, including output from interrupted runs. Completed verifiers still
+supply the official pass or fail result.
+
 ## 4.0.2
 
 The installed package includes the trial supervisor beside the code that
