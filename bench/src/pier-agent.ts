@@ -300,6 +300,52 @@ function protectedEnvironment(
   return Object.freeze(Object.fromEntries(protectedEntries))
 }
 
+async function stageKnowledge(
+  directory: string,
+  prepared: PreparedAgentCandidateExecution,
+  request: AgentCandidateExecutorRequest,
+): Promise<string[]> {
+  const knowledge = request.knowledge
+  const declared = prepared.bundle.knowledge
+  if (!knowledge && !declared) return []
+  if (!knowledge || !declared || knowledge.snapshot.digest !== declared.snapshot.digest)
+    throw new Error('Pier knowledge input differs from the prepared bundle')
+
+  const { digest: bundleDigest, ...material } = prepared.bundle
+  const bundleBytes = Buffer.from(canonicalJson(material), 'utf8')
+  if (sha256(bundleBytes) !== bundleDigest)
+    throw new Error('Pier bundle bytes do not match their sealed digest')
+  const bundlePath = join(directory, 'knowledge-bundle.json')
+  const knowledgeDir = join(directory, 'knowledge')
+  const files = knowledge.files.map((file) => ({ ...file, path: `files/${file.path}` }))
+  const expected = declared.snapshot.material.files.map((file) => ({
+    ...file,
+    path: `files/${file.path}`,
+  }))
+  if (declared.retrievalConfig && knowledge.retrievalConfig) {
+    files.push({ path: 'retrieval.json', mode: 0o644, bytes: knowledge.retrievalConfig })
+    expected.push({
+      path: 'retrieval.json',
+      mode: 0o644,
+      sha256: declared.retrievalConfig.sha256,
+      byteLength: declared.retrievalConfig.byteLength,
+    })
+  } else if (declared.retrievalConfig || knowledge.retrievalConfig) {
+    throw new Error('Pier retrieval configuration differs from the prepared bundle')
+  }
+  await materializeExecutorFiles(knowledgeDir, files, expected, 'knowledge executor input')
+  // The evaluator-side adapter reads this to verify the snapshot and optional retrieval
+  // configuration against the already signed bundle digest. It never enters the container.
+  await writeFile(bundlePath, bundleBytes, { mode: 0o600, flag: 'wx' })
+  await mkdir(join(knowledgeDir, 'files'), { mode: 0o700, recursive: true })
+  return [
+    '--agent-kwarg',
+    `knowledge_bundle_path=${bundlePath}`,
+    '--agent-kwarg',
+    `knowledge_dir=${knowledgeDir}`,
+  ]
+}
+
 /**
  * Persist the runtime's exact canonical bytes and return only Pier transport
  * arguments. No benchmark-specific plan or candidate-authored telemetry exists.
@@ -403,6 +449,7 @@ export async function stagePreparedPierCandidateExecution(
   if (candidateDirectory !== undefined) {
     agentArgs.push('--agent-kwarg', `candidate_dir=${candidateDirectory}`)
   }
+  agentArgs.push(...(await stageKnowledge(directory, prepared, request)))
 
   return {
     executionId: request.executionId,

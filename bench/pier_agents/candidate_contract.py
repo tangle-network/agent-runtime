@@ -72,6 +72,14 @@ class ProfileFile:
 
 
 @dataclass(frozen=True)
+class KnowledgeWorkspace:
+    root: str
+    files: tuple[WorkspaceFile, ...]
+    retrieval: WorkspaceFile | None
+    retrieval_path: str | None
+
+
+@dataclass(frozen=True)
 class PreparedCandidateContract:
     plan: dict[str, Any]
     plan_raw: bytes
@@ -90,6 +98,7 @@ class PreparedCandidateContract:
     candidate_files: tuple[WorkspaceFile, ...]
     profile_target: str
     profile_files: tuple[ProfileFile, ...]
+    knowledge: KnowledgeWorkspace | None
     executable: str
     args: tuple[str, ...]
     env: dict[str, str]
@@ -330,6 +339,64 @@ def _workspace_files(value: Any, label: str) -> tuple[WorkspaceFile, ...]:
     return tuple(files)
 
 
+def _knowledge_workspace(
+    digest: str | None,
+    receipt_digest: Any,
+    bundle_digest: str,
+    bundle_path: Path | None,
+    task_root: str,
+    env: dict[str, str],
+    task_paths: tuple[str, ...],
+) -> KnowledgeWorkspace | None:
+    root_env = env.get("TANGLE_CANDIDATE_KNOWLEDGE_ROOT")
+    config_env = env.get("TANGLE_CANDIDATE_KNOWLEDGE_RETRIEVAL_CONFIG")
+    if digest != receipt_digest:
+        raise CandidateContractError("plan and receipt knowledge digests differ")
+    if digest is None:
+        if bundle_path is not None or root_env is not None or config_env is not None:
+            raise CandidateContractError("unexpected knowledge workspace input")
+        return None
+    if bundle_path is None:
+        raise CandidateContractError("signed knowledge requires its sealed bundle")
+
+    bundle, raw = _read_json(bundle_path, "knowledge bundle")
+    _contract_object(bundle, "knowledge bundle", kind="agent-candidate-bundle")
+    if sha256_bytes(raw) != bundle_digest:
+        raise CandidateContractError("knowledge bundle differs from the sealed candidate")
+    knowledge = _object(bundle.get("knowledge"), "bundle.knowledge")
+    snapshot = _object(knowledge.get("snapshot"), "bundle.knowledge.snapshot")
+    if snapshot.get("digest") != digest or sha256_bytes(
+        _canonical_bytes(snapshot.get("material"), "bundle.knowledge.snapshot.material")
+    ) != digest:
+        raise CandidateContractError("knowledge manifest differs from the sealed execution")
+    files = _workspace_files(snapshot, "bundle.knowledge.snapshot")
+    retrieval = None
+    config_path = None
+    if "retrievalConfig" in knowledge:
+        artifact = _object(knowledge["retrievalConfig"], "bundle.knowledge.retrievalConfig")
+        retrieval = WorkspaceFile(
+            path="retrieval.json",
+            mode=0o644,
+            sha256=_digest(artifact.get("sha256"), "retrieval configuration digest"),
+            byte_length=_integer(artifact.get("byteLength"), "retrieval configuration length"),
+        )
+        config_path = f"{task_root}/.tangle/knowledge-retrieval-config.json"
+    root = f"{task_root}/.tangle/knowledge"
+    if root_env != root or config_env != config_path:
+        raise CandidateContractError("knowledge execution paths differ from the sealed launch")
+    reserved = tuple(path for path in (root, config_path) if path is not None)
+    for path in task_paths:
+        full_path = f"{task_root}/{path}"
+        if any(
+            full_path == target
+            or full_path.startswith(f"{target}/")
+            or target.startswith(f"{full_path}/")
+            for target in reserved
+        ):
+            raise CandidateContractError("knowledge paths overlap signed task or profile files")
+    return KnowledgeWorkspace(root, files, retrieval, config_path)
+
+
 def _profile_files(value: Any) -> tuple[ProfileFile, ...]:
     values = value.get("files") if isinstance(value, dict) else None
     if not isinstance(values, list):
@@ -393,10 +460,56 @@ def _instruction(value: Any, delivery_value: Any) -> InstructionEvidence:
     )
 
 
+def _model_network_domains(
+    model: dict[str, Any], max_model_calls: int
+) -> tuple[str, ...]:
+    model_access = _object(model.get("access"), "plan.model.access")
+    if set(model_access) != {"kind", "grantDigest", "network"}:
+        raise CandidateContractError("plan.model.access has unexpected fields")
+    if model_access.get("kind") != "evaluator-mediated":
+        raise CandidateContractError(
+            "plan.model.access.kind must equal evaluator-mediated"
+        )
+    _digest(model_access.get("grantDigest"), "plan.model.access.grantDigest")
+    model_network = _object(
+        model_access.get("network"), "plan.model.access.network"
+    )
+    if max_model_calls == 0:
+        if model_network != {"mode": "disabled"}:
+            raise CandidateContractError(
+                "zero-call plans cannot expose a model gateway"
+            )
+        model_network_domains: tuple[str, ...] = ()
+    else:
+        if set(model_network) != {"mode", "domains"} or model_network.get(
+            "mode"
+        ) != "gateway-only":
+            raise CandidateContractError(
+                "model-calling plans require one frozen gateway allowlist"
+            )
+        domain_values = model_network.get("domains")
+        if not isinstance(domain_values, list) or not domain_values:
+            raise CandidateContractError(
+                "plan.model.access.network.domains must be a non-empty array"
+            )
+        model_network_domains = tuple(
+            _gateway_domain(
+                value, f"plan.model.access.network.domains[{index}]"
+            )
+            for index, value in enumerate(domain_values)
+        )
+        if list(model_network_domains) != sorted(set(model_network_domains)):
+            raise CandidateContractError(
+                "model gateway domains must be unique and sorted"
+            )
+    return model_network_domains
+
+
 def load_prepared_candidate_contract(
     plan_path: Path,
     receipt_path: Path,
     expected_receipt_digest: str,
+    knowledge_bundle_path: Path | None = None,
 ) -> PreparedCandidateContract:
     """Load exact runtime bytes and prove the receipt binds the plan."""
 
@@ -821,45 +934,7 @@ def load_prepared_candidate_contract(
         or task.get("model") != resolved_model
     ):
         raise CandidateContractError("receipt and plan resolved models differ")
-    model_access = _object(model.get("access"), "plan.model.access")
-    if set(model_access) != {"kind", "grantDigest", "network"}:
-        raise CandidateContractError("plan.model.access has unexpected fields")
-    if model_access.get("kind") != "evaluator-mediated":
-        raise CandidateContractError(
-            "plan.model.access.kind must equal evaluator-mediated"
-        )
-    _digest(model_access.get("grantDigest"), "plan.model.access.grantDigest")
-    model_network = _object(
-        model_access.get("network"), "plan.model.access.network"
-    )
-    if max_model_calls == 0:
-        if model_network != {"mode": "disabled"}:
-            raise CandidateContractError(
-                "zero-call plans cannot expose a model gateway"
-            )
-        model_network_domains: tuple[str, ...] = ()
-    else:
-        if set(model_network) != {"mode", "domains"} or model_network.get(
-            "mode"
-        ) != "gateway-only":
-            raise CandidateContractError(
-                "model-calling plans require one frozen gateway allowlist"
-            )
-        domain_values = model_network.get("domains")
-        if not isinstance(domain_values, list) or not domain_values:
-            raise CandidateContractError(
-                "plan.model.access.network.domains must be a non-empty array"
-            )
-        model_network_domains = tuple(
-            _gateway_domain(
-                value, f"plan.model.access.network.domains[{index}]"
-            )
-            for index, value in enumerate(domain_values)
-        )
-        if list(model_network_domains) != sorted(set(model_network_domains)):
-            raise CandidateContractError(
-                "model gateway domains must be unique and sorted"
-            )
+    model_network_domains = _model_network_domains(model, max_model_calls)
     if receipt.get("harness") != plan.get("harness") or receipt.get(
         "harnessVersion"
     ) != plan.get("harnessVersion"):
@@ -871,10 +946,19 @@ def load_prepared_candidate_contract(
         raise CandidateContractError(
             "Pier adapter does not yet support isolated candidate memory"
         )
-    if plan.get("knowledgeManifestDigest") is not None:
-        raise CandidateContractError(
-            "Pier adapter does not yet support candidate knowledge snapshots"
-        )
+    knowledge_digest = plan.get("knowledgeManifestDigest")
+    knowledge = _knowledge_workspace(
+        _digest(knowledge_digest, "plan.knowledgeManifestDigest")
+        if knowledge_digest is not None
+        else None,
+        receipt.get("knowledgeManifestDigest"),
+        bundle_digest,
+        knowledge_bundle_path,
+        task_root,
+        env,
+        tuple(file.path for file in task_files)
+        + (tuple(file.path for file in profile_files) if profile_target == "task" else ()),
+    )
     network = _object(plan.get("network"), "plan.network")
     if network != {"mode": "disabled"}:
         raise CandidateContractError(
@@ -899,6 +983,7 @@ def load_prepared_candidate_contract(
         candidate_files=candidate_files,
         profile_target=profile_target,
         profile_files=profile_files,
+        knowledge=knowledge,
         executable=executable,
         args=args,
         env=env,
