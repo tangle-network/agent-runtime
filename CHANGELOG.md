@@ -1,3 +1,26 @@
+## 11.0.0
+
+Publish the signed candidate documents, placement callback type, and paired and standalone search cell input types used by the protected execution APIs.
+
+Run a registered trace analyst as a deterministic graph transition over retained tool evidence. A resumed flow reuses the committed findings and stops on an unresolved analyst attempt. Consumers that switch exhaustively on `RouteFlowEvent.kind` must handle the new `analysis-attempt` event. It records the edge, assignment ID and trace reference for the analysis attempt.
+
+Use admitted Runtime experiment cells in Eval candidate search and adopt confirmed results from retained claims and receipts.
+
+Run sealed code workspaces alongside exact profiles and Knowledge in bounded-output candidate experiments.
+
+Candidate workspace snapshots can restore a shallow Git checkout in a fresh repository without fetching its missing history.
+
+Bind candidate experiment execution ports to the verified preparation for each cell, so Pier can reuse the same paired experiment and receipt path. Consumers implementing `AgentCandidateExperimentCellPlacement` must now supply `execution` in the value returned by `placeCell`. Pass the execution options for that cell, or a function that builds those options from its verified preparation.
+
+Candidate execution adds standalone search cells alongside paired experiments. Custom executors and prepared-run consumers must match the execution format across `AgentCandidateExecutorPort`, `AgentCandidateExecutorRequest`, `AgentCandidateTaskExecution`, `PreparedAgentCandidateExecution` and `ExecutePreparedAgentCandidateOptions`. The default format remains `experiment`. Choose `search` for standalone cells and use the matching execution plan and materialization receipt. The exact-process executor factories expose `executeSearch` alongside the paired `execute` method. A placement callback can bind its transport after preparation verifies the candidate.
+
+Exhaustive `RouteFlowEvent` consumers must handle the new `analysis-attempt` event emitted by registered trace analysis.
+
+Run an admitted standalone search bundle through protected Runtime execution and reopen its independently graded receipt in Eval search.
+
+Use one measured search for candidates that combine approved profile, code, and Knowledge changes. Each candidate retains its full bundle, parents, and held-out results.
+Code approval covers a candidate workspace whose archive matches the verified Git tree. Other execution settings still require profile approval.
+
 ## 10.0.25
 
 Retain redacted tool results, failures, timing, and call identities from canonical provider tool parts in durable graph traces.
