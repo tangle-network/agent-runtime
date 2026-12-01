@@ -360,10 +360,14 @@ describe('candidate workspace archive', () => {
       const captured = await captureAgentCandidateWorkspace(source, {
         includeRepository: true,
       })
-      expect(agentCandidateWorkspaceManifestMaterialSchema.parse(captured.snapshot.material))
-        .toEqual(captured.snapshot.material)
-      expect(captured.snapshot.material.files.find(({ path }) => path === 'bin/instructions')).toMatchObject({
-        mode: candidateWorkspaceSymlinkMode, sha256: sha256Bytes(Buffer.from('../README.md')),
+      expect(agentCandidateWorkspaceManifestMaterialSchema.parse(captured.snapshot.material)).toEqual(
+        captured.snapshot.material,
+      )
+      expect(
+        captured.snapshot.material.files.find(({ path }) => path === 'bin/instructions'),
+      ).toMatchObject({
+        mode: candidateWorkspaceSymlinkMode,
+        sha256: sha256Bytes(Buffer.from('../README.md')),
       })
       const destination = join(temporaryRoot('candidate-workspace-parent-'), 'restored')
 
@@ -383,6 +387,7 @@ describe('candidate workspace archive', () => {
       expect(captured.snapshot.material.files.map((file) => file.path)).toEqual([
         '.gitignore',
         'README.md',
+        'bin/instructions',
         'bin/run',
       ])
     },
