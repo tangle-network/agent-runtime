@@ -67,11 +67,15 @@ test('offline tag CLI preserves immutable Git releases and exact runner admissio
   const merged = run('git', ['rev-parse', 'HEAD'], repo)
   let group = { id: 14, name: 'release-fixture', visibility: 'selected', inherited: false, allows_public_repositories: true,
     restricted_to_workflows: true, workflow_restrictions_read_only: false, selected_workflows: ['another/repository/.github/workflows/deploy.yml@refs/heads/main', `tangle-network/agent-runtime/.github/workflows/qualify-release.yml@${merged}`], extra: 'preserved' }
-  let scenario = 'normal', reads = 0, writes = 0
+  let scenario = 'normal', reads = 0, writes = 0, attestations = 0, testedCommit
   const ref = 'tangle-network/agent-runtime/.github/workflows/qualify-release.yml@refs/tags/v4.0.0'
   const server = createServer(async (request, response) => { try {
     response.setHeader('content-type', 'application/json')
-    if (request.url.startsWith('/repos/')) { response.end(JSON.stringify({ creator: { login: 'drewstone' }, state: 'success', context: 'gate/release-check' })); return }
+    if (request.url.startsWith('/repos/')) {
+      attestations += 1
+      response.end(JSON.stringify({ creator: { login: 'drewstone' }, state: 'success', context: 'gate/release-check' }))
+      return
+    }
     if (request.url.startsWith('/orgs/tangle-network/actions/runner-groups?')) {
       assert.match(request.url, /visible_to_repository=agent-runtime/)
       response.end(JSON.stringify({ runner_groups: [group] })); return
@@ -92,12 +96,33 @@ test('offline tag CLI preserves immutable Git releases and exact runner admissio
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   t.after(() => new Promise((resolve) => server.close(resolve)))
   // Real gh performs HTTP and JSON transport; only its endpoint is local to this fixture.
-  writeFileSync(join(bin, 'beelink-gate'), `#!/bin/sh\nprintf '{"repo":"github.com/tangle-network/agent-runtime","sha":"%s","mode":"install","class":"normal","command":"pnpm run release:check","exit":0,"timed_out":false,"watchdog":false,"checkout":"detached","at":"2026-11-07T00:00:00Z","host":"beelink1","gate_id":"beelink1-${'0'.repeat(32)}"}\\n' "$3"\n`, { mode: 0o755 })
+  const receipt = JSON.stringify({
+    repo: 'github.com/tangle-network/agent-runtime',
+    sha: '%s',
+    tested_sha: '%s',
+    mode: 'install',
+    class: 'normal',
+    command: 'pnpm run release:check',
+    exit: 0,
+    timed_out: false,
+    watchdog: false,
+    checkout: 'detached',
+    at: '2026-11-07T00:00:00Z',
+    host: 'beelink1',
+    gate_id: `beelink1-${'0'.repeat(32)}`,
+  })
+  const printReceipt = `printf '${receipt}\\n' "$3" "\${TESTED_COMMIT:-$3}"`
+  writeFileSync(join(bin, 'beelink-gate'), `#!/bin/sh\n${printReceipt}\n`, { mode: 0o755 })
   writeFileSync(join(bin, 'gh-drew'), '#!/bin/sh\nendpoint="$2"\nshift 2\nexec gh api "$FIXTURE_API/$endpoint" "$@"\n', { mode: 0o755 })
   const env = { ...fixtureEnv, PATH: `${bin}:${fixtureEnv.PATH}`, FIXTURE_API: `http://127.0.0.1:${server.address().port}`,
     GH_TOKEN: 'offline-fixture', GH_ENTERPRISE_TOKEN: 'offline-fixture', GH_CONFIG_DIR: join(root, 'gh-config'), GH_NO_UPDATE_NOTIFIER: '1' }
   const tag = async (...args) => {
-    try { await promisify(execFile)(process.execPath, [join(scripts, 'tag-release.mjs'), '4.0.0', ...args], { cwd: repo, env }); return 0 }
+    try {
+      await promisify(execFile)(process.execPath, [join(scripts, 'tag-release.mjs'), '4.0.0', ...args], {
+        cwd: repo, env: { ...env, TESTED_COMMIT: testedCommit ?? '' },
+      })
+      return 0
+    }
     catch (error) { return error.code }
   }
   run('git', ['switch', '-c', 'unmerged'], repo)
@@ -107,6 +132,10 @@ test('offline tag CLI preserves immutable Git releases and exact runner admissio
   const unmerged = run('git', ['rev-parse', 'HEAD'], repo)
   for (const args of [['--commit', unmerged], ['--commit', merged], ['--commit', merged, '--gate', unmerged], ['--commit', 'main'], ['--commit', merged, 'extra']])
     assert.notEqual(await tag(...args), 0)
+  testedCommit = unmerged
+  assert.notEqual(await tag('--commit', merged, '--gate', merged), 0, 'a green gate for different tested bytes cannot authorize publication')
+  testedCommit = undefined
+  assert.equal(attestations, 0, 'different tested bytes never receive a release status')
   assert.equal(run('git', ['tag', '--list'], remote), '')
   assert.equal(reads, 0, 'invalid releases never reach organization admission')
   run('git', ['switch', 'main'], repo)
