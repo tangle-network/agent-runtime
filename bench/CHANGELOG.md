@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.1
+
+Pier can run an exact candidate from a standalone train or selection admission. The transport verifies the signed search, cell, and workspace identities before staging and retains the same protected results used by paired experiments.
+
 ## 3.0.0
 
 Breaking: every adapter is now agent-eval's `BenchmarkAdapter` (agent-eval `^2.0.11`), the one benchmark contract, and agent-bench's own `BenchmarkAdapter`, `BenchScore` and the old `BenchTask` shape are gone.
