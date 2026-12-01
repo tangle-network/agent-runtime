@@ -105,15 +105,16 @@ describe('runAgentTask', () => {
       signal: controller.signal,
       adapter: {
         ...adapter(),
-        observe: () =>
+        // Hang on the control loop's abortSignal so the cancel ends the run
+        // through stoppedBy abort/cancelled, not a synthetic observe Error.
+        observe: ({ abortSignal }) =>
           new Promise((_resolve, reject) => {
-            const fail = () => reject(new Error('aborted'))
-            if (controller.signal.aborted) {
+            const fail = () => reject(abortSignal.reason ?? new DOMException('Aborted', 'AbortError'))
+            if (abortSignal.aborted) {
               fail()
               return
             }
-            // Stay pending until the caller aborts — never resolve.
-            controller.signal.addEventListener('abort', fail, { once: true })
+            abortSignal.addEventListener('abort', fail, { once: true })
           }),
         decide: () => ({ type: 'continue', action: { type: 'increment' }, reason: 'waiting' }),
         act: () => ({ count: 0 }),
@@ -123,7 +124,7 @@ describe('runAgentTask', () => {
 
     // Abort after the control loop has started observing.
     await new Promise((r) => setTimeout(r, 20))
-    controller.abort(new Error('caller cancel'))
+    controller.abort()
 
     const result = await resultPromise
     expect(result.status).toBe('aborted')
