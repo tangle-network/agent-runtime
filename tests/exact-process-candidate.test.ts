@@ -1,7 +1,9 @@
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { InMemoryTraceStore } from '@tangle-network/agent-eval'
+import { gitWorktreeAdapter } from '@tangle-network/agent-eval/campaign'
 import {
   type CandidateExperimentExecutionInput,
   sealCandidateBenchmarkSuite,
@@ -10,6 +12,7 @@ import {
 import type {
   AgentCandidateBundle,
   AgentCandidateExperiment,
+  AgentCandidateKnowledge,
   AgentCandidateTermination,
 } from '@tangle-network/agent-interface'
 import { sha256DigestSchema } from '@tangle-network/agent-interface'
@@ -25,12 +28,15 @@ import type {
 import { hashKnowledgeBase } from '@tangle-network/agent-knowledge'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { InMemoryAgentCandidateExecutionClaimStore } from '../src/candidate-execution/claim'
 import {
-  canonicalCandidateBytes,
-  embeddedCandidateArtifact,
-  sha256Bytes,
-} from '../src/candidate-execution/digest'
+  type AgentCandidateCodeSource,
+  buildAgentCandidateBundle,
+  captureAgentCandidateWorkspaceFiles,
+  captureAgentCodeCandidateWorkspace,
+  createAgentCandidateWorkspacePort,
+} from '../src/candidate-execution'
+import { InMemoryAgentCandidateExecutionClaimStore } from '../src/candidate-execution/claim'
+import { embeddedCandidateArtifact, sha256Bytes } from '../src/candidate-execution/digest'
 import {
   CANDIDATE_KNOWLEDGE_RETRIEVAL_CONFIG_ENV,
   CANDIDATE_KNOWLEDGE_ROOT_ENV,
@@ -46,12 +52,14 @@ import { createAgentEnvironmentProviderRegistry } from '../src/runtime/environme
 import {
   candidateSha,
   cleanupCandidateFixtures,
+  createCandidateExecutionFixture,
   createCandidateOutputExecutionFixture,
   createCandidateOutputFixture,
   redigestCandidateBundle,
   replaceCandidateFixtureTask,
 } from './helpers/candidate-execution-fixture'
 import { materializedContextFile } from './helpers/materialized-context'
+import { makeTempRoot } from './helpers/temp-root'
 
 const TEST_RESOURCES = Object.freeze({ cpu: 2, memoryMb: 2_048, diskMb: 8_192 })
 
@@ -139,64 +147,19 @@ describe('exact process candidate experiment executor', () => {
     const fixture = createCandidateOutputExecutionFixture('application/json', 1_024)
     const baseline = fixture.bundle
     const knowledgeBytes = Buffer.from('# Exact runbook\nUse the verified endpoint.\n', 'utf8')
-    const knowledgeMaterial = {
-      kind: 'agent-candidate-workspace-manifest' as const,
-      files: [
-        {
-          path: 'knowledge/runbook.md',
-          mode: 0o644,
-          sha256: embeddedCandidateArtifact(knowledgeBytes).sha256,
-          byteLength: knowledgeBytes.byteLength,
-        },
-      ],
-    }
-    const knowledgeManifest = embeddedCandidateArtifact(canonicalCandidateBytes(knowledgeMaterial))
     const retrievalConfigBytes = Buffer.from('{"topK":4}\n', 'utf8')
-    const hashRoot = fixture.task.stagingRoots.profileRoot
-    const hashPath = join(hashRoot, 'knowledge', 'runbook.md')
-    mkdirSync(dirname(hashPath), { recursive: true })
-    writeFileSync(hashPath, knowledgeBytes)
-    chmodSync(hashPath, 0o644)
-    const candidateKnowledgeHash = sha256DigestSchema.parse(
-      `sha256:${await hashKnowledgeBase(hashRoot)}`,
-    )
-    rmSync(join(hashRoot, 'knowledge'), { recursive: true })
     const candidate = redigestCandidateBundle(baseline, {
       profile: {
         ...baseline.profile,
         prompt: { ...baseline.profile.prompt, systemPrompt: 'Candidate prompt.' },
       },
-      knowledge: {
-        candidate: {
-          kind: 'knowledge-improvement-candidate',
-          runId: 'knowledge-run-1',
-          candidateId: 'knowledge-candidate-1',
-          goalHash: candidateSha('1'),
-          baseHash: candidateSha('2'),
-          candidateHash: candidateKnowledgeHash,
-          evidenceHash: candidateSha('4'),
-          promotionPlanHash: candidateSha('5'),
-        },
-        snapshot: {
-          kind: 'agent-candidate-workspace-snapshot',
-          digest: knowledgeManifest.sha256,
-          material: knowledgeMaterial,
-          manifest: knowledgeManifest,
-          archive: embeddedCandidateArtifact(Buffer.from('knowledge-archive', 'utf8')),
-        },
-        retrievalConfig: embeddedCandidateArtifact(retrievalConfigBytes),
-        evaluation: embeddedCandidateArtifact(Buffer.from('{"score":1}\n', 'utf8')),
-      },
+      knowledge: await exactKnowledge(knowledgeBytes, retrievalConfigBytes),
     })
     const experiment = candidateExperiment(fixture, candidate)
     const materialize = fixture.ports.workspaces.materialize
-    fixture.ports.workspaces.materialize = async (input) => {
-      if (input.role !== 'knowledge') return await materialize(input)
-      const path = join(input.destination, 'knowledge', 'runbook.md')
-      mkdirSync(dirname(path), { recursive: true })
-      writeFileSync(path, knowledgeBytes)
-      chmodSync(path, 0o644)
-    }
+    const workspacePort = createAgentCandidateWorkspacePort()
+    fixture.ports.workspaces.materialize = (input) =>
+      input.role === 'knowledge' ? workspacePort.materialize(input) : materialize(input)
     const process = completedProcess('{"accepted":true}\n')
     const writes: Array<{
       path: string
@@ -315,11 +278,180 @@ describe('exact process candidate experiment executor', () => {
     ).toEqual(retrievalConfigBytes)
   })
 
+  it.each(['no-op', 'git-patch', 'profile overlap', 'wrong root', 'changed bytes'] as const)(
+    'enforces the sealed code, profile, and Knowledge contract (%s)',
+    async (variant) => {
+      const fixture = createCandidateOutputExecutionFixture('application/json', 1_024)
+      const repository = createCandidateExecutionFixture().task.stagingRoots.taskRoot
+      const root = makeTempRoot('exact-process-code-')
+      const program = (value: string) =>
+        Buffer.from(`
+const { readFileSync, statSync } = require('node:fs');
+const { join } = require('node:path');
+process.stdout.write(JSON.stringify({
+  value: ${JSON.stringify(value)},
+  mode: statSync(__filename).mode & 0o777,
+  profile: readFileSync('approved-skill.md', 'utf8'),
+  knowledge: readFileSync(join(process.env.${CANDIDATE_KNOWLEDGE_ROOT_ENV}, 'knowledge/runbook.md'), 'utf8'),
+  retrieval: JSON.parse(readFileSync(process.env.${CANDIDATE_KNOWLEDGE_RETRIEVAL_CONFIG_ENV}, 'utf8')),
+}));
+`)
+      const entrypoint = 'run.cjs'
+      const baseProgram = program('baseline')
+      writeFileSync(join(repository, entrypoint), baseProgram, { mode: 0o755 })
+      const git = (...args: string[]) =>
+        execFileSync('git', args, { cwd: repository, encoding: 'utf8' }).trim()
+      git('add', entrypoint)
+      git('commit', '-m', 'Run the exact output task')
+      const repositoryIdentity = { kind: 'github', owner: 'owner', repo: 'repo' } as const
+      const worktrees = gitWorktreeAdapter({
+        repoRoot: repository,
+        worktreeDir: join(root, 'worktrees'),
+        branchPrefix: 'exact-process-code',
+      })
+      const worktree =
+        variant === 'git-patch'
+          ? await worktrees.create({ baseRef: 'HEAD', label: 'candidate' })
+          : undefined
+      try {
+        let code: AgentCandidateCodeSource = {
+          kind: 'no-op',
+          reason: 'proposer-no-change',
+          repository: repositoryIdentity,
+          baseCommit: git('rev-parse', 'HEAD'),
+          baseTree: git('rev-parse', 'HEAD^{tree}'),
+        }
+        let workspace = await captureAgentCandidateWorkspaceFiles([
+          { path: entrypoint, mode: 0o755, bytes: baseProgram },
+          { path: 'source.ts', mode: 0o644, bytes: readFileSync(join(repository, 'source.ts')) },
+        ])
+        if (worktree) {
+          writeFileSync(join(worktree.path, entrypoint), program('patched'))
+          code = {
+            kind: 'code-surface',
+            repository: repositoryIdentity,
+            surface: await worktrees.finalize(worktree, 'Change the exact output'),
+          }
+          workspace = await captureAgentCodeCandidateWorkspace(code)
+        }
+        const profile = 'Use the verified endpoint.\n'
+        const knowledge = '# Exact runbook\n'
+        const candidate = buildAgentCandidateBundle({
+          profile: {
+            kind: 'candidate-profile',
+            profile: {
+              ...fixture.bundle.profile,
+              resources: {
+                failOnError: true,
+                files: [
+                  {
+                    path: variant === 'profile overlap' ? entrypoint : 'approved-skill.md',
+                    resource: {
+                      kind: 'inline',
+                      name: 'review-skill',
+                      content: profile,
+                      sha256: sha256Bytes(Buffer.from(profile)),
+                      byteLength: Buffer.byteLength(profile),
+                    },
+                  },
+                ],
+              },
+            },
+          },
+          code,
+          knowledge: await exactKnowledge(Buffer.from(knowledge), Buffer.from('{"topK":4}\n')),
+          execution: {
+            ...fixture.bundle.execution,
+            cwd: { workspace: 'candidate', path: '.' },
+            launch: { kind: 'candidate-entrypoint', entrypoint, interpreter: 'node' },
+            env: { PATH: { kind: 'public', value: dirname(process.execPath) } },
+            workspace: workspace.snapshot,
+          },
+          memory: { mode: 'disabled' },
+        })
+        const candidateRoot = join(root, 'staging')
+        mkdirSync(candidateRoot)
+        fixture.task = {
+          ...fixture.task,
+          executionRoots: { taskRoot: join(root, 'task'), candidateRoot: join(root, 'candidate') },
+          stagingRoots: { ...fixture.task.stagingRoots, candidateRoot },
+        }
+        replaceCandidateFixtureTask(fixture, {
+          limits: { ...fixture.task.task.limits, maxModelCalls: 0 },
+        })
+        fixture.ports.repositories.resolve = async () => repository
+        const workspacePort = createAgentCandidateWorkspacePort()
+        const materialize = fixture.ports.workspaces.materialize
+        fixture.ports.workspaces.materialize = (input) =>
+          input.role === 'task' ? materialize(input) : workspacePort.materialize(input)
+
+        const { adapter, create, outputArtifacts } = executionOnDisk(fixture)
+        const execute = adapter.executor.execute.bind(adapter.executor)
+        if (variant === 'wrong root') {
+          vi.spyOn(adapter.executor, 'execute').mockImplementation((request, context) =>
+            execute(
+              { ...request, roots: { ...request.roots, candidateRoot: join(root, 'other') } },
+              context,
+            ),
+          )
+        }
+        if (variant === 'changed bytes') {
+          vi.spyOn(adapter.executor, 'execute').mockImplementation((request, context) => {
+            const candidate = request.inputs.candidate!
+            const files = candidate.files.map((file) =>
+              file.path === entrypoint ? { ...file, bytes: program('unsigned') } : file,
+            )
+            return execute(
+              { ...request, inputs: { ...request.inputs, candidate: { ...candidate, files } } },
+              context,
+            )
+          })
+        }
+        const run = adapter.execute(candidateCell(candidateExperiment(fixture, candidate), fixture))
+        const expectedFailure = {
+          'profile overlap': /candidate code paths overlap profile or instruction files/,
+          'wrong root': /candidate workspace does not match the sealed execution plan and receipt/,
+          'changed bytes': /workspace executor files do not match the signed manifest/,
+          'no-op': undefined,
+          'git-patch': undefined,
+        }[variant]
+        if (expectedFailure) {
+          await expect(run).rejects.toThrow(expectedFailure)
+          expect(create).not.toHaveBeenCalled()
+          return
+        }
+        const result = await run
+        expect(create).toHaveBeenCalledWith(
+          expect.objectContaining({ egress: { mode: 'blocked' } }),
+        )
+        expect(result.receipt.termination).toEqual({ kind: 'exit', exitCode: 0 })
+        expect(result.materializationReceipt).toMatchObject({
+          codeKind: variant,
+          candidateWorkspace: workspace.snapshot,
+        })
+        const outcome = result.receipt.taskOutcome.material.outcome
+        if (outcome.kind !== 'output') throw new Error('expected the exact process output')
+        expect(
+          JSON.parse(Buffer.from(await outputArtifacts.read(outcome.artifact)).toString('utf8')),
+        ).toEqual({
+          value: worktree ? 'patched' : 'baseline',
+          mode: 0o755,
+          profile,
+          knowledge,
+          retrieval: { topK: 4 },
+        })
+      } finally {
+        if (worktree) await worktrees.discard(worktree)
+        rmSync(root, { recursive: true, force: true })
+      }
+    },
+  )
+
   it('declares and enforces its bounded capability', async () => {
     expect(exactProcessCandidateExperimentExecutionSupport).toEqual({
       outcomes: ['output'],
       outputMediaTypes: ['text/*', 'application/json', '*+json'],
-      code: ['disabled'],
+      code: ['disabled', 'no-op', 'git-patch'],
       memory: ['disabled'],
       knowledge: true,
       profile: {
@@ -372,7 +504,7 @@ describe('exact process candidate experiment executor', () => {
     ).rejects.toThrow(/workspace outcomes; use Pier/)
     await expect(
       adapter.executor.execute(withRequest(request, { codeKind: 'no-op' }), {} as never),
-    ).rejects.toThrow(/code workspaces; use Pier/)
+    ).rejects.toThrow(/candidate workspace does not match the sealed execution plan and receipt/)
     await expect(
       adapter.executor.execute(withRequest(request, { memoryMode: 'isolated' }), {} as never),
     ).rejects.toThrow(/isolated memory/)
@@ -776,6 +908,86 @@ function candidateExperiment(
   })
 }
 
+async function exactKnowledge(
+  bytes: Uint8Array,
+  retrieval: Uint8Array,
+): Promise<AgentCandidateKnowledge> {
+  const root = makeTempRoot('exact-process-knowledge-')
+  try {
+    const path = 'knowledge/runbook.md'
+    const filename = join(root, path)
+    mkdirSync(dirname(filename), { recursive: true })
+    writeFileSync(filename, bytes)
+    chmodSync(filename, 0o644)
+    const candidateHash = sha256DigestSchema.parse(`sha256:${await hashKnowledgeBase(root)}`)
+    const { snapshot } = await captureAgentCandidateWorkspaceFiles([{ path, mode: 0o644, bytes }])
+    return {
+      candidate: {
+        kind: 'knowledge-improvement-candidate',
+        runId: 'knowledge-run-1',
+        candidateId: 'knowledge-candidate-1',
+        goalHash: candidateSha('1'),
+        baseHash: candidateSha('2'),
+        candidateHash,
+        evidenceHash: candidateSha('4'),
+        promotionPlanHash: candidateSha('5'),
+      },
+      snapshot,
+      retrievalConfig: embeddedCandidateArtifact(retrieval),
+      evaluation: embeddedCandidateArtifact(Buffer.from('{"score":1}\n')),
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+function executionOnDisk(fixture: ReturnType<typeof createCandidateOutputExecutionFixture>) {
+  let executed: AgentExactProcess | undefined
+  let destroyed = false
+  const environment = exactEnvironment({
+    process: completedProcess(''),
+    status: () => stoppedStatus(0),
+    spawned: () => executed !== undefined,
+    run: async (launch) => {
+      const result = spawnSync(launch.executable, launch.args, {
+        cwd: launch.cwd,
+        env: launch.env,
+        input: launch.stdin,
+        encoding: 'utf8',
+        timeout: 5_000,
+      })
+      if (result.error) throw result.error
+      if (result.status !== 0) throw new Error(`exact test process failed: ${result.stderr}`)
+      executed = completedProcess(result.stdout)
+      return executed
+    },
+    write: async (path, bytes, { mode }) => {
+      mkdirSync(dirname(path), { recursive: true })
+      writeFileSync(path, bytes)
+      chmodSync(path, mode)
+    },
+    destroy: async () => {
+      destroyed = true
+    },
+  })
+  const create = vi.fn(async (input: CreateAgentExactProcessEnvironmentInput) => {
+    setEnvironmentMetadata(environment, input.metadata)
+    return environment
+  })
+  const outputs = createCandidateOutputFixture()
+  const adapter = createExactProcessCandidateExperimentExecutor({
+    provider: environmentProvider(
+      exactProvider({ create, environment, destroyed: () => destroyed }),
+    ),
+    resources: TEST_RESOURCES,
+    ports: fixture.ports,
+    ...outputs,
+    traceStore: new InMemoryTraceStore(),
+    claimStore: new InMemoryAgentCandidateExecutionClaimStore(),
+  })
+  return { adapter, create, outputArtifacts: outputs.outputArtifacts }
+}
+
 function candidateCell(
   experiment: AgentCandidateExperiment,
   fixture: ReturnType<typeof createCandidateOutputExecutionFixture>,
@@ -843,6 +1055,7 @@ function exactEnvironment(options: {
   status: () => AgentExactProcessStatus
   spawned: () => boolean
   setSpawned?: () => void
+  run?: AgentExactProcessEnvironment['process']['spawn']
   write?: AgentExactProcessEnvironment['writeFile']
   destroy: AgentExactProcessEnvironment['destroy']
 }): AgentExactProcessEnvironment {
@@ -851,10 +1064,12 @@ function exactEnvironment(options: {
     provider: 'test-exact',
     metadata: options.metadata,
     process: {
-      spawn: vi.fn(async () => {
-        options.setSpawned?.()
-        return options.process
-      }),
+      spawn: vi.fn(
+        async (...args: Parameters<AgentExactProcessEnvironment['process']['spawn']>) => {
+          options.setSpawned?.()
+          return options.run ? await options.run(...args) : options.process
+        },
+      ),
       list: vi.fn(async () => (options.spawned() ? [options.status()] : [])),
       get: vi.fn(async () => options.process),
     },
@@ -964,6 +1179,7 @@ function minimalExecutorRequest(): AgentCandidateExecutorRequest {
     },
     launch: { executable: '/usr/local/bin/codex', env: {} },
     inputs: {},
+    roots: { taskRoot: '/workspace/task' },
     memory: { mode: 'disabled' },
   } as unknown as AgentCandidateExecutorRequest
 }
