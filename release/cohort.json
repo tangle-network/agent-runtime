@@ -10,8 +10,8 @@
     "agentEval": {
       "name": "@tangle-network/agent-eval",
       "repository": "tangle-network/agent-eval",
-      "version": "1.0.32",
-      "ref": "0b109c01367a9faa6c3d42db2b2a45ffabe19279"
+      "version": "2.0.32",
+      "ref": "2d72cf1d7ce98de7a74d2041664d48c366375694"
     },
     "agentKnowledge": {
       "name": "@tangle-network/agent-knowledge",
