@@ -73,7 +73,12 @@ async function verifyCodeTree(
   expectedWorkspace?: AgentCandidateWorkspaceManifestMaterial,
 ): Promise<void> {
   if (!expectedWorkspace) return assertSafeTree(repositoryRoot, tree)
-  const files = await readCandidateGitTreeFiles(repositoryRoot, tree, {}, workspaceLimits())
+  const files = await readCandidateGitTreeFiles(
+    repositoryRoot,
+    tree,
+    {},
+    workspaceLimits(undefined),
+  )
   assertWorkspaceManifest(candidateWorkspaceManifest(files), expectedWorkspace)
 }
 
