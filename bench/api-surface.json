@@ -15,6 +15,7 @@
       "BenchShot": "type eab7953206e5",
       "BenchShotResult": "type b7d8eb11010b",
       "BenchTask": "type 4e78bfc8dc11",
+      "CreatePierTaskTrialControllerOptions": "type 3852a50c3ecf",
       "ExecutePreparedPierCandidateOptions": "type 54ccc6a2aa35",
       "FINAL_ANSWER_SENTINEL": "value b0c5dfafb7f1",
       "FilePierCandidateTrialController": "value 54e3890d394c",
@@ -54,6 +55,7 @@
       "createPierCandidateExecutionOptions": "value 876a6cc4b1bf",
       "createPierCandidateRecoveryExecutor": "value 7072847d7430",
       "createPierResultGrader": "value d2f04bcfd88f",
+      "createPierTaskTrialController": "value ff7503117761",
       "createRagBenchAdapter": "value b9fddfd3a9cf",
       "createSweBenchAdapter": "value d2478daabbbc",
       "createT2RagBenchAdapter": "value b9fddfd3a9cf",
@@ -336,6 +338,7 @@
     "2edc04934a63": {"readonly benchmark":"473287f8","readonly cell":"473287f8","readonly n":"12886f9d","readonly resolved":"12886f9d","readonly errored":"12886f9d","readonly resolveRate":"12886f9d","readonly meanScore":"12886f9d","~form":"TSInterfaceDeclaration"},
     "35531fc38a65": {"~form":"function","@0":["35531fc3",{"(0)":"b23a6a84","=>":"75ad03e1"}]},
     "373728f5643d": {"@0":["373728f5",{"(0)":"473287f8","=>":"473287f8"}],"~form":"VariableDeclaration:const"},
+    "3852a50c3ecf": {"readonly directory":"473287f8","readonly jobsDirectory":"473287f8","readonly maxEvidenceBytes":"12886f9d","readonly tasks":["f193169a",{"~readonly-array":["fcf17124",{"readonly taskDigest":"c669fc16","readonly directory":"473287f8"}]}],"readonly command":["d3754b78",{"&b7b3d922":1,"readonly prefix?":["95fd5e34",{"~readonly-array":"473287f8"}]}],"readonly dockerConnection?":"4ce57869","~form":"TSInterfaceDeclaration"},
     "38a16b087288": {"~form":"function","@0":["38a16b08",{"(0)":"82e304ef","(1)":"473287f8","=>":["667afc2b",{"|56c6419b":["56c6419b",{"type":"d603b108","data":"00831351"}],"|eb045d78":1}]}]},
     "38ee10cdc735": {"~form":"function","@0":["38ee10cd",{"<>":"e1c7b043","(0)":"473287f8","=>":["8ddf2b8e",{"Promise<>":"e632b709"}]}]},
     "398eaedb11ba": {"~form":"function","@0":["398eaedb",{"(0)":"70f1a6a5","=>":"6ace487e"}]},
@@ -428,6 +431,7 @@
     "f3c45f310fc3": {"~form":"function","@0":["f3c45f31",{"(0)":"41d966f1","=>":"1e33e9bf"}]},
     "f68f8e15bf50": {"readonly executionId":"473287f8","readonly directory":"473287f8","readonly taskDirectory":"473287f8","readonly candidateDirectory?":"473287f8","readonly profileDirectory":"473287f8","readonly planPath":"473287f8","readonly receiptPath":"473287f8","readonly agentArgs":["95fd5e34",{"~readonly-array":"473287f8"}],"readonly evaluatorEnv":"de2f7368","readonly attemptArgs":"9f236acc","~form":"TSInterfaceDeclaration"},
     "f9f39f610b19": {"readonly timeoutMs?":"12886f9d","readonly cacheLevel?":"d607dd21","readonly captureEvaluatorArtifacts?":["31679837",{"(0)":"abef53ef","=>":["14b32cd6",{"|c95206f5":1,"|eb045d78":1}]}],"~form":"TSInterfaceDeclaration"},
+    "ff7503117761": {"~form":"function","@0":["ff750311",{"<>":"9ec0f3ee","(0)":"8a9e355e","=>":"92f9b604"}]},
     "ffd2014bcff9": {"extends 0":"b11b5821","subset?":"473287f8","~form":"TSInterfaceDeclaration"}
   }
 }
