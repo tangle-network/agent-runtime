@@ -498,6 +498,7 @@ it('retains complete redacted check logs in run evidence after cloud cleanup on 
                 exitCode: number
                 valid: boolean
                 outputs: IsolatedCheckOutputEvidence
+                box: { sandboxId: string; inputDigest: string }
               }
             }
           ).graphCheckReceipt,
@@ -507,6 +508,7 @@ it('retains complete redacted check logs in run evidence after cloud cleanup on 
       exitCode: exit,
       valid: exit === 0,
       outputs: { status: 'retained', missing: [] },
+      box: { sandboxId: 'sandbox-check-box', inputDigest: receipt.outputs.inputDigest },
     })
     const reopened = createPrivateCasArtifactPort(
       join(result.directory, 'cas'),
@@ -520,6 +522,7 @@ it('retains complete redacted check logs in run evidence after cloud cleanup on 
     expect(input.trigger).toEqual(trigger)
     expect(JSON.stringify(result.evidence)).not.toContain('private-check-log-secret')
     expect(result.said).not.toContain('private-check-log-secret')
+    expect(result.said).not.toContain('"sandboxId"')
   }
 }, 60_000)
 
