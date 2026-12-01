@@ -96,6 +96,8 @@ export {
   type StagedPierCandidateExecution,
 } from './pier-agent'
 export {
+  createPierTaskTrialController,
+  type CreatePierTaskTrialControllerOptions,
   FilePierCandidateTrialController,
   type FilePierCandidateTrialControllerOptions,
   type PierCandidateProcessSpec,
