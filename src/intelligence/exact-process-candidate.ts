@@ -1,6 +1,9 @@
 import type { TraceStore } from '@tangle-network/agent-eval'
 import type { CandidateExperimentExecutionInput } from '@tangle-network/agent-eval/contract'
-import type { CandidateExecutionEvidence } from '@tangle-network/agent-interface'
+import type {
+  AgentCandidateSearchExecutionEvidence,
+  CandidateExecutionEvidence,
+} from '@tangle-network/agent-interface'
 import type { AgentExactProcessResources } from '@tangle-network/agent-interface/environment-provider'
 
 import type { AgentCandidateExecutionClaimStore } from '../candidate-execution/claim'
@@ -26,6 +29,10 @@ import {
   type AgentCandidateExperimentCellPlacement,
   executeAgentCandidateExperimentCell,
 } from './improvement-cycle'
+import {
+  type ExecuteAgentCandidateSearchCellOptions,
+  executeAgentCandidateSearchCell,
+} from './standalone-candidate-cell'
 
 /** Candidate surfaces implemented by the neutral exact-process executor. */
 export const exactProcessCandidateExperimentExecutionSupport = Object.freeze({
@@ -86,6 +93,18 @@ export interface ExactProcessCandidateExperimentExecutor {
   execute(input: ExactProcessCandidateExperimentExecution): Promise<CandidateExecutionEvidence>
 }
 
+export interface ExactProcessCandidateSearchExecutor
+  extends ExactProcessCandidateExperimentExecutor {
+  executeSearch(
+    input: ExactProcessCandidateSearchExecution,
+  ): Promise<AgentCandidateSearchExecutionEvidence>
+}
+
+export type ExactProcessCandidateSearchExecution = Omit<
+  ExecuteAgentCandidateSearchCellOptions,
+  'ports' | 'execution'
+>
+
 /** Exact-process executor plus the ports required for durable recovery. */
 export interface ProtectedExactProcessCandidateExperimentExecutor
   extends ExactProcessCandidateExperimentExecutor {
@@ -95,7 +114,7 @@ export interface ProtectedExactProcessCandidateExperimentExecutor
 /** Execute one signed experiment cell through any declared exact-process provider. */
 export function createExactProcessCandidateExperimentExecutor(
   options: CreateExactProcessCandidateExperimentExecutorOptions,
-): ExactProcessCandidateExperimentExecutor {
+): ExactProcessCandidateSearchExecutor {
   const provider = resolveAgentEnvironmentProvider(options.provider, options.providerRegistry)
   const executor = exactProcessProviderAsCandidateExecutor({
     provider,
@@ -108,6 +127,17 @@ export function createExactProcessCandidateExperimentExecutor(
       ? {}
       : { recoveryRetentionMs: options.recoveryRetentionMs }),
   })
+  const execution = {
+    executor,
+    grader: options.grader,
+    outputArtifacts: options.outputArtifacts,
+    traceStore: options.traceStore,
+    claimStore: options.claimStore,
+    ...(options.cleanupTimeoutMs === undefined
+      ? {}
+      : { cleanupTimeoutMs: options.cleanupTimeoutMs }),
+    ...(options.resultTimeoutMs === undefined ? {} : { resultTimeoutMs: options.resultTimeoutMs }),
+  }
   return Object.freeze({
     executor,
     async execute(
@@ -121,20 +151,11 @@ export function createExactProcessCandidateExperimentExecutor(
         stagingRoots: input.stagingRoots,
         ports: options.ports,
         ...(input.preparation ? { preparation: input.preparation } : {}),
-        execution: {
-          executor,
-          grader: options.grader,
-          outputArtifacts: options.outputArtifacts,
-          traceStore: options.traceStore,
-          claimStore: options.claimStore,
-          ...(options.cleanupTimeoutMs === undefined
-            ? {}
-            : { cleanupTimeoutMs: options.cleanupTimeoutMs }),
-          ...(options.resultTimeoutMs === undefined
-            ? {}
-            : { resultTimeoutMs: options.resultTimeoutMs }),
-        },
+        execution,
       })
+    },
+    async executeSearch(input: ExactProcessCandidateSearchExecution) {
+      return await executeAgentCandidateSearchCell({ ...input, ports: options.ports, execution })
     },
   })
 }
@@ -142,7 +163,7 @@ export function createExactProcessCandidateExperimentExecutor(
 /** Compose host-owned execution ports with protected model access for one exact-process run. */
 export function createProtectedExactProcessCandidateExperimentExecutor(
   options: CreateProtectedExactProcessCandidateExperimentExecutorOptions,
-): ProtectedExactProcessCandidateExperimentExecutor {
+): ProtectedExactProcessCandidateExperimentExecutor & ExactProcessCandidateSearchExecutor {
   const { hostPorts, model, ...exactProcess } = options
   const ports = Object.freeze({
     ...hostPorts,

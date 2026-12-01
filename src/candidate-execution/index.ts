@@ -78,6 +78,7 @@ export type {
   AgentCandidateArtifactPort,
   AgentCandidateBenchmarkGraderPort,
   AgentCandidateContainerPort,
+  AgentCandidateExecutionFormat,
   AgentCandidateExecutionPorts,
   AgentCandidateExecutorFinalCapture,
   AgentCandidateExecutorMemoryCapture,

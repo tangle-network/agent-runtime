@@ -9,9 +9,15 @@ import {
   type AgentCandidateExecutionPlanMaterial,
   type AgentCandidateMaterializationReceipt,
   type AgentCandidateResolvedModel,
+  type AgentCandidateSearchExecutionPlanEvidence,
+  type AgentCandidateSearchExecutionPlanMaterial,
+  type AgentCandidateSearchMaterializationReceipt,
   agentCandidateExecutionPlanEvidenceSchema,
   agentCandidateExecutionPlanMaterialSchema,
   agentCandidateMaterializationReceiptSchema,
+  agentCandidateSearchExecutionPlanEvidenceSchema,
+  agentCandidateSearchExecutionPlanMaterialSchema,
+  agentCandidateSearchMaterializationReceiptSchema,
 } from '@tangle-network/agent-interface'
 import {
   canonicalCandidateBytes,
@@ -36,9 +42,9 @@ import {
 import { requirePublicCandidateConfigValue } from './public-config'
 import {
   type AgentCandidateExecutionPorts,
-  type AgentCandidateTaskExecution,
   CANDIDATE_TRACE_ENV,
   CANDIDATE_TRACE_TAGS,
+  type ProtectedCandidateTask,
   type ResolvedAgentCandidateContainer,
   type VerifiedAgentCandidate,
 } from './types'
@@ -51,7 +57,7 @@ export type ModelReservation = Awaited<
 
 /** The execution plan and its canonical bytes. */
 export interface SealedExecutionPlan {
-  readonly evidence: AgentCandidateExecutionPlanEvidence
+  readonly evidence: AgentCandidateExecutionPlanEvidence | AgentCandidateSearchExecutionPlanEvidence
   readonly bytes: Uint8Array
 }
 
@@ -99,7 +105,7 @@ export function launchEnvironment(
 /** The plan material for one execution: workspaces, profile, model access, launch and memory. */
 export function executionPlanMaterial(input: {
   candidate: VerifiedAgentCandidate
-  task: AgentCandidateTaskExecution
+  task: ProtectedCandidateTask
   profile: MaterializedCandidateProfile
   container: ResolvedAgentCandidateContainer
   resolvedModel: AgentCandidateResolvedModel
@@ -107,12 +113,14 @@ export function executionPlanMaterial(input: {
   launch: { executable: string; args: AgentCandidateConfigValue[] }
   publicEnv: PublicEnvironment
   memory: AgentCandidateExecutionPlanMaterial['memory']
-}): AgentCandidateExecutionPlanMaterial {
+}): AgentCandidateExecutionPlanMaterial | AgentCandidateSearchExecutionPlanMaterial {
   const { candidate, task } = input
   const { bundle } = candidate
+  const runCell = task.runCell
   return {
-    kind: 'agent-candidate-execution-plan-material',
-    runCell: task.runCell,
+    ...(runCell.kind === 'agent-candidate-run-cell'
+      ? { kind: 'agent-candidate-execution-plan-material' as const, runCell }
+      : { kind: 'agent-candidate-search-execution-plan-material-v1' as const, runCell }),
     executionId: task.executionId,
     workspaces: {
       taskRoot: task.executionRoots.taskRoot,
@@ -152,30 +160,38 @@ export function executionPlanMaterial(input: {
 
 /** Check and canonically serialize the plan material into the plan's evidence. */
 export function sealExecutionPlan(
-  material: AgentCandidateExecutionPlanMaterial,
+  material: AgentCandidateExecutionPlanMaterial | AgentCandidateSearchExecutionPlanMaterial,
 ): SealedExecutionPlan {
-  agentCandidateExecutionPlanMaterialSchema.parse(material)
+  const isExperiment = material.kind === 'agent-candidate-execution-plan-material'
+  const materialSchema = isExperiment
+    ? agentCandidateExecutionPlanMaterialSchema
+    : agentCandidateSearchExecutionPlanMaterialSchema
+  materialSchema.parse(material)
   const bytes = canonicalCandidateBytes(material)
   const digest = canonicalCandidateDigest(material)
   if (sha256Bytes(bytes) !== digest) {
     throw new Error('execution plan canonical serializers disagree')
   }
-  const evidence: AgentCandidateExecutionPlanEvidence =
-    agentCandidateExecutionPlanEvidenceSchema.parse({
-      kind: 'agent-candidate-execution-plan',
-      digest,
-      material,
-      artifact: embeddedCandidateArtifact(bytes),
-    })
+  const evidenceSchema = isExperiment
+    ? agentCandidateExecutionPlanEvidenceSchema
+    : agentCandidateSearchExecutionPlanEvidenceSchema
+  const evidence = evidenceSchema.parse({
+    kind: isExperiment
+      ? 'agent-candidate-execution-plan'
+      : 'agent-candidate-search-execution-plan-v1',
+    digest,
+    material,
+    artifact: embeddedCandidateArtifact(bytes),
+  })
   return { evidence, bytes }
 }
 
 /** The receipt that binds the bundle, the benchmark task, and the sealed plan together. */
 export function sealMaterializationReceipt(input: {
   candidate: VerifiedAgentCandidate
-  task: AgentCandidateTaskExecution
+  task: ProtectedCandidateTask
   profile: MaterializedCandidateProfile
-  executionPlan: AgentCandidateExecutionPlanEvidence
+  executionPlan: SealedExecutionPlan['evidence']
   container: ResolvedAgentCandidateContainer
   resolvedModel: AgentCandidateResolvedModel
 }) {
@@ -183,8 +199,13 @@ export function sealMaterializationReceipt(input: {
   const { bundle } = candidate
   const benchmarkTask = task.task
   const entrypoint = candidateEntrypointReceipt(candidate)
-  const materializationReceipt = canonicalCandidateDocument<AgentCandidateMaterializationReceipt>({
-    kind: 'agent-candidate-materialization',
+  const experiment = input.executionPlan.kind === 'agent-candidate-execution-plan'
+  const materializationReceipt = canonicalCandidateDocument<
+    AgentCandidateMaterializationReceipt | AgentCandidateSearchMaterializationReceipt
+  >({
+    kind: experiment
+      ? 'agent-candidate-materialization'
+      : 'agent-candidate-search-materialization-v1',
     digestAlgorithm: 'rfc8785-sha256',
     bundleDigest: bundle.digest,
     benchmark: {
@@ -213,13 +234,16 @@ export function sealMaterializationReceipt(input: {
     ...(bundle.knowledge ? { knowledgeManifestDigest: bundle.knowledge.snapshot.digest } : {}),
     ...(entrypoint ? { entrypoint } : {}),
   })
-  agentCandidateMaterializationReceiptSchema.parse(materializationReceipt.value)
+  const schema = experiment
+    ? agentCandidateMaterializationReceiptSchema
+    : agentCandidateSearchMaterializationReceiptSchema
+  schema.parse(materializationReceipt.value)
   return materializationReceipt
 }
 
 /** The run id, tags and environment that tie a trace to this execution's sealed documents. */
 export function candidateTraceBindings(input: {
-  task: AgentCandidateTaskExecution
+  task: ProtectedCandidateTask
   bundleDigest: string
   attemptNumber: number
   preparationId: string

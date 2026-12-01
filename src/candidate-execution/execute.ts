@@ -14,6 +14,7 @@ import {
   withinCandidateCleanupDeadline,
   withinCandidateResultDeadline,
 } from './cleanup'
+import { disposePreparedAgentCandidateExecution } from './dispose'
 import {
   type ActivatedAccess,
   closeMemoryAccess,
@@ -54,16 +55,19 @@ import { redactProtectedReason } from './protected-redaction'
 import { createProtectedAgentCandidateTraceAccess } from './protected-trace-store'
 import type {
   AgentCandidateBenchmarkGraderPort,
+  AgentCandidateExecutionFormat,
   AgentCandidateExecutorPort,
-  AgentCandidateExecutorRequest,
   AgentCandidateOutputArtifactPort,
   AgentCandidateProtectedModelActivation,
   AgentCandidateRunFinalization,
   PreparedAgentCandidateExecution,
+  ProtectedCandidateRequest,
 } from './types'
 
-export interface ExecutePreparedAgentCandidateOptions {
-  executor: AgentCandidateExecutorPort
+export interface ExecutePreparedAgentCandidateOptions<
+  Format extends AgentCandidateExecutionFormat = 'experiment',
+> {
+  executor: AgentCandidateExecutorPort<Format>
   grader: AgentCandidateBenchmarkGraderPort
   outputArtifacts: AgentCandidateOutputArtifactPort
   traceStore: TraceStore
@@ -73,6 +77,36 @@ export interface ExecutePreparedAgentCandidateOptions {
   cleanupTimeoutMs?: number
   /** Maximum time for task verification, executable grading, and receipt construction. */
   resultTimeoutMs?: number
+}
+
+type ProtectedCandidateExecutionOptions =
+  ExecutePreparedAgentCandidateOptions<AgentCandidateExecutionFormat>
+
+export type CandidateExecutionPlacement<Format extends AgentCandidateExecutionFormat> =
+  | ExecutePreparedAgentCandidateOptions<Format>
+  | ((
+      prepared: PreparedAgentCandidateExecution<Format>,
+    ) => ExecutePreparedAgentCandidateOptions<Format>)
+
+/** Bind a transport only after verified preparation and close rejected placements. */
+export async function executePlacedCandidate<Format extends AgentCandidateExecutionFormat>(
+  prepared: PreparedAgentCandidateExecution<Format>,
+  placement: CandidateExecutionPlacement<Format>,
+  signal?: AbortSignal,
+): Promise<AgentCandidateRunFinalization> {
+  let execution: ExecutePreparedAgentCandidateOptions<Format>
+  try {
+    signal?.throwIfAborted()
+    execution = typeof placement === 'function' ? placement(prepared) : placement
+  } catch (error) {
+    try {
+      await disposePreparedAgentCandidateExecution(prepared)
+    } catch (cleanup) {
+      throw new AggregateError([error, cleanup], 'candidate cell placement and disposal failed')
+    }
+    throw error
+  }
+  return await executePreparedAgentCandidate(prepared, execution)
 }
 
 /** A phase's outcome: its value, or the final result that ends the execution. */
@@ -91,7 +125,7 @@ interface ClaimedExecution {
 
 interface LaunchableCandidate extends ActivatedAccess {
   readonly activation: AgentCandidateProtectedModelActivation
-  readonly request: AgentCandidateExecutorRequest
+  readonly request: ProtectedCandidateRequest
 }
 
 /** An executor run whose process is stopped and whose protected access is closed and settled. */
@@ -106,9 +140,9 @@ interface SettledExecution {
 }
 
 /** Executes and finalizes one durably claimed candidate without exposing an unproven result. */
-export async function executePreparedAgentCandidate(
-  prepared: PreparedAgentCandidateExecution,
-  options: ExecutePreparedAgentCandidateOptions,
+export async function executePreparedAgentCandidate<Format extends AgentCandidateExecutionFormat>(
+  prepared: PreparedAgentCandidateExecution<Format>,
+  options: ExecutePreparedAgentCandidateOptions<Format>,
 ): Promise<AgentCandidateRunFinalization> {
   const initialState = assertPreparedCandidateIntegrity(prepared)
   const cleanupTimeoutMs = candidateCleanupTimeout(
@@ -250,7 +284,7 @@ async function recordTerminal(
 /** Persist the plan and receipt, claim the attempt, and check the claim covers the run. */
 async function claimExecution(
   run: ExecutionRun,
-  options: ExecutePreparedAgentCandidateOptions,
+  options: ProtectedCandidateExecutionOptions,
 ): Promise<Step<ClaimedExecution>> {
   const { prepared, state, cleanupTimeoutMs, resultTimeoutMs } = run
   try {
@@ -396,7 +430,7 @@ async function activateAccess(
   }
   const access = { activation, memoryActivation }
 
-  let request: AgentCandidateExecutorRequest
+  let request: ProtectedCandidateRequest
   try {
     request = beginPreparedCandidateRun(prepared, activation, memoryActivation).request
   } catch (error) {
@@ -428,7 +462,7 @@ async function activateAccess(
 /** Run the executor, prove its process stopped, and close and settle the protected access. */
 async function runAndSettle(
   run: ExecutionRun,
-  options: ExecutePreparedAgentCandidateOptions,
+  options: ProtectedCandidateExecutionOptions,
   claimed: ClaimedExecution,
   launchable: LaunchableCandidate,
 ): Promise<Step<SettledExecution>> {
@@ -517,7 +551,7 @@ async function runAndSettle(
 /** Verify and grade the captured evidence into the run's result; a failure is a failed run. */
 async function finalizeEvidence(
   run: ExecutionRun,
-  options: ExecutePreparedAgentCandidateOptions,
+  options: ProtectedCandidateExecutionOptions,
   claimed: ClaimedExecution,
   settled: SettledExecution,
   modelSettlement: PersistedAgentCandidateModelSettlement,

@@ -31,10 +31,10 @@ import {
   PI_CANDIDATE_SESSION_DIR_ENV,
 } from './profile'
 import type {
-  AgentCandidateExecutorPort,
-  AgentCandidateExecutorRequest,
   AgentCandidateExecutorStopRequest,
   AgentCandidateExecutorWorkspaceFile,
+  ProtectedCandidateExecutor,
+  ProtectedCandidateRequest,
 } from './types'
 
 const DEFAULT_PROVISION_TIMEOUT_MS = 120_000
@@ -67,11 +67,11 @@ export interface ExactProcessCandidateExecutorOptions {
 /** Adapt one neutral exact-process provider to Runtime's trusted candidate boundary. */
 export function exactProcessProviderAsCandidateExecutor(
   options: ExactProcessCandidateExecutorOptions,
-): AgentCandidateExecutorPort {
+): ProtectedCandidateExecutor {
   return new ExactProcessAgentCandidateExecutor(options)
 }
 
-class ExactProcessAgentCandidateExecutor implements AgentCandidateExecutorPort {
+class ExactProcessAgentCandidateExecutor implements ProtectedCandidateExecutor {
   private readonly states = new Map<string, ExactProcessRunState>()
   private readonly exactProcess
   private readonly resources: AgentExactProcessResources
@@ -102,8 +102,8 @@ class ExactProcessAgentCandidateExecutor implements AgentCandidateExecutorPort {
   }
 
   async execute(
-    request: AgentCandidateExecutorRequest,
-    context: Parameters<AgentCandidateExecutorPort['execute']>[1],
+    request: ProtectedCandidateRequest,
+    context: Parameters<ProtectedCandidateExecutor['execute']>[1],
   ) {
     assertSupportedRequest(request)
     const files = executionFiles(request)
@@ -233,7 +233,7 @@ class ExactProcessAgentCandidateExecutor implements AgentCandidateExecutorPort {
 
   async stop(
     request: AgentCandidateExecutorStopRequest,
-    context: Parameters<AgentCandidateExecutorPort['stop']>[1],
+    context: Parameters<ProtectedCandidateExecutor['stop']>[1],
   ): Promise<{ readonly stopped: true }> {
     await this.assertCapability()
     context.signal.throwIfAborted()
@@ -272,7 +272,7 @@ class ExactProcessAgentCandidateExecutor implements AgentCandidateExecutorPort {
 
   async capture(
     request: AgentCandidateExecutorStopRequest,
-    context: Parameters<AgentCandidateExecutorPort['capture']>[1],
+    context: Parameters<ProtectedCandidateExecutor['capture']>[1],
   ) {
     await this.assertCapability()
     context.signal.throwIfAborted()
@@ -433,7 +433,7 @@ async function appendExactProcessTrace(
   trace.written = true
 }
 
-function assertSupportedRequest(request: AgentCandidateExecutorRequest): void {
+function assertSupportedRequest(request: ProtectedCandidateRequest): void {
   if (request.benchmark.task.outcome.kind !== 'output') {
     throw new Error(
       'exact process candidate executor does not support workspace outcomes; use Pier',
@@ -459,9 +459,7 @@ function assertSupportedRequest(request: AgentCandidateExecutorRequest): void {
   assertAgentCandidateExecutionRoots(request.roots)
 }
 
-function executionFiles(
-  request: AgentCandidateExecutorRequest,
-): AgentCandidateExecutorWorkspaceFile[] {
+function executionFiles(request: ProtectedCandidateRequest): AgentCandidateExecutorWorkspaceFile[] {
   const code = candidateWorkspaceFiles(request)
   const task = request.inputs.task.files.map((file) => ({
     ...file,
@@ -498,7 +496,7 @@ function executionFiles(
 }
 
 function candidateWorkspaceFiles(
-  request: AgentCandidateExecutorRequest,
+  request: ProtectedCandidateRequest,
 ): AgentCandidateExecutorWorkspaceFile[] {
   const plan = request.executionPlan.value.material
   const input = request.inputs.candidate
@@ -535,7 +533,7 @@ function candidateWorkspaceFiles(
 }
 
 function assertKnowledgeExecutionBinding(
-  request: AgentCandidateExecutorRequest,
+  request: ProtectedCandidateRequest,
   files: readonly AgentCandidateExecutorWorkspaceFile[],
 ): ReturnType<typeof candidateKnowledgeExecutionPaths> | undefined {
   const knowledge = request.knowledge
@@ -572,8 +570,8 @@ function assertKnowledgeExecutionBinding(
 }
 
 function profileFileExecutionPath(
-  request: AgentCandidateExecutorRequest,
-  file: AgentCandidateExecutorRequest['inputs']['profile']['files'][number],
+  request: ProtectedCandidateRequest,
+  file: ProtectedCandidateRequest['inputs']['profile']['files'][number],
 ): string {
   const workspace = request.executionPlan.value.material.profile.targetWorkspace
   const workspaceRoot = workspace === 'task' ? request.roots.taskRoot : request.roots.candidateRoot
@@ -583,7 +581,7 @@ function profileFileExecutionPath(
   return beneath(agentDir, file.path)
 }
 
-function profileAgentDirectory(request: AgentCandidateExecutorRequest): string {
+function profileAgentDirectory(request: ProtectedCandidateRequest): string {
   const paths = candidateProfileAgentPaths(
     request.profilePlan.value.material,
     request.roots.profileRoot,
@@ -598,7 +596,7 @@ function profileAgentDirectory(request: AgentCandidateExecutorRequest): string {
   return paths.agentDir
 }
 
-function exactLaunch(request: AgentCandidateExecutorRequest): AgentExactProcessLaunch {
+function exactLaunch(request: ProtectedCandidateRequest): AgentExactProcessLaunch {
   const instruction = new TextDecoder('utf-8', { fatal: true }).decode(request.instruction.bytes)
   const base = {
     executable: request.launch.executable,

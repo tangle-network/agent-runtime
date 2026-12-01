@@ -14,14 +14,18 @@ import {
 } from '@tangle-network/agent-eval/contract'
 import type {
   AgentCandidateArtifactRef,
+  AgentCandidateBenchmarkTask,
   AgentCandidateBundle,
   AgentCandidateExperiment,
   AgentCandidateFixedSpend,
+  AgentCandidateRunReceipt,
+  AgentCandidateSearchExecutionEvidence,
   CandidateExecutionEvidence,
+  Sha256Digest,
 } from '@tangle-network/agent-interface'
 import {
-  agentCandidateMaterializationReceiptSchema,
   agentCandidateRunReceiptSchema,
+  verifyAgentCandidateSearchAdmission,
 } from '@tangle-network/agent-interface'
 
 import { readVerifiedArtifact } from '../candidate-execution/artifacts'
@@ -29,7 +33,8 @@ import type {
   AgentCandidateExecutionAttemptRecord,
   AgentCandidateExecutionClaimStore,
 } from '../candidate-execution/claim'
-import { canonicalCandidateDigest, canonicalCandidateDocument } from '../candidate-execution/digest'
+import { canonicalCandidateDocument } from '../candidate-execution/digest'
+import { parseProtectedMaterializationReceipt } from '../candidate-execution/execution-documents'
 import type {
   AgentCandidateArtifactPort,
   AgentCandidateVerificationPorts,
@@ -39,12 +44,25 @@ import {
   verifyAgentCandidateBundle,
 } from '../candidate-execution/verify'
 import { verifyCandidateExecutionEvidence } from './improvement-cycle'
+import {
+  candidateSearchExecutionId,
+  type ExecuteAgentCandidateSearchCellOptions,
+  verifyAgentCandidateSearchExecutionEvidence,
+} from './standalone-candidate-cell'
 
 type CandidateWork = SearchCellWork<AgentCandidateBundle>
 type ExactSearchCell = CandidateExperimentExecutionInput & {
   executionId: string
   attempt: number
 }
+type StandaloneAdmission = Pick<ExecuteAgentCandidateSearchCellOptions, 'admission' | 'approved'>
+type StandaloneCellInput = Pick<ExecuteAgentCandidateSearchCellOptions, 'bundle' | 'signal'> &
+  StandaloneAdmission & { attempt: number }
+type StandaloneSearchCell = StandaloneCellInput & {
+  executionId: string
+  task: AgentCandidateBenchmarkTask
+}
+type AdmittedSearchCell = ExactSearchCell | StandaloneSearchCell
 
 export interface CreateExactCandidateSearchExecutorOptions {
   lanes: readonly SearchLane[]
@@ -52,8 +70,7 @@ export interface CreateExactCandidateSearchExecutorOptions {
   /** The same independently pinned task roster opened by Eval. A task's
    * source revision must name the signed scenario digest. */
   splits: Readonly<Record<SearchSplit, readonly SearchTask[]>>
-  /** Resolve a cell through the benchmark owner, including held-out access.
-   * Return an existing admitted experiment, never one supplied by a proposer. */
+  /** Resolve a cell through the benchmark owner, including held-out access. */
   admit(work: CandidateWork): Promise<{
     experiment: AgentCandidateExperiment
     arm: 'baseline' | 'candidate'
@@ -67,9 +84,22 @@ export interface CreateExactCandidateSearchExecutorOptions {
   verification: AgentCandidateVerificationPorts
 }
 
+export interface CreateExactCandidateSearchExecutorWithStandaloneOptions
+  extends Omit<CreateExactCandidateSearchExecutorOptions, 'admit'> {
+  /** Train and selection can use standalone admission. Final evidence uses a paired experiment. */
+  admit(
+    work: CandidateWork,
+  ): Promise<
+    StandaloneAdmission | Awaited<ReturnType<CreateExactCandidateSearchExecutorOptions['admit']>>
+  >
+  executeSearch(input: StandaloneCellInput): Promise<AgentCandidateSearchExecutionEvidence>
+}
+
 /** Reuse exact, independently graded Runtime cells inside an Eval search. */
 export function createExactCandidateSearchExecutor(
-  options: CreateExactCandidateSearchExecutorOptions,
+  options:
+    | CreateExactCandidateSearchExecutorOptions
+    | CreateExactCandidateSearchExecutorWithStandaloneOptions,
 ): SearchExecutor<AgentCandidateBundle> {
   const lanes = options.lanes.map((lane) => Object.freeze({ ...lane }))
   const tasks = new Map<SearchSplit, ReadonlyMap<string, SearchTask>>()
@@ -80,7 +110,7 @@ export function createExactCandidateSearchExecutor(
     tasks.set(split, roster)
   }
 
-  async function admit(work: CandidateWork): Promise<ExactSearchCell> {
+  async function admit(work: CandidateWork): Promise<AdmittedSearchCell> {
     work.signal.throwIfAborted()
     const pinned = tasks.get(work.split)?.get(work.taskId)
     const lane = lanes.find(({ name }) => name === work.lane)
@@ -88,6 +118,40 @@ export function createExactCandidateSearchExecutor(
       throw new Error('candidate search cell is outside its pinned task roster or lanes')
 
     const admitted = await options.admit(work)
+    const executionId = candidateSearchExecutionId(work)
+    if ('admission' in admitted) {
+      if (work.split === 'test')
+        throw new Error('candidate search final cells require a paired experiment')
+      const { approved } = admitted
+      const admission = verifyAgentCandidateSearchAdmission(admitted.admission, approved)
+      const task = approved.benchmark.tasks[admission.taskIndex]!
+      if (
+        admission.searchId !== work.searchId ||
+        admission.cellId !== work.cellId ||
+        admission.split !== work.split ||
+        admission.unitId !== work.unitId ||
+        admission.taskId !== work.taskId ||
+        admission.repetition !== work.rep ||
+        admission.bundleDigest !== work.artifact.digest ||
+        task.scenario.scenarioDigest !== pinned.source.revision ||
+        !Number.isSafeInteger(work.attempt) ||
+        work.attempt < 1 ||
+        work.attempt > task.attempt.maxAttempts
+      ) {
+        throw new Error('candidate search cell does not match its admitted task or attempt')
+      }
+      if (lane.costCap === 'hard' && task.limits.maxCostUsd > lane.cellUsd)
+        throw new Error('candidate search cell exceeds its lane cost limit')
+      return {
+        admission,
+        approved,
+        bundle: work.artifact,
+        task,
+        executionId,
+        attempt: work.attempt,
+        signal: work.signal,
+      }
+    }
     const experiment = verifyCandidateExperiment(admitted.experiment)
     const bundle = experiment[admitted.arm]
     const { suite, tasks: signedTasks } = experiment.benchmark
@@ -120,14 +184,14 @@ export function createExactCandidateSearchExecutor(
         repetition: work.rep,
       },
       seed,
-      executionId: `search:${canonicalCandidateDigest({ searchId: work.searchId, cellId: work.cellId }).slice(7)}`,
+      executionId,
       attempt: work.attempt,
       signal: work.signal,
     }
   }
 
   async function settled(
-    cell: ExactSearchCell,
+    cell: AdmittedSearchCell,
     work: CandidateWork,
   ): Promise<SearchCellResult | null> {
     const { executionId, attempt } = cell
@@ -139,7 +203,7 @@ export function createExactCandidateSearchExecutor(
       claim.preparationEvidence.materializationReceipt,
       options.retainedArtifacts,
     )
-    const receiptMaterial = agentCandidateMaterializationReceiptSchema.parse(
+    const receiptMaterial = parseProtectedMaterializationReceipt(
       parseArtifact(materialization, claim.preparationEvidence.materializationReceipt),
     )
     const plan = receiptMaterial.executionPlan
@@ -147,15 +211,8 @@ export function createExactCandidateSearchExecutor(
     if (
       plan.digest !== terminal.executionPlanDigest ||
       plan.material.executionId !== cell.executionId ||
-      runCell.experimentDigest !== cell.experiment.digest ||
-      runCell.arm !== cell.arm ||
-      runCell.taskDigest !== cell.task.digest ||
-      runCell.suiteDigest !== cell.benchmarkCell.suiteDigest ||
-      runCell.taskIndex !== cell.benchmarkCell.taskIndex ||
-      runCell.repetition !== cell.benchmarkCell.repetition ||
-      runCell.seed !== cell.seed ||
+      !matchesAdmittedCell(runCell, cell) ||
       runCell.attempt !== cell.attempt ||
-      runCell.bundleDigest !== cell.bundle.digest ||
       terminal.bundleDigest !== cell.bundle.digest
     )
       throw new Error('retained Runtime claim does not match the admitted search cell')
@@ -206,16 +263,11 @@ export function createExactCandidateSearchExecutor(
       readVerifiedArtifact(terminal.runReceipt, options.retainedArtifacts),
       verifyAgentCandidateBundle(cell.bundle, options.verification),
     ])
-    const evidence = verifyCandidateExecutionEvidence(
-      canonicalCandidateDocument({
-        kind: 'agent-candidate-execution-evidence',
-        materializationReceipt: receiptMaterial,
-        receipt: agentCandidateRunReceiptSchema.parse(parseArtifact(receipt, terminal.runReceipt)),
-      } satisfies Omit<CandidateExecutionEvidence, 'digest'>).value,
-      {
-        ...cell,
-        resolvedResources: verifiedResourceTextByDigest(verified),
-      },
+    const evidence = verifyRetainedSearchEvidence(
+      cell,
+      receiptMaterial,
+      agentCandidateRunReceiptSchema.parse(parseArtifact(receipt, terminal.runReceipt)),
+      verifiedResourceTextByDigest(verified),
     )
     const grade = evidence.receipt.benchmarkResult.material
     const metrics = Object.fromEntries(grade.dimensions.map(({ name, score }) => [name, score]))
@@ -255,7 +307,13 @@ export function createExactCandidateSearchExecutor(
       if (previous) return previous
       work.signal.throwIfAborted()
       try {
-        await options.execute(cell)
+        if ('admission' in cell) {
+          if (!('executeSearch' in options))
+            throw new Error('standalone candidate search execution is unavailable')
+          await options.executeSearch(cell)
+        } else {
+          await options.execute(cell)
+        }
       } catch (error) {
         const recorded = await options.claimStore.getAttempt({
           executionId: cell.executionId,
@@ -268,6 +326,63 @@ export function createExactCandidateSearchExecutor(
       return result
     },
   }
+}
+
+type RetainedMaterialization = ReturnType<typeof parseProtectedMaterializationReceipt>
+
+function matchesAdmittedCell(
+  runCell: RetainedMaterialization['executionPlan']['material']['runCell'],
+  cell: AdmittedSearchCell,
+): boolean {
+  if ('admission' in cell) {
+    return (
+      runCell.kind === 'agent-candidate-search-run-cell-v1' &&
+      runCell.admission.digest === cell.admission.digest
+    )
+  }
+  return (
+    runCell.kind === 'agent-candidate-run-cell' &&
+    runCell.experimentDigest === cell.experiment.digest &&
+    runCell.arm === cell.arm &&
+    runCell.taskDigest === cell.task.digest &&
+    runCell.suiteDigest === cell.benchmarkCell.suiteDigest &&
+    runCell.taskIndex === cell.benchmarkCell.taskIndex &&
+    runCell.repetition === cell.benchmarkCell.repetition &&
+    runCell.seed === cell.seed &&
+    runCell.bundleDigest === cell.bundle.digest
+  )
+}
+
+function verifyRetainedSearchEvidence(
+  cell: AdmittedSearchCell,
+  materializationReceipt: RetainedMaterialization,
+  receipt: AgentCandidateRunReceipt,
+  resolvedResources: ReadonlyMap<Sha256Digest, string>,
+) {
+  if (
+    'admission' in cell &&
+    materializationReceipt.kind === 'agent-candidate-search-materialization-v1'
+  ) {
+    return verifyAgentCandidateSearchExecutionEvidence(
+      canonicalCandidateDocument<AgentCandidateSearchExecutionEvidence>({
+        kind: 'agent-candidate-search-execution-evidence-v1',
+        materializationReceipt,
+        receipt,
+      }).value,
+      { ...cell, resolvedResources },
+    )
+  }
+  if ('experiment' in cell && materializationReceipt.kind === 'agent-candidate-materialization') {
+    return verifyCandidateExecutionEvidence(
+      canonicalCandidateDocument<CandidateExecutionEvidence>({
+        kind: 'agent-candidate-execution-evidence',
+        materializationReceipt,
+        receipt,
+      }).value,
+      { ...cell, resolvedResources },
+    )
+  }
+  throw new Error('retained candidate execution format does not match its admission')
 }
 
 function parseArtifact(bytes: Uint8Array, ref: AgentCandidateArtifactRef) {
