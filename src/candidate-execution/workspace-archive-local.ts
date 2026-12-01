@@ -10,11 +10,15 @@ import {
   realpath,
   rename,
   rm,
+  symlink,
   writeFile,
 } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
-import type { AgentCandidateWorkspaceSnapshotEvidence } from '@tangle-network/agent-interface'
+import {
+  type AgentCandidateWorkspaceSnapshotEvidence,
+  candidateWorkspaceSymlinkMode,
+} from '@tangle-network/agent-interface'
 import {
   candidateWorkspaceManifest,
   captureMaterializedWorkspace,
@@ -38,12 +42,13 @@ import {
   type WorkspaceArchiveRepository,
   workspaceLimits,
 } from './workspace-archive'
+import { workspaceSymlinkTarget } from './workspace-symlinks'
 
 export interface CaptureAgentCandidateWorkspaceOptions {
   /** Include Git HEAD and the shallow boundary so the exact commit and tree can reopen. */
   includeRepository?: boolean
   /**
-   * `working-tree` preserves tracked and unignored untracked regular files, deletions, exact modes,
+   * `working-tree` preserves tracked and unignored untracked files and contained links, deletions, exact modes,
    * and the complete bounded Git index. Git-ignored files stay excluded. Requires includeRepository.
    * The caller must hold the workspace lease against writers; observed drift fails capture.
    * The manifest digest covers files, while the archive digest also binds HEAD and the index.
@@ -311,14 +316,16 @@ async function readRepositoryWorkingState(
     .split('\0')
     .filter(Boolean)
     .map((entry) => {
-      const match = /^(100644|100755) ([a-f0-9]{40}|[a-f0-9]{64}) 0\t(.+)$/u.exec(entry)
+      const match = /^(100644|100755|120000) ([a-f0-9]{40}|[a-f0-9]{64}) 0\t(.+)$/u.exec(entry)
       if (!match)
-        throw new Error('candidate working-tree capture requires a resolved regular-file Git index')
+        throw new Error(
+          'candidate working-tree capture requires a resolved Git index without submodules',
+        )
       const [, mode, object, path] = match
       if (!object || !path) throw new Error('candidate Git index is invalid')
       return {
         path: safeArchivePath(path, limits.maxPathBytes),
-        mode: mode === '100755' ? 0o755 : 0o644,
+        mode: mode === '120000' ? candidateWorkspaceSymlinkMode : mode === '100755' ? 0o755 : 0o644,
         object,
       }
     })
@@ -338,7 +345,7 @@ async function readRepositoryWorkingState(
         await runCandidateGit(
           root,
           ['cat-file', '--batch-check'],
-          Buffer.from(entries.map((entry) => entry.object).join('\n') + '\n'),
+          Buffer.from(`${entries.map((entry) => entry.object).join('\n')}\n`),
           env,
           { maxOutputBytes: listingLimit },
         )
@@ -435,6 +442,7 @@ async function captureRepositoryWorkingTree(
     ignoredProtectedRootEntries: ['.git'],
     selectedPaths,
     limits,
+    allowSymlinks: true,
   })
   const files = [...captured.files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
   return { state, files }
@@ -468,7 +476,7 @@ export async function prepareEmptyDestination(
     recursive: true,
     mode: 0o700,
   })
-  let stats
+  let stats: Awaited<ReturnType<typeof lstat>>
   try {
     stats = await lstat(destination)
   } catch (error) {
@@ -501,6 +509,10 @@ async function writeWorkspaceFiles(
     signal?.throwIfAborted()
     const path = workspacePath(destination, file.path)
     await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+    if (file.mode === candidateWorkspaceSymlinkMode) {
+      await symlink(workspaceSymlinkTarget(file.path, file.bytes), path)
+      continue
+    }
     const descriptor = await open(
       path,
       fsConstants.O_WRONLY |
@@ -595,7 +607,13 @@ async function materializeRepository(
           .toString('utf8')
           .trim()
         assertGitObjectId(object, 'staged blob')
-        entries.push(`${file.mode === 0o755 ? '100755' : '100644'} ${object}\t${file.path}\0`)
+        const mode =
+          file.mode === candidateWorkspaceSymlinkMode
+            ? '120000'
+            : file.mode === 0o755
+              ? '100755'
+              : '100644'
+        entries.push(`${mode} ${object}\t${file.path}\0`)
       }
       if (entries.length)
         await git(['update-index', '-z', '--index-info'], Buffer.from(entries.join('')))
