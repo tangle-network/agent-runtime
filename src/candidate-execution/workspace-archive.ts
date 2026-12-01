@@ -55,6 +55,7 @@ export interface WorkspaceArchiveRepository {
     sha256: `sha256:${string}`
     byteLength: number
     bytes: Uint8Array
+    shallowCommits?: readonly string[]
   }
   workingTree?: { files: Array<{ path: string; mode: number; bytes: Uint8Array }> }
 }
@@ -66,6 +67,7 @@ interface WorkspaceArchiveRepositoryMetadata {
   bundle: {
     sha256: `sha256:${string}`
     byteLength: number
+    shallowCommits?: readonly string[]
   }
   workingTree?: { indexManifest: { sha256: `sha256:${string}`; byteLength: number } }
 }
@@ -236,6 +238,9 @@ async function writeWorkspaceArchiveEntries(
     bundle: {
       sha256: repository.bundle.sha256,
       byteLength: repository.bundle.byteLength,
+      ...(repository.bundle.shallowCommits
+        ? { shallowCommits: repository.bundle.shallowCommits }
+        : {}),
     },
     ...(indexManifest
       ? {
@@ -320,7 +325,7 @@ async function parseWorkspaceArchive(
         assertRetainedArchiveSize(bytes.byteLength, retainedEntryBytes, entry.header.size, limits)
         const metadataBytes = await readTarEntry(
           entry,
-          limits.maxPathBytes,
+          Math.min(Math.max(limits.maxPathBytes, limits.maxFileBytes), limits.maxArchiveBytes),
           'candidate repository metadata',
         )
         retainedEntryBytes += metadataBytes.byteLength
@@ -441,7 +446,9 @@ function parseRepositoryMetadata(
     typeof value.headCommit !== 'string' ||
     typeof value.headTree !== 'string' ||
     !isRecord(value.bundle) ||
-    Object.keys(value.bundle).sort().join(',') !== 'byteLength,sha256' ||
+    !['byteLength,sha256', 'byteLength,sha256,shallowCommits'].includes(
+      Object.keys(value.bundle).sort().join(','),
+    ) ||
     typeof value.bundle.sha256 !== 'string' ||
     !/^sha256:[a-f0-9]{64}$/.test(value.bundle.sha256) ||
     !Number.isSafeInteger(value.bundle.byteLength) ||
@@ -457,6 +464,23 @@ function parseRepositoryMetadata(
   assertGitObjectId(value.headTree, 'repository HEAD tree')
   if (value.headCommit.length !== value.headTree.length) {
     throw new Error('candidate repository HEAD and tree use different object formats')
+  }
+  const objectIdLength = value.headCommit.length
+  const shallowCommits = value.bundle.shallowCommits
+  if (shallowCommits !== undefined) {
+    if (
+      !Array.isArray(shallowCommits) ||
+      !shallowCommits.length ||
+      !shallowCommits.every(
+        (commit, index) =>
+          typeof commit === 'string' &&
+          commit.length === objectIdLength &&
+          /^[a-f0-9]+$/.test(commit) &&
+          (index === 0 || shallowCommits[index - 1] < commit),
+      )
+    ) {
+      throw new Error('candidate repository shallow boundary is invalid')
+    }
   }
   let workingTree: WorkspaceArchiveRepositoryMetadata['workingTree']
   if ('workingTree' in value) {
@@ -488,6 +512,7 @@ function parseRepositoryMetadata(
     bundle: {
       sha256: value.bundle.sha256 as `sha256:${string}`,
       byteLength: value.bundle.byteLength as number,
+      ...(shallowCommits ? { shallowCommits } : {}),
     },
     ...(workingTree ? { workingTree } : {}),
   }
