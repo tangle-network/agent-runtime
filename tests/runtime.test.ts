@@ -109,7 +109,8 @@ describe('runAgentTask', () => {
         // through stoppedBy abort/cancelled, not a synthetic observe Error.
         observe: ({ abortSignal }) =>
           new Promise((_resolve, reject) => {
-            const fail = () => reject(abortSignal.reason ?? new DOMException('Aborted', 'AbortError'))
+            const fail = () =>
+              reject(abortSignal.reason ?? new DOMException('Aborted', 'AbortError'))
             if (abortSignal.aborted) {
               fail()
               return
