@@ -100,7 +100,7 @@ writeFileSync(
   join(reportDir, 'results.json'),
   JSON.stringify({
     resolved_ids: [taskId],
-    results: [{ task_id: taskId, is_resolved: true, parser_results: { installedVenv: true } }],
+    results: [{ task_id: taskId, is_resolved: true, parser_results: { installedVenv: 'passed' } }],
   }),
 )
 `,
