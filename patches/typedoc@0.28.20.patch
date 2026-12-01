@@ -1,0 +1,26 @@
+diff --git a/dist/node-utils.js b/dist/node-utils.js
+--- a/dist/node-utils.js
++++ b/dist/node-utils.js
+@@ -316,6 +316,8 @@
+ }
+ function glob(pattern, root, options = {}) {
+   const mini = new Minimatch2(pattern);
++  // Traverse the prefixes of both inclusion and exclusion patterns.
++  const prefix = new Minimatch2(pattern, { flipNegate: true });
+   const shouldIncludeNodeModules = pattern.includes("node_modules");
+   const controller = {
+     matches(path) {
+@@ -325,12 +327,7 @@
+       if (childPath[childPath.length - 1] === "node_modules" && !shouldIncludeNodeModules) {
+         return false;
+       }
+-      return mini.set.some((row) => mini.matchOne(
+-        childPath,
+-        row,
+-        /* partial */
+-        true
+-      ));
++      return prefix.match(childPath.join("/"), /* partial */ true);
+     },
+     matchDirectories: options.includeDirectories,
+     followSymlinks: options.followSymlinks
