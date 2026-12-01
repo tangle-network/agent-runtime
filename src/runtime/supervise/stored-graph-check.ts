@@ -168,8 +168,7 @@ function isReceipt(value: unknown): value is CommandCheckReceipt {
     !isolatedCheckOutputEvidenceSchema.safeParse(row.outputs).success
   )
     return false
-  if (row.box !== undefined && !checkBoxSchema.safeParse(row.box).success)
-    return false
+  if (row.box !== undefined && !checkBoxSchema.safeParse(row.box).success) return false
   const receipt = value as CommandCheckReceipt
   return (
     receipt.key === receiptKey(receipt) &&
