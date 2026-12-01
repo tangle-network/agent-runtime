@@ -14,11 +14,15 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { validateRunRecord } from '@tangle-network/agent-eval'
-import { runPublished, PUBLISHED_BENCHMARKS } from './published'
+import { runPublished, PUBLISHED_BENCHMARKS, type PublishedRun } from './published'
 
 const TASK = 'simple.email_sf_contact_phone_update'
 let uv = true
 try { execFileSync('uv', ['--version'], { stdio: 'ignore' }) } catch { uv = false }
+
+function assertGoldTask({ taskScores }: PublishedRun) {
+  assert.deepEqual(taskScores.map(({ id, passed, score }) => ({ id, passed, score })), [{ id: TASK, passed: true, score: 1 }])
+}
 
 /** One chat-completions answer: the gold tool call first, then a closing message; or a closing message alone. */
 function standIn(gold: boolean) {
@@ -75,9 +79,7 @@ test('AutomationBench: the publisher\'s grader passes the gold tool call and fai
   try {
     const gold = await run(true, cacheDir)
     assert.equal(gold.result.tasks, 1)
-    const [task] = gold.result.taskScores
-    assert.ok(task)
-    assert.deepEqual({ id: task.id, passed: task.passed, score: task.score }, { id: TASK, passed: true, score: 1 })
+    assertGoldTask(gold.result)
     assert.equal(gold.result.measured, 'model-shaped')
     assert.equal(gold.result.official, true)
     assert.equal(gold.result.ref, PUBLISHED_BENCHMARKS.automationbench!.ref)
@@ -197,12 +199,15 @@ test('AutomationBench on profile and app targets: its runner drives a harness lo
     }
     const result = await runPublished('automationbench', 'profile:claude-code/own-loop-peer', { ...options, out: path.join(out, 'profile') })
     assert.equal(result.measured, 'own-loop')
-    assert.deepEqual(result.taskScores, [{ id: TASK, passed: true, score: 1 }])
+    assertGoldTask(result)
+    const [publisherTask] = JSON.parse(await readFile(result.resultPath, 'utf8')).tasks
+    assert.equal(result.taskScores[0]?.raw?.publisherInputTokens, publisherTask.input_tokens)
+    assert.equal(result.taskScores[0]?.raw?.publisherOutputTokens, publisherTask.output_tokens)
 
     const apps = JSON.stringify({ 'bench-app': `http://127.0.0.1:${(appServer.address() as AddressInfo).port}/api/tools/profile?definition` })
     const app = await runPublished('automationbench', 'app:bench-app@claude-code/app-peer', { ...options, env: { ...options.env, AGENT_BENCH_APPS: apps }, out: path.join(out, 'app') })
     assert.equal(app.measured, 'own-loop')
-    assert.deepEqual(app.taskScores, [{ id: TASK, passed: true, score: 1 }])
+    assertGoldTask(app)
     assert.equal(app.model, 'claude-code/app-peer')
     assert.equal(app.app?.app, 'bench-app')
     assert.equal(app.app?.profileVersion, '1.0.0')
@@ -214,7 +219,7 @@ test('AutomationBench on profile and app targets: its runner drives a harness lo
     const file = path.join(root, 'bench-app-profile.json')
     await writeFile(file, JSON.stringify(served))
     const fromFile = await runPublished('automationbench', 'app:bench-app@claude-code/app-peer', { ...options, env: { ...options.env, AGENT_BENCH_APPS: JSON.stringify({ 'bench-app': file }) }, out: path.join(out, 'app-file') })
-    assert.deepEqual(fromFile.taskScores, [{ id: TASK, passed: true, score: 1 }])
+    assertGoldTask(fromFile)
     assert.equal(fromFile.app?.profileDigest, app.app?.profileDigest)
     assert.equal(fromFile.app?.profileUrl, file)
   } finally {
