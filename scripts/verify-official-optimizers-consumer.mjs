@@ -324,14 +324,16 @@ async function runOmniVerification() {
         { id: 'test-5', kind: 'official', prompt: 'Set k to 2 for case 5.' },
         { id: 'test-6', kind: 'official', prompt: 'Set k to 2 for case 6.' },
       ],
-      agent: async (candidate) => ({ text: candidate.tools?.search === true ? candidate.prompt?.systemPrompt ?? '' : '{}' }),
+      agent: async (candidate, _scenario, context) => executeFreeFixtureAgent(context, () => ({
+        text: candidate.tools?.search === true ? candidate.prompt?.systemPrompt ?? '' : '{}',
+      })),
       judges: [kEqualsTwoJudge],
       runDir,
       costCeiling: 1,
       seed: 7,
       resamples: 40,
-      expectUsage: 'off',
-      optimizationRunOptions: { expectUsage: 'off' },
+      expectUsage: 'assert',
+      optimizationRunOptions: { expectUsage: 'assert' },
     })
 
     assert(result.method === 'gepa:omni:gepa', `unexpected Omni method: ${result.method}`)
@@ -423,14 +425,16 @@ function runGepa({
       { id: 'test-5', kind: 'official', prompt: 'Set k to 2 for case 5.' },
       { id: 'test-6', kind: 'official', prompt: 'Set k to 2 for case 6.' },
     ],
-    agent: async (candidate) => ({ text: candidate.prompt?.systemPrompt ?? '' }),
+    agent: async (candidate, _scenario, context) => executeFreeFixtureAgent(context, () => ({
+      text: candidate.prompt?.systemPrompt ?? '',
+    })),
     judges: [kEqualsTwoJudge],
     runDir,
     costCeiling: 1,
     seed: 7,
     resamples: 40,
-    expectUsage: 'off',
-    optimizationRunOptions: { expectUsage: 'off' },
+    expectUsage: 'assert',
+    optimizationRunOptions: { expectUsage: 'assert' },
     ...overrides,
   })
 }
@@ -458,10 +462,10 @@ async function verifyExternalStringArtifact(runDir, model) {
       modelUrl: model.baseUrl,
       overrides: {
         method,
-        agent: async () => {
+        agent: async (_candidate, _scenario, context) => executeFreeFixtureAgent(context, () => {
           dispatched += 1
           return marker
-        },
+        }),
       },
     }),
     /protected string artifacts are unsupported/,
@@ -538,20 +542,33 @@ function runSkillOpt(runDir, modelUrl) {
       { id: 'test-5', kind: 'official', prompt: 'Return READY for case 5.' },
       { id: 'test-6', kind: 'official', prompt: 'Return READY for case 6.' },
     ],
-    agent: async (candidate) => {
+    agent: async (candidate, _scenario, context) => executeFreeFixtureAgent(context, () => {
       const skill = candidate.resources?.skills?.find(
         (entry) => entry.kind === 'inline' && entry.name === 'answering',
       )
       return { text: skill?.kind === 'inline' ? skill.content : '' }
-    },
+    }),
     judges: [requiredRuleJudge],
     runDir,
     costCeiling: 1,
     seed: 7,
     resamples: 40,
-    expectUsage: 'off',
-    optimizationRunOptions: { expectUsage: 'off' },
+    expectUsage: 'assert',
+    optimizationRunOptions: { expectUsage: 'assert' },
   })
+}
+
+async function executeFreeFixtureAgent(context, execute) {
+  const model = 'local-deterministic-fixture'
+  const attempt = await context.cost.runPaidCall({
+    actor: 'optimizer-verification-fixture',
+    model,
+    maximumCharge: { externallyEnforcedMaximumUsd: 0 },
+    execute: async () => execute(),
+    receipt: () => ({ model, inputTokens: 0, outputTokens: 0, actualCostUsd: 0 }),
+  })
+  if (!attempt.succeeded) throw attempt.error
+  return attempt.value
 }
 
 const kEqualsTwoJudge = {
@@ -713,6 +730,7 @@ function assertShipped(result, optimizer) {
   const { decision } = result.raw.best
   const evidence = {
     accountingComplete: result.cost.accountingComplete,
+    accountingReasons: result.raw.totalCost.incompleteReasons.slice(0, 5),
     lift: result.lift,
     interval: result.liftInterval,
     pairs: decision.n,
