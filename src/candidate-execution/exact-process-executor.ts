@@ -18,12 +18,13 @@ import {
   immutableCandidateValue,
   sha256Bytes,
 } from './digest'
-import { assertAgentCandidateExecutionRoots } from './execution-roots'
+import { assertAgentCandidateExecutionRoots, executionPathsOverlap } from './execution-roots'
 import {
   CANDIDATE_KNOWLEDGE_RETRIEVAL_CONFIG_ENV,
   CANDIDATE_KNOWLEDGE_ROOT_ENV,
   candidateKnowledgeExecutionPaths,
 } from './knowledge'
+import { assertWorkspaceExecutorFiles } from './prepared-state'
 import {
   candidateProfileAgentPaths,
   PI_CANDIDATE_AGENT_DIR_ENV,
@@ -33,6 +34,7 @@ import type {
   AgentCandidateExecutorPort,
   AgentCandidateExecutorRequest,
   AgentCandidateExecutorStopRequest,
+  AgentCandidateExecutorWorkspaceFile,
 } from './types'
 
 const DEFAULT_PROVISION_TIMEOUT_MS = 120_000
@@ -104,6 +106,7 @@ class ExactProcessAgentCandidateExecutor implements AgentCandidateExecutorPort {
     context: Parameters<AgentCandidateExecutorPort['execute']>[1],
   ) {
     assertSupportedRequest(request)
+    const files = executionFiles(request)
     const outcome = request.benchmark.task.outcome
     if (outcome.kind !== 'output') throw new Error('exact process executor requires an output task')
     const network = request.executionPlan.value.material.model.access.network
@@ -181,7 +184,12 @@ class ExactProcessAgentCandidateExecutor implements AgentCandidateExecutorPort {
     if (existing.length !== 0) {
       throw new Error('fresh candidate environment already contains a process')
     }
-    await materializeRequest(environment, request, context.signal)
+    for (const file of files) {
+      await environment.writeFile(file.path, file.bytes, {
+        mode: file.mode,
+        signal: context.signal,
+      })
+    }
     const launch = exactLaunch(request)
     const startedAt = Date.now()
     state.trace = {
@@ -431,9 +439,6 @@ function assertSupportedRequest(request: AgentCandidateExecutorRequest): void {
       'exact process candidate executor does not support workspace outcomes; use Pier',
     )
   }
-  if (request.executionPlan.value.material.codeKind !== 'disabled' || request.inputs.candidate) {
-    throw new Error('exact process candidate executor does not support code workspaces; use Pier')
-  }
   if (request.memory.mode !== 'disabled') {
     throw new Error('exact process candidate executor does not support isolated memory')
   }
@@ -454,50 +459,84 @@ function assertSupportedRequest(request: AgentCandidateExecutorRequest): void {
   assertAgentCandidateExecutionRoots(request.roots)
 }
 
-async function materializeRequest(
-  environment: AgentExactProcessEnvironment,
+function executionFiles(
   request: AgentCandidateExecutorRequest,
-  signal: AbortSignal,
-): Promise<void> {
-  assertAgentCandidateExecutionRoots(request.roots)
-  const knowledgePaths = assertKnowledgeExecutionBinding(request)
-  for (const file of request.inputs.task.files) {
-    await environment.writeFile(beneath(request.roots.taskRoot, file.path), file.bytes, {
-      mode: file.mode,
-      signal,
-    })
+): AgentCandidateExecutorWorkspaceFile[] {
+  const code = candidateWorkspaceFiles(request)
+  const task = request.inputs.task.files.map((file) => ({
+    ...file,
+    path: beneath(request.roots.taskRoot, file.path),
+  }))
+  const profile = request.inputs.profile.files.map((file) => ({
+    ...file,
+    path: profileFileExecutionPath(request, file),
+  }))
+  const instruction =
+    request.instruction.delivery.kind === 'utf8-file'
+      ? [{ path: request.instruction.delivery.path, bytes: request.instruction.bytes, mode: 0o644 }]
+      : []
+  const overlays = [...profile, ...instruction]
+  if (code.some((file) => overlays.some(({ path }) => executionPathsOverlap(file.path, path)))) {
+    throw new Error('candidate code paths overlap profile or instruction files')
   }
-  for (const file of request.inputs.profile.files) {
-    await environment.writeFile(profileFileExecutionPath(request, file), file.bytes, {
-      mode: file.mode,
-      signal,
-    })
-  }
-  if (request.knowledge && knowledgePaths) {
-    for (const file of request.knowledge.files) {
-      await environment.writeFile(beneath(knowledgePaths.root, file.path), file.bytes, {
-        mode: file.mode,
-        signal,
+  const files = [...task, ...code, ...profile]
+  const knowledge = request.knowledge
+  const knowledgePaths = assertKnowledgeExecutionBinding(request, [...files, ...instruction])
+  if (knowledge && knowledgePaths) {
+    for (const file of knowledge.files) {
+      files.push({ ...file, path: beneath(knowledgePaths.root, file.path) })
+    }
+    if (knowledge.retrievalConfig && knowledgePaths.retrievalConfig) {
+      files.push({
+        path: knowledgePaths.retrievalConfig,
+        bytes: knowledge.retrievalConfig,
+        mode: 0o644,
       })
     }
-    if (request.knowledge.retrievalConfig && knowledgePaths.retrievalConfig) {
-      await environment.writeFile(
-        knowledgePaths.retrievalConfig,
-        request.knowledge.retrievalConfig,
-        { mode: 0o644, signal },
-      )
+  }
+  return [...files, ...instruction]
+}
+
+function candidateWorkspaceFiles(
+  request: AgentCandidateExecutorRequest,
+): AgentCandidateExecutorWorkspaceFile[] {
+  const plan = request.executionPlan.value.material
+  const input = request.inputs.candidate
+  const root = request.roots.candidateRoot
+  const workspace = plan.candidateWorkspace
+  if (plan.codeKind === 'disabled') {
+    if (root !== undefined || input || workspace || plan.workspaces.candidateRoot !== undefined) {
+      throw new Error('disabled code cannot receive a candidate workspace')
     }
+    return []
   }
-  if (request.instruction.delivery.kind === 'utf8-file') {
-    await environment.writeFile(request.instruction.delivery.path, request.instruction.bytes, {
-      mode: 0o644,
-      signal,
-    })
+  if (plan.codeKind !== 'no-op' && plan.codeKind !== 'git-patch') {
+    throw new Error(`exact process candidate executor does not support code kind ${plan.codeKind}`)
   }
+  const receipt = request.materializationReceipt?.value
+  if (
+    !root ||
+    !input ||
+    !workspace ||
+    !receipt ||
+    root !== plan.workspaces.candidateRoot ||
+    request.roots.taskRoot !== plan.workspaces.taskRoot ||
+    plan.codeKind !== receipt.codeKind ||
+    receipt.executionPlan.digest !== request.executionPlan.value.digest ||
+    !isDeepStrictEqual(receipt.candidateWorkspace, workspace) ||
+    !isDeepStrictEqual(input.snapshot, workspace) ||
+    canonicalCandidateDigest(plan) !== request.executionPlan.value.digest
+  ) {
+    throw new Error('candidate workspace does not match the sealed execution plan and receipt')
+  }
+  const files = input.files
+  assertWorkspaceExecutorFiles(files, workspace.material)
+  return files.map(({ path, mode, bytes }) => ({ path: beneath(root, path), mode, bytes }))
 }
 
 function assertKnowledgeExecutionBinding(
   request: AgentCandidateExecutorRequest,
+  files: readonly AgentCandidateExecutorWorkspaceFile[],
 ): ReturnType<typeof candidateKnowledgeExecutionPaths> | undefined {
   const knowledge = request.knowledge
   if (!knowledge) {
@@ -522,21 +561,9 @@ function assertKnowledgeExecutionBinding(
   const reserved = [paths.root, paths.retrievalConfig].filter(
     (value): value is string => value !== undefined,
   )
-  const otherFiles = [
-    ...request.inputs.task.files.map((file) => beneath(request.roots.taskRoot, file.path)),
-    ...request.inputs.profile.files.map((file) => profileFileExecutionPath(request, file)),
-    ...(request.instruction.delivery.kind === 'utf8-file'
-      ? [request.instruction.delivery.path]
-      : []),
-  ]
   if (
-    otherFiles.some((path) =>
-      reserved.some(
-        (reservedPath) =>
-          path === reservedPath ||
-          path.startsWith(`${reservedPath}/`) ||
-          reservedPath.startsWith(`${path}/`),
-      ),
+    files.some(({ path }) =>
+      reserved.some((reservedPath) => executionPathsOverlap(path, reservedPath)),
     )
   ) {
     throw new Error('candidate knowledge paths overlap other execution inputs')
