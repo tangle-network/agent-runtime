@@ -14,6 +14,7 @@ import {
   undispatchedCredentialExit,
   upstreamUnavailableSignal,
 } from './driver-attempt-evidence'
+import { budgetAdmissionStop as budgetStop } from './driver-budget-guards'
 import type {
   DriverBarrenPause,
   DriverBudgetReadout,
@@ -71,19 +72,6 @@ const SAME_DETERMINISTIC_LIMIT = 2
  *  every failure after an abort terminal: 61 of 62 `terminal-error` runs were a cut deadline. */
 function abortStop(signal: AbortSignal): 'deadline' | 'aborted' {
   return isDeadlineAbortReason(signal.reason) ? 'deadline' : 'aborted'
-}
-
-/** The budget's own verdict on whether another attempt may run at all. */
-function budgetStop(budget: DriverBudgetReadout, atMs: number): DriverAttemptStop | undefined {
-  if (budget.deadlineMs > 0 && atMs >= budget.deadlineMs) return 'deadline'
-  // A dollar-capped pool that has seen an unknown-cost turn closes admission permanently: a retry
-  // could only reproduce the same refusal.
-  const exhausted =
-    (budget.tokensCapped !== false && budget.tokensLeft <= 0) ||
-    (budget.iterationsCapped !== false && budget.iterationsLeft <= 0) ||
-    (budget.usdCapped && (budget.usdLeft <= 0 || budget.usdKnown === false)) ||
-    Object.values(budget.resources ?? {}).some((r) => !r.known || r.remaining <= 0)
-  return exhausted ? 'budget-exhausted' : undefined
 }
 
 /** A spent channel that nothing can refill. A live run regains budget only from a settling child's

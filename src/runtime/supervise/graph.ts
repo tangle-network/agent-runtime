@@ -123,7 +123,8 @@ export type GraphEdge =
     }
   /** Findings flow anywhere: an analyst over N nodes' settled traces, delivered to ONE node.
    *  With a LENS analyst the directive wraps the findings for the recipient; with a NODE analyst
-   *  the directive is the analyst agent's task and the findings are its settle output. */
+   *  the directive is the analyst agent's task and the findings are its settle output.
+   *  In a flow, a registered lens analyzes one source and starts the destination with its findings. */
   | {
       readonly kind: 'analyzes'
       /** The analyst REFERENCE, in one of two forms: a lens id resolved against
@@ -136,8 +137,8 @@ export type GraphEdge =
       readonly over: ReadonlyArray<NodeId>
       readonly to: NodeId
       readonly directive: PromptHandle
-      /** Observability cap: traversals beyond this are LEDGERED as exhausted (`unpropagated`).
-       *  Only delegates caps refuse traversal — they are what close the spawn cycle. */
+      /** Traversals beyond this are ledgered as exhausted (`unpropagated`). In a flow the cap
+       *  also prevents invoking the lens or starting the destination. */
       readonly maxTraversals?: number
     }
   /**
@@ -380,8 +381,8 @@ const GRAPH_OWNED_SUPERVISE_OPTIONS = [
  *  `hooks` composes with the graph's own spawn-binding hook, `authorizeMessage` is wrapped so a
  *  narrowed instruction ledgers `stripped`, `authorizeSpawn` runs AFTER the graph has pinned the
  *  node (so a product sees the canonical profile, never the driver's stub), `makeLeafAgent` is the
- *  caller's leaf override slotted under the graph's pinning, `analysts` rides only with analyze
- *  routes, and `journal`/`blobs`/`runId` get graph defaults. */
+ *  caller's leaf override slotted under the graph's pinning, `analysts` supplies lens bindings,
+ *  and `journal`/`blobs`/`runId` get graph defaults. */
 const GRAPH_TRANSFORMED_SUPERVISE_OPTIONS = [
   'hooks',
   'authorizeMessage',
@@ -927,12 +928,8 @@ export function superviseAgentGraph(
       },
       // Lens routes resolve against the registry; agent routes carry their own analyst profile,
       // so a graph whose only analysts are nodes needs no registry at all.
-      ...(overlay.routes.length > 0
-        ? {
-            analyzeOnSettle: overlay.routes,
-            ...(opts.analysts ? { analysts: opts.analysts } : {}),
-          }
-        : {}),
+      ...(overlay.routes.length > 0 ? { analyzeOnSettle: overlay.routes } : {}),
+      ...(opts.analysts ? { analysts: opts.analysts } : {}),
       ...(overlay.maps.length > 0 ? { mapOnSettle: overlay.maps } : {}),
       ...(Object.keys(overlay.continuityByProfile).length > 0
         ? { continuityByProfile: overlay.continuityByProfile }

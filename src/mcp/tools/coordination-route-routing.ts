@@ -10,6 +10,7 @@ import type {
   SpawnAdmission,
 } from './coordination-contracts'
 import type { CoordinationEvent } from './coordination-events'
+import { createFlowAnalysis } from './coordination-flow-analysis'
 import { safeJsonText } from './coordination-json'
 import { resolveJsonPointer, textBytes, workerSettlement } from './coordination-map-routing'
 import type { ContinuityMode } from './coordination-messages'
@@ -48,6 +49,9 @@ export function createRouteRouting(deps: RouteDeps) {
   }
   const state: FlowState = {
     ...deps,
+    analyze: flow?.routes.some((edge) => edge.analyst !== undefined)
+      ? createFlowAnalysis(deps.opts, deps.bus)
+      : undefined,
     flow,
     flowNodes: new Set(flow?.nodes ?? []),
     terminals: new Set(flow?.terminals ?? []),
@@ -96,6 +100,7 @@ type RouteDeps = {
 
 /** The flow state one manager owns; every function below reads and writes it by reference. */
 type FlowState = RouteDeps & {
+  readonly analyze: ReturnType<typeof createFlowAnalysis> | undefined
   readonly flow: RouteFlow | undefined
   readonly flowNodes: Set<string>
   readonly terminals: Set<string>
@@ -274,6 +279,7 @@ async function fire(
   node: string,
   source: string,
   result: unknown,
+  worker: SettledWorker | undefined,
 ): Promise<void> {
   const traversal = (state.fired.get(edge.edge) ?? 0) + 1
   state.fired.set(edge.edge, traversal)
@@ -321,7 +327,7 @@ async function fire(
     await decide(state, edge.to.gate, reached)
     return
   }
-  await fireNodes(state, edge, { node, source, result }, edge.to.nodes, traversal, evidence)
+  await fireNodes(state, edge, { node, source, result }, edge.to.nodes, traversal, evidence, worker)
 }
 
 /** Spawn the nodes a fired edge targets: one, or every branch of a fork. */
@@ -332,6 +338,7 @@ async function fireNodes(
   targets: RouteTargets,
   traversal: number,
   evidence: Record<string, unknown>,
+  worker: SettledWorker | undefined,
 ): Promise<void> {
   // Converging branches use a join: a second spawn of a running node would race the first.
   const busy = targets.find((target) => (state.live.get(target.node)?.size ?? 0) > 0)
@@ -356,6 +363,37 @@ async function fireNodes(
     edge.from.length > 1
       ? { from: { nodes: edge.from }, evidence }
       : { from: { node, result }, evidence }
+  let targetTask: unknown = task
+  if (edge.analyst !== undefined) {
+    if (worker === undefined || state.analyze === undefined) {
+      throw new Error(`analysis edge ${edge.edge} has no source worker or scheduler`)
+    }
+    const outcome = await state.analyze(edge.edge, edge.analyst, worker)
+    if ('reason' in outcome) {
+      await publish(state, {
+        ...firedRow(edge, source),
+        to: targetName(edge.to),
+        outcome: 'unpropagated',
+        continuity: edge.continuity,
+        bytes: 0,
+        reason: outcome.reason,
+      })
+      await end(
+        state,
+        {
+          kind: 'stopped',
+          edge: edge.edge,
+          at: node,
+          workerId: source,
+          reason: outcome.reason,
+          ...(outcome.code === undefined ? {} : { code: outcome.code }),
+        },
+        `flow: ${outcome.reason}`,
+      )
+      return
+    }
+    targetTask = { ...task, analysis: outcome.analysis }
+  }
   const fork = targets.length > 1
   const row = firedRow(edge, source)
   const committed: CommittedStep[] = []
@@ -374,7 +412,7 @@ async function fireNodes(
       state,
       { edge: edge.edge, node: target.node },
       target.profile,
-      task,
+      targetTask,
       fork ? `route:${edge.edge}#${traversal}:${target.node}` : `route:${edge.edge}#${traversal}`,
       continuity,
       {
@@ -423,7 +461,7 @@ async function routeSettle(
     await publish(state, { kind: 'output', node, workerId: worker.id, result })
     return
   }
-  await select(state, node, worker.id, result)
+  await select(state, node, worker.id, result, worker)
 }
 
 // Fire the first edge leaving `node` whose `when` holds over its latest result.
@@ -432,6 +470,7 @@ async function select(
   node: string,
   source: string,
   result: unknown,
+  worker?: SettledWorker,
 ): Promise<void> {
   const edges = state.routesFrom.get(node) ?? []
   for (const edge of edges) {
@@ -458,7 +497,7 @@ async function select(
       })
       continue
     }
-    await fire(state, edge, node, source, result)
+    await fire(state, edge, node, source, result, worker)
     return
   }
   // A node left only by maps edges is routed by its maps; one with routes edges must match one.

@@ -33,12 +33,15 @@
 
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rename, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { RUN_DIRECTORY_LOCK_FILE } from '../../src/durable/run-lock'
 import { readSettleRecord } from '../../src/durable/settle-record'
+import { FileSpawnJournal } from '../../src/durable/spawn-journal/journal-store'
+import { FileCoordinationLog } from '../../src/runtime/supervise/coordination-log'
+import { loadGraphFile } from '../../src/runtime/supervise/graph-file'
 import { compileFixture } from '../helpers/compile-fixture'
 import {
   ARTIFACT_KEY,
@@ -51,6 +54,8 @@ import {
   WORKER_NODES,
 } from '../helpers/durability/conformance-graph'
 import {
+  FLOW_ANALYSIS_SOURCE,
+  FLOW_ANALYSIS_SPAN,
   FLOW_RUN_ID,
   FLOW_SETTLES_BY_LABEL,
   type FlowChildReport,
@@ -446,4 +451,83 @@ describe('a flow whose session-backed entry is killed mid-session', () => {
     expect(final.spawnedKeysByLabel.draft).toHaveLength(1)
     expect((await readSettleRecord(dir))?.kind).toBe('winner')
   })
+})
+
+describe('a stored flow analyzes retained tool evidence across process loss', () => {
+  let dir: string
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'flow-analysis-resume-'))
+  })
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  it('refuses a lens missing from the host registry during file load', async () => {
+    await expect(
+      loadGraphFile('analysis.graph.yaml', {
+        source: FLOW_ANALYSIS_SOURCE,
+        analysts: {
+          kinds: [],
+          run: async () => {
+            throw new Error('unknown lens must never run')
+          },
+        },
+      }),
+    ).rejects.toThrow("unknown analyst lens 'verification'")
+  })
+
+  it.each([
+    ['analysis:committed', true, false],
+    ['analysis:called', false, false],
+    ['analysis:committed', true, true],
+  ] as const)(
+    'resumes after %s with finding=%s and journal loss=%s without calling the analyst twice',
+    { timeout: 120_000 },
+    async (cut, hasFinding, lostJournal) => {
+      const env = { FLOW_GRAPH: 'analysis' }
+      const killed = await runPhase(dir, '1', cut, flowChildScript, env)
+      expect(killed.signal, killed.stderr).toBe('SIGKILL')
+      expect((await auditSpawnJournal(dir, FLOW_RUN_ID)).settledDoneByLabel).toEqual({ draft: 1 })
+      const path = join(dir, 'coordination-log.jsonl')
+      const coordination = new FileCoordinationLog(path)
+      const before = await coordination.load(FLOW_RUN_ID)
+      expect(before.findings).toHaveLength(hasFinding ? 1 : 0)
+      if (lostJournal) await rename(path, `${path}.unavailable`)
+
+      const resumed = await runPhase(dir, '2', undefined, flowChildScript, env)
+      expect(resumed.code, resumed.stderr).toBe(0)
+      const report = parseReport<FlowChildReport>(resumed.stdout)
+      expect(await readFile(join(dir, 'analyst-calls.log'), 'utf8')).toBe('1\n')
+      expect((await coordination.load(FLOW_RUN_ID)).findings).toEqual(
+        lostJournal ? [] : before.findings,
+      )
+      if (!hasFinding || lostJournal) {
+        expect(report.kind).toBe('no-winner')
+        expect(report.stopped).toMatch(
+          lostJournal ? /without the prior coordination journal/ : /has an unknown outcome/,
+        )
+        expect(report.exec).toEqual([])
+        return
+      }
+
+      const analysis = {
+        analyst: 'verification',
+        fromWorker: before.findings[0]?.fromWorker,
+        findings: { summary: FLOW_ANALYSIS_SPAN.result },
+        assignmentId: expect.stringMatching(/^flow-lens:sha256:/),
+        traceRef: expect.stringMatching(/^sha256:/),
+      }
+      expect(report.kind).toBe('winner')
+      expect(report.exec.map((step) => step.tag)).toEqual(['publish'])
+      expect(report.out).toEqual({ publish: { published: 'draft', analysis } })
+      const journal = await new FileSpawnJournal(join(dir, 'spawn-journal.jsonl')).loadTree(
+        FLOW_RUN_ID,
+      )
+      expect(journal?.filter((event) => event.kind === 'metered' && event.accountingOnly)).toEqual([
+        expect.objectContaining({
+          spend: expect.objectContaining({ tokens: { input: 7, output: 3 } }),
+        }),
+      ])
+    },
+  )
 })
