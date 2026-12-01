@@ -88,14 +88,23 @@ export function deriveChangedSurfaces(
     assertKnowledgeCandidatePair(baselineBundle, candidateBundle)
   }
   assertCodeCandidatePair(baselineBundle, candidateBundle)
-  const baseline = improvementSurfaceValues(baselineBundle)
-  const candidate = improvementSurfaceValues(candidateBundle)
-  const changed = changedSurfaceOrder.filter(
+  const changed = changedAgentCandidateSurfaces(baselineBundle, candidateBundle)
+  if (changed.length === 0) throw new Error('candidate experiment does not change an agent surface')
+  return changed as [AgentImprovementSurface, ...AgentImprovementSurface[]]
+}
+
+/** Inspect editable values before a candidate has a paired assessment receipt. */
+export function changedAgentCandidateSurfaces(
+  baselineBundle: AgentCandidateBundle,
+  candidateBundle: AgentCandidateBundle,
+  options: { verifiedCodeWorkspaceChange?: boolean } = {},
+): AgentImprovementSurface[] {
+  const baseline = improvementSurfaceValues(baselineBundle, options.verifiedCodeWorkspaceChange)
+  const candidate = improvementSurfaceValues(candidateBundle, options.verifiedCodeWorkspaceChange)
+  return changedSurfaceOrder.filter(
     (surface) =>
       canonicalCandidateDigest(baseline[surface]) !== canonicalCandidateDigest(candidate[surface]),
   )
-  if (changed.length === 0) throw new Error('candidate experiment does not change an agent surface')
-  return changed as [AgentImprovementSurface, ...AgentImprovementSurface[]]
 }
 
 export function assertAgentImprovementActivationTargets(
@@ -540,8 +549,10 @@ function assertCodeCandidatePair(
 
 function improvementSurfaceValues(
   bundle: AgentCandidateBundle,
+  omitCodeWorkspace = false,
 ): Record<AgentImprovementSurface, unknown> {
   const profile = agentCandidateProfileAsAgentProfile(bundle.profile)
+  const { workspace: _codeWorkspace, ...executionWithoutWorkspace } = bundle.execution
   return {
     prompt: agentImprovementProfileSurfaceInput(profile, 'prompt'),
     skills: agentImprovementProfileSurfaceInput(profile, 'skills'),
@@ -549,7 +560,10 @@ function improvementSurfaceValues(
     mcp: agentImprovementProfileSurfaceInput(profile, 'mcp'),
     hooks: agentImprovementProfileSurfaceInput(profile, 'hooks'),
     subagents: agentImprovementProfileSurfaceInput(profile, 'subagents'),
-    'agent-profile': { profile: opaqueProfileSlice(profile), execution: bundle.execution },
+    'agent-profile': {
+      profile: opaqueProfileSlice(profile),
+      execution: omitCodeWorkspace ? executionWithoutWorkspace : bundle.execution,
+    },
     memory: {
       instructions: profile.resources?.instructions ?? null,
       executionPolicy: bundle.memory,
