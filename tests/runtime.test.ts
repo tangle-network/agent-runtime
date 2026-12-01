@@ -90,6 +90,80 @@ describe('runAgentTask', () => {
     expect(result.control.finalState?.count).toBe(1)
   })
 
+  it('records a caller cancel through options.signal as aborted/cancelled (not timeout/budget)', async () => {
+    const controller = new AbortController()
+    const task: AgentTaskSpec = {
+      id: 'task-cancel-signal',
+      intent: 'hang until cancelled',
+      domain: 'test',
+      requiredKnowledge: [readyReq],
+      budget: { maxSteps: 5 },
+    }
+
+    const resultPromise = runAgentTask({
+      task,
+      signal: controller.signal,
+      adapter: {
+        ...adapter(),
+        observe: () =>
+          new Promise((resolve, reject) => {
+            const fail = () => reject(new Error('aborted'))
+            if (controller.signal.aborted) {
+              fail()
+              return
+            }
+            controller.signal.addEventListener('abort', fail, { once: true })
+            // Keep the control loop live so the abort lands mid-run.
+            queue resolve
+          }),
+        decide: () => ({ type: 'continue', action: { type: 'increment' }, reason: 'waiting' }),
+        act: () => ({ count: 0 }),
+        shouldStop: () => ({ stop: false, pass: false, score: 0, reason: 'waiting' }),
+      },
+    })
+
+    // Abort after the control loop has started observing.
+    await new Promise((r) => setTimeout(r, 20))
+    controller.abort(new Error('caller cancel'))
+
+    const result = await resultPromise
+    expect(result.status).toBe('aborted')
+    expect(result.control.stoppedBy).toBe('abort')
+    expect(result.control.failureClass).toBe('cancelled')
+    expect(result.control.failureClass).not.toBe('timeout')
+    expect(result.control.stoppedBy).not.toBe('budget')
+  })
+
+  it('records a wall-clock budget stop as failed/timeout/budget (not aborted)', async () => {
+    const task: AgentTaskSpec = {
+      id: 'task-wall-budget',
+      intent: 'hang past wall',
+      domain: 'test',
+      requiredKnowledge: [readyReq],
+      budget: { maxSteps: 5, maxWallMs: 30 },
+    }
+
+    const result = await runAgentTask({
+      task,
+      adapter: {
+        ...adapter(),
+        observe: () =>
+          new Promise((resolve) => {
+            // Outlast the wall budget so control-runtime ends the run.
+            setTimeout(() => resolve({ count: 0 }), 5_000)
+          }),
+        decide: () => ({ type: 'continue', action: { type: 'increment' }, reason: 'waiting' }),
+        act: () => ({ count: 0 }),
+        shouldStop: () => ({ stop: false, pass: false, score: 0, reason: 'waiting' }),
+      },
+    })
+
+    expect(result.status).toBe('failed')
+    expect(result.control.stoppedBy).toBe('budget')
+    expect(result.control.failureClass).toBe('timeout')
+    expect(result.status).not.toBe('aborted')
+  })
+
   it('blocks before action when required knowledge is missing', async () => {
     const task: AgentTaskSpec = {
       id: 'task-2',
