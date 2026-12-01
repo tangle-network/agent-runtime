@@ -664,6 +664,7 @@ function searchProposerPort<TScenario extends Scenario, TArtifact>(
     async propose(request) {
       // The proposal's calls carry its operation, so its accounting is exactly them.
       const tags = searchCallTags(searchId, { operation: request.operationId })
+      const proposalCalls = { phase: PROPOSAL_PHASE, tags }
       // Read the ledger once, synchronously, before any await: the kernel
       // retires a state view when it appends.
       const state = await recorder.state()
@@ -688,11 +689,27 @@ function searchProposerPort<TScenario extends Scenario, TArtifact>(
         costPhase: PROPOSAL_PHASE,
       })
       const decision = proposer.decide?.({ history: [] })
-      const proposed = decision?.stop ? [] : await proposer.propose(context)
+      let proposed: Awaited<ReturnType<typeof proposer.propose>>
+      try {
+        proposed = decision?.stop ? [] : await proposer.propose(context)
+      } catch (cause) {
+        // An aborted paid-call wrapper can return before its native attempt and receipt settle.
+        await costLedger.waitForIdle({ filter: proposalCalls })
+        const pending = costLedger.listPending(proposalCalls)
+        if (pending.length > 0) {
+          const message = cause instanceof Error ? cause.message : String(cause)
+          const calls = pending.map(({ callId, state }) => `${callId} (${state})`)
+          throw new Error(
+            `${message}. Unresolved native proposal calls remain in the cost ledger: ${calls.join(', ')}`,
+            { cause },
+          )
+        }
+        throw cause
+      }
       if (!Array.isArray(proposed)) {
         throw new ConfigError('improve(): the search proposer must return an array')
       }
-      const fresh = costLedger.list({ phase: PROPOSAL_PHASE, tags })
+      const fresh = costLedger.list(proposalCalls)
       return {
         children: proposed.slice(0, method.childrenPerProposal).map((child) =>
           isProposedCandidate(child)
