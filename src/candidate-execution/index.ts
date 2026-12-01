@@ -51,7 +51,11 @@ export {
   type ExactProcessCandidateExecutorOptions,
   exactProcessProviderAsCandidateExecutor,
 } from './exact-process-executor'
-export { type ExecutePreparedAgentCandidateOptions, executePreparedAgentCandidate } from './execute'
+export {
+  type CandidateExecutionPlacement,
+  type ExecutePreparedAgentCandidateOptions,
+  executePreparedAgentCandidate,
+} from './execute'
 export type { AgentCandidateExecutionRoots } from './execution-roots'
 export { prepareAgentCandidateExecution } from './prepare'
 export {
@@ -78,6 +82,7 @@ export type {
   AgentCandidateArtifactPort,
   AgentCandidateBenchmarkGraderPort,
   AgentCandidateContainerPort,
+  AgentCandidateExecutionDocuments,
   AgentCandidateExecutionFormat,
   AgentCandidateExecutionPorts,
   AgentCandidateExecutorFinalCapture,

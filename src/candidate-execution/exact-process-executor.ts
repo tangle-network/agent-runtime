@@ -31,6 +31,8 @@ import {
   PI_CANDIDATE_SESSION_DIR_ENV,
 } from './profile'
 import type {
+  AgentCandidateExecutionFormat,
+  AgentCandidateExecutorPort,
   AgentCandidateExecutorStopRequest,
   AgentCandidateExecutorWorkspaceFile,
   ProtectedCandidateExecutor,
@@ -67,7 +69,7 @@ export interface ExactProcessCandidateExecutorOptions {
 /** Adapt one neutral exact-process provider to Runtime's trusted candidate boundary. */
 export function exactProcessProviderAsCandidateExecutor(
   options: ExactProcessCandidateExecutorOptions,
-): ProtectedCandidateExecutor {
+): AgentCandidateExecutorPort<AgentCandidateExecutionFormat> {
   return new ExactProcessAgentCandidateExecutor(options)
 }
 

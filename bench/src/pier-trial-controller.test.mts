@@ -11,7 +11,7 @@ import type { AgentCandidateExecutorRequest } from '@tangle-network/agent-runtim
 import { InMemoryTraceStore } from '@tangle-network/agent-eval'
 
 import { createStagedPierCandidateExecutionFixture } from './pier-agent.test-fixtures.mts'
-import { FilePierCandidateTrialController } from './pier-trial-controller'
+import { createPierTaskTrialController, FilePierCandidateTrialController } from './pier-trial-controller'
 
 // Process identity and restart recovery require Linux /proc start-time receipts.
 const execFileAsync = promisify(execFile)
@@ -30,6 +30,53 @@ function testRequest(executionId: string, executionPlanDigest: `sha256:${string}
     },
   }
 }
+
+test('launches a configured task and reopens its exact Pier files after restart', { skip: process.platform !== 'linux' }, async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'pier-task-trial-'))
+  const task = path.join(root, 'approved-task')
+  const jobsDirectory = path.join(root, 'jobs')
+  const command = path.join(root, 'pier.mjs')
+  const fakeDocker = path.join(root, 'docker')
+  const taskDigest = `sha256:${'a'.repeat(64)}` as const
+  const { staged, context } = testRequest('approved-task', `sha256:${'b'.repeat(64)}`)
+  Object.assign(context.request, { benchmark: { task: { digest: taskDigest } } })
+  let handle: ReturnType<FilePierCandidateTrialController['start']> | undefined
+  try {
+    await mkdir(task)
+    await writeFile(fakeDocker, '#!/bin/sh\nexit 0\n', { mode: 0o700 })
+    await writeFile(command, `import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const args = process.argv.slice(2);
+const option = (name) => args[args.indexOf(name) + 1];
+assert.equal(args[0], 'run');
+assert.equal(option('--path'), ${JSON.stringify(task)});
+assert.equal(option('--env'), 'docker');
+assert.equal(option('--n-attempts'), '1');
+assert.equal(option('--max-retries'), '0');
+const dir = join(option('--jobs-dir'), option('--job-name'), 'approved-task__trial');
+mkdirSync(join(dir, 'artifacts'), { recursive: true });
+writeFileSync(join(dir, 'result.json'), '{"trial_name":"approved-task__trial"}\\n');
+writeFileSync(join(dir, 'artifacts', 'model.patch'), 'retained patch\\n');
+`)
+    const options = {
+      directory: path.join(root, 'controller'),
+      jobsDirectory,
+      maxEvidenceBytes: 1024,
+      tasks: [{ taskDigest, directory: task }],
+      command: { command: process.execPath, cwd: root, env: {}, prefix: [command], dockerCommand: fakeDocker },
+    }
+    const controller = createPierTaskTrialController(options)
+    handle = controller.start(staged, context)
+    const result = await handle.result
+    assert.equal(Buffer.from(result.resultBytes).toString(), '{"trial_name":"approved-task__trial"}\n')
+    assert.equal(Buffer.from(result.taskPatch).toString(), 'retained patch\n')
+    assert.deepEqual(await createPierTaskTrialController(options).captureResult(handle.identity), result)
+  } finally {
+    if (handle) await handle.terminateAndWait()
+    await rm(root, { recursive: true, force: true })
+  }
+})
 
 test('an existing Pier job is rejected without deleting or starting it', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'pier-controller-scope-'))
