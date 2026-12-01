@@ -31,13 +31,14 @@ const execute = promisify(execFile)
 // The portable provider runs a real native process and reads its durable files. No model,
 // remote allocation, mocked filesystem, or scripted executor stands in for execution.
 it.each([
-  [0, false, false],
-  [7, false, false],
-  [0, true, false],
-  [0, false, true],
+  [0, false, false, false],
+  [7, false, false, false],
+  [0, true, false, false],
+  [0, false, true, false],
+  [0, false, false, true],
 ] as const)(
-  'retains exact dispatch provenance after native exit %i (repair: %s, trusted capture: %s)',
-  async (exitCode, repairCapture, trustedCapture) => {
+  'retains exact dispatch provenance after native exit %i (repair: %s, trusted capture: %s, keyless: %s)',
+  async (exitCode, repairCapture, trustedCapture, keyless) => {
     const directory = await mkdtemp(join(tmpdir(), 'provider-transcript-source-'))
     try {
       const home = join(directory, 'home')
@@ -62,6 +63,18 @@ process.exitCode = code;
       let events: AgentEnvironmentEvent[] = []
       let repairing = false
       let dispatches = 0
+      const profile = testAgentProfile(
+        'native-proof',
+        keyless
+          ? {
+              model: {
+                provider: 'opencode',
+                default: 'hy4-flash-free',
+                metadata: { credentialSource: 'free' },
+              },
+            }
+          : undefined,
+      )
       const provider: AgentEnvironmentProvider = {
         name: 'native-process',
         capabilities: durableRetainedProvider(join(directory, 'unused.json')).capabilities,
@@ -82,6 +95,7 @@ process.exitCode = code;
         },
         async dispatch(input) {
           dispatches += 1
+          if (keyless) expect(input.profile).toEqual(profile)
           if (!input.sessionId || !input.executionId || !input.turnId)
             throw new Error('Runtime omitted retained coordinates')
           controlRef = {
@@ -169,7 +183,6 @@ process.exitCode = code;
             }
           : {}),
       }
-      const profile = testAgentProfile('native-proof')
       const context = createFileRunContext(join(directory, 'run'))
       const runId = `native-source-${exitCode}${trustedCapture ? '-captured' : ''}`
       const createExecutor = providerAsExecutor(provider, {
@@ -268,6 +281,10 @@ process.exitCode = code;
         !terminal.harnessTranscript
       )
         throw new Error(`native settlement missing: ${JSON.stringify(journal)}`)
+      if (keyless) {
+        expect(terminal.spent).toMatchObject({ usd: 0, usdKnown: false })
+        expect(terminal.spent).not.toHaveProperty('usdEstimated')
+      }
       let receipt = terminal.harnessTranscript
       if (repairCapture) {
         expect(receipt.status).toBe('unavailable')
