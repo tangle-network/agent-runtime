@@ -905,11 +905,17 @@ independently proved process death plus model and memory closure.
 
 **`Experimental`**
 
+#### Type Parameters
+
+##### Format
+
+`Format` *extends* [`AgentCandidateExecutionFormat`](#agentcandidateexecutionformat) = `"experiment"`
+
 #### Properties
 
 ##### executor
 
-> **executor**: [`AgentCandidateExecutorPort`](#agentcandidateexecutorport)
+> **executor**: [`AgentCandidateExecutorPort`](#agentcandidateexecutorport)\<`Format`\>
 
 **`Experimental`**
 
@@ -2208,7 +2214,13 @@ pair and must never close a different preparation.
 
 **`Experimental`**
 
-Runtime placement for one exact cell from a signed candidate experiment.
+Runtime placement for one exact evaluator-admitted cell.
+
+#### Type Parameters
+
+##### Format
+
+`Format` *extends* [`AgentCandidateExecutionFormat`](#agentcandidateexecutionformat) = `"experiment"`
 
 #### Properties
 
@@ -2220,7 +2232,7 @@ Runtime placement for one exact cell from a signed candidate experiment.
 
 ##### runCell
 
-> **runCell**: `AgentCandidateRunCell`
+> **runCell**: [`AgentCandidateExecutionDocuments`](#agentcandidateexecutiondocuments)\[`Format`\]\[`"cell"`\]
 
 **`Experimental`**
 
@@ -2458,6 +2470,12 @@ Exact file-backed knowledge admitted by the candidate bundle.
 
 **`Experimental`**
 
+#### Type Parameters
+
+##### Format
+
+`Format` *extends* [`AgentCandidateExecutionFormat`](#agentcandidateexecutionformat) = `"experiment"`
+
 #### Properties
 
 ##### bundle
@@ -2544,7 +2562,7 @@ Exact file-backed knowledge admitted by the candidate bundle.
 
 ###### value
 
-> **value**: `AgentCandidateExecutionPlanEvidence`
+> **value**: [`AgentCandidateExecutionDocuments`](#agentcandidateexecutiondocuments)\[`Format`\]\[`"plan"`\]
 
 ###### bytes
 
@@ -2552,7 +2570,7 @@ Exact file-backed knowledge admitted by the candidate bundle.
 
 ##### materializationReceipt
 
-> `readonly` **materializationReceipt**: [`CanonicalCandidateDocument`](#canonicalcandidatedocument)\<`AgentCandidateMaterializationReceipt`\>
+> `readonly` **materializationReceipt**: [`CanonicalCandidateDocument`](#canonicalcandidatedocument)\<[`AgentCandidateExecutionDocuments`](#agentcandidateexecutiondocuments)\[`Format`\]\[`"materialization"`\]\>
 
 **`Experimental`**
 
@@ -2762,6 +2780,12 @@ Frozen result deadline; runners must stop work and side effects when aborted.
 
 One detached request passed to the trusted environment-specific executor.
 
+#### Type Parameters
+
+##### Format
+
+`Format` *extends* [`AgentCandidateExecutionFormat`](#agentcandidateexecutionformat) = `"experiment"`
+
 #### Properties
 
 ##### executionId
@@ -2846,7 +2870,7 @@ Immutable bytes from which the executor creates fresh isolated workspaces.
 
 ###### value
 
-> **value**: `AgentCandidateExecutionPlanEvidence`
+> **value**: [`AgentCandidateExecutionDocuments`](#agentcandidateexecutiondocuments)\[`Format`\]\[`"plan"`\]
 
 ###### bytes
 
@@ -2854,7 +2878,7 @@ Immutable bytes from which the executor creates fresh isolated workspaces.
 
 ##### materializationReceipt
 
-> `readonly` **materializationReceipt**: [`CanonicalCandidateDocument`](#canonicalcandidatedocument)\<`AgentCandidateMaterializationReceipt`\>
+> `readonly` **materializationReceipt**: [`CanonicalCandidateDocument`](#canonicalcandidatedocument)\<[`AgentCandidateExecutionDocuments`](#agentcandidateexecutiondocuments)\[`Format`\]\[`"materialization"`\]\>
 
 **`Experimental`**
 
@@ -2923,6 +2947,12 @@ protected model, memory, and trace bindings. Implementations must not merge
 ambient host variables into it. The returned capture deliberately contains
 no candidate-authored usage or score fields.
 
+#### Type Parameters
+
+##### Format
+
+`Format` *extends* [`AgentCandidateExecutionFormat`](#agentcandidateexecutionformat) = `"experiment"`
+
 #### Methods
 
 ##### execute()
@@ -2935,7 +2965,7 @@ no candidate-authored usage or score fields.
 
 ###### request
 
-[`AgentCandidateExecutorRequest`](#agentcandidateexecutorrequest)
+[`AgentCandidateExecutorRequest`](#agentcandidateexecutorrequest)\<`Format`\>
 
 ###### context
 
@@ -3171,7 +3201,7 @@ Omit for a workspace-root file; agent-root files use the private Pi directory.
 
 **`Experimental`**
 
-Include Git HEAD so task preparation can prove its exact commit and tree.
+Include Git HEAD and the shallow boundary so the exact commit and tree can reopen.
 
 ##### repositoryContents?
 
@@ -3837,6 +3867,20 @@ Result of crossing the irreversible candidate-may-run boundary.
 
 ***
 
+### CandidateExecutionPlacement
+
+> **CandidateExecutionPlacement**\<`Format`\> = [`ExecutePreparedAgentCandidateOptions`](#executepreparedagentcandidateoptions)\<`Format`\> \| ((`prepared`) => [`ExecutePreparedAgentCandidateOptions`](#executepreparedagentcandidateoptions)\<`Format`\>)
+
+**`Experimental`**
+
+#### Type Parameters
+
+##### Format
+
+`Format` *extends* [`AgentCandidateExecutionFormat`](#agentcandidateexecutionformat)
+
+***
+
 ### AgentCandidateModelGrantRunReservationInput
 
 > **AgentCandidateModelGrantRunReservationInput** = `Omit`\<[`AgentCandidateModelGrantReserveInput`](#agentcandidatemodelgrantreserveinput), `"resolved"`\>
@@ -3894,6 +3938,58 @@ Protected-port wire call with the gateway's counted input total preserved.
 ##### accountedInputTokens
 
 > **accountedInputTokens**: `number`
+
+***
+
+### AgentCandidateExecutionFormat
+
+> **AgentCandidateExecutionFormat** = `"experiment"` \| `"search"`
+
+**`Experimental`**
+
+***
+
+### AgentCandidateExecutionDocuments
+
+> **AgentCandidateExecutionDocuments** = `object`
+
+**`Experimental`**
+
+The signed cell, plan and materialization receipt for each execution format.
+
+#### Properties
+
+##### experiment
+
+> **experiment**: `object`
+
+###### cell
+
+> **cell**: `AgentCandidateRunCell`
+
+###### plan
+
+> **plan**: `AgentCandidateExecutionPlanEvidence`
+
+###### materialization
+
+> **materialization**: `AgentCandidateMaterializationReceipt`
+
+##### search
+
+> **search**: `object`
+
+###### cell
+
+> **cell**: `AgentCandidateSearchRunCell`
+
+###### plan
+
+> **plan**: `AgentCandidateSearchExecutionPlanEvidence`
+
+###### materialization
+
+> **materialization**: `AgentCandidateSearchMaterializationReceipt`
 
 ***
 
@@ -4233,7 +4329,7 @@ Revoke reservations held by a prepared candidate that will not be executed.
 
 ##### prepared
 
-[`PreparedAgentCandidateExecution`](#preparedagentcandidateexecution)
+[`PreparedAgentCandidateExecution`](#preparedagentcandidateexecution)\<[`AgentCandidateExecutionFormat`](#agentcandidateexecutionformat)\>
 
 ##### options?
 
@@ -4247,7 +4343,7 @@ Revoke reservations held by a prepared candidate that will not be executed.
 
 ### exactProcessProviderAsCandidateExecutor()
 
-> **exactProcessProviderAsCandidateExecutor**(`options`): [`AgentCandidateExecutorPort`](#agentcandidateexecutorport)
+> **exactProcessProviderAsCandidateExecutor**(`options`): [`AgentCandidateExecutorPort`](#agentcandidateexecutorport)\<[`AgentCandidateExecutionFormat`](#agentcandidateexecutionformat)\>
 
 **`Experimental`**
 
@@ -4261,27 +4357,33 @@ Adapt one neutral exact-process provider to Runtime's trusted candidate boundary
 
 #### Returns
 
-[`AgentCandidateExecutorPort`](#agentcandidateexecutorport)
+[`AgentCandidateExecutorPort`](#agentcandidateexecutorport)\<[`AgentCandidateExecutionFormat`](#agentcandidateexecutionformat)\>
 
 ***
 
 ### executePreparedAgentCandidate()
 
-> **executePreparedAgentCandidate**(`prepared`, `options`): `Promise`\<[`AgentCandidateRunFinalization`](#agentcandidaterunfinalization)\>
+> **executePreparedAgentCandidate**\<`Format`\>(`prepared`, `options`): `Promise`\<[`AgentCandidateRunFinalization`](#agentcandidaterunfinalization)\>
 
 **`Experimental`**
 
 Executes and finalizes one durably claimed candidate without exposing an unproven result.
 
+#### Type Parameters
+
+##### Format
+
+`Format` *extends* [`AgentCandidateExecutionFormat`](#agentcandidateexecutionformat)
+
 #### Parameters
 
 ##### prepared
 
-[`PreparedAgentCandidateExecution`](#preparedagentcandidateexecution)
+[`PreparedAgentCandidateExecution`](#preparedagentcandidateexecution)\<`Format`\>
 
 ##### options
 
-[`ExecutePreparedAgentCandidateOptions`](#executepreparedagentcandidateoptions)
+[`ExecutePreparedAgentCandidateOptions`](#executepreparedagentcandidateoptions)\<`Format`\>
 
 #### Returns
 
@@ -4291,7 +4393,7 @@ Executes and finalizes one durably claimed candidate without exposing an unprove
 
 ### prepareAgentCandidateExecution()
 
-> **prepareAgentCandidateExecution**(`candidate`, `task`, `ports`, `options?`): `Promise`\<[`PreparedAgentCandidateExecution`](#preparedagentcandidateexecution)\>
+> **prepareAgentCandidateExecution**(`candidate`, `task`, `ports`, `options?`): `Promise`\<[`PreparedAgentCandidateExecution`](#preparedagentcandidateexecution)\<`"experiment"`\>\>
 
 **`Experimental`**
 
@@ -4317,7 +4419,7 @@ Materializes a verified candidate into one immutable evaluator-owned execution p
 
 #### Returns
 
-`Promise`\<[`PreparedAgentCandidateExecution`](#preparedagentcandidateexecution)\>
+`Promise`\<[`PreparedAgentCandidateExecution`](#preparedagentcandidateexecution)\<`"experiment"`\>\>
 
 ***
 
