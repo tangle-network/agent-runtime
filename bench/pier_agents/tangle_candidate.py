@@ -18,7 +18,7 @@ import secrets
 import shlex
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib.metadata import PackageNotFoundError, version as package_version
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -170,6 +170,8 @@ class TangleCandidateAgent(BaseAgent):
         task_dir: str | None = None,
         profile_dir: str | None = None,
         candidate_dir: str | None = None,
+        knowledge_dir: str | None = None,
+        knowledge_bundle_path: str | None = None,
         pier_version: str | None = None,
         extra_env: dict[str, str] | None = None,
         *args: Any,
@@ -193,6 +195,9 @@ class TangleCandidateAgent(BaseAgent):
             Path(plan_path).expanduser().resolve(),
             Path(receipt_path).expanduser().resolve(),
             expected_receipt_digest,
+            Path(knowledge_bundle_path).expanduser().absolute()
+            if knowledge_bundle_path
+            else None,
         )
         if model_name != self._contract.requested_model:
             raise PierCandidateError(
@@ -211,6 +216,7 @@ class TangleCandidateAgent(BaseAgent):
         self._task_snapshot = snapshot_root / "task"
         self._profile_snapshot = snapshot_root / "profile"
         self._candidate_snapshot: Path | None = None
+        self._knowledge_snapshot: Path | None = None
         try:
             immutable_snapshot(
                 Path(os.path.abspath(Path(task_dir).expanduser())),
@@ -236,6 +242,22 @@ class TangleCandidateAgent(BaseAgent):
                 )
             elif candidate_dir:
                 raise PierCandidateError("disabled code cannot receive candidate_dir")
+            if self._contract.knowledge is not None:
+                if not knowledge_dir:
+                    raise PierCandidateError("signed knowledge requires knowledge_dir")
+                knowledge = self._contract.knowledge
+                self._knowledge_snapshot = snapshot_root / "knowledge"
+                staged_files = tuple(
+                    replace(file, path=f"files/{file.path}") for file in knowledge.files
+                ) + ((knowledge.retrieval,) if knowledge.retrieval is not None else ())
+                immutable_snapshot(
+                    Path(os.path.abspath(Path(knowledge_dir).expanduser())),
+                    self._knowledge_snapshot,
+                    staged_files,
+                    "prepared knowledge directory",
+                )
+            elif knowledge_dir:
+                raise PierCandidateError("unexpected knowledge directory")
         except Exception:
             self._snapshots.cleanup()
             raise
@@ -571,6 +593,60 @@ done""", user="root")
                 byte_length=source.stat().st_size,
             )
 
+    async def _apply_knowledge(self, environment: BaseEnvironment) -> None:
+        knowledge = self._contract.knowledge
+        if knowledge is None:
+            return
+        if self._knowledge_snapshot is None:
+            raise PierCandidateError("knowledge snapshot is unavailable")
+        parent = str(PurePosixPath(knowledge.root).parent)
+        await self._ensure_real_directory(
+            environment, parent, anchor=self._contract.task_root
+        )
+        root = shlex.quote(knowledge.root)
+        await self._exec(
+            environment,
+            f"test ! -e {root} && test ! -L {root} && mkdir -- {root}",
+            user="root",
+        )
+        await environment.upload_dir(self._knowledge_snapshot / "files", knowledge.root)
+        await self._workspace_boundary.verify_container_workspace(
+            environment, knowledge.root, knowledge.files, allow_task_metadata=False
+        )
+        if knowledge.retrieval is not None and knowledge.retrieval_path is not None:
+            config = shlex.quote(knowledge.retrieval_path)
+            await self._exec(
+                environment, f"test ! -e {config} && test ! -L {config}", user="root"
+            )
+            await self._write_verified_file(
+                environment,
+                self._knowledge_snapshot / knowledge.retrieval.path,
+                knowledge.retrieval_path,
+                anchor=self._contract.task_root,
+                mode=knowledge.retrieval.mode,
+                digest=knowledge.retrieval.sha256,
+                byte_length=knowledge.retrieval.byte_length,
+            )
+
+    async def _remove_knowledge(self, environment: BaseEnvironment) -> None:
+        knowledge = self._contract.knowledge
+        if knowledge is None:
+            return
+        parent = shlex.quote(str(PurePosixPath(knowledge.root).parent))
+        targets = [knowledge.root]
+        if knowledge.retrieval_path is not None:
+            targets.append(knowledge.retrieval_path)
+        await self._exec(
+            environment,
+            f"""set -eu
+if test -e {parent} || test -L {parent}; then
+  test -d {parent} && test ! -L {parent}
+  test "$(realpath -e -- {parent})" = {parent}
+  rm -rf -- {shlex.join(targets)}
+fi""",
+            user="root",
+        )
+
     async def setup(self, environment: BaseEnvironment) -> None:
         try:
             observed_pier = _runtime_pier_version()
@@ -632,6 +708,7 @@ done""", user="root")
                 if self._contract.candidate_root is not None
                 else ()
             )
+            await self._apply_knowledge(environment)
             await self._process_boundary.prepare_identity(environment, workspace_roots)
             await self._apply_profile(environment)
 
@@ -747,6 +824,7 @@ done""", user="root")
             env=git_env,
             user="root",
         )
+        await self._remove_knowledge(environment)
         for original in self._original_profile_files:
             target = f"{root}/{original.path}"
             quoted = shlex.quote(target)

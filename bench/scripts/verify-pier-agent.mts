@@ -28,6 +28,18 @@ import type {
   Sha256Digest,
 } from '@tangle-network/agent-interface'
 import {
+  addSourceText,
+  applyKnowledgeWriteBlocks,
+  improveKnowledgeBase,
+  initKnowledgeBase,
+  type KnowledgeImprovementEvaluationInput,
+  knowledgeImprovementCandidateRef,
+} from '@tangle-network/agent-knowledge'
+import {
+  buildKnowledgeImprovementExperimentBundles,
+  captureKnowledgeImprovementCandidatePair,
+} from '@tangle-network/agent-runtime'
+import {
   createAgentCandidateWorkspacePort,
   disposePreparedAgentCandidateExecution,
   FileAgentCandidateExecutionClaimStore,
@@ -262,6 +274,57 @@ function outputArtifactStore(graderBytes: Uint8Array): {
   }
 }
 
+async function measuredKnowledge(bundle: AgentCandidateBundle) {
+  const root = path.join(scratch, 'curated-knowledge')
+  await initKnowledgeBase(root)
+  const source = await addSourceText(root, {
+    uri: 'inline://release-policy',
+    title: 'Release policy',
+    text: 'The status must be ready.',
+  })
+  const update = (directory: string, fact: string) =>
+    applyKnowledgeWriteBlocks(directory, `---FILE: knowledge/release-policy.md---
+---
+id: release-policy
+title: Release policy
+sources:
+  - ${source.id}
+---
+
+${fact}[^${source.id}#all]
+---END FILE---`)
+  await update(root, 'The status must be pending.')
+  const judge = async ({ candidateRoot }: KnowledgeImprovementEvaluationInput) => {
+    const page = readFileSync(path.join(candidateRoot, 'knowledge', 'release-policy.md'), 'utf8')
+    const passed = page.includes(source.id) && page.includes('The status must be ready.')
+    return {
+      score: Number(passed),
+      passed,
+      provenance: { evaluator: 'fixture-release-policy', version: '1', method: 'deterministic' as const },
+    }
+  }
+  const result = await improveKnowledgeBase({
+    root,
+    goal: 'Correct the release policy from its recorded source',
+    implementationRef: sha256(Buffer.from(judge.toString())),
+    maxCandidates: 1,
+    enabledPhases: ['knowledge-update', 'promotion'],
+    updateKnowledge: async ({ candidateRoot }) => {
+      await update(candidateRoot, 'The status must be ready.')
+      return { applied: true, summary: 'Use the recorded status' }
+    },
+    evaluateDevelopment: judge,
+    evaluate: judge,
+  })
+  return buildKnowledgeImprovementExperimentBundles(
+    bundle,
+    await captureKnowledgeImprovementCandidatePair({
+      root,
+      candidate: knowledgeImprovementCandidateRef(result),
+    }),
+  )
+}
+
 try {
   if (!prepareOnly) {
     const pierHead = output('git', ['rev-parse', 'HEAD'], pierRepo)
@@ -321,10 +384,15 @@ try {
   mkdirSync(candidateRoot)
   mkdirSync(profileRoot)
   const instruction = readFileSync(path.join(taskDir, 'instruction.md'), 'utf8')
-  const runner = `import pathlib, sys
+  const runner = `import json, os, pathlib, sys
 task = pathlib.Path.cwd()
 profile = task / 'AGENTS.md'
 assert profile.is_file() and profile.read_text().strip()
+knowledge = pathlib.Path(os.environ['TANGLE_CANDIDATE_KNOWLEDGE_ROOT'])
+policy = (knowledge / 'knowledge/release-policy.md').read_text()
+assert 'The status must be ready.' in policy
+retrieval = pathlib.Path(os.environ['TANGLE_CANDIDATE_KNOWLEDGE_RETRIEVAL_CONFIG'])
+assert json.loads(retrieval.read_text()) == {'topK': 2}
 assert sys.argv[-1] == ${JSON.stringify(instruction)}
 ${proofArm === 'success' ? "(task / 'src/status.txt').write_text('ready\\nowner=tangle\\n')" : ''}
 `
@@ -383,7 +451,14 @@ ${proofArm === 'success' ? "(task / 'src/status.txt').write_text('ready\\nowner=
     },
     memory: { mode: 'disabled' as const },
   }
-  const bundle: AgentCandidateBundle = sealAgentCandidateBundle(bundleWithoutDigest)
+  const knowledge = await measuredKnowledge(sealAgentCandidateBundle(bundleWithoutDigest))
+  const retrievalConfig = embedded(Buffer.from('{"topK":2}', 'utf8'))
+  if (!knowledge.baseline.knowledge || !knowledge.candidate.knowledge)
+    throw new Error('Pier proof needs both measured Knowledge snapshots')
+  const bundle = sealAgentCandidateBundle({
+    ...bundleWithoutDigest,
+    knowledge: { ...knowledge.candidate.knowledge, retrievalConfig },
+  })
   const container: ResolvedAgentCandidateContainer = {
     source: 'evaluator-task-container',
     image: fixtureImage,
@@ -655,6 +730,7 @@ ${proofArm === 'success' ? "(task / 'src/status.txt').write_text('ready\\nowner=
     baseline: sealAgentCandidateBundle({
       ...bundleWithoutDigest,
       profile: { ...bundleWithoutDigest.profile, name: 'pier-control-baseline' },
+      knowledge: { ...knowledge.baseline.knowledge, retrievalConfig },
     }),
     candidate: bundle,
     candidateLineage: { source: 'human' },
@@ -697,6 +773,12 @@ ${proofArm === 'success' ? "(task / 'src/status.txt').write_text('ready\\nowner=
   if (!acceptedRewards || !acceptedTrialPath) {
     throw new Error('atomic Pier executor returned without accepted verifier evidence')
   }
+  const patch = readFileSync(
+    path.join(jobsDir, path.dirname(acceptedTrialPath), 'artifacts', 'model.patch'),
+    'utf8',
+  )
+  if (patch.includes('.tangle/knowledge') || patch.includes('The status must be ready.'))
+    throw new Error('protected Knowledge leaked into the task patch')
   if (
     receipt.benchmarkResult.material.score !== expectedReward ||
     receipt.benchmarkResult.material.passed !== (expectedReward === 1)
