@@ -90,6 +90,12 @@ export type {
   ProposeAuthoredAgentProfileImprovementResult,
 } from './authored-profile-improvement'
 export { proposeAuthoredAgentProfileImprovement } from './authored-profile-improvement'
+export type {
+  AgentCandidateSearchProposer,
+  RunAgentCandidateSearchOptions,
+  RunAgentCandidateSearchResult,
+} from './candidate-search'
+export { runAgentCandidateSearch } from './candidate-search'
 export {
   type CreateExactCandidateSearchExecutorOptions,
   type CreateExactCandidateSearchExecutorWithStandaloneOptions,

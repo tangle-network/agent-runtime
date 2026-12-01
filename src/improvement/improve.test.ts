@@ -2,6 +2,9 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { makeProposalFinding } from '@tangle-network/agent-eval'
 import {
   gitWorktreeAdapter,
@@ -37,6 +40,9 @@ const testScenarios: TestScenario[] = [
   { id: 'test-f', kind: 'fixture' },
 ]
 const allScenarios = [...trainScenarios, ...selectionScenarios, ...testScenarios]
+const mcpServerSource = fileURLToPath(
+  new URL('../../tests/fixtures/stdio-mcp-server.cjs', import.meta.url),
+)
 
 const improvementJudge: JudgeConfig<TextArtifact, TestScenario> = {
   name: 'improvement',
@@ -134,15 +140,28 @@ describe('improve code execution', () => {
     ).rejects.toThrow(/improve\(\) code findings/)
   })
 
-  it('generates code candidates concurrently in isolated worktrees and retains only the winner', async () => {
+  it('dispatches competing MCP implementations from their exact worktrees and retains the winner', async () => {
     const repo = createRepo('improve-code-')
     try {
+      const server = readFileSync(mcpServerSource, 'utf8').replace(
+        'capabilities: {},',
+        'capabilities: { tools: {} },',
+      )
+      const serverFile = 'mcp-server.cjs'
+      const formatterFile = 'reply.cjs'
+      const formatter = "module.exports = (name) => 'improved ' + name\n"
+      const withFormatter = server.replace('`hello ${name}`', "require('./reply.cjs')(name)")
+      writeFileSync(join(repo.repoRoot, serverFile), server)
+      repo.git(['add', serverFile])
+      repo.git(['commit', '-qm', 'Add the greeting tool'])
+      const before = repo.git(['rev-parse', 'HEAD']).trim()
       let generatorCalls = 0
       let secondAuthorStarted = () => {}
       const bothAuthorsStarted = new Promise<void>((resolve) => {
         secondAuthorStarted = resolve
       })
       const worktrees = new Set<string>()
+      const observedReplies = new Set<string>()
       const result = await improve({
         surface: 'code',
         findings: [
@@ -151,14 +170,49 @@ describe('improve code execution', () => {
             proposal_origin: 'production',
             severity: 'medium',
             area: 'code',
-            claim: 'module.txt is stale',
+            claim: 'The greeting tool should return the required response prefix',
             confidence: 1,
             evidence_refs: [],
           }),
         ],
         scenarios: allScenarios,
         judge: improvementJudge,
-        agent: paidCodeText,
+        agent: async (surface, scenario, ctx) => {
+          if (typeof surface === 'string' || surface.kind !== 'code') {
+            throw new Error('expected a code surface')
+          }
+          const transport = new StdioClientTransport({
+            command: process.execPath,
+            args: [serverFile],
+            cwd: surface.worktreeRef,
+          })
+          const client = new Client({ name: 'code-candidate-probe', version: '1' })
+          let reply: string
+          try {
+            await client.connect(transport)
+            const response = await client.callTool({
+              name: 'hello',
+              arguments: { name: scenario.id },
+            })
+            const content = Array.isArray(response.content) ? response.content[0] : undefined
+            if (
+              response.isError === true ||
+              content?.type !== 'text' ||
+              typeof content.text !== 'string'
+            ) {
+              throw new Error('The candidate tool did not return a text response')
+            }
+            reply = content.text
+            const [prefix, name] = reply.split(' ')
+            if (!prefix) throw new Error('The candidate tool response is empty')
+            expect(name).toBe(scenario.id)
+            expect(['hello', 'improved', 'alternative']).toContain(prefix)
+            observedReplies.add(prefix)
+          } finally {
+            await transport.close()
+          }
+          return paidArtifact(reply, scenario, ctx)
+        },
         code: {
           repoRoot: repo.repoRoot,
           profile: codeAuthorProfile(),
@@ -169,14 +223,15 @@ describe('improve code execution', () => {
               worktrees.add(worktreePath)
               if (candidateIndex === 0) await bothAuthorsStarted
               else secondAuthorStarted()
-              expect(readFileSync(join(worktreePath, 'module.txt'), 'utf8')).toBe(
-                'baseline contents\n',
-              )
-              writeFileSync(
-                join(worktreePath, 'module.txt'),
-                candidateIndex === 0 ? 'improved contents\n' : 'alternative contents\n',
-              )
-              return { applied: true, summary: 'updated module' }
+              const file = join(worktreePath, serverFile)
+              expect(readFileSync(file, 'utf8')).toBe(server)
+              if (candidateIndex === 0) {
+                writeFileSync(join(worktreePath, formatterFile), formatter)
+                writeFileSync(file, withFormatter)
+              } else {
+                writeFileSync(file, server.replace('hello ${name}', 'alternative ${name}'))
+              }
+              return { applied: true, summary: 'updated the greeting implementation' }
             },
           },
         },
@@ -204,13 +259,21 @@ describe('improve code execution', () => {
       if (typeof result.candidate.value === 'string' || result.candidate.value.kind !== 'code') {
         throw new Error('expected code surface')
       }
-      expect(readFileSync(join(result.candidate.value.worktreeRef, 'module.txt'), 'utf8')).toBe(
-        'improved contents\n',
+      expect(observedReplies).toEqual(new Set(['hello', 'improved', 'alternative']))
+      expect(readFileSync(join(result.candidate.value.worktreeRef, serverFile), 'utf8')).toBe(
+        withFormatter,
       )
+      expect(readFileSync(join(result.candidate.value.worktreeRef, formatterFile), 'utf8')).toBe(
+        formatter,
+      )
+      expect(result.candidate.value.baseCommit).toBe(before)
+      expect(result.candidate.value.candidateCommit).not.toBe(before)
+      expect(readFileSync(join(repo.repoRoot, serverFile), 'utf8')).toBe(server)
       expect(worktreeCount(repo.git)).toBe(2)
       await result.dispose()
       await result.dispose()
       expect(worktreeCount(repo.git)).toBe(1)
+      expect(repo.git(['status', '--porcelain'])).toBe('')
     } finally {
       repo.cleanup()
     }

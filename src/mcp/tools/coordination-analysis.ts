@@ -450,11 +450,12 @@ async function recordFailedRoutedDelivery(
 // is Runtime-owned accounting on this manager's node: journaled as `metered`, never an owner turn.
 // The lens already ran, so an unknown dollar cost closes dollar admission rather than being
 // refused: a refusal would replace the findings it paid for with `analystRunFailed`.
-const analystRunContext = (
+export const analystRunContext = (
   opts: CoordinationToolsOptions,
   kind: string,
   sourceWorker: string,
 ): AnalystRunContext => ({
+  signal: opts.scope.signal,
   charge: (spend) =>
     meterRuntimeOwnedAccounting(
       opts.scope,

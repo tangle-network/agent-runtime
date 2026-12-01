@@ -71,6 +71,8 @@ export interface RouteOnSettleEdge {
   /** The source by profile name, or every member of a join. */
   readonly from: ReadonlyArray<string>
   readonly to: RouteTarget
+  /** A registry lens over the single from worker, run before the destination starts. */
+  readonly analyst?: string
   /** Absent on the default edge, which is the last edge leaving its source. */
   readonly when?: RouteWhen
   /** Nodes whose latest usable result rides the target's task, and the only nodes other than
@@ -137,8 +139,15 @@ export interface RouteSpawnMarker {
  *   spawns nothing more;
  * - `unrouted`: a flow node's usable settle matched no edge (`unrouted`), or a fired edge named a
  *   node that still has a running worker (`target-live`); converging branches use a join.
+ * - `analysis-attempt`: exact source trace admitted for a lens; its result is the correlated finding.
  */
 export type RouteFlowEvent =
+  | {
+      readonly kind: 'analysis-attempt'
+      readonly edge: string
+      readonly assignmentId: string
+      readonly traceRef: string
+    }
   | {
       readonly kind: 'traversal'
       readonly edge: string

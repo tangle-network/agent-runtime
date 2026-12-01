@@ -78,10 +78,16 @@ export function analystsFromRegistry(
   return {
     kinds: adapted,
     run: async (kindId, trace, context) => {
+      const callerSignal = opts?.runOpts?.signal
+      const ownerSignal = context?.signal
+      const signal =
+        callerSignal && ownerSignal
+          ? AbortSignal.any([callerSignal, ownerSignal])
+          : (callerSignal ?? ownerSignal)
       const result = await registry.run(
         `supervise-analyst-${kindId}-${randomUUID()}`,
         { traceStore: trace },
-        { ...opts?.runOpts, only: [kindId] },
+        { ...opts?.runOpts, only: [kindId], ...(signal === undefined ? {} : { signal }) },
       )
       const summary = result.per_analyst.find((entry) => entry.analyst_id === kindId)
       // A failed lens still spent what its calls cost, so the charge precedes the failure.

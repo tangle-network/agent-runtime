@@ -40,7 +40,7 @@ import {
 } from './workspace-archive'
 
 export interface CaptureAgentCandidateWorkspaceOptions {
-  /** Include Git HEAD so task preparation can prove its exact commit and tree. */
+  /** Include Git HEAD and the shallow boundary so the exact commit and tree can reopen. */
   includeRepository?: boolean
   /**
    * `working-tree` preserves tracked and unignored untracked regular files, deletions, exact modes,
@@ -212,6 +212,7 @@ async function captureRepository(
   const temporary = await mkdtemp(join(tmpdir(), 'agent-candidate-workspace-bundle-'))
   const bundlePath = join(temporary, `${randomUUID()}.bundle`)
   try {
+    const shallowCommits = await repositoryShallowCommits(root, headCommit, limits)
     await runCandidateGit(root, ['bundle', 'create', bundlePath, 'HEAD'])
     const bundle = Uint8Array.from(await readFile(bundlePath))
     if (bundle.byteLength > limits.maxRepositoryBundleBytes) {
@@ -245,6 +246,7 @@ async function captureRepository(
           sha256: sha256Bytes(bundle),
           byteLength: bundle.byteLength,
           bytes: bundle,
+          ...(shallowCommits.length ? { shallowCommits } : {}),
         },
         ...(working
           ? {
@@ -256,6 +258,33 @@ async function captureRepository(
   } finally {
     await rm(temporary, { recursive: true, force: true })
   }
+}
+
+/** Git leaves the shallow boundary out of the bundle, so archive the reachable stops. */
+async function repositoryShallowCommits(
+  root: string,
+  head: string,
+  limits: AgentCandidateWorkspaceArchiveLimits,
+): Promise<string[]> {
+  const shallowPath = (
+    await runCandidateGit(root, ['rev-parse', '--path-format=absolute', '--git-path', 'shallow'])
+  ).stdout
+    .toString('utf8')
+    .trim()
+  const stats = await lstat(shallowPath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return undefined
+    throw error
+  })
+  if (!stats) return []
+  if (!stats.isFile() || stats.size > limits.maxFileBytes) {
+    throw new Error('candidate repository shallow boundary is not a bounded regular file')
+  }
+  const shallow = new Set((await readFile(shallowPath, 'utf8')).trim().split('\n'))
+  const roots = (await runCandidateGit(root, ['rev-list', '--max-parents=0', head])).stdout
+    .toString('utf8')
+    .trim()
+    .split('\n')
+  return roots.filter((commit) => shallow.has(commit)).sort()
 }
 
 async function readRepositoryWorkingState(
@@ -525,6 +554,23 @@ async function materializeRepository(
     ])
     await git(['bundle', 'verify', bundlePath])
     await git(['bundle', 'unbundle', bundlePath])
+    const shallowCommits = repository.bundle.shallowCommits
+    if (shallowCommits) {
+      await writeFile(join(destination, '.git', 'shallow'), `${shallowCommits.join('\n')}\n`, {
+        flag: 'wx',
+        mode: 0o600,
+        signal,
+      })
+      const roots = new Set(
+        (await git(['rev-list', '--max-parents=0', repository.headCommit])).stdout
+          .toString('utf8')
+          .trim()
+          .split('\n'),
+      )
+      if (shallowCommits.some((commit) => !roots.has(commit))) {
+        throw new Error('candidate repository shallow boundary does not belong to captured history')
+      }
+    }
     const objectType = (await git(['cat-file', '-t', repository.headCommit])).stdout
       .toString('utf8')
       .trim()

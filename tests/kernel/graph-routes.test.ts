@@ -1047,13 +1047,13 @@ describe('flow graphs — refusals before compute', () => {
     )
   })
 
-  it('refuses an analyzes edge in a flow graph', () => {
+  it('refuses a graph node as a flow lens', () => {
     refuses(
       flow(['a', 'b'], entryA, [
         routes('a', 'b'),
         { kind: 'analyzes', analyst: 'b', over: ['a'], to: 'a', directive: brief },
       ]),
-      /has no root/,
+      /requires a registry lens distinct from graph nodes/,
     )
   })
 
