@@ -177,7 +177,11 @@ export async function runAgentTask<
     onStep: (step) => emit(options.onEvent, { type: 'control_step', task, step }),
   })
   await emit(options.onEvent, { type: 'control_end', task, control })
-  const status = statusFromControl(control)
+  // Control-runtime classifies an observe/act throw as runtime-error even when the throw
+  // was the caller's AbortSignal; promote caller cancel onto aborted/cancelled here.
+  const callerCancelled = Boolean(options.signal?.aborted) && control.stoppedBy !== 'budget'
+  const status: AgentTaskStatus = callerCancelled ? 'aborted' : statusFromControl(control)
+  const failureClass = callerCancelled ? 'cancelled' : control.failureClass
   await emit(options.onEvent, { type: 'task_end', task, status, reason: control.reason })
 
   return {
@@ -192,7 +196,7 @@ export async function runAgentTask<
     runRecords: applyRunRecordDefaults(
       options.adapter.projectRunRecords?.(control, task) ?? [],
       scenarioId,
-      control.failureClass,
+      failureClass,
     ),
   }
 }

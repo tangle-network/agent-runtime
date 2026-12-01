@@ -1,4 +1,4 @@
-/** Unreceipted work stays `usdKnown: false`. A subscription seat stays uncaptured. */
+/** Unreceipted work stays `usdKnown: false`. Native billing stays uncaptured. */
 
 import { priceTokens } from '../../pricing/router-prices'
 import type { UsageEvent } from './types'
@@ -11,13 +11,18 @@ interface UnreceiptedWork {
   cacheWriteTokens?: number
   /** Absent or unpriced model yields no dollars. */
   model: string | undefined
-  /** A subscription seat has no per-call bill. */
+  /** Subscription and free credential intent forbid a Router cost estimate. */
   credentialSource?: string
 }
 
 export function priceUnreceiptedWork(work: UnreceiptedWork): Extract<UsageEvent, { kind: 'cost' }> {
   const unknown = { kind: 'cost', usd: 0, usdKnown: false, provenance: 'uncaptured' } as const
-  if (work.credentialSource === 'subscription' || work.model === undefined) return unknown
+  if (
+    work.credentialSource === 'subscription' ||
+    work.credentialSource === 'free' ||
+    work.model === undefined
+  )
+    return unknown
   const usd = priceTokens({
     model: work.model,
     inputTokens: work.inputTokens,

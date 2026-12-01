@@ -94,7 +94,7 @@ async function runWheelVerification() {
       firstGepa.provenance?.optimizerModel === 'local-model',
       'GEPA optimizer model was not observed',
     )
-    assert(firstGepa.decision === 'ship', 'GEPA candidate was not promoted')
+    assertShipped(firstGepa, 'GEPA')
     const firstGepaLedger = assertSearchLedger(firstGepa, 'fresh GEPA')
     assert(firstGepaLedger.populationNodes > 0, 'fresh GEPA ledger holds no population node')
     assert(
@@ -211,7 +211,7 @@ async function runWheelVerification() {
       /GEPA run '[0-9a-f]{64}' is already active/.test(concurrentError.message),
       `concurrent GEPA run was not rejected by the upstream run lock: ${concurrentError.message}`,
     )
-    assert(completedGepa.decision === 'ship', 'completed concurrent GEPA run was not promoted')
+    assertShipped(completedGepa, 'Completed concurrent GEPA')
     assert(
       JSON.parse(String(completedGepa.candidate.value)).k === 2,
       'completed concurrent GEPA run produced the wrong candidate',
@@ -224,7 +224,7 @@ async function runWheelVerification() {
       skillOpt.provenance?.source.revision === expectedSkillOptRevision,
       'SkillOpt revision was not observed',
     )
-    assert(skillOpt.decision === 'ship', 'SkillOpt candidate was not promoted')
+    assertShipped(skillOpt, 'SkillOpt')
     const skillOptLedger = assertSearchLedger(skillOpt, 'SkillOpt')
     assert(
       skillOptLedger.edges.correlated === 0 && skillOptLedger.edges.unknown > 0,
@@ -324,14 +324,16 @@ async function runOmniVerification() {
         { id: 'test-5', kind: 'official', prompt: 'Set k to 2 for case 5.' },
         { id: 'test-6', kind: 'official', prompt: 'Set k to 2 for case 6.' },
       ],
-      agent: async (candidate) => ({ text: candidate.tools?.search === true ? candidate.prompt?.systemPrompt ?? '' : '{}' }),
+      agent: async (candidate, _scenario, context) => executeFreeFixtureAgent(context, () => ({
+        text: candidate.tools?.search === true ? candidate.prompt?.systemPrompt ?? '' : '{}',
+      })),
       judges: [kEqualsTwoJudge],
       runDir,
       costCeiling: 1,
       seed: 7,
       resamples: 40,
-      expectUsage: 'off',
-      optimizationRunOptions: { expectUsage: 'off' },
+      expectUsage: 'assert',
+      optimizationRunOptions: { expectUsage: 'assert' },
     })
 
     assert(result.method === 'gepa:omni:gepa', `unexpected Omni method: ${result.method}`)
@@ -347,7 +349,7 @@ async function runOmniVerification() {
       result.provenance?.bridge?.version === expectedBridgeVersion,
       'Omni agent-eval-rpc version was not observed',
     )
-    assert(result.decision === 'ship', 'Omni candidate was not promoted')
+    assertShipped(result, 'Omni')
     assert(profile.tools.search === false, 'Omni mutated the baseline profile')
     assert(
       JSON.parse(result.candidate.profile.prompt.systemPrompt).k === 2 && result.candidate.profile.tools.search === true,
@@ -423,14 +425,16 @@ function runGepa({
       { id: 'test-5', kind: 'official', prompt: 'Set k to 2 for case 5.' },
       { id: 'test-6', kind: 'official', prompt: 'Set k to 2 for case 6.' },
     ],
-    agent: async (candidate) => ({ text: candidate.prompt?.systemPrompt ?? '' }),
+    agent: async (candidate, _scenario, context) => executeFreeFixtureAgent(context, () => ({
+      text: candidate.prompt?.systemPrompt ?? '',
+    })),
     judges: [kEqualsTwoJudge],
     runDir,
     costCeiling: 1,
     seed: 7,
     resamples: 40,
-    expectUsage: 'off',
-    optimizationRunOptions: { expectUsage: 'off' },
+    expectUsage: 'assert',
+    optimizationRunOptions: { expectUsage: 'assert' },
     ...overrides,
   })
 }
@@ -458,10 +462,10 @@ async function verifyExternalStringArtifact(runDir, model) {
       modelUrl: model.baseUrl,
       overrides: {
         method,
-        agent: async () => {
+        agent: async (_candidate, _scenario, context) => executeFreeFixtureAgent(context, () => {
           dispatched += 1
           return marker
-        },
+        }),
       },
     }),
     /protected string artifacts are unsupported/,
@@ -538,20 +542,33 @@ function runSkillOpt(runDir, modelUrl) {
       { id: 'test-5', kind: 'official', prompt: 'Return READY for case 5.' },
       { id: 'test-6', kind: 'official', prompt: 'Return READY for case 6.' },
     ],
-    agent: async (candidate) => {
+    agent: async (candidate, _scenario, context) => executeFreeFixtureAgent(context, () => {
       const skill = candidate.resources?.skills?.find(
         (entry) => entry.kind === 'inline' && entry.name === 'answering',
       )
       return { text: skill?.kind === 'inline' ? skill.content : '' }
-    },
+    }),
     judges: [requiredRuleJudge],
     runDir,
     costCeiling: 1,
     seed: 7,
     resamples: 40,
-    expectUsage: 'off',
-    optimizationRunOptions: { expectUsage: 'off' },
+    expectUsage: 'assert',
+    optimizationRunOptions: { expectUsage: 'assert' },
   })
+}
+
+async function executeFreeFixtureAgent(context, execute) {
+  const model = 'local-deterministic-fixture'
+  const attempt = await context.cost.runPaidCall({
+    actor: 'optimizer-verification-fixture',
+    model,
+    maximumCharge: { externallyEnforcedMaximumUsd: 0 },
+    execute: async () => execute(),
+    receipt: () => ({ model, inputTokens: 0, outputTokens: 0, actualCostUsd: 0 }),
+  })
+  if (!attempt.succeeded) throw attempt.error
+  return attempt.value
 }
 
 const kEqualsTwoJudge = {
@@ -707,6 +724,23 @@ function localModelCostUsd(requestCount) {
 function approximatelyEqual(left, right) {
   const tolerance = Number.EPSILON * Math.max(1, Math.abs(left), Math.abs(right)) * 8
   return Math.abs(left - right) <= tolerance
+}
+
+function assertShipped(result, optimizer) {
+  const { decision } = result.raw.best
+  const evidence = {
+    accountingComplete: result.cost.accountingComplete,
+    accountingReasons: result.raw.totalCost.incompleteReasons.slice(0, 5),
+    lift: result.lift,
+    interval: result.liftInterval,
+    pairs: decision.n,
+    minimumPairs: decision.minimumPairs,
+    sufficient: decision.sufficient,
+    indeterminateCause: decision.indeterminateCause,
+    clearsThreshold: decision.clearsThreshold,
+    exactTestVetoes: decision.exactTestVetoes,
+  }
+  assert(result.decision === 'ship', `${optimizer} candidate was not promoted: ${JSON.stringify(evidence)}`)
 }
 
 function assert(condition, message) {

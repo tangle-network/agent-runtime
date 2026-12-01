@@ -20,14 +20,8 @@ import type {
 import { assertNoCallerArtifactDescriptor, withMethodRuntimeControls } from './method-controls'
 
 const defaultMaxFindingsChars = 50_000
-const pythonClientDocs = 'https://github.com/tangle-network/agent-eval/tree/main/clients/python'
-const bridgeInstall = '`python -m pip install "agent-eval-rpc==0.145.0"`'
-const gepaWheelInstall = '`python -m pip install "gepa[full]==0.1.4"`'
-const gepaSourceInstall =
-  '`python -m pip install "gepa[full] @ git+https://github.com/gepa-ai/gepa.git@f919db0a622e2e9f9204779b81fe00cc1b2d808f"`'
-const skillOptInstall =
-  `${bridgeInstall}, then ` +
-  '`python -m pip install "skillopt @ git+https://github.com/microsoft/SkillOpt.git@61735e3922efc2b90c6d6cab561e62e98452ca90"`'
+const pythonClientDocs =
+  'https://github.com/tangle-network/agent-eval/tree/main/clients/python#official-optimizer-bridges'
 
 /** Runtime context appended to an official optimizer's own configuration. */
 export interface OfficialOptimizerContextOptions {
@@ -78,19 +72,12 @@ class OfficialOptimizerUnavailableError extends ConfigError {
 
   constructor(optimizer: 'gepa' | 'skillopt', cause: unknown) {
     const detail = cause instanceof Error ? cause.message : String(cause)
-    const install =
-      optimizer === 'gepa'
-        ? [
-            `Install the Python bridge: ${bridgeInstall}.`,
-            `The direct GEPA engine uses the published wheel: ${gepaWheelInstall}.`,
-            `Composed recipes and source-only engines use the tested source revision: ${gepaSourceInstall}.`,
-          ].join(' ')
-        : `Install Microsoft SkillOpt: ${skillOptInstall}.`
+    const name = optimizer === 'gepa' ? 'GEPA' : 'SkillOpt'
     super(
       [
-        `Official ${optimizer === 'gepa' ? 'GEPA' : 'SkillOpt'} could not start.`,
+        `Official ${name} could not start.`,
         'Runtime did not use a local fallback.',
-        install,
+        `Install the Agent Eval bridge and its ${name} dependency in the selected Python environment.`,
         `Setup: ${pythonClientDocs}.`,
         `Cause: ${detail}`,
       ].join(' '),
