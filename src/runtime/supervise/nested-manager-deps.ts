@@ -7,7 +7,11 @@ import type { createFlowRun, flowOfSubtask } from './graph-flow'
 import type { GraphOverlay } from './graph-overlay'
 import type { AdmittedSpawn, ParentSeat, WorkerTreeEnv } from './spawn-admission'
 import { supervisorTurnOptions } from './supervise-agent-options'
-import { defaultPerWorker } from './supervise-budget'
+import {
+  assertPerWorkerAdmittable,
+  assertPerWorkerWithinPool,
+  defaultPerWorker,
+} from './supervise-budget'
 import { isExternalSupervisor } from './supervise-profile-admission'
 import type { DriveHarness, SupervisorAgentDeps } from './supervisor-agent-contracts'
 
@@ -29,6 +33,7 @@ export interface ManagedChild {
   readonly driveHarness: DriveHarness | undefined
   readonly subtreeGraph: GraphOverlay | undefined
   readonly ownFlow: OwnFlow | undefined
+  readonly perWorker?: SupervisorAgentDeps['perWorker']
   readonly managerDeliverable: AdmittedSpawn['childDeliverable']
   /** Raised by the nested manager; read by the driver child when the node settles. */
   acceptedSubmission: boolean
@@ -39,7 +44,12 @@ export interface ManagedChild {
 export function buildNestedManagerDeps(child: ManagedChild): SupervisorAgentDeps {
   const { env, seat, admitted, spawnContext } = child
   const { options, ownerShare, authorizeDownFor, peerAuditFor } = env.setup
-  const nestedPerWorker = defaultPerWorker(spawnContext.budget, ownerShare, options.workerSlots)
+  const nestedPerWorker =
+    child.perWorker ?? defaultPerWorker(spawnContext.budget, ownerShare, options.workerSlots)
+  if (child.perWorker !== undefined) {
+    assertPerWorkerWithinPool(nestedPerWorker, spawnContext.budget)
+    assertPerWorkerAdmittable(nestedPerWorker, spawnContext.budget, ownerShare)
+  }
   const runMessageAuthority = authorizeDownFor(admitted.authorized, seat.depth + 1)
   // A graph observes what the run's authority changes: a narrowed steer ledgers `stripped`.
   const authorizeNestedMessage =

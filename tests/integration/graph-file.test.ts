@@ -399,6 +399,43 @@ it('loads one canonical file, persists its data check, and runs and resumes real
   }
 })
 
+it('preserves authored worker reservations through graph storage and real process admission', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'graph-file-worker-budget-'))
+  const file = fileURLToPath(new URL('./fixtures/canonical.graph.yaml', import.meta.url))
+  try {
+    const source = await readFile(file, 'utf8')
+    const perWorker = { maxIterations: 2, maxTokens: 8000 }
+    const loaded = await loadGraphFile(file, {
+      source: source + `\nperWorker: ${JSON.stringify(perWorker)}\n`,
+    })
+    const original = await loadGraphFile(file)
+    expect(loaded.graph.digest).not.toBe(original.graph.digest)
+    const registry = { root: join(directory, 'registry') }
+    await recordStoredGraphRun(registry, loaded.graph)
+    const stored = validateStoredGraph(await loadGraph(registry, loaded.graph.digest))
+    expect(stored.perWorker).toEqual(perWorker)
+    const graph = graphFromStored(stored, { trigger: { event: 'opened' } })
+    const runId = 'authored-reservation'
+    const runDir = join(directory, 'run')
+    const result = await runGraph(graph, {
+      runId,
+      runDir,
+      makeLeafAgent: processStages(directory, "process.stdout.write('delivered:shipped')"),
+    })
+    expect(result.result.kind).toBe('winner')
+    const events = await new FileSpawnJournal(join(runDir, 'spawn-journal.jsonl')).loadTree(runId)
+    const childReservations = events?.flatMap((event) =>
+      event.kind === 'spawned' && event.parent ? [event.budget.maxTokens] : [],
+    )
+    expect(childReservations).toEqual([8000, 8000])
+    await expect(
+      loadGraphFile(file, { source: source + '\nperWorker: { maxTokens: 10001 }\n' }),
+    ).rejects.toThrow('exceeds budget.maxTokens')
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
 it('records designer process costs on failure and omits unreported accounting from replay selection', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'designer-process-accounting-'))
   const fixture = fileURLToPath(new URL('./fixtures/canonical.graph.yaml', import.meta.url))

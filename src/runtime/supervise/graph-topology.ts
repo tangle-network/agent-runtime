@@ -13,6 +13,7 @@ import { ValidationError } from '../../errors'
 import type { AnalystRegistry } from '../../mcp/tools/coordination-analysts'
 import { errMessage } from './error-message'
 import type { GraphEdge, GraphNode, GraphTopology } from './graph'
+import { graphFileSchema } from './graph-file-schema'
 import { flowRootName, flowRootProfile, type ValidatedFlow, validateFlowGraph } from './graph-flow'
 import { type PromptHandle, type PromptRegistry, promptHandle } from './prompt-registry'
 import { coordinationProfileToolPrefix, runtimeGraphMetadataKey } from './provider-visible-profile'
@@ -544,7 +545,7 @@ export function parseGraphSubtaskTopology(raw: unknown): GraphSubtaskTopology {
     throw new ValidationError('run_graph: graph must be an object { nodes, edges, entry? }')
   }
   for (const key of Object.keys(raw)) {
-    if (key === 'nodes' || key === 'edges' || key === 'entry') continue
+    if (key === 'nodes' || key === 'edges' || key === 'entry' || key === 'perWorker') continue
     if (key === 'gates') {
       throw new ValidationError(
         "run_graph: graph.gates — a gate asks the top-level run's decideGate, and a maps " +
@@ -557,7 +558,7 @@ export function parseGraphSubtaskTopology(raw: unknown): GraphSubtaskTopology {
       )
     }
     throw new ValidationError(
-      `run_graph: graph.${key} is not part of a graph; use nodes, edges and entry`,
+      `run_graph: graph.${key} is not part of a graph; use nodes, edges, entry and perWorker`,
     )
   }
   if (!Array.isArray(raw.nodes) || !Array.isArray(raw.edges)) {
@@ -589,7 +590,9 @@ export function parseGraphSubtaskTopology(raw: unknown): GraphSubtaskTopology {
       `run_graph: ${where}.kind must be 'delegates', 'analyzes', 'maps' or 'routes'`,
     )
   })
-  if (raw.entry === undefined) return { nodes, edges }
+  const perWorker = graphFileSchema.shape.perWorker.parse(raw.perWorker)
+  const topology = { nodes, edges, ...(perWorker === undefined ? {} : { perWorker }) }
+  if (raw.entry === undefined) return topology
   if (!Array.isArray(raw.entry)) {
     throw new ValidationError('run_graph: graph.entry must be an array of { node, task }')
   }
@@ -599,7 +602,7 @@ export function parseGraphSubtaskTopology(raw: unknown): GraphSubtaskTopology {
     }
     return { node: item.node, task: item.task }
   })
-  return { nodes, edges, entry }
+  return { ...topology, entry }
 }
 
 /** Validate a subtask topology: a flow graph (with `entry`) under Runtime's flow root, otherwise a

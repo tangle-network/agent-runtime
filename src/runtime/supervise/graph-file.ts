@@ -393,6 +393,7 @@ export async function loadGraphFile(
     nodes,
     edges: bound.edges as unknown as AgentGraph['edges'],
     budget: bound.budget,
+    ...(bound.perWorker === undefined ? {} : { perWorker: bound.perWorker }),
     deliverable,
     ...(bound.entry
       ? {
@@ -452,7 +453,7 @@ export async function loadGraphFile(
         : [{ ...slot, path: ['deliverable', 'describe'] }]
     if (top === 'entry' && slot.path.length === 2)
       return [{ ...slot, path: ['entry', index!, 'node'] }]
-    return ['edges', 'budget', 'gates', 'entry', 'deliverable', 'continuation'].includes(
+    return ['edges', 'budget', 'perWorker', 'gates', 'entry', 'deliverable', 'continuation'].includes(
       String(top),
     )
       ? [slot]
