@@ -88,14 +88,22 @@ export function deriveChangedSurfaces(
     assertKnowledgeCandidatePair(baselineBundle, candidateBundle)
   }
   assertCodeCandidatePair(baselineBundle, candidateBundle)
+  const changed = changedAgentCandidateSurfaces(baselineBundle, candidateBundle)
+  if (changed.length === 0) throw new Error('candidate experiment does not change an agent surface')
+  return changed as [AgentImprovementSurface, ...AgentImprovementSurface[]]
+}
+
+/** Inspect editable values before a candidate has a paired assessment receipt. */
+export function changedAgentCandidateSurfaces(
+  baselineBundle: AgentCandidateBundle,
+  candidateBundle: AgentCandidateBundle,
+): AgentImprovementSurface[] {
   const baseline = improvementSurfaceValues(baselineBundle)
   const candidate = improvementSurfaceValues(candidateBundle)
-  const changed = changedSurfaceOrder.filter(
+  return changedSurfaceOrder.filter(
     (surface) =>
       canonicalCandidateDigest(baseline[surface]) !== canonicalCandidateDigest(candidate[surface]),
   )
-  if (changed.length === 0) throw new Error('candidate experiment does not change an agent surface')
-  return changed as [AgentImprovementSurface, ...AgentImprovementSurface[]]
 }
 
 export function assertAgentImprovementActivationTargets(
