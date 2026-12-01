@@ -22729,6 +22729,22 @@ Authoritative task start; first trace activity alone does not establish it.
 
 ***
 
+### GraphProfileMap
+
+One authored maps edge on the path to an inline child graph.
+
+#### Properties
+
+##### from
+
+> `readonly` **from**: `string`
+
+##### join
+
+> `readonly` **join**: `string`
+
+***
+
 ### GraphNode
 
 A graph node: an id and a canonical `AgentProfile`. The profile is the ONLY way a node is
@@ -45482,7 +45498,7 @@ prompt of its own, and when the masked graph changed or the strings do not read 
 
 ### readGraphProfile()
 
-> **readGraphProfile**(`graphText`, `nodeId`): `AgentProfile`
+> **readGraphProfile**(`graphText`, `nodeId`, `maps?`): `AgentProfile`
 
 Read the exact executable profile owned by one inline graph node. Refuses shared YAML,
 host overlays, dynamic bindings, incomplete identities and private literals; never resolves them.
@@ -45497,6 +45513,10 @@ host overlays, dynamic bindings, incomplete identities and private literals; nev
 
 `string`
 
+##### maps?
+
+readonly [`GraphProfileMap`](#graphprofilemap)[] = `[]`
+
 #### Returns
 
 `AgentProfile`
@@ -45505,7 +45525,7 @@ host overlays, dynamic bindings, incomplete identities and private literals; nev
 
 ### setGraphProfile()
 
-> **setGraphProfile**(`graphText`, `nodeId`, `profile`): `string`
+> **setGraphProfile**(`graphText`, `nodeId`, `profile`, `maps?`): `string`
 
 Materialize a measured profile in its owning node. Other source bytes and graph semantics
 remain unchanged. Load without seat/need overrides to execute this exact candidate.
@@ -45523,6 +45543,10 @@ remain unchanged. Load without seat/need overrides to execute this exact candida
 ##### profile
 
 \{ \}
+
+##### maps?
+
+readonly [`GraphProfileMap`](#graphprofilemap)[] = `[]`
 
 #### Returns
 

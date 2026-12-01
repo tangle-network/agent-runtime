@@ -19,6 +19,7 @@ import { canonicalJson, InMemoryTraceStore } from '@tangle-network/agent-eval'
 import {
   sealCandidateBenchmarkSuite,
   sealCandidateBenchmarkTask,
+  sealCandidateExperiment,
 } from '@tangle-network/agent-eval/contract'
 import type {
   AgentCandidateArtifactRef,
@@ -26,6 +27,18 @@ import type {
   AgentCandidateWorkspaceSnapshotEvidence,
   Sha256Digest,
 } from '@tangle-network/agent-interface'
+import {
+  addSourceText,
+  applyKnowledgeWriteBlocks,
+  improveKnowledgeBase,
+  initKnowledgeBase,
+  type KnowledgeImprovementEvaluationInput,
+  knowledgeImprovementCandidateRef,
+} from '@tangle-network/agent-knowledge'
+import {
+  buildKnowledgeImprovementExperimentBundles,
+  captureKnowledgeImprovementCandidatePair,
+} from '@tangle-network/agent-runtime'
 import {
   createAgentCandidateWorkspacePort,
   disposePreparedAgentCandidateExecution,
@@ -38,8 +51,9 @@ import {
   sealAgentCandidateBundle,
   verifyAgentCandidateBundle,
 } from '@tangle-network/agent-runtime/candidate-execution'
+import { executeAgentCandidateExperimentCell } from '@tangle-network/agent-runtime/intelligence'
 
-import { executePreparedPierCandidate } from '../src/pier-agent'
+import { createPierCandidateExecutionOptions } from '../src/pier-agent'
 import { createPierResultGrader } from '../src/pier-result-grader'
 import { FilePierCandidateTrialController } from '../src/pier-trial-controller'
 
@@ -260,6 +274,57 @@ function outputArtifactStore(graderBytes: Uint8Array): {
   }
 }
 
+async function measuredKnowledge(bundle: AgentCandidateBundle) {
+  const root = path.join(scratch, 'curated-knowledge')
+  await initKnowledgeBase(root)
+  const source = await addSourceText(root, {
+    uri: 'inline://release-policy',
+    title: 'Release policy',
+    text: 'The status must be ready.',
+  })
+  const update = (directory: string, fact: string) =>
+    applyKnowledgeWriteBlocks(directory, `---FILE: knowledge/release-policy.md---
+---
+id: release-policy
+title: Release policy
+sources:
+  - ${source.id}
+---
+
+${fact}[^${source.id}#all]
+---END FILE---`)
+  await update(root, 'The status must be pending.')
+  const judge = async ({ candidateRoot }: KnowledgeImprovementEvaluationInput) => {
+    const page = readFileSync(path.join(candidateRoot, 'knowledge', 'release-policy.md'), 'utf8')
+    const passed = page.includes(source.id) && page.includes('The status must be ready.')
+    return {
+      score: Number(passed),
+      passed,
+      provenance: { evaluator: 'fixture-release-policy', version: '1', method: 'deterministic' as const },
+    }
+  }
+  const result = await improveKnowledgeBase({
+    root,
+    goal: 'Correct the release policy from its recorded source',
+    implementationRef: sha256(Buffer.from(judge.toString())),
+    maxCandidates: 1,
+    enabledPhases: ['knowledge-update', 'promotion'],
+    updateKnowledge: async ({ candidateRoot }) => {
+      await update(candidateRoot, 'The status must be ready.')
+      return { applied: true, summary: 'Use the recorded status' }
+    },
+    evaluateDevelopment: judge,
+    evaluate: judge,
+  })
+  return buildKnowledgeImprovementExperimentBundles(
+    bundle,
+    await captureKnowledgeImprovementCandidatePair({
+      root,
+      candidate: knowledgeImprovementCandidateRef(result),
+    }),
+  )
+}
+
 try {
   if (!prepareOnly) {
     const pierHead = output('git', ['rev-parse', 'HEAD'], pierRepo)
@@ -319,10 +384,15 @@ try {
   mkdirSync(candidateRoot)
   mkdirSync(profileRoot)
   const instruction = readFileSync(path.join(taskDir, 'instruction.md'), 'utf8')
-  const runner = `import pathlib, sys
+  const runner = `import json, os, pathlib, sys
 task = pathlib.Path.cwd()
 profile = task / 'AGENTS.md'
 assert profile.is_file() and profile.read_text().strip()
+knowledge = pathlib.Path(os.environ['TANGLE_CANDIDATE_KNOWLEDGE_ROOT'])
+policy = (knowledge / 'knowledge/release-policy.md').read_text()
+assert 'The status must be ready.' in policy
+retrieval = pathlib.Path(os.environ['TANGLE_CANDIDATE_KNOWLEDGE_RETRIEVAL_CONFIG'])
+assert json.loads(retrieval.read_text()) == {'topK': 2}
 assert sys.argv[-1] == ${JSON.stringify(instruction)}
 ${proofArm === 'success' ? "(task / 'src/status.txt').write_text('ready\\nowner=tangle\\n')" : ''}
 `
@@ -381,7 +451,14 @@ ${proofArm === 'success' ? "(task / 'src/status.txt').write_text('ready\\nowner=
     },
     memory: { mode: 'disabled' as const },
   }
-  const bundle: AgentCandidateBundle = sealAgentCandidateBundle(bundleWithoutDigest)
+  const knowledge = await measuredKnowledge(sealAgentCandidateBundle(bundleWithoutDigest))
+  const retrievalConfig = embedded(Buffer.from('{"topK":2}', 'utf8'))
+  if (!knowledge.baseline.knowledge || !knowledge.candidate.knowledge)
+    throw new Error('Pier proof needs both measured Knowledge snapshots')
+  const bundle = sealAgentCandidateBundle({
+    ...bundleWithoutDigest,
+    knowledge: { ...knowledge.candidate.knowledge, retrievalConfig },
+  })
   const container: ResolvedAgentCandidateContainer = {
     source: 'evaluator-task-container',
     image: fixtureImage,
@@ -529,9 +606,9 @@ ${proofArm === 'success' ? "(task / 'src/status.txt').write_text('ready\\nowner=
     },
   }
 
-  const verified = await verifyAgentCandidateBundle(bundle, ports)
-  const prepared = await prepareAgentCandidateExecution(verified, task, ports)
   if (prepareOnly) {
+    const verified = await verifyAgentCandidateBundle(bundle, ports)
+    const prepared = await prepareAgentCandidateExecution(verified, task, ports)
     const disposal = await disposePreparedAgentCandidateExecution(prepared)
     if (disposal.disposed !== true) throw new Error('prepared candidate was not disposed')
     process.stdout.write(
@@ -647,32 +724,71 @@ ${proofArm === 'success' ? "(task / 'src/status.txt').write_text('ready\\nowner=
       }
     },
   })
-  const finalized = await executePreparedPierCandidate({
-    prepared,
-    directory: path.join(scratch, 'sealed'),
-    pierVersion: pinnedPierVersion,
-    traceStore,
-    claimStore,
-    outputArtifacts,
-    grader,
-    controller,
+  const experiment = sealCandidateExperiment({
+    kind: 'agent-candidate-experiment',
+    digestAlgorithm: 'rfc8785-sha256',
+    baseline: sealAgentCandidateBundle({
+      ...bundleWithoutDigest,
+      profile: { ...bundleWithoutDigest.profile, name: 'pier-control-baseline' },
+      knowledge: { ...knowledge.baseline.knowledge, retrievalConfig },
+    }),
+    candidate: bundle,
+    candidateLineage: { source: 'human' },
+    benchmark,
+    policy: {
+      confidenceLevel: 0.95,
+      resamples: 500,
+      bootstrapSeed: 42,
+      deltaThreshold: 0,
+      minProductiveRuns: 3,
+      budgetUsd: 0,
+      criticalDimensions: [],
+      regressionTolerance: 0,
+    },
   })
-  if (!finalized.succeeded) {
-    throw new Error(`runtime rejected the protected Pier capture: ${finalized.reason}`)
-  }
+  const evidence = await executeAgentCandidateExperimentCell({
+    experiment,
+    arm: 'candidate',
+    bundle,
+    task: benchmarkTask,
+    benchmarkCell: { suiteDigest: benchmark.suite.digest, taskIndex: 0, repetition: 0 },
+    seed: 42,
+    executionId,
+    executionRoots: task.executionRoots,
+    stagingRoots: task.stagingRoots,
+    ports,
+    execution: (prepared) =>
+      createPierCandidateExecutionOptions({
+        prepared,
+        directory: path.join(scratch, 'sealed'),
+        pierVersion: pinnedPierVersion,
+        traceStore,
+        claimStore,
+        outputArtifacts,
+        grader,
+        controller,
+      }),
+  })
+  const { materializationReceipt, receipt } = evidence
   if (!acceptedRewards || !acceptedTrialPath) {
     throw new Error('atomic Pier executor returned without accepted verifier evidence')
   }
+  const patch = readFileSync(
+    path.join(jobsDir, path.dirname(acceptedTrialPath), 'artifacts', 'model.patch'),
+    'utf8',
+  )
+  if (patch.includes('.tangle/knowledge') || patch.includes('The status must be ready.'))
+    throw new Error('protected Knowledge leaked into the task patch')
   if (
-    finalized.receipt.value.benchmarkResult.material.score !== expectedReward ||
-    finalized.receipt.value.benchmarkResult.material.passed !== (expectedReward === 1)
+    receipt.benchmarkResult.material.score !== expectedReward ||
+    receipt.benchmarkResult.material.passed !== (expectedReward === 1)
   ) {
     throw new Error(
-      `runtime receipt rejected the official Pier result: ${JSON.stringify(finalized.receipt.value.benchmarkResult.material)}`,
+      `runtime receipt rejected the official Pier result: ${JSON.stringify(receipt.benchmarkResult.material)}`,
     )
   }
   assertTreeOmits(scratch, 'zero-model-proof')
-  const usage = finalized.receipt.value.modelSettlement.material.usage
+  const usage = receipt.modelSettlement.material.usage
   if (
     usage.modelCalls !== 0 ||
     usage.inputTokens !== 0 ||
@@ -680,7 +796,7 @@ ${proofArm === 'success' ? "(task / 'src/status.txt').write_text('ready\\nowner=
     usage.cachedInputTokens !== 0 ||
     usage.reasoningTokens !== 0 ||
     usage.costUsdNanos !== 0 ||
-    finalized.receipt.value.trace.modelCallCount !== 0
+    receipt.trace.modelCallCount !== 0
   ) {
     throw new Error(`runtime minted nonzero usage for a zero-model run: ${JSON.stringify(usage)}`)
   }
@@ -703,9 +819,10 @@ ${proofArm === 'success' ? "(task / 'src/status.txt').write_text('ready\\nowner=
           manifestDigest: identity.manifestDigest,
           platform,
         },
-        executionPlanDigest: prepared.executionPlan.value.digest,
-        materializationReceiptDigest: prepared.materializationReceipt.digest,
-        runReceiptDigest: finalized.receipt.digest,
+        experimentDigest: experiment.digest,
+        executionPlanDigest: materializationReceipt.executionPlan.digest,
+        materializationReceiptDigest: materializationReceipt.digest,
+        runReceiptDigest: receipt.digest,
         trial: acceptedTrialPath,
       },
       null,

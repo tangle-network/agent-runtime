@@ -13,6 +13,7 @@ import type {
   AgentCandidateOutputArtifactPort,
   AgentCandidateProtectedRunCapture,
   AgentCandidateRunFinalization,
+  ExecutePreparedAgentCandidateOptions,
   PreparedAgentCandidateExecution,
 } from '@tangle-network/agent-runtime/candidate-execution'
 
@@ -299,6 +300,52 @@ function protectedEnvironment(
   return Object.freeze(Object.fromEntries(protectedEntries))
 }
 
+async function stageKnowledge(
+  directory: string,
+  prepared: PreparedAgentCandidateExecution,
+  request: AgentCandidateExecutorRequest,
+): Promise<string[]> {
+  const knowledge = request.knowledge
+  const declared = prepared.bundle.knowledge
+  if (!knowledge && !declared) return []
+  if (!knowledge || !declared || knowledge.snapshot.digest !== declared.snapshot.digest)
+    throw new Error('Pier knowledge input differs from the prepared bundle')
+
+  const { digest: bundleDigest, ...material } = prepared.bundle
+  const bundleBytes = Buffer.from(canonicalJson(material), 'utf8')
+  if (sha256(bundleBytes) !== bundleDigest)
+    throw new Error('Pier bundle bytes do not match their sealed digest')
+  const bundlePath = join(directory, 'knowledge-bundle.json')
+  const knowledgeDir = join(directory, 'knowledge')
+  const files = knowledge.files.map((file) => ({ ...file, path: `files/${file.path}` }))
+  const expected = declared.snapshot.material.files.map((file) => ({
+    ...file,
+    path: `files/${file.path}`,
+  }))
+  if (declared.retrievalConfig && knowledge.retrievalConfig) {
+    files.push({ path: 'retrieval.json', mode: 0o644, bytes: knowledge.retrievalConfig })
+    expected.push({
+      path: 'retrieval.json',
+      mode: 0o644,
+      sha256: declared.retrievalConfig.sha256,
+      byteLength: declared.retrievalConfig.byteLength,
+    })
+  } else if (declared.retrievalConfig || knowledge.retrievalConfig) {
+    throw new Error('Pier retrieval configuration differs from the prepared bundle')
+  }
+  await materializeExecutorFiles(knowledgeDir, files, expected, 'knowledge executor input')
+  // The evaluator-side adapter reads this to verify the snapshot and optional retrieval
+  // configuration against the already signed bundle digest. It never enters the container.
+  await writeFile(bundlePath, bundleBytes, { mode: 0o600, flag: 'wx' })
+  await mkdir(join(knowledgeDir, 'files'), { mode: 0o700, recursive: true })
+  return [
+    '--agent-kwarg',
+    `knowledge_bundle_path=${bundlePath}`,
+    '--agent-kwarg',
+    `knowledge_dir=${knowledgeDir}`,
+  ]
+}
+
 /**
  * Persist the runtime's exact canonical bytes and return only Pier transport
  * arguments. No benchmark-specific plan or candidate-authored telemetry exists.
@@ -402,6 +449,7 @@ export async function stagePreparedPierCandidateExecution(
   if (candidateDirectory !== undefined) {
     agentArgs.push('--agent-kwarg', `candidate_dir=${candidateDirectory}`)
   }
+  agentArgs.push(...(await stageKnowledge(directory, prepared, request)))
 
   return {
     executionId: request.executionId,
@@ -547,10 +595,10 @@ export async function awaitAbortableTrial<T>(
   })
 }
 
-/** Execute and finalize through the runtime's only gradable candidate path. */
-export async function executePreparedPierCandidate(
+/** Bind Pier and its separate verifier to Runtime's prepared experiment cell. */
+export function createPierCandidateExecutionOptions(
   options: ExecutePreparedPierCandidateOptions,
-): Promise<AgentCandidateRunFinalization> {
+): ExecutePreparedAgentCandidateOptions {
   const trials = new Map<
     string,
     { readonly handle: PierCandidateTrialHandle; result?: PierCandidateTrialResult }
@@ -561,6 +609,12 @@ export async function executePreparedPierCandidate(
   const executor: AgentCandidateExecutorPort = {
     execute: async (request, context) => {
       context.signal.throwIfAborted()
+      if (
+        request.executionId !== options.prepared.executionId ||
+        request.materializationReceipt.digest !== options.prepared.materializationReceipt.digest
+      ) {
+        throw new Error('Pier executor received a different prepared candidate')
+      }
       const staged = await stagePreparedPierCandidateExecution(options, request)
       context.signal.throwIfAborted()
       const identity = trialIdentity(request.executionId, request.executionPlan.value.digest)
@@ -638,25 +692,34 @@ export async function executePreparedPierCandidate(
     run: async (input) => {
       const official = officialResults.get(input.executionId)
       if (!official) throw new Error('Pier official result is missing for executable grading')
-      return await options.grader.run({
-        ...input,
-        officialResult: {
-          value: parseExactJson(official.resultBytes, 'Pier result.json'),
-          bytes: Uint8Array.from(official.resultBytes),
-        },
-      })
+      try {
+        return await options.grader.run({
+          ...input,
+          officialResult: {
+            value: parseExactJson(official.resultBytes, 'Pier result.json'),
+            bytes: Uint8Array.from(official.resultBytes),
+          },
+        })
+      } finally {
+        officialResults.delete(input.executionId)
+      }
     },
   }
-  try {
-    return await executePreparedAgentCandidate(options.prepared, {
-      executor,
-      grader,
-      outputArtifacts: options.outputArtifacts,
-      traceStore: options.traceStore,
-      claimStore: options.claimStore,
-    })
-  } finally {
-    officialResults.clear()
-    trials.clear()
+  return {
+    executor,
+    grader,
+    outputArtifacts: options.outputArtifacts,
+    traceStore: options.traceStore,
+    claimStore: options.claimStore,
   }
+}
+
+/** Execute and finalize through the runtime's only gradable candidate path. */
+export async function executePreparedPierCandidate(
+  options: ExecutePreparedPierCandidateOptions,
+): Promise<AgentCandidateRunFinalization> {
+  return await executePreparedAgentCandidate(
+    options.prepared,
+    createPierCandidateExecutionOptions(options),
+  )
 }
