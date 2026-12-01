@@ -103,6 +103,18 @@ export interface PublishedTaskScore {
   score: number
   notes?: string
   raw?: Record<string, number>
+  /** Observed provider counters retained by the publisher. A subtotal keeps tokensKnown false. */
+  tokenUsage?: RunRecord['tokenUsage']
+}
+
+function nonnegativeCounter(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : undefined
+}
+
+function nonnegativeMeasurement(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
 }
 
 export interface PublishedBenchmark {
@@ -178,13 +190,32 @@ export const PUBLISHED_BENCHMARKS: Readonly<Record<string, PublishedBenchmark>> 
       ...(options.args ?? []),
     ],
     parse: async (resultPath) => {
-      const tasks = (JSON.parse(await readFile(resultPath, 'utf8')) as { tasks?: Array<{ name?: unknown; score?: unknown; passed?: unknown }> }).tasks
+      const tasks = (JSON.parse(await readFile(resultPath, 'utf8')) as { tasks?: Array<Record<string, unknown>> }).tasks
       if (!Array.isArray(tasks)) throw new Error('AutomationBench result has no tasks array')
       return tasks.map((task) => {
         if (typeof task.name !== 'string' || typeof task.score !== 'number' || typeof task.passed !== 'boolean') {
           throw new Error(`AutomationBench task result is malformed: ${JSON.stringify(task).slice(0, 200)}`)
         }
-        return { id: task.name, passed: task.passed, score: task.score }
+        // This export can fall back to counting text characters. Its pricing is also calculated by
+        // the publisher. Keep these fields with the score without attesting provider usage or billing.
+        const raw: Record<string, number> = {}
+        const counters = {
+          publisherInputTokens: task.input_tokens,
+          publisherOutputTokens: task.output_tokens,
+          publisherCachedInputTokens: task.cached_input_tokens,
+          publisherReasoningTokens: task.reasoning_tokens,
+          publisherModelCalls: task.num_model_calls,
+        }
+        for (const [key, counter] of Object.entries(counters)) {
+          const value = nonnegativeCounter(counter)
+          if (value !== undefined) raw[key] = value
+        }
+        const estimate = nonnegativeMeasurement(task.cost)
+        if (estimate !== undefined) raw.publisherEstimatedCostUsd = estimate
+        return {
+          id: task.name, passed: task.passed, score: task.score,
+          ...(Object.keys(raw).length && { raw }),
+        }
       })
     },
   },
@@ -254,17 +285,30 @@ export const PUBLISHED_BENCHMARKS: Readonly<Record<string, PublishedBenchmark>> 
       const runs = (await readFile(path.join(resultPath, 'tasks.tsv'), 'utf8')).trim().split('\n').map((line) => line.split('\t') as [string, string])
       return Promise.all(runs.map(async ([run, task]) => {
         const read = (file: string) => readFile(path.join(resultPath, run, file), 'utf8').then((text) => JSON.parse(text) as Record<string, unknown>, () => null)
+        const metrics = await read('metrics.json')
+        const input = nonnegativeCounter(metrics?.input_tokens)
+        const output = nonnegativeCounter(metrics?.output_tokens)
+        const agentSeconds = nonnegativeMeasurement(metrics?.wall_clock_seconds)
+        const raw = agentSeconds === undefined ? undefined : { publisherAgentWallMs: agentSeconds * 1_000 }
+        // The publisher retains supported response counters, without a per-call completeness flag.
+        const telemetry: Pick<PublishedTaskScore, 'tokenUsage' | 'raw'> = {
+          ...(raw && { raw }),
+          ...(input !== undefined && output !== undefined && {
+            tokenUsage: { input, output, tokensKnown: false },
+          }),
+        }
         const dual = await read('scores_dual.json')
-        if (dual) return { id: task, passed: dual.all_pass === true, score: Number(dual.dual_all_pass_rate), notes: `dual-judge criterion pass ${String(dual.dual_criterion_pass)}` }
+        if (dual) return { id: task, passed: dual.all_pass === true, score: Number(dual.dual_all_pass_rate), notes: `dual-judge criterion pass ${String(dual.dual_criterion_pass)}`, ...telemetry }
         const single = await read('scores.json')
         if (single) {
           const criteria = Array.isArray(single.criteria_results) ? single.criteria_results as Array<{ id?: unknown; verdict?: unknown }> : []
           return { id: task, passed: single.all_pass === true, score: single.all_pass === true ? 1 : 0,
             notes: `${String(single.n_passed)} of ${String(single.n_criteria)} criteria passed${single.n_grading_errors ? `; ${String(single.n_grading_errors)} grading errors` : ''}`,
-            raw: { criteria_passed: Number(single.n_passed) || 0, criteria_total: Number(single.n_criteria) || 0,
+            ...telemetry,
+            raw: { ...raw, criteria_passed: Number(single.n_passed) || 0, criteria_total: Number(single.n_criteria) || 0,
               ...Object.fromEntries(criteria.filter((c) => typeof c.id === 'string').map((c) => [`crit.${String(c.id)}`, c.verdict === 'pass' ? 1 : 0])) } }
         }
-        return { id: task, passed: false, score: 0, notes: 'no scores: the harness or the grader failed (see the runner log)' }
+        return { id: task, passed: false, score: 0, notes: 'no scores: the harness or the grader failed (see the runner log)', ...telemetry }
       }))
     },
   },
@@ -467,8 +511,8 @@ export async function runPublished(name: string, target: string, options: Publis
 }
 
 /**
- * One agent-eval RunRecord per task, validated by agent-eval's own validator. The publisher's runner makes the model calls,
- * so cost and tokens are uncaptured, never zero. A RunRecord's model must name a served snapshot; a subscription harness
+ * One agent-eval RunRecord per task, validated by agent-eval's own validator. Preserve an observed publisher subtotal
+ * and leave missing provider bills unknown. A RunRecord's model must name a served snapshot; a subscription harness
  * reports none, and a snapshot invented from the date would be false, so such rows record `unknown` with terminal outcome
  * `unknown` and keep the requested model in `candidateId`. A pinned model id (a Router snapshot) is recorded as served.
  */
@@ -483,7 +527,8 @@ function runRecords(run: PublishedRun, options: PublishedRunOptions): RunRecord[
       // The publisher owns the prompt; an app run's prompt is its profile.
       promptHash: run.app?.profileDigest ?? sha(run.target), configHash, commitSha: run.ref,
       wallMs: Math.max(0, Date.parse(run.finishedAt) - Date.parse(run.startedAt)),
-      costUsd: null, costProvenance: { kind: 'uncaptured', usd: null }, tokenUsage: { input: 0, output: 0, tokensKnown: false },
+      costUsd: null, costProvenance: { kind: 'uncaptured', usd: null },
+      tokenUsage: task.tokenUsage ?? { input: 0, output: 0, tokensKnown: false },
       terminalOutcome: 'succeeded',
       outcome: { [split === 'holdout' ? 'holdoutScore' : 'searchScore']: task.score, raw: { passed: task.passed ? 1 : 0, ...task.raw } },
       splitTag: split, scenarioId: `${run.benchmark}:${task.id}`,
