@@ -221,7 +221,7 @@ function capturedBytes(entry: ScannedWorkspaceEntry): Buffer {
   return entry.bytes
 }
 
-function assertWorkspaceManifest(
+export function assertWorkspaceManifest(
   observed: AgentCandidateWorkspaceManifestMaterial,
   expected: AgentCandidateWorkspaceManifestMaterial,
 ): void {

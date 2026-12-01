@@ -10,9 +10,10 @@ import type {
 } from '@tangle-network/agent-interface'
 import { hasControlCharacter } from '../path-control-characters'
 
-import { candidateWorkspaceManifest, verifyBytes } from './artifacts'
+import { assertWorkspaceManifest, candidateWorkspaceManifest, verifyBytes } from './artifacts'
 import { canonicalCandidateBytes } from './digest'
 import type { AgentCandidateRepositoryPort } from './types'
+import { workspaceLimits } from './workspace-archive'
 
 interface GitResult {
   stdout: Buffer
@@ -23,13 +24,14 @@ export async function verifyCandidateCode(
   code: AgentCandidateCode,
   repositories: AgentCandidateRepositoryPort,
   patchBytes?: Uint8Array,
+  expectedWorkspace?: AgentCandidateWorkspaceManifestMaterial,
 ): Promise<string | undefined> {
   if (code.kind === 'disabled') return undefined
   const repositoryRoot = await verifiedRepositoryRoot(code.repository, repositories)
   await assertCommitAndBaseTree(repositoryRoot, code.baseCommit, code.baseTree)
 
   if (code.kind === 'no-op') {
-    await assertSafeTree(repositoryRoot, code.baseTree)
+    await verifyCodeTree(repositoryRoot, code.baseTree, expectedWorkspace)
     return code.baseTree
   }
   if (!patchBytes) throw new Error('git-patch candidate is missing verified patch bytes')
@@ -58,11 +60,21 @@ export async function verifyCandidateCode(
         `git patch materialized tree ${candidateTree} does not match ${code.candidateTree}`,
       )
     }
-    await assertSafeTree(repositoryRoot, candidateTree)
+    await verifyCodeTree(repositoryRoot, candidateTree, expectedWorkspace)
     return candidateTree
   } finally {
     await rm(temporary, { recursive: true, force: true })
   }
+}
+
+async function verifyCodeTree(
+  repositoryRoot: string,
+  tree: string,
+  expectedWorkspace?: AgentCandidateWorkspaceManifestMaterial,
+): Promise<void> {
+  if (!expectedWorkspace) return assertSafeTree(repositoryRoot, tree)
+  const files = await readCandidateGitTreeFiles(repositoryRoot, tree, {}, workspaceLimits())
+  assertWorkspaceManifest(candidateWorkspaceManifest(files), expectedWorkspace)
 }
 
 export async function readCandidateGitHubResource(

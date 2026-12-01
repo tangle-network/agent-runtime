@@ -15,6 +15,7 @@ import type { AgentCandidateBundle } from '@tangle-network/agent-interface'
 import { expect, it } from 'vitest'
 
 import {
+  type AgentCandidateVerificationPorts,
   buildAgentCandidateBundle,
   captureAgentCodeCandidateWorkspace,
   verifyAgentCandidateBundle,
@@ -91,8 +92,22 @@ it('chooses a combined change on paired final tasks and resumes without running 
     })
     const combined = redigestCandidateBundle(prompt, { code: code.code, execution: code.execution })
     const denied = redigestCandidateBundle(prompt, {
-      profile: { ...prompt.profile, resources: { failOnError: true, instructions: 'unapproved' } },
+      execution: { ...prompt.execution, harnessVersion: '1.2.4' },
     })
+    const mismatched = redigestCandidateBundle(code, { execution: root.execution })
+    const verification: AgentCandidateVerificationPorts = {
+      artifacts: {
+        read: async () => {
+          throw new Error('all candidate bytes are embedded')
+        },
+      },
+      repositories: {
+        resolve: async (requested) => {
+          expect(requested).toEqual(repository)
+          return repoRoot
+        },
+      },
+    }
     const child = (artifact: AgentCandidateBundle, method: string) => ({
       artifact,
       label: method,
@@ -104,6 +119,14 @@ it('chooses a combined change on paired final tasks and resumes without running 
     let proposalCount = 0
     let exposedFinal = false
     const launched: Array<{ bundle: string; split: string }> = []
+    const programs = new Map<string, Promise<string>>()
+    async function readProgram(artifact: AgentCandidateBundle): Promise<string> {
+      const exact = await verifyAgentCandidateBundle(artifact, verification)
+      const file = await exec('git', ['show', `${exact.materializedTree}:tool.cjs`], {
+        cwd: repoRoot,
+      })
+      return file.stdout
+    }
     const trainEvidence = new Set<string>()
     const taskSet = (split: string, count: number) =>
       Array.from({ length: count }, (_, index) => {
@@ -119,7 +142,8 @@ it('chooses a combined change on paired final tasks and resumes without running 
       recorder: {
         ledger: openSearchLedger({ path: join(scratch, 'ledger.jsonl'), searchId: 'multi-edit' }),
       },
-      approvedSurfaces: ['prompt', 'code', 'agent-profile'],
+      approvedSurfaces: ['prompt', 'code'],
+      verification,
       executionRef: source.revision,
       seed: 7,
       opening: {
@@ -143,12 +167,12 @@ it('chooses a combined change on paired final tasks and resumes without running 
         splits: {
           train: taskSet('train', 2),
           selection: taskSet('selection', 6),
-          test: taskSet('test', 16),
+          test: taskSet('test', 24),
           heldOutUnits: true,
         },
         budget: {
           maxUsd: 0,
-          maxCells: 96,
+          maxCells: 128,
           maxNodes: 6,
           deadline: null,
           maxConcurrency: 2,
@@ -178,7 +202,7 @@ it('chooses a combined change on paired final tasks and resumes without running 
         kind: 'compound',
         source,
         execution: { kind: 'deterministic', source },
-        childrenPerProposal: 3,
+        childrenPerProposal: 4,
         async propose(request) {
           proposalCount++
           expect(exposedFinal).toBe(false)
@@ -192,6 +216,7 @@ it('chooses a combined change on paired final tasks and resumes without running 
                 child(prompt, 'prompt-edit'),
                 child(code, 'tool-edit'),
                 child(denied, 'unapproved-edit'),
+                child(mismatched, 'mismatched-workspace'),
               ],
               accounting: noModelAccounting,
             }
@@ -217,34 +242,19 @@ it('chooses a combined change on paired final tasks and resumes without running 
         adopt: async () => null,
         async run({ artifact, split, taskId, signal }) {
           if (split === 'test') expect(exposedFinal).toBe(true)
-          const exact = await verifyAgentCandidateBundle(artifact, {
-            artifacts: {
-              read: async () => {
-                throw new Error('all candidate bytes are embedded')
-              },
-            },
-            repositories: {
-              resolve: async (requested) => {
-                expect(requested).toEqual(repository)
-                return repoRoot
-              },
-            },
-          })
-          const file = await exec('git', ['show', `${exact.materializedTree}:tool.cjs`], {
-            cwd: repoRoot,
-            signal,
-          })
+          const program = programs.get(artifact.digest) ?? readProgram(artifact)
+          programs.set(artifact.digest, program)
           const offset = split === 'train' ? 0 : split === 'selection' ? 10 : 100
           const taskNumber = Number(taskId.split('-').at(-1))
           const input = offset + taskNumber
           const { stdout } = await exec(
             process.execPath,
-            ['-e', file.stdout, exact.bundle.profile.prompt?.systemPrompt ?? '', String(input)],
+            ['-e', await program, artifact.profile.prompt?.systemPrompt ?? '', String(input)],
             { signal },
           )
           const expected = 6 * input + (taskNumber % 4)
           const score = 1 - Math.min(1, Math.abs(expected - Number(stdout)) / expected)
-          launched.push({ bundle: exact.bundle.digest, split })
+          launched.push({ bundle: artifact.digest, split })
           return {
             outcome: { status: 'passed', score, metrics: { composite: score } },
             identity,
@@ -254,16 +264,29 @@ it('chooses a combined change on paired final tasks and resumes without running 
       },
     })
     const result = await runAgentCandidateSearch(options())
-    expect(result.candidate.digest).toBe(combined.digest)
-    expect(result.claim?.decision).toBe('ship')
+    const diagnostics = JSON.stringify({
+      claim: result.claim,
+      expected: combined.digest,
+      actual: result.candidate.digest,
+      nodes: result.state.nodes().map(({ nodeId, artifactDigest, decisions }) => ({
+        nodeId,
+        artifactDigest,
+        decisions,
+        selection: result.state.unitScores(nodeId, 'selection').map(({ mean }) => mean),
+      })),
+    })
+    expect(result.claim?.decision, diagnostics).toBe('ship')
+    expect(result.candidate.digest, diagnostics).toBe(combined.digest)
     expect(result.claimVerification?.status).toBe('verified')
     expect(trainEvidence.size).toBeGreaterThan(0)
     for (const cellId of trainEvidence) expect(result.state.cell(cellId)?.split).toBe('train')
     expect(launched).toContainEqual({ bundle: combined.digest, split: 'test' })
-    expect(launched.some(({ bundle }) => bundle === denied.digest)).toBe(false)
-    expect(result.state.nodes().find((node) => node.artifactDigest === denied.digest)?.status).toBe(
-      'invalid',
-    )
+    for (const rejected of [denied, mismatched]) {
+      expect(launched.some(({ bundle }) => bundle === rejected.digest)).toBe(false)
+      expect(
+        result.state.nodes().find((node) => node.artifactDigest === rejected.digest)?.status,
+      ).toBe('invalid')
+    }
     expect(
       result.state.edges().some((edge) => edge.operator === 'merge' && edge.parents.length === 2),
     ).toBe(true)

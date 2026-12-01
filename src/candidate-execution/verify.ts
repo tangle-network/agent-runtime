@@ -25,6 +25,7 @@ import {
   type VerifiedAgentCandidate,
   verifiedCandidateBrand,
 } from './types'
+import { verifyAgentCandidateWorkspaceArchive } from './workspace-archive'
 
 interface VerifiedCandidateState {
   ports: AgentCandidateVerificationPorts
@@ -49,6 +50,25 @@ export const AGENT_CANDIDATE_EXECUTION_SUPPORT = Object.freeze({
     confidential: false,
   }),
 })
+
+/** Prove this archive's workspace is exactly the regular files in the code's Git tree. */
+export async function verifyAgentCandidateCodeWorkspace(
+  bundle: AgentCandidateBundle,
+  ports: AgentCandidateVerificationPorts,
+): Promise<void> {
+  const {
+    code,
+    execution: { workspace },
+  } = bundle
+  if (!workspace || code.kind === 'disabled') throw new Error('candidate has no Git workspace')
+  const patch =
+    code.kind === 'git-patch'
+      ? await readVerifiedArtifact(code.patch.artifact, ports.artifacts)
+      : undefined
+  await verifyCandidateCode(code, ports.repositories, patch, workspace.material)
+  const { archive } = await verifyWorkspaceSnapshotArtifacts(workspace, ports.artifacts)
+  await verifyAgentCandidateWorkspaceArchive({ role: 'candidate', snapshot: workspace, archive })
+}
 
 /** Verifies every digest, resource, workspace, and Git object in a candidate bundle. */
 export async function verifyAgentCandidateBundle(

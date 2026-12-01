@@ -22,6 +22,8 @@ import {
 
 import { sealAgentCandidateBundle } from '../candidate-execution/bundle'
 import { canonicalCandidateDigest, omitTopLevelDigest } from '../candidate-execution/digest'
+import type { AgentCandidateVerificationPorts } from '../candidate-execution/types'
+import { verifyAgentCandidateCodeWorkspace } from '../candidate-execution/verify'
 import { changedAgentCandidateSurfaces } from './improvement-surfaces'
 
 export interface AgentCandidateSearchProposer
@@ -44,6 +46,8 @@ export interface RunAgentCandidateSearchOptions
   /** Pin Eval and the host's proposal, placement, admission and assessment behavior. */
   executionRef: Sha256Digest
   approvedSurfaces: readonly AgentImprovementSurface[]
+  /** Artifact and repository access for proving workspace changes under code approval. */
+  verification?: AgentCandidateVerificationPorts
   /** Apply host-owned path, artifact and capability checks before dispatch. */
   admit?: (
     candidate: AgentCandidateBundle,
@@ -56,30 +60,34 @@ export interface RunAgentCandidateSearchResult extends SearchRunResult {
   candidate: AgentCandidateBundle
 }
 
-const bundleCodec: SearchArtifactCodec<AgentCandidateBundle> = {
-  node(recorder, bundle) {
-    const artifact = recorder.blob('agent-candidate-bundle', bundle)
-    return {
-      artifactDigest: bundle.digest,
-      artifact,
-      surfaces: [{ surfaceId: 'agent-candidate-bundle', kind: 'runtime-config', artifact }],
-    }
-  },
-  diff(recorder, parent, child) {
-    return recorder.blob('diff', {
-      kind: 'agent-candidate-bundle-diff',
-      from: parent.digest,
-      to: child.digest,
-      changedSurfaces: changedAgentCandidateSurfaces(parent, child),
-    })
-  },
-  load(recorder, node) {
-    const bundle = exactBundle(recorder.readBlob(node.artifact) as AgentCandidateBundle)
-    if (bundle.digest !== node.artifactDigest) {
-      throw new Error('candidate search node references a different bundle digest')
-    }
-    return bundle
-  },
+function createBundleCodec(
+  changed: typeof changedAgentCandidateSurfaces,
+): SearchArtifactCodec<AgentCandidateBundle> {
+  return {
+    node(recorder, bundle) {
+      const artifact = recorder.blob('agent-candidate-bundle', bundle)
+      return {
+        artifactDigest: bundle.digest,
+        artifact,
+        surfaces: [{ surfaceId: 'agent-candidate-bundle', kind: 'runtime-config', artifact }],
+      }
+    },
+    diff(recorder, parent, child) {
+      return recorder.blob('diff', {
+        kind: 'agent-candidate-bundle-diff',
+        from: parent.digest,
+        to: child.digest,
+        changedSurfaces: changed(parent, child),
+      })
+    },
+    load(recorder, node) {
+      const bundle = exactBundle(recorder.readBlob(node.artifact) as AgentCandidateBundle)
+      if (bundle.digest !== node.artifactDigest) {
+        throw new Error('candidate search node references a different bundle digest')
+      }
+      return bundle
+    },
+  }
 }
 
 function exactBundle(input: AgentCandidateBundle): AgentCandidateBundle {
@@ -101,6 +109,7 @@ export async function runAgentCandidateSearch(
     proposer,
     root: rootInput,
     approvedSurfaces,
+    verification,
     admit,
     ...search
   } = options
@@ -119,6 +128,31 @@ export async function runAgentCandidateSearch(
   const rootRefusal = admit?.(root, [])
   if (rootRefusal != null) throw new Error(`candidate search baseline was refused: ${rootRefusal}`)
 
+  const codeWorkspaces = new Set<Sha256Digest>()
+  const verifyWorkspace = async (bundle: AgentCandidateBundle) => {
+    if (
+      !verification ||
+      !approved.includes('code') ||
+      bundle.code.kind === 'disabled' ||
+      codeWorkspaces.has(bundle.digest)
+    )
+      return
+    try {
+      await verifyAgentCandidateCodeWorkspace(bundle, verification)
+      codeWorkspaces.add(bundle.digest)
+    } catch {
+      // Unproven workspace changes retain their own approval requirement.
+    }
+  }
+  const changedBetween = (parent: AgentCandidateBundle, child: AgentCandidateBundle) =>
+    changedAgentCandidateSurfaces(parent, child, {
+      verifiedCodeWorkspaceChange:
+        codeWorkspaces.has(parent.digest) &&
+        codeWorkspaces.has(child.digest) &&
+        canonicalCandidateDigest(parent.code) !== canonicalCandidateDigest(child.code),
+    })
+  const bundleCodec = createBundleCodec(changedBetween)
+
   const lanes = search.executor.lanes().map((lane) => Object.freeze({ ...lane }))
   const recorder = await SearchRecorder.open(recorderOptions, {
     ...opening,
@@ -128,10 +162,11 @@ export async function runAgentCandidateSearch(
       executionRef: {
         uri: 'npm:@tangle-network/agent-runtime/intelligence#runAgentCandidateSearch',
         revision: canonicalCandidateDigest({
-          adapter: 'exact-bundle-surface-admission-v1',
+          adapter: 'exact-bundle-surface-admission-v2',
           baseline: root.digest,
           executionRef,
           approved,
+          verifiesCodeWorkspace: verification !== undefined,
           lanes,
           proposer: {
             name: proposer.name,
@@ -164,17 +199,32 @@ export async function runAgentCandidateSearch(
       async propose(request) {
         const train = searchProposerView(await recorder.state())
         const result = await proposer.propose({ ...request, train })
-        return {
-          ...result,
-          children: result.children.map((child) => ({
-            ...child,
-            artifact: exactBundle(child.artifact),
-          })),
-        }
+        const children = result.children.map((child) => ({
+          ...child,
+          artifact: exactBundle(child.artifact),
+        }))
+        const bundles = [
+          root,
+          ...request.parents.map((parent) => parent.artifact),
+          ...children.map((child) => child.artifact),
+        ]
+        const unique = new Map(bundles.map((bundle) => [bundle.digest, bundle]))
+        request.signal.throwIfAborted()
+        await Promise.all(Array.from(unique.values(), verifyWorkspace))
+        request.signal.throwIfAborted()
+        return { ...result, children }
       },
     },
     admit(candidate) {
-      const changed = changedAgentCandidateSurfaces(root, candidate)
+      const changed = changedBetween(root, candidate)
+      if (
+        changed.includes('code') &&
+        !approved.includes('agent-profile') &&
+        candidate.code.kind !== 'disabled' &&
+        (!codeWorkspaces.has(root.digest) || !codeWorkspaces.has(candidate.digest))
+      ) {
+        return 'candidate code workspace is not verified against its Git tree'
+      }
       const outside = changed.filter((surface) => !approved.includes(surface))
       if (outside.length) return `candidate changes unapproved surfaces: ${outside.join(', ')}`
       if (changed.length === 0) return 'candidate makes no change to the starting bundle'
