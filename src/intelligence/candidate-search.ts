@@ -1,7 +1,6 @@
 import {
   type RunSearchOptions,
   runSearch,
-  SEARCH_KERNEL_SOURCE,
   type SearchArtifactCodec,
   type SearchOpening,
   type SearchProposalRequest,
@@ -42,7 +41,7 @@ export interface RunAgentCandidateSearchOptions
   opening: Omit<SearchOpening, 'artifactKind' | 'process' | 'policy'>
   proposer: AgentCandidateSearchProposer
   seed: number
-  /** Pin the host's proposal methods, placement, admission and assessment behavior. */
+  /** Pin Eval and the host's proposal, placement, admission and assessment behavior. */
   executionRef: Sha256Digest
   approvedSurfaces: readonly AgentImprovementSurface[]
   /** Apply host-owned path, artifact and capability checks before dispatch. */
@@ -130,7 +129,6 @@ export async function runAgentCandidateSearch(
         uri: 'npm:@tangle-network/agent-runtime/intelligence#runAgentCandidateSearch',
         revision: canonicalCandidateDigest({
           adapter: 'exact-bundle-surface-admission-v1',
-          kernel: SEARCH_KERNEL_SOURCE,
           baseline: root.digest,
           executionRef,
           approved,
