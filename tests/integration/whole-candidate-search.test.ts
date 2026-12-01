@@ -16,6 +16,7 @@ import { expect, it } from 'vitest'
 
 import {
   buildAgentCandidateBundle,
+  captureAgentCodeCandidateWorkspace,
   verifyAgentCandidateBundle,
 } from '../../src/candidate-execution'
 import { canonicalCandidateDigest } from '../../src/candidate-execution/digest'
@@ -59,29 +60,38 @@ it('chooses a combined change on paired final tasks and resumes without running 
     git('commit', '-qm', 'Seed the tool')
     const baseCommit = git('rev-parse', 'HEAD')
     const baseTree = git('rev-parse', 'HEAD^{tree}')
-    const root = redigestCandidateBundle(candidateBundle(), {
-      profile: { ...candidateBundle().profile, prompt: { systemPrompt: '1' } },
-      code: { kind: 'no-op', reason: 'proposer-no-change', repository, baseCommit, baseTree },
-    })
     const worktrees = gitWorktreeAdapter({ repoRoot, worktreeDir: join(scratch, 'candidates') })
+    const baselineWorktree = await worktrees.create({ baseRef: baseCommit, label: 'baseline-tool' })
+    const baselineSurface = await worktrees.finalize(baselineWorktree, 'Keep the baseline tool')
+    const baselineWorkspace = await captureAgentCodeCandidateWorkspace({ surface: baselineSurface })
+    await worktrees.discard(baselineWorktree)
+    const fixture = candidateBundle(
+      { launch: { kind: 'candidate-entrypoint', entrypoint: 'tool.cjs', interpreter: 'node' } },
+      { commit: baseCommit, tree: baseTree, workspace: baselineWorkspace.snapshot },
+    )
+    const root = redigestCandidateBundle(fixture, {
+      profile: { ...fixture.profile, prompt: { systemPrompt: '1' } },
+    })
     const worktree = await worktrees.create({ baseRef: baseCommit, label: 'double-tool' })
     await writeFile(
       join(worktree.path, 'tool.cjs'),
       script.replace('Number(process.argv[1])', '2 * Number(process.argv[1])'),
     )
     const surface = await worktrees.finalize(worktree, 'Double the calculation in the tool')
+    const candidateWorkspace = await captureAgentCodeCandidateWorkspace({ surface })
     const code = buildAgentCandidateBundle({
       profile: { kind: 'candidate-profile', profile: root.profile },
       code: { kind: 'code-surface', repository, surface },
-      execution: root.execution,
+      execution: { ...root.execution, workspace: candidateWorkspace.snapshot },
       memory: root.memory,
     })
     await worktrees.discard(worktree)
     const prompt = redigestCandidateBundle(root, {
       profile: { ...root.profile, prompt: { systemPrompt: '3' } },
     })
+    const combined = redigestCandidateBundle(prompt, { code: code.code, execution: code.execution })
     const denied = redigestCandidateBundle(prompt, {
-      profile: { ...prompt.profile, name: 'not-approved' },
+      profile: { ...prompt.profile, resources: { failOnError: true, instructions: 'unapproved' } },
     })
     const child = (artifact: AgentCandidateBundle, method: string) => ({
       artifact,
@@ -109,7 +119,7 @@ it('chooses a combined change on paired final tasks and resumes without running 
       recorder: {
         ledger: openSearchLedger({ path: join(scratch, 'ledger.jsonl'), searchId: 'multi-edit' }),
       },
-      approvedSurfaces: ['prompt', 'code'],
+      approvedSurfaces: ['prompt', 'code', 'agent-profile'],
       executionRef: source.revision,
       seed: 7,
       opening: {
@@ -191,9 +201,7 @@ it('chooses a combined change on paired final tasks and resumes without running 
             new Set([prompt.digest, code.digest]),
           )
           return {
-            children: [
-              child(redigestCandidateBundle(prompt, { code: code.code }), 'combined-edit'),
-            ],
+            children: [child(combined, 'combined-edit')],
             accounting: noModelAccounting,
           }
         },
@@ -244,7 +252,6 @@ it('chooses a combined change on paired final tasks and resumes without running 
       },
     })
     const result = await runAgentCandidateSearch(options())
-    const combined = redigestCandidateBundle(prompt, { code: code.code })
     expect(result.candidate.digest).toBe(combined.digest)
     expect(result.claim?.decision).toBe('ship')
     expect(result.claimVerification?.status).toBe('verified')
