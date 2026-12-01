@@ -106,15 +106,14 @@ describe('runAgentTask', () => {
       adapter: {
         ...adapter(),
         observe: () =>
-          new Promise((resolve, reject) => {
+          new Promise((_resolve, reject) => {
             const fail = () => reject(new Error('aborted'))
             if (controller.signal.aborted) {
               fail()
               return
             }
+            // Stay pending until the caller aborts — never resolve.
             controller.signal.addEventListener('abort', fail, { once: true })
-            // Keep the control loop live so the abort lands mid-run.
-            queue resolve
           }),
         decide: () => ({ type: 'continue', action: { type: 'increment' }, reason: 'waiting' }),
         act: () => ({ count: 0 }),
