@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:
 import { dirname, join } from 'node:path'
 
 import { InMemoryTraceStore } from '@tangle-network/agent-eval'
-import { gitWorktreeAdapter } from '@tangle-network/agent-eval/campaign'
+import { gitWorktreeAdapter, type SearchCellWork } from '@tangle-network/agent-eval/campaign'
 import {
   type CandidateExperimentExecutionInput,
   sealCandidateBenchmarkSuite,
@@ -14,6 +14,7 @@ import type {
   AgentCandidateExperiment,
   AgentCandidateKnowledge,
   AgentCandidateTermination,
+  CandidateExecutionEvidence,
 } from '@tangle-network/agent-interface'
 import { sha256DigestSchema } from '@tangle-network/agent-interface'
 import type {
@@ -34,8 +35,12 @@ import {
   captureAgentCandidateWorkspaceFiles,
   captureAgentCodeCandidateWorkspace,
   createAgentCandidateWorkspacePort,
+  FileAgentCandidateExecutionClaimStore,
 } from '../src/candidate-execution'
-import { InMemoryAgentCandidateExecutionClaimStore } from '../src/candidate-execution/claim'
+import {
+  type AgentCandidateExecutionClaimStore,
+  InMemoryAgentCandidateExecutionClaimStore,
+} from '../src/candidate-execution/claim'
 import { embeddedCandidateArtifact, sha256Bytes } from '../src/candidate-execution/digest'
 import {
   CANDIDATE_KNOWLEDGE_RETRIEVAL_CONFIG_ENV,
@@ -43,12 +48,14 @@ import {
 } from '../src/candidate-execution/knowledge'
 import type { AgentCandidateModelGrantClient } from '../src/candidate-execution/protected-model-port'
 import type { AgentCandidateExecutorRequest } from '../src/candidate-execution/types'
+import { createExactCandidateSearchExecutor } from '../src/intelligence'
 import {
   createExactProcessCandidateExperimentExecutor,
   createProtectedExactProcessCandidateExperimentExecutor,
   exactProcessCandidateExperimentExecutionSupport,
 } from '../src/intelligence/exact-process-candidate'
 import { createAgentEnvironmentProviderRegistry } from '../src/runtime/environment-provider/provider-registry'
+import { createPrivateCasArtifactPort } from '../src/runtime/private-cas'
 import {
   candidateSha,
   cleanupCandidateFixtures,
@@ -377,7 +384,7 @@ process.stdout.write(JSON.stringify({
           stagingRoots: { ...fixture.task.stagingRoots, candidateRoot },
         }
         replaceCandidateFixtureTask(fixture, {
-          limits: { ...fixture.task.task.limits, maxModelCalls: 0 },
+          limits: { ...fixture.task.task.limits, maxModelCalls: 0, maxCostUsd: 0 },
         })
         fixture.ports.repositories.resolve = async () => repository
         const workspacePort = createAgentCandidateWorkspacePort()
@@ -385,7 +392,13 @@ process.stdout.write(JSON.stringify({
         fixture.ports.workspaces.materialize = (input) =>
           input.role === 'task' ? materialize(input) : workspacePort.materialize(input)
 
-        const { adapter, create, outputArtifacts } = executionOnDisk(fixture)
+        const claimsDirectory = join(root, 'claims')
+        const claimStore = new FileAgentCandidateExecutionClaimStore({ directory: claimsDirectory })
+        const { adapter, create, outputArtifacts } = await executionOnDisk(
+          fixture,
+          claimStore,
+          root,
+        )
         const execute = adapter.executor.execute.bind(adapter.executor)
         if (variant === 'wrong root') {
           vi.spyOn(adapter.executor, 'execute').mockImplementation((request, context) =>
@@ -407,7 +420,20 @@ process.stdout.write(JSON.stringify({
             )
           })
         }
-        const run = adapter.execute(candidateCell(candidateExperiment(fixture, candidate), fixture))
+        const experiment = candidateExperiment(fixture, candidate)
+        const cell = candidateCell(experiment, fixture)
+        const run =
+          variant === 'git-patch'
+            ? searchCell(
+                experiment,
+                cell,
+                adapter,
+                fixture,
+                claimStore,
+                claimsDirectory,
+                outputArtifacts,
+              )
+            : adapter.execute(cell)
         const expectedFailure = {
           'profile overlap': /candidate code paths overlap profile or instruction files/,
           'wrong root': /candidate workspace does not match the sealed execution plan and receipt/,
@@ -941,7 +967,11 @@ async function exactKnowledge(
   }
 }
 
-function executionOnDisk(fixture: ReturnType<typeof createCandidateOutputExecutionFixture>) {
+async function executionOnDisk(
+  fixture: ReturnType<typeof createCandidateOutputExecutionFixture>,
+  claimStore: AgentCandidateExecutionClaimStore,
+  directory: string,
+) {
   let executed: AgentExactProcess | undefined
   let destroyed = false
   const environment = exactEnvironment({
@@ -974,18 +1004,146 @@ function executionOnDisk(fixture: ReturnType<typeof createCandidateOutputExecuti
     setEnvironmentMetadata(environment, input.metadata)
     return environment
   })
-  const outputs = createCandidateOutputFixture()
+  const outputArtifacts = createPrivateCasArtifactPort(directory, 'exact-process-test')
+  const artifact = await outputArtifacts.put({
+    executionId: 'exact-process-test',
+    purpose: 'grader-evidence',
+    bytes: Buffer.from(`
+      const output = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+      process.stdout.write(JSON.stringify({ passed: output.value === 'patched' }));
+    `),
+  })
+  const grader = { ...fixture.task.task.grader, artifact }
+  replaceCandidateFixtureTask(fixture, { grader })
   const adapter = createExactProcessCandidateExperimentExecutor({
     provider: environmentProvider(
       exactProvider({ create, environment, destroyed: () => destroyed }),
     ),
     resources: TEST_RESOURCES,
     ports: fixture.ports,
-    ...outputs,
+    outputArtifacts,
+    grader: {
+      ...grader,
+      async run({ implementation, outcome }) {
+        if (outcome.kind !== 'output') throw new Error('expected worker output')
+        const evidence = execFileSync(
+          process.execPath,
+          ['-e', Buffer.from(implementation.bytes).toString('utf8')],
+          {
+            input: outcome.bytes,
+            timeout: 5_000,
+          },
+        )
+        const { passed } = JSON.parse(evidence.toString('utf8')) as { passed: boolean }
+        return {
+          evaluation: {
+            passed,
+            score: Number(passed),
+            dimensions: { tests: Number(passed) },
+            raw: {},
+          },
+          evidence,
+          binding: {
+            implementationDigest: sha256Bytes(implementation.bytes),
+            taskOutcomeDigest: outcome.evidence.digest,
+            outputDigest: sha256Bytes(evidence),
+          },
+        }
+      },
+    },
     traceStore: new InMemoryTraceStore(),
-    claimStore: new InMemoryAgentCandidateExecutionClaimStore(),
+    claimStore,
   })
-  return { adapter, create, outputArtifacts: outputs.outputArtifacts }
+  return { adapter, create, outputArtifacts }
+}
+
+async function searchCell(
+  experiment: AgentCandidateExperiment,
+  cell: ReturnType<typeof candidateCell>,
+  adapter: ReturnType<typeof createExactProcessCandidateExperimentExecutor>,
+  fixture: ReturnType<typeof createCandidateOutputExecutionFixture>,
+  claimStore: FileAgentCandidateExecutionClaimStore,
+  claimsDirectory: string,
+  outputArtifacts: Awaited<ReturnType<typeof executionOnDisk>>['outputArtifacts'],
+): Promise<CandidateExecutionEvidence> {
+  const scenario = cell.task.scenario
+  const source = { uri: 'test://exact-candidate-search', revision: scenario.scenarioDigest }
+  const work: SearchCellWork<AgentCandidateBundle> = {
+    searchId: 'exact-code-and-knowledge',
+    cellId: 'candidate-independent-check',
+    artifact: experiment.candidate,
+    nodeId: 'candidate',
+    taskId: scenario.id,
+    unitId: scenario.id,
+    split: 'test',
+    rep: 0,
+    stage: 'claim',
+    lane: 'deterministic',
+    attempt: 1,
+    runId: 'candidate-independent-check:1',
+    signal: new AbortController().signal,
+  }
+  const inputs = {
+    lanes: [{ name: work.lane, costCap: 'hard' as const, capacity: 2, cellUsd: 0 }],
+    place: () => work.lane,
+    splits: {
+      train: [],
+      selection: [],
+      test: [{ taskId: work.taskId, unitId: work.unitId, source }],
+    },
+    admit: async () => ({ experiment, arm: 'candidate' as const, taskIndex: 0 }),
+    retainedArtifacts: outputArtifacts,
+    verification: fixture.ports,
+  }
+  let executed: CandidateExecutionEvidence | undefined
+  const executor = createExactCandidateSearchExecutor({
+    ...inputs,
+    claimStore,
+    async execute(input) {
+      executed = await adapter.execute({ ...cell, ...input })
+      return executed
+    },
+  })
+  expect(await executor.adopt(work)).toBeNull()
+  await expect(executor.run({ ...work, artifact: experiment.baseline })).rejects.toThrow(
+    'does not match its admitted experiment',
+  )
+  const result = await executor.run(work)
+  expect(result).toMatchObject({
+    outcome: { status: 'passed', score: 1, metrics: { tests: 1 } },
+    accounting: {
+      tokens: { status: 'known', inputTokens: 0, outputTokens: 0, cachedTokens: 0 },
+      cost: { status: 'known', usd: 0, source: 'free' },
+    },
+    identity: { model: { unknown: 'no model was called' } },
+  })
+  const reopened = createExactCandidateSearchExecutor({
+    ...inputs,
+    claimStore: new FileAgentCandidateExecutionClaimStore({ directory: claimsDirectory }),
+    execute: async () => {
+      throw new Error('retained evidence must prevent redispatch')
+    },
+  })
+  expect(await reopened.adopt(work)).toEqual(result)
+  expect(await reopened.run(work)).toEqual(result)
+  if (!executed) throw new Error('candidate was not executed')
+  const receiptDigest = executed.receipt.digest
+  expect(result.artifacts).toContainEqual(
+    expect.objectContaining({ role: 'run-receipt', sha256: receiptDigest }),
+  )
+  const damaged = createExactCandidateSearchExecutor({
+    ...inputs,
+    claimStore,
+    retainedArtifacts: {
+      read: async (ref) =>
+        ref.sha256 === receiptDigest ? Buffer.from('corrupt') : outputArtifacts.read(ref),
+    },
+    execute: async () => {
+      throw new Error('damaged evidence must halt dispatch')
+    },
+  })
+  await expect(damaged.run(work)).rejects.toThrow(/candidate artifact byte length/)
+  return executed
 }
 
 function candidateCell(
