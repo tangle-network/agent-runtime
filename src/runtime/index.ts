@@ -626,6 +626,7 @@ export * from './supervise/graph-session-observation'
 export {
   bindGraphProfileText,
   type GraphProfileMap,
+  type GraphProfileTextProjection,
   type GraphProfileTextSlot,
   readGraphProfile,
   readGraphStrings,
