@@ -23,7 +23,7 @@ import { type RetainedAwaitingResult, RetainedObservation } from './provider-ret
 import {
   assertRuntimeMcpAttachments,
   hasRuntimeMcpAttachments,
-  subscriptionTurnProfile,
+  nativeCredentialTurnProfile,
 } from './provider-turn-input'
 
 type Retention = NonNullable<StreamProviderExecutorArgs['retention']>
@@ -263,7 +263,7 @@ export async function providerExecutionSource(
   events: AsyncIterable<AgentEnvironmentEvent | RetainedAwaitingResult>
   retained: boolean
 }> {
-  const selectedTurn = subscriptionTurnProfile(
+  const selectedTurn = nativeCredentialTurnProfile(
     turn,
     args.options.outputFile !== undefined ? args.createProfile : args.profile,
   )

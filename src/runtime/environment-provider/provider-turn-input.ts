@@ -68,19 +68,20 @@ export function providerTurnWithDefaults(
   }
 }
 
-/** Subscription selection needs its complete profile and one identity for each fresh turn. */
-export function subscriptionTurnProfile(
+/** Native model admission needs its complete profile and an identity for each fresh turn. */
+export function nativeCredentialTurnProfile(
   turn: AgentTurnInput,
   profile: AgentProfile,
 ): AgentTurnInput {
-  if (profile.model?.metadata?.credentialSource !== 'subscription') return turn
+  const credentialSource = profile.model?.metadata?.credentialSource
+  if (credentialSource !== 'subscription' && credentialSource !== 'free') return turn
   const backend = promptOptionsFromAgentTurnInput(turn).backend ?? {}
   const digest = canonicalAgentProfileDigest(profile)
   if (
     (turn.profile !== undefined && canonicalAgentProfileDigest(turn.profile) !== digest) ||
     (backend.profile !== undefined && canonicalAgentProfileDigest(backend.profile) !== digest)
   ) {
-    throw new ValidationError('provider subscription turn cannot replace its exact AgentProfile')
+    throw new ValidationError(`provider ${credentialSource} turn cannot replace its exact AgentProfile`)
   }
   return {
     ...turn,
@@ -132,7 +133,7 @@ export function turnInputFromPrompt(
     ...(options?.signal ? { signal: options.signal } : {}),
     ...(options?.backend ? { providerOptions: { backend: options.backend } } : {}),
   }
-  return profile === undefined ? input : subscriptionTurnProfile(input, profile)
+  return profile === undefined ? input : nativeCredentialTurnProfile(input, profile)
 }
 
 export function taskToTurnInput(task: unknown, signal: AbortSignal): AgentTurnInput {

@@ -59,8 +59,8 @@ export class ProviderUsageAccount {
   /** Unresolved work stays unknown. Do not add a quote to a bill that already arrived. */
   *settleUnpricedWork(): Iterable<UsageEvent> {
     if (!this.pendingUnpricedWork) return
-    // A subscription seat stays unpriced. Otherwise price only when no dollars arrived.
-    const estimated = this.subscriptionSeat()
+    // Native billing stays unpriced. Otherwise price only when no dollars arrived.
+    const estimated = this.nativeBilling()
       ? undefined
       : (this.pendingEstimate ?? (this.usd === 0 ? this.catalogPrice() : undefined))
     const estimate = estimated ?? 0
@@ -117,16 +117,17 @@ export class ProviderUsageAccount {
     }
   }
 
-  /** A subscription seat is unpriced. Its profile declares no per-call bill. */
-  private subscriptionSeat(): boolean {
-    return [this.args.profile, this.args.createProfile].some(
-      (profile) => profile.model?.metadata?.credentialSource === 'subscription',
-    )
+  /** The Router catalog cannot price subscription or keyless native model usage. */
+  private nativeBilling(): boolean {
+    return [this.args.profile, this.args.createProfile].some(({ model }) => {
+      const source = model?.metadata?.credentialSource
+      return source === 'subscription' || source === 'free'
+    })
   }
 
   /** Catalog price of the whole token total, or undefined when nothing could be priced. */
   private catalogPrice(): number | undefined {
-    if (this.subscriptionSeat()) return undefined
+    if (this.nativeBilling()) return undefined
     const { tokens } = this
     for (const model of [
       this.observedModel,
