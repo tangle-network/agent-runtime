@@ -105,18 +105,10 @@ describe('runAgentTask', () => {
       signal: controller.signal,
       adapter: {
         ...adapter(),
-        // Hang on the control loop's abortSignal so the cancel ends the run
-        // through stoppedBy abort/cancelled, not a synthetic observe Error.
-        observe: ({ abortSignal }) =>
-          new Promise((_resolve, reject) => {
-            const fail = () =>
-              reject(abortSignal.reason ?? new DOMException('Aborted', 'AbortError'))
-            if (abortSignal.aborted) {
-              fail()
-              return
-            }
-            abortSignal.addEventListener('abort', fail, { once: true })
-          }),
+        // Leave observe pending: the control loop must end the run via the
+        // caller's options.signal (stoppedBy abort / cancelled), not via a
+        // rejected observe promise that would read as runtime-error/failed.
+        observe: () => new Promise(() => {}),
         decide: () => ({ type: 'continue', action: { type: 'increment' }, reason: 'waiting' }),
         act: () => ({ count: 0 }),
         shouldStop: () => ({ stop: false, pass: false, score: 0, reason: 'waiting' }),
