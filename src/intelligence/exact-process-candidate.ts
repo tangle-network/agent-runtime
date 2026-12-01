@@ -31,7 +31,7 @@ import {
 export const exactProcessCandidateExperimentExecutionSupport = Object.freeze({
   outcomes: Object.freeze(['output'] as const),
   outputMediaTypes: Object.freeze(['text/*', 'application/json', '*+json'] as const),
-  code: Object.freeze(['disabled'] as const),
+  code: AGENT_CANDIDATE_EXECUTION_SUPPORT.code,
   memory: Object.freeze(['disabled'] as const),
   knowledge: true,
   profile: AGENT_CANDIDATE_EXECUTION_SUPPORT.profile,

@@ -618,7 +618,7 @@ function assertPreparedKnowledge(state: PreparedCandidateState): void {
   }
 }
 
-function assertWorkspaceExecutorFiles(
+export function assertWorkspaceExecutorFiles(
   actualFiles: PreparedCandidateState['executorInputs']['taskFiles'],
   expected: AgentCandidateWorkspaceManifestMaterial,
 ): void {
