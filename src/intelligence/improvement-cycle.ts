@@ -45,6 +45,7 @@ import {
   omitTopLevelDigest,
   verifyCanonicalCandidateDocument,
 } from '../candidate-execution/digest'
+import { disposePreparedAgentCandidateExecution } from '../candidate-execution/dispose'
 import {
   type ExecutePreparedAgentCandidateOptions,
   executePreparedAgentCandidate,
@@ -64,6 +65,7 @@ import type {
   AgentCandidateExecutionPorts,
   AgentCandidateRunFinalization,
   AgentCandidateTaskExecution,
+  PreparedAgentCandidateExecution,
 } from '../candidate-execution/types'
 import {
   verifiedResourceTextByDigest,
@@ -112,7 +114,10 @@ export interface AgentCandidateExperimentCellPlacement {
   stagingRoots: AgentCandidateTaskExecution['stagingRoots']
   ports: AgentCandidateExecutionPorts
   preparation?: PrepareAgentCandidateExecutionOptions
-  execution: ExecutePreparedAgentCandidateOptions
+  /** A transport may bind its ports to the verified preparation for this cell. */
+  execution:
+    | ExecutePreparedAgentCandidateOptions
+    | ((prepared: PreparedAgentCandidateExecution) => ExecutePreparedAgentCandidateOptions)
 }
 
 export interface RunAgentCandidateExperimentOptions
@@ -321,7 +326,19 @@ export async function executeAgentCandidateExperimentCell(
     options.ports,
     options.preparation,
   )
-  const finalization = await executePreparedAgentCandidate(prepared, options.execution)
+  let execution: ExecutePreparedAgentCandidateOptions
+  try {
+    execution =
+      typeof options.execution === 'function' ? options.execution(prepared) : options.execution
+  } catch (error) {
+    try {
+      await disposePreparedAgentCandidateExecution(prepared)
+    } catch (cleanup) {
+      throw new AggregateError([error, cleanup], 'candidate cell placement and disposal failed')
+    }
+    throw error
+  }
+  const finalization = await executePreparedAgentCandidate(prepared, execution)
   if (!finalization.succeeded) {
     throw new AgentCandidateExperimentCellExecutionError(finalization)
   }
