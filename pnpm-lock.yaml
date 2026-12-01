@@ -348,14 +348,14 @@ importers:
   bench:
     dependencies:
       '@tangle-network/agent-eval':
-        specifier: ^2.0.11
-        version: 2.0.11(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
+        specifier: ^2.0.29
+        version: 2.0.29(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
       '@tangle-network/agent-interface':
         specifier: 'catalog:'
         version: 5.10.33
       '@tangle-network/agent-knowledge':
         specifier: 'catalog:'
-        version: 23.0.7(@tangle-network/agent-eval@2.0.11(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7)))(@tangle-network/agent-interface@5.10.33)
+        version: 23.0.7(@tangle-network/agent-eval@2.0.29(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7)))(@tangle-network/agent-interface@5.10.33)
       '@tangle-network/agent-runtime':
         specifier: workspace:^
         version: link:..
@@ -2336,8 +2336,8 @@ packages:
       '@modelcontextprotocol/sdk':
         optional: true
 
-  '@tangle-network/agent-eval@2.0.11':
-    resolution: {integrity: sha512-uorclilpMXCEVVuQ0r/5yuwcRXFcPBPRQcm/qLqp1zPz2KngMVy0RHB9sfZ6ISAUCzGSjLppH/TuQslAbweCQg==}
+  '@tangle-network/agent-eval@2.0.29':
+    resolution: {integrity: sha512-o5ylz+GEHOkNRXXmOXeOs/wuEcefDOUyhNXM3su39th2iFakdyInR8R3hO1hcZo3GoqH7RpnV8bJJeb/Q8MuiA==}
     engines: {node: '>=20.19.0'}
     hasBin: true
     peerDependencies:
@@ -6516,7 +6516,7 @@ snapshots:
     optionalDependencies:
       '@modelcontextprotocol/sdk': 1.32.2(supports-color@10.2.2)(zod@4.6.7)
 
-  '@tangle-network/agent-eval@2.0.11(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))':
+  '@tangle-network/agent-eval@2.0.29(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))':
     dependencies:
       '@asteasolutions/zod-to-openapi': 9.1.0(zod@4.6.7)
       '@hono/node-server': 2.1.5(hono@4.13.14)
@@ -6554,9 +6554,9 @@ snapshots:
       spdx-expression-parse: 5.0.0
       zod: 4.6.7
 
-  '@tangle-network/agent-knowledge@23.0.7(@tangle-network/agent-eval@2.0.11(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7)))(@tangle-network/agent-interface@5.10.33)':
+  '@tangle-network/agent-knowledge@23.0.7(@tangle-network/agent-eval@2.0.29(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7)))(@tangle-network/agent-interface@5.10.33)':
     dependencies:
-      '@tangle-network/agent-eval': 2.0.11(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
+      '@tangle-network/agent-eval': 2.0.29(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
       '@tangle-network/agent-interface': 5.10.33
       '@types/proper-lockfile': 4.1.4
       proper-lockfile: 4.1.2
