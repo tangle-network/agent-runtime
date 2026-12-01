@@ -9,6 +9,7 @@ import {
 import { expect, it, onTestFinished } from 'vitest'
 import { parse } from 'yaml'
 import {
+  bindGraphProfileText,
   loadGraphFile,
   readGraphProfile,
   setGraphProfile,
@@ -178,6 +179,101 @@ it('materializes exactly one nested skill in the canonical maps item graph', asy
   expect(() =>
     setGraphProfile(source, 'build', candidate, [{ from: 'build', join: 'wrong' }]),
   ).toThrow(/maps edge/)
+  const slots = bindGraphProfileText(
+    source,
+    'build',
+    { skill: { kind: 'skill', name: 'method' } },
+    scope,
+  )
+  expect(slots.components).toEqual({ skill: skill.content })
+  const bySlot = await load(slots.materialize({ skill: '# Method\nMeasured.' }), 'json')
+  expect(bySlot.graph).toEqual(changedGraph)
+})
+
+it('compiles authored text changes with each case’s own tool and opaque secret bindings', async () => {
+  const source = SOURCE.replace(
+    'params:\n',
+    `params:
+  repository: { type: string }
+  agentTools: { type: object }
+`,
+  )
+    .replace(
+      '      prompt: { systemPrompt: "Build the requested artifact." }\n      tools: { Read: true, Bash: false }',
+      `      prompt:
+        instructions:
+          - >-
+            Build the requested artifact.
+      tools: "\${params.agentTools}"
+      proxySecrets: &github [{ hosts: [github.com], envName: GITHUB_TOKEN, secretRef: { kind: secret-ref, key: "github:\${params.repository}" }, presentation: { type: basic, username: x-access-token } }]
+      resources:
+        failOnError: true
+        skills: [{ kind: inline, name: method, content: "# Method\\nCheck the requested outcome." }]`,
+    )
+    .replace(
+      'prompt: { systemPrompt: "Review independently." } }',
+      'prompt: { systemPrompt: "Review independently." }, proxySecrets: *github }',
+    )
+  const select = {
+    prompt: { kind: 'instruction', index: 0 },
+    skill: { kind: 'skill', name: 'method' },
+  } as const
+  const text = bindGraphProfileText(source, 'build', select)
+  const changes = {
+    prompt: 'Build the verified artifact.\nExplain the checks.',
+    skill: '# Method\nVerify the exact candidate.',
+  }
+  expect(text.components).toEqual({
+    prompt: 'Build the requested artifact.',
+    skill: '# Method\nCheck the requested outcome.',
+  })
+  expect(text.materialize(text.components)).toBe(source)
+  expect(() => text.materialize({ model: 'Other' })).toThrow(/was not selected/)
+  expect(() => text.materialize({ prompt: `\${params.repository}` })).toThrow(/missing/)
+  expect(() =>
+    bindGraphProfileText(source.replace('instructions:', 'instructions: &shared'), 'build', select),
+  ).toThrow(/shared YAML/)
+  const candidate = text.materialize(changes)
+  expect(candidate.match(/proxySecrets:.*$/gm)).toEqual(source.match(/proxySecrets:.*$/gm))
+  const directory = await mkdtemp(join(tmpdir(), 'graph-profile-text-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  for (const [repository, agentTools] of [
+    ['example/first', { Read: true }],
+    ['example/second', { Bash: false }],
+  ] as const) {
+    const file = join(directory, 'delivery.yaml')
+    const params = { repository, agentTools }
+    const [before, after] = await Promise.all([
+      loadGraphFile(file, { source, params }),
+      loadGraphFile(file, { source: candidate, params }),
+    ])
+    const profile = before.graph.nodes[0]!.profile
+    expect(profile.proxySecrets?.[0]?.secretRef).toEqual({
+      kind: 'secret-ref',
+      key: `github:${repository}`,
+    })
+    expect(profile.tools).toEqual(agentTools)
+    const { digest: beforeDigest, ...expected } = before.graph
+    const { digest: afterDigest, ...compiled } = after.graph
+    expect(afterDigest).not.toBe(beforeDigest)
+    expect(compiled).toEqual({
+      ...expected,
+      nodes: [
+        {
+          id: 'build',
+          profile: {
+            ...profile,
+            prompt: { instructions: [changes.prompt] },
+            resources: {
+              ...profile.resources,
+              skills: [{ kind: 'inline', name: 'method', content: changes.skill }],
+            },
+          },
+        },
+        ...expected.nodes.slice(1),
+      ],
+    })
+  }
 })
 
 it('refuses shared, host-dependent and malformed source instead of rewriting another owner', async () => {
