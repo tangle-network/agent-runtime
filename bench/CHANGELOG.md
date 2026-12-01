@@ -1,5 +1,19 @@
 # Changelog
 
+## 4.0.2
+
+The installed package includes the trial supervisor beside the code that
+launches it, so an installed Factory CLI can start and settle a Pier trial.
+
+## 4.0.1
+
+The shared Pier executor now records the protected terminal trace required
+for Runtime grading. The receipt keeps the actual trial interval, and
+Runtime retains ownership of model accounting.
+
+Published benchmark run records retain the publisher's reported usage when
+the execution supplies it.
+
 ## 4.0.0
 
 Bench's public candidate-execution types move to Runtime 11. Consumers that
