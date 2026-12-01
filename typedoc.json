@@ -53,7 +53,15 @@
       "DecideGate": "https://github.com/tangle-network/agent-runtime/blob/main/src/mcp/tools/coordination-route-contracts.ts",
       "RouteSpawnMarker": "https://github.com/tangle-network/agent-runtime/blob/main/src/mcp/tools/coordination-route-contracts.ts",
       "GateDecisionRecord": "https://github.com/tangle-network/agent-runtime/blob/main/src/mcp/tools/coordination-route-contracts.ts",
-      "RouteFlowEvent": "https://github.com/tangle-network/agent-runtime/blob/main/src/mcp/tools/coordination-route-contracts.ts"
+      "RouteFlowEvent": "https://github.com/tangle-network/agent-runtime/blob/main/src/mcp/tools/coordination-route-contracts.ts",
+      "ProtectedCandidateExecutor": "https://github.com/tangle-network/agent-runtime/blob/main/src/candidate-execution/types.ts",
+      "ProtectedCandidateDocuments": "https://github.com/tangle-network/agent-runtime/blob/main/src/candidate-execution/types.ts",
+      "ProtectedCandidatePreparation": "https://github.com/tangle-network/agent-runtime/blob/main/src/candidate-execution/types.ts",
+      "CandidateExecutionPlacement": "https://github.com/tangle-network/agent-runtime/blob/main/src/candidate-execution/execute.ts",
+      "CandidateWork": "https://github.com/tangle-network/agent-runtime/blob/main/src/intelligence/candidate-search-executor.ts",
+      "ExactSearchCell": "https://github.com/tangle-network/agent-runtime/blob/main/src/intelligence/candidate-search-executor.ts",
+      "StandaloneAdmission": "https://github.com/tangle-network/agent-runtime/blob/main/src/intelligence/candidate-search-executor.ts",
+      "StandaloneCellInput": "https://github.com/tangle-network/agent-runtime/blob/main/src/intelligence/candidate-search-executor.ts"
     }
   }
 }
