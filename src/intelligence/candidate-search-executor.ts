@@ -51,18 +51,21 @@ import {
 } from './standalone-candidate-cell'
 
 type CandidateWork = SearchCellWork<AgentCandidateBundle>
-type ExactSearchCell = CandidateExperimentExecutionInput & {
+/** A paired benchmark cell admitted to the exact Runtime executor. */
+export type ExactCandidateSearchCell = CandidateExperimentExecutionInput & {
   executionId: string
   attempt: number
 }
-type StandaloneAdmission = Pick<ExecuteAgentCandidateSearchCellOptions, 'admission' | 'approved'>
-type StandaloneCellInput = Pick<ExecuteAgentCandidateSearchCellOptions, 'bundle' | 'signal'> &
-  StandaloneAdmission & { attempt: number }
-type StandaloneSearchCell = StandaloneCellInput & {
+/** A standalone train or selection cell admitted to the exact Runtime executor. */
+export type StandaloneCandidateSearchCellInput = Pick<
+  ExecuteAgentCandidateSearchCellOptions,
+  'admission' | 'approved' | 'bundle' | 'signal'
+> & { attempt: number }
+type StandaloneSearchCell = StandaloneCandidateSearchCellInput & {
   executionId: string
   task: AgentCandidateBenchmarkTask
 }
-type AdmittedSearchCell = ExactSearchCell | StandaloneSearchCell
+type AdmittedSearchCell = ExactCandidateSearchCell | StandaloneSearchCell
 
 export interface CreateExactCandidateSearchExecutorOptions {
   lanes: readonly SearchLane[]
@@ -71,14 +74,14 @@ export interface CreateExactCandidateSearchExecutorOptions {
    * source revision must name the signed scenario digest. */
   splits: Readonly<Record<SearchSplit, readonly SearchTask[]>>
   /** Resolve a cell through the benchmark owner, including held-out access. */
-  admit(work: CandidateWork): Promise<{
+  admit(work: SearchCellWork<AgentCandidateBundle>): Promise<{
     experiment: AgentCandidateExperiment
     arm: 'baseline' | 'candidate'
     taskIndex: number
   }>
   /** Use Runtime's exact-process executor or its protected Pier placement.
    * The transport must use the same evaluator-owned claim and artifact stores. */
-  execute(input: ExactSearchCell): Promise<CandidateExecutionEvidence>
+  execute(input: ExactCandidateSearchCell): Promise<CandidateExecutionEvidence>
   claimStore: Pick<AgentCandidateExecutionClaimStore, 'getAttempt'>
   retainedArtifacts: AgentCandidateArtifactPort
   verification: AgentCandidateVerificationPorts
@@ -88,11 +91,14 @@ export interface CreateExactCandidateSearchExecutorWithStandaloneOptions
   extends Omit<CreateExactCandidateSearchExecutorOptions, 'admit'> {
   /** Train and selection can use standalone admission. Final evidence uses a paired experiment. */
   admit(
-    work: CandidateWork,
+    work: SearchCellWork<AgentCandidateBundle>,
   ): Promise<
-    StandaloneAdmission | Awaited<ReturnType<CreateExactCandidateSearchExecutorOptions['admit']>>
+    | Pick<ExecuteAgentCandidateSearchCellOptions, 'admission' | 'approved'>
+    | Awaited<ReturnType<CreateExactCandidateSearchExecutorOptions['admit']>>
   >
-  executeSearch(input: StandaloneCellInput): Promise<AgentCandidateSearchExecutionEvidence>
+  executeSearch(
+    input: StandaloneCandidateSearchCellInput,
+  ): Promise<AgentCandidateSearchExecutionEvidence>
 }
 
 /** Reuse exact, independently graded Runtime cells inside an Eval search. */
