@@ -21,7 +21,7 @@ it.skipIf(process.platform === 'win32').each(['wait', 'submit', 'debounce'] as c
           const tasks: string[] = []
           const workerIds: string[] = []
           const settledWorkers = new Set<string>()
-          let release: ReturnType<typeof setTimeout> | undefined
+          const deadlineMs = mode === 'debounce' ? 15_000 : 6_000
           let run: ReturnType<typeof supervisePursuit> | undefined
           try {
             run = supervisePursuit(
@@ -37,11 +37,11 @@ it.skipIf(process.platform === 'win32').each(['wait', 'submit', 'debounce'] as c
                 onCoordinationEvent: (_context, _eventId, { event }) => {
                   if (event.type === 'settled') settledWorkers.add(event.worker.id)
                 },
-                budget: { maxIterations: 10, maxTokens: 10_000, deadlineMs: 6_000 },
+                budget: { maxIterations: 10, maxTokens: 10_000, deadlineMs },
                 wake: {
                   deadlineWarningMs: 1_500,
                   heartbeatMs: 60_000,
-                  debounceMs: mode === 'debounce' ? 2_000 : 0,
+                  debounceMs: mode === 'debounce' ? deadlineMs : 0,
                 },
                 continuation: testContinuation({ deadline: 1 }),
                 driverRetry: { enabled: false },
@@ -102,11 +102,10 @@ it.skipIf(process.platform === 'win32').each(['wait', 'submit', 'debounce'] as c
                       expect(
                         await call('submit_result', { result: { answer: 'too-early' } }),
                       ).toMatchObject({ accepted: false, error: 'open-work' })
+                      // Finish the admitted worker now. Its settlement still falls inside the
+                      // debounce window when the deadline warning wakes the manager.
                       if (mode === 'debounce')
-                        release = setTimeout(
-                          () => process.kill(-workers[1]!.readyValue!.leader, 'SIGTERM'),
-                          Math.max(0, scope.budget.deadlineMs - 1_900 - Date.now()),
-                        )
+                        process.kill(-workers[1]!.readyValue!.leader, 'SIGTERM')
                       return
                     }
                     expect(String(task)).toContain("The run's deadline is in")
@@ -158,7 +157,6 @@ it.skipIf(process.platform === 'win32').each(['wait', 'submit', 'debounce'] as c
               })
             }
           } finally {
-            clearTimeout(release)
             abort.abort(new Error('deadline process proof cleanup'))
             await run?.catch(() => undefined)
           }
