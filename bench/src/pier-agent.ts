@@ -7,6 +7,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import type {
   AgentCandidateBenchmarkGraderPort,
   AgentCandidateExecutionClaimStore,
+  AgentCandidateExecutionFormat,
   AgentCandidateExecutorRequest,
   AgentCandidateExecutorStopRequest,
   AgentCandidateExecutorPort,
@@ -25,8 +26,10 @@ import { capturePierTaskOutcome } from './pier-task-outcome'
 const adapterImportPath = 'pier_agents.tangle_candidate:TangleCandidateAgent'
 const sha256Pattern = /^sha256:[a-f0-9]{64}$/
 
-interface StagePreparedPierCandidateOptions {
-  readonly prepared: PreparedAgentCandidateExecution
+interface StagePreparedPierCandidateOptions<
+  Format extends AgentCandidateExecutionFormat = 'experiment',
+> {
+  readonly prepared: PreparedAgentCandidateExecution<Format>
   /** Evaluator-owned directory persisted with the Pier trial. */
   readonly directory: string
   /** Exact Pier package version pinned by the experiment contract. */
@@ -70,11 +73,13 @@ export type PierCandidateTrialIdentity = Readonly<AgentCandidateExecutorStopRequ
  * Evaluator-owned lifecycle whose stop path works without the process-local
  * handle returned by `start`.
  */
-export interface PierCandidateTrialController {
+export interface PierCandidateTrialController<
+  Format extends AgentCandidateExecutionFormat = 'experiment',
+> {
   start(
     staged: StagedPierCandidateExecution,
     context: {
-      readonly request: AgentCandidateExecutorRequest
+      readonly request: AgentCandidateExecutorRequest<Format>
       readonly traceStore: TraceStore
       readonly signal: AbortSignal
       readonly deadlineAtMs: number
@@ -115,7 +120,9 @@ export interface PierCandidateGraderPort {
   }): Promise<RuntimeGraderResult>
 }
 
-export interface ExecutePreparedPierCandidateOptions extends StagePreparedPierCandidateOptions {
+export interface ExecutePreparedPierCandidateOptions<
+  Format extends AgentCandidateExecutionFormat = 'experiment',
+> extends StagePreparedPierCandidateOptions<Format> {
   readonly traceStore: TraceStore
   /** Durable one-shot store shared by every process capable of running this benchmark. */
   readonly claimStore: AgentCandidateExecutionClaimStore
@@ -125,13 +132,13 @@ export interface ExecutePreparedPierCandidateOptions extends StagePreparedPierCa
    * Starts exactly one Pier trial synchronously and persists its non-secret
    * process/container identity before returning.
    */
-  readonly controller: PierCandidateTrialController
+  readonly controller: PierCandidateTrialController<Format>
 }
 
 /** Recovery-only runtime executor for an expired attempt owned by another process. */
-export function createPierCandidateRecoveryExecutor(
-  controller: PierCandidateTrialController,
-): AgentCandidateExecutorPort {
+export function createPierCandidateRecoveryExecutor<Format extends AgentCandidateExecutionFormat>(
+  controller: PierCandidateTrialController<Format>,
+): AgentCandidateExecutorPort<Format> {
   return {
     execute: async () => {
       throw new Error('recovery-only Pier executor cannot start a candidate')
@@ -280,8 +287,8 @@ async function materializeExecutorFiles(
 }
 
 function protectedEnvironment(
-  prepared: PreparedAgentCandidateExecution,
-  request: AgentCandidateExecutorRequest,
+  prepared: PreparedAgentCandidateExecution<AgentCandidateExecutionFormat>,
+  request: AgentCandidateExecutorRequest<AgentCandidateExecutionFormat>,
 ): Readonly<Record<string, string>> {
   const protectedEntries: Array<readonly [string, string]> = []
   for (const [name, value] of Object.entries(request.launch.env)) {
@@ -302,8 +309,8 @@ function protectedEnvironment(
 
 async function stageKnowledge(
   directory: string,
-  prepared: PreparedAgentCandidateExecution,
-  request: AgentCandidateExecutorRequest,
+  prepared: PreparedAgentCandidateExecution<AgentCandidateExecutionFormat>,
+  request: AgentCandidateExecutorRequest<AgentCandidateExecutionFormat>,
 ): Promise<string[]> {
   const knowledge = request.knowledge
   const declared = prepared.bundle.knowledge
@@ -352,8 +359,8 @@ async function stageKnowledge(
  */
 /** @internal Package-private transport seam exercised by adapter tests. */
 export async function stagePreparedPierCandidateExecution(
-  options: StagePreparedPierCandidateOptions,
-  request: AgentCandidateExecutorRequest,
+  options: StagePreparedPierCandidateOptions<AgentCandidateExecutionFormat>,
+  request: AgentCandidateExecutorRequest<AgentCandidateExecutionFormat>,
 ): Promise<StagedPierCandidateExecution> {
   const { prepared } = options
   nonEmpty(options.pierVersion, 'pierVersion')
@@ -476,7 +483,7 @@ function exceptionType(value: unknown): string | undefined {
 /** Read only identity and termination from Pier; usage always comes from agent-eval. */
 /** @internal Package-private result parser exercised by adapter tests. */
 export function protectedCaptureFromPierResult(
-  request: AgentCandidateExecutorRequest,
+  request: AgentCandidateExecutorRequest<AgentCandidateExecutionFormat>,
   value: unknown,
 ): AgentCandidateProtectedRunCapture {
   const result = record(value, 'Pier trial result') as PierResultLike
@@ -484,7 +491,7 @@ export function protectedCaptureFromPierResult(
   const metadata = record(agentResult.metadata, 'Pier agent_result.metadata')
   const expected = {
     executionId: request.executionId,
-    bundleDigest: request.executionPlan.value.material.runCell.bundleDigest,
+    bundleDigest: request.materializationReceipt.value.bundleDigest,
     executionPlanDigest: request.executionPlan.value.digest,
     materializationReceiptDigest: request.materializationReceipt.digest,
   }
@@ -596,9 +603,9 @@ export async function awaitAbortableTrial<T>(
 }
 
 /** Bind Pier and its separate verifier to Runtime's prepared experiment cell. */
-export function createPierCandidateExecutionOptions(
-  options: ExecutePreparedPierCandidateOptions,
-): ExecutePreparedAgentCandidateOptions {
+export function createPierCandidateExecutionOptions<Format extends AgentCandidateExecutionFormat>(
+  options: ExecutePreparedPierCandidateOptions<Format>,
+): ExecutePreparedAgentCandidateOptions<Format> {
   const trials = new Map<
     string,
     { readonly handle: PierCandidateTrialHandle; result?: PierCandidateTrialResult }
@@ -606,7 +613,7 @@ export function createPierCandidateExecutionOptions(
   const officialResults = new Map<string, PierCandidateTrialResult>()
   const trialIdentity = (executionId: string, executionPlanDigest: string): string =>
     JSON.stringify([executionId, executionPlanDigest])
-  const executor: AgentCandidateExecutorPort = {
+  const executor: AgentCandidateExecutorPort<Format> = {
     execute: async (request, context) => {
       context.signal.throwIfAborted()
       if (
@@ -715,8 +722,8 @@ export function createPierCandidateExecutionOptions(
 }
 
 /** Execute and finalize through the runtime's only gradable candidate path. */
-export async function executePreparedPierCandidate(
-  options: ExecutePreparedPierCandidateOptions,
+export async function executePreparedPierCandidate<Format extends AgentCandidateExecutionFormat>(
+  options: ExecutePreparedPierCandidateOptions<Format>,
 ): Promise<AgentCandidateRunFinalization> {
   return await executePreparedAgentCandidate(
     options.prepared,

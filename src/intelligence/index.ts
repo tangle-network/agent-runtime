@@ -100,6 +100,8 @@ export {
   type CreateExactCandidateSearchExecutorOptions,
   type CreateExactCandidateSearchExecutorWithStandaloneOptions,
   createExactCandidateSearchExecutor,
+  type ExactCandidateSearchCell,
+  type StandaloneCandidateSearchCellInput,
 } from './candidate-search-executor'
 export type {
   CapabilityAuth,

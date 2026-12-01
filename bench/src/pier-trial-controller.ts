@@ -21,7 +21,10 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Writable } from 'node:stream'
 
-import type { AgentCandidateExecutorRequest } from '@tangle-network/agent-runtime/candidate-execution'
+import type {
+  AgentCandidateExecutionFormat,
+  AgentCandidateExecutorRequest,
+} from '@tangle-network/agent-runtime/candidate-execution'
 
 import type { TraceStore } from '@tangle-network/agent-eval'
 
@@ -96,13 +99,15 @@ export interface PierDockerConnection {
   readonly env: Readonly<Record<string, string | undefined>>
 }
 
-export interface FilePierCandidateTrialControllerOptions {
+export interface FilePierCandidateTrialControllerOptions<
+  Format extends AgentCandidateExecutionFormat = 'experiment',
+> {
   /** Shared evaluator-owned control root, available to crash-recovery workers. */
   readonly directory: string
   readonly launch?: (
     staged: StagedPierCandidateExecution,
     context: {
-      readonly request: AgentCandidateExecutorRequest
+      readonly request: AgentCandidateExecutorRequest<Format>
       readonly traceStore: TraceStore
       readonly signal: AbortSignal
       readonly deadlineAtMs: number
@@ -506,15 +511,17 @@ function assertRealDirectory(path: string, label: string): void {
   }
 }
 
-export class FilePierCandidateTrialController implements PierCandidateTrialController {
+export class FilePierCandidateTrialController<
+  Format extends AgentCandidateExecutionFormat = 'experiment',
+> implements PierCandidateTrialController<Format> {
   private readonly directory: string
-  private readonly launch?: NonNullable<FilePierCandidateTrialControllerOptions['launch']>
-  private readonly readResult?: NonNullable<FilePierCandidateTrialControllerOptions['readResult']>
+  private readonly launch?: NonNullable<FilePierCandidateTrialControllerOptions<Format>['launch']>
+  private readonly readResult?: NonNullable<FilePierCandidateTrialControllerOptions<Format>['readResult']>
   private readonly dockerConnection: PierDockerConnection
   private readonly supervisorPath: string
   private readonly pollIntervalMs: number
 
-  constructor(options: FilePierCandidateTrialControllerOptions) {
+  constructor(options: FilePierCandidateTrialControllerOptions<Format>) {
     this.directory = absolutePath(options.directory, 'Pier controller directory')
     this.launch = options.launch
     this.readResult = options.readResult
@@ -548,7 +555,7 @@ export class FilePierCandidateTrialController implements PierCandidateTrialContr
   start(
     staged: StagedPierCandidateExecution,
     context: {
-      readonly request: AgentCandidateExecutorRequest
+      readonly request: AgentCandidateExecutorRequest<Format>
       readonly traceStore: TraceStore
       readonly signal: AbortSignal
       readonly deadlineAtMs: number

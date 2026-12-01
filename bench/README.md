@@ -114,6 +114,11 @@ The judge is a model call, so its score records the exact judge turn usage on `B
 
 The package executes a branded `PreparedAgentCandidateExecution` from `@tangle-network/agent-runtime` through one atomic API and ships `pier_agents.tangle_candidate:TangleCandidateAgent` as its thin Pier transport.
 Use `createPierCandidateExecutionOptions` in Runtime's `placeCell` execution callback to run sealed experiment cells through this transport.
+For a standalone train or selection cell, pass the same factory to
+`executeAgentCandidateSearchCell` as its `execution` callback and use a
+`FilePierCandidateTrialController<'search'>`. The transport preserves the
+admitted search identity through the verifier. Final assessment uses paired
+experiment evidence.
 The executor recreates every input from runtime-verified file bytes and reveals model credentials only inside the claimed execution callback.
 An experiment can execute a code workspace, a materialized profile, and a measured Knowledge snapshot together. Pier checks the Knowledge files and optional retrieval configuration against the sealed bundle and excludes its own injected paths from the task patch.
 Pier owns the task container and verifier; protected model usage and traces stay in `@tangle-network/agent-eval` and are finalized by the shared runtime.

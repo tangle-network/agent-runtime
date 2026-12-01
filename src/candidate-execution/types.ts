@@ -286,7 +286,8 @@ export interface AgentCandidateExecutionPorts extends AgentCandidateVerification
 
 export type AgentCandidateExecutionFormat = 'experiment' | 'search'
 
-type ProtectedCandidateDocuments = {
+/** The signed cell, plan and materialization receipt for each execution format. */
+export type AgentCandidateExecutionDocuments = {
   experiment: {
     cell: AgentCandidateRunCell
     plan: AgentCandidateExecutionPlanEvidence
@@ -304,7 +305,7 @@ export interface AgentCandidateTaskExecution<
   Format extends AgentCandidateExecutionFormat = 'experiment',
 > {
   executionId: string
-  runCell: ProtectedCandidateDocuments[Format]['cell']
+  runCell: AgentCandidateExecutionDocuments[Format]['cell']
   benchmarkSuite: AgentCandidateBenchmarkSuite
   task: AgentCandidateBenchmarkTask
   /** Absolute paths inside the evaluator-owned execution environment. */
@@ -384,11 +385,11 @@ export interface PreparedAgentCandidateExecution<
   }
   readonly profileActivation: AgentCandidateProfileActivation
   readonly executionPlan: {
-    value: ProtectedCandidateDocuments[Format]['plan']
+    value: AgentCandidateExecutionDocuments[Format]['plan']
     bytes: Uint8Array
   }
   readonly materializationReceipt: CanonicalCandidateDocument<
-    ProtectedCandidateDocuments[Format]['materialization']
+    AgentCandidateExecutionDocuments[Format]['materialization']
   >
   readonly launch: PreparedAgentCandidateLaunch
   readonly instruction: PreparedAgentCandidateInstruction
