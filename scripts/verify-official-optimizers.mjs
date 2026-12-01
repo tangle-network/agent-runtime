@@ -23,8 +23,8 @@ import {
 import { installAcrossPropagation } from './lib/npm-registry.mjs'
 
 const gepaVersion = '0.1.4'
-const gepaSourceRevision = 'f919db0a622e2e9f9204779b81fe00cc1b2d808f'
-const skillOptRevision = '61735e3922efc2b90c6d6cab561e62e98452ca90'
+const gepaSourceRevision = 'ce5b0d6e3d6af6c6dbec6de2c54536bbb961d309'
+const skillOptRevision = 'bd8a3bb7591afa6c1e923bc263417c33a5a09909'
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const packageJson = readJson(join(repoRoot, 'package.json'))
 const workspaceAgentEvalVersion = installedPackageVersion(repoRoot, '@tangle-network/agent-eval')
