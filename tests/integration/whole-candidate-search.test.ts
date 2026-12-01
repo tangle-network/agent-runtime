@@ -142,8 +142,8 @@ it('chooses a combined change on paired final tasks and resumes without running 
         },
         splits: {
           train: taskSet('train', 2),
-          selection: taskSet('selection', 2),
-          test: taskSet('test', 8),
+          selection: taskSet('selection', 6),
+          test: taskSet('test', 16),
           heldOutUnits: true,
         },
         budget: {
@@ -235,13 +235,15 @@ it('chooses a combined change on paired final tasks and resumes without running 
             signal,
           })
           const offset = split === 'train' ? 0 : split === 'selection' ? 10 : 100
-          const input = offset + Number(taskId.split('-').at(-1))
+          const taskNumber = Number(taskId.split('-').at(-1))
+          const input = offset + taskNumber
           const { stdout } = await exec(
             process.execPath,
             ['-e', file.stdout, exact.bundle.profile.prompt?.systemPrompt ?? '', String(input)],
             { signal },
           )
-          const score = 1 - Math.min(1, Math.abs(6 * input - Number(stdout)) / (6 * input))
+          const expected = 6 * input + (taskNumber % 4)
+          const score = 1 - Math.min(1, Math.abs(expected - Number(stdout)) / expected)
           launched.push({ bundle: exact.bundle.digest, split })
           return {
             outcome: { status: 'passed', score, metrics: { composite: score } },
