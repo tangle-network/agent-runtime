@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.0.2
+
+The installed package includes the trial supervisor beside the code that
+launches it, so an installed Factory CLI can start and settle a Pier trial.
+
 ## 4.0.1
 
 The shared Pier executor now records the protected terminal trace required
