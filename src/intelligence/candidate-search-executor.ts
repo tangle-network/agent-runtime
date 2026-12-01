@@ -96,7 +96,9 @@ export interface CreateExactCandidateSearchExecutorWithStandaloneOptions
     | Pick<ExecuteAgentCandidateSearchCellOptions, 'admission' | 'approved'>
     | Awaited<ReturnType<CreateExactCandidateSearchExecutorOptions['admit']>>
   >
-  executeSearch(input: StandaloneCandidateSearchCellInput): Promise<AgentCandidateSearchExecutionEvidence>
+  executeSearch(
+    input: StandaloneCandidateSearchCellInput,
+  ): Promise<AgentCandidateSearchExecutionEvidence>
 }
 
 /** Reuse exact, independently graded Runtime cells inside an Eval search. */
