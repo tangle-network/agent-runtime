@@ -81,7 +81,9 @@ export function nativeCredentialTurnProfile(
     (turn.profile !== undefined && canonicalAgentProfileDigest(turn.profile) !== digest) ||
     (backend.profile !== undefined && canonicalAgentProfileDigest(backend.profile) !== digest)
   ) {
-    throw new ValidationError(`provider ${credentialSource} turn cannot replace its exact AgentProfile`)
+    throw new ValidationError(
+      `provider ${credentialSource} turn cannot replace its exact AgentProfile`,
+    )
   }
   return {
     ...turn,
