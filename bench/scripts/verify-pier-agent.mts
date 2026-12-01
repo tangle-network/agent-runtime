@@ -55,7 +55,7 @@ import { executeAgentCandidateExperimentCell } from '@tangle-network/agent-runti
 
 import { createPierCandidateExecutionOptions } from '../src/pier-agent'
 import { createPierResultGrader } from '../src/pier-result-grader'
-import { FilePierCandidateTrialController } from '../src/pier-trial-controller'
+import { createPierTaskTrialController } from '../src/pier-trial-controller'
 
 const pinnedPierCommit = 'e69a20e4e0ac073ec71fde0274bab3d9f40bac87'
 const pinnedPierVersion = '0.3.0'
@@ -624,104 +624,16 @@ ${proofArm === 'success' ? "(task / 'src/status.txt').write_text('ready\\nowner=
   const claimStore = new FileAgentCandidateExecutionClaimStore({
     directory: path.join(scratch, 'claims'),
   })
-  let acceptedRewards: { reward: number; patch_applied: number } | undefined
-  let acceptedTrialPath: string | undefined
-  const jobName = `tangle-runtime-candidate-no-model-${proofArm}`
-  const controller = new FilePierCandidateTrialController({
+  const controller = createPierTaskTrialController({
     directory: path.join(scratch, 'trial-control'),
-    readResult: async ({ jobsDirectory, jobName }) => {
-      const trialResult = findTrialResult(path.join(jobsDirectory, jobName))
-      if (!trialResult) return undefined
-      return {
-        value: trialResult.value,
-        resultBytes: readFileSync(trialResult.path),
-        taskPatch: readFileSync(
-          path.join(path.dirname(trialResult.path), 'artifacts', 'model.patch'),
-        ),
-      }
-    },
-    launch: (staged, { request }) => {
-      const evaluatorArgs = Object.keys(staged.evaluatorEnv).flatMap((name) => [
-        '--agent-env',
-        `${name}=\${${name}}`,
-      ])
-      return {
-        command: 'uv',
-        args: [
-          'run',
-          'pier',
-          'run',
-          '--path',
-          taskDir,
-          ...staged.agentArgs,
-          ...staged.attemptArgs,
-          ...evaluatorArgs,
-          '--env',
-          'docker',
-          '--job-name',
-          jobName,
-          '--jobs-dir',
-          jobsDir,
-          '--n-concurrent',
-          '1',
-          '--agent-timeout-multiplier',
-          '2',
-          '--quiet',
-        ],
-        cwd: pierRepo,
-        env: { ...process.env, PYTHONPATH: benchDir, ...staged.evaluatorEnv },
-        jobsDirectory: jobsDir,
-        jobName,
-        readResult: async () => {
-          const trialResult = findTrialResult(jobsDir)
-          if (!trialResult) throw new Error(`Pier emitted no trial result under ${jobsDir}`)
-          const result = trialResult.value
-          if (result.exception_info !== null) {
-            throw new Error(
-              `Pier trial captured an exception: ${JSON.stringify(result.exception_info)}`,
-            )
-          }
-          const rewards = result.verifier_result?.rewards
-          if (
-            rewards?.reward !== expectedReward ||
-            rewards?.patch_applied !== expectedPatchApplied
-          ) {
-            throw new Error(
-              `Pier ${proofArm} control returned unexpected rewards: ${JSON.stringify(rewards)}`,
-            )
-          }
-          const agentResult = result.agent_result
-          for (const name of ['n_input_tokens', 'n_cache_tokens', 'n_output_tokens', 'cost_usd']) {
-            if (agentResult?.[name] !== null) {
-              throw new Error(
-                `Pier must not author protected usage ${name}: ${agentResult?.[name]}`,
-              )
-            }
-          }
-          const observedElapsedMs = agentResult?.metadata?.observedElapsedMs
-          if (!Number.isInteger(observedElapsedMs) || observedElapsedMs < 0) {
-            throw new Error(`Pier omitted protected elapsed time: ${observedElapsedMs}`)
-          }
-          const endedAt = Date.now()
-          await traceStore.appendRun({
-            runId: request.trace.runId,
-            scenarioId: benchmarkTask.scenario.id,
-            startedAt: endedAt - observedElapsedMs,
-            endedAt,
-            status: 'completed',
-            tags: { ...request.trace.tags },
-          })
-          acceptedRewards = rewards
-          acceptedTrialPath = path.relative(jobsDir, trialResult.path)
-          return {
-            value: result,
-            resultBytes: readFileSync(trialResult.path),
-            taskPatch: readFileSync(
-              path.join(path.dirname(trialResult.path), 'artifacts', 'model.patch'),
-            ),
-          }
-        },
-      }
+    jobsDirectory: jobsDir,
+    maxEvidenceBytes: 16 * 1024 * 1024,
+    tasks: [{ taskDigest: benchmarkTask.digest, directory: taskDir }],
+    command: {
+      command: 'uv',
+      prefix: ['run', '--frozen', 'pier'],
+      cwd: pierRepo,
+      env: { ...process.env, PYTHONPATH: benchDir },
     },
   })
   const experiment = sealCandidateExperiment({
@@ -770,9 +682,31 @@ ${proofArm === 'success' ? "(task / 'src/status.txt').write_text('ready\\nowner=
       }),
   })
   const { materializationReceipt, receipt } = evidence
-  if (!acceptedRewards || !acceptedTrialPath) {
-    throw new Error('atomic Pier executor returned without accepted verifier evidence')
+  const trialResult = findTrialResult(jobsDir)
+  if (!trialResult) throw new Error(`Pier emitted no trial result under ${jobsDir}`)
+  const { exception_info, verifier_result, agent_result } = trialResult.value
+  if (exception_info !== null) {
+    throw new Error(`Pier trial captured an exception: ${JSON.stringify(exception_info)}`)
   }
+  const acceptedRewards = verifier_result?.rewards
+  if (
+    acceptedRewards?.reward !== expectedReward ||
+    acceptedRewards?.patch_applied !== expectedPatchApplied
+  ) {
+    throw new Error(
+      `Pier ${proofArm} control returned unexpected rewards: ${JSON.stringify(acceptedRewards)}`,
+    )
+  }
+  for (const name of ['n_input_tokens', 'n_cache_tokens', 'n_output_tokens', 'cost_usd']) {
+    if (agent_result?.[name] !== null) {
+      throw new Error(`Pier must not author protected usage ${name}: ${agent_result?.[name]}`)
+    }
+  }
+  const observedElapsedMs = agent_result?.metadata?.observedElapsedMs
+  if (!Number.isInteger(observedElapsedMs) || observedElapsedMs < 0) {
+    throw new Error(`Pier omitted protected elapsed time: ${observedElapsedMs}`)
+  }
+  const acceptedTrialPath = path.relative(jobsDir, trialResult.path)
   const patch = readFileSync(
     path.join(jobsDir, path.dirname(acceptedTrialPath), 'artifacts', 'model.patch'),
     'utf8',
