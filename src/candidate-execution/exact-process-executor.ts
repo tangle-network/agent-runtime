@@ -2,7 +2,11 @@ import { posix } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
 import type { TraceStore } from '@tangle-network/agent-eval'
-import type { AgentCandidateTermination, Sha256Digest } from '@tangle-network/agent-interface'
+import {
+  type AgentCandidateTermination,
+  candidateWorkspaceSymlinkMode,
+  type Sha256Digest,
+} from '@tangle-network/agent-interface'
 import type {
   AgentEnvironmentCapabilities,
   AgentEnvironmentProvider,
@@ -109,6 +113,9 @@ class ExactProcessAgentCandidateExecutor implements ProtectedCandidateExecutor {
   ) {
     assertSupportedRequest(request)
     const files = executionFiles(request)
+    if (files.some((file) => file.mode === candidateWorkspaceSymlinkMode)) {
+      throw new Error('the exact-process file port cannot materialize symbolic links')
+    }
     const outcome = request.benchmark.task.outcome
     if (outcome.kind !== 'output') throw new Error('exact process executor requires an output task')
     const network = request.executionPlan.value.material.model.access.network
