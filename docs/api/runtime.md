@@ -39547,6 +39547,22 @@ Editable graph data; registration computes its digest when it is omitted.
 
 ***
 
+### GraphProfileTextSlot
+
+> **GraphProfileTextSlot** = \{ `kind`: `"prompt"`; `field`: `"systemPrompt"` \| `"appendSystemPrompt"`; \} \| \{ `kind`: `"instruction"`; `index`: `number`; \} \| \{ `kind`: `"skill"`; `name`: `string`; \}
+
+A text slot owned by the selected node's authored inline profile.
+
+***
+
+### GraphProfileTextProjection
+
+> **GraphProfileTextProjection** = `Readonly`\<`Record`\<`string`, [`GraphProfileTextSlot`](#graphprofiletextslot)\>\>
+
+Named authored text slots that a graph profile candidate may change.
+
+***
+
 ### GraphEdge
 
 > **GraphEdge** = \{ `kind`: `"delegates"`; `from`: [`NodeId`](#nodeid-5); `to`: [`NodeId`](#nodeid-5); `directive`: [`PromptHandle`](#prompthandle); `maxTraversals?`: `number`; `continuity?`: [`ContinuityMode`](durable.md#continuitymode); \} \| \{ `kind`: `"analyzes"`; `analyst`: `string`; `over`: `ReadonlyArray`\<[`NodeId`](#nodeid-5)\>; `to`: [`NodeId`](#nodeid-5); `directive`: [`PromptHandle`](#prompthandle); `maxTraversals?`: `number`; \} \| \{ `kind`: `"maps"`; `from`: [`NodeId`](#nodeid-5); `pointer`: `string`; `to?`: [`NodeId`](#nodeid-5); `graph?`: [`GraphTopology`](#graphtopology); `join`: [`NodeId`](#nodeid-5); `directive`: [`PromptHandle`](#prompthandle); `maxItems`: `number`; `concurrency`: `number`; `onItemFailure`: [`MapItemFailurePolicy`](#mapitemfailurepolicy); `itemBudget?`: `Partial`\<[`Budget`](#budget-10)\>; \} \| \{ `kind`: `"routes"`; `from`: [`NodeId`](#nodeid-5) \| `ReadonlyArray`\<[`NodeId`](#nodeid-5)\>; `to`: [`NodeId`](#nodeid-5) \| `ReadonlyArray`\<[`NodeId`](#nodeid-5)\> \| \{ `stop`: `string`; \} \| \{ `finish`: `string`; \}; `directive`: [`PromptHandle`](#prompthandle); `when?`: [`RouteWhen`](#routewhen); `evidence?`: `ReadonlyArray`\<[`NodeId`](#nodeid-5)\>; `maxTraversals?`: `number`; `continuity?`: [`ContinuityMode`](durable.md#continuitymode); \}
@@ -45567,6 +45583,56 @@ remain unchanged. Load without seat/need overrides to execute this exact candida
 readonly [`GraphProfileMap`](#graphprofilemap)[] = `[]`
 
 #### Returns
+
+`string`
+
+***
+
+### bindGraphProfileText()
+
+> **bindGraphProfileText**(`graphText`, `nodeId`, `projection`, `maps?`): `object`
+
+Read and replace only admitted authored text. The normal graph loader resolves the
+rest of each case's profile, so parameter bindings, secret refs and unrelated aliases
+survive byte for byte. Selected slots themselves must be literal and unshared.
+
+#### Parameters
+
+##### graphText
+
+`string`
+
+##### nodeId
+
+`string`
+
+##### projection
+
+[`GraphProfileTextProjection`](#graphprofiletextprojection)
+
+##### maps?
+
+readonly [`GraphProfileMap`](#graphprofilemap)[] = `[]`
+
+#### Returns
+
+`object`
+
+##### components
+
+> `readonly` **components**: `Readonly`\<`Record`\<`string`, `string`\>\>
+
+##### materialize()
+
+> **materialize**(`changes`): `string`
+
+###### Parameters
+
+###### changes
+
+`Readonly`\<`Record`\<`string`, `string`\>\>
+
+###### Returns
 
 `string`
 

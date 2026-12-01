@@ -446,7 +446,7 @@ Import from `@tangle-network/agent-runtime/intelligence` — 163 exports.
 
 ### Execution kernel — recursive atom, supervision, executors, round-synchronous loop
 
-Import from `@tangle-network/agent-runtime/kernel` — 1076 exports.
+Import from `@tangle-network/agent-runtime/kernel` — 1079 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
@@ -469,6 +469,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1076 exports.
 | `authorStrategy` | function | Author + load a strategy from losses. Throws when the author emits no loadable module; |
 | `bestProfileFor` | function | The winning revision of a name, ready to mount. |
 | `bestSoFar` | function | The best-so-far fold — the ONE definition of "how good was the run after k results", shared by |
+| `bindGraphProfileText` | function | Read and replace only admitted authored text. The normal graph loader resolves the |
 | `boxSurfaceReader` | function | A {@link SurfaceReader} over a sandbox box's filesystem — the same `box.fs.read` seam |
 | `breadthStrategy` | function | BREADTH: K independent rollouts (each own artifact), verifier picks the best. |
 | `buildSteerContext` | function | Build the `SteerContext` a combinator reads to steer (its `loopUntil.until`, `widen` gate, any |
@@ -1226,6 +1227,8 @@ Import from `@tangle-network/agent-runtime/kernel` — 1076 exports.
 | `FanoutWinnerSelector` | type | A winner-selection strategy: argmax/sort over the gathered child iterations (each output is the |
 | `GateDecision` | type | The caller's answer to one gate visit: route on a choice, or end the run. `by` names who |
 | `GitRunner` | type | Pluggable git runner (sync) — replaceable in tests. |
+| `GraphProfileTextProjection` | type | Named authored text slots that a graph profile candidate may change. |
+| `GraphProfileTextSlot` | type | A text slot owned by the selected node's authored inline profile. |
 | `GroupOf` | type | The axis (matrix column) a record contributes to — default the scenario group. |
 | `HarnessTranscriptCapture` | type | What the executor holds before settlement: a retained descriptor, inline files, or absence. |
 | `HarnessTranscriptEvidence` | type | The durable receipt on a settlement: a content-addressed pointer to a persisted |
