@@ -99,6 +99,8 @@ export { runAgentCandidateSearch } from './candidate-search'
 export {
   type CreateExactCandidateSearchExecutorOptions,
   type CreateExactCandidateSearchExecutorWithStandaloneOptions,
+  type ExactCandidateSearchCell,
+  type StandaloneCandidateSearchCellInput,
   createExactCandidateSearchExecutor,
 } from './candidate-search-executor'
 export type {
