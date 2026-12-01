@@ -44,6 +44,11 @@ overrides:
   'katex@>=0.11.0 <0.18.2': 0.19.1
 
   cross-spawn: 7.1.2
+
+patchedDependencies:
+  # TypeDoc still calls Minimatch's removed internal matchOne during glob traversal.
+  typedoc@0.28.20: patches/typedoc@0.28.20.patch
+
 allowBuilds:
   '@ax-llm/ax': false
   esbuild: true
