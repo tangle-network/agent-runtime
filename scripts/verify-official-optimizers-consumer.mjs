@@ -94,7 +94,7 @@ async function runWheelVerification() {
       firstGepa.provenance?.optimizerModel === 'local-model',
       'GEPA optimizer model was not observed',
     )
-    assert(firstGepa.decision === 'ship', 'GEPA candidate was not promoted')
+    assertShipped(firstGepa, 'GEPA')
     const firstGepaLedger = assertSearchLedger(firstGepa, 'fresh GEPA')
     assert(firstGepaLedger.populationNodes > 0, 'fresh GEPA ledger holds no population node')
     assert(
@@ -211,7 +211,7 @@ async function runWheelVerification() {
       /GEPA run '[0-9a-f]{64}' is already active/.test(concurrentError.message),
       `concurrent GEPA run was not rejected by the upstream run lock: ${concurrentError.message}`,
     )
-    assert(completedGepa.decision === 'ship', 'completed concurrent GEPA run was not promoted')
+    assertShipped(completedGepa, 'Completed concurrent GEPA')
     assert(
       JSON.parse(String(completedGepa.candidate.value)).k === 2,
       'completed concurrent GEPA run produced the wrong candidate',
@@ -224,7 +224,7 @@ async function runWheelVerification() {
       skillOpt.provenance?.source.revision === expectedSkillOptRevision,
       'SkillOpt revision was not observed',
     )
-    assert(skillOpt.decision === 'ship', 'SkillOpt candidate was not promoted')
+    assertShipped(skillOpt, 'SkillOpt')
     const skillOptLedger = assertSearchLedger(skillOpt, 'SkillOpt')
     assert(
       skillOptLedger.edges.correlated === 0 && skillOptLedger.edges.unknown > 0,
@@ -347,7 +347,7 @@ async function runOmniVerification() {
       result.provenance?.bridge?.version === expectedBridgeVersion,
       'Omni agent-eval-rpc version was not observed',
     )
-    assert(result.decision === 'ship', 'Omni candidate was not promoted')
+    assertShipped(result, 'Omni')
     assert(profile.tools.search === false, 'Omni mutated the baseline profile')
     assert(
       JSON.parse(result.candidate.profile.prompt.systemPrompt).k === 2 && result.candidate.profile.tools.search === true,
@@ -707,6 +707,22 @@ function localModelCostUsd(requestCount) {
 function approximatelyEqual(left, right) {
   const tolerance = Number.EPSILON * Math.max(1, Math.abs(left), Math.abs(right)) * 8
   return Math.abs(left - right) <= tolerance
+}
+
+function assertShipped(result, optimizer) {
+  const { decision } = result.raw.best
+  const evidence = {
+    accountingComplete: result.cost.accountingComplete,
+    lift: result.lift,
+    interval: result.liftInterval,
+    pairs: decision.n,
+    minimumPairs: decision.minimumPairs,
+    sufficient: decision.sufficient,
+    indeterminateCause: decision.indeterminateCause,
+    clearsThreshold: decision.clearsThreshold,
+    exactTestVetoes: decision.exactTestVetoes,
+  }
+  assert(result.decision === 'ship', `${optimizer} candidate was not promoted: ${JSON.stringify(evidence)}`)
 }
 
 function assert(condition, message) {
