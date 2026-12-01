@@ -37,6 +37,11 @@ _PROFILE_PLAN_KIND = "agent-profile-workspace-plan"
 _PROFILE_ACTIVATION_KIND = "agent-candidate-profile-activation"
 _EXECUTION_EVIDENCE_KIND = "agent-candidate-execution-plan"
 _RUN_CELL_KIND = "agent-candidate-run-cell"
+_SEARCH_PLAN_KIND = "agent-candidate-search-execution-plan-material-v1"
+_SEARCH_RECEIPT_KIND = "agent-candidate-search-materialization-v1"
+_SEARCH_EXECUTION_EVIDENCE_KIND = "agent-candidate-search-execution-plan-v1"
+_SEARCH_RUN_CELL_KIND = "agent-candidate-search-run-cell-v1"
+_SEARCH_ADMISSION_KIND = "agent-candidate-search-admission-v1"
 _BENCHMARK_SUITE_KIND = "agent-candidate-benchmark-suite"
 _BENCHMARK_TASK_KIND = "agent-candidate-benchmark-task"
 _STDIN_TASK_PATH = "/tangle/input/stdin.txt"
@@ -505,24 +510,74 @@ def _model_network_domains(
     return model_network_domains
 
 
-def load_prepared_candidate_contract(
-    plan_path: Path,
-    receipt_path: Path,
-    expected_receipt_digest: str,
-    knowledge_bundle_path: Path | None = None,
-) -> PreparedCandidateContract:
-    """Load exact runtime bytes and prove the receipt binds the plan."""
+def _verify_material_digest(value: dict[str, Any], label: str) -> None:
+    expected = _digest(value.get("digest"), f"{label}.digest")
+    material = {key: item for key, item in value.items() if key != "digest"}
+    if sha256_bytes(_canonical_bytes(material, label)) != expected:
+        raise CandidateContractError(f"{label} digest does not match")
 
-    plan, plan_raw = _read_json(plan_path, "execution plan")
-    receipt, receipt_raw = _read_json(receipt_path, "materialization receipt")
+
+def _run_cell_coordinates(
+    plan: dict[str, Any], execution_id: str, *, search: bool
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    label = "plan.runCell"
+    run_cell = _contract_object(
+        plan.get("runCell"),
+        label,
+        kind=_SEARCH_RUN_CELL_KIND if search else _RUN_CELL_KIND,
+    )
+    _verify_material_digest(run_cell, label)
+    if not search:
+        _digest(run_cell.get("experimentDigest"), f"{label}.experimentDigest")
+        if run_cell.get("arm") not in {"baseline", "candidate"}:
+            raise CandidateContractError(f"{label}.arm is unsupported")
+        return run_cell, run_cell
+
+    label = f"{label}.admission"
+    admission = _contract_object(
+        run_cell.get("admission"), label, kind=_SEARCH_ADMISSION_KIND
+    )
+    _verify_material_digest(admission, label)
+    identity = {
+        name: _string(admission.get(name), f"{label}.{name}")
+        for name in ("searchId", "cellId")
+    }
+    _string(admission.get("unitId"), f"{label}.unitId")
+    _string(admission.get("taskId"), f"{label}.taskId")
+    if admission.get("split") not in {"train", "selection"}:
+        raise CandidateContractError(f"{label}.split does not admit exploratory execution")
+    if "knowledgeRole" in admission and admission["knowledgeRole"] not in {
+        "baseline",
+        "candidate",
+    }:
+        raise CandidateContractError(f"{label}.knowledgeRole is unsupported")
+    if execution_id != "search:" + sha256_bytes(_canonical_bytes(identity, label))[7:]:
+        raise CandidateContractError(
+            "plan.executionId does not match the admitted search cell"
+        )
+    return run_cell, admission
+
+
+def _verify_plan_envelope(
+    plan: dict[str, Any],
+    plan_raw: bytes,
+    receipt: dict[str, Any],
+    receipt_raw: bytes,
+    expected_receipt_digest: str,
+) -> tuple[bool, str, str]:
     receipt_digest = _digest(expected_receipt_digest, "expected receipt digest")
     if sha256_bytes(receipt_raw) != receipt_digest:
         raise CandidateContractError(
             "materialization receipt bytes do not match the expected digest"
         )
-    plan = _contract_object(plan, "execution plan", kind=_PLAN_KIND)
-    receipt = _contract_object(
-        receipt, "materialization receipt", kind=_RECEIPT_KIND
+    search = plan.get("kind") == _SEARCH_PLAN_KIND
+    _contract_object(
+        plan, "execution plan", kind=_SEARCH_PLAN_KIND if search else _PLAN_KIND
+    )
+    _contract_object(
+        receipt,
+        "materialization receipt",
+        kind=_SEARCH_RECEIPT_KIND if search else _RECEIPT_KIND,
     )
     if receipt.get("digestAlgorithm") != "rfc8785-sha256" or "digest" in receipt:
         raise CandidateContractError(
@@ -532,7 +587,7 @@ def load_prepared_candidate_contract(
     execution_evidence = _contract_object(
         receipt.get("executionPlan"),
         "receipt.executionPlan",
-        kind=_EXECUTION_EVIDENCE_KIND,
+        kind=_SEARCH_EXECUTION_EVIDENCE_KIND if search else _EXECUTION_EVIDENCE_KIND,
     )
     plan_digest = _digest(
         execution_evidence.get("digest"), "receipt.executionPlan.digest"
@@ -553,29 +608,30 @@ def load_prepared_candidate_contract(
         raise CandidateContractError(
             "receipt execution-plan artifact differs from the executed bytes"
         )
+    return search, receipt_digest, plan_digest
 
-    run_cell = _contract_object(
-        plan.get("runCell"), "plan.runCell", kind=_RUN_CELL_KIND
+
+def load_prepared_candidate_contract(
+    plan_path: Path,
+    receipt_path: Path,
+    expected_receipt_digest: str,
+    knowledge_bundle_path: Path | None = None,
+) -> PreparedCandidateContract:
+    """Load exact runtime bytes and prove the receipt binds the plan."""
+
+    plan, plan_raw = _read_json(plan_path, "execution plan")
+    receipt, receipt_raw = _read_json(receipt_path, "materialization receipt")
+    search, receipt_digest, plan_digest = _verify_plan_envelope(
+        plan, plan_raw, receipt, receipt_raw, expected_receipt_digest
     )
-    _digest(run_cell.get("experimentDigest"), "plan.runCell.experimentDigest")
-    run_cell_digest = _digest(run_cell.get("digest"), "plan.runCell.digest")
-    if run_cell.get("arm") not in {"baseline", "candidate"}:
-        raise CandidateContractError("plan.runCell.arm is unsupported")
-    run_cell_seed = _safe_integer(run_cell.get("seed"), "plan.runCell.seed")
-    if sha256_bytes(
-        _canonical_bytes(
-            {key: value for key, value in run_cell.items() if key != "digest"},
-            "plan.runCell",
-        )
-    ) != run_cell_digest:
-        raise CandidateContractError("plan.runCell digest does not match")
+    execution_id = _string(plan.get("executionId"), "plan.executionId")
+    run_cell, coordinates = _run_cell_coordinates(plan, execution_id, search=search)
+    run_cell_seed = _safe_integer(coordinates.get("seed"), "plan.runCell.seed")
     bundle_digest = _digest(
-        run_cell.get("bundleDigest"), "plan.runCell.bundleDigest"
+        coordinates.get("bundleDigest"), "plan.runCell.bundleDigest"
     )
     if receipt.get("bundleDigest") != bundle_digest:
         raise CandidateContractError("receipt and plan bundle digests differ")
-    execution_id = _string(plan.get("executionId"), "plan.executionId")
-
     benchmark = _object(receipt.get("benchmark"), "receipt.benchmark")
     suite, _, suite_digest = _embedded_contract(
         benchmark.get("suite"),
@@ -588,14 +644,14 @@ def load_prepared_candidate_contract(
         kind=_BENCHMARK_TASK_KIND,
     )
     if (
-        run_cell.get("suiteDigest") != suite_digest
-        or run_cell.get("taskDigest") != task_digest
+        coordinates.get("suiteDigest") != suite_digest
+        or coordinates.get("taskDigest") != task_digest
     ):
         raise CandidateContractError(
             "run cell does not bind the receipt benchmark suite and task"
         )
-    task_index = _integer(run_cell.get("taskIndex"), "plan.runCell.taskIndex")
-    repetition = _integer(run_cell.get("repetition"), "plan.runCell.repetition")
+    task_index = _integer(coordinates.get("taskIndex"), "plan.runCell.taskIndex")
+    repetition = _integer(coordinates.get("repetition"), "plan.runCell.repetition")
     if suite.get("digestAlgorithm") != "rfc8785-sha256":
         raise CandidateContractError(
             "benchmark suite digestAlgorithm must equal rfc8785-sha256"
@@ -634,6 +690,13 @@ def load_prepared_candidate_contract(
     if task.get("digestAlgorithm") != "rfc8785-sha256":
         raise CandidateContractError(
             "benchmark task digestAlgorithm must equal rfc8785-sha256"
+        )
+    if (
+        search
+        and _object(task.get("scenario"), "task.scenario").get("id") != coordinates["taskId"]
+    ):
+        raise CandidateContractError(
+            "search admission taskId differs from the benchmark task"
         )
     outcome = _object(task.get("outcome"), "plan.task.outcome")
     if outcome.get("kind") != "workspace":
@@ -959,6 +1022,10 @@ def load_prepared_candidate_contract(
         tuple(file.path for file in task_files)
         + (tuple(file.path for file in profile_files) if profile_target == "task" else ()),
     )
+    if search and ("knowledgeRole" in coordinates) != (knowledge is not None):
+        raise CandidateContractError(
+            "search admission Knowledge role differs from the mounted inputs"
+        )
     network = _object(plan.get("network"), "plan.network")
     if network != {"mode": "disabled"}:
         raise CandidateContractError(
