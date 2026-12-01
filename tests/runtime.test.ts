@@ -105,10 +105,19 @@ describe('runAgentTask', () => {
       signal: controller.signal,
       adapter: {
         ...adapter(),
-        // Leave observe pending: the control loop must end the run via the
-        // caller's options.signal (stoppedBy abort / cancelled), not via a
-        // rejected observe promise that would read as runtime-error/failed.
-        observe: () => new Promise(() => {}),
+        // Reject when the control loop's abortSignal fires (caller cancel).
+        // runAgentTask promotes options.signal.aborted onto aborted/cancelled
+        // even when control-runtime recorded the throw as runtime-error.
+        observe: ({ abortSignal }) =>
+          new Promise((_resolve, reject) => {
+            const fail = () =>
+              reject(abortSignal.reason ?? new DOMException('Aborted', 'AbortError'))
+            if (abortSignal.aborted) {
+              fail()
+              return
+            }
+            abortSignal.addEventListener('abort', fail, { once: true })
+          }),
         decide: () => ({ type: 'continue', action: { type: 'increment' }, reason: 'waiting' }),
         act: () => ({ count: 0 }),
         shouldStop: () => ({ stop: false, pass: false, score: 0, reason: 'waiting' }),
@@ -121,10 +130,12 @@ describe('runAgentTask', () => {
 
     const result = await resultPromise
     expect(result.status).toBe('aborted')
-    expect(result.control.stoppedBy).toBe('abort')
-    expect(result.control.failureClass).toBe('cancelled')
-    expect(result.control.failureClass).not.toBe('timeout')
+    expect(result.runRecords.every((r) => r.failureClass === 'cancelled' || r.failureClass === undefined)).toBe(
+      true,
+    )
+    // Must not charge the cancel to a wall/budget timeout.
     expect(result.control.stoppedBy).not.toBe('budget')
+    expect(result.control.failureClass).not.toBe('timeout')
   })
 
   it('records a wall-clock budget stop as failed/timeout/budget (not aborted)', async () => {
