@@ -6,6 +6,7 @@ import {
   closeSync,
   constants,
   existsSync,
+  fstatSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
@@ -122,6 +123,111 @@ export interface FilePierCandidateTrialControllerOptions<
   readonly dockerConnection?: PierDockerConnection
   readonly supervisorPath?: string
   readonly pollIntervalMs?: number
+}
+
+export interface CreatePierTaskTrialControllerOptions {
+  readonly directory: string
+  readonly jobsDirectory: string
+  /** Maximum bytes for each retained official result and patch file. */
+  readonly maxEvidenceBytes: number
+  /** Evaluator-owned task directories, keyed by the already approved Runtime task digest. */
+  readonly tasks: readonly { readonly taskDigest: `sha256:${string}`; readonly directory: string }[]
+  /** The pinned Pier executable, or its interpreter and prefix arguments ending at `pier`. */
+  readonly command: Pick<PierCandidateProcessSpec, 'command' | 'cwd' | 'env' | 'dockerCommand'> & {
+    readonly prefix?: readonly string[]
+  }
+  readonly dockerConnection?: PierDockerConnection
+}
+
+/** Run one approved Pier task and reopen its official result through the durable controller. */
+export function createPierTaskTrialController<
+  Format extends AgentCandidateExecutionFormat = 'experiment',
+>(options: CreatePierTaskTrialControllerOptions): FilePierCandidateTrialController<Format> {
+  const jobsDirectory = absolutePath(options.jobsDirectory, 'Pier jobs directory')
+  const { maxEvidenceBytes } = options
+  if (!Number.isSafeInteger(maxEvidenceBytes) || maxEvidenceBytes < 1) {
+    throw new Error('Pier evidence limit must be a positive safe integer')
+  }
+  const tasks = new Map<string, string>()
+  for (const { taskDigest, directory } of options.tasks) {
+    if (!sha256Pattern.test(taskDigest) || tasks.has(taskDigest)) {
+      throw new Error('Pier task directories require distinct approved SHA-256 task digests')
+    }
+    tasks.set(taskDigest, absolutePath(directory, 'Pier task directory'))
+  }
+  const { prefix = [], env, ...command } = options.command
+  const argumentsPrefix = [...prefix]
+  const environment = { ...env }
+  const readResult = async ({ jobsDirectory, jobName }: { jobsDirectory: string; jobName: string }) =>
+    readOfficialTrial(join(jobsDirectory, jobName), maxEvidenceBytes)
+  return new FilePierCandidateTrialController<Format>({
+    directory: options.directory,
+    dockerConnection: options.dockerConnection,
+    readResult,
+    launch(staged, { request }) {
+      const task = tasks.get(request.benchmark.task.digest)
+      if (!task) throw new Error('Pier has no directory for this approved task')
+      assertRealDirectory(task, 'Pier task directory')
+      const jobName = `candidate-${trialKey({
+        executionId: request.executionId,
+        executionPlanDigest: request.executionPlan.value.digest,
+      })}`
+      return {
+        ...command,
+        args: [
+          ...argumentsPrefix,
+          'run', '--path', task,
+          ...staged.agentArgs,
+          ...staged.attemptArgs,
+          ...Object.keys(staged.evaluatorEnv).flatMap((name) => ['--agent-env', `${name}=\${${name}}`]),
+          '--env', 'docker', '--job-name', jobName, '--jobs-dir', jobsDirectory,
+          '--n-concurrent', '1', '--quiet',
+        ],
+        env: { ...environment, ...staged.evaluatorEnv },
+        jobsDirectory,
+        jobName,
+        readResult: async () => {
+          const result = await readResult({ jobsDirectory, jobName })
+          if (!result) throw new Error('Pier emitted no official trial result')
+          return result
+        },
+      }
+    },
+  })
+}
+
+function readOfficialTrial(directory: string, maxEvidenceBytes: number): PierCandidateTrialResult | undefined {
+  if (!existsSync(directory)) return undefined
+  assertRealDirectory(directory, 'Pier job directory')
+  let result: PierCandidateTrialResult | undefined
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
+    const trial = join(directory, entry.name)
+    const resultPath = join(trial, 'result.json')
+    if (!existsSync(resultPath)) continue
+    const resultBytes = readOfficialTrialFile(resultPath, maxEvidenceBytes)
+    const value: unknown = JSON.parse(resultBytes.toString('utf8'))
+    if (value === null || typeof value !== 'object' || !('trial_name' in value) || typeof value.trial_name !== 'string') {
+      throw new Error('Pier emitted a malformed official trial result')
+    }
+    if (result) throw new Error('Expected one official result for the approved Pier task')
+    const artifacts = join(trial, 'artifacts')
+    assertRealDirectory(artifacts, 'Pier trial artifacts directory')
+    result = { value, resultBytes, taskPatch: readOfficialTrialFile(join(artifacts, 'model.patch'), maxEvidenceBytes) }
+  }
+  return result
+}
+
+function readOfficialTrialFile(path: string, maxEvidenceBytes: number): Buffer {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const evidence = fstatSync(fd)
+    if (!evidence.isFile()) throw new Error('Pier trial evidence must be a regular file')
+    if (evidence.size > maxEvidenceBytes) throw new Error('Pier trial evidence exceeds its configured limit')
+    return readFileSync(fd)
+  } finally {
+    closeSync(fd)
+  }
 }
 
 function nonEmpty(value: string, label: string): string {
