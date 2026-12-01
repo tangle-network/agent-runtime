@@ -277,7 +277,10 @@ function parseArtifact(bytes: Uint8Array, ref: AgentCandidateArtifactRef) {
   return { ...material, digest: ref.sha256 }
 }
 
-function artifact(role: string, ref: AgentCandidateArtifactRef): SearchArtifactRef {
+function artifact(
+  role: string,
+  ref: Pick<AgentCandidateArtifactRef, 'sha256' | 'byteLength'>,
+): SearchArtifactRef {
   return {
     role,
     uri: `urn:tangle:candidate-artifact:${ref.sha256}`,
@@ -289,9 +292,7 @@ function artifact(role: string, ref: AgentCandidateArtifactRef): SearchArtifactR
 function accounting(
   worker: AgentCandidateFixedSpend,
   grader?: AgentCandidateFixedSpend,
-): SearchAttemptAccounting & {
-  tokens: Extract<SearchAttemptAccounting['tokens'], { status: 'known' }>
-} {
+): SearchAttemptAccounting {
   const usd = (worker.costUsdNanos + (grader?.costUsdNanos ?? 0)) / 1_000_000_000
   return {
     tokens: {
@@ -317,11 +318,10 @@ function failedAccounting(
   record: AgentCandidateExecutionAttemptRecord,
   usage: AgentCandidateFixedSpend,
 ): SearchAttemptAccounting {
-  const known = accounting(usage)
-  if (record.phase === 'claimed') return known
+  if (record.phase === 'claimed') return accounting(usage)
   const reason = 'Only the worker settlement is available. Independent grading did not settle.'
   return {
-    tokens: { status: 'unknown', cause: 'partial', reason, lowerBound: known.tokens },
+    tokens: { status: 'unknown', reason },
     cost: { status: 'unknown', reason, knownLowerBoundUsd: usage.costUsdNanos / 1_000_000_000 },
   }
 }
