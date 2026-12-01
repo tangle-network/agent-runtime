@@ -1,3 +1,15 @@
+## 12.0.0
+
+Require Agent Eval ^2.0.29 so abort taxonomy and completion-verifier wrong-answer fixes are the consumer floor.
+
+Require the Agent Interface peer that represents repository-local symbolic links when capturing and restoring exact candidate Git workspaces. The current Agent Eval peer range also drops compatibility with Eval 1 and older Eval 2 releases.
+
+Pass exact keyless native model intent to environment providers, and retain unknown cost when that provider supplies no billing receipt.
+
+Qualify the official optimizers against the current Agent Eval package and direct Python setup guidance to Agent Eval's maintained requirements.
+
+Pier can execute an evaluator-owned task image identified by its digest and loaded through a private local Docker registry.
+
 ## 11.0.0
 
 Publish the signed candidate documents, placement callback type, and paired and standalone search cell input types used by the protected execution APIs.
