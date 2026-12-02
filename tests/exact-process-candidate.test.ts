@@ -1145,19 +1145,25 @@ async function executeStandaloneCell(
   }
   const claims = new FileAgentCandidateExecutionClaimStore({ directory: claimsDirectory })
   let executed: AgentCandidateSearchExecutionEvidence | undefined
+  let failure: unknown
   const searchExecutor = createExactCandidateSearchExecutor({
     ...search,
     claimStore: claims,
     async executeSearch(cell) {
-      executed = await adapter.executeSearch({ ...input, ...cell })
-      return executed
+      try {
+        executed = await adapter.executeSearch({ ...input, ...cell })
+        return executed
+      } catch (error) {
+        failure = error
+        throw error
+      }
     },
   })
   await expect(searchExecutor.run({ ...work, split: 'test', stage: 'claim' })).rejects.toThrow(
     'final cells require a paired experiment',
   )
   const outcome = await searchExecutor.run(work)
-  expect(outcome).toMatchObject({
+  expect(outcome, failure instanceof Error ? failure.stack : String(failure)).toMatchObject({
     outcome: { status: 'passed', score: 1, metrics: { tests: 1 } },
     accounting: { cost: { status: 'known', usd: 0, source: 'free' } },
   })
