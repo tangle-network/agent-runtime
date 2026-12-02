@@ -355,6 +355,8 @@ function createAgentImprovementMeasuredComparison(
   return verifyCandidateExperimentComparison(measuredComparisonFromCandidateExperiment(options))
 }
 
+const profileAnalysisCostPhase = 'profile-improvement-analysis'
+
 async function analyzeAgentImprovement(
   runId: string,
   options: AgentImprovementAnalysisOptions,
@@ -368,7 +370,7 @@ async function analyzeAgentImprovement(
     // The library proposal entrypoint must not write diagnostics into a caller's JSON stdout.
     // Caller-supplied analysis callbacks remain prohibited by measured admission.
     log: () => {},
-    ...(costLedger ? { costLedger, costPhase: 'profile-improvement-analysis' } : {}),
+    ...(costLedger ? { costLedger, costPhase: profileAnalysisCostPhase } : {}),
     ...(signal ? { signal } : {}),
   })
   if (costLedger) assertAnalysisCostRecorded(analysis, costLedger)
@@ -436,7 +438,7 @@ function assertAnalysisCostRecorded(
   costLedger: CostLedgerHandle,
 ): void {
   const reported = completeAnalysisAccounting(analysis)
-  const summary = costLedger.summary()
+  const summary = costLedger.summary({ phase: profileAnalysisCostPhase })
   if (!summary.accountingComplete || summary.costProvenance.kind === 'uncaptured') {
     throw new Error('agent improvement analysis cost is incomplete in the shared account')
   }
