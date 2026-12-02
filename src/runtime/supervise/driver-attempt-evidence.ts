@@ -90,6 +90,10 @@ export interface DriverAttemptRecord {
    *  failures since the last progress, counting those with other causes between them, or across
    *  the run when `driverRetry.maxCauseFailures` stopped it. */
   readonly causeFailures?: number
+  /** With `driverRetry.maxCauseFailures`, on a failed attempt: the cause the bound counts it
+   *  under, the capacity signal (`rate-limit` for every rate limit), else the producer's code, else
+   *  the message with ids and times blanked. A restarted run counts its causes from these. */
+  readonly cause?: string
   /** `refused` when this attempt's seat chain could not move off the seat a usage limit ended. The
    *  node kept that seat, so `resumeAt` is the limit's declared reset (or the run's deadline). */
   readonly seatSwitch?: 'refused'

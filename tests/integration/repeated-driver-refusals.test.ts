@@ -16,6 +16,7 @@ import {
   type DriverAttemptRecord,
   HarnessTurnFailedError,
 } from '../../src/runtime/supervise/driver-attempt-evidence'
+import { cancelRun } from '../../src/runtime/supervise/run-cancellation'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import type { SpawnEvent } from '../../src/runtime/supervise/types'
 import { zeroSpend } from '../../src/runtime/util'
@@ -371,16 +372,60 @@ it('a busy sidecar holding admitted work is waited out inside the attempt that a
 
 
 /** One driver turn as a native process: it records itself, then reports the GLM plan's typed rate
- *  limit or a served turn. */
+ *  limit, with `retryAfterMs` when `refusal` is a number, or a served turn. */
 const clusterTurn = String.raw`
 const fs = require('node:fs')
 const config = JSON.parse(process.env.CLUSTER_TURN)
-const outcome = config.refused
-  ? { success: false, error: config.error, failure: { kind: 'capacity', code: 'rate_limit_error' } }
-  : { success: true, text: 'done' }
+const failure = { kind: 'capacity', code: 'rate_limit_error' }
+if (typeof config.refusal === 'number') failure.retryAfterMs = config.refusal
+const outcome = config.refusal === false ? { success: true, text: 'done' } : { success: false, error: config.error, failure }
 fs.appendFileSync('native-receipts.jsonl', JSON.stringify({ pid: process.pid, turn: config.turn, outcome }) + '\n')
 process.stdout.write(JSON.stringify(outcome))
 `
+
+/**
+ * A native driver that runs `clusterTurn` once per drive. `schedule[n]` refuses the n-th turn
+ * (`true`, or the Retry-After in ms) or serves it (`false`, the default). A served turn meters its
+ * spend, the progress a real turn makes; `served()` counts them.
+ */
+function rateLimitedDriver(directory: string, schedule: ReadonlyArray<boolean | number>) {
+  let turns = 0
+  let served = 0
+  const driveHarness: DriveHarness = async (driver) => {
+    const turn = turns++
+    const { stdout } = await execute(process.execPath, ['-e', clusterTurn], {
+      cwd: directory,
+      signal: driver.scope.signal,
+      env: {
+        ...process.env,
+        CLUSTER_TURN: JSON.stringify({
+          turn,
+          refusal: schedule[turn] ?? false,
+          error: RATE_LIMIT_TEXT,
+        }),
+      },
+    })
+    const outcome = JSON.parse(stdout)
+    if (!outcome.success)
+      throw new HarnessTurnFailedError('opencode', {
+        error: outcome.error,
+        errorCode: 'rate_limit_error',
+        statusCode: 429,
+        failure: outcome.failure,
+      })
+    served += 1
+    await driver.scope.meter({ ...zeroSpend(), tokens: { input: 5, output: 1 } })
+    driver.onModelEvent?.()
+  }
+  return { driveHarness, served: () => served }
+}
+
+const rateLimitRetry = {
+  initialBackoffMs: 20,
+  maxBackoffMs: 40,
+  unavailablePauseMs: 50,
+  maxUnavailablePauseMs: 100,
+}
 
 /**
  * witness-encryption-open-20261126a's s1 met the GLM plan's rate limit 11 times. A rate limit
@@ -401,35 +446,7 @@ it.each([
     const context = createFileRunContext(runDir)
     // Refused, refused, a turn that spends, then three more refusals and a served turn.
     const schedule = [true, true, false, true, true, true]
-    let turns = 0
-    let served = 0
-    const driveHarness: DriveHarness = async (driver) => {
-      const turn = turns++
-      const { stdout } = await execute(process.execPath, ['-e', clusterTurn], {
-        cwd: directory,
-        signal: driver.scope.signal,
-        env: {
-          ...process.env,
-          CLUSTER_TURN: JSON.stringify({
-            turn,
-            refused: schedule[turn] ?? false,
-            error: RATE_LIMIT_TEXT,
-          }),
-        },
-      })
-      const outcome = JSON.parse(stdout)
-      if (!outcome.success)
-        throw new HarnessTurnFailedError('opencode', {
-          error: outcome.error,
-          errorCode: 'rate_limit_error',
-          statusCode: 429,
-          failure: outcome.failure,
-        })
-      served += 1
-      // The served turn's spend is the progress between the clusters.
-      await driver.scope.meter({ ...zeroSpend(), tokens: { input: 5, output: 1 } })
-      driver.onModelEvent?.()
-    }
+    const { driveHarness, served } = rateLimitedDriver(directory, schedule)
     const attempts: DriverAttemptRecord[] = []
     const result = await supervise(
       testAgentProfile('cluster-root', {
@@ -453,17 +470,14 @@ it.each([
         coordination: { host: '127.0.0.1', port: 0, authentication: true },
         driveHarness,
         driverRetry: {
-          initialBackoffMs: 20,
-          maxBackoffMs: 40,
-          unavailablePauseMs: 50,
-          maxUnavailablePauseMs: 100,
+          ...rateLimitRetry,
           ...(maxCauseFailures === undefined ? {} : { maxCauseFailures }),
         },
         continuation: testContinuation(),
         maxDepth: 0,
         finalizer: () => 'done',
         // Met only once a second turn is served, after the second cluster.
-        deliverable: { check: async (value: unknown) => value === 'done' && served >= 2 },
+        deliverable: { check: async (value: unknown) => value === 'done' && served() >= 2 },
         onDriverAttempt: (record) => {
           attempts.push(record)
         },
@@ -484,6 +498,7 @@ it.each([
     if (maxCauseFailures !== undefined) {
       expect(result.kind, JSON.stringify(result)).toBe('no-winner')
       expect(failed).toHaveLength(3)
+      expect(failed.every((record) => record.cause === 'rate-limit')).toBe(true)
       expect(failed.slice(0, 2).every((record) => (record.retryInMs ?? 0) > 0)).toBe(true)
       expect(failed[2]).toMatchObject({ stop: 'repeated-failure', causeFailures: 3 })
       expect(await receiptsIn(directory)).toHaveLength(4)
@@ -496,3 +511,69 @@ it.each([
   },
   120_000,
 )
+
+/**
+ * M1 has no process dimension, so neither does the bound. The run meets the rate limit twice and
+ * its operator cancels it during the second wait; a reopen drives it with a new driver loop on the
+ * same journal. That loop's first refusal is the cause's third in the run, and it stops there.
+ */
+it('a reopened run counts a cause from the attempts its earlier driver journaled', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'cause-count-reopen-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const runId = 'cause-count-reopen'
+  const runDir = join(directory, 'run')
+  // The second refusal asks for a minute, which the operator's cancel cuts short.
+  const { driveHarness, served } = rateLimitedDriver(directory, [true, 60_000, true])
+  const { deadline: _deadline, ...continuation } = testContinuation()
+  const segment = async (reopen: boolean) => {
+    const attempts: DriverAttemptRecord[] = []
+    const { result } = await supervisePursuit(
+      testAgentProfile('reopen-root', {
+        harness: 'codex',
+        tools: runtimeToolDeclarations('stop'),
+      }),
+      'Produce one checked result.',
+      {
+        pursuitId: runId,
+        runId,
+        runDir,
+        budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 120_000 },
+        makeWorkerAgent: () => {
+          throw new Error('a refused turn cannot delegate')
+        },
+        driveHarness,
+        driverRetry: { ...rateLimitRetry, maxCauseFailures: 3 },
+        continuation,
+        maxDepth: 0,
+        finalizer: () => 'done',
+        deliverable: { check: async (value: unknown) => value === 'done' && served() >= 1 },
+        onDriverAttempt: (record) => {
+          attempts.push(record)
+          if (!reopen && attempts.filter((entry) => entry.error !== undefined).length === 2)
+            cancelRun(runDir, 'restart', { operator: 'integration', reason: 'restart' })
+        },
+        ...(reopen
+          ? { reopen: { operator: 'integration', reason: 'restart', operationId: 'reopen' } }
+          : {}),
+      },
+    )
+    return { result, failed: attempts.filter((record) => record.error !== undefined), attempts }
+  }
+  const first = await segment(false)
+  expect(first.result, JSON.stringify(first.result)).toMatchObject({
+    kind: 'no-winner',
+    reason: 'cancelled',
+  })
+  expect(first.failed.map((record) => record.cause)).toEqual(['rate-limit', 'rate-limit'])
+  const reopened = await segment(true)
+  expect(reopened.attempts[0]?.reentry).toBe('run-reentered')
+  expect(reopened.result.kind, JSON.stringify(reopened.result)).toBe('no-winner')
+  expect(reopened.failed).toHaveLength(1)
+  expect(reopened.failed[0]).toMatchObject({
+    cause: 'rate-limit',
+    stop: 'repeated-failure',
+    causeFailures: 3,
+  })
+  expect(await receiptsIn(directory)).toHaveLength(3)
+  expect(served()).toBe(0)
+}, 120_000)

@@ -210,6 +210,29 @@ function causeOf(error: unknown): FailureCause {
   return { error: text, code }
 }
 
+/** The cause `maxCauseFailures` counts: a capacity refusal's signal, every rate limit as one,
+ *  else the producer's code, else the text with ids and times blanked. */
+function runCauseOf(
+  classification: ReturnType<typeof classifyDriverFailure>,
+  refusal: string,
+  cause: FailureCause,
+): string {
+  if (classification === 'unavailable' && refusal !== '')
+    return RATE_LIMIT_SIGNALS.has(refusal) ? 'rate-limit' : refusal
+  return cause.code ?? cause.error
+}
+
+/** The cause a journaled failed attempt counts under: its recorded `cause`, or for a record
+ *  written without the bound, its capacity signal or typed code. Undefined for a success. */
+function recordedCause(record: DriverAttemptRecord): string | undefined {
+  if (record.error === undefined) return undefined
+  if (record.cause !== undefined) return record.cause
+  const signal = record.unavailableSignal?.toLowerCase()
+  if (record.classification === 'unavailable' && signal !== undefined)
+    return RATE_LIMIT_SIGNALS.has(signal) ? 'rate-limit' : signal
+  return record.failure?.code ?? record.error
+}
+
 /** One failed drive, as the loop read it the moment it failed. */
 interface DriverFailure {
   readonly error: unknown
@@ -221,6 +244,8 @@ interface DriverFailure {
   readonly after: DriverProgressMark
   readonly progressed: boolean
   readonly pending: ReturnType<typeof abandonablePending>
+  /** The cause `maxCauseFailures` counts this failure under, when that bound is set. */
+  readonly cause?: string
 }
 
 /** The retry loop's streaks and counters, and the decision each drive's outcome makes with them. */
@@ -271,6 +296,14 @@ export class DriverRetryLoop {
   ) {
     this.reentry = run.reentered?.first
     this.lastProgressAt = limits.now()
+    // A restarted run keeps counting each cause from the attempts earlier processes journaled.
+    if (limits.maxCauseFailures !== undefined) {
+      for (const record of run.priorAttempts ?? []) {
+        const cause = recordedCause(record)
+        if (cause !== undefined)
+          this.runCauseFailures.set(cause, (this.runCauseFailures.get(cause) ?? 0) + 1)
+      }
+    }
   }
 
   private async emit(record: DriverAttemptRecord): Promise<void> {
@@ -423,6 +456,7 @@ export class DriverRetryLoop {
       ...(failure.classification === 'transient'
         ? { failureKind: transientFailureKind(failure.error) }
         : {}),
+      ...(failure.cause === undefined ? {} : { cause: failure.cause }),
       madeProgress: failure.progressed,
     }
   }
@@ -462,6 +496,10 @@ export class DriverRetryLoop {
       this.lastProgressAt = this.limits.now()
     }
     const pending = abandonablePending(error)
+    const cause = causeOf(error)
+    const { maxCauseFailures } = this.limits
+    const runCause =
+      maxCauseFailures === undefined ? undefined : runCauseOf(classification, refusal, cause)
     const failure: DriverFailure = {
       error,
       attempt,
@@ -472,8 +510,8 @@ export class DriverRetryLoop {
       after,
       progressed,
       pending,
+      ...(runCause === undefined ? {} : { cause: runCause }),
     }
-    const cause = causeOf(error)
     this.sameIdle = progressed ? undefined : extend(this.sameIdle, cause)
     if (progressed) this.causeFailures.clear()
     // A changed code is a changed cause, as it is for the streak.
@@ -497,17 +535,11 @@ export class DriverRetryLoop {
       classification === 'unavailable' &&
       pending === undefined &&
       (RATE_LIMIT_SIGNALS.has(refusal) || PLACEMENT_SIGNALS.has(refusal))
-    // `maxCauseFailures` counts a cause across the run: progress erases none of it, and every rate
-    // limit is one cause whatever code its producer gave it.
-    const runCause =
-      classification === 'unavailable' && refusal !== ''
-        ? RATE_LIMIT_SIGNALS.has(refusal)
-          ? 'rate-limit'
-          : refusal
-        : (cause.code ?? cause.error)
-    const runCauseFailures = (this.runCauseFailures.get(runCause) ?? 0) + 1
-    this.runCauseFailures.set(runCause, runCauseFailures)
-    const { maxCauseFailures } = this.limits
+    // `maxCauseFailures` counts a cause across the run, earlier processes' attempts included:
+    // progress erases none of it.
+    const runCauseFailures =
+      runCause === undefined ? 0 : (this.runCauseFailures.get(runCause) ?? 0) + 1
+    if (runCause !== undefined) this.runCauseFailures.set(runCause, runCauseFailures)
     const deadline = this.run.budget().deadlineMs > 0
     const runCapped =
       maxCauseFailures !== undefined &&
