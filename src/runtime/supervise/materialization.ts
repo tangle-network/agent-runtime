@@ -56,16 +56,20 @@ const runtimeOwnedScopeOwners = new WeakMap<
   object,
   { runtime: Runtime; control?: ScopeOwnerControl }
 >()
-const runtimeOwnedExecutorProviderEvidenceState = new WeakMap<
-  object,
-  {
-    readonly attempts: Array<{
-      readonly observations: string[]
-      identityConflict?: boolean
-      providerDispatch?: 'not_started'
-    }>
-  }
->()
+interface ProviderEvidenceState {
+  readonly attempts: Array<{
+    readonly observations: string[]
+    identityConflict?: boolean
+    providerDispatch?: 'not_started'
+  }>
+  dispatchesNoProvider?: true
+}
+const runtimeOwnedExecutorProviderEvidenceState = new WeakMap<object, ProviderEvidenceState>()
+const noProviderDispatch = Object.freeze({
+  status: 'known' as const,
+  attempts: Object.freeze([]),
+  models: Object.freeze([]),
+})
 const runtimeOwnedDriveHarnessProviderEvidenceState = new WeakMap<
   object,
   ProviderModelExecutionEvidence
@@ -187,18 +191,18 @@ export function inheritRuntimeOwnedExecutorAttestation<In, Out>(
   return wrapper
 }
 
-function ensureProviderEvidenceState<Out>(executor: Executor<Out>): {
-  readonly attempts: Array<{
-    readonly observations: string[]
-    identityConflict?: boolean
-    providerDispatch?: 'not_started'
-  }>
-} {
+function ensureProviderEvidenceState<Out>(executor: Executor<Out>): ProviderEvidenceState {
   const existing = runtimeOwnedExecutorProviderEvidenceState.get(executor as object)
   if (existing !== undefined) return existing
-  const state = { attempts: [] }
+  const state: ProviderEvidenceState = { attempts: [] }
   runtimeOwnedExecutorProviderEvidenceState.set(executor as object, state)
   return state
+}
+
+/** Record that this built-in executor does not open a Runtime-managed provider session. */
+export function attestRuntimeOwnedNoProviderDispatch<Out>(executor: Executor<Out>): Executor<Out> {
+  ensureProviderEvidenceState(executor).dispatchesNoProvider = true
+  return executor
 }
 
 /** Read a declaration only when Runtime itself branded this exact executor object. */
@@ -306,7 +310,10 @@ export function runtimeOwnedExecutorProviderEvidence<Out>(
   executor: Executor<Out>,
 ): ProviderModelExecutionEvidence | undefined {
   const state = runtimeOwnedExecutorProviderEvidenceState.get(executor as object)
-  if (state === undefined || state.attempts.length === 0) return undefined
+  if (state === undefined) return undefined
+  if (state.attempts.length === 0) {
+    return state.dispatchesNoProvider === true ? noProviderDispatch : undefined
+  }
   const attempts: ReadonlyArray<ProviderModelAttemptEvidence> = snapshotProviderObservations(
     state.attempts,
   )

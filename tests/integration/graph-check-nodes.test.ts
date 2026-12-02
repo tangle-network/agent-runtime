@@ -8,12 +8,16 @@ import { promisify } from 'node:util'
 import { Sandbox } from '@tangle-network/sandbox'
 import { expect, it, onTestFinished } from 'vitest'
 import { parseCommittedJsonLines } from '../../src/durable/jsonl-file'
+import { loadSpawnForest } from '../../src/durable/spawn-journal/spawn-forest'
 import type { IsolatedCheckOutputEvidence } from '../../src/runtime/isolated-checker'
 import { createPrivateCasArtifactPort } from '../../src/runtime/private-cas'
 import { runGraph } from '../../src/runtime/supervise/graph'
 import { graphWorkspace, loadGraphFile } from '../../src/runtime/supervise/graph-file'
 import { graphFromStored } from '../../src/runtime/supervise/graph-registry'
-import { createInMemoryRunContext } from '../../src/runtime/supervise/run-context'
+import {
+  createFileRunContext,
+  createInMemoryRunContext,
+} from '../../src/runtime/supervise/run-context'
 import { validateStoredGraph } from '../../src/runtime/supervise/stored-graph-validation'
 
 const run = promisify(execFile)
@@ -100,6 +104,12 @@ it('runs check nodes, loops on /pass=false, and hands evidence to a downstream c
       ['report', 0],
     ])
     expect(receipts[1]).toMatchObject({ valid: false, output: 'count=1 target=2\n' })
+    const forest = await loadSpawnForest(createFileRunContext(runDir).journal, 'check-loop')
+    const checks = forest.nodes.filter((node) => node.runtime === 'graph-check')
+    expect(checks.map((node) => node.providerModel)).toEqual(
+      receipts.map(() => ({ status: 'known', attempts: [], models: [] })),
+    )
+    expect(result.result.providerModel).toMatchObject({ status: 'unknown', models: [] })
     // A resolved secret never leaves the check: not in a receipt, not in downstream evidence.
     const journal = await readFile(file, 'utf8')
     expect(journal).not.toContain('ghs_check_node_proof_secret')
