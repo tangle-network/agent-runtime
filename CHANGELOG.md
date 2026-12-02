@@ -1,3 +1,47 @@
+## 12.0.2
+
+A durable-writer call now fails only when the writer finishes no operation for its stall window (180 s, or `AGENT_RUNTIME_DURABLE_WRITER_STALL_MS`). A run no longer loses a driver attempt because its writes queued behind a slow but working disk.
+
+Derive an omitted worker profile name from its node ID when reading an inline graph, including maps item graphs. Keep the stored graph and authored profile text intact.
+
+Run provider-backed graph drivers with authored output schemas while retaining the exact authored policy and provider create profile.
+
+## 12.0.1
+
+Expose the read-only mode as `recordAgentProfileAssessment` and preserve the existing proposal API's signatures and return types.
+
+Allow a host to record paired profile assessment on a verified zero-charge route while retaining missing billing facts and holding promotion.
+
+## 12.0.0
+
+Read an approved model roster from the owned Runtime journal with the exact worker and tree on each provider attempt. Existing single-model settlement and spend accounting remain compatible.
+
+Qualify Runtime with the updated Eval bridge and current official SkillOpt source while retaining the existing Eval peer range.
+
+Include the durable node streams recorded by graph workers when reading a saved run's trace. Prefer each worker's structured trace blob when one was captured.
+
+Record that built-in graph checks dispatch no Runtime model. Graphs that mix command checks with agents retain the agents' served model identity for evaluation.
+
+Retained provider workers can enforce a native JSON object schema authored on their agent profile. Runtime binds the schema when it creates the environment and settles the graph from the matching native receipt.
+
+Set a graph's default child reservation with `perWorker`. The stored graph and its digest retain the reservation, and Runtime draws it from the existing graph budget.
+
+Wait for cancelled parallel proposal calls to retain their cost receipts before returning a search failure. Report calls that remain unresolved after the bounded wait.
+
+Send operationId and reason on sandbox session interrupt, and require sandbox ^1.0.757, whose interrupt options carry those fields.
+
+Bind selected prompts, inline instructions, and skills to one authored graph node. Replace those text slots while keeping each case's parameterized tools, secret references, and other graph data intact.
+
+Require Agent Eval ^2.0.29 so abort taxonomy and completion-verifier wrong-answer fixes are the consumer floor.
+
+Require the Agent Interface peer that represents repository-local symbolic links when capturing and restoring exact candidate Git workspaces. The current Agent Eval peer range also drops compatibility with Eval 1 and older Eval 2 releases.
+
+Pass exact keyless native model intent to environment providers, and retain unknown cost when that provider supplies no billing receipt.
+
+Qualify the official optimizers against the current Agent Eval package and direct Python setup guidance to Agent Eval's maintained requirements.
+
+Pier can execute an evaluator-owned task image identified by its digest and loaded through a private local Docker registry.
+
 ## 11.0.0
 
 Publish the signed candidate documents, placement callback type, and paired and standalone search cell input types used by the protected execution APIs.

@@ -951,6 +951,7 @@ describe('flow graphs — a flow inside a maps item and a run_graph subtask', ()
       const graph: GraphTopology = {
         nodes: [node('draft'), node('review')],
         entry: [{ node: 'draft', task: 'write the haiku' }],
+        perWorker: { maxTokens: 1500, maxIterations: 3 },
         edges: [
           { kind: 'routes', from: 'draft', to: 'review', directive: brief, evidence: ['draft'] },
         ],
@@ -1000,6 +1001,7 @@ describe('flow graphs — a flow inside a maps item and a run_graph subtask', ()
         ]),
       })
       expect(spawns.map((s) => s.node)).toEqual(['draft', 'review'])
+      expect(spawns.map((spawn) => spawn.context?.budget.maxTokens)).toEqual([1500, 1500])
       expect(spawns[1]?.task).toEqual({
         from: { node: 'draft', result: { haiku: 'old pond' } },
         evidence: { draft: { haiku: 'old pond' } },

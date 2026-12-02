@@ -360,12 +360,13 @@ function buildAndPack({
     throw new Error(`${packageName} produced ${created.length} archives, expected exactly one`)
   }
 
-  return inspectArchive({
+  const artifact = inspectArchive({
     packageName,
     expectedVersion: packageJson.version,
     sourceCommit,
     archivePath: join(artifactsDir, created[0]),
   })
+  return { ...artifact, sourcePackageManager: packageJson.packageManager }
 }
 
 function useSandboxArchive(sourcePath) {
@@ -494,6 +495,11 @@ function verifyConsumerFor(cohortArtifacts, { sandboxVersion, registryEvalVersio
   const byName = new Map(artifacts.map((artifact) => [artifact.name, artifact]))
   const runtime = byName.get('@tangle-network/agent-runtime')
   if (!runtime) throw new Error('Runtime artifact is missing')
+  // pnpm can omit the source's toolchain field when packing the published manifest.
+  const packageManager = runtime.sourcePackageManager
+  if (typeof packageManager !== 'string' || !packageManager.startsWith('pnpm@')) {
+    throw new Error('Runtime source must pin pnpm for the packed consumer')
+  }
 
   const fileSpecs = Object.fromEntries(
     artifacts.map((artifact) => [artifact.name, archiveFileSpec(appDir, artifact.path)]),
@@ -518,7 +524,7 @@ function verifyConsumerFor(cohortArtifacts, { sandboxVersion, registryEvalVersio
         name: 'packed-agent-cohort-consumer',
         private: true,
         type: 'module',
-        packageManager: runtime.packageJson.packageManager,
+        packageManager,
         dependencies: {
           ...fileSpecs,
           ...runtimePeers,

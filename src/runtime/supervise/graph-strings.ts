@@ -63,24 +63,37 @@ export function readGraphStrings(graphText: string): Record<string, string> {
  */
 export function setGraphStrings(graphText: string, map: Readonly<Record<string, string>>): string {
   const parsed = parseGraph(graphText)
-  const spans = Object.entries(map).map(([id, value]) => {
+  const replacements = Object.entries(map).map(([id, text]) => {
     const scalar = parsed.own.get(id)?.scalar
     if (!scalar?.range || scalar.anchor)
       throw new ValidationError(`graph strings: node ${id} has no unshared prompt of its own`)
-    const [start, end] = scalar.range
-    // A block scalar's span runs through its last line break; keeping it keeps the next key's line.
-    const trailing = /\s*$/.exec(graphText.slice(start, end))![0].length
-    return { start, end: end - trailing, text: JSON.stringify(value) }
+    return { scalar, text }
   })
-  let next = graphText
-  for (const span of spans.sort((a, b) => b.start - a.start))
-    next = next.slice(0, span.start) + span.text + next.slice(span.end)
+  const next = replaceGraphScalars(graphText, replacements)
   const expected = canonicalCandidateDigest({ ...readGraphStrings(graphText), ...map })
   if (
     maskedDigest(parseGraph(next)) !== maskedDigest(parsed) ||
     canonicalCandidateDigest(readGraphStrings(next)) !== expected
   )
     throw new ValidationError('graph strings: the write changed more than the named prompts')
+  return next
+}
+
+function replaceGraphScalars(
+  graphText: string,
+  replacements: readonly { scalar: Scalar; text: string }[],
+) {
+  const spans = replacements.map(({ scalar, text }) => {
+    const range = scalar.range
+    if (!range) throw new ValidationError('graph text: missing source range')
+    const [start, end] = range
+    // Keep a block scalar's trailing line break so the next key stays on its own line.
+    const trailing = /\s*$/.exec(graphText.slice(start, end))![0].length
+    return { start, end: end - trailing, text: JSON.stringify(text) }
+  })
+  let next = graphText
+  for (const span of spans.sort((a, b) => b.start - a.start))
+    next = next.slice(0, span.start) + span.text + next.slice(span.end)
   return next
 }
 
@@ -112,7 +125,7 @@ export interface GraphProfileMap {
   readonly join: string
 }
 
-function ownProfile(graphText: string, nodeId: string, maps: readonly GraphProfileMap[]) {
+function graphProfileLocation(graphText: string, nodeId: string, maps: readonly GraphProfileMap[]) {
   const document = parseGraphYaml(graphText, 'graph profile')
   const value: unknown = document.toJS({ maxAliasCount: 100 })
   assertJsonData(value, 'graph profile')
@@ -148,17 +161,25 @@ function ownProfile(graphText: string, nodeId: string, maps: readonly GraphProfi
   const index = matches[0]!
   const node = graphNodes[index]!
   const nodes = document.getIn([...path, 'nodes'], true)
-  const own = document.getIn([...path, 'nodes', index], true)
-  const profile = document.getIn([...path, 'nodes', index, 'profile'], true)
+  const nodePath = [...path, 'nodes', index]
+  const own = document.getIn(nodePath, true)
+  const profilePath = [...nodePath, 'profile']
+  const profile = document.getIn(profilePath, true)
   if (
     !isSeq(nodes) ||
     !isMap(own) ||
     !isMap(profile) ||
-    [nodes, own].some(sharedYaml) ||
-    node.seat !== undefined ||
-    node.needs !== undefined ||
+    [nodes, own, profile].some(sharedYaml) ||
     node.check !== undefined
   )
+    throw new ValidationError('graph profile: requires an unshared inline agent profile')
+  return { document, owner: graph, index, own, profile, profilePath, node, value }
+}
+
+function ownProfile(graphText: string, nodeId: string, maps: readonly GraphProfileMap[]) {
+  const location = graphProfileLocation(graphText, nodeId, maps)
+  const { node, own } = location
+  if (node.seat !== undefined || node.needs !== undefined)
     throw new ValidationError(
       'graph profile: requires an unshared inline agent profile without host overlays',
     )
@@ -169,7 +190,7 @@ function ownProfile(graphText: string, nodeId: string, maps: readonly GraphProfi
       )
   })
   const canonical = exactProfile({ ...node.profile, name: nodeId }, nodeId)
-  return { document, owner: graph, index, profile, canonical, value }
+  return { ...location, canonical }
 }
 
 /** Read the exact executable profile owned by one inline graph node. Refuses shared YAML,
@@ -214,4 +235,138 @@ export function setGraphProfile(
   )
     throw new ValidationError('graph profile: write changed more than the named profile')
   return next
+}
+
+/** A text slot owned by the selected node's authored inline profile. */
+export type GraphProfileTextSlot =
+  | { readonly kind: 'prompt'; readonly field: 'systemPrompt' | 'appendSystemPrompt' }
+  | { readonly kind: 'instruction'; readonly index: number }
+  | { readonly kind: 'skill'; readonly name: string }
+
+/** Named authored text slots that a graph profile candidate may change. */
+export type GraphProfileTextProjection = Readonly<Record<string, GraphProfileTextSlot>>
+type GraphPath = Array<string | number>
+
+function profileTextPath(
+  location: ReturnType<typeof graphProfileLocation>,
+  slot: GraphProfileTextSlot,
+): GraphPath {
+  const { document, profilePath } = location
+  switch (slot.kind) {
+    case 'prompt':
+      return [...profilePath, 'prompt', slot.field]
+    case 'instruction':
+      return [...profilePath, 'prompt', 'instructions', slot.index]
+    case 'skill': {
+      const path = [...profilePath, 'resources', 'skills']
+      const skills = document.getIn(path, true)
+      const indices = !isSeq(skills)
+        ? []
+        : skills.items.flatMap((item, index) =>
+            isMap(item) && item.get('kind') === 'inline' && item.get('name') === slot.name
+              ? [index]
+              : [],
+          )
+      if (indices.length !== 1)
+        throw new ValidationError(
+          `graph profile text: requires one named inline skill '${slot.name}'`,
+        )
+      return [...path, indices[0]!, 'content']
+    }
+  }
+}
+
+function checkedProfileText(value: unknown, component: string): string {
+  if (typeof value !== 'string' || redact(value).report.findings.length)
+    throw new ValidationError(`graph profile text: '${component}' needs portable literal text`)
+  compileGraphParameters(value, {})
+  return value
+}
+
+function profileTextSlots(
+  location: ReturnType<typeof graphProfileLocation>,
+  projection: GraphProfileTextProjection,
+) {
+  const { document, profilePath } = location
+  const slots = Object.entries(projection).map(([name, slot]) => {
+    const path = profileTextPath(location, slot)
+    for (let length = profilePath.length + 1; length <= path.length; length++) {
+      if (sharedYaml(document.getIn(path.slice(0, length), true)))
+        throw new ValidationError(`graph profile text: '${name}' is shared YAML`)
+    }
+    const scalar = document.getIn(path, true)
+    if (!isScalar(scalar) || !scalar.range)
+      throw new ValidationError(`graph profile text: '${name}' has no authored text of its own`)
+    return { name, path, scalar, text: checkedProfileText(scalar.value, name) }
+  })
+  if (!slots.length || new Set(slots.map(({ scalar }) => scalar)).size !== slots.length)
+    throw new ValidationError('graph profile text: select distinct authored text slots')
+  return slots
+}
+
+function maskedProfileText(value: unknown, paths: readonly GraphPath[]) {
+  for (const path of paths) {
+    const owner = path
+      .slice(0, -1)
+      .reduce<unknown>(
+        (item, key) => (item as Record<string | number, unknown>)[key],
+        value,
+      ) as Record<string | number, unknown>
+    owner[path.at(-1)!] = ''
+  }
+  return canonicalCandidateDigest(value)
+}
+
+/** Read and replace only admitted authored text. The normal graph loader resolves the
+ * rest of each case's profile, so parameter bindings, secret refs and unrelated aliases
+ * survive byte for byte. Selected slots themselves must be literal and unshared. */
+export function bindGraphProfileText(
+  graphText: string,
+  nodeId: string,
+  projection: GraphProfileTextProjection,
+  maps: readonly GraphProfileMap[] = [],
+): {
+  readonly components: Readonly<Record<string, string>>
+  materialize(changes: Readonly<Record<string, string>>): string
+} {
+  const selected = structuredClone(projection)
+  const coordinates = structuredClone(maps)
+  const location = graphProfileLocation(graphText, nodeId, coordinates)
+  const slots = profileTextSlots(location, selected)
+  const components = Object.freeze(Object.fromEntries(slots.map(({ name, text }) => [name, text])))
+  const byName = new Map(slots.map((slot) => [slot.name, slot]))
+  const mask = maskedProfileText(
+    location.value,
+    slots.map(({ path }) => path),
+  )
+  return {
+    components,
+    materialize(changes) {
+      const replacements = Object.entries(changes).flatMap(([name, supplied]) => {
+        const slot = byName.get(name)
+        if (!slot) throw new ValidationError(`graph profile text: '${name}' was not selected`)
+        const text = checkedProfileText(supplied, name)
+        return text === slot.text ? [] : [{ scalar: slot.scalar, text }]
+      })
+      if (!replacements.length) return graphText
+      if (location.document.has('digest'))
+        throw new ValidationError(
+          'graph profile text: a pinned graph digest requires its compilation owner',
+        )
+      const next = replaceGraphScalars(graphText, replacements)
+      const readback = graphProfileLocation(next, nodeId, coordinates)
+      const written = profileTextSlots(readback, selected)
+      if (
+        written.some(({ name, text }) => text !== (changes[name] ?? components[name])) ||
+        maskedProfileText(
+          readback.value,
+          written.map(({ path }) => path),
+        ) !== mask
+      )
+        throw new ValidationError(
+          'graph profile text: the write changed more than the selected slots',
+        )
+      return next
+    },
+  }
 }

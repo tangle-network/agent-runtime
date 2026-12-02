@@ -100,7 +100,7 @@ writeFileSync(
   join(reportDir, 'results.json'),
   JSON.stringify({
     resolved_ids: [taskId],
-    results: [{ task_id: taskId, is_resolved: true, parser_results: { installedVenv: true } }],
+    results: [{ task_id: taskId, is_resolved: true, parser_results: { installedVenv: 'passed' } }],
   }),
 )
 `,
@@ -306,6 +306,7 @@ for name in sorted(expected):
   await run('npm', ['exec', '--', 'tsx', 'index.ts'], consumerDir)
   await run('npm', ['exec', '--', 'tsx', 'managed-execution.ts'], consumerDir)
   const installedPackage = path.join(consumerDir, 'node_modules', '@tangle-network', 'agent-bench')
+  await access(path.join(installedPackage, 'dist', 'pier-trial-supervisor.mjs'))
   const prepared = await run(
     'npm',
     [

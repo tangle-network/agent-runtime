@@ -33,6 +33,13 @@ import {
 import { prepareProfileImprovement } from './profile-improvement'
 import { assertCandidateSurfaceKind } from './profile-surface'
 
+export function methodQualityPasses(
+  decision: Pick<ImproveMethodResult['raw']['best']['decision'], 'promote' | 'low'>,
+  minimumLift: number,
+): boolean {
+  return decision.promote && decision.low > minimumLift
+}
+
 function resolveOptimizationMethod<TScenario extends Scenario, TArtifact>(
   source: ImproveMethodSource<TScenario, TArtifact>,
   context: ImproveMethodContext,
@@ -262,9 +269,7 @@ export async function runMethodImprovement<TScenario extends Scenario, TArtifact
     ...(score.provenance ? { provenance: immutableCandidateValue(score.provenance) } : {}),
     candidate,
     decision:
-      cost.accountingComplete && score.decision.promote && score.decision.low > minimumLift
-        ? 'ship'
-        : 'hold',
+      cost.accountingComplete && methodQualityPasses(score.decision, minimumLift) ? 'ship' : 'hold',
     lift: score.lift,
     liftInterval: { ...score.liftCi },
     ...histories,

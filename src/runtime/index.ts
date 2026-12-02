@@ -48,6 +48,11 @@ export { InMemoryResultBlobStore, InMemorySpawnJournal } from '../durable/in-mem
 export { type RunState, readRunState } from '../durable/run-state'
 export { FileSpawnJournal } from '../durable/spawn-journal/journal-store'
 export {
+  aggregateProviderModelRosterEvidence,
+  type ProviderModelRosterAttempt,
+  type ProviderModelRosterEvidence,
+} from '../durable/spawn-journal/provider-model-evidence'
+export {
   readSpawnJournal,
   type SpawnJournalCursor,
   type SpawnJournalReadOptions,
@@ -624,7 +629,10 @@ export { graphFlowSpawnProfile } from './supervise/graph-overlay'
 export * from './supervise/graph-registry'
 export * from './supervise/graph-session-observation'
 export {
+  bindGraphProfileText,
   type GraphProfileMap,
+  type GraphProfileTextProjection,
+  type GraphProfileTextSlot,
   readGraphProfile,
   readGraphStrings,
   setGraphProfile,

@@ -3218,7 +3218,7 @@ The root's default slice for a child whose manager names no `budget`. Defaults t
 
 ###### Inherited from
 
-[`SuperviseOptions`](runtime.md#superviseoptions).[`perWorker`](runtime.md#perworker-1)
+[`SuperviseOptions`](runtime.md#superviseoptions).[`perWorker`](runtime.md#perworker-3)
 
 ##### reservationPolicy?
 
@@ -4507,7 +4507,7 @@ The root's default slice for a child whose manager names no `budget`. Defaults t
 
 ###### Inherited from
 
-[`SuperviseOptions`](runtime.md#superviseoptions).[`perWorker`](runtime.md#perworker-1)
+[`SuperviseOptions`](runtime.md#superviseoptions).[`perWorker`](runtime.md#perworker-3)
 
 ##### reservationPolicy?
 
@@ -5758,7 +5758,7 @@ Per node: `node` is its label, `message` its last assistant text after its final
 
 ### SpawnJournalReadRecord
 
-> **SpawnJournalReadRecord** = \{ `kind`: `"begin"`; `root`: [`NodeId`](runtime.md#nodeid-5); `at`: `string`; \} \| \{ `kind`: `"event"`; `root`: [`NodeId`](runtime.md#nodeid-5); `event`: [`SpawnEvent`](runtime.md#spawnevent); \}
+> **SpawnJournalReadRecord** = \{ `kind`: `"begin"`; `root`: [`NodeId`](runtime.md#nodeid-6); `at`: `string`; \} \| \{ `kind`: `"event"`; `root`: [`NodeId`](runtime.md#nodeid-6); `event`: [`SpawnEvent`](runtime.md#spawnevent); \}
 
 Physical groups expand to event records; the owning tree is preserved for every event.
 
@@ -6296,10 +6296,10 @@ advisory snapshots across independently published files, not a transaction or a 
 
 > **durableRunToolSpans**(`runDir`): `Promise`\<readonly `ToolSpan`[]\>
 
-Every tool span a finished `supervise({ runDir })` run recorded, read from its directory alone:
-the root's `root-stream.jsonl` as one trace named by the root node id, and each settled node's
-persisted trace (the observer projection's `trace`) from `<runDir>/blobs`, re-keyed to the node
-id. The same builder feeds the continuation panel's trace store.
+Read the retained supervision trace from its run directory. The root and each worker are named
+by node id. Worker trace blobs retain the provider's structured trace when available. Stored
+graph workers can instead record tool progress in their own durable node streams. Their
+committed provider archives supply exact tool status and times when the call identity matches.
 
 A node whose trace blob is missing throws `ValidationError`; a node with no captured trace adds
 nothing.

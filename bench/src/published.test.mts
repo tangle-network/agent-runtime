@@ -14,11 +14,15 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { validateRunRecord } from '@tangle-network/agent-eval'
-import { runPublished, PUBLISHED_BENCHMARKS } from './published'
+import { runPublished, PUBLISHED_BENCHMARKS, type PublishedRun } from './published'
 
 const TASK = 'simple.email_sf_contact_phone_update'
 let uv = true
 try { execFileSync('uv', ['--version'], { stdio: 'ignore' }) } catch { uv = false }
+
+function assertGoldTask({ taskScores }: PublishedRun) {
+  assert.deepEqual(taskScores.map(({ id, passed, score }) => ({ id, passed, score })), [{ id: TASK, passed: true, score: 1 }])
+}
 
 /** One chat-completions answer: the gold tool call first, then a closing message; or a closing message alone. */
 function standIn(gold: boolean) {
@@ -62,7 +66,8 @@ async function run(gold: boolean, cacheDir: string) {
       env: { AGENT_BENCH_ROUTER_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, TANGLE_API_KEY: 'local-stand-in' },
     })
     const runRecords = (await readFile(result.runRecords, 'utf8')).trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>)
-    return { result, requests, record: JSON.parse(await readFile(path.join(out, 'automationbench-run.json'), 'utf8')), runRecords }
+    const publisher = JSON.parse(await readFile(result.resultPath, 'utf8'))
+    return { result, requests, record: JSON.parse(await readFile(path.join(out, 'automationbench-run.json'), 'utf8')), runRecords, publisher }
   } finally {
     server.close()
     await rm(out, { recursive: true, force: true })
@@ -74,7 +79,7 @@ test('AutomationBench: the publisher\'s grader passes the gold tool call and fai
   try {
     const gold = await run(true, cacheDir)
     assert.equal(gold.result.tasks, 1)
-    assert.deepEqual(gold.result.taskScores, [{ id: TASK, passed: true, score: 1 }])
+    assertGoldTask(gold.result)
     assert.equal(gold.result.measured, 'model-shaped')
     assert.equal(gold.result.official, true)
     assert.equal(gold.result.ref, PUBLISHED_BENCHMARKS.automationbench!.ref)
@@ -89,6 +94,12 @@ test('AutomationBench: the publisher\'s grader passes the gold tool call and fai
     assert.equal(row.outcome.raw.passed, 1)
     assert.equal(row.candidateId, 'model:stand-in-model')
     assert.deepEqual([row.model, row.terminalOutcome, row.costUsd], ['unknown', 'unknown', null])
+    const publisher = gold.publisher.tasks[0]
+    assert.ok(publisher.input_tokens > 0 && publisher.output_tokens > 0)
+    assert.equal(row.outcome.raw.publisherInputTokens, publisher.input_tokens)
+    assert.equal(row.outcome.raw.publisherOutputTokens, publisher.output_tokens)
+    assert.equal(row.outcome.raw.publisherEstimatedCostUsd, publisher.cost)
+    assert.equal(row.tokenUsage.tokensKnown, false)
 
     const none = await run(false, cacheDir)
     assert.equal(none.result.tasks, 1)
@@ -188,12 +199,15 @@ test('AutomationBench on profile and app targets: its runner drives a harness lo
     }
     const result = await runPublished('automationbench', 'profile:claude-code/own-loop-peer', { ...options, out: path.join(out, 'profile') })
     assert.equal(result.measured, 'own-loop')
-    assert.deepEqual(result.taskScores, [{ id: TASK, passed: true, score: 1 }])
+    assertGoldTask(result)
+    const [publisherTask] = JSON.parse(await readFile(result.resultPath, 'utf8')).tasks
+    assert.equal(result.taskScores[0]?.raw?.publisherInputTokens, publisherTask.input_tokens)
+    assert.equal(result.taskScores[0]?.raw?.publisherOutputTokens, publisherTask.output_tokens)
 
     const apps = JSON.stringify({ 'bench-app': `http://127.0.0.1:${(appServer.address() as AddressInfo).port}/api/tools/profile?definition` })
     const app = await runPublished('automationbench', 'app:bench-app@claude-code/app-peer', { ...options, env: { ...options.env, AGENT_BENCH_APPS: apps }, out: path.join(out, 'app') })
     assert.equal(app.measured, 'own-loop')
-    assert.deepEqual(app.taskScores, [{ id: TASK, passed: true, score: 1 }])
+    assertGoldTask(app)
     assert.equal(app.model, 'claude-code/app-peer')
     assert.equal(app.app?.app, 'bench-app')
     assert.equal(app.app?.profileVersion, '1.0.0')
@@ -205,7 +219,7 @@ test('AutomationBench on profile and app targets: its runner drives a harness lo
     const file = path.join(root, 'bench-app-profile.json')
     await writeFile(file, JSON.stringify(served))
     const fromFile = await runPublished('automationbench', 'app:bench-app@claude-code/app-peer', { ...options, env: { ...options.env, AGENT_BENCH_APPS: JSON.stringify({ 'bench-app': file }) }, out: path.join(out, 'app-file') })
-    assert.deepEqual(fromFile.taskScores, [{ id: TASK, passed: true, score: 1 }])
+    assertGoldTask(fromFile)
     assert.equal(fromFile.app?.profileDigest, app.app?.profileDigest)
     assert.equal(fromFile.app?.profileUrl, file)
   } finally {
@@ -339,6 +353,15 @@ test('Harvey LAB: the publisher\'s harness and rubric grader, with a substituted
       assert.equal(result.taskScores[0]!.raw?.['crit.C-001'], gold ? 1 : 0)
       const row = validateRunRecord(JSON.parse((await readFile(result.runRecords, 'utf8')).trim()))
       assert.equal(row.outcome.raw['crit.C-001'], gold ? 1 : 0)
+      const [runId] = (await readFile(path.join(result.resultPath, 'tasks.tsv'), 'utf8')).split('\t')
+      assert.ok(runId)
+      const metrics = JSON.parse(await readFile(path.join(result.resultPath, runId, 'metrics.json'), 'utf8'))
+      assert.ok(metrics.input_tokens > 0 && metrics.output_tokens > 0)
+      assert.deepEqual(row.tokenUsage, {
+        input: metrics.input_tokens, output: metrics.output_tokens, tokensKnown: false,
+      })
+      assert.equal(row.outcome.raw.publisherAgentWallMs, metrics.wall_clock_seconds * 1_000)
+      assert.equal(row.costUsd, null)
     } finally {
       server.closeAllConnections()
       server.close()

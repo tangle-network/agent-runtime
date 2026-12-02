@@ -348,6 +348,8 @@ export function createExecutor(config: ExecutorConfig): ExecutorFactory<unknown>
     const spec = executableAgentSpecSnapshot(rawSpec, `createExecutor(${captured.backend})`)
     if (spec.profile.outputFile !== undefined && captured.backend !== 'provider')
       throw new ValidationError('profile outputFile requires a retained provider backend')
+    if (spec.profile.outputSchema !== undefined && captured.backend !== 'provider')
+      throw new ValidationError('profile outputSchema requires a retained provider backend')
     const { backend, ...seamData } = captured as ExecutorConfig & Record<string, unknown>
     const seam = Object.freeze(seamData)
     const seamed: ExecutorContext = { ...ctx, seams: { ...ctx.seams, [backend]: seam } }
@@ -368,11 +370,11 @@ export function createExecutor(config: ExecutorConfig): ExecutorFactory<unknown>
         const declared = readSeam<ProviderSeam>(seamed, providerSeamKey, 'provider')
         const originalSeam = { ...declared, ...providerOutputOptions(spec.profile, declared) }
         if (
-          originalSeam.outputFile !== undefined &&
+          (originalSeam.outputFile !== undefined || spec.profile.outputSchema !== undefined) &&
           (originalSeam.steering !== undefined || originalSeam.shared !== undefined)
         )
           throw new ValidationError(
-            'profile outputFile requires a dedicated retained provider without steering',
+            'profile outputFile or outputSchema requires a dedicated retained provider without steering',
           )
         const selected = originalSeam.steering
           ? selectProviderPlacement(spec.profile, originalSeam, seamed.node)

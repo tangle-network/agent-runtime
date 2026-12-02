@@ -1,4 +1,10 @@
-import type { TokenUsage } from '@tangle-network/agent-interface'
+import {
+  type AgentExactRunControlRef,
+  type AgentOutputSchema,
+  agentStructuredOutputReceiptSchema,
+  canonicalCandidateDigest,
+  type TokenUsage,
+} from '@tangle-network/agent-interface'
 import type {
   AgentEnvironmentEvent,
   AgentTurnFailure,
@@ -386,9 +392,32 @@ function finalJsonValue(text: string | undefined): string {
  *  read is refused, not left pending: no later read completes an ended turn's stream. */
 export function jsonResultFromEvents(
   events: AgentEnvironmentEvent[],
+  authored?: { schema: AgentOutputSchema; run: AgentExactRunControlRef | undefined },
 ): Pick<ExecutorResult<unknown>, 'out' | 'outcome'> {
   if (events.some((event) => event.type === 'result' && event.data.eventStreamComplete === false))
     return refusedJson('complete native event observation is required')
+  if (authored !== undefined) {
+    const receipts = events.flatMap(({ normalized, data }) => {
+      if (normalized?.type !== 'raw') return []
+      const native = recordValue(normalized.event)
+      return native?.type === 'structured_output' ? [{ receipt: native.data, data }] : []
+    })
+    const observed = receipts[0]
+    const receipt = agentStructuredOutputReceiptSchema.safeParse(observed?.receipt)
+    if (
+      receipts.length !== 1 ||
+      !authored.run ||
+      !observed ||
+      observed.data.runId !== authored.run.runId ||
+      observed.data.executionId !== authored.run.executionId ||
+      observed.data.sessionId !== authored.run.sessionId ||
+      !receipt.success ||
+      receipt.data.schemaDigest !== canonicalCandidateDigest(authored.schema)
+    ) {
+      return refusedJson('one native structured result for the exact outputSchema is required')
+    }
+    return { out: receipt.data.value }
+  }
   const projected = events.map(sandboxEventFromEnvironmentEvent)
   const text =
     collectAgentFinalMessageText(projected) ??

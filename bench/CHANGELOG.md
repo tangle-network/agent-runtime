@@ -1,5 +1,39 @@
 # Changelog
 
+## 5.0.0
+
+Bench's public candidate-execution types now use Runtime 12. When installing
+Runtime alongside Bench for a candidate executor, use the same Runtime major
+for both packages.
+
+## 4.0.3
+
+Terminal-Bench leaves interrupted verifiers unscored. Set
+`TERMINAL_BENCH_EVIDENCE_DIR` to an absolute directory to retain the verifier
+files, including output from interrupted runs. Completed verifiers still
+supply the official pass or fail result.
+
+## 4.0.2
+
+The installed package includes the trial supervisor beside the code that
+launches it, so an installed Factory CLI can start and settle a Pier trial.
+
+## 4.0.1
+
+The shared Pier executor now records the protected terminal trace required
+for Runtime grading. The receipt keeps the actual trial interval, and
+Runtime retains ownership of model accounting.
+
+Published benchmark run records retain the publisher's reported usage when
+the execution supplies it.
+
+## 4.0.0
+
+Bench's public candidate-execution types move to Runtime 11. Consumers that
+import Runtime types alongside Bench should use the same major.
+
+Pier can run an exact candidate from a standalone train or selection admission. The transport verifies the signed search, cell, and workspace identities before staging and retains the same protected results used by paired experiments.
+
 ## 3.0.0
 
 Breaking: every adapter is now agent-eval's `BenchmarkAdapter` (agent-eval `^2.0.11`), the one benchmark contract, and agent-bench's own `BenchmarkAdapter`, `BenchScore` and the old `BenchTask` shape are gone.

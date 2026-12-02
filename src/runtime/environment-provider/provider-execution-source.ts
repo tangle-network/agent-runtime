@@ -23,7 +23,7 @@ import { type RetainedAwaitingResult, RetainedObservation } from './provider-ret
 import {
   assertRuntimeMcpAttachments,
   hasRuntimeMcpAttachments,
-  subscriptionTurnProfile,
+  nativeCredentialTurnProfile,
 } from './provider-turn-input'
 
 type Retention = NonNullable<StreamProviderExecutorArgs['retention']>
@@ -263,13 +263,22 @@ export async function providerExecutionSource(
   events: AsyncIterable<AgentEnvironmentEvent | RetainedAwaitingResult>
   retained: boolean
 }> {
-  const selectedTurn = subscriptionTurnProfile(
+  const selectedTurn = nativeCredentialTurnProfile(
     turn,
-    args.options.outputFile !== undefined ? args.createProfile : args.profile,
+    args.options.outputFile !== undefined || args.profile.outputSchema !== undefined
+      ? args.createProfile
+      : args.profile,
   )
   AgentTurnInputSchema.parse(selectedTurn)
   const needsMcp = hasRuntimeMcpAttachments(args.options.defaults)
   const capabilities = args.retention || needsMcp ? await args.provider.capabilities() : undefined
+  if (
+    args.profile.outputSchema !== undefined &&
+    (capabilities?.retainedControl === undefined ||
+      capabilities.structuredOutput?.jsonSchema !== true)
+  ) {
+    throw new Error('outputSchema requires exact retained native JSON-schema support')
+  }
   if (
     args.options.outputFile !== undefined &&
     (capabilities?.retainedControl === undefined ||

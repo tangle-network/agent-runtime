@@ -12,9 +12,11 @@
  * - `durableCallAsync` resolves with the writer's answer and leaves the event loop free.
  * - On the writer thread both run the operation inline, so a fenced helper may call another.
  * - Operations run in the order they were sent, sync and async alike.
- * - A call the writer does not answer within `DURABLE_WRITER_DEADLINE_MS` fails, and the writer
- *   keeps running. A writer that errors or exits fails every waiting and later call and is never
- *   replaced. Nothing falls back to writing on the calling thread.
+ * - A waiting call fails only when the writer finishes no operation for the stall window
+ *   (`durableWriterStallMs`), and the writer keeps running. A writer that is slow but finishing
+ *   operations is waited for however long its queue takes. A writer that errors or exits fails
+ *   every waiting and later call and is never replaced. Nothing falls back to writing on the
+ *   calling thread.
  *
  * @internal
  */
@@ -30,8 +32,27 @@ import {
   type RunWriteClaim,
 } from './run-fence'
 
-/** Longer than the worst fsync measured on a saturated disk (70 s), so only a dead writer trips it. */
+/**
+ * How long a waiting call lets the writer go without finishing any operation, by default. Longer
+ * than the worst single fsync measured on a saturated disk (70 s). It used to bound each call's
+ * whole wait, queue included: on 2026-12-02 a backlog of seconds-long writes on the GTR archive
+ * disk outwaited it while the writer kept finishing writes, and three driver attempts of
+ * real-work-benchmark-20261202a ended "did not answer ... within 180000 ms".
+ */
 export const DURABLE_WRITER_DEADLINE_MS = 180_000
+
+/** The stall window: `AGENT_RUNTIME_DURABLE_WRITER_STALL_MS` when it is a positive integer, else the default. */
+export function durableWriterStallMs(): number {
+  const configured = Number(process.env.AGENT_RUNTIME_DURABLE_WRITER_STALL_MS)
+  return Number.isSafeInteger(configured) && configured > 0
+    ? configured
+    : DURABLE_WRITER_DEADLINE_MS
+}
+
+/** The shared words: the sync caller's wake flag, and how many operations the writer has finished. @internal */
+export const WAKE = 0
+/** @internal */
+export const FINISHED = 1
 
 /** A named operation and its JSON arguments; names resolve in `durable-writer-thread.ts`. */
 export interface DurableOperation {
@@ -173,7 +194,7 @@ function start(): Writer {
     ? ['--import', createRequire(import.meta.url).resolve('tsx')]
     : []
   const syncReplies = new MessageChannel()
-  const signal = new Int32Array(new SharedArrayBuffer(4))
+  const signal = new Int32Array(new SharedArrayBuffer(8))
   const worker = new Worker(fileURLToPath(url), {
     execArgv,
     workerData: { syncReplies: syncReplies.port2, signal },
@@ -223,10 +244,10 @@ function revive(error: Extract<Reply, { ok: false }>['error']): Error {
   })
 }
 
-function overdue(operation: DurableOperation): Error {
+function overdue(operation: DurableOperation, stallMs: number): Error {
   // The writer keeps running: stopping it inside a fence would leave the run's mutation lock held.
   return new Error(
-    `durable writer did not answer ${operation.name} within ${DURABLE_WRITER_DEADLINE_MS} ms; the writer is still running`,
+    `durable writer finished no operation for ${stallMs} ms while ${operation.name} waited; the writer is still running`,
   )
 }
 
@@ -245,8 +266,10 @@ export function durableCall<T>(operation: DurableOperation): T {
   if (onDurableWriterThread()) return runInline!(operation) as T
   const state = current()
   const sent = request(operation, true)
-  const deadline = performance.now() + DURABLE_WRITER_DEADLINE_MS
-  Atomics.store(state.signal, 0, 0)
+  const stallMs = durableWriterStallMs()
+  let finished = Atomics.load(state.signal, FINISHED)
+  let progressAt = performance.now()
+  Atomics.store(state.signal, WAKE, 0)
   state.worker.postMessage(sent)
   // The writer's exit and error events need this loop, which waits here; the deadline catches a
   // writer killed without a reply (out of memory, native abort) and a backlog that never drains.
@@ -262,10 +285,17 @@ export function durableCall<T>(operation: DurableOperation): T {
       if (!reply.ok) throw revive(reply.error)
       return reply.value as T
     }
-    const remaining = deadline - performance.now()
-    if (remaining <= 0) throw overdue(operation)
-    Atomics.wait(state.signal, 0, 0, remaining)
-    Atomics.store(state.signal, 0, 0)
+    // Only sync replies wake this wait, so it also wakes each second to see the writer's progress.
+    const now = performance.now()
+    const seen = Atomics.load(state.signal, FINISHED)
+    if (seen !== finished) {
+      finished = seen
+      progressAt = now
+    }
+    const remaining = progressAt + stallMs - now
+    if (remaining <= 0) throw overdue(operation, stallMs)
+    Atomics.wait(state.signal, WAKE, 0, Math.min(remaining, 1_000))
+    Atomics.store(state.signal, WAKE, 0)
   }
 }
 
@@ -285,13 +315,26 @@ export function durableCallAsync<T>(operation: DurableOperation): Promise<T> {
     return Promise.reject(error)
   }
   const sent = request(operation, false)
+  const stallMs = durableWriterStallMs()
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      state.pending.delete(sent.id)
-      if (state.pending.size === 0) state.worker.unref()
-      reject(overdue(operation))
-    }, DURABLE_WRITER_DEADLINE_MS)
-    timer.unref()
+    // Each window that saw the writer finish an operation arms the next; one that saw none fails.
+    const watch = (finished: number): NodeJS.Timeout => {
+      const timer = setTimeout(() => {
+        const waiting = state.pending.get(sent.id)
+        if (!waiting) return
+        const seen = Atomics.load(state.signal, FINISHED)
+        if (seen !== finished) {
+          waiting.timer = watch(seen)
+          return
+        }
+        state.pending.delete(sent.id)
+        if (state.pending.size === 0) state.worker.unref()
+        reject(overdue(operation, stallMs))
+      }, stallMs)
+      timer.unref()
+      return timer
+    }
+    const timer = watch(Atomics.load(state.signal, FINISHED))
     state.pending.set(sent.id, { resolve: resolve as (value: unknown) => void, reject, timer })
     state.worker.ref()
     state.worker.postMessage(sent)

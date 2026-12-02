@@ -43,6 +43,7 @@ const topology: z.ZodType<GraphTopology> = z.lazy(() =>
     edges: z.array(edge),
     entry: entry.optional(),
     gates: gates.optional(),
+    perWorker: graphFileSchema.shape.perWorker,
   }),
 )
 const edge: z.ZodType<GraphEdge> = z.lazy(() =>
@@ -102,6 +103,7 @@ const storedGraphSchema = graphFileSchema
     nodes: z.array(node.extend({ check: graphCheckNodeSchema.optional() })).min(1),
     workspace: graphFileSchema.shape.workspace,
     continuation: graphFileSchema.shape.continuation,
+    perWorker: graphFileSchema.shape.perWorker,
     edges: z.array(edge),
     entry: entry.optional(),
     gates: gates.optional(),

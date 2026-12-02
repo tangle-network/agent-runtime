@@ -161,6 +161,7 @@ export {
   executeAgentCandidateExperimentCell,
   proposeAgentImprovement,
   proposeAgentProfileImprovement,
+  recordAgentProfileAssessment,
   runAgentCandidateExperiment,
   verifyCandidateExecutionEvidence,
 } from './improvement-cycle'
@@ -204,11 +205,14 @@ export type {
   AgentProfileImprovementExecutor,
   AgentProfileImprovementMethodOptions,
   AgentProfileImprovementModelBindingSource,
+  ProfileAssessmentAdmission,
   ProposeAgentProfileImprovementHeldResult,
   ProposeAgentProfileImprovementIncompleteResult,
   ProposeAgentProfileImprovementOptions,
   ProposeAgentProfileImprovementResult,
   RecordAgentProfileImprovementOptions,
+  RecordedAgentProfileImprovementResult,
+  RecordOnlyAgentProfileImprovementOptions,
 } from './profile-improvement-experiment'
 export {
   type ExecuteAgentCandidateSearchCellOptions,

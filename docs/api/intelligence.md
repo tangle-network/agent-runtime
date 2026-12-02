@@ -3202,6 +3202,12 @@ profile bytes, task executor, billing, trace capture, and persistence.
 
 One customer-approved maximum for analysis, optimization, and measurement.
 
+##### costLedger?
+
+> `optional` **costLedger?**: `CostLedgerHandle`
+
+The host may reopen this campaign's authoritative ledger after interruption.
+
 ##### maxConcurrency?
 
 > `optional` **maxConcurrency?**: `number`
@@ -3265,6 +3271,10 @@ Opt-in measurement records may be incomplete; the proposal API remains the same.
 #### Extends
 
 - `Omit`\<[`ProposeAgentProfileImprovementOptions`](#proposeagentprofileimprovementoptions)\<`TScenario`, `TArtifact`\>, `"executor"` \| `"allowIncomplete"`\>
+
+#### Extended by
+
+- [`RecordOnlyAgentProfileImprovementOptions`](#recordonlyagentprofileimprovementoptions)
 
 #### Type Parameters
 
@@ -3351,6 +3361,16 @@ One customer-approved maximum for analysis, optimization, and measurement.
 ###### Inherited from
 
 `Omit.budgetUsd`
+
+##### costLedger?
+
+> `optional` **costLedger?**: `CostLedgerHandle`
+
+The host may reopen this campaign's authoritative ledger after interruption.
+
+###### Inherited from
+
+`Omit.costLedger`
 
 ##### maxConcurrency?
 
@@ -3445,6 +3465,292 @@ One customer-approved maximum for analysis, optimization, and measurement.
 ##### experiment
 
 > **experiment**: `AgentProfileImprovementExperiment`
+
+***
+
+### ProfileAssessmentAdmission
+
+Retained host evidence that the sealed assessment cannot create a provider charge.
+
+#### Properties
+
+##### kind
+
+> `readonly` **kind**: `"subscription-only"` \| `"zero-rate"`
+
+##### experimentDigest
+
+> `readonly` **experimentDigest**: `` `sha256:${string}` ``
+
+##### executionRefDigest
+
+> `readonly` **executionRefDigest**: `` `sha256:${string}` ``
+
+##### evidenceDigest
+
+> `readonly` **evidenceDigest**: `` `sha256:${string}` ``
+
+##### maximumCostUsd
+
+> `readonly` **maximumCostUsd**: `0`
+
+***
+
+### RecordOnlyAgentProfileImprovementOptions
+
+Opt-in measurement records may be incomplete; the proposal API remains the same.
+
+#### Extends
+
+- [`RecordAgentProfileImprovementOptions`](#recordagentprofileimprovementoptions)\<`TScenario`, `TArtifact`\>
+
+#### Type Parameters
+
+##### TScenario
+
+`TScenario` *extends* `Scenario`
+
+##### TArtifact
+
+`TArtifact`
+
+#### Properties
+
+##### runId
+
+> **runId**: `string`
+
+###### Inherited from
+
+[`RecordAgentProfileImprovementOptions`](#recordagentprofileimprovementoptions).[`runId`](#runid-6)
+
+##### source
+
+> **source**: `object`
+
+###### Inherited from
+
+[`RecordAgentProfileImprovementOptions`](#recordagentprofileimprovementoptions).[`source`](#source-4)
+
+##### profile
+
+> **profile**: `AgentProfile`
+
+###### Inherited from
+
+[`RecordAgentProfileImprovementOptions`](#recordagentprofileimprovementoptions).[`profile`](#profile-8)
+
+##### stateDigest
+
+> **stateDigest**: [`AgentImprovementProfileStateDigest`](#agentimprovementprofilestatedigest)
+
+###### Inherited from
+
+[`RecordAgentProfileImprovementOptions`](#recordagentprofileimprovementoptions).[`stateDigest`](#statedigest-3)
+
+##### analysis
+
+> **analysis**: [`AgentImprovementAnalysisOptions`](#agentimprovementanalysisoptions)
+
+###### Inherited from
+
+[`RecordAgentProfileImprovementOptions`](#recordagentprofileimprovementoptions).[`analysis`](#analysis-4)
+
+##### improvement
+
+> **improvement**: [`AgentProfileImprovementMethodOptions`](#agentprofileimprovementmethodoptions)\<`TScenario`, `TArtifact`\>
+
+###### Inherited from
+
+[`RecordAgentProfileImprovementOptions`](#recordagentprofileimprovementoptions).[`improvement`](#improvement-4)
+
+##### benchmark
+
+> **benchmark**: [`AgentProfileImprovementBenchmark`](#agentprofileimprovementbenchmark)
+
+###### Inherited from
+
+[`RecordAgentProfileImprovementOptions`](#recordagentprofileimprovementoptions).[`benchmark`](#benchmark-2)
+
+##### modelBinding?
+
+> `optional` **modelBinding?**: [`AgentProfileImprovementModelBindingSource`](#agentprofileimprovementmodelbindingsource)
+
+###### Inherited from
+
+[`RecordAgentProfileImprovementOptions`](#recordagentprofileimprovementoptions).[`modelBinding`](#modelbinding-1)
+
+##### budgetUsd
+
+> **budgetUsd**: `number`
+
+One customer-approved maximum for analysis, optimization, and measurement.
+
+###### Inherited from
+
+[`RecordAgentProfileImprovementOptions`](#recordagentprofileimprovementoptions).[`budgetUsd`](#budgetusd-2)
+
+##### costLedger?
+
+> `optional` **costLedger?**: `CostLedgerHandle`
+
+The host may reopen this campaign's authoritative ledger after interruption.
+
+###### Inherited from
+
+[`RecordAgentProfileImprovementOptions`](#recordagentprofileimprovementoptions).[`costLedger`](#costledger-2)
+
+##### maxConcurrency?
+
+> `optional` **maxConcurrency?**: `number`
+
+###### Inherited from
+
+[`RecordAgentProfileImprovementOptions`](#recordagentprofileimprovementoptions).[`maxConcurrency`](#maxconcurrency-4)
+
+##### signal?
+
+> `optional` **signal?**: `AbortSignal`
+
+###### Inherited from
+
+[`RecordAgentProfileImprovementOptions`](#recordagentprofileimprovementoptions).[`signal`](#signal-4)
+
+##### candidate?
+
+> `optional` **candidate?**: `object`
+
+###### Inherited from
+
+[`RecordAgentProfileImprovementOptions`](#recordagentprofileimprovementoptions).[`candidate`](#candidate-4)
+
+##### metadata?
+
+> `optional` **metadata?**: `object`
+
+###### Index Signature
+
+\[`key`: `string`\]: `AgentCandidateJsonValue`
+
+###### Inherited from
+
+[`RecordAgentProfileImprovementOptions`](#recordagentprofileimprovementoptions).[`metadata`](#metadata-4)
+
+##### now?
+
+> `optional` **now?**: () => `Date`
+
+###### Returns
+
+`Date`
+
+###### Inherited from
+
+[`RecordAgentProfileImprovementOptions`](#recordagentprofileimprovementoptions).[`now`](#now-7)
+
+##### allowIncomplete
+
+> **allowIncomplete**: `true`
+
+###### Inherited from
+
+[`RecordAgentProfileImprovementOptions`](#recordagentprofileimprovementoptions).[`allowIncomplete`](#allowincomplete-1)
+
+##### executor
+
+> **executor**: `Omit`\<[`AgentProfileImprovementExecutor`](#agentprofileimprovementexecutor)\<`TScenario`, `TArtifact`\>, `"measure"`\> & `object`
+
+###### Type Declaration
+
+###### measure()
+
+> **measure**(`input`): `Promise`\<`AgentProfileImprovementRecordedRunReceipt`\>
+
+###### Parameters
+
+###### input
+
+`AgentProfileImprovementExperimentExecutionInput` & `object`
+
+###### Returns
+
+`Promise`\<`AgentProfileImprovementRecordedRunReceipt`\>
+
+###### Inherited from
+
+[`RecordAgentProfileImprovementOptions`](#recordagentprofileimprovementoptions).[`executor`](#executor-5)
+
+#### Methods
+
+##### recordOnlyAdmission()
+
+> **recordOnlyAdmission**(`experiment`): `Promise`\<[`ProfileAssessmentAdmission`](#profileassessmentadmission)\>
+
+The host verifies the actual execution and grading routes and retains its admission evidence.
+
+###### Parameters
+
+###### experiment
+
+`AgentProfileImprovementExperiment`
+
+###### Returns
+
+`Promise`\<[`ProfileAssessmentAdmission`](#profileassessmentadmission)\>
+
+***
+
+### RecordedAgentProfileImprovementResult
+
+#### Properties
+
+##### status
+
+> **status**: `"recorded"`
+
+##### decision
+
+> **decision**: `"hold"`
+
+##### analysis
+
+> **analysis**: [`RunAnalystLoopResult`](analyst-loop.md#runanalystloopresult)
+
+##### improvement
+
+> **improvement**: [`ImproveMethodResult`](index.md#improvemethodresult) \| [`ImproveSearchResult`](index.md#improvesearchresult)
+
+##### experiment
+
+> **experiment**: `AgentProfileImprovementExperiment`
+
+##### admission
+
+> **admission**: [`ProfileAssessmentAdmission`](#profileassessmentadmission)
+
+##### preparation
+
+> **preparation**: `object`
+
+###### wallDurationMs
+
+> **wallDurationMs**: `number`
+
+###### accounting
+
+> **accounting**: `CostLedgerSummary`
+
+##### measurements
+
+> **measurements**: `AgentProfileImprovementRecordedMeasurement`[]
+
+##### measurement
+
+> **measurement**: `object`
+
+##### gaps
+
+> **gaps**: `object`[]
 
 ***
 
@@ -4920,6 +5226,34 @@ Search one profile, then independently measure its exact states before proposing
 ##### Returns
 
 `Promise`\<[`ProposeAgentProfileImprovementResult`](#proposeagentprofileimprovementresult)\>
+
+***
+
+### recordAgentProfileAssessment()
+
+> **recordAgentProfileAssessment**\<`TScenario`, `TArtifact`\>(`options`): `Promise`\<[`ProposeAgentProfileImprovementHeldResult`](#proposeagentprofileimprovementheldresult) \| [`RecordedAgentProfileImprovementResult`](#recordedagentprofileimprovementresult)\>
+
+Record paired profile evidence using a verified zero-charge route.
+
+#### Type Parameters
+
+##### TScenario
+
+`TScenario` *extends* `Scenario`
+
+##### TArtifact
+
+`TArtifact`
+
+#### Parameters
+
+##### options
+
+[`RecordOnlyAgentProfileImprovementOptions`](#recordonlyagentprofileimprovementoptions)\<`TScenario`, `TArtifact`\>
+
+#### Returns
+
+`Promise`\<[`ProposeAgentProfileImprovementHeldResult`](#proposeagentprofileimprovementheldresult) \| [`RecordedAgentProfileImprovementResult`](#recordedagentprofileimprovementresult)\>
 
 ***
 

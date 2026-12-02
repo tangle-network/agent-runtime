@@ -4,14 +4,14 @@
     "agentInterface": {
       "name": "@tangle-network/agent-interface",
       "repository": "tangle-network/agent-sdk",
-      "version": "5.10.33",
-      "ref": "85a07a4ab2f3f82b7fc5ff75a19bc9bb931a0bf7"
+      "version": "5.10.35",
+      "ref": "38def024b7e94c738f3f22126d438de3a9498c64"
     },
     "agentEval": {
       "name": "@tangle-network/agent-eval",
       "repository": "tangle-network/agent-eval",
-      "version": "1.0.32",
-      "ref": "0b109c01367a9faa6c3d42db2b2a45ffabe19279"
+      "version": "2.0.43",
+      "ref": "dce805af8a17a2cf5baaf43c1e209bb6177fb7b5"
     },
     "agentKnowledge": {
       "name": "@tangle-network/agent-knowledge",

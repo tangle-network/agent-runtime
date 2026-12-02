@@ -34,6 +34,7 @@ import {
 import type { CompletionCheckContext } from './completion-gate'
 import { runtimeCheckFactory } from './flow-brain'
 import type { AgentGraph, RunGraphOptions } from './graph'
+import { attestRuntimeOwnedNoProviderDispatch } from './materialization'
 import {
   prepareRetainedExecutor,
   registerRetainedExecutorPreparation,
@@ -801,7 +802,7 @@ export function bindGraphCheckNodes(
           })
         return settle(checkOutput(receipt), Date.now() - started)
       }
-      return {
+      return attestRuntimeOwnedNoProviderDispatch({
         runtime: 'graph-check',
         execute,
         // A recovered check replays its receipt, or runs the idempotent command again.
@@ -813,7 +814,7 @@ export function bindGraphCheckNodes(
           if (!artifact) throw new ValidationError(`runGraph: check node ${id} has not settled`)
           return artifact
         },
-      }
+      })
     }
     const spec = {
       profile,

@@ -626,6 +626,7 @@ export function createPierCandidateExecutionOptions<Format extends AgentCandidat
       context.signal.throwIfAborted()
       const identity = trialIdentity(request.executionId, request.executionPlan.value.digest)
       if (trials.has(identity)) throw new Error('Pier trial identity is already active')
+      const startedAt = Date.now()
       const trial = options.controller.start(staged, {
         request,
         traceStore: context.traceStore,
@@ -645,9 +646,26 @@ export function createPierCandidateExecutionOptions<Format extends AgentCandidat
       }
       trials.set(identity, active)
       const result = sealPierTrialResult(await awaitAbortableTrial(trial, context.signal))
+      const endedAt = Math.max(startedAt, Date.now())
       active.result = result
       officialResults.set(request.executionId, result)
-      return protectedCaptureFromPierResult(request, result.value)
+      const capture = protectedCaptureFromPierResult(request, result.value)
+      // Custom controllers may already retain a terminal trace. The standard task controller
+      // supplies official results; the execution boundary records its observed trial interval.
+      if (!(await context.traceStore.getRun(request.trace.runId))) {
+        await context.traceStore.appendRun({
+          runId: request.trace.runId,
+          scenarioId: request.benchmark.task.scenario.id,
+          startedAt,
+          endedAt,
+          status:
+            capture.termination.kind === 'exit' && capture.termination.exitCode === 0
+              ? 'completed'
+              : 'failed',
+          tags: request.trace.tags,
+        })
+      }
+      return capture
     },
     stop: async (request) => {
       assertTerminationAcknowledged(

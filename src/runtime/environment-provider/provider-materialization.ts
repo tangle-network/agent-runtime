@@ -1,4 +1,4 @@
-import type { AgentProfile } from '@tangle-network/agent-interface'
+import { type AgentProfile, canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
 import { newExecutionAttemptId } from '../supervise/materialization'
 import {
@@ -13,6 +13,8 @@ import type {
   ExecutorNodeContext,
 } from '../supervise/types'
 import type { ProviderExecutorOptions } from './provider-executor-admission'
+
+export const providerEnvironmentMaterializer = 'environment-provider-create'
 
 export function providerMaterialization(
   provider: AgentEnvironmentProvider,
@@ -37,15 +39,17 @@ export function providerMaterialization(
   // The environment identity is server-issued, so before `create` resolves this declaration is a
   // planned authority check, never a receipt.
   const plannedDeclaration: ExecutorMaterialization = {
-    // File policy is host-owned; keep its admitted identity while projecting it out of create.
-    ...(authoredProfile.outputFile === undefined ? {} : { authoredProfile }),
+    // Preserve authored output policy identity while lowering it to provider configuration.
+    ...(authoredProfile.outputFile === undefined && authoredProfile.outputSchema === undefined
+      ? {}
+      : { authoredProfile }),
     effectiveProfile: createProfile,
     backend: provider.name,
     model: providerModel
       ? { status: 'known', id: providerModel }
       : { status: 'unknown', reason: 'provider environment selected its default model' },
     execution: { kind: 'environment', id: executionId },
-    materializer: 'environment-provider-create',
+    materializer: providerEnvironmentMaterializer,
     plan: {
       kind: 'agent-environment',
       provider: provider.name,
@@ -53,6 +57,9 @@ export function providerMaterialization(
       requireTerminalEvent: options.requireTerminalEvent ?? true,
       ...(options.outputFormat === undefined ? {} : { outputFormat: options.outputFormat }),
       ...(options.outputFile === undefined ? {} : { outputFile: options.outputFile }),
+      ...(authoredProfile.outputSchema === undefined
+        ? {}
+        : { outputSchemaDigest: canonicalCandidateDigest(authoredProfile.outputSchema) }),
       tokenLimits,
       ...(placement ? { placement } : {}),
     },

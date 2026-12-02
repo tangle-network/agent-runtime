@@ -1,6 +1,6 @@
 {
   "name": "@tangle-network/agent-bench",
-  "version": "3.0.0",
+  "version": "5.0.0",
   "type": "module",
   "description": "Benchmark adapters and execution for agent-runtime across coding, tool-use, RAG, memory, browser, and terminal tasks.",
   "repository": {
@@ -29,7 +29,7 @@
   },
   "scripts": {
     "prebuild": "pnpm --dir .. build",
-    "build": "tsdown",
+    "build": "tsdown && cp src/pier-trial-supervisor.mjs dist/",
     "prepack": "pnpm build",
     "gate": "tsx src/corpus-replay.mts corpus/finsearch.jsonl --selector",
     "gate-cli": "tsx src/gate-cli.mts",
@@ -46,7 +46,7 @@
     "verify:pier": "tsx scripts/verify-pier-pair.mts"
   },
   "dependencies": {
-    "@tangle-network/agent-eval": "^2.0.11",
+    "@tangle-network/agent-eval": "^2.0.29",
     "@tangle-network/agent-interface": "catalog:",
     "@tangle-network/agent-knowledge": "catalog:",
     "@tangle-network/agent-runtime": "workspace:^",
