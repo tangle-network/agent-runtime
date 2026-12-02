@@ -219,13 +219,12 @@ export function profileImprovementHold(
 ): ProposeAgentProfileImprovementHeldResult | undefined {
   if (allowIncomplete !== true) return undefined
   const accounting = ledger.summary()
-  const phase =
-    !searchQualified
-      ? 'search'
-      : !recordOnly &&
-          (!accounting.accountingComplete || accounting.costProvenance.kind === 'uncaptured')
-        ? 'preparation'
-        : undefined
+  const phase = !searchQualified
+    ? 'search'
+    : !recordOnly &&
+        (!accounting.accountingComplete || accounting.costProvenance.kind === 'uncaptured')
+      ? 'preparation'
+      : undefined
   if (!phase) return undefined
   return {
     status: 'held',
@@ -458,14 +457,16 @@ async function admitProfileAssessment(
 ): Promise<ProfileAssessmentAdmission> {
   if (
     ledger.listPending().length > 0 ||
-    ledger.list().some(
-      (receipt) =>
-        receipt.declaredFree !== true ||
-        receipt.maximumCostUsd !== 0 ||
-        receipt.costUsd !== 0 ||
-        receipt.usageUnknown === true ||
-        receipt.error !== undefined,
-    )
+    ledger
+      .list()
+      .some(
+        (receipt) =>
+          receipt.declaredFree !== true ||
+          receipt.maximumCostUsd !== 0 ||
+          receipt.costUsd !== 0 ||
+          receipt.usageUnknown === true ||
+          receipt.error !== undefined,
+      )
   ) {
     throw new Error(
       'record-only profile assessment requires settled, zero-capped preparation with known usage',

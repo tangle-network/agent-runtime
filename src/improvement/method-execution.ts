@@ -269,9 +269,7 @@ export async function runMethodImprovement<TScenario extends Scenario, TArtifact
     ...(score.provenance ? { provenance: immutableCandidateValue(score.provenance) } : {}),
     candidate,
     decision:
-      cost.accountingComplete && methodQualityPasses(score.decision, minimumLift)
-        ? 'ship'
-        : 'hold',
+      cost.accountingComplete && methodQualityPasses(score.decision, minimumLift) ? 'ship' : 'hold',
     lift: score.lift,
     liftInterval: { ...score.liftCi },
     ...histories,
