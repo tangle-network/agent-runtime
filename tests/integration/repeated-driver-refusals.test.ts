@@ -476,9 +476,8 @@ it.each([
         // check's score, which is the progress between the clusters: under an unmet check, spend
         // alone is not progress.
         deliverable: {
-          check: async (value: unknown) => value === 'done' && served() >= 2,
-          checkState: async () => ({
-            pass: false,
+          check: async (value: unknown) => ({
+            pass: value === 'done' && served() >= 2,
             composite: served() / 2,
             items: { served: served() / 2 },
             threshold: 1,
