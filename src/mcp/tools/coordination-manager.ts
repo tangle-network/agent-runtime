@@ -52,7 +52,9 @@ export function createCoordinationTools(opts: CoordinationToolsOptions): Coordin
 export function createCoordinationToolsForManager(
   opts: CoordinationToolsOptions,
   lifetime?: AbortSignal,
-): CoordinationTools & { takeLeadMessages(): string[] } {
+): CoordinationTools & {
+  attachLeadMessages(content: unknown[]): ((written: boolean) => void) | undefined
+} {
   // The one child→parent pipe. Keep the event-first callback and also pass its exact stamp, so a
   // durable subscriber retains causal sequence, original timestamp, and priority.
   const bus = createEventBus<CoordinationEvent>()
@@ -113,12 +115,12 @@ export function createCoordinationToolsForManager(
   const journal = createJournalReader({
     opts,
     bus,
-    readSteer: (seq) => {
+    readSteer: (seq, stage) => {
       const record = bus.take?.(seq)
       if (record === undefined) return
       const delivery = { record, attempt: state.driverAttempt, acknowledged: false }
       state.deliveries.push(delivery)
-      answerLeadReceipt({ opts, state, leadReceipts }, delivery)
+      answerLeadReceipt({ opts, state, leadReceipts }, delivery, stage)
     },
   })
   const ackEnv: AcknowledgementEnv = { opts, bus, state, leadReceipts }
@@ -205,7 +207,7 @@ export function createCoordinationToolsForManager(
   }
   return {
     ...managerSurface(parts, assembleTools(parts)),
-    takeLeadMessages: journal.takeLeadMessages,
+    attachLeadMessages: journal.attachLeadMessages,
   }
 }
 

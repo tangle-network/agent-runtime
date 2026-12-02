@@ -149,6 +149,9 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
   // The stop each queued root steer's acknowledgement last named: a new pause is written once,
   // never again as a live child's spend moves `tokensLeft`.
   const named = new Map<string, string>()
+  // The exclusive claim has one owner. Serialize its provisional writes with its final receipt.
+  const provisional = new Map<string, Promise<void>>()
+
   const paused = (): Pick<WorkerSteerAcknowledgement, 'pausedOn'> & { why: string } => {
     const pause = deps.rootPause?.()
     if (pause === undefined) return { why: '' }
@@ -162,17 +165,26 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
     const key = pausedOn?.stop ?? ''
     if (named.get(request.operationId) === key) return
     named.set(request.operationId, key)
-    await writeWorkerSteerAcknowledgement(deps.dir, {
-      ...base(request),
-      effect: 'unknown',
-      observedAt: iso(),
-      detail: `queued in the root inbox; no root turn has consumed it yet${why}`,
-      ...(pausedOn === undefined ? {} : { pausedOn }),
-    })
+    const write = (provisional.get(request.operationId) ?? Promise.resolve()).then(() =>
+      writeWorkerSteerAcknowledgement(deps.dir, {
+        ...base(request),
+        effect: 'unknown',
+        observedAt: iso(),
+        detail: `queued in the root inbox; no root turn has consumed it yet${why}`,
+        ...(pausedOn === undefined ? {} : { pausedOn }),
+      }),
+    )
+    provisional.set(request.operationId, write)
+    try {
+      await write
+    } finally {
+      if (provisional.get(request.operationId) === write) provisional.delete(request.operationId)
+    }
   }
   const answerRoot = async (request: WorkerSteerRequest, receipt: InboxReceipt): Promise<void> => {
     if (!awaiting.delete(request.operationId)) return
     named.delete(request.operationId)
+    await provisional.get(request.operationId)
     const { pausedOn, why }: ReturnType<typeof paused> =
       receipt.status === 'failed' ? paused() : { why: '' }
     await writeWorkerSteerAcknowledgement(deps.dir, {
@@ -189,7 +201,9 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
             detail:
               receipt.status === 'queued'
                 ? `the native execution queued the root steer in ${receipt.attemptId}`
-                : `the root consumed the steer in ${receipt.attemptId}`,
+                : receipt.status === 'offered'
+                  ? `the manager tool response offered the root steer in ${receipt.attemptId}`
+                  : `the root consumed the steer in ${receipt.attemptId}`,
           }),
       observedAt: iso(),
       ...(pausedOn === undefined ? {} : { pausedOn }),

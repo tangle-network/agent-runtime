@@ -4,6 +4,7 @@ import {
   type AgentProfile,
   agentOutputSchema,
   canonicalAgentProfileDigest,
+  sameAgentRunControlRef,
 } from '@tangle-network/agent-interface'
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
 import type { HarnessTranscriptCapture } from '../harness-transcript'
@@ -15,7 +16,6 @@ import {
   type InboxReceipt,
   parseInboxMessage,
   renderInboxMessages,
-  supervisorOperationText,
 } from '../supervise/inbox'
 import { attestRuntimeOwnedPendingExecutor } from '../supervise/materialization'
 import { providerEnvironmentCreateProfile } from '../supervise/provider-visible-profile'
@@ -181,7 +181,14 @@ export function createProviderExecutor(
       : {}),
     deliver(message) {
       const retained = state.retained
-      if (!retained?.steer || state.runSignal?.aborted) return false
+      if (
+        !retained?.steer ||
+        !state.workspaceRunActive ||
+        !state.workspaceControlRef ||
+        state.runSignal?.aborted ||
+        !sameAgentRunControlRef(retained.controlRef, state.workspaceControlRef)
+      )
+        return false
       const parsed = parseInboxMessage(message)
       if (!parsed || parsed.kind === 'mail') return false
       const callback = (message as Record<string, unknown>)[INBOX_RECEIPT_KEY]
@@ -193,7 +200,7 @@ export function createProviderExecutor(
         .steer(
           {
             operationId: messageId,
-            message: supervisorOperationText(messageId, renderInboxMessages([parsed])),
+            message: renderInboxMessages([parsed]),
             interrupt: parsed.interrupt,
           },
           { signal: state.runSignal },

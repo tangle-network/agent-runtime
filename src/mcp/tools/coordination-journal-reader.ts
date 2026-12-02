@@ -23,7 +23,7 @@ export function createJournalReader({
   readonly opts: CoordinationToolsOptions
   readonly bus: EventBus<CoordinationEvent>
   /** A lead message of this process the manager's own read returned in full, by bus `seq`. */
-  readonly readSteer: (seq: number) => void
+  readonly readSteer: (seq: number, stage?: 'offered') => void
 }) {
   let journalReadTo = 0
 
@@ -185,10 +185,13 @@ export function createJournalReader({
     }
   }
 
-  function takeLeadMessages(): string[] {
-    const blocks: string[] = []
+  // A pending write owns its response's messages until the connection finishes or closes.
+  const reserved = new Set<number>()
+  function attachLeadMessages(content: unknown[]) {
+    const seqs: number[] = []
     let bytes = 0
     for (const record of bus.queued(['lead-message'])) {
+      if (reserved.has(record.seq)) continue
       const event = recordValue(redactedRow(record))
       const message = recordValue(event?.message)
       if (typeof message?.text !== 'string') continue
@@ -200,15 +203,22 @@ export function createJournalReader({
       const size = Buffer.byteLength(text)
       if (size > JOURNAL_READ_BOUNDS.maxMaxBytes) continue
       if (bytes + size > JOURNAL_READ_BOUNDS.maxMaxBytes) break
-      blocks.push(text)
+      content.push({ type: 'text', text, annotations: { audience: ['assistant'] } })
       bytes += size
-      readSteer(record.seq)
+      reserved.add(record.seq)
+      seqs.push(record.seq)
     }
-    return blocks
+    if (seqs.length === 0) return undefined
+    return (written: boolean) => {
+      for (const seq of seqs) {
+        reserved.delete(seq)
+        if (written) readSteer(seq, 'offered')
+      }
+    }
   }
   return {
     readJournal,
-    takeLeadMessages,
+    attachLeadMessages,
     priorJournal,
     redactJournalEvent,
     readTo: () => journalReadTo,

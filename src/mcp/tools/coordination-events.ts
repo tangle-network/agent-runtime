@@ -91,10 +91,18 @@ export interface EventAcknowledgement {
   /** `manager`: legacy rows from a manager that named them. `turn-completed`: the
    *  driver turn that received them ended normally. `result-accepted`: a submission passed the
    *  completion check after they were delivered. `queued`: the native execution admitted an
-   *  instruction for a future model step. `consumed`: the recipient's provider accepted a
+   *  instruction for a future model step. `offered`: the manager HTTP response carried the
+   *  instruction as supplemental content. `consumed`: the recipient's provider accepted a
    *  model input carrying the steer or answer `messageId`. `failed`: the recipient stopped without
    *  reading it, for `reason`. */
-  readonly by: 'manager' | 'turn-completed' | 'result-accepted' | 'queued' | 'consumed' | 'failed'
+  readonly by:
+    | 'manager'
+    | 'turn-completed'
+    | 'result-accepted'
+    | 'queued'
+    | 'offered'
+    | 'consumed'
+    | 'failed'
   /** The 1-based driver attempt that received them, when the manager has driver attempts. */
   readonly attempt?: number
   /** The `receiptId` of the steer or answer this row answers. */

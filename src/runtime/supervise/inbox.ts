@@ -25,7 +25,7 @@ export const AUTHORITY_PROMOTION_MS = 15 * 60_000
  *  re-route on that cause instead of reporting the failure. */
 export type InboxReceipt =
   | {
-      readonly status: 'queued' | 'consumed'
+      readonly status: 'queued' | 'offered' | 'consumed'
       readonly messageId: string
       readonly attemptId: string
     }

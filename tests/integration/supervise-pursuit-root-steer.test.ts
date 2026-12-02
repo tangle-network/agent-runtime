@@ -137,7 +137,7 @@ describe('supervisePursuit root steering', () => {
       expect(readWorkerSteerAcknowledgement(root, operationId)).toBeUndefined()
       expect(readWorkerSteerAcknowledgement(eventDir, operationId)).toMatchObject({
         effect: 'delivered',
-        deliveryStage: 'consumed',
+        deliveryStage: 'offered',
         messageId: operationId,
       })
       const acknowledgedRetry = writeWorkerSteer(root, runId, runId, steerOptions)

@@ -90,7 +90,7 @@ export interface WorkerSteerAcknowledgement {
   /** The child coordination instruction id or the root operation id, for correlation with the recipient. */
   readonly messageId?: string
   /** Evidence available at acknowledgement time. Older records do not distinguish these stages. */
-  readonly deliveryStage?: 'queued' | 'consumed'
+  readonly deliveryStage?: 'queued' | 'offered' | 'consumed'
   /** The stop a paused root holds this steer on; `tokensLeft` when tokens are capped. */
   readonly pausedOn?: { readonly stop: DriverAttemptStop; readonly tokensLeft?: number }
 }
@@ -958,6 +958,7 @@ function parseWorkerSteerAcknowledgement(value: unknown): WorkerSteerAcknowledge
     (record.messageId !== undefined && typeof record.messageId !== 'string') ||
     (record.deliveryStage !== undefined &&
       record.deliveryStage !== 'queued' &&
+      record.deliveryStage !== 'offered' &&
       record.deliveryStage !== 'consumed') ||
     (record.pausedOn !== undefined && typeof record.pausedOn?.stop !== 'string')
   ) {

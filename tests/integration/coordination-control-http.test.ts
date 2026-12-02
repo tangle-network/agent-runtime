@@ -314,10 +314,11 @@ it.each([false, true])(
           {
             type: 'text',
             text: `[SUPERVISOR OPERATION] "acceptance-update"\n[SUPERVISOR] ${instruction}`,
+            annotations: { audience: ['assistant'] },
           },
         ])
         expect(receipts).toEqual([
-          expect.objectContaining({ status: 'consumed', messageId: 'acceptance-update' }),
+          expect.objectContaining({ status: 'offered', messageId: 'acceptance-update' }),
         ])
         expect(controls.queuedLeadMessages()).toEqual([])
         const { workerId } = toolOutput(spawned)

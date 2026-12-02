@@ -125,7 +125,7 @@ function managerHandler(
   mcp: ReturnType<typeof createStdioToolServer>,
   servedTools: ReadonlyArray<McpToolDescriptor>,
   background: () => number,
-  takeLeadMessages: () => string[],
+  attachLeadMessages: (content: unknown[]) => ((written: boolean) => void) | undefined,
 ): HttpHandler {
   return coordinationHttpHandler({
     options: ctx.opts,
@@ -140,9 +140,7 @@ function managerHandler(
     },
     beforeToolReply(response) {
       const content = recordValue(response.result)?.content
-      if (Array.isArray(content)) {
-        for (const text of takeLeadMessages()) content.push({ type: 'text', text })
-      }
+      return Array.isArray(content) ? attachLeadMessages(content) : undefined
     },
     backgroundActions: background,
     authorize: (req) => {
@@ -186,7 +184,9 @@ function peerMailHandler(
 export function createCoordinationListener(
   ctx: CoordinationListenerContext,
   bound: {
-    readonly coord: CoordinationTools & { takeLeadMessages(): string[] }
+    readonly coord: CoordinationTools & {
+      attachLeadMessages(content: unknown[]): ((written: boolean) => void) | undefined
+    }
     readonly mcp: ReturnType<typeof createStdioToolServer>
     readonly servedTools: ReadonlyArray<McpToolDescriptor>
     readonly background: () => number
@@ -201,7 +201,7 @@ export function createCoordinationListener(
     bound.mcp,
     bound.servedTools,
     bound.background,
-    coord.takeLeadMessages,
+    coord.attachLeadMessages,
   )
   return createServer((req, res) => {
     if (ctx.state.readPaths.has(req.url ?? '')) return readHandler(req, res)
