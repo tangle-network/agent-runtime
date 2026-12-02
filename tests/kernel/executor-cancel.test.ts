@@ -38,6 +38,7 @@ describe('Executor.cancel', () => {
 
   it('uses the exact box session and reports what the platform answered', async () => {
     const interrupts: string[] = []
+    const interruptOptions: unknown[] = []
     let cancelled = true
     const sandboxClient = {
       async create(_options?: CreateSandboxOptions): Promise<SandboxInstance> {
@@ -45,8 +46,9 @@ describe('Executor.cancel', () => {
           id: 'box-1',
           session(id: string) {
             return {
-              async interrupt() {
+              async interrupt(options?: unknown) {
                 interrupts.push(id)
+                interruptOptions.push(options)
                 return { cancelled }
               },
             }
@@ -85,7 +87,9 @@ describe('Executor.cancel', () => {
       status: 'accepted',
       effect: 'cancelled',
     })
-    expect(interrupts.length).toBeGreaterThan(0)
+    expect(interruptOptions).toEqual([
+      { operationId: 'op-1', reason: 'operator stopped the run' },
+    ])
 
     cancelled = false
     expect(await executor.cancel?.(request)).toMatchObject({
