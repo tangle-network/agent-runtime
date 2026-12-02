@@ -26,7 +26,14 @@ import type {
   DriverRetryRun,
   DriverStopPause,
 } from './driver-retry'
-import { causeChain, errMessage, errorStack, providerTraceId } from './error-message'
+import {
+  type BoundaryAttempt,
+  causeChain,
+  errMessage,
+  errorStack,
+  providerTraceId,
+} from './error-message'
+
 import { turnFailureOf } from './executor-outcome'
 import { RetainedExecutionPendingError } from './retained-executor'
 import {
@@ -39,6 +46,23 @@ import {
   unavailablePauseMs,
   unavailableResumeAt,
 } from './upstream-unavailable'
+
+/** The create attempts a materialization failure carries (`attempts` on the timeout error, or
+ *  `createAttempts` on a refusal that ended the creates). */
+function createAttemptsOf(links: readonly object[]): readonly BoundaryAttempt[] | undefined {
+  for (const link of links) {
+    try {
+      const named: unknown =
+        link instanceof Error && link.name === 'RetainedMaterializationTimeoutError'
+          ? Reflect.get(link, 'attempts')
+          : Reflect.get(link, 'createAttempts')
+      if (Array.isArray(named) && named.length > 0) return named as BoundaryAttempt[]
+    } catch {
+      // An accessor that throws carries no attempts.
+    }
+  }
+  return undefined
+}
 
 const DEFAULT_MAX_CONSECUTIVE_FAILURES = 3
 const DEFAULT_MAX_ATTEMPTS = Number.POSITIVE_INFINITY
@@ -365,12 +389,14 @@ export class DriverRetryLoop {
     const links = causeChain(failure.error)
     const traceId = providerTraceId(links)
     const stack = errorStack(links)
+    const createAttempts = createAttemptsOf(links)
     return {
       attempt: failure.attempt,
       durationMs: failure.durationMs,
       error: errMessage(failure.error),
       ...(stack === undefined ? {} : { errorStack: stack }),
       ...(traceId === undefined ? {} : { providerTraceId: traceId }),
+      ...(createAttempts === undefined ? {} : { createAttempts }),
       ...(producerFailure === undefined ? {} : { failure: producerFailure }),
       classification: failure.classification,
       ...(failure.classification === 'transient'

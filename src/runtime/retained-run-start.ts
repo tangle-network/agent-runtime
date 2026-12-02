@@ -25,6 +25,11 @@ import {
   RetainedRunDispatchBindingError,
 } from '../errors'
 import type { RuntimeHookPhase, RuntimeHookTarget } from '../runtime-hooks'
+import {
+  type BoundaryAttempt,
+  boundaryAttempt,
+  boundaryAttemptLine,
+} from './supervise/error-message'
 import { assertRequestedInteractionCapabilities } from './interaction-capabilities'
 import {
   assertRetainedContextTransferCapability,
@@ -95,14 +100,60 @@ const RETAINED_ENVIRONMENT_MATERIALIZATION_MS = 120_000
  */
 const RETAINED_CREATE_TRIES = 3
 
-/** Create never reached an environment. The message names the stage and creates; driver stops. */
+/** After the bound aborts a create, how long its own rejection is awaited: the client's last
+ *  response (status, request id, Retry-After) rides on that rejection when the client keeps it. */
+const CREATE_CAUSE_GRACE_MS = 5_000
+
+/**
+ * Create never reached an environment. The message names the stage, the creates and each
+ * attempt's typed outcome; `attempts` keeps them for the spawn journal and `cause` is the last
+ * attempt's own rejection, so nobody has to guess why the creates failed. Driver stops.
+ */
 export class RetainedMaterializationTimeoutError extends Error {
   readonly stage = 'intent' as const
-  constructor(readonly creates = 1) {
+  constructor(
+    readonly creates = 1,
+    readonly attempts: readonly BoundaryAttempt[] = [],
+    cause?: unknown,
+  ) {
     const tried = creates > 1 ? ` after ${creates} creates` : ''
-    super(`retained run reached stage intent and did not materialize an environment${tried}`)
+    const lines = attempts.length === 0 ? '' : `: ${attempts.map(boundaryAttemptLine).join('; ')}`
+    super(
+      `retained run reached stage intent and did not materialize an environment${tried}${lines}`,
+      cause === undefined ? undefined : { cause },
+    )
     this.name = 'RetainedMaterializationTimeoutError'
   }
+}
+
+/** A refusal that ends the creates keeps the earlier attempts beside it, unwrapped, so its class
+ *  still decides the driver's verdict. */
+function withCreateAttempts(error: unknown, attempts: readonly BoundaryAttempt[]): unknown {
+  if (attempts.length < 2 || typeof error !== 'object' || error === null) return error
+  try {
+    if (Object.isExtensible(error))
+      Object.defineProperty(error, 'createAttempts', { value: attempts, enumerable: false })
+  } catch {
+    // A foreign error that refuses the property keeps its own evidence only.
+  }
+  return error
+}
+
+/** The rejection `created` settles with inside the grace, or undefined. */
+function rejectionWithin(created: Promise<unknown>, ms: number): Promise<unknown> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(undefined), ms)
+    created.then(
+      () => {
+        clearTimeout(timer)
+        resolve(undefined)
+      },
+      (error: unknown) => {
+        clearTimeout(timer)
+        resolve(error)
+      },
+    )
+  })
 }
 
 /** Sandbox's catalogued server failure (`OPERATION_FAILED`, 500): a keyed create may run again. */
@@ -122,12 +173,27 @@ async function createRetainedEnvironment(
 ): Promise<AgentEnvironment> {
   const bound = options.materializationTimeoutMs ?? RETAINED_ENVIRONMENT_MATERIALIZATION_MS
   const aborted = () => parent?.aborted === true
+  const attempts: BoundaryAttempt[] = []
   for (let create = 1; ; create += 1) {
+    const startedAt = Date.now()
     try {
       return await createRetainedEnvironmentOnce(options, parent, bound, create)
     } catch (error) {
-      const again = error instanceof RetainedMaterializationTimeoutError || operationFailed(error)
-      if (!again || create === RETAINED_CREATE_TRIES || aborted()) throw error
+      const timedOut = error instanceof RetainedMaterializationTimeoutError
+      if (!timedOut && aborted()) throw error
+      attempts.push(
+        boundaryAttempt(
+          create,
+          timedOut ? 'timed-out' : 'refused',
+          Date.now() - startedAt,
+          timedOut ? error.cause : error,
+        ),
+      )
+      const again = timedOut || operationFailed(error)
+      if (!again || create === RETAINED_CREATE_TRIES || aborted())
+        throw timedOut
+          ? new RetainedMaterializationTimeoutError(create, attempts, error.cause)
+          : withCreateAttempts(error, attempts)
       await sleep(Math.min(15_000, Math.ceil(bound / 8)), parent)
       if (aborted()) throw parent?.reason instanceof Error ? parent.reason : error
     }
@@ -167,12 +233,16 @@ function createRetainedEnvironmentOnce(
     }
     const fail = () => {
       settle()
-      reject(
-        timedOut()
-          ? new RetainedMaterializationTimeoutError(create)
-          : parent?.reason instanceof Error
+      if (!timedOut()) {
+        reject(
+          parent?.reason instanceof Error
             ? parent.reason
             : new Error('retained run materialization aborted'),
+        )
+        return
+      }
+      void rejectionWithin(created, CREATE_CAUSE_GRACE_MS).then((cause) =>
+        reject(new RetainedMaterializationTimeoutError(create, [], cause)),
       )
     }
     if (signal.aborted) {
@@ -187,7 +257,7 @@ function createRetainedEnvironmentOnce(
       },
       (error: unknown) => {
         settle()
-        reject(timedOut() ? new RetainedMaterializationTimeoutError(create) : error)
+        reject(timedOut() ? new RetainedMaterializationTimeoutError(create, [], error) : error)
       },
     )
   })

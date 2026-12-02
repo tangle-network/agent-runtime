@@ -45,6 +45,95 @@ export function errorHttpStatus(error: Error): number | undefined {
   }
 }
 
+const requestIdPattern = /^[A-Za-z0-9_.:-]{1,200}$/u
+
+/** The upstream request id a provider SDK put on its error (`x-request-id`), read without trusting
+ *  its getter. A value outside the response-header shape is not an id and is never printed. */
+export function errorRequestId(error: object): string | undefined {
+  try {
+    const id: unknown = Reflect.get(error, 'requestId')
+    return typeof id === 'string' && requestIdPattern.test(id) ? id : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** The wait a refusal asked for (`Retry-After`, or the body's `retryAfterMs`), in milliseconds. */
+export function errorRetryAfterMs(error: object): number | undefined {
+  try {
+    const ms: unknown = Reflect.get(error, 'retryAfterMs')
+    return typeof ms === 'number' && Number.isFinite(ms) && ms >= 0 ? ms : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function errorCode(error: object): string | undefined {
+  for (const field of ['code', 'catalogCode']) {
+    try {
+      const code: unknown = Reflect.get(error, field)
+      if (typeof code === 'string' && /^[A-Za-z0-9_.:-]{1,80}$/u.test(code)) return code
+    } catch {
+      // An accessor that throws names no code.
+    }
+  }
+  return undefined
+}
+
+/** What one call across an external boundary (a Sandbox create or resume) answered. `refused`
+ *  carries the response the call got; `timed-out` carries the last response the client saw before
+ *  the bound, when it surfaced one. `error` is the redacted message chain. */
+export interface BoundaryAttempt {
+  readonly attempt: number
+  readonly outcome: 'refused' | 'timed-out'
+  readonly elapsedMs: number
+  readonly status?: number
+  readonly code?: string
+  readonly requestId?: string
+  readonly retryAfterMs?: number
+  readonly error?: string
+}
+
+/** One attempt's typed outcome, read from the first link of `cause` that answered over HTTP. */
+export function boundaryAttempt(
+  attempt: number,
+  outcome: BoundaryAttempt['outcome'],
+  elapsedMs: number,
+  cause: unknown,
+): BoundaryAttempt {
+  const links = cause === undefined ? [] : causeChain(cause)
+  const answered = links.find((link) => link instanceof Error && errorHttpStatus(link) !== undefined)
+  const source = answered ?? links[0]
+  const status = answered instanceof Error ? errorHttpStatus(answered) : undefined
+  const code = source === undefined ? undefined : errorCode(source)
+  const requestId = links.map(errorRequestId).find((id) => id !== undefined)
+  const retryAfterMs = links.map(errorRetryAfterMs).find((ms) => ms !== undefined)
+  return {
+    attempt,
+    outcome,
+    elapsedMs: Math.max(0, Math.round(elapsedMs)),
+    ...(status === undefined ? {} : { status }),
+    ...(code === undefined ? {} : { code }),
+    ...(requestId === undefined ? {} : { requestId }),
+    ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+    ...(cause === undefined ? {} : { error: errMessage(cause).slice(0, maxPartLength) }),
+  }
+}
+
+/** One line per attempt, for a message or a journal detail. */
+export function boundaryAttemptLine(record: BoundaryAttempt): string {
+  const answer = [
+    record.status === undefined ? undefined : `HTTP ${record.status}`,
+    record.code,
+    record.requestId === undefined ? undefined : `request ${record.requestId}`,
+    record.retryAfterMs === undefined ? undefined : `retry-after ${record.retryAfterMs} ms`,
+  ].filter((part) => part !== undefined)
+  const head = `attempt ${record.attempt} ${record.outcome} after ${record.elapsedMs} ms`
+  return answer.length === 0
+    ? `${head} with no response surfaced`
+    : `${head} (${answer.join(', ')})`
+}
+
 /** Shared by child settlements, driver attempts, and the final no-winner result. */
 export function errMessage(error: unknown): string {
   const parts: string[] = []
@@ -62,8 +151,11 @@ export function errMessage(error: unknown): string {
       }
       seen.add(current)
       const status = errorHttpStatus(current)
+      const requestId = errorRequestId(current)
       const message =
-        (status === undefined ? '' : `HTTP ${status}: `) + (errorProperty(current, 'message') ?? '')
+        (status === undefined ? '' : `HTTP ${status}: `) +
+        (errorProperty(current, 'message') ?? '') +
+        (requestId === undefined ? '' : ` [request ${requestId}]`)
       // An AggregateError's members carry its evidence: name each, one level deep.
       const members: unknown = Reflect.get(current, 'errors')
       const named = Array.isArray(members)

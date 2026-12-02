@@ -6,7 +6,14 @@ import type { ContinuationEntry } from './continuation'
 import { CoordinationUnreachableError } from './coordination-preflight'
 import { credentialCommandExit, isCredentialRefusal } from './credential-refusal'
 import type { DriverContractState, DriverReentry } from './driver-retry'
-import { causeChain, errMessage, errorHttpStatus, errorProperty, errorText } from './error-message'
+import {
+  type BoundaryAttempt,
+  causeChain,
+  errMessage,
+  errorHttpStatus,
+  errorProperty,
+  errorText,
+} from './error-message'
 import {
   type ExecutorFailure,
   executorFailureInfra,
@@ -55,6 +62,9 @@ export interface DriverAttemptRecord {
   readonly errorStack?: string
   /** The upstream request's trace ID, when the provider supplied one for this attempt. */
   readonly providerTraceId?: string
+  /** With a create that never reached an environment: each create's typed outcome (status, code,
+   *  request id, Retry-After, redacted message), so the journal says why every create failed. */
+  readonly createAttempts?: readonly BoundaryAttempt[]
   /** Validated producer attribution, including its reset hint when supplied. */
   readonly failure?: AgentTurnFailure
   readonly classification?: DriverFailureClass
