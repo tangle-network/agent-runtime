@@ -120,7 +120,15 @@ export class ProviderTurnSettlement {
     const output = file?.accepted
       ? { out: file.accepted }
       : jsonOutput && outcome?.status !== 'failed'
-        ? jsonResultFromEvents(result.events)
+        ? jsonResultFromEvents(
+            result.events,
+            args.profile.outputSchema === undefined
+              ? undefined
+              : {
+                  schema: args.profile.outputSchema,
+                  run: args.scope.state.retained?.controlRef,
+                },
+          )
         : { out: settledResult }
     const nativeFailure = failedTurnOutcome(outcome)
     const settled: ExecutorResult<unknown> = {

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import {
   AgentFileOutputPolicySchema,
   type AgentProfile,
+  agentOutputSchema,
   canonicalAgentProfileDigest,
 } from '@tangle-network/agent-interface'
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
@@ -48,6 +49,27 @@ export function createProviderExecutor(
       'providerAsExecutor: capacityRetryWindowMs must be a non-negative number',
     )
   options = { ...options, ...providerOutputOptions(profile, options) }
+  if (profile.outputSchema !== undefined) {
+    if (
+      options.outputFile !== undefined ||
+      options.defaults?.providerOptions?.outputSchema !== undefined
+    ) {
+      throw new ValidationError(
+        'profile outputSchema conflicts with another provider output policy',
+      )
+    }
+    options = {
+      ...options,
+      outputFormat: 'json',
+      defaults: {
+        ...options.defaults,
+        providerOptions: {
+          ...options.defaults?.providerOptions,
+          outputSchema: agentOutputSchema.parse(profile.outputSchema),
+        },
+      },
+    }
+  }
   const node = detachedSnapshot(ctx.node, 'provider executor node')
   const retention = retainedExecutorContext(ctx)
   if (
@@ -86,7 +108,7 @@ export function createProviderExecutor(
   // The exact bytes this executor hands to `provider.create`. A `profileForCreate` overlay changes
   // them, so the declaration carries the overlaid profile and exact turn execution refuses the run
   // rather than presenting the authored profile as what the provider received.
-  const { outputFile: _outputFile, ...nativeProfile } = profile
+  const { outputFile: _outputFile, outputSchema: _outputSchema, ...nativeProfile } = profile
   const createProfile = options.profileForCreate?.(nativeProfile) ?? nativeProfile
   if (
     placement &&
