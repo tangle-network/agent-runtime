@@ -100,7 +100,10 @@ it.each(['booting', 'refused'] as const)(
             const before = hits
             try {
               // The Tangle provider forwards `retry` to the Sandbox client the same way.
-              await host.get(id, options?.retry ? { retry: { attempts: options.retry.attempts } } : undefined)
+              await host.get(
+                id,
+                options?.retry ? { retry: { attempts: options.retry.attempts } } : undefined,
+              )
             } finally {
               requestsPerLookup.push(hits - before)
             }
@@ -174,9 +177,13 @@ it.each(['booting', 'refused'] as const)(
     })
     expect(reopened.result.kind, JSON.stringify(reopened.result)).toBe('winner')
     expect(lookups).toBeGreaterThanOrEqual(2)
-    // Each refused lookup was one request, so every answer and its Retry-After reached Runtime.
-    expect(requestsPerLookup.length).toBeGreaterThan(0)
-    expect(requestsPerLookup.every((count) => count === 1), JSON.stringify(requestsPerLookup)).toBe(true)
+    // The resume confirmation's lookups (one when the host boots, two before it retires the box)
+    // were one request each, so every answer and its Retry-After reached Runtime. Later lookups of
+    // a retired box belong to settlement's destroy, which keeps the SDK's own retry.
+    const resumeLookups = requestsPerLookup.slice(0, mode === 'booting' ? 1 : 2)
+    expect(resumeLookups, JSON.stringify(requestsPerLookup)).toEqual(
+      mode === 'booting' ? [1] : [1, 1],
+    )
     // The second lookup waited out the named interval.
     expect(lookupTimes[1]! - lookupTimes[0]!).toBeGreaterThanOrEqual(1_000)
 
