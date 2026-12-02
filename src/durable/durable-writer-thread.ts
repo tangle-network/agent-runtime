@@ -22,6 +22,8 @@ import {
 import {
   becomeDurableWriter,
   type DurableOperation,
+  FINISHED,
+  WAKE,
   type DurableWriterReply,
   type DurableWriterRequest,
 } from './durable-writer'
@@ -97,9 +99,11 @@ parentPort!.on('message', (request: DurableWriterRequest) => {
       },
     }
   }
+  // Progress a waiting caller measures its stall window by, whether this one succeeded or not.
+  Atomics.add(signal, FINISHED, 1)
   if (request.sync) {
     syncReplies.postMessage(reply)
-    Atomics.store(signal, 0, 1)
-    Atomics.notify(signal, 0)
+    Atomics.store(signal, WAKE, 1)
+    Atomics.notify(signal, WAKE)
   } else parentPort!.postMessage(reply)
 })
