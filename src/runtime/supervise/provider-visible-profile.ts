@@ -30,6 +30,12 @@ export function providerVisibleProfile(profile: AgentProfile): AgentProfile {
   return withoutTools
 }
 
+/** Profiles sent to AgentEnvironmentProvider.create carry output policy as separate options. */
+export function providerEnvironmentCreateProfile(profile: AgentProfile): AgentProfile {
+  const { outputFile: _outputFile, outputSchema: _outputSchema, ...createProfile } = profile
+  return createProfile
+}
+
 function withoutRuntimeGraph(profile: AgentProfile): AgentProfile {
   const source = profile.metadata
   if (source === undefined || source[runtimeGraphMetadataKey] === undefined) return profile

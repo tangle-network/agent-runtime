@@ -11,6 +11,7 @@ import { bridgeStopSignalKey } from '../supervise/bridge-config'
 import type { TeardownAnswer } from '../supervise/deadline'
 import { readOptionalAbortSignal } from '../supervise/executor-seams'
 import { attestRuntimeOwnedPendingExecutor } from '../supervise/materialization'
+import { providerEnvironmentCreateProfile } from '../supervise/provider-visible-profile'
 import { retainedExecutorContext } from '../supervise/retained-executor'
 import { detachedSnapshot } from '../supervise/snapshot'
 import { createPushTraceSource, type TraceSource } from '../supervise/trace-source'
@@ -108,7 +109,7 @@ export function createProviderExecutor(
   // The exact bytes this executor hands to `provider.create`. A `profileForCreate` overlay changes
   // them, so the declaration carries the overlaid profile and exact turn execution refuses the run
   // rather than presenting the authored profile as what the provider received.
-  const { outputFile: _outputFile, outputSchema: _outputSchema, ...nativeProfile } = profile
+  const nativeProfile = providerEnvironmentCreateProfile(profile)
   const createProfile = options.profileForCreate?.(nativeProfile) ?? nativeProfile
   if (
     placement &&

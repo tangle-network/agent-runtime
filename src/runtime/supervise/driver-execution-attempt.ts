@@ -2,8 +2,10 @@ import {
   type AgentProfile,
   agentProfileSchema,
   canonicalAgentProfileDigest,
+  canonicalCandidateDigest,
 } from '@tangle-network/agent-interface'
 import { RuntimeRunStateError, ValidationError } from '../../errors'
+import { providerEnvironmentMaterializer } from '../environment-provider/provider-materialization'
 import { addSpend as addRetainedSpend, chargedTokens, unmeteredSpend, zeroSpend } from '../util'
 import { DEFAULT_SUCCESSFUL_SHUTDOWN_MS, teardownExecutor } from './deadline'
 import { HarnessTurnFailedError } from './driver-attempt-evidence'
@@ -17,6 +19,7 @@ import {
   runtimeOwnedExecutorProviderEvidence,
   type runtimeOwnedPendingExecutorMaterialization,
 } from './materialization'
+import { providerEnvironmentCreateProfile } from './provider-visible-profile'
 import { addResourceSpend, resourceTelemetry, withBudgetResources } from './resources'
 import { refusedBeforeItRan } from './retained-executor'
 import type { scopeRetainedOwnerContext } from './retained-scope-owner'
@@ -53,7 +56,7 @@ type PendingMaterialization = ReturnType<typeof runtimeOwnedPendingExecutorMater
 export interface DriverAttemptIdentity {
   readonly registeredProfile: DriveHarnessArgs['registeredProfile']
   readonly canonicalProfile: AgentProfile
-  /** The projection the provider sees. */
+  /** The profile the trusted executor receives before backend-specific lowering. */
   readonly providerProfile: AgentProfile
   readonly coordinationTools: DriveHarnessArgs['coordinationTools']
   readonly coordinationMcpUrl: string
@@ -281,18 +284,23 @@ export class DriverExecutionAttempt {
     exactBinding: ExecutorExecutionBinding,
   ): Promise<void> {
     const { identity } = this
+    if (exactDeclaration.materializer === providerEnvironmentMaterializer)
+      this.assertProviderProfile(exactDeclaration)
     await recordScopeOwnerMaterialization(
       this.scope,
       this.executor.runtime,
       {
         ...exactDeclaration,
-        // The provider sees the projected profile while the receipt remains bound to the canonical
-        // profile that authorized Runtime coordination: the registered one, across every segment of the run.
+        // Backend-specific lowering can remove output policy from the create profile only.
+        // Authority remains bound to the registered profile across every segment.
         authoredProfile:
           identity.registeredProfile === undefined
             ? identity.canonicalProfile
             : agentProfileSchema.parse(identity.registeredProfile),
-        effectiveProfile: identity.providerProfile,
+        effectiveProfile:
+          exactDeclaration.materializer === providerEnvironmentMaterializer
+            ? exactDeclaration.effectiveProfile
+            : identity.providerProfile,
         platformAttachments: {
           [coordinationMcpAlias]: {
             kind: 'coordination-mcp',
@@ -364,14 +372,7 @@ export class DriverExecutionAttempt {
           'driveHarnessFromBackend: pending executor did not bind the kernel-minted attempt',
         )
       }
-      if (
-        canonicalAgentProfileDigest(pending.declaration.effectiveProfile) !==
-        canonicalAgentProfileDigest(this.identity.providerProfile)
-      ) {
-        throw new ValidationError(
-          'driveHarnessFromBackend: pending executor changed the provider-visible AgentProfile before execution',
-        )
-      }
+      this.assertProviderProfile(pending.declaration)
       noteScopeOwnerPlannedExecution(scope, pending.declaration.execution)
     } else {
       await this.publishMaterialization(declaration!, executionBinding!)
@@ -379,6 +380,41 @@ export class DriverExecutionAttempt {
     if (executor.budgetExempt) {
       throw new ValidationError(
         `driveHarnessFromBackend: runtime ${JSON.stringify(executor.runtime)} does not report usage and cannot drive a budgeted supervisor`,
+      )
+    }
+  }
+
+  private assertProviderProfile(declaration: ExecutorMaterialization): void {
+    const { providerProfile } = this.identity
+    const environment = declaration.materializer === providerEnvironmentMaterializer
+    const expected = environment
+      ? providerEnvironmentCreateProfile(providerProfile)
+      : providerProfile
+    if (
+      canonicalAgentProfileDigest(declaration.effectiveProfile) !==
+      canonicalAgentProfileDigest(expected)
+    ) {
+      throw new ValidationError(
+        'driveHarnessFromBackend: executor materialization changed the provider-visible AgentProfile',
+      )
+    }
+    if (!environment || providerProfile.outputSchema === undefined) return
+    const { authoredProfile, plan } = declaration
+    if (
+      authoredProfile === undefined ||
+      canonicalAgentProfileDigest(authoredProfile) !==
+        canonicalAgentProfileDigest(providerProfile) ||
+      typeof plan !== 'object' ||
+      plan === null ||
+      !('kind' in plan) ||
+      plan.kind !== 'agent-environment' ||
+      !('outputFormat' in plan) ||
+      plan.outputFormat !== 'json' ||
+      !('outputSchemaDigest' in plan) ||
+      plan.outputSchemaDigest !== canonicalCandidateDigest(providerProfile.outputSchema)
+    ) {
+      throw new ValidationError(
+        'driveHarnessFromBackend: executor materialization changed the authored structured output policy',
       )
     }
   }
