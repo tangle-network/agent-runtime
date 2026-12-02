@@ -53,6 +53,7 @@ import type {
   NodeExecutionIdentity,
   RecursiveReservationPolicy,
   ResultBlobStore,
+  RetainedResumeSettings,
   RootHandle,
   SpawnJournal,
 } from './types'
@@ -300,6 +301,10 @@ export interface SuperviseOptions {
    * See `SupervisorOpts.teardownConfirmMs`.
    */
   readonly teardownConfirmMs?: number
+  /** How a released box's confirmation waits on a host that answers 503 with Retry-After. See
+   *  `SupervisorOpts.retainedResume`. Default: honour every Retry-After (at least 1 s apart) until
+   *  the run's deadline. */
+  readonly retainedResume?: RetainedResumeSettings
   /**
    * What root settlement does with provider environments that settled children still hold for a
    * retained execution: `'release'` them with one `environment-teardown` receipt each and close

@@ -14,6 +14,7 @@ import { byTakenAt, deleteSentCheckpointIds } from './retained-owner-checkpoint-
 import type { CheckpointEvent } from './retained-owner-checkpoint-requests'
 import { unusableEnvironmentIds } from './retained-owner-evidence'
 import { owners } from './retained-owner-state'
+import type { RetainedResumeSettings } from './contracts/supervisor-port'
 import type { Scope, SpawnEvent } from './types'
 
 export function restoreBefore(
@@ -88,24 +89,29 @@ export function continuedEnvironment(
   return { admission, inFlight: !attempt.some((event) => event.kind === 'execution-result') }
 }
 
-/** Total wait a released box's confirmation may spend on refusals that named a retry. A host that
- *  is booting answers 503 with Retry-After (eu1 production-host-agent-08, 2026-12-02 18:30Z:
- *  "booting; memory committed", Retry-After 30); abandoning on the first answer lost a box only
- *  that host could resume. */
-export const RESUME_RETRY_BUDGET_MS = 180_000
-/** A Retry-After above this is clamped, so one header cannot spend the whole budget unseen. */
-const RESUME_RETRY_MAX_WAIT_MS = 60_000
+/** The shortest wait between two lookups of a released box, unless a press sets another. A
+ *  Retry-After of 0 would otherwise ask the shared production Sandbox API in a loop. */
+export const RESUME_MIN_RETRY_WAIT_MS = 1_000
 
 /** The wait before asking again, or undefined when this refusal ends the confirmation: only a 503
- *  that named a wait is retried, and only while the next attempt still starts inside the budget. */
+ *  that named a wait is retried, and only while the next attempt still starts inside the budget
+ *  (`SupervisorOpts.retainedResume`; with none set, the host's Retry-After is honoured until the
+ *  run's own deadline). A host that is booting answers 503 with Retry-After (eu1
+ *  production-host-agent-08, 2026-12-02 18:30Z: "booting; memory committed", Retry-After 30);
+ *  abandoning on the first answer lost a box only that host could resume. */
 export function resumeRetryWaitMs(
   answered: BoundaryAttempt,
   spentMs: number,
-  budgetMs = RESUME_RETRY_BUDGET_MS,
+  settings: RetainedResumeSettings = {},
 ): number | undefined {
   if (answered.status !== 503 || answered.retryAfterMs === undefined) return undefined
-  const waitMs = Math.min(Math.max(answered.retryAfterMs, 1_000), RESUME_RETRY_MAX_WAIT_MS)
-  return spentMs + waitMs > budgetMs ? undefined : waitMs
+  const waitMs = Math.min(
+    Math.max(answered.retryAfterMs, settings.minRetryWaitMs ?? RESUME_MIN_RETRY_WAIT_MS),
+    settings.maxRetryAfterMs ?? Number.POSITIVE_INFINITY,
+  )
+  return spentMs + waitMs > (settings.retryBudgetMs ?? Number.POSITIVE_INFINITY)
+    ? undefined
+    : waitMs
 }
 
 /** What the owner's next invocation continues, read before it starts. */
@@ -185,10 +191,10 @@ export async function reconcileScopeRetainedOwnerEnvironment(
       if (!released) return { state: 'unknown', environmentId }
       const answered = boundaryAttempt(attempt, 'refused', Date.now() - startedAt, error)
       attempts.push(answered)
-      const waitMs = resumeRetryWaitMs(answered, Date.now() - firstAt)
+      const waitMs = resumeRetryWaitMs(answered, Date.now() - firstAt, args.retainedResume)
       if (waitMs === undefined) {
-        const tried =
-          attempts.length > 1 ? ` (${attempts.map(boundaryAttemptLine).join('; ')})` : ''
+        // Every answer is named, so a retirement after one refusal still says what the host said.
+        const tried = ` (${attempts.map(boundaryAttemptLine).join('; ')})`
         return retireOwnerEnvironment(
           scope,
           environmentId,

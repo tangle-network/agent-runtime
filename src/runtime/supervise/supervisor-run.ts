@@ -230,6 +230,7 @@ function createRootScope<Out>(
     signal: intake.controller.signal,
     now,
     hooks: opts.hooks,
+    ...(opts.retainedResume ? { retainedResume: opts.retainedResume } : {}),
     ...(opts.rootMaterialization?.declaration === 'deferred'
       ? {
           ownerMaterialization: {

@@ -44,6 +44,7 @@ export function admitSupervisorRun<Task>(
     withinMs,
     childSettleGraceMs,
     teardownConfirmMs,
+    retainedResume,
     resume,
     retainedAtSettlement: requestedRetainedAtSettlement,
     retainRestorePoint,
@@ -71,6 +72,7 @@ export function admitSupervisorRun<Task>(
         ...(withinMs === undefined ? {} : { withinMs }),
         ...(childSettleGraceMs === undefined ? {} : { childSettleGraceMs }),
         ...(teardownConfirmMs === undefined ? {} : { teardownConfirmMs }),
+        ...(retainedResume === undefined ? {} : { retainedResume }),
         ...(resume === undefined ? {} : { resume }),
         ...(requestedRetainedAtSettlement === undefined
           ? {}
@@ -94,6 +96,7 @@ export function admitSupervisorRun<Task>(
       `supervisor: teardownConfirmMs must be a nonnegative finite number of milliseconds, got ${JSON.stringify(teardownConfirmMs)}`,
     )
   }
+  assertRetainedResumeSettings(retainedResume)
   if (
     requestedRetainedAtSettlement !== undefined &&
     requestedRetainedAtSettlement !== 'release' &&
@@ -134,4 +137,25 @@ export function admitSupervisorRun<Task>(
     deadlineCheckIn,
     budgetStopHoldMs,
   }
+}
+
+/** Each `retainedResume` field is a nonnegative finite number of milliseconds, and the floor is not
+ *  above the longest honoured Retry-After. */
+function assertRetainedResumeSettings(settings: SupervisorOpts['retainedResume']): void {
+  if (settings === undefined) return
+  for (const key of ['retryBudgetMs', 'maxRetryAfterMs', 'minRetryWaitMs'] as const) {
+    const value = settings[key]
+    if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < 0))
+      throw new ValidationError(
+        `supervisor: retainedResume.${key} must be a nonnegative finite number of milliseconds, got ${JSON.stringify(value)}`,
+      )
+  }
+  if (
+    settings.minRetryWaitMs !== undefined &&
+    settings.maxRetryAfterMs !== undefined &&
+    settings.minRetryWaitMs > settings.maxRetryAfterMs
+  )
+    throw new ValidationError(
+      'supervisor: retainedResume.minRetryWaitMs must not exceed retainedResume.maxRetryAfterMs',
+    )
 }

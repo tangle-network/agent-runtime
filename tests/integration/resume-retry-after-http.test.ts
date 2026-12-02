@@ -32,8 +32,12 @@ function ofKind<K extends SpawnEvent['kind']>(
  *   named interval and continue in the kept box.
  * - refused: the host names a wait once, then refuses without one; the run retires the box and the
  *   journal names both answers and their request ids.
+ * - budgeted: the host names a wait every time, and the press set `retainedResume.retryBudgetMs`
+ *   to 0; the first answer's wait would overrun that budget, so the run retires the box after one
+ *   lookup. Unset, the budget is unlimited (Drew, 2026-12-02: limits are settings, unlimited by
+ *   default), which `booting` and `refused` run under.
  */
-it.each(['booting', 'refused'] as const)(
+it.each(['booting', 'refused', 'budgeted'] as const)(
   'a resume answered 503 with Retry-After is retried before the kept box is abandoned (%s)',
   async (mode) => {
     const directory = await mkdtemp(join(tmpdir(), `resume-retry-${mode}-`))
@@ -95,8 +99,8 @@ it.each(['booting', 'refused'] as const)(
           lookups += 1
           lookupTimes.push(Date.now())
           // booting: the host answers once, then the box is up. refused: it answers every time.
-          namesWait = lookups === 1
-          if (mode === 'refused' || lookups === 1) {
+          namesWait = mode === 'budgeted' || lookups === 1
+          if (mode !== 'booting' || lookups === 1) {
             const before = hits
             try {
               // The Tangle provider forwards `retry` to the Sandbox client the same way.
@@ -141,6 +145,7 @@ it.each(['booting', 'refused'] as const)(
       driverBackend: backend,
       budget: { maxTokens: 1000, maxIterations: 20 },
       driverRetry: { enabled: false },
+      ...(mode === 'budgeted' ? { retainedResume: { retryBudgetMs: 0 } } : {}),
       continuation: testContinuation(),
       maxDepth: 0,
       coordination: {
@@ -176,16 +181,17 @@ it.each(['booting', 'refused'] as const)(
       reopen: { operator: 'integration', reason: 'continue checked work', operationId: 'reopen-1' },
     })
     expect(reopened.result.kind, JSON.stringify(reopened.result)).toBe('winner')
-    expect(lookups).toBeGreaterThanOrEqual(2)
-    // The resume confirmation's lookups (one when the host boots, two before it retires the box)
-    // were one request each, so every answer and its Retry-After reached Runtime. Later lookups of
-    // a retired box belong to settlement's destroy, which keeps the SDK's own retry.
-    const resumeLookups = requestsPerLookup.slice(0, mode === 'booting' ? 1 : 2)
-    expect(resumeLookups, JSON.stringify(requestsPerLookup)).toEqual(
-      mode === 'booting' ? [1] : [1, 1],
+    expect(lookups).toBeGreaterThanOrEqual(mode === 'budgeted' ? 1 : 2)
+    // The resume confirmation's lookups (one when the host boots or the budget is spent, two before
+    // it retires the box) were one request each, so every answer and its Retry-After reached
+    // Runtime. Later lookups of a retired box belong to settlement's destroy, which keeps the SDK's
+    // own retry.
+    const resumeCount = mode === 'refused' ? 2 : 1
+    expect(requestsPerLookup.slice(0, resumeCount), JSON.stringify(requestsPerLookup)).toEqual(
+      Array(resumeCount).fill(1),
     )
     // The second lookup waited out the named interval.
-    expect(lookupTimes[1]! - lookupTimes[0]!).toBeGreaterThanOrEqual(1_000)
+    if (mode !== 'budgeted') expect(lookupTimes[1]! - lookupTimes[0]!).toBeGreaterThanOrEqual(1_000)
 
     const events = await journal()
     const retired = ofKind(events, 'environment-teardown').filter((event) => event.retired === true)
@@ -203,6 +209,12 @@ it.each(['booting', 'refused'] as const)(
     expect(retired).toMatchObject([{ environmentId: kept, destroyed: false }])
     const detail = retired[0]?.detail ?? ''
     expect(detail).toContain('host booting; memory committed')
+    if (mode === 'budgeted') {
+      // The first answer named a wait the press's budget could not hold: one attempt, then retired.
+      expect(detail).toMatch(/request req-resume-1, retry-after 1000 ms/u)
+      expect(detail).not.toContain('req-resume-2')
+      return
+    }
     expect(detail).toMatch(
       /attempt 1 refused after \d+ ms \(HTTP 503, [^)]*request req-resume-1, retry-after 1000 ms\)/u,
     )

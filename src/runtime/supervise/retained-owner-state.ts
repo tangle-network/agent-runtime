@@ -11,6 +11,7 @@ import type {
   SpawnJournal,
   UnconfirmedTeardown,
 } from './types'
+import type { RetainedResumeSettings } from './contracts/supervisor-port'
 
 /** @internal */
 /** One teardown window for a settling run's tree, opened by the first owner in the tree to ask its
@@ -75,6 +76,7 @@ export interface OwnerState {
 
 /** @internal */
 export interface OwnerRegistration {
+  readonly retainedResume?: RetainedResumeSettings
   readonly hooks?: RuntimeHooks
   readonly rootId: NodeId
   readonly executionRootId?: NodeId

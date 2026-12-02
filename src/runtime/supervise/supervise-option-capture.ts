@@ -36,6 +36,7 @@ const superviseOptionKeys = [
   'budget',
   'childSettleGraceMs',
   'teardownConfirmMs',
+  'retainedResume',
   'retainedAtSettlement',
   'retainRestorePoint',
   'compaction',

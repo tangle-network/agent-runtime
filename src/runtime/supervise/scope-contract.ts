@@ -46,6 +46,7 @@ import type {
 import type { WorkerEvents } from './worker-events'
 import type { SlotPermit, WorkerSlots } from './worker-slots'
 import type { WorkerTraceResolver } from './worker-trace'
+import type { RetainedResumeSettings } from './contracts/supervisor-port'
 
 /** Scope construction: conserved pool, journal, executors, tree identity and recursion bounds. */
 export interface ScopeArgs {
@@ -93,6 +94,8 @@ export interface ScopeArgs {
    *  SAME stream `runAgentRounds`/`tool-loop` feed, so the recursive tree is ONE observable stream
    *  (the topology viewer reads it). Undefined ⇒ the journal stays the only record. */
   readonly hooks?: RuntimeHooks
+  /** `SupervisorOpts.retainedResume`, inherited by nested scopes. */
+  readonly retainedResume?: RetainedResumeSettings
   /**
    * Trace context to hand down to each spawned worker (`SupervisorOpts.workerTrace`). Called with
    * THIS scope's own `parentId` — the node doing the spawning — and the resolved context is seeded
