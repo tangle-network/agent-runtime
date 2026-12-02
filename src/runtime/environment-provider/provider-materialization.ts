@@ -14,6 +14,8 @@ import type {
 } from '../supervise/types'
 import type { ProviderExecutorOptions } from './provider-executor-admission'
 
+export const providerEnvironmentMaterializer = 'environment-provider-create'
+
 export function providerMaterialization(
   provider: AgentEnvironmentProvider,
   authoredProfile: AgentProfile,
@@ -47,7 +49,7 @@ export function providerMaterialization(
       ? { status: 'known', id: providerModel }
       : { status: 'unknown', reason: 'provider environment selected its default model' },
     execution: { kind: 'environment', id: executionId },
-    materializer: 'environment-provider-create',
+    materializer: providerEnvironmentMaterializer,
     plan: {
       kind: 'agent-environment',
       provider: provider.name,

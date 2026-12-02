@@ -2,8 +2,10 @@ import { spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { type AgentProfile, canonicalAgentProfileDigest } from '@tangle-network/agent-interface'
+import { createCliBridgeProvider } from '@tangle-network/agent-provider-cli-bridge'
 import { describe, expect, it } from 'vitest'
-import { supervise } from '../../src/runtime/index'
+import { createFileRunContext, supervise } from '../../src/runtime/index'
 import { testContinuation } from '../helpers/continuation'
 
 // The qualifier supplies the PUBLIC entry of the installed, exact cli-bridge artifact named in
@@ -42,60 +44,86 @@ const event=(value)=>process.stdout.write(JSON.stringify(value)+'\n')
  const response=await fetch(server.url,{method:'POST',headers:{...server.headers,'content-type':'application/json'},
   body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'submit_result',arguments:{result:{answer:42}}}})})
  const authorization=Object.keys(server.headers??{}).some((name)=>name.toLowerCase()==='authorization')
- fs.writeFileSync('coordination-call.json',JSON.stringify({url:server.url,authorization,status:response.status,reply:await response.text()}))
- const text=JSON.stringify({answer:42})
+ const schemaFlag=process.argv.indexOf('--json-schema')
+ const schema=schemaFlag<0?null:JSON.parse(process.argv[schemaFlag+1])
+ fs.writeFileSync('coordination-call.json',JSON.stringify({url:server.url,authorization,status:response.status,reply:await response.text(),schema}))
+ const output={answer:42}
+ const text=JSON.stringify(output)
  event({type:'system',subtype:'init',session_id:'jailed-coordination',model:'protocol-fixture-model'})
  event({type:'assistant',message:{id:'answer',content:[{type:'text',text}]}})
- event({type:'result',subtype:'success',session_id:'jailed-coordination',result:text,is_error:false,usage:{input_tokens:0,output_tokens:0},total_cost_usd:0})
+ event({type:'result',subtype:'success',session_id:'jailed-coordination',result:text,
+  ...(schema===null?{}:{structured_output:output}),is_error:false,usage:{input_tokens:0,output_tokens:0},total_cost_usd:0})
 })().catch((error)=>{process.stderr.write(String(error)+'\n');process.exitCode=1})
 `
 
 describe.skipIf(!bridgeEntry || !bwrap)('Runtime coordination through a jailed real Bridge', () => {
-  it('mounts coordination by secret reference so the jailed native call is accepted', async () => {
-    const bridge = (await import(/* @vite-ignore */ bridgeEntry!)) as JailedBridge
-    const directory = await realpath(await mkdtemp(join(tmpdir(), 'runtime-bridge-jail-')))
-    const workspace = join(directory, 'workspace')
-    await mkdir(workspace)
-    const executable = join(workspace, 'native.cjs')
-    await writeFile(executable, `#!${process.execPath}\n${native}`, { mode: 0o700 })
-    const bearer = 'disposable-jailed-bridge-token'
-    const server = await bridge.startServer({
-      config: {
-        ...bridge.loadConfig({
-          BRIDGE_HOST: '127.0.0.1',
-          BRIDGE_DATA_DIR: join(directory, 'bridge'),
-          BRIDGE_BACKENDS: 'claude',
-          BRIDGE_BEARER: bearer,
-          BRIDGE_TRACE: 'off',
-          CLAUDE_BIN: executable,
-          BRIDGE_JAIL_MODE: 'fs-jail',
-          BRIDGE_JAIL_FALLBACK: 'deny',
-          BRIDGE_JAIL_NETWORK: 'none',
-        }),
-        port: 0,
-      },
-      handleSignals: false,
-      quiet: true,
-    })
-    let listener: string | undefined
-    try {
-      const result = await supervise(
-        {
-          name: 'jailed-root',
-          harness: 'claude-code',
-          model: { provider: 'anthropic', default: 'protocol-fixture-model' },
-          prompt: { systemPrompt: 'Run the disposable native protocol fixture.' },
-          tools: { agent_runtime_coordination_submit_result: true },
+  it.each(['bridge', 'provider'] as const)(
+    'runs a %s-backed driver with its jailed coordination attachment',
+    async (backendKind) => {
+      const bridge = (await import(/* @vite-ignore */ bridgeEntry!)) as JailedBridge
+      const directory = await realpath(await mkdtemp(join(tmpdir(), 'runtime-bridge-jail-')))
+      const workspace = join(directory, 'workspace')
+      await mkdir(workspace)
+      const executable = join(workspace, 'native.cjs')
+      await writeFile(executable, `#!${process.execPath}\n${native}`, { mode: 0o700 })
+      const bearer = 'disposable-jailed-bridge-token'
+      const server = await bridge.startServer({
+        config: {
+          ...bridge.loadConfig({
+            BRIDGE_HOST: '127.0.0.1',
+            BRIDGE_DATA_DIR: join(directory, 'bridge'),
+            BRIDGE_BACKENDS: 'claude',
+            BRIDGE_BEARER: bearer,
+            BRIDGE_TRACE: 'off',
+            CLAUDE_BIN: executable,
+            BRIDGE_JAIL_MODE: 'fs-jail',
+            BRIDGE_JAIL_FALLBACK: 'deny',
+            BRIDGE_JAIL_NETWORK: 'none',
+          }),
+          port: 0,
         },
-        'Submit the protocol result.',
-        {
-          backend: {
-            backend: 'bridge',
-            bridgeUrl: server.url,
-            bridgeBearer: bearer,
-            cwd: workspace,
-            outputFormat: 'json',
-          },
+        handleSignals: false,
+        quiet: true,
+      })
+      let listener: string | undefined
+      const runId = 'jailed-coordination-root'
+      const context = createFileRunContext(join(directory, 'run'))
+      const outputSchema = {
+        type: 'object' as const,
+        required: ['answer'],
+        properties: { answer: { type: 'number' } },
+        additionalProperties: false,
+      }
+      const profile: AgentProfile = {
+        name: 'jailed-root',
+        harness: 'claude-code',
+        model: { provider: 'anthropic', default: 'protocol-fixture-model' },
+        prompt: { systemPrompt: 'Run the disposable native protocol fixture.' },
+        tools: { agent_runtime_coordination_submit_result: true },
+        ...(backendKind === 'provider' ? { outputSchema } : {}),
+      }
+      const backend =
+        backendKind === 'provider'
+          ? {
+              backend: 'provider' as const,
+              provider: createCliBridgeProvider({
+                baseUrl: server.url,
+                bearerToken: bearer,
+                defaultModel: 'claude-code/anthropic/protocol-fixture-model',
+              }),
+              defaults: { workspace: { cwd: { base: 'host' as const, path: workspace } } },
+            }
+          : {
+              backend: 'bridge' as const,
+              bridgeUrl: server.url,
+              bridgeBearer: bearer,
+              cwd: workspace,
+              outputFormat: 'json' as const,
+            }
+      try {
+        const result = await supervise(profile, 'Submit the protocol result.', {
+          ...context,
+          backend,
           budget: { maxIterations: 2, maxTokens: 10_000, deadlineMs: 30_000 },
           deliverable: {
             describe: 'an object whose answer is 42',
@@ -104,7 +132,7 @@ describe.skipIf(!bridgeEntry || !bwrap)('Runtime coordination through a jailed r
           continuation: testContinuation({ deadline: Date.now() + 30_000 }),
           driverRetry: { enabled: false },
           inheritSpawnRights: false,
-          runId: 'jailed-coordination-root',
+          runId,
           // The host owns the listener and registers it with its Bridge before dispatch.
           coordination: {
             authentication: true,
@@ -114,16 +142,32 @@ describe.skipIf(!bridgeEntry || !bwrap)('Runtime coordination through a jailed r
               return listener
             },
           },
-        },
-      )
-      expect(result, JSON.stringify(result)).toMatchObject({ kind: 'winner', out: { answer: 42 } })
-      const call = JSON.parse(await readFile(join(workspace, 'coordination-call.json'), 'utf8'))
-      // The native saw only the jail relay and no credential; Bridge injected the bearer upstream.
-      expect(call).toMatchObject({ status: 200, authorization: false })
-      expect(call.url).not.toBe(listener)
-    } finally {
-      await server.close()
-      await rm(directory, { recursive: true, force: true })
-    }
-  }, 60_000)
+        })
+        expect(result, JSON.stringify(result)).toMatchObject({ kind: 'winner', out: { answer: 42 } })
+        const call = JSON.parse(await readFile(join(workspace, 'coordination-call.json'), 'utf8'))
+        // The native saw only the jail relay and no credential; Bridge injected the bearer upstream.
+        expect(call).toMatchObject({ status: 200, authorization: false })
+        expect(call.url).not.toBe(listener)
+        expect(call.schema).toEqual(backendKind === 'provider' ? outputSchema : null)
+        if (backendKind === 'provider') {
+          const { outputSchema: _schema, tools: _tools, ...createProfile } = profile
+          const events = await context.journal.loadTree(runId)
+          expect(
+            events?.find((event) => event.id === runId && event.kind === 'materialized'),
+          ).toMatchObject({
+            receipt: {
+              status: 'known',
+              materializer: 'environment-provider-create',
+              authoredProfileDigest: canonicalAgentProfileDigest(profile),
+              effectiveProfileDigest: canonicalAgentProfileDigest(createProfile),
+            },
+          })
+        }
+      } finally {
+        await server.close()
+        await rm(directory, { recursive: true, force: true })
+      }
+    },
+    60_000,
+  )
 })

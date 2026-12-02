@@ -7,6 +7,7 @@ import {
 import { contentAddress } from '../../durable/content-address'
 import { ValidationError } from '../../errors'
 import type { RuntimeHooks } from '../../runtime-hooks'
+import { providerEnvironmentMaterializer } from '../environment-provider/provider-materialization'
 import {
   type HarnessTranscriptCapture,
   persistHarnessTranscript,
@@ -27,7 +28,7 @@ import {
   unknownExecutionBindingReceipt,
   unknownMaterializationReceipt,
 } from './materialization'
-import { providerVisibleProfile } from './provider-visible-profile'
+import { providerEnvironmentCreateProfile, providerVisibleProfile } from './provider-visible-profile'
 import type { ScopeArgs } from './scope-contract'
 import { authoredSeatStages, seatExecutionProfile } from './seat-chain'
 import { detachedSnapshot } from './snapshot'
@@ -199,8 +200,18 @@ async function publishOwnerMaterialization(
       authoredProfile && started?.kind === 'seat-segment'
         ? authoredSeatStages(authoredProfile)?.[started.stageIndex]
         : undefined
-    if (
+    const seatProfile =
       authoredProfile &&
+      stage &&
+      providerVisibleProfile(seatExecutionProfile(authoredProfile, stage))
+    const effectiveSeatProfile =
+      seatProfile &&
+      receipt.status === 'known' &&
+      receipt.materializer === providerEnvironmentMaterializer
+        ? providerEnvironmentCreateProfile(seatProfile)
+        : seatProfile
+    if (
+      effectiveSeatProfile &&
       stage &&
       started?.kind === 'seat-segment' &&
       started.segmentIndex > lastSegmentIndex &&
@@ -208,10 +219,7 @@ async function publishOwnerMaterialization(
       started.provider === stage.provider &&
       started.model === stage.model &&
       receipt.status === 'known' &&
-      receipt.effectiveProfileDigest ===
-        canonicalAgentProfileDigest(
-          providerVisibleProfile(seatExecutionProfile(authoredProfile, stage)),
-        ) &&
+      receipt.effectiveProfileDigest === canonicalAgentProfileDigest(effectiveSeatProfile) &&
       receipt.model.status === 'known' &&
       receipt.model.id === stage.model
     ) {
