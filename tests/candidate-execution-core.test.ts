@@ -206,7 +206,7 @@ describe('candidate Git identity', () => {
     ).rejects.toThrow(/does not match github/)
   })
 
-  it('rejects a candidate Git tree containing symlinks', async () => {
+  it('verifies the exact Git tree containing a tracked link within the tree', async () => {
     const fixture = repositoryFixture()
     symlinkSync('index.ts', join(fixture.root, 'linked.ts'))
     git(fixture.root, ['add', 'linked.ts'])
@@ -223,7 +223,7 @@ describe('candidate Git identity', () => {
     }
     await expect(
       verifyCandidateCode(code, { resolve: async () => fixture.root }, patch),
-    ).rejects.toThrow(/symlink|non-blob/)
+    ).resolves.toBe(candidateTree)
   })
 })
 

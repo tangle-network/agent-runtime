@@ -150,7 +150,7 @@ test('web and HTTP snapshots reconcile a real workflow journal, reconnect, and c
   }
 }, 15000)
 
-test('a retained run started with journalRoot appears in GET /api/top within 2 s', async () => {
+test('GET /api/top shows the durable run intent before provider creation', async () => {
   const root = await mkdtemp(join(tmpdir(), 'runtime-top-web-retained-'))
   const journalRoot = join(root, 'runtime-journal')
   const assets = join(root, 'assets')
@@ -159,12 +159,32 @@ test('a retained run started with journalRoot appears in GET /api/top within 2 s
   await writeFile(join(assets, 'workspace-viewer.js'), 'export {};')
   await writeFile(join(assets, 'styles.css'), 'body { color: black; }')
   const web = await serveTopWeb({ roots: [journalRoot], assets })
+  const provider = durableRetainedProvider(join(root, 'provider.json'))
+  let runId: string | undefined
   try {
-    const startedAt = Date.now()
-    // The card is keyed by Runtime's intent run id, which exists before the provider does.
-    let runId: string | undefined
     await startRetainedRun({
-      provider: durableRetainedProvider(join(root, 'provider.json')),
+      provider: {
+        ...provider,
+        async create(input) {
+          // Runtime mirrors the intent to the observer journal before calling create.
+          expect(runId).toBeDefined()
+          const signal = AbortSignal.timeout(2000)
+          await expect
+            .poll(
+              async () => {
+                const response = await fetch(`${web.url}api/top`, { signal })
+                expect(response.status).toBe(200)
+                const current = (await response.json()) as TopSnapshotFrame
+                return current.snapshots[0]?.supervisors.find(
+                  (supervisor) => supervisor.id === runId,
+                )
+              },
+              { timeout: 2000 },
+            )
+            .toMatchObject({ id: runId, status: 'running' })
+          return provider.create(input)
+        },
+      },
       environment: { profile: { name: 'worker' }, idempotencyKey: 'top-web-retained' },
       turn: { prompt: 'start', turnId: 'top-web-retained' },
       onAdmission: async (admission) => {
@@ -172,14 +192,6 @@ test('a retained run started with journalRoot appears in GET /api/top within 2 s
       },
       journalRoot,
     })
-    let card: TopSnapshotFrame['snapshots'][number]['supervisors'][number] | undefined
-    while (!card && Date.now() - startedAt < 2000) {
-      const current = (await (await fetch(`${web.url}api/top`)).json()) as TopSnapshotFrame
-      card = current.snapshots[0]?.supervisors.find((supervisor) => supervisor.id === runId)
-      if (!card) await new Promise((resolve) => setTimeout(resolve, 50))
-    }
-    expect(card).toMatchObject({ id: runId, status: 'running' })
-    expect(Date.now() - startedAt).toBeLessThan(2000)
   } finally {
     await web.close()
     await rm(root, { recursive: true, force: true })
