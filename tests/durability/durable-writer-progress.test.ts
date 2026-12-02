@@ -49,8 +49,12 @@ it('a write queued behind a slow but progressing writer completes past the stall
   try {
     const startedAt = Date.now()
     // The writer takes the first write, waits on the first run's lock, then takes the second.
-    const a = outcome(first.lock.run(() => writeAtomicDurableFileAsync(join(first.dir, 'a.json'), '{"a":1}\n')))
-    const b = outcome(second.lock.run(() => writeAtomicDurableFileAsync(join(second.dir, 'b.json'), '{"b":1}\n')))
+    const a = outcome(
+      first.lock.run(() => writeAtomicDurableFileAsync(join(first.dir, 'a.json'), '{"a":1}\n')),
+    )
+    const b = outcome(
+      second.lock.run(() => writeAtomicDurableFileAsync(join(second.dir, 'b.json'), '{"b":1}\n')),
+    )
     // The writer finishes the first write at about 3 s: progress inside the window.
     await delay(3_000)
     await first.holder.release()
@@ -59,7 +63,10 @@ it('a write queued behind a slow but progressing writer completes past the stall
     await second.holder.release()
     const [first_, second_] = await Promise.all([a, b])
     expect(first_).toMatchObject({ ok: true })
-    expect(second_, 'the queued write failed while the writer was still finishing writes').toMatchObject({ ok: true })
+    expect(
+      second_,
+      'the queued write failed while the writer was still finishing writes',
+    ).toMatchObject({ ok: true })
     expect(second_.at - startedAt).toBeGreaterThan(STALL_MS)
     expect(await readFile(join(second.dir, 'b.json'), 'utf8')).toBe('{"b":1}\n')
   } finally {
@@ -73,7 +80,9 @@ it('a write fails when the writer finishes nothing for the stall window, and the
   const stuck = await heldRun('stuck')
   try {
     const startedAt = Date.now()
-    const write = outcome(stuck.lock.run(() => writeAtomicDurableFileAsync(join(stuck.dir, 'c.json'), '{}\n')))
+    const write = outcome(
+      stuck.lock.run(() => writeAtomicDurableFileAsync(join(stuck.dir, 'c.json'), '{}\n')),
+    )
     const result = await write
     expect(result).toMatchObject({ ok: false })
     expect(result.ok === false && result.message).toMatch(

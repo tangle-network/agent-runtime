@@ -22,10 +22,10 @@ import {
 import {
   becomeDurableWriter,
   type DurableOperation,
-  FINISHED,
-  WAKE,
   type DurableWriterReply,
   type DurableWriterRequest,
+  FINISHED,
+  WAKE,
 } from './durable-writer'
 import { appendCommittedLine } from './jsonl-append'
 import { prepareJsonlTailFenced } from './jsonl-file'

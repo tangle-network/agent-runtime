@@ -44,7 +44,9 @@ export const DURABLE_WRITER_DEADLINE_MS = 180_000
 /** The stall window: `AGENT_RUNTIME_DURABLE_WRITER_STALL_MS` when it is a positive integer, else the default. */
 export function durableWriterStallMs(): number {
   const configured = Number(process.env.AGENT_RUNTIME_DURABLE_WRITER_STALL_MS)
-  return Number.isSafeInteger(configured) && configured > 0 ? configured : DURABLE_WRITER_DEADLINE_MS
+  return Number.isSafeInteger(configured) && configured > 0
+    ? configured
+    : DURABLE_WRITER_DEADLINE_MS
 }
 
 /** The shared words: the sync caller's wake flag, and how many operations the writer has finished. @internal */
