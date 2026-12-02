@@ -1,3 +1,4 @@
+import { compileSearchSpec, searchPresets, supervise } from '@tangle-network/agent-runtime/kernel'
 import { describe, expect, it } from 'vitest'
 import {
   InMemoryResultBlobStore,
@@ -18,7 +19,8 @@ import type {
   Scope,
   UsageEvent,
 } from '../../src/runtime/supervise/types'
-import { testAgentProfile } from './test-agent-profile'
+import { testContinuationProfile } from '../helpers/continuation'
+import { runtimeToolDeclarations, testAgentProfile } from './test-agent-profile'
 
 // ── shared helpers ────────────────────────────────────────────────────────────
 
@@ -245,6 +247,90 @@ describe('peer mail end-to-end (HTTP capability → mailbox → Scope.send → s
       depth: 0,
     })
     expect(outcome.events.filter((event) => event.type === 'mail')).toHaveLength(1)
+  })
+
+  it.each([
+    { policy: 'default', peerMailSends: undefined, admitted: 9 },
+    { policy: 'finite', peerMailSends: 2, admitted: 2 },
+  ])('admits square results through peers(4) with the $policy send allowance', async ({
+    peerMailSends,
+    admitted,
+  }) => {
+    const names = ['reader-a', 'reader-b', 'reader-c', 'calculator']
+    const recipients: string[] = []
+    const attempts: string[] = []
+    let sent = false
+    let spawned = false
+    let quotaLeft: unknown
+    const compiled = compileSearchSpec(searchPresets.peers(names.length), {
+      profile: testAgentProfile('convener', {
+        tools: runtimeToolDeclarations('spawn_worker', 'submit_result'),
+      }),
+      workers: names.map((name) => testAgentProfile(name, {
+        tools: { agent_runtime_coordination_spawn_worker: false },
+      })),
+      task: 'Calculate the squares of the integers from one to nine.',
+      budget: { maxIterations: 100, maxTokens: 10_000 },
+      deliverable: { describe: 'Report the ninth square.', check: (out) => out === 81 },
+      continuation: { profile: testContinuationProfile },
+      ...(peerMailSends === undefined ? {} : { peerMailSends }),
+      options: {
+        perWorker: { maxIterations: 4, maxTokens: 100 },
+        wake: { debounceMs: 0 },
+        driveHarness: async ({ coordinationMcpUrl }) => {
+          if (spawned) {
+            await callMail(coordinationMcpUrl, 'submit_result', { result: 81 })
+            return
+          }
+          spawned = true
+          for (const name of names) {
+            const spawn = await callMail(coordinationMcpUrl, 'spawn_worker', {
+              profile: name,
+              label: name,
+              task: name === 'calculator' ? 'Send the squares.' : 'Read the squares.',
+            })
+            if (!spawn.workerId) throw new Error(`could not spawn ${name}: ${spawn.error}`)
+          }
+        },
+        makeLeafAgent: (profile, context) => scriptedWorker(String(profile.name), context, async ({ name, mailUrl }) => {
+          if (!mailUrl) throw new Error(`no peer mail for ${name}`)
+          if (name === 'calculator') {
+            try {
+              const { peers } = await callMail(mailUrl, 'read_mail') as {
+                peers: Array<{ workerId: string; label: string }>
+              }
+              const reader = peers.find((peer) => peer.label === 'reader-a')
+              if (!reader) throw new Error('reader-a unavailable')
+              for (let n = 1; n <= 9; n += 1) {
+                const reply = await callMail(mailUrl, 'send_mail', {
+                  to: reader.workerId, subject: 'Square', body: String(n * n),
+                })
+                attempts.push(reply.delivered === true ? 'delivered' : String(reply.outcome))
+              }
+              quotaLeft = (await callMail(mailUrl, 'read_mail')).sendQuotaLeft
+            } finally {
+              sent = true
+            }
+          } else {
+            await waitFor(() => sent, 'calculator to finish sending')
+            if (name === 'reader-a') {
+              const { inbox } = await callMail(mailUrl, 'read_mail') as { inbox: Array<{ body: string }> }
+              recipients.push(...inbox.map((message) => message.body))
+            }
+          }
+          return 81
+        }),
+      },
+    })
+    if (compiled.call !== 'supervise') throw new Error('peers must compile to supervise')
+    const result = await supervise(compiled.profile, compiled.task, compiled.options)
+    expect(attempts).toEqual([
+      ...Array(admitted).fill('delivered'),
+      ...Array(9 - admitted).fill('send-quota-exhausted'),
+    ])
+    expect(recipients).toEqual(Array.from({ length: admitted }, (_, i) => String((i + 1) ** 2)))
+    expect(quotaLeft).toBe(peerMailSends === undefined ? null : 0)
+    expect(result.kind).toBe('winner')
   })
 
   it('refuses past the send quota with a reason the sender can read', async () => {
