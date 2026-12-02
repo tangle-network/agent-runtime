@@ -1192,7 +1192,10 @@ describe.skipIf(!bridgeEntry)(
           ).toEqual(
             verdict === 'known'
               ? { kind: 'known', model: models[0] }
-              : { kind: 'mixed', models: [...models].sort() },
+              : {
+                  kind: 'mixed',
+                  models: models.map((model) => canonicalObservedModelParts(model)!.canonical).sort(),
+                },
           )
           expect(aggregateProviderModelRosterEvidence(forest, models)).toEqual({
             status: 'known',
