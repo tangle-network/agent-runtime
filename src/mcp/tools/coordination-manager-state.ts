@@ -115,6 +115,9 @@ export function answerLeadReceipt(
   try {
     receipt({
       status: stage,
+      ...(event.type === 'lead-message' && event.message.interrupt
+        ? { interrupted: false as const }
+        : {}),
       messageId,
       attemptId: `${opts.scope.view.root}#attempt-${delivery.attempt ?? state.driverAttempt ?? 1}`,
     })

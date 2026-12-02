@@ -109,6 +109,8 @@ export interface EventAcknowledgement {
   readonly messageId?: string
   /** The recipient execution that queued the instruction or accepted the input carrying it. */
   readonly attemptId?: string
+  /** A requested interrupt was delivered through a route that could only return text. */
+  readonly interrupted?: false
   /** `failed`: why the recipient never read the message. */
   readonly reason?: string
 }

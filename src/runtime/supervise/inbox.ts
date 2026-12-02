@@ -26,6 +26,7 @@ export const AUTHORITY_PROMOTION_MS = 15 * 60_000
 export type InboxReceipt =
   | {
       readonly status: 'queued' | 'offered' | 'consumed'
+      readonly interrupted?: false
       readonly messageId: string
       readonly attemptId: string
     }

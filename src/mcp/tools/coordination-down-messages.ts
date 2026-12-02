@@ -135,7 +135,10 @@ export function createDownMessages({
             by: receipt.status,
             messageId: receipt.messageId,
             ...(receipt.status !== 'failed'
-              ? { attemptId: receipt.attemptId }
+              ? {
+                  attemptId: receipt.attemptId,
+                  ...(receipt.interrupted === false ? { interrupted: false } : {}),
+                }
               : { reason: receipt.reason }),
           }),
         },

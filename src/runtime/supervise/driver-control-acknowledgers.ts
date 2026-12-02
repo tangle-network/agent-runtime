@@ -198,12 +198,16 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
         : {
             effect: 'delivered',
             deliveryStage: receipt.status,
+            ...(receipt.interrupted === false ? { interrupted: false as const } : {}),
             detail:
-              receipt.status === 'queued'
+              (receipt.status === 'queued'
                 ? `the native execution queued the root steer in ${receipt.attemptId}`
                 : receipt.status === 'offered'
                   ? `the manager tool response offered the root steer in ${receipt.attemptId}`
-                  : `the root consumed the steer in ${receipt.attemptId}`,
+                  : `the root consumed the steer in ${receipt.attemptId}`) +
+              (receipt.interrupted === false
+                ? '; this delivery did not interrupt the active step'
+                : ''),
           }),
       observedAt: iso(),
       ...(pausedOn === undefined ? {} : { pausedOn }),

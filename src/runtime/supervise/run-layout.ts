@@ -91,6 +91,8 @@ export interface WorkerSteerAcknowledgement {
   readonly messageId?: string
   /** Evidence available at acknowledgement time. Older records do not distinguish these stages. */
   readonly deliveryStage?: 'queued' | 'offered' | 'consumed'
+  /** This response delivered text without interrupting an active step. */
+  readonly interrupted?: false
   /** The stop a paused root holds this steer on; `tokensLeft` when tokens are capped. */
   readonly pausedOn?: { readonly stop: DriverAttemptStop; readonly tokensLeft?: number }
 }
@@ -956,6 +958,7 @@ function parseWorkerSteerAcknowledgement(value: unknown): WorkerSteerAcknowledge
     typeof record.observedAt !== 'string' ||
     typeof record.detail !== 'string' ||
     (record.messageId !== undefined && typeof record.messageId !== 'string') ||
+    (record.interrupted !== undefined && record.interrupted !== false) ||
     (record.deliveryStage !== undefined &&
       record.deliveryStage !== 'queued' &&
       record.deliveryStage !== 'offered' &&
