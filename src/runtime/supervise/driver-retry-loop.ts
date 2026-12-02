@@ -516,8 +516,7 @@ export class DriverRetryLoop {
       !this.run.signal.aborted &&
       budgetStop(this.run.budget(), this.limits.now()) === undefined &&
       (runCapped ||
-        (!(deadline && (observingRoot || waitingForCapacity)) &&
-          causeFailures >= SAME_CAUSE_LIMIT))
+        (!(deadline && (observingRoot || waitingForCapacity)) && causeFailures >= SAME_CAUSE_LIMIT))
     ) {
       const stop =
         pending === undefined || classification === 'unavailable'

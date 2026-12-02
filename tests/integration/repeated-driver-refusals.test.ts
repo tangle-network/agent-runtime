@@ -63,7 +63,8 @@ const coordination = {
 
 /**
  * The native seat provider, whose turns end with `refusal` while `refusing()` reads true when the
- * turn's result is first read; `served()` counts the turns it let complete.
+ * turn is first observed. A served turn streams its usage, as a real harness turn does, so it is
+ * progress; `served()` counts those turns.
  */
 function refusingProvider(
   directory: string,
@@ -72,17 +73,29 @@ function refusingProvider(
 ): AgentEnvironmentProvider & { readonly served: () => number } {
   const native = nativeSeatProvider(directory, { recordOutput: true })
   const refused = new Map<string, boolean>()
+  const isRefused = (executionId: string): boolean => {
+    if (!refused.has(executionId)) refused.set(executionId, refusing())
+    return refused.get(executionId) === true
+  }
   const wrap = (environment: AgentEnvironment): AgentEnvironment => ({
     ...environment,
     session(id, options) {
       const session = environment.session!(id, options)
+      const executionId = () => session.controlRef?.executionId ?? id
       return {
         ...session,
+        async *events(eventOptions) {
+          if (!isRefused(executionId()) && eventOptions?.since === undefined)
+            yield {
+              id: `${executionId()}:usage`,
+              type: 'usage',
+              data: { inputTokens: 5, outputTokens: 1 },
+            }
+          yield* session.events!(eventOptions)
+        },
         async result() {
           const settled = await session.result()
-          const executionId = session.controlRef?.executionId ?? id
-          if (!refused.has(executionId)) refused.set(executionId, refusing())
-          if (!refused.get(executionId)) return settled
+          if (!isRefused(executionId())) return settled
           return {
             ...settled,
             // A refused turn spends nothing, as the recorded refusals made no progress.
@@ -370,75 +383,79 @@ it('a busy sidecar holding admitted work is waited out inside the attempt that a
 it.each([
   { policy: 'maxCauseFailures: 3', maxCauseFailures: 3 },
   { policy: 'the default', maxCauseFailures: undefined },
-])('two clusters of one typed refusal with progress between them, under $policy', async ({
-  maxCauseFailures,
-}) => {
-  const directory = await mkdtemp(join(tmpdir(), 'refusal-clusters-'))
-  onTestFinished(() => rm(directory, { recursive: true, force: true }))
-  const runId = 'refusal-clusters'
-  const runDir = join(directory, 'run')
-  // Refused, refused, a turn that spends and progresses, then three more refusals and a turn.
-  const schedule = [true, true, false, true, true, true]
-  let turns = 0
-  const provider = refusingProvider(directory, () => schedule[turns++] ?? false, {
-    error: RATE_LIMIT_TEXT,
-    failure: { kind: 'capacity', code: 'rate_limit_error' },
-  })
-  const backend = { backend: 'provider' as const, provider }
-  const attempts: DriverAttemptRecord[] = []
-  const { result } = await supervisePursuit(
-    testAgentProfile('root', {
-      harness: 'opencode',
-      model: { provider: 'fixture', default: 'fixture/native' },
-    }),
-    'Produce one checked native result.',
-    {
-      pursuitId: runId,
-      runId,
-      runDir,
-      backend,
-      driverBackend: backend,
-      budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 120_000 },
-      driverRetry: {
-        initialBackoffMs: 20,
-        maxBackoffMs: 40,
-        unavailablePauseMs: 50,
-        maxUnavailablePauseMs: 100,
-        ...(maxCauseFailures === undefined ? {} : { maxCauseFailures }),
-      },
-      continuation: testContinuation(),
-      maxDepth: 0,
-      coordination,
-      finalizer: () => 'done',
-      // Met only by the second turn the provider serves, after the second cluster.
-      deliverable: { check: async (value: unknown) => value === 'done' && provider.served() >= 2 },
-      onDriverAttempt: (record) => {
-        attempts.push(record)
-      },
-    },
-  )
-  const failed = attempts.filter((record) => record.error !== undefined)
-  for (const record of failed) {
-    expect(record.error).toContain('upstream code 1302')
-    expect(record).toMatchObject({
-      classification: 'unavailable',
-      failure: { code: 'rate_limit_error' },
+])(
+  'two clusters of one typed refusal with progress between them, under $policy',
+  async ({ maxCauseFailures }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'refusal-clusters-'))
+    onTestFinished(() => rm(directory, { recursive: true, force: true }))
+    const runId = 'refusal-clusters'
+    const runDir = join(directory, 'run')
+    // Refused, refused, a turn that spends and progresses, then three more refusals and a turn.
+    const schedule = [true, true, false, true, true, true]
+    let turns = 0
+    const provider = refusingProvider(directory, () => schedule[turns++] ?? false, {
+      error: RATE_LIMIT_TEXT,
+      failure: { kind: 'capacity', code: 'rate_limit_error' },
     })
-  }
-  // The turn between the clusters completed and progressed.
-  const between = attempts.findIndex((record) => record.error === undefined)
-  expect(between).toBe(2)
-  expect(attempts[between]).toMatchObject({ madeProgress: true })
-  if (maxCauseFailures !== undefined) {
-    expect(result.kind, JSON.stringify(result)).toBe('no-winner')
-    expect(failed).toHaveLength(3)
-    expect(failed.slice(0, 2).every((record) => (record.retryInMs ?? 0) > 0)).toBe(true)
-    expect(failed[2]).toMatchObject({ stop: 'repeated-failure', causeFailures: 3 })
-    expect(await receiptsIn(directory)).toHaveLength(4)
-  } else {
-    expect(result.kind, JSON.stringify(result)).toBe('winner')
-    expect(failed).toHaveLength(5)
-    expect(failed.filter((record) => record.stop !== undefined)).toEqual([])
-    expect(await receiptsIn(directory)).toHaveLength(7)
-  }
-}, 120_000)
+    const backend = { backend: 'provider' as const, provider }
+    const attempts: DriverAttemptRecord[] = []
+    const { result } = await supervisePursuit(
+      testAgentProfile('root', {
+        harness: 'opencode',
+        model: { provider: 'fixture', default: 'fixture/native' },
+      }),
+      'Produce one checked native result.',
+      {
+        pursuitId: runId,
+        runId,
+        runDir,
+        backend,
+        driverBackend: backend,
+        budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 120_000 },
+        driverRetry: {
+          initialBackoffMs: 20,
+          maxBackoffMs: 40,
+          unavailablePauseMs: 50,
+          maxUnavailablePauseMs: 100,
+          ...(maxCauseFailures === undefined ? {} : { maxCauseFailures }),
+        },
+        continuation: testContinuation(),
+        maxDepth: 0,
+        coordination,
+        finalizer: () => 'done',
+        // Met only by the second turn the provider serves, after the second cluster.
+        deliverable: {
+          check: async (value: unknown) => value === 'done' && provider.served() >= 2,
+        },
+        onDriverAttempt: (record) => {
+          attempts.push(record)
+        },
+      },
+    )
+    const failed = attempts.filter((record) => record.error !== undefined)
+    for (const record of failed) {
+      expect(record.error).toContain('upstream code 1302')
+      expect(record).toMatchObject({
+        classification: 'unavailable',
+        failure: { code: 'rate_limit_error' },
+      })
+    }
+    // The turn between the clusters completed and progressed.
+    const between = attempts.findIndex((record) => record.error === undefined)
+    expect(between).toBe(2)
+    expect(attempts[between]).toMatchObject({ madeProgress: true })
+    if (maxCauseFailures !== undefined) {
+      expect(result.kind, JSON.stringify(result)).toBe('no-winner')
+      expect(failed).toHaveLength(3)
+      expect(failed.slice(0, 2).every((record) => (record.retryInMs ?? 0) > 0)).toBe(true)
+      expect(failed[2]).toMatchObject({ stop: 'repeated-failure', causeFailures: 3 })
+      expect(await receiptsIn(directory)).toHaveLength(4)
+    } else {
+      expect(result.kind, JSON.stringify(result)).toBe('winner')
+      expect(failed).toHaveLength(5)
+      expect(failed.filter((record) => record.stop !== undefined)).toEqual([])
+      expect(await receiptsIn(directory)).toHaveLength(7)
+    }
+  },
+  120_000,
+)
