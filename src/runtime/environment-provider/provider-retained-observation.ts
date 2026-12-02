@@ -403,7 +403,8 @@ export class RetainedObservation {
     replayedFrom: string | undefined,
     replayExactTail: boolean,
   ): AsyncGenerator<AgentEnvironmentEvent | RetainedAwaitingResult, DrainOutcome> {
-    const replayDeadline = replayExactTail ? AbortSignal.timeout(RETAINED_PROVIDER_READ_MS) : undefined
+    const replayDeadline =
+      replayExactTail ? AbortSignal.timeout(RETAINED_PROVIDER_READ_MS) : undefined
     const subscription = linkAbort(
       replayDeadline ? AbortSignal.any([this.signal, replayDeadline]) : this.signal,
     )
