@@ -90,15 +90,16 @@ export interface EventAcknowledgement {
   readonly seqs: ReadonlyArray<number>
   /** `manager`: legacy rows from a manager that named them. `turn-completed`: the
    *  driver turn that received them ended normally. `result-accepted`: a submission passed the
-   *  completion check after they were delivered. `consumed`: the recipient's provider accepted a
+   *  completion check after they were delivered. `queued`: the native execution admitted an
+   *  instruction for a future model step. `consumed`: the recipient's provider accepted a
    *  model input carrying the steer or answer `messageId`. `failed`: the recipient stopped without
    *  reading it, for `reason`. */
-  readonly by: 'manager' | 'turn-completed' | 'result-accepted' | 'consumed' | 'failed'
+  readonly by: 'manager' | 'turn-completed' | 'result-accepted' | 'queued' | 'consumed' | 'failed'
   /** The 1-based driver attempt that received them, when the manager has driver attempts. */
   readonly attempt?: number
-  /** `consumed` / `failed`: the `receiptId` of the steer or answer this row answers. */
+  /** The `receiptId` of the steer or answer this row answers. */
   readonly messageId?: string
-  /** `consumed`: the recipient attempt whose accepted input carried the message. */
+  /** The recipient execution that queued the instruction or accepted the input carrying it. */
   readonly attemptId?: string
   /** `failed`: why the recipient never read the message. */
   readonly reason?: string

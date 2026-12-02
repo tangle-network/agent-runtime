@@ -24,12 +24,16 @@ export const AUTHORITY_PROMOTION_MS = 15 * 60_000
  *  a holder that can still reach the recipient another way (a manager's durable lead queue) may
  *  re-route on that cause instead of reporting the failure. */
 export type InboxReceipt =
-  | { readonly status: 'consumed'; readonly messageId: string; readonly attemptId: string }
+  | {
+      readonly status: 'queued' | 'consumed'
+      readonly messageId: string
+      readonly attemptId: string
+    }
   | {
       readonly status: 'failed'
       readonly messageId: string
       readonly reason: string
-      readonly cause: 'closed' | 'promoted-attempt-failed'
+      readonly cause: 'closed' | 'promoted-attempt-failed' | 'unavailable' | 'unconfirmed'
     }
 
 /** Wire key under which a sender passes its receipt callback beside a steer or answer. */
@@ -96,7 +100,7 @@ export interface Inbox {
   fold(messages: ReadonlyArray<InboxMessage>): string
 }
 
-function parseDown(msg: unknown): InboxMessage | undefined {
+export function parseInboxMessage(msg: unknown): InboxMessage | undefined {
   if (!msg || typeof msg !== 'object') return undefined
   const m = msg as Record<string, unknown>
   const interrupt = m.interrupt === true
@@ -182,7 +186,7 @@ export function createInbox(): Inbox {
       })
     },
     deliver(msg) {
-      const m = parseDown(msg)
+      const m = parseInboxMessage(msg)
       if (!m) return false
       const raw = (msg as Record<string, unknown>)[INBOX_RECEIPT_KEY]
       const entry: Entry = {
@@ -255,30 +259,38 @@ export function createInbox(): Inbox {
       live = new AbortController()
       return live.signal
     },
-    fold(messages) {
-      // Partition by authority class before rendering. One header per BATCH over a mixed lease
-      // would attribute a sibling's message to the supervisor on ordinary timing alone.
-      const authority = messages.filter(
-        (m): m is AuthorityInboxMessage => m.kind === 'steer' || m.kind === 'answer',
-      )
-      const peer = messages.filter((m): m is PeerInboxMessage => m.kind === 'mail')
-      const blocks: string[] = []
-      if (authority.length > 0) {
-        const lines = authority.map((m) => {
-          if (m.kind === 'answer')
-            return `- Answer from your supervisor to your question${m.questionId ? ` (${m.questionId})` : ''}: ${m.text}`
-          return `- New instruction from your supervisor: ${m.text}`
-        })
-        blocks.push(`${AUTHORITY_HEADER}\n${lines.join('\n')}`)
-      }
-      if (peer.length > 0) {
-        const nonce = randomBytes(8).toString('hex')
-        const rendered = peer.map((m) => renderPeerMail(m, nonce))
-        blocks.push(`${PEER_HEADER}\n${rendered.join('\n')}`)
-      }
-      return blocks.join('\n\n')
-    },
+    fold: renderInboxMessages,
   }
+}
+
+/** Bind the rendered instruction to the operation retained in the supervisor's request record. */
+export function supervisorOperationText(messageId: string, text: string): string {
+  return `[SUPERVISOR OPERATION] ${JSON.stringify(messageId)}\n${text}`
+}
+
+/** Render the exact provider input with its authority and peer provenance. */
+export function renderInboxMessages(messages: readonly InboxMessage[]): string {
+  // Partition by authority class before rendering. One header per BATCH over a mixed lease
+  // would attribute a sibling's message to the supervisor on ordinary timing alone.
+  const authority = messages.filter(
+    (m): m is AuthorityInboxMessage => m.kind === 'steer' || m.kind === 'answer',
+  )
+  const peer = messages.filter((m): m is PeerInboxMessage => m.kind === 'mail')
+  const blocks: string[] = []
+  if (authority.length > 0) {
+    const lines = authority.map((m) => {
+      if (m.kind === 'answer')
+        return `- Answer from your supervisor to your question${m.questionId ? ` (${m.questionId})` : ''}: ${m.text}`
+      return `- New instruction from your supervisor: ${m.text}`
+    })
+    blocks.push(`${AUTHORITY_HEADER}\n${lines.join('\n')}`)
+  }
+  if (peer.length > 0) {
+    const nonce = randomBytes(8).toString('hex')
+    const rendered = peer.map((m) => renderPeerMail(m, nonce))
+    blocks.push(`${PEER_HEADER}\n${rendered.join('\n')}`)
+  }
+  return blocks.join('\n\n')
 }
 
 /** Yield one recipient's stream, then report every message it still holds as failed, however the

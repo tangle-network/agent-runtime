@@ -112,6 +112,8 @@ export function coordinationHttpHandler(input: {
   identity: { runId: string; actorId: string }
   authorize(req: IncomingMessage): CoordinationRejection | undefined
   handle(message: JsonRpcMessage): Promise<JsonRpcResponse | null>
+  /** Called only while a successful response to a granted action can still be sent. */
+  beforeToolReply?(response: JsonRpcResponse): void
   toolNames: ReadonlySet<string>
   /** Actions still executing after their request already answered, such as a fenced tool that
    *  returned pending. Like a timed-out action, each stays charged against concurrency until it
@@ -316,7 +318,11 @@ export function coordinationHttpHandler(input: {
             return
           }
           const response = await input.handle(message)
-          if (!finished) respond(response === null ? 202 : 200, response ?? undefined)
+          if (!finished) {
+            if (action !== undefined && response?.result !== undefined)
+              input.beforeToolReply?.(response)
+            respond(response === null ? 202 : 200, response ?? undefined)
+          }
           await audit(
             timedOut ? 'completed-after-deadline' : 'completed',
             timedOut ? 504 : response === null ? 202 : 200,

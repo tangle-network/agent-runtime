@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { supervisePursuit } from '../../src/durable'
 import {
   type DriveHarness,
@@ -21,7 +21,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
-async function jsonRpc(url: string, method: string, params: unknown): Promise<void> {
+async function jsonRpc(url: string, method: string, params: unknown) {
   const response = await fetch(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -30,6 +30,10 @@ async function jsonRpc(url: string, method: string, params: unknown): Promise<vo
   if (!response.ok) throw new Error(`coordination MCP returned ${response.status}`)
   const body = await response.json()
   if (body.error || body.result?.isError) throw new Error(JSON.stringify(body))
+  return body.result as {
+    content: { type: string; text: string }[]
+    structuredContent?: Record<string, unknown>
+  }
 }
 
 /** A worker that settles once its gate opens, so the manager has work to wait for. */
@@ -76,25 +80,28 @@ describe('supervisePursuit root steering', () => {
         interrupt: true,
         ...(explicitEventDir ? { eventDir } : {}),
       }
-      const admitted = writeWorkerSteer(root, runId, runId, steerOptions)
-      const retry = writeWorkerSteer(root, runId, runId, steerOptions)
-      expect(admitted.replayed).toBe(false)
-      expect(retry.replayed).toBe(true)
-
-      // No harness inbox was live when the steer was admitted, so it waits as a lead-message
-      // event. The first drive spawns a worker and ends its turn; the steer wakes the manager, and
-      // the second drive's task carries it. The worker's settlement wakes the third drive.
       const tasks: string[] = []
+      const rendered: string[] = []
       const driveHarness: DriveHarness = async ({ coordinationMcpUrl, task }) => {
         tasks.push(task)
         if (tasks.length === 1) {
-          await jsonRpc(coordinationMcpUrl, 'tools/call', {
+          const admitted = writeWorkerSteer(root, runId, runId, steerOptions)
+          expect(admitted.replayed).toBe(false)
+          expect(writeWorkerSteer(root, runId, runId, steerOptions).replayed).toBe(true)
+          await vi.waitFor(
+            () => {
+              expect(readWorkerSteerAcknowledgement(eventDir, operationId)?.detail).toContain(
+                'queued in the root inbox',
+              )
+            },
+            { timeout: 20_000 },
+          )
+          const reply = await jsonRpc(coordinationMcpUrl, 'tools/call', {
             name: 'spawn_worker',
             arguments: { profile: testAgentProfile('worker'), task: 'work', label: 'worker' },
           })
-          return
-        }
-        if (tasks.length === 2) {
+          expect(JSON.parse(reply.content[0]!.text)).toEqual(reply.structuredContent)
+          rendered.push(...reply.content.slice(1).map((block) => block.text))
           release()
           return
         }
@@ -123,20 +130,16 @@ describe('supervisePursuit root steering', () => {
         },
       )
 
-      expect(tasks).toHaveLength(3)
-      const leadMessages = tasks.flatMap((task) =>
-        task
-          .split('\n')
-          .filter((line) => line.startsWith('- {'))
-          .map((line) => JSON.parse(line.slice(2)))
-          .filter((event) => event.type === 'lead-message'),
-      )
-      expect(leadMessages).toEqual([
-        expect.objectContaining({ text: steerOptions.message, interrupt: true }),
+      expect(rendered).toEqual([
+        `[SUPERVISOR OPERATION] ${JSON.stringify(operationId)}\n[SUPERVISOR] ${steerOptions.message}`,
       ])
-      expect(tasks[1]).toContain('"type":"lead-message"')
+      expect(tasks.slice(1).some((task) => task.includes(steerOptions.message))).toBe(false)
       expect(readWorkerSteerAcknowledgement(root, operationId)).toBeUndefined()
-      expect(readWorkerSteerAcknowledgement(eventDir, operationId)?.effect).toBe('delivered')
+      expect(readWorkerSteerAcknowledgement(eventDir, operationId)).toMatchObject({
+        effect: 'delivered',
+        deliveryStage: 'consumed',
+        messageId: operationId,
+      })
       const acknowledgedRetry = writeWorkerSteer(root, runId, runId, steerOptions)
       expect(acknowledgedRetry.replayed).toBe(true)
       expect(acknowledgedRetry.acknowledgement?.effect).toBe('delivered')

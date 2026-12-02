@@ -287,6 +287,18 @@ it.each([false, true])(
             })
           ).body.error.code,
         ).toBe(-32601)
+        const instruction = 'Use the revised acceptance document for the next step.'
+        const receipts: unknown[] = []
+        const queued = controls.awaitLeadMessage(AbortSignal.timeout(5000))
+        expect(
+          controls.receiveLeadMessage({
+            steer: instruction,
+            messageId: 'acceptance-update',
+            receipt: (receipt: unknown) => receipts.push(receipt),
+          }),
+        ).toBe(true)
+        await queued
+        expect(receipts).toEqual([])
         const spawned = await rpc(mcp.url, mcp.headers, 'tools/call', {
           name: 'spawn_worker',
           arguments: {
@@ -298,6 +310,16 @@ it.each([false, true])(
             task: 'Remain live until the operator cancels this process.',
           },
         })
+        expect(spawned.body.result.content.slice(1)).toEqual([
+          {
+            type: 'text',
+            text: `[SUPERVISOR OPERATION] "acceptance-update"\n[SUPERVISOR] ${instruction}`,
+          },
+        ])
+        expect(receipts).toEqual([
+          expect.objectContaining({ status: 'consumed', messageId: 'acceptance-update' }),
+        ])
+        expect(controls.queuedLeadMessages()).toEqual([])
         const { workerId } = toolOutput(spawned)
         expect(typeof workerId).toBe('string')
         if (typeof workerId !== 'string') throw new Error('spawn_worker did not return workerId')

@@ -1,5 +1,7 @@
+import { recordValue } from '../../record-value'
 import { resolveRedactor } from '../../redact'
 import type { BusRecord, EventBus } from '../../runtime/supervise/event-bus'
+import { supervisorOperationText } from '../../runtime/supervise/inbox'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
 import type { CoordinationToolsOptions } from './coordination-contracts'
 import {
@@ -183,5 +185,32 @@ export function createJournalReader({
     }
   }
 
-  return { readJournal, priorJournal, redactJournalEvent, readTo: () => journalReadTo }
+  function takeLeadMessages(): string[] {
+    const blocks: string[] = []
+    let bytes = 0
+    for (const record of bus.queued(['lead-message'])) {
+      const event = recordValue(redactedRow(record))
+      const message = recordValue(event?.message)
+      if (typeof message?.text !== 'string') continue
+      const body = `[SUPERVISOR] ${message.text}`
+      const text =
+        typeof message.messageId === 'string'
+          ? supervisorOperationText(message.messageId, body)
+          : body
+      const size = Buffer.byteLength(text)
+      if (size > JOURNAL_READ_BOUNDS.maxMaxBytes) continue
+      if (bytes + size > JOURNAL_READ_BOUNDS.maxMaxBytes) break
+      blocks.push(text)
+      bytes += size
+      readSteer(record.seq)
+    }
+    return blocks
+  }
+  return {
+    readJournal,
+    takeLeadMessages,
+    priorJournal,
+    redactJournalEvent,
+    readTo: () => journalReadTo,
+  }
 }

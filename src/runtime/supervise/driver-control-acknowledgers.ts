@@ -174,17 +174,22 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
     if (!awaiting.delete(request.operationId)) return
     named.delete(request.operationId)
     const { pausedOn, why }: ReturnType<typeof paused> =
-      receipt.status === 'consumed' ? { why: '' } : paused()
+      receipt.status === 'failed' ? paused() : { why: '' }
     await writeWorkerSteerAcknowledgement(deps.dir, {
       ...base(request),
-      ...(receipt.status === 'consumed'
+      messageId: receipt.messageId,
+      ...(receipt.status === 'failed'
         ? {
-            effect: 'delivered',
-            detail: `the root consumed the steer in ${receipt.attemptId}`,
+            effect: receipt.cause === 'unconfirmed' ? 'unknown' : 'not_live',
+            detail: `the root steer receipt failed: ${receipt.reason}${why}`,
           }
         : {
-            effect: 'not_live',
-            detail: `the root did not consume the steer: ${receipt.reason}${why}`,
+            effect: 'delivered',
+            deliveryStage: receipt.status,
+            detail:
+              receipt.status === 'queued'
+                ? `the native execution queued the root steer in ${receipt.attemptId}`
+                : `the root consumed the steer in ${receipt.attemptId}`,
           }),
       observedAt: iso(),
       ...(pausedOn === undefined ? {} : { pausedOn }),
@@ -299,7 +304,8 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
           continue
         }
         try {
-          let outcome: Pick<DownMessageEvent, 'delivered' | 'outcome'>
+          let outcome: Pick<DownMessageEvent, 'delivered' | 'outcome'> &
+            Partial<Pick<DownMessageEvent, 'receiptId'>>
           if (rootRequest) {
             awaiting.set(request.operationId, request)
             const delivered = deps.deliverRoot!({
@@ -331,6 +337,7 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
           await writeWorkerSteerAcknowledgement(deps.dir, {
             ...base(request),
             effect,
+            ...(outcome.receiptId === undefined ? {} : { messageId: outcome.receiptId }),
             observedAt: iso(),
             detail: rootRequest
               ? 'the root exposes no accepting inbox at delivery time'

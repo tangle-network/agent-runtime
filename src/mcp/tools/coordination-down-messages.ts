@@ -134,7 +134,7 @@ export function createDownMessages({
             seqs: [],
             by: receipt.status,
             messageId: receipt.messageId,
-            ...(receipt.status === 'consumed'
+            ...(receipt.status !== 'failed'
               ? { attemptId: receipt.attemptId }
               : { reason: receipt.reason }),
           }),

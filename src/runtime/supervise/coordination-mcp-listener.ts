@@ -7,6 +7,7 @@ import { createServer, type IncomingMessage, type Server } from 'node:http'
 import type { McpToolDescriptor } from '../../mcp/server'
 import { createStdioToolServer } from '../../mcp/tool-server'
 import type { CoordinationTools } from '../../mcp/tools/coordination-contracts'
+import { recordValue } from '../../record-value'
 import {
   bearerToken,
   type CoordinationCredentials,
@@ -124,6 +125,7 @@ function managerHandler(
   mcp: ReturnType<typeof createStdioToolServer>,
   servedTools: ReadonlyArray<McpToolDescriptor>,
   background: () => number,
+  takeLeadMessages: () => string[],
 ): HttpHandler {
   return coordinationHttpHandler({
     options: ctx.opts,
@@ -135,6 +137,12 @@ function managerHandler(
       // worth a checkpoint (`retained-scope-owner`, rate-limited, off the request path).
       if (message.method === 'tools/call') noteScopeRetainedOwnerCoordination(ctx.opts.scope)
       return response
+    },
+    beforeToolReply(response) {
+      const content = recordValue(response.result)?.content
+      if (Array.isArray(content)) {
+        for (const text of takeLeadMessages()) content.push({ type: 'text', text })
+      }
     },
     backgroundActions: background,
     authorize: (req) => {
@@ -178,7 +186,7 @@ function peerMailHandler(
 export function createCoordinationListener(
   ctx: CoordinationListenerContext,
   bound: {
-    readonly coord: CoordinationTools
+    readonly coord: CoordinationTools & { takeLeadMessages(): string[] }
     readonly mcp: ReturnType<typeof createStdioToolServer>
     readonly servedTools: ReadonlyArray<McpToolDescriptor>
     readonly background: () => number
@@ -188,7 +196,13 @@ export function createCoordinationListener(
   const readHandler = readOnlyHandler(ctx, coord)
   const operatorHandler = controlHandler(ctx, coord)
   const peerHandlers = new Map<string, HttpHandler>()
-  const mainHandler = managerHandler(ctx, bound.mcp, bound.servedTools, bound.background)
+  const mainHandler = managerHandler(
+    ctx,
+    bound.mcp,
+    bound.servedTools,
+    bound.background,
+    coord.takeLeadMessages,
+  )
   return createServer((req, res) => {
     if (ctx.state.readPaths.has(req.url ?? '')) return readHandler(req, res)
     if (ctx.state.controlPaths.has(req.url ?? '')) return operatorHandler(req, res)

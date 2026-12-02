@@ -1,6 +1,9 @@
 import {
   type AgentExactRunControlRef,
+  AgentRunSteerAcknowledgementSchema,
+  AgentRunSteerRequestSchema,
   AgentTurnResultSchema,
+  agentRunSteerAcknowledgementMatchesRequest,
   canonicalCandidateDigest,
   type InteractionAcknowledgement,
   InteractionAcknowledgementSchema,
@@ -252,6 +255,7 @@ export function createRetainedRunHandle(
   const clock = now ?? Date.now
   const measuredCapabilities = structuredClone(capabilities)
   const control = new RetainedRunControl(session, initialControlRef)
+  const steerRun = session.steerRun?.bind(session)
   return {
     get controlRef() {
       control.sync()
@@ -274,6 +278,23 @@ export function createRetainedRunHandle(
             return environment.retainFileOutput!(...args)
           },
         }
+      : {}),
+    ...(steerRun
+      ? ({
+          async steer(input, options) {
+            control.sync()
+            const request = AgentRunSteerRequestSchema.parse({ ...input, run: control.current })
+            const ack = AgentRunSteerAcknowledgementSchema.parse(await steerRun(request, options))
+            if (!agentRunSteerAcknowledgementMatchesRequest(request, ack))
+              throw new RetainedRunProviderContractError(
+                'provider returned an unrelated steer receipt',
+                {
+                  code: 'RETAINED_STEER_RECEIPT_MISMATCH',
+                },
+              )
+            return ack
+          },
+        } satisfies Pick<RetainedRunHandle, 'steer'>)
       : {}),
     status: (options) => retainedStatus(control, clock, options),
     events: (options) => {

@@ -52,7 +52,7 @@ export function createCoordinationTools(opts: CoordinationToolsOptions): Coordin
 export function createCoordinationToolsForManager(
   opts: CoordinationToolsOptions,
   lifetime?: AbortSignal,
-): CoordinationTools {
+): CoordinationTools & { takeLeadMessages(): string[] } {
   // The one child→parent pipe. Keep the event-first callback and also pass its exact stamp, so a
   // durable subscriber retains causal sequence, original timestamp, and priority.
   const bus = createEventBus<CoordinationEvent>()
@@ -203,7 +203,10 @@ export function createCoordinationToolsForManager(
     descendantOutRefs,
     ready,
   }
-  return managerSurface(parts, assembleTools(parts))
+  return {
+    ...managerSurface(parts, assembleTools(parts)),
+    takeLeadMessages: journal.takeLeadMessages,
+  }
 }
 
 /** Everything the wiring of one manager built; the tool list and the surface read from it. */

@@ -10,6 +10,13 @@ import type { HarnessTranscriptCapture } from '../harness-transcript'
 import { bridgeStopSignalKey } from '../supervise/bridge-config'
 import type { TeardownAnswer } from '../supervise/deadline'
 import { readOptionalAbortSignal } from '../supervise/executor-seams'
+import {
+  INBOX_RECEIPT_KEY,
+  type InboxReceipt,
+  parseInboxMessage,
+  renderInboxMessages,
+  supervisorOperationText,
+} from '../supervise/inbox'
 import { attestRuntimeOwnedPendingExecutor } from '../supervise/materialization'
 import { providerEnvironmentCreateProfile } from '../supervise/provider-visible-profile'
 import { retainedExecutorContext } from '../supervise/retained-executor'
@@ -172,6 +179,52 @@ export function createProviderExecutor(
           },
         }
       : {}),
+    deliver(message) {
+      const retained = state.retained
+      if (!retained?.steer || state.runSignal?.aborted) return false
+      const parsed = parseInboxMessage(message)
+      if (!parsed || parsed.kind === 'mail') return false
+      const callback = (message as Record<string, unknown>)[INBOX_RECEIPT_KEY]
+      const messageId = parsed.id
+      const report = (receipt: InboxReceipt) => {
+        if (typeof callback === 'function') callback(receipt)
+      }
+      void retained
+        .steer(
+          {
+            operationId: messageId,
+            message: supervisorOperationText(messageId, renderInboxMessages([parsed])),
+            interrupt: parsed.interrupt,
+          },
+          { signal: state.runSignal },
+        )
+        .then(
+          (ack) => {
+            if (ack.status === 'queued' || ack.status === 'replayed') {
+              report({ status: 'queued', messageId, attemptId: ack.run.executionId })
+            } else {
+              report({
+                status: 'failed',
+                messageId,
+                cause:
+                  ack.status === 'unsupported' || ack.status === 'not_live'
+                    ? 'unavailable'
+                    : 'unconfirmed',
+                reason: `provider steer returned ${ack.status}`,
+              })
+            }
+          },
+          () =>
+            report({
+              status: 'failed',
+              cause: 'unconfirmed',
+              messageId,
+              reason: 'native steer delivery could not be confirmed',
+            }),
+        )
+        .catch(() => undefined)
+      return true
+    },
     execute: run,
     recover: (task, signal) => run(task, signal, true),
     cancel: (request) => cancelExecution(scope, request),
