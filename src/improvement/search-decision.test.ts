@@ -1,6 +1,7 @@
 import { appendFileSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
 import { CostLedger } from '@tangle-network/agent-eval'
 import {
   type FinalEvidencePolicy,
@@ -152,6 +153,64 @@ const searchDirOf = (runDir: string) => {
 }
 
 describe('a search whose calls failed with no receipt', () => {
+  it('retains a cancelled sibling receipt before reporting a failed proposal', async () => {
+    const runDir = mkdtempSync(join(tmpdir(), 'search-proposal-receipt-'))
+    const phase = 'search.proposal'
+    const failure = 'incumbent usage is incomplete'
+    await expect(
+      runSearch(runDir, [], 1, undefined, {
+        proposer: {
+          kind: 'cancelled-proposal-receipt',
+          async propose({ costLedger }) {
+            if (!costLedger) throw new Error('missing proposal cost ledger')
+            const abort = new AbortController()
+            let markStarted!: () => void
+            const started = new Promise<void>((resolve) => {
+              markStarted = resolve
+            })
+            const receipt = {
+              model: 'deterministic-test',
+              inputTokens: 0,
+              outputTokens: 0,
+              actualCostUsd: 0,
+            }
+            const sibling = costLedger.runPaidCall({
+              callId: 'late-proposal',
+              channel: 'driver',
+              actor: 'parallel-proposal',
+              phase,
+              model: receipt.model,
+              signal: abort.signal,
+              maximumCharge: { externallyEnforcedMaximumUsd: 0 },
+              async execute() {
+                markStarted()
+                await new Promise<void>((resolve) => {
+                  abort.signal.addEventListener('abort', () => resolve(), { once: true })
+                })
+                // The wrapper returns as soon as it is cancelled. Native cleanup still owns
+                // the outcome until the process exits and its receipt can be written.
+                await wait(1000)
+                throw new Error('cancelled before dispatch')
+              },
+              receipt: () => receipt,
+              receiptFromError: () => receipt,
+            })
+            await started
+            abort.abort(new Error(failure))
+            expect((await sibling).succeeded).toBe(false)
+            throw new Error(failure)
+          },
+        },
+      }),
+    ).rejects.toThrow(failure)
+    const rows = readFileSync(join(searchDirOf(runDir), 'cost-ledger.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line).record)
+      .filter((record) => record?.callId === 'late-proposal')
+    expect(rows.map(({ status }) => status)).toEqual(['pending', 'settled'])
+  }, 30_000)
+
   it('carries exact earlier training attempts into a fresh campaign without exposing its sealed cases', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'search-improvement-memory-'))
     const prior = await runSearch(join(directory, 'prior'), [], 1, undefined, {
