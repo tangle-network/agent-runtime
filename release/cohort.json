@@ -4,8 +4,8 @@
     "agentInterface": {
       "name": "@tangle-network/agent-interface",
       "repository": "tangle-network/agent-sdk",
-      "version": "5.10.34",
-      "ref": "5c31f68118e9ace9a83ca2765db6f62bce989dcd"
+      "version": "5.10.35",
+      "ref": "38def024b7e94c738f3f22126d438de3a9498c64"
     },
     "agentEval": {
       "name": "@tangle-network/agent-eval",
