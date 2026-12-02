@@ -46,7 +46,9 @@ it('a refused create records each attempt’s status, request id and redacted bo
       JSON.stringify({
         error: {
           code: 'OPERATION_FAILED',
-          message: `No host has capacity for this sandbox (caller ${ECHOED_SECRET})`,
+          // agent-eval replaces a credential-shaped value whole, and Runtime redacts per line, so
+          // the echoed credential's line is dropped and the reason on its own line survives.
+          message: `No host has capacity for this sandbox\ncaller ${ECHOED_SECRET}`,
           retryable: true,
         },
       }),
@@ -129,5 +131,6 @@ it('a refused create records each attempt’s status, request id and redacted bo
   }
   // Redaction ran on every persisted copy of the body.
   expect(JSON.stringify(records)).not.toContain(ECHOED_SECRET)
+  expect(record?.error).toContain('[REDACTED:github-token]')
   expect(String(failure instanceof Error ? failure.message : failure)).not.toContain(ECHOED_SECRET)
 }, 90_000)
