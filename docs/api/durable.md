@@ -5758,7 +5758,7 @@ Per node: `node` is its label, `message` its last assistant text after its final
 
 ### SpawnJournalReadRecord
 
-> **SpawnJournalReadRecord** = \{ `kind`: `"begin"`; `root`: [`NodeId`](runtime.md#nodeid-5); `at`: `string`; \} \| \{ `kind`: `"event"`; `root`: [`NodeId`](runtime.md#nodeid-5); `event`: [`SpawnEvent`](runtime.md#spawnevent); \}
+> **SpawnJournalReadRecord** = \{ `kind`: `"begin"`; `root`: [`NodeId`](runtime.md#nodeid-6); `at`: `string`; \} \| \{ `kind`: `"event"`; `root`: [`NodeId`](runtime.md#nodeid-6); `event`: [`SpawnEvent`](runtime.md#spawnevent); \}
 
 Physical groups expand to event records; the owning tree is preserved for every event.
 

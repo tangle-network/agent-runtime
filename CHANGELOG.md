@@ -1,5 +1,9 @@
 ## 12.0.0
 
+Read an approved model roster from the owned Runtime journal with the exact worker and tree on each provider attempt. Existing single-model settlement and spend accounting remain compatible.
+
+Qualify Runtime with the updated Eval bridge and current official SkillOpt source while retaining the existing Eval peer range.
+
 Include the durable node streams recorded by graph workers when reading a saved run's trace. Prefer each worker's structured trace blob when one was captured.
 
 Record that built-in graph checks dispatch no Runtime model. Graphs that mix command checks with agents retain the agents' served model identity for evaluation.
