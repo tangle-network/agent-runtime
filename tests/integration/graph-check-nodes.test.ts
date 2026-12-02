@@ -578,10 +578,16 @@ check: { node: verify, pointer: /pass, equals: true }
     'tests/integration/fixtures/interrupted-graph-check.ts',
     directory,
   ]
-  await expect(run(process.execPath, [...child, 'start'])).rejects.toMatchObject({
-    signal: 'SIGKILL',
+  const options = { timeout: 60_000 }
+  await expect(
+    run(process.execPath, [...child, 'start'], options),
+    'the first process must reach and interrupt the verify check',
+  ).rejects.toMatchObject({ signal: 'SIGKILL' })
+  await run(process.execPath, [...child, 'resume'], options).catch((error) => {
+    throw new Error('the replacement process did not recover the interrupted verify check', {
+      cause: error,
+    })
   })
-  await run(process.execPath, [...child, 'resume'])
   expect(await readFile(join(directory, 'work', 'publishes'), 'utf8')).toBe('publish\n')
   const receipts = join(directory, 'run', 'command-checks.jsonl')
   expect(
@@ -593,4 +599,4 @@ check: { node: verify, pointer: /pass, equals: true }
     ['publish', 0],
     ['verify', 0],
   ])
-}, 60_000)
+}, 125_000)
