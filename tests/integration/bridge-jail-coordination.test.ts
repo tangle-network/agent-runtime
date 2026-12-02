@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type AgentProfile, canonicalAgentProfileDigest } from '@tangle-network/agent-interface'
@@ -212,6 +212,18 @@ describe.skipIf(!bridgeEntry || !bwrap)('Runtime coordination through a jailed r
           expect(JSON.stringify({ result, events, call }).includes(coordinationBearer)).toBe(false)
 
           const refusalValue = 'disposable-credential-that-must-be-rejected'
+          const unauthorized = await fetch(`${server.url}${sessionPath}/turns`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              message: 'Do not start an unauthenticated turn.',
+              run_id: 'rejected-unauthenticated-turn',
+              env: { [coordinationEnv]: refusalValue },
+            }),
+          })
+          expect(unauthorized.status).toBe(401)
+          expect((await unauthorized.text()).includes(refusalValue)).toBe(false)
+
           const refusedCreate = await fetch(`${server.url}/v1/sessions`, {
             method: 'POST',
             headers,
