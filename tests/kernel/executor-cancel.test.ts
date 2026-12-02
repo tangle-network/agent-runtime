@@ -87,9 +87,7 @@ describe('Executor.cancel', () => {
       status: 'accepted',
       effect: 'cancelled',
     })
-    expect(interruptOptions).toEqual([
-      { operationId: 'op-1', reason: 'operator stopped the run' },
-    ])
+    expect(interruptOptions).toEqual([{ operationId: 'op-1', reason: 'operator stopped the run' }])
 
     cancelled = false
     expect(await executor.cancel?.(request)).toMatchObject({
