@@ -164,7 +164,10 @@ describe('a search whose calls failed with no receipt', () => {
           async propose({ costLedger }) {
             if (!costLedger) throw new Error('missing proposal cost ledger')
             const abort = new AbortController()
-            const started = Promise.withResolvers<void>()
+            let markStarted!: () => void
+            const started = new Promise<void>((resolve) => {
+              markStarted = resolve
+            })
             const receipt = {
               model: 'deterministic-test',
               inputTokens: 0,
@@ -180,7 +183,7 @@ describe('a search whose calls failed with no receipt', () => {
               signal: abort.signal,
               maximumCharge: { externallyEnforcedMaximumUsd: 0 },
               async execute() {
-                started.resolve()
+                markStarted()
                 await new Promise<void>((resolve) => {
                   abort.signal.addEventListener('abort', () => resolve(), { once: true })
                 })
@@ -192,7 +195,7 @@ describe('a search whose calls failed with no receipt', () => {
               receipt: () => receipt,
               receiptFromError: () => receipt,
             })
-            await started.promise
+            await started
             abort.abort(new Error(failure))
             expect((await sibling).succeeded).toBe(false)
             throw new Error(failure)

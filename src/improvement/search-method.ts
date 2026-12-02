@@ -694,8 +694,8 @@ function searchProposerPort<TScenario extends Scenario, TArtifact>(
         proposed = decision?.stop ? [] : await proposer.propose(context)
       } catch (cause) {
         // An aborted paid-call wrapper can return before its native attempt and receipt settle.
-        await costLedger.waitForIdle({ filter: proposalCalls })
-        const pending = costLedger.listPending(proposalCalls)
+        await costLedger.waitForIdle?.({ filter: proposalCalls })
+        const pending = costLedger.listPending?.(proposalCalls) ?? []
         if (pending.length > 0) {
           const message = cause instanceof Error ? cause.message : String(cause)
           const calls = pending.map(({ callId, state }) => `${callId} (${state})`)
