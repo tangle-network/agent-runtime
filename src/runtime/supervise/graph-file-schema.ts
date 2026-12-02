@@ -24,6 +24,15 @@ const command = z.strictObject({
   timeoutMs: z.number().int().positive().optional(),
 })
 const nonnegativeInteger = z.number().int().nonnegative()
+const graphBudget = z.strictObject({
+  maxIterations: nonnegativeInteger.optional(),
+  maxTokens: nonnegativeInteger.optional(),
+  maxUsd: z.number().finite().nonnegative().optional(),
+  deadlineMs: nonnegativeInteger.optional(),
+  resources: z
+    .record(z.string(), z.strictObject({ unit: z.string().min(1), limit: nonnegativeInteger }))
+    .optional(),
+})
 
 /** Portable provider selection; credentials and concrete connection IDs belong to the host. */
 export const graphFileNeedSchema = z.union([
@@ -81,15 +90,8 @@ export const graphFileSchema = z.strictObject({
     .optional(),
   edges: z.array(z.record(z.string(), z.unknown())),
   gates: z.array(z.unknown()).optional(),
-  budget: z.strictObject({
-    maxIterations: nonnegativeInteger.optional(),
-    maxTokens: nonnegativeInteger.optional(),
-    maxUsd: z.number().finite().nonnegative().optional(),
-    deadlineMs: nonnegativeInteger.optional(),
-    resources: z
-      .record(z.string(), z.strictObject({ unit: z.string().min(1), limit: nonnegativeInteger }))
-      .optional(),
-  }),
+  budget: graphBudget,
+  perWorker: graphBudget.optional(),
   check: z
     .union([
       equals.extend({ describe: z.string().optional() }),

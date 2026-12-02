@@ -238,6 +238,7 @@ export interface GraphTopology {
   readonly nodes: ReadonlyArray<GraphNode>
   readonly edges: ReadonlyArray<GraphEdge>
   readonly entry?: AgentGraph['entry']
+  readonly perWorker?: Budget
   /** Refused here: a maps item's graph and a `run_graph` subtask have no `decideGate`. */
   readonly gates?: AgentGraph['gates']
 }
@@ -255,6 +256,8 @@ export interface AgentGraph {
   }
   /** One conserved pool across the whole graph — cycles without conservation never terminate. */
   readonly budget: Budget
+  /** Default child reservation drawn from the graph's conserved pool. */
+  readonly perWorker?: Budget
   /** Setting it makes this a FLOW graph: Runtime spawns every entry at once, each with its task,
    *  and traverses `routes` edges itself. No node is a root and no caller brain runs; the run's
    *  output is `{ [node]: latest usable result }` over its terminal nodes and `finish` sources,
@@ -739,6 +742,8 @@ export function assertRunGraphAuthoring(
   assertRunGraphOptionKeys(opts)
   if (graph.entry !== undefined && graph.deliverable.requireSubmission)
     throw new ValidationError('a graph with an entry has no manager to submit its result')
+  if (graph.perWorker !== undefined && opts.perWorker !== undefined)
+    throw new ValidationError('runGraph: graph.perWorker and opts.perWorker have two budget owners')
   if (graph.continuation !== undefined) {
     portableContinuationPolicySchema.parse(graph.continuation)
     if (opts.continuation !== undefined)
@@ -904,6 +909,7 @@ export function superviseAgentGraph(
       rootDriverFromBackend: flow !== undefined,
       // Graph-owned values come after the spread: the graph, not the caller, decides these.
       budget: graph.budget,
+      ...(graph.perWorker === undefined ? {} : { perWorker: graph.perWorker }),
       ...(graph.continuation === undefined ? {} : { continuation: graph.continuation }),
       deliverable: flow?.routeCheck(graph.deliverable) ?? graph.deliverable,
       authorizeSpawn: overlay.authorizeSpawn,

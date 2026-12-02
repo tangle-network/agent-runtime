@@ -40,7 +40,8 @@ export function mountGraphsTools({
               'run from the root to each worker node; an optional analyzes edge ' +
               "({ kind: 'analyzes', analyst, over, to, directive }) names an analyst node. With " +
               "entry ([{ node, task }]) it is a flow graph of routes edges ({ kind: 'routes', from, " +
-              'to, directive, when? }), where Runtime starts the entries and decides every spawn.',
+              'to, directive, when? }), where Runtime starts the entries and decides every spawn. ' +
+              'Set perWorker to reserve a default share of the granted subtask budget for each child.',
             additionalProperties: true,
           },
           graphDigest: {

@@ -25,6 +25,7 @@ export async function storedGraphTopology(
     edges: stored.edges,
     ...(stored.entry === undefined ? {} : { entry: stored.entry }),
     ...(stored.gates === undefined ? {} : { gates: stored.gates }),
+    ...(stored.perWorker === undefined ? {} : { perWorker: stored.perWorker }),
   })
 }
 
