@@ -24,6 +24,7 @@ import { bestDelivered, runFinalizer, runTree } from './finalizer'
 import type { InboxLease } from './inbox'
 import { isLiveNodeStatus } from './node-status'
 import { composeReentryTask, type ReentryContinuity, UNPROVEN_CONTINUITY } from './reentry'
+import { verifyScopeContextHandoff } from './retained-owner-context-handoff'
 import { owners } from './retained-owner-state'
 import { abandonScopeRetainedOwnerInvocation } from './retained-scope-owner'
 import { readRootStream } from './root-stream'
@@ -190,6 +191,12 @@ export async function driveManagerTurns(inputs: ManagerTurnInputs): Promise<unkn
         config.driveHarness.seatChain === true && authoredSeatStages(config.profile) !== undefined,
       resolvePending: (failure, failures) =>
         abandonScopeRetainedOwnerInvocation(scope, failure, failures),
+      // A conversation refused as too long continues as a new one in its environment.
+      contextTransition: () =>
+        verifyScopeContextHandoff(scope, {
+          task: session.state.task,
+          journalRows: session.controls.reentryState().journalRows,
+        }),
       wait: {
         open: () =>
           !mcp.submittedResult() &&
@@ -431,8 +438,11 @@ async function driveManagerTurn(
     held === undefined || turn.current?.reason !== 'wake'
       ? undefined
       : () => refreshWakeInput(loop, attempt, held, turn)
-  // A fresh session composes the full re-entry task, whatever the harness claims.
-  const session = loop.continuationSession
+  // A fresh session composes the full re-entry task, whatever the harness claims. A context
+  // transition's drive is always one: its conversation was refused as too long.
+  const transition =
+    turn.current?.reason === 'driver-failure' ? turn.current.contextTransition : undefined
+  const session = transition === undefined ? loop.continuationSession : 'fresh'
   const describe = loop.describe
   const compose =
     turn.current === undefined
@@ -457,6 +467,7 @@ async function driveManagerTurn(
   // Composed inside the harness try, so a throw still releases the carried lease.
   await invokeManagerHarness(loop, attempt, carried, () => ({
     task: withCarried(compose === undefined ? task : compose(UNPROVEN_CONTINUITY)),
+    ...(session === undefined ? {} : { session }),
     ...(compose === undefined
       ? {}
       : {
@@ -507,7 +518,7 @@ async function refreshWakeInput(
 
 type HarnessTurnInput = Pick<
   Parameters<ExternalManagerConfig['driveHarness']>[0],
-  'task' | 'reentry'
+  'task' | 'reentry' | 'session'
 >
 
 async function invokeManagerHarness(

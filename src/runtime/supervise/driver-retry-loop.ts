@@ -1,5 +1,11 @@
 import { ValidationError } from '../../errors'
 import { sleep } from '../util'
+import {
+  type ContextHandoffVerdict,
+  type ContextTransitionRecord,
+  ContextTransitionRefusedError,
+  contextOverflowOf,
+} from './context-overflow'
 import { isDeadlineAbortReason } from './deadline'
 import {
   abandonablePending,
@@ -892,5 +898,103 @@ export class DriverRetryLoop {
     await this.emit({ ...completed, waitedMs: idleMs, retryInMs: 0 })
     this.reentry = { reason: 'wake', input, wake: this.wakes }
     return { reentered: true, progress: afterWait }
+  }
+
+  // Context transitions started by this loop (`DriverRetryRun.contextTransition`).
+  private contextTransitions = 0
+  // The attempt whose overflow started the current conversation, until that conversation serves a
+  // turn: a second overflow before then is the same refusal, and stops.
+  private unservedTransition: number | undefined
+
+  /** A drive completed: the conversation it ran in served a turn. */
+  servedTurn(): void {
+    this.unservedTransition = undefined
+  }
+
+  /**
+   * Read a failed drive for a confirmed context overflow; true when it was answered here. A
+   * verified handoff makes the next drive a new conversation, with no failure charged and no wait.
+   * A handoff that does not verify stops the loop `terminal-error`, and a second overflow before
+   * the new conversation served a turn stops it `repeated-failure`, each with the transition on
+   * the record and without a root pause. Anything else, an overflow after an abort or a spent
+   * budget included, is left to `afterFailure`.
+   */
+  async afterContextOverflow(
+    error: unknown,
+    attempt: number,
+    before: DriverProgressMark,
+    startedAt: number,
+  ): Promise<boolean> {
+    const { run, limits } = this
+    const after = run.progress()
+    const progressed = madeProgress(before, after)
+    // A failed drive that still moved the run was served by its conversation.
+    if (progressed) this.unservedTransition = undefined
+    const refused = error instanceof ContextTransitionRefusedError ? error : undefined
+    const overflow = refused?.overflow ?? contextOverflowOf(error)
+    if (
+      overflow === undefined ||
+      run.contextTransition === undefined ||
+      !limits.retryEnabled ||
+      run.signal.aborted ||
+      run.stopSignal?.aborted === true ||
+      budgetStop(run.budget(), limits.now()) !== undefined
+    )
+      return false
+    const record = this.failureRecord({
+      error,
+      attempt,
+      startedAt,
+      durationMs: limits.now() - startedAt,
+      classification: classifyDriverFailure(error, run.signal, run.stopSignal),
+      before,
+      after,
+      progressed,
+      pending: abandonablePending(error),
+    })
+    const stop = async (contextTransition: ContextTransitionRecord): Promise<never> => {
+      const ended = contextTransition.outcome === 'repeated' ? 'repeated-failure' : 'terminal-error'
+      await this.emit({ ...record, stop: ended, contextTransition })
+      throw new DriverAttemptsExhaustedError(error, this.attempts, ended)
+    }
+    const transition = this.contextTransitions
+    if (refused !== undefined)
+      return stop({ outcome: 'refused', transition, overflow, reason: refused.message })
+    if (this.unservedTransition !== undefined)
+      return stop({ outcome: 'repeated', transition, overflow, since: this.unservedTransition })
+    let verdict: ContextHandoffVerdict
+    try {
+      verdict = await run.contextTransition(overflow)
+    } catch (verification) {
+      // A cancel during verification ends the run as a cancel does.
+      if (run.signal.aborted) return false
+      verdict = { refused: `the handoff could not be verified: ${errMessage(verification)}` }
+    }
+    if ('refused' in verdict)
+      return stop({ outcome: 'refused', transition, overflow, reason: verdict.refused })
+    this.contextTransitions += 1
+    this.unservedTransition = attempt
+    await this.emit({
+      ...record,
+      contextTransition: {
+        outcome: 'started',
+        transition: this.contextTransitions,
+        overflow,
+        handoff: verdict.handoff,
+      },
+      retryInMs: 0,
+    })
+    this.reentry = {
+      reason: 'driver-failure',
+      failure: errMessage(error),
+      retry: this.failures,
+      contextTransition: {
+        transition: this.contextTransitions,
+        overflow,
+        handoff: verdict.handoff,
+        lastTurn: verdict.lastTurn,
+      },
+    }
+    return true
   }
 }
