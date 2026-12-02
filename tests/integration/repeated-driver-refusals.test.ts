@@ -385,7 +385,7 @@ process.stdout.write(JSON.stringify(outcome))
 /**
  * A native driver that runs `clusterTurn` once per drive. `schedule[n]` refuses the n-th turn
  * (`true`, or the Retry-After in ms) or serves it (`false`, the default). A served turn meters its
- * spend, the progress a real turn makes; `served()` counts them.
+ * spend, as a real turn does; `served()` counts them.
  */
 function rateLimitedDriver(directory: string, schedule: ReadonlyArray<boolean | number>) {
   let turns = 0
@@ -472,8 +472,18 @@ it.each([
         continuation: testContinuation(),
         maxDepth: 0,
         finalizer: () => 'done',
-        // Met only once a second turn is served, after the second cluster.
-        deliverable: { check: async (value: unknown) => value === 'done' && served() >= 2 },
+        // Met once a second turn is served, after the second cluster. Each served turn raises the
+        // check's score, which is the progress between the clusters: under an unmet check, spend
+        // alone is not progress.
+        deliverable: {
+          check: async (value: unknown) => value === 'done' && served() >= 2,
+          checkState: async () => ({
+            pass: false,
+            composite: served() / 2,
+            items: { served: served() / 2 },
+            threshold: 1,
+          }),
+        },
         onDriverAttempt: (record) => {
           attempts.push(record)
         },
