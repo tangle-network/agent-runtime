@@ -8,7 +8,7 @@ import type {
 } from '../retained-run-types'
 import { isCredentialRefusal } from './credential-refusal'
 import type { DriverAttemptRecord } from './driver-attempt-evidence'
-import { errorProperty } from './error-message'
+import { causeChain, errorProperty } from './error-message'
 import { detachedSnapshot } from './snapshot'
 import { type TraceRootWriter, traceRootWriter } from './trace-root'
 import type {
@@ -221,26 +221,35 @@ const PARTIAL_PROVISIONS: ReadonlyMap<string, number> = new Map([
 export const isPartialProvision = (value: object): boolean => refusedAs(PARTIAL_PROVISIONS, value)
 
 /**
- * True for a partial provision whose box the provider did not hand back. The Tangle provider
- * attaches `cleanupHandle` to the error when the box still stands, because it replayed the box
- * rather than creating it. The same key then replays that box, so the turn keeps its key. When
- * the provider's delete itself fails, it attaches the handle to an `AggregateError` around this
- * error, which a check of one link cannot see. That box is not retired, and the turn stops.
+ * True for a link that hands the caller a box that still stands. The Tangle provider attaches
+ * `cleanupHandle` when it replayed the box rather than creating it, and when its delete of the box
+ * it created failed, in which case the handle is on an `AggregateError` around the failure.
  */
-const spentPartialProvision = (value: object): boolean => {
+function holdsBox(value: object): boolean {
   try {
-    return isPartialProvision(value) && Reflect.get(value, 'cleanupHandle') === undefined
+    return Reflect.get(value, 'cleanupHandle') !== undefined
   } catch {
-    return false
+    return true
   }
 }
 
-/** True for an error that is itself a provisioning refusal, or a partial provision that spent its
- *  key (see above): the box cannot take this profile's turn under this create key. */
-export const isProvisioningRefusal = (value: object): boolean =>
+/** True when `chain` holds a partial provision and no link hands back its box: the box was
+ *  deleted, so the create key is spent. A box that still stands keeps its key, which replays it. */
+const spentPartialProvision = (chain: readonly object[]): boolean =>
+  chain.some(isPartialProvision) && !chain.some(holdsBox)
+
+/** True for an error that is itself a provisioning refusal (see above): the box cannot take this
+ *  profile's turn under this create key. */
+const isProvisioningRefusal = (value: object): boolean =>
   refusedAs(PROVISIONING_REFUSALS, value) ||
-  spentPartialProvision(value) ||
   (value instanceof Error && TEXT_REFUSALS.test(errorProperty(value, 'message') ?? ''))
+
+/** True when `error`'s whole cause chain refuses provisioning under this create key: a link is a
+ *  provisioning refusal, or the chain is a partial provision whose box was deleted (see above). */
+export function provisioningRefused(error: unknown): boolean {
+  const chain = causeChain(error)
+  return chain.some(isProvisioningRefusal) || spentPartialProvision(chain)
+}
 
 /**
  * Sandbox's refusal of a keyed create whose recorded box no longer exists (409): "The keyed
@@ -351,6 +360,8 @@ export function classifyRetainedPendingCause(
 ): RetainedPendingCause {
   const seen = new Set<object>()
   const queue: Array<{ value: unknown; phase: RetainedPendingPhase }> = [{ value: cause, phase }]
+  // Read from the whole chain: a box that still stands keeps its key (see above).
+  const spent = spentPartialProvision(causeChain(cause))
   let steps = 0
   while (queue.length > 0 && steps < 12) {
     steps += 1
@@ -388,6 +399,7 @@ export function classifyRetainedPendingCause(
     if (code === DISPATCH_EXECUTION_CHANGED_CODE) return 'provider-contract'
     // The box could not be provisioned for this profile, at either phase: no turn ran in it.
     if (isProvisioningRefusal(value)) return 'request-rejected'
+    if (spent && isPartialProvision(value)) return 'request-rejected'
     // The credential command refused this route before dispatch. After admission, a refusal
     // encountered while observing the run cannot establish whether the admitted execution ran.
     if (isCredentialRefusal(value)) {

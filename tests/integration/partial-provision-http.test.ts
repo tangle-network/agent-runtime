@@ -36,11 +36,14 @@ const FILES = ['inputs/commission.md', 'inputs/sources/handoff.md'].map((path) =
  * every keyed create makes a running box, the box's profile bundle claim is 404 and its file
  * batch write times out 504, so the SDK throws `PartialFailureError` 502
  * `PROFILE_FILES_MATERIALIZE_INTERRUPTED`. Deleting a box spends its create key: the same key is
- * then refused 409 `CREATION_RESULT_UNAVAILABLE`, never answered with a second box.
+ * then refused 409 `CREATION_RESULT_UNAVAILABLE`, never answered with a second box. With
+ * `deleteFails`, every delete times out 504 and the box stands, so its key replays it.
  */
-async function partialProvisionPeer() {
+async function partialProvisionPeer(options: { deleteFails?: boolean } = {}) {
   const requests: string[] = []
   const creates: string[] = []
+  // How Sandbox answered each create, in order.
+  const outcomes: Array<'created' | 'idempotent_replay' | 'refused'> = []
   const deletes: string[] = []
   const boxes = new Map<string, { key: string; metadata: unknown; deleted: boolean }>()
   const spent = new Set<string>()
@@ -71,15 +74,21 @@ async function partialProvisionPeer() {
     if (path === '/v1/sandboxes' && request.method === 'POST') {
       const key = String(request.headers['idempotency-key'] ?? '')
       creates.push(key)
-      if (spent.has(key))
+      if (spent.has(key)) {
+        outcomes.push('refused')
         return json(409, {
           error: { code: 'CREATION_RESULT_UNAVAILABLE', message: SPENT, retryable: false },
         })
+      }
       const prior = [...boxes].find(([, box]) => box.key === key && !box.deleted)
-      if (prior) return json(200, boxInfo(prior[0], 'idempotent_replay'))
+      if (prior) {
+        outcomes.push('idempotent_replay')
+        return json(200, boxInfo(prior[0], 'idempotent_replay'))
+      }
       const id = `sandbox-${boxes.size + 1}`
       const input: { metadata?: unknown } = text ? JSON.parse(text) : {}
       boxes.set(id, { key, metadata: input.metadata, deleted: false })
+      outcomes.push('created')
       return json(200, boxInfo(id, 'created'))
     }
     if (path === '/v1/sandboxes') {
@@ -106,6 +115,10 @@ async function partialProvisionPeer() {
       })
     if (box && request.method === 'DELETE') {
       deletes.push(id)
+      if (options.deleteFails)
+        return json(504, {
+          error: { code: 'TIMEOUT', message: 'Request timed out after 30000ms', retryable: true },
+        })
       box.deleted = true
       spent.add(box.key)
       return json(200, { id, outcome: 'destroyed', removal: 'complete' })
@@ -129,7 +142,9 @@ async function partialProvisionPeer() {
     requireNativeSessionCapture: true,
     readyTimeoutMs: 2_000,
   })
-  return { provider, requests, creates, deletes }
+  // The boxes that were never deleted.
+  const standing = () => [...boxes].flatMap(([id, box]) => (box.deleted ? [] : [id]))
+  return { provider, requests, creates, outcomes, deletes, standing }
 }
 
 /** The SDK's partial provision, found in a cause chain. */
@@ -141,17 +156,34 @@ function partialProvision(error: unknown): object | undefined {
   return undefined
 }
 
-it('a partial provision stops its turn without resending the spent key', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'partial-provision-'))
-  onTestFinished(() => rm(directory, { recursive: true, force: true }))
-  const peer = await partialProvisionPeer()
+/** The id of the box the provider's `cleanupHandle` hands back, found anywhere in a cause chain. */
+function handedBack(error: unknown): unknown {
+  const queue: unknown[] = [error]
+  for (let steps = 0; queue.length > 0 && steps < 24; steps++) {
+    const link = queue.shift()
+    if (!link || typeof link !== 'object') continue
+    const handle: unknown = Reflect.get(link, 'cleanupHandle')
+    if (handle && typeof handle === 'object') return Reflect.get(handle, 'id')
+    const errors: unknown = Reflect.get(link, 'errors')
+    if (Array.isArray(errors)) queue.push(...errors)
+    queue.push(Reflect.get(link, 'cause'))
+  }
+  return undefined
+}
+
+/** One retained turn on `provider` under the key `partial-provision`, retried by the driver. */
+async function driveRetainedTurn(
+  provider: Awaited<ReturnType<typeof partialProvisionPeer>>['provider'],
+  directory: string,
+  maxAttempts: number,
+) {
   const records: DriverAttemptRecord[] = []
   let failure: unknown
   try {
     await runDriverWithRetry({
       async drive() {
         await startRetainedRun({
-          provider: peer.provider,
+          provider,
           environment: {
             idempotencyKey: 'partial-provision',
             profile: testAgentProfile('worker', { resources: { files: FILES } }),
@@ -170,12 +202,12 @@ it('a partial provision stops its turn without resending the spent key', async (
         usdLeft: 0,
         usdCapped: false,
         usdKnown: true,
-        iterationsLeft: 4,
+        iterationsLeft: maxAttempts,
         deadlineMs: 0,
         reservedTokens: 0,
       }),
       signal: AbortSignal.timeout(100_000),
-      policy: { initialBackoffMs: 1, maxBackoffMs: 1, transientOutageMs: 0, maxAttempts: 4 },
+      policy: { initialBackoffMs: 1, maxBackoffMs: 1, transientOutageMs: 0, maxAttempts },
       async onAttempt(record) {
         records.push(record)
       },
@@ -183,6 +215,14 @@ it('a partial provision stops its turn without resending the spent key', async (
   } catch (error) {
     failure = error
   }
+  return { records, failure }
+}
+
+it('a partial provision stops its turn without resending the spent key', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'partial-provision-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const peer = await partialProvisionPeer()
+  const { records, failure } = await driveRetainedTurn(peer.provider, directory, 4)
   console.info('partial provision driver boundary', { requests: peer.requests, records })
 
   // The created box was deleted, which spent its key, and that key was never sent again.
@@ -193,6 +233,30 @@ it('a partial provision stops its turn without resending the spent key', async (
     { attempt: 1, classification: 'terminal', stop: 'terminal-error' },
   ])
   expect(partialProvision(failure)).toMatchObject({ status: 502 })
+}, 120_000)
+
+it('a partial provision whose delete failed replays its box under the same key', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'partial-provision-kept-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const peer = await partialProvisionPeer({ deleteFails: true })
+  const { records, failure } = await driveRetainedTurn(peer.provider, directory, 2)
+  console.info('partial provision kept box', { requests: peer.requests, records })
+
+  // The provider's delete failed, so it wrapped the partial provision in an AggregateError that
+  // carries the box. The turn was sent again under the same key and Sandbox replayed that box:
+  // there was no second box and no refusal, and nothing deleted it.
+  expect(records[0]?.error).toContain('validation and cleanup both failed')
+  expect(records).toMatchObject([
+    { attempt: 1, classification: 'transient' },
+    { attempt: 2, classification: 'transient' },
+  ])
+  expect(peer.creates).toEqual(['partial-provision', 'partial-provision'])
+  expect(peer.outcomes).toEqual(['created', 'idempotent_replay'])
+  expect(peer.deletes).toEqual(['sandbox-1'])
+  expect(peer.standing()).toEqual(['sandbox-1'])
+  // The failure still hands the caller that box.
+  expect(partialProvision(failure)).toMatchObject({ status: 502 })
+  expect(handedBack(failure)).toBe('sandbox-1')
 }, 120_000)
 
 it('a partial provision whose box still stands keeps its key', async () => {
@@ -243,10 +307,13 @@ it('a partial provision whose box still stands keeps its key', async () => {
   expect(records[0]).toMatchObject({ attempt: 1, classification: 'transient' })
 }, 60_000)
 
-it('a worker whose box is partially provisioned settles down as infrastructure', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'partial-provision-worker-'))
+/** A root that spawns one worker whose profile mounts {@link FILES} on `peer`'s Sandbox. */
+async function superviseWorker(
+  peer: Awaited<ReturnType<typeof partialProvisionPeer>>,
+  prefix: string,
+) {
+  const directory = await mkdtemp(join(tmpdir(), prefix))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
-  const peer = await partialProvisionPeer()
   const runDir = join(directory, 'run')
   const proxy = await coordinationProxy()
   onTestFinished(() => proxy.close())
@@ -302,9 +369,15 @@ it('a worker whose box is partially provisioned settles down as infrastructure',
   const attempts = nested.filter((event) => event.kind === 'driver-attempt')
   const settled = parent.find((event) => event.kind === 'settled' && event.id === spawn.id)
   console.info(
-    'partial provision worker settlement',
+    `${prefix} worker settlement`,
     JSON.stringify({ requests: peer.requests, parent: parent.map(({ kind }) => kind), attempts }),
   )
+  return { nested, attempts, settled }
+}
+
+it('a worker whose box is partially provisioned settles down as infrastructure', async () => {
+  const peer = await partialProvisionPeer()
+  const { attempts, settled } = await superviseWorker(peer, 'partial-provision-worker-')
 
   // One create per key, and no key after the first: the spent attempt stops at its refusal.
   expect(peer.creates).toHaveLength(1)
@@ -324,4 +397,33 @@ it('a worker whose box is partially provisioned settles down as infrastructure',
     },
   })
   expect(settled).toHaveProperty('failure.cause', expect.stringContaining('INCOMPLETELY'))
+}, 180_000)
+
+it('a worker resends only the partially provisioned box its failed delete kept', async () => {
+  const peer = await partialProvisionPeer({ deleteFails: true })
+  const { nested, attempts, settled } = await superviseWorker(peer, 'partial-provision-kept-')
+
+  // Every resend carried the first key and Sandbox replayed the first box: no second box, no
+  // new key, no refusal. The provider's one failed delete is the only delete, so the box stands.
+  expect(peer.creates.length).toBeGreaterThan(1)
+  expect(new Set(peer.creates).size).toBe(1)
+  const replays = peer.creates.slice(1).map(() => 'idempotent_replay')
+  expect(peer.outcomes).toEqual(['created', ...replays])
+  expect(peer.deletes).toEqual(['sandbox-1'])
+  expect(peer.standing()).toEqual(['sandbox-1'])
+  expect(attempts[0]).toMatchObject({
+    record: { attempt: 1, classification: 'transient', pendingCause: 'transport' },
+  })
+  expect(attempts[0]).toHaveProperty('record.error', expect.stringContaining('cleanup both failed'))
+  expect(nested.filter((event) => event.kind === 'execution-abandoned')).toEqual([])
+  // The settlement is the platform's infrastructure failure and names the box that still stands.
+  expect(settled).toMatchObject({
+    status: 'down',
+    infra: true,
+    failure: { code: 'transport', owner: 'platform' },
+  })
+  expect(settled).toHaveProperty(
+    'failure.cause',
+    expect.stringContaining('Sandbox sandbox-1 is RUNNING but INCOMPLETELY PROVISIONED'),
+  )
 }, 180_000)
