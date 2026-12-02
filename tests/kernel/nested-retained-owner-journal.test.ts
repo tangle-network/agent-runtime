@@ -29,7 +29,10 @@ const EFFORT_REFUSED =
   '"deepseek-v4.1-flash". Use one of: none, low, high, max. (exit code 1)'
 const EFFORT_TURNS: Partial<Record<string, string>> = {
   'effort-refused': 'AB',
-  'effort-changes': 'ACACA.',
+  // Each refusal recurs twice, so the changing refusals are retried until a turn passes.
+  'effort-changes': 'ACAC.',
+  // A third copy of one refusal stops the manager, though another refusal came between each.
+  'effort-alternates': 'ACACA',
   // us-legal-exploits-20261104a: an in-box runtime restart (I) is the platform's, not the turn's.
   'restart-recovers': 'II.',
 }
@@ -59,6 +62,7 @@ const DOWN_REASONS: Partial<Record<string, readonly string[]>> = {
   ],
   'content-filter-recovers': ['stopped by repeated-failure', CONTENT_FILTERED],
   'effort-refused': ['after 2 attempt(s) — stopped by repeated-failure', EFFORT_REFUSED],
+  'effort-alternates': ['after 5 attempt(s) — stopped by repeated-failure', EFFORT_REFUSED],
 }
 // What the Sandbox answered managers s0 and s1 of magnetar-rust-sandbox-20261031g on every turn
 // after their first, from the SDK's in-box profile file apply.
@@ -110,6 +114,7 @@ describe('nested retained owner journal isolation', () => {
     'content-filter-recovers',
     'effort-refused',
     'effort-changes',
+    'effort-alternates',
     'restart-recovers',
     'file-conflict',
     'file-conflict-409',
@@ -477,6 +482,10 @@ describe('nested retained owner journal isolation', () => {
         for (const reason of downReasons)
           expect(down?.kind === 'settled' ? down.reason : '').toContain(reason)
         expect(down).not.toHaveProperty('retainedExecution')
+        if (mode === 'effort-alternates')
+          expect(nested.filter((event) => event.kind === 'driver-attempt').at(-1)).toMatchObject({
+            record: { stop: 'repeated-failure', causeFailures: 3 },
+          })
         // Unchanged create failures stop before a fourth provision attempt.
         expect(creates).toBe(mode === 'same-failure' ? 3 : admitted ? 1 : 0)
         // The lead is woken with the reason, so it can reword or re-scope the refused task.
@@ -564,7 +573,8 @@ describe('nested retained owner journal isolation', () => {
           expect.objectContaining({ content: 'durable result' }),
         )
       }
-      // A refusal that changes is retried past the identical-failure bound until a turn passes.
+      // A refusal that changes is retried past the identical-failure bound until a turn passes,
+      // while no one refusal recurs a third time.
       const failedTurns = (EFFORT_TURNS[mode] ?? '').replace('.', '').length
       const passed = failedTurns > 0 ? 1 : sends
       if (failedTurns > 0)
