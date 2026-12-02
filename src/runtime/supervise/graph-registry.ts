@@ -47,6 +47,7 @@ import {
 export type { GraphTriggerBinding } from './graph-parameters'
 
 import type { GraphCheckNode, GraphFromStoredOptions } from './stored-graph-check'
+import { assertPerWorkerWithinPool } from './supervise-budget'
 
 export type {
   GraphCheckNode,
@@ -79,6 +80,7 @@ interface StoredGraphContent {
   readonly gates?: AgentGraph['gates']
   readonly workspace?: AgentGraph['workspace']
   readonly continuation?: AgentGraph['continuation']
+  readonly perWorker?: AgentGraph['perWorker']
 }
 
 /** A graph as stored. Observed imports retain unknown directives and budgets;
@@ -194,6 +196,10 @@ function canonicalJson(value: unknown): string {
  *  it had before flow graphs were stored. */
 export function graphDigest(graph: Omit<StoredGraph, 'digest'>): string {
   const { continuation, ...content } = graph
+  if (content.perWorker !== undefined) {
+    if (content.budget === undefined) throw new ValidationError('graph perWorker needs a budget')
+    assertPerWorkerWithinPool(content.perWorker, content.budget)
+  }
   if (content.entry !== undefined && content.deliverable.requireSubmission)
     throw new ValidationError('a graph with an entry has no manager to submit its result')
   const policy =
@@ -224,6 +230,7 @@ function storeGraph(graph: AgentGraph): StoredGraph {
     nodes: graph.nodes,
     edges: graph.edges,
     budget: graph.budget,
+    ...(graph.perWorker === undefined ? {} : { perWorker: graph.perWorker }),
     ...(graph.triggerBindings === undefined ? {} : { triggerBindings: graph.triggerBindings }),
     deliverable: {
       ...(describe ? { describe } : {}),
