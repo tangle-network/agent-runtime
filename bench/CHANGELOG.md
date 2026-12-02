@@ -1,5 +1,11 @@
 # Changelog
 
+## 5.0.0
+
+Bench's public candidate-execution types now use Runtime 12. When installing
+Runtime alongside Bench for a candidate executor, use the same Runtime major
+for both packages.
+
 ## 4.0.3
 
 Terminal-Bench leaves interrupted verifiers unscored. Set
