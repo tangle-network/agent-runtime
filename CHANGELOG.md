@@ -1,3 +1,9 @@
+## 12.0.4
+
+Preserve the authored JSON Schema on fresh native subscription turns so the provider can authenticate the selected profile and enforce the same schema after reconnecting.
+
+Confirming a released box now asks the provider for one request per lookup (`retry: { attempts: 1 }`), so each 503 and its Retry-After reach Runtime's own bounded wait instead of being absorbed by the Sandbox SDK's retry. Requires `@tangle-network/agent-interface` 5.10.37 and `@tangle-network/sandbox` 1.0.780; a Tangle provider older than 5.0.24 refuses the `retry` option.
+
 ## 12.0.3
 
 A retained create that never materializes now records, for each create attempt, the HTTP status, catalogued code, request id, Retry-After and redacted message, on `RetainedMaterializationTimeoutError.attempts` and on the journaled driver attempt (`DriverAttemptRecord.createAttempts`). Confirming a released box that the Sandbox answers with 503 and Retry-After now waits the named interval (clamped to 60 s, 180 s in total) before retiring the box, and the retirement detail lists each attempt.
