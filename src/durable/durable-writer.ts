@@ -32,6 +32,11 @@ import {
 
 /** Longer than the worst fsync measured on a saturated disk (70 s), so only a dead writer trips it. */
 export const DURABLE_WRITER_DEADLINE_MS = 180_000
+// Control only: today's per-call deadline, configurable so the progress test can run at seconds.
+function deadlineMs(): number {
+  const configured = Number(process.env.AGENT_RUNTIME_DURABLE_WRITER_STALL_MS)
+  return Number.isSafeInteger(configured) && configured > 0 ? configured : DURABLE_WRITER_DEADLINE_MS
+}
 
 /** A named operation and its JSON arguments; names resolve in `durable-writer-thread.ts`. */
 export interface DurableOperation {
@@ -245,7 +250,7 @@ export function durableCall<T>(operation: DurableOperation): T {
   if (onDurableWriterThread()) return runInline!(operation) as T
   const state = current()
   const sent = request(operation, true)
-  const deadline = performance.now() + DURABLE_WRITER_DEADLINE_MS
+  const deadline = performance.now() + deadlineMs()
   Atomics.store(state.signal, 0, 0)
   state.worker.postMessage(sent)
   // The writer's exit and error events need this loop, which waits here; the deadline catches a
@@ -290,7 +295,7 @@ export function durableCallAsync<T>(operation: DurableOperation): Promise<T> {
       state.pending.delete(sent.id)
       if (state.pending.size === 0) state.worker.unref()
       reject(overdue(operation))
-    }, DURABLE_WRITER_DEADLINE_MS)
+    }, deadlineMs())
     timer.unref()
     state.pending.set(sent.id, { resolve: resolve as (value: unknown) => void, reject, timer })
     state.worker.ref()
