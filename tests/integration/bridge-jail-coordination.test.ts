@@ -87,7 +87,7 @@ describe.skipIf(!bridgeEntry || !bwrap)('Runtime coordination through a jailed r
       })
       let listener: string | undefined
       const runId = 'jailed-coordination-root'
-      const context = createFileRunContext(join(directory, 'run'))
+      const runDir = join(directory, 'run')
       const outputSchema = {
         type: 'object' as const,
         required: ['answer'],
@@ -122,7 +122,7 @@ describe.skipIf(!bridgeEntry || !bwrap)('Runtime coordination through a jailed r
             }
       try {
         const result = await supervise(profile, 'Submit the protocol result.', {
-          ...context,
+          runDir,
           backend,
           budget: { maxIterations: 2, maxTokens: 10_000, deadlineMs: 30_000 },
           deliverable: {
@@ -154,7 +154,7 @@ describe.skipIf(!bridgeEntry || !bwrap)('Runtime coordination through a jailed r
         expect(call.schema).toEqual(backendKind === 'provider' ? outputSchema : null)
         if (backendKind === 'provider') {
           const { outputSchema: _schema, tools: _tools, ...createProfile } = profile
-          const events = await context.journal.loadTree(runId)
+          const events = await createFileRunContext(runDir).journal.loadTree(runId)
           expect(
             events?.find((event) => event.id === runId && event.kind === 'materialized'),
           ).toMatchObject({
