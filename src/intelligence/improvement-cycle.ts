@@ -82,6 +82,7 @@ import {
   type ImproveSearchResult,
   improve,
 } from '../improvement/improve'
+import { methodQualityPasses } from '../improvement/method-execution'
 import { createAgentImprovementProposal } from './activation'
 import { assertReleaseScenariosAreFresh } from './improvement-experiment-lineage'
 import { isAgentProfileMeasuredSurface } from './improvement-surfaces'
@@ -581,6 +582,18 @@ export async function proposeAgentProfileImprovement<TScenario extends Scenario,
     findings: proposalFindings,
   })
   try {
+    const methodGate = improvement.mode === 'method' ? improvement.raw.best.gate : undefined
+    const searchQualified =
+      (!recordOnly ||
+        !methodGate ||
+        (methodGate.decision === 'ship' &&
+          methodGate.contributingGates.every((check) => check.status === 'pass'))) &&
+      (improvement.decision === 'ship' ||
+        (recordOnly &&
+          improvement.mode === 'method' &&
+          !improvement.cost.accountingComplete &&
+          costLedger.summary().costProvenance.kind === 'uncaptured' &&
+          methodQualityPasses(improvement.raw.best.decision, options.improvement.minimumLift ?? 0)))
     const held = profileImprovementHold(
       options.allowIncomplete,
       source,
@@ -588,9 +601,10 @@ export async function proposeAgentProfileImprovement<TScenario extends Scenario,
       improvement,
       costLedger,
       recordOnly,
+      searchQualified,
     )
     if (held) return held
-    if (improvement.decision !== 'ship') {
+    if (!searchQualified) {
       throw new Error('agent profile improvement search did not produce a promotable candidate')
     }
     const { experiment, preparation, recording, run } = await measureProfileImprovementCandidate(

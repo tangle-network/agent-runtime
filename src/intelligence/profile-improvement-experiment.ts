@@ -214,12 +214,13 @@ export function profileImprovementHold(
   analysis: RunAnalystLoopResult,
   improvement: ImproveMethodResult | ImproveSearchResult,
   ledger: CostLedgerHandle,
-  recordOnly = false,
+  recordOnly: boolean,
+  searchQualified: boolean,
 ): ProposeAgentProfileImprovementHeldResult | undefined {
   if (allowIncomplete !== true) return undefined
   const accounting = ledger.summary()
   const phase =
-    improvement.decision !== 'ship'
+    !searchQualified
       ? 'search'
       : !recordOnly &&
           (!accounting.accountingComplete || accounting.costProvenance.kind === 'uncaptured')
@@ -457,9 +458,18 @@ async function admitProfileAssessment(
 ): Promise<ProfileAssessmentAdmission> {
   if (
     ledger.listPending().length > 0 ||
-    ledger.list().some((receipt) => receipt.declaredFree !== true || receipt.costUsd !== 0)
+    ledger.list().some(
+      (receipt) =>
+        receipt.declaredFree !== true ||
+        receipt.maximumCostUsd !== 0 ||
+        receipt.costUsd !== 0 ||
+        receipt.usageUnknown === true ||
+        receipt.error !== undefined,
+    )
   ) {
-    throw new Error('record-only profile assessment requires settled, zero-capped preparation')
+    throw new Error(
+      'record-only profile assessment requires settled, zero-capped preparation with known usage',
+    )
   }
   const admission = immutableCandidateValue(await admit(immutableCandidateValue(experiment)))
   if (

@@ -667,6 +667,7 @@ describe('agent improvement lifecycle', { timeout: 30_000 }, () => {
       })
       expect(recorded.measurement.cost).toBeNull()
       expect(recorded.decision).toBe('hold')
+      expect(recorded.improvement.decision).toBe('hold')
       expect('proposal' in recorded).toBe(false)
       expect(measured).toHaveLength(beforeRecord + minimumPairedRuns * 2)
       await recorded.improvement.dispose()
