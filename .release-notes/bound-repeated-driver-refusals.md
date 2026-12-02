@@ -1,0 +1,3 @@
+type: patch
+---
+A driver now stops on the third failure of one cause without progress even when failures of other causes fall between them, and the stop's record names that count (`DriverAttemptRecord.causeFailures`). When a usage limit rotates a seat chain and the chain refuses the switch, the node keeps its seat and waits for the limit's declared reset, never past the run's deadline, instead of driving the exhausted seat again; that attempt's record carries `seatSwitch: 'refused'` and `resumeAt`. A reconnect to admitted work that the Sandbox answers 503 `SIDECAR_BUSY` now waits under its Retry-After and reattaches the same execution within the run's deadline instead of failing the driver attempt.
