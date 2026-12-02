@@ -181,7 +181,7 @@ Import from `@tangle-network/agent-runtime/durable` — 115 exports.
 | `assertPursuitVersions` | function | Validate a `versions` option before any compute. The same check runs inside `supervisePursuit`; |
 | `deriveExecutionId` | function | Derive a stable execution id from the run identity. |
 | `discoverDurableSupervisionRun` | function | Discover the stable identities recorded by Runtime's durable supervision |
-| `durableRunToolSpans` | function | Every tool span a finished `supervise({ runDir })` run recorded, read from its directory alone: |
+| `durableRunToolSpans` | function | Read the retained supervision trace from its run directory. The root and each worker are named |
 | `handleChatTurn` | function | Run one chat turn. Returns immediately with a `ReadableStream` body; |
 | `observerRecordDigest` | function | Compute the canonical SHA-256 digest for an unsigned observer record. |
 | `projectPursuit` | function | Fold one append-only execution journal into a deterministic operator projection. |

@@ -6296,10 +6296,10 @@ advisory snapshots across independently published files, not a transaction or a 
 
 > **durableRunToolSpans**(`runDir`): `Promise`\<readonly `ToolSpan`[]\>
 
-Every tool span a finished `supervise({ runDir })` run recorded, read from its directory alone:
-the root's `root-stream.jsonl` as one trace named by the root node id, and each settled node's
-persisted trace (the observer projection's `trace`) from `<runDir>/blobs`, re-keyed to the node
-id. The same builder feeds the continuation panel's trace store.
+Read the retained supervision trace from its run directory. The root and each worker are named
+by node id. Worker trace blobs retain the provider's structured trace when available. Stored
+graph workers can instead record tool progress in their own durable node streams. Their
+committed provider archives supply exact tool status and times when the call identity matches.
 
 A node whose trace blob is missing throws `ValidationError`; a node with no captured trace adds
 nothing.

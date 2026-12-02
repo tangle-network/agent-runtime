@@ -1,5 +1,9 @@
 ## 12.0.0
 
+Include the durable node streams recorded by graph workers when reading a saved run's trace. Prefer each worker's structured trace blob when one was captured.
+
+Record that built-in graph checks dispatch no Runtime model. Graphs that mix command checks with agents retain the agents' served model identity for evaluation.
+
 Retained provider workers can enforce a native JSON object schema authored on their agent profile. Runtime binds the schema when it creates the environment and settles the graph from the matching native receipt.
 
 Set a graph's default child reservation with `perWorker`. The stored graph and its digest retain the reservation, and Runtime draws it from the existing graph budget.

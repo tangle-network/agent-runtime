@@ -39027,6 +39027,7 @@ Provider receipts only; requested aliases never fill missing served identity.
 > **ProviderModelExecutionEvidence** = \{ `status`: `"known"`; `attempts`: `ReadonlyArray`\<[`ProviderModelAttemptEvidence`](#providermodelattemptevidence)\>; `models`: `ReadonlyArray`\<`string`\>; \} \| \{ `status`: `"unknown"`; `attempts`: `ReadonlyArray`\<[`ProviderModelAttemptEvidence`](#providermodelattemptevidence)\>; `models`: `ReadonlyArray`\<`string`\>; `reason`: `"provider-model-missing"` \| `"provider-model-conflict"`; \}
 
 Durable provider identity evidence, independent from the planned materialization alias.
+A complete executor receipt can contain zero attempts when Runtime dispatched no provider.
 
 ***
 
