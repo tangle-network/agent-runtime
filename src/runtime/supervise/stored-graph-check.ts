@@ -2,8 +2,9 @@ import { mkdirSync, realpathSync } from 'node:fs'
 import { cp, lstat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative } from 'node:path'
-import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
+import { canonicalCandidateDigest, sha256DigestSchema } from '@tangle-network/agent-interface'
 import type { SandboxResources } from '@tangle-network/sandbox'
+import { z } from 'zod'
 import { scanMaterializedWorkspaceManifest } from '../../candidate-execution/artifacts'
 import { canonicalCandidateBytes } from '../../candidate-execution/digest'
 import { contentAddress } from '../../durable/content-address'
@@ -17,7 +18,11 @@ import type { MakeWorkerAgent } from '../../mcp/tools/coordination-contracts'
 import { defaultRunCommand, runSettledCommand } from '../../mcp/worktree-harness'
 import type { DeclaredCheckPlacement } from '../declared-check'
 import { isolatedCheckOutputEvidenceSchema } from '../isolated-check-result'
-import { type IsolatedCheckBox, runIsolatedCheck } from '../isolated-checker'
+import {
+  type IsolatedCheckBox,
+  type IsolatedCheckBoxEvidence,
+  runIsolatedCheck,
+} from '../isolated-checker'
 import {
   type IsolatedCheckOutputDeclaration,
   type IsolatedCheckOutputEvidence,
@@ -97,6 +102,11 @@ export interface GraphFromStoredOptions {
   readonly checks?: Readonly<Record<string, AgentGraph['deliverable']['check'] | GraphCommandCheck>>
 }
 
+type CheckBox = Pick<IsolatedCheckBoxEvidence, 'sandboxId' | 'inputDigest'>
+const checkBoxSchema = z
+  .object({ sandboxId: z.string().min(1), inputDigest: sha256DigestSchema })
+  .strict()
+
 interface CommandCheckReceipt {
   readonly version: 1
   readonly key: string
@@ -114,6 +124,8 @@ interface CommandCheckReceipt {
   /** Check nodes only: the parsed last stdout line. */
   readonly json?: Record<string, unknown>
   readonly outputs?: IsolatedCheckOutputEvidence
+  /** The sandbox and verified staged input of this check attempt, for driver evidence. */
+  readonly box?: CheckBox
 }
 
 /** Driver-owned journal identity. Worker output never supplies any part of this authority. */
@@ -157,6 +169,7 @@ function isReceipt(value: unknown): value is CommandCheckReceipt {
     !isolatedCheckOutputEvidenceSchema.safeParse(row.outputs).success
   )
     return false
+  if (row.box !== undefined && !checkBoxSchema.safeParse(row.box).success) return false
   const receipt = value as CommandCheckReceipt
   return (
     receipt.key === receiptKey(receipt) &&
@@ -475,6 +488,7 @@ interface CheckExecution {
   output: string
   nativeValid?: boolean
   outputs?: IsolatedCheckOutputEvidence
+  box?: CheckBox
 }
 
 /** Run one check node's command in a fresh box on the check account, as a declared check does. */
@@ -516,22 +530,29 @@ async function runBoxCheck(
         ...(check.resources === undefined ? {} : { resources: check.resources }),
       },
     })
+    const box = result.box && {
+      sandboxId: result.box.sandboxId,
+      inputDigest: result.box.inputDigest,
+    }
     if (result.succeeded)
       return {
         exitCode: 0,
         stdout: result.value.stdout,
         output: result.value.stdout + result.value.stderr,
         ...(result.outputs && { outputs: result.outputs }),
+        ...(box && { box }),
       }
     const stdout = result.stdout ?? ''
     const output = stdout + (result.stderr ?? '')
-    if (result.outputs || result.reason === 'failed' || result.reason === 'timeout')
+    const nativeValid = result.reason === 'failed' || result.reason === 'timeout'
+    if (result.outputs || nativeValid)
       return {
         exitCode: result.exitCode ?? null,
         stdout,
         output: `${output}\n[check ${result.reason}: ${result.diagnostic}]`,
-        nativeValid: result.reason === 'failed' || result.reason === 'timeout',
+        nativeValid,
         ...(result.outputs && { outputs: result.outputs }),
+        ...(nativeValid && box && { box }),
       }
     throw new Error(
       redact(`runGraph: check node ${node} box ${result.reason}: ${result.diagnostic}`, secrets),
@@ -771,6 +792,7 @@ export function bindGraphCheckNodes(
             ran.exitCode === 0 && ran.nativeValid !== false && ran.outputs?.status !== 'incomplete',
           ...(json === undefined ? {} : { json }),
           ...(ran.outputs === undefined ? {} : { outputs: ran.outputs }),
+          ...(ran.box === undefined ? {} : { box: ran.box }),
         }
         // Without an evidence channel the settle itself is still journaled and replayed.
         if (file) await appendReceipt(file, workspace, receipt)
