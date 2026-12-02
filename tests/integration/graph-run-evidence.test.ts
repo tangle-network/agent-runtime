@@ -6,6 +6,7 @@ import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { parse } from 'yaml'
 import {
+  durableRunToolSpans,
   FileObserverJournal,
   projectPursuit,
   runEvidence,
@@ -30,7 +31,7 @@ const leaf: MakeWorkerAgent = (profile, context) => {
     yield p({ kind: 'text_delta', text: 'before tools' })
     for (const n of [1, 2, 3, 4]) {
       yield p({ kind: 'tool_call', toolName: `Bash${n}`, args: { command: cmd(n) } })
-      yield p({ kind: 'tool_result', toolName: `Bash${n}`, status: 'ok' })
+      yield p({ kind: 'tool_result', toolName: `Bash${n}`, status: 'ok', result: `step ${n} output` })
     }
     yield p({ kind: 'text_delta', text: `${RED}Done\x1b[0m ${'m'.repeat(2_000)}` })
     yield { kind: 'tokens', input: 50, output: 7 } as UsageEvent
@@ -191,7 +192,15 @@ describe('runEvidence', () => {
     expect(JSON.stringify(evidence)).not.toContain('\\u001b')
     const outcomes = evidence.nodes.map((node) => `${node.node}:${node.outcome}`)
     expect(outcomes).toEqual(['draft:done', 'edit:done', 'publish:done'])
+    const spans = await durableRunToolSpans(dir)
     for (const node of evidence.nodes) {
+      const workerTools = spans.filter((span) => span.runId === node.id && span.toolName.startsWith('Bash'))
+      expect(workerTools.map((span) => span.result)).toEqual([
+        'step 1 output',
+        'step 2 output',
+        'step 3 output',
+        'step 4 output',
+      ])
       expect(node.toolCalls.map((call) => call.name)).toEqual(['Bash2', 'Bash3', 'Bash4'])
       expect(node.toolCalls[0]?.args).toMatch(/^\{"command":"step 2 a{130}…$/)
       expect(node.message).toMatch(/^Done m{794}…$/)
