@@ -357,13 +357,13 @@ importers:
     dependencies:
       '@tangle-network/agent-eval':
         specifier: ^2.0.29
-        version: 2.0.29(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
+        version: 2.0.43(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
       '@tangle-network/agent-interface':
         specifier: 'catalog:'
         version: 5.10.35
       '@tangle-network/agent-knowledge':
         specifier: 'catalog:'
-        version: 23.0.7(@tangle-network/agent-eval@2.0.29(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7)))(@tangle-network/agent-interface@5.10.35)
+        version: 23.0.7(@tangle-network/agent-eval@2.0.43(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7)))(@tangle-network/agent-interface@5.10.35)
       '@tangle-network/agent-runtime':
         specifier: workspace:^
         version: link:..
@@ -2342,16 +2342,6 @@ packages:
       '@modelcontextprotocol/sdk': ^1.30.0
     peerDependenciesMeta:
       '@modelcontextprotocol/sdk':
-        optional: true
-
-  '@tangle-network/agent-eval@2.0.29':
-    resolution: {integrity: sha512-o5ylz+GEHOkNRXXmOXeOs/wuEcefDOUyhNXM3su39th2iFakdyInR8R3hO1hcZo3GoqH7RpnV8bJJeb/Q8MuiA==}
-    engines: {node: '>=20.19.0'}
-    hasBin: true
-    peerDependencies:
-      playwright: '>=1.64.1'
-    peerDependenciesMeta:
-      playwright:
         optional: true
 
   '@tangle-network/agent-eval@2.0.43':
@@ -6520,22 +6510,6 @@ snapshots:
     optionalDependencies:
       '@modelcontextprotocol/sdk': 1.32.2(supports-color@10.2.2)(zod@4.6.7)
 
-  '@tangle-network/agent-eval@2.0.29(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))':
-    dependencies:
-      '@asteasolutions/zod-to-openapi': 9.1.0(zod@4.6.7)
-      '@hono/node-server': 2.1.6(hono@4.13.16)
-      '@tangle-network/agent-core': 1.0.3(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
-      '@tangle-network/agent-interface': 5.10.35
-      '@tangle-network/agent-trace-contract': 2.2.2
-      '@tangle-network/harness-sessions': 1.0.17(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
-      hono: 4.13.16
-      linear-sum-assignment: 1.0.9
-      re2js: 2.9.0
-      smol-toml: 1.9.1
-      zod: 4.6.7
-    transitivePeerDependencies:
-      - '@modelcontextprotocol/sdk'
-
   '@tangle-network/agent-eval@2.0.43(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))':
     dependencies:
       '@asteasolutions/zod-to-openapi': 9.1.0(zod@4.6.7)
@@ -6556,14 +6530,6 @@ snapshots:
     dependencies:
       '@noble/hashes': 2.4.0
       spdx-expression-parse: 5.0.0
-      zod: 4.6.7
-
-  '@tangle-network/agent-knowledge@23.0.7(@tangle-network/agent-eval@2.0.29(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7)))(@tangle-network/agent-interface@5.10.35)':
-    dependencies:
-      '@tangle-network/agent-eval': 2.0.29(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
-      '@tangle-network/agent-interface': 5.10.35
-      '@types/proper-lockfile': 4.1.4
-      proper-lockfile: 4.1.2
       zod: 4.6.7
 
   '@tangle-network/agent-knowledge@23.0.7(@tangle-network/agent-eval@2.0.43(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7)))(@tangle-network/agent-interface@5.10.35)':
