@@ -42,6 +42,9 @@ it.each(['booting', 'refused'] as const)(
     const runDir = join(directory, 'run')
 
     let hits = 0
+    // Whether the host's answers name a wait. The SDK retries a 503 itself and surfaces only its
+    // last answer, so this is set per lookup, not per request.
+    let namesWait = true
     const server = createServer(async (request, response) => {
       for await (const _chunk of request) {
         // Drain the request before answering its refusal.
@@ -50,7 +53,7 @@ it.each(['booting', 'refused'] as const)(
       response.writeHead(503, {
         'content-type': 'application/json',
         'x-request-id': `req-resume-${hits}`,
-        ...(hits === 1 ? { 'retry-after': '1' } : {}),
+        ...(namesWait ? { 'retry-after': '1' } : {}),
       })
       response.end(
         JSON.stringify({
@@ -91,6 +94,7 @@ it.each(['booting', 'refused'] as const)(
           lookups += 1
           lookupTimes.push(Date.now())
           // booting: the host answers once, then the box is up. refused: it answers every time.
+          namesWait = lookups === 1
           if (mode === 'refused' || lookups === 1) await host.get(id)
         }
         const environment = await native.get!(id, options)
@@ -181,10 +185,10 @@ it.each(['booting', 'refused'] as const)(
     const detail = retired[0]?.detail ?? ''
     expect(detail).toContain('host booting; memory committed')
     expect(detail).toMatch(
-      /attempt 1 refused after \d+ ms \(HTTP 503, [^)]*request req-resume-1, retry-after 1000 ms\)/u,
+      /attempt 1 refused after \d+ ms \(HTTP 503, [^)]*request req-resume-\d+, retry-after 1000 ms\)/u,
     )
     expect(detail).toMatch(
-      /attempt 2 refused after \d+ ms \(HTTP 503, [^)]*request req-resume-2\)/u,
+      /attempt 2 refused after \d+ ms \(HTTP 503, [^)]*request req-resume-\d+\)/u,
     )
   },
   240_000,

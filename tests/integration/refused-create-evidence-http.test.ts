@@ -8,6 +8,7 @@ import { expect, it, onTestFinished } from 'vitest'
 import { startRetainedRun } from '../../src/runtime/retained-run-start'
 import type { DriverAttemptRecord } from '../../src/runtime/supervise/driver-attempt-evidence'
 import { runDriverWithRetry } from '../../src/runtime/supervise/driver-retry'
+import { registry } from './fixtures/uncertain-create-protocol'
 
 /** A credential-shaped value the Sandbox echoed into a refusal body; it must never be persisted. */
 const ECHOED_SECRET = `ghp_${'A1b2C3d4E5'.repeat(4).slice(0, 36)}`
@@ -29,8 +30,14 @@ it('a refused create records each attempt’s status, request id and redacted bo
       // Drain the request before answering its refusal.
     }
     requests.push(`${request.method} ${request.url}`)
-    const create = request.method === 'POST' && request.url === '/v1/sandboxes'
-    if (create) creates += 1
+    const path = new URL(request.url ?? '/', 'http://fixture').pathname
+    // The provider reads the backend registry and capabilities before it creates.
+    if (path === '/v1/backends' || path === '/v1/capabilities') {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify(path === '/v1/backends' ? registry : {}))
+      return
+    }
+    if (request.method === 'POST' && path === '/v1/sandboxes') creates += 1
     response.writeHead(500, {
       'content-type': 'application/json',
       'x-request-id': `req-create-${creates}`,
