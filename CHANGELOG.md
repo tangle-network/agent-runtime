@@ -1,5 +1,11 @@
 ## 12.0.0
 
+Set a graph's default child reservation with `perWorker`. The stored graph and its digest retain the reservation, and Runtime draws it from the existing graph budget.
+
+Wait for cancelled parallel proposal calls to retain their cost receipts before returning a search failure. Report calls that remain unresolved after the bounded wait.
+
+Send operationId and reason on sandbox session interrupt, and require sandbox ^1.0.757, whose interrupt options carry those fields.
+
 Bind selected prompts, inline instructions, and skills to one authored graph node. Replace those text slots while keeping each case's parameterized tools, secret references, and other graph data intact.
 
 Require Agent Eval ^2.0.29 so abort taxonomy and completion-verifier wrong-answer fixes are the consumer floor.
