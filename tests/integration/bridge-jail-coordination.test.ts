@@ -36,16 +36,26 @@ interface JailedBridge {
 // call the materialized MCP config names, records the answer, then ends the turn.
 const native = String.raw`
 const fs=require('node:fs')
+const {once}=require('node:events')
+const {createInterface}=require('node:readline')
 if(process.argv.includes('--version')){process.stdout.write('native-protocol-fixture 1\n');process.exit(0)}
 const event=(value)=>process.stdout.write(JSON.stringify(value)+'\n')
 ;(async()=>{
+ const schemaFlag=process.argv.indexOf('--json-schema')
+ const schema=schemaFlag<0?null:JSON.parse(process.argv[schemaFlag+1])
+ if (schema!==null) {
+  // In the retained protocol Claude receives one JSON line while stdin stays open.
+  const reader=createInterface({input:process.stdin})
+  const [line]=await once(reader,'line')
+  reader.close()
+  const command=JSON.parse(line)
+  event({type:'command_lifecycle',command_uuid:command.uuid,state:'started'})
+ }
  const servers=JSON.parse(fs.readFileSync(process.argv[process.argv.indexOf('--mcp-config')+1],'utf8')).mcpServers
  const server=servers['agent-runtime-coordination']
  const response=await fetch(server.url,{method:'POST',headers:{...server.headers,'content-type':'application/json'},
   body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'submit_result',arguments:{result:{answer:42}}}})})
  const authorization=Object.keys(server.headers??{}).some((name)=>name.toLowerCase()==='authorization')
- const schemaFlag=process.argv.indexOf('--json-schema')
- const schema=schemaFlag<0?null:JSON.parse(process.argv[schemaFlag+1])
  fs.writeFileSync('coordination-call.json',JSON.stringify({url:server.url,authorization,status:response.status,reply:await response.text(),schema}))
  const output={answer:42}
  const text=JSON.stringify(output)
@@ -53,6 +63,7 @@ const event=(value)=>process.stdout.write(JSON.stringify(value)+'\n')
  event({type:'assistant',message:{id:'answer',content:[{type:'text',text}]}})
  event({type:'result',subtype:'success',session_id:'jailed-coordination',result:text,
   ...(schema===null?{}:{structured_output:output}),is_error:false,usage:{input_tokens:0,output_tokens:0},total_cost_usd:0})
+ if (schema!==null) process.stdin.resume()
 })().catch((error)=>{process.stderr.write(String(error)+'\n');process.exitCode=1})
 `
 
