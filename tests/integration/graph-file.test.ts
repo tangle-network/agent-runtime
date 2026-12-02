@@ -751,7 +751,7 @@ it('judges a check that names a non-terminal node by its settled output, and kee
   }
 }, 60_000)
 
-it.each([false, true])('judges a maps join by its settled output (nested graph: %s)', async (nested) => {
+it('judges a check that names a maps join by its settled output', async () => {
   // Review of #2222: the join's workers are bound by the overlay ledger, not by route events, so
   // a check naming the join read nothing and failed whatever the join delivered.
   const directory = await mkdtemp(join(tmpdir(), 'graph-file-maps-join-check-'))
@@ -762,14 +762,13 @@ it.each([false, true])('judges a maps join by its settled output (nested graph: 
   const directive = { surface: 'delegates/worker-brief', version: 1 }
   const processScript =
     "process.stdout.write(process.argv[1]==='source'?JSON.stringify({items:['a','b']}):'delivered:'+process.argv[1]);"
-  const run = async (joinExpected: string, runId: string) => {
+  const run = async (joinExpected: string, runId: string, nested: boolean) => {
+    const nodes = nested ? ['source', 'merge', 'review'] : ['source', 'item', 'merge', 'review']
     const loaded = await loadGraphFile(join(directory, `${runId}.graph.json`), {
       source: JSON.stringify({
         graph: 'maps-join-check',
         describe: 'Map items, join them, review the join.',
-        nodes: (nested ? ['source', 'merge', 'review'] : ['source', 'item', 'merge', 'review']).map(
-          (id) => ({ id, profile }),
-        ),
+        nodes: nodes.map((id) => ({ id, profile })),
         entry: [{ node: 'source', task: { event: '${trigger.event}' } }],
         edges: [
           {
@@ -814,12 +813,14 @@ it.each([false, true])('judges a maps join by its settled output (nested graph: 
     })
   }
   try {
-    const passed = await run('delivered:merge', 'maps-join-pass')
-    expect(passed.result.kind, JSON.stringify(passed.result)).toBe('winner')
-    if (passed.result.kind === 'winner')
-      expect(passed.result.out).toEqual({ review: { content: 'delivered:review' } })
-    const failed = await run('delivered:something-else', 'maps-join-fail')
-    expect(failed.result.kind).toBe('no-winner')
+    for (const nested of [false, true]) {
+      const passed = await run('delivered:merge', `maps-join-pass-${nested}`, nested)
+      expect(passed.result.kind, JSON.stringify(passed.result)).toBe('winner')
+      if (passed.result.kind === 'winner')
+        expect(passed.result.out).toEqual({ review: { content: 'delivered:review' } })
+      const failed = await run('delivered:something-else', `maps-join-fail-${nested}`, nested)
+      expect(failed.result.kind).toBe('no-winner')
+    }
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
