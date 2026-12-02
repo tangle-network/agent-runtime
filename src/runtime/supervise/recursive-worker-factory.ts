@@ -114,7 +114,12 @@ function managedWorker(
     spawnContext,
     seat.depth,
   )
-  const { ownGraph, subtreeGraph, ownFlow } = subtreeOf(env, seat, authorized, spawnContext)
+  const { ownGraph, subtreeGraph, ownFlow, perWorker } = subtreeOf(
+    env,
+    seat,
+    authorized,
+    spawnContext,
+  )
   // A managed child, a graph node included, settles on its own accepted submission and its result
   // goes to the assigning manager; the run's check judges the run's result, never a child's narrower
   // assignment. A deliverable `resolveDeliverable` chose still applies; a run with no check gives
@@ -150,6 +155,7 @@ function managedWorker(
     driveHarness,
     subtreeGraph,
     ownFlow,
+    ...(perWorker === undefined ? {} : { perWorker }),
     managerDeliverable: ownSubmission ? ownSubmissionDeliverable : admitted.childDeliverable,
     acceptedSubmission: false,
     unassessedOutput: false,
@@ -215,7 +221,7 @@ function subtreeOf(
             spawnContext.map === undefined ? undefined : { item: spawnContext.task },
           ),
         }
-  return { ownGraph, subtreeGraph: ownGraph ?? seat.graph, ownFlow }
+  return { ownGraph, subtreeGraph: ownGraph ?? seat.graph, ownFlow, perWorker: subtask?.perWorker }
 }
 
 /** Resolve the driver harness an external manager needs and check the profile contract it runs under. */
