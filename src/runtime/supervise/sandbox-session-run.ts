@@ -227,7 +227,11 @@ export async function cancelSandboxSession(
     }
   }
   try {
-    const result = (await session.interrupt()) as { cancelled?: unknown }
+    const interruptOptions: { operationId: string; reason?: string } = {
+      operationId: request.operationId,
+    }
+    if (request.reason) interruptOptions.reason = request.reason
+    const result = (await session.interrupt(interruptOptions)) as { cancelled?: unknown }
     const evidence = { sessionId: live.sessionId, operationId: request.operationId, result }
     if (result?.cancelled === true) {
       run.args.controller.abort('executor cancelled')
