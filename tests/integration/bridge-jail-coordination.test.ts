@@ -102,6 +102,7 @@ describe.skipIf(!bridgeEntry || !bwrap)('Runtime coordination through a jailed r
         tools: { agent_runtime_coordination_submit_result: true },
         ...(backendKind === 'provider' ? { outputSchema } : {}),
       }
+      const providerSchemas: unknown[] = []
       const backend =
         backendKind === 'provider'
           ? {
@@ -110,6 +111,11 @@ describe.skipIf(!bridgeEntry || !bwrap)('Runtime coordination through a jailed r
                 baseUrl: server.url,
                 bearerToken: bearer,
                 defaultModel: 'claude-code/anthropic/protocol-fixture-model',
+              fetch: async (input, init) => {
+                if (init?.method === 'POST' && typeof init.body === 'string')
+                  providerSchemas.push(JSON.parse(init.body).provider_options?.outputSchema ?? null)
+                return fetch(input, init)
+              },
               }),
               defaults: { workspace: { cwd: { base: 'host' as const, path: workspace } } },
             }
@@ -151,7 +157,6 @@ describe.skipIf(!bridgeEntry || !bwrap)('Runtime coordination through a jailed r
         // The native saw only the jail relay and no credential; Bridge injected the bearer upstream.
         expect(call).toMatchObject({ status: 200, authorization: false })
         expect(call.url).not.toBe(listener)
-        expect(call.schema).toEqual(backendKind === 'provider' ? outputSchema : null)
         if (backendKind === 'provider') {
           const { outputSchema: _schema, tools: _tools, ...createProfile } = profile
           const events = await createFileRunContext(runDir).journal.loadTree(runId)
@@ -165,7 +170,9 @@ describe.skipIf(!bridgeEntry || !bwrap)('Runtime coordination through a jailed r
               effectiveProfileDigest: canonicalAgentProfileDigest(createProfile),
             },
           })
+          expect(providerSchemas).toContainEqual(outputSchema)
         }
+        expect(call.schema).toEqual(backendKind === 'provider' ? outputSchema : null)
       } finally {
         await server.close()
         await rm(directory, { recursive: true, force: true })
