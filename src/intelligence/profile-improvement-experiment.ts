@@ -28,6 +28,7 @@ import type {
   AgentProfileImprovementMeasuredComparison,
   AgentProfileImprovementMeasurement,
   AgentProfileImprovementModelBinding,
+  AgentProfileImprovementRecordedMeasurement,
   AgentProfileImprovementRecordedRunReceipt,
   AgentProfileImprovementRunReceipt,
   AgentProfileImprovementSuiteInputs,
@@ -43,6 +44,7 @@ import {
   agentProfileImprovementModelBindingSchema,
   agentProfileImprovementRunReceiptSchema,
   numbersApproximatelyEqual,
+  sha256DigestSchema,
 } from '@tangle-network/agent-interface'
 import type { RunAnalystLoopResult } from '../analyst-loop/types'
 import { immutableCandidateValue } from '../candidate-execution/digest'
@@ -126,6 +128,7 @@ export interface ProposeAgentProfileImprovementOptions<TScenario extends Scenari
   executor: AgentProfileImprovementExecutor<TScenario, TArtifact>
   modelBinding?: AgentProfileImprovementModelBindingSource
   allowIncomplete?: false
+  recordOnlyAdmission?: never
   /** One customer-approved maximum for analysis, optimization, and measurement. */
   budgetUsd: number
   maxConcurrency?: number
@@ -163,6 +166,36 @@ export interface ProposeAgentProfileImprovementIncompleteResult
   experiment: AgentProfileImprovementExperiment
 }
 
+/** Retained host evidence that the sealed assessment cannot create a provider charge. */
+export interface ProfileAssessmentAdmission {
+  readonly kind: 'subscription-only' | 'zero-rate'
+  readonly experimentDigest: Sha256Digest
+  readonly executionRefDigest: Sha256Digest
+  readonly evidenceDigest: Sha256Digest
+  readonly maximumCostUsd: 0
+}
+
+export interface RecordOnlyAgentProfileImprovementOptions<TScenario extends Scenario, TArtifact>
+  extends Omit<RecordAgentProfileImprovementOptions<TScenario, TArtifact>, 'recordOnlyAdmission'> {
+  /** The host verifies the actual execution and grading routes and retains its admission evidence. */
+  recordOnlyAdmission(
+    experiment: AgentProfileImprovementExperiment,
+  ): Promise<ProfileAssessmentAdmission>
+}
+
+export interface RecordedAgentProfileImprovementResult {
+  status: 'recorded'
+  decision: 'hold'
+  analysis: RunAnalystLoopResult
+  improvement: ImproveMethodResult | ImproveSearchResult
+  experiment: AgentProfileImprovementExperiment
+  admission: ProfileAssessmentAdmission
+  preparation: { wallDurationMs: number; accounting: CostLedgerSummary }
+  measurements: AgentProfileImprovementRecordedMeasurement[]
+  measurement: AgentProfileImprovementIncompleteExperimentRun['measurement']
+  gaps: AgentProfileImprovementIncompleteExperimentRun['gaps']
+}
+
 /** Opt-in normal hold before a paired experiment can be measured. No proposal is constructed. */
 export interface ProposeAgentProfileImprovementHeldResult {
   status: 'held'
@@ -181,13 +214,15 @@ export function profileImprovementHold(
   analysis: RunAnalystLoopResult,
   improvement: ImproveMethodResult | ImproveSearchResult,
   ledger: CostLedgerHandle,
+  recordOnly = false,
 ): ProposeAgentProfileImprovementHeldResult | undefined {
   if (allowIncomplete !== true) return undefined
   const accounting = ledger.summary()
   const phase =
     improvement.decision !== 'ship'
       ? 'search'
-      : !accounting.accountingComplete || accounting.costProvenance.kind === 'uncaptured'
+      : !recordOnly &&
+          (!accounting.accountingComplete || accounting.costProvenance.kind === 'uncaptured')
         ? 'preparation'
         : undefined
   if (!phase) return undefined
@@ -291,7 +326,8 @@ export function profileImprovementModelBinding(
 function profileImprovementMeasure<TScenario extends Scenario, TArtifact>(
   options:
     | ProposeAgentProfileImprovementOptions<TScenario, TArtifact>
-    | RecordAgentProfileImprovementOptions<TScenario, TArtifact>,
+    | RecordAgentProfileImprovementOptions<TScenario, TArtifact>
+    | RecordOnlyAgentProfileImprovementOptions<TScenario, TArtifact>,
   sourceIdentity: string,
   experiment: AgentProfileImprovementExperiment,
   profiles: ReadonlyMap<Sha256Digest, AgentProfile>,
@@ -324,7 +360,8 @@ function profileImprovementMeasure<TScenario extends Scenario, TArtifact>(
 export async function measureProfileImprovementCandidate<TScenario extends Scenario, TArtifact>(
   options:
     | ProposeAgentProfileImprovementOptions<TScenario, TArtifact>
-    | RecordAgentProfileImprovementOptions<TScenario, TArtifact>,
+    | RecordAgentProfileImprovementOptions<TScenario, TArtifact>
+    | RecordOnlyAgentProfileImprovementOptions<TScenario, TArtifact>,
   input: {
     readonly source: AgentImprovementSource
     readonly baseline: { readonly profile: AgentProfile; readonly stateDigest: Sha256Digest }
@@ -381,7 +418,19 @@ export async function measureProfileImprovementCandidate<TScenario extends Scena
     benchmark,
     policy: input.policy,
   })
-  const preparation = profilePreparationAccounting(costLedger, input.preparationStartedAt)
+  const recordOnly = options.recordOnlyAdmission
+  const preparation = recordOnly
+    ? undefined
+    : profilePreparationAccounting(costLedger, input.preparationStartedAt)
+  const recording = recordOnly
+    ? {
+        admission: await admitProfileAssessment(recordOnly, experiment, costLedger),
+        preparation: {
+          wallDurationMs: Math.max(0, performance.now() - input.preparationStartedAt),
+          accounting: costLedger.summary(),
+        },
+      }
+    : undefined
   const run = await runAgentProfileImprovementExperiment({
     allowIncomplete: true,
     experiment,
@@ -398,7 +447,31 @@ export async function measureProfileImprovementCandidate<TScenario extends Scena
       ]),
     ),
   })
-  return { experiment, preparation, run }
+  return { experiment, preparation, recording, run }
+}
+
+async function admitProfileAssessment(
+  admit: RecordOnlyAgentProfileImprovementOptions<Scenario, unknown>['recordOnlyAdmission'],
+  experiment: AgentProfileImprovementExperiment,
+  ledger: CostLedger,
+): Promise<ProfileAssessmentAdmission> {
+  if (
+    ledger.listPending().length > 0 ||
+    ledger.list().some((receipt) => receipt.declaredFree !== true || receipt.costUsd !== 0)
+  ) {
+    throw new Error('record-only profile assessment requires settled, zero-capped preparation')
+  }
+  const admission = immutableCandidateValue(await admit(immutableCandidateValue(experiment)))
+  if (
+    (admission.kind !== 'subscription-only' && admission.kind !== 'zero-rate') ||
+    admission.experimentDigest !== experiment.digest ||
+    admission.executionRefDigest !== experiment.executionRef.digest ||
+    admission.maximumCostUsd !== 0
+  ) {
+    throw new Error('host funding admission does not cover the sealed profile assessment')
+  }
+  sha256DigestSchema.parse(admission.evidenceDigest)
+  return admission
 }
 
 export function sealProfileImprovementBenchmark(

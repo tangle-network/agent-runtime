@@ -204,11 +204,14 @@ export type {
   AgentProfileImprovementExecutor,
   AgentProfileImprovementMethodOptions,
   AgentProfileImprovementModelBindingSource,
+  ProfileAssessmentAdmission,
   ProposeAgentProfileImprovementHeldResult,
   ProposeAgentProfileImprovementIncompleteResult,
   ProposeAgentProfileImprovementOptions,
   ProposeAgentProfileImprovementResult,
   RecordAgentProfileImprovementOptions,
+  RecordedAgentProfileImprovementResult,
+  RecordOnlyAgentProfileImprovementOptions,
 } from './profile-improvement-experiment'
 export {
   type ExecuteAgentCandidateSearchCellOptions,

@@ -20,6 +20,7 @@ import {
 } from '@tangle-network/agent-eval/contract'
 import {
   type AgentProfile,
+  type AgentProfileImprovementExperiment,
   agentProfileImprovementExpectedModel,
 } from '@tangle-network/agent-interface'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -38,7 +39,10 @@ import {
 } from '../src/candidate-execution/profile'
 import type { ReadonlyAgentProfile } from '../src/improvement'
 import { routerLane, searchMethod } from '../src/improvement/improve'
-import { proposeAgentProfileImprovement as proposeProfile } from '../src/intelligence'
+import {
+  type ProfileAssessmentAdmission,
+  proposeAgentProfileImprovement as proposeProfile,
+} from '../src/intelligence'
 import {
   createAgentImprovementActivation,
   createAgentImprovementActivationResult,
@@ -361,6 +365,7 @@ describe('agent improvement lifecycle', { timeout: 30_000 }, () => {
     let missingIdentity = false
     let wrongObservedModel = false
     let incomplete = false
+    let zeroAssessment = false
     let unchanged = false
     let resolverCalls = 0
     const measured: string[] = []
@@ -509,6 +514,14 @@ describe('agent improvement lifecycle', { timeout: 30_000 }, () => {
             const record = {
               ...material,
               resolvedModel: observed,
+              ...(zeroAssessment
+                ? {
+                    grading: {
+                      ...material.grading,
+                      usage: { ...material.grading.usage, costUsdNanos: 0 },
+                    },
+                  }
+                : {}),
               ...(incomplete
                 ? {
                     usage: {
@@ -609,6 +622,55 @@ describe('agent improvement lifecycle', { timeout: 30_000 }, () => {
       expect('proposal' in unavailableSearch).toBe(false)
       await unavailableSearch.improvement.dispose()
       incomplete = true
+      zeroAssessment = true
+      const beforeRecord = measured.length
+      const recordOptions = {
+        ...unknownSearch,
+        budgetUsd: 0,
+        allowIncomplete: true as const,
+        modelBinding: sealedBinding,
+        benchmark: {
+          ...unknownSearch.benchmark,
+          tasks: [{ ...task, limits: { ...task.limits, maxCostUsd: 0 } }] as [typeof task],
+          policy: { ...unknownSearch.benchmark.policy, budgetUsd: 0 },
+        },
+      }
+      const admit = async (
+        experiment: AgentProfileImprovementExperiment,
+      ): Promise<ProfileAssessmentAdmission> => ({
+        kind: 'subscription-only',
+        experimentDigest: experiment.digest,
+        executionRefDigest: experiment.executionRef.digest,
+        evidenceDigest: canonicalCandidateDigest({ route: 'zero-charge HTTP peer' }),
+        maximumCostUsd: 0,
+      })
+      await expect(
+        proposeProfile({
+          ...recordOptions,
+          recordOnlyAdmission: async (experiment) => ({
+            ...(await admit(experiment)),
+            experimentDigest: canonicalCandidateDigest('a different experiment'),
+          }),
+        }),
+      ).rejects.toThrow(/does not cover the sealed profile assessment/)
+      expect(measured).toHaveLength(beforeRecord)
+      const recorded = await proposeProfile({ ...recordOptions, recordOnlyAdmission: admit })
+      if (recorded.status !== 'recorded') throw new Error('Expected paired recorded outcome')
+      expect(recorded.preparation.accounting.costProvenance).toMatchObject({ kind: 'uncaptured' })
+      expect(recorded.admission.experimentDigest).toBe(recorded.experiment.digest)
+      expect(recorded.measurements).toHaveLength(minimumPairedRuns)
+      expect(recorded.measurements[0]?.candidate.grading.score).toBe(1)
+      expect(recorded.measurements[0]?.candidate.timing.durationMs).toBe(100)
+      expect(recorded.measurements[0]?.candidate.usage).toMatchObject({
+        availability: 'unavailable',
+        facts: { costUsdNanos: null, costProvenance: null },
+      })
+      expect(recorded.measurement.cost).toBeNull()
+      expect(recorded.decision).toBe('hold')
+      expect('proposal' in recorded).toBe(false)
+      expect(measured).toHaveLength(beforeRecord + minimumPairedRuns * 2)
+      await recorded.improvement.dispose()
+      zeroAssessment = false
       // Complete mode refuses the first unavailable receipt before admitting another cell.
       const legacy = options()
       const beforeLegacy = measured.length

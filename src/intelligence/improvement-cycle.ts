@@ -106,6 +106,8 @@ import {
   profileStateDigest,
   profileTaskScenarioIdentity,
   type RecordAgentProfileImprovementOptions,
+  type RecordedAgentProfileImprovementResult,
+  type RecordOnlyAgentProfileImprovementOptions,
   sealProfileImprovementBenchmark,
 } from './profile-improvement-experiment'
 
@@ -495,6 +497,9 @@ function assertProfileReleaseWorkIsFresh(
 
 /** Search one profile, then independently measure its exact states before proposing. */
 export function proposeAgentProfileImprovement<TScenario extends Scenario, TArtifact>(
+  options: RecordOnlyAgentProfileImprovementOptions<TScenario, TArtifact>,
+): Promise<RecordedAgentProfileImprovementResult | ProposeAgentProfileImprovementHeldResult>
+export function proposeAgentProfileImprovement<TScenario extends Scenario, TArtifact>(
   options: RecordAgentProfileImprovementOptions<TScenario, TArtifact>,
 ): Promise<
   | ProposeAgentProfileImprovementResult
@@ -507,12 +512,24 @@ export function proposeAgentProfileImprovement<TScenario extends Scenario, TArti
 export async function proposeAgentProfileImprovement<TScenario extends Scenario, TArtifact>(
   options:
     | ProposeAgentProfileImprovementOptions<TScenario, TArtifact>
-    | RecordAgentProfileImprovementOptions<TScenario, TArtifact>,
+    | RecordAgentProfileImprovementOptions<TScenario, TArtifact>
+    | RecordOnlyAgentProfileImprovementOptions<TScenario, TArtifact>,
 ): Promise<
   | ProposeAgentProfileImprovementResult
   | ProposeAgentProfileImprovementIncompleteResult
   | ProposeAgentProfileImprovementHeldResult
+  | RecordedAgentProfileImprovementResult
 > {
+  const recordOnly = options.recordOnlyAdmission !== undefined
+  if (
+    recordOnly &&
+    (options.allowIncomplete !== true ||
+      options.budgetUsd !== 0 ||
+      (options.benchmark.policy.budgetUsd !== undefined && options.benchmark.policy.budgetUsd !== 0) ||
+      options.benchmark.tasks.some((task) => task.limits.maxCostUsd !== 0))
+  ) {
+    throw new Error('record-only profile assessment requires a zero budget and zero task cost caps')
+  }
   const resolveModelBinding = profileImprovementModelBinding(options.modelBinding)
   const source = agentImprovementSourceSchema.parse(options.source)
   const surface = options.improvement.surface ?? 'prompt'
@@ -569,31 +586,49 @@ export async function proposeAgentProfileImprovement<TScenario extends Scenario,
       analysis,
       improvement,
       costLedger,
+      recordOnly,
     )
     if (held) return held
     if (improvement.decision !== 'ship') {
       throw new Error('agent profile improvement search did not produce a promotable candidate')
     }
-    const { experiment, preparation, run } = await measureProfileImprovementCandidate(options, {
-      source,
-      baseline: { profile, stateDigest: baselineStateDigest },
-      candidate: improvement.candidate.profile,
-      lineage: improvement.lineage,
-      benchmark,
-      policy,
-      resolveModelBinding,
-      assertCandidate: (candidateProfile) => {
-        assertProfileTrainingIsHeldOut(candidateProfile, heldOutDigests)
-        assertProfileReleaseWorkIsFresh(benchmark, improvement)
+    const { experiment, preparation, recording, run } = await measureProfileImprovementCandidate(
+      options,
+      {
+        source,
+        baseline: { profile, stateDigest: baselineStateDigest },
+        candidate: improvement.candidate.profile,
+        lineage: improvement.lineage,
+        benchmark,
+        policy,
+        resolveModelBinding,
+        assertCandidate: (candidateProfile) => {
+          assertProfileTrainingIsHeldOut(candidateProfile, heldOutDigests)
+          assertProfileReleaseWorkIsFresh(benchmark, improvement)
+        },
+        costLedger,
+        preparationStartedAt,
       },
-      costLedger,
-      preparationStartedAt,
-    })
+    )
+    if (recording) {
+      return {
+        status: 'recorded',
+        decision: 'hold',
+        analysis,
+        improvement,
+        experiment,
+        ...recording,
+        measurements: run.measurements,
+        measurement: { wallDurationMs: run.measurement.wallDurationMs, cost: null },
+        gaps: 'status' in run ? run.gaps : [],
+      }
+    }
     if ('status' in run) {
       if (options.allowIncomplete !== true)
         throw new Error('profile improvement measurement accounting is incomplete')
       return { ...run, analysis, improvement, experiment }
     }
+    if (!preparation) throw new Error('profile improvement preparation accounting is missing')
     const optimizationReceipt =
       improvement.mode === 'method' ? createOptimizationActivationReceipt(improvement) : undefined
     const evaluation = verifyAgentProfileImprovementExperimentComparison(
