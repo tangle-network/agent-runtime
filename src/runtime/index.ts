@@ -573,13 +573,13 @@ export type {
   DriverFailureClass,
   DriverRepromptRefusal,
 } from './supervise/driver-attempt-evidence'
-// One create or resume call's answer: status, code, request id and Retry-After, as journaled.
-export type { BoundaryAttempt } from './supervise/error-message'
 export type {
   DriverContractState,
   DriverReentry,
   DriverRetryPolicy,
 } from './supervise/driver-retry'
+// One create or resume call's answer: status, code, request id and Retry-After, as journaled.
+export type { BoundaryAttempt } from './supervise/error-message'
 // The child→parent message bus: the one typed pipe carrying settled outputs, questions, and
 // analyst findings up to the driver (pass-through + queued lanes, transport-agnostic).
 export * from './supervise/event-bus'
