@@ -243,7 +243,8 @@ export type GraphProfileTextSlot =
   | { readonly kind: 'instruction'; readonly index: number }
   | { readonly kind: 'skill'; readonly name: string }
 
-type GraphProfileTextProjection = Readonly<Record<string, GraphProfileTextSlot>>
+/** Named authored text slots that a graph profile candidate may change. */
+export type GraphProfileTextProjection = Readonly<Record<string, GraphProfileTextSlot>>
 type GraphPath = Array<string | number>
 
 function profileTextPath(
