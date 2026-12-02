@@ -42,9 +42,10 @@ it.each(['booting', 'refused'] as const)(
     const runDir = join(directory, 'run')
 
     let hits = 0
-    // Whether the host's answers name a wait. The SDK retries a 503 itself and surfaces only its
-    // last answer, so this is set per lookup, not per request.
+    // Whether the host's answers name a wait, set per lookup.
     let namesWait = true
+    // HTTP requests each lookup sent: Runtime asks the SDK for one, so its own 503 retry is off.
+    const requestsPerLookup: number[] = []
     const server = createServer(async (request, response) => {
       for await (const _chunk of request) {
         // Drain the request before answering its refusal.
@@ -95,7 +96,18 @@ it.each(['booting', 'refused'] as const)(
           lookupTimes.push(Date.now())
           // booting: the host answers once, then the box is up. refused: it answers every time.
           namesWait = lookups === 1
-          if (mode === 'refused' || lookups === 1) await host.get(id)
+          if (mode === 'refused' || lookups === 1) {
+            const before = hits
+            try {
+              // The Tangle provider forwards `retry` to the Sandbox client the same way.
+              await host.get(
+                id,
+                options?.retry ? { retry: { attempts: options.retry.attempts } } : undefined,
+              )
+            } finally {
+              requestsPerLookup.push(hits - before)
+            }
+          }
         }
         const environment = await native.get!(id, options)
         if (environment === null || phase !== 'first') return environment
@@ -165,6 +177,13 @@ it.each(['booting', 'refused'] as const)(
     })
     expect(reopened.result.kind, JSON.stringify(reopened.result)).toBe('winner')
     expect(lookups).toBeGreaterThanOrEqual(2)
+    // The resume confirmation's lookups (one when the host boots, two before it retires the box)
+    // were one request each, so every answer and its Retry-After reached Runtime. Later lookups of
+    // a retired box belong to settlement's destroy, which keeps the SDK's own retry.
+    const resumeLookups = requestsPerLookup.slice(0, mode === 'booting' ? 1 : 2)
+    expect(resumeLookups, JSON.stringify(requestsPerLookup)).toEqual(
+      mode === 'booting' ? [1] : [1, 1],
+    )
     // The second lookup waited out the named interval.
     expect(lookupTimes[1]! - lookupTimes[0]!).toBeGreaterThanOrEqual(1_000)
 
@@ -185,10 +204,10 @@ it.each(['booting', 'refused'] as const)(
     const detail = retired[0]?.detail ?? ''
     expect(detail).toContain('host booting; memory committed')
     expect(detail).toMatch(
-      /attempt 1 refused after \d+ ms \(HTTP 503, [^)]*request req-resume-\d+, retry-after 1000 ms\)/u,
+      /attempt 1 refused after \d+ ms \(HTTP 503, [^)]*request req-resume-1, retry-after 1000 ms\)/u,
     )
     expect(detail).toMatch(
-      /attempt 2 refused after \d+ ms \(HTTP 503, [^)]*request req-resume-\d+\)/u,
+      /attempt 2 refused after \d+ ms \(HTTP 503, [^)]*request req-resume-2\)/u,
     )
   },
   240_000,
