@@ -762,19 +762,29 @@ it('judges a check that names a maps join by its settled output', async () => {
   const directive = { surface: 'delegates/worker-brief', version: 1 }
   const processScript =
     "process.stdout.write(process.argv[1]==='source'?JSON.stringify({items:['a','b']}):'delivered:'+process.argv[1]);"
-  const run = async (joinExpected: string, runId: string) => {
+  const run = async (joinExpected: string, runId: string, nested: boolean) => {
+    const nodes = nested ? ['source', 'merge', 'review'] : ['source', 'item', 'merge', 'review']
     const loaded = await loadGraphFile(join(directory, `${runId}.graph.json`), {
       source: JSON.stringify({
         graph: 'maps-join-check',
         describe: 'Map items, join them, review the join.',
-        nodes: ['source', 'item', 'merge', 'review'].map((id) => ({ id, profile })),
+        nodes: nodes.map((id) => ({ id, profile })),
         entry: [{ node: 'source', task: { event: '${trigger.event}' } }],
         edges: [
           {
             kind: 'maps',
             from: 'source',
             pointer: '/items',
-            to: 'item',
+            ...(nested
+              ? {
+                  graph: {
+                    nodes: [{ id: 'item', profile }],
+                    entry: [{ node: 'item', task: { item: true } }],
+                    edges: [{ kind: 'routes', from: 'item', to: { finish: 'item' }, directive }],
+                  },
+                  itemBudget: { maxIterations: 4, maxTokens: 1000 },
+                }
+              : { to: 'item' }),
             join: 'merge',
             directive,
             maxItems: 2,
@@ -783,7 +793,7 @@ it('judges a check that names a maps join by its settled output', async () => {
           },
           { kind: 'routes', from: 'merge', to: 'review', directive },
         ],
-        budget: { maxIterations: 12, maxTokens: 10000 },
+        budget: { maxIterations: nested ? 16 : 12, maxTokens: 10000 },
         check: {
           describe: 'the join and the review both delivered',
           all: [
@@ -793,6 +803,7 @@ it('judges a check that names a maps join by its settled output', async () => {
         },
       }),
     })
+    if (nested) expect(loaded.graph.edges[0]).toHaveProperty('graph.nodes.0.profile', profile)
     return runGraph(graphFromStored(loaded.graph, { trigger: { event: 'opened' } }), {
       makeLeafAgent: processStages(directory, processScript),
       runDir: join(directory, runId),
@@ -802,12 +813,14 @@ it('judges a check that names a maps join by its settled output', async () => {
     })
   }
   try {
-    const passed = await run('delivered:merge', 'maps-join-pass')
-    expect(passed.result.kind, JSON.stringify(passed.result)).toBe('winner')
-    if (passed.result.kind === 'winner')
-      expect(passed.result.out).toEqual({ review: { content: 'delivered:review' } })
-    const failed = await run('delivered:something-else', 'maps-join-fail')
-    expect(failed.result.kind).toBe('no-winner')
+    for (const nested of [false, true]) {
+      const passed = await run('delivered:merge', `maps-join-pass-${nested}`, nested)
+      expect(passed.result.kind, JSON.stringify(passed.result)).toBe('winner')
+      if (passed.result.kind === 'winner')
+        expect(passed.result.out).toEqual({ review: { content: 'delivered:review' } })
+      const failed = await run('delivered:something-else', `maps-join-fail-${nested}`, nested)
+      expect(failed.result.kind).toBe('no-winner')
+    }
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
