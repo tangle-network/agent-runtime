@@ -21374,6 +21374,13 @@ With `error`: the deepest cause's stack, redacted and bounded, so a failure the 
 
 The upstream request's trace ID, when the provider supplied one for this attempt.
 
+##### createAttempts?
+
+> `readonly` `optional` **createAttempts?**: readonly [`BoundaryAttempt`](#boundaryattempt)[]
+
+With a create that never reached an environment: each create's typed outcome (status, code,
+ request id, Retry-After, redacted message), so the journal says why every create failed.
+
 ##### failure?
 
 > `readonly` `optional` **failure?**: `object`
@@ -21768,6 +21775,48 @@ Ceiling on the doubling. Default 300000ms, so a long outage costs at most twelve
 ###### Inherited from
 
 [`UnavailablePausePolicy`](#unavailablepausepolicy).[`maxUnavailablePauseMs`](#maxunavailablepausems-1)
+
+***
+
+### BoundaryAttempt
+
+What one call across an external boundary (a Sandbox create or resume) answered. `refused`
+ carries the response the call got; `timed-out` carries the last response the client saw before
+ the bound, when it surfaced one. `error` is the redacted message chain.
+
+#### Properties
+
+##### attempt
+
+> `readonly` **attempt**: `number`
+
+##### outcome
+
+> `readonly` **outcome**: `"refused"` \| `"timed-out"`
+
+##### elapsedMs
+
+> `readonly` **elapsedMs**: `number`
+
+##### status?
+
+> `readonly` `optional` **status?**: `number`
+
+##### code?
+
+> `readonly` `optional` **code?**: `string`
+
+##### requestId?
+
+> `readonly` `optional` **requestId?**: `string`
+
+##### retryAfterMs?
+
+> `readonly` `optional` **retryAfterMs?**: `number`
+
+##### error?
+
+> `readonly` `optional` **error?**: `string`
 
 ***
 
