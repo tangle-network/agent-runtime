@@ -161,7 +161,9 @@ export async function reconcileScopeRetainedOwnerEnvironment(
     const startedAt = Date.now()
     try {
       environment = await runAbortable(
-        () => provider.get!(environmentId),
+        // One request per attempt: the SDK's own 503 retry would surface only its last answer and
+        // hide the Retry-After this loop paces by.
+        () => provider.get!(environmentId, { retry: { attempts: 1 } }),
         AbortSignal.any([scope.signal, AbortSignal.timeout(ENVIRONMENT_LOOKUP_TIMEOUT_MS)]),
         'retained owner environment check timed out',
       )
