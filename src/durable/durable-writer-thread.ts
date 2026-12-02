@@ -24,6 +24,8 @@ import {
   type DurableOperation,
   type DurableWriterReply,
   type DurableWriterRequest,
+  FINISHED,
+  WAKE,
 } from './durable-writer'
 import { appendCommittedLine } from './jsonl-append'
 import { prepareJsonlTailFenced } from './jsonl-file'
@@ -97,9 +99,11 @@ parentPort!.on('message', (request: DurableWriterRequest) => {
       },
     }
   }
+  // Progress a waiting caller measures its stall window by, whether this one succeeded or not.
+  Atomics.add(signal, FINISHED, 1)
   if (request.sync) {
     syncReplies.postMessage(reply)
-    Atomics.store(signal, 0, 1)
-    Atomics.notify(signal, 0)
+    Atomics.store(signal, WAKE, 1)
+    Atomics.notify(signal, WAKE)
   } else parentPort!.postMessage(reply)
 })
