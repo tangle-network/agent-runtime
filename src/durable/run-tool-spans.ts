@@ -33,7 +33,9 @@ export async function durableRunToolSpans(runDir: string): Promise<readonly Tool
       ...(rootId === undefined
         ? {}
         : { root: { id: rootId, read: () => readRootStream(run.runDir) } }),
-      workers: nodes.flatMap(({ id, trace }) => (trace?.status === 'available' ? [{ id, trace }] : [])),
+      workers: nodes.flatMap(({ id, trace }) =>
+        trace?.status === 'available' ? [{ id, trace }] : [],
+      ),
       blobs: new FileResultBlobStore(join(run.runDir, 'blobs')),
     }),
     Promise.all(

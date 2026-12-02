@@ -194,7 +194,9 @@ describe('runEvidence', () => {
     expect(outcomes).toEqual(['draft:done', 'edit:done', 'publish:done'])
     const spans = await durableRunToolSpans(dir)
     for (const node of evidence.nodes) {
-      const workerTools = spans.filter((span) => span.runId === node.id && span.toolName.startsWith('Bash'))
+      const workerTools = spans.filter(
+        (span) => span.runId === node.id && span.toolName.startsWith('Bash'),
+      )
       expect(workerTools.map((span) => span.result)).toEqual([
         'step 1 output',
         'step 2 output',
