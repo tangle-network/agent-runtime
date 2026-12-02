@@ -161,6 +161,7 @@ export {
   executeAgentCandidateExperimentCell,
   proposeAgentImprovement,
   proposeAgentProfileImprovement,
+  recordAgentProfileAssessment,
   runAgentCandidateExperiment,
   verifyCandidateExecutionEvidence,
 } from './improvement-cycle'

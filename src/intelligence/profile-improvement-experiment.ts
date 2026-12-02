@@ -128,7 +128,6 @@ export interface ProposeAgentProfileImprovementOptions<TScenario extends Scenari
   executor: AgentProfileImprovementExecutor<TScenario, TArtifact>
   modelBinding?: AgentProfileImprovementModelBindingSource
   allowIncomplete?: false
-  recordOnlyAdmission?: never
   /** One customer-approved maximum for analysis, optimization, and measurement. */
   budgetUsd: number
   /** The host may reopen this campaign's authoritative ledger after interruption. */
@@ -178,7 +177,7 @@ export interface ProfileAssessmentAdmission {
 }
 
 export interface RecordOnlyAgentProfileImprovementOptions<TScenario extends Scenario, TArtifact>
-  extends Omit<RecordAgentProfileImprovementOptions<TScenario, TArtifact>, 'recordOnlyAdmission'> {
+  extends RecordAgentProfileImprovementOptions<TScenario, TArtifact> {
   /** The host verifies the actual execution and grading routes and retains its admission evidence. */
   recordOnlyAdmission(
     experiment: AgentProfileImprovementExperiment,
@@ -328,8 +327,7 @@ export function profileImprovementModelBinding(
 function profileImprovementMeasure<TScenario extends Scenario, TArtifact>(
   options:
     | ProposeAgentProfileImprovementOptions<TScenario, TArtifact>
-    | RecordAgentProfileImprovementOptions<TScenario, TArtifact>
-    | RecordOnlyAgentProfileImprovementOptions<TScenario, TArtifact>,
+    | RecordAgentProfileImprovementOptions<TScenario, TArtifact>,
   sourceIdentity: string,
   experiment: AgentProfileImprovementExperiment,
   profiles: ReadonlyMap<Sha256Digest, AgentProfile>,
@@ -362,8 +360,7 @@ function profileImprovementMeasure<TScenario extends Scenario, TArtifact>(
 export async function measureProfileImprovementCandidate<TScenario extends Scenario, TArtifact>(
   options:
     | ProposeAgentProfileImprovementOptions<TScenario, TArtifact>
-    | RecordAgentProfileImprovementOptions<TScenario, TArtifact>
-    | RecordOnlyAgentProfileImprovementOptions<TScenario, TArtifact>,
+    | RecordAgentProfileImprovementOptions<TScenario, TArtifact>,
   input: {
     readonly source: AgentImprovementSource
     readonly baseline: { readonly profile: AgentProfile; readonly stateDigest: Sha256Digest }
@@ -375,6 +372,10 @@ export async function measureProfileImprovementCandidate<TScenario extends Scena
     readonly assertCandidate: (profile: AgentProfile) => void
     readonly costLedger: CostLedgerHandle
     readonly preparationStartedAt: number
+    readonly admission?: RecordOnlyAgentProfileImprovementOptions<
+      TScenario,
+      TArtifact
+    >['recordOnlyAdmission']
   },
 ) {
   const { source, baseline, benchmark, costLedger } = input
@@ -420,13 +421,13 @@ export async function measureProfileImprovementCandidate<TScenario extends Scena
     benchmark,
     policy: input.policy,
   })
-  const recordOnly = options.recordOnlyAdmission
-  const preparation = recordOnly
+  const { admission } = input
+  const preparation = admission
     ? undefined
     : profilePreparationAccounting(costLedger, input.preparationStartedAt)
-  const recording = recordOnly
+  const recording = admission
     ? {
-        admission: await admitProfileAssessment(recordOnly, experiment, costLedger),
+        admission: await admitProfileAssessment(admission, experiment, costLedger),
         preparation: {
           wallDurationMs: Math.max(0, performance.now() - input.preparationStartedAt),
           accounting: costLedger.summary(),

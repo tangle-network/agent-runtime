@@ -500,9 +500,6 @@ function assertProfileReleaseWorkIsFresh(
 
 /** Search one profile, then independently measure its exact states before proposing. */
 export function proposeAgentProfileImprovement<TScenario extends Scenario, TArtifact>(
-  options: RecordOnlyAgentProfileImprovementOptions<TScenario, TArtifact>,
-): Promise<RecordedAgentProfileImprovementResult | ProposeAgentProfileImprovementHeldResult>
-export function proposeAgentProfileImprovement<TScenario extends Scenario, TArtifact>(
   options: RecordAgentProfileImprovementOptions<TScenario, TArtifact>,
 ): Promise<
   | ProposeAgentProfileImprovementResult
@@ -512,18 +509,45 @@ export function proposeAgentProfileImprovement<TScenario extends Scenario, TArti
 export function proposeAgentProfileImprovement<TScenario extends Scenario, TArtifact>(
   options: ProposeAgentProfileImprovementOptions<TScenario, TArtifact>,
 ): Promise<ProposeAgentProfileImprovementResult>
-export async function proposeAgentProfileImprovement<TScenario extends Scenario, TArtifact>(
+export function proposeAgentProfileImprovement<TScenario extends Scenario, TArtifact>(
   options:
     | ProposeAgentProfileImprovementOptions<TScenario, TArtifact>
-    | RecordAgentProfileImprovementOptions<TScenario, TArtifact>
-    | RecordOnlyAgentProfileImprovementOptions<TScenario, TArtifact>,
-): Promise<
+    | RecordAgentProfileImprovementOptions<TScenario, TArtifact>,
+): Promise<ProfileProposalResult> {
+  return runProfileImprovementCycle(options)
+}
+
+/** Record paired profile evidence using a verified zero-charge route. */
+export async function recordAgentProfileAssessment<TScenario extends Scenario, TArtifact>(
+  options: RecordOnlyAgentProfileImprovementOptions<TScenario, TArtifact>,
+): Promise<RecordedAgentProfileImprovementResult | ProposeAgentProfileImprovementHeldResult> {
+  if (typeof options.recordOnlyAdmission !== 'function') {
+    throw new Error('record-only profile assessment requires host funding admission')
+  }
+  return runProfileImprovementCycle(options, options.recordOnlyAdmission)
+}
+
+type ProfileProposalResult =
   | ProposeAgentProfileImprovementResult
   | ProposeAgentProfileImprovementIncompleteResult
   | ProposeAgentProfileImprovementHeldResult
-  | RecordedAgentProfileImprovementResult
-> {
-  const recordOnly = options.recordOnlyAdmission !== undefined
+
+function runProfileImprovementCycle<TScenario extends Scenario, TArtifact>(
+  options: RecordOnlyAgentProfileImprovementOptions<TScenario, TArtifact>,
+  admission: RecordOnlyAgentProfileImprovementOptions<TScenario, TArtifact>['recordOnlyAdmission'],
+): Promise<RecordedAgentProfileImprovementResult | ProposeAgentProfileImprovementHeldResult>
+function runProfileImprovementCycle<TScenario extends Scenario, TArtifact>(
+  options:
+    | ProposeAgentProfileImprovementOptions<TScenario, TArtifact>
+    | RecordAgentProfileImprovementOptions<TScenario, TArtifact>,
+): Promise<ProfileProposalResult>
+async function runProfileImprovementCycle<TScenario extends Scenario, TArtifact>(
+  options:
+    | ProposeAgentProfileImprovementOptions<TScenario, TArtifact>
+    | RecordAgentProfileImprovementOptions<TScenario, TArtifact>,
+  admission?: RecordOnlyAgentProfileImprovementOptions<TScenario, TArtifact>['recordOnlyAdmission'],
+): Promise<ProfileProposalResult | RecordedAgentProfileImprovementResult> {
+  const recordOnly = admission !== undefined
   if (
     recordOnly &&
     (options.allowIncomplete !== true ||
@@ -628,6 +652,7 @@ export async function proposeAgentProfileImprovement<TScenario extends Scenario,
         },
         costLedger,
         preparationStartedAt,
+        ...(admission ? { admission } : {}),
       },
     )
     if (recording) {
@@ -674,7 +699,7 @@ export async function proposeAgentProfileImprovement<TScenario extends Scenario,
     return rethrowAfterCleanup(
       cause,
       () => improvement.dispose(),
-      'proposeAgentProfileImprovement failed',
+      recordOnly ? 'recordAgentProfileAssessment failed' : 'proposeAgentProfileImprovement failed',
     )
   }
 }
