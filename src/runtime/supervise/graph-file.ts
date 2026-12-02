@@ -453,9 +453,15 @@ export async function loadGraphFile(
         : [{ ...slot, path: ['deliverable', 'describe'] }]
     if (top === 'entry' && slot.path.length === 2)
       return [{ ...slot, path: ['entry', index!, 'node'] }]
-    return ['edges', 'budget', 'perWorker', 'gates', 'entry', 'deliverable', 'continuation'].includes(
-      String(top),
-    )
+    return [
+      'edges',
+      'budget',
+      'perWorker',
+      'gates',
+      'entry',
+      'deliverable',
+      'continuation',
+    ].includes(String(top))
       ? [slot]
       : []
   })

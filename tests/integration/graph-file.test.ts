@@ -406,7 +406,7 @@ it('preserves authored worker reservations through graph storage and real proces
     const source = await readFile(file, 'utf8')
     const perWorker = { maxIterations: 2, maxTokens: 8000 }
     const loaded = await loadGraphFile(file, {
-      source: source + `\nperWorker: ${JSON.stringify(perWorker)}\n`,
+      source: `${source}\nperWorker: ${JSON.stringify(perWorker)}\n`,
     })
     const original = await loadGraphFile(file)
     expect(loaded.graph.digest).not.toBe(original.graph.digest)
@@ -429,7 +429,7 @@ it('preserves authored worker reservations through graph storage and real proces
     )
     expect(childReservations).toEqual([8000, 8000])
     await expect(
-      loadGraphFile(file, { source: source + '\nperWorker: { maxTokens: 10001 }\n' }),
+      loadGraphFile(file, { source: `${source}\nperWorker: { maxTokens: 10001 }\n` }),
     ).rejects.toThrow('exceeds budget.maxTokens')
   } finally {
     await rm(directory, { recursive: true, force: true })
