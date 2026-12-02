@@ -2,8 +2,14 @@ import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/e
 import { ValidationError } from '../../errors'
 import { ENVIRONMENT_LOOKUP_TIMEOUT_MS } from '../retained-interactive-lifecycle'
 import type { RetainedRunEnvironmentAdmission } from '../retained-run-types'
+import { sleep } from '../util'
 import { runAbortable } from './abortable'
-import { errMessage } from './error-message'
+import {
+  type BoundaryAttempt,
+  boundaryAttempt,
+  boundaryAttemptLine,
+  errMessage,
+} from './error-message'
 import { byTakenAt, deleteSentCheckpointIds } from './retained-owner-checkpoint-capture'
 import type { CheckpointEvent } from './retained-owner-checkpoint-requests'
 import { unusableEnvironmentIds } from './retained-owner-evidence'
@@ -82,6 +88,26 @@ export function continuedEnvironment(
   return { admission, inFlight: !attempt.some((event) => event.kind === 'execution-result') }
 }
 
+/** Total wait a released box's confirmation may spend on refusals that named a retry. A host that
+ *  is booting answers 503 with Retry-After (eu1 production-host-agent-08, 2026-12-02 18:30Z:
+ *  "booting; memory committed", Retry-After 30); abandoning on the first answer lost a box only
+ *  that host could resume. */
+export const RESUME_RETRY_BUDGET_MS = 180_000
+/** A Retry-After above this is clamped, so one header cannot spend the whole budget unseen. */
+const RESUME_RETRY_MAX_WAIT_MS = 60_000
+
+/** The wait before asking again, or undefined when this refusal ends the confirmation: only a 503
+ *  that named a wait is retried, and only while the next attempt still starts inside the budget. */
+export function resumeRetryWaitMs(
+  answered: BoundaryAttempt,
+  spentMs: number,
+  budgetMs = RESUME_RETRY_BUDGET_MS,
+): number | undefined {
+  if (answered.status !== 503 || answered.retryAfterMs === undefined) return undefined
+  const waitMs = Math.min(Math.max(answered.retryAfterMs, 1_000), RESUME_RETRY_MAX_WAIT_MS)
+  return spentMs + waitMs > budgetMs ? undefined : waitMs
+}
+
 /** What the owner's next invocation continues, read before it starts. */
 type RetainedOwnerEnvironmentState =
   | { readonly state: 'none' }
@@ -129,32 +155,46 @@ export async function reconcileScopeRetainedOwnerEnvironment(
   let environment: Awaited<ReturnType<NonNullable<AgentEnvironmentProvider['get']>>>
   let terminalStatus: 'failed' | 'expired' | undefined
   let status: string | undefined
-  try {
-    environment = await runAbortable(
-      () => provider.get!(environmentId),
-      AbortSignal.any([scope.signal, AbortSignal.timeout(ENVIRONMENT_LOOKUP_TIMEOUT_MS)]),
-      'retained owner environment check timed out',
-    )
-    if (environment !== null) {
-      const found = environment
-      if (found.id !== environmentId || found.provider !== provider.name)
-        return { state: 'unknown', environmentId }
-      status = await runAbortable(
-        () => found.status(),
+  const attempts: BoundaryAttempt[] = []
+  const firstAt = Date.now()
+  for (let attempt = 1; ; attempt += 1) {
+    const startedAt = Date.now()
+    try {
+      environment = await runAbortable(
+        () => provider.get!(environmentId),
         AbortSignal.any([scope.signal, AbortSignal.timeout(ENVIRONMENT_LOOKUP_TIMEOUT_MS)]),
-        'retained owner environment status timed out',
+        'retained owner environment check timed out',
       )
-      if (status === 'failed' || status === 'expired') terminalStatus = status
+      if (environment !== null) {
+        const found = environment
+        if (found.id !== environmentId || found.provider !== provider.name)
+          return { state: 'unknown', environmentId }
+        status = await runAbortable(
+          () => found.status(),
+          AbortSignal.any([scope.signal, AbortSignal.timeout(ENVIRONMENT_LOOKUP_TIMEOUT_MS)]),
+          'retained owner environment status timed out',
+        )
+        if (status === 'failed' || status === 'expired') terminalStatus = status
+      }
+      break
+    } catch (error) {
+      scope.signal.throwIfAborted()
+      // A provider that cannot answer for a box whose release began has not confirmed it running.
+      if (!released) return { state: 'unknown', environmentId }
+      const answered = boundaryAttempt(attempt, 'refused', Date.now() - startedAt, error)
+      attempts.push(answered)
+      const waitMs = resumeRetryWaitMs(answered, Date.now() - firstAt)
+      if (waitMs === undefined) {
+        const tried =
+          attempts.length > 1 ? ` (${attempts.map(boundaryAttemptLine).join('; ')})` : ''
+        return retireOwnerEnvironment(
+          scope,
+          environmentId,
+          `the provider could not confirm it running: ${errMessage(error).slice(0, 300)}${tried}`,
+        )
+      }
+      await sleep(waitMs, scope.signal)
     }
-  } catch (error) {
-    scope.signal.throwIfAborted()
-    // A provider that cannot answer for a box whose release began has not confirmed it running.
-    if (!released) return { state: 'unknown', environmentId }
-    return retireOwnerEnvironment(
-      scope,
-      environmentId,
-      `the provider could not confirm it running: ${errMessage(error).slice(0, 300)}`,
-    )
   }
   if (environment !== null && terminalStatus === undefined) {
     if (status !== 'running' && (released || need === 'running'))
