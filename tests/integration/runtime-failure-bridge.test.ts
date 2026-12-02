@@ -1194,7 +1194,9 @@ describe.skipIf(!bridgeEntry)(
               ? { kind: 'known', model: models[0] }
               : {
                   kind: 'mixed',
-                  models: models.map((model) => canonicalObservedModelParts(model)!.canonical).sort(),
+                  models: models
+                    .map((model) => canonicalObservedModelParts(model)!.canonical)
+                    .sort(),
                 },
           )
           expect(aggregateProviderModelRosterEvidence(forest, models)).toEqual({
