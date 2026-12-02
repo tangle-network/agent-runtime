@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import {
   AgentFileOutputPolicySchema,
-  agentOutputSchema,
   type AgentProfile,
+  agentOutputSchema,
   canonicalAgentProfileDigest,
 } from '@tangle-network/agent-interface'
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
@@ -51,9 +51,12 @@ export function createProviderExecutor(
   options = { ...options, ...providerOutputOptions(profile, options) }
   if (profile.outputSchema !== undefined) {
     if (
-      options.outputFile !== undefined || options.defaults?.providerOptions?.outputSchema !== undefined
+      options.outputFile !== undefined ||
+      options.defaults?.providerOptions?.outputSchema !== undefined
     ) {
-      throw new ValidationError('profile outputSchema conflicts with another provider output policy')
+      throw new ValidationError(
+        'profile outputSchema conflicts with another provider output policy',
+      )
     }
     options = {
       ...options,

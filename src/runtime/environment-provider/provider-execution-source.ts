@@ -274,7 +274,8 @@ export async function providerExecutionSource(
   const capabilities = args.retention || needsMcp ? await args.provider.capabilities() : undefined
   if (
     args.profile.outputSchema !== undefined &&
-    (capabilities?.retainedControl === undefined || capabilities.structuredOutput?.jsonSchema !== true)
+    (capabilities?.retainedControl === undefined ||
+      capabilities.structuredOutput?.jsonSchema !== true)
   ) {
     throw new Error('outputSchema requires exact retained native JSON-schema support')
   }
