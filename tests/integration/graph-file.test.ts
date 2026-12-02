@@ -751,7 +751,7 @@ it('judges a check that names a non-terminal node by its settled output, and kee
   }
 }, 60_000)
 
-it('judges a check that names a maps join by its settled output', async () => {
+it.each([false, true])('judges a maps join by its settled output (nested graph: %s)', async (nested) => {
   // Review of #2222: the join's workers are bound by the overlay ledger, not by route events, so
   // a check naming the join read nothing and failed whatever the join delivered.
   const directory = await mkdtemp(join(tmpdir(), 'graph-file-maps-join-check-'))
@@ -767,14 +767,25 @@ it('judges a check that names a maps join by its settled output', async () => {
       source: JSON.stringify({
         graph: 'maps-join-check',
         describe: 'Map items, join them, review the join.',
-        nodes: ['source', 'item', 'merge', 'review'].map((id) => ({ id, profile })),
+        nodes: (nested ? ['source', 'merge', 'review'] : ['source', 'item', 'merge', 'review']).map(
+          (id) => ({ id, profile }),
+        ),
         entry: [{ node: 'source', task: { event: '${trigger.event}' } }],
         edges: [
           {
             kind: 'maps',
             from: 'source',
             pointer: '/items',
-            to: 'item',
+            ...(nested
+              ? {
+                  graph: {
+                    nodes: [{ id: 'item', profile }],
+                    entry: [{ node: 'item', task: { item: true } }],
+                    edges: [{ kind: 'routes', from: 'item', to: { finish: 'item' }, directive }],
+                  },
+                  itemBudget: { maxIterations: 4, maxTokens: 1000 },
+                }
+              : { to: 'item' }),
             join: 'merge',
             directive,
             maxItems: 2,
@@ -783,7 +794,7 @@ it('judges a check that names a maps join by its settled output', async () => {
           },
           { kind: 'routes', from: 'merge', to: 'review', directive },
         ],
-        budget: { maxIterations: 12, maxTokens: 10000 },
+        budget: { maxIterations: nested ? 16 : 12, maxTokens: 10000 },
         check: {
           describe: 'the join and the review both delivered',
           all: [
@@ -793,6 +804,7 @@ it('judges a check that names a maps join by its settled output', async () => {
         },
       }),
     })
+    if (nested) expect(loaded.graph.edges[0]).toHaveProperty('graph.nodes.0.profile', profile)
     return runGraph(graphFromStored(loaded.graph, { trigger: { event: 'opened' } }), {
       makeLeafAgent: processStages(directory, processScript),
       runDir: join(directory, runId),
