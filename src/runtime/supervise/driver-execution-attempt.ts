@@ -387,7 +387,9 @@ export class DriverExecutionAttempt {
   private assertProviderProfile(declaration: ExecutorMaterialization): void {
     const { providerProfile } = this.identity
     const environment = declaration.materializer === providerEnvironmentMaterializer
-    const expected = environment ? providerEnvironmentCreateProfile(providerProfile) : providerProfile
+    const expected = environment
+      ? providerEnvironmentCreateProfile(providerProfile)
+      : providerProfile
     if (
       canonicalAgentProfileDigest(declaration.effectiveProfile) !==
       canonicalAgentProfileDigest(expected)
@@ -400,7 +402,8 @@ export class DriverExecutionAttempt {
     const { authoredProfile, plan } = declaration
     if (
       authoredProfile === undefined ||
-      canonicalAgentProfileDigest(authoredProfile) !== canonicalAgentProfileDigest(providerProfile) ||
+      canonicalAgentProfileDigest(authoredProfile) !==
+        canonicalAgentProfileDigest(providerProfile) ||
       typeof plan !== 'object' ||
       plan === null ||
       !('kind' in plan) ||

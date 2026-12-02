@@ -28,7 +28,10 @@ import {
   unknownExecutionBindingReceipt,
   unknownMaterializationReceipt,
 } from './materialization'
-import { providerEnvironmentCreateProfile, providerVisibleProfile } from './provider-visible-profile'
+import {
+  providerEnvironmentCreateProfile,
+  providerVisibleProfile,
+} from './provider-visible-profile'
 import type { ScopeArgs } from './scope-contract'
 import { authoredSeatStages, seatExecutionProfile } from './seat-chain'
 import { detachedSnapshot } from './snapshot'

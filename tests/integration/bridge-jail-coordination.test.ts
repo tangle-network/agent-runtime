@@ -143,7 +143,10 @@ describe.skipIf(!bridgeEntry || !bwrap)('Runtime coordination through a jailed r
             },
           },
         })
-        expect(result, JSON.stringify(result)).toMatchObject({ kind: 'winner', out: { answer: 42 } })
+        expect(result, JSON.stringify(result)).toMatchObject({
+          kind: 'winner',
+          out: { answer: 42 },
+        })
         const call = JSON.parse(await readFile(join(workspace, 'coordination-call.json'), 'utf8'))
         // The native saw only the jail relay and no credential; Bridge injected the bearer upstream.
         expect(call).toMatchObject({ status: 200, authorization: false })
