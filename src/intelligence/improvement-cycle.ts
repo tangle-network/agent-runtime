@@ -525,7 +525,8 @@ export async function proposeAgentProfileImprovement<TScenario extends Scenario,
     recordOnly &&
     (options.allowIncomplete !== true ||
       options.budgetUsd !== 0 ||
-      (options.benchmark.policy.budgetUsd !== undefined && options.benchmark.policy.budgetUsd !== 0) ||
+      (options.benchmark.policy.budgetUsd !== undefined &&
+        options.benchmark.policy.budgetUsd !== 0) ||
       options.benchmark.tasks.some((task) => task.limits.maxCostUsd !== 0))
   ) {
     throw new Error('record-only profile assessment requires a zero budget and zero task cost caps')
