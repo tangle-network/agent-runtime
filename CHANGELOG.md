@@ -1,3 +1,11 @@
+## 12.0.2
+
+A durable-writer call now fails only when the writer finishes no operation for its stall window (180 s, or `AGENT_RUNTIME_DURABLE_WRITER_STALL_MS`). A run no longer loses a driver attempt because its writes queued behind a slow but working disk.
+
+Derive an omitted worker profile name from its node ID when reading an inline graph, including maps item graphs. Keep the stored graph and authored profile text intact.
+
+Run provider-backed graph drivers with authored output schemas while retaining the exact authored policy and provider create profile.
+
 ## 12.0.1
 
 Expose the read-only mode as `recordAgentProfileAssessment` and preserve the existing proposal API's signatures and return types.
