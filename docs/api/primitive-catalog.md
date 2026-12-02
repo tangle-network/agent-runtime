@@ -448,7 +448,7 @@ Import from `@tangle-network/agent-runtime/intelligence` — 167 exports.
 
 ### Execution kernel — recursive atom, supervision, executors, round-synchronous loop
 
-Import from `@tangle-network/agent-runtime/kernel` — 1083 exports.
+Import from `@tangle-network/agent-runtime/kernel` — 1084 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
@@ -1062,6 +1062,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1083 exports.
 | `RetainedInteractiveRunHandle` | interface | Exact interactive process controls plus measured environment capabilities. |
 | `RetainedInteractiveStartedAdmission` | interface | Provider-issued interactive process reference durable before start returns. |
 | `RetainedInteractiveStartMaterial` | interface | Material used to create and start one native coding-agent TUI. |
+| `RetainedResumeSettings` | interface | How a released box's confirmation waits when its host refuses a lookup with 503 and Retry-After. |
 | `RetainedRunCancellation` | interface | Durable acknowledgement state for one retained control operation. |
 | `RetainedRunCancelOptions` | interface | Options for an idempotent retained cancellation. |
 | `RetainedRunDispatchedAdmission` | interface | The verified exact reference, durable before the start promise resolves. |

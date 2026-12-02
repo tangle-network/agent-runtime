@@ -4,6 +4,7 @@ import type { HarnessTranscriptEvidence } from '../harness-transcript'
 import type { RetainedRunEnvironmentAdmission } from '../retained-run-types'
 import type { RunCancellationReason } from './abortable'
 import type { BudgetPool, ReservationTicket } from './budget'
+import type { RetainedResumeSettings } from './contracts/supervisor-port'
 import type { DeadlineCheckIn, TeardownAnswer } from './deadline'
 import type { ExecutorProgress } from './progress'
 import type { RetainedChildRecovery, RetainedPendingCause } from './retained-executor'
@@ -93,6 +94,8 @@ export interface ScopeArgs {
    *  SAME stream `runAgentRounds`/`tool-loop` feed, so the recursive tree is ONE observable stream
    *  (the topology viewer reads it). Undefined ⇒ the journal stays the only record. */
   readonly hooks?: RuntimeHooks
+  /** `SupervisorOpts.retainedResume`, inherited by nested scopes. */
+  readonly retainedResume?: RetainedResumeSettings
   /**
    * Trace context to hand down to each spawned worker (`SupervisorOpts.workerTrace`). Called with
    * THIS scope's own `parentId` — the node doing the spawning — and the resolved context is seeded

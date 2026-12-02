@@ -222,6 +222,7 @@ function pendingCancellationRun(profile: SupervisorProfile, task: unknown, opts:
       ...(options.teardownConfirmMs === undefined
         ? {}
         : { teardownConfirmMs: options.teardownConfirmMs }),
+      ...(options.retainedResume === undefined ? {} : { retainedResume: options.retainedResume }),
       ...(context.resume === true || options.resume === true ? { resume: true } : {}),
       retainedAtSettlement: options.retainedAtSettlement ?? 'release',
       ...(options.retainRestorePoint === undefined
@@ -499,6 +500,7 @@ function rootRunOptions(
     ...(options.teardownConfirmMs !== undefined
       ? { teardownConfirmMs: options.teardownConfirmMs }
       : {}),
+    ...(options.retainedResume !== undefined ? { retainedResume: options.retainedResume } : {}),
     ...(options.retainedAtSettlement !== undefined
       ? { retainedAtSettlement: options.retainedAtSettlement }
       : {}),
