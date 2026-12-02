@@ -82,6 +82,7 @@ import {
   type ImproveSearchResult,
   improve,
 } from '../improvement/improve'
+import { methodQualityPasses } from '../improvement/method-execution'
 import { createAgentImprovementProposal } from './activation'
 import { assertReleaseScenariosAreFresh } from './improvement-experiment-lineage'
 import { isAgentProfileMeasuredSurface } from './improvement-surfaces'
@@ -106,6 +107,8 @@ import {
   profileStateDigest,
   profileTaskScenarioIdentity,
   type RecordAgentProfileImprovementOptions,
+  type RecordedAgentProfileImprovementResult,
+  type RecordOnlyAgentProfileImprovementOptions,
   sealProfileImprovementBenchmark,
 } from './profile-improvement-experiment'
 
@@ -352,6 +355,8 @@ function createAgentImprovementMeasuredComparison(
   return verifyCandidateExperimentComparison(measuredComparisonFromCandidateExperiment(options))
 }
 
+const profileAnalysisCostPhase = 'profile-improvement-analysis'
+
 async function analyzeAgentImprovement(
   runId: string,
   options: AgentImprovementAnalysisOptions,
@@ -365,7 +370,7 @@ async function analyzeAgentImprovement(
     // The library proposal entrypoint must not write diagnostics into a caller's JSON stdout.
     // Caller-supplied analysis callbacks remain prohibited by measured admission.
     log: () => {},
-    ...(costLedger ? { costLedger, costPhase: 'profile-improvement-analysis' } : {}),
+    ...(costLedger ? { costLedger, costPhase: profileAnalysisCostPhase } : {}),
     ...(signal ? { signal } : {}),
   })
   if (costLedger) assertAnalysisCostRecorded(analysis, costLedger)
@@ -433,7 +438,7 @@ function assertAnalysisCostRecorded(
   costLedger: CostLedgerHandle,
 ): void {
   const reported = completeAnalysisAccounting(analysis)
-  const summary = costLedger.summary()
+  const summary = costLedger.summary({ phase: profileAnalysisCostPhase })
   if (!summary.accountingComplete || summary.costProvenance.kind === 'uncaptured') {
     throw new Error('agent improvement analysis cost is incomplete in the shared account')
   }
@@ -495,6 +500,9 @@ function assertProfileReleaseWorkIsFresh(
 
 /** Search one profile, then independently measure its exact states before proposing. */
 export function proposeAgentProfileImprovement<TScenario extends Scenario, TArtifact>(
+  options: RecordOnlyAgentProfileImprovementOptions<TScenario, TArtifact>,
+): Promise<RecordedAgentProfileImprovementResult | ProposeAgentProfileImprovementHeldResult>
+export function proposeAgentProfileImprovement<TScenario extends Scenario, TArtifact>(
   options: RecordAgentProfileImprovementOptions<TScenario, TArtifact>,
 ): Promise<
   | ProposeAgentProfileImprovementResult
@@ -507,12 +515,25 @@ export function proposeAgentProfileImprovement<TScenario extends Scenario, TArti
 export async function proposeAgentProfileImprovement<TScenario extends Scenario, TArtifact>(
   options:
     | ProposeAgentProfileImprovementOptions<TScenario, TArtifact>
-    | RecordAgentProfileImprovementOptions<TScenario, TArtifact>,
+    | RecordAgentProfileImprovementOptions<TScenario, TArtifact>
+    | RecordOnlyAgentProfileImprovementOptions<TScenario, TArtifact>,
 ): Promise<
   | ProposeAgentProfileImprovementResult
   | ProposeAgentProfileImprovementIncompleteResult
   | ProposeAgentProfileImprovementHeldResult
+  | RecordedAgentProfileImprovementResult
 > {
+  const recordOnly = options.recordOnlyAdmission !== undefined
+  if (
+    recordOnly &&
+    (options.allowIncomplete !== true ||
+      options.budgetUsd !== 0 ||
+      (options.benchmark.policy.budgetUsd !== undefined &&
+        options.benchmark.policy.budgetUsd !== 0) ||
+      options.benchmark.tasks.some((task) => task.limits.maxCostUsd !== 0))
+  ) {
+    throw new Error('record-only profile assessment requires a zero budget and zero task cost caps')
+  }
   const resolveModelBinding = profileImprovementModelBinding(options.modelBinding)
   const source = agentImprovementSourceSchema.parse(options.source)
   const surface = options.improvement.surface ?? 'prompt'
@@ -526,7 +547,10 @@ export async function proposeAgentProfileImprovement<TScenario extends Scenario,
     options.improvement.findings ?? [],
     'profile improvement input findings',
   )
-  const costLedger = createProfileImprovementCostLedger(options.budgetUsd)
+  const costLedger = options.costLedger ?? createProfileImprovementCostLedger(options.budgetUsd)
+  if (costLedger.costCeilingUsd !== options.budgetUsd) {
+    throw new Error('profile improvement cost ledger ceiling must equal the run budgetUsd')
+  }
   const preparationStartedAt = performance.now()
   const profile = parseExactAgentProfile(options.profile, 'profile improvement source')
   const baselineStateDigest = profileStateDigest(
@@ -563,37 +587,68 @@ export async function proposeAgentProfileImprovement<TScenario extends Scenario,
     findings: proposalFindings,
   })
   try {
+    const methodGate = improvement.mode === 'method' ? improvement.raw.best.gate : undefined
+    const searchQualified =
+      (!recordOnly ||
+        !methodGate ||
+        (methodGate.decision === 'ship' &&
+          methodGate.contributingGates.every((check) => check.status === 'pass'))) &&
+      (improvement.decision === 'ship' ||
+        (recordOnly &&
+          improvement.mode === 'method' &&
+          !improvement.cost.accountingComplete &&
+          costLedger.summary().costProvenance.kind === 'uncaptured' &&
+          methodQualityPasses(improvement.raw.best.decision, options.improvement.minimumLift ?? 0)))
     const held = profileImprovementHold(
       options.allowIncomplete,
       source,
       analysis,
       improvement,
       costLedger,
+      recordOnly,
+      searchQualified,
     )
     if (held) return held
-    if (improvement.decision !== 'ship') {
+    if (!searchQualified) {
       throw new Error('agent profile improvement search did not produce a promotable candidate')
     }
-    const { experiment, preparation, run } = await measureProfileImprovementCandidate(options, {
-      source,
-      baseline: { profile, stateDigest: baselineStateDigest },
-      candidate: improvement.candidate.profile,
-      lineage: improvement.lineage,
-      benchmark,
-      policy,
-      resolveModelBinding,
-      assertCandidate: (candidateProfile) => {
-        assertProfileTrainingIsHeldOut(candidateProfile, heldOutDigests)
-        assertProfileReleaseWorkIsFresh(benchmark, improvement)
+    const { experiment, preparation, recording, run } = await measureProfileImprovementCandidate(
+      options,
+      {
+        source,
+        baseline: { profile, stateDigest: baselineStateDigest },
+        candidate: improvement.candidate.profile,
+        lineage: improvement.lineage,
+        benchmark,
+        policy,
+        resolveModelBinding,
+        assertCandidate: (candidateProfile) => {
+          assertProfileTrainingIsHeldOut(candidateProfile, heldOutDigests)
+          assertProfileReleaseWorkIsFresh(benchmark, improvement)
+        },
+        costLedger,
+        preparationStartedAt,
       },
-      costLedger,
-      preparationStartedAt,
-    })
+    )
+    if (recording) {
+      return {
+        status: 'recorded',
+        decision: 'hold',
+        analysis,
+        improvement,
+        experiment,
+        ...recording,
+        measurements: run.measurements,
+        measurement: { wallDurationMs: run.measurement.wallDurationMs, cost: null },
+        gaps: 'status' in run ? run.gaps : [],
+      }
+    }
     if ('status' in run) {
       if (options.allowIncomplete !== true)
         throw new Error('profile improvement measurement accounting is incomplete')
       return { ...run, analysis, improvement, experiment }
     }
+    if (!preparation) throw new Error('profile improvement preparation accounting is missing')
     const optimizationReceipt =
       improvement.mode === 'method' ? createOptimizationActivationReceipt(improvement) : undefined
     const evaluation = verifyAgentProfileImprovementExperimentComparison(
