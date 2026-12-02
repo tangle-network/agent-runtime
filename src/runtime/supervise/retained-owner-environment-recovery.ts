@@ -4,6 +4,7 @@ import { ENVIRONMENT_LOOKUP_TIMEOUT_MS } from '../retained-interactive-lifecycle
 import type { RetainedRunEnvironmentAdmission } from '../retained-run-types'
 import { sleep } from '../util'
 import { runAbortable } from './abortable'
+import type { RetainedResumeSettings } from './contracts/supervisor-port'
 import {
   type BoundaryAttempt,
   boundaryAttempt,
@@ -14,7 +15,6 @@ import { byTakenAt, deleteSentCheckpointIds } from './retained-owner-checkpoint-
 import type { CheckpointEvent } from './retained-owner-checkpoint-requests'
 import { unusableEnvironmentIds } from './retained-owner-evidence'
 import { owners } from './retained-owner-state'
-import type { RetainedResumeSettings } from './contracts/supervisor-port'
 import type { Scope, SpawnEvent } from './types'
 
 export function restoreBefore(

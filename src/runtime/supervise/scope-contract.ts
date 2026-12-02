@@ -4,6 +4,7 @@ import type { HarnessTranscriptEvidence } from '../harness-transcript'
 import type { RetainedRunEnvironmentAdmission } from '../retained-run-types'
 import type { RunCancellationReason } from './abortable'
 import type { BudgetPool, ReservationTicket } from './budget'
+import type { RetainedResumeSettings } from './contracts/supervisor-port'
 import type { DeadlineCheckIn, TeardownAnswer } from './deadline'
 import type { ExecutorProgress } from './progress'
 import type { RetainedChildRecovery, RetainedPendingCause } from './retained-executor'
@@ -46,7 +47,6 @@ import type {
 import type { WorkerEvents } from './worker-events'
 import type { SlotPermit, WorkerSlots } from './worker-slots'
 import type { WorkerTraceResolver } from './worker-trace'
-import type { RetainedResumeSettings } from './contracts/supervisor-port'
 
 /** Scope construction: conserved pool, journal, executors, tree identity and recursion bounds. */
 export interface ScopeArgs {

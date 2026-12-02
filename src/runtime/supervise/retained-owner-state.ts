@@ -2,6 +2,7 @@ import type { AgentWorkspaceBranching } from '@tangle-network/agent-interface'
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
 import type { RuntimeHooks } from '../../runtime-hooks'
 import type { RetainedRunAdmission, RetainedRunEnvironmentAdmission } from '../retained-run-types'
+import type { RetainedResumeSettings } from './contracts/supervisor-port'
 import type { RetainedExecutorContext, RetainedWorkspaceRestore } from './retained-executor'
 import type {
   NodeId,
@@ -11,7 +12,6 @@ import type {
   SpawnJournal,
   UnconfirmedTeardown,
 } from './types'
-import type { RetainedResumeSettings } from './contracts/supervisor-port'
 
 /** @internal */
 /** One teardown window for a settling run's tree, opened by the first owner in the tree to ask its
