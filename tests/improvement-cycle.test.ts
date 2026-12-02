@@ -9,6 +9,7 @@ import {
 } from '@tangle-network/agent-eval'
 import {
   campaignScenarioIdentity,
+  createRunCostLedger,
   gitWorktreeAdapter,
   incumbent,
   uniform,
@@ -624,22 +625,28 @@ describe('agent improvement lifecycle', { timeout: 30_000 }, () => {
       incomplete = true
       zeroAssessment = true
       const beforeRecord = measured.length
-      const recordOptions = (name: string) => ({
+      const recordOptions = {
         ...unknownSearch,
-        runId: `${unknownSearch.runId}-${name}`,
+        runId: `${unknownSearch.runId}-record`,
         budgetUsd: 0,
         allowIncomplete: true as const,
         modelBinding: sealedBinding,
         improvement: {
           ...unknownSearch.improvement,
-          runDir: `${unknownSearch.improvement.runDir}/${name}`,
+          runDir: `${unknownSearch.improvement.runDir}/record`,
         },
         benchmark: {
           ...unknownSearch.benchmark,
           tasks: [{ ...task, limits: { ...task.limits, maxCostUsd: 0 } }] as [typeof task],
           policy: { ...unknownSearch.benchmark.policy, budgetUsd: 0 },
         },
-      })
+      }
+      const reopenLedger = () =>
+        createRunCostLedger({
+          storage: recordOptions.improvement.storage,
+          runDir: recordOptions.improvement.runDir,
+          costCeilingUsd: 0,
+        })
       const admit = async (
         experiment: AgentProfileImprovementExperiment,
       ): Promise<ProfileAssessmentAdmission> => ({
@@ -651,7 +658,8 @@ describe('agent improvement lifecycle', { timeout: 30_000 }, () => {
       })
       await expect(
         proposeProfile({
-          ...recordOptions('substituted-admission'),
+          ...recordOptions,
+          costLedger: reopenLedger(),
           recordOnlyAdmission: async (experiment) => ({
             ...(await admit(experiment)),
             experimentDigest: canonicalCandidateDigest('a different experiment'),
@@ -659,12 +667,18 @@ describe('agent improvement lifecycle', { timeout: 30_000 }, () => {
         }),
       ).rejects.toThrow(/does not cover the sealed profile assessment/)
       expect(measured).toHaveLength(beforeRecord)
+      const priorLedger = reopenLedger()
+      const priorCalls = priorLedger.list().length
+      expect(priorCalls).toBeGreaterThan(0)
       const recorded = await proposeProfile({
-        ...recordOptions('record'),
+        ...recordOptions,
+        costLedger: priorLedger,
         recordOnlyAdmission: admit,
       })
       if (recorded.status !== 'recorded') throw new Error('Expected paired recorded outcome')
       expect(recorded.preparation.accounting.costProvenance).toMatchObject({ kind: 'uncaptured' })
+      expect(recorded.preparation.accounting.totalCalls).toBe(priorCalls)
+      expect(reopenLedger().list()).toHaveLength(priorCalls + 1)
       expect(recorded.admission.experimentDigest).toBe(recorded.experiment.digest)
       expect(recorded.measurements).toHaveLength(minimumPairedRuns)
       expect(recorded.measurements[0]?.candidate.grading.score).toBe(1)

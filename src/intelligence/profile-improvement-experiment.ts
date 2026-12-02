@@ -131,6 +131,8 @@ export interface ProposeAgentProfileImprovementOptions<TScenario extends Scenari
   recordOnlyAdmission?: never
   /** One customer-approved maximum for analysis, optimization, and measurement. */
   budgetUsd: number
+  /** The host may reopen this campaign's authoritative ledger after interruption. */
+  costLedger?: CostLedgerHandle
   maxConcurrency?: number
   signal?: AbortSignal
   candidate?: AgentProfileImprovementMeasuredComparison['candidate']
@@ -371,7 +373,7 @@ export async function measureProfileImprovementCandidate<TScenario extends Scena
     readonly policy: AgentCandidateEvaluationPolicy
     readonly resolveModelBinding: ReturnType<typeof profileImprovementModelBinding>
     readonly assertCandidate: (profile: AgentProfile) => void
-    readonly costLedger: CostLedger
+    readonly costLedger: CostLedgerHandle
     readonly preparationStartedAt: number
   },
 ) {
@@ -453,10 +455,10 @@ export async function measureProfileImprovementCandidate<TScenario extends Scena
 async function admitProfileAssessment(
   admit: RecordOnlyAgentProfileImprovementOptions<Scenario, unknown>['recordOnlyAdmission'],
   experiment: AgentProfileImprovementExperiment,
-  ledger: CostLedger,
+  ledger: CostLedgerHandle,
 ): Promise<ProfileAssessmentAdmission> {
   if (
-    ledger.listPending().length > 0 ||
+    ledger.summary().pendingCalls > 0 ||
     ledger
       .list()
       .some(

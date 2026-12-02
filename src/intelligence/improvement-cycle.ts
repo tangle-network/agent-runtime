@@ -545,7 +545,10 @@ export async function proposeAgentProfileImprovement<TScenario extends Scenario,
     options.improvement.findings ?? [],
     'profile improvement input findings',
   )
-  const costLedger = createProfileImprovementCostLedger(options.budgetUsd)
+  const costLedger = options.costLedger ?? createProfileImprovementCostLedger(options.budgetUsd)
+  if (costLedger.costCeilingUsd !== options.budgetUsd) {
+    throw new Error('profile improvement cost ledger ceiling must equal the run budgetUsd')
+  }
   const preparationStartedAt = performance.now()
   const profile = parseExactAgentProfile(options.profile, 'profile improvement source')
   const baselineStateDigest = profileStateDigest(
