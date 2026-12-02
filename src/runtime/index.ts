@@ -573,6 +573,8 @@ export type {
   DriverFailureClass,
   DriverRepromptRefusal,
 } from './supervise/driver-attempt-evidence'
+// One create or resume call's answer: status, code, request id and Retry-After, as journaled.
+export type { BoundaryAttempt } from './supervise/error-message'
 export type {
   DriverContractState,
   DriverReentry,
