@@ -3,7 +3,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createTangleProvider } from '@tangle-network/agent-provider-tangle'
-import { Sandbox } from '@tangle-network/sandbox'
+import { parseErrorResponse, Sandbox } from '@tangle-network/sandbox'
 import { expect, it, onTestFinished } from 'vitest'
 import { startRetainedRun } from '../../src/runtime/retained-run-start'
 import type { DriverAttemptRecord } from '../../src/runtime/supervise/driver-attempt-evidence'
@@ -188,11 +188,60 @@ it('a partial provision stops its turn without resending the spent key', async (
   // The created box was deleted, which spent its key, and that key was never sent again.
   expect(peer.creates).toEqual(['partial-provision'])
   expect(peer.deletes).toEqual(['sandbox-1'])
+  // Started directly, the turn's failure is the SDK's own error, with no retained wrapper.
   expect(records).toMatchObject([
-    { attempt: 1, classification: 'terminal', pendingCause: 'request-rejected' },
+    { attempt: 1, classification: 'terminal', stop: 'terminal-error' },
   ])
   expect(partialProvision(failure)).toMatchObject({ status: 502 })
 }, 120_000)
+
+it('a partial provision whose box still stands keeps its key', async () => {
+  const records: DriverAttemptRecord[] = []
+  let drives = 0
+  let failure: unknown
+  try {
+    await runDriverWithRetry({
+      async drive() {
+        drives += 1
+        // The Tangle provider hands back a box it replayed rather than created; the key replays it.
+        throw Object.assign(
+          parseErrorResponse(
+            502,
+            JSON.stringify({
+              error: 'Sandbox sandbox-1 is RUNNING but INCOMPLETELY PROVISIONED',
+              code: 'PROFILE_FILES_MATERIALIZE_INTERRUPTED',
+            }),
+          ),
+          { cleanupHandle: { id: 'sandbox-1' } },
+        )
+      },
+      progress: () => ({ poolTokensSpent: 0, settledCount: 0, submitted: false }),
+      budget: () => ({
+        tokensLeft: 100,
+        tokensKnown: true,
+        cacheBreakdownKnown: true,
+        usdLeft: 0,
+        usdCapped: false,
+        usdKnown: true,
+        iterationsLeft: 2,
+        deadlineMs: 0,
+        reservedTokens: 0,
+      }),
+      signal: AbortSignal.timeout(30_000),
+      policy: { initialBackoffMs: 1, maxBackoffMs: 1, transientOutageMs: 0, maxAttempts: 2 },
+      async onAttempt(record) {
+        records.push(record)
+      },
+    })
+  } catch (error) {
+    failure = error
+  }
+
+  // Nothing was retired, so the turn is sent again under its key instead of stopping.
+  expect(failure).toBeDefined()
+  expect(drives).toBe(2)
+  expect(records[0]).toMatchObject({ attempt: 1, classification: 'transient' })
+}, 60_000)
 
 it('a worker whose box is partially provisioned settles down as infrastructure', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'partial-provision-worker-'))
@@ -215,7 +264,7 @@ it('a worker whose box is partially provisioned settles down as infrastructure',
     backend: { backend: 'provider', provider: peer.provider },
     budget: { maxIterations: 8, maxTokens: 100 },
     perWorker: { maxIterations: 3, maxTokens: 20 },
-    // The same bound as s1's eight attempts: each partial provision gets room to be resent.
+    // Room for the key to be resent and a new key opened, as s1 did over eight attempts.
     driverRetry: {
       maxAttempts: 4,
       initialBackoffMs: 0,
@@ -252,11 +301,10 @@ it('a worker whose box is partially provisioned settles down as infrastructure',
   const nested = (await journal.loadTree(spawn.ownedTreeRoot)) ?? []
   const attempts = nested.filter((event) => event.kind === 'driver-attempt')
   const settled = parent.find((event) => event.kind === 'settled' && event.id === spawn.id)
-  console.info('partial provision worker settlement', {
-    requests: peer.requests,
-    attempts,
-    settled,
-  })
+  console.info(
+    'partial provision worker settlement',
+    JSON.stringify({ requests: peer.requests, parent: parent.map(({ kind }) => kind), attempts }),
+  )
 
   // One create per key, and no key after the first: the spent attempt stops at its refusal.
   expect(peer.creates).toHaveLength(1)

@@ -206,11 +206,11 @@ const TEXT_REFUSALS = /Refusing to replace existing profile file: |Duplicate pro
 /**
  * The Sandbox SDK's partial provision: the box it created is RUNNING, but delivering the profile's
  * deferred inline file mounts was cut off partway, so no turn can run in it (`PartialFailureError`,
- * 502). The Tangle provider deletes a box it created that fails this way, and Sandbox spends the
- * create key once its box is deleted (agent-container docs/invariants.md): the same key is refused
- * 409 `CREATION_RESULT_UNAVAILABLE`, never answered with a second box. The failure is the
- * platform's, and a new key is a new allocation that only a confirmed retirement of this one makes
- * safe; nothing here can confirm it yet. real-work-benchmark-20261202c:s1 (spawn journal rows
+ * 502). The failure is the platform's. The Tangle provider deletes a box it created that fails
+ * this way, and Sandbox spends the create key once its box is deleted (agent-container
+ * docs/invariants.md): the same key is refused 409 `CREATION_RESULT_UNAVAILABLE`, never answered
+ * with a second box. A new key is a new allocation, and this error does not name the allocation
+ * whose retirement would make one safe. real-work-benchmark-20261202c:s1 (spawn journal rows
  * 67-182) resent four such keys, each refused 409, and settled as its own refusal.
  */
 const PARTIAL_PROVISIONS: ReadonlyMap<string, number> = new Map([
@@ -220,11 +220,26 @@ const PARTIAL_PROVISIONS: ReadonlyMap<string, number> = new Map([
 /** True for an error that is itself Sandbox's partial provision of a created box (see above). */
 export const isPartialProvision = (value: object): boolean => refusedAs(PARTIAL_PROVISIONS, value)
 
-/** True for an error that is itself a provisioning refusal or a partial provision (see above):
- *  the box cannot take this profile's turn under this create key. */
+/**
+ * True for a partial provision whose box the provider did not hand back. The Tangle provider
+ * attaches `cleanupHandle` to the error when the box still stands, because it replayed the box
+ * rather than creating it. The same key then replays that box, so the turn keeps its key. When
+ * the provider's delete itself fails, it attaches the handle to an `AggregateError` around this
+ * error, which a check of one link cannot see. That box is not retired, and the turn stops.
+ */
+const spentPartialProvision = (value: object): boolean => {
+  try {
+    return isPartialProvision(value) && Reflect.get(value, 'cleanupHandle') === undefined
+  } catch {
+    return false
+  }
+}
+
+/** True for an error that is itself a provisioning refusal, or a partial provision that spent its
+ *  key (see above): the box cannot take this profile's turn under this create key. */
 export const isProvisioningRefusal = (value: object): boolean =>
   refusedAs(PROVISIONING_REFUSALS, value) ||
-  isPartialProvision(value) ||
+  spentPartialProvision(value) ||
   (value instanceof Error && TEXT_REFUSALS.test(errorProperty(value, 'message') ?? ''))
 
 /**
