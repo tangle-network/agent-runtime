@@ -386,10 +386,10 @@ export class RetainedObservation {
     // A replayed frame is not progress: a provider repeating one cursor must not hold a finished turn open.
     this.lastObservedAt = Date.now()
     this.restart.settled()
+    this.hasExplicitReplayCursor = identity.cursor !== undefined
     const replayPosition = identity.cursor ?? eventId
     if (replayPosition !== undefined) {
       this.lastReplayPosition = replayPosition
-      this.hasExplicitReplayCursor = identity.cursor !== undefined
       const { executionId } = this.handle.controlRef
       this.position?.onObserved?.({ executionId, replayPosition })
     }
