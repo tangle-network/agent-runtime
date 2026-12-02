@@ -175,7 +175,9 @@ test('GET /api/top shows the durable run intent before provider creation', async
                 const response = await fetch(`${web.url}api/top`, { signal })
                 expect(response.status).toBe(200)
                 const current = (await response.json()) as TopSnapshotFrame
-                return current.snapshots[0]?.supervisors.find((supervisor) => supervisor.id === runId)
+                return current.snapshots[0]?.supervisors.find(
+                  (supervisor) => supervisor.id === runId,
+                )
               },
               { timeout: 2000 },
             )
