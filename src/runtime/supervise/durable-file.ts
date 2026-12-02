@@ -22,13 +22,14 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  realpathSync,
   renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
   writeSync,
 } from 'node:fs'
-import { dirname, join, relative, resolve } from 'node:path'
+import { delimiter, dirname, join, relative, resolve } from 'node:path'
 import { runFenced, runFencedAsync } from '../../durable/durable-writer'
 import { fenceRunWrite } from '../../durable/run-fence'
 
@@ -214,7 +215,40 @@ function appendDurableFileUnchecked(
   syncDurableDirectory(dirname(filePath))
 }
 
-/** Reject a path that escapes its run directory or traverses a symbolic link. */
+/**
+ * The setting naming the directories a run root may link into, as a path-delimiter list. A host
+ * that keeps a live run on another disk (disco places it on the root NVMe and leaves one link at
+ * the run root) names that placement directory here. Unset or empty, every linked run root is
+ * refused, as before.
+ */
+export const LINKED_RUN_ROOTS_SETTING = 'AGENT_RUNTIME_LINKED_RUN_ROOTS'
+
+/**
+ * Where a run root that is itself a symbolic link really lives, when the link points directly
+ * into a configured placement directory; undefined when it does not.
+ */
+function linkedRunRootTarget(base: string): string | undefined {
+  const placements = (process.env[LINKED_RUN_ROOTS_SETTING] ?? '')
+    .split(delimiter)
+    .filter((entry) => entry.trim() !== '')
+  if (placements.length === 0) return undefined
+  const target = realpathSync(base)
+  return placements.some((placement) => {
+    try {
+      return dirname(target) === realpathSync(placement)
+    } catch {
+      return false
+    }
+  })
+    ? target
+    : undefined
+}
+
+/**
+ * Reject a path that escapes its run directory or traverses a symbolic link. The run root itself
+ * may be one link into a directory named by {@link LINKED_RUN_ROOTS_SETTING}; every link below it
+ * is still refused.
+ */
 export function assertNoSymlinkDescendant(root: string, target: string, label = 'path'): void {
   const base = resolve(root)
   const exact = resolve(target)
@@ -222,10 +256,12 @@ export function assertNoSymlinkDescendant(root: string, target: string, label = 
   if (rel === '..' || rel.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`)) {
     throw new Error(`${label} path escapes its run directory`)
   }
-  if (existsSync(base) && lstatSync(base).isSymbolicLink()) {
-    throw new Error(`${label} path contains a symbolic link: ${base}`)
-  }
   let current = base
+  if (existsSync(base) && lstatSync(base).isSymbolicLink()) {
+    const placed = linkedRunRootTarget(base)
+    if (placed === undefined) throw new Error(`${label} path contains a symbolic link: ${base}`)
+    current = placed
+  }
   for (const part of rel.split(/[\\/]/u).filter(Boolean)) {
     current = join(current, part)
     if (!existsSync(current)) continue
