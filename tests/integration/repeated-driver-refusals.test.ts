@@ -22,7 +22,7 @@ import type { SpawnEvent } from '../../src/runtime/supervise/types'
 import { zeroSpend } from '../../src/runtime/util'
 import { testContinuation } from '../helpers/continuation'
 import { nativeSeatProvider } from '../helpers/native-seat-provider'
-import { runtimeToolDeclarations, testAgentProfile } from '../kernel/test-agent-profile'
+import { testAgentProfile } from '../kernel/test-agent-profile'
 
 const execute = promisify(execFile)
 
@@ -370,7 +370,6 @@ it('a busy sidecar holding admitted work is waited out inside the attempt that a
   ).toHaveLength(1)
 }, 120_000)
 
-
 /** One driver turn as a native process: it records itself, then reports the GLM plan's typed rate
  *  limit, with `retryAfterMs` when `refusal` is a number, or a served turn. */
 const clusterTurn = String.raw`
@@ -449,10 +448,7 @@ it.each([
     const { driveHarness, served } = rateLimitedDriver(directory, schedule)
     const attempts: DriverAttemptRecord[] = []
     const result = await supervise(
-      testAgentProfile('cluster-root', {
-        harness: 'codex',
-        tools: runtimeToolDeclarations('stop'),
-      }),
+      testAgentProfile('cluster-root', { harness: 'codex' }),
       'Produce one checked result.',
       {
         runDir,
@@ -528,10 +524,7 @@ it('a reopened run counts a cause from the attempts its earlier driver journaled
   const segment = async (reopen: boolean) => {
     const attempts: DriverAttemptRecord[] = []
     const { result } = await supervisePursuit(
-      testAgentProfile('reopen-root', {
-        harness: 'codex',
-        tools: runtimeToolDeclarations('stop'),
-      }),
+      testAgentProfile('reopen-root', { harness: 'codex' }),
       'Produce one checked result.',
       {
         pursuitId: runId,
