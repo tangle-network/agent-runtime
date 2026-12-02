@@ -1,6 +1,9 @@
+import { execFile } from 'node:child_process'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
+import { AGENT_PROFILE_MATERIALIZATION_AXES } from '@tangle-network/agent-interface'
 import type {
   AgentEnvironment,
   AgentEnvironmentProvider,
@@ -8,12 +11,19 @@ import type {
 import { createSelectSeat, parseErrorResponse } from '@tangle-network/sandbox'
 import { expect, it, onTestFinished } from 'vitest'
 import { supervisePursuit } from '../../src/durable/supervise-pursuit'
-import type { DriverAttemptRecord } from '../../src/runtime/supervise/driver-attempt-evidence'
+import { type DriveHarness, supervise } from '../../src/runtime'
+import {
+  type DriverAttemptRecord,
+  HarnessTurnFailedError,
+} from '../../src/runtime/supervise/driver-attempt-evidence'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import type { SpawnEvent } from '../../src/runtime/supervise/types'
+import { zeroSpend } from '../../src/runtime/util'
 import { testContinuation } from '../helpers/continuation'
 import { nativeSeatProvider } from '../helpers/native-seat-provider'
-import { testAgentProfile } from '../kernel/test-agent-profile'
+import { runtimeToolDeclarations, testAgentProfile } from '../kernel/test-agent-profile'
+
+const execute = promisify(execFile)
 
 /** The Z.ai plan refusal elliptic-grh-open-20261126a's root received (spawn journal row 128). */
 const QUOTA_TEXT =
@@ -63,39 +73,26 @@ const coordination = {
 
 /**
  * The native seat provider, whose turns end with `refusal` while `refusing()` reads true when the
- * turn is first observed. A served turn streams its usage, as a real harness turn does, so it is
- * progress; `served()` counts those turns.
+ * turn's result is first read.
  */
 function refusingProvider(
   directory: string,
   refusing: () => boolean,
   refusal: Refusal,
-): AgentEnvironmentProvider & { readonly served: () => number } {
+): AgentEnvironmentProvider {
   const native = nativeSeatProvider(directory, { recordOutput: true })
   const refused = new Map<string, boolean>()
-  const isRefused = (executionId: string): boolean => {
-    if (!refused.has(executionId)) refused.set(executionId, refusing())
-    return refused.get(executionId) === true
-  }
   const wrap = (environment: AgentEnvironment): AgentEnvironment => ({
     ...environment,
     session(id, options) {
       const session = environment.session!(id, options)
-      const executionId = () => session.controlRef?.executionId ?? id
       return {
         ...session,
-        async *events(eventOptions) {
-          if (!isRefused(executionId()) && eventOptions?.since === undefined)
-            yield {
-              id: `${executionId()}:usage`,
-              type: 'usage',
-              data: { inputTokens: 5, outputTokens: 1 },
-            }
-          yield* session.events!(eventOptions)
-        },
         async result() {
           const settled = await session.result()
-          if (!isRefused(executionId())) return settled
+          const executionId = session.controlRef?.executionId ?? id
+          if (!refused.has(executionId)) refused.set(executionId, refusing())
+          if (!refused.get(executionId)) return settled
           return {
             ...settled,
             // A refused turn spends nothing, as the recorded refusals made no progress.
@@ -110,7 +107,6 @@ function refusingProvider(
   })
   return {
     ...native,
-    served: () => [...refused.values()].filter((wasRefused) => !wasRefused).length,
     capabilities: async () => ({
       ...(await native.capabilities()),
       create: { runtimeAttachments: { mcp: true } },
@@ -373,12 +369,25 @@ it('a busy sidecar holding admitted work is waited out inside the attempt that a
   ).toHaveLength(1)
 }, 120_000)
 
+
+/** One driver turn as a native process: it records itself, then reports the GLM plan's typed rate
+ *  limit or a served turn. */
+const clusterTurn = String.raw`
+const fs = require('node:fs')
+const config = JSON.parse(process.env.CLUSTER_TURN)
+const outcome = config.refused
+  ? { success: false, error: config.error, failure: { kind: 'capacity', code: 'rate_limit_error' } }
+  : { success: true, text: 'done' }
+fs.appendFileSync('native-receipts.jsonl', JSON.stringify({ pid: process.pid, turn: config.turn, outcome }) + '\n')
+process.stdout.write(JSON.stringify(outcome))
+`
+
 /**
  * witness-encryption-open-20261126a's s1 met the GLM plan's rate limit 11 times. A rate limit
  * waits within a deadline, and progress clears a cause's count, so only a run-wide count bounds
- * two clusters of the same typed refusal with progress between them. `maxCauseFailures` is that
- * count: the third refusal stops the run though a turn progressed after the second, and every
- * refusal keeps its record. Without it the run waits through both clusters, as callers rely on.
+ * two clusters of the same typed refusal with progress between them. Under `maxCauseFailures` the
+ * third refusal stops the run though a turn progressed after the second, and every refusal keeps
+ * its record. Without it the run waits through both clusters, as existing callers rely on.
  */
 it.each([
   { policy: 'maxCauseFailures: 3', maxCauseFailures: 3 },
@@ -388,30 +397,61 @@ it.each([
   async ({ maxCauseFailures }) => {
     const directory = await mkdtemp(join(tmpdir(), 'refusal-clusters-'))
     onTestFinished(() => rm(directory, { recursive: true, force: true }))
-    const runId = 'refusal-clusters'
     const runDir = join(directory, 'run')
-    // Refused, refused, a turn that spends and progresses, then three more refusals and a turn.
+    const context = createFileRunContext(runDir)
+    // Refused, refused, a turn that spends, then three more refusals and a served turn.
     const schedule = [true, true, false, true, true, true]
     let turns = 0
-    const provider = refusingProvider(directory, () => schedule[turns++] ?? false, {
-      error: RATE_LIMIT_TEXT,
-      failure: { kind: 'capacity', code: 'rate_limit_error' },
-    })
-    const backend = { backend: 'provider' as const, provider }
+    let served = 0
+    const driveHarness: DriveHarness = async (driver) => {
+      const turn = turns++
+      const { stdout } = await execute(process.execPath, ['-e', clusterTurn], {
+        cwd: directory,
+        signal: driver.scope.signal,
+        env: {
+          ...process.env,
+          CLUSTER_TURN: JSON.stringify({
+            turn,
+            refused: schedule[turn] ?? false,
+            error: RATE_LIMIT_TEXT,
+          }),
+        },
+      })
+      const outcome = JSON.parse(stdout)
+      if (!outcome.success)
+        throw new HarnessTurnFailedError('opencode', {
+          error: outcome.error,
+          errorCode: 'rate_limit_error',
+          statusCode: 429,
+          failure: outcome.failure,
+        })
+      served += 1
+      // The served turn's spend is the progress between the clusters.
+      await driver.scope.meter({ ...zeroSpend(), tokens: { input: 5, output: 1 } })
+      driver.onModelEvent?.()
+    }
     const attempts: DriverAttemptRecord[] = []
-    const { result } = await supervisePursuit(
-      testAgentProfile('root', {
-        harness: 'opencode',
-        model: { provider: 'fixture', default: 'fixture/native' },
+    const result = await supervise(
+      testAgentProfile('cluster-root', {
+        harness: 'codex',
+        tools: runtimeToolDeclarations('stop'),
       }),
-      'Produce one checked native result.',
+      'Produce one checked result.',
       {
-        pursuitId: runId,
-        runId,
         runDir,
-        backend,
-        driverBackend: backend,
+        runId: 'refusal-clusters',
+        journal: context.journal,
+        blobs: context.blobs,
+        makeWorkerAgent: () => {
+          throw new Error('a refused turn cannot delegate')
+        },
         budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 120_000 },
+        driveHarnessMaterialization: {
+          name: 'refusal-clusters',
+          axes: AGENT_PROFILE_MATERIALIZATION_AXES,
+        },
+        coordination: { host: '127.0.0.1', port: 0, authentication: true },
+        driveHarness,
         driverRetry: {
           initialBackoffMs: 20,
           maxBackoffMs: 40,
@@ -421,12 +461,9 @@ it.each([
         },
         continuation: testContinuation(),
         maxDepth: 0,
-        coordination,
         finalizer: () => 'done',
-        // Met only by the second turn the provider serves, after the second cluster.
-        deliverable: {
-          check: async (value: unknown) => value === 'done' && provider.served() >= 2,
-        },
+        // Met only once a second turn is served, after the second cluster.
+        deliverable: { check: async (value: unknown) => value === 'done' && served >= 2 },
         onDriverAttempt: (record) => {
           attempts.push(record)
         },

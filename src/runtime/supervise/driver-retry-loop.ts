@@ -243,7 +243,7 @@ export class DriverRetryLoop {
   private pendingTries = 0
   // Unchanged failures without progress, across capacity waits and recoverable root stops.
   private sameIdle: Streak | undefined
-  // Failures per cause text since the last progress, other causes between them included: the
+  // Failures per cause (code and text) since the last progress, other causes between them: the
   // consecutive streak never bound two alternating causes (elliptic-grh-open-20261126a's root
   // alternated a 429 and a 501 for attempts 1-26 with no progress, spawn journal rows 130-300).
   private readonly causeFailures = new Map<string, number>()
@@ -476,8 +476,10 @@ export class DriverRetryLoop {
     const cause = causeOf(error)
     this.sameIdle = progressed ? undefined : extend(this.sameIdle, cause)
     if (progressed) this.causeFailures.clear()
-    const causeFailures = progressed ? 0 : (this.causeFailures.get(cause.error) ?? 0) + 1
-    if (!progressed) this.causeFailures.set(cause.error, causeFailures)
+    // A changed code is a changed cause, as it is for the streak.
+    const causeKey = JSON.stringify([cause.code ?? null, cause.error])
+    const causeFailures = progressed ? 0 : (this.causeFailures.get(causeKey) ?? 0) + 1
+    if (!progressed) this.causeFailures.set(causeKey, causeFailures)
     // The usage limit the previous attempt rotated off, read once: only the attempt right after the
     // rotation can be its refused switch.
     const rotatedFrom = this.rotatedFrom
