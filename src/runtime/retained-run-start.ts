@@ -25,11 +25,6 @@ import {
   RetainedRunDispatchBindingError,
 } from '../errors'
 import type { RuntimeHookPhase, RuntimeHookTarget } from '../runtime-hooks'
-import {
-  type BoundaryAttempt,
-  boundaryAttempt,
-  boundaryAttemptLine,
-} from './supervise/error-message'
 import { assertRequestedInteractionCapabilities } from './interaction-capabilities'
 import {
   assertRetainedContextTransferCapability,
@@ -71,6 +66,11 @@ import type {
   StartRetainedRunInEnvironmentOptions,
   StartRetainedRunOptions,
 } from './retained-run-types'
+import {
+  type BoundaryAttempt,
+  boundaryAttempt,
+  boundaryAttemptLine,
+} from './supervise/error-message'
 import { detachedSnapshot } from './supervise/snapshot'
 import { freshTurnInput } from './turn-input'
 import { sleep } from './util'

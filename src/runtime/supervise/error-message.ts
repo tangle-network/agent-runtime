@@ -102,7 +102,9 @@ export function boundaryAttempt(
   cause: unknown,
 ): BoundaryAttempt {
   const links = cause === undefined ? [] : causeChain(cause)
-  const answered = links.find((link) => link instanceof Error && errorHttpStatus(link) !== undefined)
+  const answered = links.find(
+    (link) => link instanceof Error && errorHttpStatus(link) !== undefined,
+  )
   const source = answered ?? links[0]
   const status = answered instanceof Error ? errorHttpStatus(answered) : undefined
   const code = source === undefined ? undefined : errorCode(source)

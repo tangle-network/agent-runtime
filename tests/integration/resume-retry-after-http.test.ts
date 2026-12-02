@@ -180,8 +180,12 @@ it.each(['booting', 'refused'] as const)(
     expect(retired).toMatchObject([{ environmentId: kept, destroyed: false }])
     const detail = retired[0]?.detail ?? ''
     expect(detail).toContain('host booting; memory committed')
-    expect(detail).toMatch(/attempt 1 refused after \d+ ms \(HTTP 503, [^)]*request req-resume-1, retry-after 1000 ms\)/u)
-    expect(detail).toMatch(/attempt 2 refused after \d+ ms \(HTTP 503, [^)]*request req-resume-2\)/u)
+    expect(detail).toMatch(
+      /attempt 1 refused after \d+ ms \(HTTP 503, [^)]*request req-resume-1, retry-after 1000 ms\)/u,
+    )
+    expect(detail).toMatch(
+      /attempt 2 refused after \d+ ms \(HTTP 503, [^)]*request req-resume-2\)/u,
+    )
   },
   240_000,
 )

@@ -2,8 +2,8 @@ import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/e
 import { ValidationError } from '../../errors'
 import { ENVIRONMENT_LOOKUP_TIMEOUT_MS } from '../retained-interactive-lifecycle'
 import type { RetainedRunEnvironmentAdmission } from '../retained-run-types'
-import { runAbortable } from './abortable'
 import { sleep } from '../util'
+import { runAbortable } from './abortable'
 import {
   type BoundaryAttempt,
   boundaryAttempt,
@@ -185,7 +185,8 @@ export async function reconcileScopeRetainedOwnerEnvironment(
       attempts.push(answered)
       const waitMs = resumeRetryWaitMs(answered, Date.now() - firstAt)
       if (waitMs === undefined) {
-        const tried = attempts.length > 1 ? ` (${attempts.map(boundaryAttemptLine).join('; ')})` : ''
+        const tried =
+          attempts.length > 1 ? ` (${attempts.map(boundaryAttemptLine).join('; ')})` : ''
         return retireOwnerEnvironment(
           scope,
           environmentId,
