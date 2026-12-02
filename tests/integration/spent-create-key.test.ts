@@ -20,14 +20,11 @@ function ofKind<K extends SpawnEvent['kind']>(
 
 /**
  * A turn's fresh box was created and then deleted before Runtime admitted it, so the turn's
- * create key names a box that no longer exists. claim-designated-summands-20261116a (spawn
- * journal rows 145-153), reopened on Runtime 10.0.18 into a fresh box: the Sandbox SDK created
- * sandbox-57666c62f399, timed out writing its 13 deferred profile files and threw
- * PartialFailureError HTTP 502 PROFILE_FILES_MATERIALIZE_INTERRUPTED, and the Tangle provider
- * deleted the box it had made. The retry replayed the same key, Sandbox refused it with HTTP 409
- * CREATION_RESULT_UNAVAILABLE "The keyed create's recorded project is unavailable; use a new key",
- * and the run settled failed with no model work. record-c1c-autocorrelation-20261117a (rows
- * 181-194) met the same refusal replaying a create its cancelled segment had started.
+ * create key names a box that no longer exists. record-c1c-autocorrelation-20261117a (spawn
+ * journal rows 181-194) replayed a create its cancelled segment had started, and Sandbox refused
+ * it with HTTP 409 CREATION_RESULT_UNAVAILABLE "The keyed create's recorded project is
+ * unavailable; use a new key". A partial provision that deletes its own box stops before any
+ * replay instead (partial-provision-http.test.ts).
  */
 it('a turn whose create key Sandbox refuses as spent starts a new turn under a new key', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'spent-create-key-'))
@@ -48,23 +45,19 @@ it('a turn whose create key Sandbox refuses as spent starts a new turn under a n
     create: async (input) => {
       const key = input.idempotencyKey!
       creates.push(key)
+      if (deleted === undefined) {
+        // The first key's earlier create made a box that was deleted before Runtime admitted it.
+        const environment = await native.create(input)
+        deleted = environment.id
+        spent.add(key)
+        await environment.destroy()
+      }
       if (spent.has(key))
         throw Object.assign(
           new Error("The keyed create's recorded project is unavailable; use a new key"),
           { name: 'StateError', code: 'CREATION_RESULT_UNAVAILABLE', status: 409 },
         )
-      const environment = await native.create(input)
-      if (deleted !== undefined) return environment
-      // The first box: provisioning fails partway, and the provider deletes the box it made.
-      deleted = environment.id
-      spent.add(key)
-      await environment.destroy()
-      throw Object.assign(
-        new Error(
-          `Sandbox ${environment.id} is RUNNING but INCOMPLETELY PROVISIONED: materialization of its 13 deferred inline profile file mount(s) failed partway`,
-        ),
-        { name: 'PartialFailureError', code: 'PROFILE_FILES_MATERIALIZE_INTERRUPTED', status: 502 },
-      )
+      return native.create(input)
     },
   }
   const backend = { backend: 'provider' as const, provider }
@@ -110,7 +103,7 @@ it('a turn whose create key Sandbox refuses as spent starts a new turn under a n
 
   // The spent key was refused once and never sent again; the turn that ran had a new key.
   const first = creates[0]!
-  expect(creates.filter((key) => key === first)).toHaveLength(2)
+  expect(creates.filter((key) => key === first)).toHaveLength(1)
   expect(creates.at(-1)).not.toBe(first)
   const refused = attempts.filter((record) => record.error?.includes('use a new key'))
   expect(refused).toHaveLength(1)

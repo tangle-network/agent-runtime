@@ -6,11 +6,15 @@ import { cloneTokenUsage, isAsyncIterable } from '../util'
 import { runAbortable, signalAbortError } from './abortable'
 import type { BudgetPool, ReservationTicket } from './budget'
 import { DEFAULT_SUCCESSFUL_SHUTDOWN_MS } from './deadline'
-import { errMessage } from './error-message'
+import { causeChain, errMessage } from './error-message'
 import { executorFailure, executorFailureInfra } from './executor-outcome'
 import { runtimeOwnedExecutorProviderEvidence } from './materialization'
 import { addResourceSpend, resourceTelemetry, withBudgetResources } from './resources'
-import { RetainedExecutionPendingError, refusedBeforeItRan } from './retained-executor'
+import {
+  isPartialProvision,
+  RetainedExecutionPendingError,
+  refusedBeforeItRan,
+} from './retained-executor'
 import { ChildExecutionAttempt } from './scope-child-attempt'
 import type { ChildAdmission, LiveChild, PreSeqSettled } from './scope-contract'
 import { detachedSnapshot } from './snapshot'
@@ -627,7 +631,9 @@ function isAbortError(err: unknown): boolean {
 
 /** External-boundary failures (network/FS/subprocess) are infra — excluded from the merge
  *  `n` and the equal-k assertion. A `ValidationError` from a built-in executor wraps a
- *  config/transport failure, so it counts as infra; other throws are a real bad result. */
+ *  config/transport failure, so it counts as infra, and so does a box the platform could not
+ *  finish provisioning anywhere in the chain: a driver child's give-up wraps it
+ *  (real-work-benchmark-20261202c:s1 settled `infra: false`). Other throws are a real bad result. */
 function isInfraError(err: unknown): boolean {
-  return err instanceof ValidationError
+  return err instanceof ValidationError || causeChain(err).some(isPartialProvision)
 }
