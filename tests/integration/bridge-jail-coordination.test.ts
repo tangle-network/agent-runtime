@@ -3,7 +3,6 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type AgentProfile, canonicalAgentProfileDigest } from '@tangle-network/agent-interface'
-import { createCliBridgeProvider } from '@tangle-network/agent-provider-cli-bridge'
 import { describe, expect, it } from 'vitest'
 import { createFileRunContext, supervise } from '../../src/runtime/index'
 import { testContinuation } from '../helpers/continuation'
@@ -11,6 +10,9 @@ import { testContinuation } from '../helpers/continuation'
 // The qualifier supplies the PUBLIC entry of the installed, exact cli-bridge artifact named in
 // runtime-failure-bridge.md. Bridge routes a jailed native's coordination call only on Linux bwrap.
 const bridgeEntry = process.env.RUNTIME_BRIDGE_PACKAGE_ENTRY
+const { createCliBridgeProvider } = (await import(
+  process.env.CLI_BRIDGE_PROVIDER_MODULE ?? '@tangle-network/agent-provider-cli-bridge'
+)) as typeof import('@tangle-network/agent-provider-cli-bridge')
 const bwrap =
   process.platform === 'linux' &&
   spawnSync('bwrap', ['--ro-bind', '/', '/', '--unshare-all', 'true']).status === 0
