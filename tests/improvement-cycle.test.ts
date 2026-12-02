@@ -59,6 +59,7 @@ import {
   executeAgentCandidateExperimentCell,
   proposeAgentImprovement,
   proposeAgentProfileImprovement,
+  recordAgentProfileAssessment,
   runAgentCandidateExperiment,
   verifyCandidateExecutionEvidence,
 } from '../src/intelligence/improvement-cycle'
@@ -657,7 +658,7 @@ describe('agent improvement lifecycle', { timeout: 30_000 }, () => {
         maximumCostUsd: 0,
       })
       await expect(
-        proposeProfile({
+        recordAgentProfileAssessment({
           ...recordOptions,
           costLedger: reopenLedger(),
           recordOnlyAdmission: async (experiment) => ({
@@ -670,7 +671,7 @@ describe('agent improvement lifecycle', { timeout: 30_000 }, () => {
       const priorLedger = reopenLedger()
       const priorCalls = priorLedger.list().length
       expect(priorCalls).toBeGreaterThan(0)
-      const recorded = await proposeProfile({
+      const recorded = await recordAgentProfileAssessment({
         ...recordOptions,
         costLedger: priorLedger,
         recordOnlyAdmission: admit,
