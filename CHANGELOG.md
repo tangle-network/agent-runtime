@@ -1,3 +1,9 @@
+## 12.0.1
+
+Expose the read-only mode as `recordAgentProfileAssessment` and preserve the existing proposal API's signatures and return types.
+
+Allow a host to record paired profile assessment on a verified zero-charge route while retaining missing billing facts and holding promotion.
+
 ## 12.0.0
 
 Read an approved model roster from the owned Runtime journal with the exact worker and tree on each provider attempt. Existing single-model settlement and spend accounting remain compatible.
