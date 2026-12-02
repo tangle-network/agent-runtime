@@ -3218,7 +3218,7 @@ The root's default slice for a child whose manager names no `budget`. Defaults t
 
 ###### Inherited from
 
-[`SuperviseOptions`](runtime.md#superviseoptions).[`perWorker`](runtime.md#perworker-1)
+[`SuperviseOptions`](runtime.md#superviseoptions).[`perWorker`](runtime.md#perworker-3)
 
 ##### reservationPolicy?
 
@@ -4507,7 +4507,7 @@ The root's default slice for a child whose manager names no `budget`. Defaults t
 
 ###### Inherited from
 
-[`SuperviseOptions`](runtime.md#superviseoptions).[`perWorker`](runtime.md#perworker-1)
+[`SuperviseOptions`](runtime.md#superviseoptions).[`perWorker`](runtime.md#perworker-3)
 
 ##### reservationPolicy?
 

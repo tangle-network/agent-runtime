@@ -228,6 +228,14 @@ What a workspace scan reads and how it records a file's permission bits.
 
 **`Experimental`**
 
+##### allowSymlinks?
+
+> `readonly` `optional` **allowSymlinks?**: `boolean`
+
+**`Experimental`**
+
+Capture contained symbolic links as exact target bytes in a Git workspace.
+
 ##### ignoredProtectedRootEntries?
 
 > `readonly` `optional` **ignoredProtectedRootEntries?**: readonly (`".git"` \| `".sidecar"`)[]
@@ -3209,7 +3217,7 @@ Include Git HEAD and the shallow boundary so the exact commit and tree can reope
 
 **`Experimental`**
 
-`working-tree` preserves tracked and unignored untracked regular files, deletions, exact modes,
+`working-tree` preserves tracked and unignored untracked files and contained links, deletions, exact modes,
 and the complete bounded Git index. Git-ignored files stay excluded. Requires includeRepository.
 The caller must hold the workspace lease against writers; observed drift fails capture.
 The manifest digest covers files, while the archive digest also binds HEAD and the index.
@@ -4388,6 +4396,58 @@ Executes and finalizes one durably claimed candidate without exposing an unprove
 #### Returns
 
 `Promise`\<[`AgentCandidateRunFinalization`](#agentcandidaterunfinalization)\>
+
+***
+
+### readCandidateGitTreeFiles()
+
+> **readCandidateGitTreeFiles**(`repositoryRoot`, `tree`, `environment?`, `limits?`, `options?`): `Promise`\<`object`[]\>
+
+**`Experimental`**
+
+Read the exact regular files and contained symbolic links of one signed Git tree.
+
+#### Parameters
+
+##### repositoryRoot
+
+`string`
+
+##### tree
+
+`string`
+
+##### environment?
+
+`Record`\<`string`, `string`\> = `{}`
+
+##### limits?
+
+###### maxFiles
+
+`number`
+
+###### maxFileBytes
+
+`number`
+
+###### maxTotalFileBytes
+
+`number`
+
+##### options?
+
+###### maxOutputBytes?
+
+`number`
+
+###### signal?
+
+`AbortSignal`
+
+#### Returns
+
+`Promise`\<`object`[]\>
 
 ***
 
