@@ -107,7 +107,8 @@ export function unavailableSignalOfFailure(failure: {
 
 /** No cause earns a fourth failed drive without progress, including root pauses and capacity,
  *  except a rate limit or placement refusal on a run with a deadline. Failures of other causes
- *  between them do not reset the count. */
+ *  between them do not reset the count. `driverRetry.maxCauseFailures` also bounds a cause across
+ *  the whole run. */
 export const SAME_CAUSE_LIMIT = 3
 
 const DEFAULT_UNAVAILABLE_PAUSE_MS = 15_000

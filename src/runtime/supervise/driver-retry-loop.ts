@@ -145,6 +145,7 @@ export interface DriverRetryLimits {
   readonly retryEnabled: boolean
   readonly maxConsecutive: number
   readonly maxAttempts: number
+  readonly maxCauseFailures: number | undefined
   readonly initialBackoff: number
   readonly maxBackoff: number
   readonly transientOutage: number
@@ -161,6 +162,8 @@ export function driverRetryLimits(run: DriverRetryRun): DriverRetryLimits {
     retryEnabled: policy.enabled !== false,
     maxConsecutive: Math.max(0, policy.maxConsecutiveFailures ?? DEFAULT_MAX_CONSECUTIVE_FAILURES),
     maxAttempts: Math.max(1, policy.maxAttempts ?? DEFAULT_MAX_ATTEMPTS),
+    maxCauseFailures:
+      policy.maxCauseFailures === undefined ? undefined : Math.max(1, policy.maxCauseFailures),
     initialBackoff,
     maxBackoff: Math.max(initialBackoff, policy.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS),
     transientOutage: Math.max(0, policy.transientOutageMs ?? DEFAULT_TRANSIENT_OUTAGE_MS),
@@ -244,6 +247,8 @@ export class DriverRetryLoop {
   // consecutive streak never bound two alternating causes (elliptic-grh-open-20261126a's root
   // alternated a 429 and a 501 for attempts 1-26 with no progress, spawn journal rows 130-300).
   private readonly causeFailures = new Map<string, number>()
+  // Failures per cause across this run, for `maxCauseFailures`; nothing clears it.
+  private readonly runCauseFailures = new Map<string, number>()
   // The declared reset of the usage limit the last attempt asked the seat chain to rotate off:
   // `reportedAt` as the refusal named it, `holdUntil` as far as one wait may hold.
   private rotatedFrom: { readonly reportedAt: number; readonly holdUntil: number } | undefined
@@ -490,12 +495,29 @@ export class DriverRetryLoop {
       classification === 'unavailable' &&
       pending === undefined &&
       (RATE_LIMIT_SIGNALS.has(refusal) || PLACEMENT_SIGNALS.has(refusal))
+    // `maxCauseFailures` counts a cause across the run: progress erases none of it, and every rate
+    // limit is one cause whatever code its producer gave it.
+    const runCause =
+      classification === 'unavailable' && refusal !== ''
+        ? RATE_LIMIT_SIGNALS.has(refusal)
+          ? 'rate-limit'
+          : refusal
+        : (cause.code ?? cause.error)
+    const runCauseFailures = (this.runCauseFailures.get(runCause) ?? 0) + 1
+    this.runCauseFailures.set(runCause, runCauseFailures)
+    const { maxCauseFailures } = this.limits
+    const deadline = this.run.budget().deadlineMs > 0
+    const runCapped =
+      maxCauseFailures !== undefined &&
+      !(deadline && observingRoot) &&
+      runCauseFailures >= maxCauseFailures
     if (
       classification !== 'terminal' &&
-      !(this.run.budget().deadlineMs > 0 && (observingRoot || waitingForCapacity)) &&
       !this.run.signal.aborted &&
       budgetStop(this.run.budget(), this.limits.now()) === undefined &&
-      causeFailures >= SAME_CAUSE_LIMIT
+      (runCapped ||
+        (!(deadline && (observingRoot || waitingForCapacity)) &&
+          causeFailures >= SAME_CAUSE_LIMIT))
     ) {
       const stop =
         pending === undefined || classification === 'unavailable'
@@ -504,7 +526,7 @@ export class DriverRetryLoop {
       await this.emit({
         ...this.failureRecord(failure),
         stop,
-        causeFailures,
+        causeFailures: runCapped ? runCauseFailures : causeFailures,
         ...(error instanceof RetainedExecutionPendingError
           ? { pendingCause: error.pendingCause }
           : {}),

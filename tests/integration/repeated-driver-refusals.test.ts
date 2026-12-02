@@ -25,6 +25,24 @@ const SWITCH_REFUSAL = 'The retained environment cannot grant this native seat'
 /** The orchestrator's answer behind real-work-benchmark-20261201b rows 212-591 (agent-container
  *  apps/orchestrator/src/routes/sidecars/proxy/responses.ts). */
 const BUSY_TEXT = 'Sidecar is busy and missed its health probe; retry shortly.'
+/** The GLM plan's rate limit, upstream code 1302, behind the bridge-capacity rows of
+ *  witness-encryption-open-20261126a's s1 (spawn journal rows 379-970). */
+const RATE_LIMIT_TEXT =
+  'opencode execution failed: OpenCode prompt returned an invalid assistant message (APIError 429) (upstream code 1302): 您的账户已达到速率限制，请您控制请求频率'
+
+type Refusal = {
+  readonly error: string
+  readonly failure: { readonly kind: 'capacity'; readonly code: string; readonly resetAt?: string }
+}
+
+const quotaRefusal = (resetAt: string | undefined): Refusal => ({
+  error: QUOTA_TEXT,
+  failure: {
+    kind: 'capacity',
+    code: 'provider_quota_exhausted',
+    ...(resetAt === undefined ? {} : { resetAt }),
+  },
+})
 
 function ofKind<K extends SpawnEvent['kind']>(
   events: readonly SpawnEvent[],
@@ -44,14 +62,14 @@ const coordination = {
 }
 
 /**
- * The native seat provider, whose turns end with the recorded quota refusal while `refusing()`
- * reads true when the turn's result is first read. `resetAt` is the reset the refusal declares.
+ * The native seat provider, whose turns end with `refusal` while `refusing()` reads true when the
+ * turn's result is first read; `served()` counts the turns it let complete.
  */
-function quotaProvider(
+function refusingProvider(
   directory: string,
   refusing: () => boolean,
-  resetAt: string | undefined,
-): AgentEnvironmentProvider {
+  refusal: Refusal,
+): AgentEnvironmentProvider & { readonly served: () => number } {
   const native = nativeSeatProvider(directory, { recordOutput: true })
   const refused = new Map<string, boolean>()
   const wrap = (environment: AgentEnvironment): AgentEnvironment => ({
@@ -70,15 +88,8 @@ function quotaProvider(
             // A refused turn spends nothing, as the recorded refusals made no progress.
             usage: { inputTokens: 0, outputTokens: 0 },
             success: false,
-            error: QUOTA_TEXT,
-            errorCode: 'provider_quota_exhausted',
-            statusCode: 429,
-            failure: {
-              kind: 'capacity' as const,
-              code: 'provider_quota_exhausted',
-              ...(resetAt === undefined ? {} : { resetAt }),
-            },
-            ...(resetAt === undefined ? {} : { resetAt }),
+            error: refusal.error,
+            failure: refusal.failure,
           }
         },
       }
@@ -86,6 +97,7 @@ function quotaProvider(
   })
   return {
     ...native,
+    served: () => [...refused.values()].filter((wasRefused) => !wasRefused).length,
     capabilities: async () => ({
       ...(await native.capabilities()),
       create: { runtimeAttachments: { mcp: true } },
@@ -167,7 +179,7 @@ it('a refused seat switch after a usage limit waits for the declared reset inste
   const runDir = join(directory, 'run')
   const resetAtMs = Date.now() + 15_000
   const resetAt = new Date(resetAtMs).toISOString()
-  const provider = quotaProvider(directory, () => Date.now() < resetAtMs, resetAt)
+  const provider = refusingProvider(directory, () => Date.now() < resetAtMs, quotaRefusal(resetAt))
   const backend = { backend: 'provider' as const, provider }
   const { selectSeat, asked } = refusingSelector(runId, backend)
   const attempts: DriverAttemptRecord[] = []
@@ -224,7 +236,7 @@ it('alternating refusals stop on the third failure of one cause with a typed rec
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const runId = 'alternating-refusals'
   const runDir = join(directory, 'run')
-  const provider = quotaProvider(directory, () => true, undefined)
+  const provider = refusingProvider(directory, () => true, quotaRefusal(undefined))
   const backend = { backend: 'provider' as const, provider }
   const { selectSeat } = refusingSelector(runId, backend)
   const attempts: DriverAttemptRecord[] = []
@@ -346,4 +358,87 @@ it('a busy sidecar holding admitted work is waited out inside the attempt that a
   expect(
     ofKind(events, 'execution-admitted').filter((event) => event.admission.phase === 'dispatched'),
   ).toHaveLength(1)
+}, 120_000)
+
+/**
+ * witness-encryption-open-20261126a's s1 met the GLM plan's rate limit 11 times. A rate limit
+ * waits within a deadline, and progress clears a cause's count, so only a run-wide count bounds
+ * two clusters of the same typed refusal with progress between them. `maxCauseFailures` is that
+ * count: the third refusal stops the run though a turn progressed after the second, and every
+ * refusal keeps its record. Without it the run waits through both clusters, as callers rely on.
+ */
+it.each([
+  { policy: 'maxCauseFailures: 3', maxCauseFailures: 3 },
+  { policy: 'the default', maxCauseFailures: undefined },
+])('two clusters of one typed refusal with progress between them, under $policy', async ({
+  maxCauseFailures,
+}) => {
+  const directory = await mkdtemp(join(tmpdir(), 'refusal-clusters-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const runId = 'refusal-clusters'
+  const runDir = join(directory, 'run')
+  // Refused, refused, a turn that spends and progresses, then three more refusals and a turn.
+  const schedule = [true, true, false, true, true, true]
+  let turns = 0
+  const provider = refusingProvider(directory, () => schedule[turns++] ?? false, {
+    error: RATE_LIMIT_TEXT,
+    failure: { kind: 'capacity', code: 'rate_limit_error' },
+  })
+  const backend = { backend: 'provider' as const, provider }
+  const attempts: DriverAttemptRecord[] = []
+  const { result } = await supervisePursuit(
+    testAgentProfile('root', {
+      harness: 'opencode',
+      model: { provider: 'fixture', default: 'fixture/native' },
+    }),
+    'Produce one checked native result.',
+    {
+      pursuitId: runId,
+      runId,
+      runDir,
+      backend,
+      driverBackend: backend,
+      budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 120_000 },
+      driverRetry: {
+        initialBackoffMs: 20,
+        maxBackoffMs: 40,
+        unavailablePauseMs: 50,
+        maxUnavailablePauseMs: 100,
+        ...(maxCauseFailures === undefined ? {} : { maxCauseFailures }),
+      },
+      continuation: testContinuation(),
+      maxDepth: 0,
+      coordination,
+      finalizer: () => 'done',
+      // Met only by the second turn the provider serves, after the second cluster.
+      deliverable: { check: async (value: unknown) => value === 'done' && provider.served() >= 2 },
+      onDriverAttempt: (record) => {
+        attempts.push(record)
+      },
+    },
+  )
+  const failed = attempts.filter((record) => record.error !== undefined)
+  for (const record of failed) {
+    expect(record.error).toContain('upstream code 1302')
+    expect(record).toMatchObject({
+      classification: 'unavailable',
+      failure: { code: 'rate_limit_error' },
+    })
+  }
+  // The turn between the clusters completed and progressed.
+  const between = attempts.findIndex((record) => record.error === undefined)
+  expect(between).toBe(2)
+  expect(attempts[between]).toMatchObject({ madeProgress: true })
+  if (maxCauseFailures !== undefined) {
+    expect(result.kind, JSON.stringify(result)).toBe('no-winner')
+    expect(failed).toHaveLength(3)
+    expect(failed.slice(0, 2).every((record) => (record.retryInMs ?? 0) > 0)).toBe(true)
+    expect(failed[2]).toMatchObject({ stop: 'repeated-failure', causeFailures: 3 })
+    expect(await receiptsIn(directory)).toHaveLength(4)
+  } else {
+    expect(result.kind, JSON.stringify(result)).toBe('winner')
+    expect(failed).toHaveLength(5)
+    expect(failed.filter((record) => record.stop !== undefined)).toEqual([])
+    expect(await receiptsIn(directory)).toHaveLength(7)
+  }
 }, 120_000)
