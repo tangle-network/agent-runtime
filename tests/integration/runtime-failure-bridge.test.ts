@@ -16,6 +16,7 @@ import type { RuntimeFailureCause } from '../../src/index'
 import {
   type Agent,
   type AgentGraph,
+  aggregateProviderModelRosterEvidence,
   type BridgeSeam,
   canonicalObservedModelParts,
   captureBoundHarnessTranscript,
@@ -1055,6 +1056,9 @@ describe.skipIf(!bridgeEntry)(
           if (leaf?.kind !== 'settled') throw new Error('native child has no Scope settlement')
           const forest = await loadSpawnForest(context.journal, runId)
           const aggregate = aggregateProviderModelEvidence(forest)
+          const expectedSnapshot =
+            served && observedModelHasSnapshot(served) ? served : 'gpt-4o-2024-08-06'
+          const roster = aggregateProviderModelRosterEvidence(forest, [expectedSnapshot])
           const dispatchIdentity = supervisedTreeModelForDispatch(
             { ...result, providerModel: aggregate },
             servedProfile,
@@ -1066,6 +1070,10 @@ describe.skipIf(!bridgeEntry)(
               models: [served],
             })
             expect(aggregate).toMatchObject({ status: 'known', models: [served] })
+            expect(roster).toMatchObject({
+              status: 'known',
+              attempts: [{ treeRoot: runId, nodeId: leaf.id, observations: [served] }],
+            })
             expect(dispatchIdentity).toEqual({ kind: 'known', model: served })
             expect(modelHasSnapshot(served!)).toBe(true)
             if (served === 'claude-sonnet-4-6' || served === 'claude-opus-4-6') {
@@ -1082,6 +1090,7 @@ describe.skipIf(!bridgeEntry)(
             const expected = { status: 'unknown', reason: `provider-model-${verdict}` }
             expect(leaf.providerModel).toMatchObject(expected)
             expect(aggregate).toMatchObject(expected)
+            expect(roster).toMatchObject(expected)
             expect(dispatchIdentity).toEqual({ kind: 'unknown' })
           }
           await Promise.race([Promise.allSettled(reads), sleep(2000)])
@@ -1105,12 +1114,27 @@ describe.skipIf(!bridgeEntry)(
     )
 
     it.each([
-      ['equivalent numeric dates', 'gpt-4o-20240806', 'known'],
-      ['a date and an opaque token', 'gpt-4o@2024-08-06', 'conflict'],
+      [
+        'equivalent numeric dates',
+        ['gpt-4o-2024-08-06', 'gpt-4o-20240806'],
+        ['gpt-4o', 'gpt-4o'],
+        'known',
+      ],
+      [
+        'a date and an opaque token',
+        ['gpt-4o-2024-08-06', 'gpt-4o@2024-08-06'],
+        ['gpt-4o', 'gpt-4o'],
+        'conflict',
+      ],
+      [
+        'different authored worker models',
+        ['claude-sonnet-4-6', 'claude-haiku-4-5-20251001'],
+        ['claude-sonnet-4-6', 'claude-haiku-4-5-20251001'],
+        'conflict',
+      ],
     ] as const)(
       'preserves %s across independently known children and cold journal reduction',
-      async (_label, secondModel, verdict) => {
-        const models = ['gpt-4o-2024-08-06', secondModel]
+      async (_label, models, requested, verdict) => {
         const fixtures: Awaited<ReturnType<typeof paired>>[] = []
         try {
           for (const model of models) fixtures.push(await paired('served', { model }))
@@ -1122,7 +1146,7 @@ describe.skipIf(!bridgeEntry)(
             act: async (_task, scope) => {
               for (const [index, fixture] of fixtures.entries()) {
                 const child = scope.spawn(
-                  providerIdentityWorker(fixture, 'gpt-4o'),
+                  providerIdentityWorker(fixture, requested[index]!),
                   'Return the protocol fixture result.',
                   { key: `child-${index}`, budget: { maxIterations: 2, maxTokens: 1000 } },
                 )
@@ -1155,9 +1179,8 @@ describe.skipIf(!bridgeEntry)(
             })),
           )
           const cold = createFileRunContext(runDir)
-          const aggregate = aggregateProviderModelEvidence(
-            await loadSpawnForest(cold.journal, runId),
-          )
+          const forest = await loadSpawnForest(cold.journal, runId)
+          const aggregate = aggregateProviderModelEvidence(forest)
           expect(aggregate).toEqual({
             status: verdict === 'known' ? 'known' : 'unknown',
             ...(verdict === 'conflict' ? { reason: 'provider-model-conflict' } : {}),
@@ -1169,7 +1192,26 @@ describe.skipIf(!bridgeEntry)(
           ).toEqual(
             verdict === 'known'
               ? { kind: 'known', model: models[0] }
-              : { kind: 'mixed', models: ['gpt-4o-2024-08-06', 'gpt-4o@2024-08-06'] },
+              : {
+                  kind: 'mixed',
+                  models: models
+                    .map((model) => canonicalObservedModelParts(model)!.canonical)
+                    .sort(),
+                },
+          )
+          expect(aggregateProviderModelRosterEvidence(forest, models)).toEqual({
+            status: 'known',
+            attempts: children?.map(({ id }, index) => ({
+              treeRoot: runId,
+              nodeId: id,
+              observations: [models[index]],
+            })),
+            models,
+          })
+          expect(aggregateProviderModelRosterEvidence(forest, [models[0]])).toMatchObject(
+            verdict === 'known'
+              ? { status: 'known' }
+              : { status: 'unknown', reason: 'provider-model-conflict' },
           )
           expect(await cold.journal.loadTree(runId)).toEqual(retained)
         } finally {

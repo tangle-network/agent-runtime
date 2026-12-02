@@ -1,4 +1,8 @@
-import { canonicalObservedModelParts } from '../../runtime/model-identity'
+import {
+  canonicalObservedModelParts,
+  observedModelHasSnapshot,
+  observedModelMatchesDeclared,
+} from '../../runtime/model-identity'
 import type {
   NodeId,
   ProviderModelAttemptEvidence,
@@ -6,6 +10,55 @@ import type {
   SpawnEvent,
 } from '../../runtime/supervise/types'
 import type { SpawnForest, SpawnForestNode } from './spawn-forest'
+
+export interface ProviderModelRosterAttempt extends ProviderModelAttemptEvidence {
+  readonly treeRoot: NodeId
+  readonly nodeId: NodeId
+}
+
+export type ProviderModelRosterEvidence = ProviderModelExecutionEvidence & {
+  readonly attempts: readonly ProviderModelRosterAttempt[]
+}
+
+/** Read the exact snapshots served to an explicitly approved roster from the owned journal.
+ * Work without a provider dispatch contributes no served snapshot. Missing ownership or evidence,
+ * an individual attempt's conflicting identity, or an unapproved served snapshot still refuses it.
+ */
+export function aggregateProviderModelRosterEvidence(
+  forest: SpawnForest,
+  approved: readonly string[],
+): ProviderModelRosterEvidence {
+  if (!approved.length || approved.some((model) => !observedModelHasSnapshot(model))) {
+    throw new Error('The approved provider model roster must name immutable model snapshots')
+  }
+  const attempts: ProviderModelRosterAttempt[] = []
+  const { models, reason } = reduceProviderModelEvidence(forest, (attempt, treeRoot, nodeId) => {
+    attempts.push(Object.freeze({ ...attempt, treeRoot, nodeId }))
+  })
+  const unauthorized = attempts.some(({ observations }) =>
+    rosterAttemptRefused(observations, approved),
+  )
+  return freezeProviderModelEvidence(
+    attempts,
+    models,
+    unauthorized ? 'provider-model-conflict' : reason,
+  )
+}
+
+function rosterAttemptRefused(observations: readonly string[], approved: readonly string[]) {
+  let qualified: string | undefined
+  for (const observation of observations) {
+    if (!observedModelHasSnapshot(observation)) continue
+    if (!approved.some((allowed) => observedModelMatchesDeclared(observation, allowed))) {
+      return true
+    }
+    if (qualified !== undefined && !observedModelMatchesDeclared(observation, qualified)) {
+      return true
+    }
+    if (qualified === undefined && observation.includes('/')) qualified = observation
+  }
+  return false
+}
 
 /**
  * Aggregate provider-served model evidence across one recursively owned journal forest.
@@ -25,11 +78,39 @@ export function aggregateProviderModelEvidence(
   forest: SpawnForest,
 ): ProviderModelExecutionEvidence {
   const attempts: ProviderModelAttemptEvidence[] = []
+  const { canonicalModels, models, reason } = reduceProviderModelEvidence(forest, (attempt) => {
+    attempts.push(attempt)
+  })
+  return freezeProviderModelEvidence(
+    attempts,
+    models,
+    canonicalModels.size > 1 ? 'provider-model-conflict' : reason,
+  )
+}
+
+type ProviderModelRefusal = Extract<ProviderModelExecutionEvidence, { status: 'unknown' }>['reason']
+
+function freezeProviderModelEvidence<Attempt extends ProviderModelAttemptEvidence>(
+  attempts: Attempt[],
+  models: ReadonlyArray<string>,
+  reason: ProviderModelRefusal | undefined,
+) {
+  const frozenAttempts = Object.freeze(attempts)
+  return Object.freeze(
+    reason === undefined
+      ? { status: 'known' as const, attempts: frozenAttempts, models }
+      : { status: 'unknown' as const, attempts: frozenAttempts, models, reason },
+  )
+}
+
+function reduceProviderModelEvidence(
+  forest: SpawnForest,
+  observe: (attempt: ProviderModelAttemptEvidence, treeRoot: NodeId, nodeId: NodeId) => void,
+) {
   const observedModels = new Set<string>()
   const canonicalModels = new Set<string>()
   const nodes = new Map<string, SpawnForestNode>()
-  let reason: 'provider-model-missing' | 'provider-model-conflict' | undefined
-  let sawProviderEvidence = false
+  let reason: ProviderModelRefusal | undefined
 
   for (const node of forest.nodes) nodes.set(forestNodeKey(node.treeRoot, node.id), node)
   if (forest.missingTrees.length > 0 || forest.inDoubt.length > 0) {
@@ -43,8 +124,7 @@ export function aggregateProviderModelEvidence(
     reason = 'provider-model-conflict'
   }
 
-  const append = (raw: unknown): void => {
-    sawProviderEvidence = true
+  const append = (raw: unknown, treeRoot: NodeId, nodeId: NodeId): void => {
     if (!isProviderEvidenceObject(raw)) {
       markMissing()
       return
@@ -82,22 +162,26 @@ export function aggregateProviderModelEvidence(
       const observations = [...rawAttempt.observations]
       if (rawAttempt.providerDispatch === 'not_started') {
         if (observations.length > 0) markMissing()
-        attempts.push(
+        observe(
           Object.freeze({
             observations: Object.freeze([]),
             providerDispatch: 'not_started' as const,
             ...(rawAttempt.identityConflict === true ? { identityConflict: true } : {}),
           }),
+          treeRoot,
+          nodeId,
         )
         continue
       }
       if (observations.length === 0) {
         markMissing()
-        attempts.push(
+        observe(
           Object.freeze({
             observations: Object.freeze([]),
             ...(rawAttempt.identityConflict === true ? { identityConflict: true } : {}),
           }),
+          treeRoot,
+          nodeId,
         )
         continue
       }
@@ -127,15 +211,16 @@ export function aggregateProviderModelEvidence(
         snapshot ??= identity.snapshot
         if (identity.snapshot !== undefined) {
           canonicalModels.add(identity.canonical)
-          if (canonicalModels.size > 1) markConflict()
         }
       }
       if (base === undefined || snapshot === undefined) markMissing()
-      attempts.push(
+      observe(
         Object.freeze({
           observations: Object.freeze(observations),
           ...(rawAttempt.identityConflict === true ? { identityConflict: true } : {}),
         }),
+        treeRoot,
+        nodeId,
       )
     }
     if (
@@ -162,7 +247,7 @@ export function aggregateProviderModelEvidence(
       markMissing()
       return
     }
-    append(event.providerModel ?? node.providerModel)
+    append(event.providerModel ?? node.providerModel, treeRoot, event.id)
   }
 
   for (const tree of forest.trees) {
@@ -179,23 +264,15 @@ export function aggregateProviderModelEvidence(
         if (summaryNode?.ownedTreeRoot !== undefined) continue
         const evidence = (event as SpawnEvent & { providerModel?: unknown }).providerModel
         if (evidence === undefined) markMissing()
-        else append(evidence)
+        else append(evidence, tree.root, event.id)
       } else if (event.kind === 'settled' || event.kind === 'cancelled') {
         terminal(tree.root, event)
       }
     }
   }
 
-  if (!sawProviderEvidence || attempts.length === 0 || observedModels.size === 0) {
-    reason ??= 'provider-model-missing'
-  }
-  const models = Object.freeze([...observedModels])
-  const frozenAttempts = Object.freeze(attempts)
-  return Object.freeze(
-    reason === undefined
-      ? { status: 'known' as const, attempts: frozenAttempts, models }
-      : { status: 'unknown' as const, attempts: frozenAttempts, models, reason },
-  )
+  if (observedModels.size === 0) markMissing()
+  return { canonicalModels, models: Object.freeze([...observedModels]), reason }
 }
 
 function forestNodeKey(treeRoot: NodeId, nodeId: NodeId): string {
