@@ -46,15 +46,16 @@ export interface DriverRetryPolicy extends UnavailablePausePolicy {
    *  minimum 1). Successful continuations and transient failures inside the outage window neither
    *  consume nor reset it. */
   readonly maxAttempts?: number
-  /** Failed attempts one cause may spend across each node's whole run (default none, minimum 1),
+  /** Failed attempts one cause may spend across each node's whole run (default off, minimum 1),
    *  counting the attempts earlier processes journaled for it. The attempt that reaches it stops
    *  `repeated-failure`; progress, completions, rate-limit and placement waits and seat-switch holds
    *  erase none of the count, and every attempt keeps its record, with the `cause` it counted under.
    *  A cause is the refusal's signal for a capacity refusal (every rate limit is one cause), else
    *  the producer's code, else the message with ids and times blanked. Within a deadline,
    *  re-reading a live root execution after its transport dropped stays outside it, so admitted
-   *  work is still reconciled. Without it, a cause stops on its third failure since the last
-   *  progress, and rate limits and placement refusals wait within a deadline. */
+   *  work is still reconciled. When set, it replaces the default stop on a third unchanged
+   *  failure in a row without progress, so a higher value is not cut short at three; when omitted,
+   *  that default stays, and rate limits and placement refusals wait within a deadline. */
   readonly maxCauseFailures?: number
   /** Backoff before the first retry, doubling per consecutive failure. Default 2000ms. */
   readonly initialBackoffMs?: number

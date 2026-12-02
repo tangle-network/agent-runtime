@@ -29,9 +29,9 @@ const EFFORT_REFUSED =
   '"deepseek-v4.1-flash". Use one of: none, low, high, max. (exit code 1)'
 const EFFORT_TURNS: Partial<Record<string, string>> = {
   'effort-refused': 'AB',
-  // Each refusal recurs twice, so the changing refusals are retried until a turn passes.
-  'effort-changes': 'ACAC.',
-  // A third copy of one refusal stops the manager, though another refusal came between each.
+  'effort-changes': 'ACACA.',
+  // Under an authored maxCauseFailures: 3, the third copy of one refusal stops the manager, though
+  // another refusal came between each; the default retries them until a turn passes, as above.
   'effort-alternates': 'ACACA',
   // us-legal-exploits-20261104a: an in-box runtime restart (I) is the platform's, not the turn's.
   'restart-recovers': 'II.',
@@ -353,6 +353,7 @@ describe('nested retained owner journal isolation', () => {
                 ? 1
                 : 2,
           ...(refusing ? { maxConsecutiveFailures: 20 } : {}),
+          ...(mode === 'effort-alternates' ? { maxCauseFailures: 3 } : {}),
           // A capacity wait spends no attempt, so the refusals fit in one.
           ...(mode in WAITS || mode.startsWith('unreconciled') || mode.startsWith('quota-')
             ? { unavailablePauseMs: 0 }
@@ -573,8 +574,7 @@ describe('nested retained owner journal isolation', () => {
           expect.objectContaining({ content: 'durable result' }),
         )
       }
-      // A refusal that changes is retried past the identical-failure bound until a turn passes,
-      // while no one refusal recurs a third time.
+      // A refusal that changes is retried past the identical-failure bound until a turn passes.
       const failedTurns = (EFFORT_TURNS[mode] ?? '').replace('.', '').length
       const passed = failedTurns > 0 ? 1 : sends
       if (failedTurns > 0)

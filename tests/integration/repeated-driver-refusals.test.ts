@@ -238,10 +238,10 @@ it('a refused seat switch after a usage limit waits for the declared reset inste
 
 /**
  * The same alternation when the quota refusal declares no reset: nothing says when the seat can
- * serve, so the node stops on the third refusal of that cause, with the other cause between them,
- * and its record names how often that cause failed.
+ * serve. Under an authored `maxCauseFailures: 3`, the node stops on the third refusal of that
+ * cause, with the other cause between them, and its record names the cause and how often it failed.
  */
-it('alternating refusals stop on the third failure of one cause with a typed record', async () => {
+it('alternating refusals stop on the third failure of one cause under maxCauseFailures: 3', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'alternating-refusals-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const runId = 'alternating-refusals'
@@ -257,7 +257,7 @@ it('alternating refusals stop on the third failure of one cause with a typed rec
     backend,
     driverBackend: backend,
     budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 20_000 },
-    driverRetry: { initialBackoffMs: 20, maxBackoffMs: 40 },
+    driverRetry: { initialBackoffMs: 20, maxBackoffMs: 40, maxCauseFailures: 3 },
     continuation: testContinuation(),
     maxDepth: 0,
     coordination,
@@ -275,9 +275,11 @@ it('alternating refusals stop on the third failure of one cause with a typed rec
   expect(quota).toHaveLength(3)
   expect(switches).toHaveLength(2)
   expect(failed).toHaveLength(5)
+  expect(new Set(quota.map((record) => record.cause)).size).toBe(1)
   expect(failed.at(-1)).toMatchObject({
     stop: 'repeated-failure',
     causeFailures: 3,
+    cause: quota[0]?.cause,
     failure: { code: 'provider_quota_exhausted' },
   })
   expect(await receiptsIn(directory)).toHaveLength(3)
