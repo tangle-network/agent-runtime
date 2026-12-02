@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type AgentProfile, canonicalAgentProfileDigest } from '@tangle-network/agent-interface'
@@ -10,6 +10,7 @@ import { testContinuation } from '../helpers/continuation'
 // The qualifier supplies the PUBLIC entry of the installed, exact cli-bridge artifact named in
 // runtime-failure-bridge.md. Bridge routes a jailed native's coordination call only on Linux bwrap.
 const bridgeEntry = process.env.RUNTIME_BRIDGE_PACKAGE_ENTRY
+const coordinationEnv = 'AGENT_RUNTIME_COORDINATION_TOKEN'
 const { createCliBridgeProvider } = (await import(
   process.env.CLI_BRIDGE_PROVIDER_MODULE ?? '@tangle-network/agent-provider-cli-bridge'
 )) as typeof import('@tangle-network/agent-provider-cli-bridge')
@@ -87,6 +88,7 @@ describe.skipIf(!bridgeEntry || !bwrap)('Runtime coordination through a jailed r
             BRIDGE_DATA_DIR: join(directory, 'bridge'),
             BRIDGE_BACKENDS: 'claude',
             BRIDGE_BEARER: bearer,
+            BRIDGE_RAW_CAPTURE_DIR: join(directory, 'capture'),
             BRIDGE_TRACE: 'off',
             CLAUDE_BIN: executable,
             BRIDGE_JAIL_MODE: 'fs-jail',
@@ -115,7 +117,11 @@ describe.skipIf(!bridgeEntry || !bwrap)('Runtime coordination through a jailed r
         tools: { agent_runtime_coordination_submit_result: true },
         ...(backendKind === 'provider' ? { outputSchema } : {}),
       }
-      const providerSchemas: unknown[] = []
+      let sessionPath = ''
+      let sessionSchema: unknown
+      let sessionContainsBearer = false
+      let coordinationBearer = ''
+      let providerRunId = ''
       const backend =
         backendKind === 'provider'
           ? {
@@ -125,10 +131,18 @@ describe.skipIf(!bridgeEntry || !bwrap)('Runtime coordination through a jailed r
                 bearerToken: bearer,
                 defaultModel: 'claude-code/anthropic/protocol-fixture-model',
                 fetch: async (input, init) => {
-                  if (init?.method === 'POST' && typeof init.body === 'string')
-                    providerSchemas.push(
-                      JSON.parse(init.body).provider_options?.outputSchema ?? null,
-                    )
+                  if (init?.method === 'POST' && typeof init.body === 'string') {
+                    const path = new URL(String(input)).pathname
+                    const body = JSON.parse(init.body)
+                    if (path === '/v1/sessions') {
+                      sessionSchema = body.provider_options?.outputSchema
+                      sessionContainsBearer ||= Object.hasOwn(body.env ?? {}, coordinationEnv)
+                    } else if (/^\/v1\/sessions\/[^/]+\/turns$/.test(path)) {
+                      sessionPath = path.slice(0, -'/turns'.length)
+                      coordinationBearer = body.env?.[coordinationEnv] ?? ''
+                      providerRunId = body.run_id
+                    }
+                  }
                   return fetch(input, init)
                 },
               }),
@@ -185,7 +199,54 @@ describe.skipIf(!bridgeEntry || !bwrap)('Runtime coordination through a jailed r
               effectiveProfileDigest: canonicalAgentProfileDigest(createProfile),
             },
           })
-          expect(providerSchemas).toContainEqual(outputSchema)
+          expect(sessionSchema).toEqual(outputSchema)
+          expect(sessionContainsBearer).toBe(false)
+          expect(coordinationBearer.length > 0).toBe(true)
+          const headers = { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' }
+          const persisted = await fetch(`${server.url}${sessionPath}`, { headers })
+          expect(persisted.status).toBe(200)
+          expect((await persisted.text()).includes(coordinationBearer)).toBe(false)
+          const receipt = await fetch(`${server.url}/v1/runs/${providerRunId}`, { headers })
+          expect(receipt.status).toBe(200)
+          expect((await receipt.text()).includes(coordinationBearer)).toBe(false)
+          expect(JSON.stringify({ result, events, call }).includes(coordinationBearer)).toBe(false)
+
+          const refusalValue = 'disposable-credential-that-must-be-rejected'
+          const refusedCreate = await fetch(`${server.url}/v1/sessions`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              id: 'rejected-credential-session',
+              model: 'claude-code/anthropic/protocol-fixture-model',
+              env: { [coordinationEnv]: refusalValue },
+            }),
+          })
+          expect(refusedCreate.status).toBe(400)
+          const createRejection = await refusedCreate.text()
+          expect(createRejection).toContain('credential-bearing')
+          expect(createRejection.includes(refusalValue)).toBe(false)
+
+          const rejected = await fetch(`${server.url}${sessionPath}/turns`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              message: 'Do not start a second turn.',
+              run_id: 'rejected-credential-turn',
+              env: { ANTHROPIC_API_KEY: refusalValue },
+            }),
+          })
+          expect(rejected.status).toBe(409)
+          const rejection = await rejected.text()
+          expect(rejection).toContain('credential-bearing')
+          expect(rejection.includes(refusalValue)).toBe(false)
+
+          const files = await readdir(directory, { recursive: true, withFileTypes: true })
+          expect(files.some((file) => file.name === 'sessions.sqlite')).toBe(true)
+          for (const file of files) {
+            if (!file.isFile()) continue
+            const bytes = await readFile(join(file.parentPath, file.name))
+            expect(bytes.includes(coordinationBearer)).toBe(false)
+          }
         }
         expect(call.schema).toEqual(backendKind === 'provider' ? outputSchema : null)
       } finally {
