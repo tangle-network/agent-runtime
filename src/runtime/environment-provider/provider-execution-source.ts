@@ -265,9 +265,7 @@ export async function providerExecutionSource(
 }> {
   const selectedTurn = nativeCredentialTurnProfile(
     turn,
-    args.options.outputFile !== undefined || args.profile.outputSchema !== undefined
-      ? args.createProfile
-      : args.profile,
+    args.options.outputFile !== undefined ? args.createProfile : args.profile,
   )
   AgentTurnInputSchema.parse(selectedTurn)
   const needsMcp = hasRuntimeMcpAttachments(args.options.defaults)
