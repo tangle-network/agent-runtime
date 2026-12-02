@@ -31,7 +31,8 @@ export interface ProviderModelAttemptEvidence {
   readonly providerDispatch?: 'not_started'
 }
 
-/** Durable provider identity evidence, independent from the planned materialization alias. */
+/** Durable provider identity evidence, independent from the planned materialization alias.
+ * A complete executor receipt can contain zero attempts when Runtime dispatched no provider. */
 export type ProviderModelExecutionEvidence =
   | {
       readonly status: 'known'

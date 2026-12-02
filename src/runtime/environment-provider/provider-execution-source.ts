@@ -265,11 +265,20 @@ export async function providerExecutionSource(
 }> {
   const selectedTurn = nativeCredentialTurnProfile(
     turn,
-    args.options.outputFile !== undefined ? args.createProfile : args.profile,
+    args.options.outputFile !== undefined || args.profile.outputSchema !== undefined
+      ? args.createProfile
+      : args.profile,
   )
   AgentTurnInputSchema.parse(selectedTurn)
   const needsMcp = hasRuntimeMcpAttachments(args.options.defaults)
   const capabilities = args.retention || needsMcp ? await args.provider.capabilities() : undefined
+  if (
+    args.profile.outputSchema !== undefined &&
+    (capabilities?.retainedControl === undefined ||
+      capabilities.structuredOutput?.jsonSchema !== true)
+  ) {
+    throw new Error('outputSchema requires exact retained native JSON-schema support')
+  }
   if (
     args.options.outputFile !== undefined &&
     (capabilities?.retainedControl === undefined ||
