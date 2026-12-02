@@ -111,11 +111,13 @@ describe.skipIf(!bridgeEntry || !bwrap)('Runtime coordination through a jailed r
                 baseUrl: server.url,
                 bearerToken: bearer,
                 defaultModel: 'claude-code/anthropic/protocol-fixture-model',
-              fetch: async (input, init) => {
-                if (init?.method === 'POST' && typeof init.body === 'string')
-                  providerSchemas.push(JSON.parse(init.body).provider_options?.outputSchema ?? null)
-                return fetch(input, init)
-              },
+                fetch: async (input, init) => {
+                  if (init?.method === 'POST' && typeof init.body === 'string')
+                    providerSchemas.push(
+                      JSON.parse(init.body).provider_options?.outputSchema ?? null,
+                    )
+                  return fetch(input, init)
+                },
               }),
               defaults: { workspace: { cwd: { base: 'host' as const, path: workspace } } },
             }
