@@ -31,7 +31,12 @@ const leaf: MakeWorkerAgent = (profile, context) => {
     yield p({ kind: 'text_delta', text: 'before tools' })
     for (const n of [1, 2, 3, 4]) {
       yield p({ kind: 'tool_call', toolName: `Bash${n}`, args: { command: cmd(n) } })
-      yield p({ kind: 'tool_result', toolName: `Bash${n}`, status: 'ok', result: `step ${n} output` })
+      yield p({
+        kind: 'tool_result',
+        toolName: `Bash${n}`,
+        status: 'ok',
+        result: `step ${n} output`,
+      })
     }
     yield p({ kind: 'text_delta', text: `${RED}Done\x1b[0m ${'m'.repeat(2_000)}` })
     yield { kind: 'tokens', input: 50, output: 7 } as UsageEvent
