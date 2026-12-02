@@ -568,7 +568,11 @@ export function parseGraphSubtaskTopology(raw: unknown): GraphSubtaskTopology {
     if (!isRecord(node) || typeof node.id !== 'string' || !isRecord(node.profile)) {
       throw new ValidationError(`run_graph: graph.nodes[${index}] must be { id, profile }`)
     }
-    return { id: node.id, profile: node.profile as AgentProfile }
+    const profile = node.profile as AgentProfile
+    return {
+      id: node.id,
+      profile: profile.name === undefined ? { ...profile, name: node.id } : profile,
+    }
   })
   const edges = raw.edges.map((edge, index): GraphEdge => {
     const where = `graph.edges[${index}]`
