@@ -644,6 +644,7 @@ export function prepareGraphSubtask(
         nodes: topology.nodes,
         edges: topology.edges,
         ...(topology.entry === undefined ? {} : { entry: topology.entry }),
+        ...(topology.perWorker === undefined ? {} : { perWorker: topology.perWorker }),
       },
     },
   }
