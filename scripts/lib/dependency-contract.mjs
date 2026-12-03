@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { releaseRegistryCutoff } from './registry-cutoff.mjs'
+
 const runtimePackage = JSON.parse(
   readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../package.json'), 'utf8'),
 )
@@ -60,20 +62,25 @@ function rangeAdmitsStable(range, version) {
   })
 }
 
-function publishedCompatibilityVersions(name, range) {
-  const raw = execFileSync('npm', ['view', name, 'versions', '--json', '--registry=https://registry.npmjs.org'], {
+/** Versions published by the cohort's registry cutoff, so the gate and Publish select the same set. */
+export function publishedCompatibilityVersions(name, range, cutoff = releaseRegistryCutoff()) {
+  const raw = execFileSync('npm', ['view', name, 'time', '--json', '--registry=https://registry.npmjs.org'], {
     encoding: 'utf8',
     timeout: 30_000,
     maxBuffer: 8 * 1024 * 1024,
   })
-  const published = JSON.parse(raw)
-  if (!Array.isArray(published)) throw new Error(`npm returned no version list for ${name}`)
+  const times = JSON.parse(raw)
+  if (times === null || typeof times !== 'object') throw new Error(`npm returned no publish times for ${name}`)
+  const until = Date.parse(cutoff)
+  const published = Object.entries(times)
+    .filter(([version, at]) => version !== 'created' && version !== 'modified' && Date.parse(at) <= until)
+    .map(([version]) => version)
   const admitted = published.filter((version) => rangeAdmitsStable(range, version)).sort(compareVersions)
-  if (admitted.length === 0) throw new Error(`npm has no published ${name} version admitted by ${range}`)
+  if (admitted.length === 0) throw new Error(`npm has no ${name} version admitted by ${range} published by ${cutoff}`)
 
   // Exercise the exact floor and the newest published patch in every admitted minor.
-  // This is derived from npm on every cohort run, so a newly published admitted minor
-  // cannot wait for a hand edit in Runtime before it is tested.
+  // Derived from npm as of the cohort's cutoff: a newly published admitted minor is tested once
+  // the cutoff moves past it, a cohort change with its own gate.
   const floor = peerFloor(name, range)
   const selected = new Set(admitted.includes(floor) ? [floor] : [])
   const newestByMinor = new Map()
