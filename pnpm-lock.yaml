@@ -196,7 +196,7 @@ catalogs:
       specifier: 1.32.2
       version: 1.32.2
     '@tangle-network/agent-interface':
-      specifier: 5.10.39
+      specifier: ^5.10.39
       version: 5.10.39
     '@tangle-network/agent-knowledge':
       specifier: ^23.0.0
