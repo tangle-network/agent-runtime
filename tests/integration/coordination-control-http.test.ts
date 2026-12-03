@@ -287,6 +287,28 @@ it.each([false, true])(
             })
           ).body.error.code,
         ).toBe(-32601)
+        const instruction = 'Use the revised acceptance document for the next step.'
+        const receipts: unknown[] = []
+        const queued = controls.awaitLeadMessage(AbortSignal.timeout(5000))
+        expect(
+          controls.receiveLeadMessage({
+            steer: instruction,
+            messageId: 'acceptance-update',
+            receipt: (receipt: unknown) => receipts.push(receipt),
+          }),
+        ).toBe(true)
+        await queued
+        expect(receipts).toEqual([])
+        // Other authenticated readers can inspect the same event while the recipient still owns it.
+        for (const observer of [mcp.readOnly, access]) {
+          const journal = await rpc(observer.url, observer.headers, 'tools/call', {
+            name: 'read_journal',
+            arguments: { kinds: ['lead-message'] },
+          })
+          expect(JSON.stringify(toolOutput(journal).entries)).toContain(instruction)
+          expect(receipts).toEqual([])
+          expect(controls.queuedLeadMessages()).toHaveLength(1)
+        }
         const spawned = await rpc(mcp.url, mcp.headers, 'tools/call', {
           name: 'spawn_worker',
           arguments: {
@@ -298,6 +320,13 @@ it.each([false, true])(
             task: 'Remain live until the operator cancels this process.',
           },
         })
+        expect(spawned.body.result.content.slice(1)).toEqual([
+          expect.objectContaining({ type: 'text', text: expect.stringContaining(instruction) }),
+        ])
+        expect(receipts).toEqual([
+          expect.objectContaining({ status: 'consumed', messageId: 'acceptance-update' }),
+        ])
+        expect(controls.queuedLeadMessages()).toEqual([])
         const { workerId } = toolOutput(spawned)
         expect(typeof workerId).toBe('string')
         if (typeof workerId !== 'string') throw new Error('spawn_worker did not return workerId')
