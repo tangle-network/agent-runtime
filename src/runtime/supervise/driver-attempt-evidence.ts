@@ -644,9 +644,8 @@ export function summarizeDriverAttempts(
         record.replacesStop === undefined &&
         record.contextTransition === undefined,
     ).length,
-    contextTransitions: records.filter(
-      (record) => record.contextTransition?.outcome === 'started',
-    ).length,
+    contextTransitions: records.filter((record) => record.contextTransition?.outcome === 'started')
+      .length,
     stopPauses: stopPauses.length,
     unavailablePauses: refused.filter((record) => record.retryInMs !== undefined).length,
     unavailableMs: refused.reduce(
