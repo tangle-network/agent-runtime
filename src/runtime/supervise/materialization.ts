@@ -60,6 +60,7 @@ const runtimeOwnedScopeOwners = new WeakMap<
 interface ProviderEvidenceState {
   readonly attempts: Array<{
     readonly observations: string[]
+    providerReportedModels?: string[]
     identityConflict?: boolean
     providerDispatch?: 'not_started'
     authoritativeModel?: true
@@ -301,14 +302,17 @@ export function recordRuntimeOwnedProviderDispatchNotStarted<Out>(executor: Exec
 export function recordRuntimeOwnedProviderModel<Out>(
   executor: Executor<Out>,
   model: string,
-  options?: { requiresSnapshot: true },
+  options?: { reportedByProvider: true },
 ): void {
   const state = runtimeOwnedExecutorProviderEvidenceState.get(executor as object)
   const attempt = state?.attempts.at(-1)
   if (attempt === undefined) {
     throw new ValidationError('provider model observation arrived before an attempt started')
   }
-  if (!options?.requiresSnapshot) attempt.authoritativeModel = true
+  if (options?.reportedByProvider) {
+    const reported = (attempt.providerReportedModels ??= [])
+    if (reported.at(-1) !== model) reported.push(model)
+  } else attempt.authoritativeModel = true
   if (attempt.observations.at(-1) !== model) attempt.observations.push(model)
 }
 

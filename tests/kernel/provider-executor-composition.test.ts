@@ -492,7 +492,7 @@ describe('provider evidence on the spawn journal', () => {
     expect(settled.providerModel).toEqual({
       status: 'unknown',
       reason: 'provider-model-missing',
-      attempts: [{ observations: [model] }],
+      attempts: [{ observations: [model], providerReportedModels: [model] }],
       models: [model],
     })
   })
@@ -505,6 +505,12 @@ describe('provider evidence on the spawn journal', () => {
     expect(settled.providerModel).toMatchObject({
       status: 'known',
       models: [model, `openai/${model}`],
+      attempts: [
+        {
+          observations: [model, `openai/${model}`, model],
+          providerReportedModels: [`openai/${model}`],
+        },
+      ],
     })
   })
 

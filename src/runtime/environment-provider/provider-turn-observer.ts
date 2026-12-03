@@ -49,15 +49,14 @@ export class ProviderTurnObserver {
     const executor = this.args.scope.executor()
     const declared = this.turnModel ?? concreteProfileModel(this.args.profile)
     const served = sandboxEventServedBackend(sandboxEvent)
-    if (served?.model === undefined) {
-      if (declared === undefined) return
+    if (declared !== undefined) {
       for (const model of sandboxEventProviderModels(sandboxEvent)) {
         const verdict = reportedServedModel(model, declared)
         if (verdict === 'conflict') recordRuntimeOwnedProviderIdentityConflict(executor)
-        else recordRuntimeOwnedProviderModel(executor, model, { requiresSnapshot: true })
+        else recordRuntimeOwnedProviderModel(executor, model, { reportedByProvider: true })
       }
-      return
     }
+    if (served?.model === undefined) return
     if (declared !== undefined && !sameModelId(served.model, declared, [served.provider])) {
       recordRuntimeOwnedProviderIdentityConflict(executor)
     } else recordRuntimeOwnedProviderModel(executor, served.model)
