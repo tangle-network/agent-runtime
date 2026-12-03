@@ -15,6 +15,7 @@ import {
   type RetainedExecutionPendingError,
   type RetainedWorkspaceRestore,
   type RetainedWorkspaceRestoreReceipt,
+  SeatCheckpointProofError,
 } from './retained-executor'
 import { restoreBefore, restoreCapable } from './retained-owner-environment-recovery'
 import {
@@ -482,15 +483,48 @@ export async function prepareScopeRetainedOwnerTask(
   }
   // The journal fixes the restore point before input, so recovery replays that create.
   const capable = await restoreCapable(state.provider)
+  scope.signal.throwIfAborted()
   const restoreFor = (inputIndex: number): RetainedWorkspaceRestore | undefined => {
-    if (!capable || state.priorSession !== undefined) return undefined
-    const point = restoreBefore(owned, inputIndex)
-    return point === undefined
-      ? undefined
-      : {
-          checkpoint: point.checkpoint,
-          ...(point.marker === undefined ? {} : { marker: point.marker }),
-        }
+    const required = latestSeat?.resumeCheckpoint
+    const segment = latestSeat ? owned.slice(owned.indexOf(latestSeat) + 1) : []
+    const restored =
+      required &&
+      segment.find(
+        (event) =>
+          event.kind === 'workspace-restored' &&
+          event.verified &&
+          event.sourceEnvironmentId === required.sourceEnvironmentId &&
+          event.checkpointId === required.checkpointId,
+      )
+    const consumed =
+      restored?.kind === 'workspace-restored' &&
+      segment
+        .slice(segment.indexOf(restored) + 1)
+        .some(
+          (event) =>
+            event.kind === 'execution-admitted' &&
+            event.admission.phase === 'dispatched' &&
+            event.admission.controlRef.environmentId === restored.environmentId,
+        )
+    const point =
+      capable && state.priorSession === undefined ? restoreBefore(owned, inputIndex) : undefined
+    if (
+      required &&
+      !consumed &&
+      (!point?.marker ||
+        point.environmentId !== required.sourceEnvironmentId ||
+        point.checkpoint.checkpointId !== required.checkpointId)
+    )
+      throw new SeatCheckpointProofError(
+        `the exact source checkpoint ${required.checkpointId} from ${required.sourceEnvironmentId} is no longer available for verified restoration`,
+      )
+    return (
+      point && {
+        checkpoint: point.checkpoint,
+        ...(required && !consumed ? { requireVerified: true as const } : {}),
+        ...(point.marker === undefined ? {} : { marker: point.marker }),
+      }
+    )
   }
   if (state.replaceDeadExecution === true) {
     state.replaceDeadExecution = false

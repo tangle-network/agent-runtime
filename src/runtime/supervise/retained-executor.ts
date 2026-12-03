@@ -120,8 +120,18 @@ export function executorEvidenceWriter(args: {
   }
 }
 
+export class SeatCheckpointProofError extends Error {
+  readonly failure = { kind: 'caller', code: 'retained_checkpoint_unverified' } as const
+
+  constructor(detail: string, cause?: unknown) {
+    super(`Cannot resume the quota-paused seat: ${detail}`, { cause })
+  }
+}
+
 /** A checkpoint to create the next environment from, with the marker it must hold. */
 export interface RetainedWorkspaceRestore {
+  /** A parked account may resume work only after its replacement proves the source marker. */
+  readonly requireVerified?: true
   readonly checkpoint: WorkspaceCheckpointRef
   readonly marker?: WorkspaceCheckpointMarker
 }
