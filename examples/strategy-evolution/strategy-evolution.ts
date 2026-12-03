@@ -20,8 +20,9 @@
  * finished search returns its report without running anything.
  */
 
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { FinalEvidencePolicy } from '@tangle-network/agent-eval/campaign'
 import type { EvaluationClaim } from '@tangle-network/agent-eval/experiment'
 import { type AgentProfile, canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import {
@@ -32,6 +33,7 @@ import {
   sample,
   strategyAuthorSystemPrompt,
 } from '@tangle-network/agent-runtime/kernel'
+import { exampleFinalEvidence } from '../improve/search'
 import {
   counterEnv,
   counterProfile,
@@ -182,13 +184,17 @@ function author(): { profile: AgentProfile; executor: ExecutorConfig } {
   }
 }
 
-export async function runStrategyEvolutionExample(outDir: string): Promise<EvolutionReport> {
+export async function runStrategyEvolutionExample(
+  outDir: string,
+  finalEvidence?: FinalEvidencePolicy,
+): Promise<EvolutionReport> {
   return runStrategyEvolution({
     environment: counterEnv,
     train,
     selection,
     test,
     claim,
+    finalEvidence,
     executionRef: canonicalCandidateDigest({
       environment: 'examples/strategy-suite/counter-env',
       worker: 'offlineCounterComplete',
@@ -219,7 +225,14 @@ export async function runStrategyEvolutionExample(outDir: string): Promise<Evolu
 
 async function main(): Promise<void> {
   const outDir = process.argv[2] ?? mkdtempSync(join(process.cwd(), '.evolution-'))
-  const report = await runStrategyEvolutionExample(outDir)
+  const counterSource = readFileSync(
+    new URL('../strategy-suite/counter-env.ts', import.meta.url),
+    'utf8',
+  )
+  const report = await runStrategyEvolutionExample(
+    outDir,
+    exampleFinalEvidence(canonicalCandidateDigest(counterSource)),
+  )
   console.log(`ledger: ${report.ledger}`)
   for (const strategy of report.strategies) {
     const estimate = strategy.selection

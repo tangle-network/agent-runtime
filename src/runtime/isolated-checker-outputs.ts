@@ -218,9 +218,15 @@ export async function retainIsolatedCheckOutputs(
 }
 
 /** The local namespace has exited; the trusted host must keep its private copy stable. */
-export function localCheckOutputReader(root: string): ReadOutput {
+export function localCheckOutputReader(
+  root: string,
+  failures?: Readonly<Record<string, IsolatedCheckOutputFailure>>,
+): ReadOutput {
   return async (path, maxBytes, signal) => {
     try {
+      if (failures && Object.hasOwn(failures, path)) {
+        throw new OutputCaptureError(failures[path]!)
+      }
       const rootInfo = await lstat(root)
       if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink())
         throw new OutputCaptureError('unsafe-path')

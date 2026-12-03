@@ -258,7 +258,8 @@ export async function sleepScopeWait(
     scope,
     wakeAt,
     floor,
-    reason: wakeAt === deadline && wakeAt < since + ms ? 'deadline' : reason,
+    // A caller may already have shortened its pause to the deadline.
+    reason: Number.isFinite(deadline) && wakeAt === deadline ? 'deadline' : reason,
   })
   try {
     let idleSince = runIdle(context) ? since : undefined

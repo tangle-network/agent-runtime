@@ -6,12 +6,15 @@
  * memorized) — reported, never claimed clean.
  *
  *   CALIBRATE first (cost gate):  TANGLE_API_KEY=… CALIBRATE=1 N=3 tsx bench/src/swe-self-improve.mts
- *   Full run:                     TANGLE_API_KEY=… TRAIN_N=4 SELECTION_N=12 TEST_N=12 tsx bench/src/swe-self-improve.mts
+ *   Full run (set FINAL_EVIDENCE_LEDGER and FINAL_EVIDENCE_REQUEST_ID first):
+ *     TANGLE_API_KEY=… TRAIN_N=4 SELECTION_N=12 TEST_N=12 tsx bench/src/swe-self-improve.mts
  *
  * The run directory is kept (`OUT_DIR`, default `.swe-run`): its ledger is the checkpoint, so the
  * same command continues an interrupted search.
  */
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { openFinalEvidenceLedger } from '@tangle-network/agent-eval/experiment'
 import { type AgentProfile, canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import {
   refine,
@@ -20,6 +23,23 @@ import {
   strategyAuthorSystemPrompt,
 } from '@tangle-network/agent-runtime/kernel'
 import { createSweBenchEnvironment } from './swe-bench-env'
+
+function sweFinalEvidence() {
+  const path = process.env.FINAL_EVIDENCE_LEDGER
+  const requestId = process.env.FINAL_EVIDENCE_REQUEST_ID
+  if (path === undefined && requestId === undefined) return undefined
+  if (!path?.trim() || !requestId?.trim()) {
+    throw new Error('Set FINAL_EVIDENCE_LEDGER and FINAL_EVIDENCE_REQUEST_ID together')
+  }
+  const sources = ['./swe-bench-env.ts', './benchmarks/swe-bench.ts', './benchmarks/_harness.ts']
+  return {
+    ledger: openFinalEvidenceLedger({ path }),
+    requestId,
+    evaluatorDigest: canonicalCandidateDigest(
+      sources.map((file) => readFileSync(new URL(file, import.meta.url), 'utf8')),
+    ),
+  }
+}
 
 async function main(): Promise<void> {
   const routerKey = process.env.TANGLE_API_KEY
@@ -74,6 +94,7 @@ async function main(): Promise<void> {
     return
   }
 
+  const finalEvidence = sweFinalEvidence()
   const trainN = Number(process.env.TRAIN_N ?? 4)
   const selectionN = Number(process.env.SELECTION_N ?? 12)
   const testN = Number(process.env.TEST_N ?? 12)
@@ -83,6 +104,7 @@ async function main(): Promise<void> {
     train: all.slice(0, trainN),
     selection: all.slice(trainN, trainN + selectionN),
     test: all.slice(trainN + selectionN),
+    finalEvidence,
     claim: {
       use: 'comparison',
       population: { id: 'swe-bench-verified', description: 'SWE-bench Verified instances' },
