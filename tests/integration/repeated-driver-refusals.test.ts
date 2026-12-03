@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -8,7 +9,7 @@ import type {
   AgentEnvironment,
   AgentEnvironmentProvider,
 } from '@tangle-network/agent-interface/environment-provider'
-import { CapabilityError, createSelectSeat, parseErrorResponse } from '@tangle-network/sandbox'
+import { CapabilityError, createSelectSeat, parseErrorResponse, Sandbox } from '@tangle-network/sandbox'
 import { expect, it, onTestFinished } from 'vitest'
 import { supervisePursuit } from '../../src/durable/supervise-pursuit'
 import { type DriveHarness, supervise } from '../../src/runtime'
@@ -237,6 +238,70 @@ it('a refused seat switch after a usage limit waits for the declared reset inste
   const resumed = rows.find((event) => event.record.error === undefined)
   expect(resumed).toBeDefined()
   expect(Date.parse(resumed!.at) - resumed!.record.durationMs).toBeGreaterThanOrEqual(resetAtMs)
+}, 120_000)
+
+/** The ordinary GLM root recorded a reset at row 242 of real-work-benchmark-20261203c.
+ * Its OpenCode box cannot accept another native credential. The one eligible account is spent. */
+it('honors the account reset without requesting native continuation for OpenCode', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'opencode-seat-reset-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const runId = 'opencode-seat-reset'
+  const runDir = join(directory, 'run')
+  const resetAt = new Date(Date.now() + 3_600_000).toISOString()
+  const provider = refusingProvider(directory, () => true, quotaRefusal(resetAt))
+  const backend = { backend: 'provider' as const, provider }
+  const selections: Array<{
+    excludedSeatIds: string[]
+    requiresNativeTurnGrant: boolean
+    retainedEnvironmentId?: string
+  }> = []
+  const paths: string[] = []
+  const server = createServer(async (request, response) => {
+    paths.push(request.url ?? '')
+    response.setHeader('content-type', 'application/json')
+    if (request.method !== 'POST' || request.url !== '/v1/model-credentials/resolve') {
+      response.writeHead(404)
+      response.end(JSON.stringify({ error: { code: 'NOT_FOUND', message: 'Unknown path' } }))
+      return
+    }
+    let body = ''
+    for await (const part of request) body += part
+    const { selection } = JSON.parse(body)
+    selections.push(selection)
+    if (selection.excludedSeatIds.includes('seat-a')) {
+      response.writeHead(429)
+      response.end(JSON.stringify({ error: { code: 'provider_quota_exhausted', reason: 'exhausted', resetAt } }))
+      return
+    }
+    response.end(JSON.stringify({
+      seatId: 'seat-a', credentials: { apiKeyEnv: 'FIXTURE_MODEL_KEY', baseUrl: 'https://fixture.invalid' },
+    }))
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  onTestFinished(() => new Promise<void>((resolve) => server.close(() => resolve())))
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('missing account HTTP address')
+  const url = `http://127.0.0.1:${address.port}`
+  const selectSeat = createSelectSeat({
+    client: new Sandbox({ apiKey: 'offline-not-a-secret', baseUrl: url, platformUrl: url, trustLocalCliAuth: false, directExec: false }),
+    runId,
+    minimumValidUntil: new Date(Date.now() + 600_000).toISOString(),
+    createBackend: () => backend,
+  })
+  await supervisePursuit(seatProfile, 'Produce one checked native result.', {
+    pursuitId: runId, runId, runDir, backend, driverBackend: backend,
+    budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 15_000 },
+    driverRetry: { initialBackoffMs: 10, maxBackoffMs: 20 },
+    continuation: testContinuation(), maxDepth: 0, coordination,
+    finalizer: () => 'done', deliverable: { check: async () => false }, selectSeat,
+  })
+  expect(paths).toEqual(['/v1/model-credentials/resolve', '/v1/model-credentials/resolve'])
+  expect(selections.map((s) => s.excludedSeatIds)).toEqual([[], ['seat-a']])
+  expect(selections[1]).toMatchObject({ requiresNativeTurnGrant: false })
+  expect(selections[1]).not.toHaveProperty('retainedEnvironmentId')
+  expect(await receiptsIn(directory)).toHaveLength(1)
+  const events = (await createFileRunContext(runDir).journal.loadTree(runId)) ?? []
+  expect(ofKind(events, 'seat-paused').some((event) => event.resumeAt === resetAt)).toBe(true)
 }, 120_000)
 
 /** Row 133 in elliptic-grh-open-20261126a came from a selector which returned no code. */
