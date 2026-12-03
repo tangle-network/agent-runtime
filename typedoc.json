@@ -54,7 +54,8 @@
       "DecideGate": "https://github.com/tangle-network/agent-runtime/blob/main/src/mcp/tools/coordination-route-contracts.ts",
       "RouteSpawnMarker": "https://github.com/tangle-network/agent-runtime/blob/main/src/mcp/tools/coordination-route-contracts.ts",
       "GateDecisionRecord": "https://github.com/tangle-network/agent-runtime/blob/main/src/mcp/tools/coordination-route-contracts.ts",
-      "RouteFlowEvent": "https://github.com/tangle-network/agent-runtime/blob/main/src/mcp/tools/coordination-route-contracts.ts"
+      "RouteFlowEvent": "https://github.com/tangle-network/agent-runtime/blob/main/src/mcp/tools/coordination-route-contracts.ts",
+      "GraphCheckProcess": "https://github.com/tangle-network/agent-runtime/blob/main/src/runtime/supervise/stored-graph-check.ts"
     }
   }
 }
