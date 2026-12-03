@@ -103,4 +103,16 @@ describe('public SearchSpec flow authoring', () => {
     )
     expect(calls).toBe(0)
   })
+
+  it('refuses a graph that carries its own peer mail, which the comms axis owns', () => {
+    // Under comms 'assignments' the graph's mail would run unnamed by the spec digest; under
+    // 'messages' it would be a second owner of the same setting. Both are refused before execution.
+    const mailing = { ...graph, peerMail: { limits: { maxSentPerWorker: 2 } } }
+    for (const comms of [spec, { ...searchPresets.peers(2), select: 'fixed' } as const]) {
+      expect(() => compileSearchSpec(comms, { ...inputs, graph: mailing })).toThrow(
+        "inputs.graph.peerMail decides peer mail, which comms 'messages' owns",
+      )
+    }
+    expect(calls).toBe(0)
+  })
 })

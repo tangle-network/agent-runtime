@@ -107,11 +107,12 @@ async function startMapSpawn(
 ): Promise<{ readonly workerId: string } | { readonly refused: string }> {
   const { route } = expansion
   const name = typeof profile.name === 'string' && profile.name.length > 0 ? profile.name : 'worker'
+  const budget = role === 'item' ? route.itemBudget : route.joinBudget
   const spawned = await admitRuntimeSpawn(state.admitSpawn, {
     profile,
     args: {
       label: index === undefined ? name : `${name}#${index}`,
-      ...(role === 'item' && route.itemBudget !== undefined ? { budget: route.itemBudget } : {}),
+      ...(budget !== undefined ? { budget } : {}),
     },
     task,
     key: `map:${route.edge}#${expansion.expansion}:${index ?? 'join'}`,
@@ -146,7 +147,8 @@ async function mapItemProfile(
   if (!opts.graphs) {
     return { refused: 'a graph item starts through run_graph, which this manager does not serve' }
   }
-  const prepared = await opts.graphs.prepare({ graph: route.item.graph })
+  // The item graph is the maps edge's own data, so it may hold check nodes.
+  const prepared = await opts.graphs.prepare({ graph: route.item.graph, mapItem: true })
   return prepared.ok ? { profile: detachedFrozen(prepared.profile) } : { refused: prepared.reason }
 }
 
@@ -169,6 +171,30 @@ async function recordUnstartedItem(
   })
 }
 
+/**
+ * The journaled down settle of an item whose map's join a prior process committed, or nothing.
+ * The committed join's key fixes its task, and with it every item's outcome, so a resume replays
+ * that item's failure instead of running it again; an item of a map whose join never committed
+ * is run again, as any keyed spawn that went down is.
+ */
+function pinnedItemFailure(
+  state: MapState,
+  expansion: MapExpansion,
+  index: number,
+): Settled<unknown> | undefined {
+  const keys = state.opts.scope.resume?.keys
+  if (keys === undefined) return undefined
+  const prefix = `map:${expansion.route.edge}#${expansion.expansion}`
+  // A key in doubt is admitted once more under its replacement key, `<key>#2`.
+  const latest = (key: string) => {
+    const first = keys.get(key)
+    return first?.state === 'in-doubt' ? keys.get(`${key}#2`) : first
+  }
+  if (latest(`${prefix}:join`)?.state !== 'completed') return undefined
+  const item = latest(`${prefix}:${index}`)
+  return item?.state === 'down' && item.settled?.kind === 'down' ? item.settled : undefined
+}
+
 async function startMapItem(
   state: MapState,
   expansion: MapExpansion,
@@ -176,6 +202,23 @@ async function startMapItem(
 ): Promise<void> {
   const { route } = expansion
   const resolved = await mapItemProfile(state, route)
+  const pinned = pinnedItemFailure(state, expansion, index)
+  if (pinned !== undefined) {
+    const workerId = pinned.handle.id
+    state.mapMembers.set(workerId, {
+      expansion,
+      role: 'item',
+      index,
+      bytes: textBytes(expansion.items[index]),
+    })
+    expansion.inFlight += 1
+    const name = 'profile' in resolved ? resolved.profile.name : undefined
+    await state.settleCommitted(
+      workerId,
+      typeof name === 'string' && name.length > 0 ? name : 'worker',
+    )
+    return
+  }
   const started =
     'refused' in resolved
       ? resolved

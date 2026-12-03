@@ -1,7 +1,11 @@
 import { loadSpawnForest } from '../../durable/spawn-journal/spawn-forest'
 import { RunCancellationReason } from './abortable'
 import type { ScopeResumeState } from './recover-executors'
-import { keepScopeRetainedOwnerRestorePoint, RELEASE_DESTROY_MS } from './retained-owner-release'
+import {
+  keepScopeRetainedOwnerRestorePoint,
+  RELEASE_DESTROY_MS,
+  releaseDestroyMs,
+} from './retained-owner-release'
 import type { ReleaseClock } from './retained-owner-state'
 import type { guardRunPersistence } from './run-persistence'
 import {
@@ -64,7 +68,7 @@ export async function joinRunChildren(
   // retries end with the clock's window. Releasing the tree one level after another, each level
   // waiting its own deadline, took 22 minutes on a 28-box cancel.
   const clock: ReleaseClock = {
-    windowMs: Math.max(join.opts.teardownConfirmMs ?? 0, RELEASE_DESTROY_MS),
+    windowMs: Math.max(join.opts.teardownConfirmMs ?? 0, releaseDestroyMs()),
   }
   if (releasing) boundRetainedReleases(scope, clock)
   // A settled manager may still be capturing its last turn's workspace and releasing its
@@ -267,7 +271,10 @@ async function confirmRetriableTeardowns(
   const { opts, scope } = join
   // The default window is one destroy wait, so the retries fit inside the first release's. The
   // first release counts against the window; one that used it all leaves no retry.
-  const confirmWindowMs = opts.teardownConfirmMs ?? RELEASE_DESTROY_MS
+  // An unlimited destroy wait leaves the retries at the default window; `teardownConfirmMs` sets it.
+  const destroyMs = releaseDestroyMs()
+  const confirmWindowMs =
+    opts.teardownConfirmMs ?? (Number.isFinite(destroyMs) ? destroyMs : RELEASE_DESTROY_MS)
   if (
     !(
       join.teardownUnconfirmed.length > 0 &&

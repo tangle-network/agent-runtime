@@ -67,6 +67,22 @@ Reading these examples against the corpus shows five things the graph form does 
 - **A fixed order, gate or stop rule is graph data.** `role-chain`, `conditional-skip`, `proof-gate`, `loop-until-dry`, `dependency-waves`, `static-fanout-synthesize`, `isolated-writers-integrate` and `per-item-pipeline` are flow graphs: `entry` starts them, `routes` edges carry each result on, and no root decides. A fork (`to` lists several nodes) starts parallel branches; a join (`from` lists several nodes) waits for all of them. A flow's output is its terminal and `finish` results. A pipeline per item is a `maps` edge whose item is a flow graph (`per-item-pipeline`): one node fed by several live sources would be refused as `target-live`.
 - **A discovered list is not a graph field.** `discovered-fanout-reduce` carries the ceiling (`maxTraversals`) and the concurrency (`workerSlots`); the items are the root's.
 
+## Organizations as stored files
+
+Five designs written as graph files alone: no TypeScript builds them, and `loadGraphFile(file, { params })` compiles each to a stored graph with a digest. The task, question, claim and draw seed are run data, bound per run as the trigger, so they never move a design's digest. [`docs/stored-graphs.md`](../../docs/stored-graphs.md) states what a file can and cannot express. `tests/integration/graph-file-designs.test.ts` loads and runs each file with scripted agents and real check commands.
+
+```bash
+pnpm vitest run tests/integration/graph-file-designs.test.ts
+```
+
+| File | Organization | What the file says with data |
+|---|---|---|
+| [`lone.graph.yaml`](./lone.graph.yaml) | One agent alone; its own answer is the run's answer. | One node with its own budget, a `${trigger.task}` slot and a final check on the node's output. |
+| [`lone-best-of-n.graph.yaml`](./lone-best-of-n.graph.yaml) | One lone agent run N times apart; a judge that reads all N keeps one. With `n: 1` it is one attempt and a judge, not the lone agent. | `replicas` bound from a parameter, a budget on the node that the pool must hold N times, `${replica.index}` in each copy's task, and a numeric bar (`gte`) in the route and the final check. |
+| [`team-of-four.graph.yaml`](./team-of-four.graph.yaml) | Four members answer apart, then read each other and revise in their own sessions; a command counts agreement. | A check node as the join, a numeric quorum, a `settles` counter that ends the rounds, and a `resume` loop back to every member. |
+| [`peers-of-four.graph.yaml`](./peers-of-four.graph.yaml) | A convener starts four peers who write to each other by peer mail; the convener submits the team's answer. | A harness-driven root, one `delegates` edge per replica, `peerMail: {}` with every limit off unless named, and a portable continuation policy for a refused submission. |
+| [`explore-then-prove.graph.yaml`](./explore-then-prove.graph.yaml) | Explorers propose candidates; each candidate gets a panel of two provers, a form check and a judge; a tally loops back while nothing is proved. | A named graph run per item by reference, a check node inside it, a maps join that is a command, and a capped loop back that hands every explorer one open candidate from a draw seeded by `${trigger.seed}` and journaled. |
+
 ## The deduplication audit
 
 [`catalog.ts`](./catalog.ts) lists every graph an example builds, one entry per graph (each arm of `arm-comparison` is its own entry), and compares them in two steps. `graphSignature` reduces a graph to its topology with the incidental numbers bucketed away: node count by role (one or many), each edge's kind, continuity and destination, each analyst's form and where it reports, each maps item's form (a node, or its nested graph's own signature), and whether an edge declares repetition (an explicit cap above one). Widths, exact caps, model providers, root grants other than spawn, and wording are not topology. Graphs with equal signatures are then told apart by `ledgerShape`, which runs each example's offline scenarios and fingerprints what the run did: the driver's spawn waves in order, the analyzes rows, the continuity stamps and the outcomes. For example, `conditional-skip` and `role-chain` both chain stages, but one routes on a condition and finishes early while the other runs every stage. A flow graph's signature carries its entry width and its routes edges instead of a root, so a flow never shares a topology with a rooted graph.

@@ -1,8 +1,9 @@
 import { contentAddress } from '../../durable/content-address'
 import { RuntimeRunStateError } from '../../errors'
+import { bindRuntimeLimits } from '../runtime-limits'
 import { abortReason, RunCancellationReason, runAbortable } from './abortable'
 import type { BudgetPool } from './budget'
-import { ACCEPTED_RESULT_GRACE_MS, armDeadlineTimer, ROOT_DEADLINE_REASON } from './deadline'
+import { armAcceptedResultGrace, armDeadlineTimer, ROOT_DEADLINE_REASON } from './deadline'
 import { runTree } from './finalizer'
 import { runtimeOwnedScopeOwnerControl } from './materialization'
 import {
@@ -162,13 +163,15 @@ interface RootCascade {
 
 function rootCascade(controller: AbortController, opts: SupervisorOpts): RootCascade {
   let cascadeAborted = false
-  const cascadeAbort = (reason?: unknown): boolean => {
+  // Bound to the run's limits: a caller's signal or RootHandle.abort runs it in the caller's
+  // context, and every listener the cascade fires reads limits from the context it runs in.
+  const cascadeAbort = bindRuntimeLimits((reason?: unknown): boolean => {
     if (controller.signal.aborted) return false
     cascadeAborted = true
     // The reason chains down to each child's abort signal.
     controller.abort(reason)
     return true
-  }
+  })
   // `abortReason` keeps an `Error` reason's message, so `abort(new Error('why'))` settles as 'why'.
   const onCallerAbort = () => {
     const reason = opts.signal
@@ -279,7 +282,7 @@ function armRootDeadline(
   const reachRootDeadline = (): void => {
     if (clearAcceptedGrace !== undefined) return
     if (rootResultAccepted?.() === true) {
-      clearAcceptedGrace = armDeadlineTimer(ACCEPTED_RESULT_GRACE_MS, () => {
+      clearAcceptedGrace = armAcceptedResultGrace(() => {
         deadline.exceeded = cascade.abort(ROOT_DEADLINE_REASON)
       })
       return

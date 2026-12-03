@@ -1,10 +1,18 @@
 import { ValidationError } from '../../errors'
+import { RUNTIME_LIMIT_DEFAULTS, runtimeLimitMs } from '../runtime-limits'
 import type { Executor } from './types'
 
 // Node clamps larger delays to 1 ms instead of waiting, so long budgets must be armed in chunks.
 const MAX_TIMER_DELAY_MS = 2_147_483_647
 
-export const DEFAULT_SUCCESSFUL_SHUTDOWN_MS = 5_000
+export const DEFAULT_SUCCESSFUL_SHUTDOWN_MS =
+  RUNTIME_LIMIT_DEFAULTS['successful-shutdown-seconds'] * 1000
+
+/** The teardown grace after a completed attempt: the run's `successful-shutdown-seconds`. */
+export function successfulShutdownGrace(): number | 'infinity' {
+  const ms = runtimeLimitMs('successful-shutdown-seconds')
+  return Number.isFinite(ms) ? ms : 'infinity'
+}
 
 /** The abort reason a child's own deadline carries. */
 export const CHILD_DEADLINE_REASON = 'child deadline exceeded'
@@ -52,7 +60,14 @@ export function checkInIdleMs(policy: DeadlineCheckIn | undefined): number | und
 /** How long a manager whose result was accepted has to end the turn that submitted it before an
  *  abort, or Runtime's cancel of its retained run, stops its harness: the turn's end meters its
  *  usage and commits its result; its workspace capture runs after, in the manager's owner. */
-export const ACCEPTED_RESULT_GRACE_MS = 5 * 60_000
+export const ACCEPTED_RESULT_GRACE_MS =
+  RUNTIME_LIMIT_DEFAULTS['accepted-result-grace-seconds'] * 1000
+
+/** Arm the accepted-result grace (`accepted-result-grace-seconds`); unlimited arms nothing. */
+export function armAcceptedResultGrace(onGraceEnd: () => void): () => void {
+  const ms = runtimeLimitMs('accepted-result-grace-seconds')
+  return Number.isFinite(ms) ? armDeadlineTimer(ms, onGraceEnd) : () => {}
+}
 
 /** Whether an abort reason is a deadline: the child's own or the root budget's. */
 export function isDeadlineAbortReason(reason: unknown): boolean {
