@@ -146,7 +146,7 @@ export const routerToolsInlineExecutor: ExecutorFactory<unknown> = (spec, ctx) =
       },
       accounting() {
         return !artifact && partialSpend
-          ? { reported: partialSpend, reservation: partialSpend }
+          ? { kind: 'leaf', reported: partialSpend, reservation: partialSpend }
           : undefined
       },
       cancel(_request): Promise<ExecutorCancellation> {
