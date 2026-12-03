@@ -293,6 +293,7 @@ function storeGraph(graph: AgentGraph): StoredGraph {
   return { digest: graphDigest(content), ...content }
 }
 
+/** Check a graph run's required digests, timestamps, outcome details, and recorded costs. */
 export function assertGraphRunRecord(record: GraphRunRecord): void {
   if (typeof record.graphDigest !== 'string' || record.graphDigest.length === 0)
     throw new ValidationError('graph-registry: record.graphDigest is required')
