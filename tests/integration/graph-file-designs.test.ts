@@ -892,7 +892,7 @@ it('inlines a named graph where a call vertex names it, and refuses what a file 
         },
       ],
       budget: { maxIterations: 20 },
-      check: { command: 'true' },
+      check: { command: { command: 'true', timeoutMs: 5_000 } },
     }),
   ).rejects.toThrow('a command check judges the run only')
 }, 120_000)
