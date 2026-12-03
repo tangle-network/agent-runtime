@@ -762,6 +762,8 @@ export type SpawnEvent =
       /** A subscription segment boundary. Informational: execution and cost replay skip it.
        * The open and close records share a segment index, and never contain credentials. */
       kind: 'seat-segment'
+      /** The exact replacement workspace required to start this segment after a seat reset. */
+      resumeCheckpoint?: { sourceEnvironmentId: string; checkpointId: string }
       id: NodeId
       segmentIndex: number
       stageIndex: number

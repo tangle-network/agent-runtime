@@ -16,7 +16,8 @@ import {
 } from '../retained-run-start'
 import type { RetainedRunHandle } from '../retained-run-types'
 import { hostRestartReconnect } from '../supervise/host-restart'
-import { RetainedExecutionPendingError } from '../supervise/retained-executor'
+import { causeChain, errMessage } from '../supervise/error-message'
+import { RetainedExecutionPendingError, SeatCheckpointProofError } from '../supervise/retained-executor'
 import { verifyWorkspaceMarker } from '../supervise/workspace-checkpoint'
 import type { StreamProviderExecutorArgs } from './provider-invocation'
 import { type RetainedAwaitingResult, RetainedObservation } from './provider-retained-observation'
@@ -200,17 +201,18 @@ async function retainedExecution(
     if (restore?.requireVerified && admission.phase === 'environment') {
       // Every fresh or replayed dispatch awaits its environment admission. Refuse here while
       // the old checkpoint is still the only authority to run the task on a new allocation.
-      const env = await args.provider.get?.(admission.environmentId, { signal })
-      if (!env || env.id !== admission.environmentId || env.provider !== admission.provider)
-        throw new Error('Cannot verify the checkpoint on the exact replacement allocation')
-      const evidence = await verifyWorkspaceMarker(env, restore.marker, signal)
-      await retention.onWorkspaceRestored?.({
-        environmentId: env.id, checkpoint: restore.checkpoint, ...evidence,
+      const environment = await args.provider.get?.(admission.environmentId, { signal }).catch((error: unknown) => {
+        signal.throwIfAborted()
+        throw new SeatCheckpointProofError(`cannot observe the replacement allocation ${admission.environmentId}: ${errMessage(error)}`, error)
       })
+      signal.throwIfAborted()
+      if (!environment || environment.id !== admission.environmentId || environment.provider !== admission.provider)
+        throw new SeatCheckpointProofError(`the provider did not confirm the exact replacement allocation ${admission.environmentId}`)
+      const evidence = await verifyWorkspaceMarker(environment, restore.marker, signal)
+      signal.throwIfAborted()
+      await retention.onWorkspaceRestored?.({ environmentId: environment.id, checkpoint: restore.checkpoint, ...evidence })
       if (!evidence.verified)
-        throw Object.assign(new Error(`Cannot resume the quota-paused seat: ${evidence.detail}`), {
-          failure: { kind: 'caller', code: 'retained_checkpoint_unverified' },
-        })
+        throw new SeatCheckpointProofError(`checkpoint ${restore.checkpoint.checkpointId} in ${environment.id}: ${evidence.detail}`)
     }
   }
   const { material, restore, turnId } = retainedDispatchMaterial(
@@ -262,6 +264,11 @@ async function retainedExecution(
     } catch (thrown) {
       // The same execution id is resent or reattached, never a second run.
       if ((reattach = await restart.retry(thrown))) continue
+      const refused = causeChain(thrown).find((cause) => cause instanceof SeatCheckpointProofError)
+      if (refused) {
+        signal.throwIfAborted()
+        throw refused
+      }
       // A wait for room that the signal cut before any environment ends on the refusal it waited
       // for, not on the abort.
       const placing = admissions.every((admission) => admission.phase === 'intent')

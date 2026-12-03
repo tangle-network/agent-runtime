@@ -150,7 +150,7 @@ export class SeatChain {
       selection: ActiveSeat,
       previous: Pick<SeatSegment, 'seat' | 'harness' | 'provider' | 'model'> | undefined,
       resumedFromQuota: boolean,
-    ) => Promise<void>,
+    ) => Promise<Extract<SpawnEvent, { kind: 'seat-segment' }>['resumeCheckpoint'] | void>,
   ) {}
 
   private async selectStage(input: SeatSelectionInput): Promise<SeatSelection> {
@@ -291,7 +291,7 @@ export class SeatChain {
             }),
       }
       if (!resume) {
-        await this.beforeStart?.(active, prior, afterRecheck && closed?.reason === 'usage-limit')
+        const resumeCheckpoint = await this.beforeStart?.(active, prior, afterRecheck && closed?.reason === 'usage-limit')
         const at = new Date(this.now()).toISOString()
         await this.journal.appendEvent(this.rootId, {
           kind: 'seat-segment',
@@ -299,6 +299,7 @@ export class SeatChain {
           segmentIndex,
           stageIndex,
           phase: 'started',
+          ...(resumeCheckpoint ? { resumeCheckpoint } : {}),
           seat: selection.seat,
           harness: stage.harness,
           provider: stage.provider,

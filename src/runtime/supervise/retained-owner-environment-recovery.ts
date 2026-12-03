@@ -118,7 +118,7 @@ export function resumeRetryWaitMs(
 type RetainedOwnerEnvironmentState =
   | { readonly state: 'none' }
   | { readonly state: 'live'; readonly environmentId: string; readonly inFlight: boolean }
-  | { readonly state: 'lost'; readonly environmentId: string }
+  | { readonly state: 'lost'; readonly environmentId: string; readonly checkpointId?: string }
   /** The provider could not say. Nothing is concluded and nothing is journaled. */
   | { readonly state: 'unknown'; readonly environmentId: string }
 
@@ -151,9 +151,12 @@ export async function reconcileScopeRetainedOwnerEnvironment(
   const environmentId = continued.admission.environmentId
   const seatReset = need === 'seat-reset'
   const refuse = (detail: string): never => {
-    throw Object.assign(new Error(`Cannot resume the quota-paused seat on ${environmentId}: ${detail}`), {
-      failure: { kind: 'caller', code: 'retained_allocation_unconfirmed' },
-    })
+    throw Object.assign(
+      new Error(`Cannot resume the quota-paused seat on ${environmentId}: ${detail}`),
+      {
+        failure: { kind: 'caller', code: 'retained_allocation_unconfirmed' },
+      },
+    )
   }
   const lost = async (): Promise<RetainedOwnerEnvironmentState> => {
     if (seatReset) {
@@ -161,22 +164,45 @@ export async function reconcileScopeRetainedOwnerEnvironment(
         (event) => event.id === args.nodeId,
       )
       const point = restoreBefore(entries, -1)
-      if (!point || point.environmentId !== environmentId || !point.marker || !(await restoreCapable(provider)))
-        refuse('a restorable checkpoint with a verification marker from the exact source is required')
-      if (point && entries.slice(entries.indexOf(point) + 1).some((event) =>
-        event.kind === 'execution-result' ||
-        (event.kind === 'execution-admitted' && event.admission.phase === 'dispatched'),
-      )) refuse('the source checkpoint predates later execution; reconcile its effects before replacement')
+      if (
+        !point ||
+        point.environmentId !== environmentId ||
+        !point.marker ||
+        !(await restoreCapable(provider))
+      )
+        return refuse(
+          'a restorable checkpoint with a verification marker from the exact source is required',
+        )
+      if (
+        entries
+          .slice(entries.indexOf(point) + 1)
+          .some(
+            (event) =>
+              event.kind === 'execution-result' ||
+              (event.kind === 'execution-admitted' && event.admission.phase === 'dispatched'),
+          )
+      )
+        refuse(
+          'the source checkpoint predates later execution; reconcile its effects before replacement',
+        )
+      return { state: 'lost', environmentId, checkpointId: point.checkpoint.checkpointId }
     }
     return { state: 'lost', environmentId }
   }
   if (seatReset && scopeOwnerLiabilities(scope, owned).invocationUnsettled)
     refuse('reconcile the exact admitted execution before replacing or reusing its allocation')
   const unusable = unusableEnvironmentIds(owned).has(environmentId)
-  if (unusable && (!seatReset || owned.some((event) =>
-    (event.kind === 'environment-terminal' || (event.kind === 'environment-teardown' && event.destroyed))
-    && event.environmentId === environmentId,
-  ))) return lost()
+  if (
+    unusable &&
+    (!seatReset ||
+      owned.some(
+        (event) =>
+          (event.kind === 'environment-terminal' ||
+            (event.kind === 'environment-teardown' && event.destroyed)) &&
+          event.environmentId === environmentId,
+      ))
+  )
+    return lost()
   const unknown = (): RetainedOwnerEnvironmentState => {
     if (seatReset)
       refuse('the provider must confirm the exact allocation and its status before dispatch')
@@ -206,8 +232,7 @@ export async function reconcileScopeRetainedOwnerEnvironment(
       )
       if (environment !== null) {
         const found = environment
-        if (found.id !== environmentId || found.provider !== provider.name)
-          return unknown()
+        if (found.id !== environmentId || found.provider !== provider.name) return unknown()
         status = await runAbortable(
           () => found.status(),
           AbortSignal.any([scope.signal, environmentLookupDeadline()]),
