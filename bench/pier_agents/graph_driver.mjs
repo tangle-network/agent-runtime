@@ -103,7 +103,6 @@ function protectedLeaf({ plan, leaf, graph, record }) {
         }
         const capture = {
           node,
-          assignmentId: spawn.assignmentId,
           execution: executionNode,
           profileDigest,
           profilePlanDigest: plan.profile.planDigest,
