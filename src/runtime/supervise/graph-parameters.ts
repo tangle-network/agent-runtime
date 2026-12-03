@@ -4,6 +4,9 @@ import { ValidationError } from '../../errors'
 export interface GraphParameterBindings {
   readonly params?: Readonly<Record<string, unknown>>
   readonly trigger?: Readonly<Record<string, unknown>>
+  /** One copy's position among a node's replicas: `index` (1-based) and `count`. Bound only in
+   *  the replicated node's own data and its entry task, while the file's macros expand. */
+  readonly replica?: Readonly<Record<string, unknown>>
 }
 
 const triggerPart = z.strictObject({ trigger: z.array(z.string()).min(1) })
@@ -80,8 +83,15 @@ export function compileGraphParameters(
       for (const match of item.matchAll(/\$\{([^{}]+)\}/g)) {
         if (match.index > cursor) parts.push({ literal: item.slice(cursor, match.index) })
         const [namespace, ...keys] = match[1]!.split('.')
-        if ((namespace !== 'params' && namespace !== 'trigger') || keys.length === 0)
+        if (
+          (namespace !== 'params' && namespace !== 'trigger' && namespace !== 'replica') ||
+          keys.length === 0
+        )
           throw new ValidationError(`graph parameters: unsupported reference \${${match[1]}}`)
+        if (namespace === 'replica' && bindings.replica === undefined)
+          throw new ValidationError(
+            `graph parameters: \${${match[1]}} is bound only in a node with replicas and in its entry task`,
+          )
         if (options.defer?.includes(namespace)) {
           if (namespace === 'trigger') parts.push({ trigger: keys })
           else parts.push({ literal: match[0] })

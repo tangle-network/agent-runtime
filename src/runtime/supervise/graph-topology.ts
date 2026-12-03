@@ -13,7 +13,7 @@ import { ValidationError } from '../../errors'
 import type { AnalystRegistry } from '../../mcp/tools/coordination-analysts'
 import { errMessage } from './error-message'
 import type { GraphEdge, GraphNode, GraphTopology } from './graph'
-import { graphFileSchema } from './graph-file-schema'
+import { graphCheckNodeSchema, graphFileSchema, graphNodeBudgetSchema } from './graph-file-schema'
 import { flowRootName, flowRootProfile, type ValidatedFlow, validateFlowGraph } from './graph-flow'
 import { type PromptHandle, type PromptRegistry, promptHandle } from './prompt-registry'
 import { coordinationProfileToolPrefix, runtimeGraphMetadataKey } from './provider-visible-profile'
@@ -96,10 +96,33 @@ export function validateGraphNodes(nodes: ReadonlyArray<GraphNode>): Map<NodeId,
           'writes only for the root of a graph started by run_graph; a node cannot hold a graph',
       )
     }
+    if (node.budget !== undefined) {
+      const budget = graphNodeBudgetSchema.safeParse(node.budget)
+      if (!budget.success) {
+        throw new ValidationError(
+          `runGraph: node '${node.id}' has an invalid budget: ${budget.error.message}`,
+        )
+      }
+      if (node.check !== undefined) {
+        throw new ValidationError(
+          `runGraph: check node '${node.id}' carries a budget — a command spends no tokens; ` +
+            'bound it with check.timeoutMs',
+        )
+      }
+    }
     byId.set(node.id, node)
   }
   return byId
 }
+
+/** Why a conversation fork is refused as an edge's continuity. */
+export const forkContinuityRefusal =
+  "continuity 'fork' (a node that starts from a copy of another node's conversation) is not " +
+  'expressible: a harness turn carries one session id that continues one conversation, the ' +
+  'bridge declares branching.fork false and exposes no conversation to copy, and the interface ' +
+  "fork is a workspace checkpoint fork. Use 'resume' to continue the node's own conversation, " +
+  'or pass the other node as evidence'
+
 
 /** Validate a topology and resolve every directive BEFORE any compute is spent — an invalid
  *  topology or an unknown directive is a configuration fault, never a mid-run surprise. */
@@ -160,6 +183,9 @@ export function validateGraphTopology(
     }
     // The type admits only 'fresh' | 'resume', but a graph is plain data that often arrives
     // through JSON — refuse a nonsense mode here, never let it reach the spawn tool as a string.
+    if ((edge.continuity as unknown) === 'fork') {
+      throw new ValidationError(`runGraph: ${edgeId(edge)} — ${forkContinuityRefusal}`)
+    }
     if (
       edge.continuity !== undefined &&
       edge.continuity !== 'fresh' &&
@@ -327,6 +353,15 @@ export function validateGraphTopology(
       )
     }
   }
+  for (const node of nodes) {
+    if (node.budget === undefined || mapNodes.has(node.id)) continue
+    throw new ValidationError(
+      `runGraph: node '${node.id}' carries a budget, but Runtime does not spawn it — the root runs ` +
+        "on the graph's pool, a delegates target's reservation is its driver's spawn_worker budget " +
+        'argument, and an analyst run is sized by its route; a node budget applies to an entry, a ' +
+        'routes target and a maps item or join',
+    )
+  }
   return { root, workers, delegatesByWorker, analyzes, analystNodes, maps, mapNodes, mapItemNames }
 }
 
@@ -415,7 +450,11 @@ export function validateMaps(
     } else {
       // The same validation `run_graph` applies, before any compute.
       try {
-        const prepared = prepareGraphSubtask(parseGraphSubtaskTopology(edge.graph), {
+        const topology = parseGraphSubtaskTopology(edge.graph, { checks: true })
+        if (topology.nodes.some((node) => node.check !== undefined) && !topology.entry) {
+          refuse('has a graph item with check nodes and no entry — check nodes run in a flow')
+        }
+        const prepared = prepareGraphSubtask(topology, {
           registry: graph.registry,
           ...(graph.analysts ? { analysts: graph.analysts } : {}),
         })
@@ -540,7 +579,15 @@ function parseDirective(raw: unknown, where: string): PromptHandle {
  * `'<surface>/v<n>'` strings. The budget and deliverable are the tool's arguments, so a graph that
  * carries its own is refused rather than one of the two silently ignored.
  */
-export function parseGraphSubtaskTopology(raw: unknown): GraphSubtaskTopology {
+export function parseGraphSubtaskTopology(
+  raw: unknown,
+  options: {
+    /** Admit check nodes. Only data Runtime holds from a stored graph may carry one: a maps
+     *  edge's item graph, and the topology Runtime wrote on a subtask's root profile. A graph a
+     *  model wrote is parsed without it, so a model never authors a command the host runs. */
+    readonly checks?: boolean
+  } = {},
+): GraphSubtaskTopology {
   if (!isRecord(raw)) {
     throw new ValidationError('run_graph: graph must be an object { nodes, edges, entry? }')
   }
@@ -569,9 +616,17 @@ export function parseGraphSubtaskTopology(raw: unknown): GraphSubtaskTopology {
       throw new ValidationError(`run_graph: graph.nodes[${index}] must be { id, profile }`)
     }
     const profile = node.profile as AgentProfile
+    if (node.check !== undefined && options.checks !== true) {
+      throw new ValidationError(
+        `run_graph: graph.nodes[${index}] is a check node — a check runs a command on the host, ` +
+          'so it is admitted only from a stored graph: at its top level or in a maps item graph',
+      )
+    }
     return {
       id: node.id,
       profile: profile.name === undefined ? { ...profile, name: node.id } : profile,
+      ...(node.check === undefined ? {} : { check: graphCheckNodeSchema.parse(node.check) }),
+      ...(node.budget === undefined ? {} : { budget: graphNodeBudgetSchema.parse(node.budget) }),
     }
   })
   const edges = raw.edges.map((edge, index): GraphEdge => {
@@ -668,5 +723,6 @@ export function prepareGraphSubtask(
 /** The topology a `run_graph` root profile carries, or `undefined` for any other profile. */
 export function graphSubtaskOf(profile: AgentProfile): GraphSubtaskTopology | undefined {
   const raw = profile.metadata?.[runtimeGraphMetadataKey]
-  return raw === undefined ? undefined : parseGraphSubtaskTopology(raw)
+  // Runtime wrote this topology: `spawn_worker` refuses a profile that carries the key.
+  return raw === undefined ? undefined : parseGraphSubtaskTopology(raw, { checks: true })
 }

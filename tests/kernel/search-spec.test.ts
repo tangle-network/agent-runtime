@@ -177,6 +177,16 @@ describe('SearchSpec validation', () => {
       /unknown axis 'topology'/,
     ],
     [
+      'peer mail limits on a spec that serves no mail',
+      () => assertSearchSpec({ ...sla, peerMailLimits: { maxSentPerWorker: 2 } }),
+      /peerMailLimits bounds peer mail, which only comms 'messages' serves/,
+    ],
+    [
+      'an unknown peer mail limit',
+      () => assertSearchSpec({ ...searchPresets.peers(2), peerMailLimits: { maxSends: 2 } }),
+      /peerMailLimits has unknown key 'maxSends'/,
+    ],
+    [
       'a missing axis',
       () => {
         const { stop: _stop, ...rest } = sla
@@ -359,6 +369,21 @@ describe('SearchSpec presets', () => {
       continuation: { session: 'native' },
     })
     expect(peers.options.registry?.profiles?.names()).toEqual(['peer-a', 'peer-b'])
+    // Mail limits are named settings of the spec, off unless it sets one. A limit of 0 is off, so
+    // it leaves the canonical form, the digest and the compiled option as an unset spec's.
+    const bounded: SearchSpec = {
+      ...searchPresets.peers(2),
+      peerMailLimits: { maxSentPerWorker: 8, maxThreadDepth: 0 },
+    }
+    const boundedPeers = compileSearchSpec(
+      bounded,
+      inputs({ profile: root, workers: [worker('peer-a'), worker('peer-b')] }),
+    )
+    expect(boundedPeers.options.peerMail).toEqual({ limits: { maxSentPerWorker: 8 } })
+    expect(boundedPeers.digest).not.toBe(peers.digest)
+    expect(
+      searchSpecDigest({ ...searchPresets.peers(2), peerMailLimits: { maxThreadDepth: 0 } }),
+    ).toBe(peers.digest)
     const placement = { kind: 'test-placement' } as never
     const swarm = compileSearchSpec(
       searchPresets.swarm(16),

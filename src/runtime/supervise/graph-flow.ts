@@ -23,6 +23,7 @@ import type {
   RouteMatch,
   RouteWhen,
 } from '../../mcp/tools/coordination-route-contracts'
+import { routeTestKeys } from '../../mcp/tools/coordination-route-match'
 import type { SupervisorFinalizer } from './finalizer'
 import type {
   AgentGraph,
@@ -36,6 +37,7 @@ import {
   type AnalyzesEdge,
   defaultEdgeTraversalCap,
   edgeId,
+  forkContinuityRefusal,
   type ValidatedGraph,
   validateGraphNodes,
   validateMaps,
@@ -598,6 +600,7 @@ function validateRoutesEdge(
     refuse('needs maxTraversals as a positive integer')
   }
   if (edge.continuity !== undefined) {
+    if ((edge.continuity as unknown) === 'fork') refuse(`— ${forkContinuityRefusal}`)
     if (edge.continuity !== 'fresh' && edge.continuity !== 'resume') {
       refuse(
         `has invalid continuity ${JSON.stringify(edge.continuity)} — a routes edge's continuity ` +
@@ -613,33 +616,86 @@ function validateRoutesEdge(
   const evidence = edge.evidence ?? []
   if (!Array.isArray(evidence)) refuse('needs evidence as an array of node ids')
   for (const node of evidence) requireNode(node, `${id} evidence`)
+  // A match or a draw reads the edge's source, a member of its join, or a node it lists as evidence.
+  const sources = routeSources(edge.from)
+  const requireRead = (node: unknown, what: string): void => {
+    requireNode(node, `${id} ${what}`)
+    if (!sources.includes(node as NodeId) && !evidence.includes(node as NodeId)) {
+      refuse(
+        `reads ${what} '${node}', which is not in its evidence — it reads the edge's source or ` +
+          'a node it lists as evidence',
+      )
+    }
+  }
+  if (edge.draw !== undefined) validateRouteDraw(edge, sources, requireRead, refuse)
   if (edge.when === undefined) return
   const when = edge.when as RouteWhen
   const matches: ReadonlyArray<RouteMatch> = 'all' in when ? when.all : [when]
   if (!Array.isArray(matches) || matches.length === 0) refuse('has an empty when.all')
   for (const match of matches) {
     if (typeof match !== 'object' || match === null) refuse('has a when that is not a match')
-    if (!isPointer(match.pointer)) {
+    const selection = match as { readonly pointer?: unknown; readonly counter?: unknown }
+    if ((selection.pointer === undefined) === (selection.counter === undefined)) {
+      refuse('needs exactly one of pointer or counter in each match')
+    }
+    if (selection.pointer !== undefined && !isPointer(selection.pointer)) {
       refuse(
-        `has pointer ${JSON.stringify(match.pointer)} — a JSON pointer is '' or starts with '/'`,
+        `has pointer ${JSON.stringify(selection.pointer)} — a JSON pointer is '' or starts with '/'`,
       )
     }
-    const tests = ['equals', 'in', 'exists'].filter((key) => key in match)
-    if (tests.length !== 1) refuse('needs exactly one of equals, in or exists in each match')
+    if (selection.counter !== undefined && selection.counter !== 'settles') {
+      refuse(`has counter ${JSON.stringify(selection.counter)} — the counter is 'settles'`)
+    }
+    const tests = routeTestKeys.filter((key) => key in match)
+    if (tests.length !== 1) {
+      refuse(`needs exactly one of ${routeTestKeys.join(', ')} in each match`)
+    }
     if ('equals' in match && !isScalar(match.equals)) refuse('compares equals with a non-scalar')
     if ('in' in match && (!Array.isArray(match.in) || !match.in.every(isScalar))) {
       refuse('needs in as an array of JSON scalars')
     }
-    if ('exists' in match && typeof match.exists !== 'boolean') refuse('needs exists as a boolean')
-    if (match.node !== undefined) {
-      requireNode(match.node, `${id} when.node`)
-      if (match.node !== edge.from && !evidence.includes(match.node as NodeId)) {
-        refuse(
-          `reads when.node '${match.node}', which is not in its evidence — a match reads the ` +
-            "edge's source or a node it lists as evidence",
-        )
+    if ('exists' in match) {
+      if (typeof match.exists !== 'boolean') refuse('needs exists as a boolean')
+      if (selection.counter !== undefined) {
+        refuse('tests exists on a counter — a counter always exists; compare its number')
       }
     }
+    for (const key of ['gt', 'gte', 'lt', 'lte'] as const) {
+      const bound = (match as Readonly<Record<string, unknown>>)[key]
+      if (key in match && !(typeof bound === 'number' && Number.isFinite(bound))) {
+        refuse(`needs ${key} as a finite number`)
+      }
+    }
+    if (match.node !== undefined) requireRead(match.node, 'when.node')
+  }
+}
+
+/** Refuse a draw that could not pick: a malformed pointer or seed, a join that names no node to
+ *  draw from, or an edge that starts no node to hand the element to. */
+function validateRouteDraw(
+  edge: RoutesEdge,
+  sources: ReadonlyArray<NodeId>,
+  requireRead: (node: unknown, what: string) => void,
+  refuse: (why: string) => never,
+): void {
+  const draw = edge.draw as unknown
+  if (!isRecord(draw)) refuse('needs draw as { pointer, seed, node? }')
+  const { node, pointer, seed, ...unknown } = draw as Readonly<Record<string, unknown>>
+  if (Object.keys(unknown).length > 0) {
+    refuse(`has an unknown draw key ${Object.keys(unknown).join(', ')}; use pointer, seed and node`)
+  }
+  if (!isPointer(pointer)) {
+    refuse(`has draw pointer ${JSON.stringify(pointer)} — a JSON pointer is '' or starts with '/'`)
+  }
+  if (typeof seed !== 'number' || !Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) {
+    refuse('needs draw.seed as an integer from 0 to 4294967295')
+  }
+  if (routeTargets(edge.to).length === 0) {
+    refuse('carries a draw, but a stop or finish starts no node to hand the element to')
+  }
+  if (node !== undefined) requireRead(node, 'draw.node')
+  else if (sources.length > 1) {
+    refuse('is a join with a draw that names no node — a join has no single source to draw from')
   }
 }
 
@@ -714,9 +770,13 @@ function refuseUncappedRouteCycles(
 /** The flow in coordination form: plain data the root manager's route routing runs. */
 export function routeFlowOf(validated: ValidatedGraph): RouteFlow {
   const flow = validated.flow as ValidatedFlow
-  const profileOf = (id: NodeId): AgentProfile => (flow.nodes.get(id) as GraphNode).profile
+  // A node Runtime spawns: its pinned profile and, when it sets one, its own budget.
+  const spawnOf = (id: NodeId) => {
+    const node = flow.nodes.get(id) as GraphNode
+    return { profile: node.profile, ...(node.budget === undefined ? {} : { budget: node.budget }) }
+  }
   return {
-    entries: flow.entries.map((item) => ({ ...item, profile: profileOf(item.node) })),
+    entries: flow.entries.map((item) => ({ ...item, ...spawnOf(item.node) })),
     routes: [...flow.routes].map(([edge, route]) => {
       const analysis = flow.analyses.get(edge)
       return {
@@ -727,7 +787,7 @@ export function routeFlowOf(validated: ValidatedGraph): RouteFlow {
             ? { gate: route.to }
             : typeof route.to === 'string' || Array.isArray(route.to)
               ? {
-                  nodes: routeTargets(route.to).map((node) => ({ node, profile: profileOf(node) })),
+                  nodes: routeTargets(route.to).map((node) => ({ node, ...spawnOf(node) })),
                 }
               : (route.to as { readonly stop: string } | { readonly finish: string }),
         ...(route.when === undefined ? {} : { when: route.when }),
@@ -735,6 +795,7 @@ export function routeFlowOf(validated: ValidatedGraph): RouteFlow {
         evidence: route.evidence ?? [],
         maxTraversals: route.maxTraversals ?? defaultEdgeTraversalCap,
         continuity: route.continuity ?? 'fresh',
+        ...(route.draw === undefined ? {} : { draw: route.draw }),
       }
     }),
     nodes: flow.routed,
@@ -768,6 +829,7 @@ export function routeLedgerEntry(
         : 0),
     ...(step.reason !== undefined ? { reason: step.reason } : {}),
     ...(source !== undefined ? { workerId: source } : {}),
+    ...(step.draw === undefined ? {} : { draw: step.draw }),
     ...(gate === undefined
       ? {}
       : {

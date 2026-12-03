@@ -107,11 +107,12 @@ async function startMapSpawn(
 ): Promise<{ readonly workerId: string } | { readonly refused: string }> {
   const { route } = expansion
   const name = typeof profile.name === 'string' && profile.name.length > 0 ? profile.name : 'worker'
+  const budget = role === 'item' ? route.itemBudget : route.joinBudget
   const spawned = await admitRuntimeSpawn(state.admitSpawn, {
     profile,
     args: {
       label: index === undefined ? name : `${name}#${index}`,
-      ...(role === 'item' && route.itemBudget !== undefined ? { budget: route.itemBudget } : {}),
+      ...(budget !== undefined ? { budget } : {}),
     },
     task,
     key: `map:${route.edge}#${expansion.expansion}:${index ?? 'join'}`,
@@ -146,7 +147,8 @@ async function mapItemProfile(
   if (!opts.graphs) {
     return { refused: 'a graph item starts through run_graph, which this manager does not serve' }
   }
-  const prepared = await opts.graphs.prepare({ graph: route.item.graph })
+  // The item graph is the maps edge's own data, so it may hold check nodes.
+  const prepared = await opts.graphs.prepare({ graph: route.item.graph, mapItem: true })
   return prepared.ok ? { profile: detachedFrozen(prepared.profile) } : { refused: prepared.reason }
 }
 

@@ -16,14 +16,17 @@ import { resolveJsonPointer, textBytes, workerSettlement } from './coordination-
 import type { ContinuityMode } from './coordination-messages'
 import type {
   GateDecision,
+  RouteDrawRecord,
   RouteFlow,
   RouteFlowEvent,
   RouteGate,
   RouteMatch,
+  RouteNodeBudget,
   RouteOnSettleEdge,
   RouteSpawnMarker,
   RouteWhen,
 } from './coordination-route-contracts'
+import { routeDrawIndex, routeTestHolds } from './coordination-route-match'
 import { admitRuntimeSpawn, type RuntimeSpawnOutcome } from './coordination-runtime-spawn'
 
 /**
@@ -61,6 +64,8 @@ export function createRouteRouting(deps: RouteDeps) {
     routesFrom,
     // The latest usable result of every flow node: what a match and a task's evidence read.
     latest: new Map(),
+    // Usable results settled per flow node: what a `counter: 'settles'` match reads.
+    settles: new Map(),
     // Fired traversals per edge: what the cap judges and what each route spawn's key counts.
     fired: new Map(),
     // Per join edge, the members that settled usably since it last fired.
@@ -108,6 +113,7 @@ type FlowState = RouteDeps & {
   readonly visits: Map<string, number>
   readonly routesFrom: Map<string, RouteOnSettleEdge[]>
   readonly latest: Map<string, unknown>
+  readonly settles: Map<string, number>
   readonly fired: Map<string, number>
   readonly joined: Map<string, Set<string>>
   readonly live: Map<string, Set<string>>
@@ -118,6 +124,12 @@ type FlowState = RouteDeps & {
 
 type RouteTargets = Extract<RouteOnSettleEdge['to'], { readonly nodes: unknown }>['nodes']
 type CommittedStep = { readonly workerId: string; readonly node: string }
+
+/** A node's usable result: the latest one a match reads, and one more settle on its counter. */
+const recordResult = ({ latest, settles }: FlowState, node: string, result: unknown): void => {
+  latest.set(node, result)
+  settles.set(node, (settles.get(node) ?? 0) + 1)
+}
 
 const setLive = ({ live }: FlowState, node: string, workerId: string): void => {
   live.set(node, (live.get(node) ?? new Set()).add(workerId))
@@ -137,13 +149,13 @@ async function end(state: FlowState, event: RouteFlowEvent, reason: string): Pro
 async function spawnNode(
   state: FlowState,
   marker: RouteSpawnMarker,
-  profile: AgentProfile,
+  target: { readonly profile: AgentProfile; readonly budget?: RouteNodeBudget },
   task: unknown,
   key: string,
   continuity: ResolvedContinuity,
   traversal: Pick<
     Extract<RouteFlowEvent, { kind: 'traversal' }>,
-    'from' | 'continuity' | 'sourceWorker'
+    'from' | 'continuity' | 'sourceWorker' | 'draw'
   >,
   source: string,
 ): Promise<RuntimeSpawnOutcome> {
@@ -151,8 +163,12 @@ async function spawnNode(
     'error' in continuity
       ? { refused: `${continuity.error}: ${continuity.hint}` }
       : await admitRuntimeSpawn(state.admitSpawn, {
-          profile,
-          args: { label: marker.node },
+          profile: target.profile,
+          // A node's own budget is its reservation, as a `spawn_worker` budget argument is.
+          args: {
+            label: marker.node,
+            ...(target.budget === undefined ? {} : { budget: target.budget }),
+          },
           task,
           key,
           continuity,
@@ -222,7 +238,7 @@ function start(state: FlowState): Promise<void> {
       const spawned = await spawnNode(
         state,
         { edge: entry.edge, node: entry.node },
-        entry.profile,
+        entry,
         entry.task,
         entry.key,
         { continuity: 'fresh' },
@@ -239,14 +255,11 @@ function start(state: FlowState): Promise<void> {
   return state.started
 }
 
-function matches({ latest }: FlowState, match: RouteMatch, from: string): boolean {
+function matches({ latest, settles }: FlowState, match: RouteMatch, from: string): boolean {
   const node = match.node ?? from
+  if ('counter' in match) return routeTestHolds(match, { found: true, value: settles.get(node) ?? 0 })
   if (!latest.has(node)) return false
-  const selected = resolveJsonPointer(latest.get(node), match.pointer)
-  if ('exists' in match) return selected.found === match.exists
-  if (!selected.found) return false
-  if ('equals' in match) return selected.value === match.equals
-  return match.in.some((value) => value === selected.value)
+  return routeTestHolds(match, resolveJsonPointer(latest.get(node), match.pointer))
 }
 
 const holds = (state: FlowState, when: RouteWhen | undefined, from: string): boolean =>
@@ -363,7 +376,25 @@ async function fireNodes(
     edge.from.length > 1
       ? { from: { nodes: edge.from }, evidence }
       : { from: { node, result }, evidence }
-  let targetTask: unknown = task
+  // The seeded choice is made before anything is spent: a list that is not there ends the flow.
+  const drawn = edge.draw === undefined ? undefined : drawFor(state, edge, node, traversal)
+  if (drawn !== undefined && 'reason' in drawn) {
+    await publish(state, {
+      ...firedRow(edge, source),
+      to: targetName(edge.to),
+      outcome: 'unpropagated',
+      continuity: edge.continuity,
+      bytes: 0,
+      reason: drawn.reason,
+    })
+    await end(
+      state,
+      { kind: 'stopped', edge: edge.edge, at: node, workerId: source, reason: drawn.reason },
+      `flow: ${drawn.reason}`,
+    )
+    return
+  }
+  let targetTask: unknown = drawn === undefined ? task : { ...task, draw: drawn.task }
   if (edge.analyst !== undefined) {
     if (worker === undefined || state.analyze === undefined) {
       throw new Error(`analysis edge ${edge.edge} has no source worker or scheduler`)
@@ -392,10 +423,13 @@ async function fireNodes(
       )
       return
     }
-    targetTask = { ...task, analysis: outcome.analysis }
+    targetTask = { ...(targetTask as object), analysis: outcome.analysis }
   }
   const fork = targets.length > 1
-  const row = firedRow(edge, source)
+  const row = {
+    ...firedRow(edge, source),
+    ...(drawn === undefined ? {} : { draw: drawn.record }),
+  }
   const committed: CommittedStep[] = []
   for (const target of targets) {
     // A resume edge re-attaches to the target's latest settled session; a target that never
@@ -411,7 +445,7 @@ async function fireNodes(
     const spawned = await spawnNode(
       state,
       { edge: edge.edge, node: target.node },
-      target.profile,
+      target,
       targetTask,
       fork ? `route:${edge.edge}#${traversal}:${target.node}` : `route:${edge.edge}#${traversal}`,
       continuity,
@@ -428,6 +462,40 @@ async function fireNodes(
   }
   // A committed target settles after every target of a fork is spawned, as live settles would.
   await settleCommittedSteps(state, committed)
+}
+
+/** One traversal's seeded draw: the element for the task and the facts for the ledger, or why the
+ *  list it draws from is not there. */
+function drawFor(
+  state: FlowState,
+  edge: RouteOnSettleEdge,
+  from: string,
+  traversal: number,
+):
+  | { readonly task: RouteDrawRecord & { readonly item: unknown }; readonly record: RouteDrawRecord }
+  | { readonly reason: string } {
+  const draw = edge.draw as NonNullable<RouteOnSettleEdge['draw']>
+  const node = draw.node ?? from
+  const selected = state.latest.has(node)
+    ? resolveJsonPointer(state.latest.get(node), draw.pointer)
+    : { found: false as const, reason: `node '${node}' has no usable result` }
+  if (!selected.found) {
+    return { reason: `draw-unresolved: pointer ${JSON.stringify(draw.pointer)} in '${node}': ${selected.reason}` }
+  }
+  const items = selected.value
+  if (!Array.isArray(items) || items.length === 0) {
+    return {
+      reason: `draw-unresolved: pointer ${JSON.stringify(draw.pointer)} in '${node}' is ${
+        Array.isArray(items) ? 'an empty list' : 'not a list'
+      }`,
+    }
+  }
+  const record = {
+    seed: draw.seed,
+    index: routeDrawIndex({ seed: draw.seed, edge: edge.edge, traversal }, items.length),
+    count: items.length,
+  }
+  return { record, task: { ...record, item: items[record.index] } }
 }
 
 async function routeSettle(
@@ -456,7 +524,7 @@ async function routeSettle(
     return
   }
   const result = settlement.result
-  state.latest.set(node, result)
+  recordResult(state, node, result)
   if (state.terminals.has(node)) {
     await publish(state, { kind: 'output', node, workerId: worker.id, result })
     return
@@ -573,7 +641,7 @@ async function decide(
     return
   }
   const result = { choice: decision.choice, by: decision.by }
-  state.latest.set(id, result)
+  recordResult(state, id, result)
   await select(state, id, source, result)
 }
 

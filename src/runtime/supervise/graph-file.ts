@@ -12,8 +12,14 @@ import { assertJsonData } from '../../json-data'
 import type { AnalystRegistry } from '../../mcp/tools/coordination-analysts'
 import type { RouteWhen } from '../../mcp/tools/coordination-route-contracts'
 import { harnessResumesConversation, resumingHarnesses } from '../harness-role'
-import type { AgentGraph } from './graph'
-import { type graphFileNeedSchema, graphFileSchema } from './graph-file-schema'
+import type { AgentGraph, GraphEdge, GraphTopology } from './graph'
+import { expandGraphMacros } from './graph-file-macros'
+import {
+  type graphFileNeedSchema,
+  type graphFileNodeSchema,
+  graphFileSchema,
+  graphFileSubgraphSchema,
+} from './graph-file-schema'
 import { validateFlowGraph } from './graph-flow'
 import {
   assertGraphTriggerBindings,
@@ -274,6 +280,86 @@ async function expandProfile(
   return parsed.data
 }
 
+type GraphFileNode = z.infer<typeof graphFileNodeSchema>
+
+/**
+ * One authored node as stored data. A check node becomes `{ id, profile: { name: id }, check }`.
+ * A top-level agent node always resolves its profile and seat. A node of a maps item graph is kept
+ * as authored when it already names a harness and a model, so a file that wrote canonical nested
+ * profiles keeps its digest; one that uses `seat`, `needs` or an incomplete profile resolves as a
+ * top-level node does.
+ */
+async function materializeNode(
+  node: GraphFileNode,
+  options: LoadGraphFileOptions,
+  nested: boolean,
+): Promise<StoredGraphInput['nodes'][number]> {
+  if (node.id === 'params' || node.id === 'trigger' || node.id === 'replica')
+    refuse(`reserved node id ${node.id}`)
+  if (node.check !== undefined) {
+    if (node.profile || node.seat || node.needs || node.budget)
+      refuse(`check node ${node.id} runs a command and takes no profile, seat, needs or budget`)
+    return { id: node.id, profile: { name: node.id }, check: node.check }
+  }
+  const budget = node.budget === undefined ? {} : { budget: node.budget }
+  if (
+    nested &&
+    node.seat === undefined &&
+    node.needs === undefined &&
+    node.profile?.harness !== undefined &&
+    node.profile.model !== undefined
+  )
+    return { id: node.id, profile: node.profile as AgentProfile, ...budget }
+  return { id: node.id, profile: await expandProfile(node, options), ...budget }
+}
+
+const itemGraphKeys: ReadonlyArray<string> = ['nodes', 'edges', 'entry', 'perWorker']
+
+/**
+ * The edges as stored data. The graph a maps edge runs per item is authored like the file itself,
+ * so its nodes are materialized the same way, at any depth; a bare entry id takes the item
+ * (`{ item: true }`), which is what an item graph's entry is for.
+ */
+async function materializeEdges(
+  edges: ReadonlyArray<Record<string, unknown>>,
+  options: LoadGraphFileOptions,
+  where: string,
+): Promise<GraphEdge[]> {
+  return Promise.all(
+    edges.map(async (edge, index) => {
+      const graph = edge.graph
+      // A graph with a key no topology has is refused by the topology's own validator, by name.
+      if (
+        edge.kind !== 'maps' ||
+        graph === null ||
+        typeof graph !== 'object' ||
+        Object.keys(graph).some((key) => !itemGraphKeys.includes(key))
+      )
+        return edge as unknown as GraphEdge
+      const at = `${where}[${index}].graph`
+      const parsed = graphFileSubgraphSchema.safeParse(graph)
+      if (!parsed.success) refuse(`${at} is not a graph: ${parsed.error.message}`)
+      const item: GraphTopology = {
+        nodes: await Promise.all(
+          parsed.data.nodes.map((node) => materializeNode(node, options, true)),
+        ),
+        edges: await materializeEdges(parsed.data.edges, options, `${at}.edges`),
+        ...(parsed.data.entry === undefined
+          ? {}
+          : {
+              entry: parsed.data.entry.map((entry) =>
+                typeof entry === 'string' ? { node: entry, task: { item: true } } : entry,
+              ),
+            }),
+        ...(parsed.data.perWorker === undefined
+          ? {}
+          : { perWorker: parsed.data.perWorker as NonNullable<GraphTopology['perWorker']> }),
+      }
+      return { ...edge, graph: item } as unknown as GraphEdge
+    }),
+  )
+}
+
 /**
  * A `continuity: 'resume'` edge continues its target's earlier harness conversation, so every
  * harness the target may run on must keep one. Refusing here, before any node runs, is what keeps a
@@ -323,13 +409,11 @@ export async function loadGraphFile(
   assertJsonData(raw, 'loadGraphFile')
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) refuse('definition must be an object')
   const source = raw as Record<string, unknown>
-  if (
-    Array.isArray(source.nodes) &&
-    source.nodes.some((node) => node && typeof node === 'object' && 'call' in node)
-  )
-    refuse('call vertices are not supported by this loader')
   const params = bindParameters(source, options.params)
-  const { params: _definitions, on, ...authored } = source
+  const { params: _definitions, on, ...declared } = source
+  // Named subgraphs, call vertices and replicas become plain nodes and edges first, so every
+  // step below, the digest included, reads one ordinary graph.
+  const authored = expandGraphMacros(declared, params)
   const bindings = { params, trigger: options.trigger }
   const bindingOptions = options.trigger === undefined ? { defer: ['trigger'] as const } : {}
   const compiled = compileGraphParameters(authored, bindings, bindingOptions)
@@ -364,19 +448,11 @@ export async function loadGraphFile(
     refuse('route deliverable requires when')
   if (deliverable.checkRef === 'command' && !deliverable.command)
     refuse('command deliverable requires command')
+  const resolution = { ...options, cwd: options.cwd ?? dirname(file) }
   const nodes = await Promise.all(
-    bound.nodes.map(async (node): Promise<StoredGraphInput['nodes'][number]> => {
-      if (node.check === undefined)
-        return {
-          id: node.id,
-          profile: await expandProfile(node, { ...options, cwd: options.cwd ?? dirname(file) }),
-        }
-      if (node.profile || node.seat || node.needs)
-        refuse(`check node ${node.id} runs a command and takes no profile, seat or needs`)
-      if (node.id === 'params' || node.id === 'trigger') refuse(`reserved node id ${node.id}`)
-      return { id: node.id, profile: { name: node.id }, check: node.check }
-    }),
+    bound.nodes.map((node) => materializeNode(node, resolution, false)),
   )
+  const edges = await materializeEdges(bound.edges, resolution, 'edges')
   const nodeIds = new Set(nodes.map((node) => node.id))
   for (const id of Object.keys(options.nodeSeats ?? {})) {
     if (!nodeIds.has(id)) refuse(`seat override references unknown node ${id}`)
@@ -391,9 +467,10 @@ export async function loadGraphFile(
   }
   const topology: StoredGraphInput = {
     nodes,
-    edges: bound.edges as unknown as AgentGraph['edges'],
+    edges,
     budget: bound.budget,
     ...(bound.perWorker === undefined ? {} : { perWorker: bound.perWorker }),
+    ...(bound.peerMail === undefined ? {} : { peerMail: bound.peerMail }),
     deliverable,
     ...(bound.entry
       ? {
@@ -411,6 +488,7 @@ export async function loadGraphFile(
     const [top, index, field, ...tail] = slot.path
     if (top === 'nodes') {
       if (field === 'check') refuse('trigger slots in a check node command are not shell data')
+      if (field === 'budget') return [slot]
       if (field === 'id') return [slot, { ...slot, path: ['nodes', index!, 'profile', 'name'] }]
       if (field === 'profile') {
         if (tail[0] === 'name') return [] // Profile names come from node IDs, never this field.
@@ -453,10 +531,22 @@ export async function loadGraphFile(
         : [{ ...slot, path: ['deliverable', 'describe'] }]
     if (top === 'entry' && slot.path.length === 2)
       return [{ ...slot, path: ['entry', index!, 'node'] }]
+    if (top === 'edges') {
+      // A node of a maps item graph: its command and its seat are bound as a top-level node's are.
+      const nested = slot.path.lastIndexOf('nodes')
+      const nestedField = nested === -1 ? undefined : slot.path[nested + 2]
+      if (nestedField === 'check')
+        refuse('trigger slots in a check node command are not shell data')
+      if (nestedField === 'seat' || nestedField === 'needs')
+        refuse(
+          'trigger slots in seat/needs must be supplied to loadGraphFile before profile resolution',
+        )
+    }
     return [
       'edges',
       'budget',
       'perWorker',
+      'peerMail',
       'gates',
       'entry',
       'deliverable',

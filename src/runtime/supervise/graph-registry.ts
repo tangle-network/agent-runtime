@@ -68,6 +68,8 @@ interface StoredGraphContent {
     readonly profile: AgentProfile
     /** A check node; its profile is `{ name: id }`. */
     readonly check?: GraphCheckNode
+    /** The node's own reservation, merged over the per-worker default. */
+    readonly budget?: AgentGraph['nodes'][number]['budget']
   }>
   readonly deliverable: Pick<
     AgentGraph['deliverable'],
@@ -81,6 +83,8 @@ interface StoredGraphContent {
   readonly workspace?: AgentGraph['workspace']
   readonly continuation?: AgentGraph['continuation']
   readonly perWorker?: AgentGraph['perWorker']
+  /** Peer mail limits; absent for a graph that serves no mail. */
+  readonly peerMail?: AgentGraph['peerMail']
 }
 
 /** A graph as stored. Observed imports retain unknown directives and budgets;
@@ -242,6 +246,7 @@ function storeGraph(graph: AgentGraph): StoredGraph {
     ...(graph.entry === undefined ? {} : { entry: graph.entry }),
     ...(graph.gates === undefined ? {} : { gates: graph.gates }),
     ...(graph.workspace === undefined ? {} : { workspace: graph.workspace }),
+    ...(graph.peerMail === undefined ? {} : { peerMail: graph.peerMail }),
     ...(continuation === undefined
       ? {}
       : { continuation: portableContinuationPolicySchema.parse(continuation) }),

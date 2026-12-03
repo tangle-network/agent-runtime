@@ -110,6 +110,9 @@ export interface GraphLedgerSettlement {
 export interface GraphOverlay {
   /** The graph node a worker ran: a route or delegates target, a map item, or a map join. */
   nodeOfWorker(workerId: string): NodeId | undefined
+  /** The command of a check node Runtime spawns in this graph: an entry, a routes target or a
+   *  maps join. `undefined` for an agent node and for a name that is no node. */
+  checkOf(node: string): GraphNode['check']
   readonly routes: ReadonlyArray<string | AnalyzeOnSettleRoute>
   readonly maps: ReadonlyArray<MapOnSettleRoute>
   /** Delegates-edge continuity defaults by node id (= profile name). */
@@ -207,6 +210,7 @@ export function createGraphOverlay(
 
   return {
     nodeOfWorker: (workerId) => ledger.nodeByWorkerId.get(workerId),
+    checkOf: (node) => (validated.flow?.nodes.get(node) ?? validated.mapNodes.get(node))?.check,
     routes: analystRoutes(validated, registry),
     maps: mapRoutes(validated),
     continuityByProfile: continuityDefaults(validated),
@@ -357,7 +361,7 @@ function pinMapSpawn(
   if (
     carried === undefined ||
     canonicalCandidateDigest(carried) !==
-      canonicalCandidateDigest(parseGraphSubtaskTopology(edge.graph))
+      canonicalCandidateDigest(parseGraphSubtaskTopology(edge.graph, { checks: true }))
   ) {
     refuse("carries a graph other than its maps edge's")
   }
@@ -451,20 +455,33 @@ function analystRoutes(
 }
 
 function mapRoutes({ maps, mapNodes }: ValidatedGraph): MapOnSettleRoute[] {
-  return maps.map((edge) => ({
-    edge: edgeId(edge),
-    from: edge.from,
-    pointer: edge.pointer,
-    item:
-      edge.to !== undefined
-        ? { profile: (mapNodes.get(edge.to) as GraphNode).profile }
-        : { graph: edge.graph },
-    join: (mapNodes.get(edge.join) as GraphNode).profile,
-    maxItems: edge.maxItems,
-    concurrency: edge.concurrency,
-    onItemFailure: edge.onItemFailure,
-    ...(edge.itemBudget !== undefined ? { itemBudget: edge.itemBudget } : {}),
-  }))
+  return maps.map((edge) => {
+    const item = edge.to === undefined ? undefined : (mapNodes.get(edge.to) as GraphNode)
+    const join = mapNodes.get(edge.join) as GraphNode
+    // An item reserves its node's own budget, with the edge's `itemBudget` over it per field.
+    const itemBudget =
+      item?.budget === undefined
+        ? edge.itemBudget
+        : {
+            ...item.budget,
+            ...edge.itemBudget,
+            ...(item.budget.resources === undefined && edge.itemBudget?.resources === undefined
+              ? {}
+              : { resources: { ...item.budget.resources, ...edge.itemBudget?.resources } }),
+          }
+    return {
+      edge: edgeId(edge),
+      from: edge.from,
+      pointer: edge.pointer,
+      item: item !== undefined ? { profile: item.profile } : { graph: edge.graph },
+      join: join.profile,
+      maxItems: edge.maxItems,
+      concurrency: edge.concurrency,
+      onItemFailure: edge.onItemFailure,
+      ...(itemBudget !== undefined ? { itemBudget } : {}),
+      ...(join.budget !== undefined ? { joinBudget: join.budget } : {}),
+    }
+  })
 }
 
 function continuityDefaults({ delegatesByWorker }: ValidatedGraph): Record<string, ContinuityMode> {
