@@ -67,10 +67,7 @@ export async function checkpointOwnerWorkspace(
     .find((admission) => admission.phase === 'dispatched')
   if (dispatched?.phase !== 'dispatched') return
   const source = dispatched.controlRef
-  const signal = AbortSignal.any([
-    scope.signal,
-    limitTimeoutSignal(workspaceCheckpointMs()),
-  ])
+  const signal = AbortSignal.any([scope.signal, limitTimeoutSignal(workspaceCheckpointMs())])
   const get = provider.get.bind(provider)
   const environment = await runAbortable(
     () => get(source.environmentId),

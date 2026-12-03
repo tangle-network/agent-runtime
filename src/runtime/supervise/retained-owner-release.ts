@@ -6,7 +6,12 @@ import {
   NATIVE_STOP_UNCONFIRMED,
   stopRetainedNativeExecution,
 } from '../retained-native-stop'
-import { RUNTIME_LIMIT_DEFAULTS, limitTimeoutSignal, runtimeLimitMs, setLimitTimeout } from '../runtime-limits'
+import {
+  limitTimeoutSignal,
+  RUNTIME_LIMIT_DEFAULTS,
+  runtimeLimitMs,
+  setLimitTimeout,
+} from '../runtime-limits'
 import { runAbortable } from './abortable'
 import { causeChain, errMessage } from './error-message'
 import {
@@ -66,7 +71,10 @@ export function releaseDestroyMs(): number {
 export function releaseScopeRetainedOwnerEnvironment(
   scope: Scope<unknown>,
   {
-    capturesMs = runtimeLimitMs('release-checkpoint-cleanup-seconds', RELEASE_CHECKPOINT_CAPTURES_MS),
+    capturesMs = runtimeLimitMs(
+      'release-checkpoint-cleanup-seconds',
+      RELEASE_CHECKPOINT_CAPTURES_MS,
+    ),
     destroyMs = releaseDestroyMs(),
   }: { readonly capturesMs?: number; readonly destroyMs?: number } = {},
 ): Promise<readonly UnconfirmedTeardown[]> {

@@ -162,7 +162,9 @@ describe('runtime limits', () => {
     expect(refusal({ 'release-destroy-seconds': -1 })).toMatch(
       /release-destroy-seconds is -1; expected a number of seconds/,
     )
-    expect(refusal({ 'release-destroy-seconds': 3_000_000 })).toMatch(/expected a number of seconds/)
+    expect(refusal({ 'release-destroy-seconds': 3_000_000 })).toMatch(
+      /expected a number of seconds/,
+    )
     expect(refusal({ 'sandbox-transient-attempts': 2.5 })).toMatch(
       /expected a positive integer of attempts/,
     )

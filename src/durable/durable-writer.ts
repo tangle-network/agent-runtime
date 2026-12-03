@@ -328,18 +328,21 @@ export function durableCallAsync<T>(operation: DurableOperation): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     // Each window that saw the writer finish an operation arms the next; one that saw none fails.
     const watch = (finished: number): NodeJS.Timeout => {
-      const timer = setTimeout(() => {
-        const waiting = state.pending.get(sent.id)
-        if (!waiting) return
-        const seen = Atomics.load(state.signal, FINISHED)
-        if (seen !== finished || !Number.isFinite(stallMs)) {
-          waiting.timer = watch(seen)
-          return
-        }
-        state.pending.delete(sent.id)
-        if (state.pending.size === 0) state.worker.unref()
-        reject(overdue(operation, stallMs))
-      }, Math.min(stallMs, MAX_WATCH_MS))
+      const timer = setTimeout(
+        () => {
+          const waiting = state.pending.get(sent.id)
+          if (!waiting) return
+          const seen = Atomics.load(state.signal, FINISHED)
+          if (seen !== finished || !Number.isFinite(stallMs)) {
+            waiting.timer = watch(seen)
+            return
+          }
+          state.pending.delete(sent.id)
+          if (state.pending.size === 0) state.worker.unref()
+          reject(overdue(operation, stallMs))
+        },
+        Math.min(stallMs, MAX_WATCH_MS),
+      )
       timer.unref()
       return timer
     }

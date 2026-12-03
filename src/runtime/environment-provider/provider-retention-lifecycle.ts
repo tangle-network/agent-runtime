@@ -41,9 +41,7 @@ export function createProviderNativeControl(
         .catch(() => undefined)
     }
     const stop = (): void =>
-      managerStop.reason === 'result-accepted'
-        ? void armAcceptedResultGrace(cancel)
-        : cancel()
+      managerStop.reason === 'result-accepted' ? void armAcceptedResultGrace(cancel) : cancel()
     if (managerStop.aborted) stop()
     else managerStop.addEventListener('abort', stop, { once: true })
   }
