@@ -28,6 +28,7 @@ import {
 
 const directory = process.argv[2]!
 const scenario = process.argv[3] as Scenario
+const steerAcceptedChild = scenario === 'accepted' && process.argv[4] === '--steer-accepted-child'
 // The capacity case's outage, set by its test through control before the first environment read.
 // Each phase it names is refused from that phase's own first read: acquisition's environment
 // reads, and observation's event-stream and exact-result reads. No frame reaches the run during an
@@ -170,7 +171,7 @@ function subscribeAccepted(run: NativeRun, response: ServerResponse, exactResult
   response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
   writeFrames(response, terminal(run, scenario).slice(0, 1))
   note('healthy-stream-open', { executionId: run.executionId, environmentId: run.environmentId })
-  if (scenario === 'accepted' && !exactResult && runProfile(run).name === 'delivered-leaf')
+  if (steerAcceptedChild && !exactResult && runProfile(run).name === 'delivered-leaf')
     signalChildObservation()
 }
 function flushAccepted(run: NativeRun): void {
@@ -391,7 +392,7 @@ async function act(run: NativeRun): Promise<void> {
     )
     const workerId = object(spawned.structuredContent).workerId
     note('spawned-by-service', { owner: name, childName, workerId })
-    if (scenario === 'accepted') {
+    if (steerAcceptedChild) {
       await childObservation
       await tool(run, 'steer_agent', {
         workerId,
@@ -928,7 +929,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     if (typeof control.finish === 'boolean') state.finish = control.finish
     if (
       (control.finish === true && scenario === 'trace-owner') ||
-      (control.childSteerObserved === true && scenario === 'accepted')
+      (control.childSteerObserved === true && steerAcceptedChild)
     )
       releaseSteeredRun()
     if (control.capacityOutage !== undefined) {

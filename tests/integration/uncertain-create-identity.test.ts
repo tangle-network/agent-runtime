@@ -854,7 +854,7 @@ describe('accepted native recovery and historical identities', () => {
   }, 120_000)
 
   it('UC7 accepted native result, descendant accounting and delivered-only finalizer survive process recovery', async () => {
-    await withFixture('accepted', executables, async (fixture) => {
+    const recoverSteeredChild = async (fixture: ProcessFixture) => {
       await fixture.wait(
         'child admission durable',
         async () =>
@@ -1082,7 +1082,8 @@ describe('accepted native recovery and historical identities', () => {
       expect(pursuit.result.spentTotal.usdKnown).toBe(false)
       expect(pursuit.result.tree.inFlight).toBe(0)
       expect(abandoned(events)).toHaveLength(0)
-    })
+    }
+    await withFixture('accepted', executables, recoverSteeredChild, { steerAcceptedChild: true })
   }, 45000)
 
   it('UC8 historical uncertain abandonment remains closed without rewriting or claiming cleanup', async () => {
