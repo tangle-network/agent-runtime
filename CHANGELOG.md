@@ -1,3 +1,21 @@
+## 14.0.0
+
+Retain declared files from protected Pier graph checks through the existing Runtime artifact store so verification evidence can be read after the task container stops.
+
+The public `AgentCandidateOutputPurpose` union in `@tangle-network/agent-runtime/candidate-execution` adds `graph-invocation`. Update exhaustive matches and artifact writers to handle this purpose when storing sealed graph invocations.
+
+Seal a graph invocation from verified candidate inputs and require matching graph and task evidence before independent grading. Stock Pier can opt into protected graph execution for zero-model tasks. When a graph stops without delivering, its run record remains available in the failure evidence.
+
+## 13.0.2
+
+Whole-candidate search accepts the installed Eval release's existing recorder options, including the shared final evidence policy on releases that support it.
+
+Bind sealed profile, strategy and whole-candidate searches to the caller's shared final-evidence ledger, including interrupted searches created with callback-era Eval.
+
+Runtime and Agent Bench support Agent Eval 3 alongside the existing Eval 2 line. The release checks use a shared Eval and Knowledge installation and qualify both Eval floors.
+
+A parked coordinator reports `deadline` when its pause ends exactly at the run deadline, including when the caller already shortened the pause to that instant.
+
 ## 13.0.1
 
 Reconstruct a direct maps item's exact executed profile from its retained traversal through `graphFlowSpawnProfile`. The reader uses the same profile and directive transform as live execution.

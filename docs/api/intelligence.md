@@ -88,6 +88,18 @@ A consumer rejected a binding that its executor does not admit.
 
 Maximum time for task verification, executable grading, and receipt construction.
 
+##### graph?
+
+> `optional` **graph?**: [`LoadPreparedAgentCandidateGraphOptions`](candidate-execution.md#loadpreparedagentcandidategraphoptions) & `object`
+
+Optional evaluator-owned graph invocation, compiled before the plan is sealed.
+
+###### Type Declaration
+
+###### outputArtifacts
+
+> `readonly` **outputArtifacts**: [`AgentCandidateOutputArtifactPort`](candidate-execution.md#agentcandidateoutputartifactport)
+
 ***
 
 ### CreateAgentImprovementActivationResultOptions
