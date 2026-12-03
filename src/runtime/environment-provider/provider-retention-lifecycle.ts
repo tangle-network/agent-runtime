@@ -8,7 +8,7 @@ import {
 } from '../retained-native-stop'
 import { awaitAbortable } from '../retained-run-binding'
 import type { RetainedRunHandle } from '../retained-run-types'
-import { limitTimeoutSignal, runtimeLimitMs } from '../runtime-limits'
+import { bindRuntimeLimits, limitTimeoutSignal, runtimeLimitMs } from '../runtime-limits'
 import { armAcceptedResultGrace, isDeadlineAbortReason } from '../supervise/deadline'
 import type { RetainedExecutorContext } from '../supervise/retained-executor'
 import type { EnvironmentTeardownReceipt } from '../supervise/types'
@@ -40,8 +40,10 @@ export function createProviderNativeControl(
         })
         .catch(() => undefined)
     }
-    const stop = (): void =>
-      managerStop.reason === 'result-accepted' ? void armAcceptedResultGrace(cancel) : cancel()
+    // Bound to the run's limits: whoever stops the manager runs this in their context.
+    const stop = bindRuntimeLimits((): void =>
+      managerStop.reason === 'result-accepted' ? void armAcceptedResultGrace(cancel) : cancel(),
+    )
     if (managerStop.aborted) stop()
     else managerStop.addEventListener('abort', stop, { once: true })
   }

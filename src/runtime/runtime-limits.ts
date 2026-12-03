@@ -242,6 +242,20 @@ export function runtimeLimitsInEffect(): {
   ) as { readonly [Name in RuntimeLimitName]: number | 'unlimited' }
 }
 
+/**
+ * `fn`, bound to the limits in effect where it is bound. An abort listener runs in the context of
+ * whoever aborts, so a caller aborting a run's signal from outside it, or another run, would
+ * otherwise read the wrong limits in every listener the abort runs. Bind a listener that reads
+ * a limit, or starts work that does, where the run registers it. @internal
+ */
+export function bindRuntimeLimits<Args extends unknown[], Result>(
+  fn: (...args: Args) => Result,
+): (...args: Args) => Result {
+  const bound = scoped.getStore()
+  return (...args) =>
+    bound === undefined ? scoped.exit(() => fn(...args)) : scoped.run(bound, () => fn(...args))
+}
+
 /** The caller's value for `name` here, or undefined when it set none. */
 function configured(name: RuntimeLimitName): number | 'unlimited' | undefined {
   return scoped.getStore()?.[name] ?? undefined
