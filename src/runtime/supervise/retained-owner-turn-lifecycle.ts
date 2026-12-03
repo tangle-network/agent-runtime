@@ -1,4 +1,5 @@
-import { HARNESS_TRANSCRIPT_SETTLE_TIMEOUT_MS } from '../harness-transcript'
+import { harnessTranscriptSettleMs } from '../harness-transcript'
+import { setLimitTimeout } from '../runtime-limits'
 import { type OwnerState, owners } from './retained-owner-state'
 import type { Scope } from './types'
 
@@ -34,16 +35,16 @@ export function beginScopeRetainedOwnerDrive(scope: Scope<unknown>): () => void 
 export async function ownerDriveEnded(state: OwnerState): Promise<void> {
   const drive = state.drive
   if (drive === undefined) return
-  let timer: ReturnType<typeof setTimeout> | undefined
+  let clear = (): void => {}
   try {
     await Promise.race([
       drive,
       new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, HARNESS_TRANSCRIPT_SETTLE_TIMEOUT_MS)
+        clear = setLimitTimeout(resolve, harnessTranscriptSettleMs())
       }),
     ])
   } finally {
-    if (timer !== undefined) clearTimeout(timer)
+    clear()
   }
 }
 

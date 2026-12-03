@@ -2,7 +2,7 @@ import { contentAddress } from '../../durable/content-address'
 import { RuntimeRunStateError } from '../../errors'
 import { abortReason, RunCancellationReason, runAbortable } from './abortable'
 import type { BudgetPool } from './budget'
-import { ACCEPTED_RESULT_GRACE_MS, armDeadlineTimer, ROOT_DEADLINE_REASON } from './deadline'
+import { armAcceptedResultGrace, armDeadlineTimer, ROOT_DEADLINE_REASON } from './deadline'
 import { runTree } from './finalizer'
 import { runtimeOwnedScopeOwnerControl } from './materialization'
 import {
@@ -279,7 +279,7 @@ function armRootDeadline(
   const reachRootDeadline = (): void => {
     if (clearAcceptedGrace !== undefined) return
     if (rootResultAccepted?.() === true) {
-      clearAcceptedGrace = armDeadlineTimer(ACCEPTED_RESULT_GRACE_MS, () => {
+      clearAcceptedGrace = armAcceptedResultGrace(() => {
         deadline.exceeded = cascade.abort(ROOT_DEADLINE_REASON)
       })
       return

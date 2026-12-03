@@ -25,6 +25,7 @@ import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { isMainThread, MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_threads'
+import { RUNTIME_LIMIT_DEFAULTS, runtimeLimitMs } from '../runtime/runtime-limits'
 import {
   currentRunWriteClaim,
   markDurableWriterThread,
@@ -39,14 +40,22 @@ import {
  * disk outwaited it while the writer kept finishing writes, and three driver attempts of
  * real-work-benchmark-20261202a ended "did not answer ... within 180000 ms".
  */
-export const DURABLE_WRITER_DEADLINE_MS = 180_000
+export const DURABLE_WRITER_DEADLINE_MS =
+  RUNTIME_LIMIT_DEFAULTS['durable-writer-silence-seconds'] * 1000
 
-/** The stall window: `AGENT_RUNTIME_DURABLE_WRITER_STALL_MS` when it is a positive integer, else the default. */
+/** Node's largest timer delay; an unlimited stall window re-arms its watch at this period. */
+const MAX_WATCH_MS = 2_147_483_647
+
+/**
+ * The stall window: the run's `durable-writer-silence-seconds` limit (`Infinity` when unlimited),
+ * else `AGENT_RUNTIME_DURABLE_WRITER_STALL_MS` when it is a positive integer, else the default.
+ */
 export function durableWriterStallMs(): number {
   const configured = Number(process.env.AGENT_RUNTIME_DURABLE_WRITER_STALL_MS)
-  return Number.isSafeInteger(configured) && configured > 0
-    ? configured
-    : DURABLE_WRITER_DEADLINE_MS
+  return runtimeLimitMs(
+    'durable-writer-silence-seconds',
+    Number.isSafeInteger(configured) && configured > 0 ? configured : DURABLE_WRITER_DEADLINE_MS,
+  )
 }
 
 /** The shared words: the sync caller's wake flag, and how many operations the writer has finished. @internal */
@@ -323,14 +332,14 @@ export function durableCallAsync<T>(operation: DurableOperation): Promise<T> {
         const waiting = state.pending.get(sent.id)
         if (!waiting) return
         const seen = Atomics.load(state.signal, FINISHED)
-        if (seen !== finished) {
+        if (seen !== finished || !Number.isFinite(stallMs)) {
           waiting.timer = watch(seen)
           return
         }
         state.pending.delete(sent.id)
         if (state.pending.size === 0) state.worker.unref()
         reject(overdue(operation, stallMs))
-      }, stallMs)
+      }, Math.min(stallMs, MAX_WATCH_MS))
       timer.unref()
       return timer
     }

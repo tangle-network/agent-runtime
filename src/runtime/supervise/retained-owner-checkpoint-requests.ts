@@ -6,7 +6,7 @@ import { deadlineSignal, runAbortable } from './abortable'
 import { errorText } from './error-message'
 import type { OwnerState } from './retained-owner-state'
 import type { SpawnEvent } from './types'
-import { WORKSPACE_CHECKPOINT_ABSENT_AFTER_MS } from './workspace-checkpoint'
+import { workspaceCheckpointAbsentAfterMs } from './workspace-checkpoint'
 
 export type CheckpointEvent = Extract<SpawnEvent, { kind: 'workspace-checkpoint' }>
 
@@ -58,7 +58,7 @@ interface UnresolvedCheckpointRequest {
 /**
  * An aborted observation cannot prove that the provider never created a snapshot, so a request
  * whose lookup does not find it keeps its source. A `not_found` older than
- * {@link WORKSPACE_CHECKPOINT_ABSENT_AFTER_MS} never created one. A parent abort starts no lookup.
+ * {@link workspaceCheckpointAbsentAfterMs} never created one. A parent abort starts no lookup.
  */
 export async function reconcileCheckpointRequests(
   state: OwnerState,
@@ -109,7 +109,7 @@ export async function reconcileCheckpointRequests(
         const requestedAt = Date.parse(event.at)
         if (
           Number.isFinite(requestedAt) &&
-          state.args.now() - requestedAt >= WORKSPACE_CHECKPOINT_ABSENT_AFTER_MS
+          state.args.now() - requestedAt >= workspaceCheckpointAbsentAfterMs()
         )
           continue
         unconfirmed.push({ event, reason: 'lookup not_found while the request may be in flight' })

@@ -1,10 +1,11 @@
 import { type AgentProfile, canonicalAgentProfileDigest } from '@tangle-network/agent-interface'
 import { agentHarness } from '../harness-role'
 import {
-  HARNESS_TRANSCRIPT_SETTLE_TIMEOUT_MS,
   type HarnessTranscriptCapture,
+  harnessTranscriptSettleMs,
   harnessTranscriptUnavailable,
 } from '../harness-transcript'
+import { limitTimeoutSignal } from '../runtime-limits'
 import { runAbortable } from './abortable'
 import type { BridgeSeam } from './bridge-config'
 import { type ActiveBridgeRun, cancelBridgeRunToTerminal } from './bridge-transport'
@@ -26,7 +27,8 @@ export function bridgeTranscript(
       capture = harnessTranscriptUnavailable('execution-never-started')
       return
     }
-    const signal = AbortSignal.timeout(HARNESS_TRANSCRIPT_SETTLE_TIMEOUT_MS)
+    const settleMs = harnessTranscriptSettleMs()
+    const signal = limitTimeoutSignal(settleMs)
     try {
       const work = async () => {
         const admitted = [...runs.values()].map((run) => {
@@ -36,7 +38,12 @@ export function bridgeTranscript(
         })
         const terminal = await Promise.all(
           [...runs.values()].map((run) =>
-            cancelBridgeRunToTerminal(seam, run, HARNESS_TRANSCRIPT_SETTLE_TIMEOUT_MS, signal),
+            cancelBridgeRunToTerminal(
+              seam,
+              run,
+              Number.isFinite(settleMs) ? settleMs : 'infinity',
+              signal,
+            ),
           ),
         )
         if (!terminal.every(Boolean))

@@ -471,6 +471,8 @@ const GRAPH_FORWARDED_SUPERVISE_OPTIONS = [
   'allowedModels',
   'finalizer',
   'otel',
+  // Forwarded: every node of the graph runs inside the root's run, so its limits are the graph's.
+  'runtimeLimits',
   // Forwarded: the registry a manager's `run_graph` resolves stored graphs against. A node of this
   // graph cannot start another graph (pinning refuses it), so it matters to no node here.
   'graphRegistry',

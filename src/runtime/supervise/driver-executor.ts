@@ -12,7 +12,7 @@ import { addSpend, unreportedSpend, zeroSpend } from '../util'
 import { runAbortable } from './abortable'
 import { type DeliverableSpec, gateOnDeliverable } from './completion-gate'
 import { isCredentialRefusal } from './credential-refusal'
-import { ACCEPTED_RESULT_GRACE_MS, armDeadlineTimer } from './deadline'
+import { armAcceptedResultGrace } from './deadline'
 import { classifyDriverFailure, DriverAttemptsExhaustedError } from './driver-attempt-evidence'
 import { executableAgentSpecSnapshot } from './executable-spec'
 import {
@@ -313,9 +313,7 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
       let clearAcceptedGrace: (() => void) | undefined
       const onParentAbort = (): void => {
         if (driver.resultAccepted?.() === true) {
-          clearAcceptedGrace ??= armDeadlineTimer(ACCEPTED_RESULT_GRACE_MS, () =>
-            controller.abort(signal.reason),
-          )
+          clearAcceptedGrace ??= armAcceptedResultGrace(() => controller.abort(signal.reason))
           return
         }
         controller.abort(signal.reason)

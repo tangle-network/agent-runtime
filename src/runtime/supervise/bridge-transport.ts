@@ -6,6 +6,7 @@ import { Readable } from 'node:stream'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { BackendTransportError, ValidationError } from '../../errors'
 import { isFiniteNumber } from '../../finite-number'
+import { RUNTIME_LIMIT_DEFAULTS, runtimeLimitMs } from '../runtime-limits'
 import { errorMessage, sleep } from '../util'
 import { abortReason, runAbortable } from './abortable'
 import {
@@ -51,7 +52,8 @@ const BRIDGE_RUN_STATE_TIMEOUT_MS = 2_000
  *  `GET /v1/capabilities` measured 12-15 s while `POST /v1/chat/completions` on the same bridge
  *  and model returned 200, so a 2 s budget reported a live bridge as one that routes nothing.
  *  Half the bridge's own admission acquire deadline (60 s): a hung bridge still refuses. */
-export const BRIDGE_ROUTE_PROBE_TIMEOUT_MS = 30_000
+export const BRIDGE_ROUTE_PROBE_TIMEOUT_MS =
+  RUNTIME_LIMIT_DEFAULTS['bridge-route-probe-silence-seconds'] * 1000
 
 /** Wire models a probe has seen each bridge route, keyed by bridge URL and then by model. Whether a
  *  bridge routes a model is a fact about its catalog, not about this turn, and `bridgeExecutor`
@@ -113,7 +115,8 @@ function bridgeGet(
       {
         method: 'GET',
         headers: { authorization: `Bearer ${seam.bridgeBearer}` },
-        timeout: timeoutMs,
+        // The socket's idle timeout: silence, not the whole request. Unlimited arms none.
+        ...(Number.isFinite(timeoutMs) ? { timeout: timeoutMs } : {}),
       },
       (res) =>
         void readBridgeResponse(res).then(
@@ -160,7 +163,7 @@ export async function bridgeModelRouteRefusal(
     answer = await bridgeGet(
       seam,
       `/v1/capabilities?model=${encodeURIComponent(wireModel)}`,
-      BRIDGE_ROUTE_PROBE_TIMEOUT_MS,
+      runtimeLimitMs('bridge-route-probe-silence-seconds', BRIDGE_ROUTE_PROBE_TIMEOUT_MS),
       signal,
     )
   } catch (error) {

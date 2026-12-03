@@ -9,6 +9,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import type { McpToolDescriptor } from '../../mcp/protocol'
+import { RUNTIME_LIMIT_DEFAULTS, runtimeLimitCount } from '../runtime-limits'
 import { isLiveNodeStatus } from './node-status'
 import type { Scope } from './types'
 
@@ -83,8 +84,8 @@ export const DEFAULT_PEER_MAIL_LIMITS: PeerMailLimits = Object.freeze({
   maxInboxPerWorker: 16,
   maxInboxBytesPerWorker: 32_768,
   maxThreadDepth: 4,
-  maxBodyBytes: 4_096,
-  maxSubjectBytes: 200,
+  maxBodyBytes: RUNTIME_LIMIT_DEFAULTS['peer-mail-body-bytes'],
+  maxSubjectBytes: RUNTIME_LIMIT_DEFAULTS['peer-mail-subject-bytes'],
 })
 
 /**
@@ -198,7 +199,14 @@ export function isPeerMailEnvelope(value: unknown): value is PeerMailEnvelope {
 
 /** Create the run's post office. One per manager scope; the manager's siblings are its addresses. */
 export function createPeerMailbox(opts: PeerMailboxOptions): PeerMailbox {
-  const limits: PeerMailLimits = Object.freeze({ ...DEFAULT_PEER_MAIL_LIMITS, ...opts.limits })
+  // The run's `peer-mail-body-bytes` and `peer-mail-subject-bytes` (Infinity when unlimited) set
+  // the size defaults; `opts.limits` still wins.
+  const limits: PeerMailLimits = Object.freeze({
+    ...DEFAULT_PEER_MAIL_LIMITS,
+    maxBodyBytes: runtimeLimitCount('peer-mail-body-bytes'),
+    maxSubjectBytes: runtimeLimitCount('peer-mail-subject-bytes'),
+    ...opts.limits,
+  })
   const now = opts.now ?? Date.now
   const capabilityByAssignment = new Map<string, string>()
   const senderByCapability = new Map<string, { assignmentId: string; workerId?: string }>()

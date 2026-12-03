@@ -791,6 +791,20 @@ export {
   workerFromBackend,
 } from './supervise/supervise'
 export { createRootHandle, createSupervisor, DEFAULT_MAX_DEPTH } from './supervise/supervisor'
+// Named per-call bounds a run's caller sets once: `supervise({ runtimeLimits })` or
+// `withRuntimeLimits(limits, fn)` around any other entry. `RUNTIME_LIMITS` lists every name, unit and default.
+export {
+  assertRuntimeLimits,
+  MAX_LIMIT_SECONDS,
+  RUNTIME_LIMIT_DEFAULTS,
+  RUNTIME_LIMITS,
+  type RuntimeLimitName,
+  type RuntimeLimitSpec,
+  type RuntimeLimits,
+  type RuntimeLimitValue,
+  runtimeLimitsInEffect,
+  withRuntimeLimits,
+} from './runtime-limits'
 // Build a supervisor FROM its profile: the brain is resolved from `profile.harness` like
 // `createExecutor({backend})` resolves a worker — omitted/`cli-base` → the in-process router tool-loop,
 // a coding-CLI harness → a sandboxed harness driving the coordination verbs. No hand-built brain.

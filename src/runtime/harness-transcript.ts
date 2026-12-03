@@ -20,6 +20,7 @@ import {
   readBoundHarnessSessions,
   resolveHarnessTranscriptCapture,
 } from './retained-harness-transcript'
+import { RUNTIME_LIMIT_DEFAULTS, runtimeLimitMs, setLimitTimeout } from './runtime-limits'
 import type { ExecutorNodeContext, ResultBlobStore } from './supervise/types'
 
 const {
@@ -225,7 +226,13 @@ export function harnessTranscriptUnavailable(
  * steps are bounded (the harness stop at 30 s, each native copy by its port's `nativeTimeoutMs`,
  * 120 s by default), so this guards only an executor that never answers.
  */
-export const HARNESS_TRANSCRIPT_SETTLE_TIMEOUT_MS = 6 * 60_000
+export const HARNESS_TRANSCRIPT_SETTLE_TIMEOUT_MS =
+  RUNTIME_LIMIT_DEFAULTS['harness-transcript-settle-seconds'] * 1000
+
+/** The settle bound in effect: the run's `harness-transcript-settle-seconds`; `Infinity` when unlimited. */
+export function harnessTranscriptSettleMs(): number {
+  return runtimeLimitMs('harness-transcript-settle-seconds')
+}
 
 /**
  * Wait, bounded, until the executor's transcript is final (`Executor.harnessTranscriptSettled`).
@@ -233,21 +240,21 @@ export const HARNESS_TRANSCRIPT_SETTLE_TIMEOUT_MS = 6 * 60_000
  */
 export async function settleHarnessTranscript(
   executor: { harnessTranscriptSettled?: () => Promise<void> },
-  timeoutMs: number = HARNESS_TRANSCRIPT_SETTLE_TIMEOUT_MS,
+  timeoutMs: number = harnessTranscriptSettleMs(),
 ): Promise<void> {
   if (!executor.harnessTranscriptSettled) return
-  let timer: ReturnType<typeof setTimeout> | undefined
+  let clear = (): void => {}
   try {
     await Promise.race([
       Promise.resolve().then(() => executor.harnessTranscriptSettled?.()),
       new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, timeoutMs)
+        clear = setLimitTimeout(resolve, timeoutMs)
       }),
     ])
   } catch {
     // The transcript read that follows names what was kept.
   } finally {
-    if (timer !== undefined) clearTimeout(timer)
+    clear()
   }
 }
 
