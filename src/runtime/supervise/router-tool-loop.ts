@@ -16,7 +16,7 @@ import {
 } from '../router-http-transport'
 import type { ToolSpec } from '../router-request-body'
 import type { PromptCacheUsage } from '../router-response'
-import { addTokenUsage, promptCacheTokenClasses, zeroTokenUsage } from '../util'
+import { addTokenUsage, cloneTokenUsage, promptCacheTokenClasses, zeroTokenUsage } from '../util'
 import { linkAbort } from './abortable'
 import { type ExecutorObservation, observeModelRequest } from './executor-observation'
 import { contentRef } from './executor-outcome'
@@ -39,6 +39,7 @@ import type { RouterTranscript } from './router-transcript'
 import type { RouterToolsSeam } from './runtime-seams'
 import { taskToPrompt } from './task-prompt'
 import type { AgentSpec, Executor, ExecutorResult, ExecutorToolCall, Spend } from './types'
+import { unknownSpendFloor } from './usage-metering'
 
 type RouterTurnResult = Awaited<ReturnType<typeof routerChatWithTools>>
 type ToolCall = RouterTurnResult['toolCalls'][number]
@@ -46,6 +47,7 @@ type Message = Record<string, unknown>
 
 /** What one router tool loop reads and never changes: the seam, the profile's decisions, the owners. */
 export interface RouterToolLoopEnv {
+  readonly recordSpend: (spend: Spend) => void
   readonly observation: ExecutorObservation | undefined
   readonly seam: RouterToolsSeam
   readonly spec: AgentSpec
@@ -139,11 +141,17 @@ export async function runRouterToolLoop(
 
   try {
     for (let t = 0; env.maxTurns === 0 || t < env.maxTurns; t += 1) {
+      external.throwIfAborted()
       flushInbox(env, state)
       const turn = startTurn(inbox, external)
+      // Scope can settle a cancelled buffered executor before execute() returns. Expose the
+      // observed subtotal while the next request still has no terminal provider receipt.
+      const pending = unknownSpendFloor(loopSpend(state, started))
+      env.recordSpend({ ...pending, iterations: state.turns + 1 })
       const res = await requestModelTurn(env, state, actions, turn, signal, t)
       if (res === undefined) continue // a forceful interrupt aborted it: re-plan with the steer
       recordModelReceipt(env, state, res, t)
+      env.recordSpend(loopSpend(state, started))
       const toolCalls = res.toolCalls
       if (toolCalls.length === 0) {
         // Only authority messages require another turn; peer mail cannot keep a finished worker running.
@@ -542,6 +550,18 @@ async function runToolCalls(
     })
 }
 
+function loopSpend(state: LoopState, started: number): Spend {
+  return {
+    ...addResourceSpend(state.resources),
+    iterations: state.turns,
+    tokens: cloneTokenUsage(state.tokens),
+    ...(state.tokensKnown ? {} : { tokensKnown: false }),
+    usd: state.billedUsd,
+    ...(state.usdKnown ? {} : { usdKnown: false }),
+    ms: Date.now() - started,
+  }
+}
+
 /** Price the spend and publish the terminal artifact. */
 function settleLoop(
   env: RouterToolLoopEnv,
@@ -557,15 +577,7 @@ function settleLoop(
     ...(tokens.cacheRead === undefined ? {} : { cacheReadTokens: tokens.cacheRead }),
     ...(tokens.cacheWrite === undefined ? {} : { cacheWriteTokens: tokens.cacheWrite }),
   })
-  const spent: Spend = {
-    ...addResourceSpend(state.resources),
-    iterations: turns,
-    tokens,
-    ...(state.tokensKnown ? {} : { tokensKnown: false }),
-    usd: state.billedUsd,
-    ...(state.usdKnown ? {} : { usdKnown: false }),
-    ms: Date.now() - started,
-  }
+  const spent = loopSpend(state, started)
   const out = {
     content: state.lastText,
     ...(actions.codeMode

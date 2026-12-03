@@ -146,7 +146,7 @@ describe('runtime limits', () => {
       scope.signal.addEventListener(
         'abort',
         () => {
-          seenInAbort = runtimeLimitsInEffect()['accepted-result-grace-seconds']
+          seenInAbort = runtimeLimitsInEffect()['accepted-result-silence-seconds']
         },
         { once: true },
       )
@@ -171,12 +171,12 @@ describe('runtime limits', () => {
         deliverable: { check: () => true },
         continuation: testContinuation({ deadline: 1 }),
         signal: caller.signal,
-        runtimeLimits: { 'accepted-result-grace-seconds': 7 },
+        runtimeLimits: { 'accepted-result-silence-seconds': 7 },
       },
     )
     await ready
     // This test's own context holds no limits: the abort starts outside the run.
-    expect(runtimeLimitsInEffect()['accepted-result-grace-seconds']).toBe(300)
+    expect(runtimeLimitsInEffect()['accepted-result-silence-seconds']).toBe(300)
     caller.abort(new Error('the caller stops the run'))
     await Promise.resolve(run).catch(() => undefined)
     expect(seenInAbort).toBe(7)

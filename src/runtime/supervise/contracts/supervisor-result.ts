@@ -26,6 +26,8 @@ export interface RootStreamReceipt {
 /** An empty observation list is unknown served identity unless dispatch was proven not started. */
 export interface ProviderModelAttemptEvidence {
   readonly observations: ReadonlyArray<string>
+  /** Models explicitly reported as served by the provider stream, independent of setup metadata. */
+  readonly providerReportedModels?: ReadonlyArray<string>
   readonly identityConflict?: boolean
   /** Router-owned proof that this attempt never reached a provider. */
   readonly providerDispatch?: 'not_started'

@@ -43,26 +43,21 @@ export class ProviderTurnObserver {
 
   /** The platform's `effectiveBackend` (on `execution.started` and the terminal event) is the
    *  attempt's provider evidence; a model other than the declared one is an identity conflict
-   *  (the leaf's rule). Without one, a CLI Bridge provider's `provider_models` are judged by the
-   *  bridge path's rule. */
+   *  (the leaf's rule). Without one, retain a CLI Bridge provider's explicit `provider_models`.
+   *  A matching name without an immutable revision leaves the attempt's snapshot unknown. */
   private recordServedModel(sandboxEvent: SandboxEvent): void {
     const executor = this.args.scope.executor()
     const declared = this.turnModel ?? concreteProfileModel(this.args.profile)
     const served = sandboxEventServedBackend(sandboxEvent)
-    if (served?.model === undefined) {
-      if (declared === undefined) return
+    if (declared !== undefined) {
       for (const model of sandboxEventProviderModels(sandboxEvent)) {
         const verdict = reportedServedModel(model, declared)
-        if (verdict === 'conflict') {
-          this.usage.recordServedModel(model)
-          recordRuntimeOwnedProviderIdentityConflict(executor)
-        } else if (verdict === 'record') {
-          recordRuntimeOwnedProviderModel(executor, model)
-          this.usage.recordServedModel(model)
-        }
+        this.usage.recordServedModel(model)
+        if (verdict === 'conflict') recordRuntimeOwnedProviderIdentityConflict(executor)
+        else recordRuntimeOwnedProviderModel(executor, model, { reportedByProvider: true })
       }
-      return
     }
+    if (served?.model === undefined) return
     if (served.source !== 'profile') this.usage.recordServedModel(served.model)
     if (declared !== undefined && !sameModelId(served.model, declared, [served.provider])) {
       recordRuntimeOwnedProviderIdentityConflict(executor)
@@ -81,6 +76,7 @@ export class ProviderTurnObserver {
         yield { kind: 'progress', progress: { kind: 'awaiting-result', since } }
         continue
       }
+      this.args.scope.state.lastEventAt = Date.now()
       this.archive.append(event)
       this.text += textFromEnvironmentEvent(event)
       const sandboxEvent = sandboxEventFromEnvironmentEvent(event)

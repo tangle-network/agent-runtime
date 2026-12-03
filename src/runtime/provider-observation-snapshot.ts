@@ -8,6 +8,9 @@ export function snapshotProviderObservations(
     attempts.map((attempt) =>
       Object.freeze({
         observations: Object.freeze([...attempt.observations]),
+        ...(attempt.providerReportedModels && {
+          providerReportedModels: Object.freeze([...attempt.providerReportedModels]),
+        }),
         ...(attempt.identityConflict ? { identityConflict: true } : {}),
         ...(attempt.providerDispatch === 'not_started'
           ? { providerDispatch: 'not_started' as const }
