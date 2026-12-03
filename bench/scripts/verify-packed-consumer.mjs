@@ -252,6 +252,7 @@ root = Path(pier_agents.__file__).parent
 expected = {
     "__init__.py",
     "candidate_contract.py",
+    "graph_process.py",
     "process_boundary.py",
     "tangle_candidate.py",
     "workspace_boundary.py",
@@ -307,6 +308,11 @@ for name in sorted(expected):
   await run('npm', ['exec', '--', 'tsx', 'managed-execution.ts'], consumerDir)
   const installedPackage = path.join(consumerDir, 'node_modules', '@tangle-network', 'agent-bench')
   await access(path.join(installedPackage, 'dist', 'pier-trial-supervisor.mjs'))
+  await run(
+    'node',
+    ['--check', path.join(installedPackage, 'pier_agents', 'graph_driver.mjs')],
+    consumerDir,
+  )
   const prepared = await run(
     'npm',
     [
