@@ -753,21 +753,24 @@ async function runtime(
   if (steer && request.method === 'POST') {
     const instruction = AgentRunSteerRequestSchema.parse(input)
     const sessionId = decodeURIComponent(steer[1]!)
+    if (instruction.run.sessionId !== sessionId)
+      return jsonError(response, 400, {
+        code: 'INVALID_SESSION',
+        message: 'Steer targets a different session',
+      })
     const current = state.runs.find((run) => run.executionId === instruction.run.executionId)
-    if (
-      !current ||
-      current.status !== 'running' ||
-      current.environmentId !== environmentId ||
-      current.sessionId !== sessionId ||
-      canonicalCandidateDigest(current.runControlRef) !== canonicalCandidateDigest(instruction.run)
-    )
-      return jsonError(response, 409, { message: 'steer does not match the active execution' })
-    note('native-steer', { environmentId, sessionId, instruction })
+    const live =
+      current?.status === 'running' &&
+      current.environmentId === environmentId &&
+      current.sessionId === sessionId &&
+      canonicalCandidateDigest(current.runControlRef) === canonicalCandidateDigest(instruction.run)
+    // Sidecar returns an exact not_live receipt when a steer races native completion.
+    note(live ? 'native-steer' : 'native-steer-not-live', { environmentId, sessionId, instruction })
     return json(response, 200, {
       operationId: instruction.operationId,
       run: instruction.run,
       requestDigest: canonicalCandidateDigest(instruction),
-      status: 'queued',
+      status: live ? 'queued' : 'not_live',
     })
   }
   if (path === '/agents/run/cancel') {
