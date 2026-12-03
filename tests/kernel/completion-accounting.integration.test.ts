@@ -98,3 +98,75 @@ it.each(['deliverable', 'map'] as const)(
     }
   },
 )
+
+it('preserves split accounting and terminal result flags through a recovered stream and an asynchronous mapper', async () => {
+  const reported = {
+    iterations: 1,
+    tokens: { input: 7, output: 5 },
+    usd: 0,
+    usdKnown: false as const,
+    ms: 1,
+  }
+  const reservation = { ...reported, tokens: { input: 12, output: 8 } }
+  const split = { reported, reservation }
+  const terminal = {
+    outRef: 'original',
+    out: { count: 12 },
+    spent: reported,
+    outputFormat: 'json' as const,
+    outcome: { success: false, error: 'partial output' },
+    teardown: {
+      failed: true as const,
+      error: 'provider cleanup failed',
+      at: new Date(0).toISOString(),
+    },
+  }
+  let reading = true
+  let mapping!: () => void
+  const started = new Promise<void>((resolve) => {
+    mapping = resolve
+  })
+  let finish!: () => void
+  const released = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  const wrapped = mapExecutorResult(
+    gateOnDeliverable(
+      {
+        runtime: 'router',
+        execute: async () => terminal,
+        async *recover() {
+          yield { kind: 'tokens' as const, ...reported.tokens }
+        },
+        resultArtifact: () => terminal,
+        accounting: () => (reading ? split : undefined),
+        teardown: async () => ({ destroyed: true }),
+      },
+      { check: () => true },
+    ),
+    async (result) => {
+      // Capture the delegate split before the mapper starts, even if it then becomes unavailable.
+      reading = false
+      mapping()
+      await released
+      return { outRef: 'mapped', out: { value: result.out.count } }
+    },
+  )
+  const controller = new AbortController()
+  const stream = wrapped.recover!('again', controller.signal)
+  if (!(Symbol.asyncIterator in stream)) throw new Error('expected the recovered stream')
+  const draining = (async () => {
+    for await (const _event of stream) {
+      /* drain */
+    }
+  })()
+  try {
+    await started
+    controller.abort('cancel during processing')
+    expect(wrapped.accounting?.()).toEqual(split)
+  } finally {
+    finish()
+    await draining
+  }
+  expect(wrapped.resultArtifact()).toEqual({ ...terminal, outRef: 'mapped', out: { value: 12 } })
+})
