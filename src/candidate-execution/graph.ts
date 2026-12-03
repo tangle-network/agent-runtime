@@ -41,6 +41,20 @@ export async function loadPreparedAgentCandidateGraph(
   if (profile.name !== node) {
     throw new Error('prepared candidate profile does not name the admitted graph node')
   }
+  const { resolvedModel } = prepared
+  if (profile.model?.provider !== undefined && profile.model.provider !== resolvedModel.provider) {
+    throw new Error('prepared candidate graph provider differs from the admitted model')
+  }
+  const admittedProfile = {
+    ...profile,
+    harness: state.bundle.execution.harness,
+    model: {
+      ...profile.model,
+      provider: resolvedModel.provider,
+      default: resolvedModel.requested,
+      reasoningEffort: resolvedModel.reasoningEffort,
+    },
+  }
 
   const params = { ...input }
   if (params.knowledge !== null && params.knowledge !== undefined) {
@@ -75,7 +89,9 @@ export async function loadPreparedAgentCandidateGraph(
   const { digest: _original, ...original } = graph
   const content = {
     ...original,
-    nodes: graph.nodes.map((entry) => (entry === selected ? { ...entry, profile } : entry)),
+    nodes: graph.nodes.map((entry) =>
+      entry === selected ? { ...entry, profile: admittedProfile } : entry,
+    ),
   }
   return {
     ...loaded,
