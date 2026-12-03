@@ -43,10 +43,11 @@ const outcome = (write: Promise<unknown>) =>
 // on a saturated archive disk each write took seconds, so a write queued behind others outwaited
 // a per-call deadline while the writer finished one operation after another.
 it('a write queued behind a slow but progressing writer completes past the stall window', async () => {
-  process.env.AGENT_RUNTIME_DURABLE_WRITER_STALL_MS = String(STALL_MS)
   const first = await heldRun('first')
   const second = await heldRun('second')
   try {
+    // Fixture claims start the writer. Apply the short window only to the queued writes.
+    process.env.AGENT_RUNTIME_DURABLE_WRITER_STALL_MS = String(STALL_MS)
     const startedAt = Date.now()
     // The writer takes the first write, waits on the first run's lock, then takes the second.
     const a = outcome(
@@ -57,12 +58,17 @@ it('a write queued behind a slow but progressing writer completes past the stall
     )
     // The writer finishes the first write at about 3 s: progress inside the window.
     await delay(3_000)
-    await first.holder.release()
+    const firstReleasedAt = await first.holder.release()
     // The second write has now waited longer than the window, behind a writer that kept working.
     await delay(STALL_MS + 2_000 - (Date.now() - startedAt))
     await second.holder.release()
     const [first_, second_] = await Promise.all([a, b])
-    expect(first_).toMatchObject({ ok: true })
+    expect(
+      first_,
+      first_.ok
+        ? undefined
+        : `first write failed after ${first_.at - startedAt} ms, lock holder released after ${firstReleasedAt - startedAt} ms: ${first_.message}`,
+    ).toMatchObject({ ok: true })
     expect(
       second_,
       'the queued write failed while the writer was still finishing writes',
@@ -76,9 +82,9 @@ it('a write queued behind a slow but progressing writer completes past the stall
 }, 30_000)
 
 it('a write fails when the writer finishes nothing for the stall window, and the writer keeps running', async () => {
-  process.env.AGENT_RUNTIME_DURABLE_WRITER_STALL_MS = String(STALL_MS)
   const stuck = await heldRun('stuck')
   try {
+    process.env.AGENT_RUNTIME_DURABLE_WRITER_STALL_MS = String(STALL_MS)
     const startedAt = Date.now()
     const write = outcome(
       stuck.lock.run(() => writeAtomicDurableFileAsync(join(stuck.dir, 'c.json'), '{}\n')),
