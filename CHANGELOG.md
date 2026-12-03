@@ -1,5 +1,11 @@
 ## 13.0.0
 
+Retain CLI Bridge's provider-reported model names separately from setup metadata, even when no immutable revision was reported. Snapshot qualification still requires a pinned model revision.
+
+Export the Runtime token-usage converter used by Eval dispatch. Graph campaign hosts can record fresh input, cache reads, cache writes and output in Eval without pricing cached prompt tokens twice.
+
+Late cancellation during a deliverable check or result mapping retains the completed worker’s usage and reservation accounting.
+
 Interrupted router-tools workers preserve unknown usage for capped resources when the provider has supplied no receipt.
 
 Runtime limits on calls that report progress now bound silence, not total time: `accepted-result-silence-seconds`, `retained-tail-replay-silence-seconds`, `release-checkpoint-cleanup-silence-seconds` and `sandbox-ready-silence-seconds` (renamed from their `-seconds`/`-grace-seconds` forms, same defaults). A silent bridge route probe on a driver turn is asked again instead of refusing the turn, and an awaited durable write records an `AGENT_RUNTIME_DURABLE_WRITER_STALL` warning and keeps waiting instead of failing.

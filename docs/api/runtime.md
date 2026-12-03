@@ -1198,6 +1198,16 @@ An empty observation list is unknown served identity unless dispatch was proven 
 
 [`ProviderModelAttemptEvidence`](#providermodelattemptevidence).[`observations`](#observations-1)
 
+##### providerReportedModels?
+
+> `readonly` `optional` **providerReportedModels?**: readonly `string`[]
+
+Models explicitly reported as served by the provider stream, independent of setup metadata.
+
+###### Inherited from
+
+[`ProviderModelAttemptEvidence`](#providermodelattemptevidence).[`providerReportedModels`](#providerreportedmodels-1)
+
 ##### identityConflict?
 
 > `readonly` `optional` **identityConflict?**: `boolean`
@@ -20724,6 +20734,12 @@ An empty observation list is unknown served identity unless dispatch was proven 
 ##### observations
 
 > `readonly` **observations**: readonly `string`[]
+
+##### providerReportedModels?
+
+> `readonly` `optional` **providerReportedModels?**: readonly `string`[]
+
+Models explicitly reported as served by the provider stream, independent of setup metadata.
 
 ##### identityConflict?
 
@@ -42916,6 +42932,46 @@ Rules, all fail-closed:
 #### Returns
 
 `Promise`\<[`ResolvedMcpServerLaunch`](#resolvedmcpserverlaunch)\>
+
+***
+
+### costReceiptFromUsage()
+
+> **costReceiptFromUsage**(`usage`, `model`, `cost`): `CostReceiptInput`
+
+Map Runtime usage into Eval's canonical paid-call receipt without inventing cache classes.
+
+#### Parameters
+
+##### usage
+
+[`LoopTokenUsage`](#looptokenusage)
+
+##### model
+
+`string`
+
+##### cost
+
+###### usageUnknown?
+
+`boolean`
+
+###### actualCostUsd?
+
+`number`
+
+###### costUnknown?
+
+`boolean`
+
+###### estimatedCostUsd?
+
+`number`
+
+#### Returns
+
+`CostReceiptInput`
 
 ***
 
