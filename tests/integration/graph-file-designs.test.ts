@@ -225,7 +225,8 @@ it('runs a lone agent best of N from its stored file, N bound from a parameter',
   }
   const pick = steps.find((step) => step.name === 'pick')
   expect(pick?.budget?.maxIterations).toBe(8)
-  expect(Object.keys((pick?.task as { evidence: object }).evidence).sort()).toEqual(
+  const read = (pick?.task as { evidence?: object } | undefined)?.evidence ?? {}
+  expect(Object.keys(read).sort()).toEqual(
     attempts.map((step) => step.name).sort(),
   )
 
@@ -454,7 +455,8 @@ it('runs explore-then-prove from its stored file: a panel per candidate and a se
   // once per candidate per round, each under its own receipt.
   const rows = await receipts(proved.options.runDir)
   const named = (name: string) => rows.filter((row) => row.nodeName === name)
-  expect(named('collect').map((row) => (row.json?.candidates as unknown[]).length)).toEqual([3, 3])
+  const listed = (row: Receipt) => (row.json?.candidates as unknown[] | undefined)?.length
+  expect(named('collect').map(listed)).toEqual([3, 3])
   expect(named('tally').map((row) => row.json?.proved)).toEqual([0, 1])
   const forms = named('form')
   expect(forms).toHaveLength(6)
