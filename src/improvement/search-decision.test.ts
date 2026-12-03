@@ -8,6 +8,7 @@ import {
   incumbent,
   openSearchLedger,
   type SearchClaim,
+  searchClaimDecision,
   type SurfaceProposer,
   uniform,
 } from '@tangle-network/agent-eval/campaign'
@@ -418,12 +419,20 @@ describe('a search whose calls failed with no receipt', () => {
       profileDigest: canonicalAgentProfileDigest(profile),
     })
     const shipped = result.claim.finalists.find((entry) => entry.nodeId === result.claim.selected)!
-    expect([promotion.decision.low, promotion.decision.high]).toEqual(shipped.test!.interval)
+    // A continuous Eval 3 claim reports Student-t bounds alongside the decision's paired bootstrap.
+    const [low, high] = shipped.test!.interval
+    expect(result.liftInterval).toEqual({ low, high })
+    const searchDir = searchDirOf(runDir)
+    const ledger = openSearchLedger({
+      path: join(searchDir, 'ledger.jsonl'),
+      searchId: basename(searchDir),
+    })
+    expect(promotion.decision).toEqual(searchClaimDecision(await ledger.state(), shipped.nodeId))
 
     // The closed directory alone gives the same decision and promotion, and spends nothing.
-    const costLedger = join(searchDirOf(runDir), 'cost-ledger.jsonl')
+    const costLedger = join(searchDir, 'cost-ledger.jsonl')
     const before = readFileSync(costLedger, 'utf8')
-    const again = await decideSearchImprovement({ searchDir: searchDirOf(runDir) })
+    const again = await decideSearchImprovement({ searchDir })
     expect(again.decision).toBe('ship')
     expect(again.reason).toBe(result.reason)
     expect(again.promotion).toEqual(promotion)

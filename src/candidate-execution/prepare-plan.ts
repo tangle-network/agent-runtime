@@ -7,6 +7,7 @@ import {
   type AgentCandidateConfigValue,
   type AgentCandidateExecutionPlanEvidence,
   type AgentCandidateExecutionPlanMaterial,
+  type AgentCandidateGraphDispatch,
   type AgentCandidateMaterializationReceipt,
   type AgentCandidateResolvedModel,
   type AgentCandidateSearchExecutionPlanEvidence,
@@ -111,6 +112,7 @@ export function executionPlanMaterial(input: {
   resolvedModel: AgentCandidateResolvedModel
   modelReservation: Pick<ModelReservation, 'digest' | 'network'>
   launch: { executable: string; args: AgentCandidateConfigValue[] }
+  graph?: AgentCandidateGraphDispatch
   publicEnv: PublicEnvironment
   memory: AgentCandidateExecutionPlanMaterial['memory']
 }): AgentCandidateExecutionPlanMaterial | AgentCandidateSearchExecutionPlanMaterial {
@@ -151,6 +153,7 @@ export function executionPlanMaterial(input: {
       args: input.launch.args,
       env: input.publicEnv,
       cwd: bundle.execution.cwd,
+      ...(input.graph ? { graph: input.graph } : {}),
     },
     ...(bundle.knowledge ? { knowledgeManifestDigest: bundle.knowledge.snapshot.digest } : {}),
     memory: input.memory,

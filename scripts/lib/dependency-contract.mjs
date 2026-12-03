@@ -17,10 +17,14 @@ function declaredPeerRange(name) {
   return range
 }
 
-function peerFloor(name, range) {
-  const floor = /^(?:>=|\^)(\d+\.\d+\.\d+)\b/u.exec(range)?.[1]
-  if (floor === undefined) throw new Error(`cannot derive ${name} compatibility version from ${range}`)
-  return floor
+function peerFloors(name, range) {
+  return range.split('||').map((alternative) => {
+    const floor = /^(?:>=|\^)(\d+\.\d+\.\d+)\b/u.exec(alternative.trim())?.[1]
+    if (floor === undefined) {
+      throw new Error(`cannot derive ${name} compatibility version from ${alternative.trim()}`)
+    }
+    return floor
+  })
 }
 
 const sandboxPeerRange = declaredPeerRange('@tangle-network/sandbox')
@@ -78,11 +82,10 @@ export function publishedCompatibilityVersions(name, range, cutoff = releaseRegi
   const admitted = published.filter((version) => rangeAdmitsStable(range, version)).sort(compareVersions)
   if (admitted.length === 0) throw new Error(`npm has no ${name} version admitted by ${range} published by ${cutoff}`)
 
-  // Exercise the exact floor and the newest published patch in every admitted minor.
+  // Exercise each exact floor and the newest published patch in every admitted minor.
   // Derived from npm as of the cohort's cutoff: a newly published admitted minor is tested once
   // the cutoff moves past it, a cohort change with its own gate.
-  const floor = peerFloor(name, range)
-  const selected = new Set(admitted.includes(floor) ? [floor] : [])
+  const selected = new Set(peerFloors(name, range).filter((floor) => admitted.includes(floor)))
   const newestByMinor = new Map()
   for (const version of admitted) {
     const [major, minor] = stableVersionTuple(version)

@@ -45,6 +45,7 @@ interface CandidateFinalizationEvidence {
     artifact: import('@tangle-network/agent-interface').AgentCandidateArtifactRef
   }
   taskOutcome: VerifiedAgentCandidateTaskOutcome
+  graphExecution?: AgentCandidateRunReceipt['graphExecution']
   benchmarkResult: AgentCandidateBenchmarkResultEvidence & {
     artifact: import('@tangle-network/agent-interface').AgentCandidateArtifactRef
   }
@@ -173,6 +174,7 @@ export async function finalizeAgentCandidateRun(
       executorCapture: evidence.persistedCapture.evidence,
       modelSettlement: evidence.modelSettlement,
       taskOutcome: evidence.taskOutcome.evidence,
+      ...(evidence.graphExecution ? { graphExecution: evidence.graphExecution } : {}),
       benchmarkResult: evidence.benchmarkResult,
     })
     agentCandidateRunReceiptSchema.parse(document.value)
