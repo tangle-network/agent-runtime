@@ -56,6 +56,7 @@ export function createProviderNativeControl(
     state.workspacePreservationRequired = true
     const timeout = limitTimeoutSignal(runtimeLimitMs('native-stop-seconds'))
     const stopping = stopRetainedNativeExecution({
+      now: retention?.now,
       provider,
       controlRef,
       ...(state.retained === undefined ? {} : { handle: state.retained }),

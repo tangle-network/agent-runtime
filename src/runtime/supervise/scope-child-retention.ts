@@ -158,6 +158,7 @@ export function createChildRetention({
         }
       | undefined,
   ): RetainedExecutorContext => ({
+    now,
     ...(continuing === undefined
       ? {}
       : {
