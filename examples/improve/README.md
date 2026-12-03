@@ -31,13 +31,15 @@ live prompt unchanged: BASELINE
 
 ```bash
 pnpm build
-pnpm tsx examples/improve/search.ts [runDir]
+export FINAL_EVIDENCE_LEDGER="$PWD/rule-evidence.jsonl"
+export FINAL_EVIDENCE_REQUEST_ID=rule-search
+pnpm tsx examples/improve/search.ts ./rule-search
 ```
 
 `search.ts` runs `improve()` with `searchMethod(...)` instead of a complete method.
 A deterministic proposer adds one prompt rule per proposal, and each rule has a fixed effect on the score.
 The kernel grows a tree of prompt candidates, measures each on the train and selection splits, and claims once on the 24 sealed test tasks.
-Run it again with the same `runDir` and it continues the search from its ledger; a finished search returns without running anything.
+Use the same evidence ledger for every search over this task pool. To resume, run the command again with the same directory and request ID. A finished search returns its recorded result.
 
 ```text
 nodes 8, edges 9, cells 190, claim ship

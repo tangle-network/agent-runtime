@@ -5,6 +5,7 @@ import {
 } from '../durable/supervise-pursuit'
 import type { GraphResult } from '../runtime/supervise/graph'
 import { type GraphRunRecord, graphFromStored } from '../runtime/supervise/graph-registry'
+import { graphSubtaskOf } from '../runtime/supervise/graph-topology'
 import type { GraphCheckProcess } from '../runtime/supervise/stored-graph-check'
 import { validateStoredGraph } from '../runtime/supervise/stored-graph-validation'
 import { canonicalCandidateBytes, sha256Bytes } from './digest'
@@ -71,9 +72,12 @@ export async function runProtectedCandidateGraph<Format extends AgentCandidateEx
     pursuitId: dispatch.invocation.sha256,
     trigger: invocation.trigger,
     allowedModels: [request.resolvedModel.requested],
-    authorizeSpawn: ({ profile }) => {
+    authorizeSpawn: ({ profile, map }) => {
+      // The graph pins this Runtime-owned map item to its authored flow before authorization.
+      // Flow roots route deterministically. Authored agent profiles cannot carry this marker.
+      const mappedFlow = map?.role === 'item' && graphSubtaskOf(profile)?.entry !== undefined
       if (
-        profile.tools?.agent_runtime_coordination_spawn_worker === true ||
+        (!mappedFlow && profile.tools?.agent_runtime_coordination_spawn_worker === true) ||
         (profile.model?.default &&
           (profile.model.provider !== request.resolvedModel.provider ||
             profile.harness !== request.executionPlan.value.material.harness))

@@ -23,16 +23,17 @@ function retiringTrain(): SearchProposerView {
   queueMicrotask(() => {
     live = false
   })
-  return {
+  const view = {
     searchId: 's',
-    direction: 'maximize',
-    scoredCells: (nodeId) => {
+    direction: 'maximize' as const,
+    scoredCells: (nodeId: string) => {
       if (!live) throw new Error('the train view retired')
       return nodeId === 'node-1' ? cells : []
     },
     unitScores: () => [],
     methodYield: () => [],
   }
+  return view
 }
 
 function context(

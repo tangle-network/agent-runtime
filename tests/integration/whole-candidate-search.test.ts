@@ -11,6 +11,7 @@ import {
   type SearchExecutionIdentity,
   uniform,
 } from '@tangle-network/agent-eval/campaign'
+import { openFinalEvidenceLedger } from '@tangle-network/agent-eval/experiment'
 import type { AgentCandidateBundle } from '@tangle-network/agent-interface'
 import { expect, it } from 'vitest'
 
@@ -137,10 +138,31 @@ it('chooses a combined change on paired final tasks and resumes without running 
           source: { ...source, revision: canonicalCandidateDigest(taskId) },
         }
       })
+    const splits = {
+      train: taskSet('train', 2),
+      selection: taskSet('selection', 6),
+      test: taskSet('test', 24),
+      heldOutUnits: true,
+    }
+    const scenario = ({ taskId }: { taskId: string }) => ({
+      id: taskId,
+      kind: 'calculation',
+      taskId,
+    })
+    const evidenceLedger = openFinalEvidenceLedger({ path: join(scratch, 'final-evidence.jsonl') })
     const options = (): RunAgentCandidateSearchOptions => ({
       root,
       recorder: {
         ledger: openSearchLedger({ path: join(scratch, 'ledger.jsonl'), searchId: 'multi-edit' }),
+        finalEvidence: {
+          policy: {
+            ledger: evidenceLedger,
+            requestId: 'multi-edit',
+            evaluatorDigest: source.revision,
+          },
+          finalScenarios: splits.test.map(scenario),
+          developmentScenarios: [...splits.train, ...splits.selection].map(scenario),
+        },
       },
       approvedSurfaces: ['prompt', 'code'],
       verification,
@@ -164,12 +186,7 @@ it('chooses a combined change on paired final tasks and resumes without running 
             minimumEffect: 0.5,
           },
         },
-        splits: {
-          train: taskSet('train', 2),
-          selection: taskSet('selection', 6),
-          test: taskSet('test', 24),
-          heldOutUnits: true,
-        },
+        splits,
         budget: {
           maxUsd: 0,
           maxCells: 128,
@@ -234,6 +251,12 @@ it('chooses a combined change on paired final tasks and resumes without running 
       async beforeClaim({ candidateDigests, tasks }) {
         expect(tasks.every(({ taskId }) => taskId.startsWith('test-'))).toBe(true)
         expect(candidateDigests).toContain(root.digest)
+        const recorded = await evidenceLedger.read()
+        if (!recorded.succeeded) throw new Error(recorded.error.message)
+        expect(recorded.value).toHaveLength(1)
+        expect(recorded.value[0]!.exposure?.measurement.candidateDigests).toEqual(
+          [...candidateDigests].sort(),
+        )
         exposedFinal = true
       },
       executor: {
@@ -292,13 +315,37 @@ it('chooses a combined change on paired final tasks and resumes without running 
     ).toBe(true)
     expect(git('status', '--porcelain')).toBe('')
     const calls = launched.length
-    const reopened = await runAgentCandidateSearch(options())
+    const { beforeClaim: _observedAtFirstExposure, ...resume } = options()
+    const reopened = await runAgentCandidateSearch(resume)
     expect(reopened.candidate).toEqual(result.candidate)
     expect(launched).toHaveLength(calls)
     expect(proposalCount).toBe(2)
     await expect(
       runAgentCandidateSearch({ ...options(), approvedSurfaces: ['prompt'] }),
     ).rejects.toThrow(/different search-opened header/)
+
+    // Callback-only callers retain their published behavior on the old peer.
+    // Recorder-bound peers instead require the shared policy before development.
+    const header = result.state.header
+    if (!header) throw new Error('expected a durable search opening')
+    const testCalls = launched.filter(({ split }) => split === 'test').length
+    exposedFinal = false
+    const callbackOnly = runAgentCandidateSearch({
+      ...options(),
+      recorder: {
+        ledger: openSearchLedger({
+          path: join(scratch, 'callback-only.jsonl'),
+          searchId: 'callback-only',
+        }),
+      },
+      async beforeClaim() {
+        throw new Error('caller refused final exposure')
+      },
+    })
+    await expect(callbackOnly).rejects.toThrow(
+      'finalEvidence' in header ? 'shared final evidence policy' : 'caller refused final exposure',
+    )
+    expect(launched.filter(({ split }) => split === 'test')).toHaveLength(testCalls)
   } finally {
     await rm(scratch, { recursive: true, force: true })
   }
