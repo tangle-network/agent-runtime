@@ -103,7 +103,8 @@ if [[ "$oid" != "$head" ]]; then
 fi
 draft=$(gh-drew pr view "$number" --repo tangle-network/agent-runtime --json isDraft --jq .isDraft)
 if [[ "$draft" == "true" ]]; then
-  gh-drew pr ready "$number" --repo tangle-network/agent-runtime
+  record "refusing merge: pull request #$number is a draft"
+  exit 1
 fi
 gh-drew pr merge "$number" --repo tangle-network/agent-runtime --merge --match-head-commit "$head"
 merged=$(gh-drew pr view "$number" --repo tangle-network/agent-runtime --json mergedAt,mergeCommit,state --jq '"mergedAt=\(.mergedAt) merge=\(.mergeCommit.oid) state=\(.state)"')
