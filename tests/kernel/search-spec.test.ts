@@ -239,6 +239,17 @@ describe('SearchSpec validation', () => {
   const root = testAgentProfile('root', { tools: runtimeToolDeclarations('spawn_worker') })
   const compileRefusals: Array<[string, () => unknown, RegExp]> = [
     [
+      'a send allowance without peer messages',
+      () => compileSearchSpec(sla, inputs({ profile: root, peerMailSends: 3 })),
+      /inputs.peerMailSends requires comms 'messages'/,
+    ],
+    [
+      'a fractional send allowance',
+      () =>
+        compileSearchSpec(searchPresets.peers(4), inputs({ profile: root, peerMailSends: 1.5 })),
+      /inputs.peerMailSends must be an integer/,
+    ],
+    [
       'an option an axis decides',
       () => compileSearchSpec(sla, inputs({ profile: root, options: { workerSlots: 9 } as never })),
       /options.workerSlots is decided by workers.count/,
@@ -354,7 +365,7 @@ describe('SearchSpec presets', () => {
     )
     if (peers.call !== 'supervise') throw new Error('peers compile to supervise')
     expect(peers.options).toMatchObject({
-      peerMail: true,
+      peerMail: { limits: { maxSentPerWorker: 0 } },
       workerSlots: 2,
       continuation: { session: 'native' },
     })

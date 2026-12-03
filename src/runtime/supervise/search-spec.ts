@@ -379,6 +379,9 @@ export interface SearchSpecInputs {
   /** select `code`: the caller's brain that makes every root call (`RunGraphOptions.brain`). */
   readonly brain?: ToolLoopChat
   readonly budget: Budget
+  /** Send attempts per worker for message communication. Omitted or null is unlimited.
+   *  A finite allowance must be a positive safe integer. */
+  readonly peerMailSends?: number | null
   /** The completion check. Every spec's run has one: the continuation is sent back by it. */
   readonly deliverable: AgentGraph['deliverable']
   /** No re-entry starts at or after this instant (epoch ms or ISO 8601). It is the run's time
@@ -541,12 +544,17 @@ export function compileSearchSpec(raw: SearchSpec, inputs: SearchSpecInputs): Co
       'evaluate.analysts names analyst kinds, and inputs.analysts holds no registry to run them',
     )
   }
+  const sendLimit = inputs.peerMailSends
+  if (sendLimit != null && spec.comms !== 'messages') {
+    refuse("inputs.peerMailSends requires comms 'messages'")
+  }
+  const maxSentPerWorker = sendLimit == null ? 0 : integer(sendLimit, 'inputs.peerMailSends', 1)
   const axisOptions = {
     continuation,
     execution,
     ...(spec.workers.count > 0 ? { workerSlots: spec.workers.count } : {}),
     ...(spec.workers.models === undefined ? {} : { allowedModels: spec.workers.models }),
-    ...(spec.comms === 'messages' ? { peerMail: true } : {}),
+    ...(spec.comms === 'messages' ? { peerMail: { limits: { maxSentPerWorker } } } : {}),
     ...(spec.stop.plateau === undefined ? {} : { stopRule: { plateau: spec.stop.plateau } }),
     ...(backend === undefined ? {} : { backend }),
   } as const
