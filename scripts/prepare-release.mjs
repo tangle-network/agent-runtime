@@ -1,16 +1,23 @@
 #!/usr/bin/env node
 /** Prepare merged feature notes and derived artifacts for one release.
- * Usage: pnpm run release:prepare [--amend-unpublished]
+ * Usage: pnpm run release:prepare [--amend-unpublished] [--backport-for owner/repo]
  */
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
 import { readReleaseNotes } from './release-notes.mjs'
 
-const amend = process.argv[2] === '--amend-unpublished'
-if (process.argv.length > (amend ? 3 : 2)) throw new Error('usage: release:prepare [--amend-unpublished]')
+const { values } = parseArgs({ options: {
+  'amend-unpublished': { type: 'boolean' },
+  'backport-for': { type: 'string' },
+} })
+const amend = values['amend-unpublished']
+const consumer = values['backport-for']
+if (consumer !== undefined && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(consumer))
+  throw new Error('--backport-for requires an owner/repo consumer')
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const packagePath = resolve(repoRoot, 'package.json')
 const raw = readFileSync(packagePath, 'utf8')
@@ -41,7 +48,10 @@ const order = (a, b) => {
 }
 const published = Object.keys((await metadata.json()).versions ?? {})
 const stable = published.filter((v) => /^\d+\.\d+\.\d+$/.test(v)).sort(order)
-const previous = stable.at(-1)
+// The publisher's release-M.m dist-tag follows this same major/minor line.
+const linePrefix = `${parsed[1]}.${parsed[2]}.`
+const previous = consumer ? stable.filter(v => v.startsWith(linePrefix)).at(-1) : stable.at(-1)
+if (consumer && level !== 'patch') throw new Error('a maintenance release must remain on its patch line')
 if (!previous) throw new Error(`cannot determine the published predecessor of ${name}`)
 const remoteTags = execFileSync('git', ['ls-remote', '--tags', 'origin', 'refs/tags/v*'], { cwd: repoRoot, encoding: 'utf8' })
 const localTags = execFileSync('git', ['tag', '--list', 'v*'], { cwd: repoRoot, encoding: 'utf8' })
@@ -73,7 +83,7 @@ const packed = mkdtempSync(join(tmpdir(), 'release-prepare-'))
 try {
   execFileSync('pnpm', ['pack', '--pack-destination', packed], { cwd: repoRoot, stdio: 'ignore' })
   const archive = join(packed, readdirSync(packed).find((file) => file.endsWith('.tgz')))
-  const admission = ['scripts/check-version-bump.mjs', '--archive', archive, '--as', version, '--consumer', 'its CHANGELOG']
+  const admission = ['scripts/check-version-bump.mjs', '--archive', archive, '--as', version, '--consumer', consumer ?? 'its CHANGELOG']
   console.log(execFileSync(process.execPath, admission, { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim())
 } catch (error) {
   const hint = level !== 'major' && /needs a major bump/.test(error.stderr) ? '\nAdd a "type: major" release note that names this break (docs/release-versioning.md rule 2).' : ''
@@ -89,7 +99,10 @@ if (!/^\s*"version":/m.test(raw)) throw new Error('could not locate the version 
 writeFileSync(packagePath, raw.replace(/^(\s*"version":\s*)"[^"]+"/m, (_match, prefix) => `${prefix}"${version}"`))
 console.log(`package.json: ${current} -> ${version} (${level})`)
 
-const body = notes.map((note) => note.text).join('\n\n')
+const entries = notes.map((note) => note.text).join('\n\n')
+const neededBy = consumer && `Needed by: ${consumer}`
+const body = neededBy && !(absorbing && changelog.split(/^## /m)[1]?.split('\n').includes(neededBy))
+  ? `${neededBy}\n\n${entries}` : entries
 writeFileSync(changelogPath, absorbing
   ? changelog.replace(`## ${version}\n\n`, `## ${version}\n\n${body}\n\n`)
   : `## ${version}\n\n${body}\n\n${changelog}`)

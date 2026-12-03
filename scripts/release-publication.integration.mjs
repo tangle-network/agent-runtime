@@ -2,6 +2,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
+import { createHash } from 'node:crypto'
+import { parse } from 'yaml'
 import { promisify } from 'node:util'
 import { mkdtempSync, mkdirSync, cpSync, writeFileSync, rmSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -16,6 +18,39 @@ const fixture = (t) => {
   t.after(() => rmSync(root, { recursive: true, force: true }))
   return root
 }
+
+test('a named Runtime maintenance archive retains its npm tag with unavailable registry metadata', (t) => {
+  const root = fixture(t)
+  const source = join(root, 'source')
+  const directory = join(root, 'qualified')
+  mkdirSync(source)
+  mkdirSync(directory)
+  const pkg = { name: 'runtime-maintenance-fixture', version: '1.2.3' }
+  writeFileSync(join(source, 'package.json'), JSON.stringify(pkg))
+  const workflow = parse(readFileSync(join(scripts, '../.github/workflows/publish.yml'), 'utf8'))
+  const publisher = workflow.jobs['publish-npm'].steps.find(step => step.name === 'Publish exact Runtime archive').run
+  const npmVersion = run('npm', ['--version'], root).split('.').map(Number)
+  if (npmVersion[0] !== 11 || npmVersion[1] < 5 || (npmVersion[1] === 5 && npmVersion[2] < 1)) {
+    return t.skip('the publishing workflow requires npm 11.5.1 or later on the 11.x line')
+  }
+  for (const [current, runtime, tag] of [[true, true, 'release-1.2'], [false, true, 'latest'], [true, false, 'latest']]) {
+    const needed = 'Needed by: example/consumer'
+    writeFileSync(join(source, 'CHANGELOG.md'), `## 1.2.3\n\n${current ? needed : 'Current update.'}\n\n## 1.2.2\n\n${needed}\n`)
+    const filename = run('npm', ['pack', '--silent', '--ignore-scripts', '--pack-destination', directory], source)
+    const checksum = createHash('sha256').update(readFileSync(join(directory, filename))).digest('hex')
+    const result = spawnSync('bash', ['-c', publisher], {
+      cwd: root, encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH, EXPECTED_NAME: pkg.name, EXPECTED_VERSION: pkg.version, EXPECTED_SHA256: checksum,
+        PACKAGE_DIRECTORY: directory, LINE_SCOPED_BACKPORTS: String(runtime),
+        npm_config_dry_run: 'true', npm_config_offline: 'true', npm_config_cache: join(root, 'empty-cache'),
+        npm_config_userconfig: join(root, 'empty-npmrc'), npm_config_loglevel: 'notice',
+      },
+    })
+    assert.equal(result.status, 0, result.stderr)
+    assert.ok(result.stderr.includes(`with tag ${tag} and public access (dry-run)`), result.stderr)
+  }
+})
 
 test('real npm archives require matching release prose and fully consumed notes', (t) => {
   const root = fixture(t)

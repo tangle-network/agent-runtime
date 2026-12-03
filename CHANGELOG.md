@@ -1,3 +1,9 @@
+## 15.0.1
+
+Needed by: tangle-network/disco
+
+Isolated checks batch small input files and stream large files through Sandbox upload sessions before verifying their captured digests in the check box.
+
 ## 15.0.0
 
 Retain the provider tool trace when a supervised driver finishes so hosted graph inspection can reopen it.
