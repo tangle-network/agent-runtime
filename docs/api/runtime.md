@@ -14653,6 +14653,13 @@ What the numbers may claim. `independentUnit` is a path into each task, for exam
 `id`, or `meta.repo` when tasks from one repository are not independent. The power
 check needs `minimumEffect`.
 
+##### finalEvidence?
+
+> `optional` **finalEvidence?**: `FinalEvidencePolicy`
+
+Shared final-evidence ledger and request identity for a new sealed comparison or
+certification. Resume a bound search with its original policy.
+
 ##### executionRef
 
 > **executionRef**: `` `sha256:${string}` ``
@@ -23656,6 +23663,12 @@ Product authority over every steer/answer instruction (the filter seam). `runGra
 Where check nodes run: a fresh Sandbox box per check, created by `client` on the check account,
  from each node's `environment`. Absent = locally, in the run's working directory (a loopback
  Bridge `cwd` or a `cli-in-place` workspace).
+
+##### checkProcess?
+
+> `readonly` `optional` **checkProcess?**: [`GraphCheckProcess`](https://github.com/tangle-network/agent-runtime/blob/main/src/runtime/supervise/stored-graph-check.ts)
+
+Trusted process executor for a workspace already isolated by the evaluator.
 
 ##### checkArtifacts?
 
@@ -46626,6 +46639,24 @@ Digest of a runnable graph exactly as the registry stores it — the value
 #### Returns
 
 `string`
+
+***
+
+### assertGraphRunRecord()
+
+> **assertGraphRunRecord**(`record`): `void`
+
+Check a graph run's required digests, timestamps, outcome details, and recorded costs.
+
+#### Parameters
+
+##### record
+
+[`GraphRunRecord`](#graphrunrecord)
+
+#### Returns
+
+`void`
 
 ***
 

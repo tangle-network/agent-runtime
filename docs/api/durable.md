@@ -3970,6 +3970,16 @@ Where check nodes run: a fresh Sandbox box per check, created by `client` on the
 
 [`RunGraphOptions`](runtime.md#rungraphoptions).[`checkPlacement`](runtime.md#checkplacement)
 
+##### checkProcess?
+
+> `readonly` `optional` **checkProcess?**: [`GraphCheckProcess`](https://github.com/tangle-network/agent-runtime/blob/main/src/runtime/supervise/stored-graph-check.ts)
+
+Trusted process executor for a workspace already isolated by the evaluator.
+
+###### Inherited from
+
+[`RunGraphOptions`](runtime.md#rungraphoptions).[`checkProcess`](runtime.md#checkprocess)
+
 ##### checkArtifacts?
 
 > `readonly` `optional` **checkArtifacts?**: [`AgentCandidateOutputArtifactPort`](candidate-execution.md#agentcandidateoutputartifactport)

@@ -1530,6 +1530,174 @@ Exact environment names the activation endpoint must return, no more or fewer.
 
 ***
 
+### RunProtectedCandidateGraphOptions
+
+**`Experimental`**
+
+#### Extends
+
+- `Pick`\<[`SuperviseGraphPursuitOptions`](durable.md#supervisegraphpursuitoptions), `"runDir"` \| `"signal"` \| `"registry"` \| `"analysts"` \| `"hooks"` \| `"checkArtifacts"` \| `"decideGate"` \| `"resolveSupervisorTools"` \| `"recoverExecutor"`\>
+
+#### Properties
+
+##### checkProcess
+
+> `readonly` **checkProcess**: [`GraphCheckProcess`](https://github.com/tangle-network/agent-runtime/blob/main/src/runtime/supervise/stored-graph-check.ts)
+
+**`Experimental`**
+
+These trusted evaluator ports run authored work inside the task's admitted isolation.
+
+##### makeLeafAgent
+
+> `readonly` **makeLeafAgent**: [`MakeWorkerAgent`](runtime.md#makeworkeragent)
+
+**`Experimental`**
+
+##### runDir
+
+> `readonly` **runDir**: `string`
+
+**`Experimental`**
+
+The directory this execution owns: journal, blobs, observer journal, lock and terminal
+ records. Re-running the same `runDir` and `runId` resumes an unsettled graph; a settled
+ graph requires an explicit `reopen`.
+
+###### Inherited from
+
+[`SuperviseGraphPursuitOptions`](durable.md#supervisegraphpursuitoptions).[`runDir`](durable.md#rundir-5)
+
+##### hooks?
+
+> `readonly` `optional` **hooks?**: [`RuntimeHooks`](index.md#runtimehooks)
+
+**`Experimental`**
+
+Caller-side runtime hooks (telemetry, policy, product extensions). Composed AFTER the
+ graph's own spawn-binding hook on the SAME event stream — the graph never swallows the
+ seam supervise() exposes.
+
+###### Inherited from
+
+[`RunGraphOptions`](runtime.md#rungraphoptions).[`hooks`](runtime.md#hooks-6)
+
+##### analysts?
+
+> `readonly` `optional` **analysts?**: [`AnalystRegistry`](runtime.md#analystregistry)
+
+**`Experimental`**
+
+The analyst lens registry `analyzes` edges resolve against. ENVIRONMENT — needed only for
+ lens analysts; an analyzes edge naming a graph NODE as its analyst needs no registry.
+
+###### Inherited from
+
+[`RunGraphOptions`](runtime.md#rungraphoptions).[`analysts`](runtime.md#analysts-1)
+
+##### decideGate?
+
+> `readonly` `optional` **decideGate?**: (`request`) => `Promise`\<[`GateDecision`](runtime.md#gatedecision)\>
+
+**`Experimental`**
+
+Answers a flow gate while the process holds the run; the wait counts against its deadline.
+ ENVIRONMENT, like `analysts`; required when the graph declares gates.
+
+###### Parameters
+
+###### request
+
+[`GateRequest`](runtime.md#gaterequest)
+
+###### Returns
+
+`Promise`\<[`GateDecision`](runtime.md#gatedecision)\>
+
+###### Inherited from
+
+`Pick.decideGate`
+
+##### registry?
+
+> `readonly` `optional` **registry?**: [`PromptRegistry`](runtime.md#promptregistry)
+
+**`Experimental`**
+
+Directive registry. Default: the seeded kernel registry (`kernelPromptRegistry()`).
+
+ NOT `SuperviseOptions.registry`, which is the `SuperviseRegistry` name→value table for
+ code-valued options. The two share a name and nothing else, and this one wins here — see
+ `GRAPH_REFUSED_SUPERVISE_OPTIONS`.
+
+###### Inherited from
+
+[`RunGraphOptions`](runtime.md#rungraphoptions).[`registry`](runtime.md#registry-2)
+
+##### checkArtifacts?
+
+> `readonly` `optional` **checkArtifacts?**: [`AgentCandidateOutputArtifactPort`](#agentcandidateoutputartifactport)
+
+**`Experimental`**
+
+Trusted readable artifact store for declared check outputs, retained before box cleanup.
+
+###### Inherited from
+
+[`RunGraphOptions`](runtime.md#rungraphoptions).[`checkArtifacts`](runtime.md#checkartifacts)
+
+##### signal?
+
+> `readonly` `optional` **signal?**: `AbortSignal`
+
+**`Experimental`**
+
+Caller-owned cancellation for the complete recursive run. Aborting it cascades through the
+root scope and every live child, including acquisition and backend execution.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`signal`](runtime.md#signal-37)
+
+##### recoverExecutor?
+
+> `readonly` `optional` **recoverExecutor?**: [`ExecutorFactory`](runtime.md#executorfactory-1)\<`unknown`\>
+
+**`Experimental`**
+
+Reconstruct executors for interrupted children on resume, for a run that owns its worker
+ factory (`makeWorkerAgent`/`makeLeafAgent`). Backend-derived recursive managers register one
+ automatically; a caller-owned factory cannot be, so a leaf whose execution can RE-ATTACH
+ across a process boundary (a sandbox session, a CLI bridge session — an executor that
+ journals its admission through the retained seam) needs this for a resume to recover the
+ in-flight child instead of refusing its key `in-doubt`. The factory receives the
+ reconstructed spec and the child's journaled context, including its prior admissions.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`recoverExecutor`](runtime.md#recoverexecutor-2)
+
+##### resolveSupervisorTools?
+
+> `readonly` `optional` **resolveSupervisorTools?**: [`ResolveSupervisorTools`](runtime.md#resolvesupervisortools-2)
+
+**`Experimental`**
+
+Resolve product-owned tools from the exact trusted manager context. The same descriptors and
+handlers are bound to router and external-harness managers; resolution happens once per node.
+Each handler receives that manager scope's live cancellation signal in its trusted invocation
+context, including recursive parent and root cascades, plus `context.verbs` — that manager's
+own coordination verbs, callable in code so a product tool can COMPOSE its children (fan out,
+chain, join, retry) in one tool call instead of one model turn per verb. Every verb crosses
+the same authorizeSpawn / security / allowedModels gate, pool reservation, worker-slot
+queue, journal, and bus the MCP verb crosses, at every depth and on both arms.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`resolveSupervisorTools`](runtime.md#resolvesupervisortools-1)
+
+***
+
 ### AgentCandidateArtifactPort
 
 **`Experimental`**
@@ -2882,6 +3050,38 @@ Replayable evaluator result captured only after process death and trace drain.
 
 **`Experimental`**
 
+##### graphExecution?
+
+> `readonly` `optional` **graphExecution?**: `object`
+
+**`Experimental`**
+
+Evaluator-owned graph evidence captured independently of candidate output.
+
+###### runId
+
+> `readonly` **runId**: `string`
+
+###### graphDigest
+
+> `readonly` **graphDigest**: `` `sha256:${string}` ``
+
+###### invocationDigest
+
+> `readonly` **invocationDigest**: `` `sha256:${string}` ``
+
+###### taskArtifactDigest
+
+> `readonly` **taskArtifactDigest**: `` `sha256:${string}` ``
+
+Exact binary patch or output captured after graph and child processes stopped.
+
+###### record
+
+> `readonly` **record**: `Uint8Array`
+
+Exact UTF-8 graph registry run record from the evaluator's protected run directory.
+
 ##### memoryAfter?
 
 > `readonly` `optional` **memoryAfter?**: [`AgentCandidateExecutorMemoryCapture`](#agentcandidateexecutormemorycapture)
@@ -3084,6 +3284,14 @@ Immutable bytes from which the executor creates fresh isolated workspaces.
 
 > **bytes**: `Uint8Array`
 
+##### graphInvocation?
+
+> `readonly` `optional` **graphInvocation?**: `Uint8Array`\<`ArrayBufferLike`\>
+
+**`Experimental`**
+
+Exact canonical bytes of the graph invocation named by the signed plan.
+
 ##### materializationReceipt
 
 > `readonly` **materializationReceipt**: [`CanonicalCandidateDocument`](#canonicalcandidatedocument)\<[`AgentCandidateExecutionDocuments`](#agentcandidateexecutiondocuments)\[`Format`\]\[`"materialization"`\]\>
@@ -3160,6 +3368,16 @@ no candidate-authored usage or score fields.
 ##### Format
 
 `Format` *extends* [`AgentCandidateExecutionFormat`](#agentcandidateexecutionformat) = `"experiment"`
+
+#### Properties
+
+##### graphDispatch?
+
+> `readonly` `optional` **graphDispatch?**: `true`
+
+**`Experimental`**
+
+This adapter dispatches the exact sealed graph invocation instead of the process launch.
 
 #### Methods
 
@@ -4109,7 +4327,7 @@ Reservation fields supplied by a caller before Runtime resolves the model.
 
 ### AgentCandidateOutputPurpose
 
-> **AgentCandidateOutputPurpose** = `"execution-plan"` \| `"materialization-receipt"` \| `"candidate-workspace-manifest"` \| `"candidate-workspace-archive"` \| `"candidate-workspace-file"` \| `"task-manifest"` \| `"task-archive"` \| `"task-patch"` \| `"task-output"` \| `"task-outcome"` \| `"memory-after-manifest"` \| `"memory-after-archive"` \| `"grader-evidence"` \| `"benchmark-result"` \| `"model-settlement"` \| `"trace"` \| `"executor-native-evidence"` \| `"executor-capture"` \| `"run-receipt"` \| `"knowledge-retrieval-config"` \| `"knowledge-evaluation"` \| `"failure-evidence"`
+> **AgentCandidateOutputPurpose** = `"execution-plan"` \| `"graph-invocation"` \| `"materialization-receipt"` \| `"candidate-workspace-manifest"` \| `"candidate-workspace-archive"` \| `"candidate-workspace-file"` \| `"task-manifest"` \| `"task-archive"` \| `"task-patch"` \| `"task-output"` \| `"task-outcome"` \| `"memory-after-manifest"` \| `"memory-after-archive"` \| `"grader-evidence"` \| `"benchmark-result"` \| `"model-settlement"` \| `"trace"` \| `"executor-native-evidence"` \| `"executor-capture"` \| `"run-receipt"` \| `"knowledge-retrieval-config"` \| `"knowledge-evaluation"` \| `"failure-evidence"`
 
 **`Experimental`**
 
@@ -4876,6 +5094,38 @@ it to cross into candidate execution or durable receipt finalization.
 #### Returns
 
 [`AgentCandidateModelPort`](#agentcandidatemodelport)
+
+***
+
+### runProtectedCandidateGraph()
+
+> **runProtectedCandidateGraph**\<`Format`\>(`request`, `options`): `Promise`\<`Pick`\<`AgentCandidateGraphExecution`, `"runId"` \| `"graphDigest"` \| `"invocationDigest"`\> & `object`\>
+
+**`Experimental`**
+
+Run the invocation received at a protected executor boundary, with an evaluator-owned
+run directory and isolated action ports. The caller captures the exact task artifact after
+process closure and passes its digest with this record to protected finalization.
+
+#### Type Parameters
+
+##### Format
+
+`Format` *extends* [`AgentCandidateExecutionFormat`](#agentcandidateexecutionformat)
+
+#### Parameters
+
+##### request
+
+[`AgentCandidateExecutorRequest`](#agentcandidateexecutorrequest)\<`Format`\>
+
+##### options
+
+[`RunProtectedCandidateGraphOptions`](#runprotectedcandidategraphoptions)
+
+#### Returns
+
+`Promise`\<`Pick`\<`AgentCandidateGraphExecution`, `"runId"` \| `"graphDigest"` \| `"invocationDigest"`\> & `object`\>
 
 ***
 
