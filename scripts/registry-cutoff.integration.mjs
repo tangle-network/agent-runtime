@@ -12,6 +12,7 @@ import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { publishedCompatibilityVersions } from './lib/dependency-contract.mjs'
 import { npmCutoffArgs, pnpmCutoffSettings } from './lib/registry-cutoff.mjs'
 import { readReleaseCohort } from './release-cohort.mjs'
 
@@ -74,4 +75,10 @@ test('pnpm at the same cutoff resolves one Interface copy, and refuses a pin new
 test('the release cohort names the cutoff every release verifier resolves at', () => {
   assert.match(readReleaseCohort().registryCutoff, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/)
   assert.throws(() => pnpmCutoffSettings('2999-01-01T00:00:00Z'), /in the future/)
+})
+
+// Sandbox 1.0.813 was published 2026-12-03T08:56:46Z; a cohort cut before it must not select it.
+test('the verified Sandbox versions are those published by the cutoff', () => {
+  assert.deepEqual(publishedCompatibilityVersions('@tangle-network/sandbox', '^1.0.812', '2026-12-03T08:00:00Z'), ['1.0.812'])
+  assert.ok(publishedCompatibilityVersions('@tangle-network/sandbox', '^1.0.812', '2026-12-03T09:00:00Z').includes('1.0.813'))
 })
