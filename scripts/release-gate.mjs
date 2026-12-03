@@ -17,21 +17,7 @@ export function attestReleaseGate(commit, gated) {
     throw new Error('tagged and gated trees differ; qualify the merged tree before transferring proof')
   const lookup = spawnSync('beelink-gate', ['--receipt', repoUrl, gated], { encoding: 'utf8', timeout: 120_000 })
   if (lookup.status !== 0 || lookup.stderr.trim()) throw new Error('cannot read complete authoritative gate receipt history')
-  const rows = lookup.stdout.trim().split('\n').filter(Boolean).map((row) => JSON.parse(row))
-  const applicable = rows.filter((row) => row.repo === `github.com/${repository}` && row.sha === gated &&
-    row.mode === 'install' && row.class === 'normal' && row.command === 'pnpm run release:check')
-    .sort((a, b) => String(b.at).localeCompare(String(a.at)))
-  const receipt = applicable[0]
-  if (!receipt || receipt.exit !== 0 || receipt.timed_out !== false || receipt.watchdog !== false ||
-    receipt.checkout !== 'detached' || typeof receipt.at !== 'string' ||
-    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(receipt.at) ||
-    !Number.isFinite(Date.parse(receipt.at)) ||
-    applicable.some((row) => row.at === receipt.at && row.gate_id !== receipt.gate_id) ||
-    !/^beelink[12]$/.test(receipt.host ?? '') ||
-    !new RegExp(`^${receipt.host}-[a-f0-9]{32}$`).test(receipt.gate_id ?? '')) throw new Error('no successful detached normal/install release:check receipt for the gated commit')
-  if (receipt.tested_sha !== gated || receipt.merge === 'merged') {
-    throw new Error('release:check tested a different commit; qualify the exact release revision after it is on main')
-  }
+  const receipt = releaseReceipt(lookup.stdout.trim().split('\n').filter(Boolean).map((row) => JSON.parse(row)), gated)
   const tree = git('rev-parse', `${commit}^{tree}`)
   for (const sha of new Set([gated, commit])) {
     const status = JSON.parse(execFileSync('gh-drew', ['api', `repos/${repository}/statuses/${sha}`, '--method', 'POST',
@@ -41,6 +27,27 @@ export function attestReleaseGate(commit, gated) {
       throw new Error('release proof was not issued by the trusted release identity')
   }
   console.log(`release:check receipt ${receipt.gate_id} bound to ${commit} tree ${tree}`)
+}
+
+/** The newest successful release:check receipt that tested `gated` itself, never `gated` merged with main.
+ *  A `--branch` gate tests its head exactly however main moves, so a release head gated that way is proven
+ *  while other changes keep landing; a detached gate is exact only while its head already contains main. */
+export function releaseReceipt(rows, gated) {
+  const applicable = rows.filter((row) => row.repo === `github.com/${repository}` && row.sha === gated &&
+    row.mode === 'install' && row.class === 'normal' && row.command === 'pnpm run release:check')
+    .sort((a, b) => String(b.at).localeCompare(String(a.at)))
+  const receipt = applicable[0]
+  if (!receipt || receipt.exit !== 0 || receipt.timed_out !== false || receipt.watchdog !== false ||
+    !['detached', 'branch'].includes(receipt.checkout) || typeof receipt.at !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(receipt.at) ||
+    !Number.isFinite(Date.parse(receipt.at)) ||
+    applicable.some((row) => row.at === receipt.at && row.gate_id !== receipt.gate_id) ||
+    !/^beelink[12]$/.test(receipt.host ?? '') ||
+    !new RegExp(`^${receipt.host}-[a-f0-9]{32}$`).test(receipt.gate_id ?? '')) throw new Error('no successful normal/install release:check receipt for the gated commit')
+  if (receipt.tested_sha !== gated || !['exact', 'on_base', 'contains_base'].includes(receipt.merge)) {
+    throw new Error('release:check tested a different commit; qualify the exact release revision after it is on main')
+  }
+  return receipt
 }
 
 export async function hasReleaseGate() {
