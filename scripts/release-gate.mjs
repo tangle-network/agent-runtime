@@ -38,13 +38,13 @@ export function releaseReceipt(rows, gated) {
     .sort((a, b) => String(b.at).localeCompare(String(a.at)))
   const receipt = applicable[0]
   if (!receipt || receipt.exit !== 0 || receipt.timed_out !== false || receipt.watchdog !== false ||
-    receipt.checkout !== 'detached' || typeof receipt.at !== 'string' ||
+    !['detached', 'branch'].includes(receipt.checkout) || typeof receipt.at !== 'string' ||
     !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(receipt.at) ||
     !Number.isFinite(Date.parse(receipt.at)) ||
     applicable.some((row) => row.at === receipt.at && row.gate_id !== receipt.gate_id) ||
     !/^beelink[12]$/.test(receipt.host ?? '') ||
     !new RegExp(`^${receipt.host}-[a-f0-9]{32}$`).test(receipt.gate_id ?? '')) throw new Error('no successful normal/install release:check receipt for the gated commit')
-  if (receipt.tested_sha !== gated || receipt.merge === 'merged') {
+  if (receipt.tested_sha !== gated || !['exact', 'on_base', 'contains_base'].includes(receipt.merge)) {
     throw new Error('release:check tested a different commit; qualify the exact release revision after it is on main')
   }
   return receipt
