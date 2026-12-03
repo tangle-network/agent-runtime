@@ -1,6 +1,10 @@
 import { appendFileSync, readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { join } from 'node:path'
+import {
+  AgentRunSteerRequestSchema,
+  canonicalCandidateDigest,
+} from '@tangle-network/agent-interface'
 import { writeAtomicDurableFile } from '../../../src/runtime/supervise/durable-file'
 import { runFixtureProcess } from '../../helpers/fixture-process'
 import {
@@ -42,6 +46,10 @@ let observationStreamed = false
 let rootReadOutage = false
 const ledger = join(directory, 'service-ledger.jsonl')
 const stopping = new AbortController()
+let releaseSteeredRun!: () => void
+const steeredRunCanSubmit = new Promise<void>((resolve) => {
+  releaseSteeredRun = resolve
+})
 const state: ServiceState = {
   scenario,
   createStatus: scenario === 'create-503' ? 503 : 408,
@@ -316,6 +324,8 @@ async function act(run: NativeRun): Promise<void> {
       closedAt: Date.now(),
     }
     note('json-worker-closed', { executionId: run.executionId, code: worker.exitCode })
+    // Keep the retained session active until the supervisor has durably recorded admission.
+    if (scenario === 'trace-owner') await steeredRunCanSubmit
     if (scenario === 'json-owner-capture' || scenario.startsWith('trace-owner'))
       await tool(run, 'submit_result', { result: { answer: 'delivered' } })
   }
@@ -707,6 +717,27 @@ async function runtime(
     }
     return
   }
+  const steer = path.match(/^\/agents\/sessions\/([^/]+)\/steer$/)
+  if (steer && request.method === 'POST') {
+    const instruction = AgentRunSteerRequestSchema.parse(input)
+    const sessionId = decodeURIComponent(steer[1]!)
+    const current = state.runs.find((run) => run.executionId === instruction.run.executionId)
+    if (
+      !current ||
+      current.status !== 'running' ||
+      current.environmentId !== environmentId ||
+      current.sessionId !== sessionId ||
+      canonicalCandidateDigest(current.runControlRef) !== canonicalCandidateDigest(instruction.run)
+    )
+      return jsonError(response, 409, { message: 'steer does not match the active execution' })
+    note('native-steer', { environmentId, sessionId, instruction })
+    return json(response, 200, {
+      operationId: instruction.operationId,
+      run: instruction.run,
+      requestDigest: canonicalCandidateDigest(instruction),
+      status: 'queued',
+    })
+  }
   if (path === '/agents/run/cancel') {
     const run = object(input.run)
     const effect = state.cancelEffect
@@ -883,6 +914,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       })
     }
     if (typeof control.finish === 'boolean') state.finish = control.finish
+    if (control.finish === true && scenario === 'trace-owner') releaseSteeredRun()
     if (control.capacityOutage !== undefined) {
       const { ms, retryAfterSeconds, phases, refusal = 'capacity' } = object(control.capacityOutage)
       if (
