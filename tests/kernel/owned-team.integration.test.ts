@@ -102,7 +102,7 @@ it('keeps publications private across nodes, meters live work, cancels a sibling
         },
       },
       'coordinate',
-      { ...context, runId, budget: { maxIterations: 10 } },
+      { ...context, resume: false, runId, budget: { maxIterations: 10 } },
     )
     expect(await exited).toBe('SIGTERM')
     const records = await context.journal.loadTree(runId)
