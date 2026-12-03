@@ -25016,7 +25016,7 @@ Hard bounds. Every one fails closed with a refusal the sender can read.
 
 > `readonly` **maxSentPerWorker**: `number`
 
-Mail one worker may attempt to send for the whole run.
+Mail one worker may attempt to send for the whole run. Zero means unlimited.
 
 ##### maxInboxPerWorker
 
@@ -28244,6 +28244,13 @@ select `code`: the caller's brain that makes every root call (`RunGraphOptions.b
 ##### budget
 
 > `readonly` **budget**: [`Budget`](#budget-10)
+
+##### peerMailSends?
+
+> `readonly` `optional` **peerMailSends?**: `number` \| `null`
+
+Send attempts per worker for message communication. Omitted or null is unlimited.
+ A finite allowance must be a positive safe integer.
 
 ##### deliverable
 
