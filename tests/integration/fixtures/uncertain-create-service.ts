@@ -348,7 +348,7 @@ async function act(run: NativeRun): Promise<void> {
           harness: manager ? 'codex' : 'opencode',
           model: {
             provider: 'openai',
-            default: 'fixture-model',
+            default: manager ? 'gpt-6.1-sol' : 'fixture-model',
             ...(manager ? { metadata: { credentialSource: 'subscription' } } : {}),
           },
           ...(manager
