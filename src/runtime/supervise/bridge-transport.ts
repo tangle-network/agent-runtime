@@ -133,7 +133,9 @@ function bridgeGet(
     const abort = () => req.destroy(new DOMException(`bridge GET ${path} aborted`, 'AbortError'))
     signal?.addEventListener('abort', abort, { once: true })
     req.on('timeout', () =>
-      req.destroy(Object.assign(new Error(`bridge GET ${path} timed out`), { bridgeSilence: true })),
+      req.destroy(
+        Object.assign(new Error(`bridge GET ${path} timed out`), { bridgeSilence: true }),
+      ),
     )
     req.on('error', (error) => {
       signal?.removeEventListener('abort', abort)

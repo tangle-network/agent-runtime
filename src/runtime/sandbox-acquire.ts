@@ -141,7 +141,15 @@ export async function acquireSandbox(
           // terminal status, budget) so a failed wait never leaks a live sandbox.
           boxed = true
           progress.at = now()
-          return await waitReadyOrDestroy(box, budgetMs, progress, pollMs, acquire.signal, now, sleep)
+          return await waitReadyOrDestroy(
+            box,
+            budgetMs,
+            progress,
+            pollMs,
+            acquire.signal,
+            now,
+            sleep,
+          )
         } catch (err) {
           throwIfAborted(acquire.signal)
           // Non-retryable (auth/validation/budget) fails loud immediately.

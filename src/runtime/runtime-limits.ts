@@ -72,7 +72,7 @@ export const RUNTIME_LIMITS = Object.freeze([
     300,
     'How long a manager whose result was accepted may go without turn activity (its events, ' +
       'tool calls and output) while it ends its submitting turn. Reached: the harness is ' +
-      'cancelled; the accepted result stands. At the root this grace only defers the run\'s own ' +
+      "cancelled; the accepted result stands. At the root this grace only defers the run's own " +
       'deadline, so reaching it there ends the run at the deadline its caller set.',
   ),
   spec(
@@ -149,9 +149,9 @@ export const RUNTIME_LIMITS = Object.freeze([
     'silence',
     30,
     "How long one bridge model-route probe's socket may stay silent. Reached on a driver " +
-      "turn: the probe asks again, with backoff, until the bridge answers or the turn is " +
+      'turn: the probe asks again, with backoff, until the bridge answers or the turn is ' +
       'aborted, so a slow bridge never costs a driver attempt. Reached on a spawn pre-flight: ' +
-      "the spawn is refused as retryable and the manager reads the refusal.",
+      'the spawn is refused as retryable and the manager reads the refusal.',
   ),
   spec(
     'sandbox-transient-attempts',

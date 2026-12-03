@@ -105,13 +105,8 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
         })
       }
 
-      const deadline = armRootDeadline(
-        opened.pool,
-        opts,
-        now,
-        rootResultAccepted,
-        cascade,
-        () => lastReportedActivityAt(root.progress?.()),
+      const deadline = armRootDeadline(opened.pool, opts, now, rootResultAccepted, cascade, () =>
+        lastReportedActivityAt(root.progress?.()),
       )
       const settled = await executeRoot<Out>({
         run: () => rootAct(task, scope),

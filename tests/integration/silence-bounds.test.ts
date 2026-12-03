@@ -136,7 +136,12 @@ async function callTool(
   const response = await fetch(url, {
     method: 'POST',
     headers: { ...headers, 'content-type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: name, method: 'tools/call', params: { name, arguments: args } }),
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: name,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    }),
   })
   expect(response.status).toBe(200)
 }
@@ -201,7 +206,10 @@ describe('accepted-result-silence-seconds at the root', () => {
   it('lets a root that keeps reporting activity finish its accepted turn past the old total grace', async () => {
     // Deadline at 400 ms; the old 300 ms total grace would have cut the turn at about 700 ms.
     const { finishedWork, abortedAfterMs } = await rootPastDeadline(true, 1_500)
-    expect({ finishedWork, abortedAfterMs }).toEqual({ finishedWork: true, abortedAfterMs: undefined })
+    expect({ finishedWork, abortedAfterMs }).toEqual({
+      finishedWork: true,
+      abortedAfterMs: undefined,
+    })
   })
 
   it('stops a root that goes silent after its accepted result, at the silence bound past the deadline', async () => {

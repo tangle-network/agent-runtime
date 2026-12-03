@@ -6,11 +6,7 @@ import {
   NATIVE_STOP_UNCONFIRMED,
   stopRetainedNativeExecution,
 } from '../retained-native-stop'
-import {
-  limitTimeoutSignal,
-  RUNTIME_LIMIT_DEFAULTS,
-  runtimeLimitMs,
-} from '../runtime-limits'
+import { limitTimeoutSignal, RUNTIME_LIMIT_DEFAULTS, runtimeLimitMs } from '../runtime-limits'
 import { runAbortable } from './abortable'
 import { armSilenceTimer } from './deadline'
 import { causeChain, errMessage } from './error-message'

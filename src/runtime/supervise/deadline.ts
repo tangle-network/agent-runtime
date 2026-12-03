@@ -105,7 +105,11 @@ export function armAcceptedResultGrace(
   lastProgressAt: () => number | undefined,
   onGraceEnd: () => void,
 ): () => void {
-  return armSilenceTimer(runtimeLimitMs('accepted-result-silence-seconds'), lastProgressAt, onGraceEnd)
+  return armSilenceTimer(
+    runtimeLimitMs('accepted-result-silence-seconds'),
+    lastProgressAt,
+    onGraceEnd,
+  )
 }
 
 /** Whether an abort reason is a deadline: the child's own or the root budget's. */
