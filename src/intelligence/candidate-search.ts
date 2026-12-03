@@ -23,10 +23,7 @@ import { sealAgentCandidateBundle } from '../candidate-execution/bundle'
 import { canonicalCandidateDigest, omitTopLevelDigest } from '../candidate-execution/digest'
 import type { AgentCandidateVerificationPorts } from '../candidate-execution/types'
 import { verifyAgentCandidateCodeWorkspace } from '../candidate-execution/verify'
-import {
-  openSearchWithFinalEvidence,
-  type SearchFinalEvidence,
-} from '../improvement/search-final-evidence'
+import { openSearchWithFinalEvidence } from '../improvement/search-final-evidence'
 import { changedAgentCandidateSurfaces } from './improvement-surfaces'
 
 export interface AgentCandidateSearchProposer
@@ -42,7 +39,7 @@ export interface RunAgentCandidateSearchOptions
     RunSearchOptions<AgentCandidateBundle>,
     'recorder' | 'proposer' | 'codec' | 'admit'
   > {
-  recorder: SearchRecorderOptions & { finalEvidence?: SearchFinalEvidence }
+  recorder: SearchRecorderOptions
   opening: Omit<SearchOpening, 'artifactKind' | 'process' | 'policy'>
   proposer: AgentCandidateSearchProposer
   seed: number
