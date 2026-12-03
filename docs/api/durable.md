@@ -3063,6 +3063,18 @@ See `SupervisorOpts.teardownConfirmMs`.
 
 [`SuperviseOptions`](runtime.md#superviseoptions).[`teardownConfirmMs`](runtime.md#teardownconfirmms-4)
 
+##### retainedResume?
+
+> `readonly` `optional` **retainedResume?**: [`RetainedResumeSettings`](runtime.md#retainedresumesettings)
+
+How a released box's confirmation waits on a host that answers 503 with Retry-After. See
+ `SupervisorOpts.retainedResume`. Default: honour every Retry-After (at least 1 s apart) until
+ the run's deadline.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`retainedResume`](runtime.md#retainedresume-3)
+
 ##### retainRestorePoint?
 
 > `readonly` `optional` **retainRestorePoint?**: `boolean`
@@ -4380,6 +4392,18 @@ See `SupervisorOpts.teardownConfirmMs`.
 ###### Inherited from
 
 [`SuperviseOptions`](runtime.md#superviseoptions).[`teardownConfirmMs`](runtime.md#teardownconfirmms-4)
+
+##### retainedResume?
+
+> `readonly` `optional` **retainedResume?**: [`RetainedResumeSettings`](runtime.md#retainedresumesettings)
+
+How a released box's confirmation waits on a host that answers 503 with Retry-After. See
+ `SupervisorOpts.retainedResume`. Default: honour every Retry-After (at least 1 s apart) until
+ the run's deadline.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`retainedResume`](runtime.md#retainedresume-3)
 
 ##### retainRestorePoint?
 
@@ -5857,10 +5881,11 @@ Why a retained execution has no accepted terminal result. `unobservable` means i
 and nothing local can say, including a 4xx, not-found, or client deadline after admission, and
 any plain `Error`. `provider-contract` is an answer the provider's contract forbids, or an event
 bound to another run. `request-rejected` is a refusal before the request ran: schema, admission
-4xx, admission capacity code, unsupported credential route, or a session owned by another
-execution. `transport` is HTTP 5xx, a socket error, or a platform server error. `nested-recovery`
-is stated by the thrower. Classification reads class, `code`, HTTP `status`, and a Zod issue
-list, plus two untyped Sandbox refusal strings, never other message text. A
+4xx, admission capacity code, unsupported credential route, a session owned by another
+execution, or a box that could not be provisioned for the turn, including Sandbox's partial
+provision at 502. `transport` is any other HTTP 5xx, a socket error, or a platform server error.
+`nested-recovery` is stated by the thrower. Classification reads class, `code`, HTTP `status`,
+and a Zod issue list, plus two untyped Sandbox refusal strings, never other message text. A
 `RetainedRunProviderContractError` for `RETAINED_RESULT_READ_FAILED` or
 `RETAINED_CONTROL_REF_READ_FAILED` is classified by what it wraps.
 
