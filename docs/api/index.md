@@ -3772,7 +3772,7 @@ Total stdout + stderr byte budget. Output is drained, not retained in memory.
 
 ##### budget
 
-> **budget**: [`Budget`](runtime.md#budget-10)
+> **budget**: [`Budget`](runtime.md#budget-11)
 
 ##### readinessCheck?
 
@@ -4032,7 +4032,7 @@ Missing on older owners means unavailable completeness, not proven-known usage.
 
 ##### budget
 
-> **budget**: [`Budget`](runtime.md#budget-10)
+> **budget**: [`Budget`](runtime.md#budget-11)
 
 ##### backend?
 
@@ -7784,11 +7784,11 @@ The Router catalog file and commit these prices were copied from.
 
 ##### commit
 
-> `readonly` **commit**: `"21ae073ba8bf2508110a42feb05b9f322835b014"` = `'21ae073ba8bf2508110a42feb05b9f322835b014'`
+> `readonly` **commit**: `"c05733b91a7c4e3248569d31f1ae333f4f960efd"` = `'c05733b91a7c4e3248569d31f1ae333f4f960efd'`
 
 ##### committedAt
 
-> `readonly` **committedAt**: `"2026-12-02T12:05:08-08:00"` = `'2026-12-02T12:05:08-08:00'`
+> `readonly` **committedAt**: `"2026-12-02T21:35:19-08:00"` = `'2026-12-02T21:35:19-08:00'`
 
 ***
 
