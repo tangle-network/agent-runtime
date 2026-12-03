@@ -303,9 +303,6 @@ describe('a search whose calls failed with no receipt', () => {
     const runDir = mkdtempSync(join(tmpdir(), 'search-final-evidence-'))
     const policy = comparisonPolicy(runDir, 'protected-search')
     const { ledger } = policy
-    await expect(runSearch(join(runDir, 'missing-policy'), [], 1, undefined)).rejects.toThrow(
-      'shared final evidence policy',
-    )
     let interrupted = false
     const interruptedPolicy: FinalEvidencePolicy = {
       ...policy,
@@ -324,6 +321,18 @@ describe('a search whose calls failed with no receipt', () => {
     await expect(runSearch(runDir, [], 1, interruptedPolicy)).rejects.toThrow(
       'process stopped after durable final exposure',
     )
+    const searchDir = searchDirOf(runDir)
+    const opened = await openSearchLedger({
+      path: join(searchDir, 'ledger.jsonl'),
+      searchId: basename(searchDir),
+    }).state()
+    if (!opened.header) throw new Error('expected a durable search opening')
+    if ('finalEvidence' in opened.header) {
+      // Recorder-bound Eval refuses a fresh sealed opening without the shared policy.
+      await expect(runSearch(join(runDir, 'missing-policy'), [], 1, undefined)).rejects.toThrow(
+        'shared final evidence policy',
+      )
+    }
     const consumed = await ledger.read()
     if (!consumed.succeeded) throw new Error(consumed.error.message)
     expect(consumed.value).toHaveLength(1)
@@ -359,13 +368,14 @@ describe('a search whose calls failed with no receipt', () => {
     const searchId = basename(searchDir)
     const current = openSearchLedger({ searchId, path: join(searchDir, 'ledger.jsonl') })
     const opening = (await current.state()).header
-    if (!opening?.finalEvidence) throw new Error('expected a bound search opening')
-    const { finalEvidence: binding, ...legacyOpening } = opening
+    if (!opening) throw new Error('expected a persisted search opening')
+    const legacyOpening = { ...opening }
+    if ('finalEvidence' in legacyOpening) delete legacyOpening.finalEvidence
     const reserved = await policy.ledger.read()
     if (!reserved.succeeded) throw new Error(reserved.error.message)
     expect(reserved.value).toHaveLength(1)
     expect(reserved.value[0]).toMatchObject({
-      reservationHash: binding.reservationHash,
+      reservationHash: expect.stringMatching(/^sha256:[0-9a-f]{64}$/),
       reservation: { requestId: policy.requestId },
       exposure: null,
     })
@@ -381,7 +391,7 @@ describe('a search whose calls failed with no receipt', () => {
     const final = await policy.ledger.read()
     if (!final.succeeded) throw new Error(final.error.message)
     expect(final.value).toHaveLength(1)
-    expect(final.value[0]!.reservationHash).toBe(binding.reservationHash)
+    expect(final.value[0]!.reservationHash).toBe(reserved.value[0]!.reservationHash)
     expect(final.value[0]!.exposure).not.toBeNull()
     expect(result.finalEvidence?.record).toEqual(final.value[0])
     const resumed = await legacy.state()

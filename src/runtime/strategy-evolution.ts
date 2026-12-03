@@ -36,7 +36,7 @@ import {
   type SearchNodeStatus,
   type SearchPolicy,
   type SearchProposerPort,
-  SearchRecorder,
+  type SearchRecorder,
   type SearchSplit,
   type SearchStateView,
   type SearchTask,
@@ -48,6 +48,7 @@ import type { EvaluationClaim } from '@tangle-network/agent-eval/experiment'
 import type { AgentProfile, Sha256Digest } from '@tangle-network/agent-interface'
 import { canonicalCandidateDigest, sha256Bytes } from '../candidate-execution/digest'
 import { runtimeShipDecision } from '../improvement/search-decision'
+import { openSearchWithFinalEvidence } from '../improvement/search-final-evidence'
 import type { RuntimeHooks } from '../runtime-hooks'
 import { type BenchmarkConfig, type Environment, preflightModels } from './run-benchmark'
 import type { AgenticOptions, AgenticTask } from './strategy'
@@ -214,8 +215,8 @@ const NO_MODULE = 'the author reply carried no fenced ts module'
 export async function runStrategyEvolution(cfg: StrategyEvolutionConfig): Promise<EvolutionReport> {
   const plan = planStrategyEvolution(cfg)
   mkdirSync(plan.searchDir, { recursive: true })
-  const recorder = await openEvolutionRecorder(cfg, plan)
-  if (!(await recorder.state()).closed) {
+  const { recorder, opened, beforeClaim } = await openEvolutionRecorder(cfg, plan)
+  if (!opened.closed) {
     await preflightModels({
       worker: cfg.worker,
       modelPreflight: cfg.modelPreflight,
@@ -231,6 +232,7 @@ export async function runStrategyEvolution(cfg: StrategyEvolutionConfig): Promis
 
   const result = await runSearch({
     recorder,
+    ...(beforeClaim ? { beforeClaim } : {}),
     root: rootNode,
     codec,
     policy: plan.policy,
@@ -252,14 +254,11 @@ export async function runStrategyEvolution(cfg: StrategyEvolutionConfig): Promis
   })
 }
 
-function openEvolutionRecorder(
-  cfg: StrategyEvolutionConfig,
-  plan: EvolutionPlan,
-): Promise<SearchRecorder> {
+function openEvolutionRecorder(cfg: StrategyEvolutionConfig, plan: EvolutionPlan) {
   const { splits, policy, allocation, maxUsd } = plan
   const scenarios = (tasks: readonly SearchTask[]) =>
     tasks.map(({ taskId }) => ({ kind: 'strategy-task', ...plan.taskById.get(taskId)! }))
-  return SearchRecorder.open(
+  return openSearchWithFinalEvidence(
     {
       ledger: openSearchLedger({ path: plan.ledgerPath, searchId: plan.searchId }),
       ...(cfg.finalEvidence && {

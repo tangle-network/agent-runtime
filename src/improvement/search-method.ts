@@ -31,7 +31,6 @@ import {
   isProposedCandidate,
   openSearchLedger,
   type ProposeContext,
-  prepareSearchFinalEvidence,
   type RunCampaignOptions,
   renderSearchSummary,
   resolveRunDir,
@@ -44,8 +43,6 @@ import {
   type SearchExecutionIdentity,
   type SearchPolicy,
   type SearchProposerPort,
-  SearchRecorder,
-  type SearchRecorderOptions,
   type SearchSourceRef,
   type SearchTask,
   type SurfaceProposer,
@@ -83,6 +80,7 @@ import {
   subscriptionSearchPause,
   taggedLedger,
 } from './search-executor'
+import { openSearchWithFinalEvidence, type SearchFinalEvidence } from './search-final-evidence'
 import {
   captureSearchImprovementMemory,
   readSearchImprovementMemory,
@@ -296,7 +294,7 @@ export async function runSearchImprovement<TScenario extends Scenario, TArtifact
     finalScenarios: testScenarios,
     developmentScenarios: [...trainScenarios, ...selectionScenarios],
   }
-  const recorder = await openSearchRecorder({
+  const { recorder, opened, binding, legacyEvidence, beforeClaim } = await openSearchRecorder({
     method,
     prepared,
     claim,
@@ -310,13 +308,6 @@ export async function runSearchImprovement<TScenario extends Scenario, TArtifact
     execution,
     finalEvidence: evidence,
   })
-  const opened = await recorder.state()
-  const binding = opened.header?.finalEvidence
-  // Before Eval 2.0.50, Runtime recorded exposure through a separate callback.
-  const legacyEvidence =
-    evidence && !binding
-      ? await prepareSearchFinalEvidence({ ...evidence, recorder, claim })
-      : undefined
   const session: SearchSession<TScenario, TArtifact> = {
     method,
     prepared,
@@ -382,7 +373,7 @@ export async function runSearchImprovement<TScenario extends Scenario, TArtifact
     admit: (node) => admissionRefusal(session, node),
     maxExpansions: method.maxExpansions,
     maxAttempts: method.maxAttempts,
-    ...(legacyEvidence ? { beforeClaim: legacyEvidence.beforeClaim } : {}),
+    ...(beforeClaim ? { beforeClaim } : {}),
     ...(signal ? { signal } : {}),
   })
   const decided = await decideSearchResult({ session, codec, result, costCeiling, startedAt })
@@ -414,13 +405,13 @@ interface OpenSearchRecorderInput<TScenario extends Scenario, TArtifact> {
   costCeiling: number | undefined
   concurrency: number
   execution: SearchExecutionIdentity
-  finalEvidence?: SearchRecorderOptions['finalEvidence']
+  finalEvidence?: SearchFinalEvidence
 }
 
 /** Open the search's ledger: a fresh search records its opening, an interrupted one continues. */
 async function openSearchRecorder<TScenario extends Scenario, TArtifact>(
   input: OpenSearchRecorderInput<TScenario, TArtifact>,
-): Promise<SearchRecorder> {
+) {
   const { method, prepared, claim, splits, storage, searchId, searchDir, seed, costCeiling } = input
   const { policy, allocation, lanes } = method
   const reservedClaimUsd = Math.max(
@@ -436,11 +427,8 @@ async function openSearchRecorder<TScenario extends Scenario, TArtifact>(
     searchId,
     ...(storage.kind === 'filesystem' ? {} : { store: storage }),
   })
-  const previous = input.finalEvidence && (await ledger.state()).header
-  // An existing unbound header must reopen under its original contract.
-  const finalEvidence = previous && !previous.finalEvidence ? undefined : input.finalEvidence
-  return SearchRecorder.open(
-    { ledger, storage, finalEvidence },
+  return openSearchWithFinalEvidence(
+    { ledger, storage, finalEvidence: input.finalEvidence },
     {
       subject: prepared.searchIdentity.subject,
       process: { name: method.name, executionRef: SEARCH_METHOD_SOURCE },

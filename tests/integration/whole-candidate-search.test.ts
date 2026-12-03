@@ -323,6 +323,29 @@ it('chooses a combined change on paired final tasks and resumes without running 
     await expect(
       runAgentCandidateSearch({ ...options(), approvedSurfaces: ['prompt'] }),
     ).rejects.toThrow(/different search-opened header/)
+
+    // Callback-only callers retain their published behavior on the old peer.
+    // Recorder-bound peers instead require the shared policy before development.
+    const header = result.state.header
+    if (!header) throw new Error('expected a durable search opening')
+    const testCalls = launched.filter(({ split }) => split === 'test').length
+    exposedFinal = false
+    const callbackOnly = runAgentCandidateSearch({
+      ...options(),
+      recorder: {
+        ledger: openSearchLedger({
+          path: join(scratch, 'callback-only.jsonl'),
+          searchId: 'callback-only',
+        }),
+      },
+      async beforeClaim() {
+        throw new Error('caller refused final exposure')
+      },
+    })
+    await expect(callbackOnly).rejects.toThrow(
+      'finalEvidence' in header ? 'shared final evidence policy' : 'caller refused final exposure',
+    )
+    expect(launched.filter(({ split }) => split === 'test')).toHaveLength(testCalls)
   } finally {
     await rm(scratch, { recursive: true, force: true })
   }
