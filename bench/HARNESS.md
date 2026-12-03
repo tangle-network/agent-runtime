@@ -117,8 +117,14 @@ They establish no live learning gain or provider session restoration.
 
 ```bash
 cd bench
+export FINAL_EVIDENCE_LEDGER=/path/to/shared/final-evidence.jsonl
+export FINAL_EVIDENCE_REQUEST_ID=swe-comparison-01
 pnpm tsx src/swe-self-improve.mts
 ```
+
+Keep the same ledger, request ID and output directory on resume. For a historical unbound run,
+leave both evidence variables unset and use its original output directory. Calibration does not
+open a sealed search.
 
 This fixture uses `runStrategyEvolution` with SWE-bench tasks split into train, selection and sealed test slices.
 It does not exercise `improve`.

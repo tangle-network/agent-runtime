@@ -10,6 +10,7 @@ import {
 import {
   campaignScenarioIdentity,
   createRunCostLedger,
+  fsCampaignStorage,
   gitWorktreeAdapter,
   incumbent,
   uniform,
@@ -19,12 +20,13 @@ import {
   sealCandidateBenchmarkSuite,
   sealCandidateBenchmarkTask,
 } from '@tangle-network/agent-eval/contract'
+import { openFinalEvidenceLedger } from '@tangle-network/agent-eval/experiment'
 import {
   type AgentProfile,
   type AgentProfileImprovementExperiment,
   agentProfileImprovementExpectedModel,
 } from '@tangle-network/agent-interface'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
 import {
   buildAgentCandidateBundle,
   captureAgentCodeCandidateWorkspace,
@@ -756,6 +758,10 @@ describe('agent improvement lifecycle', { timeout: 30_000 }, () => {
   it.each([0, 1])(
     'routes native profile search through the canonical lifecycle with %i expansions',
     async (maxExpansions) => {
+      const runId = `native-profile-${maxExpansions}`
+      const directory = makeTempRoot('native-profile-comparison-')
+      onTestFinished(() => rmSync(directory, { recursive: true, force: true }))
+      const ledger = openFinalEvidenceLedger({ path: join(directory, 'final-evidence.jsonl') })
       const template = createProfileImprovementFixture()
       const { digest: _taskDigest, ...task } = template.evaluation.experiment.benchmark.tasks[0]!
       const {
@@ -771,7 +777,7 @@ describe('agent improvement lifecycle', { timeout: 30_000 }, () => {
         canonicalCandidateDigest(value)
       let measured = 0
       const result = await proposeAgentProfileImprovement({
-        runId: `native-profile-${maxExpansions}`,
+        runId,
         source: {
           kind: 'platform-agent-profile',
           sourceIdentity: 'native-profile',
@@ -801,6 +807,9 @@ describe('agent improvement lifecycle', { timeout: 30_000 }, () => {
         },
         improvement: {
           ...improvement,
+          runDir: join(directory, runId),
+          storage: fsCampaignStorage(),
+          finalEvidence: { ledger, requestId: runId, evaluatorDigest: executionRef },
           method: searchMethod({
             proposer: { kind: 'native-profile-fixture', propose: async () => ['PROMOTED'] },
             maxExpansions,
@@ -822,7 +831,7 @@ describe('agent improvement lifecycle', { timeout: 30_000 }, () => {
             kind: 'improvement-test' as const,
           })),
           testScenarios: Array.from({ length: 20 }, (_, i) => ({
-            id: `native-test-${i}`,
+            id: `${runId}-test-${i}`,
             kind: 'improvement-test' as const,
           })),
         },
@@ -851,6 +860,9 @@ describe('agent improvement lifecycle', { timeout: 30_000 }, () => {
       expect(result.improvement.mode).toBe('search')
       if (result.improvement.mode !== 'search') throw new Error('Expected native search result')
       expect(result.improvement.claimVerification.status).toBe('verified')
+      const evidence = await ledger.read()
+      if (!evidence.succeeded) throw new Error(evidence.error.message)
+      expect(evidence.value).toEqual([result.improvement.finalEvidence?.record])
       if (maxExpansions === 0) {
         expect(result).toMatchObject({ status: 'held', phase: 'search', decision: 'hold' })
         expect(measured).toBe(0)
@@ -860,6 +872,7 @@ describe('agent improvement lifecycle', { timeout: 30_000 }, () => {
           throw new Error(`Expected measured native profile proposal: ${result.improvement.reason}`)
         expect(measured).toBe(minimumPairedRuns * 2)
         expect(result.proposal.evaluation.decision.outcome).toBe('ship')
+        expect(evidence.value[0]!.exposure).not.toBeNull()
         expect(result.experiment.candidateLineage.runIds).toEqual([
           result.improvement.lineage.runId,
         ])
