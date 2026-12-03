@@ -80,8 +80,16 @@ import {
 import { isTransientSandboxFailure } from '../runtime/shared-box-retry'
 import type { BudgetPool, ReservationTicket } from '../runtime/supervise/budget'
 import type { SubscriptionTurnPrice } from '../runtime/supervise/contracts/accounting'
+import { subscriptionResumeAt } from '../runtime/supervise/driver-attempt-evidence'
+import { causeChain } from '../runtime/supervise/error-message'
+import { turnFailureOf } from '../runtime/supervise/executor-outcome'
+import {
+  RetainedExecutionPendingError,
+  refusedBeforeItRan,
+} from '../runtime/supervise/retained-executor'
 import type { Spend } from '../runtime/supervise/types'
 import { openSlotGroup, type SlotGroup, type WorkerSlots } from '../runtime/supervise/worker-slots'
+import { subscriptionAttempt } from './search-subscription-attempt'
 
 /** What a lane's slots are. */
 export type SearchLaneKind = 'shared-box' | 'dedicated' | 'subscription' | 'router'
@@ -330,6 +338,31 @@ interface SearchExecutorOptions<TArtifact> {
   trace?: SearchTraceOptions
 }
 
+class SubscriptionSearchPause extends SearchLanePausedError {
+  constructor(
+    resumeAt: number,
+    readonly disposition: 'empty' | 'ended' | 'pending',
+  ) {
+    super(resumeAt)
+  }
+}
+
+/** Preserve whether the quota report ended a provider turn or was observed while trying to
+ * reconcile a still-pending execution. Both can carry the same reset timestamp. */
+export function subscriptionSearchPause(
+  error: unknown,
+  now = Date.now(),
+): SearchLanePausedError | undefined {
+  const reset = subscriptionResumeAt(error, now)
+  if (reset === undefined) return undefined
+  if (refusedBeforeItRan(error)) return new SubscriptionSearchPause(reset, 'empty')
+  const pending = causeChain(error).some((cause) => cause instanceof RetainedExecutionPendingError)
+  return new SubscriptionSearchPause(
+    reset,
+    !pending && turnFailureOf(error)?.kind === 'capacity' ? 'ended' : 'pending',
+  )
+}
+
 const USD_TOLERANCE = 1e-9
 
 /** The kernel's executor port over Runtime lanes. */
@@ -348,6 +381,17 @@ export function searchExecutor<TArtifact>(
     if (!lane)
       throw new Error(`search cell ${work.cellId} was placed on unknown lane '${work.lane}'`)
     return lane
+  }
+
+  const activity = (work: SearchCellWork<TArtifact>) =>
+    subscriptionAttempt(options.storage, options.dir, work.runId)
+  const tagsOf = (work: SearchCellWork<TArtifact>) =>
+    searchCallTags(work.searchId, { run: work.runId, lane: work.lane })
+  const storedResult = (work: SearchCellWork<TArtifact>) => {
+    const adopted = attempts.read(work.runId)
+    if (adopted || laneOf(work).kind !== 'subscription') return adopted
+    const { current } = activity(work)
+    return current?.phase === 'expired' ? current.result : null
   }
 
   return {
@@ -375,10 +419,59 @@ export function searchExecutor<TArtifact>(
       return chosen.name
     },
     async adopt(work) {
-      return attempts.read(work.runId)
+      return storedResult(work)
+    },
+    workState(work) {
+      if (storedResult(work)) return 'started'
+      const filter = { tags: tagsOf(work) }
+      if (options.costLedger.list(filter).length) return 'started'
+      const pending = options.costLedger.listPending?.(filter)
+      if (pending?.length) return 'started'
+      if (laneOf(work).kind !== 'subscription') return 'unknown'
+      const { turns, current } = activity(work)
+      if (turns.size || (current?.phase === 'paused' && current.paidCalls.length)) return 'started'
+      return pending && current?.phase === 'paused' && current.empty ? 'not-started' : 'unknown'
+    },
+    async settleExpired(work) {
+      const adopted = storedResult(work)
+      if (adopted || laneOf(work).kind !== 'subscription') return adopted
+      const state = activity(work)
+      const { current } = state
+      if (current?.phase !== 'paused' || !current.closed) return null
+      const tags = tagsOf(work)
+      const pending = options.costLedger.listPending?.({ tags })
+      if (!pending || pending.length) return null
+      const settled = new Set(options.costLedger.list({ tags }).map((receipt) => receipt.callId))
+      // Ledger handles are snapshots. A handle opened before dispatch must not mark another
+      // process's pending or already charged calls free simply because it cannot see them.
+      if (current.paidCalls.some((id) => !settled.has(id))) return null
+      if (current.empty && !state.turns.size && !settled.size) return null
+      const lane = laneOf(work)
+      const measured = attemptAccounting(options.costLedger, lane, tags, [...state.turns.values()])
+      const result: SearchCellResult = {
+        outcome: {
+          status: 'errored',
+          metrics: {},
+          error: {
+            code: 'deadline',
+            message: 'development deadline expired while the subscription lane was paused',
+            retryable: false,
+          },
+        },
+        accounting: partialDeadlineAccounting(measured),
+        placement: { lane: lane.name, boxId: null },
+        identity: options.identity,
+        traceRef: { unknown: 'the quota refusal ended dispatch before a completed attempt trace' },
+      }
+      if (state.advance({ phase: 'expired', result })) return result
+      return storedResult(work)
     },
     async run(work) {
       const lane = laneOf(work)
+      if (lane.kind === 'subscription') {
+        const previous = storedResult(work)
+        if (previous) return previous
+      }
       const queuedAt = Date.now()
       let hold: FleetHold
       try {
@@ -393,35 +486,20 @@ export function searchExecutor<TArtifact>(
       const trace = tracing.open(work, lane)
       let result: SearchCellResult | undefined
       let refusedBeforeWork = false
-      const turnFile = join(
-        options.dir,
-        'attempts',
-        `${work.runId.replace(/[^A-Za-z0-9_-]/gu, '.')}.subscription.jsonl`,
-      )
-      const previous = lane.kind === 'subscription' ? (options.storage.read(turnFile) ?? '') : ''
-      const turns = new Map<string, SubscriptionTurnPrice>()
-      for (const line of previous.split('\n').filter(Boolean)) {
-        const row = JSON.parse(line) as { id: string; receipt: SubscriptionTurnPrice }
-        turns.set(row.id, row.receipt)
-      }
-      let turnBytes = Buffer.byteLength(previous)
-      const recordSubscriptionUsage = (id: string, receipt: SubscriptionTurnPrice): void => {
-        const prior = turns.get(id)
-        if (prior) {
-          if (JSON.stringify(prior) !== JSON.stringify(receipt))
-            throw new Error(`subscription receipt changed during replay: ${id}`)
-          return
-        }
-        const next = options.storage.append(
-          turnFile,
-          `${JSON.stringify({ id, receipt })}\n`,
-          turnBytes,
-        )
-        if (next === undefined) throw new Error('concurrent subscription attempt writer')
-        turnBytes = next
-        turns.set(id, receipt)
-      }
+      let state: ReturnType<typeof subscriptionAttempt> | undefined
       try {
+        state = lane.kind === 'subscription' ? activity(work) : undefined
+        if (state?.current?.phase === 'expired') {
+          refusedBeforeWork = true
+          return state.current.result
+        }
+        if (state && !state.advance({ phase: 'dispatching' })) {
+          refusedBeforeWork = true
+          throw new Error('concurrent subscription attempt transition')
+        }
+        const pausedUntil = lane.pausedUntil?.()
+        if (state && pausedUntil !== undefined && pausedUntil > Date.now())
+          throw new SubscriptionSearchPause(pausedUntil, 'empty')
         const context: SearchCellContext = Object.freeze({
           searchId: work.searchId,
           cellId: work.cellId,
@@ -433,7 +511,7 @@ export function searchExecutor<TArtifact>(
           runId: work.runId,
           lane,
           trace: trace.ids,
-          ...(lane.kind === 'subscription' ? { recordSubscriptionUsage } : {}),
+          ...(state ? { recordSubscriptionUsage: state.record } : {}),
         })
         const tags = searchCallTags(work.searchId, { run: work.runId, lane: lane.name })
         const { recordCell, ...measured } = await options.runAttempt({
@@ -448,7 +526,12 @@ export function searchExecutor<TArtifact>(
           measured.traceRef && 'execRunId' in measured.traceRef ? measured.traceRef.execRunId : null
         result = {
           ...measured,
-          accounting: attemptAccounting(options.costLedger, lane, tags, [...turns.values()]),
+          accounting: attemptAccounting(
+            options.costLedger,
+            lane,
+            tags,
+            state ? [...state.turns.values()] : [],
+          ),
           queueMs,
           placement: { lane: lane.name, boxId: measured.placement?.boxId ?? null },
           traceRef: execRunId && 'traceId' in traceRef ? { ...traceRef, execRunId } : traceRef,
@@ -457,13 +540,32 @@ export function searchExecutor<TArtifact>(
           result.runRecord = await recordCell(result)
         }
       } catch (error) {
-        if (error instanceof SearchLanePausedError && turns.size === 0) {
-          const filter = {
-            tags: searchCallTags(work.searchId, { run: work.runId, lane: lane.name }),
-          }
+        if (state && error instanceof SearchLanePausedError) {
+          const disposition =
+            error instanceof SubscriptionSearchPause ? error.disposition : 'pending'
+          const prior = state.current
+          const priorClosed = !prior || (prior.phase === 'paused' && prior.closed)
+          const filter = { tags: tagsOf(work) }
+          const pending = options.costLedger.listPending?.(filter)
+          const paidCalls = new Set(prior?.phase === 'paused' ? prior.paidCalls : [])
+          for (const call of [...options.costLedger.list(filter), ...(pending ?? [])])
+            paidCalls.add(call.callId)
           refusedBeforeWork =
-            options.costLedger.list(filter).length === 0 &&
-            options.costLedger.listPending?.(filter)?.length === 0
+            disposition === 'empty' &&
+            (!prior || (prior.phase === 'paused' && prior.empty)) &&
+            state.turns.size === 0 &&
+            paidCalls.size === 0 &&
+            pending !== undefined
+          if (
+            !state.advance({
+              phase: 'paused',
+              closed: priorClosed && disposition !== 'pending' && pending !== undefined,
+              empty: refusedBeforeWork,
+              resumeAt: error.resumeAt,
+              paidCalls: [...paidCalls],
+            })
+          )
+            throw new Error('concurrent subscription pause transition')
         }
         throw error
       } finally {
@@ -474,6 +576,37 @@ export function searchExecutor<TArtifact>(
       if (!work.signal.aborted) attempts.write(work.runId, result)
       return result
     },
+  }
+}
+
+function partialDeadlineAccounting(
+  accounting: SearchAttemptAccounting,
+  reason = 'only the receipts recorded before the subscription quota refusal are available',
+): SearchAttemptAccounting {
+  const { tokens, cost } = accounting
+  return {
+    tokens:
+      tokens.status === 'known'
+        ? {
+            status: 'unknown',
+            cause: 'partial',
+            reason,
+            lowerBound: {
+              inputTokens: tokens.inputTokens,
+              outputTokens: tokens.outputTokens,
+              cachedTokens: tokens.cachedTokens,
+            },
+          }
+        : tokens,
+    cost:
+      cost.status === 'known'
+        ? {
+            status: 'unknown',
+            knownLowerBoundUsd: cost.usd,
+            reason,
+            ...(cost.listPrice ? { listPrice: cost.listPrice } : {}),
+          }
+        : cost,
   }
 }
 
@@ -733,11 +866,16 @@ function attemptAccounting(
   if (lane.kind !== 'subscription') return { tokens: accounting.tokens, cost }
   if (!turns.length)
     return {
-      tokens: {
-        status: 'unknown',
-        cause: 'not-recorded',
-        reason: 'no native subscription usage receipt for this attempt',
-      },
+      tokens: receipts.length
+        ? partialDeadlineAccounting(
+            accounting,
+            'no native subscription usage receipt for this attempt',
+          ).tokens
+        : {
+            status: 'unknown',
+            cause: 'not-recorded',
+            reason: 'no native subscription usage receipt for this attempt',
+          },
       cost: {
         status: 'unknown',
         knownLowerBoundUsd: floorUsd,
@@ -745,11 +883,14 @@ function attemptAccounting(
       },
     }
   const counts = { inputTokens: 0, outputTokens: 0, cachedTokens: 0 }
-  if (accounting.tokens.status === 'known') {
-    counts.inputTokens = accounting.tokens.inputTokens
-    counts.outputTokens = accounting.tokens.outputTokens
-    counts.cachedTokens = accounting.tokens.cachedTokens
-  }
+  const paidCounts =
+    accounting.tokens.status === 'known' ? accounting.tokens : accounting.tokens.lowerBound
+  if (paidCounts)
+    Object.assign(counts, {
+      inputTokens: paidCounts.inputTokens,
+      outputTokens: paidCounts.outputTokens,
+      cachedTokens: paidCounts.cachedTokens,
+    })
   let listUsd = 0
   const revisions = new Set<string>()
   for (const turn of turns) {

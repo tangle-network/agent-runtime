@@ -42,7 +42,6 @@ import {
   type SearchArtifactCodec,
   type SearchCellResult,
   type SearchExecutionIdentity,
-  SearchLanePausedError,
   type SearchPolicy,
   type SearchProposerPort,
   SearchRecorder,
@@ -62,7 +61,6 @@ import {
 import { type AgentProfile, canonicalAgentProfileDigest } from '@tangle-network/agent-interface'
 import { canonicalCandidateDigest } from '../candidate-execution/digest'
 import { ConfigError } from '../errors'
-import { subscriptionResumeAt } from '../runtime/supervise/driver-attempt-evidence'
 import { observeSubscriptionUsage } from '../runtime/supervise/subscription-usage'
 import { privateValuePaths } from './candidate-validation'
 import type {
@@ -80,6 +78,7 @@ import {
   type SearchLane,
   searchCallTags,
   searchExecutor,
+  subscriptionSearchPause,
   taggedLedger,
 } from './search-executor'
 import {
@@ -796,8 +795,8 @@ function searchCellRunner<TScenario extends Scenario, TArtifact>(
             : await dispatch()
         } catch (error) {
           if (lane.kind === 'subscription') {
-            const reset = subscriptionResumeAt(error)
-            if (reset !== undefined) throw new SearchLanePausedError(reset)
+            const pause = subscriptionSearchPause(error)
+            if (pause) throw pause
           }
           if (isSearchEnvironmentFault(error)) fault = error
           throw error
