@@ -8,6 +8,7 @@ import type {
 import { expect, it, onTestFinished } from 'vitest'
 import { supervisePursuit } from '../../src/durable/supervise-pursuit'
 import type { DriverAttemptRecord } from '../../src/runtime/supervise/driver-attempt-evidence'
+import { cancelRun } from '../../src/runtime/supervise/run-cancellation'
 import { testContinuation } from '../helpers/continuation'
 import { nativeSeatProvider } from '../helpers/native-seat-provider'
 import { testAgentProfile } from '../kernel/test-agent-profile'
@@ -46,6 +47,16 @@ interface RunOptions {
   readonly forget?: boolean
   /** Whether the check passes, from the turns each session served. */
   readonly done?: (servedIn: (session: number) => number) => boolean
+  /** The authored `driverRetry.maxCauseFailures`. */
+  readonly maxCauseFailures?: number
+}
+
+/** One coordinator process of a run. */
+interface Segment {
+  /** Reopen the settled run under this operation id. */
+  readonly reopen?: string
+  /** Called after each attempt record, with every record this process emitted so far. */
+  readonly onAttempt?: (attempts: readonly DriverAttemptRecord[]) => void
 }
 
 interface Control {
@@ -127,13 +138,25 @@ const jsonLines = async (path: string): Promise<unknown[]> =>
     .filter((line) => line !== '')
     .map((line) => JSON.parse(line))
 
-async function run(name: string, overflows: Overflows, options: RunOptions = {}) {
+/** A run directory, removed after the case. */
+async function runDirectory(name: string): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), `${name}-`))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
-  const { provider, servedIn } = overflowingProvider(directory, overflows, options)
+  return directory
+}
+
+/** One coordinator process driving the run in `directory` until it settles. */
+async function pursue(
+  directory: string,
+  name: string,
+  { provider, servedIn }: ReturnType<typeof overflowingProvider>,
+  options: RunOptions,
+  { reopen, onAttempt }: Segment = {},
+) {
   const backend = { backend: 'provider' as const, provider }
   const attempts: DriverAttemptRecord[] = []
   const done = options.done ?? (() => false)
+  const { maxCauseFailures } = options
   const { result } = await supervisePursuit(profile, TASK, {
     pursuitId: name,
     runId: name,
@@ -141,21 +164,42 @@ async function run(name: string, overflows: Overflows, options: RunOptions = {})
     backend,
     driverBackend: backend,
     budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 120_000 },
-    driverRetry: { initialBackoffMs: 20, maxBackoffMs: 40 },
-    continuation: testContinuation(),
+    driverRetry: {
+      initialBackoffMs: 20,
+      maxBackoffMs: 40,
+      ...(maxCauseFailures === undefined ? {} : { maxCauseFailures }),
+    },
+    // Room for every continuation a case drives: a barren streak at the bound pauses 5 minutes.
+    continuation: testContinuation({ maxBarren: 10 }),
     maxDepth: 0,
     coordination,
     finalizer: () => 'done',
     deliverable: { check: async (value: unknown) => value === 'done' && done(servedIn) },
     onDriverAttempt: (record) => {
       attempts.push(record)
+      onAttempt?.(attempts)
     },
+    ...(reopen === undefined
+      ? {}
+      : { reopen: { operator: 'integration', reason: reopen, operationId: reopen } }),
   })
+  const failed = attempts.filter((record) => record.error !== undefined)
+  return { result, attempts, failed }
+}
+
+/** What the provider holds for the run in `directory`: every dispatch, and each environment. */
+async function providerRecords(directory: string) {
   const dispatches = (await jsonLines(join(directory, 'dispatches.jsonl'))) as Control[]
   const providerFile = join(directory, 'provider.json')
   const state: ProviderState = JSON.parse(await readFile(providerFile, 'utf8'))
-  const failed = attempts.filter((record) => record.error !== undefined)
-  return { result, attempts, failed, dispatches, environments: state.environments }
+  return { dispatches, environments: state.environments }
+}
+
+async function run(name: string, overflows: Overflows, options: RunOptions = {}) {
+  const directory = await runDirectory(name)
+  const overflowing = overflowingProvider(directory, overflows, options)
+  const settled = await pursue(directory, name, overflowing, options)
+  return { ...settled, ...(await providerRecords(directory)) }
 }
 
 /** The sessions `dispatches` ran in, numbered by first appearance. */
@@ -297,3 +341,73 @@ it('an overflow whose environment is gone stops the run without creating another
   })
   expect(result.continuation).toMatchObject({ contextTransitions: 0, environmentReplacements: 0 })
 }, 120_000)
+
+/** Every session's turns are refused as too long once it has served one. */
+const overflowsAfterOne: Overflows = (_session, served) => served >= 1
+
+/**
+ * Under an authored `maxCauseFailures`, each overflow counts under its cause, the ones that
+ * started a new conversation included, though each new conversation served a turn in between.
+ * The overflow that reaches the bound starts no new conversation and stops the run as the bound
+ * stops any cause.
+ */
+it('an authored maxCauseFailures counts overflows across transitions and stops at its bound', async () => {
+  const { result, failed, dispatches, environments } = await run(
+    'context-cause-bound',
+    overflowsAfterOne,
+    { maxCauseFailures: 3 },
+  )
+  expect(result.kind, JSON.stringify(result)).toBe('no-winner')
+  expect(sessionOrder(dispatches)).toEqual([0, 0, 1, 1, 2, 2])
+  expect(Object.keys(environments)).toHaveLength(1)
+  expect(failed.map((record) => record.contextTransition?.outcome)).toEqual([
+    'started',
+    'started',
+    undefined,
+  ])
+  expect(failed[0]?.cause).toBeDefined()
+  expect(new Set(failed.map((record) => record.cause)).size).toBe(1)
+  expect(failed.slice(0, 2).map((record) => record.stop)).toEqual([undefined, undefined])
+  expect(failed[2]).toMatchObject({ stop: 'repeated-failure', causeFailures: 3 })
+  expect(failed[2]?.error).toContain('upstream code 1261')
+  expect(result.continuation).toMatchObject({ contextTransitions: 2, failureRetries: 0 })
+}, 120_000)
+
+/**
+ * The bound spans the run, not one process. A run cancelled once its first new conversation has
+ * served a turn, and then reopened, counts the overflow the earlier process journaled: the
+ * reopened run starts one more conversation and stops at its next overflow, the cause's third.
+ */
+it('an authored maxCauseFailures counts the overflows an earlier process journaled', async () => {
+  const name = 'context-cause-reopen'
+  const directory = await runDirectory(name)
+  const runDir = join(directory, 'run')
+  const overflowing = overflowingProvider(directory, overflowsAfterOne, {})
+  const options = { maxCauseFailures: 3 }
+  const restart = { operator: 'integration', reason: 'restart' }
+  // Cancelled after a served turn, so the reopened run has no failed turn to replay.
+  const first = await pursue(directory, name, overflowing, options, {
+    onAttempt: (attempts) => {
+      const transitioned = attempts.some((record) => record.contextTransition !== undefined)
+      if (transitioned && attempts.at(-1)?.error === undefined)
+        cancelRun(runDir, 'restart', restart)
+    },
+  })
+  expect(first.result, JSON.stringify(first.result)).toMatchObject({
+    kind: 'no-winner',
+    reason: 'cancelled',
+  })
+  const journaled = first.failed.filter((record) => record.contextTransition !== undefined)
+  expect(journaled.map((record) => record.contextTransition?.outcome)).toEqual(['started'])
+  const cause = journaled[0]?.cause
+  expect(cause).toBeDefined()
+  const reopened = await pursue(directory, name, overflowing, options, { reopen: 'restart' })
+  expect(reopened.attempts[0]?.reentry).toBe('run-reentered')
+  expect(reopened.result.kind, JSON.stringify(reopened.result)).toBe('no-winner')
+  expect(reopened.failed.map((record) => record.contextTransition?.outcome)).toEqual([
+    'started',
+    undefined,
+  ])
+  expect(reopened.failed[0]?.cause).toBe(cause)
+  expect(reopened.failed[1]).toMatchObject({ stop: 'repeated-failure', causeFailures: 3, cause })
+}, 180_000)

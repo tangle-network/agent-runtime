@@ -62,7 +62,9 @@ export interface DriverRetryPolicy extends UnavailablePausePolicy {
    *  re-reading a live root execution after its transport dropped stays outside it, so admitted
    *  work is still reconciled. When set, it replaces the default stop on a third unchanged
    *  failure in a row without progress, so a higher value is not cut short at three; when omitted,
-   *  that default stays, and rate limits and placement refusals wait within a deadline. */
+   *  that default stays, and rate limits and placement refusals wait within a deadline. A context
+   *  overflow counts under its cause like any failure, a transition's included, and the one that
+   *  reaches the bound starts no new conversation. */
   readonly maxCauseFailures?: number
   /** Backoff before the first retry, doubling per consecutive failure. Default 2000ms. */
   readonly initialBackoffMs?: number

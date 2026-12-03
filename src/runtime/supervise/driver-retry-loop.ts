@@ -1050,7 +1050,8 @@ export class DriverRetryLoop {
    * A handoff that does not verify stops the loop `terminal-error`, and a second overflow before
    * the new conversation served a turn stops it `repeated-failure`, each with the transition on
    * the record and without a root pause. Anything else, an overflow after an abort or a spent
-   * budget included, is left to `afterFailure`.
+   * budget included, is left to `afterFailure`, as is the overflow that reaches an authored
+   * `maxCauseFailures`.
    */
   async afterContextOverflow(
     error: unknown,
@@ -1074,19 +1075,37 @@ export class DriverRetryLoop {
       budgetStop(run.budget(), limits.now()) !== undefined
     )
       return false
+    const classification = classifyDriverFailure(error, run.signal, run.stopSignal)
+    // An authored `maxCauseFailures` counts an overflow under its cause as `afterFailure` reads
+    // it, across transitions, progress and earlier processes. The overflow that reaches the bound
+    // starts no new conversation: `afterFailure` counts it and stops the loop as the bound does.
+    const { maxCauseFailures } = limits
+    let cause: string | undefined
+    let causeFailures = 0
+    if (maxCauseFailures !== undefined) {
+      const signal = (upstreamUnavailableSignal(error) ?? '').toLowerCase()
+      cause = runCauseOf(classification, signal, causeOf(error))
+      causeFailures = (this.runCauseFailures.get(cause) ?? 0) + 1
+      if (causeFailures >= maxCauseFailures) return false
+    }
     const record = this.failureRecord({
       error,
       attempt,
       startedAt,
       durationMs: limits.now() - startedAt,
-      classification: classifyDriverFailure(error, run.signal, run.stopSignal),
+      classification,
       before,
       after,
       progressed,
       pending: abandonablePending(error),
+      ...(cause === undefined ? {} : { cause }),
     })
+    const charge = () => {
+      if (cause !== undefined) this.runCauseFailures.set(cause, causeFailures)
+    }
     const stop = async (contextTransition: ContextTransitionRecord): Promise<never> => {
       const ended = contextTransition.outcome === 'repeated' ? 'repeated-failure' : 'terminal-error'
+      charge()
       await this.emit({ ...record, stop: ended, contextTransition })
       throw new DriverAttemptsExhaustedError(error, this.attempts, ended)
     }
@@ -1105,6 +1124,7 @@ export class DriverRetryLoop {
     }
     if ('refused' in verdict)
       return stop({ outcome: 'refused', transition, overflow, reason: verdict.refused })
+    charge()
     this.contextTransitions += 1
     this.unservedTransition = attempt
     await this.emit({
