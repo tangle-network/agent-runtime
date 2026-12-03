@@ -87,6 +87,16 @@ export interface DriverAttemptRecord {
   readonly abandoned?: boolean
   /** With `stop: 'pending-unresolved'`: why the invocation it left pending cannot be resolved. */
   readonly pendingCause?: RetainedPendingCause
+  /** With `stop: 'repeated-failure'` or `'pending-unresolved'` from `driverRetry.maxCauseFailures`:
+   *  this cause's failures in its current allowance, including earlier processes. */
+  readonly causeFailures?: number
+  /** With `driverRetry.maxCauseFailures`, on a failed attempt: the cause the bound counts it
+   *  under, the capacity signal (`rate-limit` for every rate limit), else the producer's code, else
+   *  the message with ids and times blanked. A restarted run counts its causes from these. */
+  readonly cause?: string
+  /** `refused` when this attempt's seat chain could not move off the seat a usage limit ended. The
+   *  node kept that seat, so `resumeAt` is the limit's declared reset (or the run's deadline). */
+  readonly seatSwitch?: 'refused'
   /** Set when another attempt follows. For an `unavailable` attempt this is the pause, which is
    *  infrastructure time: together with `durationMs` it is what the outage cost this driver. */
   readonly retryInMs?: number

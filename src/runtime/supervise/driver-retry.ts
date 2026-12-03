@@ -23,6 +23,7 @@
 import { ValidationError } from '../../errors'
 import type { ContinuationContext } from './continuation'
 import type { DriverAttemptRecord } from './driver-attempt-evidence'
+import type { DriverRetryHistory } from './driver-retry-history'
 import { DriverRetryLoop, driverRetryLimits } from './driver-retry-loop'
 import type { RetainedExecutionPendingError } from './retained-executor'
 import { RunParkedError } from './run-parking'
@@ -46,6 +47,18 @@ export interface DriverRetryPolicy extends UnavailablePausePolicy {
    *  minimum 1). Successful continuations and transient failures inside the outage window neither
    *  consume nor reset it. */
   readonly maxAttempts?: number
+  /** Failed attempts one cause may spend in a node's allowance (default off, minimum 1),
+   *  counting earlier processes. An operator reopen after that cause stops grants it a new allowance.
+   * Other causes keep their counts. The attempt that reaches the limit stops
+   *  `repeated-failure`; progress, completions, rate-limit and placement waits and seat-switch holds
+   *  erase none of the count, and every attempt keeps its record, with the `cause` it counted under.
+   *  A cause is the refusal's signal for a capacity refusal (every rate limit is one cause), else
+   *  the producer's code, else the message with ids and times blanked. Within a deadline,
+   *  re-reading a live root execution after its transport dropped stays outside it, so admitted
+   *  work is still reconciled. When set, it replaces the default stop on a third unchanged
+   *  failure in a row without progress, so a higher value is not cut short at three; when omitted,
+   *  that default stays, and rate limits and placement refusals wait within a deadline. */
+  readonly maxCauseFailures?: number
   /** Backoff before the first retry, doubling per consecutive failure. Default 2000ms. */
   readonly initialBackoffMs?: number
   /** Ceiling on the doubling. Default 30000ms. */
@@ -185,6 +198,8 @@ export interface DriverRetryRun {
     /** Model events the root's harness streamed in this process. */
     readonly modelEvents: () => number
   }
+  /** This node's journaled allowances and provider hold, reconstructed before dispatch. */
+  readonly retryHistory?: DriverRetryHistory
   /** Read the current progress mark. Called before and after every attempt. */
   readonly progress: () => DriverProgressMark
   /** Read the live budget — the retry's real bound. */
@@ -255,6 +270,7 @@ export async function runDriverWithRetry(run: DriverRetryRun): Promise<void> {
   const limits = driverRetryLimits(run)
   assertContinuationPolicy(run.continuation)
   const loop = new DriverRetryLoop(run, limits)
+  if (run.retryHistory !== undefined) await loop.restoreAdmission()
   for (let attempt = 1; ; attempt += 1) {
     const before = run.progress()
     const startedAt = limits.now()

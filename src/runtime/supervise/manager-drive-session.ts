@@ -25,6 +25,7 @@ import { pauseScopeSeatAdmission } from './scope-capabilities'
 import {
   type ActiveSeat,
   authoredSeatStages,
+  markSeatSwitchRefused,
   SEAT_RECHECK_MS,
   SeatChain,
   SeatPauseError,
@@ -261,7 +262,14 @@ export class ManagerDriveSession {
       seatJournalRoot,
       usageLimit,
       now,
-    )
+    ).catch((error: unknown) => {
+      // The chain refused to move off the seat its usage limit ended, and this session keeps that
+      // seat. Marked, the retry loop waits for the limit's reset instead of driving the seat now:
+      // elliptic-grh-open-20261126a spent attempts 1-26 alternating the 429 and this refusal
+      // before its reset (spawn journal rows 130-300).
+      if (usageLimit && this.activeSeat !== undefined) markSeatSwitchRefused(error)
+      throw error
+    })
     this.activeSeat = activeSeat
     this.bind(
       bindReusableExecutorExecutionId(

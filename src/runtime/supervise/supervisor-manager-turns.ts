@@ -32,6 +32,7 @@ import { bindScopeParkingDrain, isRunParked, sleepScopeWait } from './run-parkin
 import { runTraceAnalysisStore } from './run-traces'
 import {
   beginScopeOwnerAttempt,
+  readScopeOwnerDriverHistory,
   recordScopeOwnerBarrenPause,
   recordScopeOwnerDriverAttempt,
   recordScopeOwnerPause,
@@ -159,11 +160,17 @@ export async function driveManagerTurns(inputs: ManagerTurnInputs): Promise<unkn
           first: { reason: 'run-reentered' as const, ...reenteredWorkers },
           modelEvents: () => loop.modelEvents,
         }
+  // The cumulative failure count and a provider hold both survive a coordinator restart.
+  const retryHistory =
+    deps.driverRetry?.maxCauseFailures === undefined && reentered === undefined
+      ? undefined
+      : await readScopeOwnerDriverHistory(scope)
   let driverFailed = true
   let parked = false
   try {
     await runDriverWithRetry({
       ...(reentered === undefined ? {} : { reentered }),
+      ...(retryHistory === undefined ? {} : { retryHistory }),
       drive: async (attempt, reentry) => {
         let handedOff = false
         session.state.pausedOn = undefined

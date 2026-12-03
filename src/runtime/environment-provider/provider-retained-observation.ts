@@ -12,6 +12,7 @@ import {
   RetainedRunProviderContractError,
 } from '../retained-run-binding'
 import type { RetainedRunHandle } from '../retained-run-types'
+import { limitTimeoutSignal, runtimeLimitMs } from '../runtime-limits'
 import { extractTransportEventIdentity } from '../sandbox-transport-events'
 import { linkAbort } from '../supervise/abortable'
 import { armDeadlineTimer } from '../supervise/deadline'
@@ -22,7 +23,6 @@ import type { RetainedExecutorContext } from '../supervise/retained-executor'
 import { isTerminalEnvironmentEvent } from './provider-event-projection'
 
 const RETAINED_AWAITING_RESULT_AFTER_MS = 8 * 60_000
-const RETAINED_PROVIDER_READ_MS = 60_000
 
 // Bound post-result work; later reconciliation resumes after the last position read.
 const RETAINED_OBSERVATION_BATCH_EVENTS = 1_024
@@ -182,9 +182,13 @@ export class RetainedObservation {
   /** Status diagnoses the observation stop; it cannot substitute for a frame or exact result. */
   private async stopQuietObservation(): Promise<void> {
     const deadline = new AbortController()
-    const clear = armDeadlineTimer(RETAINED_PROVIDER_READ_MS, () =>
-      deadline.abort(new Error(`no status answer within ${RETAINED_PROVIDER_READ_MS} ms`)),
-    )
+    // `retained-status-read-seconds`; unlimited waits for the answer.
+    const readMs = runtimeLimitMs('retained-status-read-seconds')
+    const clear = Number.isFinite(readMs)
+      ? armDeadlineTimer(readMs, () =>
+          deadline.abort(new Error(`no status answer within ${readMs} ms`)),
+        )
+      : () => {}
     const signal = AbortSignal.any([this.signal, deadline.signal])
     let cause: unknown
     try {
@@ -404,7 +408,7 @@ export class RetainedObservation {
     replayExactTail: boolean,
   ): AsyncGenerator<AgentEnvironmentEvent | RetainedAwaitingResult, DrainOutcome> {
     const replayDeadline = replayExactTail
-      ? AbortSignal.timeout(RETAINED_PROVIDER_READ_MS)
+      ? limitTimeoutSignal(runtimeLimitMs('retained-status-read-seconds'))
       : undefined
     const subscription = linkAbort(
       replayDeadline ? AbortSignal.any([this.signal, replayDeadline]) : this.signal,

@@ -14,7 +14,7 @@ import {
   unmeteredSpend,
   zeroSpend,
 } from '../util'
-import { DEFAULT_SUCCESSFUL_SHUTDOWN_MS, teardownExecutor } from './deadline'
+import { successfulShutdownGrace, teardownExecutor } from './deadline'
 import { HarnessTurnFailedError } from './driver-attempt-evidence'
 import { errMessage } from './error-message'
 import { executorFailure } from './executor-outcome'
@@ -598,7 +598,7 @@ export class DriverExecutionAttempt {
       if (!retainedOwner?.preserveEnvironment || retainedOwner.admissions.length === 0) {
         await teardownExecutor(
           executor,
-          this.completed ? DEFAULT_SUCCESSFUL_SHUTDOWN_MS : 'brutalKill',
+          this.completed ? successfulShutdownGrace() : 'brutalKill',
           this.deadlineAtMs,
           this.now,
         )

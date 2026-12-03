@@ -386,6 +386,20 @@ export {
   printBenchmarkReport,
   runBenchmark,
 } from './run-benchmark'
+// Named per-call bounds a run's caller sets once: `supervise({ runtimeLimits })` or
+// `withRuntimeLimits(limits, fn)` around any other entry. `RUNTIME_LIMITS` lists every name, unit and default.
+export {
+  assertRuntimeLimits,
+  MAX_LIMIT_SECONDS,
+  RUNTIME_LIMIT_DEFAULTS,
+  RUNTIME_LIMITS,
+  type RuntimeLimitName,
+  type RuntimeLimitSpec,
+  type RuntimeLimits,
+  type RuntimeLimitValue,
+  runtimeLimitsInEffect,
+  withRuntimeLimits,
+} from './runtime-limits'
 // The product-facing backend selector: one call picks sandbox/bridge/router transport.
 export * from './s3-private-cas-store'
 export { type AcquireOptions, acquireSandbox } from './sandbox-acquire'
@@ -614,15 +628,21 @@ export {
   type GraphResult,
   GraphRouteError,
   type GraphTopology,
+  type RouteCounter,
+  type RouteDraw,
+  type RouteDrawRecord,
   type RouteWhen,
   type RunGraphOptions,
+  routeDrawIndex,
   runGraph,
   type TraversalContinuity,
 } from './supervise/graph'
 export * from './supervise/graph-file'
 export {
+  graphCheckWhenSchema,
   graphFileNeedSchema,
   graphFileSchema,
+  graphPeerMailSchema,
   graphRouteWhenSchema,
 } from './supervise/graph-file-schema'
 export { graphFlowSpawnProfile } from './supervise/graph-overlay'

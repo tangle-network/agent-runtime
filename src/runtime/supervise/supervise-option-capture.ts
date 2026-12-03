@@ -73,6 +73,7 @@ const superviseOptionKeys = [
   'reservationPolicy',
   'deadlineCheckIn',
   'budgetStopHoldMs',
+  'runtimeLimits',
   'profileGuidance',
   'profileSecurity',
   'registry',

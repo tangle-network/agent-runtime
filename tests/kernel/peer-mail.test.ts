@@ -439,6 +439,52 @@ describe('peer mail end-to-end (HTTP capability → mailbox → Scope.send → s
     expect(replies[1]).toEqual({ delivered: false, outcome: 'thread-depth-exceeded' })
   })
 
+  it('leaves every limit off unless the run sets one', async () => {
+    // The limits are named settings and none is on by default: a run that sets no limit is bounded
+    // by its budget, so twelve sends and a body past the sizes a limit once imposed all deliver.
+    const replies: Array<Record<string, unknown>> = []
+    const sends = 12
+    let finish = (): void => {}
+    const sent = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+
+    await runTwoSiblings({
+      // The receiver stays live until the sender is done, so every reply is the limits' decision.
+      receiver: async () => {
+        await sent
+        return 'received'
+      },
+      sender: async (worker) => {
+        try {
+          if (!worker.mailUrl) throw new Error('sender was minted no peer-mail capability')
+          const readout = (await callMail(worker.mailUrl, 'read_mail')) as {
+            peers?: Array<{ workerId: string; label: string }>
+            sendQuotaLeft?: unknown
+          }
+          expect(readout.sendQuotaLeft).toBeNull()
+          const target = readout.peers?.find((peer) => peer.label === 'receiver')
+          if (!target) throw new Error('no live receiver')
+          for (let attempt = 0; attempt < sends; attempt += 1) {
+            replies.push(
+              await callMail(worker.mailUrl, 'send_mail', {
+                to: target.workerId,
+                subject: `finding ${attempt} ${'s'.repeat(300)}`,
+                body: 'b'.repeat(6_000),
+              }),
+            )
+          }
+          return 'sent'
+        } finally {
+          finish()
+        }
+      },
+    })
+
+    expect(replies).toHaveLength(sends)
+    for (const reply of replies) expect(reply).toMatchObject({ delivered: true })
+  })
+
   it('fails cleanly on a mail addressed to a worker that does not exist', async () => {
     let reply: Record<string, unknown> = {}
 

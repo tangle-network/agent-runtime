@@ -5,7 +5,7 @@ import { retainedSessionReplaced } from '../retained-run-binding'
 import { cloneTokenUsage, isAsyncIterable } from '../util'
 import { runAbortable, signalAbortError } from './abortable'
 import type { BudgetPool, ReservationTicket } from './budget'
-import { DEFAULT_SUCCESSFUL_SHUTDOWN_MS } from './deadline'
+import { successfulShutdownGrace } from './deadline'
 import { causeChain, errMessage } from './error-message'
 import { executorFailure, executorFailureInfra } from './executor-outcome'
 import { runtimeOwnedExecutorProviderEvidence } from './materialization'
@@ -196,7 +196,7 @@ async function settleExecuted<C>(
 
   const failure = executorFailure(artifact)
   if (failure !== undefined) {
-    await attempt.teardown(opts.shutdown ?? DEFAULT_SUCCESSFUL_SHUTDOWN_MS).catch(() => undefined)
+    await attempt.teardown(opts.shutdown ?? successfulShutdownGrace()).catch(() => undefined)
     return failureRecord(
       failure,
       trace,
@@ -211,7 +211,7 @@ async function settleExecuted<C>(
   // scope releases it at its hold ceiling, on cancel_worker, or at the join barrier.
   const held = executor.heldForContinuation?.()
   if (held !== undefined && live.budgetViolation !== undefined) live.held = { continuation: held }
-  else await attempt.teardown(opts.shutdown ?? DEFAULT_SUCCESSFUL_SHUTDOWN_MS)
+  else await attempt.teardown(opts.shutdown ?? successfulShutdownGrace())
   return doneRecord(
     artifact,
     live.spent,
@@ -268,7 +268,7 @@ async function settleAccepted<C>(
 ): Promise<PreSeqSettled> {
   const { executor, opts } = attempt
   const trace = await attempt.captureTrace()
-  await attempt.teardown(opts.shutdown ?? DEFAULT_SUCCESSFUL_SHUTDOWN_MS).catch(() => undefined)
+  await attempt.teardown(opts.shutdown ?? successfulShutdownGrace()).catch(() => undefined)
   const metered = executor.metered?.()
   const failure = executorFailure(accepted)
   if (failure !== undefined) {

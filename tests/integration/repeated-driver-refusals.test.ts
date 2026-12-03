@@ -1,0 +1,631 @@
+import { execFile } from 'node:child_process'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+import { AGENT_PROFILE_MATERIALIZATION_AXES } from '@tangle-network/agent-interface'
+import type {
+  AgentEnvironment,
+  AgentEnvironmentProvider,
+} from '@tangle-network/agent-interface/environment-provider'
+import { createSelectSeat, parseErrorResponse } from '@tangle-network/sandbox'
+import { expect, it, onTestFinished } from 'vitest'
+import { supervisePursuit } from '../../src/durable/supervise-pursuit'
+import { type DriveHarness, supervise } from '../../src/runtime'
+import {
+  type DriverAttemptRecord,
+  HarnessTurnFailedError,
+} from '../../src/runtime/supervise/driver-attempt-evidence'
+import { cancelRun } from '../../src/runtime/supervise/run-cancellation'
+import { createFileRunContext } from '../../src/runtime/supervise/run-context'
+import type { SpawnEvent } from '../../src/runtime/supervise/types'
+import { zeroSpend } from '../../src/runtime/util'
+import { testContinuation } from '../helpers/continuation'
+import { nativeSeatProvider } from '../helpers/native-seat-provider'
+import { testAgentProfile } from '../kernel/test-agent-profile'
+
+const execute = promisify(execFile)
+
+/** The Z.ai plan refusal elliptic-grh-open-20261126a's root received (spawn journal row 128). */
+const QUOTA_TEXT =
+  'opencode execution failed: OpenCode prompt returned an invalid assistant message (APIError 429) (upstream code 1308): 已达到 5 小时的使用上限。您的限额将在 2026-11-26 15:08:43 重置。'
+/** The part of that refusal that names the 5-hour window. */
+const QUOTA_MARK = '已达到 5 小时的使用上限'
+/** The selector's refusal at rows 133 and 145 of the same journal. */
+const SWITCH_REFUSAL = 'The retained environment cannot grant this native seat'
+/** The orchestrator's answer behind real-work-benchmark-20261201b rows 212-591 (agent-container
+ *  apps/orchestrator/src/routes/sidecars/proxy/responses.ts). */
+const BUSY_TEXT = 'Sidecar is busy and missed its health probe; retry shortly.'
+/** The GLM plan's rate limit, upstream code 1302, behind the bridge-capacity rows of
+ *  witness-encryption-open-20261126a's s1 (spawn journal rows 379-970). */
+const RATE_LIMIT_TEXT =
+  'opencode execution failed: OpenCode prompt returned an invalid assistant message (APIError 429) (upstream code 1302): 您的账户已达到速率限制，请您控制请求频率'
+
+type Refusal = {
+  readonly error: string
+  readonly failure: { readonly kind: 'capacity'; readonly code: string; readonly resetAt?: string }
+}
+
+const quotaRefusal = (resetAt: string | undefined): Refusal => ({
+  error: QUOTA_TEXT,
+  failure: {
+    kind: 'capacity',
+    code: 'provider_quota_exhausted',
+    ...(resetAt === undefined ? {} : { resetAt }),
+  },
+})
+
+function ofKind<K extends SpawnEvent['kind']>(
+  events: readonly SpawnEvent[],
+  kind: K,
+): Array<Extract<SpawnEvent, { kind: K }>> {
+  return events.filter((event): event is Extract<SpawnEvent, { kind: K }> => event.kind === kind)
+}
+
+const coordination = {
+  authentication: {
+    signingKeys: {
+      activeKeyId: 'integration',
+      keys: { integration: 'integration-secret-'.repeat(4) },
+    },
+  },
+  publicUrl: (address: { port: number }) => `http://127.0.0.1:${address.port}/manager`,
+}
+
+/**
+ * The native seat provider, whose turns end with `refusal` while `refusing()` reads true when the
+ * turn's result is first read.
+ */
+function refusingProvider(
+  directory: string,
+  refusing: () => boolean,
+  refusal: Refusal,
+): AgentEnvironmentProvider {
+  const native = nativeSeatProvider(directory, { recordOutput: true })
+  const refused = new Map<string, boolean>()
+  const wrap = (environment: AgentEnvironment): AgentEnvironment => ({
+    ...environment,
+    session(id, options) {
+      const session = environment.session!(id, options)
+      return {
+        ...session,
+        async result() {
+          const settled = await session.result()
+          const executionId = session.controlRef?.executionId ?? id
+          if (!refused.has(executionId)) refused.set(executionId, refusing())
+          if (!refused.get(executionId)) return settled
+          return {
+            ...settled,
+            // A refused turn spends nothing, as the recorded refusals made no progress.
+            usage: { inputTokens: 0, outputTokens: 0 },
+            success: false,
+            error: refusal.error,
+            failure: refusal.failure,
+          }
+        },
+      }
+    },
+  })
+  return {
+    ...native,
+    capabilities: async () => ({
+      ...(await native.capabilities()),
+      create: { runtimeAttachments: { mcp: true } },
+    }),
+    create: async (input) => wrap(await native.create(input)),
+    get: async (id, options) => {
+      const environment = await native.get!(id, options)
+      return environment && wrap(environment)
+    },
+  }
+}
+
+/** Sandbox's selector with an account owner that grants `seat-a` and a retained box whose
+ *  capabilities cannot grant a native continuation, as elliptic-grh-open-20261126a's could not. */
+function refusingSelector(
+  runId: string,
+  backend: { backend: 'provider'; provider: AgentEnvironmentProvider },
+) {
+  const asked = { boxReads: 0, grants: 0 }
+  const selectSeat = createSelectSeat({
+    client: {
+      get: async (id: string) => {
+        asked.boxReads += 1
+        return { id, status: 'running', capabilities: async () => ({}) }
+      },
+      fetch: async () => {
+        throw new Error('seat selection reaches the account owner through its transport')
+      },
+    } as unknown as Parameters<typeof createSelectSeat>[0]['client'],
+    transport: async () => {
+      asked.grants += 1
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          seatId: 'seat-a',
+          credentials: { apiKeyEnv: 'FIXTURE_MODEL_KEY', baseUrl: 'https://fixture.invalid' },
+        },
+      }
+    },
+    runId,
+    minimumValidUntil: new Date(Date.now() + 600_000).toISOString(),
+    createBackend: () => backend,
+  })
+  return { selectSeat, asked }
+}
+
+const seatProfile = testAgentProfile('root', {
+  harness: 'opencode',
+  model: { provider: 'fixture', default: 'fixture/native' },
+  seats: [
+    {
+      harness: 'opencode',
+      provider: 'fixture',
+      model: 'fixture/native',
+      selector: { kind: 'all-eligible' },
+    },
+  ],
+})
+
+const receiptsIn = async (directory: string): Promise<unknown[]> =>
+  (await readFile(join(directory, 'native-receipts.jsonl'), 'utf8').catch(() => ''))
+    .trim()
+    .split('\n')
+    .filter((line) => line !== '')
+    .map((line) => JSON.parse(line))
+
+/**
+ * elliptic-grh-open-20261126a, spawn journal rows 130-145: the root's turn is refused for its
+ * 5-hour quota with a declared reset (row 128), the seat chain is asked to rotate at once, and the
+ * selector refuses the switch because the retained box cannot grant a native seat. The node kept
+ * the exhausted seat and drove it again at once, so the two refusals alternated for attempts 1-26
+ * until the reset passed. The refused switch now holds until that reset and resumes the same seat.
+ */
+it('a refused seat switch after a usage limit waits for the declared reset instead of alternating', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'refused-seat-switch-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const runId = 'refused-seat-switch'
+  const runDir = join(directory, 'run')
+  const resetAtMs = Date.now() + 15_000
+  const resetAt = new Date(resetAtMs).toISOString()
+  const provider = refusingProvider(directory, () => Date.now() < resetAtMs, quotaRefusal(resetAt))
+  const backend = { backend: 'provider' as const, provider }
+  const { selectSeat, asked } = refusingSelector(runId, backend)
+  const attempts: DriverAttemptRecord[] = []
+  const { result } = await supervisePursuit(seatProfile, 'Produce one checked native result.', {
+    pursuitId: runId,
+    runId,
+    runDir,
+    backend,
+    driverBackend: backend,
+    budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 120_000 },
+    driverRetry: { initialBackoffMs: 20, maxBackoffMs: 40 },
+    continuation: testContinuation(),
+    maxDepth: 0,
+    coordination,
+    finalizer: () => 'done',
+    deliverable: { check: async (value: unknown) => value === 'done' && Date.now() >= resetAtMs },
+    selectSeat,
+    onDriverAttempt: (record) => {
+      attempts.push(record)
+    },
+  })
+  expect(result.kind, JSON.stringify(result)).toBe('winner')
+  const failed = attempts.filter((record) => record.error !== undefined)
+  // One quota refusal and one refused switch: the reset was waited out, never probed.
+  expect(failed.map((record) => record.error)).toEqual([
+    expect.stringContaining(QUOTA_MARK),
+    expect.stringContaining(SWITCH_REFUSAL),
+  ])
+  expect(failed[0]).toMatchObject({
+    classification: 'unavailable',
+    unavailableSignal: 'subscription-usage-limit',
+    failure: { code: 'provider_quota_exhausted', resetAt },
+  })
+  // The capability refusal is recorded as thrown, and the hold it took is the declared reset.
+  expect(failed[1]).toMatchObject({ seatSwitch: 'refused', resumeAt: resetAt })
+  expect(failed[1]?.classification).not.toBe('unavailable')
+  expect(asked).toEqual({ boxReads: 1, grants: 1 })
+  // The refused turn and the one after the reset ran; no turn was spent before the reset.
+  expect(await receiptsIn(directory)).toHaveLength(2)
+  const events = (await createFileRunContext(runDir).journal.loadTree(runId)) ?? []
+  const rows = ofKind(events, 'driver-attempt').filter((event) => event.id === runId)
+  const resumed = rows.find((event) => event.record.error === undefined)
+  expect(resumed).toBeDefined()
+  expect(Date.parse(resumed!.at) - resumed!.record.durationMs).toBeGreaterThanOrEqual(resetAtMs)
+}, 120_000)
+
+/**
+ * The same alternation when the quota refusal declares no reset: nothing says when the seat can
+ * serve. Under an authored `maxCauseFailures: 3`, the node stops on the third refusal of that
+ * cause, with the other cause between them, and its record names the cause and how often it failed.
+ */
+it('alternating refusals stop on the third failure of one cause under maxCauseFailures: 3', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'alternating-refusals-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const runId = 'alternating-refusals'
+  const runDir = join(directory, 'run')
+  const provider = refusingProvider(directory, () => true, quotaRefusal(undefined))
+  const backend = { backend: 'provider' as const, provider }
+  const { selectSeat } = refusingSelector(runId, backend)
+  const attempts: DriverAttemptRecord[] = []
+  const { result } = await supervisePursuit(seatProfile, 'Produce one checked native result.', {
+    pursuitId: runId,
+    runId,
+    runDir,
+    backend,
+    driverBackend: backend,
+    budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 20_000 },
+    driverRetry: { initialBackoffMs: 20, maxBackoffMs: 40, maxCauseFailures: 3 },
+    continuation: testContinuation(),
+    maxDepth: 0,
+    coordination,
+    finalizer: () => 'done',
+    deliverable: { check: async () => false },
+    selectSeat,
+    onDriverAttempt: (record) => {
+      attempts.push(record)
+    },
+  })
+  expect(result.kind, JSON.stringify(result)).toBe('no-winner')
+  const failed = attempts.filter((record) => record.error !== undefined)
+  const quota = failed.filter((record) => record.error?.includes(QUOTA_MARK))
+  const switches = failed.filter((record) => record.error?.includes(SWITCH_REFUSAL))
+  expect(quota).toHaveLength(3)
+  expect(switches).toHaveLength(2)
+  expect(failed).toHaveLength(5)
+  expect(new Set(quota.map((record) => record.cause)).size).toBe(1)
+  expect(failed.at(-1)).toMatchObject({
+    stop: 'repeated-failure',
+    causeFailures: 3,
+    cause: quota[0]?.cause,
+    failure: { code: 'provider_quota_exhausted' },
+  })
+  expect(await receiptsIn(directory)).toHaveLength(3)
+}, 120_000)
+
+/**
+ * real-work-benchmark-20261201b, spawn journal rows 212-591: the root's admitted execution held
+ * its box while every reconnect read answered 503 SIDECAR_BUSY, and each answer was a failed
+ * driver attempt, 126 of them. The busy answers are now waited out under their Retry-After inside
+ * the one attempt, and the same execution is reattached and completes.
+ */
+it('a busy sidecar holding admitted work is waited out inside the attempt that admitted it', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'busy-sidecar-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const runId = 'busy-sidecar'
+  const runDir = join(directory, 'run')
+  const native = nativeSeatProvider(directory, { recordOutput: true })
+  const BUSY_ANSWERS = 4
+  let dispatched: string | undefined
+  let busyAnswers = 0
+  const busy = () =>
+    parseErrorResponse(
+      503,
+      JSON.stringify({ status: 'error', message: BUSY_TEXT, code: 'SIDECAR_BUSY' }),
+      { method: 'GET', path: '/capabilities' },
+      new Headers({ 'retry-after': '1' }),
+    )
+  const watch = (environment: AgentEnvironment): AgentEnvironment => ({
+    ...environment,
+    async dispatch(turn) {
+      const admitted = await environment.dispatch!(turn)
+      dispatched ??= environment.id
+      return admitted
+    },
+  })
+  const provider: AgentEnvironmentProvider = {
+    ...native,
+    capabilities: async () => ({
+      ...(await native.capabilities()),
+      create: { runtimeAttachments: { mcp: true } },
+    }),
+    create: async (input) => watch(await native.create(input)),
+    get: async (id, options) => {
+      if (id === dispatched && busyAnswers < BUSY_ANSWERS) {
+        busyAnswers += 1
+        throw busy()
+      }
+      const environment = await native.get!(id, options)
+      return environment && watch(environment)
+    },
+  }
+  const backend = { backend: 'provider' as const, provider }
+  const attempts: DriverAttemptRecord[] = []
+  const startedAt = Date.now()
+  const { result } = await supervisePursuit(
+    testAgentProfile('root', {
+      harness: 'opencode',
+      model: { provider: 'fixture', default: 'fixture/native' },
+    }),
+    'Produce one checked native result.',
+    {
+      pursuitId: runId,
+      runId,
+      runDir,
+      backend,
+      driverBackend: backend,
+      budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 120_000 },
+      driverRetry: { initialBackoffMs: 20, maxBackoffMs: 40 },
+      continuation: testContinuation(),
+      maxDepth: 0,
+      coordination,
+      finalizer: () => 'done',
+      deliverable: { check: async (value: unknown) => value === 'done' },
+      onDriverAttempt: (record) => {
+        attempts.push(record)
+      },
+    },
+  )
+  expect(result.kind, JSON.stringify(result)).toBe('winner')
+  expect(busyAnswers).toBe(BUSY_ANSWERS)
+  // No busy answer became a failed attempt; the one attempt waited at least each Retry-After.
+  expect(attempts.filter((record) => record.error !== undefined)).toEqual([])
+  expect(attempts).toHaveLength(1)
+  expect(Date.now() - startedAt).toBeGreaterThanOrEqual(BUSY_ANSWERS * 1_000)
+  // The admitted execution was reattached, never dispatched again.
+  expect(await receiptsIn(directory)).toHaveLength(1)
+  const events = (await createFileRunContext(runDir).journal.loadTree(runId)) ?? []
+  expect(
+    ofKind(events, 'execution-admitted').filter((event) => event.admission.phase === 'dispatched'),
+  ).toHaveLength(1)
+}, 120_000)
+
+/** One driver turn as a native process: it records itself, then reports the GLM plan's typed rate
+ *  limit, with `retryAfterMs` when `refusal` is a number, or a served turn. */
+const clusterTurn = String.raw`
+const fs = require('node:fs')
+const config = JSON.parse(process.env.CLUSTER_TURN)
+const failure = { kind: 'capacity', code: 'rate_limit_error' }
+if (typeof config.refusal === 'number') failure.retryAfterMs = config.refusal
+const outcome = config.refusal === false ? { success: true, text: 'done' } : { success: false, error: config.error, failure }
+fs.appendFileSync('native-receipts.jsonl', JSON.stringify({ pid: process.pid, turn: config.turn, outcome }) + '\n')
+process.stdout.write(JSON.stringify(outcome))
+`
+
+/**
+ * A native driver that runs `clusterTurn` once per drive. `schedule[n]` refuses the n-th turn
+ * (`true`, or the Retry-After in ms) or serves it (`false`, the default). A served turn meters its
+ * spend, as a real turn does; `served()` counts them.
+ */
+function rateLimitedDriver(directory: string, schedule: ReadonlyArray<boolean | number>) {
+  let turns = 0
+  let served = 0
+  const driveHarness: DriveHarness = async (driver) => {
+    const turn = turns++
+    const { stdout } = await execute(process.execPath, ['-e', clusterTurn], {
+      cwd: directory,
+      signal: driver.scope.signal,
+      env: {
+        ...process.env,
+        CLUSTER_TURN: JSON.stringify({
+          turn,
+          refusal: schedule[turn] ?? false,
+          error: RATE_LIMIT_TEXT,
+        }),
+      },
+    })
+    const outcome = JSON.parse(stdout)
+    if (!outcome.success)
+      throw new HarnessTurnFailedError('opencode', {
+        error: outcome.error,
+        errorCode: 'rate_limit_error',
+        statusCode: 429,
+        failure: outcome.failure,
+      })
+    served += 1
+    await driver.scope.meter({ ...zeroSpend(), tokens: { input: 5, output: 1 } })
+    driver.onModelEvent?.()
+  }
+  return { driveHarness, served: () => served }
+}
+
+const rateLimitRetry = {
+  initialBackoffMs: 20,
+  maxBackoffMs: 40,
+  unavailablePauseMs: 50,
+  maxUnavailablePauseMs: 100,
+}
+
+/**
+ * witness-encryption-open-20261126a's s1 met the GLM plan's rate limit 11 times. A rate limit
+ * waits within a deadline, and progress clears a cause's count, so only a run-wide count bounds
+ * two clusters of the same typed refusal with progress between them. Under `maxCauseFailures` the
+ * third refusal stops the run though a turn progressed after the second, and every refusal keeps
+ * its record. Without it the run waits through both clusters, as existing callers rely on.
+ */
+it.each([
+  { policy: 'maxCauseFailures: 3', maxCauseFailures: 3 },
+  { policy: 'the default', maxCauseFailures: undefined },
+])(
+  'two clusters of one typed refusal with progress between them, under $policy',
+  async ({ maxCauseFailures }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'refusal-clusters-'))
+    onTestFinished(() => rm(directory, { recursive: true, force: true }))
+    const runDir = join(directory, 'run')
+    const context = createFileRunContext(runDir)
+    // Refused, refused, a turn that spends, then three more refusals and a served turn.
+    const schedule = [true, true, false, true, true, true]
+    const { driveHarness, served } = rateLimitedDriver(directory, schedule)
+    const attempts: DriverAttemptRecord[] = []
+    const result = await supervise(
+      testAgentProfile('cluster-root', { harness: 'codex' }),
+      'Produce one checked result.',
+      {
+        runDir,
+        runId: 'refusal-clusters',
+        journal: context.journal,
+        blobs: context.blobs,
+        makeWorkerAgent: () => {
+          throw new Error('a refused turn cannot delegate')
+        },
+        budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 120_000 },
+        driveHarnessMaterialization: {
+          name: 'refusal-clusters',
+          axes: AGENT_PROFILE_MATERIALIZATION_AXES,
+        },
+        coordination: { host: '127.0.0.1', port: 0, authentication: true },
+        driveHarness,
+        driverRetry: {
+          ...rateLimitRetry,
+          ...(maxCauseFailures === undefined ? {} : { maxCauseFailures }),
+        },
+        continuation: testContinuation(),
+        maxDepth: 0,
+        finalizer: () => 'done',
+        // Met once a second turn is served, after the second cluster. Each served turn raises the
+        // check's score, which is the progress between the clusters: under an unmet check, spend
+        // alone is not progress.
+        deliverable: {
+          check: async (value: unknown) => ({
+            pass: value === 'done' && served() >= 2,
+            composite: served() / 2,
+            items: { served: served() / 2 },
+            threshold: 1,
+          }),
+        },
+        onDriverAttempt: (record) => {
+          attempts.push(record)
+        },
+      },
+    )
+    const failed = attempts.filter((record) => record.error !== undefined)
+    for (const record of failed) {
+      expect(record.error).toContain('upstream code 1302')
+      expect(record).toMatchObject({
+        classification: 'unavailable',
+        failure: { code: 'rate_limit_error' },
+      })
+    }
+    // The turn between the clusters completed and progressed.
+    const between = attempts.findIndex((record) => record.error === undefined)
+    expect(between).toBe(2)
+    expect(attempts[between]).toMatchObject({ madeProgress: true })
+    if (maxCauseFailures !== undefined) {
+      expect(result.kind, JSON.stringify(result)).toBe('no-winner')
+      expect(failed).toHaveLength(3)
+      expect(failed.every((record) => record.cause === 'rate-limit')).toBe(true)
+      expect(failed.slice(0, 2).every((record) => (record.retryInMs ?? 0) > 0)).toBe(true)
+      expect(failed[2]).toMatchObject({ stop: 'repeated-failure', causeFailures: 3 })
+      expect(await receiptsIn(directory)).toHaveLength(4)
+    } else {
+      expect(result.kind, JSON.stringify(result)).toBe('winner')
+      expect(failed).toHaveLength(5)
+      expect(failed.filter((record) => record.stop !== undefined)).toEqual([])
+      expect(await receiptsIn(directory)).toHaveLength(7)
+    }
+  },
+  120_000,
+)
+
+/**
+ * M1 has no process dimension, so neither does the bound. The run meets the rate limit twice and
+ * its operator cancels it during the second wait; a reopen drives it with a new driver loop on the
+ * same journal. That loop's first refusal is the cause's third in the run, and it stops there.
+ */
+it('a reopened run counts a cause from the attempts its earlier driver journaled', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'cause-count-reopen-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const runId = 'cause-count-reopen'
+  const runDir = join(directory, 'run')
+  // The second refusal asks for a minute, which the operator's cancel cuts short.
+  const { driveHarness, served } = rateLimitedDriver(directory, [true, 60_000, true])
+  const { deadline: _deadline, ...continuation } = testContinuation()
+  const reopenedAdmissions: number[] = []
+  const segment = async (reopen: boolean) => {
+    const attempts: DriverAttemptRecord[] = []
+    const { result } = await supervisePursuit(
+      testAgentProfile('reopen-root', { harness: 'codex' }),
+      'Produce one checked result.',
+      {
+        pursuitId: runId,
+        runId,
+        runDir,
+        budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 120_000 },
+        makeWorkerAgent: () => {
+          throw new Error('a refused turn cannot delegate')
+        },
+        driveHarness: async (driver) => {
+          if (reopen) reopenedAdmissions.push(Date.now())
+          return driveHarness(driver)
+        },
+        driverRetry: { ...rateLimitRetry, maxCauseFailures: 3 },
+        continuation,
+        maxDepth: 0,
+        finalizer: () => 'done',
+        deliverable: { check: async (value: unknown) => value === 'done' && served() >= 1 },
+        onDriverAttempt: (record) => {
+          attempts.push(record)
+          if (!reopen && attempts.filter((entry) => entry.error !== undefined).length === 2)
+            cancelRun(runDir, 'restart', { operator: 'integration', reason: 'restart' })
+        },
+        ...(reopen
+          ? { reopen: { operator: 'integration', reason: 'restart', operationId: 'reopen' } }
+          : {}),
+      },
+    )
+    return { result, failed: attempts.filter((record) => record.error !== undefined), attempts }
+  }
+  const first = await segment(false)
+  expect(first.result, JSON.stringify(first.result)).toMatchObject({
+    kind: 'no-winner',
+    reason: 'cancelled',
+  })
+  expect(first.failed.map((record) => record.cause)).toEqual(['rate-limit', 'rate-limit'])
+  const resumeAt = first.failed[1]?.resumeAt
+  expect(resumeAt).toBeDefined()
+  const reopened = await segment(true)
+  expect(reopenedAdmissions).toHaveLength(1)
+  expect(reopenedAdmissions[0]).toBeGreaterThanOrEqual(Date.parse(resumeAt!))
+  expect(reopened.attempts[0]?.reentry).toBe('run-reentered')
+  expect(reopened.result.kind, JSON.stringify(reopened.result)).toBe('no-winner')
+  expect(reopened.failed).toHaveLength(1)
+  expect(reopened.failed[0]).toMatchObject({
+    cause: 'rate-limit',
+    stop: 'repeated-failure',
+    causeFailures: 3,
+  })
+  expect(await receiptsIn(directory)).toHaveLength(3)
+  expect(served()).toBe(0)
+}, 120_000)
+
+it('records the full provider Retry-After when the next permitted turn is more than six hours away', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'long-provider-hold-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const runId = 'long-provider-hold'
+  const runDir = join(directory, 'run')
+  const waitMs = 8 * 60 * 60_000
+  const { driveHarness } = rateLimitedDriver(directory, [waitMs])
+  const failed: DriverAttemptRecord[] = []
+  const { deadline: _deadline, ...continuation } = testContinuation()
+  const started = Date.now()
+  await supervisePursuit(
+    testAgentProfile('long-reset', { harness: 'codex' }),
+    'Deliver one result.',
+    {
+      pursuitId: runId,
+      runId,
+      runDir,
+      budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 2 * waitMs },
+      makeWorkerAgent: () => {
+        throw new Error('a refused turn cannot delegate')
+      },
+      driveHarness,
+      driverRetry: rateLimitRetry,
+      continuation,
+      maxDepth: 0,
+      finalizer: () => 'done',
+      onDriverAttempt(record) {
+        if (record.error === undefined) return
+        failed.push(record)
+        cancelRun(runDir, 'cancel-long-wait', { operator: 'integration', reason: 'observed wait' })
+      },
+    },
+  )
+  expect(failed).toHaveLength(1)
+  expect(failed[0]?.classification).toBe('unavailable')
+  expect(failed[0]?.retryInMs).toBeGreaterThanOrEqual(waitMs)
+  expect(Date.parse(failed[0]!.resumeAt!)).toBeGreaterThanOrEqual(started + waitMs)
+  expect(await receiptsIn(directory)).toHaveLength(1)
+}, 120_000)

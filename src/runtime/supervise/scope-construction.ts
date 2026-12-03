@@ -2,6 +2,7 @@ import { ValidationError } from '../../errors'
 import { notifyRuntimeHookEvent } from '../../runtime-hooks'
 import { checkInIdleMs } from './deadline'
 import { freeSlots } from './dispatch'
+import { driverRetryHistory } from './driver-retry-history'
 import { errorText } from './error-message'
 import { isTerminalNodeStatus } from './node-status'
 import { owners } from './retained-owner-state'
@@ -11,6 +12,7 @@ import {
   barrenPauseRecorders,
   childDrains,
   driverAttemptRecorders,
+  driverHistoryReaders,
   heldReleasers,
   liveTeamReaders,
   pauseRecorders,
@@ -198,6 +200,9 @@ function reservationOwnerFloor(
 
 /** Journal the owner's driver attempts, pauses and barren pauses, each in its own monotonic `seq` namespace. */
 function bindOwnerJournalRecorders(scope: Scope<unknown>, args: ScopeArgs, now: () => number) {
+  driverHistoryReaders.set(scope, async () =>
+    driverRetryHistory((await args.journal.loadTree(args.root)) ?? [], args.parentId),
+  )
   let driverAttemptSeq: number | undefined
   driverAttemptRecorders.set(scope, async (record) => {
     if (driverAttemptSeq === undefined) {

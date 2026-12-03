@@ -9,7 +9,7 @@
  *   node scripts/sync-router-prices.mjs --max-age-days N
  *
  * `--check` fails when the committed copy differs from the catalog at that ref. `--release-note` also writes
- * `.release-notes/router-prices-sync.md` for the pull request the scheduled workflow opens.
+ * `.release-notes/router-prices-sync.md` for the pull request the build-host refresh opens.
  * `--max-age-days` fails when the committed copy was synced from a Router commit older than N days: a release is
  * prepared only after a fresh copy is merged (scripts/prepare-release.mjs). The copy had not been refreshed from
  * 2026-10-07 to 2026-11-28 while the Router refreshed its card every four hours, so every card added in seven weeks
