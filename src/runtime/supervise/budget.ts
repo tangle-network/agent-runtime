@@ -18,7 +18,7 @@
  */
 
 import { ValidationError } from '../../errors'
-import { chargedTokens, unreportedSpend, zeroSpend } from '../util'
+import { budgetUsd, budgetUsdKnown, chargedTokens, unreportedSpend, zeroSpend } from '../util'
 import {
   type BudgetLedger,
   ledgerClassifyOverspend,
@@ -429,7 +429,7 @@ export function createBudgetPool(
     assertValidSpend(spend, 'observed spend')
     ledgerValidateUnits(ledger, spend)
     // Refuse unknown capped dollars unless finished work must close admission.
-    const unknownUnderCap = ledger.usdCapped && spend.usdKnown === false
+    const unknownUnderCap = ledger.usdCapped && !budgetUsdKnown(spend)
     if (unknownUnderCap && options.alreadySpent !== true) {
       // Typed so a driver retry can tell this contract failure from a recoverable accident.
       throw new ValidationError(
@@ -605,7 +605,7 @@ class ReservationLeases {
               this.root.maxUsd,
               l.reservedUsd,
               l.committedUsd,
-              spent.usd,
+              budgetUsd(spent),
               l.usdTainted || !l.usdMeasured,
             ),
           }),
@@ -651,7 +651,7 @@ class ReservationLeases {
     const next = this.plannedHold(ticket, ceiling, spent, liabilities, pause)
     const held = heldAmounts(state.held, this.ledger)
     const delta = withBudgetResources(unreportedSpend(spent, state.spent), ceiling, true)
-    ledgerSettle(this.ledger, held, delta, this.ledger.usdCapped && delta.usdKnown === false)
+    ledgerSettle(this.ledger, held, delta, this.ledger.usdCapped && !budgetUsdKnown(delta))
     ledgerTake(this.ledger, next)
     state.spent = spent
     state.held = next
@@ -776,7 +776,7 @@ export function completedLeafBacking(
       ? {}
       : { maxTokens: 0 }),
     ...(held.maxIterations === undefined ? {} : { maxIterations: 0 }),
-    ...(held.maxUsd === undefined || spent.usdKnown === false ? {} : { maxUsd: 0 }),
+    ...(held.maxUsd === undefined || !budgetUsdKnown(spent) ? {} : { maxUsd: 0 }),
     ...(held.resources === undefined
       ? {}
       : {
@@ -811,7 +811,7 @@ function remainingBudget(budget: Budget, spent: Spend): Budget {
   return differenceBudget(budget, {
     maxTokens: chargedTokens(spent.tokens),
     maxIterations: spent.iterations,
-    maxUsd: spent.usd,
+    maxUsd: budgetUsd(spent),
     resources: Object.fromEntries(
       Object.entries(spent.resources ?? {}).map(([name, value]) => [
         name,

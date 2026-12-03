@@ -80,6 +80,7 @@ export type ExecutorProgressEvent =
 export type TokenUsageProvenance = 'stream-receipt' | 'harness-store' | 'mixed'
 
 export type UsageEvent =
+  | { kind: 'subscription-turn'; receipt: import('./accounting').SubscriptionTurnPrice }
   | {
       kind: 'tokens'
       /** Entire executor token total. Omit for additive observations. Cumulative totals may refine cache classes. */

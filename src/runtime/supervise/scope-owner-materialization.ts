@@ -352,6 +352,7 @@ export function beginScopeOwnerAttempt(scope: Scope<unknown>, attempt: number): 
 export function scopeOwnerExecutorNodeContext(scope: Scope<unknown>): ExecutorNodeContext {
   const state = ownerMaterializationState(scope)
   return Object.freeze({
+    ...(scope.budget.usdCapped ? { maxUsd: Math.max(0, scope.budget.usdLeft) } : {}),
     rootId: state.root,
     parentId: state.nodeId,
     nodeId: state.nodeId,

@@ -67,6 +67,31 @@ export function assertValidSpend(spend: Spend, label: string): void {
       throw new Error(`${label}.${field} must be a non-negative finite number`)
     }
   }
+  for (const turn of spend.subscriptionTurns ?? []) {
+    if (
+      typeof turn.model !== 'string' ||
+      !turn.model.trim() ||
+      (turn.modelSource !== 'observed' && turn.modelSource !== 'requested') ||
+      (turn.granularity !== 'request' && turn.granularity !== 'unsegmented-turn') ||
+      !/^[0-9a-f]{40}$/.test(turn.catalogRevision)
+    ) {
+      throw new Error(`${label}.subscriptionTurns has an invalid price basis`)
+    }
+    if (turn.usd !== undefined && (!Number.isFinite(turn.usd) || turn.usd < 0)) {
+      throw new Error(`${label}.subscriptionTurns has an invalid list price`)
+    }
+    if (
+      turn.reasoningOutputTokens !== undefined &&
+      (!Number.isSafeInteger(turn.reasoningOutputTokens) ||
+        turn.reasoningOutputTokens < 0 ||
+        turn.reasoningOutputTokens > turn.tokens.output)
+    )
+      throw new Error(`${label}.subscriptionTurns reasoning exceeds output or is invalid`)
+    assertValidSpend(
+      { iterations: 0, usd: 0, ms: 0, tokens: turn.tokens },
+      `${label}.subscriptionTurns`,
+    )
+  }
   if (spend.usdEstimated !== undefined) {
     if (!Number.isFinite(spend.usdEstimated) || spend.usdEstimated < 0) {
       throw new Error(`${label}.usdEstimated must be a non-negative finite number`)

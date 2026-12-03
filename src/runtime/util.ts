@@ -174,6 +174,18 @@ export function unmeteredSpend(ms: number): Spend {
   }
 }
 
+/** Dollars debited from a budget, including subscription turns at catalog rates. */
+export function budgetUsd(spend: Spend): number {
+  return (spend.subscriptionTurns ?? []).reduce((sum, turn) => sum + (turn.usd ?? 0), spend.usd)
+}
+
+export function budgetUsdKnown(spend: Spend): boolean {
+  return (
+    spend.usdKnown !== false &&
+    (spend.subscriptionTurns ?? []).every((turn) => turn.usd !== undefined)
+  )
+}
+
 /** Copy a conserved spend without dropping a completeness marker or the catalog-priced part. */
 export function cloneSpend(spend: Spend): Spend {
   return {
@@ -182,6 +194,14 @@ export function cloneSpend(spend: Spend): Spend {
     tokens: cloneTokenUsage(spend.tokens),
     ...(spend.tokensKnown === false ? { tokensKnown: false } : {}),
     usd: spend.usd,
+    ...(spend.subscriptionTurns === undefined
+      ? {}
+      : {
+          subscriptionTurns: spend.subscriptionTurns.map((turn) => ({
+            ...turn,
+            tokens: cloneTokenUsage(turn.tokens),
+          })),
+        }),
     ...(spend.usdKnown === false ? { usdKnown: false } : {}),
     ...(spend.usdEstimated !== undefined ? { usdEstimated: spend.usdEstimated } : {}),
     ms: spend.ms,
@@ -205,6 +225,11 @@ export function addSpend(a: Spend, b: Spend): Spend {
     tokens,
     ...(a.tokensKnown === false || b.tokensKnown === false ? { tokensKnown: false } : {}),
     usd: a.usd + b.usd,
+    ...(a.subscriptionTurns || b.subscriptionTurns
+      ? {
+          subscriptionTurns: [...(a.subscriptionTurns ?? []), ...(b.subscriptionTurns ?? [])],
+        }
+      : {}),
     ...(a.usdKnown === false || b.usdKnown === false ? { usdKnown: false } : {}),
     ...usdEstimatedOf(a, b),
     ms: a.ms + b.ms,
@@ -497,6 +522,11 @@ export function unreportedSpend(total: Spend, prior: Spend): Spend {
     iterations: Math.max(0, total.iterations - prior.iterations),
     tokens,
     usd: Math.max(0, total.usd - prior.usd),
+    ...(total.subscriptionTurns
+      ? {
+          subscriptionTurns: total.subscriptionTurns.slice(prior.subscriptionTurns?.length ?? 0),
+        }
+      : {}),
     ms: Math.max(0, total.ms - prior.ms),
     ...(total.usdEstimated === undefined
       ? {}

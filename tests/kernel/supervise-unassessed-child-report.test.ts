@@ -46,14 +46,14 @@ async function childReportFlow(
       ? {
           model: {
             provider: 'anthropic',
-            default: 'claude-opus-4-1',
+            default: 'claude-opus-5-5',
             ...(managedLastStage ? { metadata: { credentialSource: 'subscription' } } : {}),
           },
           seats: [
             {
               harness: 'claude-code',
               provider: 'anthropic',
-              model: 'claude-opus-4-1',
+              model: 'claude-opus-5-5',
               selector: { kind: 'all-eligible' as const },
             },
             {
@@ -441,7 +441,7 @@ describe('managed native child report in the parent wake', () => {
         .filter((event) => event.kind === 'materialized' || event.kind === 'seat-materialized')
         .map((event) => (event.receipt.status === 'known' ? event.receipt.model : undefined)),
     ).toEqual([
-      { status: 'known', id: 'claude-opus-4-1' },
+      { status: 'known', id: 'claude-opus-5-5' },
       { status: 'known', id: 'gpt-6-sol' },
     ])
     expect(
