@@ -1,0 +1,16 @@
+{
+ "repo": "github.com/tangle-network/agent-runtime",
+ "sha": "0186793870dcc3ef4d4606a565a25b124483ba30",
+ "tested_sha": "0186793870dcc3ef4d4606a565a25b124483ba30",
+ "merge": "exact",
+ "checkout": "branch",
+ "mode": "install",
+ "class": "normal",
+ "command": "pnpm run release:check",
+ "exit": 1,
+ "timed_out": false,
+ "watchdog": false,
+ "host": "beelink2",
+ "gate_id": "beelink2-dc13469438cdd77fcdb287574078cb37",
+ "at": "2026-12-03T06:04:47Z"
+}
