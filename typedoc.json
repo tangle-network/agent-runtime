@@ -49,6 +49,7 @@
   "outputFileStrategy": "modules",
   "externalSymbolLinkMappings": {
     "@tangle-network/agent-runtime": {
+      "ProtectedRedactionReport": "https://github.com/tangle-network/agent-runtime/blob/main/src/candidate-execution/protected-redaction.ts",
       "RouteFlow": "https://github.com/tangle-network/agent-runtime/blob/main/src/mcp/tools/coordination-route-contracts.ts",
       "DecideGate": "https://github.com/tangle-network/agent-runtime/blob/main/src/mcp/tools/coordination-route-contracts.ts",
       "RouteSpawnMarker": "https://github.com/tangle-network/agent-runtime/blob/main/src/mcp/tools/coordination-route-contracts.ts",

@@ -87,7 +87,7 @@ export interface AcquireOptions {
   sleep?: (ms: number) => Promise<void>
   /**
    * Told of each payer-debt wait before it starts, so the caller can record why acquiring holds.
-   * Without it, each wait is a process warning coded {@link FUNDS_HOLD_WARNING}.
+   * Without it, each wait emits a process warning with code `AGENT_RUNTIME_FUNDS_HOLD`.
    */
   onFundsHold?: (hold: {
     readonly waitMs: number
