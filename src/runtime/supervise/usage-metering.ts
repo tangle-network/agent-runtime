@@ -125,3 +125,23 @@ export async function foldUsage(events: AsyncIterable<UsageEvent> | UsageEvent[]
   for await (const ev of events) meterUsageEvent(totals, ev)
   return spendFromUsageTotals(totals)
 }
+
+/** Observed partial counts as a lower bound on every channel: the work happened, its remainder went
+ *  unreported, and no reader may take the counts for a measurement. */
+export function unknownSpendFloor(spend: Spend): Spend {
+  return {
+    ...spend,
+    tokensKnown: false,
+    usdKnown: false,
+    ...(spend.resources === undefined
+      ? {}
+      : {
+          resources: Object.fromEntries(
+            Object.entries(spend.resources).map(([name, value]) => [
+              name,
+              { ...value, known: false },
+            ]),
+          ),
+        }),
+  }
+}
