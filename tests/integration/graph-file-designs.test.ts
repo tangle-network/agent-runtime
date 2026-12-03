@@ -101,34 +101,44 @@ async function receipts(runDir: string): Promise<Receipt[]> {
     .map((line) => JSON.parse(line) as Receipt)
 }
 
-/** What a durable run has journaled so far, one short line per spawn, settle and edge. */
-async function journaled(runDir: string): Promise<string[]> {
-  const text = await readFile(join(runDir, 'spawn-journal.jsonl'), 'utf8').catch(() => '')
-  const lines: string[] = []
-  const visit = (value: unknown): void => {
-    if (Array.isArray(value)) {
-      for (const item of value) visit(item)
-      return
-    }
-    if (typeof value !== 'object' || value === null) return
-    const event = value as Record<string, unknown>
-    if (typeof event.kind !== 'string') {
-      for (const item of Object.values(event)) visit(item)
-      return
-    }
-    if (!['spawned', 'settled', 'edge', 'cancelled', 'admission-queued'].includes(event.kind)) return
-    const { task: _task, profile: _profile, out: _out, result: _result, ...facts } = event
-    lines.push(JSON.stringify(facts).slice(0, 320))
-  }
-  for (const line of text.split('\n')) {
-    if (line.trim() === '') continue
-    try {
-      visit(JSON.parse(line))
-    } catch {
-      lines.push(`unparsed: ${line.slice(0, 120)}`)
-    }
-  }
-  return lines
+/** What a durable run has recorded so far: one short line per spawn, settle and edge of its
+ *  journal, and one per coordination record. */
+async function recorded(runDir: string): Promise<{ journal: string[]; coordination: string[] }> {
+  const rows = async (file: string): Promise<unknown[]> =>
+    (await readFile(join(runDir, file), 'utf8').catch(() => ''))
+      .split('\n')
+      .filter((line) => line.trim() !== '')
+      .map((line) => {
+        try {
+          return JSON.parse(line) as unknown
+        } catch {
+          return { unparsed: line.slice(0, 120) }
+        }
+      })
+  const brief = (value: unknown): string =>
+    JSON.stringify(value, (key, field) =>
+      ['task', 'profile', 'out', 'result', 'spec', 'budget', 'evidence'].includes(key)
+        ? undefined
+        : typeof field === 'string' && field.length > 90
+          ? `${field.slice(0, 90)}…`
+          : field,
+    ).slice(0, 420)
+  const journal = (await rows('spawn-journal.jsonl')).flatMap((row) => {
+    const record = row as { kind?: string; event?: unknown; events?: unknown[] }
+    const events = record.kind === 'event' ? [record.event] : (record.events ?? [])
+    return events
+      .filter((event) =>
+        ['spawned', 'settled', 'edge', 'cancelled', 'admission-queued'].includes(
+          (event as { kind: string }).kind,
+        ),
+      )
+      .map(brief)
+  })
+  const coordination = (await rows('coordination-log.jsonl')).map((row) => {
+    const { ownerId, event } = row as { ownerId?: string; event?: unknown }
+    return `${String(ownerId).slice(-14)} ${brief(event ?? row)}`
+  })
+  return { journal, coordination }
 }
 
 /** A run that does not settle fails with what it had done, not with a bare timeout. */
@@ -325,7 +335,7 @@ it('runs explore-then-prove from its stored file: a panel per candidate and a se
   // Round one proposes c1, c2 and c3 (explorer 3 also repeats c1). Nothing is proved: both provers
   // refute c1, one prover's proof of c2 fails the judge, and a prover settles c3 malformed. Round
   // two refines the drawn candidate, and the second variant is provable when `provable` says so.
-  const scriptFor = (provable: boolean) => (name: string, input: unknown) => {
+  const scriptFor = (provable: boolean, malformed = true) => (name: string, input: unknown) => {
     if (name.startsWith('explorer-')) {
       const seat = seatOf(name)
       const lead = (input as { draw?: { item: Candidate } }).draw?.item.id
@@ -337,7 +347,7 @@ it('runs explore-then-prove from its stored file: a panel per candidate and a se
     }
     if (name.startsWith('prover-')) {
       const { id } = input as Candidate
-      if (id === 'c3' && name === 'prover-2') return { holds: 'unsure' }
+      if (malformed && id === 'c3' && name === 'prover-2') return { holds: 'unsure' }
       const holds = (provable && id.endsWith('.2')) || (id === 'c2' && name === 'prover-1')
       return { holds, argument: holds ? 'by induction' : 'counterexample at n = 2' }
     }
@@ -345,19 +355,24 @@ it('runs explore-then-prove from its stored file: a panel per candidate and a se
     const proved = evidence['prover-1']?.holds === true && evidence['prover-2']?.holds === true
     return { proved, reason: proved ? 'both proofs check' : 'one proof has a gap' }
   }
-  const run = async (params: Record<string, unknown>, runId: string, provable = true) => {
+  const run = async (
+    params: Record<string, unknown>,
+    runId: string,
+    provable = true,
+    malformed = true,
+  ) => {
     const loaded = await loadGraphFile(file, { params: { claim: 'the sum is even', ...params } })
     const steps: Step[] = []
     const graph = graphFromStored(loaded.graph)
     const options = {
       ...(await place(directory, runId)),
-      makeLeafAgent: scripted(scriptFor(provable), steps),
+      makeLeafAgent: scripted(scriptFor(provable, malformed), steps),
     }
     const result = await settledWithin(45_000, runGraph(graph, options), async () => ({
       run: runId,
       steps: steps.map((step) => step.name),
       receipts: (await receipts(options.runDir).catch(() => [])).map((row) => row.nodeName),
-      journal: (await journaled(options.runDir)).slice(-160),
+      ...(await recorded(options.runDir)),
     }))
     return { loaded, steps, graph, options, result }
   }
@@ -448,21 +463,6 @@ it('runs explore-then-prove from its stored file: a panel per candidate and a se
   expect(forms.filter((row) => !row.valid)).toHaveLength(1)
   expect(sorted(forms.map((row) => Number(row.json?.holds)))).toEqual([0, 0, 0, 0, 1, 2])
 
-  // A replay of the settled run draws the same element and runs no agent and no command again.
-  const executed = proved.steps.length
-  const replay = await settledWithin(
-    45_000,
-    runGraph(proved.graph, { ...proved.options, resume: true }),
-    async () => ({
-      run: 'replay',
-      steps: proved.steps.slice(executed).map((step) => step.name),
-      journal: (await journaled(proved.options.runDir)).slice(-160),
-    }),
-  )
-  expect(outOf(replay)).toEqual(outOf(proved.result))
-  expect(proved.steps).toHaveLength(executed)
-  expect(await receipts(proved.options.runDir)).toHaveLength(rows.length)
-
   // Another seed is another draw, by the same function.
   const other = Array.from({ length: 64 }, (_, seed) => seed).find(
     (seed) => routeDrawIndex({ seed, edge: drawn.edge, firing: 1 }, 3) !== drawn.draw.index,
@@ -489,7 +489,42 @@ it('runs explore-then-prove from its stored file: a panel per candidate and a se
   expect(
     (await receipts(spent.options.runDir)).filter((row) => row.nodeName === 'tally'),
   ).toHaveLength(2)
-}, 180_000)
+
+  // PROBE: a run in which no panel fails, replayed.
+  const clean = await run({ seed: 7 }, 'explore-clean', true, false)
+  const cleanSteps = clean.steps.length
+  const cleanReplay = await settledWithin(
+    30_000,
+    runGraph(clean.graph, { ...clean.options, resume: true }),
+    async () => ({ steps: clean.steps.slice(cleanSteps).map((step) => step.name) }),
+  ).then(
+    () => `settled after ${clean.steps.length - cleanSteps} new steps`,
+    (error) => String(error),
+  )
+
+  // A replay of the settled run draws the same element and runs no agent and no command again.
+  const executed = proved.steps.length
+  const before = await recorded(proved.options.runDir)
+  const replay = await settledWithin(
+    45_000,
+    runGraph(proved.graph, { ...proved.options, resume: true }),
+    async () => {
+      const now = await recorded(proved.options.runDir)
+      return {
+        run: 'replay',
+        cleanReplay,
+        steps: proved.steps.slice(executed).map((step) => `${step.name} ${JSON.stringify(step.task)}`),
+        journal: now.journal.slice(before.journal.length),
+        coordination: now.coordination.slice(before.coordination.length),
+        priorJournal: before.journal.slice(-70),
+      }
+    },
+  )
+  expect(outOf(replay)).toEqual(outOf(proved.result))
+  expect(proved.steps).toHaveLength(executed)
+  expect(await receipts(proved.options.runDir)).toHaveLength(rows.length)
+  expect(cleanReplay).toBe('settled after 0 new steps')
+}, 240_000)
 
 it('inlines a named graph where a call vertex names it, and refuses what a file cannot express', async () => {
   const profile = {
