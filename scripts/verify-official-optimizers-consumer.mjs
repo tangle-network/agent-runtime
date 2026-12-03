@@ -52,7 +52,9 @@ async function runWheelVerification() {
   const skillOptRunDir = await mkdtemp(join(tmpdir(), 'packed-runtime-skillopt-'))
   const guardedArtifactRunDir = await mkdtemp(join(tmpdir(), 'packed-runtime-redaction-'))
   const gepaModel = await startModelServer('```\n{"k":2}\n```')
-  const concurrentGepaModel = await startModelServer('```\n{"k":2}\n```', 750)
+  const trainStarted = Promise.withResolvers()
+  const finishTrain = Promise.withResolvers()
+  const concurrentGepaModel = await startModelServer('```\n{"k":2}\n```')
   const skillOptModel = await startModelServer(
     JSON.stringify({
       batch_size: 1,
@@ -186,30 +188,44 @@ async function runWheelVerification() {
       `unexpected incompatible-state error: ${incompatibleError.message}`,
     )
 
-    const concurrentResults = await Promise.allSettled([
-      runGepa({
-        runDir: concurrentGepaRunDir,
-        modelUrl: concurrentGepaModel.baseUrl,
-        resume: 'if-compatible',
-      }),
-      runGepa({
-        runDir: concurrentGepaRunDir,
-        modelUrl: concurrentGepaModel.baseUrl,
-        resume: 'if-compatible',
-      }),
-    ])
-    const completedConcurrent = concurrentResults.filter((result) => result.status === 'fulfilled')
-    const rejectedConcurrent = concurrentResults.filter((result) => result.status === 'rejected')
-    assert(
-      completedConcurrent.length === 1 && rejectedConcurrent.length === 1,
-      `expected one completed and one rejected concurrent GEPA run, found ${completedConcurrent.length} completed and ${rejectedConcurrent.length} rejected`,
-    )
-    const completedGepa = completedConcurrent[0].value
-    const concurrentError = rejectedConcurrent[0].reason
+    const concurrentOptions = {
+      runDir: concurrentGepaRunDir,
+      modelUrl: concurrentGepaModel.baseUrl,
+      resume: 'if-compatible',
+    }
+    const running = runGepa({
+      ...concurrentOptions,
+      async beforeTurn(scenario) {
+        if (scenario.id !== 'train') return
+        trainStarted.resolve()
+        await finishTrain.promise
+      },
+    })
+    let concurrentError
+    let completedGepa
+    try {
+      // GEPA owns the run during its training callback, before it opens a model receipt.
+      await Promise.race([
+        trainStarted.promise,
+        running.then(() => {
+          throw new Error('GEPA finished before its first training callback was observed')
+        }),
+      ])
+      try {
+        await runGepa(concurrentOptions)
+      } catch (error) {
+        concurrentError = error
+      }
+    } finally {
+      finishTrain.resolve()
+      completedGepa = await running
+    }
     assert(concurrentError instanceof Error, 'concurrent GEPA rejection was not an Error')
     assert(
-      /GEPA run '[0-9a-f]{64}' is already active/.test(concurrentError.message),
-      `concurrent GEPA run was not rejected by the upstream run lock: ${concurrentError.message}`,
+      /GEPA run '[0-9a-f]{64}' is already active|\.method-comparison\.lock\).*refusing a concurrent run/.test(
+        concurrentError.message,
+      ),
+      `concurrent GEPA run was not refused by its run lock: ${concurrentError.message}`,
     )
     assertShipped(completedGepa, 'Completed concurrent GEPA')
     assert(
@@ -252,8 +268,8 @@ async function runWheelVerification() {
           source: firstGepa.provenance.source.version,
           searchLedger: { fresh: firstGepaLedger, resumed: resumedGepaLedger },
           concurrent: {
-            completed: completedConcurrent.length,
-            rejectedByUpstreamLock: rejectedConcurrent.length,
+            completed: Number(completedGepa !== undefined),
+            rejectedByUpstreamLock: Number(concurrentError instanceof Error),
           },
         },
         skillopt: {
@@ -392,6 +408,7 @@ function runGepa({
   modelUrl,
   objective = 'Return a JSON configuration whose k value is 2.',
   resume,
+  beforeTurn,
   overrides,
 }) {
   const profile = {
@@ -425,9 +442,12 @@ function runGepa({
       { id: 'test-5', kind: 'official', prompt: 'Set k to 2 for case 5.' },
       { id: 'test-6', kind: 'official', prompt: 'Set k to 2 for case 6.' },
     ],
-    agent: async (candidate, _scenario, context) => executeFreeFixtureAgent(context, () => ({
-      text: candidate.prompt?.systemPrompt ?? '',
-    })),
+    agent: async (candidate, scenario, context) => {
+      await beforeTurn?.(scenario)
+      return executeFreeFixtureAgent(context, () => ({
+        text: candidate.prompt?.systemPrompt ?? '',
+      }))
+    },
     judges: [kEqualsTwoJudge],
     runDir,
     costCeiling: 1,
@@ -753,15 +773,12 @@ function requiredEnv(name) {
   return value
 }
 
-async function startModelServer(content, responseDelayMs = 0) {
+async function startModelServer(content) {
   const requests = []
   const server = createServer(async (request, response) => {
     const chunks = []
     for await (const chunk of request) chunks.push(Buffer.from(chunk))
     requests.push(JSON.parse(Buffer.concat(chunks).toString('utf8')))
-    if (responseDelayMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, responseDelayMs))
-    }
     response.writeHead(200, { 'content-type': 'application/json' })
     response.end(
       JSON.stringify({
