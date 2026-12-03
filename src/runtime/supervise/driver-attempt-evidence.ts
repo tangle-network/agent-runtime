@@ -26,6 +26,7 @@ import {
   DISPATCH_NOT_ADMITTED_CODE,
   isSchemaRejection,
   isSpentCreateKeyRefusal,
+  partialProvisionIdentity,
   provisioningRefused,
   RetainedExecutionPendingError,
   type RetainedPendingCause,
@@ -167,13 +168,16 @@ export function abandonablePending(error: unknown): RetainedExecutionPendingErro
  * ({@link isSpentCreateKeyRefusal}). Nothing ran, and only the key is refused: a new invocation,
  * under a new key, is not. claim-designated-summands-20261116a (spawn journal rows 145-153)
  * replayed a key whose box the provider had deleted and settled failed on the refusal.
+ * A 502 identifying a partial allocation is a candidate for the same recovery: the scope must
+ * match its own durable intent and confirm the exact box is gone before abandoning the input.
  */
 export function spentCreateKey(error: unknown): error is RetainedExecutionPendingError {
   return (
     error instanceof RetainedExecutionPendingError &&
     error.phase === 'admission' &&
     error.pendingCause === 'request-rejected' &&
-    causeChain(error.cause).some(isSpentCreateKeyRefusal)
+    (causeChain(error.cause).some(isSpentCreateKeyRefusal) ||
+      partialProvisionIdentity(error.cause) !== undefined)
   )
 }
 

@@ -580,13 +580,13 @@ export class DriverRetryLoop {
           (this.sameIdle?.count ?? 0) >= SAME_CAUSE_LIMIT
         : !(deadline && observingRoot) && runCauseFailures >= maxCauseFailures
     if (
-      classification !== 'terminal' &&
+      (classification !== 'terminal' || spentCreateKey(pending)) &&
       !this.run.signal.aborted &&
       budgetStop(this.run.budget(), this.limits.now()) === undefined &&
       causeCapped
     ) {
       const stop =
-        pending === undefined || classification === 'unavailable'
+        pending === undefined || spentCreateKey(pending) || classification === 'unavailable'
           ? 'repeated-failure'
           : 'pending-unresolved'
       await this.emit({
@@ -816,6 +816,13 @@ export class DriverRetryLoop {
     }
     // A spent key's refusal is final at once, so its one failure is the whole streak.
     const spent = spentCreateKey(pending)
+    if (
+      spent &&
+      (this.chargedFailures >= limits.maxAttempts ||
+        run.stopSignal?.aborted ||
+        budgetStop(run.budget(), limits.now()) !== undefined)
+    )
+      return false
     if (
       !spent &&
       (this.sameIdle === undefined ||
