@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Miniflare } from 'miniflare'
+import { npmCutoffArgs, releaseRegistryCutoff } from './lib/registry-cutoff.mjs'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const suppliedArchive = process.argv[2] ? resolve(process.argv[2]) : undefined
@@ -105,7 +106,7 @@ try {
 
   run(
     'npm',
-    ['install', '--ignore-scripts', '--legacy-peer-deps', '--no-audit', '--no-fund'],
+    ['install', '--ignore-scripts', '--legacy-peer-deps', '--no-audit', '--no-fund', ...npmCutoffArgs(releaseRegistryCutoff())],
     appDir,
   )
   run(
