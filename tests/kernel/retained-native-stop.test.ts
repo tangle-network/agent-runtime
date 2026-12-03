@@ -19,6 +19,12 @@ import {
   reconnectRetainedRun,
   startRetainedRun,
 } from '../../src/runtime/index'
+import { driverChild } from '../../src/runtime/supervise/driver-executor'
+import {
+  bindScopeRetainedOwnerProvider,
+  prepareScopeRetainedOwnerTask,
+  scopeRetainedOwnerContext,
+} from '../../src/runtime/supervise/retained-scope-owner'
 import { cancelRun } from '../../src/runtime/supervise/run-cancellation'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import { supervise } from '../../src/runtime/supervise/supervise'
@@ -293,7 +299,7 @@ async function nativeSetupMs(): Promise<number> {
 }
 
 describe('native custody when a retained run is cancelled', () => {
-  it.each(['available', 'restarting'] as const)(
+  it.each(['available', 'restarting', 'recovers'] as const)(
     'releases the root source with stop transport %s',
     async (transport) => {
       const directory = await scratch('native-stop-owner-')
@@ -303,10 +309,12 @@ describe('native custody when a retained run is cancelled', () => {
       const runId = 'native-stop-owner'
       const context = createFileRunContext(runDir)
       const restarting = transport === 'restarting'
-      const live = liveProcessProvider(join(directory, 'provider.json'), {
-        stopUnavailable: restarting,
+      const recovers = transport === 'recovers'
+      const transportState = {
+        stopUnavailable: restarting || recovers,
         unavailableDuringRestart: restarting,
-      })
+      }
+      const live = liveProcessProvider(join(directory, 'provider.json'), transportState)
       const backend = { backend: 'provider' as const, provider: live.provider }
 
       const settling = supervise(
@@ -322,6 +330,7 @@ describe('native custody when a retained run is cancelled', () => {
           budget: { maxIterations: 20, maxTokens: 1_000, deadlineMs: 60_000 },
           driverRetry: { enabled: false },
           retainedAtSettlement: 'release',
+          teardownConfirmMs: restarting ? 1_000 : HANG_BOUND_MS,
           deliverable: { describe: 'never submitted', check: () => false },
           continuation: testContinuation(),
           coordination: {
@@ -344,6 +353,22 @@ describe('native custody when a retained run is cancelled', () => {
         source: 'operator',
         reason: 'no subscription spend',
       })
+      if (recovers) {
+        // Recover only after the first release committed its unknown stop. A retry inside
+        // the original cancellation cannot satisfy the settlement sweep's obligation.
+        await expect
+          .poll(async () => {
+            const events = (await context.journal.loadTree(runId)) ?? []
+            return ofKind(events, 'environment-teardown').some(
+              (event) => event.id === runId && !event.destroyed,
+            )
+          })
+          .toBe(true)
+        expect(running(harness!)).toBe(true)
+        expect(live.destroys()).toBe(0)
+        expect(await live.provider.get!(live.cancelRequests[0]!.run.environmentId)).toBeTruthy()
+        transportState.stopUnavailable = false
+      }
       const result = await settling
 
       expect(result).toMatchObject({ kind: 'no-winner', reason: 'cancelled' })
@@ -358,6 +383,17 @@ describe('native custody when a retained run is cancelled', () => {
         environmentId: controlRef.environmentId,
         destroyed: !restarting,
       })
+      if (recovers) {
+        expect(teardown[0]).toMatchObject({
+          environmentId: controlRef.environmentId,
+          destroyed: false,
+        })
+        expect(teardown[0]?.detail).toContain(controlRef.executionId)
+        const [first, ...retries] = live.cancelRequests
+        expect(first?.run).toEqual(controlRef)
+        expect(retries.length).toBeGreaterThan(0)
+        for (const retry of retries) expect(retry).toEqual(first)
+      }
       expect(live.destroyedWhileRunning).toEqual([])
       expect(live.destroys()).toBe(restarting ? 0 : 1)
       expect(running(harness!)).toBe(restarting)
@@ -390,6 +426,94 @@ describe('native custody when a retained run is cancelled', () => {
       }
     },
   )
+
+  it('retries a settled nested manager’s native stop from the root sweep', async () => {
+    const directory = await scratch('native-stop-nested-owner-')
+    const runDir = join(directory, 'run')
+    const context = createFileRunContext(runDir, { withDriver: true })
+    const transport = { stopUnavailable: true }
+    const live = liveProcessProvider(join(directory, 'provider.json'), transport)
+    const profile = testAgentProfile('manager')
+    const manager = driverChild(
+      profile,
+      {
+        name: 'manager',
+        async act(task, scope) {
+          bindScopeRetainedOwnerProvider(scope, live.provider)
+          await prepareScopeRetainedOwnerTask(scope, task)
+          const owner = scopeRetainedOwnerContext(scope)!
+          await startRetainedRun({
+            provider: live.provider,
+            environment: { profile, idempotencyKey: owner.executionId },
+            turn: { prompt: 'work until stopped', turnId: 'manager-turn' },
+            identity: { executionId: owner.executionId, sessionId: 'manager-session' },
+            journalRoot: directory,
+            onAdmission: owner.onAdmission,
+          })
+          return 'manager finished'
+        },
+      },
+      context.journal,
+    )
+    const result = await createSupervisor<string, string>().run(
+      {
+        name: 'root',
+        async act(_task, scope) {
+          const spawned = scope.spawn(manager, 'manage', {
+            budget: { maxIterations: 2, maxTokens: 20 },
+          })
+          if (!spawned.ok) throw new Error('manager spawn refused')
+          expect((await scope.next())?.kind).toBe('done')
+          expect(scope.workerCapacity.unconfirmed).toHaveLength(0)
+          return 'root finished'
+        },
+      },
+      'root-task',
+      {
+        ...childRunContext(runDir),
+        executors: context.executors,
+        teardownConfirmMs: HANG_BOUND_MS,
+        journal: {
+          beginTree: context.journal.beginTree.bind(context.journal),
+          loadTree: context.journal.loadTree.bind(context.journal),
+          appendEvent: async (root, event) => {
+            await context.journal.appendEvent(root, event)
+            // Only the root's confirmation sweep can restore transport. The completed child
+            // has no cleanup debt of its own to trigger that sweep.
+            if (root === 'root' && event.kind === 'teardown-pending') {
+              expect(event).toMatchObject({ id: 'root:s0', label: 'scope owner' })
+              const first = live.cancelRequests[0]!
+              expect(running(live.processes.get(first.run.executionId)!)).toBe(true)
+              expect(await live.provider.get!(first.run.environmentId)).toBeTruthy()
+              expect(live.destroys()).toBe(0)
+              transport.stopUnavailable = false
+            }
+          },
+        },
+      },
+    )
+    expect(result.kind, JSON.stringify(result)).toBe('winner')
+    expect(result.teardownUnconfirmed).toBeUndefined()
+    const rootEvents = (await context.journal.loadTree('root')) ?? []
+    expect(ofKind(rootEvents, 'teardown-pending').map((event) => event.id)).toEqual(['root:s0'])
+    expect(ofKind(rootEvents, 'teardown-confirmed').map((event) => event.id)).toEqual(['root:s0'])
+    const ownerEvents = (await context.journal.loadTree('root/root:s0')) ?? []
+    const admission = ofKind(ownerEvents, 'execution-admitted').find(
+      (event) => event.admission.phase === 'dispatched',
+    )?.admission
+    if (admission?.phase !== 'dispatched') throw new Error('missing dispatched nested owner')
+    const receipts = ofKind(ownerEvents, 'environment-teardown')
+    const { environmentId, executionId } = admission.controlRef
+    expect(receipts[0]).toMatchObject({ destroyed: false, environmentId })
+    expect(receipts.at(-1)).toMatchObject({ destroyed: true, environmentId })
+    const [first, ...retries] = live.cancelRequests
+    expect(first?.run).toEqual(admission.controlRef)
+    expect(retries.length).toBeGreaterThan(0)
+    for (const retry of retries) expect(retry).toEqual(first)
+    expect(live.destroyedWhileRunning).toEqual([])
+    expect(live.destroys()).toBe(1)
+    expect(running(live.processes.get(executionId)!)).toBe(false)
+  })
 
   it.each([undefined, 1_500])(
     'stops each child before settlement (async stop: %s)',

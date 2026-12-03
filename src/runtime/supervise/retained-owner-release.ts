@@ -180,7 +180,8 @@ async function releaseOwnerEnvironment(
   // Sources preserved for lack of a verified workspace receipt: evidence, never swept.
   const preserved: string[] = []
   let lastDetail: string | undefined
-  let retriable = false
+  // Preserve an unconfirmed source and retry its exact stop during settlement.
+  let retriable = unconfirmedStops.size > 0
   const checkpointFailures: { readonly event: CheckpointEvent; readonly reason: string }[] = []
   let restorePoint: CheckpointEvent | undefined
   let reopenBoxes: ReadonlySet<string> = new Set()

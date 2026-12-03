@@ -325,7 +325,18 @@ export async function retryUnconfirmedTeardowns(scope: Scope<unknown>): Promise<
  * an ordinary unconfirmed teardown counts.
  */
 export function hasRetriableTeardowns(scope: Scope<unknown>, release: boolean): boolean {
-  return teardownRetriable.get(scope)?.(release) ?? false
+  return (
+    (teardownRetriable.get(scope)?.(release) ?? false) ||
+    (release && hasRetriableOwnerRelease(scope))
+  )
+}
+
+// A settled manager can still owe a native stop after its parent confirmed the child's teardown.
+function hasRetriableOwnerRelease(scope: Scope<unknown>): boolean {
+  return (
+    retainedOwnerReleaseRetriable(scope) ||
+    nestedManagerScopes(scope).some(hasRetriableOwnerRelease)
+  )
 }
 
 /**
