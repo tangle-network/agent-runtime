@@ -28,7 +28,7 @@ const { result } = await supervisePursuit(testAgentProfile('root'), 'Deliver a c
     dispatches += 1
     const quota = (phase === 'crash' && dispatches === 1) || phase === 'operator-2'
     const code = quota ? 'provider_quota_exhausted' : 'rate_limit_error'
-    await appendFile(join(directory, 'dispatches.jsonl'), JSON.stringify({ phase, code }) + '\n')
+    await appendFile(join(directory, 'dispatches.jsonl'), `${JSON.stringify({ phase, code })}\n`)
     throw new HarnessTurnFailedError('opencode', {
       error: code,
       errorCode: code,

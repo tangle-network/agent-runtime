@@ -170,7 +170,10 @@ export function reportedResetAt(error: unknown, nowMs = Date.now()): number | un
 }
 
 /** A future provider reset governs its next turn. The shared sleep timer handles long waits. */
-export function unavailableResumeAt(resetAt: number | undefined, nowMs: number): number | undefined {
+export function unavailableResumeAt(
+  resetAt: number | undefined,
+  nowMs: number,
+): number | undefined {
   return resetAt !== undefined && Number.isFinite(resetAt) && resetAt > nowMs ? resetAt : undefined
 }
 
