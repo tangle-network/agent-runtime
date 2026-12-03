@@ -3,7 +3,12 @@ import { RuntimeRunStateError } from '../../errors'
 import { bindRuntimeLimits } from '../runtime-limits'
 import { abortReason, RunCancellationReason, runAbortable } from './abortable'
 import type { BudgetPool } from './budget'
-import { armAcceptedResultGrace, armDeadlineTimer, ROOT_DEADLINE_REASON } from './deadline'
+import {
+  armAcceptedResultGrace,
+  armDeadlineTimer,
+  lastReportedActivityAt,
+  ROOT_DEADLINE_REASON,
+} from './deadline'
 import { runTree } from './finalizer'
 import { runtimeOwnedScopeOwnerControl } from './materialization'
 import {
@@ -100,7 +105,14 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
         })
       }
 
-      const deadline = armRootDeadline(opened.pool, opts, now, rootResultAccepted, cascade)
+      const deadline = armRootDeadline(
+        opened.pool,
+        opts,
+        now,
+        rootResultAccepted,
+        cascade,
+        () => lastReportedActivityAt(root.progress?.()),
+      )
       const settled = await executeRoot<Out>({
         run: () => rootAct(task, scope),
         scope: openScope,
@@ -269,6 +281,7 @@ function armRootDeadline(
   now: () => number,
   rootResultAccepted: (() => boolean) | undefined,
   cascade: RootCascade,
+  rootActivityAt: () => number | undefined,
 ): RootDeadline {
   let clearAcceptedGrace: (() => void) | undefined
   const deadline: RootDeadline = {
@@ -282,7 +295,7 @@ function armRootDeadline(
   const reachRootDeadline = (): void => {
     if (clearAcceptedGrace !== undefined) return
     if (rootResultAccepted?.() === true) {
-      clearAcceptedGrace = armAcceptedResultGrace(() => {
+      clearAcceptedGrace = armAcceptedResultGrace(rootActivityAt, () => {
         deadline.exceeded = cascade.abort(ROOT_DEADLINE_REASON)
       })
       return

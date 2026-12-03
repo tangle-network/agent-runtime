@@ -10,9 +10,9 @@ import {
   limitTimeoutSignal,
   RUNTIME_LIMIT_DEFAULTS,
   runtimeLimitMs,
-  setLimitTimeout,
 } from '../runtime-limits'
 import { runAbortable } from './abortable'
+import { armSilenceTimer } from './deadline'
 import { causeChain, errMessage } from './error-message'
 import {
   byTakenAt,
@@ -49,10 +49,11 @@ export function keepScopeRetainedOwnerRestorePoint(scope: Scope<unknown>): void 
   if (state !== undefined) state.keepRestorePoint = true
 }
 
-/** One budget for every checkpoint lookup, delete and fork cleanup this release starts. Work cut
- *  short keeps its checkpoint and source. The run's `release-checkpoint-cleanup-seconds`. */
+/** How long this release's checkpoint lookups and deletes may go without completing one (each
+ *  journals its outcome). Work cut short keeps its checkpoint and source. The run's
+ *  `release-checkpoint-cleanup-silence-seconds`. */
 const RELEASE_CHECKPOINT_CAPTURES_MS =
-  RUNTIME_LIMIT_DEFAULTS['release-checkpoint-cleanup-seconds'] * 1000
+  RUNTIME_LIMIT_DEFAULTS['release-checkpoint-cleanup-silence-seconds'] * 1000
 
 /** A release's wait for its destroys; a delete grows with the retained workspace it seals (Sandbox
  * 2026-11-11: 2-4 s at 1 MB, 30 s at 300 MB, 72 s at 1 GB). A later release joins the rest. A
@@ -72,7 +73,7 @@ export function releaseScopeRetainedOwnerEnvironment(
   scope: Scope<unknown>,
   {
     capturesMs = runtimeLimitMs(
-      'release-checkpoint-cleanup-seconds',
+      'release-checkpoint-cleanup-silence-seconds',
       RELEASE_CHECKPOINT_CAPTURES_MS,
     ),
     destroyMs = releaseDestroyMs(),
@@ -104,19 +105,20 @@ async function releaseOwnerEnvironment(
   // No checkpoint may race the destroy below, and none is needed after it.
   state.checkpointsUnavailable ??= 'released'
   await state.checkpointing?.catch(() => undefined)
-  // One budget bounds this release's checkpoint lookups and deletes.
-  const capturesDeadline = Date.now() + capturesMs
-  const events = [...((await args.journal.loadTree(args.rootId)) ?? [])]
+  // A silence bound over this release's checkpoint lookups and deletes: each one that completes
+  // journals its outcome, and that journal write is the progress the bound reads.
   const captures = new AbortController()
-  const clearCapturesTimer = setLimitTimeout(
+  const clearCapturesTimer = armSilenceTimer(
+    capturesMs,
+    () => state.journaledAt,
     () =>
       captures.abort(
         new Error(
-          `the release's ${capturesMs} ms for checkpoint cleanup ran out; checkpoint and source kept`,
+          `the release's checkpoint cleanup completed no operation for ${capturesMs} ms; checkpoint and source kept`,
         ),
       ),
-    Math.max(0, capturesDeadline - Date.now()),
   )
+  const events = [...((await args.journal.loadTree(args.rootId)) ?? [])]
   let requestFailures: Awaited<ReturnType<typeof reconcileCheckpointRequests>> = []
   const pendingSources = new Set<string>()
   const released = new Set(

@@ -46,14 +46,20 @@ export interface BridgeRunStateRead {
  *  silently stop every later refresh. */
 const BRIDGE_RUN_STATE_TIMEOUT_MS = 2_000
 
-/** Ceiling on one model-route probe. This is deliberately not the run-state budget: a slow
- *  run-state read costs one skipped refresh, while a slow route probe refuses a spawn or a driver
- *  turn, and three refusals in a row end the run at zero tokens. On a host at load average 261
+/** Silence bound on one model-route probe's socket. This is deliberately not the run-state
+ *  budget: a slow run-state read costs one skipped refresh, while a silent route probe used to
+ *  refuse a driver turn, and three refusals in a row ended the run at zero tokens; a driver turn's
+ *  probe now asks again instead, and a spawn pre-flight's refusal reaches its manager. On a host at load average 261
  *  `GET /v1/capabilities` measured 12-15 s while `POST /v1/chat/completions` on the same bridge
  *  and model returned 200, so a 2 s budget reported a live bridge as one that routes nothing.
  *  Half the bridge's own admission acquire deadline (60 s): a hung bridge still refuses. */
 export const BRIDGE_ROUTE_PROBE_TIMEOUT_MS =
   RUNTIME_LIMIT_DEFAULTS['bridge-route-probe-silence-seconds'] * 1000
+
+/** Whether a bridge GET failed because its socket stayed silent past its idle timeout. */
+function isBridgeSilence(error: unknown): boolean {
+  return (error as { bridgeSilence?: unknown } | null)?.bridgeSilence === true
+}
 
 /** Wire models a probe has seen each bridge route, keyed by bridge URL and then by model. Whether a
  *  bridge routes a model is a fact about its catalog, not about this turn, and `bridgeExecutor`
@@ -126,7 +132,9 @@ function bridgeGet(
     )
     const abort = () => req.destroy(new DOMException(`bridge GET ${path} aborted`, 'AbortError'))
     signal?.addEventListener('abort', abort, { once: true })
-    req.on('timeout', () => req.destroy(new Error(`bridge GET ${path} timed out`)))
+    req.on('timeout', () =>
+      req.destroy(Object.assign(new Error(`bridge GET ${path} timed out`), { bridgeSilence: true })),
+    )
     req.on('error', (error) => {
       signal?.removeEventListener('abort', abort)
       reject(error)
@@ -159,18 +167,29 @@ export async function bridgeModelRouteRefusal(
   const known = routedModels.get(base)?.get(wireModel)
   if (known !== undefined) return silenceBoundRefusal(seam, base, wireModel, known)
   let answer: { status: number; body: string }
-  try {
-    answer = await bridgeGet(
-      seam,
-      `/v1/capabilities?model=${encodeURIComponent(wireModel)}`,
-      runtimeLimitMs('bridge-route-probe-silence-seconds', BRIDGE_ROUTE_PROBE_TIMEOUT_MS),
-      signal,
-    )
-  } catch (error) {
-    if (signal?.aborted) throw error
-    return {
-      detail: `bridge ${base} did not answer for model ${JSON.stringify(wireModel)}: ${error instanceof Error ? error.message : String(error)}`,
-      retryable: true,
+  // A probe whose socket stays silent past the bound is asked again when the caller can stop it
+  // (a driver turn passes its signal): a slow bridge then costs time, never a driver attempt. A
+  // spawn pre-flight passes none, so its manager reads a retryable refusal instead.
+  for (let silences = 0; ; silences += 1) {
+    try {
+      answer = await bridgeGet(
+        seam,
+        `/v1/capabilities?model=${encodeURIComponent(wireModel)}`,
+        runtimeLimitMs('bridge-route-probe-silence-seconds', BRIDGE_ROUTE_PROBE_TIMEOUT_MS),
+        signal,
+      )
+      break
+    } catch (error) {
+      if (signal?.aborted) throw error
+      if (signal !== undefined && isBridgeSilence(error)) {
+        await sleep(Math.min(1_000 * 2 ** silences, 30_000), signal)
+        signal.throwIfAborted()
+        continue
+      }
+      return {
+        detail: `bridge ${base} did not answer for model ${JSON.stringify(wireModel)}: ${error instanceof Error ? error.message : String(error)}`,
+        retryable: true,
+      }
     }
   }
   if (answer.status === 200) {

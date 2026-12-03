@@ -14,7 +14,10 @@
  * `peerMail.limits`, off unless a run sets them.
  *
  * `-silence-seconds` bounds the time since the call's last progress; `-seconds` alone bounds the
- * whole call. The registry below owns every default; the constants at each site derive from it.
+ * whole call, and is used only where the call has no progress signal. Each bound detects a dead
+ * call; reaching one retries the call or records the failure, and the run continues by its
+ * existing recovery. The registry below owns every default; the constants at each site derive
+ * from it.
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -48,7 +51,10 @@ export const RUNTIME_LIMITS = Object.freeze([
     'silence',
     180,
     'How long a run-directory write waits while the durable writer finishes no operation. ' +
-      'Reached: that write fails; the writer keeps running. Below this limit, ' +
+      'Reached by an awaited write (journal appends, file writes): the stall is recorded as a ' +
+      'process warning and the write keeps waiting; it fails only if the writer errors or exits. ' +
+      'Reached by a write that blocks its thread (run lock, reopen): that write fails, because ' +
+      'a blocked thread cannot otherwise see a dead writer. Below this limit, ' +
       'AGENT_RUNTIME_DURABLE_WRITER_STALL_MS still sets the default.',
   ),
   spec(
@@ -60,20 +66,31 @@ export const RUNTIME_LIMITS = Object.freeze([
       'Reached: the teardown is recorded unacknowledged; the completed result stands.',
   ),
   spec(
-    'accepted-result-grace-seconds',
+    'accepted-result-silence-seconds',
     'seconds',
-    'total',
+    'silence',
     300,
-    'How long a manager whose result was accepted has to end its submitting turn before its ' +
-      'harness is stopped. Reached: the harness is cancelled; the accepted result stands.',
+    'How long a manager whose result was accepted may go without turn activity (its events, ' +
+      'tool calls and output) while it ends its submitting turn. Reached: the harness is ' +
+      'cancelled; the accepted result stands. At the root this grace only defers the run\'s own ' +
+      'deadline, so reaching it there ends the run at the deadline its caller set.',
   ),
   spec(
     'retained-status-read-seconds',
     'seconds',
     'total',
     60,
-    "One provider status read, and one exact-tail replay, of a retained execution's observation. " +
+    "One provider status read of a retained execution's observation. " +
       'Reached: the observation records the stop as pending; a later reconciliation resumes it.',
+  ),
+  spec(
+    'retained-tail-replay-silence-seconds',
+    'seconds',
+    'silence',
+    60,
+    "How long an exact-tail replay of a retained execution's stream may go without a frame. " +
+      'Reached: the replay stops and records the stream as interrupted; reconciliation resumes ' +
+      'after the last position read.',
   ),
   spec(
     'native-stop-seconds',
@@ -100,12 +117,13 @@ export const RUNTIME_LIMITS = Object.freeze([
       'Reached: the lookup confirms nothing; the teardown stays unconfirmed and is retried.',
   ),
   spec(
-    'release-checkpoint-cleanup-seconds',
+    'release-checkpoint-cleanup-silence-seconds',
     'seconds',
-    'total',
+    'silence',
     900,
-    "A release's budget for its checkpoint lookups, deletes and fork cleanup. " +
-      'Reached: the work cut short keeps its checkpoint and source.',
+    "How long a release's checkpoint lookups, deletes and fork cleanup may go without " +
+      'completing an operation (each journals its outcome). Reached: the work cut short keeps ' +
+      'its checkpoint and source.',
   ),
   spec(
     'release-destroy-seconds',
@@ -113,7 +131,8 @@ export const RUNTIME_LIMITS = Object.freeze([
     'total',
     90,
     "A release's wait for its environment destroys, and the default teardown-confirm window. " +
-      'Reached: the destroy is recorded unconfirmed and retried within the window.',
+      'A total bound: one delete reports no progress. Reached: the destroy is recorded ' +
+      'unconfirmed and retried within the window.',
   ),
   spec(
     'workspace-checkpoint-seconds',
@@ -129,8 +148,10 @@ export const RUNTIME_LIMITS = Object.freeze([
     'seconds',
     'silence',
     30,
-    "How long one bridge model-route probe's socket may stay silent. Reached: the probe " +
-      'refuses the spawn or driver turn as retryable; three refusals in a row end the run.',
+    "How long one bridge model-route probe's socket may stay silent. Reached on a driver " +
+      "turn: the probe asks again, with backoff, until the bridge answers or the turn is " +
+      'aborted, so a slow bridge never costs a driver attempt. Reached on a spawn pre-flight: ' +
+      "the spawn is refused as retryable and the manager reads the refusal.",
   ),
   spec(
     'sandbox-transient-attempts',
@@ -141,12 +162,13 @@ export const RUNTIME_LIMITS = Object.freeze([
       'Reached: the call fails with the last error.',
   ),
   spec(
-    'sandbox-ready-seconds',
+    'sandbox-ready-silence-seconds',
     'seconds',
-    'total',
+    'silence',
     600,
-    'How long acquiring a sandbox waits for it to reach running, cold start included, when ' +
-      'the acquire names no readyTimeoutMs. Reached: the acquire fails and the box is destroyed.',
+    'How long acquiring a sandbox may go without progress toward running (a create answered, ' +
+      'the box found, a status change), when the acquire names no readyTimeoutMs. Reached: the ' +
+      'acquire fails and the box is destroyed.',
   ),
 ] as const)
 

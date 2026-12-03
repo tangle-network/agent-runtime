@@ -73,6 +73,7 @@ export class ProviderTurnObserver {
         yield { kind: 'progress', progress: { kind: 'awaiting-result', since } }
         continue
       }
+      this.args.scope.state.lastEventAt = Date.now()
       this.archive.append(event)
       this.text += textFromEnvironmentEvent(event)
       const sandboxEvent = sandboxEventFromEnvironmentEvent(event)

@@ -61,12 +61,51 @@ export function checkInIdleMs(policy: DeadlineCheckIn | undefined): number | und
  *  abort, or Runtime's cancel of its retained run, stops its harness: the turn's end meters its
  *  usage and commits its result; its workspace capture runs after, in the manager's owner. */
 export const ACCEPTED_RESULT_GRACE_MS =
-  RUNTIME_LIMIT_DEFAULTS['accepted-result-grace-seconds'] * 1000
+  RUNTIME_LIMIT_DEFAULTS['accepted-result-silence-seconds'] * 1000
 
-/** Arm the accepted-result grace (`accepted-result-grace-seconds`); unlimited arms nothing. */
-export function armAcceptedResultGrace(onGraceEnd: () => void): () => void {
-  const ms = runtimeLimitMs('accepted-result-grace-seconds')
-  return Number.isFinite(ms) ? armDeadlineTimer(ms, onGraceEnd) : () => {}
+/**
+ * Arm a silence bound: `onSilent` runs once `silenceMs` passes with no progress newer than
+ * `lastProgressAt()` (epoch ms) or the arming itself. A caller whose call reports no progress
+ * passes `() => undefined`, which makes the bound a total one. Unlimited arms nothing. Returns
+ * its clear.
+ */
+export function armSilenceTimer(
+  silenceMs: number,
+  lastProgressAt: () => number | undefined,
+  onSilent: () => void,
+): () => void {
+  if (!Number.isFinite(silenceMs)) return () => {}
+  const armedAt = Date.now()
+  let clear = (): void => {}
+  let cleared = false
+  const check = (): void => {
+    if (cleared) return
+    const since = Math.max(armedAt, lastProgressAt() ?? 0)
+    const remaining = since + silenceMs - Date.now()
+    if (remaining <= 0) onSilent()
+    else clear = armDeadlineTimer(remaining, check)
+  }
+  clear = armDeadlineTimer(silenceMs, check)
+  return () => {
+    cleared = true
+    clear()
+  }
+}
+
+/** The newest activity an agent or executor reports, epoch ms; undefined when it reports none. */
+export function lastReportedActivityAt(
+  progress: { readonly recentActivity?: ReadonlyArray<{ readonly at: number }> } | undefined,
+): number | undefined {
+  return progress?.recentActivity?.at(-1)?.at
+}
+
+/** Arm the accepted-result grace: a silence bound (`accepted-result-silence-seconds`) over the
+ *  submitting turn's reported activity. Unlimited arms nothing. */
+export function armAcceptedResultGrace(
+  lastProgressAt: () => number | undefined,
+  onGraceEnd: () => void,
+): () => void {
+  return armSilenceTimer(runtimeLimitMs('accepted-result-silence-seconds'), lastProgressAt, onGraceEnd)
 }
 
 /** Whether an abort reason is a deadline: the child's own or the root budget's. */
