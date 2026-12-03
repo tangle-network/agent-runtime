@@ -1,3 +1,9 @@
+## 13.0.2
+
+Runtime and Agent Bench support Agent Eval 3 alongside the existing Eval 2 line. The release checks use a shared Eval and Knowledge installation and qualify both Eval floors.
+
+A parked coordinator reports `deadline` when its pause ends exactly at the run deadline, including when the caller already shortened the pause to that instant.
+
 ## 13.0.1
 
 Reconstruct a direct maps item's exact executed profile from its retained traversal through `graphFlowSpawnProfile`. The reader uses the same profile and directive transform as live execution.
