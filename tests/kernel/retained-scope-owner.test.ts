@@ -248,6 +248,11 @@ describe('retained scope owner input and result', () => {
       const fixture = checkpointFixture({ cleanup })
       await inScope(async (scope) => {
         await fixture.checkpoint(scope)
+        await scopeRetainedOwnerContext(scope)!.onResult({
+          outRef: 'adapter-ref',
+          out: { text: 'checkpoint captured' },
+          spent: { iterations: 1, tokens: { input: 0, output: 0 }, usd: 0, ms: 1 },
+        })
         expect(await releaseScopeRetainedOwnerEnvironment(scope)).toContainEqual(
           expect.objectContaining({
             label: 'scope owner workspace checkpoint',
