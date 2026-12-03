@@ -1,3 +1,23 @@
+## 13.0.1
+
+A read of an admitted retained execution that loses its transport no longer fails the driver attempt while the run's declared deadline allows a wait. On Discovery run real-work-benchmark-20261201a the root's execution was dispatched once, and then 16 driver attempts each reattached it and failed on one read: its exact result timed out twice, its environment read timed out with HTTP 504, or the Sandbox API could not be reached (HTTP 503), before attempt 82 read its typed `provider_quota_exhausted` result. Inside the deadline, a 5xx, a refused connection or a timed-out request to an admitted execution's environment or exact result now waits (Retry-After at least, then doubling to 30 s per wait) and reads the same execution again within the same attempt: no new dispatch, environment, seat or grant. The deadline and a cancel end the wait as before. A dispatch the provider never admitted, an answer naming another environment or session, and a terminal refusal of the result fail the read. Without a run deadline, a transport loss keeps its existing disposition. An explicit placement refusal on an admitted execution uses the capacity retry window independently for the event stream and exact result. The execution journal retains a bounded summary of each recovered read. Provider advice survives the local polling interval, and a nested manager observes its own deadline.
+
+Export the authored graph topology projection so candidate checks can follow named graph references and calls before binding task inputs.
+
+Runtime qualifies against Interface 5.10.40 and Sandbox 1.0.813. 13.0.0 was tagged but never reached npm: between its gate and Publish, cli-agent-registry 0.15.349 published with Interface ^5.10.40, and Publish refused the second Interface copy. Release verifiers now resolve npm as of the cohort's registry cutoff, so Publish installs what the gate installed.
+
+Load a graph from prepared candidate bytes with the exact sealed profile for its admitted node and an evaluator-owned binding for its verified Knowledge snapshot.
+
+Supervisors can steer a retained provider execution by operation ID. Managers can also receive pending instructions with an authorized coordination tool response, including when the tool reports an error.
+
+Native seat selection journals the Sandbox capability refusal and its recovery action. A missing or ended retained environment and an unsupported native grant stop that selection. A provisioning environment can be checked again. When a seat switch fails after quota exhaustion, the original seat still waits for its declared reset.
+
+OpenCode asks the account owner for ordinary seat admission with the exhausted seats excluded. When the owner reports a reset, the node parks. An independently admitted seat starts in a fresh environment.
+
+Reconcile an exact native cancellation after a provider restart. Runtime checks the original execution before replaying its cancellation and preserves its source when cleanup cannot confirm the process has ended.
+
+Model prices from the Router catalog at c05733b91a (committed 2026-12-02): 125 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+
 ## 13.0.0
 
 Runtime now builds and tests against `@tangle-network/agent-interface` 5.10.39 and `@tangle-network/sandbox` 1.0.810, the newest versions its peer ranges admit. A packed consumer previously loaded two Interface copies (5.10.37 from Runtime and 5.10.39 through `@tangle-network/cli-agent-registry`); it now loads one. Peer ranges are unchanged.

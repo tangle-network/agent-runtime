@@ -2697,11 +2697,13 @@ Bus `seq` of each acknowledged event, in this process's sequence space. Empty fo
 
 ##### by
 
-> `readonly` **by**: `"failed"` \| `"manager"` \| `"turn-completed"` \| `"result-accepted"` \| `"consumed"`
+> `readonly` **by**: `"failed"` \| `"queued"` \| `"manager"` \| `"turn-completed"` \| `"result-accepted"` \| `"offered"` \| `"consumed"`
 
 `manager`: legacy rows from a manager that named them. `turn-completed`: the
  driver turn that received them ended normally. `result-accepted`: a submission passed the
- completion check after they were delivered. `consumed`: the recipient's provider accepted a
+ completion check after they were delivered. `queued`: the native execution admitted an
+ instruction for a future model step. `offered`: the manager HTTP response carried the
+ instruction as supplemental content. `consumed`: the recipient's provider accepted a
  model input carrying the steer or answer `messageId`. `failed`: the recipient stopped without
  reading it, for `reason`.
 
@@ -2715,13 +2717,19 @@ The 1-based driver attempt that received them, when the manager has driver attem
 
 > `readonly` `optional` **messageId?**: `string`
 
-`consumed` / `failed`: the `receiptId` of the steer or answer this row answers.
+The `receiptId` of the steer or answer this row answers.
 
 ##### attemptId?
 
 > `readonly` `optional` **attemptId?**: `string`
 
-`consumed`: the recipient attempt whose accepted input carried the message.
+The recipient execution that queued the instruction or accepted the input carrying it.
+
+##### interrupted?
+
+> `readonly` `optional` **interrupted?**: `false`
+
+A requested interrupt was delivered through a route that could only return text.
 
 ##### reason?
 
@@ -11459,6 +11467,26 @@ Bound to the actual dispatched environment, never a later provider.get reconstru
 Capabilities measured from the exact environment that owns this run.
 
 #### Methods
+
+##### steer()?
+
+> `optional` **steer**(`input`, `options?`): `Promise`\<\{ \}\>
+
+###### Parameters
+
+###### input
+
+`Omit`\<`AgentRunSteerRequest`, `"run"`\>
+
+###### options?
+
+###### signal?
+
+`AbortSignal`
+
+###### Returns
+
+`Promise`\<\{ \}\>
 
 ##### status()
 
@@ -26392,7 +26420,7 @@ Provider source for `attachWorker`; omitted only when resolution did not produce
 
 ##### terminalTakeover
 
-> `readonly` **terminalTakeover**: `"required"` \| `"unsupported"` \| `"unspecified"`
+> `readonly` **terminalTakeover**: `"unsupported"` \| `"required"` \| `"unspecified"`
 
 Capability-derived terminal takeover requirement.
 
@@ -27064,7 +27092,7 @@ Runtime acknowledgement for one exact steer operation.
 
 ##### effect
 
-> `readonly` **effect**: `"refused"` \| `"unknown"` \| `"not_live"` \| `"delivered"` \| `"unsupported"`
+> `readonly` **effect**: `"refused"` \| `"unknown"` \| `"not_live"` \| `"unsupported"` \| `"delivered"`
 
 ##### requestedAt
 
@@ -27077,6 +27105,24 @@ Runtime acknowledgement for one exact steer operation.
 ##### detail
 
 > `readonly` **detail**: `string`
+
+##### messageId?
+
+> `readonly` `optional` **messageId?**: `string`
+
+The child coordination instruction id or the root operation id, for correlation with the recipient.
+
+##### deliveryStage?
+
+> `readonly` `optional` **deliveryStage?**: `"queued"` \| `"offered"` \| `"consumed"`
+
+Evidence available at acknowledgement time. Older records do not distinguish these stages.
+
+##### interrupted?
+
+> `readonly` `optional` **interrupted?**: `false`
+
+This response delivered text without interrupting an active step.
 
 ##### pausedOn?
 
@@ -46081,6 +46127,26 @@ harness-derived runtime (`'sandbox'` for any `BackendType`); else fail loud.
 #### Returns
 
 [`ExecutorRegistry`](#executorregistry)
+
+***
+
+### projectAuthoredGraphTopology()
+
+> **projectAuthoredGraphTopology**(`declared`): `Readonly`\<`Record`\<`string`, `unknown`\>\>
+
+Resolve named graphs and calls for policies checking topology before Runtime binds parameters.
+Each replicated node has one symbolic copy, and parameter/trigger slots keep their authored
+text. Use `loadGraphFile` to validate and compile the executable graph for a task.
+
+#### Parameters
+
+##### declared
+
+`Readonly`\<`Record`\<`string`, `unknown`\>\>
+
+#### Returns
+
+`Readonly`\<`Record`\<`string`, `unknown`\>\>
 
 ***
 
