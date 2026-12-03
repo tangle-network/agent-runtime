@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -8,7 +9,12 @@ import type {
   AgentEnvironment,
   AgentEnvironmentProvider,
 } from '@tangle-network/agent-interface/environment-provider'
-import { createSelectSeat, parseErrorResponse } from '@tangle-network/sandbox'
+import {
+  CapabilityError,
+  createSelectSeat,
+  parseErrorResponse,
+  Sandbox,
+} from '@tangle-network/sandbox'
 import { expect, it, onTestFinished } from 'vitest'
 import { supervisePursuit } from '../../src/durable/supervise-pursuit'
 import { type DriveHarness, supervise } from '../../src/runtime'
@@ -155,18 +161,21 @@ function refusingSelector(
   return { selectSeat, asked }
 }
 
-const seatProfile = testAgentProfile('root', {
-  harness: 'opencode',
-  model: { provider: 'fixture', default: 'fixture/native' },
-  seats: [
-    {
-      harness: 'opencode',
-      provider: 'fixture',
-      model: 'fixture/native',
-      selector: { kind: 'all-eligible' },
-    },
-  ],
-})
+const subscriptionProfile = (harness: 'opencode' | 'claude-code') =>
+  testAgentProfile('root', {
+    harness,
+    model: { provider: 'fixture', default: 'fixture/native' },
+    seats: [
+      {
+        harness,
+        provider: 'fixture',
+        model: 'fixture/native',
+        selector: { kind: 'all-eligible' },
+      },
+    ],
+  })
+
+const seatProfile = subscriptionProfile('opencode')
 
 const receiptsIn = async (directory: string): Promise<unknown[]> =>
   (await readFile(join(directory, 'native-receipts.jsonl'), 'utf8').catch(() => ''))
@@ -193,24 +202,29 @@ it('a refused seat switch after a usage limit waits for the declared reset inste
   const backend = { backend: 'provider' as const, provider }
   const { selectSeat, asked } = refusingSelector(runId, backend)
   const attempts: DriverAttemptRecord[] = []
-  const { result } = await supervisePursuit(seatProfile, 'Produce one checked native result.', {
-    pursuitId: runId,
-    runId,
-    runDir,
-    backend,
-    driverBackend: backend,
-    budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 120_000 },
-    driverRetry: { initialBackoffMs: 20, maxBackoffMs: 40 },
-    continuation: testContinuation(),
-    maxDepth: 0,
-    coordination,
-    finalizer: () => 'done',
-    deliverable: { check: async (value: unknown) => value === 'done' && Date.now() >= resetAtMs },
-    selectSeat,
-    onDriverAttempt: (record) => {
-      attempts.push(record)
+  // A grant-capable harness can still encounter a retained box without that capability.
+  const { result } = await supervisePursuit(
+    subscriptionProfile('claude-code'),
+    'Produce one checked native result.',
+    {
+      pursuitId: runId,
+      runId,
+      runDir,
+      backend,
+      driverBackend: backend,
+      budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 120_000 },
+      driverRetry: { initialBackoffMs: 20, maxBackoffMs: 40 },
+      continuation: testContinuation(),
+      maxDepth: 0,
+      coordination,
+      finalizer: () => 'done',
+      deliverable: { check: async (value: unknown) => value === 'done' && Date.now() >= resetAtMs },
+      selectSeat,
+      onDriverAttempt: (record) => {
+        attempts.push(record)
+      },
     },
-  })
+  )
   expect(result.kind, JSON.stringify(result)).toBe('winner')
   const failed = attempts.filter((record) => record.error !== undefined)
   // One quota refusal and one refused switch: the reset was waited out, never probed.
@@ -225,7 +239,10 @@ it('a refused seat switch after a usage limit waits for the declared reset inste
   })
   // The capability refusal is recorded as thrown, and the hold it took is the declared reset.
   expect(failed[1]).toMatchObject({ seatSwitch: 'refused', resumeAt: resetAt })
-  expect(failed[1]?.classification).not.toBe('unavailable')
+  expect(failed[1]).toMatchObject({
+    classification: 'terminal',
+    failure: { kind: 'caller', code: 'NATIVE_SEAT_GRANT_UNAVAILABLE' },
+  })
   expect(asked).toEqual({ boxReads: 1, grants: 1 })
   // The refused turn and the one after the reset ran; no turn was spent before the reset.
   expect(await receiptsIn(directory)).toHaveLength(2)
@@ -236,8 +253,194 @@ it('a refused seat switch after a usage limit waits for the declared reset inste
   expect(Date.parse(resumed!.at) - resumed!.record.durationMs).toBeGreaterThanOrEqual(resetAtMs)
 }, 120_000)
 
+/** The ordinary GLM root recorded a reset at row 242 of real-work-benchmark-20261203c.
+ * Its OpenCode box cannot accept another native credential. The one eligible account is spent. */
+it('honors the account reset without requesting native continuation for OpenCode', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'opencode-seat-reset-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const runId = 'opencode-seat-reset'
+  const runDir = join(directory, 'run')
+  const resetAt = new Date(Date.now() + 3_600_000).toISOString()
+  const provider = refusingProvider(directory, () => true, quotaRefusal(resetAt))
+  const backend = { backend: 'provider' as const, provider }
+  const selections: Array<{
+    excludedSeatIds: string[]
+    requiresNativeTurnGrant: boolean
+    retainedEnvironmentId?: string
+  }> = []
+  const paths: string[] = []
+  const server = createServer(async (request, response) => {
+    paths.push(request.url ?? '')
+    response.setHeader('content-type', 'application/json')
+    if (request.method !== 'POST' || request.url !== '/v1/model-credentials/resolve') {
+      response.writeHead(404)
+      response.end(JSON.stringify({ error: { code: 'NOT_FOUND', message: 'Unknown path' } }))
+      return
+    }
+    let body = ''
+    for await (const part of request) body += part
+    const { selection } = JSON.parse(body)
+    selections.push(selection)
+    if (selection.excludedSeatIds.includes('seat-a')) {
+      response.writeHead(429)
+      response.end(
+        JSON.stringify({
+          error: { code: 'provider_quota_exhausted', reason: 'exhausted', resetAt },
+        }),
+      )
+      return
+    }
+    response.end(
+      JSON.stringify({
+        seatId: 'seat-a',
+        credentials: { apiKeyEnv: 'FIXTURE_MODEL_KEY', baseUrl: 'https://fixture.invalid' },
+      }),
+    )
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  onTestFinished(() => new Promise<void>((resolve) => server.close(() => resolve())))
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('missing account HTTP address')
+  const url = `http://127.0.0.1:${address.port}`
+  const selectSeat = createSelectSeat({
+    client: new Sandbox({
+      apiKey: 'offline-not-a-secret',
+      baseUrl: url,
+      platformUrl: url,
+      trustLocalCliAuth: false,
+      directExec: false,
+    }),
+    runId,
+    minimumValidUntil: new Date(Date.now() + 600_000).toISOString(),
+    createBackend: () => backend,
+  })
+  await supervisePursuit(seatProfile, 'Produce one checked native result.', {
+    pursuitId: runId,
+    runId,
+    runDir,
+    backend,
+    driverBackend: backend,
+    budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 15_000 },
+    driverRetry: { initialBackoffMs: 10, maxBackoffMs: 20 },
+    continuation: testContinuation(),
+    maxDepth: 0,
+    coordination,
+    finalizer: () => 'done',
+    deliverable: { check: async () => false },
+    selectSeat,
+  })
+  expect(paths).toEqual(['/v1/model-credentials/resolve', '/v1/model-credentials/resolve'])
+  expect(selections.map((s) => s.excludedSeatIds)).toEqual([[], ['seat-a']])
+  expect(selections[1]).toMatchObject({ requiresNativeTurnGrant: false })
+  expect(selections[1]).not.toHaveProperty('retainedEnvironmentId')
+  expect(await receiptsIn(directory)).toHaveLength(1)
+  const events = (await createFileRunContext(runDir).journal.loadTree(runId)) ?? []
+  expect(ofKind(events, 'seat-paused').some((event) => event.resumeAt === resetAt)).toBe(true)
+}, 120_000)
+
+/** Row 133 in elliptic-grh-open-20261126a came from a selector which returned no code. */
+it.each([
+  {
+    label: 'recorded 501',
+    status: 501,
+    message: SWITCH_REFUSAL,
+    code: undefined,
+    expected: 'NATIVE_SEAT_GRANT_UNAVAILABLE',
+  },
+  {
+    label: 'stable 501',
+    status: 501,
+    message: 'Continuation refused',
+    code: 'NATIVE_SEAT_GRANT_UNAVAILABLE',
+    expected: 'NATIVE_SEAT_GRANT_UNAVAILABLE',
+  },
+  {
+    label: 'missing environment',
+    status: 409,
+    message: 'No environment',
+    code: 'NATIVE_SEAT_RETAINED_ENVIRONMENT_REQUIRED',
+    expected: 'NATIVE_SEAT_RETAINED_ENVIRONMENT_REQUIRED',
+  },
+  {
+    label: 'provisioning then ended environment',
+    status: 409,
+    message: 'Environment ended',
+    code: 'NATIVE_SEAT_RETAINED_ENVIRONMENT_ENDED',
+    expected: 'NATIVE_SEAT_RETAINED_ENVIRONMENT_ENDED',
+    pending: true,
+  },
+  {
+    label: 'ended environment',
+    status: 409,
+    message: 'Environment ended',
+    code: 'NATIVE_SEAT_RETAINED_ENVIRONMENT_ENDED',
+    expected: 'NATIVE_SEAT_RETAINED_ENVIRONMENT_ENDED',
+  },
+])(
+  'the $label selector refusal stops before dispatch and journals its repair',
+  async ({ status, message, code, expected, pending }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'refused-seat-admission-'))
+    onTestFinished(() => rm(directory, { recursive: true, force: true }))
+    const runId = 'refused-seat-admission'
+    const runDir = join(directory, 'run')
+    const provider = refusingProvider(directory, () => false, quotaRefusal(undefined))
+    const backend = { backend: 'provider' as const, provider }
+    let selections = 0
+    await supervisePursuit(seatProfile, 'Produce one checked native result.', {
+      pursuitId: runId,
+      runId,
+      runDir,
+      backend,
+      driverBackend: backend,
+      budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 10_000 },
+      driverRetry: { initialBackoffMs: 10, maxBackoffMs: 20 },
+      continuation: testContinuation(),
+      maxDepth: 0,
+      coordination,
+      finalizer: () => 'done',
+      deliverable: { check: async () => false },
+      selectSeat: async () => {
+        selections += 1
+        if (pending && selections === 1) {
+          throw parseErrorResponse(
+            409,
+            JSON.stringify({
+              status: 'error',
+              message: 'Environment is provisioning',
+              code: 'NATIVE_SEAT_RETAINED_ENVIRONMENT_NOT_RUNNING',
+            }),
+            { method: 'POST', path: '/seat-selection' },
+          )
+        }
+        // The legacy selector constructs CapabilityError locally before contacting the account owner.
+        if (code === undefined) throw new CapabilityError(message)
+        throw parseErrorResponse(status, JSON.stringify({ status: 'error', message, code }), {
+          method: 'POST',
+          path: '/seat-selection',
+        })
+      },
+    })
+    const events = (await createFileRunContext(runDir).journal.loadTree(runId)) ?? []
+    const failures = ofKind(events, 'driver-attempt').filter((event) => event.record.error)
+    expect(selections).toBe(pending ? 2 : 1)
+    expect(failures).toHaveLength(selections)
+    if (pending)
+      expect(failures[0]?.record).toMatchObject({
+        classification: 'transient',
+        failure: { kind: 'infra', code: 'NATIVE_SEAT_RETAINED_ENVIRONMENT_NOT_RUNNING' },
+      })
+    expect(failures.at(-1)?.record).toMatchObject({
+      classification: 'terminal',
+      stop: 'terminal-error',
+      failure: { kind: 'caller', code: expected },
+    })
+    expect(await receiptsIn(directory)).toHaveLength(0)
+  },
+  30_000,
+)
+
 /**
- * The same alternation when the quota refusal declares no reset: nothing says when the seat can
+ * A transient selector transport failure alternating with a quota refusal that declares no reset: nothing says when the seat can
  * serve. Under an authored `maxCauseFailures: 3`, the node stops on the third refusal of that
  * cause, with the other cause between them, and its record names the cause and how often it failed.
  */
@@ -248,7 +451,11 @@ it('alternating refusals stop on the third failure of one cause under maxCauseFa
   const runDir = join(directory, 'run')
   const provider = refusingProvider(directory, () => true, quotaRefusal(undefined))
   const backend = { backend: 'provider' as const, provider }
-  const { selectSeat } = refusingSelector(runId, backend)
+  const selector = refusingSelector(runId, backend)
+  const selectSeat: typeof selector.selectSeat = async (input) => {
+    if (input.excludedSeatIds.length) throw new Error('Temporary seat selector transport failure')
+    return selector.selectSeat(input)
+  }
   const attempts: DriverAttemptRecord[] = []
   const { result } = await supervisePursuit(seatProfile, 'Produce one checked native result.', {
     pursuitId: runId,
@@ -271,7 +478,9 @@ it('alternating refusals stop on the third failure of one cause under maxCauseFa
   expect(result.kind, JSON.stringify(result)).toBe('no-winner')
   const failed = attempts.filter((record) => record.error !== undefined)
   const quota = failed.filter((record) => record.error?.includes(QUOTA_MARK))
-  const switches = failed.filter((record) => record.error?.includes(SWITCH_REFUSAL))
+  const switches = failed.filter((record) =>
+    record.error?.includes('Temporary seat selector transport failure'),
+  )
   expect(quota).toHaveLength(3)
   expect(switches).toHaveLength(2)
   expect(failed).toHaveLength(5)

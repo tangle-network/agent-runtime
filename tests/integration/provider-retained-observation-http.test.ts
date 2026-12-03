@@ -9,6 +9,7 @@ import {
   prepareExecutables,
 } from './fixtures/uncertain-create-harness'
 import {
+  capacityTimeline,
   nativeEventFile,
   object,
   readRecords,
@@ -117,7 +118,15 @@ it.each<Scenario>([
       const { delivered, budget } = JSON.parse(
         await readFile(join(fixture.directory, 'observed.json'), 'utf8'),
       )
-      if (capacityCase) expect(object(delivered).kind).toBe('done')
+      if (capacityCase) {
+        const { requests } = await fixture.state()
+        const diagnostic = JSON.stringify({
+          delivered,
+          requests: capacityTimeline(requests),
+          phases: exit.phases,
+        })
+        expect(object(delivered).kind, diagnostic).toBe('done')
+      }
       await fixture.wait('actual native process closed', async () =>
         (await fixture.state()).requests.some((row) => row.kind === 'json-worker-closed'),
       )

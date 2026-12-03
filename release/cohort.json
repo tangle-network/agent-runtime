@@ -19,5 +19,6 @@
       "version": "23.0.9",
       "ref": "93acc97cf19b2d9b3be6e45b2cc3957617e10770"
     }
-  }
+  },
+  "registryCutoff": "2026-12-03T09:30:00Z"
 }

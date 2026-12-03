@@ -1,5 +1,6 @@
 import { sleep } from '../util'
 import { causeChain } from './error-message'
+import { classifyRetainedPendingCause } from './retained-executor'
 import { cappedDoublingMs, placementRefusal } from './upstream-unavailable'
 
 /** A release roll restarts a host agent for about 18 s; past this window the failure stands. */
@@ -13,7 +14,7 @@ const CAPACITY_RETRY_WINDOW_MS = 10 * 60_000
  * apps/orchestrator/src/routes/sidecars/proxy/request.ts); the sidecar runs a run/stream POST
  * resent under one execution id once and replays its events
  * (apps/sidecar/tests/integration/run-stream-resend.test.ts). `retry` waits, Retry-After at least, then doubling to `retryUntil`,
- * 30 s per wait, and answers true; any other error, an abort or a spent window answers false.
+ * with local backoff capped at 30 s, and answers true; any other error, an abort or a spent window answers false.
  * A placement refusal waits for room until `deadlineMs` when the run has one, else for
  * `capacityWindowMs`, before the same retained invocation counts as a failed attempt; `refused` is
  * the refusal the last wait was for, which a wait the signal cut ends on instead of the abort.
@@ -25,6 +26,14 @@ const CAPACITY_RETRY_WINDOW_MS = 10 * 60_000
  * execution is reattached after the wait, within the same window as a placement refusal.
  * real-work-benchmark-20261201b's root instead spent 126 driver attempts on this answer while its
  * admitted execution held the box (spawn journal rows 212-591).
+ *
+ * `admitted` says the provider admitted the execution the failed read names. Inside the run's
+ * deadline, such a read that lost its transport (a 5xx, a refused connection, a timed-out request)
+ * waits the same way until `deadlineMs` and the same execution is read again: it runs on while
+ * its reads fail. real-work-benchmark-20261201a's root spent
+ * 16 driver attempts on timed-out and unreachable reads of one admitted execution (spawn journal
+ * rows 567-613) before attempt 82 read its typed result. Without a deadline only an explicit
+ * placement refusal paces the admitted read. Terminal refusals and mismatched sessions fail.
  */
 export function hostRestartReconnect(
   signal: AbortSignal,
@@ -34,31 +43,111 @@ export function hostRestartReconnect(
   let since: number | undefined
   let waits = 0
   let refused: object | undefined
-  const ms = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
+  function advice(error: unknown) {
+    let retryAfterMs = 0
+    let retryUntil = 0
+    let status: number | undefined
+    for (const cause of causeChain(error)) {
+      try {
+        const code: unknown = Reflect.get(cause, 'status') ?? Reflect.get(cause, 'statusCode')
+        if (typeof code === 'number' && Number.isInteger(code) && code >= 100 && code <= 599)
+          status ??= code
+        const relative: unknown = Reflect.get(cause, 'retryAfterMs')
+        const absolute: unknown = Reflect.get(cause, 'retryUntil')
+        const until = typeof absolute === 'string' ? Date.parse(absolute) : absolute
+        if (typeof relative === 'number' && Number.isFinite(relative))
+          retryAfterMs = Math.max(retryAfterMs, relative)
+        if (typeof until === 'number' && Number.isFinite(until))
+          retryUntil = Math.max(retryUntil, until)
+      } catch {
+        // Provider diagnostics may have throwing getters.
+      }
+    }
+    return { retryAfterMs, retryUntil, status }
+  }
+  function retryableRead(error: unknown): boolean {
+    return (
+      placementRefusal(error) !== undefined ||
+      (deadlineMs > 0 && classifyRetainedPendingCause(error, 'execution') === 'transport')
+    )
+  }
+  async function retry(error: unknown, admitted = false): Promise<boolean> {
+    const capacity = placementRefusal(error)
+    const codes = causeChain(error).map((cause) => Reflect.get(cause, 'code'))
+    const restarting = codes.includes('HOST_AGENT_RESTARTING')
+    const busy = codes.includes('SIDECAR_BUSY')
+    const lost =
+      admitted && deadlineMs > 0 && classifyRetainedPendingCause(error, 'execution') === 'transport'
+    if ((!capacity && !busy && !restarting && !lost) || signal.aborted) return false
+    const now = Date.now()
+    since ??= now
+    const deadline = deadlineMs > 0 ? deadlineMs : Number.POSITIVE_INFINITY
+    const end =
+      restarting && !capacity && !busy
+        ? Math.min(deadline, since + HOST_RESTART_WINDOW_MS)
+        : deadlineMs > 0
+          ? deadlineMs
+          : since + capacityWindowMs
+    if (now >= end) return false
+    refused = capacity
+    const { retryAfterMs, retryUntil } = advice(error)
+    const providerWake = Math.max(now + retryAfterMs, retryUntil)
+    const wake = Math.max(providerWake, now + cappedDoublingMs(++waits, 1_000, 30_000))
+    const until = Math.min(wake, end)
+    while (!signal.aborted && Date.now() < until) await sleep(until - Date.now(), signal)
+    if (signal.aborted || providerWake > end) return false
+    // A local capacity window permits one final same-key read. The next refusal ends the window.
+    // A run deadline bounds the work itself, so it cannot start another read at its cutoff.
+    return deadlineMs <= 0 || (wake < end && Date.now() < end)
+  }
   return {
-    async retry(error: unknown): Promise<boolean> {
-      const capacity = placementRefusal(error)
-      const coded = (code: string) => (cause: object) => Reflect.get(cause, 'code') === code
-      const busy = causeChain(error).find(coded('SIDECAR_BUSY'))
-      const refusal = capacity ?? busy ?? causeChain(error).find(coded('HOST_AGENT_RESTARTING'))
-      if (refusal === undefined || signal.aborted) return false
-      since ??= Date.now()
-      const end =
-        capacity === undefined && busy === undefined
-          ? since + HOST_RESTART_WINDOW_MS
-          : deadlineMs > 0
-            ? deadlineMs
-            : since + capacityWindowMs
-      const left = end - Date.now()
-      if (left <= 0) return false
-      refused = capacity
-      const wanted = Math.max(
-        ms(Reflect.get(refusal, 'retryAfterMs')),
-        ms(Reflect.get(refusal, 'retryUntil')) - Date.now(),
-        cappedDoublingMs(++waits, 1_000, 30_000),
-      )
-      await sleep(Math.min(left, 30_000, wanted), signal)
-      return !signal.aborted
+    retry,
+    retryableRead,
+    /** Read an already admitted execution, keeping the first refusal and one final summary.
+     * Only structured transport fields are persisted; provider response bodies are private. */
+    async read<T>(
+      operation: 'environment-get' | 'reattach' | 'exact-result',
+      executionId: string,
+      onEvidence: ((out: unknown) => Promise<void>) | undefined,
+      read: () => Promise<T>,
+    ): Promise<T> {
+      let failures = 0
+      let lastStatus: number | undefined
+      let retryAfterMs = 0
+      let retryUntil = 0
+      let recovered = false
+      const persist = (state: 'waiting' | 'recovered' | 'ended') =>
+        onEvidence?.({
+          kind: 'retained-read',
+          operation,
+          executionId,
+          state,
+          failures,
+          ...(lastStatus !== undefined && { lastStatus }),
+          ...(retryAfterMs > 0 && { retryAfterMs }),
+          ...(retryUntil > 0 && { retryUntil }),
+        })
+      try {
+        for (;;) {
+          signal.throwIfAborted()
+          try {
+            const result = await read()
+            recovered = true
+            return result
+          } catch (error) {
+            if (!retryableRead(error)) throw error
+            const diagnostic = advice(error)
+            failures++
+            lastStatus = diagnostic.status
+            retryAfterMs = Math.max(retryAfterMs, diagnostic.retryAfterMs)
+            retryUntil = Math.max(retryUntil, diagnostic.retryUntil)
+            if (failures === 1) await persist('waiting')
+            if (!(await retry(error, true))) throw error
+          }
+        }
+      } finally {
+        if (failures) await persist(recovered ? 'recovered' : 'ended')
+      }
     },
     get refused(): object | undefined {
       return refused
