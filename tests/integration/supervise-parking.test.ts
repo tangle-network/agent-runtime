@@ -212,7 +212,10 @@ describe('durable coordinator parking across real process exits', () => {
           {
             event: {
               type: 'lead-message',
-              message: { messageId: 'parking-steer', text: 'Continue after this durable correction.' },
+              message: {
+                messageId: 'parking-steer',
+                text: 'Continue after this durable correction.',
+              },
             },
           },
         ],
