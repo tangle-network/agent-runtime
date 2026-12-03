@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process'
-import { access, cp, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { access, chmod, cp, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { captureMaterializedWorkspace } from '../../src/candidate-execution/artifacts'
@@ -15,7 +15,7 @@ import {
   declaredCheckJudge,
   readDeclaredCheck,
 } from '../../src/runtime/declared-check'
-import type { IsolatedCheckBox } from '../../src/runtime/isolated-checker'
+import { type IsolatedCheckBox, runIsolatedCheck } from '../../src/runtime/isolated-checker'
 import { CheckUnavailableError } from '../../src/runtime/supervise/completion-gate'
 
 /**
@@ -30,6 +30,7 @@ function localBoxes(root: string) {
     agent: unknown
     ephemeral: unknown
   }> = []
+  const transfers: string[] = []
   let boxes = 0
   const client = {
     getIdentity: async () => ({ customerId: 'cust_check' }),
@@ -60,7 +61,15 @@ function localBoxes(root: string) {
         egress: { get: async () => ({ policy: options.egressPolicy }) },
         fs: {
           uploadDir: async (local: string, remote: string) => {
+            transfers.push('archive')
             await cp(local, join(dir, remote), { recursive: true })
+          },
+          upload: async (local: string, remote: string, options: { permissions: number }) => {
+            transfers.push(remote)
+            const path = join(dir, remote)
+            await mkdir(dirname(path), { recursive: true })
+            await cp(local, path)
+            await chmod(path, options.permissions)
           },
         },
         process: {
@@ -100,7 +109,7 @@ function localBoxes(root: string) {
       }
     },
   } as unknown as IsolatedCheckBox['client']
-  return { client, created }
+  return { client, created, transfers }
 }
 
 /** The program: items `answer` and `sealed-case`; it prints one JudgeScore on its last line. */
@@ -233,6 +242,24 @@ describe('a declared check', () => {
       agent: false,
       ephemeral: true,
     })
+  })
+
+  it('runs a checker with an executable, a large nested input and hundreds of batched files', async () => {
+    const input = join(root, 'input')
+    await mkdir(join(input, 'pages'), { recursive: true })
+    const fileBytes = 11 * 1024 * 1024
+    await writeFile(join(input, 'pages', 'large'), Buffer.alloc(fileBytes, 98))
+    for (let i = 0; i < 401; i++) await writeFile(join(input, `small-${i}`), 'x')
+    await writeFile(join(input, 'check'), '#!/bin/sh\nwc -c < pages/large\n')
+    await chmod(join(input, 'check'), 0o755)
+    const outcome = await runIsolatedCheck({
+      workspaceRoot: root,
+      tree: input,
+      command: ['./check'],
+      box: { client: boxes.client, builderAccounts: ['cust_builder'], environment: 'node-22' },
+    })
+    expect(outcome.succeeded && outcome.value.stdout.trim()).toBe(String(fileBytes))
+    expect(boxes.transfers).toEqual(['archive', 'tree/pages/large'])
   })
 
   it('gives a check that runs containers a box with a container daemon and a disk home', async () => {
