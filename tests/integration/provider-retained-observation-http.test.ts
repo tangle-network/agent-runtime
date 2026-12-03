@@ -119,9 +119,8 @@ it.each<Scenario>([
       )
       if (capacityCase) {
         const { requests } = await fixture.state()
-        expect(object(delivered).kind, JSON.stringify({ delivered, requests, phases: exit.phases })).toBe(
-          'done',
-        )
+        const diagnostic = JSON.stringify({ delivered, requests, phases: exit.phases })
+        expect(object(delivered).kind, diagnostic).toBe('done')
       }
       await fixture.wait('actual native process closed', async () =>
         (await fixture.state()).requests.some((row) => row.kind === 'json-worker-closed'),
