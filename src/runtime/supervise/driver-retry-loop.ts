@@ -368,12 +368,13 @@ export class DriverRetryLoop {
     error: unknown,
     stop: DriverAttemptStop,
     record: DriverAttemptRecord,
+    providerResetAt?: number,
   ): Promise<void> {
     if (!this.pausesStop(stop)) {
       await this.emit({ ...record, stop })
       throw new DriverAttemptsExhaustedError(error, this.attempts, stop)
     }
-    await this.stopPause(error, stop, record)
+    await this.stopPause(error, stop, record, providerResetAt)
   }
 
   /** The earlier of the continuation deadline and the budget's deadline; infinite when neither is set. */
@@ -387,35 +388,43 @@ export class DriverRetryLoop {
 
   /**
    * The wait an opted-in root takes where it would stop (STOP-PAUSE in `./driver-retry.ts`). Emits
-   * one record carrying `replacesStop`, sleeps until the ladder ends, a cancel or a root steer, and
-   * resets the per-window counters. A cancel during the pause emits one `aborted` record and
-   * throws; so does a declared deadline the pause reached. A failure re-enters as `driver-failure`.
+   * one record carrying `replacesStop`, honors a declared provider reset, then accepts a steer or
+   * waits for the remaining budget pause. A completed wait resets the per-window counters.
+   * Cancellation and the run deadline still end the wait. A failure re-enters as `driver-failure`.
    */
   private async stopPause(
     error: unknown,
     stop: DriverAttemptStop,
     record: DriverAttemptRecord,
+    providerResetAt?: number,
   ): Promise<void> {
     const { run, limits } = this
     const steering = run.stopPause
     if (steering === undefined) throw new DriverAttemptsExhaustedError(error, this.attempts, stop)
     this.stopPauses += 1
     const pausedAt = limits.now()
-    const pauseMs = Math.max(
-      0,
-      Math.min(
-        cappedDoublingMs(this.stopPauses, BARREN_PAUSE_FIRST_MS, BARREN_PAUSE_MAX_MS),
-        this.deadlineAt() - pausedAt,
-      ),
-    )
+    const deadlineAt = this.deadlineAt()
+    const resetAt =
+      providerResetAt !== undefined && Number.isFinite(providerResetAt) && providerResetAt > pausedAt
+        ? Math.min(providerResetAt, deadlineAt)
+        : pausedAt
+    const budgetWakeAt =
+      pausedAt + cappedDoublingMs(this.stopPauses, BARREN_PAUSE_FIRST_MS, BARREN_PAUSE_MAX_MS)
+    const resumeAt = Math.max(pausedAt, Math.min(deadlineAt, Math.max(budgetWakeAt, resetAt)))
+    const pauseMs = resumeAt - pausedAt
     await this.emit({
       ...record,
       replacesStop: stop,
       stopPauseStreak: this.stopPauses,
       retryInMs: pauseMs,
-      resumeAt: new Date(pausedAt + pauseMs).toISOString(),
+      resumeAt: new Date(resumeAt).toISOString(),
     })
-    await this.sleepUntilSteered(steering, pauseMs)
+    // A refund or a steer can wake the budget wait. The provider still owns its reset.
+    if (resetAt > pausedAt) {
+      await limits.sleep(Math.max(0, resetAt - limits.now()), run.signal)
+    }
+    const remaining = resumeAt - limits.now()
+    if (!run.signal.aborted && remaining > 0) await this.sleepUntilSteered(steering, remaining)
     const ended = run.signal.aborted
       ? abortStop(run.signal)
       : limits.now() >= this.deadlineAt()
@@ -602,7 +611,7 @@ export class DriverRetryLoop {
       budgetStop(run.budget(), limits.now()) ??
       (deadline > 0 && reset.reportedAt >= deadline ? 'deadline' : undefined)
     if (stop !== undefined) {
-      await this.stopOrPause(error, stop, record)
+      await this.stopOrPause(error, stop, record, reset.reportedAt)
       return
     }
     const heldAt = limits.now()
@@ -642,7 +651,12 @@ export class DriverRetryLoop {
         : undefined
     })()
     if (stop !== undefined) {
-      await this.stopOrPause(error, stop, { ...this.failureRecord(failure), unavailableSignal })
+      await this.stopOrPause(
+        error,
+        stop,
+        { ...this.failureRecord(failure), unavailableSignal },
+        reportedResetAt(error, limits.now()),
+      )
       return
     }
     this.pauses += 1
@@ -849,8 +863,8 @@ export class DriverRetryLoop {
 
   /**
    * Sleep through a pause that a cancel or a root steer ends early; true when a steer ended it. A
-   * steer ends every pause, a budget or barren pause included: it is how an operator changes a live
-   * run. `steered` answers each steer once, so a pool still spent pauses again on its ladder.
+   * steer ends a budget or barren pause once any provider reset has passed. `steered` answers each
+   * steer once, so a pool still spent pauses again on its ladder.
    */
   private async sleepUntilSteered(steering: DriverStopPause, pauseMs: number): Promise<boolean> {
     const steered = new AbortController()
