@@ -756,18 +756,23 @@ async function runtime(
     const current = state.runs.find((run) => run.executionId === instruction.run.executionId)
     if (
       !current ||
-      current.status !== 'running' ||
       current.environmentId !== environmentId ||
       current.sessionId !== sessionId ||
       canonicalCandidateDigest(current.runControlRef) !== canonicalCandidateDigest(instruction.run)
     )
       return jsonError(response, 409, { message: 'steer does not match the active execution' })
-    note('native-steer', { environmentId, sessionId, instruction })
+    // The Sidecar acknowledges that the exact execution has stopped instead of failing the request.
+    const status = current.status === 'running' ? 'queued' : 'not_live'
+    note(status === 'queued' ? 'native-steer' : 'native-steer-not-live', {
+      environmentId,
+      sessionId,
+      instruction,
+    })
     return json(response, 200, {
       operationId: instruction.operationId,
       run: instruction.run,
       requestDigest: canonicalCandidateDigest(instruction),
-      status: 'queued',
+      status,
     })
   }
   if (path === '/agents/run/cancel') {

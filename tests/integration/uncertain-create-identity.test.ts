@@ -761,20 +761,33 @@ describe('accepted native recovery and historical identities', () => {
       'accepted',
       executables,
       async (fixture) => {
+        const blobs = new FileResultBlobStore(join(fixture.directory, 'run', 'blobs'))
+        const rootReads = (events: SpawnEvent[]) =>
+          Promise.all(
+            events.flatMap((event) =>
+              event.kind === 'execution-evidence' && event.id === rootId
+                ? [blobs.get(event.outRef)]
+                : [],
+            ),
+          )
         await fixture.wait(
-          'four exact root read failures with its native child admitted',
+          'the root retrying its read with its native child admitted',
           async () => {
             expect(
               fixture.attempts().filter((row) => row.error !== undefined || row.stop !== undefined),
               'admitted read failures must stay in the original driver attempt',
             ).toEqual([])
+            const events = await fixture.events()
             return (
               requests(await fixture.state(), 'root-read-timeout').length >= 4 &&
-              (await fixture.events()).some(
+              events.some(
                 (event) =>
                   event.kind === 'execution-admitted' &&
                   event.id === `${rootId}:s0` &&
                   event.admission.phase === 'dispatched',
+              ) &&
+              (await rootReads(events)).map(object).some(
+                (value) => value.kind === 'retained-read' && value.state === 'waiting',
               )
             )
           },
@@ -814,15 +827,7 @@ describe('accepted native recovery and historical identities', () => {
         expect(acceptedExecutionId(events, firstRootResult)).toBe(root!.executionId)
         expect(acceptedExecutionId(events, result[0]!)).toBe(leaf!.executionId)
         await assertAcceptedNativeResult(fixture, firstRootResult)
-        const blobs = new FileResultBlobStore(join(fixture.directory, 'run', 'blobs'))
-        const rootEvidence = await Promise.all(
-          events.flatMap((event) =>
-            event.kind === 'execution-evidence' && event.id === rootId
-              ? [blobs.get(event.outRef)]
-              : [],
-          ),
-        )
-        expect(rootEvidence).toContainEqual(
+        expect(await rootReads(events)).toContainEqual(
           expect.objectContaining({
             kind: 'retained-read',
             executionId: root!.executionId,
@@ -846,7 +851,7 @@ describe('accepted native recovery and historical identities', () => {
     )
   }, 120_000)
 
-  it('stops repeated root gateway reads at the configured attempt limit without a run deadline', async () => {
+  it('stops repeated root gateway reads at the attempt limit without a run deadline', async () => {
     await withFixture(
       'accepted',
       executables,
@@ -855,18 +860,18 @@ describe('accepted native recovery and historical identities', () => {
           fixture.attempts().some((row) => row.stop !== undefined),
         )
         const attempts = fixture.attempts().filter((row) => row.error !== undefined)
-        expect(attempts).toHaveLength(5)
+        expect(attempts).toHaveLength(2)
         expect(attempts.at(-1)).toMatchObject({ classification: 'transient', stop: 'max-attempts' })
         const held = await fixture.state()
         const refused = requests(held, 'root-read-timeout')
-        expect(refused.length).toBeGreaterThanOrEqual(5)
+        expect(refused.length).toBeGreaterThanOrEqual(2)
         expect(new Set(refused.map((row) => row.executionId))).toEqual(
           new Set([held.runs[0]!.executionId]),
         )
         expect(held.runs).toHaveLength(2)
         expect(requests(held, 'dispatch')).toHaveLength(2)
       },
-      { rootReadOutage: true, maxDriverAttempts: 5, withoutRunDeadline: true },
+      { rootReadOutage: true, maxDriverAttempts: 2, withoutRunDeadline: true },
     )
   }, 120_000)
 
