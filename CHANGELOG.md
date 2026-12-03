@@ -1,3 +1,21 @@
+## 12.0.5
+
+The new optional `driverRetry.maxCauseFailures` (off by default) bounds each cause across a node's whole run, counting the attempts earlier processes journaled: failures of other causes between them, progress, completions, capacity waits and seat-switch holds erase none of the count, every rate limit is one cause, and every attempt keeps its record, with the `cause` it counted under (`DriverAttemptRecord.cause`); the attempt that reaches the bound stops `repeated-failure` with the count as `DriverAttemptRecord.causeFailures`. When set, it replaces the default stop on a third unchanged failure in a row, and re-reading a live root execution within a deadline stays outside it; when omitted, the default stop is unchanged. When a usage limit rotates a seat chain and the chain refuses the switch, the node keeps its seat and waits for the limit's declared reset, never past the run's deadline, instead of driving the exhausted seat again; that attempt's record carries `seatSwitch: 'refused'` and `resumeAt`. A reconnect to admitted work that the Sandbox answers 503 `SIDECAR_BUSY` now waits under its Retry-After and reattaches the same execution, within the window a placement refusal waits (the run's deadline, when there is one), instead of failing the driver attempt.
+
+Coordination tools return a Sandbox refusal’s error code, HTTP status, retryability and advised delay to MCP clients, including when the result arrives later on the original receipt.
+
+A run root that is one symbolic link into a placement directory named by `AGENT_RUNTIME_LINKED_RUN_ROOTS` (a path-delimiter list) is now accepted, so a host can keep a live run's directory on another disk (disco #4443 places it on the root NVMe). Every link below the run root is still refused, and with the setting unset or empty every linked run root is refused as before.
+
+A Sandbox partial provision (`PROFILE_FILES_MATERIALIZE_INTERRUPTED`, HTTP 502) now stops its turn as a platform-owned infrastructure failure. Runtime no longer resends the create key its deleted box spent, and the down settlement names the Sandbox code and status. A partial provision whose box still stands keeps its key. The box stands when the provider replayed it or its delete of the box failed, or when Runtime kept the environment at dispatch or could not destroy it. The turn is resent under that key, which replays the same box, as before.
+
+Recover a stalled retained provider stream from its last observed cursor after the exact result arrives. Runtime requires the replayed terminal evidence before marking the stream complete.
+
+Confirming a released box no longer stops honouring the host's 503 Retry-After at a fixed 180 s, nor clamps one Retry-After to 60 s: both are now settings on `SupervisorOpts.retainedResume` (`retryBudgetMs`, `maxRetryAfterMs`), unlimited unless a caller sets them, so the run's own deadline ends the wait. `minRetryWaitMs` keeps its 1 s default so a Retry-After of 0 cannot loop on the shared Sandbox API. A retirement now names every answer, including a single one.
+
+The Router price copy that prices tokens no provider billed (subscription seats, harnesses that report no cost) is refreshed from Router commit 21ae073ba8 (2026-12-02). No rate changed since the previous copy at d4b4719772; the refresh resets the release gate's three-day freshness check (`sync-router-prices.mjs --max-age-days 3`).
+
+SearchSpec message channels now allow unlimited send attempts per worker by default. Pass a positive integer as `inputs.peerMailSends` to cap attempts for a run.
+
 ## 12.0.4
 
 Preserve the authored JSON Schema on fresh native subscription turns so the provider can authenticate the selected profile and enforce the same schema after reconnecting.

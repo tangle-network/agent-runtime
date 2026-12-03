@@ -2845,6 +2845,28 @@ The tool's result, when it succeeded.
 
 The tool's error message, when it failed.
 
+##### structuredContent?
+
+> `readonly` `optional` **structuredContent?**: `object`
+
+A typed Sandbox refusal, with the same advice as a call that finished before the fence.
+
+###### code
+
+> `readonly` **code**: `string`
+
+###### retryable
+
+> `readonly` **retryable**: `boolean`
+
+###### retryAfterSeconds?
+
+> `readonly` `optional` **retryAfterSeconds?**: `number`
+
+###### httpStatus
+
+> `readonly` **httpStatus**: `number`
+
 ##### elapsedMs
 
 > `readonly` **elapsedMs**: `number`
@@ -20118,6 +20140,35 @@ What the root runs on from this entry.
 
 ***
 
+### RetainedResumeSettings
+
+How a released box's confirmation waits when its host refuses a lookup with 503 and Retry-After.
+Each field is a setting a press may override; unset means unlimited, except the floor.
+
+#### Properties
+
+##### retryBudgetMs?
+
+> `readonly` `optional` **retryBudgetMs?**: `number`
+
+Total time one confirmation keeps honouring Retry-After. Unset: until the run's deadline.
+
+##### maxRetryAfterMs?
+
+> `readonly` `optional` **maxRetryAfterMs?**: `number`
+
+The longest single Retry-After honoured as given; a longer one waits this long. Unset: the
+ host's own answer.
+
+##### minRetryWaitMs?
+
+> `readonly` `optional` **minRetryWaitMs?**: `number`
+
+The shortest wait between lookups. Default 1000 ms, so a Retry-After of 0 cannot loop on the
+ shared production Sandbox API.
+
+***
+
 ### SupervisorOpts
 
 #### Properties
@@ -20256,6 +20307,13 @@ teardownUnconfirmed. Kept environments, environments a provider holds for retent
 permanent refusals are not retried. Zero makes one attempt.
 retained-owner-release.ts owns the default, RELEASE_DESTROY_MS; supervisor-child-join.ts
 owns the retry backoff.
+
+##### retainedResume?
+
+> `readonly` `optional` **retainedResume?**: [`RetainedResumeSettings`](#retainedresumesettings)
+
+How a released box's confirmation waits on a host that answers 503 with Retry-After; see
+ `RetainedResumeSettings`. Inherited by every nested scope.
 
 ##### resume?
 
@@ -21437,6 +21495,28 @@ True when this attempt's pending invocation was abandoned rather than retried: s
 
 With `stop: 'pending-unresolved'`: why the invocation it left pending cannot be resolved.
 
+##### causeFailures?
+
+> `readonly` `optional` **causeFailures?**: `number`
+
+With `stop: 'repeated-failure'` or `'pending-unresolved'` from `driverRetry.maxCauseFailures`:
+ this cause's failed attempts across the node's run, earlier processes' included.
+
+##### cause?
+
+> `readonly` `optional` **cause?**: `string`
+
+With `driverRetry.maxCauseFailures`, on a failed attempt: the cause the bound counts it
+ under, the capacity signal (`rate-limit` for every rate limit), else the producer's code, else
+ the message with ids and times blanked. A restarted run counts its causes from these.
+
+##### seatSwitch?
+
+> `readonly` `optional` **seatSwitch?**: `"refused"`
+
+`refused` when this attempt's seat chain could not move off the seat a usage limit ended. The
+ node kept that seat, so `resumeAt` is the limit's declared reset (or the run's deadline).
+
 ##### retryInMs?
 
 > `readonly` `optional` **retryInMs?**: `number`
@@ -21725,6 +21805,21 @@ Consecutive failures that changed NOTHING before the run gives up. Default 3; pr
 Ceiling on failed invocations across this driver run, regardless of progress (default none,
  minimum 1). Successful continuations and transient failures inside the outage window neither
  consume nor reset it.
+
+##### maxCauseFailures?
+
+> `readonly` `optional` **maxCauseFailures?**: `number`
+
+Failed attempts one cause may spend across each node's whole run (default off, minimum 1),
+ counting the attempts earlier processes journaled for it. The attempt that reaches it stops
+ `repeated-failure`; progress, completions, rate-limit and placement waits and seat-switch holds
+ erase none of the count, and every attempt keeps its record, with the `cause` it counted under.
+ A cause is the refusal's signal for a capacity refusal (every rate limit is one cause), else
+ the producer's code, else the message with ids and times blanked. Within a deadline,
+ re-reading a live root execution after its transport dropped stays outside it, so admitted
+ work is still reconciled. When set, it replaces the default stop on a third unchanged
+ failure in a row without progress, so a higher value is not cut short at three; when omitted,
+ that default stays, and rate limits and placement refusals wait within a deadline.
 
 ##### initialBackoffMs?
 
@@ -23657,6 +23752,18 @@ See `SupervisorOpts.teardownConfirmMs`.
 
 [`SuperviseOptions`](#superviseoptions).[`teardownConfirmMs`](#teardownconfirmms-4)
 
+##### retainedResume?
+
+> `readonly` `optional` **retainedResume?**: [`RetainedResumeSettings`](#retainedresumesettings)
+
+How a released box's confirmation waits on a host that answers 503 with Retry-After. See
+ `SupervisorOpts.retainedResume`. Default: honour every Retry-After (at least 1 s apart) until
+ the run's deadline.
+
+###### Inherited from
+
+[`SuperviseOptions`](#superviseoptions).[`retainedResume`](#retainedresume-3)
+
 ##### retainedAtSettlement?
 
 > `readonly` `optional` **retainedAtSettlement?**: `"release"` \| `"keep"`
@@ -24968,7 +25075,7 @@ Hard bounds. Every one fails closed with a refusal the sender can read.
 
 > `readonly` **maxSentPerWorker**: `number`
 
-Mail one worker may attempt to send for the whole run.
+Mail one worker may attempt to send for the whole run. Zero means unlimited.
 
 ##### maxInboxPerWorker
 
@@ -27947,6 +28054,12 @@ Lifecycle stream sink. `spawn` emits `agent.spawn`, `next` emits `agent.child` â
  SAME stream `runAgentRounds`/`tool-loop` feed, so the recursive tree is ONE observable stream
  (the topology viewer reads it). Undefined â‡’ the journal stays the only record.
 
+##### retainedResume?
+
+> `readonly` `optional` **retainedResume?**: [`RetainedResumeSettings`](#retainedresumesettings)
+
+`SupervisorOpts.retainedResume`, inherited by nested scopes.
+
 ##### workerTrace?
 
 > `readonly` `optional` **workerTrace?**: [`WorkerTraceResolver`](#workertraceresolver)
@@ -28190,6 +28303,13 @@ select `code`: the caller's brain that makes every root call (`RunGraphOptions.b
 ##### budget
 
 > `readonly` **budget**: [`Budget`](#budget-10)
+
+##### peerMailSends?
+
+> `readonly` `optional` **peerMailSends?**: `number` \| `null`
+
+Send attempts per worker for message communication. Omitted or null is unlimited.
+ A finite allowance must be a positive safe integer.
 
 ##### deliverable
 
@@ -29342,6 +29462,14 @@ environment ids a sweeper deletes. The window opens with the first release, whic
 against it, and no destroy wait outlasts the later of the window and one release wait
 (90 s). `0` makes one attempt only. Default: 90000 (90 seconds).
 See `SupervisorOpts.teardownConfirmMs`.
+
+##### retainedResume?
+
+> `readonly` `optional` **retainedResume?**: [`RetainedResumeSettings`](#retainedresumesettings)
+
+How a released box's confirmation waits on a host that answers 503 with Retry-After. See
+ `SupervisorOpts.retainedResume`. Default: honour every Retry-After (at least 1 s apart) until
+ the run's deadline.
 
 ##### retainedAtSettlement?
 
