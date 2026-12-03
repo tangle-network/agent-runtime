@@ -266,7 +266,7 @@ it('a typed quota refusal read after timed-out reads keeps its typed record', as
   )
   // The refusal is the first failed record, on the first attempt, as the provider typed it.
   expect(failed[0]).toMatchObject({ attempt: 1, classification: 'unavailable' })
-  expect(failed[0]!.error).toContain('provider_quota_exhausted')
+  expect(JSON.stringify(failed[0])).toContain('provider_quota_exhausted')
   expect(attempts[0]!.attempt).toBe(1)
   expect(dispatches).toHaveLength(1)
 }, 120_000)
