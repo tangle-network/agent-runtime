@@ -9,6 +9,7 @@
  */
 
 import { createInterface, type Interface as ReadlineInterface } from 'node:readline'
+import { SandboxError } from '@tangle-network/sandbox'
 import { ValidationError } from '../errors'
 import { runtimeFailureCause, runtimeFailureCauseSchema } from '../runtime/failure-cause'
 import type { JsonRpcMessage, JsonRpcResponse, McpToolDescriptor, McpTransport } from './protocol'
@@ -117,6 +118,27 @@ export function createStdioToolServer(options: StdioToolServerOptions): StdioToo
         const output = await tool.handler(params.arguments ?? {})
         return rpcResult(message.id ?? null, toolCallResult(output))
       } catch (err) {
+        if (err instanceof SandboxError) {
+          const retryAfterSeconds =
+            err.retryAfterMs === undefined ? undefined : Math.ceil(err.retryAfterMs / 1000)
+          const data = {
+            code: err.code,
+            retryable: err.retryable,
+            httpStatus: err.status,
+            ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
+          }
+          const advice = [
+            `code ${err.code}`,
+            err.retryable ? 'retryable' : 'not retryable',
+            ...(retryAfterSeconds === undefined ? [] : [`retry after ${retryAfterSeconds} s`]),
+          ]
+          return rpcResult(message.id ?? null, {
+            isError: true,
+            content: [{ type: 'text', text: `${err.message} (${advice.join(', ')})` }],
+            structuredContent: data,
+            _meta: data,
+          })
+        }
         const reason = err instanceof Error ? err.message : String(err)
         const code = err instanceof TypeError || err instanceof RangeError ? -32602 : -32000
         const failure = toolFailureSchema.safeParse(runtimeFailureCause(err))
