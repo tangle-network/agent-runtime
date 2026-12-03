@@ -93,7 +93,8 @@ export function createLeadIntake({
           : {
               ok: false,
               ...(sandboxToolRefusal(outcome.error) ?? {
-                error: outcome.error instanceof Error ? outcome.error.message : String(outcome.error),
+                error:
+                  outcome.error instanceof Error ? outcome.error.message : String(outcome.error),
               }),
             }),
         elapsedMs: Date.now() - open.startedAt,
