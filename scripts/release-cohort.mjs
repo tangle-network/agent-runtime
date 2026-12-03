@@ -55,7 +55,7 @@ export function readReleaseCohort(path = defaultReleaseCohortPath) {
     })
   }
 
-  return Object.freeze({ schemaVersion: 1, packages: Object.freeze(packages) })
+  return Object.freeze({ schemaVersion: 1, registryCutoff: value.registryCutoff, packages: Object.freeze(packages) })
 }
 
 export function releaseCohortOutputKey(key, field) {
