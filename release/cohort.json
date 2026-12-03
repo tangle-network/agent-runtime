@@ -10,14 +10,14 @@
     "agentEval": {
       "name": "@tangle-network/agent-eval",
       "repository": "tangle-network/agent-eval",
-      "version": "2.0.43",
-      "ref": "dce805af8a17a2cf5baaf43c1e209bb6177fb7b5"
+      "version": "3.0.1",
+      "ref": "99d2db0855522d0298e8ab687da6cc448a0bbd3b"
     },
     "agentKnowledge": {
       "name": "@tangle-network/agent-knowledge",
       "repository": "tangle-network/agent-knowledge",
-      "version": "23.0.8",
-      "ref": "baa64df9ae5b8e5447ded8a48022a10ecd21204f"
+      "version": "23.0.9",
+      "ref": "93acc97cf19b2d9b3be6e45b2cc3957617e10770"
     }
   }
 }
