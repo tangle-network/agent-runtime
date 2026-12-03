@@ -9,7 +9,12 @@ import type {
   AgentEnvironment,
   AgentEnvironmentProvider,
 } from '@tangle-network/agent-interface/environment-provider'
-import { CapabilityError, createSelectSeat, parseErrorResponse, Sandbox } from '@tangle-network/sandbox'
+import {
+  CapabilityError,
+  createSelectSeat,
+  parseErrorResponse,
+  Sandbox,
+} from '@tangle-network/sandbox'
 import { expect, it, onTestFinished } from 'vitest'
 import { supervisePursuit } from '../../src/durable/supervise-pursuit'
 import { type DriveHarness, supervise } from '../../src/runtime'
@@ -156,18 +161,19 @@ function refusingSelector(
   return { selectSeat, asked }
 }
 
-const subscriptionProfile = (harness: 'opencode' | 'claude-code') => testAgentProfile('root', {
-  harness,
-  model: { provider: 'fixture', default: 'fixture/native' },
-  seats: [
-    {
-      harness,
-      provider: 'fixture',
-      model: 'fixture/native',
-      selector: { kind: 'all-eligible' },
-    },
-  ],
-})
+const subscriptionProfile = (harness: 'opencode' | 'claude-code') =>
+  testAgentProfile('root', {
+    harness,
+    model: { provider: 'fixture', default: 'fixture/native' },
+    seats: [
+      {
+        harness,
+        provider: 'fixture',
+        model: 'fixture/native',
+        selector: { kind: 'all-eligible' },
+      },
+    ],
+  })
 
 const seatProfile = subscriptionProfile('opencode')
 
@@ -197,24 +203,28 @@ it('a refused seat switch after a usage limit waits for the declared reset inste
   const { selectSeat, asked } = refusingSelector(runId, backend)
   const attempts: DriverAttemptRecord[] = []
   // A grant-capable harness can still encounter a retained box without that capability.
-  const { result } = await supervisePursuit(subscriptionProfile('claude-code'), 'Produce one checked native result.', {
-    pursuitId: runId,
-    runId,
-    runDir,
-    backend,
-    driverBackend: backend,
-    budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 120_000 },
-    driverRetry: { initialBackoffMs: 20, maxBackoffMs: 40 },
-    continuation: testContinuation(),
-    maxDepth: 0,
-    coordination,
-    finalizer: () => 'done',
-    deliverable: { check: async (value: unknown) => value === 'done' && Date.now() >= resetAtMs },
-    selectSeat,
-    onDriverAttempt: (record) => {
-      attempts.push(record)
+  const { result } = await supervisePursuit(
+    subscriptionProfile('claude-code'),
+    'Produce one checked native result.',
+    {
+      pursuitId: runId,
+      runId,
+      runDir,
+      backend,
+      driverBackend: backend,
+      budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 120_000 },
+      driverRetry: { initialBackoffMs: 20, maxBackoffMs: 40 },
+      continuation: testContinuation(),
+      maxDepth: 0,
+      coordination,
+      finalizer: () => 'done',
+      deliverable: { check: async (value: unknown) => value === 'done' && Date.now() >= resetAtMs },
+      selectSeat,
+      onDriverAttempt: (record) => {
+        attempts.push(record)
+      },
     },
-  })
+  )
   expect(result.kind, JSON.stringify(result)).toBe('winner')
   const failed = attempts.filter((record) => record.error !== undefined)
   // One quota refusal and one refused switch: the reset was waited out, never probed.
@@ -273,12 +283,19 @@ it('honors the account reset without requesting native continuation for OpenCode
     selections.push(selection)
     if (selection.excludedSeatIds.includes('seat-a')) {
       response.writeHead(429)
-      response.end(JSON.stringify({ error: { code: 'provider_quota_exhausted', reason: 'exhausted', resetAt } }))
+      response.end(
+        JSON.stringify({
+          error: { code: 'provider_quota_exhausted', reason: 'exhausted', resetAt },
+        }),
+      )
       return
     }
-    response.end(JSON.stringify({
-      seatId: 'seat-a', credentials: { apiKeyEnv: 'FIXTURE_MODEL_KEY', baseUrl: 'https://fixture.invalid' },
-    }))
+    response.end(
+      JSON.stringify({
+        seatId: 'seat-a',
+        credentials: { apiKeyEnv: 'FIXTURE_MODEL_KEY', baseUrl: 'https://fixture.invalid' },
+      }),
+    )
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   onTestFinished(() => new Promise<void>((resolve) => server.close(() => resolve())))
@@ -286,17 +303,31 @@ it('honors the account reset without requesting native continuation for OpenCode
   if (!address || typeof address === 'string') throw new Error('missing account HTTP address')
   const url = `http://127.0.0.1:${address.port}`
   const selectSeat = createSelectSeat({
-    client: new Sandbox({ apiKey: 'offline-not-a-secret', baseUrl: url, platformUrl: url, trustLocalCliAuth: false, directExec: false }),
+    client: new Sandbox({
+      apiKey: 'offline-not-a-secret',
+      baseUrl: url,
+      platformUrl: url,
+      trustLocalCliAuth: false,
+      directExec: false,
+    }),
     runId,
     minimumValidUntil: new Date(Date.now() + 600_000).toISOString(),
     createBackend: () => backend,
   })
   await supervisePursuit(seatProfile, 'Produce one checked native result.', {
-    pursuitId: runId, runId, runDir, backend, driverBackend: backend,
+    pursuitId: runId,
+    runId,
+    runDir,
+    backend,
+    driverBackend: backend,
     budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 15_000 },
     driverRetry: { initialBackoffMs: 10, maxBackoffMs: 20 },
-    continuation: testContinuation(), maxDepth: 0, coordination,
-    finalizer: () => 'done', deliverable: { check: async () => false }, selectSeat,
+    continuation: testContinuation(),
+    maxDepth: 0,
+    coordination,
+    finalizer: () => 'done',
+    deliverable: { check: async () => false },
+    selectSeat,
   })
   expect(paths).toEqual(['/v1/model-credentials/resolve', '/v1/model-credentials/resolve'])
   expect(selections.map((s) => s.excludedSeatIds)).toEqual([[], ['seat-a']])

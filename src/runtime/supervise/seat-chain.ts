@@ -240,7 +240,9 @@ export class SeatChain {
           segmentIndex,
           excludedSeatIds,
           requiresNativeTurnGrant,
-          ...(selectionEnvironment === undefined ? {} : { retainedEnvironmentId: selectionEnvironment }),
+          ...(selectionEnvironment === undefined
+            ? {}
+            : { retainedEnvironmentId: selectionEnvironment }),
           ...(prior === undefined ? {} : { previous: prior }),
           ...(rebind ? { resumeSeatId: last.seat } : {}),
         }),
@@ -273,7 +275,9 @@ export class SeatChain {
         segmentIndex,
         stage,
         backend: selection.backend,
-        ...(requiresNativeTurnGrant && selection.nativeTurnGrant === true ? { nativeTurnGrant: true } : {}),
+        ...(requiresNativeTurnGrant && selection.nativeTurnGrant === true
+          ? { nativeTurnGrant: true }
+          : {}),
         ...(preceding === undefined
           ? {}
           : {
