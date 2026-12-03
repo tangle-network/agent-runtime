@@ -79,6 +79,10 @@ const sessions = new Map<
   string,
   { backend: Record<string, unknown>; receipt?: string; publicDigest?: unknown }
 >()
+let signalChildObservation!: () => void
+const childObservation = new Promise<void>((resolve) => {
+  signalChildObservation = resolve
+})
 const acceptedSubscribers = new Map<string, Set<ServerResponse>>()
 const exactSubscribers = new WeakSet<ServerResponse>()
 const observedResults = new Map<string, { received: Promise<void>; observed: () => void }>()
@@ -166,6 +170,8 @@ function subscribeAccepted(run: NativeRun, response: ServerResponse, exactResult
   response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
   writeFrames(response, terminal(run, scenario).slice(0, 1))
   note('healthy-stream-open', { executionId: run.executionId, environmentId: run.environmentId })
+  if (scenario === 'accepted' && !exactResult && runProfile(run).name === 'delivered-leaf')
+    signalChildObservation()
 }
 function flushAccepted(run: NativeRun): void {
   if (scenario !== 'accepted' || run.status !== 'completed') return
@@ -383,11 +389,17 @@ async function act(run: NativeRun): Promise<void> {
         },
       }),
     )
-    note('spawned-by-service', {
-      owner: name,
-      childName,
-      workerId: object(spawned.structuredContent).workerId,
-    })
+    const workerId = object(spawned.structuredContent).workerId
+    note('spawned-by-service', { owner: name, childName, workerId })
+    if (scenario === 'accepted') {
+      await childObservation
+      await tool(run, 'steer_agent', {
+        workerId,
+        instruction: 'Record the second measurement before finishing.',
+        interrupt: true,
+      })
+      await steeredRunCanSubmit
+    }
   }
   // No model runs here. This process implements the external service's deterministic native turn.
   run.status = 'completed'
@@ -914,7 +926,11 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       })
     }
     if (typeof control.finish === 'boolean') state.finish = control.finish
-    if (control.finish === true && scenario === 'trace-owner') releaseSteeredRun()
+    if (
+      (control.finish === true && scenario === 'trace-owner') ||
+      (control.childSteerObserved === true && scenario === 'accepted')
+    )
+      releaseSteeredRun()
     if (control.capacityOutage !== undefined) {
       const { ms, retryAfterSeconds, phases, refusal = 'capacity' } = object(control.capacityOutage)
       if (
