@@ -154,6 +154,10 @@ describe('accepted-result-silence-seconds at the root', () => {
     const drive: DriveHarness = async ({ scope, coordinationMcpUrl, coordinationMcpHeaders }) => {
       if (finishedWork || abortedAfterMs !== undefined) return
       const startedAt = Date.now()
+      // Read the abort when it lands: the run can settle before this loop's next tick.
+      scope.signal.addEventListener('abort', () => {
+        abortedAfterMs ??= Date.now() - startedAt
+      })
       await callTool(coordinationMcpUrl, coordinationMcpHeaders, 'submit_result', {
         result: { done: true },
       })
@@ -162,8 +166,7 @@ describe('accepted-result-silence-seconds at the root', () => {
         if (active) lastActivityAt = Date.now()
         await new Promise((resolve) => setTimeout(resolve, 100))
       }
-      if (scope.signal.aborted) abortedAfterMs = Date.now() - startedAt
-      else finishedWork = true
+      if (!scope.signal.aborted) finishedWork = true
     }
     const resolveDriveHarness = (): DriveHarness => {
       const harness: DriveHarness = (input) => drive(input)
