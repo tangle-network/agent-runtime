@@ -313,7 +313,7 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
     },
     observe(event, agentRunName) {
       try {
-        event = sandboxRequestUsage(event, harness) ?? event
+        event = sandboxRequestUsage(event, harness, credited) ?? event
       } catch (error) {
         turnUsageUnknown = true
         turnTokens.tokensKnown = false
@@ -406,9 +406,10 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
 }
 
 /** Project the harness's own request updates onto the same ledger as terminal totals. */
-export function sandboxRequestUsage(
+function sandboxRequestUsage(
   event: SandboxEvent,
-  harness?: HarnessType,
+  harness: HarnessType | undefined,
+  credited: Readonly<Record<string, number>>,
 ): SandboxEvent | undefined {
   if (event.type !== 'raw') return undefined
   const envelope = plainRecord(event.data)
@@ -416,8 +417,39 @@ export function sandboxRequestUsage(
   if (!raw) return undefined
   if (raw.type === 'thread/tokenUsage/updated' && (!harness || harness === 'codex')) {
     const usage = plainRecord(raw.usage)
-    if (!usage) return undefined
-    return { ...event, type: 'usage', data: { usageMode: 'cumulative', usage } }
+    const last = plainRecord(raw.last)
+    if (!usage || !last) throw new Error('Codex usage has no verified request boundary')
+    // On a resumed thread, accepting its lifetime total as a single request can stop the
+    // wrong turn. The adapter's turn subtotal must advance by exactly its native last row.
+    let replay = true
+    let matchesLast = true
+    const counters: Record<string, number> = {}
+    for (const [field, ledgerKey] of [
+      ['inputTokens', 'tokensIn'],
+      ['outputTokens', 'tokensOut'],
+      ['cacheReadInputTokens', 'promptCache.readTokens'],
+      ['cacheCreationInputTokens', 'promptCache.writeTokens'],
+      ['reasoningTokens', 'reasoningTokens'],
+    ] as const) {
+      const value = usage[field]
+      const increment = last[field]
+      if (field === 'reasoningTokens' && (value === undefined || increment === undefined)) continue
+      if (
+        value === undefined &&
+        increment === undefined &&
+        field !== 'inputTokens' &&
+        field !== 'outputTokens'
+      ) continue
+      if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 ||
+          typeof increment !== 'number' || !Number.isSafeInteger(increment) || increment < 0)
+        throw new Error(`Codex usage has an invalid ${field}`)
+      counters[field] = value
+      const delta = value - (credited[ledgerKey] ?? 0)
+      replay &&= delta === 0
+      matchesLast &&= delta === increment
+    }
+    if (!replay && !matchesLast) throw new Error('Codex turn usage disagrees with its last request')
+    return { ...event, type: 'usage', data: { usageMode: 'cumulative', usage: counters } }
   }
   if (raw.type === 'assistant.usage' && (!harness || harness === 'claude-code')) {
     const decoded = decodeHarnessUsage(event, 'claude-code')
