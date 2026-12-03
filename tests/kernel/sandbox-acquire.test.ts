@@ -1,6 +1,6 @@
 import type { CreateSandboxOptions, SandboxInstance } from '@tangle-network/sandbox'
 import { describe, expect, it } from 'vitest'
-import { acquireSandbox } from '../../src/runtime'
+import { acquireSandbox, withRuntimeLimits } from '../../src/runtime'
 
 // Deterministic clock: time only advances when the code sleeps.
 function clock() {
@@ -318,5 +318,90 @@ describe('acquireSandbox — cold-start resilience', () => {
       }),
     ).rejects.toThrow(/aborted/)
     expect(deleted).toBe(true)
+  })
+
+  describe('payer debt (HTTP 402 with retryAfterSeconds)', () => {
+    const debt = (retryAfterSeconds?: number) =>
+      Object.assign(new Error('Compute already used on this account could not be charged'), {
+        name: 'QuotaError',
+        status: 402,
+        code: 'INSUFFICIENT_BALANCE',
+        retryable: false,
+        ...(retryAfterSeconds === undefined ? {} : { debtUsd: 4.2, retryAfterSeconds }),
+      })
+
+    it('waits the named retry time and creates again, past the ready silence bound', async () => {
+      const ready = box({ name: 'sbx-1', status: 'running' })
+      let creates = 0
+      const waits: number[] = []
+      const t = clock()
+      const got = await acquireSandbox(
+        {
+          create: async () => {
+            creates += 1
+            if (creates <= 3) throw debt(900)
+            return ready
+          },
+        },
+        OPTS,
+        { ...t, readyTimeoutMs: 60_000, onFundsHold: ({ waitMs }) => waits.push(waitMs) },
+      )
+      expect(got).toBe(ready)
+      expect(creates).toBe(4)
+      // Three 15-minute waits: 45 minutes held, far past the 60 s ready bound, with no failure.
+      expect(waits).toEqual([900_000, 900_000, 900_000])
+      expect(t.now()).toBe(2_700_000)
+    })
+
+    it('fails with the 402 once funds-hold-seconds is spent', async () => {
+      let creates = 0
+      const t = clock()
+      const run = withRuntimeLimits({ 'funds-hold-seconds': 1_800 }, () =>
+        acquireSandbox(
+          {
+            create: async () => {
+              creates += 1
+              throw debt(1_200)
+            },
+          },
+          OPTS,
+          t,
+        ),
+      )
+      const warnings: string[] = []
+      const listen = (warning: Error & { code?: string }) => {
+        if (warning.code === 'AGENT_RUNTIME_FUNDS_HOLD') warnings.push(warning.message)
+      }
+      process.on('warning', listen)
+      try {
+        await expect(run).rejects.toMatchObject({ status: 402, retryAfterSeconds: 1_200 })
+        await new Promise((resolve) => setImmediate(resolve))
+      } finally {
+        process.off('warning', listen)
+      }
+      expect(warnings).toHaveLength(2)
+      // 20 min, then the 10 min left of the 30 min hold, then the refusal.
+      expect(creates).toBe(3)
+      expect(t.now()).toBe(1_800_000)
+    })
+
+    it('fails at once on a 402 that names no retry time', async () => {
+      let creates = 0
+      const t = clock()
+      await expect(
+        acquireSandbox(
+          {
+            create: async () => {
+              creates += 1
+              throw debt()
+            },
+          },
+          OPTS,
+          t,
+        ),
+      ).rejects.toMatchObject({ status: 402 })
+      expect(creates).toBe(1)
+      expect(t.now()).toBe(0)
+    })
   })
 })
