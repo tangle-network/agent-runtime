@@ -1,0 +1,80 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.claude/hooks/process_guard.py"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.claude/hooks/rtk-rewrite.sh"
+          }
+        ]
+      },
+      {
+        "matcher": "Agent|Workflow|SendMessage",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.claude/hooks/agent-cap-guard.py"
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|MultiEdit|Monitor",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.claude/hooks/process_guard.py"
+          }
+        ]
+      },
+      {
+        "matcher": "Artifact|mcp__claude-artifacts__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.claude/hooks/artifact-guard.py"
+          }
+        ]
+      },
+      {
+        "matcher": "^mcp__(claude-in-chrome|Claude_Browser|remote-devices|computer-use)__",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.claude/hooks/process_guard.py"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.claude/hooks/change-ledger.sh"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|Read|Grep|mcp__fff__grep|mcp__fff__multi_grep|BashOutput|TaskOutput|Monitor",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.claude/hooks/secret_scan.py"
+          }
+        ]
+      }
+    ]
+  }
+}
