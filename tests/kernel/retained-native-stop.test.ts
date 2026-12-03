@@ -293,63 +293,103 @@ async function nativeSetupMs(): Promise<number> {
 }
 
 describe('native custody when a retained run is cancelled', () => {
-  it('stops the root harness process before it settles and records its usage as unknown', async () => {
-    const directory = await scratch('native-stop-owner-')
-    const proxy = await coordinationProxy()
-    proxies.push(proxy)
-    const runDir = join(directory, 'run')
-    const runId = 'native-stop-owner'
-    const context = createFileRunContext(runDir)
-    const live = liveProcessProvider(join(directory, 'provider.json'))
-    const backend = { backend: 'provider' as const, provider: live.provider }
+  it.each(['available', 'restarting'] as const)(
+    'releases the root source with stop transport %s',
+    async (transport) => {
+      const directory = await scratch('native-stop-owner-')
+      const proxy = await coordinationProxy()
+      proxies.push(proxy)
+      const runDir = join(directory, 'run')
+      const runId = 'native-stop-owner'
+      const context = createFileRunContext(runDir)
+      const restarting = transport === 'restarting'
+      const live = liveProcessProvider(join(directory, 'provider.json'), {
+        stopUnavailable: restarting,
+        unavailableDuringRestart: restarting,
+      })
+      const backend = { backend: 'provider' as const, provider: live.provider }
 
-    const settling = supervise(
-      testAgentProfile('root', { tools: runtimeToolDeclarations('submit_result') }),
-      'Produce the answer.',
-      {
-        runDir,
-        runId,
-        journal: context.journal,
-        blobs: context.blobs,
-        backend,
-        driverBackend: backend,
-        budget: { maxIterations: 20, maxTokens: 1_000, deadlineMs: 60_000 },
-        driverRetry: { enabled: false },
-        retainedAtSettlement: 'release',
-        deliverable: { describe: 'never submitted', check: () => false },
-        continuation: testContinuation(),
-        coordination: {
-          authentication: {
-            signingKeys: { activeKeyId: 'test', keys: { test: 'test-secret-'.repeat(4) } },
-          },
-          publicUrl: (address) => {
-            proxy.forwardTo(address.port)
-            return `${proxy.url}/manager`
+      const settling = supervise(
+        testAgentProfile('root', { tools: runtimeToolDeclarations('submit_result') }),
+        'Produce the answer.',
+        {
+          runDir,
+          runId,
+          journal: context.journal,
+          blobs: context.blobs,
+          backend,
+          driverBackend: backend,
+          budget: { maxIterations: 20, maxTokens: 1_000, deadlineMs: 60_000 },
+          driverRetry: { enabled: false },
+          retainedAtSettlement: 'release',
+          deliverable: { describe: 'never submitted', check: () => false },
+          continuation: testContinuation(),
+          coordination: {
+            authentication: {
+              signingKeys: { activeKeyId: 'test', keys: { test: 'test-secret-'.repeat(4) } },
+            },
+            publicUrl: (address) => {
+              proxy.forwardTo(address.port)
+              return `${proxy.url}/manager`
+            },
           },
         },
-      },
-    )
-    await live.observed()
-    const [harness] = [...live.processes.values()]
-    expect(running(harness!)).toBe(true)
+      )
+      await live.observed()
+      const [harness] = [...live.processes.values()]
+      expect(running(harness!)).toBe(true)
 
-    cancelRun(runDir, 'operator-cancel', {
-      operator: 'test-operator',
-      source: 'operator',
-      reason: 'no subscription spend',
-    })
-    const result = await settling
+      cancelRun(runDir, 'operator-cancel', {
+        operator: 'test-operator',
+        source: 'operator',
+        reason: 'no subscription spend',
+      })
+      const result = await settling
 
-    expect(result).toMatchObject({ kind: 'no-winner', reason: 'cancelled' })
-    expect(live.destroys()).toBe(1)
-    expect(result.teardownUnconfirmed).toBeUndefined()
-    expect(running(harness!)).toBe(false)
-    const events = (await context.journal.loadTree(runId)) ?? []
-    const teardown = ofKind(events, 'environment-teardown').filter((event) => event.id === runId)
-    expect(teardown.at(-1)).toMatchObject({
-      destroyed: true,
-    })
-  })
+      expect(result).toMatchObject({ kind: 'no-winner', reason: 'cancelled' })
+      const events = (await context.journal.loadTree(runId)) ?? []
+      const admission = ofKind(events, 'execution-admitted').find(
+        (event) => event.id === runId && event.admission.phase === 'dispatched',
+      )?.admission
+      if (admission?.phase !== 'dispatched') throw new Error('missing exact root dispatch')
+      const { controlRef } = admission
+      const teardown = ofKind(events, 'environment-teardown').filter((event) => event.id === runId)
+      expect(teardown.at(-1)).toMatchObject({
+        environmentId: controlRef.environmentId,
+        destroyed: !restarting,
+      })
+      expect(live.destroyedWhileRunning).toEqual([])
+      expect(live.destroys()).toBe(restarting ? 0 : 1)
+      expect(running(harness!)).toBe(restarting)
+      if (restarting) {
+        expect(
+          live.cancelRequests.some(
+            (request) =>
+              request.run.executionId === controlRef.executionId &&
+              request.run.environmentId === controlRef.environmentId,
+          ),
+        ).toBe(true)
+        expect(await live.provider.get!(controlRef.environmentId)).toBeTruthy()
+        expect(teardown.at(-1)?.detail).toContain(controlRef.executionId)
+        expect(result.teardownUnconfirmed).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              id: runId,
+              kept: expect.arrayContaining([
+                {
+                  provider: live.provider.name,
+                  environmentId: controlRef.environmentId,
+                  keptFor: 'evidence',
+                },
+              ]),
+            }),
+          ]),
+        )
+      } else {
+        expect(result.teardownUnconfirmed).toBeUndefined()
+      }
+    },
+  )
 
   it.each([undefined, 1_500])(
     'stops each child before settlement (async stop: %s)',
