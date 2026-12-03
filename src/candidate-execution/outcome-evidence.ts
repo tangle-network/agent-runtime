@@ -23,6 +23,7 @@ import {
   type Sha256Digest,
 } from '@tangle-network/agent-interface'
 
+import { assertGraphRunRecord, type GraphRunRecord } from '../runtime/supervise/graph-registry'
 import { readMaterializedWorkspaceFiles } from './artifacts'
 import { runBoundCandidateBenchmarkGrader } from './benchmark-grader'
 import type { AgentCandidateExecutionFailureClass } from './claim'
@@ -161,6 +162,18 @@ export async function persistVerifiedAgentCandidateExecutorCapture(
       throw new Error('candidate graph execution does not bind the captured task artifact')
     }
     assertNoProtectedBytes(graph.record, protectedValues)
+    const record: GraphRunRecord = JSON.parse(
+      new TextDecoder('utf-8', { fatal: true }).decode(graph.record),
+    )
+    assertGraphRunRecord(record)
+    if (
+      `sha256:${record.graphDigest}` !== dispatch.graphDigest ||
+      (record.traceRunId ?? record.source?.id) !== graph.runId ||
+      !record.finishedAt ||
+      (record.outcome.kind !== 'delivered' && record.outcome.kind !== 'no-winner')
+    ) {
+      throw new Error('candidate graph record is not the terminal record of the admitted invocation')
+    }
   } else if (graph) {
     throw new Error('candidate process execution reported unplanned graph evidence')
   }

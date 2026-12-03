@@ -441,6 +441,7 @@ export interface AgentCandidateExecutorFinalCapture {
     readonly invocationDigest: Sha256Digest
     /** Exact binary patch or output captured after graph and child processes stopped. */
     readonly taskArtifactDigest: Sha256Digest
+    /** Exact UTF-8 graph registry run record from the evaluator's protected run directory. */
     readonly record: Uint8Array
   }
   /** Required only when the prepared candidate uses isolated task memory. */
