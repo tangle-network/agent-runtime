@@ -142,10 +142,6 @@ async def run_graph_in_pier(
                 process.stdin.write((json.dumps(value) + "\n").encode())
                 await process.stdin.drain()
 
-            async def execute(request: dict[str, Any]) -> None:
-                result = await _run_check(agent, environment, request, run_dir, public_env)
-                await send(result)
-
             try:
                 await send({
                     "plan": contract.plan,
@@ -157,16 +153,17 @@ async def run_graph_in_pier(
                     "publicEnv": public_env,
                 })
                 record = None
-                async with asyncio.TaskGroup() as actions:
-                    while line := await process.stdout.readline():
-                        message = json.loads(line)
-                        if message.get("kind") == "check":
-                            actions.create_task(execute(message))
-                        elif message.get("kind") == "complete" and record is None:
-                            record = message["graphExecution"]
-                            break
-                        else:
-                            raise CandidateContractError("invalid graph coordinator response")
+                while line := await process.stdout.readline():
+                    message = json.loads(line)
+                    if message.get("kind") == "check":
+                        # The process wrapper stops every process of this trial's candidate UID.
+                        result = await _run_check(agent, environment, message, run_dir, public_env)
+                        await send(result)
+                    elif message.get("kind") == "complete":
+                        record = message["graphExecution"]
+                        break
+                    else:
+                        raise CandidateContractError("invalid graph coordinator response")
                 process.stdin.close()
                 if await process.wait() != 0 or record is None:
                     raise CandidateContractError("graph coordinator produced no terminal record")
