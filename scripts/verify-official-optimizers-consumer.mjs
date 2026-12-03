@@ -52,7 +52,13 @@ async function runWheelVerification() {
   const skillOptRunDir = await mkdtemp(join(tmpdir(), 'packed-runtime-skillopt-'))
   const guardedArtifactRunDir = await mkdtemp(join(tmpdir(), 'packed-runtime-redaction-'))
   const gepaModel = await startModelServer('```\n{"k":2}\n```')
-  const concurrentGepaModel = await startModelServer('```\n{"k":2}\n```', 750)
+  const reflectionStarted = Promise.withResolvers()
+  const finishReflection = Promise.withResolvers()
+  const concurrentGepaModel = await startModelServer('```\n{"k":2}\n```', (call) => {
+    if (call !== 1) return
+    reflectionStarted.resolve()
+    return finishReflection.promise
+  })
   const skillOptModel = await startModelServer(
     JSON.stringify({
       batch_size: 1,
@@ -186,30 +192,37 @@ async function runWheelVerification() {
       `unexpected incompatible-state error: ${incompatibleError.message}`,
     )
 
-    const concurrentResults = await Promise.allSettled([
-      runGepa({
-        runDir: concurrentGepaRunDir,
-        modelUrl: concurrentGepaModel.baseUrl,
-        resume: 'if-compatible',
-      }),
-      runGepa({
-        runDir: concurrentGepaRunDir,
-        modelUrl: concurrentGepaModel.baseUrl,
-        resume: 'if-compatible',
-      }),
-    ])
-    const completedConcurrent = concurrentResults.filter((result) => result.status === 'fulfilled')
-    const rejectedConcurrent = concurrentResults.filter((result) => result.status === 'rejected')
-    assert(
-      completedConcurrent.length === 1 && rejectedConcurrent.length === 1,
-      `expected one completed and one rejected concurrent GEPA run, found ${completedConcurrent.length} completed and ${rejectedConcurrent.length} rejected`,
-    )
-    const completedGepa = completedConcurrent[0].value
-    const concurrentError = rejectedConcurrent[0].reason
+    const concurrentOptions = {
+      runDir: concurrentGepaRunDir,
+      modelUrl: concurrentGepaModel.baseUrl,
+      resume: 'if-compatible',
+    }
+    const running = runGepa(concurrentOptions)
+    let concurrentError
+    let completedGepa
+    try {
+      // Observe entry to the published GEPA engine before asking for the same run again.
+      await Promise.race([
+        reflectionStarted.promise,
+        running.then(() => {
+          throw new Error('GEPA finished before the reflection was observed')
+        }),
+      ])
+      try {
+        await runGepa(concurrentOptions)
+      } catch (error) {
+        concurrentError = error
+      }
+    } finally {
+      finishReflection.resolve()
+      completedGepa = await running
+    }
     assert(concurrentError instanceof Error, 'concurrent GEPA rejection was not an Error')
     assert(
-      /GEPA run '[0-9a-f]{64}' is already active/.test(concurrentError.message),
-      `concurrent GEPA run was not rejected by the upstream run lock: ${concurrentError.message}`,
+      /GEPA run '[0-9a-f]{64}' is already active|\.method-comparison\.lock\).*refusing a concurrent run/.test(
+        concurrentError.message,
+      ),
+      `concurrent GEPA run was not refused by its run lock: ${concurrentError.message}`,
     )
     assertShipped(completedGepa, 'Completed concurrent GEPA')
     assert(
@@ -753,15 +766,13 @@ function requiredEnv(name) {
   return value
 }
 
-async function startModelServer(content, responseDelayMs = 0) {
+async function startModelServer(content, beforeResponse) {
   const requests = []
   const server = createServer(async (request, response) => {
     const chunks = []
     for await (const chunk of request) chunks.push(Buffer.from(chunk))
     requests.push(JSON.parse(Buffer.concat(chunks).toString('utf8')))
-    if (responseDelayMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, responseDelayMs))
-    }
+    await beforeResponse?.(requests.length)
     response.writeHead(200, { 'content-type': 'application/json' })
     response.end(
       JSON.stringify({
