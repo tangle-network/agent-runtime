@@ -914,7 +914,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1107 exports.
 | `EvolutionStrategy` | interface | One strategy the search registered, as the ledger records it. |
 | `ExecCtx` | interface | Execution context for `runAgentRounds`: the sandbox client the kernel creates boxes through, plus optional runtime hooks. |
 | `Executor` | interface | The leaf runtime — ONE open interface, not a closed union. `execute` returns a |
-| `ExecutorAccounting` | interface | Split used by a recursive executor when journaled child work differs from the full amount |
+| `ExecutorAccounting` | interface | Execution spend to journal and reconcile against the parent reservation. |
 | `ExecutorCancellation` | interface | What a backend acknowledged about one cancellation ask. |
 | `ExecutorCancellationRequest` | interface | One cancellation ask. `operationId` makes the request idempotent per attempt, exactly as the |
 | `ExecutorContext` | interface | Construction context handed to a `ExecutorFactory` — the seams a built-in needs |

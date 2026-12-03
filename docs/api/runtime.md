@@ -13057,10 +13057,10 @@ The pointer's bytes, or undefined when none was written.
 
 **`Experimental`**
 
-Total budget for the sandbox to reach `running`, covering on-demand node
-cold-start. Default: the run's `sandbox-ready-seconds` limit, 600_000ms — matches the
-orchestrator's pending-host registration window so we never give up before the platform
-itself would.
+How long acquiring may go without progress toward `running` (a create answered, the named
+box found, a status change), covering on-demand node cold-start. Default: the run's
+`sandbox-ready-silence-seconds` limit, 600_000ms — matches the orchestrator's pending-host
+registration window so we never give up before the platform itself would.
 
 ##### pollIntervalMs?
 
@@ -19194,12 +19194,12 @@ driver branched on, its verdict, and the conserved spend. Read once, after settl
 
 > `optional` **accounting**(): [`ExecutorAccounting`](#executoraccounting) \| `undefined`
 
-Optional accounting split for recursive executors.
+Optional settlement accounting for recursive executors or partially observed leaf work.
 `reported` is the child-work spend written on this node's settlement; `reservation` is the
 whole amount reconciled against this node's parent reservation.
 They differ when a driver owns a nested allocation: its child work and own inference consume
 that allocation together, while the journal keeps those two categories separate.
-Valid after `execute` resolves or throws; ordinary leaf executors omit it.
+A leaf with partial receipts uses the same spend for both. Valid after `execute` resolves or throws.
 
 ###### Returns
 
@@ -19327,10 +19327,15 @@ Backend-native proof, persisted by digest only.
 
 ### ExecutorAccounting
 
-Split used by a recursive executor when journaled child work differs from the full amount
-reconciled against its parent reservation.
+Execution spend to journal and reconcile against the parent reservation.
 
 #### Properties
+
+##### kind?
+
+> `readonly` `optional` **kind?**: `"leaf"` \| `"recursive"`
+
+A partial leaf receipt leaves unreported resources unknown. Defaults to recursive child-work accounting.
 
 ##### reported
 
@@ -41010,7 +41015,7 @@ One native capture/read bound per child; replay resolves references rather than 
 
 ### RUNTIME\_LIMITS
 
-> `const` **RUNTIME\_LIMITS**: readonly \[`Readonly`\<\{ `name`: `"durable-writer-silence-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `number`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"successful-shutdown-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `number`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"accepted-result-grace-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `number`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"retained-status-read-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `number`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"native-stop-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `number`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"harness-transcript-settle-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `number`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"environment-lookup-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `number`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"release-checkpoint-cleanup-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `number`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"release-destroy-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `number`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"workspace-checkpoint-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `number`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"bridge-route-probe-silence-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `number`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"sandbox-transient-attempts"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `number`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"sandbox-ready-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `number`; `description`: `string`; \}\>\]
+> `const` **RUNTIME\_LIMITS**: readonly \[`Readonly`\<\{ `name`: `"durable-writer-silence-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `number`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"successful-shutdown-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `number`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"accepted-result-silence-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `number`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"retained-status-read-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `number`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"retained-tail-replay-silence-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `number`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"native-stop-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `number`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"harness-transcript-settle-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `number`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"environment-lookup-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `number`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"release-checkpoint-cleanup-silence-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `number`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"release-destroy-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `number`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"workspace-checkpoint-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `number`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"bridge-route-probe-silence-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `number`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"sandbox-transient-attempts"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `number`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"sandbox-ready-silence-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `number`; `description`: `string`; \}\>\]
 
 Every runtime limit, in the order a caller would print them.
 
@@ -41040,13 +41045,17 @@ Each limit's default, in its unit, by name.
 
 > **successful-shutdown-seconds**: `number`
 
-##### accepted-result-grace-seconds
+##### accepted-result-silence-seconds
 
-> **accepted-result-grace-seconds**: `number`
+> **accepted-result-silence-seconds**: `number`
 
 ##### retained-status-read-seconds
 
 > **retained-status-read-seconds**: `number`
+
+##### retained-tail-replay-silence-seconds
+
+> **retained-tail-replay-silence-seconds**: `number`
 
 ##### native-stop-seconds
 
@@ -41060,9 +41069,9 @@ Each limit's default, in its unit, by name.
 
 > **environment-lookup-seconds**: `number`
 
-##### release-checkpoint-cleanup-seconds
+##### release-checkpoint-cleanup-silence-seconds
 
-> **release-checkpoint-cleanup-seconds**: `number`
+> **release-checkpoint-cleanup-silence-seconds**: `number`
 
 ##### release-destroy-seconds
 
@@ -41080,9 +41089,9 @@ Each limit's default, in its unit, by name.
 
 > **sandbox-transient-attempts**: `number`
 
-##### sandbox-ready-seconds
+##### sandbox-ready-silence-seconds
 
-> **sandbox-ready-seconds**: `number`
+> **sandbox-ready-silence-seconds**: `number`
 
 ***
 
@@ -44342,13 +44351,17 @@ Every limit in effect here, in its unit; `'unlimited'` where unbounded.
 
 > **successful-shutdown-seconds**: `number` \| `"unlimited"`
 
-##### accepted-result-grace-seconds
+##### accepted-result-silence-seconds
 
-> **accepted-result-grace-seconds**: `number` \| `"unlimited"`
+> **accepted-result-silence-seconds**: `number` \| `"unlimited"`
 
 ##### retained-status-read-seconds
 
 > **retained-status-read-seconds**: `number` \| `"unlimited"`
+
+##### retained-tail-replay-silence-seconds
+
+> **retained-tail-replay-silence-seconds**: `number` \| `"unlimited"`
 
 ##### native-stop-seconds
 
@@ -44362,9 +44375,9 @@ Every limit in effect here, in its unit; `'unlimited'` where unbounded.
 
 > **environment-lookup-seconds**: `number` \| `"unlimited"`
 
-##### release-checkpoint-cleanup-seconds
+##### release-checkpoint-cleanup-silence-seconds
 
-> **release-checkpoint-cleanup-seconds**: `number` \| `"unlimited"`
+> **release-checkpoint-cleanup-silence-seconds**: `number` \| `"unlimited"`
 
 ##### release-destroy-seconds
 
@@ -44382,9 +44395,9 @@ Every limit in effect here, in its unit; `'unlimited'` where unbounded.
 
 > **sandbox-transient-attempts**: `number` \| `"unlimited"`
 
-##### sandbox-ready-seconds
+##### sandbox-ready-silence-seconds
 
-> **sandbox-ready-seconds**: `number` \| `"unlimited"`
+> **sandbox-ready-silence-seconds**: `number` \| `"unlimited"`
 
 ***
 
