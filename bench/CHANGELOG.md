@@ -1,5 +1,13 @@
 # Changelog
 
+## 7.0.0
+
+Bench uses Runtime 15's protected candidate-execution types. Install Runtime
+15 when using both packages in the same evaluator.
+
+Stock Pier binds each captured graph leaf to the Runtime assignment and graph
+route that actually executed it.
+
 ## 6.0.0
 
 Bench uses Runtime 14's protected candidate-execution types. Consumers that
