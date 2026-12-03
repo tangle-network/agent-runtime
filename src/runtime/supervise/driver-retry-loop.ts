@@ -328,10 +328,13 @@ export class DriverRetryLoop {
   async waitForPriorProviderReset(): Promise<void> {
     const { run, limits } = this
     if (run.signal.aborted) return
-    const prior = run.priorAttempts?.findLast(
-      (record) =>
-        record.error !== undefined || (record.stop !== 'aborted' && record.stop !== 'deadline'),
-    )
+    const prior = run.priorAttempts
+      ?.slice()
+      .reverse()
+      .find(
+        (record) =>
+          record.error !== undefined || (record.stop !== 'aborted' && record.stop !== 'deadline'),
+      )
     const now = limits.now()
     const reset = unavailableResumeAt(journaledProviderReset(prior), now)
     if (reset === undefined) return
