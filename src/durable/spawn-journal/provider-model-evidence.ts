@@ -310,8 +310,7 @@ function isProviderAttemptEvidence(value: unknown): value is ProviderModelAttemp
     (attempt.providerReportedModels === undefined ||
       (Array.isArray(attempt.providerReportedModels) &&
         attempt.providerReportedModels.every(
-          (model) =>
-            typeof model === 'string' && model.length > 0 && observations.includes(model),
+          (model) => typeof model === 'string' && model.length > 0 && observations.includes(model),
         )))
   )
 }

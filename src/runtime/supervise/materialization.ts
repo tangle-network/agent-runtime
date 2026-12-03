@@ -310,7 +310,8 @@ export function recordRuntimeOwnedProviderModel<Out>(
     throw new ValidationError('provider model observation arrived before an attempt started')
   }
   if (options?.reportedByProvider) {
-    const reported = (attempt.providerReportedModels ??= [])
+    attempt.providerReportedModels ??= []
+    const reported = attempt.providerReportedModels
     if (reported.at(-1) !== model) reported.push(model)
   } else attempt.authoritativeModel = true
   if (attempt.observations.at(-1) !== model) attempt.observations.push(model)
