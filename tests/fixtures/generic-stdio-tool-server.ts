@@ -1,9 +1,20 @@
+import { Sandbox } from '@tangle-network/sandbox'
 import { createStdioToolServer } from '../../src/mcp/tool-server'
 
 const server = createStdioToolServer({
   serverName: 'generic-tool-server-test',
   serverVersion: '0',
   tools: [
+    {
+      name: 'read_sandbox',
+      description: 'Read an exact sandbox from the test HTTP service',
+      inputSchema: { type: 'object' },
+      handler: async () => {
+        const baseUrl = process.env.SANDBOX_REFUSAL_TEST_URL
+        if (!baseUrl) throw new Error('Sandbox refusal service is required')
+        return new Sandbox({ baseUrl, apiKey: 'local-test' }).get('staged-file')
+      },
+    },
     {
       name: 'json_result',
       description: 'Exercise JSON serialization over stdio',
