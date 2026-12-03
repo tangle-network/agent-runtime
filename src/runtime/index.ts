@@ -267,6 +267,7 @@ export { defaultSelectWinner, TERMINAL_DECISIONS, type TerminalDecision } from '
 export * from './key-provider'
 export type { LocalSandboxClientOptions } from './local-sandbox-client'
 export {
+  costReceiptFromUsage,
   type LoopCampaignDispatchOptions,
   type LoopDispatchOptions,
   type LoopOptionsForDispatch,

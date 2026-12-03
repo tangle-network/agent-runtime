@@ -193,7 +193,7 @@ function loopCostReceipt<Task, Output, Decision>(
 }
 
 /** Map Runtime usage into Eval's canonical paid-call receipt without inventing cache classes. */
-function costReceiptFromUsage(
+export function costReceiptFromUsage(
   usage: LoopTokenUsage,
   model: string,
   cost: {
