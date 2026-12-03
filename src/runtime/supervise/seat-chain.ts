@@ -150,7 +150,7 @@ export class SeatChain {
       selection: ActiveSeat,
       previous: Pick<SeatSegment, 'seat' | 'harness' | 'provider' | 'model'> | undefined,
       resumedFromQuota: boolean,
-    ) => Promise<Extract<SpawnEvent, { kind: 'seat-segment' }>['resumeCheckpoint'] | void>,
+    ) => Promise<Extract<SpawnEvent, { kind: 'seat-segment' }>['resumeCheckpoint']>,
   ) {}
 
   private async selectStage(input: SeatSelectionInput): Promise<SeatSelection> {

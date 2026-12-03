@@ -286,13 +286,14 @@ async function retainedExecution(
       ).observe(session)
       return { environment, events, retained: true }
     } catch (thrown) {
-      // The same execution id is resent or reattached, never a second run.
-      if ((reattach = await restart.retry(thrown))) continue
       const refused = causeChain(thrown).find((cause) => cause instanceof SeatCheckpointProofError)
       if (refused) {
         signal.throwIfAborted()
         throw refused
       }
+      // The same execution id is resent or reattached, never a second run.
+      reattach = await restart.retry(thrown)
+      if (reattach) continue
       // A wait for room that the signal cut before any environment ends on the refusal it waited
       // for, not on the abort.
       const placing = admissions.every((admission) => admission.phase === 'intent')
