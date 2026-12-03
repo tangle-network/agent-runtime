@@ -244,13 +244,14 @@ it.each([
   { label: 'recorded 501', status: 501, message: SWITCH_REFUSAL, code: undefined, expected: 'NATIVE_SEAT_GRANT_UNAVAILABLE' },
   { label: 'stable 501', status: 501, message: 'Continuation refused', code: 'NATIVE_SEAT_GRANT_UNAVAILABLE', expected: 'NATIVE_SEAT_GRANT_UNAVAILABLE' },
   { label: 'missing environment', status: 409, message: 'No environment', code: 'NATIVE_SEAT_RETAINED_ENVIRONMENT_REQUIRED', expected: 'NATIVE_SEAT_RETAINED_ENVIRONMENT_REQUIRED' },
+  { label: 'provisioning then ended environment', status: 409, message: 'Environment ended', code: 'NATIVE_SEAT_RETAINED_ENVIRONMENT_ENDED', expected: 'NATIVE_SEAT_RETAINED_ENVIRONMENT_ENDED', pending: true },
   { label: 'ended environment', status: 409, message: 'Environment ended', code: 'NATIVE_SEAT_RETAINED_ENVIRONMENT_ENDED', expected: 'NATIVE_SEAT_RETAINED_ENVIRONMENT_ENDED' },
-])('a $label selector refusal stops before dispatch and journals its repair', async ({ status, message, code, expected }) => {
+])('a $label selector refusal stops before dispatch and journals its repair', async ({ status, message, code, expected, pending }) => {
   const directory = await mkdtemp(join(tmpdir(), 'refused-seat-admission-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const runId = 'refused-seat-admission'
   const runDir = join(directory, 'run')
-  const provider = nativeSeatProvider(directory, { recordOutput: true })
+  const provider = refusingProvider(directory, () => false, quotaRefusal(undefined))
   const backend = { backend: 'provider' as const, provider }
   let selections = 0
   await supervisePursuit(seatProfile, 'Produce one checked native result.', {
@@ -268,6 +269,11 @@ it.each([
     deliverable: { check: async () => false },
     selectSeat: async () => {
       selections += 1
+      if (pending && selections === 1) {
+        throw parseErrorResponse(409, JSON.stringify({
+          status: 'error', message: 'Environment is provisioning', code: 'NATIVE_SEAT_RETAINED_ENVIRONMENT_NOT_RUNNING',
+        }), { method: 'POST', path: '/seat-selection' })
+      }
       throw parseErrorResponse(status, JSON.stringify({ status: 'error', message, code }), {
         method: 'POST', path: '/seat-selection',
       })
@@ -275,9 +281,12 @@ it.each([
   })
   const events = (await createFileRunContext(runDir).journal.loadTree(runId)) ?? []
   const failures = ofKind(events, 'driver-attempt').filter((event) => event.record.error)
-  expect(selections).toBe(1)
-  expect(failures).toHaveLength(1)
-  expect(failures[0]?.record).toMatchObject({
+  expect(selections).toBe(pending ? 2 : 1)
+  expect(failures).toHaveLength(selections)
+  if (pending) expect(failures[0]?.record).toMatchObject({
+    classification: 'transient', failure: { kind: 'infra', code: 'NATIVE_SEAT_RETAINED_ENVIRONMENT_NOT_RUNNING' },
+  })
+  expect(failures.at(-1)?.record).toMatchObject({
     classification: 'terminal', stop: 'terminal-error', failure: { kind: 'caller', code: expected },
   })
   expect(await receiptsIn(directory)).toHaveLength(0)
