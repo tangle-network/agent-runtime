@@ -55,11 +55,26 @@ export interface Configuration {
   resolver: string
   holdCreateFailure?: true
   maxDriverAttempts?: number
+  withoutRunDeadline?: true
 }
 export interface WireRecord {
   kind: string
   at: string
   [field: string]: unknown
+}
+/** Keep request timings and outcomes in failure messages without copying create bodies or transcripts. */
+export function capacityTimeline(requests: WireRecord[]) {
+  return requests
+    .filter(({ kind }) => kind.startsWith('capacity-') || kind === 'provision-admitted')
+    .map(({ at, kind, phase, status, code, elapsedMs, finished }) => ({
+      at,
+      kind,
+      phase,
+      status,
+      code,
+      elapsedMs,
+      finished,
+    }))
 }
 export interface NativeRun {
   environmentId: string

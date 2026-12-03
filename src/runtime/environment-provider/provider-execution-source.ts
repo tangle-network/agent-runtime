@@ -126,6 +126,7 @@ async function acquireRetainedHandle(
   material: RetainedMaterial,
   onAdmission: (admission: RetentionAdmission) => Promise<void>,
   turnInputs: { turn: AgentTurnInput; selectedTurn: AgentTurnInput; turnId: string },
+  restart: ReturnType<typeof hostRestartReconnect>,
 ): Promise<RetainedRunHandle> {
   const admissions = retention.admissions
   const dispatched = [...admissions].reverse().find((admission) => admission.phase === 'dispatched')
@@ -145,10 +146,12 @@ async function acquireRetainedHandle(
     )
   }
   if (args.recovering && dispatched?.phase === 'dispatched') {
-    const reconnected = await reconnectRetainedRun({
-      provider: args.provider,
-      controlRef: dispatched.controlRef,
-    })
+    const reconnected = await restart.read(
+      'reattach',
+      dispatched.controlRef.executionId,
+      retention.onEvidence,
+      () => reconnectRetainedRun({ provider: args.provider, controlRef: dispatched.controlRef }),
+    )
     if (!reconnected) throw new Error('retained provider environment is unavailable')
     return reconnected
   }
@@ -210,11 +213,17 @@ async function retainedExecution(
         material,
         onAdmission,
         { turn, selectedTurn, turnId },
+        restart,
       )
       proof.executionAdmitted = true
       args.onRetained(handle)
       args.scope.state.pending = true
-      const environment = await args.provider.get?.(handle.controlRef.environmentId)
+      const environment = await restart.read(
+        'environment-get',
+        handle.controlRef.executionId,
+        retention.onEvidence,
+        async () => args.provider.get?.(handle.controlRef.environmentId),
+      )
       if (!environment) throw new Error('retained provider environment is unavailable')
       if (restore !== undefined && !args.recovering) {
         // The provider restores a checkpoint or fails the create; the marker Runtime wrote before

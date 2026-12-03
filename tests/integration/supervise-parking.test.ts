@@ -197,18 +197,34 @@ describe('durable coordinator parking across real process exits', () => {
       deliveryStage: 'consumed',
       messageId: 'parking-steer',
     })
-    expect(outcome.steerRead.drive).toBeGreaterThan(1)
-    expect(outcome.steerRead.stopped).toBe(true)
-    expect(outcome.steerRead.page.entries).toMatchObject([
+    const drives = (await readFile(join(dir, 'drives.jsonl'), 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+    expect(drives.length).toBeGreaterThanOrEqual(2)
+    const reads = (await readFile(join(dir, 'steer-reads.jsonl'), 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+    expect(reads).toMatchObject([
       {
-        event: {
-          type: 'lead-message',
-          message: { messageId: 'parking-steer', text: 'Continue after this durable correction.' },
-        },
+        entries: [
+          {
+            event: {
+              type: 'lead-message',
+              message: {
+                messageId: 'parking-steer',
+                text: 'Continue after this durable correction.',
+              },
+            },
+          },
+        ],
       },
     ])
     const journal = await events(dir)
-    expect(journal.some((event) => event.kind === 'paused' && event.replacesStop)).toBe(true)
+    expect(journal).toContainEqual(
+      expect.objectContaining({ kind: 'paused', id: 'parking-proof', streak: 1 }),
+    )
     expect(journal.some((event) => event.kind === 'run-parked')).toBe(false)
   })
 })

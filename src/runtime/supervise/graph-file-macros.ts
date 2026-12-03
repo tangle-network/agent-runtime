@@ -83,7 +83,9 @@ function graphCatalog(named: unknown): ReadonlyMap<string, Raw> {
 /** Resolve named graphs and calls for policies checking topology before Runtime binds parameters.
  * Each replicated node has one symbolic copy, and parameter/trigger slots keep their authored
  * text. Use `loadGraphFile` to validate and compile the executable graph for a task. */
-export function projectAuthoredGraphTopology(declared: Readonly<Raw>): Readonly<Raw> {
+export function projectAuthoredGraphTopology(
+  declared: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> {
   assertJsonData(declared, 'projectAuthoredGraphTopology')
   const { graphs: named, ...root } = declared
   return expandTopology(root, {

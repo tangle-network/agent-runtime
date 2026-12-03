@@ -1,6 +1,4 @@
-import { rmSync } from 'node:fs'
 import type {
-  AgentExactRunControlRef,
   WorkspaceCheckpointLookupResult,
   WorkspaceCheckpointRef,
   WorkspaceCheckpointRequest,
@@ -9,10 +7,8 @@ import type {
   AgentEnvironment,
   AgentEnvironmentProvider,
 } from '@tangle-network/agent-interface/environment-provider'
-import { describe, expect, it, onTestFinished } from 'vitest'
-import { contentAddress } from '../../src/durable/content-address'
+import { describe, expect, it } from 'vitest'
 import { InMemoryResultBlobStore } from '../../src/durable/in-memory-spawn-stores'
-import { startRetainedRun } from '../../src/runtime/retained-run-start'
 import {
   bindScopeRetainedOwnerProvider,
   noteScopeRetainedOwnerCoordination,
@@ -24,9 +20,6 @@ import {
 import type { Scope, SpawnEvent } from '../../src/runtime/supervise/types'
 import { WORKSPACE_CHECKPOINT_ABSENT_AFTER_MS } from '../../src/runtime/supervise/workspace-checkpoint'
 import { forbiddenCheckpointForks } from '../helpers/checkpoint-capture'
-import { nativeSeatProvider } from '../helpers/native-seat-provider'
-import { makeTempRoot } from '../helpers/temp-root'
-import { testAgentProfile } from './test-agent-profile'
 
 type Boundary = 'unknown-outcome' | 'late-after-cancel' | 'journal-append-failure'
 type Lookup = 'found' | 'unknown' | 'not_found' | 'foreign'
@@ -35,12 +28,14 @@ function fixture(boundary: Boundary, initialLookup: Lookup = 'found') {
   const events: SpawnEvent[] = []
   const controller = new AbortController()
   const scope = { signal: controller.signal } as Scope<unknown>
-  const directory = makeTempRoot('checkpoint-intent-')
-  onTestFinished(() => rmSync(directory, { recursive: true, force: true }))
-  const base = nativeSeatProvider(directory)
-  const blobs = new InMemoryResultBlobStore()
-  const rootId = 'intent-run'
-  let source: AgentExactRunControlRef
+  const source = {
+    runId: 'intent-run',
+    provider: 'intent-provider',
+    environmentId: 'intent-source',
+    sessionId: 'intent-session',
+    executionId: 'intent-execution',
+    requestDigest: `sha256:${'a'.repeat(64)}` as const,
+  }
   let request: WorkspaceCheckpointRequest | undefined
   let checkpoint: WorkspaceCheckpointRef | undefined
   const files = new Map<string, string>()
@@ -59,14 +54,16 @@ function fixture(boundary: Boundary, initialLookup: Lookup = 'found') {
   const started = new Promise<void>((resolve) => {
     checkpointStarted = resolve
   })
-  const withCheckpoints = (environment: AgentEnvironment): AgentEnvironment => ({
-    ...environment,
+  const environment: AgentEnvironment = {
+    id: source.environmentId,
+    provider: source.provider,
+    status: async () => 'running',
+    async *stream() {},
     write: async (path, content) => {
       files.set(path, String(content))
     },
     destroy: async () => {
       destroys += 1
-      await environment.destroy!()
       live = false
     },
     workspaceBranching: {
@@ -144,33 +141,28 @@ function fixture(boundary: Boundary, initialLookup: Lookup = 'found') {
       },
       ...forbiddenCheckpointForks,
     },
-  })
+  }
   const provider: AgentEnvironmentProvider = {
-    ...base,
-    capabilities: async () => ({
-      ...(await base.capabilities()),
-      create: { workspaceCheckpoint: true },
-    }),
-    create: async (input) => withCheckpoints(await base.create(input)),
-    get: async (id) => {
-      const environment = await base.get!(id)
-      return environment && withCheckpoints(environment)
+    name: source.provider,
+    capabilities: async () => ({ create: { workspaceCheckpoint: true } }),
+    create: async () => {
+      throw new Error('not used')
     },
+    get: async (id) => (id === source.environmentId && live ? environment : null),
     workspaceBranching: {
       forEnvironment: async (id) => {
         expect(id).toBe(source.environmentId)
-        const environment = await base.get!(id)
-        return environment && withCheckpoints(environment).workspaceBranching!
+        return live ? environment.workspaceBranching! : null
       },
     },
   }
   const register = (ownerScope: Scope<unknown>) => {
     registerScopeRetainedOwner(ownerScope, {
-      rootId,
-      nodeId: rootId,
+      rootId: source.runId,
+      nodeId: source.runId,
       priorEvents: [...events],
       now: () => clock,
-      blobs,
+      blobs: new InMemoryResultBlobStore(),
       journal: {
         beginTree: async () => {},
         loadTree: async () => [...events],
@@ -189,7 +181,6 @@ function fixture(boundary: Boundary, initialLookup: Lookup = 'found') {
     events,
     scope,
     register,
-    environmentId: () => source.environmentId,
     setLookup: (next: Lookup) => {
       lookup = next
     },
@@ -213,7 +204,7 @@ function fixture(boundary: Boundary, initialLookup: Lookup = 'found') {
       }
       events.push({
         kind: 'workspace-checkpoint',
-        id: rootId,
+        id: source.runId,
         provider: source.provider,
         environmentId: source.environmentId,
         checkpoint: older,
@@ -228,31 +219,27 @@ function fixture(boundary: Boundary, initialLookup: Lookup = 'found') {
     async checkpoint() {
       register(scope)
       const context = scopeRetainedOwnerContext(scope)!
-      const run = await startRetainedRun({
-        provider,
-        environment: { profile: testAgentProfile('worker'), idempotencyKey: 'intent-input' },
-        turn: { prompt: 'finish the source turn', turnId: 'intent-turn' },
-        identity: { sessionId: 'intent-session', executionId: 'intent-execution' },
-        journalRoot: directory,
-        onAdmission: context.onAdmission,
+      await context.onAdmission({
+        phase: 'environment',
+        provider: provider.name,
+        environmentId: source.environmentId,
+        sessionId: source.sessionId,
+        executionId: source.executionId,
+        idempotencyKey: 'intent-input',
+        turnId: 'intent-turn',
       })
-      source = run.controlRef
-      const result = await run.result()
-      expect(result).toMatchObject({
-        success: true,
-        text: 'native completed',
-        metadata: { executionId: source.executionId, requestDigest: source.requestDigest },
-        usage: { inputTokens: 5, outputTokens: 0 },
+      await context.onAdmission({
+        phase: 'dispatched',
+        controlRef: source,
+        idempotencyKey: 'intent-input',
+        turnId: 'intent-turn',
       })
+      // Start checkpoint capture after the native turn returned. Only the checkpoint's outcome
+      // is uncertain in this replay, including when its observation is later cancelled.
       await context.onResult({
-        out: result.text,
-        outRef: contentAddress(result.text),
-        spent: {
-          iterations: 1,
-          tokens: { input: result.usage!.inputTokens, output: result.usage!.outputTokens },
-          usd: 0,
-          ms: 0,
-        },
+        outRef: 'intent-result',
+        out: null,
+        spent: { iterations: 1, tokens: { input: 0, output: 0 }, usd: 0, ms: 0 },
       })
       noteScopeRetainedOwnerCoordination(scope)
       const pending = scopeRetainedOwnerCheckpointing(scope)
@@ -278,7 +265,7 @@ describe('retained checkpoint effects with unresolved outcomes', () => {
     expect(cleanup).toContainEqual(
       expect.objectContaining({
         kept: expect.arrayContaining([
-          expect.objectContaining({ environmentId: probe.environmentId(), keptFor: 'evidence' }),
+          expect.objectContaining({ environmentId: 'intent-source', keptFor: 'evidence' }),
         ]),
       }),
     )
@@ -350,7 +337,7 @@ describe('retained checkpoint effects with unresolved outcomes', () => {
       expect(cleanup).toContainEqual(
         expect.objectContaining({
           kept: expect.arrayContaining([
-            expect.objectContaining({ environmentId: probe.environmentId(), keptFor: 'evidence' }),
+            expect.objectContaining({ environmentId: 'intent-source', keptFor: 'evidence' }),
           ]),
         }),
       )

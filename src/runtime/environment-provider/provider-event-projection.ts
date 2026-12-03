@@ -407,7 +407,10 @@ export function jsonResultFromEvents(
   authored?: { schema: AgentOutputSchema; run: AgentExactRunControlRef | undefined },
 ): Pick<ExecutorResult<unknown>, 'out' | 'outcome'> {
   if (events.some((event) => event.type === 'result' && event.data.eventStreamComplete === false))
-    return refusedJson('complete native event observation is required')
+    return refusedJson('complete native event observation is required', {
+      kind: 'infra',
+      code: 'native-observation-incomplete',
+    })
   if (authored !== undefined) {
     const receipts = events.flatMap(({ normalized, data }) => {
       if (normalized?.type !== 'raw') return []
@@ -446,13 +449,24 @@ export function jsonResultFromEvents(
     if (!(error instanceof SyntaxError)) throw error
     return refusedJson(
       `${text === undefined ? 'missing final assistant message' : 'invalid final assistant JSON'}; return only a JSON value after tool use`,
+      { kind: 'work', code: 'invalid-final-json' },
     )
   }
 }
 
-function refusedJson(reason: string): Pick<ExecutorResult<unknown>, 'out' | 'outcome'> {
-  const outcome = { success: false, error: `provider JSON output: ${reason}` }
-  return { out: null, outcome: { ...outcome, errorCode: 'RUNTIME_OUTPUT_FORMAT_INVALID' } }
+function refusedJson(
+  reason: string,
+  failure?: AgentTurnFailure,
+): Pick<ExecutorResult<unknown>, 'out' | 'outcome'> {
+  return {
+    out: null,
+    outcome: {
+      success: false,
+      error: `provider JSON output: ${reason}`,
+      errorCode: 'RUNTIME_OUTPUT_FORMAT_INVALID',
+      ...(failure === undefined ? {} : { failure }),
+    },
+  }
 }
 
 export function textFromEnvironmentEvent(event: AgentEnvironmentEvent): string {

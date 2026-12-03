@@ -427,6 +427,16 @@ async function create(request: IncomingMessage, response: ServerResponse): Promi
   }
   // Sandbox's real refusals of a create its key gets placed by later: for 8 minutes, or always.
   if (scenario.startsWith('json-observation-long-create-capacity-')) {
+    const started = Date.now()
+    response.once('close', () => {
+      state.requests.push({
+        kind: 'capacity-create-response',
+        at: new Date().toISOString(),
+        elapsedMs: Date.now() - started,
+        finished: response.writableFinished,
+        status: response.headersSent ? response.statusCode : undefined,
+      })
+    })
     if (!capacityOutage) throw new Error('the placement case sets no outage')
     const since = (outageSince.acquisition ??= Date.now())
     if (scenario.endsWith('-deadline') || Date.now() - since < capacityOutage.ms) {
@@ -746,18 +756,23 @@ async function runtime(
     const current = state.runs.find((run) => run.executionId === instruction.run.executionId)
     if (
       !current ||
-      current.status !== 'running' ||
       current.environmentId !== environmentId ||
       current.sessionId !== sessionId ||
       canonicalCandidateDigest(current.runControlRef) !== canonicalCandidateDigest(instruction.run)
     )
       return jsonError(response, 409, { message: 'steer does not match the active execution' })
-    note('native-steer', { environmentId, sessionId, instruction })
+    // The Sidecar acknowledges that the exact execution has stopped instead of failing the request.
+    const status = current.status === 'running' ? 'queued' : 'not_live'
+    note(status === 'queued' ? 'native-steer' : 'native-steer-not-live', {
+      environmentId,
+      sessionId,
+      instruction,
+    })
     return json(response, 200, {
       operationId: instruction.operationId,
       run: instruction.run,
       requestDigest: canonicalCandidateDigest(instruction),
-      status: 'queued',
+      status,
     })
   }
   if (path === '/agents/run/cancel') {

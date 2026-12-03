@@ -42,6 +42,10 @@ type FrameRead =
   | { kind: 'exact-result' }
   | { kind: 'quiet' }
 type DrainOutcome = 'stop' | 'interrupted' | 'replay-tail'
+type ObservedPosition = Pick<
+  RetainedExecutorContext,
+  'observed' | 'onObserved' | 'deadlineMs' | 'onEvidence'
+>
 
 const streamFailure = (message: string) =>
   Object.assign(new Error(message), { name: 'RetainedStreamError' })
@@ -104,15 +108,18 @@ export class RetainedObservation {
   private pendingRead: Promise<FrameRead> | undefined
   // A planned host restart ends the stream and the result read; both resume under this execution.
   private readonly restart: ReturnType<typeof hostRestartReconnect>
+  private readonly resultRestart: ReturnType<typeof hostRestartReconnect>
 
   constructor(
     private readonly handle: RetainedRunHandle,
     private readonly signal: AbortSignal,
-    private readonly position?: Pick<RetainedExecutorContext, 'observed' | 'onObserved'>,
+    private readonly position?: ObservedPosition,
     private readonly quietMs = RETAINED_AWAITING_RESULT_AFTER_MS,
     capacityWindowMs?: number,
   ) {
-    this.restart = hostRestartReconnect(signal, 0, capacityWindowMs)
+    this.restart = hostRestartReconnect(signal, position?.deadlineMs, capacityWindowMs)
+    // Stream frames reset only the stream's backoff. The concurrent result read has its own window.
+    this.resultRestart = hostRestartReconnect(signal, position?.deadlineMs, capacityWindowMs)
     const observed = position?.observed
     if (observed?.executionId === handle.controlRef.executionId)
       this.lastReplayPosition = this.resumedFrom = observed.replayPosition
@@ -256,18 +263,22 @@ export class RetainedObservation {
 
   private readExactResult(retried = false): Promise<AgentTurnResult> {
     if (this.exactResult === undefined) {
-      const read = (): Promise<AgentTurnResult> =>
-        this.handle.result().catch(async (error: unknown) => {
-          if (await this.restart.retry(error)) return read()
-          throw error
-        })
+      // The handle names an admitted execution, so a read that lost its transport reads it again.
+      const read = () =>
+        this.resultRestart.read(
+          'exact-result',
+          this.handle.controlRef.executionId,
+          this.position?.onEvidence,
+          () => this.handle.result(),
+        )
       this.exactResult = awaitAbortable(Promise.resolve().then(read), this.signal)
       const settle = (...failed: [error?: unknown]) => {
         if (this.observedFrames === 0) this.lastObservedAt = Date.now()
         // One failed read is not the exact result: observation reads on while one more read runs.
         const rejected = failed.length > 0
         const quotaRefused = rejected && exactQuotaRefusal(failed[0]) !== undefined
-        const retry = !retried && rejected && !quotaRefused
+        const pacedRead = rejected && this.resultRestart.retryableRead(failed[0])
+        const retry = !retried && rejected && !quotaRefused && !pacedRead && !this.signal.aborted
         if (retry) this.exactResult = undefined
         else {
           this.exactResultSettled = true

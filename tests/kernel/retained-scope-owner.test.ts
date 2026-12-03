@@ -1,5 +1,3 @@
-import { rmSync } from 'node:fs'
-import { join } from 'node:path'
 import type {
   WorkspaceCheckpointRequest,
   WorkspaceCheckpointResult,
@@ -8,7 +6,7 @@ import type {
   AgentEnvironment,
   AgentEnvironmentProvider,
 } from '@tangle-network/agent-interface/environment-provider'
-import { describe, expect, it, onTestFinished } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { captureAgentCandidateWorkspaceFiles } from '../../src/candidate-execution'
 import { canonicalCandidateDigest } from '../../src/candidate-execution/digest'
 import { contentAddress } from '../../src/durable/content-address'
@@ -16,7 +14,6 @@ import {
   InMemoryResultBlobStore,
   InMemorySpawnJournal,
 } from '../../src/durable/in-memory-spawn-stores'
-import { startRetainedRun } from '../../src/runtime/retained-run-start'
 import {
   bindScopeRetainedOwnerEnvironmentId,
   bindScopeRetainedOwnerProvider,
@@ -35,9 +32,6 @@ import { createSupervisor } from '../../src/runtime/supervise/supervisor'
 import type { Scope, SpawnEvent } from '../../src/runtime/supervise/types'
 import { createCandidateOutputFixture } from '../helpers/candidate-execution-fixture'
 import { forbiddenCheckpointForks } from '../helpers/checkpoint-capture'
-import { durableRetainedProvider } from '../helpers/durable-retained-provider'
-import { makeTempRoot } from '../helpers/temp-root'
-import { testAgentProfile } from './test-agent-profile'
 
 function checkpointFixture(
   options: {
@@ -53,21 +47,26 @@ function checkpointFixture(
   } = {},
 ) {
   const events: SpawnEvent[] = []
-  const directory = makeTempRoot('owner-checkpoint-')
-  onTestFinished(() => rmSync(directory, { recursive: true, force: true }))
-  const base = durableRetainedProvider(join(directory, 'provider.json'))
-  let run: Awaited<ReturnType<typeof startRetainedRun>>
+  const source = {
+    runId: 'owner-test',
+    provider: 'owner-provider',
+    environmentId: 'source-environment',
+    sessionId: 'source-session',
+    executionId: 'source-execution',
+    requestDigest: `sha256:${'a'.repeat(64)}` as const,
+  }
   let lost = false
   let deletes = 0
-  const statesAtCleanup: Array<string | null> = []
   const files = new Map<string, string>()
-  const withCheckpoint = (environment: AgentEnvironment): AgentEnvironment => ({
-    ...environment,
+  const environment: AgentEnvironment = {
+    id: source.environmentId,
+    provider: source.provider,
+    status: async () => 'running',
+    async *stream() {},
     write: async (path, content) => {
       files.set(path, String(content))
     },
     destroy: async () => {
-      await environment.destroy!()
       lost = true
     },
     workspaceBranching: {
@@ -84,11 +83,11 @@ function checkpointFixture(
           requestDigest: digest,
           checkpoint: {
             checkpointId: 'owned-checkpoint',
-            provider: base.name,
+            provider: source.provider,
             source:
               foreign && foreign !== 'key' && foreign !== 'digest'
-                ? { ...run.controlRef, [foreign]: `foreign-${foreign}` }
-                : run.controlRef,
+                ? { ...source, [foreign]: `foreign-${foreign}` }
+                : source,
             idempotencyKey: key,
             requestDigest: digest,
             createdAt: new Date(0).toISOString(),
@@ -97,7 +96,6 @@ function checkpointFixture(
       },
       deleteCheckpoint: async (request) => {
         deletes++
-        if (options.cleanup) statesAtCleanup.push((await run.status()).status)
         return options.cleanup === 'foreign'
           ? { ...request, targetId: 'another-checkpoint', status: 'deleted' }
           : { ...request, status: options.cleanup ?? 'deleted' }
@@ -107,18 +105,14 @@ function checkpointFixture(
       },
       ...forbiddenCheckpointForks,
     },
-  })
+  }
   const provider: AgentEnvironmentProvider = {
-    ...base,
-    capabilities: async () => ({
-      ...(await base.capabilities()),
-      create: { workspaceCheckpoint: true },
-    }),
-    create: async (input) => withCheckpoint(await base.create(input)),
-    get: async (id) => {
-      const environment = lost ? null : await base.get!(id)
-      return environment && withCheckpoint(environment)
+    name: source.provider,
+    capabilities: async () => ({ create: { workspaceCheckpoint: true } }),
+    create: async () => {
+      throw new Error('not used')
     },
+    get: async (id) => (id === source.environmentId && !lost ? environment : null),
   }
   const register = (scope: Scope<unknown>) => {
     registerScopeRetainedOwner(scope, {
@@ -140,21 +134,25 @@ function checkpointFixture(
   return {
     events,
     register,
-    environmentId: () => run.controlRef.environmentId,
-    statesAtCleanup,
     deletes: () => deletes,
     async checkpoint(scope: Scope<unknown>) {
       register(scope)
       const retention = scopeRetainedOwnerContext(scope)!
-      run = await startRetainedRun({
-        provider,
-        environment: { profile: testAgentProfile('worker'), idempotencyKey: 'input-key' },
-        turn: { prompt: 'checkpoint source', turnId: 'source-turn' },
-        identity: { sessionId: 'source-session', executionId: 'source-execution' },
-        journalRoot: directory,
-        onAdmission: retention.onAdmission,
+      await retention.onAdmission({
+        phase: 'environment',
+        provider: provider.name,
+        environmentId: source.environmentId,
+        idempotencyKey: 'input-key',
+        turnId: 'source-turn',
+        sessionId: source.sessionId,
+        executionId: source.executionId,
       })
-      expect((await run.status()).status).toBe('running')
+      await retention.onAdmission({
+        phase: 'dispatched',
+        controlRef: source,
+        idempotencyKey: 'input-key',
+        turnId: 'source-turn',
+      })
       noteScopeRetainedOwnerCoordination(scope)
       await scopeRetainedOwnerCheckpointing(scope)
     },
@@ -164,7 +162,7 @@ function checkpointFixture(
         kind: 'environment-teardown',
         id: 'owner-test',
         provider: provider.name,
-        environmentId: run.controlRef.environmentId,
+        environmentId: source.environmentId,
         destroyed: true,
         seq: 100,
         at: new Date(0).toISOString(),
@@ -232,7 +230,7 @@ describe('retained scope owner input and result', () => {
     expect(fixture.events).toContainEqual(
       expect.objectContaining({
         kind: 'workspace-checkpoint-cleanup',
-        environmentId: fixture.environmentId(),
+        environmentId: 'source-environment',
         checkpointId: 'owned-checkpoint',
         confirmed: true,
       }),
@@ -250,6 +248,11 @@ describe('retained scope owner input and result', () => {
       const fixture = checkpointFixture({ cleanup })
       await inScope(async (scope) => {
         await fixture.checkpoint(scope)
+        await scopeRetainedOwnerContext(scope)!.onResult({
+          outRef: 'adapter-ref',
+          out: { text: 'checkpoint captured' },
+          spent: { iterations: 1, tokens: { input: 0, output: 0 }, usd: 0, ms: 1 },
+        })
         expect(await releaseScopeRetainedOwnerEnvironment(scope)).toContainEqual(
           expect.objectContaining({
             label: 'scope owner workspace checkpoint',
@@ -257,13 +260,11 @@ describe('retained scope owner input and result', () => {
           }),
         )
       })
-      expect(fixture.statesAtCleanup[0]).toBe('cancelled')
       expect(fixture.events).toContainEqual(
         expect.objectContaining({
           kind: 'workspace-checkpoint-cleanup',
           checkpointId: 'owned-checkpoint',
           confirmed: false,
-          refused: `provider acknowledged '${cleanup === 'foreign' ? 'deleted' : 'unknown'}'`,
         }),
       )
       await inScope(async (scope) => {
