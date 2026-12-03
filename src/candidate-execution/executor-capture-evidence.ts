@@ -28,6 +28,7 @@ export type PersistedAgentCandidateTaskCapture =
 
 export interface PersistedAgentCandidateExecutorCapture {
   readonly evidence: AgentCandidateArtifactRef
+  readonly graphRecord?: AgentCandidateArtifactRef
   readonly taskOutcome?: PersistedAgentCandidateTaskCapture
   readonly memoryAfter?: {
     readonly afterState: AgentCandidateWorkspaceManifestMaterial
@@ -61,6 +62,14 @@ export async function persistAgentCandidateExecutorCapture(
         signal,
       )
     : undefined
+  const graphRecord = capture.graphExecution
+    ? await persistCandidateOutputArtifact(outputArtifacts, {
+        executionId: identity.executionId,
+        purpose: 'executor-native-evidence',
+        bytes: capture.graphExecution.record,
+        signal,
+      })
+    : undefined
   const memoryAfter = capture.memoryAfter
     ? await persistWorkspaceCapture(
         identity.executionId,
@@ -76,6 +85,7 @@ export async function persistAgentCandidateExecutorCapture(
     kind: 'agent-candidate-executor-capture',
     executionPlanDigest: identity.executionPlanDigest,
     ...(executorEvidence ? { executorEvidence } : {}),
+    ...(graphRecord ? { graphRecord } : {}),
     ...(taskOutcome ? { taskOutcome } : {}),
     ...(memoryAfter ? { memoryAfter } : {}),
   })
@@ -87,6 +97,7 @@ export async function persistAgentCandidateExecutorCapture(
   })
   return Object.freeze({
     evidence,
+    ...(graphRecord ? { graphRecord } : {}),
     ...(taskOutcome ? { taskOutcome: Object.freeze(taskOutcome) } : {}),
     ...(memoryAfter ? { memoryAfter: Object.freeze(memoryAfter) } : {}),
   })

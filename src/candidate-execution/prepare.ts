@@ -29,6 +29,7 @@ import { canonicalCandidateDigest, omitTopLevelDigest } from './digest'
 import { isWellFormedUnicode } from './exact-object'
 import { assertAgentCandidateExecutionRoots, executionPathsOverlap } from './execution-roots'
 import { candidateExecutionOwnerWindowMs } from './execution-window'
+import { type LoadPreparedAgentCandidateGraphOptions, sealCandidateGraphDispatch } from './graph'
 import { candidateKnowledgeExecutionPaths, prepareAgentCandidateKnowledge } from './knowledge'
 import { sealAgentCandidateModelSettlement, usdToNanos } from './model-settlement'
 import {
@@ -53,6 +54,7 @@ import { modelLimits } from './protected-model-port'
 import { requirePublicCandidateConfigValue } from './public-config'
 import type {
   AgentCandidateExecutionPorts,
+  AgentCandidateOutputArtifactPort,
   AgentCandidateTaskExecution,
   PreparedAgentCandidateExecution,
   ProtectedCandidatePreparation,
@@ -69,6 +71,10 @@ export interface PrepareAgentCandidateExecutionOptions {
   cleanupTimeoutMs?: number
   /** Maximum time for task verification, executable grading, and receipt construction. */
   resultTimeoutMs?: number
+  /** Optional evaluator-owned graph invocation, compiled before the plan is sealed. */
+  graph?: LoadPreparedAgentCandidateGraphOptions & {
+    readonly outputArtifacts: AgentCandidateOutputArtifactPort
+  }
 }
 
 /** Materializes a verified candidate into one immutable evaluator-owned execution plan. */
@@ -158,6 +164,7 @@ export async function prepareProtectedCandidateExecution(
       modelReservation,
       preparedMemory,
       instructionBytes,
+      graph: options.graph,
     })
   } catch (error) {
     await cleanupFailedPreparation(
@@ -248,6 +255,7 @@ interface PreparationHold {
   modelReservation: ModelReservation
   preparedMemory: Awaited<ReturnType<typeof prepareMemory>>
   instructionBytes: Buffer
+  graph?: PrepareAgentCandidateExecutionOptions['graph']
 }
 
 /** Seal the plan and receipt over what the preparation staged and reserved, and freeze it. */
@@ -269,6 +277,20 @@ async function assemblePrepared(hold: PreparationHold): Promise<ProtectedCandida
     : undefined
   const baseLaunch = buildLaunch(candidate, task, profile.application.flags)
   const publicEnv = launchEnvironment(candidate, profile, knowledgePaths)
+  const graph = hold.graph
+    ? await sealCandidateGraphDispatch(
+        {
+          executionId: task.executionId,
+          bundle,
+          resolvedModel,
+          roots: task.executionRoots,
+          candidateFiles: hold.candidateExecutorFiles,
+          knowledge,
+        },
+        hold.graph,
+        hold.graph.outputArtifacts,
+      )
+    : undefined
   const executionPlan = sealExecutionPlan(
     executionPlanMaterial({
       candidate,
@@ -278,6 +300,7 @@ async function assemblePrepared(hold: PreparationHold): Promise<ProtectedCandida
       resolvedModel,
       modelReservation: hold.modelReservation,
       launch: baseLaunch,
+      graph: graph?.dispatch,
       publicEnv,
       memory,
     }),
@@ -317,6 +340,7 @@ async function assemblePrepared(hold: PreparationHold): Promise<ProtectedCandida
     },
     profileActivation: profile.application.profileActivation,
     executionPlan: { value: executionPlan.evidence, bytes: executionPlan.bytes },
+    graphInvocation: graph?.bytes,
     materializationReceipt,
     launch: {
       executable: baseLaunch.executable,

@@ -66,6 +66,7 @@ import {
   bindGraphCommand,
   type GraphCheckNode,
   type GraphCheckPlacement,
+  type GraphCheckProcess,
   type GraphCommandCheck,
   type GraphFromStoredOptions,
 } from './stored-graph-check'
@@ -525,6 +526,7 @@ const runGraphOptionKeys = [
   ...GRAPH_REFUSED_SUPERVISE_OPTIONS,
   'brain',
   'checkPlacement',
+  'checkProcess',
   'checkArtifacts',
   'trigger',
 ] as const
@@ -670,6 +672,8 @@ export interface RunGraphOptions extends Pick<SuperviseOptions, GraphInheritedSu
    *  from each node's `environment`. Absent = locally, in the run's working directory (a loopback
    *  Bridge `cwd` or a `cli-in-place` workspace). */
   readonly checkPlacement?: GraphCheckPlacement
+  /** Trusted process executor for a workspace already isolated by the evaluator. */
+  readonly checkProcess?: GraphCheckProcess
   /** Trusted readable artifact store for declared check outputs, retained before box cleanup. */
   readonly checkArtifacts?: AgentCandidateOutputArtifactPort
   /** Structured event data for GRAPH_INPUT; bound to the run's task identity, never a shell slot. */

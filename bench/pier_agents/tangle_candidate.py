@@ -36,6 +36,7 @@ from .candidate_contract import (
     load_prepared_candidate_contract,
     sha256_bytes,
 )
+from .graph_process import run_graph_in_pier
 from .process_boundary import CandidateProcessBoundary, ProcessBoundaryConfig
 from .workspace_boundary import (
     CandidateWorkspaceBoundary,
@@ -174,6 +175,9 @@ class TangleCandidateAgent(BaseAgent):
         knowledge_bundle_path: str | None = None,
         pier_version: str | None = None,
         extra_env: dict[str, str] | None = None,
+        graph_invocation_path: str | None = None,
+        graph_node_path: str | None = None,
+        graph_driver_path: str | None = None,
         *args: Any,
         **kwargs: Any,
     ) -> None:
@@ -191,6 +195,18 @@ class TangleCandidateAgent(BaseAgent):
             raise PierCandidateError("task_dir, profile_dir, and pier_version are required")
 
         self._expected_pier_version = pier_version
+        self._graph_invocation = (
+            Path(graph_invocation_path).read_bytes() if graph_invocation_path else None
+        )
+        self._graph_driver: tuple[str, str] | None = None
+        if self._graph_invocation is not None:
+            if not graph_node_path or not graph_driver_path:
+                raise PierCandidateError("sealed graph requires an evaluator coordinator")
+            self._graph_driver = (
+                str(Path(graph_node_path).resolve(strict=True)),
+                str(Path(graph_driver_path).resolve(strict=True)),
+            )
+        self._trace_run_id = trace_run_id
         self._contract = load_prepared_candidate_contract(
             Path(plan_path).expanduser().resolve(),
             Path(receipt_path).expanduser().resolve(),
@@ -198,7 +214,13 @@ class TangleCandidateAgent(BaseAgent):
             Path(knowledge_bundle_path).expanduser().absolute()
             if knowledge_bundle_path
             else None,
+            self._graph_invocation,
         )
+        if (
+            self._graph_driver is not None
+            and self._contract.plan["limits"]["maxModelCalls"] != 0
+        ):
+            raise PierCandidateError("this Pier graph executor requires a zero-model task")
         if model_name != self._contract.requested_model:
             raise PierCandidateError(
                 "Pier model does not match the runtime-resolved request: "
@@ -898,6 +920,16 @@ fi""",
         environment: BaseEnvironment,
         context: AgentContext,
     ) -> None:
+        if self._graph_driver is not None and self._graph_invocation is not None:
+            await run_graph_in_pier(
+                self,
+                environment,
+                context,
+                driver=self._graph_driver,
+                invocation=self._graph_invocation,
+                trace_run_id=self._trace_run_id,
+            )
+            return
         argv, stdin_path, instruction_path = await self._upload_instruction(
             environment, instruction
         )

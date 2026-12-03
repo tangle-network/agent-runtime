@@ -564,6 +564,7 @@ def _verify_plan_envelope(
     receipt: dict[str, Any],
     receipt_raw: bytes,
     expected_receipt_digest: str,
+    graph_invocation: bytes | None = None,
 ) -> tuple[bool, str, str]:
     receipt_digest = _digest(expected_receipt_digest, "expected receipt digest")
     if sha256_bytes(receipt_raw) != receipt_digest:
@@ -608,7 +609,44 @@ def _verify_plan_envelope(
         raise CandidateContractError(
             "receipt execution-plan artifact differs from the executed bytes"
         )
+    _verify_graph_invocation(plan, graph_invocation)
     return search, receipt_digest, plan_digest
+
+
+def _verify_graph_invocation(
+    plan: dict[str, Any], graph_invocation: bytes | None
+) -> None:
+    launch = _object(plan.get("launch"), "plan.launch")
+    if "graph" not in launch and graph_invocation is None:
+        return
+    if graph_invocation is None:
+        raise CandidateContractError(
+            "this Pier process adapter cannot execute a sealed graph invocation"
+        )
+    graph = _object(launch.get("graph"), "plan.launch.graph")
+    invocation = _object(graph.get("invocation"), "plan.launch.graph.invocation")
+    if (
+        len(graph_invocation) != _integer(invocation.get("byteLength"), "graph invocation length")
+        or sha256_bytes(graph_invocation) != _digest(invocation.get("sha256"), "graph invocation digest")
+    ):
+        raise CandidateContractError("graph invocation bytes differ from the sealed plan")
+
+
+def _verified_model_binding(
+    plan: dict[str, Any],
+    receipt: dict[str, Any],
+    task: dict[str, Any],
+    max_model_calls: int,
+) -> tuple[str, dict[str, Any], tuple[str, ...]]:
+    model = _object(plan.get("model"), "plan.model")
+    resolved = _object(model.get("resolved"), "plan.model.resolved")
+    requested = _string(resolved.get("requested"), "plan.model.resolved.requested")
+    _string(resolved.get("provider"), "plan.model.resolved.provider")
+    _string(resolved.get("model"), "plan.model.resolved.model")
+    _string(resolved.get("snapshot"), "plan.model.resolved.snapshot")
+    if receipt.get("resolvedModel") != resolved or task.get("model") != resolved:
+        raise CandidateContractError("receipt and plan resolved models differ")
+    return requested, resolved, _model_network_domains(model, max_model_calls)
 
 
 def load_prepared_candidate_contract(
@@ -616,13 +654,14 @@ def load_prepared_candidate_contract(
     receipt_path: Path,
     expected_receipt_digest: str,
     knowledge_bundle_path: Path | None = None,
+    graph_invocation: bytes | None = None,
 ) -> PreparedCandidateContract:
     """Load exact runtime bytes and prove the receipt binds the plan."""
 
     plan, plan_raw = _read_json(plan_path, "execution plan")
     receipt, receipt_raw = _read_json(receipt_path, "materialization receipt")
     search, receipt_digest, plan_digest = _verify_plan_envelope(
-        plan, plan_raw, receipt, receipt_raw, expected_receipt_digest
+        plan, plan_raw, receipt, receipt_raw, expected_receipt_digest, graph_invocation
     )
     execution_id = _string(plan.get("executionId"), "plan.executionId")
     run_cell, coordinates = _run_cell_coordinates(plan, execution_id, search=search)
@@ -984,20 +1023,9 @@ def load_prepared_candidate_contract(
         "arm64",
     }:
         raise CandidateContractError("Pier adapter requires a supported Linux platform")
-    model = _object(plan.get("model"), "plan.model")
-    resolved_model = _object(model.get("resolved"), "plan.model.resolved")
-    requested_model = _string(
-        resolved_model.get("requested"), "plan.model.resolved.requested"
+    requested_model, resolved_model, model_network_domains = _verified_model_binding(
+        plan, receipt, task, max_model_calls
     )
-    _string(resolved_model.get("provider"), "plan.model.resolved.provider")
-    _string(resolved_model.get("model"), "plan.model.resolved.model")
-    _string(resolved_model.get("snapshot"), "plan.model.resolved.snapshot")
-    if (
-        receipt.get("resolvedModel") != resolved_model
-        or task.get("model") != resolved_model
-    ):
-        raise CandidateContractError("receipt and plan resolved models differ")
-    model_network_domains = _model_network_domains(model, max_model_calls)
     if receipt.get("harness") != plan.get("harness") or receipt.get(
         "harnessVersion"
     ) != plan.get("harnessVersion"):
