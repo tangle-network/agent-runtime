@@ -261,6 +261,7 @@ it.each([
   'stopped',
   'unobservable',
   'stale checkpoint',
+  'unsettled execution',
   'capability withdrawn',
   'wrong replacement',
   'unobservable replacement',
@@ -521,10 +522,23 @@ it.each([
         prefix.indexOf(ofKind(prefix, 'execution-result').at(-1)!),
       )
 
+    // A stored native dispatch without its terminal receipt cannot authorize a replay. Read
+    // the real parked journal through a storage reader missing only that committed result.
+    const restarted = createFileRunContext(runDir).journal
+    if (state === 'unsettled execution') {
+      const prior = ofKind(prefix, 'execution-result').at(-1)!
+      const load = restarted.loadTree.bind(restarted)
+      restarted.loadTree = async (id) =>
+        (await load(id))?.filter(
+          (event) =>
+            !(event.kind === 'execution-result' && event.id === runId && event.seq === prior.seq),
+        )
+    }
     resumed = true
     const { result } = await supervisePursuit(seatProfile, task, {
       ...options,
       resume: true,
+      journal: restarted,
       signal: AbortSignal.any([cancellation.signal, AbortSignal.timeout(20_000)]),
     })
     const after = (await journal()).slice(prefix.length)
@@ -553,10 +567,12 @@ it.each([
       ])
     } else {
       expect(dispatches).toEqual([oldId])
-      const sourceMissing = state === 'stale checkpoint' || state === 'unobservable'
-      const code = sourceMissing
-        ? 'retained_allocation_unconfirmed'
-        : 'retained_checkpoint_unverified'
+      const code =
+        state === 'unobservable'
+          ? 'retained_allocation_unconfirmed'
+          : state === 'unsettled execution'
+            ? 'retained_execution_unconfirmed'
+            : 'retained_checkpoint_unverified'
       expect(attempts, JSON.stringify(attempts)).toContainEqual(
         expect.objectContaining({
           failure: expect.objectContaining({ code }),

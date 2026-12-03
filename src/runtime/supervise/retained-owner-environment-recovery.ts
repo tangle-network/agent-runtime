@@ -11,6 +11,7 @@ import {
   boundaryAttemptLine,
   errMessage,
 } from './error-message'
+import { SeatCheckpointProofError } from './retained-executor'
 import { byTakenAt, deleteSentCheckpointIds } from './retained-owner-checkpoint-capture'
 import type { CheckpointEvent } from './retained-owner-checkpoint-requests'
 import { unusableEnvironmentIds } from './retained-owner-evidence'
@@ -150,11 +151,14 @@ export async function reconcileScopeRetainedOwnerEnvironment(
   if (continued === undefined) return { state: 'none' }
   const environmentId = continued.admission.environmentId
   const seatReset = need === 'seat-reset'
-  const refuse = (detail: string): never => {
+  const refuse = (
+    code: 'retained_execution_unconfirmed' | 'retained_allocation_unconfirmed',
+    detail: string,
+  ): never => {
     throw Object.assign(
       new Error(`Cannot resume the quota-paused seat on ${environmentId}: ${detail}`),
       {
-        failure: { kind: 'caller', code: 'retained_allocation_unconfirmed' },
+        failure: { kind: 'caller', code },
       },
     )
   }
@@ -170,8 +174,8 @@ export async function reconcileScopeRetainedOwnerEnvironment(
         !point.marker ||
         !(await restoreCapable(provider))
       )
-        return refuse(
-          'a restorable checkpoint with a verification marker from the exact source is required',
+        throw new SeatCheckpointProofError(
+          `a restorable checkpoint with a verification marker from source ${environmentId} is required`,
         )
       if (
         entries
@@ -182,15 +186,18 @@ export async function reconcileScopeRetainedOwnerEnvironment(
               (event.kind === 'execution-admitted' && event.admission.phase === 'dispatched'),
           )
       )
-        refuse(
-          'the source checkpoint predates later execution; reconcile its effects before replacement',
+        throw new SeatCheckpointProofError(
+          `checkpoint ${point.checkpoint.checkpointId} from ${environmentId} predates later execution; reconcile its effects before replacement`,
         )
       return { state: 'lost', environmentId, checkpointId: point.checkpoint.checkpointId }
     }
     return { state: 'lost', environmentId }
   }
   if (seatReset && scopeOwnerLiabilities(scope, owned).invocationUnsettled)
-    refuse('reconcile the exact admitted execution before replacing or reusing its allocation')
+    refuse(
+      'retained_execution_unconfirmed',
+      'reconcile the exact admitted execution before replacing or reusing its allocation',
+    )
   const unusable = unusableEnvironmentIds(owned).has(environmentId)
   if (
     unusable &&
@@ -205,7 +212,10 @@ export async function reconcileScopeRetainedOwnerEnvironment(
     return lost()
   const unknown = (): RetainedOwnerEnvironmentState => {
     if (seatReset)
-      refuse('the provider must confirm the exact allocation and its status before dispatch')
+      refuse(
+        'retained_allocation_unconfirmed',
+        'the provider must confirm the exact allocation and its status before dispatch',
+      )
     return { state: 'unknown', environmentId }
   }
   const released = owned.some(
