@@ -5,6 +5,7 @@ import base64
 import json
 import math
 import os
+import secrets
 import shlex
 import time
 from pathlib import Path
@@ -76,9 +77,17 @@ async def _snapshot_outputs(
                     failures[path] = "size-limit"
                 else:
                     destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    boundary = agent._process_boundary
+                    staging = f"{boundary.config.control_root}/check-output-{secrets.token_hex(16)}"
                     copied = False
                     try:
-                        await environment.download_file(source, destination)
+                        # Pier changes ownership when it downloads files. Keep the command's workspace intact.
+                        await agent._exec(
+                            environment,
+                            f"umask 077; {shlex.join(['cp', '--', source, staging])}",
+                            user="root",
+                        )
+                        await environment.download_file(staging, destination)
                         copied = destination.stat().st_size == after[0]
                         if copied:
                             max_total_bytes -= after[0]
@@ -88,6 +97,9 @@ async def _snapshot_outputs(
                         if not copied:
                             failures[path] = "capture-failed"
                             destination.unlink(missing_ok=True)
+                        await asyncio.shield(
+                            boundary.remove_control_files(environment, None, staging)
+                        )
                 pending.remove(path)
     except TimeoutError:
         failures.update((path, "timeout") for path in pending)
