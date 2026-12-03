@@ -195,6 +195,44 @@ function canonicalJson(value: unknown): string {
   return JSON.stringify(value)
 }
 
+/**
+ * A node's own reservation must fit the pool it draws from, and so must the reservations of a
+ * flow's entries that name one, which Runtime starts at once and does not shrink (a per-worker
+ * default is a ceiling Runtime fits to what is left; a node budget is not). Otherwise the run is
+ * refused at a spawn, after compute is spent. A channel is checked where the pool bounds it.
+ */
+function assertNodeBudgetsFitPool(graph: Omit<StoredGraph, 'digest' | 'continuation'>): void {
+  const pool = graph.budget
+  if (pool === undefined) return
+  const channels = ['maxIterations', 'maxTokens', 'maxUsd'] as const
+  for (const node of graph.nodes) {
+    if (node.budget === undefined) continue
+    for (const channel of channels) {
+      const asked = node.budget[channel]
+      const limit = pool[channel]
+      if (asked !== undefined && limit !== undefined && asked > limit)
+        throw new ValidationError(
+          `graph node ${node.id} reserves budget.${channel} ${asked}, more than the pool's ${limit}`,
+        )
+    }
+  }
+  if (graph.entry === undefined) return
+  const budgeted = graph.entry.flatMap((entry) => {
+    const node = graph.nodes.find((item) => item.id === entry.node)
+    return node?.budget === undefined ? [] : [{ ...graph.perWorker, ...node.budget }]
+  })
+  for (const channel of channels) {
+    const limit = pool[channel]
+    if (limit === undefined) continue
+    const total = budgeted.reduce((sum, reservation) => sum + (reservation[channel] ?? 0), 0)
+    if (total > limit)
+      throw new ValidationError(
+        `graph entries reserve budget.${channel} ${total} at once, more than the pool's ${limit}; ` +
+          "raise the pool or lower the entries' node budgets",
+      )
+  }
+}
+
 /** Digest of the exact graph (nodes + edges + budget + deliverable describe, and a flow graph's
  *  entry and gates). An absent key is not serialized, so a graph without `entry` keeps the digest
  *  it had before flow graphs were stored. */
@@ -204,6 +242,7 @@ export function graphDigest(graph: Omit<StoredGraph, 'digest'>): string {
     if (content.budget === undefined) throw new ValidationError('graph perWorker needs a budget')
     assertPerWorkerWithinPool(content.perWorker, content.budget)
   }
+  assertNodeBudgetsFitPool(content)
   if (content.entry !== undefined && content.deliverable.requireSubmission)
     throw new ValidationError('a graph with an entry has no manager to submit its result')
   const policy =

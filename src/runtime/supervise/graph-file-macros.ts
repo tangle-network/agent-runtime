@@ -13,7 +13,7 @@
 
 import { isRecord } from '@tangle-network/agent-core'
 import { ValidationError } from '../../errors'
-import { graphFileReplicasSchema } from './graph-file-schema'
+import { graphFileReplicasSchema, graphFileSubgraphSchema } from './graph-file-schema'
 import { bindGraphParameters, compileGraphParameters } from './graph-parameters'
 
 type Raw = Record<string, unknown>
@@ -33,6 +33,8 @@ interface Expansion {
 interface Context {
   readonly graphs: ReadonlyMap<string, Raw>
   readonly params: Readonly<Record<string, unknown>>
+  /** Each replica's id, mapped to the id its node was written with, at any depth. */
+  readonly groups: Map<string, string>
   /** The named graphs being expanded, outermost first: a graph that reaches itself is refused. */
   readonly stack: ReadonlyArray<string>
   /** Where this topology sits in the file, for refusals. */
@@ -43,6 +45,17 @@ function refuse(message: string): never {
   throw new ValidationError(`loadGraphFile: ${message}`)
 }
 
+/** A file with its macros expanded. */
+export interface ExpandedGraphFile {
+  /** The authored document as plain nodes and edges: no `graphs`, `call` or `replicas`. */
+  readonly graph: Raw
+  /** Each replica's id mapped to the id its node was written with (`prover-2` to `prover`), at
+   *  any depth; inside a called graph both carry the vertex id (`first.prover-2`). */
+  readonly replicaGroups: ReadonlyMap<string, string>
+}
+
+const namedGraphKeys: ReadonlyArray<string> = ['describe', 'nodes', 'edges', 'entry', 'perWorker']
+
 /**
  * Expand a file's `graphs`, `call` vertices and `replicas` into plain nodes and edges. `declared`
  * is the authored document without `params` and `on`; the result has no `graphs` key, no `call`
@@ -51,7 +64,7 @@ function refuse(message: string): never {
 export function expandGraphMacros(
   declared: Readonly<Record<string, unknown>>,
   params: Readonly<Record<string, unknown>>,
-): Raw {
+): ExpandedGraphFile {
   const { graphs: named, ...root } = declared
   const graphs = new Map<string, Raw>()
   if (named !== undefined) {
@@ -60,10 +73,35 @@ export function expandGraphMacros(
       if (!isRecord(graph) || !Array.isArray(graph.nodes) || !Array.isArray(graph.edges)) {
         refuse(`graphs.${name} must be a subgraph { nodes, edges, entry?, perWorker? }`)
       }
+      // A key no subgraph has would be dropped where the graph is used; refuse it by name.
+      const unknown = Object.keys(graph).filter((key) => !namedGraphKeys.includes(key))
+      if (unknown.length > 0) {
+        refuse(
+          `graphs.${name} carries ${unknown.join(', ')}; a named graph is ` +
+            '{ describe?, nodes, edges, entry?, perWorker? }',
+        )
+      }
       graphs.set(name, graph)
     }
   }
-  return expandTopology(root, { graphs, params, stack: [], where: 'graph' })
+  const groups = new Map<string, string>()
+  const graph = expandTopology(root, { graphs, params, groups, stack: [], where: 'graph' })
+  // Every named graph is checked as a subgraph once its parameters are bound, used or not, so a
+  // mistake in one is found when the file loads and not when an edge first names it.
+  for (const name of graphs.keys()) {
+    const scratch = {
+      graphs,
+      params,
+      groups: new Map<string, string>(),
+      stack: [],
+      where: 'graphs',
+    }
+    const expanded = expandNamed(name, scratch, `graphs.${name}`)
+    const bound = compileGraphParameters(expanded, { params }, { defer: ['trigger'] }).value
+    const parsed = graphFileSubgraphSchema.safeParse(bound)
+    if (!parsed.success) refuse(`graphs.${name} is not a subgraph: ${parsed.error.message}`)
+  }
+  return { graph, replicaGroups: groups }
 }
 
 /** One named subgraph, expanded. Its `describe` documents the file and is not part of a topology. */
@@ -170,6 +208,7 @@ function expandReplicas(frame: Frame, ctx: Context): Frame {
     const ids = Array.from({ length: count.data }, (_, i) => `${id}-${i + 1}`)
     for (const [i, copy] of ids.entries()) {
       nodes.push({ ...bindReplica(template, i + 1, count.data), id: copy })
+      ctx.groups.set(copy, id)
     }
     expansions.set(id, {
       targets: ids,
@@ -238,6 +277,8 @@ function expandCalls(frame: Frame, ctx: Context): Frame {
       const renamed = prefixed(inner.id)
       renames.set(inner.id, { targets: [renamed], sources: [renamed], what: `'${inner.id}'` })
       nodes.push({ ...inner, id: renamed })
+      const group = ctx.groups.get(inner.id)
+      if (group !== undefined) ctx.groups.set(renamed, prefixed(group))
     }
     inlined.push(
       ...calledEdges.flatMap((edge, i) => rewriteEdge(edge, renames, `graphs.${call}.edges[${i}]`)),

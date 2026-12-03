@@ -50,11 +50,16 @@ export const graphCheckWhenSchema = z.union([
   z.strictObject({ all: z.array(pointerMatch).min(1) }),
 ])
 
-/** A routes edge's seeded draw: a uniform choice among the list at `pointer`. */
+/** A routes edge's seeded draw: a uniform choice among the list at `pointer`. The seed is a
+ *  32-bit integer, or a whole `${trigger.<name>}` slot a stored graph keeps until
+ *  `graphFromStored` binds it per run, so one design's digest covers every seed it runs under. */
 export const graphRouteDrawSchema = z.strictObject({
   node,
   pointer,
-  seed: z.number().int().min(0).max(0xffffffff),
+  seed: z.union([
+    z.number().int().min(0).max(0xffffffff),
+    z.string().regex(/^\$\{trigger\.[^{}]+\}$/),
+  ]),
 })
 
 const parameter = z.strictObject({

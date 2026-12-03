@@ -119,9 +119,10 @@ export function validateGraphNodes(nodes: ReadonlyArray<GraphNode>): Map<NodeId,
 export const forkContinuityRefusal =
   "continuity 'fork' (a node that starts from a copy of another node's conversation) is not " +
   'expressible: a harness turn carries one session id that continues one conversation, the ' +
-  'bridge declares branching.fork false and exposes no conversation to copy, and the interface ' +
-  "fork is a workspace checkpoint fork. Use 'resume' to continue the node's own conversation, " +
-  'or pass the other node as evidence'
+  "bridge's retained sessions declare branching.fork false and list no messages, the interface " +
+  'fork is a workspace checkpoint fork, and a context transfer into a fresh session needs the ' +
+  'source conversation and an accepted receipt, which Runtime does not produce for a node. Use ' +
+  "'resume' to continue the node's own conversation, or pass the other node as evidence"
 
 /** Validate a topology and resolve every directive BEFORE any compute is spent — an invalid
  *  topology or an unknown directive is a configuration fault, never a mid-run surprise. */
@@ -717,6 +718,16 @@ export function prepareGraphSubtask(
     root: validated.root?.id ?? flowRootName,
     nodes: topology.nodes.map((node) => node.id),
   }
+}
+
+/** Whether a topology holds a check node: its own, or one in a graph a maps edge runs per item. */
+export function holdsCheckNode(topology: Pick<GraphTopology, 'nodes' | 'edges'>): boolean {
+  return (
+    topology.nodes.some((node) => node.check !== undefined) ||
+    topology.edges.some(
+      (edge) => edge.kind === 'maps' && edge.graph !== undefined && holdsCheckNode(edge.graph),
+    )
+  )
 }
 
 /** The topology a `run_graph` root profile carries, or `undefined` for any other profile. */

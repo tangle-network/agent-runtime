@@ -1,5 +1,6 @@
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { ValidationError } from '../../errors'
+import { causeChain } from './error-message'
 import { unusableEnvironmentIds } from './retained-owner-evidence'
 import type { ExecutorConfig } from './runtime'
 import type { NodeId, SpawnEvent, SpawnJournal } from './types'
@@ -60,6 +61,21 @@ export class SeatPauseError extends Error {
     this.detail = detail
   }
 }
+
+const refusedSwitches = new WeakSet<object>()
+
+/**
+ * Mark `error` as the chain's refusal to move a node off the seat a usage limit ended. The error
+ * itself is kept as thrown. The node still holds that seat, so the retry loop waits for the
+ * limit's declared reset before it drives the seat again.
+ */
+export function markSeatSwitchRefused(error: unknown): void {
+  if (typeof error === 'object' && error !== null) refusedSwitches.add(error)
+}
+
+/** Whether `error`, or a cause of it, is a seat switch the chain refused after a usage limit. */
+export const isSeatSwitchRefusal = (error: unknown): boolean =>
+  causeChain(error).some((cause) => refusedSwitches.has(cause))
 
 export interface ActiveSeat {
   readonly seat: string
