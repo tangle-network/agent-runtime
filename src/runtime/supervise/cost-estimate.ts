@@ -1,7 +1,42 @@
 /** Unreceipted work stays `usdKnown: false`. Native billing stays uncaptured. */
 
-import { priceTokens } from '../../pricing/router-prices'
+import { priceTokens, ROUTER_PRICE_SOURCE } from '../../pricing/router-prices'
+import type { LoopTokenUsage } from '../types'
+import { cloneTokenUsage, hasCompleteCacheBreakdown } from '../util'
+import type { SubscriptionTurnPrice } from './contracts/accounting'
 import type { UsageEvent } from './types'
+
+export function priceSubscriptionTurn(
+  model: string,
+  modelSource: SubscriptionTurnPrice['modelSource'],
+  usage: LoopTokenUsage,
+  reasoningOutputTokens?: number,
+  granularity: SubscriptionTurnPrice['granularity'] = 'unsegmented-turn',
+): SubscriptionTurnPrice {
+  const tokens = cloneTokenUsage(usage)
+  const usd =
+    tokens.tokensKnown === false || !hasCompleteCacheBreakdown(tokens)
+      ? undefined
+      : priceTokens(
+          {
+            model,
+            inputTokens: tokens.input,
+            outputTokens: tokens.output,
+            ...(tokens.cacheRead === undefined ? {} : { cacheReadTokens: tokens.cacheRead }),
+            ...(tokens.cacheWrite === undefined ? {} : { cacheWriteTokens: tokens.cacheWrite }),
+          },
+          granularity,
+        )
+  return {
+    model,
+    modelSource,
+    catalogRevision: ROUTER_PRICE_SOURCE.commit,
+    granularity,
+    ...(reasoningOutputTokens === undefined ? {} : { reasoningOutputTokens }),
+    tokens,
+    ...(usd === undefined ? {} : { usd }),
+  }
+}
 
 interface UnreceiptedWork {
   /** Whole prompt total, cache reads and writes included. */

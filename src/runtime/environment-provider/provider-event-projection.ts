@@ -27,6 +27,15 @@ export function sandboxEventFromEnvironmentEvent(event: AgentEnvironmentEvent): 
   const type = normalized?.type ?? event.type
   const baseData = normalized ? sandboxDataFromNormalizedEvent(event.data, normalized) : event.data
   const usage = event.usage ? tokenUsageData(event.usage) : undefined
+  if (usage && (isSandboxTerminalEvent(type) || type === 'error')) {
+    // A normalized usage object must not discard the producer's missing-evidence mark.
+    if (
+      [event.data, baseData].some((data) =>
+        [data.tokenUsage, data.usage].some((row) => recordValue(row)?.tokensKnown !== undefined),
+      )
+    )
+      usage.tokensKnown = false
+  }
   const data = (() => {
     if (!usage) return baseData
     if (isUsageType(type))
@@ -285,10 +294,13 @@ function sandboxDataFromNormalizedEvent(
   }
 }
 
-function tokenUsageData(usage: TokenUsage): Record<string, number> {
+function tokenUsageData(usage: TokenUsage): Record<string, number | false> {
   return {
     inputTokens: usage.inputTokens,
     outputTokens: usage.outputTokens,
+    ...('tokensKnown' in usage && usage.tokensKnown !== undefined
+      ? { tokensKnown: false as const }
+      : {}),
     ...(usage.totalTokens !== undefined ? { totalTokens: usage.totalTokens } : {}),
     ...(usage.cacheReadInputTokens !== undefined
       ? { cacheReadInputTokens: usage.cacheReadInputTokens }

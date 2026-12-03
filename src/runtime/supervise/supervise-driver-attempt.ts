@@ -141,7 +141,6 @@ export async function executeDriverAttempt(input: DriverAttemptInput): Promise<v
         : bridgeCoordinationSeams(input, peerMailAttachment)),
     },
   })
-  input.keepTranscript(state.lastExecutor?.harnessTranscript?.())
   state.activeExecutor = executor
   state.lastExecutor = executor
   const attempt = new DriverExecutionAttempt(

@@ -41,6 +41,29 @@ import { sleep as abortableSleep, deleteBoxSafe, randomUuid, throwIfAborted } fr
  * request-level retryables (408/425/429).
  */
 const RETRYABLE_HTTP = new Set([502, 503, 504, 522, 524, 408, 425, 429])
+
+/** Process-warning code for a payer-debt wait when the caller passes no `onFundsHold`. */
+export const FUNDS_HOLD_WARNING = 'AGENT_RUNTIME_FUNDS_HOLD'
+
+/**
+ * The wait a create refusal asks for when its payer owes money: HTTP 402 with the seconds until a
+ * retry can first succeed (Sandbox `retryAfterSeconds`, also the `Retry-After` header). Undefined
+ * for any other error, and for a 402 that names no retry time, which stays a loud failure.
+ */
+function payerDebtRetryMs(err: unknown): number | undefined {
+  if (!err || typeof err !== 'object') return undefined
+  const e = err as {
+    status?: number
+    statusCode?: number
+    retryAfterSeconds?: unknown
+    details?: { retryAfterSeconds?: unknown }
+  }
+  if ((e.status ?? e.statusCode) !== 402) return undefined
+  const seconds = e.retryAfterSeconds ?? e.details?.retryAfterSeconds
+  return typeof seconds === 'number' && Number.isFinite(seconds) && seconds >= 0
+    ? seconds * 1000
+    : undefined
+}
 const TERMINAL_STATUS = new Set(['failed', 'expired', 'stopped'])
 
 /** @experimental */
@@ -62,6 +85,15 @@ export interface AcquireOptions {
   now?: () => number
   /** Sleep override for deterministic tests. */
   sleep?: (ms: number) => Promise<void>
+  /**
+   * Told of each payer-debt wait before it starts, so the caller can record why acquiring holds.
+   * Without it, each wait emits a process warning with code `AGENT_RUNTIME_FUNDS_HOLD`.
+   */
+  onFundsHold?: (hold: {
+    readonly waitMs: number
+    readonly heldMs: number
+    readonly error: unknown
+  }) => void
 }
 
 /**
@@ -115,6 +147,10 @@ export async function acquireSandbox(
   const name = options.name ?? acquire.name ?? `loop-sbx-${randomUuid()}`
   const createOpts: CreateSandboxOptions = { ...options, name }
   const c = client as PollableClient
+  // Time spent waiting out the payer's debt, across every create of this acquire; bounded by the
+  // run's `funds-hold-seconds` (unlimited by default).
+  const holdLimitMs = runtimeLimitMs('funds-hold-seconds')
+  let heldMs = 0
 
   // A budget in which every create was refused is a placement shortage, not a fault: pause on the
   // shared capacity schedule and open another under the same name, so a create the platform
@@ -152,6 +188,24 @@ export async function acquireSandbox(
           )
         } catch (err) {
           throwIfAborted(acquire.signal)
+          // A payer-debt refusal that names its retry time is a wait, not a failure: the platform
+          // says when a create can succeed, and waiting spends nothing. The answer is progress, so
+          // the wait does not count against the ready silence bound.
+          const debtWaitMs = payerDebtRetryMs(err)
+          if (debtWaitMs !== undefined && heldMs < holdLimitMs) {
+            const waitMs = Math.max(pollMs, Math.min(debtWaitMs, holdLimitMs - heldMs))
+            if (acquire.onFundsHold) acquire.onFundsHold({ waitMs, heldMs, error: err })
+            else
+              process.emitWarning(
+                `acquireSandbox: the payer owes money (HTTP 402); waiting ${waitMs} ms to create ` +
+                  `"${name}" again, ${heldMs} ms held so far`,
+                { code: FUNDS_HOLD_WARNING },
+              )
+            await sleep(waitMs)
+            heldMs += waitMs
+            progress.at = now()
+            continue
+          }
           // Non-retryable (auth/validation/budget) fails loud immediately.
           if (!isRetryable(err)) throw err
           lastErr = err

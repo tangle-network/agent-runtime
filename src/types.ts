@@ -383,6 +383,8 @@ export type RuntimeStreamEvent =
       tools?: readonly string[]
       tokensIn?: number
       tokensOut?: number
+      /** Included in the output count when the provider classifies reasoning. */
+      reasoningTokens?: number
       /** False when the numeric token subtotal is incomplete or absent. */
       tokensKnown?: false
       /** Why `tokensKnown` is false when a harness receipt was present but unreadable. */

@@ -18,6 +18,7 @@ export function spendFromUsageEvents(events: UsageEvent[]): Spend {
 interface UsageTotals {
   resources?: Spend['resources']
   tokens: LoopTokenUsage
+  subscriptionTurns?: NonNullable<Spend['subscriptionTurns']>[number][]
   tokensKnown: boolean
   /** Which evidence the counted tokens came from. `undefined` until the first `tokens` event. */
   tokensProvenance?: TokenUsageProvenance
@@ -37,6 +38,9 @@ export function newUsageTotals(priorSpent?: Spend): UsageTotals {
     ...(priorSpent?.tokensProvenance === undefined
       ? {}
       : { tokensProvenance: priorSpent.tokensProvenance }),
+    ...(priorSpent?.subscriptionTurns
+      ? { subscriptionTurns: [...priorSpent.subscriptionTurns] }
+      : {}),
     usd: priorSpent?.usd ?? 0,
     usdEstimated: priorSpent?.usdEstimated ?? 0,
     usdKnown: priorSpent?.usdKnown !== false,
@@ -50,6 +54,10 @@ export function newUsageTotals(priorSpent?: Spend): UsageTotals {
  * `iteration` advances the iteration count.
  */
 export function meterUsageEvent(totals: UsageTotals, ev: UsageEvent): void {
+  if (ev.kind === 'subscription-turn') {
+    ;(totals.subscriptionTurns ??= []).push(ev.receipt)
+    return
+  }
   if (ev.kind === 'resource') {
     totals.resources = addResourceSpend(
       totals.resources,
@@ -108,6 +116,7 @@ export function spendFromUsageTotals(totals: UsageTotals): Spend {
     tokens: totals.tokens,
     ...(totals.tokensKnown ? {} : { tokensKnown: false }),
     usd: totals.usd,
+    ...(totals.subscriptionTurns ? { subscriptionTurns: [...totals.subscriptionTurns] } : {}),
     ...(totals.usdKnown ? {} : { usdKnown: false }),
     ...(totals.usdEstimated > 0 ? { usdEstimated: totals.usdEstimated } : {}),
     // Only a provenance OTHER than the live stream is stated. Absence is the historical answer and

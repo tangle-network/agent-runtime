@@ -34,6 +34,7 @@ import {
 import { subscriptionUsageLimitSignal } from './seat-chain'
 import {
   printedStatus,
+  reportedResetAt,
   UNAVAILABLE_CODES,
   UNAVAILABLE_STATUSES,
   unavailableSignalOfFailure,
@@ -288,6 +289,17 @@ export function upstreamUnavailableSignal(error: unknown): string | undefined {
     (harness ? subscriptionUsageLimitSignal(failure) : undefined) ??
     unavailableSignalOfFailure(failure)
   )
+}
+
+/** The provider's stated future reset when a subscription seat refuses capacity. */
+export function subscriptionResumeAt(error: unknown, now = Date.now()): number | undefined {
+  const reset = reportedResetAt(error, now)
+  if (reset === undefined || !(reset > now)) return undefined
+  if (turnFailureOf(error)?.kind === 'capacity') return reset
+  const signal = upstreamUnavailableSignal(error)
+  return signal === 'subscription-usage-limit' || signal === 'provider_quota_exhausted'
+    ? reset
+    : undefined
 }
 
 function materializationTimedOut(error: unknown): boolean {

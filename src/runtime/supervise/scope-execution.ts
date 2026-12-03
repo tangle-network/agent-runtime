@@ -488,6 +488,7 @@ async function foldStream(
           ...(totals.usdKnown ? {} : { usdKnown: false }),
           // A live read says which receipt the running total came from, so `observe_agent` on a
           // codex seat reports store-read tokens as store-read rather than as a stream receipt.
+          ...(totals.subscriptionTurns ? { subscriptionTurns: [...totals.subscriptionTurns] } : {}),
           ...(totals.tokensProvenance === undefined || totals.tokensProvenance === 'stream-receipt'
             ? {}
             : { tokensProvenance: totals.tokensProvenance }),

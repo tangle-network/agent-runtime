@@ -175,6 +175,7 @@ export interface BridgeStreamChunk {
     input: number
     output: number
     known: boolean
+    modelRequests?: number
     promptCache?: { freshInput?: number; readInput?: number; writeInput?: number }
   }
   cost?: number
@@ -794,6 +795,7 @@ function parseSseFrame(frame: string): BridgeSseEvent | undefined {
     error?: unknown
     usage?: {
       prompt_tokens?: unknown
+      model_requests?: unknown
       completion_tokens?: unknown
       fresh_input_tokens?: unknown
       cache_read_input_tokens?: unknown
@@ -892,7 +894,9 @@ function parseSseFrame(frame: string): BridgeSseEvent | undefined {
       readInput !== undefined ||
       writeInput !== undefined
     ) {
+      const modelRequests = optionalBridgeTokenCount(u.model_requests, 'model_requests')
       out.usage = {
+        ...(modelRequests === undefined ? {} : { modelRequests }),
         input: input ?? 0,
         output: output ?? 0,
         known: input !== undefined && output !== undefined && u.estimated !== true,

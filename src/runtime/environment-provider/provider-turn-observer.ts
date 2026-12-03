@@ -52,14 +52,18 @@ export class ProviderTurnObserver {
     if (declared !== undefined) {
       for (const model of sandboxEventProviderModels(sandboxEvent)) {
         const verdict = reportedServedModel(model, declared)
+        this.usage.recordServedModel(model)
         if (verdict === 'conflict') recordRuntimeOwnedProviderIdentityConflict(executor)
         else recordRuntimeOwnedProviderModel(executor, model, { reportedByProvider: true })
       }
     }
     if (served?.model === undefined) return
+    if (served.source !== 'profile') this.usage.recordServedModel(served.model)
     if (declared !== undefined && !sameModelId(served.model, declared, [served.provider])) {
       recordRuntimeOwnedProviderIdentityConflict(executor)
-    } else recordRuntimeOwnedProviderModel(executor, served.model)
+    } else {
+      recordRuntimeOwnedProviderModel(executor, served.model)
+    }
   }
 
   async *consume(
@@ -85,8 +89,17 @@ export class ProviderTurnObserver {
         yield { kind: 'progress', progress }
       }
       const usageEvent = usageSandboxEvent(event)
-      if (usageEvent) yield* this.usage.observe(usageEvent)
-      yield* this.usage.observe(sandboxEvent)
+      const metered = [
+        ...(usageEvent ? this.usage.observe(usageEvent) : []),
+        ...this.usage.observe(sandboxEvent),
+      ]
+      // The consumer may close this generator as soon as it sees the crossing.
+      // Send the exact native stop first and retain the receipt even if cancellation fails.
+      try {
+        if (!isTerminalEnvironmentEvent(event)) await this.usage.stopAtSubscriptionLimit()
+      } finally {
+        yield* metered
+      }
       const { eventStreamComplete, usdKnown } = event.data
       if (
         this.retained &&

@@ -137,7 +137,10 @@ export function childExecutorContext(
   )
   return {
     signal: controller.signal,
-    node: childNode(args, child),
+    node: {
+      ...childNode(args, child),
+      ...(opts.budget.maxUsd === undefined ? {} : { maxUsd: opts.budget.maxUsd }),
+    },
     seams: {
       ...args.seams,
       [executorObservationSeamKey]: observation,
