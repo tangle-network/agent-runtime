@@ -639,6 +639,7 @@ export {
   type TraversalContinuity,
 } from './supervise/graph'
 export * from './supervise/graph-file'
+export { projectAuthoredGraphTopology } from './supervise/graph-file-macros'
 export {
   graphCheckWhenSchema,
   graphFileNeedSchema,
