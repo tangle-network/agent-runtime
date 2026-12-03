@@ -52,7 +52,10 @@ export function createCoordinationTools(opts: CoordinationToolsOptions): Coordin
 export function createCoordinationToolsForManager(
   opts: CoordinationToolsOptions,
   lifetime?: AbortSignal,
-): CoordinationTools {
+): CoordinationTools & {
+  readonly externalTools: ReadonlyArray<McpToolDescriptor>
+  attachLeadMessages(append: (text: string) => void): ((written: boolean) => void) | undefined
+} {
   // The one child→parent pipe. Keep the event-first callback and also pass its exact stamp, so a
   // durable subscriber retains causal sequence, original timestamp, and priority.
   const bus = createEventBus<CoordinationEvent>()
@@ -113,12 +116,12 @@ export function createCoordinationToolsForManager(
   const journal = createJournalReader({
     opts,
     bus,
-    readSteer: (seq) => {
+    readSteer: (seq, stage) => {
       const record = bus.take?.(seq)
       if (record === undefined) return
       const delivery = { record, attempt: state.driverAttempt, acknowledged: false }
       state.deliveries.push(delivery)
-      answerLeadReceipt({ opts, state, leadReceipts }, delivery)
+      answerLeadReceipt({ opts, state, leadReceipts }, delivery, stage)
     },
   })
   const ackEnv: AcknowledgementEnv = { opts, bus, state, leadReceipts }
@@ -203,7 +206,23 @@ export function createCoordinationToolsForManager(
     descendantOutRefs,
     ready,
   }
-  return managerSurface(parts, assembleTools(parts))
+  const tools = assembleTools(parts)
+  const inspectJournal = async (raw: unknown) => journal.readJournal(raw, false)
+  const externalTools = tools.map((tool) =>
+    tool.name === 'read_journal'
+      ? timeCoordinationTool(bus, {
+          ...tool,
+          handler: opts.peerAudit
+            ? withPeerRead(opts.peerAudit, 'read_journal', inspectJournal)
+            : inspectJournal,
+        })
+      : tool,
+  )
+  return {
+    ...managerSurface(parts, tools),
+    externalTools,
+    attachLeadMessages: journal.attachLeadMessages,
+  }
 }
 
 /** Everything the wiring of one manager built; the tool list and the surface read from it. */
@@ -580,13 +599,7 @@ function mountPeerAudit({
           "Read a peer root's own record, using its workerId from read_mail.peers. Read-only; omit for your own tree.",
       },
     }
-    tool.handler = async (raw) => {
-      const args = obj(raw)
-      if (args.peerId === undefined) return ownHandler(raw)
-      const peerId = str(args.peerId, 'peerId')
-      const { peerId: _peerId, ...readArgs } = args
-      return opts.peerAudit?.read(peerId, name, readArgs)
-    }
+    tool.handler = withPeerRead(opts.peerAudit, name, ownHandler)
   }
   // A peer read must not claim that this manager has consumed its own journal.
   opts.peerAudit.register(
@@ -597,6 +610,19 @@ function mountPeerAudit({
         : tool,
     ),
   )
+}
+
+function withPeerRead(
+  peerAudit: NonNullable<CoordinationToolsOptions['peerAudit']>,
+  name: 'observe_agent' | 'read_journal',
+  ownHandler: McpToolDescriptor['handler'],
+): McpToolDescriptor['handler'] {
+  return async (raw) => {
+    const args = obj(raw)
+    if (args.peerId === undefined) return ownHandler(raw)
+    const { peerId, ...readArgs } = args
+    return peerAudit.read(str(peerId, 'peerId'), name, readArgs)
+  }
 }
 
 /**

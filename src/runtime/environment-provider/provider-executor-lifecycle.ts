@@ -4,12 +4,20 @@ import {
   type AgentProfile,
   agentOutputSchema,
   canonicalAgentProfileDigest,
+  sameAgentRunControlRef,
 } from '@tangle-network/agent-interface'
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
 import type { HarnessTranscriptCapture } from '../harness-transcript'
+import { sameControlCoordinates } from '../retained-run-binding'
 import { bridgeStopSignalKey } from '../supervise/bridge-config'
 import type { TeardownAnswer } from '../supervise/deadline'
 import { readOptionalAbortSignal } from '../supervise/executor-seams'
+import {
+  INBOX_RECEIPT_KEY,
+  type InboxReceipt,
+  parseInboxMessage,
+  renderInboxMessages,
+} from '../supervise/inbox'
 import { attestRuntimeOwnedPendingExecutor } from '../supervise/materialization'
 import { providerEnvironmentCreateProfile } from '../supervise/provider-visible-profile'
 import { retainedExecutorContext } from '../supervise/retained-executor'
@@ -172,6 +180,59 @@ export function createProviderExecutor(
           },
         }
       : {}),
+    deliver(message) {
+      const retained = state.retained
+      if (
+        !retained?.steer ||
+        !state.workspaceRunActive ||
+        !state.workspaceControlRef ||
+        state.runSignal?.aborted ||
+        !sameAgentRunControlRef(retained.controlRef, state.workspaceControlRef)
+      )
+        return false
+      const parsed = parseInboxMessage(message)
+      if (!parsed || parsed.kind === 'mail') return false
+      const callback = (message as Record<string, unknown>)[INBOX_RECEIPT_KEY]
+      const messageId = parsed.id
+      const report = (receipt: InboxReceipt) => {
+        if (typeof callback === 'function') callback(receipt)
+      }
+      void retained
+        .steer(
+          {
+            operationId: messageId,
+            message: renderInboxMessages([parsed]),
+            interrupt: parsed.interrupt,
+          },
+          { signal: state.runSignal },
+        )
+        .then(
+          (ack) => {
+            if (ack.status === 'queued' || ack.status === 'replayed') {
+              report({ status: 'queued', messageId, attemptId: ack.run.executionId })
+            } else {
+              report({
+                status: 'failed',
+                messageId,
+                cause:
+                  ack.status === 'unsupported' || ack.status === 'not_live'
+                    ? 'unavailable'
+                    : 'unconfirmed',
+                reason: `provider steer returned ${ack.status}`,
+              })
+            }
+          },
+          () =>
+            report({
+              status: 'failed',
+              cause: 'unconfirmed',
+              messageId,
+              reason: 'native steer delivery could not be confirmed',
+            }),
+        )
+        .catch(() => undefined)
+      return true
+    },
     execute: run,
     recover: (task, signal) => run(task, signal, true),
     cancel: (request) => cancelExecution(scope, request),
@@ -208,7 +269,19 @@ async function cancelExecution(
   const { state, provider } = scope
   const retained = state.retained
   if (retained) {
+    // A concurrent teardown must preserve the source while the exact stop is unresolved.
+    if (!state.harnessStopped) state.workspacePreservationRequired = true
+    const target = retained.controlRef
     const acknowledgement = await retained.cancel(request)
+    if (
+      state.retained === retained &&
+      sameControlCoordinates(retained.controlRef, target) &&
+      acknowledgement.status !== 'conflict' &&
+      (acknowledgement.effect === 'cancelled' || acknowledgement.effect === 'not_live')
+    ) {
+      state.harnessStopped = true
+      state.workspacePreservationRequired = false
+    }
     return {
       status:
         acknowledgement.status === 'conflict'
@@ -218,7 +291,7 @@ async function cancelExecution(
             : acknowledgement.status,
       effect: acknowledgement.effect,
       observedAt: acknowledgement.snapshot.observedAt,
-      evidence: { operationId: request.operationId, controlRef: retained.controlRef },
+      evidence: { operationId: request.operationId, controlRef: target },
       ...(acknowledgement.reason ? { detail: acknowledgement.reason } : {}),
     }
   }

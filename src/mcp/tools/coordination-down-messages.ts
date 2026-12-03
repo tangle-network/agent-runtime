@@ -134,8 +134,11 @@ export function createDownMessages({
             seqs: [],
             by: receipt.status,
             messageId: receipt.messageId,
-            ...(receipt.status === 'consumed'
-              ? { attemptId: receipt.attemptId }
+            ...(receipt.status !== 'failed'
+              ? {
+                  attemptId: receipt.attemptId,
+                  ...(receipt.interrupted === false ? { interrupted: false } : {}),
+                }
               : { reason: receipt.reason }),
           }),
         },

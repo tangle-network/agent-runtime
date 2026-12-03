@@ -56,7 +56,7 @@ export async function prepareExecutables(): Promise<{ bundle: string; executable
 }
 
 type CoordinatorOptions = Pick<Configuration, 'holdCreateFailure' | 'maxDriverAttempts'>
-type FixtureOptions = CoordinatorOptions & { rootReadOutage?: true }
+type FixtureOptions = CoordinatorOptions & { rootReadOutage?: true; steerAcceptedChild?: true }
 
 export class ProcessFixture {
   readonly children: Array<{ process: ChildProcess; closed: Promise<void> }> = []
@@ -92,7 +92,9 @@ export class ProcessFixture {
         scenario === 'unsupported-intent',
         scenario === 'unsupported-environment' ? 1 : undefined,
       )
-      fixture.launch(executables.service, [directory, scenario], 'service')
+      const serviceArgs = [directory, scenario]
+      if (options.steerAcceptedChild) serviceArgs.push('--steer-accepted-child')
+      fixture.launch(executables.service, serviceArgs, 'service')
       await fixture.wait('service ready', async () =>
         existsSync(join(directory, 'service-ready.json')),
       )

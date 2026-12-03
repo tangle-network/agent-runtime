@@ -1,5 +1,7 @@
+import { recordValue } from '../../record-value'
 import { resolveRedactor } from '../../redact'
 import type { BusRecord, EventBus } from '../../runtime/supervise/event-bus'
+import { supervisorOperationText } from '../../runtime/supervise/inbox'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
 import type { CoordinationToolsOptions } from './coordination-contracts'
 import {
@@ -21,7 +23,7 @@ export function createJournalReader({
   readonly opts: CoordinationToolsOptions
   readonly bus: EventBus<CoordinationEvent>
   /** A lead message of this process the manager's own read returned in full, by bus `seq`. */
-  readonly readSteer: (seq: number) => void
+  readonly readSteer: (seq: number, stage?: 'offered') => void
 }) {
   let journalReadTo = 0
 
@@ -183,5 +185,37 @@ export function createJournalReader({
     }
   }
 
-  return { readJournal, priorJournal, redactJournalEvent, readTo: () => journalReadTo }
+  // A pending write owns its response's messages until the connection finishes or closes.
+  const reserved = new Set<number>()
+  function attachLeadMessages(append: (text: string) => void) {
+    const seqs: number[] = []
+    for (const record of bus.queued(['lead-message'])) {
+      if (reserved.has(record.seq)) continue
+      const event = recordValue(redactedRow(record))
+      const message = recordValue(event?.message)
+      if (typeof message?.text !== 'string') continue
+      const body = `[SUPERVISOR] ${message.text}`
+      const text =
+        typeof message.messageId === 'string'
+          ? supervisorOperationText(message.messageId, body)
+          : body
+      append(text)
+      reserved.add(record.seq)
+      seqs.push(record.seq)
+    }
+    if (seqs.length === 0) return undefined
+    return (written: boolean) => {
+      for (const seq of seqs) {
+        reserved.delete(seq)
+        if (written) readSteer(seq, 'offered')
+      }
+    }
+  }
+  return {
+    readJournal,
+    attachLeadMessages,
+    priorJournal,
+    redactJournalEvent,
+    readTo: () => journalReadTo,
+  }
 }

@@ -53,15 +53,18 @@ export function createProviderNativeControl(
   }
   /** Stop the native harness of this executor's retained execution, which local observation ending
    *  never stops. Undefined when nothing was dispatched. */
-  const stopNativeExecution = (): Promise<RetainedNativeStop | undefined> => {
+  const stopNativeExecution = (signal?: AbortSignal): Promise<RetainedNativeStop | undefined> => {
     if (nativeStop !== undefined) return nativeStop
     const controlRef = state.retained?.controlRef ?? admittedControlRef(retention)
     if (controlRef === undefined) return Promise.resolve(undefined)
+    state.workspacePreservationRequired = true
+    const timeout = limitTimeoutSignal(runtimeLimitMs('native-stop-seconds'))
     const stopping = stopRetainedNativeExecution({
+      now: retention?.now,
       provider,
       controlRef,
       ...(state.retained === undefined ? {} : { handle: state.retained }),
-      signal: limitTimeoutSignal(runtimeLimitMs('native-stop-seconds')),
+      signal: signal === undefined ? timeout : AbortSignal.any([timeout, signal]),
     }).then((stop) => {
       if (stop.effect === 'cancelled' || stop.effect === 'not_live') {
         state.harnessStopped = true
@@ -85,8 +88,8 @@ export function createProviderNativeControl(
   const withoutRunningHarness =
     (release: (signal: AbortSignal) => Promise<ReadonlyArray<EnvironmentTeardownReceipt>>) =>
     async (signal: AbortSignal): Promise<ReadonlyArray<EnvironmentTeardownReceipt>> => {
-      if (state.harnessStopped) return release(signal)
-      const stop = await awaitAbortable(stopNativeExecution(), signal).catch(() => undefined)
+      if (state.harnessStopped && nativeStop === undefined) return release(signal)
+      const stop = await awaitAbortable(stopNativeExecution(signal), signal).catch(() => undefined)
       const stopped =
         stop === undefined
           ? 'native stop unconfirmed: no exact dispatch or cleanup interrupted'
@@ -106,11 +109,10 @@ export function createProviderNativeControl(
         ]
       }
       const receipts = await release(signal)
-      return receipts.map((receipt) =>
-        receipt.destroyed
-          ? receipt
-          : { ...receipt, detail: receipt.detail ? `${receipt.detail}; ${stopped}` : stopped },
-      )
+      return receipts.map((receipt) => ({
+        ...receipt,
+        detail: receipt.detail ? `${receipt.detail}; ${stopped}` : stopped,
+      }))
     }
   return {
     cancelRetainedOnManagerStop,
