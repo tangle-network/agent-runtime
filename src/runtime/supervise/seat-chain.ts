@@ -1,6 +1,6 @@
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { ValidationError } from '../../errors'
-import { causeChain } from './error-message'
+import { causeChain, errorHttpStatus, errorProperty } from './error-message'
 import { unusableEnvironmentIds } from './retained-owner-evidence'
 import type { ExecutorConfig } from './runtime'
 import type { NodeId, SpawnEvent, SpawnJournal } from './types'
@@ -46,6 +46,49 @@ export type SeatSelection =
 
 /** The caller owns account eligibility and credential resolution; Runtime owns the chain order. */
 export type SelectSeat = (input: SeatSelectionInput) => Promise<SeatSelection>
+
+const nativeSeatRemedies = new Map([
+  [
+    'NATIVE_SEAT_RETAINED_ENVIRONMENT_REQUIRED',
+    'A native continuation needs its retained environment.',
+  ],
+  [
+    'NATIVE_SEAT_RETAINED_ENVIRONMENT_NOT_RUNNING',
+    'Wait for the retained environment to finish starting.',
+  ],
+  [
+    'NATIVE_SEAT_RETAINED_ENVIRONMENT_ENDED',
+    'The retained environment ended. Restore from a verified checkpoint before continuing.',
+  ],
+  [
+    'NATIVE_SEAT_GRANT_UNAVAILABLE',
+    'The retained environment cannot grant this native seat. Use an authorized fresh environment or wait for the original seat.',
+  ],
+])
+
+/** Normalize only failures from seat selection. A legacy SDK returned a generic capability
+ * error for these two operations. Its ambiguous running-environment refusal stays unclassified. */
+function nativeSeatSelectionError(error: unknown): unknown {
+  for (const link of causeChain(error)) {
+    if (!(link instanceof Error)) continue
+    const reported: unknown = Object.getOwnPropertyDescriptor(link, 'code')?.value
+    let code = typeof reported === 'string' ? reported : undefined
+    if (!code || !nativeSeatRemedies.has(code)) {
+      if ((code !== undefined && code !== 'UNSUPPORTED') || errorHttpStatus(link) !== 501) continue
+      const message = errorProperty(link, 'message')
+      if (message === 'The retained environment cannot grant this native seat')
+        code = 'NATIVE_SEAT_GRANT_UNAVAILABLE'
+      else if (message === 'Native seat continuation requires a retained environment')
+        code = 'NATIVE_SEAT_RETAINED_ENVIRONMENT_REQUIRED'
+      else continue
+    }
+    const kind = code === 'NATIVE_SEAT_RETAINED_ENVIRONMENT_NOT_RUNNING' ? 'infra' : 'caller'
+    return Object.assign(new Error(nativeSeatRemedies.get(code), { cause: error }), {
+      failure: { kind, code },
+    })
+  }
+  return error
+}
 
 /** How often a pause with no known reset asks again, the account cache's cadence. */
 export const SEAT_RECHECK_MS = 120_000
@@ -108,6 +151,14 @@ export class SeatChain {
       previous?: Pick<SeatSegment, 'seat' | 'harness' | 'provider' | 'model'>,
     ) => Promise<void>,
   ) {}
+
+  private async selectStage(input: SeatSelectionInput): Promise<SeatSelection> {
+    try {
+      return await this.select(input)
+    } catch (error) {
+      throw nativeSeatSelectionError(error)
+    }
+  }
 
   async next(afterUsageLimit = false, afterRecheck = false): Promise<ActiveSeat> {
     const stages = authoredSeatStages(this.profile)
@@ -175,7 +226,7 @@ export class SeatChain {
       )
       const selection = checkedSeatSelection(
         stage,
-        await this.select({
+        await this.selectStage({
           profile: this.profile,
           nodeId: this.nodeId,
           stage,
