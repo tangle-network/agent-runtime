@@ -155,12 +155,12 @@ export interface Executor<Out> {
    */
   resultArtifact(): ExecutorResult<Out>
   /**
-   * Optional accounting split for recursive executors.
+   * Optional settlement accounting for recursive executors or partially observed leaf work.
    * `reported` is the child-work spend written on this node's settlement; `reservation` is the
    * whole amount reconciled against this node's parent reservation.
    * They differ when a driver owns a nested allocation: its child work and own inference consume
    * that allocation together, while the journal keeps those two categories separate.
-   * Valid after `execute` resolves or throws; ordinary leaf executors omit it.
+   * A leaf with partial receipts uses the same spend for both. Valid after `execute` resolves or throws.
    */
   accounting?(): ExecutorAccounting | undefined
   /**
@@ -296,9 +296,10 @@ export interface ExecutorCancellation {
   readonly evidence?: unknown
 }
 
-/** Split used by a recursive executor when journaled child work differs from the full amount
- * reconciled against its parent reservation. */
+/** Execution spend to journal and reconcile against the parent reservation. */
 export interface ExecutorAccounting {
+  /** A partial leaf receipt leaves unreported resources unknown. Defaults to recursive child-work accounting. */
+  readonly kind?: 'leaf' | 'recursive'
   readonly reported: Spend
   readonly reservation: Spend
 }
