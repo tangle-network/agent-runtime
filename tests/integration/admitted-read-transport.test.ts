@@ -1,14 +1,17 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import type {
   AgentEnvironment,
   AgentEnvironmentProvider,
 } from '@tangle-network/agent-interface/environment-provider'
 import { expect, it, onTestFinished } from 'vitest'
 import { supervisePursuit } from '../../src/durable/supervise-pursuit'
+import { providerAsExecutor } from '../../src/runtime/environment-provider/provider-executor-admission'
 import type { DriverAttemptRecord } from '../../src/runtime/supervise/driver-attempt-evidence'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
+import { createSupervisor } from '../../src/runtime/supervise/supervisor'
 import { testContinuation } from '../helpers/continuation'
 import { nativeSeatProvider } from '../helpers/native-seat-provider'
 import { testAgentProfile } from '../kernel/test-agent-profile'
@@ -178,7 +181,10 @@ const jsonLines = async (path: string): Promise<unknown[]> =>
 async function run(name: string, faults: Faults, deadlineMs: number) {
   const directory = await mkdtemp(join(tmpdir(), `${name}-`))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
-  const { provider, reads, subscriptions, sessions, environments } = faultyProvider(directory, faults)
+  const { provider, reads, subscriptions, sessions, environments } = faultyProvider(
+    directory,
+    faults,
+  )
   const backend = { backend: 'provider' as const, provider }
   const attempts: DriverAttemptRecord[] = []
   const { result } = await supervisePursuit(profile, TASK, {
@@ -354,4 +360,71 @@ it('a dispatch the provider never admitted fails its attempt, as before', async 
   expect(failed[0]).toMatchObject({ attempt: 1 })
   expect(failed[0]!.error).toContain('Request timed out after 30000ms')
   expect(dispatches).toHaveLength(1)
+}, 120_000)
+
+it('a retained leaf respects provider advice through its granted deadline', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'admitted-leaf-read-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const { provider, reads } = faultyProvider(directory, { result: [() => timedOut(90_000)] })
+  const runId = 'admitted-leaf-read'
+  const context = createFileRunContext(join(directory, 'run'))
+  let delivered: string | undefined
+  const root = await createSupervisor<unknown, unknown>().run(
+    {
+      name: 'root',
+      async act(_task, scope) {
+        const child = scope.spawn(
+          {
+            name: 'reader',
+            async act() {
+              throw new Error('provider owns execution')
+            },
+            executorSpec: { profile, harness: null, executorFactory: providerAsExecutor(provider) },
+          },
+          TASK,
+          { budget: { maxIterations: 2, maxTokens: 100, deadlineMs: 10_000 } },
+        )
+        if (!child.ok) throw new Error('leaf admission refused')
+        delivered = (await scope.next())?.kind
+        return 'observed'
+      },
+    },
+    null,
+    {
+      ...context,
+      runId,
+      rootIdentity: {
+        profileDigest: canonicalCandidateDigest({ name: 'root' }),
+        taskDigest: canonicalCandidateDigest(null),
+      },
+      workerSlots: 1,
+      budget: { maxIterations: 4, maxTokens: 200, deadlineMs: 90_000 },
+    },
+  )
+  expect(root.kind).toBe('winner')
+  const dispatches = (await jsonLines(join(directory, 'dispatches.jsonl'))) as Control[]
+  expect(dispatches).toHaveLength(1)
+  expect(reads.filter((r) => r.kind === 'result')).toHaveLength(1)
+  expect(delivered).toBe('down')
+  const journal = (await context.journal.loadTree(runId)) ?? []
+  const grant = journal.find((event) => event.kind === 'admission-granted')
+  if (grant?.kind !== 'admission-granted' || !grant.deadlineAt)
+    throw new Error('missing leaf deadline')
+  expect(Date.parse(grant.deadlineAt) - Date.parse(grant.deadlineArmedAt)).toBe(10_000)
+  const evidence = await Promise.all(
+    journal.flatMap((event) =>
+      event.kind === 'execution-evidence' && event.id === grant.id
+        ? [context.blobs.get(event.outRef)]
+        : [],
+    ),
+  )
+  expect(evidence).toContainEqual(
+    expect.objectContaining({
+      kind: 'retained-read',
+      operation: 'exact-result',
+      state: 'waiting',
+      retryAfterMs: 90_000,
+      executionId: dispatches[0]!.executionId,
+    }),
+  )
 }, 120_000)
