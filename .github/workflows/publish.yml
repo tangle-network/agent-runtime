@@ -116,10 +116,17 @@ jobs:
             # Retain the existing Runtime backport dist-tag policy.
             tag_args=()
             if [ "$LINE_SCOPED_BACKPORTS" = true ]; then
-              latest=$(npm view "$name" version --registry=https://registry.npmjs.org 2>/dev/null || true)
-              if [ -n "$latest" ] &&
-                 [ "$(printf '%s\n%s\n' "$latest" "$version" | sort -V | tail -1)" != "$version" ]; then
+              # A named maintenance archive carries its line even when npm metadata is unavailable.
+              changelog=$(tar -xOzf "$package" package/CHANGELOG.md)
+              consumer=$(awk '/^## / { if (++sections == 2) exit } sections == 1 && /^Needed by: [^[:space:]]/ { print; exit }' <<<"$changelog")
+              if [ -n "$consumer" ]; then
                 tag_args=(--tag "release-${version%.*}")
+              else
+                latest=$(npm view "$name" version --registry=https://registry.npmjs.org 2>/dev/null || true)
+                if [ -n "$latest" ] &&
+                   [ "$(printf '%s\n%s\n' "$latest" "$version" | sort -V | tail -1)" != "$version" ]; then
+                  tag_args=(--tag "release-${version%.*}")
+                fi
               fi
             fi
             npm publish "$package" --ignore-scripts --provenance --access public "${tag_args[@]}" --registry=https://registry.npmjs.org
