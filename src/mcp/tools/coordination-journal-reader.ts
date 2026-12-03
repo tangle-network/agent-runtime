@@ -189,7 +189,6 @@ export function createJournalReader({
   const reserved = new Set<number>()
   function attachLeadMessages(content: unknown[]) {
     const seqs: number[] = []
-    let bytes = 0
     for (const record of bus.queued(['lead-message'])) {
       if (reserved.has(record.seq)) continue
       const event = recordValue(redactedRow(record))
@@ -200,11 +199,7 @@ export function createJournalReader({
         typeof message.messageId === 'string'
           ? supervisorOperationText(message.messageId, body)
           : body
-      const size = Buffer.byteLength(text)
-      if (size > JOURNAL_READ_BOUNDS.maxMaxBytes) continue
-      if (bytes + size > JOURNAL_READ_BOUNDS.maxMaxBytes) break
       content.push({ type: 'text', text, annotations: { audience: ['assistant'] } })
-      bytes += size
       reserved.add(record.seq)
       seqs.push(record.seq)
     }
