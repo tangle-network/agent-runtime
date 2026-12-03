@@ -2,6 +2,7 @@ import type { AgentTurnFailure } from '@tangle-network/agent-interface/environme
 import { AgentEvalError, BackendTransportError, RuntimeRunStateError } from '../../errors'
 import type { BlockedToolReport } from '../../mcp/tools/coordination-contracts'
 import { CheckUnavailableError } from './completion-gate'
+import type { ContextTransitionRecord } from './context-overflow'
 import type { ContinuationEntry } from './continuation'
 import { CoordinationUnreachableError } from './coordination-preflight'
 import { credentialCommandExit, isCredentialRefusal } from './credential-refusal'
@@ -25,6 +26,7 @@ import {
   DISPATCH_NOT_ADMITTED_CODE,
   isSchemaRejection,
   isSpentCreateKeyRefusal,
+  partialProvisionIdentity,
   provisioningRefused,
   RetainedExecutionPendingError,
   type RetainedPendingCause,
@@ -128,6 +130,10 @@ export interface DriverAttemptRecord {
   /** Why an unmet contract did NOT re-enter the session. Absent when the contract was met, when
    *  the manager has no continuation policy, or when the continuation was sent. */
   readonly repromptRefusedBy?: DriverRepromptRefusal
+  /** For an attempt the provider refused as longer than the model accepts: whether a new
+   *  conversation started from a verified handoff, and from what, or why the loop stopped. The
+   *  attempt keeps its error and classification as the provider answered them. */
+  readonly contextTransition?: ContextTransitionRecord
 }
 
 /** Sandbox's `PartialFailureError` on `error` or a cause, read by name: packages that hold their own
@@ -162,13 +168,16 @@ export function abandonablePending(error: unknown): RetainedExecutionPendingErro
  * ({@link isSpentCreateKeyRefusal}). Nothing ran, and only the key is refused: a new invocation,
  * under a new key, is not. claim-designated-summands-20261116a (spawn journal rows 145-153)
  * replayed a key whose box the provider had deleted and settled failed on the refusal.
+ * A 502 identifying a partial allocation is a candidate for the same recovery: the scope must
+ * match its own durable intent and confirm the exact box is gone before abandoning the input.
  */
 export function spentCreateKey(error: unknown): error is RetainedExecutionPendingError {
   return (
     error instanceof RetainedExecutionPendingError &&
     error.phase === 'admission' &&
     error.pendingCause === 'request-rejected' &&
-    causeChain(error.cause).some(isSpentCreateKeyRefusal)
+    (causeChain(error.cause).some(isSpentCreateKeyRefusal) ||
+      partialProvisionIdentity(error.cause) !== undefined)
   )
 }
 
@@ -557,8 +566,12 @@ export interface DriverLoopRecord {
   /** Genuine continuations: completed drives with the contract unmet that were re-entered. */
   readonly reprompts: number
   /** Re-entries after a failed drive. A pause on an unavailable upstream is not one, nor is a
-   *  stop-pause. */
+   *  stop-pause, nor a context transition. */
   readonly failureRetries: number
+  /** Re-entries in a new conversation after the provider refused the previous one as too long
+   *  (`DriverAttemptRecord.contextTransition` with outcome `started`). Absent on records written
+   *  before context transitions. */
+  readonly contextTransitions?: number
   /** Stops an opted-in root paused on instead of ending (`DriverAttemptRecord.replacesStop`). */
   readonly stopPauses: number
   /** Re-entries after the upstream refused a drive for capacity. Each is a pause, not a failure. */
@@ -632,8 +645,11 @@ export function summarizeDriverAttempts(
         record.error !== undefined &&
         record.retryInMs !== undefined &&
         record.classification !== 'unavailable' &&
-        record.replacesStop === undefined,
+        record.replacesStop === undefined &&
+        record.contextTransition === undefined,
     ).length,
+    contextTransitions: records.filter((record) => record.contextTransition?.outcome === 'started')
+      .length,
     stopPauses: stopPauses.length,
     unavailablePauses: refused.filter((record) => record.retryInMs !== undefined).length,
     unavailableMs: refused.reduce(

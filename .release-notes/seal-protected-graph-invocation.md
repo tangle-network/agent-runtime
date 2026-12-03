@@ -1,3 +1,3 @@
 type: patch
 ---
-Seal an optional graph invocation from verified candidate inputs. Evaluators can run it with the existing durable graph runner and an explicitly isolated command executor. Require matching graph and task evidence before independent grading. Process-only Pier adapters refuse graph plans before starting a trial.
+Seal a graph invocation from verified candidate inputs and require matching graph and task evidence before independent grading. Stock Pier can opt into protected graph execution for zero-model tasks. When a graph stops without delivering, its run record remains available in the failure evidence.

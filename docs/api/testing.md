@@ -271,7 +271,7 @@ Serve `run_graph` — see `CoordinationToolsOptions.graphs`.
 
 ##### perWorker
 
-> `readonly` **perWorker**: [`Budget`](runtime.md#budget-10)
+> `readonly` **perWorker**: [`Budget`](runtime.md#budget-11)
 
 Per-child budget reserved from the conserved pool on each spawn.
 
@@ -1130,7 +1130,7 @@ Stable manager-scoped assignment, including deterministic unkeyed siblings.
 
 ###### budget
 
-[`Budget`](runtime.md#budget-10)
+[`Budget`](runtime.md#budget-11)
 
 ###### label
 
@@ -1481,7 +1481,7 @@ Runs an `extraTools` call; null/undefined falls through to the coordination disp
 
 ##### perWorker?
 
-> `readonly` `optional` **perWorker?**: [`Budget`](runtime.md#budget-10)
+> `readonly` `optional` **perWorker?**: [`Budget`](runtime.md#budget-11)
 
 The root's default slice for a child whose manager names no `budget`. Defaults to a quarter
  of the part of the pool children may reserve (the pool less any owner share). A nested
@@ -1888,13 +1888,13 @@ Whole-run persistence and ownership. SQL contexts are acquired before replay and
 
 ##### budget
 
-> `readonly` **budget**: [`Budget`](runtime.md#budget-10)
+> `readonly` **budget**: [`Budget`](runtime.md#budget-11)
 
 The conserved compute pool for the whole run.
 
 ###### Inherited from
 
-[`SuperviseOptions`](runtime.md#superviseoptions).[`budget`](runtime.md#budget-20)
+[`SuperviseOptions`](runtime.md#superviseoptions).[`budget`](runtime.md#budget-21)
 
 ##### rootHandle?
 
@@ -2171,7 +2171,7 @@ Stable manager-scoped assignment, including deterministic unkeyed siblings.
 
 ###### budget
 
-[`Budget`](runtime.md#budget-10)
+[`Budget`](runtime.md#budget-11)
 
 ###### label
 
@@ -2643,7 +2643,7 @@ Runs an `extraTools` call; null/undefined falls through to the coordination disp
 
 ##### perWorker?
 
-> `readonly` `optional` **perWorker?**: [`Budget`](runtime.md#budget-10)
+> `readonly` `optional` **perWorker?**: [`Budget`](runtime.md#budget-11)
 
 The root's default slice for a child whose manager names no `budget`. Defaults to a quarter
  of the part of the pool children may reserve (the pool less any owner share). A nested
@@ -3220,7 +3220,7 @@ Product authorization for every down-leg continuation to a child.
 
 ##### perWorker
 
-> `readonly` **perWorker**: [`Budget`](runtime.md#budget-10)
+> `readonly` **perWorker**: [`Budget`](runtime.md#budget-11)
 
 Per-child budget reserved from the conserved pool on each spawn.
 

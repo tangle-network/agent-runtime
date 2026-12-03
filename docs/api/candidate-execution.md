@@ -1001,6 +1001,206 @@ Private runtime HOME used for agent-scoped profile files, when needed.
 
 ***
 
+### LoadPreparedAgentCandidateGraphOptions
+
+**`Experimental`**
+
+#### Extends
+
+- `Omit`\<[`LoadGraphFileOptions`](runtime.md#loadgraphfileoptions), `"cwd"` \| `"source"`\>
+
+#### Properties
+
+##### path
+
+> `readonly` **path**: `string`
+
+**`Experimental`**
+
+Exact graph path inside the signed candidate workspace.
+
+##### node
+
+> `readonly` **node**: `string`
+
+**`Experimental`**
+
+Evaluator-selected node ID in the compiled topology, which must match the sealed profile.
+
+##### bindKnowledge?
+
+> `readonly` `optional` **bindKnowledge?**: (`knowledge`) => `unknown`
+
+**`Experimental`**
+
+The execution host turns the verified arm snapshot into its existing read-only binding.
+
+###### Parameters
+
+###### knowledge
+
+[`PreparedAgentCandidateKnowledge`](#preparedagentcandidateknowledge)
+
+###### Returns
+
+`unknown`
+
+##### signal?
+
+> `readonly` `optional` **signal?**: `AbortSignal`
+
+**`Experimental`**
+
+###### Inherited from
+
+[`LoadGraphFileOptions`](runtime.md#loadgraphfileoptions).[`signal`](runtime.md#signal-31)
+
+##### params?
+
+> `readonly` `optional` **params?**: `Readonly`\<`Record`\<`string`, `unknown`\>\>
+
+**`Experimental`**
+
+###### Inherited from
+
+[`LoadGraphFileOptions`](runtime.md#loadgraphfileoptions).[`params`](runtime.md#params)
+
+##### trigger?
+
+> `readonly` `optional` **trigger?**: `Readonly`\<`Record`\<`string`, `unknown`\>\>
+
+**`Experimental`**
+
+###### Inherited from
+
+[`LoadGraphFileOptions`](runtime.md#loadgraphfileoptions).[`trigger`](runtime.md#trigger)
+
+##### seats?
+
+> `readonly` `optional` **seats?**: readonly `AgentProfileSeat`[]
+
+**`Experimental`**
+
+Concrete Bridge inventory defaults, in preference order. No authentication is performed here.
+
+###### Inherited from
+
+[`LoadGraphFileOptions`](runtime.md#loadgraphfileoptions).[`seats`](runtime.md#seats)
+
+##### seat?
+
+> `readonly` `optional` **seat?**: `string`
+
+**`Experimental`**
+
+One CLI override for every agent node, at any depth (a maps item graph's nodes included),
+ ahead of per-node options and authored seats.
+
+###### Inherited from
+
+[`LoadGraphFileOptions`](runtime.md#loadgraphfileoptions).[`seat`](runtime.md#seat-1)
+
+##### nodeSeats?
+
+> `readonly` `optional` **nodeSeats?**: `Readonly`\<`Record`\<`string`, `string` \| readonly `string`[]\>\>
+
+**`Experimental`**
+
+Per-node overrides, keyed by a node id at any depth or by the id a replicated node was
+ written with (`prover` for `prover-1` to `prover-N`). An exact id wins over its group.
+
+###### Inherited from
+
+[`LoadGraphFileOptions`](runtime.md#loadgraphfileoptions).[`nodeSeats`](runtime.md#nodeseats)
+
+##### resolveSeat?
+
+> `readonly` `optional` **resolveSeat?**: (`seat`, `context`) => `AgentProfileSeat` \| `Promise`\<`AgentProfileSeat` \| `undefined`\> \| `undefined`
+
+**`Experimental`**
+
+Bridge-owned syntax, model and login resolution. Undefined marks an unavailable candidate;
+ errors propagate unchanged. The loader does not parse aliases or reasoning effort.
+
+###### Parameters
+
+###### seat
+
+`string` \| `undefined`
+
+###### context
+
+`Pick`\<[`LoadGraphFileOptions`](runtime.md#loadgraphfileoptions), `"cwd"` \| `"signal"`\> & `object`
+
+###### Returns
+
+`AgentProfileSeat` \| `Promise`\<`AgentProfileSeat` \| `undefined`\> \| `undefined`
+
+###### Inherited from
+
+[`LoadGraphFileOptions`](runtime.md#loadgraphfileoptions).[`resolveSeat`](runtime.md#resolveseat)
+
+##### needs?
+
+> `readonly` `optional` **needs?**: `Readonly`\<`Record`\<`string`, `AgentProfileConnection`\>\>
+
+**`Experimental`**
+
+Environment-owned provider-name bindings; files never carry Hub credentials.
+
+###### Inherited from
+
+[`LoadGraphFileOptions`](runtime.md#loadgraphfileoptions).[`needs`](runtime.md#needs)
+
+##### resolveNeed?
+
+> `readonly` `optional` **resolveNeed?**: (`provider`, `context`) => `AgentProfileConnection` \| `Promise`\<`AgentProfileConnection` \| `undefined`\> \| `undefined`
+
+**`Experimental`**
+
+Optional host resolution for providers without an own static binding. Calls may overlap;
+the host owns coalescing, authentication and cancellation; errors propagate unchanged.
+
+###### Parameters
+
+###### provider
+
+`string`
+
+###### context
+
+`Pick`\<[`LoadGraphFileOptions`](runtime.md#loadgraphfileoptions), `"cwd"` \| `"signal"`\> & `object`
+
+###### Returns
+
+`AgentProfileConnection` \| `Promise`\<`AgentProfileConnection` \| `undefined`\> \| `undefined`
+
+###### Inherited from
+
+[`LoadGraphFileOptions`](runtime.md#loadgraphfileoptions).[`resolveNeed`](runtime.md#resolveneed)
+
+##### registry?
+
+> `readonly` `optional` **registry?**: [`PromptRegistry`](runtime.md#promptregistry)
+
+**`Experimental`**
+
+###### Inherited from
+
+[`LoadGraphFileOptions`](runtime.md#loadgraphfileoptions).[`registry`](runtime.md#registry-1)
+
+##### analysts?
+
+> `readonly` `optional` **analysts?**: [`AnalystRegistry`](runtime.md#analystregistry)
+
+**`Experimental`**
+
+###### Inherited from
+
+[`LoadGraphFileOptions`](runtime.md#loadgraphfileoptions).[`analysts`](runtime.md#analysts)
+
+***
+
 ### ProtectedAgentCandidateModelGrantContext
 
 **`Experimental`**
@@ -3877,7 +4077,7 @@ Result of crossing the irreversible candidate-may-run boundary.
 
 ### CandidateExecutionPlacement
 
-> **CandidateExecutionPlacement**\<`Format`\> = [`ExecutePreparedAgentCandidateOptions`](#executepreparedagentcandidateoptions)\<`Format`\> \| ((`prepared`) => [`ExecutePreparedAgentCandidateOptions`](#executepreparedagentcandidateoptions)\<`Format`\>)
+> **CandidateExecutionPlacement**\<`Format`\> = [`ExecutePreparedAgentCandidateOptions`](#executepreparedagentcandidateoptions)\<`Format`\> \| ((`prepared`) => [`ExecutePreparedAgentCandidateOptions`](#executepreparedagentcandidateoptions)\<`Format`\> \| `Promise`\<[`ExecutePreparedAgentCandidateOptions`](#executepreparedagentcandidateoptions)\<`Format`\>\>)
 
 **`Experimental`**
 
@@ -4448,6 +4648,31 @@ Read the exact regular files and contained symbolic links of one signed Git tree
 #### Returns
 
 `Promise`\<`object`[]\>
+
+***
+
+### loadPreparedAgentCandidateGraph()
+
+> **loadPreparedAgentCandidateGraph**(`prepared`, `options`): `Promise`\<[`LoadedGraphFile`](runtime.md#loadedgraphfile)\>
+
+**`Experimental`**
+
+Load the exact graph and apply its prepared candidate profile without changing its checks.
+The evaluator retains ownership of the execution, model access and independent grader.
+
+#### Parameters
+
+##### prepared
+
+[`PreparedAgentCandidateExecution`](#preparedagentcandidateexecution)\<`"experiment"`\> \| [`PreparedAgentCandidateExecution`](#preparedagentcandidateexecution)\<`"search"`\>
+
+##### options
+
+[`LoadPreparedAgentCandidateGraphOptions`](#loadpreparedagentcandidategraphoptions)
+
+#### Returns
+
+`Promise`\<[`LoadedGraphFile`](runtime.md#loadedgraphfile)\>
 
 ***
 
