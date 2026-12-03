@@ -633,12 +633,10 @@ describe('typed real command credential refusal and accepted evidence', () => {
         const child = `${rootId}:s0`
         if (scenario === 'unsupported-descendant') {
           await fixture.wait(
-            'accepted manager turn and actual grandchild create',
+            'accepted manager turn and same-key grandchild create in flight',
             async () =>
               executionResults(await fixture.events(), child).length > 0 &&
-              (await fixture.state()).requests.some(
-                (row) => row.kind === 'create' && row.profile === 'pending-grandchild',
-              ),
+              requests(await fixture.state(), 'grandchild-create-in-flight').length > 0,
           )
           const commands = readRecords(join(fixture.directory, 'credential-calls.jsonl'))
           expect(commands.length).toBeGreaterThan(0)
@@ -674,6 +672,12 @@ describe('typed real command credential refusal and accepted evidence', () => {
             )
           )
         })
+        if (scenario === 'unsupported-descendant')
+          await fixture.wait(
+            'live grandchild create closed before coordinator shutdown',
+            async () =>
+              requests(await fixture.state(), 'steered-grandchild-create-closed').length > 0,
+          )
         await fixture.killCoordinator()
         const events = await fixture.events()
         const commands = readRecords(join(fixture.directory, 'credential-calls.jsonl'))

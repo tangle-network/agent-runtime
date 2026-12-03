@@ -75,6 +75,7 @@ const captureProof = {
 }
 let origin = ''
 const holds = new Set<ServerResponse>()
+const pendingGrandchildCreates = new Map<ServerResponse, string>()
 const nativeActions = new Map<string, Promise<void>>()
 const sessions = new Map<
   string,
@@ -477,6 +478,14 @@ async function create(request: IncomingMessage, response: ServerResponse): Promi
     return json(response, 409, {
       error: { code: 'IDEMPOTENCY_CONFLICT', message: 'same create key changed public input' },
     })
+  }
+  if (scenario === 'unsupported-descendant' && profile.name === 'pending-grandchild' && provision) {
+    // The first create returned a real 408. Keep its same-key retry in flight so this
+    // case measures the manager cancelling live work, even when its credential check is slow.
+    pendingGrandchildCreates.set(response, key)
+    response.once('close', () => pendingGrandchildCreates.delete(response))
+    note('grandchild-create-in-flight', { key, provisionId: provision.id })
+    return
   }
   if (!provision) {
     provision = { id: `box-${state.provisions.length + 1}`, key, publicDigest }
@@ -905,13 +914,16 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
         (row) => row.kind === 'spawned-by-service' && row.owner === 'root',
       )
       const root = state.runs.find((run) => runProfile(run).name === 'root')
-      if (
-        !root ||
-        typeof spawn?.workerId !== 'string' ||
-        !state.requests.some((row) => row.kind === 'create' && row.profile === 'pending-grandchild')
-      )
-        throw new Error('descendant steer requires actual root/manager/grandchild identities')
-      note('descendant-steer-started', { executionId: root.executionId, workerId: spawn.workerId })
+      const [pending] = pendingGrandchildCreates
+      if (!root || typeof spawn?.workerId !== 'string' || !pending)
+        throw new Error('descendant steer requires a live grandchild create retry')
+      const [retry, key] = pending
+      retry.once('close', () => note('steered-grandchild-create-closed', { key }))
+      note('descendant-steer-started', {
+        executionId: root.executionId,
+        workerId: spawn.workerId,
+        key,
+      })
       const result = object(
         await tool(root, 'steer_agent', {
           workerId: spawn.workerId,
