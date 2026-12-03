@@ -101,6 +101,58 @@ async function receipts(runDir: string): Promise<Receipt[]> {
     .map((line) => JSON.parse(line) as Receipt)
 }
 
+/** What a durable run has journaled so far, one short line per spawn, settle and edge. */
+async function journaled(runDir: string): Promise<string[]> {
+  const text = await readFile(join(runDir, 'spawn-journal.jsonl'), 'utf8').catch(() => '')
+  const lines: string[] = []
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item)
+      return
+    }
+    if (typeof value !== 'object' || value === null) return
+    const event = value as Record<string, unknown>
+    if (typeof event.kind !== 'string') {
+      for (const item of Object.values(event)) visit(item)
+      return
+    }
+    if (!['spawned', 'settled', 'edge', 'cancelled', 'admission-queued'].includes(event.kind)) return
+    const { task: _task, profile: _profile, out: _out, result: _result, ...facts } = event
+    lines.push(JSON.stringify(facts).slice(0, 320))
+  }
+  for (const line of text.split('\n')) {
+    if (line.trim() === '') continue
+    try {
+      visit(JSON.parse(line))
+    } catch {
+      lines.push(`unparsed: ${line.slice(0, 120)}`)
+    }
+  }
+  return lines
+}
+
+/** A run that does not settle fails with what it had done, not with a bare timeout. */
+async function settledWithin<T>(
+  ms: number,
+  work: Promise<T>,
+  seen: () => Promise<unknown>,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const stuck = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      seen().then(
+        (state) => reject(new Error(`the run did not settle in ${ms}ms: ${JSON.stringify(state)}`)),
+        reject,
+      )
+    }, ms)
+  })
+  try {
+    return await Promise.race([work, stuck])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 const seatOf = (name: string): number => Number(name.slice(name.lastIndexOf('-') + 1))
 const outOf = (result: { result: { kind: string; out?: unknown } }): unknown =>
   result.result.kind === 'winner' ? result.result.out : undefined
@@ -301,7 +353,13 @@ it('runs explore-then-prove from its stored file: a panel per candidate and a se
       ...(await place(directory, runId)),
       makeLeafAgent: scripted(scriptFor(provable), steps),
     }
-    return { loaded, steps, graph, options, result: await runGraph(graph, options) }
+    const result = await settledWithin(45_000, runGraph(graph, options), async () => ({
+      run: runId,
+      steps: steps.map((step) => step.name),
+      receipts: (await receipts(options.runDir).catch(() => [])).map((row) => row.nodeName),
+      journal: (await journaled(options.runDir)).slice(-160),
+    }))
+    return { loaded, steps, graph, options, result }
   }
   const round1 = [
     { id: 'c1', statement: 'lemma 1' },
@@ -392,7 +450,15 @@ it('runs explore-then-prove from its stored file: a panel per candidate and a se
 
   // A replay of the settled run draws the same element and runs no agent and no command again.
   const executed = proved.steps.length
-  const replay = await runGraph(proved.graph, { ...proved.options, resume: true })
+  const replay = await settledWithin(
+    45_000,
+    runGraph(proved.graph, { ...proved.options, resume: true }),
+    async () => ({
+      run: 'replay',
+      steps: proved.steps.slice(executed).map((step) => step.name),
+      journal: (await journaled(proved.options.runDir)).slice(-160),
+    }),
+  )
   expect(outOf(replay)).toEqual(outOf(proved.result))
   expect(proved.steps).toHaveLength(executed)
   expect(await receipts(proved.options.runDir)).toHaveLength(rows.length)
@@ -511,9 +577,7 @@ it('inlines a named graph where a call vertex names it, and refuses what a file 
     'draft-1',
     'draft-2',
   ])
-  await expect(load(copies, { copies: 1.5 })).rejects.toThrow(
-    'replicas must be a positive integer',
-  )
+  await expect(load(copies, { copies: 1.5 })).rejects.toThrow('replicas must be a positive integer')
   await expect(load(copies, { copies: 0 })).rejects.toThrow('replicas must be a positive integer')
   // A condition reads one node: naming a node that stands for two is refused with both ids.
   await expect(
@@ -540,21 +604,16 @@ it('inlines a named graph where a call vertex names it, and refuses what a file 
   ).rejects.toThrow('it needs one node (one of draft-1, draft-2)')
   // A conversation fork is not a continuity value; the refusal says what blocks it.
   await expect(
-    load(
-      withEdges([
-        source.edges[0],
-        { ...source.edges[1], continuity: 'fork' },
-      ]),
-    ),
+    load(withEdges([source.edges[0], { ...source.edges[1], continuity: 'fork' }])),
   ).rejects.toThrow(/continuity 'fork'.*branching\.fork false.*workspace checkpoint fork/)
   // A counter has nothing to count once the run is over, so the final check takes none.
   await expect(
     load({ ...source, check: { node: 'second', counter: 'settles', gte: 1 } }),
   ).rejects.toThrow()
   // Peer mail is served by a harness-driven root, which a flow graph does not have.
-  await expect(
-    load({ ...source, peerMail: { limits: { maxSentPerWorker: 4 } } }),
-  ).rejects.toThrow('harness-driven root')
+  await expect(load({ ...source, peerMail: { limits: { maxSentPerWorker: 4 } } })).rejects.toThrow(
+    'harness-driven root',
+  )
 }, 120_000)
 
 it('serves peer mail under the limits a stored file names, and unlimited when it names none', async () => {
@@ -589,6 +648,28 @@ it('serves peer mail under the limits a stored file names, and unlimited when it
     budget: { maxIterations: 12, maxTokens: 10000 },
     peerMail,
     check: { node: 'writer', pointer: '/sends', exists: true },
+    // A root with a check is sent back by its policy, which is file data too.
+    continuation: {
+      maxBarren: 2,
+      failures: 'verbatim',
+      panel: 'off',
+      bar: 'on',
+      profile: {
+        id: 'mail-pair-root',
+        opening: 'The graph check refused the submission.',
+        plan: 'Read the settled writer and submit its result.',
+        rules: 'Never change the check.',
+        headings: {
+          failures: 'Failures',
+          protected: 'Passing',
+          changed: 'Changes',
+          findings: 'Findings',
+          bar: 'Bar',
+          plan: 'Next',
+          rules: 'Rules',
+        },
+      },
+    },
   })
   const call = async (
     url: string,
@@ -643,7 +724,9 @@ it('serves peer mail under the limits a stored file names, and unlimited when it
               let to: string | undefined
               for (let attempt = 0; to === undefined && attempt < 400; attempt += 1) {
                 const readout = await call(url, 'read_mail', {})
-                const peers = readout.peers as Array<{ workerId: string; label: string }> | undefined
+                const peers = readout.peers as
+                  | Array<{ workerId: string; label: string }>
+                  | undefined
                 to = peers?.find((peer) => peer.label === 'reader')?.workerId
                 if (to === undefined) await new Promise((resolve) => setTimeout(resolve, 10))
               }
@@ -680,7 +763,9 @@ it('serves peer mail under the limits a stored file names, and unlimited when it
       return { name, act: async () => '', executorSpec }
     }
     // The root is a harness-driven manager: this driver calls Runtime's coordination tools over
-    // HTTP, as a harness would. It starts both workers, then submits once the writer is done.
+    // HTTP, as a harness would. It starts both workers, then submits once the writer is done. A
+    // submission while a worker is still open is refused and the turn ends; Runtime wakes the
+    // driver with each settle, and it submits again.
     const driveHarness: DriveHarness = async ({ coordinationMcpUrl, coordinationMcpHeaders }) => {
       turns += 1
       if (turns === 1) {

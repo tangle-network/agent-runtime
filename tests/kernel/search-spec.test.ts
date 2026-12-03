@@ -251,7 +251,8 @@ describe('SearchSpec validation', () => {
     ],
     [
       'mailbox limits without peer messages',
-      () => compileSearchSpec(sla, inputs({ profile: root, peerMailLimits: { maxThreadDepth: 2 } })),
+      () =>
+        compileSearchSpec(sla, inputs({ profile: root, peerMailLimits: { maxThreadDepth: 2 } })),
       /inputs.peerMailLimits requires comms 'messages'/,
     ],
     [
