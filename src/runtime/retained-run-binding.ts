@@ -270,9 +270,6 @@ export async function exactSessionCancel(
   return exactAcknowledgement
 }
 
-/** Bounds reconciliation without an earlier caller deadline. */
-export const NATIVE_STOP_TIMEOUT_MS = 30_000
-
 export function hasDurableCancel(session: AgentSession): boolean {
   return typeof session.cancelRun === 'function'
 }

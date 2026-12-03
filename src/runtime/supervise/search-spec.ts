@@ -27,6 +27,7 @@ import type { SharedBoxPlacement } from '../shared-box'
 import type { ToolLoopChat } from '../tool-loop'
 import type { ContinuationPolicy } from './continuation'
 import type { AgentGraph, RunGraphOptions } from './graph'
+import type { PeerMailLimits } from './peer-mail'
 import type { PromptRegistry } from './prompt-registry'
 import { coordinationProfileToolPrefix } from './provider-visible-profile'
 import type { ExecutorConfig } from './runtime'
@@ -260,6 +261,33 @@ export function assertSearchSpec(spec: unknown): SearchSpec {
   })
 }
 
+/** The mailbox limits a run names beside its send allowance, which `inputs.peerMailSends` owns. */
+export type SearchSpecPeerMailLimits = Partial<Omit<PeerMailLimits, 'maxSentPerWorker'>>
+
+const peerMailLimitNames = [
+  'maxInboxPerWorker',
+  'maxInboxBytesPerWorker',
+  'maxThreadDepth',
+  'maxBodyBytes',
+  'maxSubjectBytes',
+] as const satisfies ReadonlyArray<keyof SearchSpecPeerMailLimits>
+
+/** The limits a run turns on. A limit left out or set to 0 is off, so it is not passed on. */
+function peerMailLimitsOf(value: unknown): SearchSpecPeerMailLimits {
+  if (value === undefined || value === null) return {}
+  if (typeof value === 'object' && Object.hasOwn(value, 'maxSentPerWorker')) {
+    refuse('inputs.peerMailLimits.maxSentPerWorker has another owner: set inputs.peerMailSends')
+  }
+  const limits = record(value, 'inputs.peerMailLimits', [], peerMailLimitNames)
+  return Object.fromEntries(
+    peerMailLimitNames.flatMap((name) => {
+      if (limits[name] === undefined) return []
+      const limit = integer(limits[name], `inputs.peerMailLimits.${name}`, 0)
+      return limit === 0 ? [] : [[name, limit] as const]
+    }),
+  )
+}
+
 /** The canonical digest of a spec: equal for two specs that mean the same, different otherwise. */
 export function searchSpecDigest(spec: SearchSpec): Sha256Digest {
   return canonicalCandidateDigest({
@@ -382,6 +410,9 @@ export interface SearchSpecInputs {
   /** Send attempts per worker for message communication. Omitted or null is unlimited.
    *  A finite allowance must be a positive safe integer. */
   readonly peerMailSends?: number | null
+  /** The mailbox's other limits for message communication, each a named setting: mail and bytes
+   *  one worker may receive, reply depth, body and subject size. A limit left out, or 0, is off. */
+  readonly peerMailLimits?: SearchSpecPeerMailLimits | null
   /** The completion check. Every spec's run has one: the continuation is sent back by it. */
   readonly deliverable: AgentGraph['deliverable']
   /** No re-entry starts at or after this instant (epoch ms or ISO 8601). It is the run's time
@@ -549,12 +580,18 @@ export function compileSearchSpec(raw: SearchSpec, inputs: SearchSpecInputs): Co
     refuse("inputs.peerMailSends requires comms 'messages'")
   }
   const maxSentPerWorker = sendLimit == null ? 0 : integer(sendLimit, 'inputs.peerMailSends', 1)
+  const mailLimits = peerMailLimitsOf(inputs.peerMailLimits)
+  if (Object.keys(mailLimits).length > 0 && spec.comms !== 'messages') {
+    refuse("inputs.peerMailLimits requires comms 'messages'")
+  }
   const axisOptions = {
     continuation,
     execution,
     ...(spec.workers.count > 0 ? { workerSlots: spec.workers.count } : {}),
     ...(spec.workers.models === undefined ? {} : { allowedModels: spec.workers.models }),
-    ...(spec.comms === 'messages' ? { peerMail: { limits: { maxSentPerWorker } } } : {}),
+    ...(spec.comms === 'messages'
+      ? { peerMail: { limits: { ...mailLimits, maxSentPerWorker } } }
+      : {}),
     ...(spec.stop.plateau === undefined ? {} : { stopRule: { plateau: spec.stop.plateau } }),
     ...(backend === undefined ? {} : { backend }),
   } as const
@@ -569,6 +606,14 @@ export function compileSearchSpec(raw: SearchSpec, inputs: SearchSpecInputs): Co
     }
     if (inputs.workers !== undefined) {
       refuse(`select '${spec.select}' spawns the graph's nodes; drop inputs.workers`)
+    }
+    // Peer mail in a spec run is the comms axis's, so a graph that carries its own would run mail
+    // the spec's digest does not name (other comms) or give it two owners (comms 'messages').
+    if (graph.peerMail !== undefined) {
+      refuse(
+        "inputs.graph.peerMail decides peer mail, which comms 'messages' owns in a spec run; drop " +
+          'it from the graph and name its limits in inputs.peerMailSends and inputs.peerMailLimits',
+      )
     }
     if (analystKinds.length > 0) {
       refuse(

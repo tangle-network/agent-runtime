@@ -41,6 +41,8 @@ export interface MapOnSettleRoute {
   readonly onItemFailure: MapItemFailurePolicy
   /** Each item's budget, merged over the per-worker default as `spawn_worker`'s `budget` is. */
   readonly itemBudget?: Readonly<Record<string, unknown>>
+  /** The join's budget, merged the same way. */
+  readonly joinBudget?: Readonly<Record<string, unknown>>
 }
 
 /** The runtime marker on a map's item or join spawn. */

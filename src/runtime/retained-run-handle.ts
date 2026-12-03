@@ -29,7 +29,6 @@ import {
   hasDurableCancel,
   htmlTransportFailure,
   isTerminalSessionStatus,
-  NATIVE_STOP_TIMEOUT_MS,
   RetainedRunProviderContractError,
   sameControlCoordinates,
 } from './retained-run-binding'
@@ -45,6 +44,7 @@ import type {
   RetainedRunHandle,
   RetainedRunSnapshot,
 } from './retained-run-types'
+import { limitTimeoutSignal, runtimeLimitMs } from './runtime-limits'
 import { boundaryAttempt } from './supervise/error-message'
 import { cappedDoublingMs } from './supervise/upstream-unavailable'
 import { abortError, isAbortError } from './util'
@@ -235,7 +235,7 @@ async function cancelRetainedRun(
       // The provider can fail before accepting the request or while returning its answer.
       // Only a provider acknowledgement establishes the operation's acceptance.
       if (restarting && refusals === 1) {
-        const timeout = AbortSignal.timeout(NATIVE_STOP_TIMEOUT_MS)
+        const timeout = limitTimeoutSignal(runtimeLimitMs('native-stop-seconds'))
         signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
       }
       current = await snapshot(control, clock, options.reason, signal)

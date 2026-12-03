@@ -8,11 +8,12 @@ import { ownedTreeRootSpawn } from '../../durable/spawn-journal/spawn-forest'
 import { ValidationError } from '../../errors'
 import type { HarnessTranscriptCapture } from '../harness-transcript'
 import { NATIVE_STOP_UNCONFIRMED } from '../retained-native-stop'
+import { bindRuntimeLimits } from '../runtime-limits'
 import { addSpend, unreportedSpend, zeroSpend } from '../util'
 import { runAbortable } from './abortable'
 import { type DeliverableSpec, gateOnDeliverable } from './completion-gate'
 import { isCredentialRefusal } from './credential-refusal'
-import { ACCEPTED_RESULT_GRACE_MS, armDeadlineTimer } from './deadline'
+import { armAcceptedResultGrace } from './deadline'
 import { classifyDriverFailure, DriverAttemptsExhaustedError } from './driver-attempt-evidence'
 import { executableAgentSpecSnapshot } from './executable-spec'
 import {
@@ -311,15 +312,14 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
       // committed, and the node would settle `down` with accepted work. It gets a bounded grace
       // to return the result instead; the parent scope waits for it (`resultAccepted`).
       let clearAcceptedGrace: (() => void) | undefined
-      const onParentAbort = (): void => {
+      // Bound to the run's limits: whoever aborts the parent signal runs this in their context.
+      const onParentAbort = bindRuntimeLimits((): void => {
         if (driver.resultAccepted?.() === true) {
-          clearAcceptedGrace ??= armDeadlineTimer(ACCEPTED_RESULT_GRACE_MS, () =>
-            controller.abort(signal.reason),
-          )
+          clearAcceptedGrace ??= armAcceptedResultGrace(() => controller.abort(signal.reason))
           return
         }
         controller.abort(signal.reason)
-      }
+      })
       if (signal.aborted) onParentAbort()
       else signal.addEventListener('abort', onParentAbort, { once: true })
       let nestedScope: Scope<unknown>

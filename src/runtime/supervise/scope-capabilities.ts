@@ -1,5 +1,6 @@
 import { ValidationError } from '../../errors'
 import type { DriverAttemptRecord } from './driver-attempt-evidence'
+import type { DriverRetryHistory } from './driver-retry-history'
 import type { TeamProgress } from './progress'
 import { owners, type ReleaseClock } from './retained-owner-state'
 import {
@@ -44,10 +45,7 @@ export const driverAttemptRecorders = new WeakMap<
   object,
   (record: DriverAttemptRecord) => Promise<void>
 >()
-export const driverAttemptReaders = new WeakMap<
-  object,
-  () => Promise<readonly DriverAttemptRecord[]>
->()
+export const driverHistoryReaders = new WeakMap<object, () => Promise<DriverRetryHistory>>()
 export const recoveryStarters = new WeakMap<object, () => Promise<void>>()
 export const retainedReleasers = new WeakMap<object, () => Promise<void>>()
 export const heldReleasers = new WeakMap<object, () => Promise<void>>()
@@ -415,11 +413,9 @@ export function recordScopeOwnerDriverAttempt(
   return record(attempt)
 }
 
-/** @internal The owner's driver attempts its journal holds, from every process that drove it. */
-export function readScopeOwnerDriverAttempts(
-  scope: Scope<unknown>,
-): Promise<readonly DriverAttemptRecord[]> {
-  const read = driverAttemptReaders.get(scope as object)
+/** @internal The owner's retry counts, stop and provider hold across restarts and operator reopens. */
+export function readScopeOwnerDriverHistory(scope: Scope<unknown>): Promise<DriverRetryHistory> {
+  const read = driverHistoryReaders.get(scope as object)
   if (read === undefined) {
     throw new ValidationError('scope: driver attempt reader is not bound to this scope')
   }

@@ -1,3 +1,6 @@
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { fileURLToPath } from 'node:url'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
@@ -65,4 +68,41 @@ describe('createStdioToolServer — official client round trip', () => {
       await client.close()
     }
   })
+})
+
+it('delivers the typed Sandbox HTTP refusal to an official MCP client', async () => {
+  const requests: string[] = []
+  const service = createServer((req, res) => {
+    requests.push(req.url ?? '')
+    res.writeHead(503, { 'content-type': 'application/json', 'retry-after': '7200' })
+    res.end(JSON.stringify({ error: { code: 'STORAGE_UNAVAILABLE', message: 'Storage busy' } }))
+  })
+  service.listen(0, '127.0.0.1')
+  await once(service, 'listening')
+  const address = service.address() as AddressInfo
+  const client = new Client({ name: 'sandbox-refusal-consumer', version: '0' })
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: ['--import', 'tsx', serverPath],
+    cwd: process.cwd(),
+    env: { SANDBOX_REFUSAL_TEST_URL: `http://127.0.0.1:${address.port}` },
+  })
+  try {
+    await client.connect(transport)
+    const result = await client.callTool({ name: 'read_sandbox', arguments: {} })
+    const refusal = {
+      code: 'STORAGE_UNAVAILABLE',
+      retryable: true,
+      retryAfterSeconds: 7200,
+      httpStatus: 503,
+    }
+    expect(result).toMatchObject({ isError: true, structuredContent: refusal, _meta: refusal })
+    expect(result.content).toEqual([
+      { type: 'text', text: expect.stringContaining('retry after 7200 s') },
+    ])
+    expect(requests).toEqual(['/v1/sandboxes/staged-file'])
+  } finally {
+    await client.close()
+    await new Promise<void>((resolve) => service.close(() => resolve()))
+  }
 })

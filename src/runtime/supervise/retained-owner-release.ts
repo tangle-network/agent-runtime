@@ -6,7 +6,12 @@ import {
   NATIVE_STOP_UNCONFIRMED,
   stopRetainedNativeExecution,
 } from '../retained-native-stop'
-import { NATIVE_STOP_TIMEOUT_MS } from '../retained-run-binding'
+import {
+  limitTimeoutSignal,
+  RUNTIME_LIMIT_DEFAULTS,
+  runtimeLimitMs,
+  setLimitTimeout,
+} from '../runtime-limits'
 import { runAbortable } from './abortable'
 import { causeChain, errMessage } from './error-message'
 import {
@@ -44,13 +49,20 @@ export function keepScopeRetainedOwnerRestorePoint(scope: Scope<unknown>): void 
   if (state !== undefined) state.keepRestorePoint = true
 }
 
-/** One budget for every checkpoint lookup, delete and fork cleanup this release starts. Work cut short keeps its checkpoint and source. */
-const RELEASE_CHECKPOINT_CAPTURES_MS = 15 * 60_000
+/** One budget for every checkpoint lookup, delete and fork cleanup this release starts. Work cut
+ *  short keeps its checkpoint and source. The run's `release-checkpoint-cleanup-seconds`. */
+const RELEASE_CHECKPOINT_CAPTURES_MS =
+  RUNTIME_LIMIT_DEFAULTS['release-checkpoint-cleanup-seconds'] * 1000
 
 /** A release's wait for its destroys; a delete grows with the retained workspace it seals (Sandbox
  * 2026-11-11: 2-4 s at 1 MB, 30 s at 300 MB, 72 s at 1 GB). A later release joins the rest. A
  * settling run's whole teardown fits in one such wait, so a cancel settles in about this long. */
-export const RELEASE_DESTROY_MS = 90_000
+export const RELEASE_DESTROY_MS = RUNTIME_LIMIT_DEFAULTS['release-destroy-seconds'] * 1000
+
+/** The destroy wait in effect: the run's `release-destroy-seconds`; `Infinity` when unlimited. */
+export function releaseDestroyMs(): number {
+  return runtimeLimitMs('release-destroy-seconds')
+}
 
 /**
  * Release the owner's environment once no turn of it will run again. A second call joins the one
@@ -59,8 +71,11 @@ export const RELEASE_DESTROY_MS = 90_000
 export function releaseScopeRetainedOwnerEnvironment(
   scope: Scope<unknown>,
   {
-    capturesMs = RELEASE_CHECKPOINT_CAPTURES_MS,
-    destroyMs = RELEASE_DESTROY_MS,
+    capturesMs = runtimeLimitMs(
+      'release-checkpoint-cleanup-seconds',
+      RELEASE_CHECKPOINT_CAPTURES_MS,
+    ),
+    destroyMs = releaseDestroyMs(),
   }: { readonly capturesMs?: number; readonly destroyMs?: number } = {},
 ): Promise<readonly UnconfirmedTeardown[]> {
   const state = owners.get(scope)
@@ -93,7 +108,7 @@ async function releaseOwnerEnvironment(
   const capturesDeadline = Date.now() + capturesMs
   const events = [...((await args.journal.loadTree(args.rootId)) ?? [])]
   const captures = new AbortController()
-  const capturesTimer = setTimeout(
+  const clearCapturesTimer = setLimitTimeout(
     () =>
       captures.abort(
         new Error(
@@ -127,7 +142,7 @@ async function releaseOwnerEnvironment(
   // before releasing checkpoints or starting a destroy, including when the owner was reopened.
   const stopDetails = new Map<string, string>()
   const unconfirmedStops = new Set<string>()
-  const stopDeadline = AbortSignal.timeout(NATIVE_STOP_TIMEOUT_MS)
+  const stopDeadline = limitTimeoutSignal(runtimeLimitMs('native-stop-seconds'))
   await Promise.all(
     [...environments].map(async (id) => {
       if (released.has(id) || state.destroys?.has(id)) return
@@ -213,7 +228,7 @@ async function releaseOwnerEnvironment(
         )
     }
   } finally {
-    clearTimeout(capturesTimer)
+    clearCapturesTimer()
   }
   const forksUnresolved = await settleCaptureForks(state, captures.signal)
   for (const { event } of checkpointFailures) pendingSources.add(event.environmentId)
@@ -243,7 +258,7 @@ async function releaseOwnerEnvironment(
           (state.releaseDestroysAt ?? Date.now()) + destroyMs,
         ) - Date.now()
   const waitMs = Math.max(0, Math.min(destroyMs, left))
-  const destroyDeadline = AbortSignal.timeout(waitMs)
+  const destroyDeadline = limitTimeoutSignal(waitMs)
   const destroys = new Map(
     asking.map((id) => {
       const wait = runAbortable(

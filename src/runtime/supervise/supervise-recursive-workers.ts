@@ -50,7 +50,7 @@ export function createSuperviseWorkers(
             try {
               const topology =
                 input.graphDigest === undefined
-                  ? parseGraphSubtaskTopology(input.graph)
+                  ? parseGraphSubtaskTopology(input.graph, { checks: input.mapItem === true })
                   : await storedGraphTopology(options.graphRegistry, input.graphDigest)
               const prepared = prepareGraphSubtask(topology, {
                 registry: subtaskDirectives,
