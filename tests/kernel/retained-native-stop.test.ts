@@ -77,6 +77,7 @@ function liveProcessProvider(
     readonly stopUnavailable?: boolean
     readonly unavailableDuringRestart?: boolean
     readonly restart?: 'before-acceptance' | 'after-acceptance'
+    readonly lostConnection?: boolean
   } = {},
 ) {
   const processes = new Map<string, ChildProcess>()
@@ -169,7 +170,10 @@ function liveProcessProvider(
             await exited(child)
           }
           const ack = await session.cancelRun!(request, cancelOptions)
-          if (first && options.restart === 'after-acceptance') throw restarting()
+          if (first && options.restart === 'after-acceptance') {
+            if (options.lostConnection) throw new Error('connection reset before acknowledgement')
+            throw restarting()
+          }
           return ack
         },
       }
@@ -434,47 +438,51 @@ describe('native custody when a retained run is cancelled', () => {
   })
 })
 
-it('keeps the operation acknowledgement unknown when only terminal status survives a lost reply', async () => {
-  const directory = await scratch('native-stop-lost-ack-')
-  const live = liveProcessProvider(join(directory, 'provider.json'), {
-    restart: 'after-acceptance',
-  })
-  const dispatchFile = join(directory, 'dispatched.json')
-  const run = await startRetainedRun({
-    provider: live.provider,
-    environment: { profile: testAgentProfile('worker'), idempotencyKey: 'original-environment' },
-    turn: { prompt: 'run until stopped', turnId: 'original-turn' },
-    onAdmission: async (admission) => {
-      if (admission.phase === 'dispatched') {
-        await writeFile(dispatchFile, JSON.stringify(admission.controlRef))
-      }
-    },
-  })
-  const reconnected = await reconnectRetainedRun({
-    provider: live.provider,
-    controlRef: AgentExactRunControlRefSchema.parse(
-      JSON.parse(await readFile(dispatchFile, 'utf8')),
-    ),
-  })
-  if (!reconnected) throw new Error('dispatched execution missing on reconnect')
-  const request = {
-    operationId: 'director-stop',
-    reason: 'director accepted a result',
-    signal: AbortSignal.timeout(HANG_BOUND_MS),
-  }
-  const answer = await reconnected.cancel(request)
-  expect(answer).toMatchObject({
-    operationId: request.operationId,
-    reason: request.reason,
-    status: 'unknown',
-    effect: 'cancelled',
-    snapshot: { controlRef: run.controlRef, status: 'stopped', effect: 'cancelled' },
-  })
-  expect(live.cancelRequests).toHaveLength(1)
-  const harness = live.processes.get(run.controlRef.executionId)!
-  expect(running(harness)).toBe(false)
-  expect(live.destroys()).toBe(0)
-})
+it.each([false, true])(
+  'keeps the operation acknowledgement unknown after a lost reply (connection reset: %s)',
+  async (lostConnection) => {
+    const directory = await scratch('native-stop-lost-ack-')
+    const live = liveProcessProvider(join(directory, 'provider.json'), {
+      restart: 'after-acceptance',
+      lostConnection,
+    })
+    const dispatchFile = join(directory, 'dispatched.json')
+    const run = await startRetainedRun({
+      provider: live.provider,
+      environment: { profile: testAgentProfile('worker'), idempotencyKey: 'original-environment' },
+      turn: { prompt: 'run until stopped', turnId: 'original-turn' },
+      onAdmission: async (admission) => {
+        if (admission.phase === 'dispatched') {
+          await writeFile(dispatchFile, JSON.stringify(admission.controlRef))
+        }
+      },
+    })
+    const reconnected = await reconnectRetainedRun({
+      provider: live.provider,
+      controlRef: AgentExactRunControlRefSchema.parse(
+        JSON.parse(await readFile(dispatchFile, 'utf8')),
+      ),
+    })
+    if (!reconnected) throw new Error('dispatched execution missing on reconnect')
+    const request = {
+      operationId: 'director-stop',
+      reason: 'director accepted a result',
+      signal: AbortSignal.timeout(HANG_BOUND_MS),
+    }
+    const answer = await reconnected.cancel(request)
+    expect(answer).toMatchObject({
+      operationId: request.operationId,
+      reason: request.reason,
+      status: 'unknown',
+      effect: 'cancelled',
+      snapshot: { controlRef: run.controlRef, status: 'stopped', effect: 'cancelled' },
+    })
+    expect(live.cancelRequests).toHaveLength(1)
+    const harness = live.processes.get(run.controlRef.executionId)!
+    expect(running(harness)).toBe(false)
+    expect(live.destroys()).toBe(0)
+  },
+)
 
 describe('a deadline that ends a retained turn', () => {
   it.each([undefined, 1_500])(

@@ -217,7 +217,7 @@ async function cancelRetainedRun(
   }
   const request = cancellationRequest(control.current, options.operationId, options.reason)
   let effect: RetainedRunEffect = 'unknown'
-  let providerStatus: RetainedRunCancellation['status'] | undefined
+  let providerStatus: RetainedRunCancellation['status'] = 'unknown'
   let signal = options.signal
   let current: RetainedRunSnapshot
   let refusals = 0
@@ -231,17 +231,16 @@ async function cancelRetainedRun(
     } catch (error) {
       if (error instanceof RetainedRunProviderContractError || isAbortError(error)) throw error
       const refusal = boundaryAttempt(++refusals, 'refused', 0, error)
-      if (refusal.status !== 503 && refusal.code !== 'HOST_AGENT_RESTARTING') {
-        current = await snapshot(control, clock, options.reason, signal)
-        break
+      const restarting = refusal.status === 503 || refusal.code === 'HOST_AGENT_RESTARTING'
+      // The provider can fail before accepting the request or while returning its answer.
+      // Only a provider acknowledgement establishes the operation's acceptance.
+      if (restarting && refusals === 1) {
+        const timeout = AbortSignal.timeout(NATIVE_STOP_TIMEOUT_MS)
+        signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
       }
-      // A restart can precede acceptance or hide the acknowledgement. A status observation
-      // proves the process state independently of whether the provider recorded this operation.
-      providerStatus = 'unknown'
-      signal ??= AbortSignal.timeout(NATIVE_STOP_TIMEOUT_MS)
       current = await snapshot(control, clock, options.reason, signal)
       if (!sameControlCoordinates(request.run, current.controlRef)) break
-      if (!isTerminalSessionStatus(current.status)) {
+      if (restarting && !isTerminalSessionStatus(current.status)) {
         await delay(
           Math.max(refusal.retryAfterMs ?? 0, cappedDoublingMs(refusals, 1_000, 30_000)),
           signal,
@@ -263,19 +262,12 @@ async function cancelRetainedRun(
       break
     }
   }
-  const observedEffect =
-    effect === 'unknown' &&
-    providerStatus === undefined &&
-    current.status === 'cancelled' &&
-    sameControlCoordinates(request.run, current.controlRef)
-      ? 'cancelled'
-      : effect
   return structuredClone({
     operationId: options.operationId,
     requestDigest: request.requestDigest,
-    status: providerStatus ?? (observedEffect === 'unknown' ? 'unknown' : ('accepted' as const)),
-    effect: observedEffect,
-    snapshot: { ...current, effect: observedEffect },
+    status: providerStatus,
+    effect,
+    snapshot: { ...current, effect },
     ...(options.reason === undefined ? {} : { reason: options.reason }),
     ...(options.signal?.aborted ? { signal: String(options.signal.reason ?? 'aborted') } : {}),
   })
