@@ -169,7 +169,7 @@ async function withControl(
           blobs,
           makeWorkerAgent: processWorker(directory),
           perWorker: { maxIterations: 2, maxTokens: 1000 },
-          toolNames: ['spawn_worker'],
+          toolNames: ['spawn_worker', 'read_journal'],
           authentication: {
             ...(options.ttlMs === undefined ? {} : { ttlMs: options.ttlMs }),
             ...(options.signed

@@ -197,9 +197,12 @@ describe('supervisePursuit root steering', () => {
     )
     // Before the fix the steer stayed queued after the read: `{ accepted: false, error: 'open-work' }`.
     expect(submissions).toEqual([1, expect.objectContaining({ accepted: true })])
-    expect(readWorkerSteerAcknowledgement(supervisorRunDir(root, runId), operationId)?.effect).toBe(
-      'delivered',
-    )
+    expect(
+      readWorkerSteerAcknowledgement(supervisorRunDir(root, runId), operationId),
+    ).toMatchObject({
+      effect: 'delivered',
+      deliveryStage: 'consumed',
+    })
   })
 
   it('tells the sender at the read, so a turn that then fails does not turn a read steer into not_live', async () => {
@@ -233,14 +236,27 @@ describe('supervisePursuit root steering', () => {
             read = JSON.parse(page).entries.length
             if (read === 0) await new Promise((resolve) => setTimeout(resolve, 100))
           }
+          await vi.waitFor(
+            () => {
+              expect(readWorkerSteerAcknowledgement(eventDir, operationId)).toMatchObject({
+                effect: 'delivered',
+                deliveryStage: 'consumed',
+              })
+            },
+            { timeout: 20_000 },
+          )
           seen.push(read, readWorkerSteerAcknowledgement(eventDir, operationId)?.effect)
           throw new Error('Execution exceeded its time limit of 240 minutes')
         },
       },
-    ).catch(() => undefined)
+    ).catch((error: unknown) => {
+      if (!(error instanceof Error) || !error.message.includes('Execution exceeded its time limit'))
+        throw error
+    })
     expect(seen).toEqual([1, 'delivered'])
     expect(readWorkerSteerAcknowledgement(eventDir, operationId)).toMatchObject({
       effect: 'delivered',
+      deliveryStage: 'consumed',
       detail: `the root consumed the steer in ${runId}#attempt-1`,
     })
   })
