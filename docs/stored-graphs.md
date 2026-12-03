@@ -15,7 +15,7 @@ A graph file is a program with a digest. Every construct below is file data that
 | Named graph | top-level `graphs: { <name>: { describe?, nodes, edges, entry?, perWorker? } }` | Written once and used by reference, as often as the file names it. |
 | Graph per item | a maps edge's `graph: { ref: <name> }`, or the graph written inline | The graph runs once per item. A bare entry id takes the item as its task. |
 | Call vertex | `nodes: [{ id, call: <name> }]` in a flow graph | The named graph is inlined with ids `<id>.<inner id>`. An edge into the vertex starts the called graph's entries, and an edge out of it leaves its exits: the routed nodes no edge leaves. |
-| Check node in an item graph | a node with `check` in a maps item graph that has `entry` | One deterministic command step per item. It settles, receives its input and keeps its receipt as a top-level check node does, under its own item. |
+| Check node in an item graph | a node with `check` in a maps item graph that has `entry` | One deterministic command step per item. It settles, receives its input and keeps its receipt as a top-level check node does, under its own item. The receipt is bound to the task the check judged: on a resume an item with no done settle runs again, and its check replays the receipt when its task is the same and runs the command again when it is not. |
 | Numeric condition | a match with `gt`, `gte`, `lt` or `lte` and a number | Holds only when the selected value is a finite number. A routes `when` and the final `check` both take it. |
 | Counter | a routes match `{ counter: settles, node?, <test> }` | Counts the usable settles of the node in this flow, the current one included, and takes every test but `exists`. |
 | Seeded draw | a routes edge's `draw: { pointer, seed, node? }` | Each time the edge fires, Runtime picks one element of the list at `pointer`, uniformly, and hands it to the target as `task.draw = { seed, firing, index, count, item }`. The ledger row and its journal event carry `{ seed, firing, index, count }`, and `routeDrawIndex` (from `/kernel`) recomputes the index from the seed, the edge id and the firing. A join names the `node` it draws from. A list that is missing or empty stops the flow with `draw-unresolved`, so guard the edge with an `exists` match. |
@@ -34,6 +34,7 @@ The macros (`graphs`, `call`, `replicas`) are expanded by [`graph-file-macros.ts
 - **A counter in the final check.** The run a counter counts is over when the check runs.
 - **A graph that contains itself,** and `perWorker` on a called graph, whose nodes share their caller's pool.
 - **A check node in a graph a model wrote.** A check runs a command on the host, so it is admitted only from a stored graph: at its top level or in a maps item graph. A graph a manager passes to `run_graph` as data is refused if it holds one.
+- **A replay that skips an item that failed.** A resume runs a maps item again when it holds no done settle, so a replay of a settled run re-runs the items that failed and replays everything else. The journaled join keeps its key: an item that settles another outcome on the retry changes the join's task, which that key refuses.
 - **A node's output substituted into a later node's data.** Results travel as `evidence`, as a maps item and as a drawn element, never as a `${...}` slot.
 
 ## Reference

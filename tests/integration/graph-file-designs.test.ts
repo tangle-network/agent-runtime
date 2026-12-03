@@ -101,60 +101,48 @@ async function receipts(runDir: string): Promise<Receipt[]> {
     .map((line) => JSON.parse(line) as Receipt)
 }
 
-/** What a durable run has recorded so far: one short line per spawn, settle and edge of its
- *  journal, and one per coordination record. */
+/** A durable run's journal and coordination log so far, one short line per record. */
 async function recorded(runDir: string): Promise<{ journal: string[]; coordination: string[] }> {
   const rows = async (file: string): Promise<unknown[]> =>
     (await readFile(join(runDir, file), 'utf8').catch(() => ''))
       .split('\n')
       .filter((line) => line.trim() !== '')
-      .map((line) => {
-        try {
-          return JSON.parse(line) as unknown
-        } catch {
-          return { unparsed: line.slice(0, 120) }
-        }
-      })
+      .map((line) => JSON.parse(line) as unknown)
   const brief = (value: unknown): string =>
     JSON.stringify(value, (key, field) =>
-      ['task', 'profile', 'out', 'result', 'spec', 'budget', 'evidence'].includes(key)
-        ? undefined
-        : typeof field === 'string' && field.length > 90
-          ? `${field.slice(0, 90)}…`
-          : field,
-    ).slice(0, 420)
+      ['task', 'profile', 'out', 'result', 'budget', 'evidence'].includes(key) ? undefined : field,
+    ).slice(0, 320)
   const journal = (await rows('spawn-journal.jsonl')).flatMap((row) => {
     const record = row as { kind?: string; event?: unknown; events?: unknown[] }
     const events = record.kind === 'event' ? [record.event] : (record.events ?? [])
     return events
-      .filter((event) =>
-        ['spawned', 'settled', 'edge', 'cancelled', 'admission-queued'].includes(
-          (event as { kind: string }).kind,
-        ),
-      )
+      .filter((event) => ['spawned', 'settled', 'edge'].includes((event as { kind: string }).kind))
       .map(brief)
   })
-  const coordination = (await rows('coordination-log.jsonl')).map((row) => {
-    const { ownerId, event } = row as { ownerId?: string; event?: unknown }
-    return `${String(ownerId).slice(-14)} ${brief(event ?? row)}`
-  })
+  const coordination = (await rows('coordination-log.jsonl')).map((row) =>
+    brief((row as { event?: unknown }).event),
+  )
   return { journal, coordination }
 }
 
-/** A run that does not settle fails with what it had done, not with a bare timeout. */
-async function settledWithin<T>(
-  ms: number,
+/** A run that does not settle fails with its last records, not with a bare timeout. */
+async function settles<T>(
+  runDir: string,
+  steps: ReadonlyArray<Step>,
   work: Promise<T>,
-  seen: () => Promise<unknown>,
 ): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const stuck = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      seen().then(
-        (state) => reject(new Error(`the run did not settle in ${ms}ms: ${JSON.stringify(state)}`)),
-        reject,
-      )
-    }, ms)
+      recorded(runDir).then(({ journal, coordination }) => {
+        const seen = {
+          steps: steps.map((step) => step.name),
+          journal: journal.slice(-60),
+          coordination: coordination.slice(-60),
+        }
+        reject(new Error(`the run did not settle: ${JSON.stringify(seen)}`))
+      }, reject)
+    }, 90_000)
   })
   try {
     return await Promise.race([work, stuck])
@@ -334,9 +322,12 @@ it('runs explore-then-prove from its stored file: a panel per candidate and a se
     readonly statement: string
   }
   // Round one proposes c1, c2 and c3 (explorer 3 also repeats c1). Nothing is proved: both provers
-  // refute c1, one prover's proof of c2 fails the judge, and a prover settles c3 malformed. Round
+  // refute c1, one prover's proof of c2 fails the judge, and a prover settles c3 malformed (its
+  // `holds` is the string `malformed`, or a boolean when that is null). Round
   // two refines the drawn candidate, and the second variant is provable when `provable` says so.
-  const scriptFor = (provable: boolean, malformed = true) => (name: string, input: unknown) => {
+  const scriptFor =
+    (provable: boolean, malformed: string | null = 'unsure') =>
+    (name: string, input: unknown) => {
     if (name.startsWith('explorer-')) {
       const seat = seatOf(name)
       const lead = (input as { draw?: { item: Candidate } }).draw?.item.id
@@ -348,7 +339,7 @@ it('runs explore-then-prove from its stored file: a panel per candidate and a se
     }
     if (name.startsWith('prover-')) {
       const { id } = input as Candidate
-      if (malformed && id === 'c3' && name === 'prover-2') return { holds: 'unsure' }
+      if (malformed !== null && id === 'c3' && name === 'prover-2') return { holds: malformed }
       const holds = (provable && id.endsWith('.2')) || (id === 'c2' && name === 'prover-1')
       return { holds, argument: holds ? 'by induction' : 'counterexample at n = 2' }
     }
@@ -360,7 +351,7 @@ it('runs explore-then-prove from its stored file: a panel per candidate and a se
     params: Record<string, unknown>,
     runId: string,
     provable = true,
-    malformed = true,
+    malformed: string | null = 'unsure',
   ) => {
     const loaded = await loadGraphFile(file, { params: { claim: 'the sum is even', ...params } })
     const steps: Step[] = []
@@ -369,12 +360,7 @@ it('runs explore-then-prove from its stored file: a panel per candidate and a se
       ...(await place(directory, runId)),
       makeLeafAgent: scripted(scriptFor(provable, malformed), steps),
     }
-    const result = await settledWithin(45_000, runGraph(graph, options), async () => ({
-      run: runId,
-      steps: steps.map((step) => step.name),
-      receipts: (await receipts(options.runDir).catch(() => [])).map((row) => row.nodeName),
-      ...(await recorded(options.runDir)),
-    }))
+    const result = await settles(options.runDir, steps, runGraph(graph, options))
     return { loaded, steps, graph, options, result }
   }
   const round1 = [
@@ -492,40 +478,64 @@ it('runs explore-then-prove from its stored file: a panel per candidate and a se
     (await receipts(spent.options.runDir)).filter((row) => row.nodeName === 'tally'),
   ).toHaveLength(2)
 
-  // PROBE: a run in which no panel fails, replayed.
-  const clean = await run({ seed: 7 }, 'explore-clean', true, false)
+  // A replay of a settled run draws the same element and runs no agent and no command again.
+  // In this run every panel settled, so every step replays from the journal.
+  const clean = await run({ seed: 7 }, 'explore-clean', true, null)
   const cleanSteps = clean.steps.length
-  const cleanReplay = await settledWithin(
-    30_000,
+  const cleanReceipts = await receipts(clean.options.runDir)
+  const replayed = await settles(
+    clean.options.runDir,
+    clean.steps,
     runGraph(clean.graph, { ...clean.options, resume: true }),
-    async () => ({ steps: clean.steps.slice(cleanSteps).map((step) => step.name) }),
-  ).then(
-    () => `settled after ${clean.steps.length - cleanSteps} new steps`,
-    (error) => String(error),
   )
+  expect(outOf(replayed)).toEqual(outOf(clean.result))
+  expect(drawsOf(replayed.ledger).map((row) => row.draw)).toEqual(
+    drawsOf(clean.result.ledger).map((row) => row.draw),
+  )
+  expect(clean.steps).toHaveLength(cleanSteps)
+  expect(await receipts(clean.options.runDir)).toEqual(cleanReceipts)
 
-  // A replay of the settled run draws the same element and runs no agent and no command again.
+  // In the first run the panel on c3 stopped, and on a resume Runtime runs a map item again when
+  // it holds no done settle. So that panel's provers run again and nothing else does: they settle
+  // as before, so the panel's check replays its receipt, and the join, the draw and the result
+  // are the journal's.
+  const retried = (from: number) =>
+    proved.steps
+      .slice(from)
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((step) => [step.name, step.task])
   const executed = proved.steps.length
-  const before = await recorded(proved.options.runDir)
-  const replay = await settledWithin(
-    45_000,
+  const replay = await settles(
+    proved.options.runDir,
+    proved.steps,
     runGraph(proved.graph, { ...proved.options, resume: true }),
-    async () => {
-      const now = await recorded(proved.options.runDir)
-      return {
-        run: 'replay',
-        cleanReplay,
-        steps: proved.steps.slice(executed).map((step) => `${step.name} ${JSON.stringify(step.task)}`),
-        journal: now.journal.slice(before.journal.length),
-        coordination: now.coordination.slice(before.coordination.length),
-        priorJournal: before.journal.slice(-70),
-      }
-    },
   )
   expect(outOf(replay)).toEqual(outOf(proved.result))
-  expect(proved.steps).toHaveLength(executed)
-  expect(await receipts(proved.options.runDir)).toHaveLength(rows.length)
-  expect(cleanReplay).toBe('settled after 0 new steps')
+  expect(retried(executed)).toEqual([
+    ['prover-1', round1[2]],
+    ['prover-2', round1[2]],
+  ])
+  expect(await receipts(proved.options.runDir)).toEqual(rows)
+
+  // A check inside a panel is bound to the proofs it judged. When the retried panel's provers
+  // settle another proof (malformed again, in another way), its command runs on the new proofs.
+  const twice = proved.steps.length
+  const rejudged = await settles(
+    proved.options.runDir,
+    proved.steps,
+    runGraph(proved.graph, {
+      ...proved.options,
+      makeLeafAgent: scripted(scriptFor(true, 'undecided'), proved.steps),
+      resume: true,
+    }),
+  )
+  expect(outOf(rejudged)).toEqual(outOf(proved.result))
+  expect(retried(twice).map(([name]) => name)).toEqual(['prover-1', 'prover-2'])
+  const fresh = (await receipts(proved.options.runDir)).slice(rows.length)
+  expect(fresh.map((row) => [row.nodeName, row.valid, row.json])).toEqual([
+    ['form', false, { provers: 2, holds: 0 }],
+  ])
+  expect(rows.map((row) => row.binding)).not.toContain(fresh[0]?.binding)
 }, 240_000)
 
 it('inlines a named graph where a call vertex names it, and refuses what a file cannot express', async () => {

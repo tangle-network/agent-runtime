@@ -736,6 +736,7 @@ export function bindGraphCheckNodes(
   const commandLeaf = (
     id: string,
     check: GraphCheckNode,
+    judges: 'assignment' | 'task',
     ...[profile, spawn]: Parameters<MakeWorkerAgent>
   ) => {
     const checkDigest = contentAddress({
@@ -744,13 +745,18 @@ export function bindGraphCheckNodes(
       at: local?.cwd ?? 'box',
     })
     // The spawn's assignment is stable across a resume, so a settled traversal replays its receipt.
-    const binding = contentAddress({
-      runId,
-      node: id,
-      checkDigest,
-      at: spawn?.assignmentId,
-      ...(options.trigger === undefined ? {} : { trigger: options.trigger }),
-    })
+    // A maps item that failed runs again on a resume under the same assignments, so a check inside
+    // an item graph is bound to the task it judges as well: the same task replays its receipt, and
+    // another task runs the command again.
+    const bindingOf = (task: unknown): string =>
+      contentAddress({
+        runId,
+        node: id,
+        checkDigest,
+        at: spawn?.assignmentId,
+        ...(options.trigger === undefined ? {} : { trigger: options.trigger }),
+        ...(judges === 'task' ? { task: contentAddress(task) } : {}),
+      })
     const executorFactory: ExecutorFactory<unknown> = (_spec, context_) => {
       let artifact: ExecutorResult<unknown> | undefined
       const settle = (out: GraphCheckOutput, ms: number): ExecutorResult<unknown> => {
@@ -773,6 +779,7 @@ export function bindGraphCheckNodes(
         const node = context_.node
         if (!node?.nodeId || !node.attemptId || !spawn)
           throw new ValidationError(`runGraph: check node ${id} ran outside a supervised node`)
+        const binding = bindingOf(task)
         const attempt = { binding, checkDigest, nodeId: node.nodeId, attemptId: node.attemptId }
         const prior = file
           ? await replayCheckReceipt(file, binding, checkDigest)
@@ -868,7 +875,7 @@ export function bindGraphCheckNodes(
     const id = profile.name as string
     const check = checks.get(id)
     if (check === undefined) throw new ValidationError(`runGraph: ${id} is not a check node`)
-    return commandLeaf(id, check, profile, spawn)
+    return commandLeaf(id, check, 'assignment', profile, spawn)
   }
   const nestedLeaf: NonNullable<GraphCheckNodes['nestedLeaf']> = (check, profile, spawn) => {
     const id = profile.name as string
@@ -876,7 +883,7 @@ export function bindGraphCheckNodes(
       throw new ValidationError(
         `runGraph: ${id} is not a check node of a maps item graph this run's graph holds`,
       )
-    return commandLeaf(id, check, profile, spawn)
+    return commandLeaf(id, check, 'task', profile, spawn)
   }
   const fallback = options.recoverExecutor
   // The host recovers model seats. A command check belongs to this graph and its original assignment.
