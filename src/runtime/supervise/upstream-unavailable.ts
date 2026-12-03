@@ -146,12 +146,6 @@ export function cappedDoublingMs(consecutive: number, first: number, ceiling: nu
   return Math.min(Math.max(start, ceiling), start * 2 ** Math.max(0, consecutive - 1))
 }
 
-/** The longest hold a refusal's own reset time may ask for: a 5-hour plan window plus a margin. */
-const MAX_RESET_HOLD_MS = 6 * 60 * 60_000
-
-/** How often a refusal whose reset is beyond {@link MAX_RESET_HOLD_MS} is probed again. */
-const FAR_RESET_PROBE_MS = 60 * 60_000
-
 /** Read canonical reset/retry-after before legacy structured reset fields; never parse text. */
 export function reportedResetAt(error: unknown, nowMs = Date.now()): number | undefined {
   const typed = turnFailureOf(error)
@@ -175,17 +169,12 @@ export function reportedResetAt(error: unknown, nowMs = Date.now()): number | un
   return undefined
 }
 
-/**
- * Until when a reported reset holds a pause, or `undefined` for none (absent or past: the caller
- * keeps its doubling pause). A reset more than MAX_RESET_HOLD_MS ahead is held FAR_RESET_PROBE_MS
- * at a time; on magnetar-rust-20261019c a far reset drew about 12 attempts an hour.
- */
+/** A future provider reset governs its next turn. The shared sleep timer handles long waits. */
 export function unavailableResumeAt(
   resetAt: number | undefined,
   nowMs: number,
 ): number | undefined {
-  if (resetAt === undefined || resetAt <= nowMs) return undefined
-  return resetAt - nowMs > MAX_RESET_HOLD_MS ? nowMs + FAR_RESET_PROBE_MS : resetAt
+  return resetAt !== undefined && Number.isFinite(resetAt) && resetAt > nowMs ? resetAt : undefined
 }
 
 /**
