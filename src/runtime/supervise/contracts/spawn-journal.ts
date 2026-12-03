@@ -725,6 +725,9 @@ export type SpawnEvent =
       /** A flow gate's decision row (`from` is the gate, `traversal` its visit): who decided and
        *  the choice or stop reason. A resumed run replays it instead of asking again. */
       gate?: { by: string } & ({ choice: string } | { stop: string })
+      /** A routes edge's seeded draw: the edge's seed, which firing of the edge drew, the index
+       *  drawn and the list's length. A replayed run derives the same index from the same values. */
+      draw?: { seed: number; firing: number; index: number; count: number }
       /** How the hop CONTINUED the node's work: spawn traversals stamp their effective mode
        *  (`'fresh'` = new session, `'resume'` = re-attached to the node's prior settled session),
        *  and every mid-run delivery into an already-live recipient — a driver steer leg and every

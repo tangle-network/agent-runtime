@@ -218,10 +218,10 @@ async function waitForWakeCondition(
           aborted.then(() => 'aborted' as const),
           outside.then(() => 'outside' as const),
         ])
-        if (done === 'idle') {
-          cursorIdle = true
-          if (!hasOpenWork(env)) break
-        }
+        if (done === 'idle') cursorIdle = true
+        // A drained settle can close the work with nothing queued to wake on: a map item settles
+        // without a wake, and on a resume its join and every step after it replay from the journal.
+        if ((done === 'idle' || done === 'drained') && !hasOpenWork(env)) break
       }
       if (
         input.quietWhileProgressing === true &&

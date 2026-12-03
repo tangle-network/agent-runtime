@@ -1,0 +1,73 @@
+# peers-of-four — a convener starts four peers on one question; the peers work at once and write to
+# each other by peer mail, and the convener submits the team's answer. This is the `peers(4)`
+# organization of SearchSpec written as a file: a harness-driven root, delegates edges, and mail
+# whose limits are file data. Every limit is off unless the file names it. The question is run
+# data: runGraph's `trigger` ({ question }) reaches the convener in its task, so the file holds
+# none and one design has one digest on every question.
+graph: peers-of-four
+describe: A convener starts four peers who divide the work and share findings by peer mail; the convener submits the team's answer.
+params:
+  # Team size. The `member` node stands for member-1 to member-N.
+  size: { type: integer, default: 4 }
+nodes:
+  - id: convener
+    profile:
+      harness: opencode
+      model: { provider: offline, default: offline/local-process }
+      tools:
+        agent_runtime_coordination_spawn_worker: true
+        agent_runtime_coordination_submit_result: true
+      prompt:
+        systemPrompt: >-
+          Start every member on the question in your task, each with a share of the work. Read
+          the members' results as they settle, then submit { answer, by } with the answer most
+          members support.
+  - id: member
+    replicas: "${params.size}"
+    profile:
+      harness: cli-base
+      model: { provider: offline, default: offline/local-process }
+      prompt:
+        systemPrompt: >-
+          You are one member of a team. Send each other member what you found with send_mail, read
+          your mail with read_mail, and settle { answer, heard } once you have read every member.
+edges:
+  # The convener spawns each member once; a member's reservation is the convener's spawn_worker
+  # budget argument, inside the per-worker default below.
+  - kind: delegates
+    from: convener
+    to: member
+    directive: { surface: delegates/worker-brief, version: 1 }
+    maxTraversals: 1
+budget:
+  maxIterations: 80
+  maxTokens: 800000
+perWorker:
+  maxIterations: 10
+  maxTokens: 100000
+# Mail is on for this team. Name a limit to turn it on, for example
+# `limits: { maxSentPerWorker: 8 }`; each name is a PeerMailLimits setting.
+peerMail: {}
+check:
+  describe: the convener submitted an answer
+  pointer: /answer
+  exists: true
+# A submission the check refuses sends the convener back with the refusal, twice at most.
+continuation:
+  maxBarren: 2
+  failures: verbatim
+  panel: "off"
+  bar: "off"
+  profile:
+    id: peers-of-four-convener
+    opening: The check refused the team's submission.
+    plan: Read the members' settled results and submit { answer, by }.
+    rules: Never change the check.
+    headings:
+      failures: Failures
+      protected: Passing
+      changed: Changes
+      findings: Findings
+      bar: Bar
+      plan: Next
+      rules: Rules
