@@ -1,5 +1,7 @@
 ## 13.0.0
 
+Runtime now builds and tests against `@tangle-network/agent-interface` 5.10.39 and `@tangle-network/sandbox` 1.0.810, the newest versions its peer ranges admit. A packed consumer previously loaded two Interface copies (5.10.37 from Runtime and 5.10.39 through `@tangle-network/cli-agent-registry`); it now loads one. Peer ranges are unchanged.
+
 Retain CLI Bridge's provider-reported model names separately from setup metadata, even when no immutable revision was reported. Snapshot qualification still requires a pinned model revision.
 
 Export the Runtime token-usage converter used by Eval dispatch. Graph campaign hosts can record fresh input, cache reads, cache writes and output in Eval without pricing cached prompt tokens twice.
