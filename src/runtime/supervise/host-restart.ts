@@ -32,8 +32,8 @@ const CAPACITY_RETRY_WINDOW_MS = 10 * 60_000
  * waits the same way until `deadlineMs` and the same execution is read again: it runs on while
  * its reads fail. real-work-benchmark-20261201a's root spent
  * 16 driver attempts on timed-out and unreachable reads of one admitted execution (spawn journal
- * rows 567-613) before attempt 82 read its typed result. Without a deadline, or before admission,
- * the read fails as it did; a typed refusal or another session's answer is never waited on.
+ * rows 567-613) before attempt 82 read its typed result. Without a deadline only an explicit
+ * placement refusal paces the admitted read. Terminal refusals and mismatched sessions fail.
  */
 export function hostRestartReconnect(
   signal: AbortSignal,
