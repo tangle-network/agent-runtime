@@ -7,7 +7,6 @@ import {
   type SearchProposalResult,
   type SearchProposerPort,
   type SearchProposerView,
-  SearchRecorder,
   type SearchRecorderOptions,
   type SearchRunResult,
   searchProposerView,
@@ -24,6 +23,7 @@ import { sealAgentCandidateBundle } from '../candidate-execution/bundle'
 import { canonicalCandidateDigest, omitTopLevelDigest } from '../candidate-execution/digest'
 import type { AgentCandidateVerificationPorts } from '../candidate-execution/types'
 import { verifyAgentCandidateCodeWorkspace } from '../candidate-execution/verify'
+import { openSearchWithFinalEvidence } from '../improvement/search-final-evidence'
 import { changedAgentCandidateSurfaces } from './improvement-surfaces'
 
 export interface AgentCandidateSearchProposer
@@ -122,7 +122,7 @@ export async function runAgentCandidateSearch(
   ) {
     throw new Error('candidate search must approve known mutable surfaces')
   }
-  if (opening.splits.test.length && !search.beforeClaim) {
+  if (opening.splits.test.length && !recorderOptions.finalEvidence && !search.beforeClaim) {
     throw new Error('candidate search with a final split requires protected assessment admission')
   }
   const rootRefusal = admit?.(root, [])
@@ -154,37 +154,42 @@ export async function runAgentCandidateSearch(
   const bundleCodec = createBundleCodec(changedBetween)
 
   const lanes = search.executor.lanes().map((lane) => Object.freeze({ ...lane }))
-  const recorder = await SearchRecorder.open(recorderOptions, {
-    ...opening,
-    artifactKind: 'runtime-config',
-    process: {
-      name: 'agent-candidate-search',
-      executionRef: {
-        uri: 'npm:@tangle-network/agent-runtime/intelligence#runAgentCandidateSearch',
-        revision: canonicalCandidateDigest({
-          adapter: 'exact-bundle-surface-admission-v2',
-          baseline: root.digest,
-          executionRef,
-          approved,
-          verifiesCodeWorkspace: verification !== undefined,
-          lanes,
-          proposer: {
-            name: proposer.name,
-            kind: proposer.kind,
-            source: proposer.source,
-            execution: proposer.execution,
-            reservationUsd: proposer.reservationUsd ?? null,
-            childrenPerProposal: proposer.childrenPerProposal ?? null,
-          },
-          maxAttempts: search.maxAttempts ?? null,
-          maxExpansions: search.maxExpansions ?? null,
-        }),
+  const { recorder, beforeClaim } = await openSearchWithFinalEvidence(
+    recorderOptions,
+    {
+      ...opening,
+      artifactKind: 'runtime-config',
+      process: {
+        name: 'agent-candidate-search',
+        executionRef: {
+          uri: 'npm:@tangle-network/agent-runtime/intelligence#runAgentCandidateSearch',
+          revision: canonicalCandidateDigest({
+            adapter: 'exact-bundle-surface-admission-v2',
+            baseline: root.digest,
+            executionRef,
+            approved,
+            verifiesCodeWorkspace: verification !== undefined,
+            lanes,
+            proposer: {
+              name: proposer.name,
+              kind: proposer.kind,
+              source: proposer.source,
+              execution: proposer.execution,
+              reservationUsd: proposer.reservationUsd ?? null,
+              childrenPerProposal: proposer.childrenPerProposal ?? null,
+            },
+            maxAttempts: search.maxAttempts ?? null,
+            maxExpansions: search.maxExpansions ?? null,
+          }),
+        },
       },
+      policy: { expansion: search.policy.name, allocation: search.allocation.name, seed },
     },
-    policy: { expansion: search.policy.name, allocation: search.allocation.name, seed },
-  })
+    search.beforeClaim,
+  )
   const result = await runSearch({
     ...search,
+    ...(beforeClaim ? { beforeClaim } : {}),
     recorder,
     root,
     executor: {
