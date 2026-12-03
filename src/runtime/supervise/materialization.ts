@@ -62,7 +62,7 @@ interface ProviderEvidenceState {
     readonly observations: string[]
     identityConflict?: boolean
     providerDispatch?: 'not_started'
-    requiresSnapshot?: boolean
+    authoritativeModel?: true
   }>
   dispatchesNoProvider?: true
 }
@@ -308,7 +308,7 @@ export function recordRuntimeOwnedProviderModel<Out>(
   if (attempt === undefined) {
     throw new ValidationError('provider model observation arrived before an attempt started')
   }
-  if (options?.requiresSnapshot) attempt.requiresSnapshot = true
+  if (!options?.requiresSnapshot) attempt.authoritativeModel = true
   if (attempt.observations.at(-1) !== model) attempt.observations.push(model)
 }
 
@@ -329,7 +329,7 @@ export function runtimeOwnedExecutorProviderEvidence<Out>(
     (attempt) =>
       attempt.providerDispatch !== 'not_started' &&
       (attempt.observations.length === 0 ||
-        (attempt.requiresSnapshot && !attempt.observations.some(observedModelHasSnapshot))),
+        (!attempt.authoritativeModel && !attempt.observations.some(observedModelHasSnapshot))),
   )
   const conflict = attempts.some((attempt) => attempt.identityConflict === true)
   const served = attempts.some((attempt) => attempt.observations.length > 0)
