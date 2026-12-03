@@ -20,6 +20,7 @@ import type {
   ExecutorFactory,
   ExecutorResult,
   Runtime,
+  Spend,
 } from './types'
 
 /** Compose node behavior with host state and ceilings; neither grants new tools. */
@@ -103,6 +104,7 @@ export const routerToolsInlineExecutor: ExecutorFactory<unknown> = (spec, ctx) =
   const inbox = createInbox()
 
   let artifact: ExecutorResult<unknown> | undefined
+  let partialSpend: Spend | undefined
   // The leaf's conversation across its turns and attempts, so it settles with it (#1377).
   const transcript = createRouterTranscript()
   const executionId = ctx.node?.nodeId ?? `router-tools-run-${randomUUID()}`
@@ -115,9 +117,14 @@ export const routerToolsInlineExecutor: ExecutorFactory<unknown> = (spec, ctx) =
       deliver: (m) => inbox.deliver(m),
       harnessTranscript: () => transcript.capture(),
       async execute(task, signal): Promise<ExecutorResult<unknown>> {
+        artifact = undefined
+        partialSpend = undefined
         artifact = await runRouterToolLoop(
           {
             seam,
+            recordSpend: (spend) => {
+              partialSpend = spend
+            },
             observation: executorObservation(ctx),
             spec,
             model,
@@ -136,6 +143,11 @@ export const routerToolsInlineExecutor: ExecutorFactory<unknown> = (spec, ctx) =
           signal,
         )
         return artifact
+      },
+      accounting() {
+        return !artifact && partialSpend
+          ? { reported: partialSpend, reservation: partialSpend }
+          : undefined
       },
       cancel(_request): Promise<ExecutorCancellation> {
         controller.abort('executor cancelled')
