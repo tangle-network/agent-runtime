@@ -44,7 +44,9 @@ const FILES = ['inputs/commission.md', 'inputs/sources/handoff.md'].map((path) =
  * then refused 409 `CREATION_RESULT_UNAVAILABLE`, never answered with a second box. With
  * `deleteFails`, every delete times out 504 and the box stands, so its key replays it.
  */
-async function partialProvisionPeer(options: { deleteFails?: boolean; hideRetirement?: boolean } = {}) {
+async function partialProvisionPeer(
+  options: { deleteFails?: boolean; hideRetirement?: boolean } = {},
+) {
   const requests: string[] = []
   const creates: string[] = []
   // How Sandbox answered each create, in order.
@@ -372,6 +374,7 @@ async function superviseWorker(
   peer: Awaited<ReturnType<typeof partialProvisionPeer>>,
   prefix: string,
   maxAttempts = 4,
+  maxCauseFailures?: number,
 ) {
   const directory = await mkdtemp(join(tmpdir(), prefix))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
@@ -395,6 +398,7 @@ async function superviseWorker(
     // Room for the key to be resent and a new key opened, as s1 did over eight attempts.
     driverRetry: {
       maxAttempts,
+      ...(maxCauseFailures === undefined ? {} : { maxCauseFailures }),
       initialBackoffMs: 0,
       maxBackoffMs: 0,
       transientOutageMs: 0,
@@ -460,30 +464,42 @@ it('a worker whose box is partially provisioned settles down as infrastructure',
   expect(settled).toHaveProperty('failure.cause', expect.stringContaining('INCOMPLETELY'))
 }, 180_000)
 
-it('an identified and retired partial allocation is retried under a fresh key within the worker allowance', async () => {
-  const peer = await partialProvisionPeer()
-  const { attempts, nested, settled } = await superviseWorker(peer, 'partial-provision-fresh-', 2)
+it.each([
+  { bound: 'worker attempts', maxAttempts: 2, maxCauseFailures: undefined },
+  { bound: 'authored cause ceiling', maxAttempts: 4, maxCauseFailures: 2 },
+])(
+  'an identified and retired partial allocation is retried under a fresh key within the $bound',
+  async ({ maxAttempts, maxCauseFailures }) => {
+    const peer = await partialProvisionPeer()
+    const { attempts, nested, settled } = await superviseWorker(
+      peer,
+      'partial-provision-fresh-',
+      maxAttempts,
+      maxCauseFailures,
+    )
 
-  expect(peer.outcomes).toEqual(['created', 'created'])
-  expect(new Set(peer.creates).size).toBe(2)
-  expect(peer.deletes).toEqual(['sandbox-1', 'sandbox-2'])
-  expect(peer.standing()).toEqual([])
-  const intents = nested.flatMap(event =>
-    event.kind === 'execution-admitted' && event.admission.phase === 'intent'
-      ? [event.admission.idempotencyKey]
-      : [],
-  )
-  expect(intents).toEqual(peer.creates)
-  expect(nested.filter(event => event.kind === 'execution-abandoned')).toMatchObject([
-    { pendingCause: 'request-rejected', outcome: 'stopped' },
-  ])
-  expect(attempts).toHaveLength(2)
-  expect(settled).toMatchObject({
-    status: 'down',
-    infra: true,
-    failure: { owner: 'platform', providerCode: 'PROFILE_FILES_MATERIALIZE_INTERRUPTED' },
-  })
-}, 180_000)
+    expect(peer.outcomes).toEqual(['created', 'created'])
+    expect(new Set(peer.creates).size).toBe(2)
+    expect(peer.deletes).toEqual(['sandbox-1', 'sandbox-2'])
+    expect(peer.standing()).toEqual([])
+    const intents = nested.flatMap((event) =>
+      event.kind === 'execution-admitted' && event.admission.phase === 'intent'
+        ? [event.admission.idempotencyKey]
+        : [],
+    )
+    expect(intents).toEqual(peer.creates)
+    expect(nested.filter((event) => event.kind === 'execution-abandoned')).toMatchObject([
+      { pendingCause: 'request-rejected', outcome: 'stopped' },
+    ])
+    expect(attempts).toHaveLength(2)
+    expect(settled).toMatchObject({
+      status: 'down',
+      infra: true,
+      failure: { owner: 'platform', providerCode: 'PROFILE_FILES_MATERIALIZE_INTERRUPTED' },
+    })
+  },
+  180_000,
+)
 
 it('a failed lookup of a partial allocation cannot authorize its replacement', async () => {
   const peer = await partialProvisionPeer({ hideRetirement: true })
@@ -491,7 +507,7 @@ it('a failed lookup of a partial allocation cannot authorize its replacement', a
   expect(peer.requests).toContain('GET /v1/sandboxes/sandbox-1')
   expect(peer.outcomes).toEqual(['created'])
   expect(peer.deletes).toEqual(['sandbox-1'])
-  expect(nested.filter(event => event.kind === 'execution-abandoned')).toEqual([])
+  expect(nested.filter((event) => event.kind === 'execution-abandoned')).toEqual([])
   expect(attempts).toHaveLength(1)
   expect(settled).toMatchObject({ status: 'down', infra: true })
 }, 180_000)
