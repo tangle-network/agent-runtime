@@ -48,10 +48,22 @@ export type SeatSelection =
 export type SelectSeat = (input: SeatSelectionInput) => Promise<SeatSelection>
 
 const nativeSeatRemedies = new Map([
-  ['NATIVE_SEAT_RETAINED_ENVIRONMENT_REQUIRED', 'A native continuation needs its retained environment.'],
-  ['NATIVE_SEAT_RETAINED_ENVIRONMENT_NOT_RUNNING', 'Wait for the retained environment to finish starting.'],
-  ['NATIVE_SEAT_RETAINED_ENVIRONMENT_ENDED', 'The retained environment ended. Restore from a verified checkpoint before continuing.'],
-  ['NATIVE_SEAT_GRANT_UNAVAILABLE', 'The retained environment cannot grant this native seat. Use an authorized fresh environment or wait for the original seat.'],
+  [
+    'NATIVE_SEAT_RETAINED_ENVIRONMENT_REQUIRED',
+    'A native continuation needs its retained environment.',
+  ],
+  [
+    'NATIVE_SEAT_RETAINED_ENVIRONMENT_NOT_RUNNING',
+    'Wait for the retained environment to finish starting.',
+  ],
+  [
+    'NATIVE_SEAT_RETAINED_ENVIRONMENT_ENDED',
+    'The retained environment ended. Restore from a verified checkpoint before continuing.',
+  ],
+  [
+    'NATIVE_SEAT_GRANT_UNAVAILABLE',
+    'The retained environment cannot grant this native seat. Use an authorized fresh environment or wait for the original seat.',
+  ],
 ])
 
 /** Normalize only failures from seat selection. A legacy SDK returned a generic capability
@@ -62,7 +74,7 @@ function nativeSeatSelectionError(error: unknown): unknown {
     const reported: unknown = Object.getOwnPropertyDescriptor(link, 'code')?.value
     let code = typeof reported === 'string' ? reported : undefined
     if (!code || !nativeSeatRemedies.has(code)) {
-      if (code?.startsWith('NATIVE_SEAT_') || errorHttpStatus(link) !== 501) continue
+      if ((code !== undefined && code !== 'UNSUPPORTED') || errorHttpStatus(link) !== 501) continue
       const message = errorProperty(link, 'message')
       if (message === 'The retained environment cannot grant this native seat')
         code = 'NATIVE_SEAT_GRANT_UNAVAILABLE'
