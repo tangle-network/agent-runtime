@@ -172,7 +172,9 @@ export async function persistVerifiedAgentCandidateExecutorCapture(
       !record.finishedAt ||
       (record.outcome.kind !== 'delivered' && record.outcome.kind !== 'no-winner')
     ) {
-      throw new Error('candidate graph record is not the terminal record of the admitted invocation')
+      throw new Error(
+        'candidate graph record is not the terminal record of the admitted invocation',
+      )
     }
   } else if (graph) {
     throw new Error('candidate process execution reported unplanned graph evidence')
