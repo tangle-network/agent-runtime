@@ -127,12 +127,7 @@ describe('runtime limits', () => {
     // Today's six-minute settle bound: the wait is still open after 2 s.
     expect(omitted.settleEnded).toBe(false)
     expect(omitted.inEffect).toEqual(
-      Object.fromEntries(
-        RUNTIME_LIMITS.map((limit) => [
-          limit.name,
-          limit.default === Number.POSITIVE_INFINITY ? 'unlimited' : limit.default,
-        ]),
-      ),
+      Object.fromEntries(RUNTIME_LIMITS.map((limit) => [limit.name, limit.default])),
     )
   })
 
