@@ -43,7 +43,7 @@ import type { Budget } from './types'
  * | `context` | `continuation.session` |
  * | `select` | the call: `lead`, `advisor`, `self` → `supervise`; `code` → `runGraph({ brain })`; `fixed` → `runGraph` |
  * | `workers` | `workerSlots`, `allowedModels`, the worker backend's shared placement |
- * | `comms` | `peerMail` for `messages`, with `peerMailLimits` as its limits |
+ * | `comms` | `peerMail` for `messages` |
  * | `evaluate` | `continuation.failures`, `continuation.bar`, `analysts` + `analyzeOnSettle` |
  * | `stop` | `continuation.maxBarren`, `stopRule` |
  */
@@ -74,10 +74,6 @@ export interface SearchSpec {
   /** Channels between agents. `none`: no workers. `assignments`: briefs down and results up.
    *  `messages`: assignments plus worker-to-worker peer mail. */
   readonly comms: 'none' | 'assignments' | 'messages'
-  /** The peer mail limits of `comms: 'messages'`, each a named setting (`PeerMailLimits`). A limit
-   *  left out, or set to 0, is off, and a spec that sets none omits the key: mail is then bounded
-   *  by the run's budget only. Part of the spec's digest when it sets a limit. */
-  readonly peerMailLimits?: Partial<PeerMailLimits>
   readonly evaluate: {
     /** Whether a continuation note carries the check's FAIL lines (`continuation.failures`). */
     readonly feedback: 'verbatim' | 'off'
@@ -162,8 +158,6 @@ function integer(value: unknown, where: string, min: number): number {
  */
 export function assertSearchSpec(spec: unknown): SearchSpec {
   const axes = ['state', 'context', 'select', 'workers', 'comms', 'evaluate', 'stop'] as const
-  // Settings of an axis that are not an axis themselves: optional, and absent when unset.
-  const settings: ReadonlyArray<string> = ['peerMailLimits']
   if (typeof spec !== 'object' || spec === null || Array.isArray(spec)) {
     refuse(
       'a spec must be an object with the axes state, context, select, workers, comms, evaluate and stop',
@@ -171,7 +165,7 @@ export function assertSearchSpec(spec: unknown): SearchSpec {
   }
   const top = spec as Readonly<Record<string, unknown>>
   const unknownAxes = Object.keys(top).filter(
-    (key) => !(axes as ReadonlyArray<string>).includes(key) && !settings.includes(key),
+    (key) => !(axes as ReadonlyArray<string>).includes(key),
   )
   if (unknownAxes.length > 0) {
     refuse(`unknown axis ${quoted(unknownAxes)}; the axes are ${quoted(axes)}`)
@@ -249,10 +243,6 @@ export function assertSearchSpec(spec: unknown): SearchSpec {
         "use select 'fixed' for independent attempts",
     )
   }
-  const peerMailLimits = peerMailLimitsOf(top.peerMailLimits)
-  if (peerMailLimits !== undefined && comms !== 'messages') {
-    refuse(`peerMailLimits bounds peer mail, which only comms 'messages' serves, not '${comms}'`)
-  }
   if (count === 0 && isolation === 'shared') {
     refuse("workers.isolation 'shared' places workers in shared boxes, and workers.count is 0")
   }
@@ -266,34 +256,36 @@ export function assertSearchSpec(spec: unknown): SearchSpec {
     select,
     workers: Object.freeze({ count, ...(models === undefined ? {} : { models }), isolation }),
     comms,
-    ...(peerMailLimits === undefined ? {} : { peerMailLimits }),
     evaluate: Object.freeze({ feedback, bar, ...(analysts === undefined ? {} : { analysts }) }),
     stop: Object.freeze({ maxBarren, ...(plateau === undefined ? {} : { plateau }) }),
   })
 }
 
+/** The mailbox limits a run names beside its send allowance, which `inputs.peerMailSends` owns. */
+export type SearchSpecPeerMailLimits = Partial<Omit<PeerMailLimits, 'maxSentPerWorker'>>
+
 const peerMailLimitNames = [
-  'maxSentPerWorker',
   'maxInboxPerWorker',
   'maxInboxBytesPerWorker',
   'maxThreadDepth',
   'maxBodyBytes',
   'maxSubjectBytes',
-] as const satisfies ReadonlyArray<keyof PeerMailLimits>
+] as const satisfies ReadonlyArray<keyof SearchSpecPeerMailLimits>
 
-/** The limits a spec turns on, or `undefined` when it turns none on: a limit of 0 is off, so two
- *  specs that bound mail the same way have the same canonical form. */
-function peerMailLimitsOf(value: unknown): Partial<PeerMailLimits> | undefined {
-  if (value === undefined) return undefined
-  const limits = record(value, 'peerMailLimits', [], peerMailLimitNames)
-  const set = peerMailLimitNames.flatMap((name) => {
-    if (limits[name] === undefined) return []
-    const limit = integer(limits[name], `peerMailLimits.${name}`, 0)
-    return limit === 0 ? [] : [[name, limit] as const]
-  })
-  return set.length === 0
-    ? undefined
-    : (Object.freeze(Object.fromEntries(set)) as Partial<PeerMailLimits>)
+/** The limits a run turns on. A limit left out or set to 0 is off, so it is not passed on. */
+function peerMailLimitsOf(value: unknown): SearchSpecPeerMailLimits {
+  if (value === undefined || value === null) return {}
+  if (typeof value === 'object' && Object.hasOwn(value, 'maxSentPerWorker')) {
+    refuse('inputs.peerMailLimits.maxSentPerWorker has another owner: set inputs.peerMailSends')
+  }
+  const limits = record(value, 'inputs.peerMailLimits', [], peerMailLimitNames)
+  return Object.fromEntries(
+    peerMailLimitNames.flatMap((name) => {
+      if (limits[name] === undefined) return []
+      const limit = integer(limits[name], `inputs.peerMailLimits.${name}`, 0)
+      return limit === 0 ? [] : [[name, limit] as const]
+    }),
+  )
 }
 
 /** The canonical digest of a spec: equal for two specs that mean the same, different otherwise. */
@@ -415,6 +407,12 @@ export interface SearchSpecInputs {
   /** select `code`: the caller's brain that makes every root call (`RunGraphOptions.brain`). */
   readonly brain?: ToolLoopChat
   readonly budget: Budget
+  /** Send attempts per worker for message communication. Omitted or null is unlimited.
+   *  A finite allowance must be a positive safe integer. */
+  readonly peerMailSends?: number | null
+  /** The mailbox's other limits for message communication, each a named setting: mail and bytes
+   *  one worker may receive, reply depth, body and subject size. A limit left out, or 0, is off. */
+  readonly peerMailLimits?: SearchSpecPeerMailLimits | null
   /** The completion check. Every spec's run has one: the continuation is sent back by it. */
   readonly deliverable: AgentGraph['deliverable']
   /** No re-entry starts at or after this instant (epoch ms or ISO 8601). It is the run's time
@@ -577,13 +575,22 @@ export function compileSearchSpec(raw: SearchSpec, inputs: SearchSpecInputs): Co
       'evaluate.analysts names analyst kinds, and inputs.analysts holds no registry to run them',
     )
   }
+  const sendLimit = inputs.peerMailSends
+  if (sendLimit != null && spec.comms !== 'messages') {
+    refuse("inputs.peerMailSends requires comms 'messages'")
+  }
+  const maxSentPerWorker = sendLimit == null ? 0 : integer(sendLimit, 'inputs.peerMailSends', 1)
+  const mailLimits = peerMailLimitsOf(inputs.peerMailLimits)
+  if (Object.keys(mailLimits).length > 0 && spec.comms !== 'messages') {
+    refuse("inputs.peerMailLimits requires comms 'messages'")
+  }
   const axisOptions = {
     continuation,
     execution,
     ...(spec.workers.count > 0 ? { workerSlots: spec.workers.count } : {}),
     ...(spec.workers.models === undefined ? {} : { allowedModels: spec.workers.models }),
     ...(spec.comms === 'messages'
-      ? { peerMail: spec.peerMailLimits === undefined ? true : { limits: spec.peerMailLimits } }
+      ? { peerMail: { limits: { ...mailLimits, maxSentPerWorker } } }
       : {}),
     ...(spec.stop.plateau === undefined ? {} : { stopRule: { plateau: spec.stop.plateau } }),
     ...(backend === undefined ? {} : { backend }),

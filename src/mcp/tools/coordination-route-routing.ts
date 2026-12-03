@@ -257,7 +257,8 @@ function start(state: FlowState): Promise<void> {
 
 function matches({ latest, settles }: FlowState, match: RouteMatch, from: string): boolean {
   const node = match.node ?? from
-  if ('counter' in match) return routeTestHolds(match, { found: true, value: settles.get(node) ?? 0 })
+  if ('counter' in match)
+    return routeTestHolds(match, { found: true, value: settles.get(node) ?? 0 })
   if (!latest.has(node)) return false
   return routeTestHolds(match, resolveJsonPointer(latest.get(node), match.pointer))
 }
@@ -472,7 +473,10 @@ function drawFor(
   from: string,
   traversal: number,
 ):
-  | { readonly task: RouteDrawRecord & { readonly item: unknown }; readonly record: RouteDrawRecord }
+  | {
+      readonly task: RouteDrawRecord & { readonly item: unknown }
+      readonly record: RouteDrawRecord
+    }
   | { readonly reason: string } {
   const draw = edge.draw as NonNullable<RouteOnSettleEdge['draw']>
   const node = draw.node ?? from
@@ -480,7 +484,9 @@ function drawFor(
     ? resolveJsonPointer(state.latest.get(node), draw.pointer)
     : { found: false as const, reason: `node '${node}' has no usable result` }
   if (!selected.found) {
-    return { reason: `draw-unresolved: pointer ${JSON.stringify(draw.pointer)} in '${node}': ${selected.reason}` }
+    return {
+      reason: `draw-unresolved: pointer ${JSON.stringify(draw.pointer)} in '${node}': ${selected.reason}`,
+    }
   }
   const items = selected.value
   if (!Array.isArray(items) || items.length === 0) {
@@ -492,7 +498,8 @@ function drawFor(
   }
   const record = {
     seed: draw.seed,
-    index: routeDrawIndex({ seed: draw.seed, edge: edge.edge, traversal }, items.length),
+    firing: traversal,
+    index: routeDrawIndex({ seed: draw.seed, edge: edge.edge, firing: traversal }, items.length),
     count: items.length,
   }
   return { record, task: { ...record, item: items[record.index] } }

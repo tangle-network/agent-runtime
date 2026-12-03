@@ -617,7 +617,6 @@ export {
   type RouteCounter,
   type RouteDraw,
   type RouteDrawRecord,
-  type RouteMatch,
   type RouteWhen,
   type RunGraphOptions,
   routeDrawIndex,

@@ -22,7 +22,7 @@ import type { RetainedExecutorContext } from '../supervise/retained-executor'
 import { isTerminalEnvironmentEvent } from './provider-event-projection'
 
 const RETAINED_AWAITING_RESULT_AFTER_MS = 8 * 60_000
-const RETAINED_STATUS_READ_MS = 60_000
+const RETAINED_PROVIDER_READ_MS = 60_000
 
 // Bound post-result work; later reconciliation resumes after the last position read.
 const RETAINED_OBSERVATION_BATCH_EVENTS = 1_024
@@ -41,6 +41,7 @@ type FrameRead =
   | { kind: 'event'; value: IteratorResult<AgentEnvironmentEvent> }
   | { kind: 'exact-result' }
   | { kind: 'quiet' }
+type DrainOutcome = 'stop' | 'interrupted' | 'replay-tail'
 
 const streamFailure = (message: string) =>
   Object.assign(new Error(message), { name: 'RetainedStreamError' })
@@ -83,6 +84,7 @@ function exactQuotaRefusal(error: unknown) {
 export class RetainedObservation {
   private failure: { error: unknown } | undefined
   private lastReplayPosition: string | undefined
+  private hasExplicitReplayCursor = false
   private readonly resumedFrom: string | undefined
   private sawTerminal = false
   private lastObservedAt = 0
@@ -120,15 +122,25 @@ export class RetainedObservation {
     session: AgentSession,
   ): AsyncGenerator<AgentEnvironmentEvent | RetainedAwaitingResult> {
     let replayedFrom: string | undefined
+    let replayExactTail = false
     let firstFailure: typeof this.failure
     while (true) {
       this.lastObservedAt = Date.now()
-      if ((yield* this.drain(session, replayedFrom)) || this.sawTerminal) break
+      const outcome = yield* this.drain(session, replayedFrom, replayExactTail)
+      if (outcome === 'stop' || this.sawTerminal) break
       firstFailure ??= this.failure
-      const restarted = await this.restart.retry(this.failure?.error)
-      if (!restarted && !this.canReplayAfter(replayedFrom)) {
-        this.failure = firstFailure
-        break
+      if (outcome === 'replay-tail') {
+        replayExactTail = true
+      } else {
+        if (replayExactTail) {
+          this.failure ??= firstFailure
+          break
+        }
+        const restarted = await this.restart.retry(this.failure?.error)
+        if (!restarted && !this.canReplayAfter(replayedFrom)) {
+          this.failure = firstFailure
+          break
+        }
       }
       replayedFrom = this.lastReplayPosition
       this.failure = undefined
@@ -170,8 +182,8 @@ export class RetainedObservation {
   /** Status diagnoses the observation stop; it cannot substitute for a frame or exact result. */
   private async stopQuietObservation(): Promise<void> {
     const deadline = new AbortController()
-    const clear = armDeadlineTimer(RETAINED_STATUS_READ_MS, () =>
-      deadline.abort(new Error(`no status answer within ${RETAINED_STATUS_READ_MS} ms`)),
+    const clear = armDeadlineTimer(RETAINED_PROVIDER_READ_MS, () =>
+      deadline.abort(new Error(`no status answer within ${RETAINED_PROVIDER_READ_MS} ms`)),
     )
     const signal = AbortSignal.any([this.signal, deadline.signal])
     let cause: unknown
@@ -286,7 +298,18 @@ export class RetainedObservation {
     return { awaitingResultSince: new Date(since).toISOString() }
   }
 
-  private async raceNextRead(iterator: AsyncIterator<AgentEnvironmentEvent>): Promise<FrameRead> {
+  private async raceNextRead(
+    iterator: AsyncIterator<AgentEnvironmentEvent>,
+    signal: AbortSignal,
+    replayExactTail: boolean,
+  ): Promise<FrameRead> {
+    this.pendingRead ??= awaitAbortable(
+      Promise.resolve().then(() => iterator.next()),
+      signal,
+    ).then((value) => ({ kind: 'event' as const, value }))
+    // After the result is known, the fresh cursor replay has its own bounded read.
+    // Its EOF and terminal evidence still have to pass the ordinary frame checks.
+    if (replayExactTail) return this.pendingRead
     let wake: ReturnType<typeof setImmediate> | undefined
     let grace: ReturnType<typeof setTimeout> | undefined
     let unwatch: (() => void) | undefined
@@ -313,10 +336,6 @@ export class RetainedObservation {
           unwatch = this.onExactResult(close)
         })
       })
-      this.pendingRead ??= awaitAbortable(
-        Promise.resolve().then(() => iterator.next()),
-        this.signal,
-      ).then((value) => ({ kind: 'event' as const, value }))
       // A quiet interval publishes the wait or asks after the run; the read and result race on.
       const quiet = new Promise<FrameRead>((resolve) => {
         clearQuiet = this.armQuiet(() => resolve({ kind: 'quiet' }))
@@ -367,6 +386,7 @@ export class RetainedObservation {
     // A replayed frame is not progress: a provider repeating one cursor must not hold a finished turn open.
     this.lastObservedAt = Date.now()
     this.restart.settled()
+    this.hasExplicitReplayCursor = identity.cursor !== undefined
     const replayPosition = identity.cursor ?? eventId
     if (replayPosition !== undefined) {
       this.lastReplayPosition = replayPosition
@@ -380,9 +400,15 @@ export class RetainedObservation {
 
   private async *drain(
     session: AgentSession,
-    replayedFrom?: string,
-  ): AsyncGenerator<AgentEnvironmentEvent | RetainedAwaitingResult, boolean> {
-    const subscription = linkAbort(this.signal)
+    replayedFrom: string | undefined,
+    replayExactTail: boolean,
+  ): AsyncGenerator<AgentEnvironmentEvent | RetainedAwaitingResult, DrainOutcome> {
+    const replayDeadline = replayExactTail
+      ? AbortSignal.timeout(RETAINED_PROVIDER_READ_MS)
+      : undefined
+    const subscription = linkAbort(
+      replayDeadline ? AbortSignal.any([this.signal, replayDeadline]) : this.signal,
+    )
     const since = replayedFrom ?? this.resumedFrom
     let iterator: AsyncIterator<AgentEnvironmentEvent> | undefined
     try {
@@ -397,7 +423,7 @@ export class RetainedObservation {
       subscription.abort()
       if (this.signal.aborted) throw error
       this.failure = { error }
-      return false
+      return 'interrupted'
     }
     this.pendingRead = undefined
     try {
@@ -408,7 +434,7 @@ export class RetainedObservation {
               `retained provider stream sent ${RETAINED_OBSERVATION_BATCH_EVENTS} frames after its exact result; the rest were not read`,
             ),
           }
-          return true
+          return 'stop'
         }
         if (this.observedFrames % RETAINED_OBSERVATION_BATCH_EVENTS === 0 && this.observedFrames) {
           // Ready iterators would otherwise starve result transport, cancellation and deadlines.
@@ -416,11 +442,11 @@ export class RetainedObservation {
         }
         let observed: FrameRead
         try {
-          observed = await this.raceNextRead(iterator)
+          observed = await this.raceNextRead(iterator, subscription.signal, replayExactTail)
         } catch (error) {
           if (this.signal.aborted) throw error
           this.failure = { error }
-          return false
+          return 'interrupted'
         }
         if (observed.kind === 'quiet') {
           const awaiting = this.silenceHandledAt !== undefined
@@ -436,16 +462,23 @@ export class RetainedObservation {
           this.failure ??= {
             error: streamFailure('retained provider stream stalled before its exact result'),
           }
-          return false
+          return 'interrupted'
         }
         if (observed.kind === 'exact-result') {
           this.failure ??= this.exactResultFailure ?? {
             error: streamFailure('retained provider stream remained open after its exact result'),
           }
-          return true
+          // Only an advertised replay of an exact, observed cursor can repair a stalled tail.
+          // The separately settled result cannot stand in for unseen provider frames.
+          return !this.sawTerminal &&
+            this.exactResultFailure === undefined &&
+            this.hasExplicitReplayCursor &&
+            this.handle.capabilities.streaming?.replay === true
+            ? 'replay-tail'
+            : 'stop'
         }
         this.pendingRead = undefined
-        if (observed.value.done) return this.sawTerminal
+        if (observed.value.done) return this.sawTerminal ? 'stop' : 'interrupted'
         if (this.acceptFrame(observed.value.value)) {
           yield observed.value.value
           // Consumer persistence is backpressure, not silence on the provider connection.

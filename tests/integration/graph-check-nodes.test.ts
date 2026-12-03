@@ -131,7 +131,7 @@ it('runs check nodes, loops on /pass=false, and hands evidence to a downstream c
       loadGraphFile(join(directory, 'mixed.yaml'), {
         source: yaml.replace('  - id: report\n', '  - id: report\n    seat: codex\n'),
       }),
-    ).rejects.toThrow('takes no profile, seat or needs')
+    ).rejects.toThrow('takes no profile, seat, needs or budget')
   } finally {
     await rm(directory, { recursive: true, force: true })
   }

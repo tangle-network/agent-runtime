@@ -30,7 +30,7 @@ Only agent decisions are stochastic, and each one is journaled with the digest o
 | `context` | `fresh` · `native` | `continuation.session`: **new** `'fresh'` (§3) · `'native'`, today's "same harness session where the backend proves it" |
 | `select` | `lead` · `advisor` · `self` · `code` · `fixed` | `supervise(profile)` with a doing lead · `supervise` with `maxDepth: 1` and `inheritSpawnRights: false`, `context: fresh` · `supervise` whose root convenes the peers in `registry.profiles`, `comms: messages` · `runGraph(graph, { brain })` · `runGraph(graph)` |
 | `workers` | `{ count, models?, isolation: isolated \| shared }` | `workerSlots: count` (absent at 0), `allowedModels: models` · every worker in its own environment \| the provider backend's `shared` placement (`sharedBoxPlacement`) |
-| `comms` | `none` · `assignments` · `messages` | no workers · spawn briefs down and results up · plus `peerMail: true` |
+| `comms` | `none` · `assignments` · `messages` | no workers · spawn briefs down and results up · plus the peer mailbox with the run’s send allowance |
 | `evaluate` | `{ feedback: verbatim \| off, bar: on \| off, analysts? }` | `continuation.failures`, `continuation.bar`, `analyzeOnSettle: analysts` over the `analysts` registry |
 | `stop` | `{ maxBarren, plateau? }` | `continuation.maxBarren`, `stopRule: { plateau }` |
 
@@ -70,6 +70,12 @@ It lives where the same-session choice already lived, so there is no second cont
 
 Not covered: the first drive of a resumed process is not a re-entry in Runtime, so it is sent as it is today (the
 original task) under either policy. Making it a fresh re-entry with the full task is a follow-up.
+
+For `comms: 'messages'`, `inputs.peerMailSends` sets the number of send attempts each worker may make
+during the run. Omit it or pass `null` for unlimited sends. A positive safe integer caps attempts,
+including refused messages. The mailbox's other limits (mail and bytes one worker may receive, message
+size and reply depth) are named settings too: `inputs.peerMailLimits` names the ones a run turns on, by the
+names `PeerMailLimits` owns (`src/runtime/supervise/peer-mail.ts`), and each is off when it is left out or 0.
 
 ## 4. Presets
 

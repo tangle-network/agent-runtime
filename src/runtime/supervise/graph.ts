@@ -57,9 +57,9 @@ import {
   type ValidatedGraph,
   validateGraphTopology,
 } from './graph-topology'
+import type { PeerMailLimits } from './peer-mail'
 import { kernelPromptRegistry, type PromptHandle, type PromptRegistry } from './prompt-registry'
 import { createFileRunContext, createInMemoryRunContext, withRunContext } from './run-context'
-import type { PeerMailLimits } from './peer-mail'
 import { detachedSnapshot } from './snapshot'
 import {
   bindGraphCheckNodes,
@@ -241,8 +241,8 @@ export type GraphEdge =
        *  `'fresh'`. */
       readonly continuity?: ContinuityMode
       /** A seeded uniform choice among the elements of a settled list, made each time the edge
-       *  fires and handed to its target as `task.draw = { seed, index, count, item }`. The index
-       *  is a pure function of the seed, the edge id and the traversal ordinal
+       *  fires and handed to its target as `task.draw = { seed, firing, index, count, item }`. The
+       *  index is a pure function of the seed, the edge id and which firing of the edge it is
        *  ({@link routeDrawIndex}), and the row of the traversal carries it. A join names the
        *  `node` it draws from. */
       readonly draw?: RouteDraw
@@ -339,7 +339,8 @@ export interface EdgeTraversal {
   readonly map?: { readonly phase: 'expand' | 'item' | 'join'; readonly index?: number }
   /** Present on a gate's decision row (`gate:<id>`, `traversal` = visit): who decided, and what. */
   readonly gate?: GateDecisionRecord
-  /** Present on a routes row whose edge draws: the seed, the index drawn and the list's length. */
+  /** Present on a routes row whose edge draws: the seed, which firing of the edge drew, the index
+   *  drawn and the list's length. */
   readonly draw?: RouteDrawRecord
 }
 
