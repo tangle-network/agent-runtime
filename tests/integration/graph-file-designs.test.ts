@@ -1323,3 +1323,28 @@ it('draws uniformly: a seeded simulation of the uniformity test rejects at its n
   expect(routeDrawIndex(draw, 7)).toBe(routeDrawIndex({ ...draw }, 7))
   expect(() => routeDrawIndex(draw, 0)).toThrow('positive integer')
 }, 120_000)
+
+// Campaign-10 as a design: the lead plan's verification market on the twisting statement (Drew, 2026-12-03). Loaded and bound,
+// never run here: per-node budgets, replicas bound from a parameter, blind referees that receive the claim and its receipts and
+// never a finder, and one ledger check with three routes in. One digest per design; another replica count is another design.
+it('loads the Campaign-10 design from its file: budgets per node, replicas from a parameter, blind referees, a ledger check', async () => {
+  const file = example('campaign-twisting-statement')
+  const loaded = await loadGraphFile(file, { params: { computeReplicas: 3 } })
+  const again = await loadGraphFile(file, { params: { computeReplicas: 3 } })
+  expect(again.graph.digest).toBe(loaded.graph.digest)
+  expect(storedDigest(loaded.graph)).toBe(loaded.graph.digest)
+  expect(() => graphFromStored(loaded.graph)).not.toThrow()
+  const ids = loaded.graph.nodes.map((node) => node.id)
+  for (const id of ['finder-yang', 'finder-brandt', 'reconcile', 'm1-check', 'satisfiable-check', 'ledger', 'example', 'referee-1', 'referee-2', 'obstruction', 'obstruction-check']) expect(ids, id).toContain(id)
+  expect(ids.filter((id) => id.startsWith('numerics-')).sort()).toEqual(['numerics-1', 'numerics-2', 'numerics-3'])
+  const edges = loaded.graph.edges as Array<{ kind: string; to?: unknown; evidence?: unknown }>
+  const toReferees = edges.filter((edge) => JSON.stringify(edge.to).includes('referee'))
+  expect(toReferees).toHaveLength(1)
+  const evidence = JSON.stringify(toReferees[0].evidence)
+  for (const receipt of ['reconcile', 'm1-check', 'numerics', 'satisfiable-check']) expect(evidence, receipt).toContain(receipt)
+  expect(evidence, 'a referee never sees a finder').not.toContain('finder')
+  expect(edges.filter((edge) => JSON.stringify(edge.to).includes('ledger'))).toHaveLength(3)
+  const two = await loadGraphFile(file, { params: { computeReplicas: 2 } })
+  expect(two.graph.digest).not.toBe(loaded.graph.digest)
+  expect(two.graph.nodes.map((node) => node.id).filter((id) => id.startsWith('numerics-'))).toEqual(['numerics-1', 'numerics-2'])
+})
