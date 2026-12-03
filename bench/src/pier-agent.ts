@@ -81,6 +81,8 @@ export interface PierCandidateTrialController<
 > {
   /** This controller runs the sealed graph through the protected Pier trial. */
   readonly graphDispatch?: true
+  /** This controller can launch the signed profile as a leaf of the sealed graph. */
+  readonly graphLeafDispatch?: true
   start(
     staged: StagedPierCandidateExecution,
     context: {

@@ -107,6 +107,8 @@ export interface FilePierCandidateTrialControllerOptions<
   readonly directory: string
   /** Both the registered launch and durable result reader handle sealed graph dispatch. */
   readonly graphDispatch?: true
+  /** Registered graph dispatch can start the signed profile as a leaf. */
+  readonly graphLeafDispatch?: true
   readonly launch?: (
     staged: StagedPierCandidateExecution,
     context: {
@@ -154,9 +156,6 @@ export function createPierTaskTrialController<
   if (!Number.isSafeInteger(maxEvidenceBytes) || maxEvidenceBytes < 1) {
     throw new Error('Pier evidence limit must be a positive safe integer')
   }
-  if (options.graphLeafDispatch && !options.graphDispatch) {
-    throw new Error('A protected Pier profile leaf requires graph dispatch')
-  }
   const tasks = new Map<string, string>()
   for (const { taskDigest, directory } of options.tasks) {
     if (!sha256Pattern.test(taskDigest) || tasks.has(taskDigest)) {
@@ -174,6 +173,7 @@ export function createPierTaskTrialController<
     directory: options.directory,
     dockerConnection: options.dockerConnection,
     ...(options.graphDispatch ? { graphDispatch: true } : {}),
+    ...(options.graphLeafDispatch ? { graphLeafDispatch: true } : {}),
     readResult,
     launch(staged, { request }) {
       const task = tasks.get(request.benchmark.task.digest)
@@ -704,6 +704,7 @@ export class FilePierCandidateTrialController<
   Format extends AgentCandidateExecutionFormat = 'experiment',
 > implements PierCandidateTrialController<Format> {
   readonly graphDispatch?: true
+  readonly graphLeafDispatch?: true
   private readonly directory: string
   private readonly launch?: NonNullable<FilePierCandidateTrialControllerOptions<Format>['launch']>
   private readonly readResult?: NonNullable<FilePierCandidateTrialControllerOptions<Format>['readResult']>
@@ -718,7 +719,11 @@ export class FilePierCandidateTrialController<
     if (options.graphDispatch && (!options.launch || !options.readResult)) {
       throw new Error('Pier graph dispatch requires both launch and durable graph capture')
     }
+    if (options.graphLeafDispatch && !options.graphDispatch) {
+      throw new Error('A protected Pier profile leaf requires graph dispatch')
+    }
     this.graphDispatch = options.graphDispatch
+    this.graphLeafDispatch = options.graphLeafDispatch
     const configuredDocker = options.dockerConnection
     if (configuredDocker?.id === defaultDockerConnectionId) {
       throw new Error(`${defaultDockerConnectionId} is reserved for the implicit local connection`)
