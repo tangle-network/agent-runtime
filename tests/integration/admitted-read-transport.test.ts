@@ -8,6 +8,7 @@ import type {
 import { expect, it, onTestFinished } from 'vitest'
 import { supervisePursuit } from '../../src/durable/supervise-pursuit'
 import type { DriverAttemptRecord } from '../../src/runtime/supervise/driver-attempt-evidence'
+import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import { testContinuation } from '../helpers/continuation'
 import { nativeSeatProvider } from '../helpers/native-seat-provider'
 import { testAgentProfile } from '../kernel/test-agent-profile'
@@ -198,7 +199,24 @@ async function run(name: string, faults: Faults, deadlineMs: number) {
   }
   const failed = attempts.filter((record) => record.error !== undefined)
   const environments = Object.keys(state.environments)
-  return { result, attempts, failed, dispatches, environments, reads, subscriptions, sessions }
+  const context = createFileRunContext(join(directory, 'run'))
+  const journal = (await context.journal.loadTree(name)) ?? []
+  const evidence = await Promise.all(
+    journal.flatMap((event) =>
+      event.kind === 'execution-evidence' ? [context.blobs.get(event.outRef)] : [],
+    ),
+  )
+  return {
+    result,
+    attempts,
+    failed,
+    dispatches,
+    environments,
+    reads,
+    subscriptions,
+    sessions,
+    evidence,
+  }
 }
 
 /** The driver attempts the records name. */
@@ -234,12 +252,53 @@ it('timed-out and unconnected reads of an admitted execution repeat in one attem
   // The first timeout's Retry-After, not the 1 s first doubling, set the first wait.
   const gets = reads.filter((read) => read.kind === 'get')
   expect(gets[1]!.at - gets[0]!.at).toBeGreaterThanOrEqual(2_450)
+  expect(outcome.evidence).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        kind: 'retained-read',
+        operation: 'environment-get',
+        state: 'recovered',
+        failures: 3,
+        lastStatus: 503,
+        retryAfterMs: 2500,
+        executionId,
+      }),
+      expect.objectContaining({
+        kind: 'retained-read',
+        operation: 'exact-result',
+        state: 'recovered',
+        failures: 2,
+        lastStatus: 504,
+        executionId,
+      }),
+    ]),
+  )
   // The timed-out subscription resumed after the last frame it delivered, on the same execution.
   expect(subscriptions).toEqual([
     { executionId, since: undefined },
     { executionId, since: 'native-output' },
   ])
 }, 120_000)
+
+it('waits through the execution deadline when the provider forbids an earlier read', async () => {
+  const { result, reads, dispatches, evidence } = await run(
+    'admitted-read-long-advice',
+    { result: [() => timedOut(90_000)] },
+    36_000,
+  )
+  expect(result.kind).not.toBe('winner')
+  expect(dispatches).toHaveLength(1)
+  expect(reads.filter((r) => r.kind === 'result')).toHaveLength(1)
+  expect(evidence).toContainEqual(
+    expect.objectContaining({
+      kind: 'retained-read',
+      operation: 'exact-result',
+      state: 'waiting',
+      failures: 1,
+      retryAfterMs: 90_000,
+    }),
+  )
+}, 90_000)
 
 it("the run's deadline ends the wait for an exact result that keeps timing out", async () => {
   const startedAt = Date.now()
