@@ -146,7 +146,7 @@ async function releaseOwnerEnvironment(
   await Promise.all(
     [...environments].map(async (id) => {
       if (released.has(id) || state.destroys?.has(id)) return
-      const runs = unsettledOwnerRuns(events, args.nodeId, id)
+      const runs = unsettledOwnerRuns(events, args.nodeId, provider.name, id)
       if (runs.length === 0) return
       if (state.held?.has(id)) {
         stopDetails.set(
@@ -492,6 +492,7 @@ function ownerEnvironmentDestroy(
 function unsettledOwnerRuns(
   events: readonly SpawnEvent[],
   nodeId: NodeId,
+  provider: string,
   environmentId: string,
 ): AgentExactRunControlRef[] {
   const runs = new Map<string, AgentExactRunControlRef>()
@@ -503,7 +504,16 @@ function unsettledOwnerRuns(
   for (const event of events) {
     if (!('id' in event) || event.id !== nodeId) continue
     if (event.kind === 'execution-input') close()
-    else if (event.kind === 'execution-result') turn = []
+    else if (
+      event.kind === 'environment-terminal' &&
+      event.provider === provider &&
+      event.environmentId === environmentId
+    ) {
+      // The provider confirmed that every process in this environment has stopped. Its
+      // remaining control-plane record still needs teardown. Preserve any later dispatch.
+      runs.clear()
+      turn = []
+    } else if (event.kind === 'execution-result') turn = []
     else if (
       event.kind === 'execution-admitted' &&
       event.admission.phase === 'dispatched' &&
