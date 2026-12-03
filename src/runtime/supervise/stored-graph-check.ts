@@ -814,7 +814,7 @@ export function bindGraphCheckNodes(
         const box = placement as GraphCheckPlacement
         const localEnv = checkProcess ? (checkProcess.env ?? {}) : process.env
         const secrets = await readSecrets(
-          local && !checkProcess ? check.secrets?.filter((name) => localEnv[name]) : check.secrets,
+          local ? check.secrets?.filter((name) => localEnv[name]) : check.secrets,
           local
             ? localEnv
             : typeof box.env === 'function'
