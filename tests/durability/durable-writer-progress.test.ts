@@ -81,26 +81,36 @@ it('a write queued behind a slow but progressing writer completes past the stall
   }
 }, 30_000)
 
-it('a write fails when the writer finishes nothing for the stall window, and the writer keeps running', async () => {
+// A journal append is an awaited write: failing it over a silent window used to end the run
+// (lead ruling 2026-12-03). It now records the stall and keeps waiting for the writer it is queued on.
+it('an awaited write records a stall when the writer finishes nothing for the window, and completes once the writer does', async () => {
+  const stallMs = 1_000
+  const warnings: string[] = []
+  const onWarning = (warning: Error & { code?: string }) => {
+    if (warning.code === 'AGENT_RUNTIME_DURABLE_WRITER_STALL') warnings.push(warning.message)
+  }
+  process.on('warning', onWarning)
   const stuck = await heldRun('stuck')
   try {
-    process.env.AGENT_RUNTIME_DURABLE_WRITER_STALL_MS = String(STALL_MS)
+    // Fixture claims start the writer. Apply the short window only to the stalled write.
+    process.env.AGENT_RUNTIME_DURABLE_WRITER_STALL_MS = String(stallMs)
     const startedAt = Date.now()
     const write = outcome(
       stuck.lock.run(() => writeAtomicDurableFileAsync(join(stuck.dir, 'c.json'), '{}\n')),
     )
-    const result = await write
-    expect(result).toMatchObject({ ok: false })
-    expect(result.ok === false && result.message).toMatch(
-      /durable writer finished no operation for 4000 ms while writeAtomicDurableFile waited; the writer is still running/,
+    // Three silent windows, still under the mutation wait's own 5 s bound.
+    await delay(3_200)
+    expect(warnings.length, 'each silent window is recorded').toBeGreaterThanOrEqual(2)
+    expect(warnings[0]).toMatch(
+      /durable writer finished no operation for 1000 ms while writeAtomicDurableFile waited; the write keeps waiting/,
     )
-    expect(result.at - startedAt).toBeGreaterThanOrEqual(STALL_MS - 50)
-    // The writer was waiting all along: once the lock frees it finishes the abandoned write and the next.
     await stuck.holder.release()
-    await expect(
-      stuck.lock.run(() => writeAtomicDurableFileAsync(join(stuck.dir, 'd.json'), '{}\n')),
-    ).resolves.toBeUndefined()
+    const result = await write
+    expect(result, 'the stalled write failed instead of waiting').toMatchObject({ ok: true })
+    expect(result.at - startedAt).toBeGreaterThan(3 * stallMs)
+    expect(await readFile(join(stuck.dir, 'c.json'), 'utf8')).toBe('{}\n')
   } finally {
+    process.off('warning', onWarning)
     await stuck.lock.release()
   }
 }, 30_000)

@@ -19,6 +19,8 @@ interface ProviderNativeControlState {
   harnessStopped: boolean
   workspacePreservationRequired: boolean
   workspaceRunActive: boolean
+  /** When the execution's last provider event arrived (epoch ms): the turn's progress signal. */
+  readonly lastEventAt: number | undefined
   cancelledExplicitly(): boolean
 }
 
@@ -42,7 +44,9 @@ export function createProviderNativeControl(
     }
     // Bound to the run's limits: whoever stops the manager runs this in their context.
     const stop = bindRuntimeLimits((): void =>
-      managerStop.reason === 'result-accepted' ? void armAcceptedResultGrace(cancel) : cancel(),
+      managerStop.reason === 'result-accepted'
+        ? void armAcceptedResultGrace(() => state.lastEventAt, cancel)
+        : cancel(),
     )
     if (managerStop.aborted) stop()
     else managerStop.addEventListener('abort', stop, { once: true })

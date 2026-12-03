@@ -40,6 +40,9 @@ export interface OwnerState {
   /** Current environment id. Admissions miss a provider that never writes one. */
   liveEnvironmentId?: () => string | undefined
   nextSequence: () => number
+  /** When this owner last took a journal sequence (epoch ms): each checkpoint or cleanup
+   *  operation journals its outcome, so a release reads its progress here. */
+  journaledAt?: number
   /** A failed or unanswered destroy, not a source preserved on purpose. */
   releaseRetriable?: boolean
   /** Each environment's destroy in flight, joined by every later release until it succeeds. */

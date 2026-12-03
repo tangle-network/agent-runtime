@@ -12,11 +12,13 @@
  * - `durableCallAsync` resolves with the writer's answer and leaves the event loop free.
  * - On the writer thread both run the operation inline, so a fenced helper may call another.
  * - Operations run in the order they were sent, sync and async alike.
- * - A waiting call fails only when the writer finishes no operation for the stall window
- *   (`durableWriterStallMs`), and the writer keeps running. A writer that is slow but finishing
- *   operations is waited for however long its queue takes. A writer that errors or exits fails
- *   every waiting and later call and is never replaced. Nothing falls back to writing on the
- *   calling thread.
+ * - A call that blocks its thread fails when the writer finishes no operation for the stall window
+ *   (`durableWriterStallMs`): a blocked thread cannot see the writer exit any other way. An
+ *   awaited call records each such window as a process warning (`DURABLE_WRITER_STALL_WARNING`)
+ *   and keeps waiting, so a slow disk never ends a run; the writer keeps running either way. A
+ *   writer that is slow but finishing operations is waited for however long its queue takes. A
+ *   writer that errors or exits fails every waiting and later call and is never replaced. Nothing
+ *   falls back to writing on the calling thread.
  *
  * @internal
  */
@@ -253,6 +255,17 @@ function revive(error: Extract<Reply, { ok: false }>['error']): Error {
   })
 }
 
+/** The warning code a stalled awaited write records, once per silent window. */
+export const DURABLE_WRITER_STALL_WARNING = 'AGENT_RUNTIME_DURABLE_WRITER_STALL'
+
+function recordStall(operation: DurableOperation, stallMs: number): void {
+  process.emitWarning(
+    `durable writer finished no operation for ${stallMs} ms while ${operation.name} waited; ` +
+      'the write keeps waiting for it',
+    { code: DURABLE_WRITER_STALL_WARNING },
+  )
+}
+
 function overdue(operation: DurableOperation, stallMs: number): Error {
   // The writer keeps running: stopping it inside a fence would leave the run's mutation lock held.
   return new Error(
@@ -326,20 +339,17 @@ export function durableCallAsync<T>(operation: DurableOperation): Promise<T> {
   const sent = request(operation, false)
   const stallMs = durableWriterStallMs()
   return new Promise<T>((resolve, reject) => {
-    // Each window that saw the writer finish an operation arms the next; one that saw none fails.
+    // Each window that saw the writer finish no operation records a stall and the call keeps
+    // waiting: the operation is still queued on the writer and will run, so failing the call would
+    // only end a run over a slow disk. A writer that errors or exits still fails it (see `current`).
     const watch = (finished: number): NodeJS.Timeout => {
       const timer = setTimeout(
         () => {
           const waiting = state.pending.get(sent.id)
           if (!waiting) return
           const seen = Atomics.load(state.signal, FINISHED)
-          if (seen !== finished || !Number.isFinite(stallMs)) {
-            waiting.timer = watch(seen)
-            return
-          }
-          state.pending.delete(sent.id)
-          if (state.pending.size === 0) state.worker.unref()
-          reject(overdue(operation, stallMs))
+          if (seen === finished && Number.isFinite(stallMs)) recordStall(operation, stallMs)
+          waiting.timer = watch(seen)
         },
         Math.min(stallMs, MAX_WATCH_MS),
       )
