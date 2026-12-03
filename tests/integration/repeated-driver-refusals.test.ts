@@ -532,6 +532,7 @@ it('a reopened run counts a cause from the attempts its earlier driver journaled
   // The second refusal asks for a minute, which the operator's cancel cuts short.
   const { driveHarness, served } = rateLimitedDriver(directory, [true, 60_000, true])
   const { deadline: _deadline, ...continuation } = testContinuation()
+  const reopenedAdmissions: number[] = []
   const segment = async (reopen: boolean) => {
     const attempts: DriverAttemptRecord[] = []
     const { result } = await supervisePursuit(
@@ -545,7 +546,10 @@ it('a reopened run counts a cause from the attempts its earlier driver journaled
         makeWorkerAgent: () => {
           throw new Error('a refused turn cannot delegate')
         },
-        driveHarness,
+        driveHarness: async (driver) => {
+          if (reopen) reopenedAdmissions.push(Date.now())
+          return driveHarness(driver)
+        },
         driverRetry: { ...rateLimitRetry, maxCauseFailures: 3 },
         continuation,
         maxDepth: 0,
@@ -569,7 +573,11 @@ it('a reopened run counts a cause from the attempts its earlier driver journaled
     reason: 'cancelled',
   })
   expect(first.failed.map((record) => record.cause)).toEqual(['rate-limit', 'rate-limit'])
+  const resumeAt = first.failed[1]?.resumeAt
+  expect(resumeAt).toBeDefined()
   const reopened = await segment(true)
+  expect(reopenedAdmissions).toHaveLength(1)
+  expect(reopenedAdmissions[0]).toBeGreaterThanOrEqual(Date.parse(resumeAt!))
   expect(reopened.attempts[0]?.reentry).toBe('run-reentered')
   expect(reopened.result.kind, JSON.stringify(reopened.result)).toBe('no-winner')
   expect(reopened.failed).toHaveLength(1)
@@ -580,4 +588,44 @@ it('a reopened run counts a cause from the attempts its earlier driver journaled
   })
   expect(await receiptsIn(directory)).toHaveLength(3)
   expect(served()).toBe(0)
+}, 120_000)
+
+it('records the full provider Retry-After when the next permitted turn is more than six hours away', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'long-provider-hold-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const runId = 'long-provider-hold'
+  const runDir = join(directory, 'run')
+  const waitMs = 8 * 60 * 60_000
+  const { driveHarness } = rateLimitedDriver(directory, [waitMs])
+  const failed: DriverAttemptRecord[] = []
+  const { deadline: _deadline, ...continuation } = testContinuation()
+  const started = Date.now()
+  await supervisePursuit(
+    testAgentProfile('long-reset', { harness: 'codex' }),
+    'Deliver one result.',
+    {
+      pursuitId: runId,
+      runId,
+      runDir,
+      budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 2 * waitMs },
+      makeWorkerAgent: () => {
+        throw new Error('a refused turn cannot delegate')
+      },
+      driveHarness,
+      driverRetry: rateLimitRetry,
+      continuation,
+      maxDepth: 0,
+      finalizer: () => 'done',
+      onDriverAttempt(record) {
+        if (record.error === undefined) return
+        failed.push(record)
+        cancelRun(runDir, 'cancel-long-wait', { operator: 'integration', reason: 'observed wait' })
+      },
+    },
+  )
+  expect(failed).toHaveLength(1)
+  expect(failed[0]?.classification).toBe('unavailable')
+  expect(failed[0]?.retryInMs).toBeGreaterThanOrEqual(waitMs)
+  expect(Date.parse(failed[0]!.resumeAt!)).toBeGreaterThanOrEqual(started + waitMs)
+  expect(await receiptsIn(directory)).toHaveLength(1)
 }, 120_000)

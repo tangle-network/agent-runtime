@@ -1,6 +1,7 @@
 import type { EventBus } from '../../runtime/supervise/event-bus'
 import { INBOX_RECEIPT_KEY, type InboxReceipt } from '../../runtime/supervise/inbox'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
+import { sandboxToolRefusal } from '../sandbox-tool-refusal'
 import type { CoordinationTools, CoordinationToolsOptions } from './coordination-contracts'
 import type { CoordinationEvent, LeadMessage, ToolOutcomeEvent } from './coordination-events'
 
@@ -91,7 +92,10 @@ export function createLeadIntake({
           ? { ok: true, value: outcome.value }
           : {
               ok: false,
-              error: outcome.error instanceof Error ? outcome.error.message : String(outcome.error),
+              ...(sandboxToolRefusal(outcome.error) ?? {
+                error:
+                  outcome.error instanceof Error ? outcome.error.message : String(outcome.error),
+              }),
             }),
         elapsedMs: Date.now() - open.startedAt,
       }),

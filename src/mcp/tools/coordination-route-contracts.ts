@@ -1,18 +1,53 @@
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import type { ContinuityMode } from './coordination-messages'
 
-/** A JSON scalar: what a route condition compares. A numeric or stateful rule is a field the
- *  settling node writes (a boolean or a counter), never an expression evaluated here. */
+/** A JSON scalar: what `equals` and `in` compare. */
 export type JsonScalar = string | number | boolean | null
 
-/** One condition over a settled result: the RFC 6901 `pointer` in the latest usable result of
- *  `node` (default: the edge's source). A node that has not settled matches nothing. `equals` and
- *  `in` need the pointer to resolve; `exists` tests whether it resolves. */
-export type RouteMatch = { readonly node?: string; readonly pointer: string } & (
-  | { readonly equals: JsonScalar }
-  | { readonly in: ReadonlyArray<JsonScalar> }
-  | { readonly exists: boolean }
-)
+/** A count Runtime keeps per flow node. `settles` is the number of usable results the node has
+ *  settled in this flow so far, the settle being routed included. A replayed flow re-walks the
+ *  same settles in the same order, so the count is the same on a resume. */
+export type RouteCounter = 'settles'
+
+/** The budget fields a node or a maps edge may set; each merges over the per-worker default. */
+export type RouteNodeBudget = Readonly<Record<string, unknown>>
+
+/**
+ * One condition over a flow node (default: the edge's source): a selection and exactly one test.
+ *
+ * The selection is the RFC 6901 `pointer` into the node's latest usable result, or the `counter`
+ * Runtime keeps for the node. A node that has not settled matches nothing by pointer and counts 0.
+ *
+ * `equals` and `in` compare JSON scalars and need the pointer to resolve; `exists` tests whether it
+ * resolves. `gt`, `gte`, `lt` and `lte` compare numbers: they hold only when the selected value is
+ * a finite number, so a missing field or a string never passes a threshold.
+ */
+export type RouteMatch = { readonly node?: string } & (
+  | { readonly pointer: string }
+  | { readonly counter: RouteCounter }
+) &
+  (
+    | { readonly equals: JsonScalar }
+    | { readonly in: ReadonlyArray<JsonScalar> }
+    | { readonly exists: boolean }
+    | { readonly gt: number }
+    | { readonly gte: number }
+    | { readonly lt: number }
+    | { readonly lte: number }
+  )
+
+/**
+ * A seeded uniform choice a routes edge makes when it fires: one element of the array at `pointer`
+ * in the latest usable result of `node` (default: the edge's source). The element's index is a pure
+ * function of `seed`, the edge id and which firing of the edge it is, so a replay draws the same
+ * element. The target's task carries `draw: { seed, firing, index, count, item }`; the traversal's
+ * ledger row and journal event carry `draw: { seed, firing, index, count }`.
+ */
+export interface RouteDraw {
+  readonly node?: string
+  readonly pointer: string
+  readonly seed: number
+}
 
 /** A route condition: one match, or every match of `all`. */
 export type RouteWhen = RouteMatch | { readonly all: ReadonlyArray<RouteMatch> }
@@ -20,7 +55,14 @@ export type RouteWhen = RouteMatch | { readonly all: ReadonlyArray<RouteMatch> }
 /** Where a fired route goes: the nodes to spawn (one, or every node of a fork at once), a gate
  *  that asks the caller, the end of the run, or a terminal result. */
 export type RouteTarget =
-  | { readonly nodes: ReadonlyArray<{ readonly node: string; readonly profile: AgentProfile }> }
+  | {
+      readonly nodes: ReadonlyArray<{
+        readonly node: string
+        readonly profile: AgentProfile
+        /** The node's own budget, merged over the per-worker default at its spawn. */
+        readonly budget?: RouteNodeBudget
+      }>
+    }
   | { readonly gate: string }
   | { readonly stop: string }
   | { readonly finish: string }
@@ -61,6 +103,16 @@ export type GateDecisionRecord = { readonly by: string } & (
   | { readonly stop: string }
 )
 
+/** A draw's facts on its ledger row and journal twin: everything `routeDrawIndex` needs beside the
+ *  edge id, so one row verifies its own draw. */
+export interface RouteDrawRecord {
+  readonly seed: number
+  /** Which firing of the edge drew, 1-based. A fork's rows share one firing and one draw. */
+  readonly firing: number
+  readonly index: number
+  readonly count: number
+}
+
 /** One routes edge in coordination form. The edges leaving one node are tried in declaration
  *  order on each usable settle; the first whose `when` holds fires. A join (several `from` nodes)
  *  is the only edge leaving each of its members, carries no `when`, and fires once every member
@@ -83,6 +135,8 @@ export interface RouteOnSettleEdge {
   /** How a node target continues: `'resume'` re-attaches to the target's latest settled session
    *  when it has one. */
   readonly continuity: ContinuityMode
+  /** A seeded choice made on each traversal and handed to every node the edge starts. */
+  readonly draw?: RouteDraw
 }
 
 /** One entry: a node Runtime spawns, with its task, when the manager's coordination opens. */
@@ -94,6 +148,8 @@ export interface RouteEntry {
   readonly node: string
   readonly profile: AgentProfile
   readonly task: unknown
+  /** The node's own budget, merged over the per-worker default at its spawn. */
+  readonly budget?: RouteNodeBudget
 }
 
 /**
@@ -164,6 +220,9 @@ export type RouteFlowEvent =
       readonly sourceWorker?: string
       /** A gate decision: who decided and what. `replayed` decisions are already journaled. */
       readonly gate?: GateDecisionRecord & { readonly replayed?: boolean }
+      /** The seeded choice this traversal made: the edge's seed, the index drawn and the list's
+       *  length. */
+      readonly draw?: RouteDrawRecord
     }
   | {
       readonly kind: 'output'

@@ -5,6 +5,7 @@ import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { sha256DigestSchema } from '@tangle-network/agent-interface'
 import { createKnowledgeTools, createRunScopedStores } from '@tangle-network/agent-knowledge'
+import { Sandbox } from '@tangle-network/sandbox'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import {
@@ -1578,6 +1579,47 @@ describe('method tools on the coordination MCP are single-flight within one fenc
       ])
       expect(calls()).toBe(2)
     })
+  })
+
+  it('delivers one delayed Sandbox refusal with its full retry advice on the original receipt', async () => {
+    const requests: string[] = []
+    const service = createServer((req, res) => {
+      requests.push(req.url ?? '')
+      res.writeHead(503, { 'content-type': 'application/json', 'retry-after': '7200' })
+      res.end(JSON.stringify({ error: { code: 'STORAGE_UNAVAILABLE', message: 'Storage busy' } }))
+    })
+    await new Promise<void>((resolve) => service.listen(0, '127.0.0.1', resolve))
+    try {
+      const address = service.address()
+      if (!address || typeof address === 'string') throw new Error('No fixture port')
+      const sandbox = new Sandbox({
+        apiKey: 'local-test',
+        baseUrl: `http://127.0.0.1:${address.port}`,
+      })
+      await withMethodTool(async ({ mcp, controls, calls, runs }) => {
+        const pending = receiptOf(await sourcing(mcp, { sources: [] }))
+        runs[0]!.resolve(sandbox.get('staged-file'))
+        const wake = await controls.awaitWake(wakeInput())
+        expect(wake?.events).toMatchObject([
+          {
+            type: 'tool-outcome',
+            receipt: pending.receipt,
+            ok: false,
+            error: expect.stringContaining('retry after 7200 s'),
+            structuredContent: {
+              code: 'STORAGE_UNAVAILABLE',
+              retryable: true,
+              retryAfterSeconds: 7200,
+              httpStatus: 503,
+            },
+          },
+        ])
+        expect(calls()).toBe(1)
+        expect(requests).toEqual(['/v1/sandboxes/staged-file'])
+      })
+    } finally {
+      await new Promise<void>((resolve) => service.close(() => resolve()))
+    }
   })
 
   it('delivers a rejected handler as a failed outcome without invoking it again', async () => {

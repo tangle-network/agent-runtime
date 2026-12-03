@@ -1,0 +1,81 @@
+# team-of-four — four peers answer the same question apart, then read each other and revise in
+# their own sessions. A command counts agreement after every round and ends the rounds, so no
+# member and no model decides when the team is done. The members never write to each other; the
+# team whose members talk by peer mail is peers-of-four.graph.yaml. The question is run data, bound
+# per run as the trigger. The check node needs a host with `node` and a run directory outside the
+# workspace (RunGraphOptions.runDir).
+graph: team-of-four
+describe: Four peers answer apart, read each other and revise for a bounded number of rounds; a command counts agreement and ends the rounds.
+params:
+  # Team size. The `member` node stands for member-1 to member-N.
+  size: { type: integer, default: 4 }
+  # Revision rounds after the first answers.
+  rounds: { type: integer, default: 2 }
+  # How many members must give the same answer for the team to stop early.
+  quorum: { type: integer, default: 3 }
+  memberTurns: { type: integer, default: 10 }
+nodes:
+  - id: member
+    replicas: "${params.size}"
+    profile:
+      harness: cli-base
+      model: { provider: offline, default: offline/local-process }
+      prompt: { systemPrompt: "You are member ${replica.index} of a team of ${replica.count}. Settle { answer, reason } with answer as one short canonical string. In a later round, read every other member's answer and reason in evidence, then keep or change your own." }
+    budget: { maxIterations: "${params.memberTurns}" }
+  # The most common answer and how many members gave it. Ties go to the answer that sorts first.
+  - id: count
+    check:
+      command: |
+        node -e '
+        const { task } = JSON.parse(require("node:fs").readFileSync(process.env.GRAPH_INPUT, "utf8"))
+        const votes = new Map()
+        for (const [id, out] of Object.entries(task.evidence ?? {})) {
+          if (!id.startsWith("member-") || typeof out?.answer !== "string") continue
+          votes.set(out.answer, (votes.get(out.answer) ?? 0) + 1)
+        }
+        const ranked = [...votes].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
+        const [answer, agree] = ranked[0] ?? [null, 0]
+        console.log(JSON.stringify({ answer, agree, answers: ranked.length }))
+        '
+entry:
+  - node: member
+    task: { question: "${trigger.question}", member: "${replica.index}", of: "${replica.count}" }
+edges:
+  # Every member answered: count the answers.
+  - kind: routes
+    from: member
+    to: count
+    directive: { surface: delegates/worker-brief, version: 1 }
+    evidence: [member]
+  # A quorum gave the same answer: the team is done.
+  - kind: routes
+    from: count
+    to: { finish: quorum }
+    when: { pointer: /json/agree, gte: "${params.quorum}" }
+    directive: { surface: delegates/worker-brief, version: 1 }
+  # No quorum and rounds remain: every member reads the others and revises, continuing its own
+  # session. The counter is how many times `count` has settled, this settle included.
+  - kind: routes
+    from: count
+    to: member
+    when: { counter: settles, lte: "${params.rounds}" }
+    continuity: resume
+    maxTraversals: "${params.rounds}"
+    directive: { surface: delegates/worker-brief, version: 1 }
+    evidence: [member, count]
+  # Rounds spent: the most common answer stands.
+  - kind: routes
+    from: count
+    to: { finish: plurality }
+    directive: { surface: delegates/worker-brief, version: 1 }
+budget:
+  maxIterations: 160
+  maxTokens: 1600000
+perWorker:
+  maxIterations: 8
+  maxTokens: 100000
+check:
+  describe: at least one member gave an answer the count could read
+  node: count
+  pointer: /json/agree
+  gte: 1

@@ -73,7 +73,18 @@ original task) under either policy. Making it a fresh re-entry with the full tas
 
 For `comms: 'messages'`, `inputs.peerMailSends` sets the number of send attempts each worker may make
 during the run. Omit it or pass `null` for unlimited sends. A positive safe integer caps attempts,
-including refused messages. The mailbox still enforces its receiver, message-size and reply-depth limits.
+including refused messages. The mailbox's other limits (mail and bytes one worker may receive, message
+size and reply depth) are named settings too: `inputs.peerMailLimits` names the ones a run turns on, by the
+names `PeerMailLimits` owns (`src/runtime/supervise/peer-mail.ts`), and each is off when it is left out or 0.
+A `select: code` or `fixed` run refuses a graph that carries its own `peerMail`: in a spec run, mail is the `comms`
+axis's, and a graph's own mail would either run unnamed by the spec digest or give the setting two owners.
+
+The spec digest and a stored graph's digest draw the line between design and bounds differently, on purpose. A spec
+is an organization that is compared across problems at matched resources, so the budget, the deadline and the mail
+limits are inputs outside `searchSpecDigest`: two runs of one spec under two budgets are one design at two sizes. A
+stored graph file is a complete program, so its digest covers its pool, its node budgets and its `peerMail` limits;
+only run data (the task, the trigger, a draw seed bound from a trigger slot) stays outside it. Compare spec runs by
+spec digest plus their recorded inputs, and graph runs by graph digest.
 
 ## 4. Presets
 

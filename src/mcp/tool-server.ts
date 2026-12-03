@@ -12,6 +12,7 @@ import { createInterface, type Interface as ReadlineInterface } from 'node:readl
 import { ValidationError } from '../errors'
 import { runtimeFailureCause, runtimeFailureCauseSchema } from '../runtime/failure-cause'
 import type { JsonRpcMessage, JsonRpcResponse, McpToolDescriptor, McpTransport } from './protocol'
+import { sandboxToolRefusal } from './sandbox-tool-refusal'
 
 export type { JsonRpcMessage, JsonRpcResponse, McpToolDescriptor, McpTransport } from './protocol'
 
@@ -117,6 +118,15 @@ export function createStdioToolServer(options: StdioToolServerOptions): StdioToo
         const output = await tool.handler(params.arguments ?? {})
         return rpcResult(message.id ?? null, toolCallResult(output))
       } catch (err) {
+        const refusal = sandboxToolRefusal(err)
+        if (refusal) {
+          return rpcResult(message.id ?? null, {
+            isError: true,
+            content: [{ type: 'text', text: refusal.error }],
+            structuredContent: refusal.structuredContent,
+            _meta: refusal.structuredContent,
+          })
+        }
         const reason = err instanceof Error ? err.message : String(err)
         const code = err instanceof TypeError || err instanceof RangeError ? -32602 : -32000
         const failure = toolFailureSchema.safeParse(runtimeFailureCause(err))

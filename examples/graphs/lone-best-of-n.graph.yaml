@@ -1,0 +1,63 @@
+# lone-best-of-n — one lone agent run N times apart on the same task; a judge that reads all N
+# keeps one. The judge is part of this design: with `n: 1` it is one attempt and a judge that can
+# still refuse its answer, which is not the lone agent. The lone agent is lone.graph.yaml.
+# Load it with loadGraphFile(file, { params: { n } }); the task is run data, bound per run as the
+# trigger (graphFromStored(graph, { trigger: { task } })), so one design has one digest on every
+# task. No TypeScript is involved.
+graph: lone-best-of-n
+describe: N separate runs of one lone agent on the same task, none reading another; a judge keeps the best answer.
+params:
+  # How many lone runs. The `attempt` node stands for attempt-1 to attempt-N.
+  n: { type: integer, default: 4 }
+  # Each run's own turn reservation, above the per-worker default below.
+  attemptTurns: { type: integer, default: 12 }
+  # The score the kept answer needs for the run to count as answered.
+  accept: { type: number, default: 0.5 }
+nodes:
+  - id: attempt
+    replicas: "${params.n}"
+    profile:
+      harness: cli-base
+      model: { provider: offline, default: offline/local-process }
+      prompt: { systemPrompt: "Solve the task alone. Settle { answer, confidence } with confidence from 0 to 1." }
+    budget: { maxIterations: "${params.attemptTurns}" }
+  - id: pick
+    profile:
+      harness: cli-base
+      model: { provider: offline, default: offline/local-process }
+      prompt: { systemPrompt: "Read every attempt in evidence. Check each answer yourself; an attempt's confidence is a claim, not a result. Settle { best: <attempt id>, answer, score } with score from 0 to 1 for the answer you keep." }
+entry:
+  # One entry per copy: ${replica.index} is 1 to N in each copy's own task.
+  - node: attempt
+    task: { task: "${trigger.task}", attempt: "${replica.index}", of: "${replica.count}" }
+edges:
+  # Every attempt settled: the judge reads all of them at once.
+  - kind: routes
+    from: attempt
+    to: pick
+    directive: { surface: delegates/worker-brief, version: 1 }
+    evidence: [attempt]
+  # The kept answer clears the bar.
+  - kind: routes
+    from: pick
+    to: { finish: kept }
+    when: { pointer: /score, gte: "${params.accept}" }
+    directive: { surface: delegates/worker-brief, version: 1 }
+  # No attempt clears it: the run ends with no answer rather than a weak one.
+  - kind: routes
+    from: pick
+    to: { stop: below-bar }
+    directive: { surface: delegates/worker-brief, version: 1 }
+# The pool every node draws from. N attempts hold their reservations at once, so N times an
+# attempt's reservation must fit it; the loader refuses a count that does not.
+budget:
+  maxIterations: 120
+  maxTokens: 1200000
+perWorker:
+  maxIterations: 8
+  maxTokens: 100000
+check:
+  describe: the judge kept one answer that clears the bar
+  all:
+    - { node: pick, pointer: /answer, exists: true }
+    - { node: pick, pointer: /score, gte: "${params.accept}" }

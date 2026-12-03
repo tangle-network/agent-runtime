@@ -13,7 +13,10 @@ import { fullProfileMaterialization } from '../../src/agent/profile-materializat
 import { FileSpawnJournal } from '../../src/durable/spawn-journal/journal-store'
 import { BackendTransportError } from '../../src/errors'
 import { awaitAbortable } from '../../src/runtime/retained-run-binding'
-import type { DriverAttemptRecord } from '../../src/runtime/supervise/driver-attempt-evidence'
+import {
+  type DriverAttemptRecord,
+  HarnessTurnFailedError,
+} from '../../src/runtime/supervise/driver-attempt-evidence'
 import { cancelRun, runCancelRequestFile } from '../../src/runtime/supervise/run-cancellation'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import {
@@ -227,6 +230,72 @@ describe('an opted-in root pauses where it used to stop', () => {
       operator: 'test-operator',
     })
     expect(result.continuation).toMatchObject({ ended: 'aborted', stopPauses: 2 })
+  }, 60_000)
+
+  it('keeps a refunded root behind the provider reset when a steer arrives during its budget pause', async () => {
+    const dir = await runDirectory()
+    const runId = 'refunded-root-quota'
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
+    // real-work-benchmark-20261202c, row 783: a five-minute budget pause preceded a 03:27Z reset.
+    const resetAt = new Date(Date.now() + 4 * 60 * 60_000).toISOString()
+    let releaseWorker!: () => void
+    const workerHeld = new Promise<void>((resolve) => {
+      releaseWorker = resolve
+    })
+    const rows: Paused[] = []
+    const admissions: number[] = []
+    const journal = pacedJournal(dir, (row) => {
+      rows.push(row)
+      if (rows.length === 1) {
+        releaseWorker()
+        writeWorkerSteer(dir, runId, runId, { operationId: 'budget-refund', message: 'continue' })
+      }
+      // Advance to the time the supervisor actually chose, including an early retry on old code.
+      setTimeout(() => vi.advanceTimersByTime(row.pauseMs + 1), 200)
+    })
+    await supervise(
+      testAgentProfile('quota-root', {
+        harness: 'codex',
+        tools: runtimeToolDeclarations('spawn_worker'),
+      }),
+      'Deliver the word done.',
+      {
+        runDir: dir,
+        runId,
+        journal,
+        steerDir: supervisorRunDir(dir, runId),
+        budget: { maxIterations: 100, maxTokens: 10_000 },
+        perWorker: { maxIterations: 10, maxTokens: 9_000 },
+        makeWorkerAgent: () => poolHolder(workerHeld),
+        teardownConfirmMs: 0,
+        driveHarness: async ({ coordinationMcpUrl, scope }) => {
+          admissions.push(Date.now())
+          if (admissions.length === 1) {
+            await callTool(coordinationMcpUrl, 'spawn_worker', {
+              profile: testAgentProfile('pool-holder', { harness: 'cli-base' }),
+              task: 'hold the pool',
+            })
+            await scope.meter({
+              iterations: 1,
+              tokens: { input: scope.budget.tokensLeft, output: 0 },
+              usd: 0,
+              ms: 1,
+            })
+            throw new HarnessTurnFailedError('opencode', {
+              error: 'HTTP 429: provider quota exhausted',
+              failure: { kind: 'capacity', code: 'provider_quota_exhausted', resetAt },
+            })
+          }
+          cancelRun(dir, 'after-reset', { operator: 'test-operator', reason: 'resume observed' })
+          await awaitAbortable(new Promise(() => {}), scope.signal)
+        },
+        driverRetry: { pauseRootStops: true },
+        continuation: openContinuation(),
+      },
+    )
+    expect(rows[0]).toMatchObject({ replacesStop: 'budget-exhausted', resumeAt: resetAt })
+    expect(admissions).toHaveLength(2)
+    expect(admissions[1]).toBeGreaterThanOrEqual(Date.parse(resetAt))
   }, 60_000)
 
   it('ends a barren pause on a steer and tells the steered turn the time it waited', async () => {
