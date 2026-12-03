@@ -107,6 +107,7 @@ test('offline tag CLI preserves immutable Git releases and exact runner admissio
     timed_out: false,
     watchdog: false,
     checkout: 'detached',
+    merge: 'contains_base', // a detached gate whose head already contained main tested that head itself
     at: '2026-11-07T00:00:00Z',
     host: 'beelink1',
     gate_id: `beelink1-${'0'.repeat(32)}`,
