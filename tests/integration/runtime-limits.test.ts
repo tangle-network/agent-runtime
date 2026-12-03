@@ -131,6 +131,57 @@ describe('runtime limits', () => {
     )
   })
 
+  it("a run aborted from outside its context reads its own limits in the abort's listeners", async () => {
+    // The caller's abort runs every abort listener synchronously in the CALLER's context. The
+    // accepted-result grace is armed in one (driver-executor's onParentAbort), so it must read the
+    // run's value there, not the default or another run's.
+    const caller = new AbortController()
+    let listening!: () => void
+    const ready = new Promise<void>((resolve) => {
+      listening = resolve
+    })
+    let seenInAbort: number | 'unlimited' | undefined
+    const drive: DriveHarness = async ({ scope }) => {
+      if (seenInAbort !== undefined || scope.signal.aborted) return
+      scope.signal.addEventListener(
+        'abort',
+        () => {
+          seenInAbort = runtimeLimitsInEffect()['accepted-result-grace-seconds']
+        },
+        { once: true },
+      )
+      listening()
+      await new Promise<void>((resolve) =>
+        scope.signal.addEventListener('abort', () => resolve(), { once: true }),
+      )
+    }
+    const run = superviseForTest(
+      testAgentProfile('root', { tools: runtimeToolDeclarations('submit_result') }),
+      'wait for the caller',
+      {
+        budget: { maxTokens: 20_000, maxIterations: 4 },
+        perWorker: { maxTokens: 1000, maxIterations: 2 },
+        makeLeafAgent: () => ({ name: 'unused', act: async () => undefined }),
+        resolveDriveHarness: () => drive,
+        coordination: { authentication: true },
+        driverRetry: { enabled: false },
+        wake: { debounceMs: 0 },
+        journal: new InMemorySpawnJournal(),
+        runId: 'runtime-limits-caller-abort',
+        deliverable: { check: () => true },
+        continuation: testContinuation({ deadline: 1 }),
+        signal: caller.signal,
+        runtimeLimits: { 'accepted-result-grace-seconds': 7 },
+      },
+    )
+    await ready
+    // This test's own context holds no limits: the abort starts outside the run.
+    expect(runtimeLimitsInEffect()['accepted-result-grace-seconds']).toBe(300)
+    caller.abort(new Error('the caller stops the run'))
+    await Promise.resolve(run).catch(() => undefined)
+    expect(seenInAbort).toBe(7)
+  })
+
   it("'unlimited' attempts repeat a transient failure until it changes", async () => {
     let attempts = 0
     const value = await withRuntimeLimits({ 'sandbox-transient-attempts': 'unlimited' }, () =>
