@@ -58,6 +58,7 @@ export {
 } from './execute'
 export type { AgentCandidateExecutionRoots } from './execution-roots'
 export { readCandidateGitTreeFiles } from './git-materialize'
+export { loadPreparedAgentCandidateGraph, type LoadPreparedAgentCandidateGraphOptions } from './graph'
 export { prepareAgentCandidateExecution } from './prepare'
 export {
   agentCandidateProfileAsAgentProfile,
