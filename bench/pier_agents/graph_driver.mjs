@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { runProtectedCandidateGraph } from '@tangle-network/agent-runtime/candidate-execution'
@@ -12,6 +13,7 @@ let next = 0
 let run
 
 async function launch({ plan, taskDigest, invocation, traceRunId, runDir, workspace, publicEnv }) {
+  const artifactNamespace = createHash('sha256').update(traceRunId).digest('hex')
   const execution = await runProtectedCandidateGraph(
     {
       executionPlan: { value: { material: plan } },
@@ -23,7 +25,7 @@ async function launch({ plan, taskDigest, invocation, traceRunId, runDir, worksp
     },
     {
       runDir,
-      checkArtifacts: createPrivateCasArtifactPort(join(runDir, 'artifacts'), traceRunId),
+      checkArtifacts: createPrivateCasArtifactPort(join(runDir, 'artifacts'), artifactNamespace),
       checkProcess: {
         cwd: workspace,
         env: publicEnv,

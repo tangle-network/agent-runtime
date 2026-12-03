@@ -227,6 +227,9 @@ async function recordTerminal(
   const { lease } = claimed.acquired
   const failureClass: AgentCandidateExecutionFailureClass =
     execution.kind === 'error' ? 'execution' : 'post-model-infrastructure'
+  const graphCapture = state.executionPlan.value.material.launch.graph
+    ? execution.finalCapture?.graphExecution
+    : undefined
   let terminal: AgentCandidateExecutionTerminalResult
   try {
     terminal = result.succeeded
@@ -244,13 +247,16 @@ async function recordTerminal(
           usage: settlement.usage,
           modelSettlement: modelSettlement.artifact,
           failureEvidence: await withinCandidateCleanupDeadline(
-            () =>
+            (signal) =>
               persistFailureEvidence(
                 state,
                 result.reason,
                 failureClass,
                 execution.termination,
                 run.outputArtifacts,
+                graphCapture
+                  ? { capture: graphCapture, protectedValues: settled.protectedValues, signal }
+                  : undefined,
               ),
             lease.expiresAtMs,
             'candidate failure-evidence persistence',

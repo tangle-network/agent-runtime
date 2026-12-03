@@ -46,6 +46,7 @@ import type { PreparedCandidateState } from './prepared-state'
 import { assertNoProtectedBytes } from './protected-redaction'
 import type {
   AgentCandidateBenchmarkGraderPort,
+  AgentCandidateExecutorFinalCapture,
   AgentCandidateExecutorTaskOutcomeCapture,
   AgentCandidateOutputArtifactPort,
   VerifiedAgentCandidateTaskOutcome,
@@ -149,32 +150,13 @@ export async function persistVerifiedAgentCandidateExecutorCapture(
   const dispatch = state.executionPlan.value.material.launch.graph
   const graph = capture.graphExecution
   if (dispatch) {
-    if (
-      !graph ||
-      graph.runId !== state.trace.runId ||
-      graph.graphDigest !== dispatch.graphDigest ||
-      graph.invocationDigest !== dispatch.invocation.sha256
-    ) {
-      throw new Error('candidate graph execution does not match the admitted invocation')
-    }
+    const record = verifyCandidateGraphRecord(state, graph, protectedValues)
     const artifact = taskCapture.kind === 'workspace' ? taskCapture.gitDiff : taskCapture.bytes
-    if (graph.taskArtifactDigest !== sha256Bytes(artifact)) {
+    if (graph?.taskArtifactDigest !== sha256Bytes(artifact)) {
       throw new Error('candidate graph execution does not bind the captured task artifact')
     }
-    assertNoProtectedBytes(graph.record, protectedValues)
-    const record: GraphRunRecord = JSON.parse(
-      new TextDecoder('utf-8', { fatal: true }).decode(graph.record),
-    )
-    assertGraphRunRecord(record)
-    if (
-      `sha256:${record.graphDigest}` !== dispatch.graphDigest ||
-      (record.traceRunId ?? record.source?.id) !== graph.runId ||
-      !record.finishedAt ||
-      (record.outcome.kind !== 'delivered' && record.outcome.kind !== 'no-winner')
-    ) {
-      throw new Error(
-        'candidate graph record is not the terminal record of the admitted invocation',
-      )
+    if (record.outcome.kind !== 'delivered') {
+      throw new Error('candidate graph ended without a deliverable to grade')
     }
   } else if (graph) {
     throw new Error('candidate process execution reported unplanned graph evidence')
@@ -237,6 +219,38 @@ export async function persistVerifiedAgentCandidateExecutorCapture(
         }
       : {}),
   })
+}
+
+function verifyCandidateGraphRecord(
+  state: PreparedCandidateState,
+  graph: AgentCandidateExecutorFinalCapture['graphExecution'],
+  protectedValues: readonly string[],
+): GraphRunRecord {
+  const dispatch = state.executionPlan.value.material.launch.graph
+  if (
+    !dispatch ||
+    !graph ||
+    graph.runId !== state.trace.runId ||
+    graph.graphDigest !== dispatch.graphDigest ||
+    graph.invocationDigest !== dispatch.invocation.sha256
+  ) {
+    throw new Error('candidate graph execution does not match the admitted invocation')
+  }
+  assertNoProtectedBytes(graph.record, protectedValues)
+  const record: GraphRunRecord = JSON.parse(
+    new TextDecoder('utf-8', { fatal: true }).decode(graph.record),
+  )
+  assertGraphRunRecord(record)
+  if (
+    `sha256:${record.graphDigest}` !== dispatch.graphDigest ||
+    record.taskDigest !== state.benchmarkTask.digest ||
+    (record.traceRunId ?? record.source?.id) !== graph.runId ||
+    !record.finishedAt ||
+    (record.outcome.kind !== 'delivered' && record.outcome.kind !== 'no-winner')
+  ) {
+    throw new Error('candidate graph record is not the terminal record of the admitted invocation')
+  }
+  return record
 }
 
 interface VerifiedWorkspaceTaskCapture {
@@ -602,7 +616,29 @@ export async function persistFailureEvidence(
   failureClass: AgentCandidateExecutionFailureClass,
   termination: AgentCandidateTermination | undefined,
   outputArtifacts: AgentCandidateOutputArtifactPort,
+  failedGraph?: {
+    readonly capture: NonNullable<AgentCandidateExecutorFinalCapture['graphExecution']>
+    readonly protectedValues: readonly string[]
+    readonly signal: AbortSignal
+  },
 ) {
+  let graphExecution: Omit<AgentCandidateGraphExecution, 'taskOutcomeDigest'> | undefined
+  if (failedGraph) {
+    const { capture, protectedValues, signal } = failedGraph
+    verifyCandidateGraphRecord(state, capture, protectedValues)
+    const record = await persistCandidateOutputArtifact(outputArtifacts, {
+      executionId: state.executionId,
+      purpose: 'executor-native-evidence',
+      bytes: capture.record,
+      signal,
+    })
+    graphExecution = {
+      runId: capture.runId,
+      graphDigest: capture.graphDigest,
+      invocationDigest: capture.invocationDigest,
+      record,
+    }
+  }
   const bytes = canonicalCandidateBytes({
     kind: 'agent-candidate-execution-failure',
     executionId: state.executionId,
@@ -611,10 +647,12 @@ export async function persistFailureEvidence(
     failureClass,
     reason,
     ...(termination ? { termination } : {}),
+    ...(graphExecution ? { graphExecution } : {}),
   })
   return await persistCandidateOutputArtifact(outputArtifacts, {
     executionId: state.executionId,
     purpose: 'failure-evidence',
     bytes,
+    signal: failedGraph?.signal,
   })
 }

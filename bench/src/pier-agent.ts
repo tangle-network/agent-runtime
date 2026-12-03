@@ -738,7 +738,7 @@ export function createPierCandidateExecutionOptions<Format extends AgentCandidat
       if (result.graphExecution && result.graphDelivered === false) {
         trials.delete(identity)
         officialResults.delete(request.executionId)
-        return { evidence: result.graphExecution.record }
+        return { graphExecution: result.graphExecution }
       }
       officialResults.set(request.executionId, result)
       const task = options.prepared.benchmark.task
