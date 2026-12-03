@@ -159,7 +159,7 @@
     "@arethetypeswrong/cli": "catalog:",
     "@biomejs/biome": "^2.6.4",
     "@modelcontextprotocol/sdk": "catalog:",
-    "@tangle-network/agent-eval": "2.0.50",
+    "@tangle-network/agent-eval": "2.0.43",
     "@tangle-network/agent-interface": "5.10.39",
     "@tangle-network/agent-provider-cli-bridge": "2.0.25",
     "@tangle-network/agent-provider-daytona": "0.8.0",
