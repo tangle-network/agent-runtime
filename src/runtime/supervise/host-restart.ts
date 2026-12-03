@@ -20,6 +20,13 @@ const CAPACITY_RETRY_WINDOW_MS = 10 * 60_000
  * the refusal the last wait was for, which a wait the signal cut ends on instead of the abort.
  * `settled` opens a new window after progress; the caller's signal still bounds every wait.
  *
+ * Sandbox's proxy answers 503 `SIDECAR_BUSY` with Retry-After when a box's sidecar missed its
+ * health probe but reports admitted work (agent-container
+ * apps/orchestrator/src/routes/sidecars/proxy/responses.ts). That work runs on, so the same
+ * execution is reattached after the wait, within the same window as a placement refusal.
+ * real-work-benchmark-20261201b's root instead spent 126 driver attempts on this answer while its
+ * admitted execution held the box (spawn journal rows 212-591).
+ *
  * `admitted` says the provider admitted the execution the failed read names. Inside the run's
  * deadline, such a read that lost its transport (a 5xx, a refused connection, a timed-out request)
  * waits the same way until `deadlineMs` and the same execution is read again: it runs on while
@@ -60,20 +67,21 @@ export function hostRestartReconnect(
   }
   async function retry(error: unknown, admitted = false): Promise<boolean> {
     const capacity = placementRefusal(error)
-    const restarting = causeChain(error).some(
-      (cause) => Reflect.get(cause, 'code') === 'HOST_AGENT_RESTARTING',
-    )
+    const codes = causeChain(error).map((cause) => Reflect.get(cause, 'code'))
+    const restarting = codes.includes('HOST_AGENT_RESTARTING')
+    const busy = codes.includes('SIDECAR_BUSY')
     const lost =
       admitted && deadlineMs > 0 && classifyRetainedPendingCause(error, 'execution') === 'transport'
-    if ((!capacity && !restarting && !lost) || signal.aborted) return false
+    if ((!capacity && !busy && !restarting && !lost) || signal.aborted) return false
     const now = Date.now()
     since ??= now
     const deadline = deadlineMs > 0 ? deadlineMs : Number.POSITIVE_INFINITY
-    const end = restarting
-      ? Math.min(deadline, since + HOST_RESTART_WINDOW_MS)
-      : deadlineMs > 0
-        ? deadlineMs
-        : since + capacityWindowMs
+    const end =
+      restarting && !capacity && !busy
+        ? Math.min(deadline, since + HOST_RESTART_WINDOW_MS)
+        : deadlineMs > 0
+          ? deadlineMs
+          : since + capacityWindowMs
     if (now >= end) return false
     refused = capacity
     const { retryAfterMs, retryUntil } = advice(error)
