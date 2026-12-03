@@ -268,8 +268,8 @@ async function runWheelVerification() {
           source: firstGepa.provenance.source.version,
           searchLedger: { fresh: firstGepaLedger, resumed: resumedGepaLedger },
           concurrent: {
-            completed: completedConcurrent.length,
-            rejectedByUpstreamLock: rejectedConcurrent.length,
+            completed: Number(completedGepa !== undefined),
+            rejectedByUpstreamLock: Number(concurrentError instanceof Error),
           },
         },
         skillopt: {
