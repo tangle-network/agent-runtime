@@ -234,6 +234,13 @@ function fixture(boundary: Boundary, initialLookup: Lookup = 'found') {
         idempotencyKey: 'intent-input',
         turnId: 'intent-turn',
       })
+      // Start checkpoint capture after the native turn returned. Only the checkpoint's outcome
+      // is uncertain in this replay, including when its observation is later cancelled.
+      await context.onResult({
+        outRef: 'intent-result',
+        out: null,
+        spent: { iterations: 1, tokens: { input: 0, output: 0 }, usd: 0, ms: 0 },
+      })
       noteScopeRetainedOwnerCoordination(scope)
       const pending = scopeRetainedOwnerCheckpointing(scope)
       await started

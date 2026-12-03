@@ -1,5 +1,6 @@
 import { ValidationError } from '../../errors'
 import { resolveAgentEnvironmentProvider } from '../environment-provider/provider-registry'
+import { ContextTransitionRefusedError } from './context-overflow'
 import { harnessTurnFailure } from './driver-execution-attempt'
 import {
   committedTranscriptDigest,
@@ -196,6 +197,15 @@ async function reentryDriveTask(
             workspace: 'restored',
             checkpointAt: switchedProviderCheckpointAt,
           }
+  // A context transition runs only in the environment its handoff verified: it never moves.
+  const why = reentry.reason
+  const transition = why.reason === 'driver-failure' ? why.contextTransition : undefined
+  if (transition !== undefined && proven.environmentId !== transition.handoff.environmentId) {
+    throw new ContextTransitionRefusedError(
+      transition.overflow,
+      `environment ${transition.handoff.environmentId} was not held when the new conversation was to start (${proven.environment})`,
+    )
+  }
   if (
     activeSeat?.nativeTurnGrant === true &&
     activeSeat.previous &&
