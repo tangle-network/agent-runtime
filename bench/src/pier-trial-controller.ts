@@ -105,6 +105,8 @@ export interface FilePierCandidateTrialControllerOptions<
 > {
   /** Shared evaluator-owned control root, available to crash-recovery workers. */
   readonly directory: string
+  /** Both the registered launch and durable result reader handle sealed graph dispatch. */
+  readonly graphDispatch?: true
   readonly launch?: (
     staged: StagedPierCandidateExecution,
     context: {
@@ -620,6 +622,7 @@ function assertRealDirectory(path: string, label: string): void {
 export class FilePierCandidateTrialController<
   Format extends AgentCandidateExecutionFormat = 'experiment',
 > implements PierCandidateTrialController<Format> {
+  readonly graphDispatch?: true
   private readonly directory: string
   private readonly launch?: NonNullable<FilePierCandidateTrialControllerOptions<Format>['launch']>
   private readonly readResult?: NonNullable<FilePierCandidateTrialControllerOptions<Format>['readResult']>
@@ -631,6 +634,10 @@ export class FilePierCandidateTrialController<
     this.directory = absolutePath(options.directory, 'Pier controller directory')
     this.launch = options.launch
     this.readResult = options.readResult
+    if (options.graphDispatch && (!options.launch || !options.readResult)) {
+      throw new Error('Pier graph dispatch requires both launch and durable graph capture')
+    }
+    this.graphDispatch = options.graphDispatch
     const configuredDocker = options.dockerConnection
     if (configuredDocker?.id === defaultDockerConnectionId) {
       throw new Error(`${defaultDockerConnectionId} is reserved for the implicit local connection`)
