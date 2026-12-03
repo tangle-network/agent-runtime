@@ -20118,6 +20118,35 @@ What the root runs on from this entry.
 
 ***
 
+### RetainedResumeSettings
+
+How a released box's confirmation waits when its host refuses a lookup with 503 and Retry-After.
+Each field is a setting a press may override; unset means unlimited, except the floor.
+
+#### Properties
+
+##### retryBudgetMs?
+
+> `readonly` `optional` **retryBudgetMs?**: `number`
+
+Total time one confirmation keeps honouring Retry-After. Unset: until the run's deadline.
+
+##### maxRetryAfterMs?
+
+> `readonly` `optional` **maxRetryAfterMs?**: `number`
+
+The longest single Retry-After honoured as given; a longer one waits this long. Unset: the
+ host's own answer.
+
+##### minRetryWaitMs?
+
+> `readonly` `optional` **minRetryWaitMs?**: `number`
+
+The shortest wait between lookups. Default 1000 ms, so a Retry-After of 0 cannot loop on the
+ shared production Sandbox API.
+
+***
+
 ### SupervisorOpts
 
 #### Properties
@@ -20256,6 +20285,13 @@ teardownUnconfirmed. Kept environments, environments a provider holds for retent
 permanent refusals are not retried. Zero makes one attempt.
 retained-owner-release.ts owns the default, RELEASE_DESTROY_MS; supervisor-child-join.ts
 owns the retry backoff.
+
+##### retainedResume?
+
+> `readonly` `optional` **retainedResume?**: [`RetainedResumeSettings`](#retainedresumesettings)
+
+How a released box's confirmation waits on a host that answers 503 with Retry-After; see
+ `RetainedResumeSettings`. Inherited by every nested scope.
 
 ##### resume?
 
@@ -23656,6 +23692,18 @@ See `SupervisorOpts.teardownConfirmMs`.
 ###### Inherited from
 
 [`SuperviseOptions`](#superviseoptions).[`teardownConfirmMs`](#teardownconfirmms-4)
+
+##### retainedResume?
+
+> `readonly` `optional` **retainedResume?**: [`RetainedResumeSettings`](#retainedresumesettings)
+
+How a released box's confirmation waits on a host that answers 503 with Retry-After. See
+ `SupervisorOpts.retainedResume`. Default: honour every Retry-After (at least 1 s apart) until
+ the run's deadline.
+
+###### Inherited from
+
+[`SuperviseOptions`](#superviseoptions).[`retainedResume`](#retainedresume-3)
 
 ##### retainedAtSettlement?
 
@@ -27947,6 +27995,12 @@ Lifecycle stream sink. `spawn` emits `agent.spawn`, `next` emits `agent.child` â
  SAME stream `runAgentRounds`/`tool-loop` feed, so the recursive tree is ONE observable stream
  (the topology viewer reads it). Undefined â‡’ the journal stays the only record.
 
+##### retainedResume?
+
+> `readonly` `optional` **retainedResume?**: [`RetainedResumeSettings`](#retainedresumesettings)
+
+`SupervisorOpts.retainedResume`, inherited by nested scopes.
+
 ##### workerTrace?
 
 > `readonly` `optional` **workerTrace?**: [`WorkerTraceResolver`](#workertraceresolver)
@@ -29342,6 +29396,14 @@ environment ids a sweeper deletes. The window opens with the first release, whic
 against it, and no destroy wait outlasts the later of the window and one release wait
 (90 s). `0` makes one attempt only. Default: 90000 (90 seconds).
 See `SupervisorOpts.teardownConfirmMs`.
+
+##### retainedResume?
+
+> `readonly` `optional` **retainedResume?**: [`RetainedResumeSettings`](#retainedresumesettings)
+
+How a released box's confirmation waits on a host that answers 503 with Retry-After. See
+ `SupervisorOpts.retainedResume`. Default: honour every Retry-After (at least 1 s apart) until
+ the run's deadline.
 
 ##### retainedAtSettlement?
 
