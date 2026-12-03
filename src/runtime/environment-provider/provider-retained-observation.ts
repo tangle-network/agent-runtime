@@ -18,7 +18,10 @@ import { armDeadlineTimer } from '../supervise/deadline'
 import { causeChain } from '../supervise/error-message'
 import { turnFailureOf } from '../supervise/executor-outcome'
 import { hostRestartReconnect } from '../supervise/host-restart'
-import type { RetainedExecutorContext } from '../supervise/retained-executor'
+import {
+  classifyRetainedPendingCause,
+  type RetainedExecutorContext,
+} from '../supervise/retained-executor'
 import { isTerminalEnvironmentEvent } from './provider-event-projection'
 
 const RETAINED_AWAITING_RESULT_AFTER_MS = 8 * 60_000
@@ -42,7 +45,10 @@ type FrameRead =
   | { kind: 'exact-result' }
   | { kind: 'quiet' }
 type DrainOutcome = 'stop' | 'interrupted' | 'replay-tail'
-type ObservedPosition = Pick<RetainedExecutorContext, 'observed' | 'onObserved' | 'deadlineMs'>
+type ObservedPosition = Pick<
+  RetainedExecutorContext,
+  'observed' | 'onObserved' | 'deadlineMs' | 'onEvidence'
+>
 
 const streamFailure = (message: string) =>
   Object.assign(new Error(message), { name: 'RetainedStreamError' })
@@ -254,18 +260,24 @@ export class RetainedObservation {
   private readExactResult(retried = false): Promise<AgentTurnResult> {
     if (this.exactResult === undefined) {
       // The handle names an admitted execution, so a read that lost its transport reads it again.
-      const read = (): Promise<AgentTurnResult> =>
-        this.handle.result().catch(async (error: unknown) => {
-          if (await this.restart.retry(error, true)) return read()
-          throw error
-        })
+      const read = () =>
+        this.restart.read(
+          'exact-result',
+          this.handle.controlRef.executionId,
+          this.position?.onEvidence,
+          () => this.handle.result(),
+        )
       this.exactResult = awaitAbortable(Promise.resolve().then(read), this.signal)
       const settle = (...failed: [error?: unknown]) => {
         if (this.observedFrames === 0) this.lastObservedAt = Date.now()
         // One failed read is not the exact result: observation reads on while one more read runs.
         const rejected = failed.length > 0
         const quotaRefused = rejected && exactQuotaRefusal(failed[0]) !== undefined
-        const retry = !retried && rejected && !quotaRefused
+        const pacedRead =
+          (this.position?.deadlineMs ?? 0) > 0 &&
+          rejected &&
+          classifyRetainedPendingCause(failed[0], 'execution') === 'transport'
+        const retry = !retried && rejected && !quotaRefused && !pacedRead && !this.signal.aborted
         if (retry) this.exactResult = undefined
         else {
           this.exactResultSettled = true

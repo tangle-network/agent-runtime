@@ -14,7 +14,7 @@ const CAPACITY_RETRY_WINDOW_MS = 10 * 60_000
  * apps/orchestrator/src/routes/sidecars/proxy/request.ts); the sidecar runs a run/stream POST
  * resent under one execution id once and replays its events
  * (apps/sidecar/tests/integration/run-stream-resend.test.ts). `retry` waits, Retry-After at least, then doubling to `retryUntil`,
- * 30 s per wait, and answers true; any other error, an abort or a spent window answers false.
+ * with local backoff capped at 30 s, and answers true; any other error, an abort or a spent window answers false.
  * A placement refusal waits for room until `deadlineMs` when the run has one, else for
  * `capacityWindowMs`, before the same retained invocation counts as a failed attempt; `refused` is
  * the refusal the last wait was for, which a wait the signal cut ends on instead of the abort.
@@ -36,41 +36,107 @@ export function hostRestartReconnect(
   let since: number | undefined
   let waits = 0
   let refused: object | undefined
-  const ms = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
+  function advice(error: unknown) {
+    let retryAfterMs = 0
+    let retryUntil = 0
+    let status: number | undefined
+    for (const cause of causeChain(error)) {
+      try {
+        const code: unknown = Reflect.get(cause, 'status') ?? Reflect.get(cause, 'statusCode')
+        if (typeof code === 'number' && Number.isInteger(code) && code >= 100 && code <= 599)
+          status ??= code
+        const relative: unknown = Reflect.get(cause, 'retryAfterMs')
+        const absolute: unknown = Reflect.get(cause, 'retryUntil')
+        const until = typeof absolute === 'string' ? Date.parse(absolute) : absolute
+        if (typeof relative === 'number' && Number.isFinite(relative))
+          retryAfterMs = Math.max(retryAfterMs, relative)
+        if (typeof until === 'number' && Number.isFinite(until))
+          retryUntil = Math.max(retryUntil, until)
+      } catch {
+        // Provider diagnostics may have throwing getters.
+      }
+    }
+    return { retryAfterMs, retryUntil, status }
+  }
+  async function retry(error: unknown, admitted = false): Promise<boolean> {
+    const capacity = placementRefusal(error)
+    const restarting = causeChain(error).some(
+      (cause) => Reflect.get(cause, 'code') === 'HOST_AGENT_RESTARTING',
+    )
+    const lost =
+      admitted && deadlineMs > 0 && classifyRetainedPendingCause(error, 'execution') === 'transport'
+    if ((!capacity && !restarting && !lost) || signal.aborted) return false
+    const now = Date.now()
+    since ??= now
+    const deadline = deadlineMs > 0 ? deadlineMs : Number.POSITIVE_INFINITY
+    const end = restarting
+      ? Math.min(deadline, since + HOST_RESTART_WINDOW_MS)
+      : deadlineMs > 0
+        ? deadlineMs
+        : since + capacityWindowMs
+    if (now >= end) return false
+    refused = capacity
+    const { retryAfterMs, retryUntil } = advice(error)
+    const wake = Math.max(
+      now + retryAfterMs,
+      retryUntil,
+      now + cappedDoublingMs(++waits, 1_000, 30_000),
+    )
+    const until = Math.min(wake, end)
+    while (!signal.aborted && Date.now() < until) await sleep(until - Date.now(), signal)
+    return !signal.aborted && wake < end && Date.now() < end
+  }
   return {
-    async retry(error: unknown, admitted = false): Promise<boolean> {
-      const capacity = placementRefusal(error)
-      const code = (cause: object) => Reflect.get(cause, 'code') === 'HOST_AGENT_RESTARTING'
-      const restarting = causeChain(error).find(code)
-      const lost =
-        admitted &&
-        deadlineMs > 0 &&
-        classifyRetainedPendingCause(error, 'execution') === 'transport'
-      // A lost read names no refusal; Retry-After, when its answer carried one, is on its chain.
-      const advised = (cause: object) =>
-        ms(Reflect.get(cause, 'retryAfterMs')) > 0 || ms(Reflect.get(cause, 'retryUntil')) > 0
-      const refusal =
-        capacity ?? restarting ?? (lost ? (causeChain(error).find(advised) ?? {}) : undefined)
-      if (refusal === undefined || signal.aborted) return false
-      since ??= Date.now()
-      const end =
-        capacity === undefined
-          ? restarting === undefined
-            ? deadlineMs
-            : since + HOST_RESTART_WINDOW_MS
-          : deadlineMs > 0
-            ? deadlineMs
-            : since + capacityWindowMs
-      const left = end - Date.now()
-      if (left <= 0) return false
-      refused = capacity
-      const wanted = Math.max(
-        ms(Reflect.get(refusal, 'retryAfterMs')),
-        ms(Reflect.get(refusal, 'retryUntil')) - Date.now(),
-        cappedDoublingMs(++waits, 1_000, 30_000),
-      )
-      await sleep(Math.min(left, 30_000, wanted), signal)
-      return !signal.aborted
+    retry,
+    /** Read an already admitted execution, keeping the first refusal and one final summary.
+     * Only structured transport fields are persisted; provider response bodies are private. */
+    async read<T>(
+      operation: 'environment-get' | 'reattach' | 'exact-result',
+      executionId: string,
+      onEvidence: ((out: unknown) => Promise<void>) | undefined,
+      read: () => Promise<T>,
+    ): Promise<T> {
+      let failures = 0
+      let lastStatus: number | undefined
+      let retryAfterMs = 0
+      let retryUntil = 0
+      let recovered = false
+      const persist = (state: 'waiting' | 'recovered' | 'ended') =>
+        onEvidence?.({
+          kind: 'retained-read',
+          operation,
+          executionId,
+          state,
+          failures,
+          ...(lastStatus !== undefined && { lastStatus }),
+          ...(retryAfterMs > 0 && { retryAfterMs }),
+          ...(retryUntil > 0 && { retryUntil }),
+        })
+      try {
+        for (;;) {
+          signal.throwIfAborted()
+          try {
+            const result = await read()
+            recovered = true
+            return result
+          } catch (error) {
+            if (
+              !(deadlineMs > 0) ||
+              classifyRetainedPendingCause(error, 'execution') !== 'transport'
+            )
+              throw error
+            const diagnostic = advice(error)
+            failures++
+            lastStatus = diagnostic.status
+            retryAfterMs = Math.max(retryAfterMs, diagnostic.retryAfterMs)
+            retryUntil = Math.max(retryUntil, diagnostic.retryUntil)
+            if (failures === 1) await persist('waiting')
+            if (!(await retry(error, true))) throw error
+          }
+        }
+      } finally {
+        if (failures) await persist(recovered ? 'recovered' : 'ended')
+      }
     },
     get refused(): object | undefined {
       return refused

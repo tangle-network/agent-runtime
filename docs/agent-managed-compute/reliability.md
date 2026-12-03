@@ -38,6 +38,8 @@ It leaves the invocation unresolved, with its original admission and evidence av
 After repairing the provider or reader, recovery reconnects to that exact execution; it does not dispatch replacement computation.
 Transient transport and unavailable-result observations retain reconciliation retries.
 Inside a run's declared deadline, a read of an admitted execution that loses its transport (a 5xx, a refused connection or a timed-out request to the environment or its exact result) is repeated within the same driver attempt on the same execution: Retry-After at least, then doubling to 30 s per wait, until the deadline or a cancel. real-work-benchmark-20261201a's root instead spent 16 driver attempts on such reads of one execution. A dispatch the provider never admitted, an answer naming another environment or session, and a typed refusal of the result are not waited on; without a deadline, the read fails its attempt as before.
+
+Runtime journals the first transport refusal and one summary when a retained environment, reattachment or exact-result read finishes. The execution-evidence blob identifies the execution and operation and records the failure count, last HTTP status and longest provider advice. A read waits for the full Retry-After or absolute retry time, within the earlier of the manager and run deadlines.
 An execution without sufficient recovery proof stays unresolved; it does not authorize replacement work.
 An intent record proves durable admission intent, not whether the provider created an environment.
 Driver attempt records and final failures preserve bounded, redacted cause chains.
