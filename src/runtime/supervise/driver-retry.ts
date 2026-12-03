@@ -23,6 +23,7 @@
 import { ValidationError } from '../../errors'
 import type { ContinuationContext } from './continuation'
 import type { DriverAttemptRecord } from './driver-attempt-evidence'
+import type { DriverRetryHistory } from './driver-retry-history'
 import { DriverRetryLoop, driverRetryLimits } from './driver-retry-loop'
 import type { RetainedExecutionPendingError } from './retained-executor'
 import { RunParkedError } from './run-parking'
@@ -46,8 +47,9 @@ export interface DriverRetryPolicy extends UnavailablePausePolicy {
    *  minimum 1). Successful continuations and transient failures inside the outage window neither
    *  consume nor reset it. */
   readonly maxAttempts?: number
-  /** Failed attempts one cause may spend across each node's whole run (default off, minimum 1),
-   *  counting the attempts earlier processes journaled for it. The attempt that reaches it stops
+  /** Failed attempts one cause may spend in a node's allowance (default off, minimum 1),
+   *  counting earlier processes. An operator reopen after that cause stops grants it a new allowance.
+   * Other causes keep their counts. The attempt that reaches the limit stops
    *  `repeated-failure`; progress, completions, rate-limit and placement waits and seat-switch holds
    *  erase none of the count, and every attempt keeps its record, with the `cause` it counted under.
    *  A cause is the refusal's signal for a capacity refusal (every rate limit is one cause), else
@@ -196,8 +198,8 @@ export interface DriverRetryRun {
     /** Model events the root's harness streamed in this process. */
     readonly modelEvents: () => number
   }
-  /** This node's earlier attempts seed its per-cause bound and restore a provider hold on reopen. */
-  readonly priorAttempts?: readonly DriverAttemptRecord[]
+  /** This node's journaled allowances and provider hold, reconstructed before dispatch. */
+  readonly retryHistory?: DriverRetryHistory
   /** Read the current progress mark. Called before and after every attempt. */
   readonly progress: () => DriverProgressMark
   /** Read the live budget — the retry's real bound. */
@@ -268,7 +270,7 @@ export async function runDriverWithRetry(run: DriverRetryRun): Promise<void> {
   const limits = driverRetryLimits(run)
   assertContinuationPolicy(run.continuation)
   const loop = new DriverRetryLoop(run, limits)
-  if (run.reentered !== undefined) await loop.waitForPriorProviderReset()
+  if (run.retryHistory !== undefined) await loop.restoreAdmission()
   for (let attempt = 1; ; attempt += 1) {
     const before = run.progress()
     const startedAt = limits.now()

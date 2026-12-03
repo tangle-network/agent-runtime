@@ -600,25 +600,29 @@ it('records the full provider Retry-After when the next permitted turn is more t
   const failed: DriverAttemptRecord[] = []
   const { deadline: _deadline, ...continuation } = testContinuation()
   const started = Date.now()
-  await supervisePursuit(testAgentProfile('long-reset', { harness: 'codex' }), 'Deliver one result.', {
-    pursuitId: runId,
-    runId,
-    runDir,
-    budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 2 * waitMs },
-    makeWorkerAgent: () => {
-      throw new Error('a refused turn cannot delegate')
+  await supervisePursuit(
+    testAgentProfile('long-reset', { harness: 'codex' }),
+    'Deliver one result.',
+    {
+      pursuitId: runId,
+      runId,
+      runDir,
+      budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 2 * waitMs },
+      makeWorkerAgent: () => {
+        throw new Error('a refused turn cannot delegate')
+      },
+      driveHarness,
+      driverRetry: rateLimitRetry,
+      continuation,
+      maxDepth: 0,
+      finalizer: () => 'done',
+      onDriverAttempt(record) {
+        if (record.error === undefined) return
+        failed.push(record)
+        cancelRun(runDir, 'cancel-long-wait', { operator: 'integration', reason: 'observed wait' })
+      },
     },
-    driveHarness,
-    driverRetry: rateLimitRetry,
-    continuation,
-    maxDepth: 0,
-    finalizer: () => 'done',
-    onDriverAttempt(record) {
-      if (record.error === undefined) return
-      failed.push(record)
-      cancelRun(runDir, 'cancel-long-wait', { operator: 'integration', reason: 'observed wait' })
-    },
-  })
+  )
   expect(failed).toHaveLength(1)
   expect(failed[0]?.classification).toBe('unavailable')
   expect(failed[0]?.retryInMs).toBeGreaterThanOrEqual(waitMs)

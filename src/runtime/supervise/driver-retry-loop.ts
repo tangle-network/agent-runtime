@@ -222,17 +222,6 @@ function runCauseOf(
   return cause.code ?? cause.error
 }
 
-/** The cause a journaled failed attempt counts under: its recorded `cause`, or for a record
- *  written without the bound, its capacity signal or typed code. Undefined for a success. */
-function recordedCause(record: DriverAttemptRecord): string | undefined {
-  if (record.error === undefined) return undefined
-  if (record.cause !== undefined) return record.cause
-  const signal = record.unavailableSignal?.toLowerCase()
-  if (record.classification === 'unavailable' && signal !== undefined)
-    return RATE_LIMIT_SIGNALS.has(signal) ? 'rate-limit' : signal
-  return record.failure?.code ?? record.error
-}
-
 /** The provider's permission to retry, as recorded when this node last waited. */
 function journaledProviderReset(record: DriverAttemptRecord | undefined): number | undefined {
   if (!record?.resumeAt || record.retryInMs === undefined) return undefined
@@ -289,10 +278,10 @@ export class DriverRetryLoop {
   private pendingTries = 0
   // Unchanged failures without progress, across capacity waits and recoverable root stops.
   private sameIdle: Streak | undefined
-  // Failures per cause across this run, for `maxCauseFailures`; nothing clears it. The streak
+  // Failures per cause in the current authored allowance, restored from the journal. The streak
   // above never bound two alternating causes (elliptic-grh-open-20261126a's root alternated a 429
   // and a 501 for attempts 1-26 with no progress, spawn journal rows 130-300).
-  private readonly runCauseFailures = new Map<string, number>()
+  private readonly runCauseFailures: Map<string, number>
   // The declared reset of the usage limit the previous attempt asked the seat chain to rotate off.
   private rotatedFrom: number | undefined
   private abandonments = 0
@@ -314,27 +303,18 @@ export class DriverRetryLoop {
   ) {
     this.reentry = run.reentered?.first
     this.lastProgressAt = limits.now()
-    // A restarted run keeps counting each cause from the attempts earlier processes journaled.
-    if (limits.maxCauseFailures !== undefined) {
-      for (const record of run.priorAttempts ?? []) {
-        const cause = recordedCause(record)
-        if (cause !== undefined)
-          this.runCauseFailures.set(cause, (this.runCauseFailures.get(cause) ?? 0) + 1)
-      }
-    }
+    this.runCauseFailures = new Map(run.retryHistory?.counts)
   }
 
-  /** Resume the last provider hold before sending the first turn from a reopened coordinator. */
-  async waitForPriorProviderReset(): Promise<void> {
+  /** A process restart carries the authored stop and any provider hold into its first admission. */
+  async restoreAdmission(): Promise<void> {
     const { run, limits } = this
     if (run.signal.aborted) return
-    const prior = run.priorAttempts
-      ?.slice()
-      .reverse()
-      .find(
-        (record) =>
-          record.error !== undefined || (record.stop !== 'aborted' && record.stop !== 'deadline'),
-      )
+    const stopped = run.retryHistory?.stopped
+    if (limits.maxCauseFailures !== undefined && stopped !== undefined) {
+      throw new DriverAttemptsExhaustedError(new Error(stopped.error), this.attempts, stopped.stop)
+    }
+    const prior = run.retryHistory?.lastAttempt
     const now = limits.now()
     const reset = unavailableResumeAt(journaledProviderReset(prior), now)
     if (reset === undefined) return
@@ -442,7 +422,9 @@ export class DriverRetryLoop {
     const pausedAt = limits.now()
     const deadlineAt = this.deadlineAt()
     const resetAt =
-      providerResetAt !== undefined && Number.isFinite(providerResetAt) && providerResetAt > pausedAt
+      providerResetAt !== undefined &&
+      Number.isFinite(providerResetAt) &&
+      providerResetAt > pausedAt
         ? Math.min(providerResetAt, deadlineAt)
         : pausedAt
     const budgetWakeAt =
@@ -579,7 +561,7 @@ export class DriverRetryLoop {
       classification === 'unavailable' &&
       pending === undefined &&
       (RATE_LIMIT_SIGNALS.has(refusal) || PLACEMENT_SIGNALS.has(refusal))
-    // `maxCauseFailures` counts a cause across the run, earlier processes' attempts included:
+    // `maxCauseFailures` counts a cause in its allowance, including earlier processes' attempts:
     // progress erases none of it. When it is set, it alone bounds a cause; the unchanged streak's
     // own limit applies only when it is not.
     const runCauseFailures =

@@ -15,7 +15,7 @@ const { result } = await supervisePursuit(testAgentProfile('root'), 'Deliver a c
   runId,
   pursuitId: runId,
   runDir: join(directory, 'run'),
-  resume: phase === 'recover',
+  ...(phase === 'recover' ? { resume: true } : {}),
   ...(operator ? { reopen: { operator: 'test-operator', operationId: phase, reason: phase } } : {}),
   budget: { maxTokens: 1000, maxIterations: 40 },
   continuation,
@@ -38,7 +38,8 @@ const { result } = await supervisePursuit(testAgentProfile('root'), 'Deliver a c
   },
   onDriverAttempt(record) {
     // The public observer runs after the durable attempt is written and before the run settles.
-    if (phase === 'crash' && record.stop === 'repeated-failure') process.kill(process.pid, 'SIGKILL')
+    if (phase === 'crash' && record.stop === 'repeated-failure')
+      process.kill(process.pid, 'SIGKILL')
   },
 })
 if (result.kind !== 'no-winner') throw new Error('the refused driver unexpectedly won')
