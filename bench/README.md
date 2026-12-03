@@ -124,6 +124,8 @@ An experiment can execute a code workspace, a materialized profile, and a measur
 Pier owns the task container and verifier; protected model usage and traces stay in `@tangle-network/agent-eval` and are finalized by the shared runtime.
 `FilePierCandidateTrialController` atomically reserves a unique Pier job, then persists the supervisor PID, process-session identity, and that job's exact Docker projects so a fresh evaluator process can stop and remove an abandoned trial.
 Use `createPierTaskTrialController` when each approved task digest already maps to an evaluator-owned Pier task directory. Give it the pinned Pier command and jobs directory. It launches exactly that task and reads the official result and patch through the same controller on completion or recovery. The evaluator still owns task staging and authorization.
+
+A graph-capable evaluator can set `graphDispatch: true` on `FilePierCandidateTrialController` and supply both its launch function and its durable result reader. The launcher receives `staged.graphInvocationPath`, which contains the exact invocation from Runtime's signed plan. The result reader returns the Runtime graph registry record and task patch digest from evaluator-owned capture. The bundled process-only agent refuses a graph plan before launch.
 Run `PIER_REPO=/path/to/pier pnpm verify:pier` for the zero-model failure/pass and fresh-process recovery proof, and see `HARNESS.md` for the exact invocation and failure contract.
 From an installed npm package, expose the shipped Python module with `export PYTHONPATH="$(npm root)/@tangle-network/agent-bench${PYTHONPATH:+:$PYTHONPATH}"` before invoking Pier.
 
