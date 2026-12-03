@@ -1,9 +1,24 @@
 import type { SandboxEvent } from '@tangle-network/sandbox'
-import { canonicalSandboxUsageMode, createSandboxUsageLedger } from '../sandbox-events'
-import { priceUnreceiptedWork } from '../supervise/cost-estimate'
+import { recordValue } from '../../record-value'
+import { decodeHarnessUsage } from '../harness-usage'
+import {
+  canonicalSandboxUsageMode,
+  createSandboxUsageLedger,
+  isSandboxTerminalEvent,
+  sandboxTerminalUsageField,
+} from '../sandbox-events'
+import { priceSubscriptionTurn, priceUnreceiptedWork } from '../supervise/cost-estimate'
 import { concreteProfileModel } from '../supervise/model-policy'
+import { recordSubscriptionUsage } from '../supervise/subscription-usage'
 import type { Spend, UsageEvent } from '../supervise/types'
-import { addSpend, addTokenUsage, cloneTokenUsage, zeroTokenUsage } from '../util'
+import {
+  addSpend,
+  addTokenUsage,
+  budgetUsd,
+  cloneTokenUsage,
+  promptCacheTokenClasses,
+  zeroTokenUsage,
+} from '../util'
 import type { StreamProviderExecutorArgs } from './provider-invocation'
 
 type UsageLedger = ReturnType<typeof createSandboxUsageLedger>
@@ -13,6 +28,35 @@ type UsageReceipt = ReturnType<UsageLedger['observe']>
 export class ProviderUsageAccount {
   private readonly ledger: UsageLedger
   private readonly worker: string
+  private readonly subscription: boolean
+  private readonly subscriptionTurns: ReturnType<typeof priceSubscriptionTurn>[] = []
+  private sawTerminalUsage = false
+  private finalized = false
+  private stopRequested = false
+
+  /** Interrupt the current native turn as soon as a completed request crosses the ceiling. */
+  async stopAtSubscriptionLimit(): Promise<void> {
+    const maxUsd = this.args.node?.maxUsd
+    if (
+      !this.subscription ||
+      maxUsd === undefined ||
+      this.stopRequested ||
+      !this.subscriptionTurns.length
+    )
+      return
+    const carried = this.args.carried ? budgetUsd(this.args.carried) : 0
+    const measured = this.subscriptionTurns.reduce((sum, row) => sum + (row.usd ?? 0), carried)
+    if (measured < maxUsd && this.subscriptionTurns.every((row) => row.usd !== undefined)) return
+    this.stopRequested = true
+    const stop = await this.args.scope.nativeControl.stopNativeExecution()
+    if (!stop || (stop.effect !== 'cancelled' && stop.effect !== 'not_live'))
+      throw new Error('subscription budget reached but the native stop was not confirmed')
+  }
+  private servedModel: string | undefined
+
+  recordServedModel(model: string): void {
+    this.servedModel = model
+  }
   private tokens = zeroTokenUsage()
   /** Live-stream tokens captured at the first broken-stream event, before its exact result replaces them. */
   private streamedTokens: ReturnType<typeof cloneTokenUsage> | undefined
@@ -33,6 +77,9 @@ export class ProviderUsageAccount {
     private readonly turnModel: string | undefined,
   ) {
     this.ledger = createSandboxUsageLedger(args.profile.harness)
+    this.subscription = [args.profile, args.createProfile].some(
+      (profile) => profile.model?.metadata?.credentialSource === 'subscription',
+    )
     this.worker = args.profile.name ?? 'agent'
   }
 
@@ -49,11 +96,85 @@ export class ProviderUsageAccount {
   *observe(event: SandboxEvent): Iterable<UsageEvent> {
     if (this.streamedTokens === undefined && streamBroke(event))
       this.streamedTokens = cloneTokenUsage(this.tokens)
-    yield* this.credit(this.ledger.observe(event, this.worker), event)
+    if (this.subscription && this.args.profile.harness === 'codex') {
+      event = codexSettlementEvent(event)
+    }
+    const receipt = this.ledger.observe(event, this.worker)
+    if (
+      receipt?.tokensKnown !== false &&
+      receipt?.tokensIn !== undefined &&
+      receipt.tokensOut !== undefined &&
+      (event.type === 'error' || isSandboxTerminalEvent(event.type)) &&
+      canonicalSandboxUsageMode(event) === 'cumulative' &&
+      (recordValue(event.data.tokenUsage) || recordValue(event.data.usage))
+    ) {
+      this.sawTerminalUsage = true
+    }
+    yield* this.credit(receipt, event)
   }
 
-  *settleTurn(): Iterable<UsageEvent> {
+  *settleTurn(capacityRefused = false): Iterable<UsageEvent> {
+    if (this.finalized) return
+    this.finalized = true
     yield* this.credit(this.ledger.settleTurn(this.worker))
+    if (
+      this.subscription &&
+      this.args.profile.harness === 'codex' &&
+      !this.sawTerminalUsage &&
+      (!capacityRefused || this.madeProgress || this.subscriptionTurns.length > 0)
+    ) {
+      // Raw request receipts establish a floor. An unobserved tail must neither erase
+      // that floor nor charge the prefix a second time.
+      this.sawIncompleteTokenReceipt = true
+      this.tokens.tokensKnown = false
+      yield {
+        kind: 'tokens',
+        mode: 'cumulative',
+        ...this.executionTokens(this.tokens),
+        tokensKnown: false,
+      }
+      if (!this.subscriptionTurns.some((turn) => turn.tokens.tokensKnown === false))
+        yield this.creditSubscription({ input: 0, output: 0, tokensKnown: false })
+      return
+    }
+    if (
+      this.subscription &&
+      this.subscriptionTurns.length === 0 &&
+      (!capacityRefused || this.madeProgress)
+    ) {
+      yield this.creditSubscription(
+        {
+          ...this.tokens,
+          ...(this.sawCompleteTokenReceipt && !this.sawIncompleteTokenReceipt
+            ? {}
+            : { tokensKnown: false }),
+        },
+        this.ledger.settledUsage()?.reasoningTokens,
+      )
+    }
+  }
+
+  private creditSubscription(
+    tokens: Spend['tokens'],
+    reasoning?: number,
+    request = false,
+  ): UsageEvent {
+    const model =
+      this.servedModel ??
+      this.turnModel ??
+      concreteProfileModel(this.args.createProfile) ??
+      concreteProfileModel(this.args.profile)
+    if (!model) throw new Error('admitted subscription turn has no model')
+    const receipt = priceSubscriptionTurn(
+      model,
+      this.servedModel ? 'observed' : 'requested',
+      tokens,
+      reasoning,
+      request ? 'request' : 'unsegmented-turn',
+    )
+    recordSubscriptionUsage(`${this.args.executionId}:${this.subscriptionTurns.length}`, receipt)
+    this.subscriptionTurns.push(receipt)
+    return { kind: 'subscription-turn', receipt }
   }
 
   /** Unresolved work stays unknown. Do not add a quote to a bill that already arrived. */
@@ -90,7 +211,8 @@ export class ProviderUsageAccount {
         : { tokensKnown: false }),
       usd: this.usd,
       // Known only when a canonical receipt arrived and none was marked unknown.
-      usdKnown: this.sawCostReceipt && !this.sawUnknownCostReceipt,
+      usdKnown: this.subscription || (this.sawCostReceipt && !this.sawUnknownCostReceipt),
+      ...(this.subscriptionTurns.length ? { subscriptionTurns: [...this.subscriptionTurns] } : {}),
       // Only unverified amounts are estimates; a mixed run must retain its billed subtotal.
       ...(this.sawCostEstimate ? { usdEstimated: this.usdEstimated } : {}),
       ms: Date.now() - started,
@@ -182,6 +304,22 @@ export class ProviderUsageAccount {
         ...(receipt.tokensKnown === false ? { tokensKnown: false } : {}),
       }
     }
+    if (this.subscription) {
+      // The shared ledger has already removed replay and differenced terminal totals.
+      if (input > 0 || output > 0 || receipt.tokensKnown === false) {
+        yield this.creditSubscription(
+          {
+            input,
+            output,
+            ...promptCacheTokenClasses(input, receipt.promptCache),
+            ...(receipt.tokensKnown === false ? { tokensKnown: false } : {}),
+          },
+          receipt.reasoningTokens,
+          event?.type === 'raw' || event?.type === 'llm_call',
+        )
+      }
+      return
+    }
     const amount = receipt.costUsd
     if (amount !== undefined) {
       this.sawCostReceipt = true
@@ -212,6 +350,70 @@ export class ProviderUsageAccount {
       this.pendingUnpricedWork = true
     }
   }
+}
+
+/** Only a turn-wide receipt can close a Codex subscription prefix. The native CLI's
+ * turn.completed is an independent terminal source and may follow canonical request rows. */
+function codexSettlementEvent(event: SandboxEvent): SandboxEvent {
+  if (event.type === 'raw') {
+    try {
+      const native = decodeHarnessUsage(event, 'codex')
+      if (native)
+        return {
+          ...event,
+          type: 'result',
+          data: {
+            usageMode: 'cumulative',
+            tokenUsage: {
+              inputTokens: native.input,
+              outputTokens: native.output,
+              cacheReadInputTokens: native.cachedInput,
+              cacheCreationInputTokens: native.cacheWriteInput,
+              reasoningTokens: native.reasoningOutput,
+            },
+          },
+        }
+    } catch {
+      // The ledger records the existing decoder's error as an unknown receipt.
+    }
+    return event
+  }
+  if (event.type !== 'error' && !isSandboxTerminalEvent(event.type)) return event
+  const field = event.type === 'error' ? 'tokenUsage' : sandboxTerminalUsageField(event.type)
+  const usage =
+    recordValue(event.data[field]) ??
+    recordValue(event.data[field === 'usage' ? 'tokenUsage' : 'usage'])
+  // Cost, timing and final text alone say nothing about terminal usage. A bare
+  // error may be a capacity refusal before the first model request.
+  if (!usage) return { ...event, data: {} }
+  const fields = [
+    'inputTokens',
+    'outputTokens',
+    'cacheReadInputTokens',
+    'cacheCreationInputTokens',
+    'reasoningTokens',
+    'totalTokens',
+  ]
+  const invalid = fields.some(
+    (k) =>
+      usage[k] !== undefined &&
+      (typeof usage[k] !== 'number' || !Number.isSafeInteger(usage[k]) || Number(usage[k]) < 0),
+  )
+  const cache =
+    Number(usage.cacheReadInputTokens ?? 0) + Number(usage.cacheCreationInputTokens ?? 0)
+  if (
+    invalid ||
+    (typeof usage.inputTokens === 'number' && cache > usage.inputTokens) ||
+    (typeof usage.outputTokens === 'number' &&
+      Number(usage.reasoningTokens ?? 0) > usage.outputTokens) ||
+    (typeof usage.totalTokens === 'number' &&
+      typeof usage.inputTokens === 'number' &&
+      typeof usage.outputTokens === 'number' &&
+      usage.totalTokens !== usage.inputTokens + usage.outputTokens)
+  ) {
+    return { ...event, data: { tokensKnown: false } }
+  }
+  return event
 }
 
 function streamBroke(event: SandboxEvent): boolean {

@@ -311,6 +311,9 @@ importers:
       '@tangle-network/sandbox-ui':
         specifier: 7.0.9
         version: 7.0.9(@shikijs/themes@4.5.0)(@tangle-network/agent-interface@5.10.41)(@tangle-network/brand@1.31.4(react@19.3.1))(@tangle-network/ui@11.51.17(@shikijs/themes@4.5.0)(@tangle-network/brand@1.31.4(react@19.3.1))(@types/react@19.3.0)(nanostores@1.5.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(tailwindcss@4.3.3)
+      '@tangle-network/sdk-provider-codex':
+        specifier: 0.4.278
+        version: 0.4.278(supports-color@10.2.2)
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.6
@@ -2337,6 +2340,9 @@ packages:
   '@speed-highlight/core@1.2.17':
     resolution: {integrity: sha512-Z92FwKpCtfaW1V0jTU/fh3QzYEZN8wDwrzRIBoADCJfn4mJCNcJN/XegifX7BDrQ8/h9Xh/JnbyMchL0FqXrkg==}
 
+  '@tangle-network/agent-backend-types@1.3.16':
+    resolution: {integrity: sha512-1gUkQmgbL6ilGDs/XEuhos5tgplUCSVVi85JoSh+c1jzF/xH/5tauZ9q9wpxyiJtWUxJhT85+nKD79y23OsE9A==}
+
   '@tangle-network/agent-core@1.0.3':
     resolution: {integrity: sha512-XEYUcGi2XZTCBcVKb6OK8PFbtW2xcI/0VtvRPWQtuVuBZWTb5PeI4HQ+r+rZB9IBuJpFzfm9wWfWum3zjWbsyQ==}
     peerDependencies:
@@ -2365,6 +2371,11 @@ packages:
     peerDependencies:
       '@tangle-network/agent-eval': ^1.0.0 || ^2.0.0 || ^3.0.0
       '@tangle-network/agent-interface': ^5.2.0
+
+  '@tangle-network/agent-profile-materialize@1.1.344':
+    resolution: {integrity: sha512-1aRdLlt7TKkeGQACK1yL59ztT5MUaIwzCcKvrNsMBGsrfkNv3hUpA7MetuyguXnd1b5RG49aF8jMDZL2DVaQiQ==}
+    peerDependencies:
+      '@tangle-network/agent-interface': ^5.10.28
 
   '@tangle-network/agent-profile-materialize@1.1.64':
     resolution: {integrity: sha512-1oBdps3bh3yMWjYQoq6jWNJ7nLWnyWCv0wlWueX9tFtjBunkugwXzpyNm4IqiMiDoh1iqReeW/VDRls47PJZ8g==}
@@ -2398,6 +2409,9 @@ packages:
     peerDependenciesMeta:
       react:
         optional: true
+
+  '@tangle-network/cli-agent-registry@0.15.343':
+    resolution: {integrity: sha512-5/KkEJMcd71U44Po1qGwj36FVmrG6R0FOl9VDR9oKxw7fHEWAd4CmdkfzBvQzYICmE2nE4NQfruMKrFbenx8Nw==}
 
   '@tangle-network/cli-agent-registry@0.15.38':
     resolution: {integrity: sha512-zu1S14GNzuHckEu6mlmLn63WFBsNSxXIwhIUkxvBFzTg2ZFuWFhuCJHVVqgO1JI1gimGL8HmsYnWzEojYYtohg==}
@@ -2510,6 +2524,18 @@ packages:
         optional: true
       viem:
         optional: true
+
+  '@tangle-network/sdk-cli-runner@0.3.33':
+    resolution: {integrity: sha512-6ZnKPkfyEuE1mqfR9rhsFOlJRVFEvNUP+ZN8bqZy0ltU0gr+th3Ji8dhm8OGdNRpnq0QudRdJ/Gzfy3VtqWeLg==}
+
+  '@tangle-network/sdk-provider-cli-base@0.13.327':
+    resolution: {integrity: sha512-2seYVfg+QXY41Cwxri4mbp5k7yIxNB0sCoFOJtVbC68Hh1CRuXFLzy0bkkEU1SykJuuwj6Z1Q7FXSKZWV+JHsg==}
+
+  '@tangle-network/sdk-provider-codex@0.4.278':
+    resolution: {integrity: sha512-wkgA+rrXAhLY2VNqJ4NyuxC+X1ufQhLIV3xU5BkjvJIGyNy1jhdXH5xCeGPTS3X7RfiZ0c1P+h5MIXkRdkJRxQ==}
+
+  '@tangle-network/sdk-session-persistence@0.7.31':
+    resolution: {integrity: sha512-wgLJ9BZjk4z7l3IsV0Pl32W8WQpzqC2GPBZm1RSgocUP2KVyAqyZ6XaeOKOCRwY+3rL2grZiG9jiyRA0lZSs0g==}
 
   '@tangle-network/ui@11.51.17':
     resolution: {integrity: sha512-o4bG0wObfjfX9WFWR4g8lKU9ybaFPwpFEiPwO4/NyypOEwvwoZlBZX4oAAguNIHSj2Of1i8G5wBXYPjpKEWhiw==}
@@ -6503,6 +6529,8 @@ snapshots:
 
   '@speed-highlight/core@1.2.17': {}
 
+  '@tangle-network/agent-backend-types@1.3.16': {}
+
   '@tangle-network/agent-core@1.0.3(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))':
     dependencies:
       '@tangle-network/agent-interface': 5.10.41
@@ -6540,6 +6568,10 @@ snapshots:
       '@types/proper-lockfile': 4.1.4
       proper-lockfile: 4.1.2
       zod: 4.6.7
+
+  '@tangle-network/agent-profile-materialize@1.1.344(@tangle-network/agent-interface@5.10.41)':
+    dependencies:
+      '@tangle-network/agent-interface': 5.10.41
 
   '@tangle-network/agent-profile-materialize@1.1.64(@tangle-network/agent-interface@5.10.41)':
     dependencies:
@@ -6586,6 +6618,12 @@ snapshots:
   '@tangle-network/brand@1.31.4(react@19.3.1)':
     optionalDependencies:
       react: 19.3.1
+
+  '@tangle-network/cli-agent-registry@0.15.343':
+    dependencies:
+      '@tangle-network/agent-interface': 5.10.41
+      jose: 6.2.15
+      zod: 4.6.7
 
   '@tangle-network/cli-agent-registry@0.15.38':
     dependencies:
@@ -6661,6 +6699,40 @@ snapshots:
       - bare-abort-controller
       - bare-buffer
       - react-native-b4a
+
+  '@tangle-network/sdk-cli-runner@0.3.33': {}
+
+  '@tangle-network/sdk-provider-cli-base@0.13.327(supports-color@10.2.2)':
+    dependencies:
+      '@modelcontextprotocol/sdk': 1.32.2(supports-color@10.2.2)(zod@4.6.7)
+      '@tangle-network/agent-core': 1.0.3(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
+      '@tangle-network/agent-interface': 5.10.41
+      '@tangle-network/agent-profile-materialize': 1.1.344(@tangle-network/agent-interface@5.10.41)
+      '@tangle-network/agent-trace-contract': 2.2.2
+      '@tangle-network/cli-agent-registry': 0.15.343
+      '@tangle-network/sdk-cli-runner': 0.3.33
+      '@tangle-network/sdk-session-persistence': 0.7.31
+      zod: 4.6.7
+    transitivePeerDependencies:
+      - '@cfworker/json-schema'
+      - supports-color
+
+  '@tangle-network/sdk-provider-codex@0.4.278(supports-color@10.2.2)':
+    dependencies:
+      '@tangle-network/agent-backend-types': 1.3.16
+      '@tangle-network/agent-interface': 5.10.41
+      '@tangle-network/sdk-cli-runner': 0.3.33
+      '@tangle-network/sdk-provider-cli-base': 0.13.327(supports-color@10.2.2)
+      '@tangle-network/sdk-session-persistence': 0.7.31
+      smol-toml: 1.9.1
+      zod: 4.6.7
+    transitivePeerDependencies:
+      - '@cfworker/json-schema'
+      - supports-color
+
+  '@tangle-network/sdk-session-persistence@0.7.31':
+    dependencies:
+      '@tangle-network/agent-interface': 5.10.41
 
   '@tangle-network/ui@11.51.17(@shikijs/themes@4.5.0)(@tangle-network/brand@1.31.4(react@19.3.1))(@types/react@19.3.0)(nanostores@1.5.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)':
     dependencies:

@@ -28,6 +28,8 @@ import {
   extractLlmCallEvent,
   sumSandboxUsage,
 } from '../../src/runtime/sandbox-events'
+import { createBudgetPool } from '../../src/runtime/supervise/budget'
+import { priceSubscriptionTurn } from '../../src/runtime/supervise/cost-estimate'
 import { createInbox } from '../../src/runtime/supervise/inbox'
 import {
   createSteerableSandboxSession,
@@ -82,6 +84,30 @@ describe('the recorded codex session — every event survives the canonical pars
       costUsd: 0,
       usdKnown: false,
     })
+  })
+
+  it('debits the recorded subscription turn at catalog value with zero marginal charge', () => {
+    const model = 'gpt-5.6-sol'
+    const ledger = createSandboxUsageLedger('codex')
+    for (const event of codexSession) ledger.observe(event, model)
+    ledger.settleTurn(model)
+    const tokens = ledger.tokenUsage()
+    const receipt = priceSubscriptionTurn(model, 'requested', tokens)
+    const listUsd = receipt.usd
+    if (listUsd === undefined || listUsd <= 0) throw new Error('expected a priced native receipt')
+    expect(tokens).toMatchObject({ input: 15575, output: 5, cacheRead: 11008 })
+
+    const maxUsd = listUsd / 2
+    const pool = createBudgetPool({ maxUsd }, 0)
+    const hold = pool.reserve({ maxUsd })
+    if (!hold.ok) throw new Error(hold.reason)
+    const spent = { iterations: 1, tokens, usd: 0, ms: 0, subscriptionTurns: [receipt] }
+    expect(pool.reconcile(hold.ticket, spent)?.overspent).toContainEqual({
+      channel: 'usd',
+      reserved: maxUsd,
+      spent: listUsd,
+    })
+    expect(spent.usd).toBe(0)
   })
 })
 

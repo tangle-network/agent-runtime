@@ -7,11 +7,12 @@ import {
   createCodexRolloutStoreReader,
   harnessUsageIsEmpty,
 } from '../codex-rollout-store'
+import { createSandboxUsageLedger } from '../sandbox-events'
 import { addTokenUsage, promptCacheTokenClasses, zeroTokenUsage } from '../util'
 import type { BridgeHarnessStore } from './bridge-config'
 import type { BridgeObservation } from './bridge-executor'
 import type { BridgeInferenceUsage, BridgeStreamChunk } from './bridge-protocol'
-import { priceUnreceiptedWork } from './cost-estimate'
+import { priceSubscriptionTurn, priceUnreceiptedWork } from './cost-estimate'
 import { contentRef } from './executor-outcome'
 import type {
   ExecutorResult,
@@ -27,6 +28,7 @@ type TokensEvent = Extract<UsageEvent, { kind: 'tokens' }>
 interface BridgeTurnTally {
   text: string
   finalOutput?: { readonly value: unknown }
+  subscriptionStream: ReturnType<typeof createSandboxUsageLedger>
   sawTokenUsage: boolean
   tokensKnown: boolean
   sawCostStatus: boolean
@@ -36,13 +38,14 @@ interface BridgeTurnTally {
   // The producer's estimate for this turn; `undefined` when it sent none.
   estimatedCostSubtotal: number | undefined
   // This turn's own totals, so an unreceipted turn is priced on what IT presented.
-  inputTokens: number
-  outputTokens: number
+  tokens: ReturnType<typeof zeroTokenUsage>
+  servedModel?: string
 }
 
 function newTurnTally(): BridgeTurnTally {
   return {
     text: '',
+    subscriptionStream: createSandboxUsageLedger(),
     sawTokenUsage: false,
     tokensKnown: true,
     sawCostStatus: false,
@@ -50,8 +53,7 @@ function newTurnTally(): BridgeTurnTally {
     knownCostSubtotal: 0,
     costProvenance: undefined,
     estimatedCostSubtotal: undefined,
-    inputTokens: 0,
-    outputTokens: 0,
+    tokens: zeroTokenUsage(),
   }
 }
 
@@ -107,6 +109,19 @@ function readBridgeReceiptTokens(
     ].join(' and ')
     return { reason: `usage-unreadable: the turn receipt named no ${missing} total` }
   }
+  const counts = [
+    input,
+    output,
+    usage.freshInputTokens,
+    usage.cacheReadInputTokens,
+    usage.cacheWriteInputTokens,
+  ]
+  if (
+    counts.some((n) => n !== undefined && (!Number.isSafeInteger(n) || n < 0)) ||
+    (usage.cacheReadInputTokens ?? 0) + (usage.cacheWriteInputTokens ?? 0) > input
+  ) {
+    return { reason: 'usage-unreadable: invalid terminal bridge counters' }
+  }
   const fresh = usage.freshInputTokens
   const classes = promptCacheTokenClasses(input, {
     ...(usage.cacheReadInputTokens === undefined ? {} : { readTokens: usage.cacheReadInputTokens }),
@@ -138,6 +153,7 @@ function readBridgeReceiptTokens(
 /** One cli-bridge session: what each turn proved, what stayed unknown, and the settled artifact. */
 export class BridgeSessionLedger {
   readonly tokens = zeroTokenUsage()
+  readonly subscriptionTurns: ReturnType<typeof priceSubscriptionTurn>[] = []
   tokensKnown = true
   // Floor reason, under the key `sumSandboxUsage` reads.
   tokensUnknownReason: string | undefined
@@ -185,8 +201,7 @@ export class BridgeSessionLedger {
   private creditTurnTokens(event: TokensEvent, source: TokenUsageProvenance): void {
     this.turn.sawTokenUsage = true
     this.creditProvenance(source)
-    this.turn.inputTokens += event.input
-    this.turn.outputTokens += event.output
+    addTokenUsage(this.turn.tokens, event)
     addTokenUsage(this.tokens, event)
   }
 
@@ -210,6 +225,61 @@ export class BridgeSessionLedger {
     if (!usage.known) this.turn.tokensKnown = false
     yield usageEvent
     this.creditPromptCache(usageEvent)
+  }
+
+  *creditSubscriptionStream(
+    chunk: BridgeStreamChunk,
+    requestedModel: string,
+  ): Generator<UsageEvent> {
+    const usage = chunk.usage
+    if (!usage) return
+    const scope = chunk.costScope === 'total' ? 'cumulative' : 'delta'
+    const call = this.turn.subscriptionStream.observe(
+      {
+        type: 'usage',
+        data: {
+          usageMode: scope,
+          usage: {
+            inputTokens: usage.input,
+            outputTokens: usage.output,
+            ...(usage.known ? {} : { tokensKnown: false }),
+            cacheReadInputTokens: usage.promptCache?.readInput,
+            cacheCreationInputTokens: usage.promptCache?.writeInput,
+          },
+        },
+      },
+      requestedModel,
+    )
+    if (!call || (!call.tokensIn && !call.tokensOut && call.tokensKnown !== false)) return
+    const input = call.tokensIn ?? 0
+    const event: TokensEvent = {
+      kind: 'tokens',
+      input,
+      output: call.tokensOut ?? 0,
+      ...promptCacheTokenClasses(input, call.promptCache),
+      ...(call.tokensKnown === false ? { tokensKnown: false } : {}),
+    }
+    this.creditTurnTokens(event, 'stream-receipt')
+    if (event.tokensKnown === false) this.turn.tokensKnown = false
+    this.creditPromptCache(event)
+    const receipt = priceSubscriptionTurn(
+      this.turn.servedModel ?? requestedModel,
+      this.turn.servedModel ? 'observed' : 'requested',
+      event,
+      undefined,
+      usage.modelRequests === 1 ? 'request' : 'unsegmented-turn',
+    )
+    this.subscriptionTurns.push(receipt)
+    yield event
+    yield { kind: 'subscription-turn', receipt }
+  }
+
+  subscriptionLimitReached(maxUsd: number | undefined): boolean {
+    return (
+      maxUsd !== undefined &&
+      (this.subscriptionTurns.some((row) => row.usd === undefined) ||
+        this.subscriptionTurns.reduce((sum, row) => sum + (row.usd ?? 0), 0) >= maxUsd)
+    )
   }
 
   *creditStreamCost(chunk: BridgeStreamChunk): Generator<UsageEvent> {
@@ -258,10 +328,30 @@ export class BridgeSessionLedger {
     observation: BridgeObservation,
     providerModel: string,
     credentialSource?: unknown,
+    codexTerminalMatched?: boolean,
   ): AsyncGenerator<UsageEvent> {
     // No usage frame is not free. Read the receipt after the stream so both are charged once.
-    if (!this.turn.sawTokenUsage) {
-      const receipt = readBridgeReceiptTokens(receiptUsage)
+    const receipt = readBridgeReceiptTokens(receiptUsage)
+    const requiresTerminal =
+      credentialSource === 'subscription' && codexTerminalMatched !== undefined
+    const terminalKnown = codexTerminalMatched === true && 'event' in receipt
+    if (requiresTerminal && this.turn.sawTokenUsage && 'event' in receipt) {
+      // A terminal receipt can include work after the last streamed request. The
+      // same cumulative ledger credits only that difference and detects regression.
+      const { input, output, cacheRead, cacheWrite } = receipt.event
+      yield* this.creditSubscriptionStream(
+        {
+          costScope: 'total',
+          usage: {
+            input,
+            output,
+            known: terminalKnown,
+            promptCache: { readInput: cacheRead, writeInput: cacheWrite },
+          },
+        },
+        providerModel,
+      )
+    } else if (!this.turn.sawTokenUsage) {
       if ('event' in receipt) {
         this.creditTurnTokens(receipt.event, 'stream-receipt')
         yield receipt.event
@@ -271,10 +361,37 @@ export class BridgeSessionLedger {
         this.tokensUnknownReason ??= receipt.reason
       }
     }
+    const streamedSubscription = this.turn.subscriptionStream.tokenUsage()
+    const pricedStream = streamedSubscription.input > 0 || streamedSubscription.output > 0
     if (harnessStore) yield* this.creditHarnessStore(harnessStore, observation)
     const { turn } = this
+    if (requiresTerminal && !terminalKnown) {
+      turn.tokensKnown = false
+      this.tokensUnknownReason ??=
+        'reason' in receipt
+          ? receipt.reason
+          : 'usage-unreadable: incomplete terminal bridge accounting'
+      yield { kind: 'tokens', input: 0, output: 0, tokensKnown: false }
+    }
     if (!turn.sawTokenUsage || !turn.tokensKnown) this.tokensKnown = false
-    if (!turn.sawCostStatus || !turn.usdKnown) {
+    if (credentialSource === 'subscription') {
+      const tokens = { ...turn.tokens }
+      if (pricedStream) {
+        tokens.input -= streamedSubscription.input
+        tokens.output -= streamedSubscription.output
+        for (const key of ['freshInput', 'cacheRead', 'cacheWrite'] as const) {
+          if (tokens[key] !== undefined) tokens[key] -= streamedSubscription[key] ?? 0
+        }
+        if (!tokens.input && !tokens.output && turn.tokensKnown) return
+      }
+      const receipt = priceSubscriptionTurn(
+        turn.servedModel ?? providerModel,
+        turn.servedModel ? 'observed' : 'requested',
+        { ...tokens, ...(turn.tokensKnown && turn.sawTokenUsage ? {} : { tokensKnown: false }) },
+      )
+      this.subscriptionTurns.push(receipt)
+      yield { kind: 'subscription-turn', receipt }
+    } else if (!turn.sawCostStatus || !turn.usdKnown) {
       this.usdKnown = false
       yield this.priceUnreceiptedTurn(providerModel, credentialSource)
     }
@@ -330,8 +447,8 @@ export class BridgeSessionLedger {
           }
         : turn.knownCostSubtotal === 0
           ? priceUnreceiptedWork({
-              inputTokens: turn.inputTokens,
-              outputTokens: turn.outputTokens,
+              inputTokens: turn.tokens.input,
+              outputTokens: turn.tokens.output,
               model: this.observedModel ?? providerModel,
               ...(credentialSource === 'subscription' ? { credentialSource } : {}),
             })
@@ -349,6 +466,7 @@ export class BridgeSessionLedger {
       tokens: this.tokens,
       ...(this.tokensKnown ? {} : { tokensKnown: false }),
       usd: this.usd,
+      ...(this.subscriptionTurns.length ? { subscriptionTurns: [...this.subscriptionTurns] } : {}),
       ...(this.usdKnown ? {} : { usdKnown: false }),
       ...(this.estimatedUsdCharged > 0 ? { usdEstimated: this.estimatedUsdCharged } : {}),
       ms: Date.now() - startedAt,

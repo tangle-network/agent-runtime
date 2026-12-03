@@ -16,6 +16,13 @@ export interface RouterTokenPrice {
   readonly cachedInput: number | null
   readonly cacheWrite: number | null
   readonly output: number
+  readonly tiers?: readonly {
+    readonly inputTokensGreaterThan: number
+    readonly inputMultiplier?: number
+    readonly cachedInputMultiplier?: number
+    readonly cacheWriteInputMultiplier?: number
+    readonly outputMultiplier?: number
+  }[]
 }
 
 export { ROUTER_PRICE_SOURCE }
@@ -29,8 +36,19 @@ function routerTokenPrice(model: string): RouterTokenPrice | undefined {
   const bare = (model.split('@')[0] ?? model).trim()
   const last = bare.slice(bare.lastIndexOf('/') + 1)
   for (const id of [model, bare, bare.toLowerCase(), last, last.toLowerCase()]) {
-    const price = ROUTER_TOKEN_PRICES[id]
-    if (price !== undefined) return price
+    if (Object.hasOwn(ROUTER_TOKEN_PRICES, id)) return ROUTER_TOKEN_PRICES[id]
+  }
+  return undefined
+}
+
+/**
+ * A subscription turn needs a named catalog model before it takes a seat.
+ * The same catalog lookup prices its receipt after the turn.
+ */
+export function subscriptionPricingRefusal(model: string | undefined): string | undefined {
+  if (model === undefined || !model.trim()) return 'subscription turn has no model to price'
+  if (routerTokenPrice(model) === undefined) {
+    return `subscription model ${JSON.stringify(model)} has no Router catalog price`
   }
   return undefined
 }
@@ -52,20 +70,36 @@ const count = (value: number | undefined): value is number =>
 /**
  * What the Router would charge for this work at the model's base rates, or undefined when it
  * prices no such model or a count is not a non-negative number. Cache reads and writes bill at
- * their own rates when the Router lists them. A per-request tier (some models charge more past a
- * prompt size) is not applied: a run total does not keep each request's prompt size.
+ * their own rates when the Router lists them. A request uses its prompt-size tier. Historical
+ * run totals use base rates. A turn with unknown request boundaries cannot establish a tier.
  */
-export function priceTokens(work: TokenWork): number | undefined {
+export function priceTokens(
+  work: TokenWork,
+  scope: 'aggregate' | 'request' | 'unsegmented-turn' = 'aggregate',
+): number | undefined {
   const price = routerTokenPrice(work.model)
   if (price === undefined) return undefined
   const cacheRead = work.cacheReadTokens ?? 0
   const cacheWrite = work.cacheWriteTokens ?? 0
   if (![work.inputTokens, work.outputTokens, cacheRead, cacheWrite].every(count)) return undefined
-  const fresh = Math.max(0, work.inputTokens - cacheRead - cacheWrite)
+  if (cacheRead + cacheWrite > work.inputTokens) return undefined
+  const tier =
+    scope === 'aggregate'
+      ? undefined
+      : price.tiers?.reduce<NonNullable<RouterTokenPrice['tiers']>[number] | undefined>(
+          (applied, candidate) =>
+            work.inputTokens > candidate.inputTokensGreaterThan &&
+            (!applied || candidate.inputTokensGreaterThan > applied.inputTokensGreaterThan)
+              ? candidate
+              : applied,
+          undefined,
+        )
+  if (scope === 'unsegmented-turn' && tier) return undefined
+  const fresh = work.inputTokens - cacheRead - cacheWrite
   return (
-    fresh * price.input +
-    cacheRead * (price.cachedInput ?? price.input) +
-    cacheWrite * (price.cacheWrite ?? price.input) +
-    work.outputTokens * price.output
+    fresh * price.input * (tier?.inputMultiplier ?? 1) +
+    cacheRead * (price.cachedInput ?? price.input) * (tier?.cachedInputMultiplier ?? 1) +
+    cacheWrite * (price.cacheWrite ?? price.input) * (tier?.cacheWriteInputMultiplier ?? 1) +
+    work.outputTokens * price.output * (tier?.outputMultiplier ?? 1)
   )
 }

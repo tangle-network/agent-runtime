@@ -13,7 +13,7 @@ import {
   unavailablePauseMs,
   unavailableResumeAt,
 } from '../supervise/upstream-unavailable'
-import { errorMessage, sleep } from '../util'
+import { budgetUsd, budgetUsdKnown, errorMessage, sleep } from '../util'
 import type { ProviderExecutorScope } from './provider-executor-state'
 import {
   type ProviderInvocationEnd,
@@ -221,6 +221,13 @@ export async function* runProviderExecution(
       const ended = yield* streamProviderExecutor(
         invocationArgs(scope, invocation, linked.signal, carried, executionStartedAt, continued),
       )
+      const maxUsd = scope.node?.maxUsd
+      if (
+        maxUsd !== undefined &&
+        ended.spent?.subscriptionTurns &&
+        (!budgetUsdKnown(ended.spent) || budgetUsd(ended.spent) >= maxUsd)
+      )
+        return
       const next = await pauseForContinuation(
         scope,
         invocation,
