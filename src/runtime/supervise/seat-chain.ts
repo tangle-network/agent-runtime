@@ -148,7 +148,8 @@ export class SeatChain {
     ) => Promise<void>,
     private readonly beforeStart?: (
       selection: ActiveSeat,
-      previous?: Pick<SeatSegment, 'seat' | 'harness' | 'provider' | 'model'>,
+      previous: Pick<SeatSegment, 'seat' | 'harness' | 'provider' | 'model'> | undefined,
+      resumedFromQuota: boolean,
     ) => Promise<void>,
   ) {}
 
@@ -290,7 +291,7 @@ export class SeatChain {
             }),
       }
       if (!resume) {
-        await this.beforeStart?.(active, prior)
+        await this.beforeStart?.(active, prior, afterRecheck && closed?.reason === 'usage-limit')
         const at = new Date(this.now()).toISOString()
         await this.journal.appendEvent(this.rootId, {
           kind: 'seat-segment',

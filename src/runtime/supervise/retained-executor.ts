@@ -122,6 +122,8 @@ export function executorEvidenceWriter(args: {
 
 /** A checkpoint to create the next environment from, with the marker it must hold. */
 export interface RetainedWorkspaceRestore {
+  /** A parked account may resume work only after its replacement proves the source marker. */
+  readonly requireVerified?: true
   readonly checkpoint: WorkspaceCheckpointRef
   readonly marker?: WorkspaceCheckpointMarker
 }

@@ -14,7 +14,7 @@ import {
 import { byTakenAt, deleteSentCheckpointIds } from './retained-owner-checkpoint-capture'
 import type { CheckpointEvent } from './retained-owner-checkpoint-requests'
 import { unusableEnvironmentIds } from './retained-owner-evidence'
-import { owners } from './retained-owner-state'
+import { owners, scopeOwnerLiabilities } from './retained-owner-state'
 import type { Scope, SpawnEvent } from './types'
 
 export function restoreBefore(
@@ -138,7 +138,7 @@ type RetainedOwnerEnvironmentState =
  */
 export async function reconcileScopeRetainedOwnerEnvironment(
   scope: Scope<unknown>,
-  need: 'continue' | 'running' | 'released' = 'continue',
+  need: 'continue' | 'running' | 'released' | 'seat-reset' = 'continue',
 ): Promise<RetainedOwnerEnvironmentState> {
   const state = owners.get(scope)
   if (!state?.provider) return { state: 'none' }
@@ -149,15 +149,46 @@ export async function reconcileScopeRetainedOwnerEnvironment(
   const continued = continuedEnvironment(owned)
   if (continued === undefined) return { state: 'none' }
   const environmentId = continued.admission.environmentId
-  if (unusableEnvironmentIds(owned).has(environmentId)) return { state: 'lost', environmentId }
+  const seatReset = need === 'seat-reset'
+  const refuse = (detail: string): never => {
+    throw Object.assign(new Error(`Cannot resume the quota-paused seat on ${environmentId}: ${detail}`), {
+      failure: { kind: 'caller', code: 'retained_allocation_unconfirmed' },
+    })
+  }
+  const lost = async (): Promise<RetainedOwnerEnvironmentState> => {
+    if (seatReset) {
+      const entries = ((await args.journal.loadTree(args.rootId)) ?? []).filter(
+        (event) => event.id === args.nodeId,
+      )
+      const point = restoreBefore(entries, -1)
+      if (!point || point.environmentId !== environmentId || !point.marker || !(await restoreCapable(provider)))
+        refuse('a restorable checkpoint with a verification marker from the exact source is required')
+      if (point && entries.slice(entries.indexOf(point) + 1).some((event) =>
+        event.kind === 'execution-result' ||
+        (event.kind === 'execution-admitted' && event.admission.phase === 'dispatched'),
+      )) refuse('the source checkpoint predates later execution; reconcile its effects before replacement')
+    }
+    return { state: 'lost', environmentId }
+  }
+  if (seatReset && scopeOwnerLiabilities(scope, owned).invocationUnsettled)
+    refuse('reconcile the exact admitted execution before replacing or reusing its allocation')
+  const unusable = unusableEnvironmentIds(owned).has(environmentId)
+  if (unusable && (!seatReset || owned.some((event) =>
+    (event.kind === 'environment-terminal' || (event.kind === 'environment-teardown' && event.destroyed))
+    && event.environmentId === environmentId,
+  ))) return lost()
+  const unknown = (): RetainedOwnerEnvironmentState => {
+    if (seatReset)
+      refuse('the provider must confirm the exact allocation and its status before dispatch')
+    return { state: 'unknown', environmentId }
+  }
   const released = owned.some(
     (event) =>
       event.kind === 'environment-teardown' &&
       event.environmentId === environmentId &&
       !event.destroyed,
   )
-  if (!provider.get || (need === 'released' && !released))
-    return { state: 'unknown', environmentId }
+  if (!provider.get || (need === 'released' && !released)) return unknown()
   let environment: Awaited<ReturnType<NonNullable<AgentEnvironmentProvider['get']>>>
   let terminalStatus: 'failed' | 'expired' | undefined
   let status: string | undefined
@@ -176,7 +207,7 @@ export async function reconcileScopeRetainedOwnerEnvironment(
       if (environment !== null) {
         const found = environment
         if (found.id !== environmentId || found.provider !== provider.name)
-          return { state: 'unknown', environmentId }
+          return unknown()
         status = await runAbortable(
           () => found.status(),
           AbortSignal.any([scope.signal, environmentLookupDeadline()]),
@@ -188,7 +219,7 @@ export async function reconcileScopeRetainedOwnerEnvironment(
     } catch (error) {
       scope.signal.throwIfAborted()
       // A provider that cannot answer for a box whose release began has not confirmed it running.
-      if (!released) return { state: 'unknown', environmentId }
+      if (!released || seatReset) return unknown()
       const answered = boundaryAttempt(attempt, 'refused', Date.now() - startedAt, error)
       attempts.push(answered)
       const waitMs = resumeRetryWaitMs(answered, Date.now() - firstAt, args.retainedResume)
@@ -205,6 +236,14 @@ export async function reconcileScopeRetainedOwnerEnvironment(
     }
   }
   if (environment !== null && terminalStatus === undefined) {
+    if (seatReset) {
+      if (status === 'running' && !unusable)
+        return { state: 'live', environmentId, inFlight: continued.inFlight }
+      if (status !== 'stopped') return unknown()
+      if (!unusable)
+        await retireOwnerEnvironment(scope, environmentId, 'the provider reports it stopped')
+      return lost()
+    }
     if (status !== 'running' && (released || need === 'running'))
       return retireOwnerEnvironment(scope, environmentId, `the provider reports it ${status}`)
     return { state: 'live', environmentId, inFlight: continued.inFlight }
@@ -234,7 +273,7 @@ export async function reconcileScopeRetainedOwnerEnvironment(
           at: new Date(args.now()).toISOString(),
         },
   )
-  return { state: 'lost', environmentId }
+  return lost()
 }
 
 /** Journal that Runtime will not continue in `environmentId`; its destroy is still owed. */

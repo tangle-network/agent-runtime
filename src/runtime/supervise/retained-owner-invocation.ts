@@ -489,6 +489,9 @@ export async function prepareScopeRetainedOwnerTask(
       ? undefined
       : {
           checkpoint: point.checkpoint,
+          ...(latestSeat && previousSeat && previousSeat.seat === latestSeat.seat &&
+            owned.slice(owned.indexOf(previousSeat), owned.indexOf(latestSeat)).some((event) => event.kind === 'seat-paused')
+            ? { requireVerified: true as const } : {}),
           ...(point.marker === undefined ? {} : { marker: point.marker }),
         }
   }

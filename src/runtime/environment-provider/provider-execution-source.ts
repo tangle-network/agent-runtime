@@ -197,6 +197,21 @@ async function retainedExecution(
     admissions.push(admission)
     proof.admitted = true
     args.scope.state.pending = true
+    if (restore?.requireVerified && admission.phase === 'environment') {
+      // Every fresh or replayed dispatch awaits its environment admission. Refuse here while
+      // the old checkpoint is still the only authority to run the task on a new allocation.
+      const env = await args.provider.get?.(admission.environmentId, { signal })
+      if (!env || env.id !== admission.environmentId || env.provider !== admission.provider)
+        throw new Error('Cannot verify the checkpoint on the exact replacement allocation')
+      const evidence = await verifyWorkspaceMarker(env, restore.marker, signal)
+      await retention.onWorkspaceRestored?.({
+        environmentId: env.id, checkpoint: restore.checkpoint, ...evidence,
+      })
+      if (!evidence.verified)
+        throw Object.assign(new Error(`Cannot resume the quota-paused seat: ${evidence.detail}`), {
+          failure: { kind: 'caller', code: 'retained_checkpoint_unverified' },
+        })
+    }
   }
   const { material, restore, turnId } = retainedDispatchMaterial(
     args,
@@ -225,7 +240,7 @@ async function retainedExecution(
         async () => args.provider.get?.(handle.controlRef.environmentId),
       )
       if (!environment) throw new Error('retained provider environment is unavailable')
-      if (restore !== undefined && !args.recovering) {
+      if (restore !== undefined && !restore.requireVerified && !args.recovering) {
         // The provider restores a checkpoint or fails the create; the marker Runtime wrote before
         // the checkpoint is the evidence it did, journaled before the turn's result is judged.
         const found = await verifyWorkspaceMarker(environment, restore.marker, signal)
