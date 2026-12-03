@@ -225,7 +225,10 @@ it('a refused seat switch after a usage limit waits for the declared reset inste
   })
   // The capability refusal is recorded as thrown, and the hold it took is the declared reset.
   expect(failed[1]).toMatchObject({ seatSwitch: 'refused', resumeAt: resetAt })
-  expect(failed[1]?.classification).not.toBe('unavailable')
+  expect(failed[1]).toMatchObject({
+    classification: 'terminal',
+    failure: { kind: 'caller', code: 'NATIVE_SEAT_GRANT_UNAVAILABLE' },
+  })
   expect(asked).toEqual({ boxReads: 1, grants: 1 })
   // The refused turn and the one after the reset ran; no turn was spent before the reset.
   expect(await receiptsIn(directory)).toHaveLength(2)
@@ -236,8 +239,52 @@ it('a refused seat switch after a usage limit waits for the declared reset inste
   expect(Date.parse(resumed!.at) - resumed!.record.durationMs).toBeGreaterThanOrEqual(resetAtMs)
 }, 120_000)
 
+/** Row 133 in elliptic-grh-open-20261126a came from a selector which returned no code. */
+it.each([
+  { label: 'recorded 501', status: 501, message: SWITCH_REFUSAL, code: undefined, expected: 'NATIVE_SEAT_GRANT_UNAVAILABLE' },
+  { label: 'stable 501', status: 501, message: 'Continuation refused', code: 'NATIVE_SEAT_GRANT_UNAVAILABLE', expected: 'NATIVE_SEAT_GRANT_UNAVAILABLE' },
+  { label: 'missing environment', status: 409, message: 'No environment', code: 'NATIVE_SEAT_RETAINED_ENVIRONMENT_REQUIRED', expected: 'NATIVE_SEAT_RETAINED_ENVIRONMENT_REQUIRED' },
+  { label: 'ended environment', status: 409, message: 'Environment ended', code: 'NATIVE_SEAT_RETAINED_ENVIRONMENT_ENDED', expected: 'NATIVE_SEAT_RETAINED_ENVIRONMENT_ENDED' },
+])('a $label selector refusal stops before dispatch and journals its repair', async ({ status, message, code, expected }) => {
+  const directory = await mkdtemp(join(tmpdir(), 'refused-seat-admission-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const runId = 'refused-seat-admission'
+  const runDir = join(directory, 'run')
+  const provider = nativeSeatProvider(directory, { recordOutput: true })
+  const backend = { backend: 'provider' as const, provider }
+  let selections = 0
+  await supervisePursuit(seatProfile, 'Produce one checked native result.', {
+    pursuitId: runId,
+    runId,
+    runDir,
+    backend,
+    driverBackend: backend,
+    budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 10_000 },
+    driverRetry: { initialBackoffMs: 10, maxBackoffMs: 20 },
+    continuation: testContinuation(),
+    maxDepth: 0,
+    coordination,
+    finalizer: () => 'done',
+    deliverable: { check: async () => false },
+    selectSeat: async () => {
+      selections += 1
+      throw parseErrorResponse(status, JSON.stringify({ status: 'error', message, code }), {
+        method: 'POST', path: '/seat-selection',
+      })
+    },
+  })
+  const events = (await createFileRunContext(runDir).journal.loadTree(runId)) ?? []
+  const failures = ofKind(events, 'driver-attempt').filter((event) => event.record.error)
+  expect(selections).toBe(1)
+  expect(failures).toHaveLength(1)
+  expect(failures[0]?.record).toMatchObject({
+    classification: 'terminal', stop: 'terminal-error', failure: { kind: 'caller', code: expected },
+  })
+  expect(await receiptsIn(directory)).toHaveLength(0)
+}, 30_000)
+
 /**
- * The same alternation when the quota refusal declares no reset: nothing says when the seat can
+ * A transient selector transport failure alternating with a quota refusal that declares no reset: nothing says when the seat can
  * serve. Under an authored `maxCauseFailures: 3`, the node stops on the third refusal of that
  * cause, with the other cause between them, and its record names the cause and how often it failed.
  */
@@ -248,7 +295,11 @@ it('alternating refusals stop on the third failure of one cause under maxCauseFa
   const runDir = join(directory, 'run')
   const provider = refusingProvider(directory, () => true, quotaRefusal(undefined))
   const backend = { backend: 'provider' as const, provider }
-  const { selectSeat } = refusingSelector(runId, backend)
+  const selector = refusingSelector(runId, backend)
+  const selectSeat: typeof selector.selectSeat = async (input) => {
+    if (input.excludedSeatIds.length) throw new Error('Temporary seat selector transport failure')
+    return selector.selectSeat(input)
+  }
   const attempts: DriverAttemptRecord[] = []
   const { result } = await supervisePursuit(seatProfile, 'Produce one checked native result.', {
     pursuitId: runId,
@@ -271,7 +322,7 @@ it('alternating refusals stop on the third failure of one cause under maxCauseFa
   expect(result.kind, JSON.stringify(result)).toBe('no-winner')
   const failed = attempts.filter((record) => record.error !== undefined)
   const quota = failed.filter((record) => record.error?.includes(QUOTA_MARK))
-  const switches = failed.filter((record) => record.error?.includes(SWITCH_REFUSAL))
+  const switches = failed.filter((record) => record.error?.includes('Temporary seat selector transport failure'))
   expect(quota).toHaveLength(3)
   expect(switches).toHaveLength(2)
   expect(failed).toHaveLength(5)
