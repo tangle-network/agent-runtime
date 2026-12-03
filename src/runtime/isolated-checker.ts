@@ -49,6 +49,7 @@ import {
   stopCheckProcess,
 } from './isolated-checker-outputs'
 import { executeIsolatedCheckProcess } from './isolated-checker-process'
+import { uploadIsolatedCheckTree } from './isolated-checker-transfer'
 import { runAbortable } from './supervise/abortable'
 import { armDeadlineTimer } from './supervise/deadline'
 
@@ -594,8 +595,6 @@ async function runInBox(
       throw new Error(
         `Check box egress is ${egress.mode} ${JSON.stringify(egress.allowDomains ?? [])}, not ${wanted.mode} ${JSON.stringify(wanted.allowDomains ?? [])}`,
       )
-    // One archive, not a request per file: a box's sidecar admits a few hundred file requests a
-    // minute. It is staged from the captured bytes, so the box receives what the manifest names.
     const staging = await mkdtemp(join(tmpdir(), 'runtime-check-box-'))
     try {
       for (const file of captured.files) {
@@ -604,7 +603,7 @@ async function runInBox(
         await writeFile(path, file.bytes, { mode: file.mode })
       }
       options.signal?.throwIfAborted()
-      await box.fs.uploadDir(staging, BOX_TREE)
+      await uploadIsolatedCheckTree(box.fs, staging, BOX_TREE)
     } finally {
       await rm(staging, { recursive: true, force: true })
     }
