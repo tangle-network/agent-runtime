@@ -817,7 +817,7 @@ describe('retained provider observation', () => {
     expect(executor.resultArtifact().spent.tokens).toMatchObject({ input: 3, output: 4 })
   })
 
-  it('leaves a subscription seat unpriced instead of catalog-pricing its tokens', async () => {
+  it('separates subscription usage from billed dollars on a retained execution', async () => {
     const priced = priceTokens({ model: 'glm-5.2', inputTokens: 1000, outputTokens: 100 })
     expect(priced).toBeGreaterThan(0)
     const run = async (subscription: boolean) => {
@@ -834,7 +834,7 @@ describe('retained provider observation', () => {
         result: async () => ({ text: 'finished', success: true }),
       })
       const retention: RetainedExecutorContext = {
-        executionId: subscription ? 'subscription-unpriced' : 'catalog-priced',
+        executionId: subscription ? 'subscription-seat' : 'catalog-priced',
         admissions: [],
         onAdmission: async () => {},
         onResult: async () => {},
@@ -861,9 +861,13 @@ describe('retained provider observation', () => {
     }
     const seat = await run(true)
     expect(seat.usd).toBe(0)
-    expect(seat.usdKnown).toBe(false)
+    expect(seat.usdKnown).toBe(true)
     expect(seat.usdEstimated).toBeUndefined()
+    expect(seat.subscriptionTurns).toMatchObject([
+      { model: 'glm-5.2', tokens: { input: 1000, output: 100 } },
+    ])
     const billed = await run(false)
+    expect(billed.subscriptionTurns).toBeUndefined()
     expect(billed.usdKnown).toBe(false)
     expect(billed.usdEstimated).toBe(priced)
     expect(billed.usd).toBe(priced)
