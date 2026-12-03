@@ -1,17 +1,14 @@
 import { posix } from 'node:path'
 import {
-  loadGraphFile,
   type LoadedGraphFile,
   type LoadGraphFileOptions,
+  loadGraphFile,
 } from '../runtime/supervise/graph-file'
 import { graphDigest } from '../runtime/supervise/graph-registry'
 import { validateStoredGraph } from '../runtime/supervise/stored-graph-validation'
 import { assertPreparedCandidateIntegrity } from './prepared-state'
 import { agentCandidateProfileAsAgentProfile } from './profile'
-import type {
-  PreparedAgentCandidateExecution,
-  PreparedAgentCandidateKnowledge,
-} from './types'
+import type { PreparedAgentCandidateExecution, PreparedAgentCandidateKnowledge } from './types'
 
 export interface LoadPreparedAgentCandidateGraphOptions
   extends Omit<LoadGraphFileOptions, 'cwd' | 'source'> {
@@ -28,7 +25,9 @@ export interface LoadPreparedAgentCandidateGraphOptions
 /** Load the exact graph and apply its prepared candidate profile without changing its checks.
  * The evaluator retains ownership of the execution, model access and independent grader. */
 export async function loadPreparedAgentCandidateGraph(
-  prepared: PreparedAgentCandidateExecution<'experiment'> | PreparedAgentCandidateExecution<'search'>,
+  prepared:
+    | PreparedAgentCandidateExecution<'experiment'>
+    | PreparedAgentCandidateExecution<'search'>,
   options: LoadPreparedAgentCandidateGraphOptions,
 ): Promise<LoadedGraphFile> {
   const { path, node, params: input, trigger = {}, bindKnowledge, ...host } = options
