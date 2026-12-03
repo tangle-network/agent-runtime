@@ -233,6 +233,22 @@ function recordedCause(record: DriverAttemptRecord): string | undefined {
   return record.failure?.code ?? record.error
 }
 
+/** The provider's permission to retry, as recorded when this node last waited. */
+function journaledProviderReset(record: DriverAttemptRecord | undefined): number | undefined {
+  if (!record?.resumeAt || record.retryInMs === undefined) return undefined
+  const wakeAt = Date.parse(record.resumeAt)
+  if (record.seatSwitch === 'refused') return wakeAt
+  if (record.classification !== 'unavailable') return undefined
+  if (record.failure?.resetAt !== undefined) return Date.parse(record.failure.resetAt)
+  if (record.failure?.retryAfterMs !== undefined) {
+    // Older journals sometimes scheduled an hourly probe. Recover the original relative hold.
+    return wakeAt - record.retryInMs + record.failure.retryAfterMs
+  }
+  // A legacy provider reset also produced a wake time. Budget and credential backoffs have one
+  // of their own, and do not establish a provider reset.
+  return record.replacesStop === undefined && record.exitCode === undefined ? wakeAt : undefined
+}
+
 /** The wait for a declared reset: until it, never past a set deadline, and at least one second. */
 function declaredResetWaitMs(resetAt: number, deadlineMs: number, now: number): number {
   return Math.max(1_000, Math.min(resetAt, deadlineMs > 0 ? deadlineMs : resetAt) - now)
@@ -277,9 +293,8 @@ export class DriverRetryLoop {
   // above never bound two alternating causes (elliptic-grh-open-20261126a's root alternated a 429
   // and a 501 for attempts 1-26 with no progress, spawn journal rows 130-300).
   private readonly runCauseFailures = new Map<string, number>()
-  // The declared reset of the usage limit the last attempt asked the seat chain to rotate off:
-  // `reportedAt` as the refusal named it, `holdUntil` as far as one wait may hold.
-  private rotatedFrom: { readonly reportedAt: number; readonly holdUntil: number } | undefined
+  // The declared reset of the usage limit the previous attempt asked the seat chain to rotate off.
+  private rotatedFrom: number | undefined
   private abandonments = 0
   // Stop-pauses in a row since the last attempt that made progress, for the stop-pause ladder.
   private stopPauses = 0
@@ -307,6 +322,25 @@ export class DriverRetryLoop {
           this.runCauseFailures.set(cause, (this.runCauseFailures.get(cause) ?? 0) + 1)
       }
     }
+  }
+
+  /** Resume the last provider hold before sending the first turn from a reopened coordinator. */
+  async waitForPriorProviderReset(): Promise<void> {
+    const { run, limits } = this
+    if (run.signal.aborted) return
+    const prior = run.priorAttempts?.findLast(
+      (record) =>
+        record.error !== undefined || (record.stop !== 'aborted' && record.stop !== 'deadline'),
+    )
+    const now = limits.now()
+    const reset = unavailableResumeAt(journaledProviderReset(prior), now)
+    if (reset === undefined) return
+    const stop = budgetStop(run.budget(), now)
+    if (stop !== undefined && !this.pausesStop(stop)) return
+    if (reset >= this.deadlineAt()) {
+      throw new DriverAttemptsExhaustedError(admissionError('deadline'), this.attempts, 'deadline')
+    }
+    await limits.sleep(reset - now, run.signal)
   }
 
   private async emit(record: DriverAttemptRecord): Promise<void> {
@@ -597,10 +631,7 @@ export class DriverRetryLoop {
    * past the run's deadline) and re-enters on the same seat; a reset at or after the deadline is a
    * `deadline` stop now. The refusal itself is recorded as it was thrown, with `seatSwitch`.
    */
-  private async holdRefusedSwitch(
-    failure: DriverFailure,
-    reset: { readonly reportedAt: number; readonly holdUntil: number },
-  ): Promise<void> {
+  private async holdRefusedSwitch(failure: DriverFailure, resetAt: number): Promise<void> {
     const { run, limits } = this
     const { error } = failure
     this.consecutivePauses = 0
@@ -609,13 +640,13 @@ export class DriverRetryLoop {
     const deadline = run.budget().deadlineMs
     const stop =
       budgetStop(run.budget(), limits.now()) ??
-      (deadline > 0 && reset.reportedAt >= deadline ? 'deadline' : undefined)
+      (deadline > 0 && resetAt >= deadline ? 'deadline' : undefined)
     if (stop !== undefined) {
-      await this.stopOrPause(error, stop, record, reset.reportedAt)
+      await this.stopOrPause(error, stop, record, resetAt)
       return
     }
     const heldAt = limits.now()
-    const hold = declaredResetWaitMs(reset.holdUntil, deadline, heldAt)
+    const hold = declaredResetWaitMs(resetAt, deadline, heldAt)
     await this.emit({
       ...record,
       retryInMs: hold,
@@ -686,10 +717,7 @@ export class DriverRetryLoop {
     this.reentry = { reason: 'upstream-unavailable', signal: unavailableSignal, pause: this.pauses }
     // A rotation keeps the reset it skipped, for the next attempt in case the switch is refused.
     if (rotatingSeat) {
-      const reportedAt = reportedResetAt(error, pausedAt)
-      const holdUntil = unavailableResumeAt(reportedAt, pausedAt)
-      if (reportedAt !== undefined && holdUntil !== undefined)
-        this.rotatedFrom = { reportedAt, holdUntil }
+      this.rotatedFrom = unavailableResumeAt(reportedResetAt(error, pausedAt), pausedAt)
     }
     await limits.sleep(pause, run.signal)
     // Waiting for capacity is not transient outage time: a streak begun before it keeps its age

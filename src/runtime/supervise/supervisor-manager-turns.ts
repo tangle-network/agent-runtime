@@ -160,9 +160,9 @@ export async function driveManagerTurns(inputs: ManagerTurnInputs): Promise<unkn
           first: { reason: 'run-reentered' as const, ...reenteredWorkers },
           modelEvents: () => loop.modelEvents,
         }
-  // `maxCauseFailures` spans the run: a restarted process counts from the attempts journaled.
+  // The cumulative failure count and a provider hold both survive a coordinator restart.
   const priorAttempts =
-    deps.driverRetry?.maxCauseFailures === undefined
+    deps.driverRetry?.maxCauseFailures === undefined && reentered === undefined
       ? undefined
       : await readScopeOwnerDriverAttempts(scope)
   let driverFailed = true

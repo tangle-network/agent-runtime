@@ -196,8 +196,7 @@ export interface DriverRetryRun {
     /** Model events the root's harness streamed in this process. */
     readonly modelEvents: () => number
   }
-  /** This node's attempts that earlier processes journaled for the run, which
-   *  `policy.maxCauseFailures` counts from: the bound spans the whole run, not one process. */
+  /** This node's earlier attempts seed its per-cause bound and restore a provider hold on reopen. */
   readonly priorAttempts?: readonly DriverAttemptRecord[]
   /** Read the current progress mark. Called before and after every attempt. */
   readonly progress: () => DriverProgressMark
@@ -269,6 +268,7 @@ export async function runDriverWithRetry(run: DriverRetryRun): Promise<void> {
   const limits = driverRetryLimits(run)
   assertContinuationPolicy(run.continuation)
   const loop = new DriverRetryLoop(run, limits)
+  if (run.reentered !== undefined) await loop.waitForPriorProviderReset()
   for (let attempt = 1; ; attempt += 1) {
     const before = run.progress()
     const startedAt = limits.now()

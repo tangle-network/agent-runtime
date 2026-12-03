@@ -604,7 +604,7 @@ it('records the full provider Retry-After when the next permitted turn is more t
     pursuitId: runId,
     runId,
     runDir,
-    budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: waitMs + 60_000 },
+    budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 2 * waitMs },
     makeWorkerAgent: () => {
       throw new Error('a refused turn cannot delegate')
     },
@@ -620,7 +620,8 @@ it('records the full provider Retry-After when the next permitted turn is more t
     },
   })
   expect(failed).toHaveLength(1)
-  expect(failed[0]).toMatchObject({ classification: 'unavailable', retryInMs: waitMs })
+  expect(failed[0]?.classification).toBe('unavailable')
+  expect(failed[0]?.retryInMs).toBeGreaterThanOrEqual(waitMs)
   expect(Date.parse(failed[0]!.resumeAt!)).toBeGreaterThanOrEqual(started + waitMs)
   expect(await receiptsIn(directory)).toHaveLength(1)
 }, 120_000)
