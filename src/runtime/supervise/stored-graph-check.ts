@@ -87,6 +87,15 @@ export interface GraphCheckPlacement
       }) => Promise<Readonly<Record<string, string | undefined>>>)
 }
 
+/** Evaluator-owned command process in an already isolated workspace.
+ * The runner owns process death, egress, and the workspace mapping for evidence paths. */
+export interface GraphCheckProcess {
+  readonly cwd: string
+  /** Exact environment values available to named check bindings. */
+  readonly env?: Readonly<Record<string, string | undefined>>
+  readonly run: typeof runSettledCommand
+}
+
 /** A check node's settled output. `json` is the last stdout line when it parses as an object. */
 export interface GraphCheckOutput {
   readonly pass: boolean
@@ -201,7 +210,9 @@ function within(directory: string, path: string): boolean {
 /** The run's working directory (a loopback Bridge cwd or local CLI workspace) and its driver-owned
  *  run directory, which must lie outside it. */
 function localCheckDirectories(options: RunGraphOptions): { cwd: string; runDir: string } {
-  const cwd = backendWorkspace(options)
+  const cwd = options.checkProcess
+    ? realpathSync(options.checkProcess.cwd)
+    : backendWorkspace(options)
   if (!cwd)
     throw new ValidationError(
       'runGraph: command checks require a loopback Bridge or local CLI workspace; provider node binding is unsupported',
@@ -248,6 +259,9 @@ export function bindGraphCommand(
 ): { graph: AgentGraph; options: RunGraphOptions } {
   const { command: definition, ...deliverable } = graph.deliverable
   if (!definition) return { graph, options }
+  if (options.checkProcess) {
+    throw new ValidationError('runGraph: an isolated check process requires explicit check nodes')
+  }
   const { command, timeoutMs = 60_000 } = definition
   if (!command.trim() || !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)
     throw new ValidationError(
@@ -432,6 +446,7 @@ async function runLocalCheck(
   signal: AbortSignal,
   secrets: Record<string, string>,
   retention?: IsolatedCheckOutputOptions,
+  run: typeof runSettledCommand = runSettledCommand,
 ): Promise<CheckExecution> {
   const prior = new Map(
     await Promise.all(
@@ -451,7 +466,7 @@ async function runLocalCheck(
     ? canonicalCandidateDigest(await scanMaterializedWorkspaceManifest(evidence))
     : undefined
   const timeoutMs = check.timeoutMs ?? CHECK_TIMEOUT_MS
-  const result = await runSettledCommand({
+  const result = await run({
     command: '/bin/sh',
     args: ['-c', check.command],
     cwd,
@@ -709,6 +724,10 @@ export function bindGraphCheckNodes(
     throw new ValidationError('runGraph: check nodes run only in a flow graph (one with entry)')
   assertCheckTopology(graph)
   const placement = options.checkPlacement
+  const checkProcess = options.checkProcess
+  if (placement && checkProcess) {
+    throw new ValidationError('runGraph: choose one check process boundary')
+  }
   for (const [id, check] of [...checks, ...nested.values()]) {
     const timeoutMs = check.timeoutMs ?? CHECK_TIMEOUT_MS
     if (!check.command.trim() || !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)
@@ -793,10 +812,11 @@ export function bindGraphCheckNodes(
           contentAddress(attempt).slice('sha256:'.length, 'sha256:'.length + 24),
         )
         const box = placement as GraphCheckPlacement
+        const localEnv = checkProcess ? (checkProcess.env ?? {}) : process.env
         const secrets = await readSecrets(
-          local ? check.secrets?.filter((name) => process.env[name]) : check.secrets,
+          local && !checkProcess ? check.secrets?.filter((name) => localEnv[name]) : check.secrets,
           local
-            ? process.env
+            ? localEnv
             : typeof box.env === 'function'
               ? await box.env({ node: id, secrets: check.secrets ?? [], signal })
               : (box.env ?? {}),
@@ -812,7 +832,15 @@ export function bindGraphCheckNodes(
         try {
           await writeEvidence(evidence, task, options.trigger)
           ran = local
-            ? await runLocalCheck(check, local.cwd, evidence, signal, secrets, retention)
+            ? await runLocalCheck(
+                check,
+                local.cwd,
+                evidence,
+                signal,
+                secrets,
+                retention,
+                checkProcess?.run,
+              )
             : await runBoxCheck(
                 check,
                 id,

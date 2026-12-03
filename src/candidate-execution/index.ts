@@ -63,6 +63,7 @@ export {
   loadPreparedAgentCandidateGraph,
 } from './graph'
 export { prepareAgentCandidateExecution } from './prepare'
+export { type RunProtectedCandidateGraphOptions, runProtectedCandidateGraph } from './run-graph'
 export {
   agentCandidateProfileAsAgentProfile,
   applyExactAgentProfileDiff,
