@@ -23657,6 +23657,12 @@ Where check nodes run: a fresh Sandbox box per check, created by `client` on the
  from each node's `environment`. Absent = locally, in the run's working directory (a loopback
  Bridge `cwd` or a `cli-in-place` workspace).
 
+##### checkProcess?
+
+> `readonly` `optional` **checkProcess?**: [`GraphCheckProcess`](https://github.com/tangle-network/agent-runtime/blob/main/src/runtime/supervise/stored-graph-check.ts)
+
+Trusted process executor for a workspace already isolated by the evaluator.
+
 ##### checkArtifacts?
 
 > `readonly` `optional` **checkArtifacts?**: [`AgentCandidateOutputArtifactPort`](candidate-execution.md#agentcandidateoutputartifactport)
@@ -46626,6 +46632,24 @@ Digest of a runnable graph exactly as the registry stores it — the value
 #### Returns
 
 `string`
+
+***
+
+### assertGraphRunRecord()
+
+> **assertGraphRunRecord**(`record`): `void`
+
+Check a graph run's required digests, timestamps, outcome details, and recorded costs.
+
+#### Parameters
+
+##### record
+
+[`GraphRunRecord`](#graphrunrecord)
+
+#### Returns
+
+`void`
 
 ***
 
