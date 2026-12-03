@@ -7,10 +7,11 @@
  * their own limits, and a call made outside every scope reads the default.
  *
  * Values are in the unit the name ends with: `-seconds` (a positive number, fractions allowed),
- * `-attempts` and `-bytes` (a positive integer). `null` or an omitted name keeps the default.
+ * `-attempts` (a positive integer). `null` or an omitted name keeps the default.
  * `'unlimited'` removes the bound: no timer is armed, no attempt count or size is enforced. A
  * finite duration is refused above {@link MAX_LIMIT_SECONDS}, because Node fires a longer timer at
- * once instead of waiting; a longer wait is `'unlimited'`.
+ * once instead of waiting; a longer wait is `'unlimited'`. Peer mail sizes are not here: they are
+ * `peerMail.limits`, off unless a run sets them.
  *
  * `-silence-seconds` bounds the time since the call's last progress; `-seconds` alone bounds the
  * whole call. The registry below owns every default; the constants at each site derive from it.
@@ -22,9 +23,9 @@ import { ValidationError } from '../errors'
 /** One named limit: its default, its unit, and what reaching it does. */
 export interface RuntimeLimitSpec {
   readonly name: string
-  readonly unit: 'seconds' | 'attempts' | 'bytes'
-  /** `silence`: time since the call's last progress; `total`: the whole call; `count`/`size`: no clock. */
-  readonly bound: 'silence' | 'total' | 'count' | 'size'
+  readonly unit: 'seconds' | 'attempts'
+  /** `silence`: time since the call's last progress; `total`: the whole call; `count`: no clock. */
+  readonly bound: 'silence' | 'total' | 'count'
   /** Today's value, in `unit`. */
   readonly default: number
   /** What the bound limits and what happens when a call reaches it. */
@@ -146,22 +147,6 @@ export const RUNTIME_LIMITS = Object.freeze([
     600,
     'How long acquiring a sandbox waits for it to reach running, cold start included, when ' +
       'the acquire names no readyTimeoutMs. Reached: the acquire fails and the box is destroyed.',
-  ),
-  spec(
-    'peer-mail-body-bytes',
-    'bytes',
-    'size',
-    4_096,
-    'Largest peer mail body, in UTF-8 bytes, when peerMail.limits names none. ' +
-      'Reached: the send is refused body-too-large; the sender reads the refusal.',
-  ),
-  spec(
-    'peer-mail-subject-bytes',
-    'bytes',
-    'size',
-    200,
-    'Largest peer mail subject, in UTF-8 bytes, when peerMail.limits names none. ' +
-      'Reached: the send is refused subject-too-large; the sender reads the refusal.',
   ),
 ] as const)
 

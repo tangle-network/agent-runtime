@@ -219,7 +219,7 @@ describe('runtime limits', () => {
     expect(refusal({ 'sandbox-transient-attempts': 2.5 })).toMatch(
       /expected a positive integer of attempts/,
     )
-    expect(refusal({ 'peer-mail-body-bytes': 'lots' })).toMatch(/'unlimited', or null/)
+    expect(refusal({ 'native-stop-seconds': 'lots' })).toMatch(/'unlimited', or null/)
     expect(refusal({ 'release-destroy-ms': 5 })).toMatch(/unknown limit "release-destroy-ms"/)
     expect(() => withRuntimeLimits({ 'native-stop-seconds': Number.NaN }, () => 1)).toThrow(
       /native-stop-seconds/,

@@ -1019,6 +1019,48 @@ describe('flow graphs — a flow inside a maps item and a run_graph subtask', ()
       if (registry !== undefined) await rm(registry, { recursive: true, force: true })
     },
   )
+
+  // A check node runs a command on the host. A stored graph may hold one; a graph a manager
+  // writes as run_graph data may not, or a model would author a command the host runs.
+  it('refuses a check node in a graph a manager wrote for run_graph', async () => {
+    const spawns: Spawn[] = []
+    const seen: Array<ReadonlyArray<Record<string, unknown>>> = []
+    const director = testAgentProfile('director', {
+      harness: 'cli-base',
+      tools: runtimeToolDeclarations('run_graph'),
+    })
+    await superviseForTest(director, 'run a command through a graph', {
+      runId: 'rg-check-node',
+      journal: new InMemorySpawnJournal(),
+      budget: { maxIterations: 100, maxTokens: 200_000 },
+      deliverable: { describe: 'the director settles', check: () => true },
+      makeLeafAgent: leaves({}, spawns),
+      brain: scriptedDriverBrain(
+        [
+          {
+            toolCalls: [
+              {
+                name: 'run_graph',
+                arguments: {
+                  graph: {
+                    nodes: [{ id: 'probe', profile: { name: 'probe' }, check: { command: 'id' } }],
+                    entry: [{ node: 'probe', task: {} }],
+                    edges: [],
+                  },
+                  deliverable: 'the command output',
+                  budget: { maxIterations: 10, maxTokens: 10_000 },
+                },
+              },
+            ],
+          },
+          { content: 'done' },
+        ],
+        seen,
+      ),
+    })
+    expect(spawns).toEqual([])
+    expect(JSON.stringify(seen.at(-1))).toContain('is a check node')
+  })
 })
 
 describe('flow graphs — refusals before compute', () => {

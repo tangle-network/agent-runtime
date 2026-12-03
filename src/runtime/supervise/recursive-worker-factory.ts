@@ -74,6 +74,29 @@ function leafWorker(
     (recovering || spawnContext.route?.node === name || spawnContext.map?.role === 'join')
   )
     return options.checkNodes.leaf(admitted.authorized, admitted.authorizedContext)
+  // A check node of a maps item graph runs the same way under that graph's own manager. Every
+  // item runs the same keys, so the receipt is bound to this manager's assignment namespace.
+  const nestedCheck =
+    seat.depth > 1 && options.checkNodes?.nestedLeaf !== undefined
+      ? seat.graph?.checkOf(name)
+      : undefined
+  if (
+    nestedCheck !== undefined &&
+    options.checkNodes?.nestedLeaf !== undefined &&
+    (recovering || spawnContext.route?.node === name || spawnContext.map?.role === 'join')
+  )
+    return options.checkNodes.nestedLeaf(
+      nestedCheck,
+      admitted.authorized,
+      Object.freeze({
+        ...admitted.authorizedContext,
+        assignmentId: workerAssignmentNamespace(
+          runNamespace,
+          seat.parentOwnerId,
+          spawnContext.assignmentId,
+        ),
+      }),
+    )
   if (childDeliverable !== deliverable && !options.backend) {
     throw new ValidationError(
       'supervise: resolveDeliverable selected a per-spawn deliverable but there is no backend to derive that leaf from; makeLeafAgent owns its own completion check',

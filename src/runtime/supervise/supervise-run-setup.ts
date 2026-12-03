@@ -543,7 +543,10 @@ function managerDriverPlan(
     resourceSpawnPreflight(options.backend),
   )
   // A check node's `{ name }` profile names no model or harness; its command runs instead.
-  const checkNames = options.checkNodes?.names
+  const checkNames = options.checkNodes && [
+    ...options.checkNodes.names,
+    ...(options.checkNodes.nestedNames ?? []),
+  ]
   const spawnPreflight: typeof agentPreflight =
     agentPreflight && checkNames
       ? (profile, context) =>

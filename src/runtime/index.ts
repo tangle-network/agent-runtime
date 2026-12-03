@@ -628,15 +628,21 @@ export {
   type GraphResult,
   GraphRouteError,
   type GraphTopology,
+  type RouteCounter,
+  type RouteDraw,
+  type RouteDrawRecord,
   type RouteWhen,
   type RunGraphOptions,
+  routeDrawIndex,
   runGraph,
   type TraversalContinuity,
 } from './supervise/graph'
 export * from './supervise/graph-file'
 export {
+  graphCheckWhenSchema,
   graphFileNeedSchema,
   graphFileSchema,
+  graphPeerMailSchema,
   graphRouteWhenSchema,
 } from './supervise/graph-file-schema'
 export { graphFlowSpawnProfile } from './supervise/graph-overlay'

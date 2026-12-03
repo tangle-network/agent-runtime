@@ -223,6 +223,9 @@ export interface GraphSubtasks {
   readonly prepare: (input: {
     readonly graph?: unknown
     readonly graphDigest?: string
+    /** Set by Runtime for a maps edge's item graph, which the run's own graph holds and which may
+     *  therefore carry check nodes. A graph a manager wrote never sets it. */
+    readonly mapItem?: boolean
   }) => Promise<GraphSubtaskPreparation>
 }
 
