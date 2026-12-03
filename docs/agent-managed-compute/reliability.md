@@ -53,6 +53,8 @@ Recovery revokes journal writers on failure and drains writes already admitted b
 Cancellation and cleanup failures preserve accepted output; budget and execution-evidence violations remain failures.
 
 The built-in provider recovery path supports one-shot, nonsteering execution.
+A native seat change can continue in its retained environment only when the harness supports that operation and the selector confirms the grant. OpenCode uses a fresh environment for an independently admitted seat. The account owner receives the same authored stage and exhausted-seat exclusions. When the account returns a reset, the node parks without another model dispatch. The existing retained-work checkpoint and settlement rules apply to any environment replacement.
+
 Retained execution does not create a steering capability the provider lacks.
 Spawn-journal append validation keeps only rebuildable node, admission, and cursor indexes.
 Healthy appends do not reload prior events; cold reads validate each record once.

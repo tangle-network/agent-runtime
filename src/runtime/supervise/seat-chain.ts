@@ -217,13 +217,19 @@ export class SeatChain {
       const preceding = resume ? starts.at(-2) : last
       // A native session continues only in its retained environment. Without one, the seat starts
       // in a new environment: asking for a grant there was refused every time.
-      const requiresNativeTurnGrant = Boolean(
+      const changingRetainedSeat = Boolean(
         retainedEnvironmentId !== undefined &&
           preceding &&
           preceding.provider === stage.provider &&
           preceding.harness === stage.harness &&
           (!rebind || preceding.seat !== last.seat),
       )
+      // Sandbox supports retained credential continuation for these two harnesses. A different
+      // credential for any other harness requires independent admission and a fresh environment.
+      const supportsNativeGrant = stage.harness === 'claude-code' || stage.harness === 'codex'
+      const requiresNativeTurnGrant = changingRetainedSeat && supportsNativeGrant
+      const selectionEnvironment =
+        changingRetainedSeat && !supportsNativeGrant ? undefined : retainedEnvironmentId
       const selection = checkedSeatSelection(
         stage,
         await this.selectStage({
@@ -234,7 +240,7 @@ export class SeatChain {
           segmentIndex,
           excludedSeatIds,
           requiresNativeTurnGrant,
-          ...(retainedEnvironmentId === undefined ? {} : { retainedEnvironmentId }),
+          ...(selectionEnvironment === undefined ? {} : { retainedEnvironmentId: selectionEnvironment }),
           ...(prior === undefined ? {} : { previous: prior }),
           ...(rebind ? { resumeSeatId: last.seat } : {}),
         }),
@@ -267,7 +273,7 @@ export class SeatChain {
         segmentIndex,
         stage,
         backend: selection.backend,
-        ...(selection.nativeTurnGrant === true ? { nativeTurnGrant: true } : {}),
+        ...(requiresNativeTurnGrant && selection.nativeTurnGrant === true ? { nativeTurnGrant: true } : {}),
         ...(preceding === undefined
           ? {}
           : {

@@ -156,18 +156,20 @@ function refusingSelector(
   return { selectSeat, asked }
 }
 
-const seatProfile = testAgentProfile('root', {
-  harness: 'opencode',
+const subscriptionProfile = (harness: 'opencode' | 'claude-code') => testAgentProfile('root', {
+  harness,
   model: { provider: 'fixture', default: 'fixture/native' },
   seats: [
     {
-      harness: 'opencode',
+      harness,
       provider: 'fixture',
       model: 'fixture/native',
       selector: { kind: 'all-eligible' },
     },
   ],
 })
+
+const seatProfile = subscriptionProfile('opencode')
 
 const receiptsIn = async (directory: string): Promise<unknown[]> =>
   (await readFile(join(directory, 'native-receipts.jsonl'), 'utf8').catch(() => ''))
@@ -194,7 +196,8 @@ it('a refused seat switch after a usage limit waits for the declared reset inste
   const backend = { backend: 'provider' as const, provider }
   const { selectSeat, asked } = refusingSelector(runId, backend)
   const attempts: DriverAttemptRecord[] = []
-  const { result } = await supervisePursuit(seatProfile, 'Produce one checked native result.', {
+  // A grant-capable harness can still encounter a retained box without that capability.
+  const { result } = await supervisePursuit(subscriptionProfile('claude-code'), 'Produce one checked native result.', {
     pursuitId: runId,
     runId,
     runDir,
