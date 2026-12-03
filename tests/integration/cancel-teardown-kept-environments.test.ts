@@ -94,7 +94,7 @@ const RECORDED: ReadonlyArray<readonly [box: string, beforeCancel: boolean, answ
 ]
 
 /** Boxes whose last owner turn was dispatched and never returned a result, with that run's
- *  recorded execution id: a release stops such a harness unless the box is held. */
+ *  recorded execution id. The recording contains no exact native stop acknowledgement. */
 const UNFINISHED_RUNS = new Map([
   [
     'sandbox-cfb39a31e0a4',
@@ -111,7 +111,7 @@ const UNFINISHED_RUNS = new Map([
 ])
 
 /** A provider double that answers each box's deletes with its recorded answers, in order. */
-function recordedProvider(recorded: typeof RECORDED) {
+function recordedProvider(recorded: typeof RECORDED, onDelete: (box: string) => void) {
   const answers = new Map(recorded.map(([box, , boxAnswers]) => [box, boxAnswers]))
   const destroys = new Map<string, number>()
   const wakes = new Map<string, number>()
@@ -127,6 +127,7 @@ function recordedProvider(recorded: typeof RECORDED) {
     async destroy() {
       const asked = destroys.get(id) ?? 0
       destroys.set(id, asked + 1)
+      onDelete(id)
       const answer = answers.get(id)?.[asked] ?? NO_ANSWER
       if (answer === NO_ANSWER) return await new Promise<void>(() => {})
       if (answer === DELETED) {
@@ -209,23 +210,20 @@ function aborted(signal: AbortSignal): Promise<never> {
 /**
  * Run a root that owns `rootBox` and one manager per other recorded box. A manager whose first
  * answer came before the cancel finishes and is released at its settlement; the others work until
- * the cancel. The root cancels once every finished manager's box was asked to delete. With
- * `rootCaptureMs`, the root's last turn hands over an end-of-turn capture that long.
+ * the cancel. The root waits for each manager's admission and the eligible finished boxes' delete
+ * requests. With `rootCaptureMs`, its last turn hands over an end-of-turn capture that long.
  */
 async function cancelRun(
   recorded: typeof RECORDED,
   rootBox: string,
   { rootCaptureMs }: { readonly rootCaptureMs?: number } = {},
 ) {
-  const fixture = recordedProvider(recorded)
   const context = createInMemoryRunContext({ withDriver: true })
   const controller = new AbortController()
   const managers = recorded.filter(([box]) => box !== rootBox)
   const finished = managers.filter(([, beforeCancel]) => beforeCancel).map(([box]) => box)
-  let finishedAsked = (): void => {}
-  const asked = new Promise<void>((resolve) => {
-    finishedAsked = resolve
-  })
+  const ready = new Map(managers.map(([box]) => [box, Promise.withResolvers<void>()] as const))
+  const fixture = recordedProvider(recorded, (box) => ready.get(box)?.resolve())
   let cancelledAt = 0
   const result = await createSupervisor<unknown, unknown>().run(
     {
@@ -244,6 +242,9 @@ async function cancelRun(
               name: `${box}-manager`,
               async act(managerTask, managerScope) {
                 await admitBox(managerScope, fixture.provider, box, managerTask)
+                // These managers reach cancellation with their admissions intact. An unfinished
+                // native run requires exact stop evidence before its delete can ever be asked.
+                if (!beforeCancel || UNFINISHED_RUNS.has(box)) ready.get(box)!.resolve()
                 if (!beforeCancel) await aborted(managerScope.signal)
                 return box
               },
@@ -257,12 +258,7 @@ async function cancelRun(
           if (!spawned.ok) throw new Error(`spawn refused: ${spawned.reason}`)
         }
         for (const _ of finished) await scope.next()
-        // Every finished manager's release has asked for its box before the cancel.
-        const poll = setInterval(() => {
-          if (finished.every((box) => fixture.destroys.has(box))) finishedAsked()
-        }, 5)
-        await asked
-        clearInterval(poll)
+        await Promise.all([...ready.values()].map((entry) => entry.promise))
         cancelledAt = Date.now()
         controller.abort(new RunCancellationReason('operator', 'stop the finished run'))
         return await aborted(scope.signal)
@@ -298,23 +294,23 @@ it.concurrent('returns a cancelled 28-box run within one release wait and keeps 
   const firstAnswer = new Map(RECORDED.map(([box, , answers]) => [box, answers[0]]))
   const boxesAnswered = (match: (answer: Answer) => boolean) =>
     [...firstAnswer].filter(([, answer]) => match(answer)).map(([box]) => box)
-  const heldBoxes = boxesAnswered((answer) => answer?.startsWith('hold@') === true)
+  const recordedHolds = boxesAnswered((answer) => answer?.startsWith('hold@') === true)
+  const observedHolds = recordedHolds.filter((box) => !UNFINISHED_RUNS.has(box))
   const unanswered = boxesAnswered((answer) => answer === NO_ANSWER)
   const deleted = boxesAnswered((answer) => answer === DELETED)
-  expect([heldBoxes.length, unanswered.length, deleted.length]).toEqual([14, 12, 2])
+  expect(recordedHolds).toHaveLength(14)
+  expect([observedHolds.length, unanswered.length, deleted.length]).toEqual([11, 12, 2])
 
   // One release wait (90 s), where the recorded teardown took 1315 s.
   const measured = `cancel-to-result ${run.cancelToResultMs} ms for ${RECORDED.length} boxes`
   console.log(measured)
   expect(run.cancelToResultMs, measured).toBeLessThan(120_000)
-  // Each box is asked once: a held box is never reconnected to, not even to stop its harness, and
-  // a delete still in flight is joined, not asked again.
-  expect(Object.fromEntries(run.destroys)).toEqual(
-    Object.fromEntries(RECORDED.map(([box]) => [box, 1])),
-  )
-  expect(Object.fromEntries(run.connects)).toEqual(
-    Object.fromEntries(RECORDED.map(([box]) => [box, 1])),
-  )
+  // Each eligible delete gets its box once. This provider cannot reconnect an exact native
+  // execution, so Runtime preserves the three unfinished sources before getting their boxes.
+  const eligible = [...observedHolds, ...unanswered, ...deleted]
+  const oneCallPerBox = Object.fromEntries(eligible.map((box) => [box, 1]))
+  expect(Object.fromEntries(run.destroys)).toEqual(oneCallPerBox)
+  expect(Object.fromEntries(run.connects)).toEqual(oneCallPerBox)
   expect(Object.fromEntries(run.wakes)).toEqual({})
 
   const unconfirmed = run.result.teardownUnconfirmed ?? []
@@ -324,7 +320,7 @@ it.concurrent('returns a cancelled 28-box run within one release wait and keeps 
     )
   // Every held box is kept as evidence, named with the provider's own refusal, and never left
   // for a sweeper to delete.
-  for (const box of heldBoxes) {
+  for (const box of observedHolds) {
     const node = nodeOf(box)
     expect(node?.kept, box).toContainEqual({
       provider: PROVIDER,
@@ -333,11 +329,20 @@ it.concurrent('returns a cancelled 28-box run within one release wait and keeps 
     })
     expect(node?.detail, box).toContain(refusal(box, firstAnswer.get(box)!))
   }
-  // A held box's unfinished harness is named as not stopped, never as stopped.
+  // These three historical holds would only be revealed by a delete. The replay can establish
+  // the native stop refusal and the preserved source before such a delete is safe.
   for (const [box, executionId] of UNFINISHED_RUNS) {
-    expect(heldBoxes, box).toContain(box)
-    const detail = nodeOf(box)?.detail ?? ''
-    expect(detail, box).toContain(`native execution ${executionId} stop not attempted`)
+    expect(recordedHolds, box).toContain(box)
+    const node = nodeOf(box)
+    expect(node?.kept, box).toContainEqual({
+      provider: PROVIDER,
+      environmentId: box,
+      keptFor: 'evidence',
+    })
+    const detail = node?.detail ?? ''
+    expect(detail, box).toContain(`native execution ${executionId} stop unconfirmed`)
+    expect(detail, box).toContain('effect unknown')
+    expect(detail, box).not.toContain('retention hold')
     expect(detail, box).toContain('it may still be running')
     expect(detail, box).not.toContain(`native execution ${executionId} stopped`)
   }
