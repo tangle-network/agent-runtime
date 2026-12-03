@@ -52,13 +52,9 @@ async function runWheelVerification() {
   const skillOptRunDir = await mkdtemp(join(tmpdir(), 'packed-runtime-skillopt-'))
   const guardedArtifactRunDir = await mkdtemp(join(tmpdir(), 'packed-runtime-redaction-'))
   const gepaModel = await startModelServer('```\n{"k":2}\n```')
-  const reflectionStarted = Promise.withResolvers()
-  const finishReflection = Promise.withResolvers()
-  const concurrentGepaModel = await startModelServer('```\n{"k":2}\n```', (call) => {
-    if (call !== 1) return
-    reflectionStarted.resolve()
-    return finishReflection.promise
-  })
+  const trainStarted = Promise.withResolvers()
+  const finishTrain = Promise.withResolvers()
+  const concurrentGepaModel = await startModelServer('```\n{"k":2}\n```')
   const skillOptModel = await startModelServer(
     JSON.stringify({
       batch_size: 1,
@@ -197,15 +193,22 @@ async function runWheelVerification() {
       modelUrl: concurrentGepaModel.baseUrl,
       resume: 'if-compatible',
     }
-    const running = runGepa(concurrentOptions)
+    const running = runGepa({
+      ...concurrentOptions,
+      async beforeTurn(scenario) {
+        if (scenario.id !== 'train') return
+        trainStarted.resolve()
+        await finishTrain.promise
+      },
+    })
     let concurrentError
     let completedGepa
     try {
-      // Observe entry to the published GEPA engine before asking for the same run again.
+      // GEPA owns the run during its training callback, before it opens a model receipt.
       await Promise.race([
-        reflectionStarted.promise,
+        trainStarted.promise,
         running.then(() => {
-          throw new Error('GEPA finished before the reflection was observed')
+          throw new Error('GEPA finished before its first training callback was observed')
         }),
       ])
       try {
@@ -214,7 +217,7 @@ async function runWheelVerification() {
         concurrentError = error
       }
     } finally {
-      finishReflection.resolve()
+      finishTrain.resolve()
       completedGepa = await running
     }
     assert(concurrentError instanceof Error, 'concurrent GEPA rejection was not an Error')
@@ -405,6 +408,7 @@ function runGepa({
   modelUrl,
   objective = 'Return a JSON configuration whose k value is 2.',
   resume,
+  beforeTurn,
   overrides,
 }) {
   const profile = {
@@ -438,9 +442,12 @@ function runGepa({
       { id: 'test-5', kind: 'official', prompt: 'Set k to 2 for case 5.' },
       { id: 'test-6', kind: 'official', prompt: 'Set k to 2 for case 6.' },
     ],
-    agent: async (candidate, _scenario, context) => executeFreeFixtureAgent(context, () => ({
-      text: candidate.prompt?.systemPrompt ?? '',
-    })),
+    agent: async (candidate, scenario, context) => {
+      await beforeTurn?.(scenario)
+      return executeFreeFixtureAgent(context, () => ({
+        text: candidate.prompt?.systemPrompt ?? '',
+      }))
+    },
     judges: [kEqualsTwoJudge],
     runDir,
     costCeiling: 1,
@@ -766,13 +773,12 @@ function requiredEnv(name) {
   return value
 }
 
-async function startModelServer(content, beforeResponse) {
+async function startModelServer(content) {
   const requests = []
   const server = createServer(async (request, response) => {
     const chunks = []
     for await (const chunk of request) chunks.push(Buffer.from(chunk))
     requests.push(JSON.parse(Buffer.concat(chunks).toString('utf8')))
-    await beforeResponse?.(requests.length)
     response.writeHead(200, { 'content-type': 'application/json' })
     response.end(
       JSON.stringify({
