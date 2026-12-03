@@ -269,6 +269,7 @@ export const bridgeExecutor: ExecutorFactory<unknown> = (spec, ctx) => {
         seam,
         sessionId,
         maxTurns,
+        ...(ctx.node?.maxUsd === undefined ? {} : { maxUsd: ctx.node.maxUsd }),
         maxReconnects,
         traceHeaders,
         inbox,

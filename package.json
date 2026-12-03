@@ -180,7 +180,8 @@
     "typescript": "catalog:",
     "typescript-consumer": "npm:typescript@7.0.2",
     "vitest": "^5.1.0",
-    "wrangler": "4.157.0"
+    "wrangler": "4.157.0",
+    "@tangle-network/sdk-provider-codex": "0.4.278"
   },
   "engines": {
     "node": ">=22.19.0"
@@ -188,9 +189,10 @@
   "license": "MIT",
   "packageManager": "pnpm@12.15.0",
   "peerDependencies": {
-    "@tangle-network/agent-eval": "^2.0.29 || ^3.0.1",
+    "@tangle-network/agent-eval": "^2.0.50 || ^3.0.1",
     "@tangle-network/agent-interface": "^5.10.41",
-    "@tangle-network/sandbox": "^1.0.812"
+    "@tangle-network/sandbox": "^1.0.812",
+    "@tangle-network/sdk-provider-codex": "^0.4.278"
   },
   "dependencies": {
     "@earendil-works/pi-codemode": "1.5.0",
@@ -202,5 +204,10 @@
     "tar-stream": "3.2.2",
     "yaml": "2.9.1",
     "zod": "catalog:"
+  },
+  "peerDependenciesMeta": {
+    "@tangle-network/sdk-provider-codex": {
+      "optional": true
+    }
   }
 }

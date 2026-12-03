@@ -39,6 +39,15 @@ export const ROUTER_TOKEN_PRICES: Readonly<Record<string, RouterTokenPrice>> = {
     cachedInput: 1e-8,
     cacheWrite: null,
     output: 5e-7,
+    tiers: [
+      {
+        inputTokensGreaterThan: 100000,
+        inputMultiplier: 5,
+        cachedInputMultiplier: 5,
+        cacheWriteInputMultiplier: 5,
+        outputMultiplier: 5,
+      },
+    ],
   },
   'claude-opus-5': {
     provider: 'anthropic',
@@ -179,6 +188,15 @@ export const ROUTER_TOKEN_PRICES: Readonly<Record<string, RouterTokenPrice>> = {
     cachedInput: 2e-7,
     cacheWrite: 0.000002,
     output: 0.000012,
+    tiers: [
+      {
+        inputTokensGreaterThan: 200000,
+        inputMultiplier: 2,
+        cachedInputMultiplier: 2,
+        cacheWriteInputMultiplier: 2,
+        outputMultiplier: 1.5,
+      },
+    ],
   },
   'gemini-3.1-pro-preview-customtools': {
     provider: 'google',
@@ -186,6 +204,15 @@ export const ROUTER_TOKEN_PRICES: Readonly<Record<string, RouterTokenPrice>> = {
     cachedInput: 2e-7,
     cacheWrite: 0.000002,
     output: 0.000012,
+    tiers: [
+      {
+        inputTokensGreaterThan: 200000,
+        inputMultiplier: 2,
+        cachedInputMultiplier: 2,
+        cacheWriteInputMultiplier: 2,
+        outputMultiplier: 1.5,
+      },
+    ],
   },
   'gemini-3.8-flash': {
     provider: 'google',
@@ -347,6 +374,15 @@ export const ROUTER_TOKEN_PRICES: Readonly<Record<string, RouterTokenPrice>> = {
     cachedInput: 2e-8,
     cacheWrite: 2.5e-7,
     output: 0.0000012,
+    tiers: [
+      {
+        inputTokensGreaterThan: 272000,
+        inputMultiplier: 2,
+        cachedInputMultiplier: 2,
+        cacheWriteInputMultiplier: 2,
+        outputMultiplier: 1.5,
+      },
+    ],
   },
   'gpt-5.6-sol': {
     provider: 'openai',
@@ -354,6 +390,15 @@ export const ROUTER_TOKEN_PRICES: Readonly<Record<string, RouterTokenPrice>> = {
     cachedInput: 4e-7,
     cacheWrite: 0.000005,
     output: 0.00002,
+    tiers: [
+      {
+        inputTokensGreaterThan: 272000,
+        inputMultiplier: 2,
+        cachedInputMultiplier: 2,
+        cacheWriteInputMultiplier: 2,
+        outputMultiplier: 1.5,
+      },
+    ],
   },
   'gpt-5.6-terra': {
     provider: 'openai',
@@ -361,6 +406,15 @@ export const ROUTER_TOKEN_PRICES: Readonly<Record<string, RouterTokenPrice>> = {
     cachedInput: 2e-7,
     cacheWrite: 0.0000025,
     output: 0.000012,
+    tiers: [
+      {
+        inputTokensGreaterThan: 272000,
+        inputMultiplier: 2,
+        cachedInputMultiplier: 2,
+        cacheWriteInputMultiplier: 2,
+        outputMultiplier: 1.5,
+      },
+    ],
   },
   'gpt-6-astra': {
     provider: 'openai',
@@ -368,6 +422,15 @@ export const ROUTER_TOKEN_PRICES: Readonly<Record<string, RouterTokenPrice>> = {
     cachedInput: 0.000001,
     cacheWrite: 0.0000125,
     output: 0.00005,
+    tiers: [
+      {
+        inputTokensGreaterThan: 272000,
+        inputMultiplier: 2,
+        cachedInputMultiplier: 2,
+        cacheWriteInputMultiplier: 2,
+        outputMultiplier: 1.5,
+      },
+    ],
   },
   'gpt-6-luna': {
     provider: 'openai',
@@ -375,6 +438,15 @@ export const ROUTER_TOKEN_PRICES: Readonly<Record<string, RouterTokenPrice>> = {
     cachedInput: 1e-8,
     cacheWrite: 1.25e-7,
     output: 5e-7,
+    tiers: [
+      {
+        inputTokensGreaterThan: 272000,
+        inputMultiplier: 2,
+        cachedInputMultiplier: 2,
+        cacheWriteInputMultiplier: 2,
+        outputMultiplier: 1.5,
+      },
+    ],
   },
   'gpt-6-sol': {
     provider: 'openai',
@@ -382,6 +454,15 @@ export const ROUTER_TOKEN_PRICES: Readonly<Record<string, RouterTokenPrice>> = {
     cachedInput: 2e-7,
     cacheWrite: 0.0000025,
     output: 0.00001,
+    tiers: [
+      {
+        inputTokensGreaterThan: 272000,
+        inputMultiplier: 2,
+        cachedInputMultiplier: 2,
+        cacheWriteInputMultiplier: 2,
+        outputMultiplier: 1.5,
+      },
+    ],
   },
   'gpt-6.1-sol': {
     provider: 'openai',
@@ -389,6 +470,15 @@ export const ROUTER_TOKEN_PRICES: Readonly<Record<string, RouterTokenPrice>> = {
     cachedInput: 1e-7,
     cacheWrite: 0.0000025,
     output: 0.00001,
+    tiers: [
+      {
+        inputTokensGreaterThan: 272000,
+        inputMultiplier: 2,
+        cachedInputMultiplier: 2,
+        cacheWriteInputMultiplier: 2,
+        outputMultiplier: 1.5,
+      },
+    ],
   },
   'gpt-6.1-terra': {
     provider: 'openai',
@@ -396,6 +486,15 @@ export const ROUTER_TOKEN_PRICES: Readonly<Record<string, RouterTokenPrice>> = {
     cachedInput: 5e-8,
     cacheWrite: 0.00000125,
     output: 0.000005,
+    tiers: [
+      {
+        inputTokensGreaterThan: 272000,
+        inputMultiplier: 2,
+        cachedInputMultiplier: 2,
+        cacheWriteInputMultiplier: 2,
+        outputMultiplier: 1.5,
+      },
+    ],
   },
   'gpt-6.2-astra': {
     provider: 'openai',
@@ -403,6 +502,15 @@ export const ROUTER_TOKEN_PRICES: Readonly<Record<string, RouterTokenPrice>> = {
     cachedInput: 4.0000000000000003e-7,
     cacheWrite: 0.00001,
     output: 0.00004,
+    tiers: [
+      {
+        inputTokensGreaterThan: 272000,
+        inputMultiplier: 2,
+        cachedInputMultiplier: 2,
+        cacheWriteInputMultiplier: 2,
+        outputMultiplier: 1.5,
+      },
+    ],
   },
   'gpt-6.2-sol': {
     provider: 'openai',
@@ -410,6 +518,15 @@ export const ROUTER_TOKEN_PRICES: Readonly<Record<string, RouterTokenPrice>> = {
     cachedInput: 1.0000000000000001e-7,
     cacheWrite: 0.0000025,
     output: 0.00001,
+    tiers: [
+      {
+        inputTokensGreaterThan: 272000,
+        inputMultiplier: 2,
+        cachedInputMultiplier: 2,
+        cacheWriteInputMultiplier: 2,
+        outputMultiplier: 1.5,
+      },
+    ],
   },
   'gpt-audio': {
     provider: 'openai',
@@ -480,6 +597,15 @@ export const ROUTER_TOKEN_PRICES: Readonly<Record<string, RouterTokenPrice>> = {
     cachedInput: 2.0000000000000002e-7,
     cacheWrite: 0.00000125,
     output: 0.0000025,
+    tiers: [
+      {
+        inputTokensGreaterThan: 199999,
+        inputMultiplier: 2,
+        cachedInputMultiplier: 2,
+        cacheWriteInputMultiplier: 2,
+        outputMultiplier: 2,
+      },
+    ],
   },
   'grok-4.20-0309-reasoning': {
     provider: 'xai',
@@ -487,6 +613,15 @@ export const ROUTER_TOKEN_PRICES: Readonly<Record<string, RouterTokenPrice>> = {
     cachedInput: 2.0000000000000002e-7,
     cacheWrite: 0.00000125,
     output: 0.0000025,
+    tiers: [
+      {
+        inputTokensGreaterThan: 199999,
+        inputMultiplier: 2,
+        cachedInputMultiplier: 2,
+        cacheWriteInputMultiplier: 2,
+        outputMultiplier: 2,
+      },
+    ],
   },
   'grok-4.20-multi-agent-0309': {
     provider: 'xai',
@@ -494,6 +629,15 @@ export const ROUTER_TOKEN_PRICES: Readonly<Record<string, RouterTokenPrice>> = {
     cachedInput: 2.0000000000000002e-7,
     cacheWrite: 0.00000125,
     output: 0.0000025,
+    tiers: [
+      {
+        inputTokensGreaterThan: 199999,
+        inputMultiplier: 2,
+        cachedInputMultiplier: 2,
+        cacheWriteInputMultiplier: 2,
+        outputMultiplier: 2,
+      },
+    ],
   },
   'grok-4.3': {
     provider: 'xai',
@@ -501,6 +645,15 @@ export const ROUTER_TOKEN_PRICES: Readonly<Record<string, RouterTokenPrice>> = {
     cachedInput: 2.0000000000000002e-7,
     cacheWrite: 0.00000125,
     output: 0.0000025,
+    tiers: [
+      {
+        inputTokensGreaterThan: 199999,
+        inputMultiplier: 2,
+        cachedInputMultiplier: 2,
+        cacheWriteInputMultiplier: 2,
+        outputMultiplier: 2,
+      },
+    ],
   },
   'grok-4.5': {
     provider: 'xai',
@@ -508,6 +661,15 @@ export const ROUTER_TOKEN_PRICES: Readonly<Record<string, RouterTokenPrice>> = {
     cachedInput: 3e-7,
     cacheWrite: 0.000002,
     output: 0.000006,
+    tiers: [
+      {
+        inputTokensGreaterThan: 199999,
+        inputMultiplier: 2,
+        cachedInputMultiplier: 2,
+        cacheWriteInputMultiplier: 2,
+        outputMultiplier: 2,
+      },
+    ],
   },
   'grok-4.6': {
     provider: 'xai',
@@ -515,6 +677,15 @@ export const ROUTER_TOKEN_PRICES: Readonly<Record<string, RouterTokenPrice>> = {
     cachedInput: 5e-7,
     cacheWrite: 0.000002,
     output: 0.000006,
+    tiers: [
+      {
+        inputTokensGreaterThan: 199999,
+        inputMultiplier: 2,
+        cachedInputMultiplier: 2,
+        cacheWriteInputMultiplier: 2,
+        outputMultiplier: 2,
+      },
+    ],
   },
   'grok-4.7': {
     provider: 'xai',
@@ -522,6 +693,15 @@ export const ROUTER_TOKEN_PRICES: Readonly<Record<string, RouterTokenPrice>> = {
     cachedInput: 5e-7,
     cacheWrite: 0.000002,
     output: 0.000006,
+    tiers: [
+      {
+        inputTokensGreaterThan: 199999,
+        inputMultiplier: 2,
+        cachedInputMultiplier: 2,
+        cacheWriteInputMultiplier: 2,
+        outputMultiplier: 2,
+      },
+    ],
   },
   'grok-build-0.1': {
     provider: 'xai',
@@ -529,6 +709,15 @@ export const ROUTER_TOKEN_PRICES: Readonly<Record<string, RouterTokenPrice>> = {
     cachedInput: 2.0000000000000002e-7,
     cacheWrite: 0.000001,
     output: 0.000002,
+    tiers: [
+      {
+        inputTokensGreaterThan: 199999,
+        inputMultiplier: 2,
+        cachedInputMultiplier: 2,
+        cacheWriteInputMultiplier: 2,
+        outputMultiplier: 2,
+      },
+    ],
   },
   k3: {
     provider: 'moonshot',

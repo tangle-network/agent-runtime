@@ -298,10 +298,9 @@ try {
             harness: config.scenario === 'terminal-ceiling' ? 'codex' : 'opencode',
             model: {
               provider: 'openai',
-              default: 'fixture-model',
               ...(config.scenario === 'terminal-ceiling'
-                ? { metadata: { credentialSource: 'subscription' } }
-                : {}),
+                ? { default: 'gpt-6.1-sol', metadata: { credentialSource: 'subscription' } }
+                : { default: 'fixture-model' }),
             },
             tools: {
               agent_runtime_coordination_spawn_worker: true,

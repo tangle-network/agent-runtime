@@ -60,6 +60,7 @@ import {
 import { type AgentProfile, canonicalAgentProfileDigest } from '@tangle-network/agent-interface'
 import { canonicalCandidateDigest } from '../candidate-execution/digest'
 import { ConfigError } from '../errors'
+import { observeSubscriptionUsage } from '../runtime/supervise/subscription-usage'
 import { privateValuePaths } from './candidate-validation'
 import type {
   ImprovementProfileCandidate,
@@ -76,6 +77,7 @@ import {
   type SearchLane,
   searchCallTags,
   searchExecutor,
+  subscriptionSearchPause,
   taggedLedger,
 } from './search-executor'
 import { openSearchWithFinalEvidence, type SearchFinalEvidence } from './search-final-evidence'
@@ -199,7 +201,7 @@ const SEARCH_METHOD_DEFINITION = {
     'a candidate is refused when it does not materialize, declares training on a test task, fails the caller validator, carries a credential or private value, or no lane can run its profile',
   cell: 'a one-cell runCampaign of the materialized profile in a directory addressed by its digest, on a lane that accepts the profile; a cached cell is read back, not run again; a finished attempt is recorded by run id before it settles and adopted after a restart',
   lanes:
-    'a hard lane refuses a paid call that declares no priced maximum or would take the cell past its cellUsd; an environment fault settles errored and retryable; a subscription seat reports no tokens and charges no dollars',
+    'a hard lane refuses a paid call that declares no priced maximum or would take the cell past its cellUsd; an environment fault settles errored and retryable; a subscription seat records native tokens and catalog value alongside the zero marginal charge',
   proposer:
     'a SurfaceProposer reads the parents, the train view and the train summary; paid calls it makes are its operation accounting',
 } as const
@@ -773,7 +775,7 @@ function searchCellRunner<TScenario extends Scenario, TArtifact>(
     let fault: unknown
     const campaign = await runCampaign<TScenario, TArtifact>({
       ...campaignOptions,
-      // A seat's work leaves no receipt, which the campaign would otherwise report as a stub.
+      // Subscription receipts belong to the search ledger. The paid-call ledger may be empty.
       ...(lane.kind === 'subscription' &&
       (campaignOptions as { expectUsage?: unknown }).expectUsage === undefined
         ? { expectUsage: 'off' as const }
@@ -797,8 +799,15 @@ function searchCellRunner<TScenario extends Scenario, TArtifact>(
       dispatchRef: `improve:${env.evaluationRef}:${profileDigest}`,
       async dispatch(scenario, ctx) {
         try {
-          return await env.agent(nodeProfile, scenario, { ...ctx, search: context })
+          const dispatch = () => env.agent(nodeProfile, scenario, { ...ctx, search: context })
+          return lane.kind === 'subscription' && context.recordSubscriptionUsage
+            ? await observeSubscriptionUsage(context.recordSubscriptionUsage, dispatch)
+            : await dispatch()
         } catch (error) {
+          if (lane.kind === 'subscription') {
+            const pause = subscriptionSearchPause(error)
+            if (pause) throw pause
+          }
           if (isSearchEnvironmentFault(error)) fault = error
           throw error
         }
