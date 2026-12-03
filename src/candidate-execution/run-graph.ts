@@ -5,8 +5,8 @@ import {
 } from '../durable/supervise-pursuit'
 import type { GraphResult } from '../runtime/supervise/graph'
 import { graphFromStored, type GraphRunRecord } from '../runtime/supervise/graph-registry'
-import { validateStoredGraph } from '../runtime/supervise/stored-graph-validation'
 import type { GraphCheckProcess } from '../runtime/supervise/stored-graph-check'
+import { validateStoredGraph } from '../runtime/supervise/stored-graph-validation'
 import { canonicalCandidateBytes, sha256Bytes } from './digest'
 import type { AgentCandidateExecutionFormat, AgentCandidateExecutorRequest } from './types'
 
