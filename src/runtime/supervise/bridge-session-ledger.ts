@@ -109,6 +109,19 @@ function readBridgeReceiptTokens(
     ].join(' and ')
     return { reason: `usage-unreadable: the turn receipt named no ${missing} total` }
   }
+  const counts = [
+    input,
+    output,
+    usage.freshInputTokens,
+    usage.cacheReadInputTokens,
+    usage.cacheWriteInputTokens,
+  ]
+  if (
+    counts.some((n) => n !== undefined && (!Number.isSafeInteger(n) || n < 0)) ||
+    (usage.cacheReadInputTokens ?? 0) + (usage.cacheWriteInputTokens ?? 0) > input
+  ) {
+    return { reason: 'usage-unreadable: invalid terminal bridge counters' }
+  }
   const fresh = usage.freshInputTokens
   const classes = promptCacheTokenClasses(input, {
     ...(usage.cacheReadInputTokens === undefined ? {} : { readTokens: usage.cacheReadInputTokens }),
@@ -315,10 +328,30 @@ export class BridgeSessionLedger {
     observation: BridgeObservation,
     providerModel: string,
     credentialSource?: unknown,
+    codexTerminalMatched?: boolean,
   ): AsyncGenerator<UsageEvent> {
     // No usage frame is not free. Read the receipt after the stream so both are charged once.
-    if (!this.turn.sawTokenUsage) {
-      const receipt = readBridgeReceiptTokens(receiptUsage)
+    const receipt = readBridgeReceiptTokens(receiptUsage)
+    const requiresTerminal =
+      credentialSource === 'subscription' && codexTerminalMatched !== undefined
+    const terminalKnown = codexTerminalMatched === true && 'event' in receipt
+    if (requiresTerminal && this.turn.sawTokenUsage && 'event' in receipt) {
+      // A terminal receipt can include work after the last streamed request. The
+      // same cumulative ledger credits only that difference and detects regression.
+      const { input, output, cacheRead, cacheWrite } = receipt.event
+      yield* this.creditSubscriptionStream(
+        {
+          costScope: 'total',
+          usage: {
+            input,
+            output,
+            known: terminalKnown,
+            promptCache: { readInput: cacheRead, writeInput: cacheWrite },
+          },
+        },
+        providerModel,
+      )
+    } else if (!this.turn.sawTokenUsage) {
       if ('event' in receipt) {
         this.creditTurnTokens(receipt.event, 'stream-receipt')
         yield receipt.event
@@ -332,6 +365,14 @@ export class BridgeSessionLedger {
     const pricedStream = streamedSubscription.input > 0 || streamedSubscription.output > 0
     if (harnessStore) yield* this.creditHarnessStore(harnessStore, observation)
     const { turn } = this
+    if (requiresTerminal && !terminalKnown) {
+      turn.tokensKnown = false
+      this.tokensUnknownReason ??=
+        'reason' in receipt
+          ? receipt.reason
+          : 'usage-unreadable: incomplete terminal bridge accounting'
+      yield { kind: 'tokens', input: 0, output: 0, tokensKnown: false }
+    }
     if (!turn.sawTokenUsage || !turn.tokensKnown) this.tokensKnown = false
     if (credentialSource === 'subscription') {
       const tokens = { ...turn.tokens }

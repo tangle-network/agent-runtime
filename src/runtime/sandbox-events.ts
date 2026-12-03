@@ -253,6 +253,10 @@ function canonicalUsageData(event: SandboxEvent): Record<string, unknown> | unde
     const field = type === 'error' ? 'tokenUsage' : sandboxTerminalUsageField(type)
     const usage =
       plainRecord(data[field]) ?? plainRecord(data[field === 'usage' ? 'tokenUsage' : 'usage'])
+    // A native TokenUsage marker is absent or literal false. Reject malformed
+    // nested counters while retaining independent evidence from the envelope.
+    if (usage?.tokensKnown !== undefined && usage.tokensKnown !== false)
+      return { ...usageReceiptData(data), tokensKnown: false }
     // Completeness and cost provenance describe the receipt from its envelope.
     // Keep that envelope instead of projecting only counters from the nested usage.
     return usageReceiptData(data, usage)
@@ -419,6 +423,11 @@ function sandboxRequestUsage(
     const usage = plainRecord(raw.usage)
     const last = plainRecord(raw.last)
     if (!usage || !last) throw new Error('Codex usage has no verified request boundary')
+    if (
+      (usage.tokensKnown !== undefined && usage.tokensKnown !== false) ||
+      (last.tokensKnown !== undefined && last.tokensKnown !== false)
+    )
+      throw new Error('Codex usage contains an invalid tokensKnown marker')
     if (usage.tokensKnown === false || last.tokensKnown === false)
       throw new Error('Codex provider could not establish the turn or request counters')
     // On a resumed thread, accepting its lifetime total as a single request can stop the
@@ -544,11 +553,15 @@ function creditCanonicalUsage(
         : [[key, typeof value === 'number' && Number.isFinite(value) ? value : null]]
     }),
   )
-  const explicitTokensUnknown = [data, plainRecord(data.usage), plainRecord(data.tokenUsage)].some(
-    (receipt) =>
-      ['tokensKnown', 'tokens_known'].some(
-        (key) => receipt?.[key] !== undefined && receipt[key] !== true,
-      ),
+  const explicitTokensUnknown = [
+    usageData,
+    data,
+    plainRecord(data.usage),
+    plainRecord(data.tokenUsage),
+  ].some((receipt) =>
+    ['tokensKnown', 'tokens_known'].some(
+      (key) => receipt?.[key] !== undefined && receipt[key] !== true,
+    ),
   )
   if (
     call.tokensIn === undefined &&
