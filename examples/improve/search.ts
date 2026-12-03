@@ -19,7 +19,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { FinalEvidencePolicy, SurfaceProposer } from '@tangle-network/agent-eval/campaign'
 import type { DispatchContext, JudgeConfig, Scenario } from '@tangle-network/agent-eval/contract'
-import { type EvaluationClaim, openFinalEvidenceLedger } from '@tangle-network/agent-eval/experiment'
+import {
+  type EvaluationClaim,
+  openFinalEvidenceLedger,
+} from '@tangle-network/agent-eval/experiment'
 import { type AgentProfile, canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import {
   type ImproveSearchResult,
