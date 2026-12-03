@@ -786,9 +786,9 @@ describe('accepted native recovery and historical identities', () => {
                   event.id === `${rootId}:s0` &&
                   event.admission.phase === 'dispatched',
               ) &&
-              (await rootReads(events)).map(object).some(
-                (value) => value.kind === 'retained-read' && value.state === 'waiting',
-              )
+              (await rootReads(events))
+                .map(object)
+                .some((value) => value.kind === 'retained-read' && value.state === 'waiting')
             )
           },
         )
