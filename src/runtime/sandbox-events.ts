@@ -419,6 +419,8 @@ function sandboxRequestUsage(
     const usage = plainRecord(raw.usage)
     const last = plainRecord(raw.last)
     if (!usage || !last) throw new Error('Codex usage has no verified request boundary')
+    if (usage.tokensKnown === false || last.tokensKnown === false)
+      throw new Error('Codex provider could not establish the turn or request counters')
     // On a resumed thread, accepting its lifetime total as a single request can stop the
     // wrong turn. The adapter's turn subtotal must advance by exactly its native last row.
     let replay = true
@@ -439,9 +441,16 @@ function sandboxRequestUsage(
         increment === undefined &&
         field !== 'inputTokens' &&
         field !== 'outputTokens'
-      ) continue
-      if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 ||
-          typeof increment !== 'number' || !Number.isSafeInteger(increment) || increment < 0)
+      )
+        continue
+      if (
+        typeof value !== 'number' ||
+        !Number.isSafeInteger(value) ||
+        value < 0 ||
+        typeof increment !== 'number' ||
+        !Number.isSafeInteger(increment) ||
+        increment < 0
+      )
         throw new Error(`Codex usage has an invalid ${field}`)
       counters[field] = value
       const delta = value - (credited[ledgerKey] ?? 0)
