@@ -58,7 +58,8 @@ test('pnpm at the same cutoff resolves one Interface copy, and refuses a pin new
     writeFileSync(join(dir, 'pnpm-workspace.yaml'), ['packages: []', ...pnpmCutoffSettings(BEFORE_0_15_349), ''].join('\n'))
     execFileSync('corepack', ['pnpm', 'install', '--lockfile-only', '--ignore-scripts'], { cwd: dir, stdio: ['ignore', 'ignore', 'pipe'] })
     const lock = readFileSync(join(dir, 'pnpm-lock.yaml'), 'utf8')
-    assert.deepEqual([...lock.matchAll(/^ {2}'@tangle-network\/agent-interface@([^']+)':$/gmu)].map((m) => m[1]), ['5.10.39'])
+    // The lock lists each version under both packages: and snapshots:.
+    assert.deepEqual([...new Set([...lock.matchAll(/^ {2}'@tangle-network\/agent-interface@([^'(]+)':$/gmu)].map((m) => m[1]))], ['5.10.39'])
 
     // Strict: a dependency the cutoff hides fails the install instead of resolving past the cutoff.
     writeFileSync(join(dir, 'package.json'), `${JSON.stringify({ ...manifest, packageManager,
