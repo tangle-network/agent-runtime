@@ -275,6 +275,15 @@ it.each<Scenario>([
         expect(envelopes.every((out) => Array.isArray(out.events))).toBe(true)
         expect(JSON.stringify(graph.ledger)).not.toContain('private-json-answer-canary')
         expect(String(object(graph.stopped).reason)).toMatch(/provider JSON output:/)
+        if (scenario === 'json-malformed') {
+          expect(events).toContainEqual(
+            expect.objectContaining({
+              kind: 'settled',
+              status: 'down',
+              failure: expect.objectContaining({ owner: 'work', code: 'work-failed' }),
+            }),
+          )
+        }
       }
       expect(
         events.filter((row) => row.kind === 'reconciled' && row.retainedPendingCause !== undefined),
@@ -386,6 +395,13 @@ it.each<Scenario>(['json-incomplete', 'json-malformed-incomplete'])(
       expect(JSON.stringify(graph.ledger)).not.toContain('private-json-answer-canary')
       const events = await fixture.events()
       expect(pending(events)).toEqual([])
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          kind: 'settled',
+          status: 'down',
+          failure: expect.objectContaining({ owner: 'platform', code: 'transport' }),
+        }),
+      )
       const results = events.filter((row) => row.kind === 'execution-result')
       const { runs } = await fixture.state()
       expect(results).toHaveLength(runs.length)
@@ -397,6 +413,7 @@ it.each<Scenario>(['json-incomplete', 'json-malformed-incomplete'])(
           success: false,
           error: 'provider JSON output: complete native event observation is required',
           errorCode: 'RUNTIME_OUTPUT_FORMAT_INVALID',
+          failure: { kind: 'infra', code: 'native-observation-incomplete' },
         })
         expect(row.outputFormat).toBe('json')
         expect(await blobs.get(row.outRef)).toBeNull()
