@@ -1,11 +1,12 @@
 import { appendFileSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { CostLedger } from '@tangle-network/agent-eval'
 import {
   type FinalEvidencePolicy,
   incumbent,
+  openSearchLedger,
   type SearchClaim,
   type SurfaceProposer,
   uniform,
@@ -84,7 +85,7 @@ async function runSearch(
   runDir: string,
   failOnce: readonly string[],
   costCeiling: number,
-  finalEvidence?: FinalEvidencePolicy,
+  finalEvidence: FinalEvidencePolicy | undefined,
   options?: {
     proposer?: SurfaceProposer
     childrenPerProposal?: number
@@ -147,6 +148,14 @@ async function runSearch(
   }) as Promise<ImproveSearchResult>
 }
 
+function comparisonPolicy(directory: string, requestId: string): FinalEvidencePolicy {
+  return {
+    ledger: openFinalEvidenceLedger({ path: join(directory, 'shared-final-evidence.jsonl') }),
+    requestId,
+    evaluatorDigest: canonicalCandidateDigest({ test: 'search-final-evidence' }),
+  }
+}
+
 const searchDirOf = (runDir: string) => {
   const [dir] = readdirSync(join(runDir, 'search'))
   return join(runDir, 'search', dir!)
@@ -158,7 +167,7 @@ describe('a search whose calls failed with no receipt', () => {
     const phase = 'search.proposal'
     const failure = 'incumbent usage is incomplete'
     await expect(
-      runSearch(runDir, [], 1, undefined, {
+      runSearch(runDir, [], 1, comparisonPolicy(runDir, 'cancelled-sibling'), {
         proposer: {
           kind: 'cancelled-proposal-receipt',
           async propose({ costLedger }) {
@@ -213,7 +222,9 @@ describe('a search whose calls failed with no receipt', () => {
 
   it('carries exact earlier training attempts into a fresh campaign without exposing its sealed cases', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'search-improvement-memory-'))
-    const prior = await runSearch(join(directory, 'prior'), [], 1, undefined, {
+    const priorPolicy = comparisonPolicy(directory, 'prior-search')
+    const nextPolicy = comparisonPolicy(directory, 'next-search')
+    const prior = await runSearch(join(directory, 'prior'), [], 1, priorPolicy, {
       trainScenarios: tasks('prior-train', 2),
       testScenarios: tasks('prior-sealed-case', 20),
       childrenPerProposal: 2,
@@ -238,7 +249,7 @@ describe('a search whose calls failed with no receipt', () => {
     expect(prior.searchHistory.complete).toBe(true)
     const memory = { receipts: [prior.searchHistory] }
     const summaries: string[] = []
-    const next = await runSearch(join(directory, 'next'), [], 1, undefined, {
+    const next = await runSearch(join(directory, 'next'), [], 1, nextPolicy, {
       memory,
       proposer: {
         ...proposer,
@@ -271,30 +282,29 @@ describe('a search whose calls failed with no receipt', () => {
     expect(summaries[0]).not.toContain('claim:')
 
     await expect(
-      runSearch(join(directory, 'overlap'), [], 1, undefined, {
+      runSearch(join(directory, 'overlap'), [], 1, nextPolicy, {
         memory,
         testScenarios: tasks('prior-train', 20),
       }),
     ).rejects.toThrow('Search memory ledger overlaps the current sealed units')
     await expect(
-      runSearch(join(directory, 'too-recent'), [], 1, undefined, {
+      runSearch(join(directory, 'too-recent'), [], 1, nextPolicy, {
         memory: { ...memory, notAfter: 1 },
       }),
     ).rejects.toThrow('Search memory ledger closed after the current campaign began')
     appendFileSync(new URL(prior.searchHistory.ledger.uri), '\n')
     await expect(
-      runSearch(join(directory, 'damaged'), [], 1, undefined, { memory }),
+      runSearch(join(directory, 'damaged'), [], 1, nextPolicy, { memory }),
     ).rejects.toThrow('search history ledger byte length mismatch')
   }, 240_000)
 
   it('resumes an exposed sealed claim and refuses the same evidence in a fresh search directory', async () => {
     const runDir = mkdtempSync(join(tmpdir(), 'search-final-evidence-'))
-    const ledger = openFinalEvidenceLedger({ path: join(runDir, 'shared-final-evidence.jsonl') })
-    const policy: FinalEvidencePolicy = {
-      ledger,
-      requestId: 'protected-search',
-      evaluatorDigest: canonicalCandidateDigest({ test: 'search-final-evidence' }),
-    }
+    const policy = comparisonPolicy(runDir, 'protected-search')
+    const { ledger } = policy
+    await expect(runSearch(join(runDir, 'missing-policy'), [], 1, undefined)).rejects.toThrow(
+      'shared final evidence policy',
+    )
     let interrupted = false
     const interruptedPolicy: FinalEvidencePolicy = {
       ...policy,
@@ -328,9 +338,60 @@ describe('a search whose calls failed with no receipt', () => {
     await expect(runSearch(freshRunDir, [], 1, policy)).rejects.toThrow(/exposed|sealed|final/i)
   }, 240_000)
 
+  it('resumes a callback-era opening against its original shared reservation', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'search-legacy-final-evidence-'))
+    const policy = comparisonPolicy(directory, 'callback-era-search')
+    const currentRun = join(directory, 'current')
+    await expect(
+      runSearch(currentRun, [], 1, {
+        ...policy,
+        ledger: {
+          ...policy.ledger,
+          async expose() {
+            throw new Error('process stopped before final exposure')
+          },
+        },
+      }),
+    ).rejects.toThrow('process stopped before final exposure')
+
+    const searchDir = searchDirOf(currentRun)
+    const searchId = basename(searchDir)
+    const current = openSearchLedger({ searchId, path: join(searchDir, 'ledger.jsonl') })
+    const opening = (await current.state()).header
+    if (!opening?.finalEvidence) throw new Error('expected a bound search opening')
+    const { finalEvidence: binding, ...legacyOpening } = opening
+    const reserved = await policy.ledger.read()
+    if (!reserved.succeeded) throw new Error(reserved.error.message)
+    expect(reserved.value).toHaveLength(1)
+    expect(reserved.value[0]).toMatchObject({
+      reservationHash: binding.reservationHash,
+      reservation: { requestId: policy.requestId },
+      exposure: null,
+    })
+
+    // The published callback stored the reservation in the shared ledger only.
+    const legacyRun = join(directory, 'legacy')
+    const legacy = openSearchLedger({
+      searchId,
+      path: join(legacyRun, 'search', searchId, 'ledger.jsonl'),
+    })
+    await legacy.append(legacyOpening)
+    const result = await runSearch(legacyRun, [], 1, policy)
+    const final = await policy.ledger.read()
+    if (!final.succeeded) throw new Error(final.error.message)
+    expect(final.value).toHaveLength(1)
+    expect(final.value[0]!.reservationHash).toBe(binding.reservationHash)
+    expect(final.value[0]!.exposure).not.toBeNull()
+    expect(result.finalEvidence?.record).toEqual(final.value[0])
+    const resumed = await legacy.state()
+    expect(resumed.header).toEqual(legacyOpening)
+    expect(resumed.cells().some((cell) => cell.split === 'test')).toBe(true)
+  }, 240_000)
+
   it('ships with the unknown cost counted at its declared maximum, and cites its claim as a promotion', async () => {
     const runDir = mkdtempSync(join(tmpdir(), 'search-decision-'))
-    const result = await runSearch(runDir, ['selection-1', 'test-3', 'test-7'], 1)
+    const policy = comparisonPolicy(runDir, 'unknown-cost')
+    const result = await runSearch(runDir, ['selection-1', 'test-3', 'test-7'], 1, policy)
 
     expect(result.claim.decision, result.claim.reason).toBe('ship')
     expect(result.cost.accountingComplete).toBe(false)
@@ -371,7 +432,7 @@ describe('a search whose calls failed with no receipt', () => {
     expect(readFileSync(costLedger, 'utf8')).toBe(before)
 
     // improve() again with the same inputs returns the closed search, decided the same way.
-    const rerun = await runSearch(runDir, [], 1)
+    const rerun = await runSearch(runDir, [], 1, policy)
     expect(rerun.decision).toBe('ship')
     expect(rerun.promotion).toEqual(promotion)
     expect(readFileSync(costLedger, 'utf8')).toBe(before)

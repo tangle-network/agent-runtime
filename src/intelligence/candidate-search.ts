@@ -122,7 +122,7 @@ export async function runAgentCandidateSearch(
   ) {
     throw new Error('candidate search must approve known mutable surfaces')
   }
-  if (opening.splits.test.length && !search.beforeClaim) {
+  if (opening.splits.test.length && !recorderOptions.finalEvidence && !search.beforeClaim) {
     throw new Error('candidate search with a final split requires protected assessment admission')
   }
   const rootRefusal = admit?.(root, [])

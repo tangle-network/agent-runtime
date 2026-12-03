@@ -20,7 +20,9 @@
 import { mkdirSync } from 'node:fs'
 import { gzipSync } from 'node:zlib'
 import {
+  captureFinalEvidencePolicy,
   estimateNode,
+  type FinalEvidencePolicy,
   type NodeEstimate,
   openSearchLedger,
   renderSearchSummary,
@@ -37,6 +39,7 @@ import {
   SearchRecorder,
   type SearchSplit,
   type SearchStateView,
+  type SearchTask,
   searchClaimReserveUsd,
   searchModelIdentity,
   surfaceDiff,
@@ -85,6 +88,9 @@ export interface StrategyEvolutionConfig {
    * `id`, or `meta.repo` when tasks from one repository are not independent. The power
    * check needs `minimumEffect`. */
   claim: EvaluationClaim
+  /** Shared final-evidence ledger and request identity for a new sealed comparison or
+   * certification. Resume a bound search with its original policy. */
+  finalEvidence?: FinalEvidencePolicy
   /** Digest of what the ledger cannot see: the environment's code and state, the root's
    * code, transports and callbacks. Change it whenever one of them changes. */
   executionRef: Sha256Digest
@@ -251,8 +257,19 @@ function openEvolutionRecorder(
   plan: EvolutionPlan,
 ): Promise<SearchRecorder> {
   const { splits, policy, allocation, maxUsd } = plan
+  const scenarios = (tasks: readonly SearchTask[]) =>
+    tasks.map(({ taskId }) => ({ kind: 'strategy-task', ...plan.taskById.get(taskId)! }))
   return SearchRecorder.open(
-    { ledger: openSearchLedger({ path: plan.ledgerPath, searchId: plan.searchId }) },
+    {
+      ledger: openSearchLedger({ path: plan.ledgerPath, searchId: plan.searchId }),
+      ...(cfg.finalEvidence && {
+        finalEvidence: {
+          policy: captureFinalEvidencePolicy(cfg.finalEvidence),
+          finalScenarios: scenarios(splits.test),
+          developmentScenarios: scenarios([...splits.train, ...splits.selection]),
+        },
+      }),
+    },
     {
       subject: `strategy/${cfg.environment.name}`,
       process: { name: 'strategy-evolution', executionRef: STRATEGY_EVOLUTION_SOURCE },
