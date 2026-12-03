@@ -70,6 +70,8 @@
     "scripts",
     "pier_agents/__init__.py",
     "pier_agents/candidate_contract.py",
+    "pier_agents/graph_driver.mjs",
+    "pier_agents/graph_process.py",
     "pier_agents/process_boundary.py",
     "pier_agents/tangle_candidate.py",
     "pier_agents/workspace_boundary.py",

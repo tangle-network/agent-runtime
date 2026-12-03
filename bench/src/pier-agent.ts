@@ -107,6 +107,8 @@ export interface PierCandidateTrialResult {
   readonly taskPatch: Uint8Array
   /** Retained evaluator graph record. Agent metadata and stdout cannot supply this field. */
   readonly graphExecution?: AgentCandidateExecutorFinalCapture['graphExecution']
+  /** The trusted coordinator reached a graph deliverable that may be independently graded. */
+  readonly graphDelivered?: boolean
 }
 
 export interface PierCandidateOfficialResult {
@@ -575,6 +577,7 @@ function sealPierTrialResult(value: PierCandidateTrialResult): PierCandidateTria
       return Uint8Array.from(taskPatch)
     },
     ...(graphExecution ? { graphExecution } : {}),
+    ...(value.graphDelivered === undefined ? {} : { graphDelivered: value.graphDelivered }),
   })
 }
 
@@ -732,6 +735,11 @@ export function createPierCandidateExecutionOptions<Format extends AgentCandidat
         result = recovered ? sealPierTrialResult(recovered) : undefined
       }
       if (!result) return {}
+      if (result.graphExecution && result.graphDelivered === false) {
+        trials.delete(identity)
+        officialResults.delete(request.executionId)
+        return { evidence: result.graphExecution.record }
+      }
       officialResults.set(request.executionId, result)
       const task = options.prepared.benchmark.task
       const outcome = task.outcome

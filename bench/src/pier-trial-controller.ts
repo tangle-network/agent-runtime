@@ -139,6 +139,8 @@ export interface CreatePierTaskTrialControllerOptions {
     readonly prefix?: readonly string[]
   }
   readonly dockerConnection?: PierDockerConnection
+  /** Allow the bundled graph coordinator for the approved zero-model task cohort. */
+  readonly graphDispatch?: true
 }
 
 /** Run one approved Pier task and reopen its official result through the durable controller. */
@@ -160,16 +162,21 @@ export function createPierTaskTrialController<
   const { prefix = [], env, ...command } = options.command
   const argumentsPrefix = [...prefix]
   const environment = { ...env }
+  const graphDriver = fileURLToPath(new URL('../pier_agents/graph_driver.mjs', import.meta.url))
   const readResult = async ({ jobsDirectory, jobName }: { jobsDirectory: string; jobName: string }) =>
     readOfficialTrial(join(jobsDirectory, jobName), maxEvidenceBytes)
   return new FilePierCandidateTrialController<Format>({
     directory: options.directory,
     dockerConnection: options.dockerConnection,
+    ...(options.graphDispatch ? { graphDispatch: true } : {}),
     readResult,
     launch(staged, { request }) {
       const task = tasks.get(request.benchmark.task.digest)
       if (!task) throw new Error('Pier has no directory for this approved task')
       assertRealDirectory(task, 'Pier task directory')
+      if (staged.graphInvocationPath && request.benchmark.task.limits.maxModelCalls !== 0) {
+        throw new Error('The bundled Pier graph coordinator requires a zero-model task')
+      }
       const jobName = `candidate-${trialKey({
         executionId: request.executionId,
         executionPlanDigest: request.executionPlan.value.digest,
@@ -180,6 +187,13 @@ export function createPierTaskTrialController<
           ...argumentsPrefix,
           'run', '--path', task,
           ...staged.agentArgs,
+          ...(staged.graphInvocationPath
+            ? [
+                '--agent-kwarg', `graph_invocation_path=${staged.graphInvocationPath}`,
+                '--agent-kwarg', `graph_node_path=${process.execPath}`,
+                '--agent-kwarg', `graph_driver_path=${graphDriver}`,
+              ]
+            : []),
           ...staged.attemptArgs,
           ...Object.keys(staged.evaluatorEnv).flatMap((name) => ['--agent-env', `${name}=\${${name}}`]),
           '--env', 'docker', '--job-name', jobName, '--jobs-dir', jobsDirectory,
@@ -215,9 +229,51 @@ function readOfficialTrial(directory: string, maxEvidenceBytes: number): PierCan
     if (result) throw new Error('Expected one official result for the approved Pier task')
     const artifacts = join(trial, 'artifacts')
     assertRealDirectory(artifacts, 'Pier trial artifacts directory')
-    result = { value, resultBytes, taskPatch: readOfficialTrialFile(join(artifacts, 'model.patch'), maxEvidenceBytes) }
+    const taskPatch = readOfficialTrialFile(join(artifacts, 'model.patch'), maxEvidenceBytes)
+    result = { value, resultBytes, taskPatch, ...readOfficialGraph(value, taskPatch) }
   }
   return result
+}
+
+function readOfficialGraph(
+  value: unknown,
+  patch: Uint8Array,
+): Pick<PierCandidateTrialResult, 'graphExecution' | 'graphDelivered'> {
+  const raw = (value as {
+    agent_result?: { metadata?: { graphExecution?: unknown } }
+  }).agent_result?.metadata?.graphExecution
+  if (raw === undefined) return {}
+  const graph = raw as {
+    runId: string
+    graphDigest: `sha256:${string}`
+    invocationDigest: `sha256:${string}`
+    record: string
+    delivered: boolean
+  }
+  if (
+    typeof graph.runId !== 'string' ||
+    !graph.runId ||
+    !sha256Pattern.test(graph.graphDigest) ||
+    !sha256Pattern.test(graph.invocationDigest) ||
+    typeof graph.delivered !== 'boolean' ||
+    typeof graph.record !== 'string'
+  ) {
+    throw new Error('Pier emitted invalid evaluator graph evidence')
+  }
+  const record = Buffer.from(graph.record, 'base64')
+  if (!record.length || record.toString('base64') !== graph.record) {
+    throw new Error('Pier emitted invalid evaluator graph record bytes')
+  }
+  return {
+    graphDelivered: graph.delivered,
+    graphExecution: {
+      runId: graph.runId,
+      graphDigest: graph.graphDigest,
+      invocationDigest: graph.invocationDigest,
+      taskArtifactDigest: `sha256:${createHash('sha256').update(patch).digest('hex')}`,
+      record,
+    },
+  }
 }
 
 function readOfficialTrialFile(path: string, maxEvidenceBytes: number): Buffer {
