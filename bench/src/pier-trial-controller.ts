@@ -27,7 +27,7 @@ import type {
   AgentCandidateExecutorRequest,
 } from '@tangle-network/agent-runtime/candidate-execution'
 
-import type { TraceStore } from '@tangle-network/agent-eval'
+import { canonicalJson, type TraceStore } from '@tangle-network/agent-eval'
 
 import type {
   PierCandidateTerminationAcknowledgement,
@@ -139,8 +139,10 @@ export interface CreatePierTaskTrialControllerOptions {
     readonly prefix?: readonly string[]
   }
   readonly dockerConnection?: PierDockerConnection
-  /** Allow the bundled graph coordinator for the approved zero-model task cohort. */
+  /** Allow the bundled graph coordinator for approved tasks. */
   readonly graphDispatch?: true
+  /** Allow the signed process launch to run once as the admitted graph leaf. */
+  readonly graphLeafDispatch?: true
 }
 
 /** Run one approved Pier task and reopen its official result through the durable controller. */
@@ -151,6 +153,9 @@ export function createPierTaskTrialController<
   const { maxEvidenceBytes } = options
   if (!Number.isSafeInteger(maxEvidenceBytes) || maxEvidenceBytes < 1) {
     throw new Error('Pier evidence limit must be a positive safe integer')
+  }
+  if (options.graphLeafDispatch && !options.graphDispatch) {
+    throw new Error('A protected Pier profile leaf requires graph dispatch')
   }
   const tasks = new Map<string, string>()
   for (const { taskDigest, directory } of options.tasks) {
@@ -175,7 +180,13 @@ export function createPierTaskTrialController<
       if (!task) throw new Error('Pier has no directory for this approved task')
       assertRealDirectory(task, 'Pier task directory')
       if (staged.graphInvocationPath && request.benchmark.task.limits.maxModelCalls !== 0) {
-        throw new Error('The bundled Pier graph coordinator requires a zero-model task')
+        const { limits, model } = request.executionPlan.value.material
+        if (
+          !options.graphLeafDispatch || limits.maxCostUsd !== 0 ||
+          model.access.network.mode !== 'gateway-only' || model.access.network.domains.length !== 1
+        ) {
+          throw new Error('A model-backed Pier graph requires an admitted profile leaf and a zero-cost gateway grant')
+        }
       }
       const jobName = `candidate-${trialKey({
         executionId: request.executionId,
@@ -192,6 +203,7 @@ export function createPierTaskTrialController<
                 '--agent-kwarg', `graph_invocation_path=${staged.graphInvocationPath}`,
                 '--agent-kwarg', `graph_node_path=${process.execPath}`,
                 '--agent-kwarg', `graph_driver_path=${graphDriver}`,
+                ...(options.graphLeafDispatch ? ['--agent-kwarg', 'graph_leaf_dispatch=true'] : []),
               ]
             : []),
           ...staged.attemptArgs,
@@ -238,17 +250,21 @@ function readOfficialTrial(directory: string, maxEvidenceBytes: number): PierCan
 function readOfficialGraph(
   value: unknown,
   patch: Uint8Array,
-): Pick<PierCandidateTrialResult, 'graphExecution' | 'graphDelivered'> {
+): Pick<PierCandidateTrialResult, 'graphExecution' | 'graphDelivered' | 'nativeEvidence'> {
   const raw = (value as {
     agent_result?: { metadata?: { graphExecution?: unknown } }
   }).agent_result?.metadata?.graphExecution
   if (raw === undefined) return {}
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Pier emitted invalid evaluator graph evidence')
+  }
   const graph = raw as {
     runId: string
     graphDigest: `sha256:${string}`
     invocationDigest: `sha256:${string}`
     record: string
     delivered: boolean
+    nativeEvidence?: Record<string, unknown>
   }
   if (
     typeof graph.runId !== 'string' ||
@@ -266,6 +282,15 @@ function readOfficialGraph(
   }
   return {
     graphDelivered: graph.delivered,
+    ...(graph.nativeEvidence ? {
+      nativeEvidence: Buffer.from(canonicalJson({
+        ...graph.nativeEvidence,
+        kind: 'pier-native-graph-leaf',
+        runId: graph.runId,
+        graphDigest: graph.graphDigest,
+        invocationDigest: graph.invocationDigest,
+      })),
+    } : {}),
     graphExecution: {
       runId: graph.runId,
       graphDigest: graph.graphDigest,

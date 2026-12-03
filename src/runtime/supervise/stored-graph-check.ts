@@ -93,6 +93,7 @@ type IsolatedCheckCommandResult = Awaited<ReturnType<typeof runSettledCommand>> 
   readonly outputSnapshot?: {
     readonly directory: string
     readonly failures?: Readonly<Record<string, IsolatedCheckOutputFailure>>
+    readonly redact?: (bytes: Uint8Array) => Uint8Array
   }
 }
 
@@ -499,8 +500,12 @@ async function runLocalCheck(
   const timedOut = result.timedOut ? `\n[check timed out after ${timeoutMs} ms]` : ''
   const snapshot = result.outputSnapshot
   const readOutput = localCheckOutputReader(snapshot?.directory ?? cwd, snapshot?.failures)
-  const captured = retention
-    ? await retainIsolatedCheckOutputs(retention, inputDigest!, async (path, maxBytes, signal) => {
+  const captureOptions = retention && snapshot?.redact ? {
+    ...retention,
+    redact: (bytes: Uint8Array) => snapshot.redact!(retention.redact?.(bytes) ?? bytes),
+  } : retention
+  const captured = captureOptions
+    ? await retainIsolatedCheckOutputs(captureOptions, inputDigest!, async (path, maxBytes, signal) => {
         const before = snapshot ? undefined : prior.get(path)
         if (before) {
           const after = await lstat(join(cwd, path), { bigint: true })

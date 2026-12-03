@@ -7,6 +7,7 @@ import math
 import os
 import secrets
 import shlex
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -112,6 +113,7 @@ async def _run_check(
     request: dict[str, Any],
     run_dir: Path,
     public_env: dict[str, str],
+    output_root: Path,
 ) -> dict[str, Any]:
     boundary = agent._process_boundary
     contract = agent._contract
@@ -202,7 +204,7 @@ async def _run_check(
             receipt["outputSnapshot"] = await _snapshot_outputs(
                 agent,
                 environment,
-                run_dir / "transport-output" / str(identifier),
+                output_root / str(identifier),
                 prior,
                 outputs["maxFileBytes"],
                 outputs["maxTotalBytes"],
@@ -213,6 +215,46 @@ async def _run_check(
         await asyncio.shield(boundary.remove_control_files(environment, wrapper, marker))
 
 
+async def _run_leaf(
+    agent: Any, environment: BaseEnvironment, request: dict[str, Any], instruction: str
+) -> dict[str, Any]:
+    contract = agent._contract
+    if (
+        not agent._graph_leaf_dispatch or request.get("id") != 0 or
+        request.get("node") != contract.plan["launch"]["graph"]["nodeId"] or
+        type(request.get("timeoutMs")) is not int or request["timeoutMs"] <= 0
+    ):
+        raise CandidateContractError("Pier only admits the signed leaf as the graph's first process")
+    process = await agent._prepare_signed_process(environment, instruction, request["timeoutMs"])
+    started = time.monotonic()
+    boundary = agent._process_boundary
+    try:
+        result = await agent._execute_signed_process(environment, process)
+        timed_out = await boundary.timeout_marker_exists(environment, process.timeout_marker)
+        stdout = (result.stdout or "").encode("utf-8")
+        stdout_truncated = len(stdout) > 131072
+        return {
+            "id": request["id"],
+            "exitCode": result.return_code,
+            "timedOut": timed_out,
+            "elapsedMs": int((time.monotonic() - started) * 1000),
+            "stdout": None if stdout_truncated else stdout.decode("utf-8"),
+            "stdoutDigest": sha256_bytes(stdout),
+            "stdoutTruncated": stdout_truncated,
+            "stderrDigest": sha256_bytes((result.stderr or "").encode("utf-8")),
+        }
+    finally:
+        try:
+            await asyncio.shield(boundary.kill_and_wait(environment))
+        finally:
+            try:
+                await asyncio.shield(agent._remove_instruction_file(environment, process.instruction_path))
+            finally:
+                await asyncio.shield(boundary.remove_control_files(
+                    environment, process.wrapper, process.timeout_marker,
+                ))
+
+
 async def run_graph_in_pier(
     agent: Any,
     environment: BaseEnvironment,
@@ -221,6 +263,7 @@ async def run_graph_in_pier(
     driver: tuple[str, str],
     invocation: bytes,
     trace_run_id: str,
+    instruction: str,
 ) -> None:
     contract = agent._contract
     root = agent.logs_dir.resolve() / "graph-runtime"
@@ -229,12 +272,14 @@ async def run_graph_in_pier(
     workspace.mkdir(mode=0o700)
     run_dir = root / "run"
     public_env = dict(contract.env)
-    # The zero-model lane has no protected gateway credentials in its host or command environment.
+    # Authored graph checks only receive explicitly admitted public environment values.
     public_env.pop("PATH", None)
     context.metadata = {**agent._identity_metadata(), "termination": {"kind": "running"}}
     started = time.monotonic()
     async with asyncio.timeout(contract.timeout_ms / 1000):
-        with (root / "coordinator.stderr").open("wb") as stderr:
+        with (root / "coordinator.stderr").open("wb") as stderr, tempfile.TemporaryDirectory(
+            prefix="pier-graph-outputs-"
+        ) as output_root:
             process = await asyncio.create_subprocess_exec(
                 *driver,
                 stdin=asyncio.subprocess.PIPE,
@@ -259,13 +304,23 @@ async def run_graph_in_pier(
                     "runDir": str(run_dir),
                     "workspace": str(workspace),
                     "publicEnv": public_env,
+                    "leaf": {
+                        "instructionDigest": contract.instruction.sha256,
+                        "instructionByteLength": contract.instruction.byte_length,
+                    } if agent._graph_leaf_dispatch else None,
+                    "protectedValues": agent._graph_redaction_values(environment),
                 })
                 record = None
                 while line := await process.stdout.readline():
                     message = json.loads(line)
                     if message.get("kind") == "check":
                         # The process wrapper stops every process of this trial's candidate UID.
-                        result = await _run_check(agent, environment, message, run_dir, public_env)
+                        result = await _run_check(
+                            agent, environment, message, run_dir, public_env, Path(output_root)
+                        )
+                        await send(result)
+                    elif message.get("kind") == "leaf":
+                        result = await _run_leaf(agent, environment, message, instruction)
                         await send(result)
                     elif message.get("kind") == "complete":
                         record = message["graphExecution"]

@@ -255,7 +255,7 @@ async function recordTerminal(
                 execution.termination,
                 run.outputArtifacts,
                 graphCapture
-                  ? { capture: graphCapture, protectedValues: settled.protectedValues, signal }
+                  ? { capture: graphCapture, evidence: execution.finalCapture?.evidence, protectedValues: settled.protectedValues, signal }
                   : undefined,
               ),
             lease.expiresAtMs,

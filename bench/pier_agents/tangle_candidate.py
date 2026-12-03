@@ -22,6 +22,7 @@ from dataclasses import dataclass, replace
 from importlib.metadata import PackageNotFoundError, version as package_version
 from pathlib import Path, PurePosixPath
 from typing import Any
+from urllib.parse import urlsplit
 
 from pier.agents.base import BaseAgent
 from pier.agents.installed.base import NonZeroAgentExitCodeError
@@ -87,6 +88,18 @@ class OriginalProfileFile:
     tracked: bool
     mode: int | None
     content: bytes | None
+
+
+@dataclass(frozen=True)
+class PreparedProcess:
+    argv: list[str]
+    command: str
+    cwd: str
+    env: dict[str, str]
+    instruction_path: str | None
+    wrapper: str
+    timeout_marker: str
+    timeout_seconds: float
 
 
 class PierCandidateError(CandidateContractError):
@@ -178,6 +191,7 @@ class TangleCandidateAgent(BaseAgent):
         graph_invocation_path: str | None = None,
         graph_node_path: str | None = None,
         graph_driver_path: str | None = None,
+        graph_leaf_dispatch: bool = False,
         *args: Any,
         **kwargs: Any,
     ) -> None:
@@ -207,6 +221,7 @@ class TangleCandidateAgent(BaseAgent):
                 str(Path(graph_driver_path).resolve(strict=True)),
             )
         self._trace_run_id = trace_run_id
+        self._graph_leaf_dispatch = graph_leaf_dispatch is True
         self._contract = load_prepared_candidate_contract(
             Path(plan_path).expanduser().resolve(),
             Path(receipt_path).expanduser().resolve(),
@@ -216,11 +231,13 @@ class TangleCandidateAgent(BaseAgent):
             else None,
             self._graph_invocation,
         )
-        if (
-            self._graph_driver is not None
-            and self._contract.plan["limits"]["maxModelCalls"] != 0
-        ):
-            raise PierCandidateError("this Pier graph executor requires a zero-model task")
+        if self._graph_driver is not None:
+            limits = self._contract.plan["limits"]
+            if limits["maxModelCalls"] and (
+                not self._graph_leaf_dispatch or limits["maxCostUsd"] != 0 or
+                len(self._contract.model_network_domains) != 1
+            ):
+                raise PierCandidateError("a model-backed Pier graph requires an admitted profile leaf and a zero-cost gateway grant")
         if model_name != self._contract.requested_model:
             raise PierCandidateError(
                 "Pier model does not match the runtime-resolved request: "
@@ -678,6 +695,8 @@ fi""",
                     f"installed={observed_pier}"
                 )
             await self._verify_pier_execution_identity(environment)
+            if self._graph_leaf_dispatch:
+                self._verify_graph_leaf_network(environment)
             await self._workspace_boundary.materialize_task_workspace(environment)
             await self._workspace_boundary.verify_repository(environment)
             await self._workspace_boundary.verify_container_workspace(
@@ -750,6 +769,44 @@ fi""",
             "materializationReceiptDigest": self._contract.materialization_receipt_digest,
             "usageSource": "protected-agent-eval-trace",
         }
+
+    def _verify_graph_leaf_network(self, environment: BaseEnvironment) -> None:
+        if environment.task_env_config.allow_internet is not False:
+            raise PierCandidateError("protected Pier graph leaves refuse unrestricted Internet")
+        domains = self._contract.model_network_domains
+        if not domains:
+            return
+        if tuple(environment.network_allowlist.domains) != domains or not environment.capabilities.filtered_egress:
+            raise PierCandidateError("Pier did not bind the frozen gateway-only network policy")
+        if not (environment.agent_process_env({}) or {}).get("HTTPS_PROXY"):
+            raise PierCandidateError("Pier did not install the protected gateway proxy")
+        token = self._extra_env.get("MODEL_GATEWAY_TOKEN")
+        if not token:
+            raise PierCandidateError("a model-backed graph leaf requires an activated gateway grant")
+        if any(name.lower() in {"http_proxy", "https_proxy", "all_proxy", "no_proxy"}
+               for name in self._contract.env.keys() | self._extra_env.keys()):
+            raise PierCandidateError("a protected graph leaf cannot replace Pier's gateway proxy")
+        if any(self._extra_env.get(name, token) != token
+               for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")):
+            raise PierCandidateError("a protected graph leaf must use its activated gateway grant")
+        gateway_url = self._extra_env.get("MODEL_GATEWAY_BASE_URL", "")
+        for value in (gateway_url, self._extra_env.get("OPENAI_BASE_URL", gateway_url),
+                      self._extra_env.get("ANTHROPIC_BASE_URL", gateway_url)):
+            gateway = urlsplit(value)
+            if (
+                gateway.scheme != "https" or gateway.hostname != domains[0] or
+                gateway.port not in {None, 443} or gateway.username or gateway.password
+            ):
+                raise PierCandidateError("the activated gateway differs from the frozen model domain")
+
+    def _graph_redaction_values(self, environment: BaseEnvironment) -> list[str]:
+        values = [value for name, value in self._extra_env.items() if name not in _TRACE_ENV_NAMES]
+        for name, value in (environment.agent_process_env({}) or {}).items():
+            if name.lower() in {"http_proxy", "https_proxy"}:
+                values.append(value)
+                if password := urlsplit(value).password:
+                    values.append(password)
+        return values
 
     async def _upload_instruction(
         self, environment: BaseEnvironment, instruction: str
@@ -914,22 +971,9 @@ fi""",
                 user="root",
             )
 
-    async def run(
-        self,
-        instruction: str,
-        environment: BaseEnvironment,
-        context: AgentContext,
-    ) -> None:
-        if self._graph_driver is not None and self._graph_invocation is not None:
-            await run_graph_in_pier(
-                self,
-                environment,
-                context,
-                driver=self._graph_driver,
-                invocation=self._graph_invocation,
-                trace_run_id=self._trace_run_id,
-            )
-            return
+    async def _prepare_signed_process(
+        self, environment: BaseEnvironment, instruction: str, timeout_ms: int
+    ) -> PreparedProcess:
         argv, stdin_path, instruction_path = await self._upload_instruction(
             environment, instruction
         )
@@ -946,7 +990,7 @@ fi""",
         wrapper, timeout_marker = await self._process_boundary.stage_wrapper(
             environment
         )
-        timeout_seconds = self._contract.timeout_ms / 1000
+        timeout_seconds = min(timeout_ms, self._contract.timeout_ms) / 1000
         command = shlex.join(
             [
                 wrapper,
@@ -960,6 +1004,40 @@ fi""",
                 *argv,
             ]
         )
+        return PreparedProcess(
+            argv, command, cwd, process_env, instruction_path, wrapper, timeout_marker,
+            timeout_seconds,
+        )
+
+    async def _execute_signed_process(self, environment: BaseEnvironment, process: PreparedProcess):
+        return await environment.exec(
+            command=process.command,
+            cwd=process.cwd,
+            env=environment.agent_process_env(process.env),
+            user="root",
+            timeout_sec=math.ceil(process.timeout_seconds) + 12,
+        )
+
+    async def run(
+        self,
+        instruction: str,
+        environment: BaseEnvironment,
+        context: AgentContext,
+    ) -> None:
+        if self._graph_driver is not None and self._graph_invocation is not None:
+            await run_graph_in_pier(
+                self,
+                environment,
+                context,
+                driver=self._graph_driver,
+                invocation=self._graph_invocation,
+                trace_run_id=self._trace_run_id,
+                instruction=instruction,
+            )
+            return
+
+        process = await self._prepare_signed_process(environment, instruction, self._contract.timeout_ms)
+        wrapper, timeout_marker, instruction_path = process.wrapper, process.timeout_marker, process.instruction_path
         context.metadata = {
             **self._identity_metadata(),
             "termination": {"kind": "running"},
@@ -967,13 +1045,7 @@ fi""",
 
         started = time.monotonic()
         try:
-            result = await environment.exec(
-                command=command,
-                cwd=cwd,
-                env=environment.agent_process_env(process_env),
-                user="root",
-                timeout_sec=math.ceil(timeout_seconds) + 12,
-            )
+            result = await self._execute_signed_process(environment, process)
         except (asyncio.CancelledError, asyncio.TimeoutError):
             elapsed = int((time.monotonic() - started) * 1000)
             cleanup_errors: list[str] = []
@@ -1049,8 +1121,8 @@ fi""",
                     "executionId": self._contract.execution_id,
                     "exitCode": result.return_code,
                     "elapsedMs": elapsed,
-                    "cwd": cwd,
-                    "argv": argv,
+                    "cwd": process.cwd,
+                    "argv": process.argv,
                     "instructionDelivery": self._contract.instruction.delivery_kind,
                 },
                 indent=2,
