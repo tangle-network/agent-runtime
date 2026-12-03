@@ -8,6 +8,7 @@ import {
   type AgentSpec,
   cancelRun,
   type DriveHarness,
+  type DriverAttemptRecord,
   type ExecutorResult,
   readWorkerSteerAcknowledgement,
   supervisorRunDir,
@@ -46,7 +47,10 @@ const profile = testAgentProfile('parking-root', {
   harness: 'opencode',
   ...(mode === 'tool' || mode === 'steer'
     ? {
-        tools: runtimeToolDeclarations(mode === 'tool' ? 'slow_effect' : 'stop'),
+        tools:
+          mode === 'tool'
+            ? runtimeToolDeclarations('slow_effect')
+            : runtimeToolDeclarations('read_journal', 'stop'),
       }
     : {}),
   ...(mode === 'seat'
@@ -66,6 +70,8 @@ const profile = testAgentProfile('parking-root', {
 const abort = new AbortController()
 let cancelTimer: ReturnType<typeof setTimeout> | undefined
 let drives = 0
+let steerSent = false
+let steerRead: { drive: number; page: Record<string, unknown>; stopped: unknown } | undefined
 let toolOutcomeAttempts = 0
 let releaseTool!: () => void
 const toolMayFinish = new Promise<void>((resolve) => {
@@ -83,21 +89,13 @@ const driveHarness: DriveHarness = async ({
     `${JSON.stringify({ phase, drive: drives, task, at: now() })}\n`,
   )
   if (phase === 'resume' || phase === 'reopen') return
-  if (mode === 'steer') {
-    if (drives > 1) {
-      await callTool(coordinationMcpUrl, coordinationMcpHeaders, 'stop')
-      return
-    }
-    cancelTimer = setTimeout(
-      () =>
-        writeWorkerSteer(runDir, 'parking-proof', 'parking-proof', {
-          operationId: 'parking-steer',
-          source: 'integration',
-          message: 'Continue after this durable correction.',
-          eventDir: supervisorRunDir(runDir, 'parking-proof'),
-        }),
-      100,
-    )
+  if (mode === 'steer' && steerSent) {
+    const page = await callTool(coordinationMcpUrl, coordinationMcpHeaders, 'read_journal', {
+      kinds: ['lead-message'],
+    })
+    const stop = await callTool(coordinationMcpUrl, coordinationMcpHeaders, 'stop')
+    steerRead = { drive: drives, page, stopped: stop.stopped }
+    return
   }
   if (mode === 'tool') {
     const receipt = await callTool(coordinationMcpUrl, coordinationMcpHeaders, 'slow_effect')
@@ -148,6 +146,21 @@ try {
     },
     perWorker: { maxIterations: 2, maxTokens: 500 },
     driverRetry: { pauseRootStops: true, maxAttempts: 1, transientOutageMs: 0 },
+    ...(mode === 'steer'
+      ? {
+          onDriverAttempt: (record: DriverAttemptRecord) => {
+            // The stop-pause is journaled before this callback. Its queued steer can now wake it.
+            if (record.replacesStop === undefined || steerSent) return
+            writeWorkerSteer(runDir, 'parking-proof', 'parking-proof', {
+              operationId: 'parking-steer',
+              source: 'integration',
+              message: 'Continue after this durable correction.',
+              eventDir: supervisorRunDir(runDir, 'parking-proof'),
+            })
+            steerSent = true
+          },
+        }
+      : {}),
     ...(phase === 'reopen'
       ? {
           reopen: {
@@ -214,6 +227,7 @@ try {
       projection: (await readRunParking(runDir)) ?? null,
       ...(mode === 'steer'
         ? {
+            steerRead,
             steer: readWorkerSteerAcknowledgement(
               supervisorRunDir(runDir, 'parking-proof'),
               'parking-steer',
@@ -241,6 +255,7 @@ async function callTool(
   url: string,
   headers: Readonly<Record<string, string>> | undefined,
   name: string,
+  args: Record<string, unknown> = {},
 ): Promise<Record<string, unknown>> {
   const response = await fetch(url, {
     method: 'POST',
@@ -249,7 +264,7 @@ async function callTool(
       jsonrpc: '2.0',
       id: name,
       method: 'tools/call',
-      params: { name, arguments: {} },
+      params: { name, arguments: args },
     }),
   })
   const envelope = (await response.json()) as {
