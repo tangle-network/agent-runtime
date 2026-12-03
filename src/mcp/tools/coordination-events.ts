@@ -219,6 +219,13 @@ export interface ToolOutcomeEvent {
   readonly value?: unknown
   /** The tool's error message, when it failed. */
   readonly error?: string
+  /** A typed Sandbox refusal, with the same advice as a call that finished before the fence. */
+  readonly structuredContent?: {
+    readonly code: string
+    readonly retryable: boolean
+    readonly retryAfterSeconds?: number
+    readonly httpStatus: number
+  }
   readonly elapsedMs: number
 }
 

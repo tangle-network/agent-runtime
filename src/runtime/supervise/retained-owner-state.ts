@@ -2,6 +2,7 @@ import type { AgentWorkspaceBranching } from '@tangle-network/agent-interface'
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
 import type { RuntimeHooks } from '../../runtime-hooks'
 import type { RetainedRunAdmission, RetainedRunEnvironmentAdmission } from '../retained-run-types'
+import type { RetainedResumeSettings } from './contracts/supervisor-port'
 import type { RetainedExecutorContext, RetainedWorkspaceRestore } from './retained-executor'
 import type {
   NodeId,
@@ -75,6 +76,7 @@ export interface OwnerState {
 
 /** @internal */
 export interface OwnerRegistration {
+  readonly retainedResume?: RetainedResumeSettings
   readonly hooks?: RuntimeHooks
   readonly rootId: NodeId
   readonly executionRootId?: NodeId

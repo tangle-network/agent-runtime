@@ -71,6 +71,7 @@ export function makeNestedScopeSeam(
       ...(restored ? { resumeFrom: restored.resumeFrom } : {}),
       ...(args.now ? { now: args.now } : {}),
       ...(args.hooks ? { hooks: args.hooks } : {}),
+      ...(args.retainedResume ? { retainedResume: args.retainedResume } : {}),
       // The nested scope resolves the trace context against ITS OWN `parentId` (this driver
       // child), so a grandchild worker joins under the middle node's span, not the run root's.
       ...(args.workerTrace ? { workerTrace: args.workerTrace } : {}),

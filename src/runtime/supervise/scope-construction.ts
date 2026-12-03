@@ -10,6 +10,7 @@ import {
   admissionSeals,
   barrenPauseRecorders,
   childDrains,
+  driverAttemptReaders,
   driverAttemptRecorders,
   heldReleasers,
   liveTeamReaders,
@@ -162,6 +163,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
   bindChildTeardown(scope, args, children, now)
   registerScopeRetainedOwner(scope as Scope<unknown>, {
     ...(args.hooks ? { hooks: args.hooks } : {}),
+    ...(args.retainedResume ? { retainedResume: args.retainedResume } : {}),
     rootId: args.root,
     executionRootId: args.ownerMaterialization?.journalRoot ?? args.root,
     nodeId: args.parentId,
@@ -197,6 +199,11 @@ function reservationOwnerFloor(
 
 /** Journal the owner's driver attempts, pauses and barren pauses, each in its own monotonic `seq` namespace. */
 function bindOwnerJournalRecorders(scope: Scope<unknown>, args: ScopeArgs, now: () => number) {
+  driverAttemptReaders.set(scope, async () =>
+    ((await args.journal.loadTree(args.root)) ?? []).flatMap((event) =>
+      event.kind === 'driver-attempt' && event.id === args.parentId ? [event.record] : [],
+    ),
+  )
   let driverAttemptSeq: number | undefined
   driverAttemptRecorders.set(scope, async (record) => {
     if (driverAttemptSeq === undefined) {

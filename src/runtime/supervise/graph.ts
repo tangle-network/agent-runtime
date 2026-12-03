@@ -439,6 +439,7 @@ const GRAPH_FORWARDED_SUPERVISE_OPTIONS = [
   'continuation',
   'childSettleGraceMs',
   'teardownConfirmMs',
+  'retainedResume',
   'retainedAtSettlement',
   'retainRestorePoint',
   'resolveDriveHarness',

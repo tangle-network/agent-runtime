@@ -18,6 +18,13 @@ const CAPACITY_RETRY_WINDOW_MS = 10 * 60_000
  * `capacityWindowMs`, before the same retained invocation counts as a failed attempt; `refused` is
  * the refusal the last wait was for, which a wait the signal cut ends on instead of the abort.
  * `settled` opens a new window after progress; the caller's signal still bounds every wait.
+ *
+ * Sandbox's proxy answers 503 `SIDECAR_BUSY` with Retry-After when a box's sidecar missed its
+ * health probe but reports admitted work (agent-container
+ * apps/orchestrator/src/routes/sidecars/proxy/responses.ts). That work runs on, so the same
+ * execution is reattached after the wait, within the same window as a placement refusal.
+ * real-work-benchmark-20261201b's root instead spent 126 driver attempts on this answer while its
+ * admitted execution held the box (spawn journal rows 212-591).
  */
 export function hostRestartReconnect(
   signal: AbortSignal,
@@ -31,12 +38,13 @@ export function hostRestartReconnect(
   return {
     async retry(error: unknown): Promise<boolean> {
       const capacity = placementRefusal(error)
-      const code = (cause: object) => Reflect.get(cause, 'code') === 'HOST_AGENT_RESTARTING'
-      const refusal = capacity ?? causeChain(error).find(code)
+      const coded = (code: string) => (cause: object) => Reflect.get(cause, 'code') === code
+      const busy = causeChain(error).find(coded('SIDECAR_BUSY'))
+      const refusal = capacity ?? busy ?? causeChain(error).find(coded('HOST_AGENT_RESTARTING'))
       if (refusal === undefined || signal.aborted) return false
       since ??= Date.now()
       const end =
-        capacity === undefined
+        capacity === undefined && busy === undefined
           ? since + HOST_RESTART_WINDOW_MS
           : deadlineMs > 0
             ? deadlineMs
