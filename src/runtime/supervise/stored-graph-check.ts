@@ -26,6 +26,7 @@ import {
 import {
   type IsolatedCheckOutputDeclaration,
   type IsolatedCheckOutputEvidence,
+  type IsolatedCheckOutputFailure,
   type IsolatedCheckOutputOptions,
   localCheckOutputReader,
   prepareIsolatedCheckOutputs,
@@ -87,6 +88,14 @@ export interface GraphCheckPlacement
       }) => Promise<Readonly<Record<string, string | undefined>>>)
 }
 
+type IsolatedCheckCommandResult = Awaited<ReturnType<typeof runSettledCommand>> & {
+  /** A private copy of declared outputs captured after an isolated command settled. */
+  readonly outputSnapshot?: {
+    readonly directory: string
+    readonly failures?: Readonly<Record<string, IsolatedCheckOutputFailure>>
+  }
+}
+
 /** Evaluator-owned command process in an already isolated workspace.
  * The runner owns process death, egress, and the workspace mapping for evidence paths. */
 export interface GraphCheckProcess {
@@ -94,6 +103,11 @@ export interface GraphCheckProcess {
   /** Exact environment values available to named check bindings. */
   readonly env?: Readonly<Record<string, string | undefined>>
   readonly run: typeof runSettledCommand
+  /** Capture declared files when the command's workspace is outside the Runtime process. */
+  readonly runWithOutputs?: (
+    command: Parameters<typeof runSettledCommand>[0],
+    outputs: IsolatedCheckOutputDeclaration,
+  ) => Promise<IsolatedCheckCommandResult>
 }
 
 /** A check node's settled output. `json` is the last stdout line when it parses as an object. */
@@ -446,7 +460,7 @@ async function runLocalCheck(
   signal: AbortSignal,
   secrets: Record<string, string>,
   retention?: IsolatedCheckOutputOptions,
-  run: typeof runSettledCommand = runSettledCommand,
+  checkProcess?: GraphCheckProcess,
 ): Promise<CheckExecution> {
   const prior = new Map(
     await Promise.all(
@@ -466,7 +480,7 @@ async function runLocalCheck(
     ? canonicalCandidateDigest(await scanMaterializedWorkspaceManifest(evidence))
     : undefined
   const timeoutMs = check.timeoutMs ?? CHECK_TIMEOUT_MS
-  const result = await run({
+  const command: Parameters<typeof runSettledCommand>[0] = {
     command: '/bin/sh',
     args: ['-c', check.command],
     cwd,
@@ -477,12 +491,17 @@ async function runLocalCheck(
       GRAPH_EVIDENCE: evidence,
       GRAPH_INPUT: join(evidence, '_input', 'task.json'),
     },
-  })
+  }
+  const result: IsolatedCheckCommandResult =
+    check.outputs && checkProcess?.runWithOutputs
+      ? await checkProcess.runWithOutputs(command, check.outputs)
+      : await (checkProcess?.run ?? runSettledCommand)(command)
   const timedOut = result.timedOut ? `\n[check timed out after ${timeoutMs} ms]` : ''
-  const readOutput = localCheckOutputReader(cwd)
+  const snapshot = result.outputSnapshot
+  const readOutput = localCheckOutputReader(snapshot?.directory ?? cwd, snapshot?.failures)
   const captured = retention
     ? await retainIsolatedCheckOutputs(retention, inputDigest!, async (path, maxBytes, signal) => {
-        const before = prior.get(path)
+        const before = snapshot ? undefined : prior.get(path)
         if (before) {
           const after = await lstat(join(cwd, path), { bigint: true })
           if (
@@ -839,7 +858,7 @@ export function bindGraphCheckNodes(
                 signal,
                 secrets,
                 retention,
-                checkProcess?.run,
+                checkProcess,
               )
             : await runBoxCheck(
                 check,

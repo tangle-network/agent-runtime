@@ -13,8 +13,85 @@ from typing import Any
 from pier.models.agent.context import AgentContext
 from pier.environments.base import BaseEnvironment
 
-from .candidate_contract import CandidateContractError, sha256_bytes
+from .candidate_contract import CandidateContractError, _safe_relative, sha256_bytes
 from .workspace_boundary import candidate_git_env
+
+
+async def _output_file_state(
+    agent: Any, environment: BaseEnvironment, path: str
+) -> tuple[int, str] | str:
+    quoted = shlex.quote(path)
+    try:
+        result = await agent._exec(
+            environment,
+            f"""set -eu
+file={quoted}
+if ! test -e "$file" && ! test -L "$file"; then exit 3; fi
+if ! test -f "$file" || test -L "$file" ||
+   test "$(realpath -e -- "$file")" != "$file" ||
+   test "$(stat -c %h -- "$file")" != 1; then exit 4; fi
+stat -c '%s %d:%i %y %z' -- "$file"
+""",
+            user="root",
+            check=False,
+            timeout_sec=5,
+        )
+    except TimeoutError:
+        return "timeout"
+    except Exception:
+        return "capture-failed"
+    if result.return_code == 3:
+        return "missing"
+    if result.return_code == 4:
+        return "unsafe-path"
+    size, _, identity = (result.stdout or "").strip().partition(" ")
+    if result.return_code != 0 or not size.isdigit() or not identity:
+        return "capture-failed"
+    return int(size), identity
+
+
+async def _snapshot_outputs(
+    agent: Any,
+    environment: BaseEnvironment,
+    directory: Path,
+    prior: dict[str, tuple[int, str] | str],
+    max_file_bytes: int,
+    max_total_bytes: int,
+    timeout_ms: int,
+) -> dict[str, Any]:
+    directory.mkdir(mode=0o700, parents=True)
+    failures: dict[str, str] = {}
+    pending = set(prior)
+    try:
+        async with asyncio.timeout(timeout_ms / 1000):
+            for path, before in prior.items():
+                source = f"{agent._contract.task_root}/{path}"
+                after = await _output_file_state(agent, environment, source)
+                destination = directory / path
+                if isinstance(after, str):
+                    failures[path] = after
+                elif before == after:
+                    failures[path] = "capture-failed"
+                elif after[0] > min(max_file_bytes, max_total_bytes):
+                    failures[path] = "size-limit"
+                else:
+                    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    copied = False
+                    try:
+                        await environment.download_file(source, destination)
+                        copied = destination.stat().st_size == after[0]
+                        if copied:
+                            max_total_bytes -= after[0]
+                    except Exception:
+                        pass
+                    finally:
+                        if not copied:
+                            failures[path] = "capture-failed"
+                            destination.unlink(missing_ok=True)
+                pending.remove(path)
+    except TimeoutError:
+        failures.update((path, "timeout") for path in pending)
+    return {"directory": str(directory), "failures": failures}
 
 
 async def _run_check(
@@ -69,6 +146,14 @@ async def _run_check(
             byte_length=len(content),
         )
     check_env.update(GRAPH_EVIDENCE=target, GRAPH_INPUT=f"{target}/_input/task.json")
+    outputs = request.get("outputs")
+    prior = {}
+    if outputs:
+        for item in outputs["paths"]:
+            path = _safe_relative(item, "graph check output")
+            prior[path] = await _output_file_state(
+                agent, environment, f"{contract.task_root}/{path}"
+            )
     wrapper, marker = await boundary.stage_wrapper(environment)
     try:
         seconds = min(milliseconds, contract.timeout_ms) / 1000
@@ -93,7 +178,7 @@ async def _run_check(
             check=False,
         )
         timed_out = await boundary.timeout_marker_exists(environment, marker)
-        return {
+        receipt: dict[str, Any] = {
             "id": identifier,
             "exitCode": result.return_code,
             "stdout": (result.stdout or "")[-131072:],
@@ -101,6 +186,17 @@ async def _run_check(
             "killedBySignal": None,
             "timedOut": timed_out,
         }
+        if outputs:
+            receipt["outputSnapshot"] = await _snapshot_outputs(
+                agent,
+                environment,
+                run_dir / "transport-output" / str(identifier),
+                prior,
+                outputs["maxFileBytes"],
+                outputs["maxTotalBytes"],
+                outputs.get("timeoutMs", 30_000),
+            )
+        return receipt
     finally:
         await asyncio.shield(boundary.remove_control_files(environment, wrapper, marker))
 

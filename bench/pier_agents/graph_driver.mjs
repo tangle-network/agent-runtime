@@ -14,6 +14,23 @@ let run
 
 async function launch({ plan, taskDigest, invocation, traceRunId, runDir, workspace, publicEnv }) {
   const artifactNamespace = createHash('sha256').update(traceRunId).digest('hex')
+  const run = (command, outputs) => new Promise((resolve, reject) => {
+    const id = next++
+    const abort = () => {
+      pending.delete(id)
+      reject(command.signal.reason)
+    }
+    command.signal?.throwIfAborted()
+    command.signal?.addEventListener('abort', abort, { once: true })
+    pending.set(id, (result) => {
+      command.signal?.removeEventListener('abort', abort)
+      resolve(result)
+    })
+    send({
+      kind: 'check', id, command: command.command, args: command.args,
+      timeoutMs: command.timeoutMs, env: command.env, outputs,
+    })
+  })
   const execution = await runProtectedCandidateGraph(
     {
       executionPlan: { value: { material: plan } },
@@ -29,23 +46,8 @@ async function launch({ plan, taskDigest, invocation, traceRunId, runDir, worksp
       checkProcess: {
         cwd: workspace,
         env: publicEnv,
-        run: (command) => new Promise((resolve, reject) => {
-          const id = next++
-          const abort = () => {
-            pending.delete(id)
-            reject(command.signal.reason)
-          }
-          command.signal?.throwIfAborted()
-          command.signal?.addEventListener('abort', abort, { once: true })
-          pending.set(id, (result) => {
-            command.signal?.removeEventListener('abort', abort)
-            resolve(result)
-          })
-          send({
-            kind: 'check', id, command: command.command, args: command.args,
-            timeoutMs: command.timeoutMs, env: command.env,
-          })
-        }),
+        run,
+        runWithOutputs: run,
       },
       makeLeafAgent() {
         throw new Error('This protected Pier trial does not admit native model calls')
