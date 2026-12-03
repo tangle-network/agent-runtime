@@ -849,8 +849,10 @@ describe('accepted native recovery and historical identities', () => {
           fixture.attempts().some((row) => row.stop !== undefined),
         )
         const attempts = fixture.attempts().filter((row) => row.error !== undefined)
-        expect(attempts).toHaveLength(5)
-        expect(attempts.at(-1)).toMatchObject({ classification: 'transient', stop: 'max-attempts' })
+        const decisions = attempts.map((row) => row.stop ?? 'retry')
+        expect(decisions).toEqual(['retry', 'retry', 'retry', 'retry', 'max-attempts'])
+        expect(attempts.every((row) => row.classification === 'transient')).toBe(true)
+        expect(attempts.slice(0, -1).every((row) => typeof row.retryInMs === 'number')).toBe(true)
         const held = await fixture.state()
         const refused = requests(held, 'root-read-timeout')
         expect(refused.length).toBeGreaterThanOrEqual(5)

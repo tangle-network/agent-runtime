@@ -363,9 +363,13 @@ try {
             driverRetry: {
               pauseRootStops: config.scenario === 'terminal-ceiling',
               transientOutageMs: 0,
+              // Let the total attempt ceiling decide the repeated gateway case before its cause cap.
               ...(config.maxDriverAttempts === undefined
                 ? {}
-                : { maxAttempts: config.maxDriverAttempts }),
+                : {
+                    maxAttempts: config.maxDriverAttempts,
+                    maxCauseFailures: config.maxDriverAttempts + 1,
+                  }),
               initialBackoffMs: 10,
               maxBackoffMs: 10,
               unavailablePauseMs: 10,
