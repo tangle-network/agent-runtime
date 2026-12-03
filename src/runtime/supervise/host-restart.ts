@@ -65,6 +65,12 @@ export function hostRestartReconnect(
     }
     return { retryAfterMs, retryUntil, status }
   }
+  function retryableRead(error: unknown): boolean {
+    return (
+      placementRefusal(error) !== undefined ||
+      (deadlineMs > 0 && classifyRetainedPendingCause(error, 'execution') === 'transport')
+    )
+  }
   async function retry(error: unknown, admitted = false): Promise<boolean> {
     const capacity = placementRefusal(error)
     const codes = causeChain(error).map((cause) => Reflect.get(cause, 'code'))
@@ -85,17 +91,18 @@ export function hostRestartReconnect(
     if (now >= end) return false
     refused = capacity
     const { retryAfterMs, retryUntil } = advice(error)
-    const wake = Math.max(
-      now + retryAfterMs,
-      retryUntil,
-      now + cappedDoublingMs(++waits, 1_000, 30_000),
-    )
+    const providerWake = Math.max(now + retryAfterMs, retryUntil)
+    const wake = Math.max(providerWake, now + cappedDoublingMs(++waits, 1_000, 30_000))
     const until = Math.min(wake, end)
     while (!signal.aborted && Date.now() < until) await sleep(until - Date.now(), signal)
-    return !signal.aborted && wake < end && Date.now() < end
+    if (signal.aborted || providerWake > end) return false
+    // A local capacity window permits one final same-key read. The next refusal ends the window.
+    // A run deadline bounds the work itself, so it cannot start another read at its cutoff.
+    return deadlineMs <= 0 || (wake < end && Date.now() < end)
   }
   return {
     retry,
+    retryableRead,
     /** Read an already admitted execution, keeping the first refusal and one final summary.
      * Only structured transport fields are persisted; provider response bodies are private. */
     async read<T>(
@@ -128,11 +135,7 @@ export function hostRestartReconnect(
             recovered = true
             return result
           } catch (error) {
-            if (
-              !(deadlineMs > 0) ||
-              classifyRetainedPendingCause(error, 'execution') !== 'transport'
-            )
-              throw error
+            if (!retryableRead(error)) throw error
             const diagnostic = advice(error)
             failures++
             lastStatus = diagnostic.status

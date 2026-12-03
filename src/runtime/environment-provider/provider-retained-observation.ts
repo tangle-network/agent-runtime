@@ -19,10 +19,7 @@ import { armDeadlineTimer, armSilenceTimer } from '../supervise/deadline'
 import { causeChain } from '../supervise/error-message'
 import { turnFailureOf } from '../supervise/executor-outcome'
 import { hostRestartReconnect } from '../supervise/host-restart'
-import {
-  classifyRetainedPendingCause,
-  type RetainedExecutorContext,
-} from '../supervise/retained-executor'
+import type { RetainedExecutorContext } from '../supervise/retained-executor'
 import { isTerminalEnvironmentEvent } from './provider-event-projection'
 
 const RETAINED_AWAITING_RESULT_AFTER_MS = 8 * 60_000
@@ -111,6 +108,7 @@ export class RetainedObservation {
   private pendingRead: Promise<FrameRead> | undefined
   // A planned host restart ends the stream and the result read; both resume under this execution.
   private readonly restart: ReturnType<typeof hostRestartReconnect>
+  private readonly resultRestart: ReturnType<typeof hostRestartReconnect>
 
   constructor(
     private readonly handle: RetainedRunHandle,
@@ -120,6 +118,8 @@ export class RetainedObservation {
     capacityWindowMs?: number,
   ) {
     this.restart = hostRestartReconnect(signal, position?.deadlineMs, capacityWindowMs)
+    // Stream frames reset only the stream's backoff. The concurrent result read has its own window.
+    this.resultRestart = hostRestartReconnect(signal, position?.deadlineMs, capacityWindowMs)
     const observed = position?.observed
     if (observed?.executionId === handle.controlRef.executionId)
       this.lastReplayPosition = this.resumedFrom = observed.replayPosition
@@ -265,7 +265,7 @@ export class RetainedObservation {
     if (this.exactResult === undefined) {
       // The handle names an admitted execution, so a read that lost its transport reads it again.
       const read = () =>
-        this.restart.read(
+        this.resultRestart.read(
           'exact-result',
           this.handle.controlRef.executionId,
           this.position?.onEvidence,
@@ -277,10 +277,7 @@ export class RetainedObservation {
         // One failed read is not the exact result: observation reads on while one more read runs.
         const rejected = failed.length > 0
         const quotaRefused = rejected && exactQuotaRefusal(failed[0]) !== undefined
-        const pacedRead =
-          (this.position?.deadlineMs ?? 0) > 0 &&
-          rejected &&
-          classifyRetainedPendingCause(failed[0], 'execution') === 'transport'
+        const pacedRead = rejected && this.resultRestart.retryableRead(failed[0])
         const retry = !retried && rejected && !quotaRefused && !pacedRead && !this.signal.aborted
         if (retry) this.exactResult = undefined
         else {
