@@ -34,7 +34,7 @@ import {
 import type { CompletionCheckContext } from './completion-gate'
 import { runtimeCheckFactory } from './flow-brain'
 import type { AgentGraph, GraphTopology, RunGraphOptions } from './graph'
-import { parseGraphSubtaskTopology } from './graph-topology'
+import { holdsCheckNode, parseGraphSubtaskTopology } from './graph-topology'
 import { attestRuntimeOwnedNoProviderDispatch } from './materialization'
 import {
   prepareRetainedExecutor,
@@ -253,7 +253,7 @@ export function bindGraphCommand(
     throw new ValidationError(
       'graphFromStored: command check needs a command and positive timeoutMs',
     )
-  if (options.makeLeafAgent || graph.nodes.some((node) => node.check))
+  if (options.makeLeafAgent || holdsCheckNode(graph))
     throw new ValidationError('runGraph: command checks need a backend and no check nodes')
   const { cwd, runDir } = localCheckDirectories(options)
   const file = join(runDir, 'command-checks.jsonl')

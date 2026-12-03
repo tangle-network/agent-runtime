@@ -1,11 +1,12 @@
 # team-of-four — four peers answer the same question apart, then read each other and revise in
 # their own sessions. A command counts agreement after every round and ends the rounds, so no
-# member and no model decides when the team is done. The check node needs a host with `node` and a
-# run directory outside the workspace (RunGraphOptions.runDir).
+# member and no model decides when the team is done. The members never write to each other; the
+# team whose members talk by peer mail is peers-of-four.graph.yaml. The question is run data, bound
+# per run as the trigger. The check node needs a host with `node` and a run directory outside the
+# workspace (RunGraphOptions.runDir).
 graph: team-of-four
 describe: Four peers answer apart, read each other and revise for a bounded number of rounds; a command counts agreement and ends the rounds.
 params:
-  question: { type: string }
   # Team size. The `member` node stands for member-1 to member-N.
   size: { type: integer, default: 4 }
   # Revision rounds after the first answers.
@@ -38,7 +39,7 @@ nodes:
         '
 entry:
   - node: member
-    task: { question: "${params.question}", member: "${replica.index}", of: "${replica.count}" }
+    task: { question: "${trigger.question}", member: "${replica.index}", of: "${replica.count}" }
 edges:
   # Every member answered: count the answers.
   - kind: routes

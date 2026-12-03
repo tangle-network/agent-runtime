@@ -29,7 +29,7 @@ import {
 } from './graph-parameters'
 import { graphDigest, type StoredGraph, type StoredGraphInput } from './graph-registry'
 import { parseGraphYaml } from './graph-strings'
-import { validateGraphTopology } from './graph-topology'
+import { holdsCheckNode, validateGraphTopology } from './graph-topology'
 import { assertExecutableAgentProfile, concreteProfileModel } from './model-policy'
 import { kernelPromptRegistry, type PromptRegistry } from './prompt-registry'
 import { bridgeProfileRefusal } from './supervise-profile-admission'
@@ -60,8 +60,11 @@ export interface LoadGraphFileOptions {
   readonly trigger?: Readonly<Record<string, unknown>>
   /** Concrete Bridge inventory defaults, in preference order. No authentication is performed here. */
   readonly seats?: readonly GraphFileSeat[]
-  /** One CLI override for every node, ahead of per-node options and authored seats. */
+  /** One CLI override for every agent node, at any depth (a maps item graph's nodes included),
+   *  ahead of per-node options and authored seats. */
   readonly seat?: string
+  /** Per-node overrides, keyed by a node id at any depth or by the id a replicated node was
+   *  written with (`prover` for `prover-1` to `prover-N`). An exact id wins over its group. */
   readonly nodeSeats?: Readonly<Record<string, string | readonly string[]>>
   /** Bridge-owned syntax, model and login resolution. Undefined marks an unavailable candidate;
    *  errors propagate unchanged. The loader does not parse aliases or reasoning effort. */
@@ -141,6 +144,20 @@ function bindParameters(
   )
 }
 
+/** The seat a host override names for a node: the loader's `seat`, then `nodeSeats` by the
+ *  node's own id, then by the id its replicas were written with. */
+function seatOverride(
+  options: LoadGraphFileOptions,
+  id: string,
+  group: string | undefined,
+): string | readonly string[] | undefined {
+  return (
+    options.seat ??
+    options.nodeSeats?.[id] ??
+    (group === undefined ? undefined : options.nodeSeats?.[group])
+  )
+}
+
 async function expandProfile(
   node: {
     id: string
@@ -149,9 +166,10 @@ async function expandProfile(
     needs?: GraphFileNeed[]
   },
   options: LoadGraphFileOptions,
+  group?: string,
 ): Promise<AgentProfile> {
   if (node.id === 'params' || node.id === 'trigger') refuse(`reserved node id ${node.id}`)
-  const authored = options.seat ?? options.nodeSeats?.[node.id] ?? node.seat
+  const authored = seatOverride(options, node.id, group) ?? node.seat
   const resolveSeat = options.resolveSeat
   const context = { node: node.id, cwd: options.cwd, signal: options.signal }
   let selected: AgentProfile | undefined
@@ -282,16 +300,22 @@ async function expandProfile(
 
 type GraphFileNode = z.infer<typeof graphFileNodeSchema>
 
+/** How a file's nodes resolve: the loader options, and the id each replica was written with. */
+interface Materialization {
+  readonly options: LoadGraphFileOptions
+  readonly groups: ReadonlyMap<string, string>
+}
+
 /**
  * One authored node as stored data. A check node becomes `{ id, profile: { name: id }, check }`.
  * A top-level agent node always resolves its profile and seat. A node of a maps item graph is kept
- * as authored when it already names a harness and a model, so a file that wrote canonical nested
- * profiles keeps its digest; one that uses `seat`, `needs` or an incomplete profile resolves as a
- * top-level node does.
+ * as authored when it already names a harness and a model and no host override names it, so a
+ * file that wrote canonical nested profiles keeps its digest; one that uses `seat`, `needs`, an
+ * incomplete profile or a loader `seat`/`nodeSeats` override resolves as a top-level node does.
  */
 async function materializeNode(
   node: GraphFileNode,
-  options: LoadGraphFileOptions,
+  { options, groups }: Materialization,
   nested: boolean,
 ): Promise<StoredGraphInput['nodes'][number]> {
   if (node.id === 'params' || node.id === 'trigger' || node.id === 'replica')
@@ -302,15 +326,17 @@ async function materializeNode(
     return { id: node.id, profile: { name: node.id }, check: node.check }
   }
   const budget = node.budget === undefined ? {} : { budget: node.budget }
+  const group = groups.get(node.id)
   if (
     nested &&
+    seatOverride(options, node.id, group) === undefined &&
     node.seat === undefined &&
     node.needs === undefined &&
     node.profile?.harness !== undefined &&
     node.profile.model !== undefined
   )
     return { id: node.id, profile: node.profile as AgentProfile, ...budget }
-  return { id: node.id, profile: await expandProfile(node, options), ...budget }
+  return { id: node.id, profile: await expandProfile(node, options, group), ...budget }
 }
 
 const itemGraphKeys: ReadonlyArray<string> = ['nodes', 'edges', 'entry', 'perWorker']
@@ -322,7 +348,7 @@ const itemGraphKeys: ReadonlyArray<string> = ['nodes', 'edges', 'entry', 'perWor
  */
 async function materializeEdges(
   edges: ReadonlyArray<Record<string, unknown>>,
-  options: LoadGraphFileOptions,
+  materialization: Materialization,
   where: string,
 ): Promise<GraphEdge[]> {
   return Promise.all(
@@ -341,9 +367,9 @@ async function materializeEdges(
       if (!parsed.success) refuse(`${at} is not a graph: ${parsed.error.message}`)
       const item: GraphTopology = {
         nodes: await Promise.all(
-          parsed.data.nodes.map((node) => materializeNode(node, options, true)),
+          parsed.data.nodes.map((node) => materializeNode(node, materialization, true)),
         ),
-        edges: await materializeEdges(parsed.data.edges, options, `${at}.edges`),
+        edges: await materializeEdges(parsed.data.edges, materialization, `${at}.edges`),
         ...(parsed.data.entry === undefined
           ? {}
           : {
@@ -413,7 +439,7 @@ export async function loadGraphFile(
   const { params: _definitions, on, ...declared } = source
   // Named subgraphs, call vertices and replicas become plain nodes and edges first, so every
   // step below, the digest included, reads one ordinary graph.
-  const authored = expandGraphMacros(declared, params)
+  const { graph: authored, replicaGroups } = expandGraphMacros(declared, params)
   const bindings = { params, trigger: options.trigger }
   const bindingOptions = options.trigger === undefined ? { defer: ['trigger'] as const } : {}
   const compiled = compileGraphParameters(authored, bindings, bindingOptions)
@@ -448,17 +474,35 @@ export async function loadGraphFile(
     refuse('route deliverable requires when')
   if (deliverable.checkRef === 'command' && !deliverable.command)
     refuse('command deliverable requires command')
-  const resolution = { ...options, cwd: options.cwd ?? dirname(file) }
+  const resolution = {
+    options: { ...options, cwd: options.cwd ?? dirname(file) },
+    groups: replicaGroups,
+  }
   const nodes = await Promise.all(
     bound.nodes.map((node) => materializeNode(node, resolution, false)),
   )
   const edges = await materializeEdges(bound.edges, resolution, 'edges')
   const nodeIds = new Set(nodes.map((node) => node.id))
+  // A seat override may name an agent node at any depth, or the id a replicated node was written
+  // with; anything else is a mistake in the override.
+  const agentIds = new Set<string>()
+  const collect = (topology: GraphTopology): void => {
+    for (const node of topology.nodes) {
+      if (node.check !== undefined) continue
+      agentIds.add(node.id)
+      const group = replicaGroups.get(node.id)
+      if (group !== undefined) agentIds.add(group)
+    }
+    for (const edge of topology.edges) if (edge.kind === 'maps' && edge.graph) collect(edge.graph)
+  }
+  collect({ nodes, edges })
   for (const id of Object.keys(options.nodeSeats ?? {})) {
-    if (!nodeIds.has(id)) refuse(`seat override references unknown node ${id}`)
+    if (!agentIds.has(id)) refuse(`seat override references unknown node ${id}`)
   }
   if (nodes.some((node) => node.check) && !bound.entry)
     refuse('check nodes run only in a flow graph (one with entry)')
+  if (deliverable.checkRef === 'command' && holdsCheckNode({ nodes, edges }))
+    refuse('a command check judges the run only; use a route check beside check nodes')
   if (bound.peerMail !== undefined && bound.entry)
     refuse(
       'peerMail needs a root node — mail is served by a harness-driven root, and a flow graph ' +

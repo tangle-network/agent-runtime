@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { ValidationError } from '../../errors'
 import { assertJsonData } from '../../json-data'
 import type { AnalystRegistry } from '../../mcp/tools/coordination-analysts'
+import type { RouteDraw } from '../../mcp/tools/coordination-route-contracts'
 import type { GraphEdge, GraphTopology } from './graph'
 import {
   graphCheckNodeSchema,
@@ -14,7 +15,7 @@ import {
 import { validateFlowGraph } from './graph-flow'
 import { assertGraphTriggerBindings, graphTriggerBindingsSchema } from './graph-parameters'
 import { graphDigest, type StoredGraph } from './graph-registry'
-import { validateGraphTopology } from './graph-topology'
+import { holdsCheckNode, validateGraphTopology } from './graph-topology'
 import { assertExecutableAgentProfile } from './model-policy'
 import { kernelPromptRegistry, type PromptRegistry } from './prompt-registry'
 import { detachedSnapshot } from './snapshot'
@@ -104,7 +105,8 @@ const edge: z.ZodType<GraphEdge> = z.lazy(() =>
       evidence: z.array(name).optional(),
       maxTraversals: positiveInteger.optional(),
       continuity,
-      draw: graphRouteDrawSchema.optional(),
+      // A seed still awaiting its trigger is a string until graphFromStored binds it.
+      draw: (graphRouteDrawSchema as unknown as z.ZodType<RouteDraw>).optional(),
     }),
   ]),
 )
@@ -185,7 +187,11 @@ export function validateStoredGraph(
       if (condition.node !== undefined && !ids.has(condition.node))
         refuse(`check references unknown node ${condition.node}`)
   }
-  if (graph.nodes.some((item) => item.check !== undefined) && (!graph.entry || check.command))
+  if (graph.nodes.some((item) => item.check !== undefined) && !graph.entry)
+    refuse('check nodes need a flow graph without a command check')
+  // A command check judges only the run's own nodes, so a check node at any depth is refused
+  // beside one.
+  if (check.command && holdsCheckNode(graph))
     refuse('check nodes need a flow graph without a command check')
   if (graph.peerMail && graph.entry) refuse('peerMail with entry has no harness-driven root')
   assertExecutableNodes(graph)

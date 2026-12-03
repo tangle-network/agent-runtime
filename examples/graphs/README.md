@@ -69,7 +69,7 @@ Reading these examples against the corpus shows five things the graph form does 
 
 ## Organizations as stored files
 
-Three designs written as graph files alone: no TypeScript builds them, and `loadGraphFile(file, { params })` compiles each to a stored graph with a digest. [`docs/stored-graphs.md`](../../docs/stored-graphs.md) states what a file can and cannot express. `tests/integration/graph-file-designs.test.ts` loads and runs each file with scripted agents and real check commands.
+Five designs written as graph files alone: no TypeScript builds them, and `loadGraphFile(file, { params })` compiles each to a stored graph with a digest. The task, question, claim and draw seed are run data, bound per run as the trigger, so they never move a design's digest. [`docs/stored-graphs.md`](../../docs/stored-graphs.md) states what a file can and cannot express. `tests/integration/graph-file-designs.test.ts` loads and runs each file with scripted agents and real check commands.
 
 ```bash
 pnpm vitest run tests/integration/graph-file-designs.test.ts
@@ -77,9 +77,11 @@ pnpm vitest run tests/integration/graph-file-designs.test.ts
 
 | File | Organization | What the file says with data |
 |---|---|---|
-| [`lone-best-of-n.graph.yaml`](./lone-best-of-n.graph.yaml) | One lone agent run N times apart; a judge that reads all N keeps one. `n: 1` is the lone agent. | `replicas` bound from a parameter, a budget on the node, `${replica.index}` in each copy's task, and a numeric bar (`gte`) in the route and the final check. |
-| [`team-of-four.graph.yaml`](./team-of-four.graph.yaml) | Four peers answer apart, then read each other and revise in their own sessions; a command counts agreement. | A check node as the join, a numeric quorum, a `settles` counter that ends the rounds, and a `resume` loop back to every member. |
-| [`explore-then-prove.graph.yaml`](./explore-then-prove.graph.yaml) | Explorers propose candidates; each candidate gets a panel of two provers, a form check and a judge; a tally loops back while nothing is proved. | A named graph run per item by reference, a check node inside it, a maps join that is a command, and a capped loop back that hands every explorer one open candidate from a seeded, journaled draw. |
+| [`lone.graph.yaml`](./lone.graph.yaml) | One agent alone; its own answer is the run's answer. | One node with its own budget, a `${trigger.task}` slot and a final check on the node's output. |
+| [`lone-best-of-n.graph.yaml`](./lone-best-of-n.graph.yaml) | One lone agent run N times apart; a judge that reads all N keeps one. With `n: 1` it is one attempt and a judge, not the lone agent. | `replicas` bound from a parameter, a budget on the node that the pool must hold N times, `${replica.index}` in each copy's task, and a numeric bar (`gte`) in the route and the final check. |
+| [`team-of-four.graph.yaml`](./team-of-four.graph.yaml) | Four members answer apart, then read each other and revise in their own sessions; a command counts agreement. | A check node as the join, a numeric quorum, a `settles` counter that ends the rounds, and a `resume` loop back to every member. |
+| [`peers-of-four.graph.yaml`](./peers-of-four.graph.yaml) | A convener starts four peers who write to each other by peer mail; the convener submits the team's answer. | A harness-driven root, one `delegates` edge per replica, `peerMail: {}` with every limit off unless named, and a portable continuation policy for a refused submission. |
+| [`explore-then-prove.graph.yaml`](./explore-then-prove.graph.yaml) | Explorers propose candidates; each candidate gets a panel of two provers, a form check and a judge; a tally loops back while nothing is proved. | A named graph run per item by reference, a check node inside it, a maps join that is a command, and a capped loop back that hands every explorer one open candidate from a draw seeded by `${trigger.seed}` and journaled. |
 
 ## The deduplication audit
 

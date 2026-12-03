@@ -1,0 +1,31 @@
+# lone — one agent alone on the task, in one session; its own answer is the run's answer. No
+# judge, no second attempt and no filter stands between the agent and the result, so this is the
+# lone arm beside lone-best-of-n, team-of-four, peers-of-four and explore-then-prove. The task is
+# run data, bound per run as the trigger (graphFromStored(graph, { trigger: { task } })).
+graph: lone
+describe: One agent alone on the task; its own answer is the run's answer.
+params:
+  # The agent's turn reservation.
+  turns: { type: integer, default: 12 }
+nodes:
+  - id: solve
+    profile:
+      harness: cli-base
+      model: { provider: offline, default: offline/local-process }
+      prompt: { systemPrompt: "Solve the task alone. Settle { answer }." }
+    budget: { maxIterations: "${params.turns}" }
+entry:
+  - node: solve
+    task: { task: "${trigger.task}" }
+edges: []
+budget:
+  maxIterations: 40
+  maxTokens: 400000
+perWorker:
+  maxIterations: 8
+  maxTokens: 100000
+check:
+  describe: the agent gave an answer
+  node: solve
+  pointer: /answer
+  exists: true

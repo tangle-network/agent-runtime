@@ -153,7 +153,11 @@ const isPointer = (value: unknown): boolean =>
  * can only end by its routes, its budget, its deadline or its abort signal.
  */
 export function validateFlowGraph(
-  graph: Pick<AgentGraph, 'nodes' | 'edges' | 'entry' | 'gates'>,
+  graph: Pick<AgentGraph, 'nodes' | 'edges' | 'entry' | 'gates'> & {
+    /** A stored graph's slots that still await trigger data. While any remain, a draw's seed may
+     *  be one of them; `graphFromStored` binds it before a run. */
+    readonly triggerBindings?: ReadonlyArray<unknown>
+  },
   registry: PromptRegistry,
   analysts: AnalystRegistry | undefined,
 ): ValidatedGraph {
@@ -233,8 +237,16 @@ export function validateFlowGraph(
     routesById.set(id, edge)
     if (analysis) analysesById.set(id, analysis)
   }
+  const pendingTrigger = (graph.triggerBindings?.length ?? 0) > 0
   for (const edge of routes) {
-    validateRoutesEdge(edge, idOf.get(edge) as string, requireNode, requireVertex, gates)
+    validateRoutesEdge(
+      edge,
+      idOf.get(edge) as string,
+      requireNode,
+      requireVertex,
+      gates,
+      pendingTrigger,
+    )
   }
   for (const gate of gates.values()) validateGateExits(gate, routesFrom.get(gate.id) ?? [], idOf)
   for (const [from, leaving] of routesFrom) {
@@ -572,6 +584,7 @@ function validateRoutesEdge(
   requireNode: (id: unknown, where: string) => GraphNode,
   requireVertex: (id: unknown, where: string) => void,
   gates: ReadonlyMap<NodeId, RouteGate>,
+  pendingTrigger: boolean,
 ): void {
   const refuse = (why: string): never => {
     throw new ValidationError(`runGraph: ${id} ${why}`)
@@ -627,7 +640,12 @@ function validateRoutesEdge(
       )
     }
   }
-  if (edge.draw !== undefined) validateRouteDraw(edge, sources, requireRead, refuse)
+  if (edge.draw !== undefined) {
+    if (typeof to === 'string' && gates.has(to)) {
+      refuse('carries a draw, but a gate is no agent to hand the element to; draw on its exit')
+    }
+    validateRouteDraw(edge, sources, requireRead, refuse, pendingTrigger)
+  }
   if (edge.when === undefined) return
   const when = edge.when as RouteWhen
   const matches: ReadonlyArray<RouteMatch> = 'all' in when ? when.all : [when]
@@ -670,13 +688,19 @@ function validateRoutesEdge(
   }
 }
 
+/** A whole `${trigger.<name>}` slot: the form a stored graph keeps a per-run seed in. */
+const pendingTriggerSlot = /^\$\{trigger\.[^{}]+\}$/
+
 /** Refuse a draw that could not pick: a malformed pointer or seed, a join that names no node to
- *  draw from, or an edge that starts no node to hand the element to. */
+ *  draw from, or an edge that starts no node to hand the element to. A stored graph may leave the
+ *  seed as a trigger slot, which `graphFromStored` binds per run, so the seed is run data that
+ *  the graph's digest does not cover; a graph that runs has a number there. */
 function validateRouteDraw(
   edge: RoutesEdge,
   sources: ReadonlyArray<NodeId>,
   requireRead: (node: unknown, what: string) => void,
   refuse: (why: string) => never,
+  pendingTrigger: boolean,
 ): void {
   const draw = edge.draw as unknown
   if (!isRecord(draw)) refuse('needs draw as { pointer, seed, node? }')
@@ -687,8 +711,15 @@ function validateRouteDraw(
   if (!isPointer(pointer)) {
     refuse(`has draw pointer ${JSON.stringify(pointer)} — a JSON pointer is '' or starts with '/'`)
   }
-  if (typeof seed !== 'number' || !Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) {
-    refuse('needs draw.seed as an integer from 0 to 4294967295')
+  const pendingSeed = pendingTrigger && typeof seed === 'string' && pendingTriggerSlot.test(seed)
+  if (
+    !pendingSeed &&
+    (typeof seed !== 'number' || !Number.isInteger(seed) || seed < 0 || seed > 0xffffffff)
+  ) {
+    refuse(
+      'needs draw.seed as an integer from 0 to 4294967295, or in a stored graph a whole ' +
+        '${trigger.<name>} slot that graphFromStored binds per run',
+    )
   }
   if (routeTargets(edge.to).length === 0) {
     refuse('carries a draw, but a stop or finish starts no node to hand the element to')

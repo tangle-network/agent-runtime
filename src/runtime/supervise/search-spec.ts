@@ -607,6 +607,14 @@ export function compileSearchSpec(raw: SearchSpec, inputs: SearchSpecInputs): Co
     if (inputs.workers !== undefined) {
       refuse(`select '${spec.select}' spawns the graph's nodes; drop inputs.workers`)
     }
+    // Peer mail in a spec run is the comms axis's, so a graph that carries its own would run mail
+    // the spec's digest does not name (other comms) or give it two owners (comms 'messages').
+    if (graph.peerMail !== undefined) {
+      refuse(
+        "inputs.graph.peerMail decides peer mail, which comms 'messages' owns in a spec run; drop " +
+          'it from the graph and name its limits in inputs.peerMailSends and inputs.peerMailLimits',
+      )
+    }
     if (analystKinds.length > 0) {
       refuse(
         `select '${spec.select}' declares a graph's analysts as analyzes edges, not evaluate.analysts`,
