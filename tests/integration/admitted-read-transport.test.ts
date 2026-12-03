@@ -102,6 +102,7 @@ function faultyProvider(directory: string, faults: Faults) {
   const reads: Read[] = []
   const subscriptions: Subscription[] = []
   const sessions: string[] = []
+  const environments: string[] = []
   let dispatched: string | undefined
   const nextResultFault = () =>
     faults.endless && resultFaults.length === 1 ? resultFaults[0] : resultFaults.shift()
@@ -145,7 +146,11 @@ function faultyProvider(directory: string, faults: Faults) {
       ...(await native.capabilities()),
       create: { runtimeAttachments: { mcp: true } },
     }),
-    create: async (input) => wrap(await native.create(input)),
+    async create(input) {
+      const environment = await native.create(input)
+      environments.push(environment.id)
+      return wrap(environment)
+    },
     get: async (id, options) => {
       if (id === dispatched) {
         const fault = getFaults.shift()
@@ -160,7 +165,7 @@ function faultyProvider(directory: string, faults: Faults) {
       return environment && wrap(environment)
     },
   }
-  return { provider, reads, subscriptions, sessions }
+  return { provider, reads, subscriptions, sessions, environments }
 }
 
 const jsonLines = async (path: string): Promise<unknown[]> =>
@@ -173,7 +178,7 @@ const jsonLines = async (path: string): Promise<unknown[]> =>
 async function run(name: string, faults: Faults, deadlineMs: number) {
   const directory = await mkdtemp(join(tmpdir(), `${name}-`))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
-  const { provider, reads, subscriptions, sessions } = faultyProvider(directory, faults)
+  const { provider, reads, subscriptions, sessions, environments } = faultyProvider(directory, faults)
   const backend = { backend: 'provider' as const, provider }
   const attempts: DriverAttemptRecord[] = []
   const { result } = await supervisePursuit(profile, TASK, {
@@ -194,11 +199,7 @@ async function run(name: string, faults: Faults, deadlineMs: number) {
     },
   })
   const dispatches = (await jsonLines(join(directory, 'dispatches.jsonl'))) as Control[]
-  const state = JSON.parse(await readFile(join(directory, 'provider.json'), 'utf8')) as {
-    environments: Record<string, unknown>
-  }
   const failed = attempts.filter((record) => record.error !== undefined)
-  const environments = Object.keys(state.environments)
   const context = createFileRunContext(join(directory, 'run'))
   const journal = (await context.journal.loadTree(name)) ?? []
   const evidence = await Promise.all(
