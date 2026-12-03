@@ -4,21 +4,21 @@
     "agentInterface": {
       "name": "@tangle-network/agent-interface",
       "repository": "tangle-network/agent-sdk",
-      "version": "5.10.39",
-      "ref": "149cfbd034220d95c306e4911176733a96438469"
+      "version": "5.10.41",
+      "ref": "866990d0e2a20e1903d9b6c426400afb178b035e"
     },
     "agentEval": {
       "name": "@tangle-network/agent-eval",
       "repository": "tangle-network/agent-eval",
-      "version": "2.0.43",
-      "ref": "dce805af8a17a2cf5baaf43c1e209bb6177fb7b5"
+      "version": "3.0.2",
+      "ref": "823c54143e05c5c0e7522a33666ed34cb6475b50"
     },
     "agentKnowledge": {
       "name": "@tangle-network/agent-knowledge",
       "repository": "tangle-network/agent-knowledge",
-      "version": "23.0.8",
-      "ref": "baa64df9ae5b8e5447ded8a48022a10ecd21204f"
+      "version": "23.0.9",
+      "ref": "93acc97cf19b2d9b3be6e45b2cc3957617e10770"
     }
   },
-  "registryCutoff": "2026-12-03T09:30:00Z"
+  "registryCutoff": "2026-12-03T12:15:50Z"
 }

@@ -844,7 +844,7 @@ Median gap between all recorded activity instants, including real zero gaps.
 
 ##### budget?
 
-> `readonly` `optional` **budget?**: `Partial`\<`Pick`\<[`Budget`](runtime.md#budget-10), `"maxIterations"` \| `"maxTokens"` \| `"maxUsd"`\>\>
+> `readonly` `optional` **budget?**: `Partial`\<`Pick`\<[`Budget`](runtime.md#budget-11), `"maxIterations"` \| `"maxTokens"` \| `"maxUsd"`\>\>
 
 **`Experimental`**
 
@@ -1608,7 +1608,7 @@ Both HTTP transports share conversation selection, stable identity, sequence and
 
 ### BudgetStats
 
-> **BudgetStats** = `Partial`\<`Pick`\<[`Budget`](runtime.md#budget-10), `"maxIterations"` \| `"maxTokens"` \| `"maxUsd"`\>\>
+> **BudgetStats** = `Partial`\<`Pick`\<[`Budget`](runtime.md#budget-11), `"maxIterations"` \| `"maxTokens"` \| `"maxUsd"`\>\>
 
 **`Experimental`**
 

@@ -249,6 +249,27 @@ function holdsBox(value: object): boolean {
 const spentPartialProvision = (chain: readonly object[]): boolean =>
   chain.some(isPartialProvision) && !chain.some(holdsBox)
 
+/** SDK identity of a partially provisioned allocation whose original cleanup did not report a
+ * standing box. Its absence and ownership still need confirmation before opening a new key. */
+export function partialProvisionIdentity(
+  error: unknown,
+): { allocationId: string; idempotencyKey: string } | undefined {
+  const chain = causeChain(error)
+  if (chain.some(holdsBox)) return undefined
+  const partial = chain.find(isPartialProvision)
+  if (!partial) return undefined
+  const allocationId: unknown = Object.getOwnPropertyDescriptor(partial, 'allocationId')?.value
+  const idempotencyKey: unknown = Object.getOwnPropertyDescriptor(partial, 'idempotencyKey')?.value
+  if (
+    typeof allocationId !== 'string' ||
+    !allocationId ||
+    typeof idempotencyKey !== 'string' ||
+    !idempotencyKey
+  )
+    return undefined
+  return { allocationId, idempotencyKey }
+}
+
 /** True for an error that is itself a provisioning refusal (see above): the box cannot take this
  *  profile's turn under this create key. */
 const isProvisioningRefusal = (value: object): boolean =>
