@@ -331,6 +331,30 @@ it.each([false, true])(
           expect.objectContaining({ status: 'offered', messageId: 'acceptance-update' }),
         ])
         expect(controls.queuedLeadMessages()).toEqual([])
+        const nextInstruction = 'Revise the page before repeating the read.'
+        const nextQueued = controls.awaitLeadMessage(AbortSignal.timeout(5000))
+        expect(
+          controls.receiveLeadMessage({
+            steer: nextInstruction,
+            messageId: 'page-update',
+            receipt: (receipt: unknown) => receipts.push(receipt),
+          }),
+        ).toBe(true)
+        await nextQueued
+        const invalidRead = () =>
+          rpc(mcp.url, mcp.headers, 'tools/call', {
+            name: 'read_journal',
+            arguments: { sinceRow: -1 },
+          })
+        const refused = await invalidRead()
+        const normalRefusal = await invalidRead()
+        expect(refused.body.error).toEqual({
+          ...normalRefusal.body.error,
+          message: `${normalRefusal.body.error.message}\n\n[SUPERVISOR OPERATION] "page-update"\n[SUPERVISOR] ${nextInstruction}`,
+        })
+        expect(normalRefusal.body.error.code).toBe(-32000)
+        expect(receipts.at(-1)).toMatchObject({ status: 'offered', messageId: 'page-update' })
+        expect(controls.queuedLeadMessages()).toEqual([])
         const { workerId } = toolOutput(spawned)
         expect(typeof workerId).toBe('string')
         if (typeof workerId !== 'string') throw new Error('spawn_worker did not return workerId')

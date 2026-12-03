@@ -187,7 +187,7 @@ export function createJournalReader({
 
   // A pending write owns its response's messages until the connection finishes or closes.
   const reserved = new Set<number>()
-  function attachLeadMessages(content: unknown[]) {
+  function attachLeadMessages(append: (text: string) => void) {
     const seqs: number[] = []
     for (const record of bus.queued(['lead-message'])) {
       if (reserved.has(record.seq)) continue
@@ -199,7 +199,7 @@ export function createJournalReader({
         typeof message.messageId === 'string'
           ? supervisorOperationText(message.messageId, body)
           : body
-      content.push({ type: 'text', text, annotations: { audience: ['assistant'] } })
+      append(text)
       reserved.add(record.seq)
       seqs.push(record.seq)
     }

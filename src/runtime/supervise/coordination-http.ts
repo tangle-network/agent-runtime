@@ -319,7 +319,7 @@ export function coordinationHttpHandler(input: {
           }
           const response = await input.handle(message)
           if (!finished) {
-            if (action !== undefined && response?.result !== undefined) {
+            if (action !== undefined && response !== null) {
               const settle = input.beforeToolReply?.(response)
               if (settle) res.once('close', () => settle(res.writableFinished))
             }

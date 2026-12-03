@@ -54,7 +54,7 @@ export function createCoordinationToolsForManager(
   lifetime?: AbortSignal,
 ): CoordinationTools & {
   readonly externalTools: ReadonlyArray<McpToolDescriptor>
-  attachLeadMessages(content: unknown[]): ((written: boolean) => void) | undefined
+  attachLeadMessages(append: (text: string) => void): ((written: boolean) => void) | undefined
 } {
   // The one child→parent pipe. Keep the event-first callback and also pass its exact stamp, so a
   // durable subscriber retains causal sequence, original timestamp, and priority.

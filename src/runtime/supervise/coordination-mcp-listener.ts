@@ -130,7 +130,7 @@ function managerHandler(
   mcp: ReturnType<typeof createStdioToolServer>,
   servedTools: ReadonlyArray<McpToolDescriptor>,
   background: () => number,
-  attachLeadMessages: (content: unknown[]) => ((written: boolean) => void) | undefined,
+  attachLeadMessages: ReturnType<typeof createCoordinationToolsForManager>['attachLeadMessages'],
 ): HttpHandler {
   return coordinationHttpHandler({
     options: ctx.opts,
@@ -145,7 +145,19 @@ function managerHandler(
     },
     beforeToolReply(response) {
       const content = recordValue(response.result)?.content
-      return Array.isArray(content) ? attachLeadMessages(content) : undefined
+      if (Array.isArray(content)) {
+        return attachLeadMessages((text) => {
+          content.push({ type: 'text', text, annotations: { audience: ['assistant'] } })
+        })
+      }
+      // Standard MCP clients surface a failed tool call through its error message.
+      const error = response.error
+      if (error) {
+        return attachLeadMessages((text) => {
+          error.message += `\n\n${text}`
+        })
+      }
+      return undefined
     },
     backgroundActions: background,
     authorize: (req) => {
