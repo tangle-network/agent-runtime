@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { canonicalAgentProfileDigest } from '@tangle-network/agent-interface'
 import { redactProtectedValue, runProtectedCandidateGraph } from '@tangle-network/agent-runtime/candidate-execution'
-import { contentAddress, createPrivateCasArtifactPort } from '@tangle-network/agent-runtime/kernel'
+import { contentAddress, createPrivateCasArtifactPort, FileSpawnJournal } from '@tangle-network/agent-runtime/kernel'
 
 // The evaluator starts this process. Its stdout is the control channel to Pier, not a worker log.
 const send = (value) => process.stdout.write(`${JSON.stringify(value)}\n`)
@@ -72,6 +72,7 @@ function protectedLeaf({ plan, leaf, graph, record }) {
     let running
     let result
     let reported
+    let executionNode
     const executor = {
       runtime: 'cli',
       async execute(task, signal) {
@@ -102,7 +103,7 @@ function protectedLeaf({ plan, leaf, graph, record }) {
         }
         const capture = {
           node,
-          assignmentId: spawn.assignmentId,
+          execution: executionNode,
           profileDigest,
           profilePlanDigest: plan.profile.planDigest,
           instructionDigest: leaf.instructionDigest,
@@ -154,8 +155,39 @@ function protectedLeaf({ plan, leaf, graph, record }) {
     return {
       name: node,
       act: async () => { throw new Error('The signed Pier process owns this graph leaf') },
-      executorSpec: { profile, harness: null, executor },
+      executorSpec: {
+        profile,
+        harness: null,
+        executorFactory(_spec, { node: worker }) {
+          if (!worker || worker.parentId !== spawn.parentNodeId ||
+              worker.identity?.profileDigest !== profileDigest) {
+            throw new Error('Pier requires a Runtime assignment for the admitted graph profile')
+          }
+          const { rootId, parentId, nodeId, attemptId } = worker
+          executionNode = { rootId, parentId, nodeId, attemptId }
+          return executor
+        },
+      },
     }
+  }
+}
+
+async function bindLeafEvidence(runDir, capture) {
+  const { rootId, nodeId, parentId, attemptId } = capture.execution
+  const journal = new FileSpawnJournal(join(runDir, 'spawn-journal.jsonl'))
+  const events = await journal.loadTree(rootId)
+  const started = events?.find((event) => event.kind === 'spawned' && event.id === nodeId &&
+    event.attemptId === attemptId)
+  const routed = events?.find((event) => event.kind === 'edge' && event.id === nodeId &&
+    event.edge.kind === 'routes' && event.edge.to === capture.node)
+  if (!started?.assignmentId || started.parent !== parentId ||
+      started.identity?.profileDigest !== capture.profileDigest || !routed) {
+    throw new Error('The signed Pier leaf has no matching Runtime route and execution record')
+  }
+  return {
+    ...capture,
+    execution: { ...capture.execution, assignmentId: started.assignmentId },
+    route: { ...routed.edge, traversal: routed.traversal },
   }
 }
 
@@ -187,7 +219,7 @@ async function launch({ plan, taskDigest, invocation, traceRunId, runDir, worksp
       ...identity,
       record: Buffer.from(record).toString('base64'),
       delivered: result.result.kind !== 'no-winner',
-      ...(nativeEvidence ? { nativeEvidence } : {}),
+      ...(nativeEvidence ? { nativeEvidence: await bindLeafEvidence(runDir, nativeEvidence) } : {}),
     },
   })
 }
