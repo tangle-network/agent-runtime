@@ -123,7 +123,6 @@ export const forkContinuityRefusal =
   "fork is a workspace checkpoint fork. Use 'resume' to continue the node's own conversation, " +
   'or pass the other node as evidence'
 
-
 /** Validate a topology and resolve every directive BEFORE any compute is spent — an invalid
  *  topology or an unknown directive is a configuration fault, never a mid-run surprise. */
 export function validateGraphTopology(

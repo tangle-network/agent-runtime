@@ -39,9 +39,9 @@ export type RouteMatch = { readonly node?: string } & (
 /**
  * A seeded uniform choice a routes edge makes when it fires: one element of the array at `pointer`
  * in the latest usable result of `node` (default: the edge's source). The element's index is a pure
- * function of `seed`, the edge id and the traversal ordinal, so a replay draws the same element.
- * The target's task carries `draw: { seed, index, count, item }`; the traversal's ledger row and
- * journal event carry `draw: { seed, index, count }`.
+ * function of `seed`, the edge id and which firing of the edge it is, so a replay draws the same
+ * element. The target's task carries `draw: { seed, firing, index, count, item }`; the traversal's
+ * ledger row and journal event carry `draw: { seed, firing, index, count }`.
  */
 export interface RouteDraw {
   readonly node?: string
@@ -103,9 +103,12 @@ export type GateDecisionRecord = { readonly by: string } & (
   | { readonly stop: string }
 )
 
-/** A draw's facts on its ledger row and journal twin. */
+/** A draw's facts on its ledger row and journal twin: everything `routeDrawIndex` needs beside the
+ *  edge id, so one row verifies its own draw. */
 export interface RouteDrawRecord {
   readonly seed: number
+  /** Which firing of the edge drew, 1-based. A fork's rows share one firing and one draw. */
+  readonly firing: number
   readonly index: number
   readonly count: number
 }

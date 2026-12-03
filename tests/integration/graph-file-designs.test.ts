@@ -1,0 +1,790 @@
+/**
+ * The organizations a stored graph file expresses with no TypeScript: a lone agent best of N, a
+ * team of four, and explore-then-prove. Each example under `examples/graphs` is loaded from its
+ * file and run through `loadGraphFile`, `graphFromStored` and `runGraph`.
+ *
+ * Agent nodes settle scripted JSON at Runtime's public leaf seam, so the test decides what each
+ * agent answers and Runtime decides everything else: the replicas, the joins, the conditions, the
+ * counters, the seeded draw, the budgets and the commands of the check nodes, which run for real.
+ */
+
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { mulberry32 } from '@tangle-network/agent-eval'
+import {
+  type AgentProfile,
+  type AgentSpec,
+  contentAddress,
+  type DriveHarness,
+  type EdgeTraversal,
+  type ExecutorResult,
+  graphFromStored,
+  loadGraphFile,
+  routeDrawIndex,
+  runGraph,
+  validateStoredGraph,
+  type WorkerSpawnContext,
+} from '@tangle-network/agent-runtime/kernel'
+import { expect, it, onTestFinished } from 'vitest'
+
+const example = (name: string): string =>
+  fileURLToPath(new URL(`../../examples/graphs/${name}.graph.yaml`, import.meta.url))
+
+/** One agent node's execution: the task it was handed and the budget its spawn reserved. */
+interface Step {
+  readonly name: string
+  readonly task: unknown
+  readonly budget: WorkerSpawnContext['budget'] | undefined
+}
+
+/** Scripted agents: each agent node settles what `script` returns for its task. */
+function scripted(script: (name: string, task: unknown) => unknown, steps: Step[]) {
+  return (profile: AgentProfile, context?: WorkerSpawnContext) => {
+    const name = profile.name ?? 'unnamed'
+    let artifact: ExecutorResult<unknown> | undefined
+    const executorSpec: AgentSpec = {
+      profile,
+      harness: null,
+      executor: {
+        runtime: 'scripted-design',
+        async execute(task) {
+          steps.push({ name, task, budget: context?.budget })
+          const out = script(name, task)
+          artifact = {
+            out,
+            outRef: contentAddress(out),
+            verdict: { valid: true, score: 1 },
+            spent: { iterations: 1, tokens: { input: 0, output: 0 }, usd: 0, ms: 0 },
+          }
+          return artifact
+        },
+        async teardown() {
+          return { destroyed: true }
+        },
+        resultArtifact() {
+          if (!artifact) throw new Error(`${name} has not executed`)
+          return artifact
+        },
+      },
+    }
+    return { name, act: async () => '', executorSpec }
+  }
+}
+
+/** A fresh workspace and run directory: check nodes run their commands in the first and keep
+ *  their receipts in the second. */
+async function place(directory: string, run: string) {
+  const workspacePath = join(directory, run, 'work')
+  await mkdir(workspacePath, { recursive: true })
+  return {
+    backend: { backend: 'cli-in-place' as const, workspacePath },
+    runDir: join(directory, run, 'run'),
+    runId: run,
+    driverRetry: { enabled: false },
+  }
+}
+
+interface Receipt {
+  readonly nodeName: string
+  readonly binding: string
+  readonly valid: boolean
+  readonly json?: Record<string, unknown>
+}
+
+async function receipts(runDir: string): Promise<Receipt[]> {
+  const text = await readFile(join(runDir, 'command-checks.jsonl'), 'utf8')
+  return text
+    .split('\n')
+    .filter((line) => line.trim() !== '')
+    .map((line) => JSON.parse(line) as Receipt)
+}
+
+const seatOf = (name: string): number => Number(name.slice(name.lastIndexOf('-') + 1))
+const outOf = (result: { result: { kind: string; out?: unknown } }): unknown =>
+  result.result.kind === 'winner' ? result.result.out : undefined
+const sorted = (values: Iterable<number>): number[] => [...values].sort((a, b) => a - b)
+/** What a registry stores is what the loader compiled: plain data that validates to its digest. */
+const storedDigest = (graph: unknown): string =>
+  validateStoredGraph(JSON.parse(JSON.stringify(graph))).digest
+
+it('runs a lone agent best of N from its stored file, N bound from a parameter', async () => {
+  const file = example('lone-best-of-n')
+  const task = 'name the prime after 89'
+  const loaded = await loadGraphFile(file, { params: { task, n: 5 } })
+  expect(loaded.graph.nodes.map((node) => node.id)).toEqual([
+    'attempt-1',
+    'attempt-2',
+    'attempt-3',
+    'attempt-4',
+    'attempt-5',
+    'pick',
+  ])
+  // A design is a program with a digest: the same file and parameters compile to one digest, and
+  // another N is another design.
+  const again = await loadGraphFile(file, { params: { task, n: 5 } })
+  expect(again.graph.digest).toBe(loaded.graph.digest)
+  expect(storedDigest(loaded.graph)).toBe(loaded.graph.digest)
+  const lone = await loadGraphFile(file, { params: { task, n: 1, accept: 0.95 } })
+  expect(lone.graph.digest).not.toBe(loaded.graph.digest)
+  expect(lone.graph.nodes.map((node) => node.id)).toEqual(['attempt-1', 'pick'])
+
+  const script = (name: string, input: unknown) => {
+    const from = input as {
+      attempt?: number
+      of?: number
+      evidence?: Record<string, { answer: string }>
+    }
+    if (name !== 'pick') {
+      const right = from.attempt === 3 || from.of === 1
+      return { answer: right ? '97' : `guess-${from.attempt}`, confidence: 0.5 }
+    }
+    const kept = Object.entries(from.evidence ?? {}).find(([, out]) => out.answer === '97')
+    return kept ? { best: kept[0], answer: kept[1].answer, score: 0.9 } : { score: 0 }
+  }
+  const steps: Step[] = []
+  const result = await runGraph(graphFromStored(loaded.graph), {
+    runId: 'lone-best-of-5',
+    driverRetry: { enabled: false },
+    makeLeafAgent: scripted(script, steps),
+  })
+  expect(result.result.kind, JSON.stringify(result.stopped)).toBe('winner')
+  expect(outOf(result)).toEqual({ pick: { best: 'attempt-3', answer: '97', score: 0.9 } })
+  // Every copy ran once, on its own task, and no copy read another.
+  const attempts = steps.filter((step) => step.name.startsWith('attempt-'))
+  expect(attempts.map((step) => step.name).sort()).toEqual(
+    loaded.graph.nodes.slice(0, 5).map((node) => node.id),
+  )
+  for (const step of attempts) {
+    expect(step.task).toEqual({ task, attempt: seatOf(step.name), of: 5 })
+    // The node's own budget is its reservation; the judge takes the per-worker default.
+    expect(step.budget?.maxIterations).toBe(12)
+  }
+  const pick = steps.find((step) => step.name === 'pick')
+  expect(pick?.budget?.maxIterations).toBe(8)
+  expect(Object.keys((pick?.task as { evidence: object }).evidence).sort()).toEqual(
+    attempts.map((step) => step.name).sort(),
+  )
+
+  // The same file with n: 1 is the lone agent, and the numeric bar in its route ends the run.
+  const loneSteps: Step[] = []
+  const stopped = await runGraph(graphFromStored(lone.graph), {
+    runId: 'lone-best-of-1',
+    driverRetry: { enabled: false },
+    makeLeafAgent: scripted(script, loneSteps),
+  })
+  expect(loneSteps.map((step) => step.name)).toEqual(['attempt-1', 'pick'])
+  expect(stopped.result.kind).toBe('no-winner')
+  expect(stopped.stopped?.reason).toBe('below-bar')
+}, 120_000)
+
+it('runs a team of four from its stored file: a command counts agreement and a counter ends the rounds', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'graph-team-of-four-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const file = example('team-of-four')
+  const first = ['A', 'B', 'C', 'A']
+  // Member 2 moves to the leading answer once it has read the count; nobody else moves.
+  const script = (name: string, input: unknown) => {
+    const from = input as {
+      question?: string
+      evidence?: Record<string, { answer?: string; json?: { answer: string } }>
+    }
+    if (from.question !== undefined) return { answer: first[seatOf(name) - 1], reason: 'alone' }
+    const answer =
+      seatOf(name) === 2 ? from.evidence?.count?.json?.answer : from.evidence?.[name]?.answer
+    return { answer, reason: 'after reading the team' }
+  }
+  const run = async (params: Record<string, unknown>, runId: string) => {
+    const loaded = await loadGraphFile(file, {
+      params: { question: 'which option?', ...params },
+    })
+    const steps: Step[] = []
+    const graph = graphFromStored(loaded.graph)
+    const options = { ...(await place(directory, runId)), makeLeafAgent: scripted(script, steps) }
+    return { loaded, steps, graph, options, result: await runGraph(graph, options) }
+  }
+  const loops = (ledger: ReadonlyArray<EdgeTraversal>) =>
+    ledger.filter((row) => row.from === 'count' && row.to.startsWith('member-'))
+
+  // Two of four agree at first, three after one round of reading each other: a quorum.
+  const quorum = await run({}, 'team-quorum')
+  expect(quorum.loaded.graph.nodes.map((node) => node.id)).toEqual([
+    'member-1',
+    'member-2',
+    'member-3',
+    'member-4',
+    'count',
+  ])
+  expect(storedDigest(quorum.loaded.graph)).toBe(quorum.loaded.graph.digest)
+  expect(quorum.result.result.kind, JSON.stringify(quorum.result.stopped)).toBe('winner')
+  expect(outOf(quorum.result)).toMatchObject({
+    count: { pass: true, json: { answer: 'A', agree: 3, answers: 2 } },
+  })
+  expect(quorum.steps).toHaveLength(8)
+  for (const step of quorum.steps) expect(step.budget?.maxIterations).toBe(10)
+  // The second round resumed every member with the others' answers and the count as evidence.
+  const revised = quorum.steps.slice(4)
+  expect(revised.map((step) => step.name).sort()).toEqual(
+    quorum.loaded.graph.nodes.slice(0, 4).map((node) => node.id),
+  )
+  for (const step of revised) {
+    expect(step.task).toMatchObject({
+      from: { node: 'count' },
+      evidence: {
+        'member-1': { answer: 'A' },
+        'member-2': { answer: 'B' },
+        'member-3': { answer: 'C' },
+        'member-4': { answer: 'A' },
+        count: { json: { answer: 'A', agree: 2, answers: 3 } },
+      },
+    })
+  }
+  expect(loops(quorum.result.ledger).map((row) => row.continuity)).toEqual([
+    'resume',
+    'resume',
+    'resume',
+    'resume',
+  ])
+  expect((await receipts(quorum.options.runDir)).map((row) => row.json?.agree)).toEqual([2, 3])
+  // A replay of the settled run walks the same route and runs nothing again.
+  const replay = await runGraph(quorum.graph, { ...quorum.options, resume: true })
+  expect(outOf(replay)).toEqual(outOf(quorum.result))
+  expect(quorum.steps).toHaveLength(8)
+  expect(await receipts(quorum.options.runDir)).toHaveLength(2)
+
+  // One round and a quorum of four: the counter refuses a second loop, so the plurality stands.
+  const plurality = await run({ rounds: 1, quorum: 4 }, 'team-plurality')
+  expect(plurality.result.result.kind, JSON.stringify(plurality.result.stopped)).toBe('winner')
+  expect(outOf(plurality.result)).toMatchObject({ count: { json: { answer: 'A', agree: 3 } } })
+  expect(plurality.steps).toHaveLength(8)
+  expect(loops(plurality.result.ledger)).toHaveLength(4)
+  expect(plurality.result.ledger.some((row) => row.edge.endsWith('finish:plurality'))).toBe(true)
+}, 120_000)
+
+it('runs explore-then-prove from its stored file: a panel per candidate and a seeded draw on the loop back', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'graph-explore-then-prove-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const file = example('explore-then-prove')
+  interface Candidate {
+    readonly id: string
+    readonly statement: string
+  }
+  // Round one proposes c1, c2 and c3 (explorer 3 also repeats c1). Nothing is proved: both provers
+  // refute c1, one prover's proof of c2 fails the judge, and a prover settles c3 malformed. Round
+  // two refines the drawn candidate, and the second variant is provable when `provable` says so.
+  const scriptFor = (provable: boolean) => (name: string, input: unknown) => {
+    if (name.startsWith('explorer-')) {
+      const seat = seatOf(name)
+      const lead = (input as { draw?: { item: Candidate } }).draw?.item.id
+      if (lead !== undefined) {
+        return { candidates: [{ id: `${lead}.${seat}`, statement: `variant ${seat} of ${lead}` }] }
+      }
+      const own = { id: `c${seat}`, statement: `lemma ${seat}` }
+      return { candidates: seat === 3 ? [own, { id: 'c1', statement: 'lemma 1, again' }] : [own] }
+    }
+    if (name.startsWith('prover-')) {
+      const { id } = input as Candidate
+      if (id === 'c3' && name === 'prover-2') return { holds: 'unsure' }
+      const holds = (provable && id.endsWith('.2')) || (id === 'c2' && name === 'prover-1')
+      return { holds, argument: holds ? 'by induction' : 'counterexample at n = 2' }
+    }
+    const { evidence } = input as { evidence: Record<string, { holds?: unknown }> }
+    const proved = evidence['prover-1']?.holds === true && evidence['prover-2']?.holds === true
+    return { proved, reason: proved ? 'both proofs check' : 'one proof has a gap' }
+  }
+  const run = async (params: Record<string, unknown>, runId: string, provable = true) => {
+    const loaded = await loadGraphFile(file, { params: { claim: 'the sum is even', ...params } })
+    const steps: Step[] = []
+    const graph = graphFromStored(loaded.graph)
+    const options = {
+      ...(await place(directory, runId)),
+      makeLeafAgent: scripted(scriptFor(provable), steps),
+    }
+    return { loaded, steps, graph, options, result: await runGraph(graph, options) }
+  }
+  const round1 = [
+    { id: 'c1', statement: 'lemma 1' },
+    { id: 'c2', statement: 'lemma 2' },
+    { id: 'c3', statement: 'lemma 3' },
+  ]
+  const drawsOf = (ledger: ReadonlyArray<EdgeTraversal>) =>
+    ledger.filter((row) => row.draw !== undefined)
+
+  const proved = await run({ seed: 7 }, 'explore-seed-7')
+  // The file's macros are gone from the stored graph: three explorers, and the panel a maps edge
+  // runs per candidate is the named graph with its two provers, its check node and its judge.
+  expect(proved.loaded.graph.nodes.map((node) => node.id)).toEqual([
+    'explorer-1',
+    'explorer-2',
+    'explorer-3',
+    'collect',
+    'tally',
+  ])
+  const panel = proved.loaded.graph.edges.find((edge) => edge.kind === 'maps')
+  expect(panel?.kind === 'maps' && panel.graph?.nodes.map((node) => node.id)).toEqual([
+    'prover-1',
+    'prover-2',
+    'form',
+    'judge',
+  ])
+  expect(storedDigest(proved.loaded.graph)).toBe(proved.loaded.graph.digest)
+  expect(proved.result.result.kind, JSON.stringify(proved.result.stopped)).toBe('winner')
+
+  // The loop back fired once, as a fork of three, and every row carries the same journaled draw.
+  const draws = drawsOf(proved.result.ledger)
+  expect(draws.map((row) => row.to).sort()).toEqual(['explorer-1', 'explorer-2', 'explorer-3'])
+  const drawn = draws[0] as EdgeTraversal & { draw: NonNullable<EdgeTraversal['draw']> }
+  for (const row of draws) expect(row.draw).toEqual(drawn.draw)
+  // The row alone verifies the draw: the index is a pure function of seed, edge and firing.
+  expect(drawn.draw).toEqual({
+    seed: 7,
+    firing: 1,
+    count: 3,
+    index: routeDrawIndex({ seed: 7, edge: drawn.edge, firing: 1 }, 3),
+  })
+  const lead = round1[drawn.draw.index] as Candidate
+  const refined = proved.steps.filter(
+    (step) => step.name.startsWith('explorer-') && (step.task as { draw?: unknown }).draw,
+  )
+  expect(refined).toHaveLength(3)
+  for (const step of refined) {
+    // Every explorer was handed the drawn candidate, and the tally that listed it as open.
+    expect(step.task).toMatchObject({
+      from: { node: 'tally' },
+      evidence: { tally: { json: { proved: 0, winners: [], open: round1 } } },
+      draw: { ...drawn.draw, item: lead },
+    })
+    expect(step.budget?.maxIterations).toBe(10)
+  }
+  expect(outOf(proved.result)).toMatchObject({
+    tally: {
+      pass: true,
+      json: {
+        proved: 1,
+        winners: [{ id: `${lead.id}.2`, statement: `variant 2 of ${lead.id}` }],
+        open: [{ id: `${lead.id}.1` }, { id: `${lead.id}.3` }],
+      },
+    },
+  })
+
+  // Each prover holds its node budget, and the judge the item graph's own per-worker default.
+  const provers = proved.steps.filter((step) => step.name.startsWith('prover-'))
+  expect(provers).toHaveLength(12)
+  for (const step of provers) expect(step.budget?.maxIterations).toBe(6)
+  const judges = proved.steps.filter((step) => step.name === 'judge')
+  // A judge ruled only where a prover said the candidate holds: c2, then the provable variant.
+  expect(judges).toHaveLength(2)
+  for (const step of judges) expect(step.budget?.maxIterations).toBe(4)
+
+  // The check nodes ran as commands: the join twice, the tally twice, and the nested form check
+  // once per candidate per round, each under its own receipt.
+  const rows = await receipts(proved.options.runDir)
+  const named = (name: string) => rows.filter((row) => row.nodeName === name)
+  expect(named('collect').map((row) => (row.json?.candidates as unknown[]).length)).toEqual([3, 3])
+  expect(named('tally').map((row) => row.json?.proved)).toEqual([0, 1])
+  const forms = named('form')
+  expect(forms).toHaveLength(6)
+  expect(new Set(forms.map((row) => row.binding)).size).toBe(6)
+  // The malformed proof of c3 failed its command, so its panel never reached a judge.
+  expect(forms.filter((row) => !row.valid)).toHaveLength(1)
+  expect(sorted(forms.map((row) => Number(row.json?.holds)))).toEqual([0, 0, 0, 0, 1, 2])
+
+  // A replay of the settled run draws the same element and runs no agent and no command again.
+  const executed = proved.steps.length
+  const replay = await runGraph(proved.graph, { ...proved.options, resume: true })
+  expect(outOf(replay)).toEqual(outOf(proved.result))
+  expect(proved.steps).toHaveLength(executed)
+  expect(await receipts(proved.options.runDir)).toHaveLength(rows.length)
+
+  // Another seed is another draw, by the same function.
+  const other = Array.from({ length: 64 }, (_, seed) => seed).find(
+    (seed) => routeDrawIndex({ seed, edge: drawn.edge, firing: 1 }, 3) !== drawn.draw.index,
+  ) as number
+  const reseeded = await run({ seed: other }, 'explore-reseeded')
+  const redrawn = drawsOf(reseeded.result.ledger)[0]?.draw
+  expect(redrawn).toEqual({
+    seed: other,
+    firing: 1,
+    count: 3,
+    index: routeDrawIndex({ seed: other, edge: drawn.edge, firing: 1 }, 3),
+  })
+  expect(redrawn?.index).not.toBe(drawn.draw.index)
+  expect(outOf(reseeded.result)).toMatchObject({
+    tally: { json: { winners: [{ id: `${round1[redrawn?.index ?? 0]?.id}.2` }] } },
+  })
+  expect(reseeded.loaded.graph.digest).not.toBe(proved.loaded.graph.digest)
+
+  // One loop allowed and nothing provable: the cap skips the second loop and the run stops.
+  const spent = await run({ seed: 7, rounds: 1 }, 'explore-spent', false)
+  expect(spent.result.result.kind).toBe('no-winner')
+  expect(spent.result.stopped?.reason).toBe('nothing-proved')
+  expect(drawsOf(spent.result.ledger).filter((row) => row.outcome === 'delivered')).toHaveLength(3)
+  expect(
+    (await receipts(spent.options.runDir)).filter((row) => row.nodeName === 'tally'),
+  ).toHaveLength(2)
+}, 180_000)
+
+it('inlines a named graph where a call vertex names it, and refuses what a file cannot express', async () => {
+  const profile = {
+    harness: 'cli-base',
+    model: { provider: 'offline', default: 'offline/local-process' },
+  }
+  const directive = { surface: 'delegates/worker-brief', version: 1 }
+  const review = {
+    describe: 'A critic, then an editor who reads the critic.',
+    nodes: [
+      { id: 'critic', profile },
+      { id: 'editor', profile },
+    ],
+    entry: ['critic'],
+    edges: [{ kind: 'routes', from: 'critic', to: 'editor', directive, evidence: ['critic'] }],
+  }
+  const source = {
+    graph: 'draft-reviewed-twice',
+    graphs: { review },
+    nodes: [
+      { id: 'draft', profile },
+      { id: 'first', call: 'review' },
+      { id: 'second', call: 'review' },
+    ],
+    entry: [{ node: 'draft', task: { topic: 'tides' } }],
+    edges: [
+      { kind: 'routes', from: 'draft', to: 'first', directive },
+      { kind: 'routes', from: 'first', to: 'second', directive, evidence: ['draft'] },
+    ],
+    budget: { maxIterations: 40 },
+    check: { node: 'second', pointer: '/by', equals: 'second.editor' },
+  }
+  const load = (value: unknown, params?: Record<string, unknown>) =>
+    loadGraphFile('inline.graph.json', {
+      source: JSON.stringify(value),
+      ...(params === undefined ? {} : { params }),
+    })
+  const loaded = await load(source)
+  // One definition, two uses: each call's nodes carry the vertex id, and the stored graph holds
+  // only plain nodes and edges, so its digest covers both copies.
+  expect(loaded.graph.nodes.map((node) => node.id)).toEqual([
+    'draft',
+    'first.critic',
+    'first.editor',
+    'second.critic',
+    'second.editor',
+  ])
+  expect(JSON.stringify(loaded.graph)).not.toContain('"call"')
+  const steps: Step[] = []
+  const result = await runGraph(graphFromStored(loaded.graph), {
+    runId: 'draft-reviewed-twice',
+    driverRetry: { enabled: false },
+    makeLeafAgent: scripted((name) => ({ by: name }), steps),
+  })
+  expect(result.result.kind, JSON.stringify(result.stopped)).toBe('winner')
+  expect(outOf(result)).toEqual({ 'second.editor': { by: 'second.editor' } })
+  expect(steps.map((step) => step.name)).toEqual(loaded.graph.nodes.map((node) => node.id))
+  // An edge into a call vertex starts the called graph's entry; an edge out of it leaves its exit.
+  expect(steps[3]?.task).toEqual({
+    from: { node: 'first.editor', result: { by: 'first.editor' } },
+    evidence: { draft: { by: 'draft' } },
+  })
+
+  const withNodes = (nodes: unknown[]) => ({ ...source, nodes })
+  const withEdges = (edges: unknown[]) => ({ ...source, edges })
+  await expect(
+    load({
+      ...source,
+      graphs: { review: { ...review, nodes: [...review.nodes, { id: 'again', call: 'review' }] } },
+    }),
+  ).rejects.toThrow('a subgraph cannot contain itself')
+  await expect(
+    load(withNodes([source.nodes[0], { id: 'first', call: 'audit' }, source.nodes[2]])),
+  ).rejects.toThrow('which the file does not define')
+  await expect(
+    load(withNodes([source.nodes[0], { id: 'first', call: 'review', profile }, source.nodes[2]])),
+  ).rejects.toThrow('a call vertex is { id, call }')
+  // Replicas come from a parameter, and a count that is no positive integer is refused by name.
+  const copies = {
+    ...source,
+    params: { copies: { type: 'number', default: 2 } },
+    nodes: [{ id: 'draft', profile, replicas: '${params.copies}' }, ...source.nodes.slice(1)],
+  }
+  expect((await load(copies)).graph.nodes.slice(0, 2).map((node) => node.id)).toEqual([
+    'draft-1',
+    'draft-2',
+  ])
+  await expect(load(copies, { copies: 1.5 })).rejects.toThrow(
+    'replicas must be a positive integer',
+  )
+  await expect(load(copies, { copies: 0 })).rejects.toThrow('replicas must be a positive integer')
+  // A condition reads one node: naming a node that stands for two is refused with both ids.
+  await expect(
+    load({
+      ...copies,
+      edges: [
+        {
+          kind: 'routes',
+          from: 'draft',
+          to: 'first',
+          directive,
+        },
+        {
+          kind: 'routes',
+          from: 'first',
+          to: 'second',
+          directive,
+          evidence: ['draft'],
+          when: { node: 'draft', pointer: '/by', exists: true },
+        },
+        { kind: 'routes', from: 'first', to: { stop: 'no-draft' }, directive },
+      ],
+    }),
+  ).rejects.toThrow('it needs one node (one of draft-1, draft-2)')
+  // A conversation fork is not a continuity value; the refusal says what blocks it.
+  await expect(
+    load(
+      withEdges([
+        source.edges[0],
+        { ...source.edges[1], continuity: 'fork' },
+      ]),
+    ),
+  ).rejects.toThrow(/continuity 'fork'.*branching\.fork false.*workspace checkpoint fork/)
+  // A counter has nothing to count once the run is over, so the final check takes none.
+  await expect(
+    load({ ...source, check: { node: 'second', counter: 'settles', gte: 1 } }),
+  ).rejects.toThrow()
+  // Peer mail is served by a harness-driven root, which a flow graph does not have.
+  await expect(
+    load({ ...source, peerMail: { limits: { maxSentPerWorker: 4 } } }),
+  ).rejects.toThrow('harness-driven root')
+}, 120_000)
+
+it('serves peer mail under the limits a stored file names, and unlimited when it names none', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'graph-file-peer-mail-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const worker = { harness: 'cli-base', model: { provider: 'fixture', default: 'fixture/process' } }
+  const directive = { surface: 'delegates/worker-brief', version: 1 }
+  const definition = (peerMail: unknown) => ({
+    graph: 'mail-pair',
+    nodes: [
+      {
+        id: 'lead',
+        profile: {
+          harness: 'opencode',
+          model: { provider: 'fixture', default: 'fixture/native' },
+          tools: {
+            agent_runtime_coordination_spawn_worker: true,
+            agent_runtime_coordination_submit_result: true,
+          },
+        },
+      },
+      { id: 'reader', profile: worker },
+      { id: 'writer', profile: worker },
+    ],
+    edges: ['reader', 'writer'].map((to) => ({
+      kind: 'delegates',
+      from: 'lead',
+      to,
+      directive,
+      maxTraversals: 1,
+    })),
+    budget: { maxIterations: 12, maxTokens: 10000 },
+    peerMail,
+    check: { node: 'writer', pointer: '/sends', exists: true },
+  })
+  const call = async (
+    url: string,
+    name: string,
+    args: Record<string, unknown>,
+    headers: Readonly<Record<string, string>> = {},
+  ): Promise<Record<string, unknown>> => {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name, arguments: args },
+      }),
+    })
+    const reply = (await response.json()) as {
+      result?: { structuredContent?: Record<string, unknown> }
+    }
+    return reply.result?.structuredContent ?? { reply }
+  }
+  const run = async (peerMail: unknown, runId: string, sends: number) => {
+    const loaded = await loadGraphFile(join(directory, `${runId}.graph.json`), {
+      source: JSON.stringify(definition(peerMail)),
+    })
+    const replies: Array<Record<string, unknown>> = []
+    let received = 0
+    let turns = 0
+    let finish = (): void => {}
+    const sent = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    // The writer mails the reader through the endpoint its own spawn was minted; the reader stays
+    // live until the writer is done, so every reply is the limits' decision and nothing else.
+    const makeLeafAgent = (profile: AgentProfile, context?: WorkerSpawnContext) => {
+      const name = profile.name ?? 'unnamed'
+      let artifact: ExecutorResult<unknown> | undefined
+      const executorSpec: AgentSpec = {
+        profile,
+        harness: null,
+        executor: {
+          runtime: 'scripted-mail',
+          deliver() {
+            received += 1
+            return true
+          },
+          async execute() {
+            if (name === 'writer') {
+              const url = context?.peerMailUrl
+              if (!url) throw new Error('the writer was minted no peer-mail endpoint')
+              let to: string | undefined
+              for (let attempt = 0; to === undefined && attempt < 400; attempt += 1) {
+                const readout = await call(url, 'read_mail', {})
+                const peers = readout.peers as Array<{ workerId: string; label: string }> | undefined
+                to = peers?.find((peer) => peer.label === 'reader')?.workerId
+                if (to === undefined) await new Promise((resolve) => setTimeout(resolve, 10))
+              }
+              if (to === undefined) throw new Error('the reader never went live')
+              for (let n = 0; n < sends; n += 1) {
+                replies.push(
+                  await call(url, 'send_mail', {
+                    to,
+                    subject: `finding ${n}`,
+                    body: 'b'.repeat(6_000),
+                  }),
+                )
+              }
+              finish()
+            } else await sent
+            const out = name === 'writer' ? { sends } : { read: true }
+            artifact = {
+              out,
+              outRef: contentAddress(out),
+              verdict: { valid: true, score: 1 },
+              spent: { iterations: 1, tokens: { input: 0, output: 0 }, usd: 0, ms: 0 },
+            }
+            return artifact
+          },
+          async teardown() {
+            return { destroyed: true }
+          },
+          resultArtifact() {
+            if (!artifact) throw new Error(`${name} has not executed`)
+            return artifact
+          },
+        },
+      }
+      return { name, act: async () => '', executorSpec }
+    }
+    // The root is a harness-driven manager: this driver calls Runtime's coordination tools over
+    // HTTP, as a harness would. It starts both workers, then submits once the writer is done.
+    const driveHarness: DriveHarness = async ({ coordinationMcpUrl, coordinationMcpHeaders }) => {
+      turns += 1
+      if (turns === 1) {
+        for (const name of ['reader', 'writer']) {
+          const spawned = await call(
+            coordinationMcpUrl,
+            'spawn_worker',
+            { profile: { name }, task: `${name}: exchange mail`, label: name },
+            coordinationMcpHeaders,
+          )
+          if (typeof spawned.workerId !== 'string') {
+            throw new Error(`spawn of ${name} failed: ${JSON.stringify(spawned)}`)
+          }
+        }
+        return
+      }
+      await sent
+      await call(
+        coordinationMcpUrl,
+        'submit_result',
+        { result: { writer: { sends } } },
+        coordinationMcpHeaders,
+      )
+    }
+    const result = await runGraph(graphFromStored(loaded.graph), {
+      runId,
+      runDir: join(directory, runId),
+      perWorker: { maxIterations: 1, maxTokens: 1000 },
+      driverRetry: { enabled: false },
+      makeLeafAgent,
+      driveHarness,
+    })
+    return { loaded, replies, received, result }
+  }
+
+  // The file names one limit: two sends per worker. The third is refused with its reason.
+  const limited = await run({ limits: { maxSentPerWorker: 2 } }, 'mail-limited', 3)
+  expect(limited.loaded.graph.peerMail).toEqual({ limits: { maxSentPerWorker: 2 } })
+  expect(limited.replies).toEqual([
+    expect.objectContaining({ delivered: true }),
+    expect.objectContaining({ delivered: true }),
+    { delivered: false, outcome: 'send-quota-exhausted' },
+  ])
+  expect(limited.received).toBe(2)
+  expect(limited.result.result.kind, JSON.stringify(limited.result.result)).toBe('winner')
+
+  // The file turns mail on and names no limit: nothing is capped, so twelve 6,000-byte sends land.
+  const open = await run({}, 'mail-open', 12)
+  expect(open.replies).toHaveLength(12)
+  for (const reply of open.replies) expect(reply).toMatchObject({ delivered: true })
+  expect(open.received).toBe(12)
+  // The limits are part of the design: they move the digest.
+  expect(open.loaded.graph.digest).not.toBe(limited.loaded.graph.digest)
+  // One owner per setting: the file's mail and the caller's option together are refused.
+  expect(() =>
+    runGraph(graphFromStored(open.loaded.graph), {
+      runId: 'mail-two-owners',
+      peerMail: true,
+      makeLeafAgent: scripted(() => ({}), []),
+    }),
+  ).toThrow('two owners')
+}, 120_000)
+
+it('draws uniformly: a seeded simulation of the uniformity test rejects at its nominal rate', () => {
+  // The procedure is the draw. Each batch draws `size` times over fresh (seed, edge, firing)
+  // triples from the repository's seeded stream and runs a chi-square goodness-of-fit test at the
+  // 5% level. A uniform draw is rejected in about 5% of batches; the biased chooser beside it, fed
+  // by the same stream, shows the same test rejects a choice that is not uniform.
+  const critical: Readonly<Record<number, number>> = { 2: 3.841, 3: 5.991, 5: 9.488, 8: 14.067 }
+  const random = mulberry32(20261202)
+  const batches = 300
+  const size = 300
+  const rejects = (count: number, choose: () => number): number => {
+    let rejected = 0
+    for (let batch = 0; batch < batches; batch += 1) {
+      const seen = Array.from({ length: count }, () => 0)
+      for (let draw = 0; draw < size; draw += 1) {
+        const index = choose()
+        seen[index] = (seen[index] ?? 0) + 1
+      }
+      const expected = size / count
+      const statistic = seen.reduce((sum, hits) => sum + (hits - expected) ** 2 / expected, 0)
+      if (statistic > (critical[count] as number)) rejected += 1
+    }
+    return rejected / batches
+  }
+  for (const count of [2, 3, 5, 8]) {
+    const drawn = rejects(count, () =>
+      routeDrawIndex(
+        {
+          seed: Math.floor(random() * 2 ** 32),
+          edge: `routes:tally#${1 + Math.floor(random() * 4)}->explorer`,
+          firing: 1 + Math.floor(random() * 8),
+        },
+        count,
+      ),
+    )
+    expect(drawn, `false-rejection rate over ${count} elements`).toBeGreaterThan(0.01)
+    expect(drawn, `false-rejection rate over ${count} elements`).toBeLessThan(0.1)
+    const biased = rejects(count, () => Math.floor(random() ** 1.5 * count))
+    expect(biased, `rejection rate of a biased choice over ${count} elements`).toBeGreaterThan(0.9)
+  }
+  // The draw is a pure function: the same seed, edge and firing give the same index, every time.
+  const draw = { seed: 42, edge: 'routes:tally#2->explorer', firing: 3 }
+  expect(routeDrawIndex(draw, 7)).toBe(routeDrawIndex({ ...draw }, 7))
+  expect(() => routeDrawIndex(draw, 0)).toThrow('positive integer')
+}, 120_000)

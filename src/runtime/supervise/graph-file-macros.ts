@@ -240,9 +240,7 @@ function expandCalls(frame: Frame, ctx: Context): Frame {
       nodes.push({ ...inner, id: renamed })
     }
     inlined.push(
-      ...calledEdges.flatMap((edge, i) =>
-        rewriteEdge(edge, renames, `graphs.${call}.edges[${i}]`),
-      ),
+      ...calledEdges.flatMap((edge, i) => rewriteEdge(edge, renames, `graphs.${call}.edges[${i}]`)),
     )
     const calledEntry = called.entry.map((item): unknown => {
       const inner = entryNode(item)

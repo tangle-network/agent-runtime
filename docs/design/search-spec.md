@@ -31,6 +31,7 @@ Only agent decisions are stochastic, and each one is journaled with the digest o
 | `select` | `lead` · `advisor` · `self` · `code` · `fixed` | `supervise(profile)` with a doing lead · `supervise` with `maxDepth: 1` and `inheritSpawnRights: false`, `context: fresh` · `supervise` whose root convenes the peers in `registry.profiles`, `comms: messages` · `runGraph(graph, { brain })` · `runGraph(graph)` |
 | `workers` | `{ count, models?, isolation: isolated \| shared }` | `workerSlots: count` (absent at 0), `allowedModels: models` · every worker in its own environment \| the provider backend's `shared` placement (`sharedBoxPlacement`) |
 | `comms` | `none` · `assignments` · `messages` | no workers · spawn briefs down and results up · plus `peerMail: true` |
+| `peerMailLimits` | optional, with `comms: messages` only: any of the limits `PeerMailLimits` names (`src/runtime/supervise/peer-mail.ts`) | `peerMail: { limits }`. Every limit is off unless named, and a `0` is dropped as off, so a spec that names none compiles and digests as it did without the key |
 | `evaluate` | `{ feedback: verbatim \| off, bar: on \| off, analysts? }` | `continuation.failures`, `continuation.bar`, `analyzeOnSettle: analysts` over the `analysts` registry |
 | `stop` | `{ maxBarren, plateau? }` | `continuation.maxBarren`, `stopRule: { plateau }` |
 

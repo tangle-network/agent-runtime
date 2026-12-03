@@ -1,0 +1,170 @@
+# explore-then-prove — explorers propose candidates apart; every candidate goes to its own panel
+# (two provers, a command that checks both proofs are well formed, a judge); a command tallies the
+# rulings. While nothing is proved the run loops back: one open candidate, drawn uniformly with a
+# journaled seed, goes to every explorer as the lead to refine. The check nodes need a host with
+# `node` and a run directory outside the workspace (RunGraphOptions.runDir).
+graph: explore-then-prove
+describe: Explorers propose candidates, a panel per candidate tries to prove it, and a seeded draw among the open candidates leads the next round until one is proved or the rounds are spent.
+params:
+  claim: { type: string }
+  # The `explorer` node stands for explorer-1 to explorer-N.
+  explorers: { type: integer, default: 3 }
+  # How many times the run may loop back after the first round.
+  rounds: { type: integer, default: 2 }
+  # The seed of the draw among open candidates: the same file, parameters and results draw the same.
+  seed: { type: integer, default: 1 }
+  maxCandidates: { type: integer, default: 8 }
+  explorerTurns: { type: integer, default: 10 }
+graphs:
+  # One candidate's panel. The maps edge below runs it once per candidate, by reference.
+  prove:
+    describe: Two provers attempt one candidate apart; a command checks both proofs are well formed and counts the provers who say it holds; a judge rules only when one does.
+    nodes:
+      - id: prover
+        replicas: 2
+        profile:
+          harness: cli-base
+          model: { provider: offline, default: offline/local-process }
+          prompt: { systemPrompt: "You are prover ${replica.index} of ${replica.count}. Your task is one candidate. Try to prove it; do not assume it is true. Settle { holds: <boolean>, argument: <the proof, or the counterexample> }." }
+        budget: { maxIterations: 6 }
+      # A deterministic step per candidate: exit 0 only when every prover settled a boolean `holds`
+      # and a non-empty `argument`.
+      - id: form
+        check:
+          command: |
+            node -e '
+            const { task } = JSON.parse(require("node:fs").readFileSync(process.env.GRAPH_INPUT, "utf8"))
+            const proofs = Object.entries(task.evidence ?? {})
+              .filter(([id]) => id.startsWith("prover-"))
+              .map(([, out]) => out)
+            const formed = proofs.length > 0 && proofs.every((proof) =>
+              typeof proof?.holds === "boolean" &&
+              typeof proof.argument === "string" && proof.argument.trim() !== "")
+            const holds = proofs.filter((proof) => proof?.holds === true).length
+            console.log(JSON.stringify({ provers: proofs.length, holds }))
+            process.exitCode = formed ? 0 : 1
+            '
+      - id: judge
+        profile:
+          harness: cli-base
+          model: { provider: offline, default: offline/local-process }
+          prompt: { systemPrompt: "Read both provers and the form check in evidence. Look for the gap in every proof that says the candidate holds. Settle { proved: <boolean>, reason }." }
+    # A bare entry id takes the item: each prover's task is the candidate.
+    entry: [prover]
+    edges:
+      - kind: routes
+        from: prover
+        to: form
+        directive: { surface: delegates/worker-brief, version: 1 }
+        evidence: [prover]
+      # A proof that is not well formed never reaches the judge: this candidate's panel fails.
+      - kind: routes
+        from: form
+        to: { stop: malformed-proof }
+        when: { pointer: /pass, equals: false }
+        directive: { surface: delegates/worker-brief, version: 1 }
+      # At least one prover says it holds: the judge rules.
+      - kind: routes
+        from: form
+        to: judge
+        when: { pointer: /json/holds, gte: 1 }
+        directive: { surface: delegates/worker-brief, version: 1 }
+        evidence: [prover, form]
+      # No prover says it holds: refuted without a judge.
+      - kind: routes
+        from: form
+        to: { finish: refuted }
+        directive: { surface: delegates/worker-brief, version: 1 }
+    perWorker:
+      maxIterations: 4
+      maxTokens: 50000
+nodes:
+  - id: explorer
+    replicas: "${params.explorers}"
+    profile:
+      harness: cli-base
+      model: { provider: offline, default: offline/local-process }
+      prompt: { systemPrompt: "You are explorer ${replica.index} of ${replica.count}. Propose statements that would establish the claim and could be proved, as { candidates: [{ id, statement }] } with ids no other explorer would choose. When your task carries draw.item, that open candidate is the lead: propose sharper or weaker variants of it." }
+    budget: { maxIterations: "${params.explorerTurns}" }
+  # The join: one list of candidates, the first of each id kept.
+  - id: collect
+    check:
+      command: |
+        node -e '
+        const { task } = JSON.parse(require("node:fs").readFileSync(process.env.GRAPH_INPUT, "utf8"))
+        const kept = new Map()
+        for (const [id, out] of Object.entries(task.evidence ?? {})) {
+          if (!id.startsWith("explorer-") || !Array.isArray(out?.candidates)) continue
+          for (const candidate of out.candidates) {
+            if (typeof candidate?.id === "string" && !kept.has(candidate.id)) kept.set(candidate.id, candidate)
+          }
+        }
+        console.log(JSON.stringify({ candidates: [...kept.values()] }))
+        '
+  # The rulings: how many candidates a judge proved, which, and which stay open (a panel that
+  # failed leaves its candidate open).
+  - id: tally
+    check:
+      command: |
+        node -e '
+        const { task } = JSON.parse(require("node:fs").readFileSync(process.env.GRAPH_INPUT, "utf8"))
+        const rows = [...task.results, ...task.failures].sort((a, b) => a.index - b.index)
+        const proved = (row) => row.result?.deliverable?.judge?.proved === true
+        const winners = rows.filter(proved).map((row) => row.item)
+        const open = rows.filter((row) => !proved(row)).map((row) => row.item)
+        console.log(JSON.stringify({ proved: winners.length, winners, open }))
+        '
+entry:
+  - node: explorer
+    task: { claim: "${params.claim}", explorer: "${replica.index}", of: "${replica.count}" }
+edges:
+  # Every explorer settled: collect their candidates.
+  - kind: routes
+    from: explorer
+    to: collect
+    directive: { surface: delegates/worker-brief, version: 1 }
+    evidence: [explorer]
+  # One panel per candidate, two at a time.
+  - kind: maps
+    from: collect
+    pointer: /json/candidates
+    graph: { ref: prove }
+    join: tally
+    directive: { surface: delegates/worker-brief, version: 1 }
+    maxItems: "${params.maxCandidates}"
+    concurrency: 2
+    onItemFailure: settled-subset
+    itemBudget: { maxIterations: 24, maxTokens: 300000 }
+  # A panel proved a candidate: done.
+  - kind: routes
+    from: tally
+    to: { finish: proved }
+    when: { pointer: /json/proved, gte: 1 }
+    directive: { surface: delegates/worker-brief, version: 1 }
+  # Nothing proved and a candidate is open: draw one and send every explorer back with it, each in
+  # its own session. The ledger row of each loop carries the seed, the index drawn and the count.
+  - kind: routes
+    from: tally
+    to: explorer
+    when: { pointer: /json/open/0, exists: true }
+    draw: { pointer: /json/open, seed: "${params.seed}" }
+    continuity: resume
+    maxTraversals: "${params.rounds}"
+    directive: { surface: delegates/worker-brief, version: 1 }
+    evidence: [tally]
+  # The rounds are spent, or nothing is left to refine.
+  - kind: routes
+    from: tally
+    to: { stop: nothing-proved }
+    directive: { surface: delegates/worker-brief, version: 1 }
+budget:
+  maxIterations: 400
+  maxTokens: 4000000
+perWorker:
+  maxIterations: 8
+  maxTokens: 100000
+check:
+  describe: a panel proved at least one candidate
+  node: tally
+  pointer: /json/proved
+  gte: 1

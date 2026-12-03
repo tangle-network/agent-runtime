@@ -459,6 +459,11 @@ export async function loadGraphFile(
   }
   if (nodes.some((node) => node.check) && !bound.entry)
     refuse('check nodes run only in a flow graph (one with entry)')
+  if (bound.peerMail !== undefined && bound.entry)
+    refuse(
+      'peerMail needs a root node — mail is served by a harness-driven root, and a flow graph ' +
+        '(one with entry) has none; give the team a root node and delegates edges',
+    )
   if (deliverable.when) {
     for (const condition of 'all' in deliverable.when ? deliverable.when.all : [deliverable.when]) {
       if (condition.node !== undefined && !nodeIds.has(condition.node))
