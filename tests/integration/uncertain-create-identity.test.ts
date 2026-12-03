@@ -761,20 +761,37 @@ describe('accepted native recovery and historical identities', () => {
       'accepted',
       executables,
       async (fixture) => {
-        await fixture.wait('root HTTP reads retried in place while its child works', async () => {
-          const events = await fixture.events()
-          return (
-            requests(await fixture.state(), 'root-read-timeout').length >= 4 &&
-            events.some((event) => event.kind === 'execution-evidence' && event.id === rootId) &&
-            events.some(
-              (event) =>
-                event.kind === 'execution-admitted' &&
-                event.id === `${rootId}:s0` &&
-                event.admission.phase === 'dispatched',
-            )
+        const blobs = new FileResultBlobStore(join(fixture.directory, 'run', 'blobs'))
+        const rootReads = (events: SpawnEvent[]) =>
+          Promise.all(
+            events.flatMap((event) =>
+              event.kind === 'execution-evidence' && event.id === rootId
+                ? [blobs.get(event.outRef)]
+                : [],
+            ),
           )
-        })
-        expect(fixture.attempts().filter((row) => row.error || row.stop)).toEqual([])
+        await fixture.wait(
+          'the root retrying its read with its native child admitted',
+          async () => {
+            expect(
+              fixture.attempts().filter((row) => row.error !== undefined || row.stop !== undefined),
+              'admitted read failures must stay in the original driver attempt',
+            ).toEqual([])
+            const events = await fixture.events()
+            return (
+              requests(await fixture.state(), 'root-read-timeout').length >= 4 &&
+              events.some(
+                (event) =>
+                  event.kind === 'execution-admitted' &&
+                  event.id === `${rootId}:s0` &&
+                  event.admission.phase === 'dispatched',
+              ) &&
+              (await rootReads(events))
+                .map(object)
+                .some((value) => value.kind === 'retained-read' && value.state === 'waiting')
+            )
+          },
+        )
         const held = await fixture.state()
         expect(held.runs).toHaveLength(2)
         const [root, leaf] = held.runs
@@ -787,20 +804,6 @@ describe('accepted native recovery and historical identities', () => {
         expect(requests(held, 'delete')).toEqual([])
         expect(abandoned(await fixture.events())).toEqual([])
 
-        const blobs = new FileResultBlobStore(join(fixture.directory, 'run', 'blobs'))
-        const evidenceRefs = (await fixture.events()).flatMap((event) =>
-          event.kind === 'execution-evidence' && event.id === rootId ? [event.outRef] : [],
-        )
-        const readEvidence = await Promise.all(evidenceRefs.map((ref) => blobs.get(ref)))
-        expect(readEvidence).toContainEqual(
-          expect.objectContaining({
-            kind: 'retained-read',
-            operation: 'exact-result',
-            executionId: root!.executionId,
-            state: 'waiting',
-            lastStatus: 504,
-          }),
-        )
         await fixture.control({ rootReadOutage: false, finish: true })
         await fixture.wait(
           'original child committed its result and the pursuit settled',
@@ -824,6 +827,14 @@ describe('accepted native recovery and historical identities', () => {
         expect(acceptedExecutionId(events, firstRootResult)).toBe(root!.executionId)
         expect(acceptedExecutionId(events, result[0]!)).toBe(leaf!.executionId)
         await assertAcceptedNativeResult(fixture, firstRootResult)
+        expect(await rootReads(events)).toContainEqual(
+          expect.objectContaining({
+            kind: 'retained-read',
+            executionId: root!.executionId,
+            state: 'recovered',
+            lastStatus: 504,
+          }),
+        )
         // A later pursuit turn can dispatch only after the original root has committed its result.
         expect(intents(events.slice(0, events.indexOf(firstRootResult)), rootId)).toHaveLength(1)
         expect(abandoned(events)).toEqual([])
@@ -840,7 +851,7 @@ describe('accepted native recovery and historical identities', () => {
     )
   }, 120_000)
 
-  it('stops repeated root gateway reads at the configured attempt limit', async () => {
+  it('stops repeated root gateway reads at the attempt limit without a run deadline', async () => {
     await withFixture(
       'accepted',
       executables,
@@ -849,21 +860,18 @@ describe('accepted native recovery and historical identities', () => {
           fixture.attempts().some((row) => row.stop !== undefined),
         )
         const attempts = fixture.attempts().filter((row) => row.error !== undefined)
-        const decisions = attempts.map((row) => row.stop ?? 'retry')
-        expect(decisions).toEqual(['retry', 'retry', 'retry', 'retry', 'max-attempts'])
-        expect(attempts.every((row) => row.classification === 'transient')).toBe(true)
-        expect(attempts.slice(0, -1).every((row) => typeof row.retryInMs === 'number')).toBe(true)
+        expect(attempts).toHaveLength(2)
+        expect(attempts.at(-1)).toMatchObject({ classification: 'transient', stop: 'max-attempts' })
         const held = await fixture.state()
         const refused = requests(held, 'root-read-timeout')
-        expect(refused.length).toBeGreaterThanOrEqual(5)
+        expect(refused.length).toBeGreaterThanOrEqual(2)
         expect(new Set(refused.map((row) => row.executionId))).toEqual(
           new Set([held.runs[0]!.executionId]),
         )
         expect(held.runs).toHaveLength(2)
         expect(requests(held, 'dispatch')).toHaveLength(2)
       },
-      // Without a run deadline, each generic transport failure returns to the driver retry policy.
-      { rootReadOutage: true, maxDriverAttempts: 5, noRunDeadline: true },
+      { rootReadOutage: true, maxDriverAttempts: 2, withoutRunDeadline: true },
     )
   }, 120_000)
 

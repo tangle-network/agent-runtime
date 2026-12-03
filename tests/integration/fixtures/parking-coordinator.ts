@@ -8,7 +8,6 @@ import {
   type AgentSpec,
   cancelRun,
   type DriveHarness,
-  type DriverAttemptRecord,
   type ExecutorResult,
   readWorkerSteerAcknowledgement,
   supervisorRunDir,
@@ -70,8 +69,6 @@ const profile = testAgentProfile('parking-root', {
 const abort = new AbortController()
 let cancelTimer: ReturnType<typeof setTimeout> | undefined
 let drives = 0
-let steerSent = false
-let steerRead: { drive: number; page: Record<string, unknown>; stopped: unknown } | undefined
 let toolOutcomeAttempts = 0
 let releaseTool!: () => void
 const toolMayFinish = new Promise<void>((resolve) => {
@@ -89,12 +86,12 @@ const driveHarness: DriveHarness = async ({
     `${JSON.stringify({ phase, drive: drives, task, at: now() })}\n`,
   )
   if (phase === 'resume' || phase === 'reopen') return
-  if (mode === 'steer' && steerSent) {
+  if (mode === 'steer' && drives > 1) {
     const page = await callTool(coordinationMcpUrl, coordinationMcpHeaders, 'read_journal', {
       kinds: ['lead-message'],
     })
-    const stop = await callTool(coordinationMcpUrl, coordinationMcpHeaders, 'stop')
-    steerRead = { drive: drives, page, stopped: stop.stopped }
+    appendFileSync(join(runDir, 'steer-reads.jsonl'), `${JSON.stringify(page)}\n`)
+    await callTool(coordinationMcpUrl, coordinationMcpHeaders, 'stop')
     return
   }
   if (mode === 'tool') {
@@ -148,16 +145,15 @@ try {
     driverRetry: { pauseRootStops: true, maxAttempts: 1, transientOutageMs: 0 },
     ...(mode === 'steer'
       ? {
-          onDriverAttempt: (record: DriverAttemptRecord) => {
-            // The stop-pause is journaled before this callback. Its queued steer can now wake it.
-            if (record.replacesStop === undefined || steerSent) return
+          onDriverAttempt: (record) => {
+            // A steer during the failing drive exercises a different path from a paused root.
+            if (record.replacesStop === undefined || record.stopPauseStreak !== 1) return
             writeWorkerSteer(runDir, 'parking-proof', 'parking-proof', {
               operationId: 'parking-steer',
               source: 'integration',
               message: 'Continue after this durable correction.',
               eventDir: supervisorRunDir(runDir, 'parking-proof'),
             })
-            steerSent = true
           },
         }
       : {}),
@@ -227,7 +223,6 @@ try {
       projection: (await readRunParking(runDir)) ?? null,
       ...(mode === 'steer'
         ? {
-            steerRead,
             steer: readWorkerSteerAcknowledgement(
               supervisorRunDir(runDir, 'parking-proof'),
               'parking-steer',
@@ -255,7 +250,7 @@ async function callTool(
   url: string,
   headers: Readonly<Record<string, string>> | undefined,
   name: string,
-  args: Record<string, unknown> = {},
+  args: Readonly<Record<string, unknown>> = {},
 ): Promise<Record<string, unknown>> {
   const response = await fetch(url, {
     method: 'POST',
@@ -270,11 +265,12 @@ async function callTool(
   const envelope = (await response.json()) as {
     error?: unknown
     result?: {
+      isError?: boolean
       structuredContent?: Record<string, unknown>
       content?: Array<{ type: string; text?: string }>
     }
   }
-  if (!response.ok || envelope.error)
+  if (!response.ok || envelope.error || envelope.result?.isError)
     throw new Error(`coordination call failed: ${JSON.stringify(envelope)}`)
   return (
     envelope.result?.structuredContent ??

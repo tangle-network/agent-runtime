@@ -22,7 +22,6 @@ import { writeAtomicDurableFile } from '../../../src/runtime/supervise/durable-f
 import { type Configuration, localUrl, object, record } from './uncertain-create-protocol'
 
 const config = JSON.parse(readFileSync(process.argv[2]!, 'utf8')) as Configuration
-const runWindowMs = config.noRunDeadline ? undefined : 120_000
 const directory = config.directory
 localUrl(config.url)
 const baseProvider = createTangleProvider({
@@ -356,20 +355,16 @@ try {
             budget: {
               maxIterations: 200,
               maxTokens: 10000,
-              ...(runWindowMs === undefined ? {} : { deadlineMs: runWindowMs }),
+              ...(config.withoutRunDeadline ? {} : { deadlineMs: 120000 }),
             },
             perWorker: { maxIterations: 20, maxTokens: 1000 },
             workerSlots: 4,
             driverRetry: {
               pauseRootStops: config.scenario === 'terminal-ceiling',
               transientOutageMs: 0,
-              // Let the total attempt ceiling decide the repeated gateway case before its cause cap.
               ...(config.maxDriverAttempts === undefined
                 ? {}
-                : {
-                    maxAttempts: config.maxDriverAttempts,
-                    maxCauseFailures: config.maxDriverAttempts + 1,
-                  }),
+                : { maxAttempts: config.maxDriverAttempts }),
               initialBackoffMs: 10,
               maxBackoffMs: 10,
               unavailablePauseMs: 10,
@@ -377,7 +372,7 @@ try {
               maxConsecutiveFailures: 100,
             },
             continuation: {
-              ...(runWindowMs === undefined ? {} : { deadline: Date.now() + runWindowMs }),
+              deadline: Date.now() + 120000,
               maxBarren: 100,
               failures: 'verbatim',
               panel: 'off',

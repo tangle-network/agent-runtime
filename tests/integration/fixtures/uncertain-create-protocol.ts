@@ -55,7 +55,7 @@ export interface Configuration {
   resolver: string
   holdCreateFailure?: true
   maxDriverAttempts?: number
-  noRunDeadline?: true
+  withoutRunDeadline?: true
 }
 export interface WireRecord {
   kind: string
