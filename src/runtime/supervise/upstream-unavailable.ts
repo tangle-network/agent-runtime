@@ -106,7 +106,8 @@ export function unavailableSignalOfFailure(failure: {
 }
 
 /** No unchanged no-progress failure earns a fourth drive, including root pauses and capacity,
- *  except a rate limit or placement refusal on a run with a deadline. */
+ *  except a rate limit or placement refusal on a run with a deadline. An authored
+ *  `driverRetry.maxCauseFailures` replaces this limit. */
 export const SAME_CAUSE_LIMIT = 3
 
 const DEFAULT_UNAVAILABLE_PAUSE_MS = 15_000

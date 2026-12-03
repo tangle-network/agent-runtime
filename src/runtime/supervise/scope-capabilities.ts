@@ -44,6 +44,10 @@ export const driverAttemptRecorders = new WeakMap<
   object,
   (record: DriverAttemptRecord) => Promise<void>
 >()
+export const driverAttemptReaders = new WeakMap<
+  object,
+  () => Promise<readonly DriverAttemptRecord[]>
+>()
 export const recoveryStarters = new WeakMap<object, () => Promise<void>>()
 export const retainedReleasers = new WeakMap<object, () => Promise<void>>()
 export const heldReleasers = new WeakMap<object, () => Promise<void>>()
@@ -409,6 +413,17 @@ export function recordScopeOwnerDriverAttempt(
     throw new ValidationError('scope: driver attempt recorder is not bound to this scope')
   }
   return record(attempt)
+}
+
+/** @internal The owner's driver attempts its journal holds, from every process that drove it. */
+export function readScopeOwnerDriverAttempts(
+  scope: Scope<unknown>,
+): Promise<readonly DriverAttemptRecord[]> {
+  const read = driverAttemptReaders.get(scope as object)
+  if (read === undefined) {
+    throw new ValidationError('scope: driver attempt reader is not bound to this scope')
+  }
+  return read()
 }
 
 /**
