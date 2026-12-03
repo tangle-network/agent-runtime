@@ -13,7 +13,7 @@ import { addSpend, unreportedSpend, zeroSpend } from '../util'
 import { runAbortable } from './abortable'
 import { type DeliverableSpec, gateOnDeliverable } from './completion-gate'
 import { isCredentialRefusal } from './credential-refusal'
-import { armAcceptedResultGrace } from './deadline'
+import { armAcceptedResultGrace, lastReportedActivityAt } from './deadline'
 import { classifyDriverFailure, DriverAttemptsExhaustedError } from './driver-attempt-evidence'
 import { executableAgentSpecSnapshot } from './executable-spec'
 import {
@@ -315,7 +315,10 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
       // Bound to the run's limits: whoever aborts the parent signal runs this in their context.
       const onParentAbort = bindRuntimeLimits((): void => {
         if (driver.resultAccepted?.() === true) {
-          clearAcceptedGrace ??= armAcceptedResultGrace(() => controller.abort(signal.reason))
+          clearAcceptedGrace ??= armAcceptedResultGrace(
+            () => lastReportedActivityAt(driver.progress?.()),
+            () => controller.abort(signal.reason),
+          )
           return
         }
         controller.abort(signal.reason)

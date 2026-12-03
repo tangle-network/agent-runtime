@@ -267,6 +267,7 @@ export { defaultSelectWinner, TERMINAL_DECISIONS, type TerminalDecision } from '
 export * from './key-provider'
 export type { LocalSandboxClientOptions } from './local-sandbox-client'
 export {
+  costReceiptFromUsage,
   type LoopCampaignDispatchOptions,
   type LoopDispatchOptions,
   type LoopOptionsForDispatch,
@@ -686,6 +687,14 @@ export { profileBridgeWireModel } from './supervise/model-policy'
 // multi-agent shape — with no per-system reader. Telemetry only: the spawn journal remains the sole
 // replay/resume record, and nothing here is ever read back.
 export * from './supervise/otel-spans'
+export {
+  createOwnedTeam,
+  type OwnedTeam,
+  type OwnedTeamEntry,
+  type OwnedTeamEvent,
+  type OwnedTeamMember,
+  type OwnedTeamOptions,
+} from './supervise/owned-team'
 // PEER MAIL: the bounded, audited sibling channel. A worker reaches a live sibling through the
 // parent's post office — typed envelopes, per-sender and per-receiver caps, a reply-depth ceiling,
 // and an authority marking that keeps a peer's message from reading as the supervisor's.

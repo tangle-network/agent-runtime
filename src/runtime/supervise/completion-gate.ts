@@ -35,6 +35,7 @@ import { detachedSnapshot } from './snapshot'
 import type {
   DefaultVerdict,
   Executor,
+  ExecutorAccounting,
   ExecutorFactory,
   ExecutorNodeContext,
   ExecutorResult,
@@ -131,21 +132,27 @@ export function gateFactoryOnDeliverable(
       return verdict
     }
     if (retention === undefined) return wrapCompletionGate(factory(spec, ctx), check)
+    const processing: { current?: ResultProcessing } = {}
     const checkedRetention = (source: RetainedExecutorContext): RetainedExecutorContext => ({
       ...source,
-      onResult: async (result) => source.onResult({ ...result, verdict: await check(result) }),
+      onResult: async (result) => {
+        const commit = async () => source.onResult({ ...result, verdict: await check(result) })
+        return processing.current ? processing.current.apply(result, commit) : commit()
+      },
       ...(source.continueInvocation === undefined
         ? {}
         : {
-            continueInvocation: async (task: unknown) =>
-              checkedRetention(await source.continueInvocation!(task)),
+            continueInvocation: async (task: unknown) => {
+              processing.current?.continueInvocation()
+              return checkedRetention(await source.continueInvocation!(task))
+            },
           }),
     })
     const inner = factory(spec, {
       ...ctx,
       seams: { ...ctx.seams, [retainedExecutorSeamKey]: checkedRetention(retention) },
     })
-    return wrapCompletionGate(inner, check)
+    return wrapCompletionGate(inner, check, processing)
   }
 }
 
@@ -163,9 +170,44 @@ async function checkDeliverable<Out>(
   return { valid: delivered, score: result.verdict?.score ?? (delivered ? 1 : 0) }
 }
 
+/** A confirmed result can outlive downstream processing. Keep the accounting split available
+ * while the scope can settle on abort or on a callback failure. On ordinary success the scope
+ * consumes the returned artifact (and, for a stream, its folded usage events) as before. */
+class ResultProcessing {
+  private receipt?: { accounting: ExecutorAccounting; processing: boolean }
+
+  get held(): ExecutorAccounting | undefined {
+    return this.receipt?.processing || this.signal.aborted ? this.receipt?.accounting : undefined
+  }
+
+  constructor(
+    private readonly inner: Pick<Executor<unknown>, 'accounting'>,
+    private readonly signal: AbortSignal,
+  ) {}
+
+  async apply<T>(result: ExecutorResult<unknown>, process: () => T | Promise<T>): Promise<T> {
+    const accounting = this.inner.accounting?.() ?? {
+      kind: 'leaf' as const,
+      reported: result.spent,
+      reservation: result.spent,
+    }
+    const receipt = { accounting, processing: true }
+    this.receipt = receipt
+    const value = await process()
+    receipt.processing = false
+    return value
+  }
+
+  /** A retained executor can start another native invocation under the same outer execute. */
+  continueInvocation(): void {
+    this.receipt = undefined
+  }
+}
+
 function wrapCompletionGate<Out>(
   inner: Executor<Out>,
   check: (result: ExecutorResult<Out>) => Promise<DefaultVerdict>,
+  processing: { current?: ResultProcessing } = {},
 ): Executor<Out> {
   let gated: DefaultVerdict | undefined
 
@@ -175,26 +217,33 @@ function wrapCompletionGate<Out>(
    * Fail-closed on the artifact being unavailable: an executor that never produced one delivered
    * nothing, and leaving `gated` unset keeps the existing invalid-by-default reading.
    */
-  const settleVerdict = async (): Promise<void> => {
+  const settleVerdict = async (attempt: ResultProcessing, completed: boolean): Promise<void> => {
     let art: ReturnType<Executor<Out>['resultArtifact']>
     try {
       art = inner.resultArtifact()
     } catch {
       return
     }
-    gated = await check(art)
+    const verdict = completed ? await attempt.apply(art, () => check(art)) : await check(art)
+    if (processing.current === attempt) gated = verdict
   }
 
   const gateExecution = (
-    r: ReturnType<Executor<Out>['execute']>,
+    start: () => ReturnType<Executor<Out>['execute']>,
+    signal: AbortSignal,
   ): ReturnType<Executor<Out>['execute']> => {
+    const attempt = (processing.current = new ResultProcessing(inner, signal))
+    gated = undefined
+    const r = start()
     if (isAsyncIterable<UsageEvent>(r)) {
       // The terminal artifact may exist even when a budget or abort ends the stream.
       return (async function* () {
+        let completed = false
         try {
           for await (const ev of r) yield ev
+          completed = true
         } finally {
-          await settleVerdict()
+          await settleVerdict(attempt, completed)
         }
       })()
     }
@@ -203,11 +252,12 @@ function wrapCompletionGate<Out>(
       try {
         res = await r
       } catch (error) {
-        await settleVerdict()
+        await settleVerdict(attempt, false)
         throw error
       }
-      gated = await check(res)
-      return { ...res, verdict: gated } satisfies ExecutorResult<Out>
+      const verdict = await attempt.apply(res, () => check(res))
+      if (processing.current === attempt) gated = verdict
+      return { ...res, verdict } satisfies ExecutorResult<Out>
     })()
   }
 
@@ -229,17 +279,17 @@ function wrapCompletionGate<Out>(
     ...(inner.progress ? { progress: () => inner.progress?.() } : {}),
     ...(inner.traceSource ? { traceSource: () => inner.traceSource?.() } : {}),
     ...(inner.metered ? { metered: () => inner.metered?.() } : {}),
-    ...(inner.accounting ? { accounting: () => inner.accounting?.() } : {}),
+    accounting: () => inner.accounting?.() ?? processing.current?.held,
     ...(inner.resultAccepted ? { resultAccepted: () => inner.resultAccepted?.() === true } : {}),
     ...(inner.harnessTranscript ? { harnessTranscript: () => inner.harnessTranscript?.() } : {}),
     ...(inner.harnessTranscriptSettled
       ? { harnessTranscriptSettled: () => inner.harnessTranscriptSettled?.() ?? Promise.resolve() }
       : {}),
-    execute: (task, signal) => gateExecution(inner.execute(task, signal)),
+    execute: (task, signal) => gateExecution(() => inner.execute(task, signal), signal),
     ...(inner.recover
       ? {
           recover: (task: unknown, signal: AbortSignal) =>
-            gateExecution(inner.recover!(task, signal)),
+            gateExecution(() => inner.recover!(task, signal), signal),
         }
       : {}),
     teardown: (grace) => inner.teardown(grace),
@@ -272,32 +322,40 @@ export function mapExecutorResult<In, Out>(
   ) => ExecutorResultMapping<Out> | Promise<ExecutorResultMapping<Out>>,
 ): Executor<Out> {
   let mapped: ExecutorResult<Out> | undefined
+  let current: ResultProcessing | undefined
 
   const settle = async (
     result: ExecutorResult<In>,
     task: unknown,
+    attempt: ResultProcessing,
   ): Promise<ExecutorResult<Out>> => {
-    const transformed = await map(result, task)
-    mapped = {
+    const transformed = await attempt.apply(result, () => map(result, task))
+    const { verdict: _innerVerdict, ...original } = result
+    const artifact: ExecutorResult<Out> = {
+      ...original,
       outRef: transformed.outRef,
       out: transformed.out,
       ...(transformed.verdict ? { verdict: transformed.verdict } : {}),
-      spent: result.spent,
     }
-    return mapped
+    if (current === attempt) mapped = artifact
+    return artifact
   }
 
   const mapExecution = (
-    execution: ReturnType<Executor<In>['execute']>,
+    start: () => ReturnType<Executor<In>['execute']>,
     task: unknown,
+    signal: AbortSignal,
   ): ReturnType<Executor<Out>['execute']> => {
+    const attempt = (current = new ResultProcessing(inner, signal))
+    mapped = undefined
+    const execution = start()
     if (isAsyncIterable<UsageEvent>(execution)) {
       return (async function* () {
         for await (const event of execution) yield event
-        await settle(inner.resultArtifact(), task)
+        await settle(inner.resultArtifact(), task, attempt)
       })()
     }
-    return (async () => settle(await execution, task))()
+    return (async () => settle(await execution, task, attempt))()
   }
 
   const wrapped: Executor<Out> = {
@@ -309,17 +367,17 @@ export function mapExecutorResult<In, Out>(
     ...(inner.interactiveReady ? { interactiveReady: () => inner.interactiveReady!() } : {}),
     ...(inner.progress ? { progress: () => inner.progress?.() } : {}),
     ...(inner.traceSource ? { traceSource: () => inner.traceSource?.() } : {}),
-    ...(inner.accounting ? { accounting: () => inner.accounting?.() } : {}),
+    accounting: () => inner.accounting?.() ?? current?.held,
     ...(inner.metered ? { metered: () => inner.metered?.() } : {}),
     ...(inner.harnessTranscript ? { harnessTranscript: () => inner.harnessTranscript?.() } : {}),
     ...(inner.harnessTranscriptSettled
       ? { harnessTranscriptSettled: () => inner.harnessTranscriptSettled?.() ?? Promise.resolve() }
       : {}),
-    execute: (task, signal) => mapExecution(inner.execute(task, signal), task),
+    execute: (task, signal) => mapExecution(() => inner.execute(task, signal), task, signal),
     ...(inner.recover
       ? {
           recover: (task: unknown, signal: AbortSignal) =>
-            mapExecution(inner.recover!(task, signal), task),
+            mapExecution(() => inner.recover!(task, signal), task, signal),
         }
       : {}),
     teardown: (grace) => inner.teardown(grace),

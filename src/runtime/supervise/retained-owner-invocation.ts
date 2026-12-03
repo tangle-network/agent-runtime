@@ -50,7 +50,10 @@ export function registerScopeRetainedOwner(scope: Scope<unknown>, args: OwnerReg
   const state: OwnerState = {
     args,
     admissions,
-    nextSequence: () => ++sequence,
+    nextSequence: () => {
+      state.journaledAt = Date.now()
+      return ++sequence
+    },
     ...(taskEvent?.kind === 'execution-input'
       ? { taskRef: taskEvent.taskRef, inputSequence: taskEvent.seq }
       : {}),
