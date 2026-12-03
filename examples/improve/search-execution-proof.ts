@@ -12,7 +12,10 @@ import { join } from 'node:path'
 
 import { validateRunRecord } from '@tangle-network/agent-eval'
 import { incumbent, uniform } from '@tangle-network/agent-eval/campaign'
-import { canonicalAgentProfileDigest, canonicalCandidateDigest } from '@tangle-network/agent-interface'
+import {
+  canonicalAgentProfileDigest,
+  canonicalCandidateDigest,
+} from '@tangle-network/agent-interface'
 import {
   dedicatedLane,
   improve,

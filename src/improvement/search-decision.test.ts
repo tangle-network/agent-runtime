@@ -8,8 +8,8 @@ import {
   incumbent,
   openSearchLedger,
   type SearchClaim,
-  searchClaimDecision,
   type SurfaceProposer,
+  searchClaimDecision,
   uniform,
 } from '@tangle-network/agent-eval/campaign'
 import type { DispatchContext, JudgeConfig, Scenario } from '@tangle-network/agent-eval/contract'
