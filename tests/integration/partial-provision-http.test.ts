@@ -2,6 +2,10 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type {
+  AgentEnvironment,
+  AgentEnvironmentProvider,
+} from '@tangle-network/agent-interface/environment-provider'
 import { createTangleProvider } from '@tangle-network/agent-provider-tangle'
 import { parseErrorResponse, Sandbox } from '@tangle-network/sandbox'
 import { expect, it, onTestFinished } from 'vitest'
@@ -10,6 +14,7 @@ import type { DriverAttemptRecord } from '../../src/runtime/supervise/driver-att
 import { runDriverWithRetry } from '../../src/runtime/supervise/driver-retry'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import { coordinationProxy } from '../helpers/coordination-proxy'
+import { durableRetainedProvider } from '../helpers/durable-retained-provider'
 import { superviseForTest } from '../helpers/runtime-with-test-brain'
 import { scriptedDriverBrain } from '../kernel/scripted-brain'
 import { runtimeToolDeclarations, testAgentProfile } from '../kernel/test-agent-profile'
@@ -173,7 +178,7 @@ function handedBack(error: unknown): unknown {
 
 /** One retained turn on `provider` under the key `partial-provision`, retried by the driver. */
 async function driveRetainedTurn(
-  provider: Awaited<ReturnType<typeof partialProvisionPeer>>['provider'],
+  provider: AgentEnvironmentProvider,
   directory: string,
   maxAttempts: number,
 ) {
@@ -307,6 +312,59 @@ it('a partial provision whose box still stands keeps its key', async () => {
   expect(records[0]).toMatchObject({ attempt: 1, classification: 'transient' })
 }, 60_000)
 
+it.each(['fails', 'is absent'] as const)(
+  'a partial provision at dispatch keeps the key of a box whose destroy %s',
+  async (destroy) => {
+    const directory = await mkdtemp(join(tmpdir(), 'partial-provision-dispatch-'))
+    onTestFinished(() => rm(directory, { recursive: true, force: true }))
+    const base = durableRetainedProvider(join(directory, 'provider.json'))
+    const creates: string[] = []
+    const destroys: string[] = []
+    // Without native capture the Tangle provider ignores a failed capabilities read at create,
+    // and the SDK delivers the files again on the box's next runtime call: the dispatch.
+    const provider: AgentEnvironmentProvider = {
+      ...base,
+      async create(input) {
+        creates.push(input.idempotencyKey!)
+        const environment = await base.create(input)
+        const box: AgentEnvironment = {
+          ...environment,
+          // The first create made the box; the same key then replays it.
+          creation: creates.length === 1 ? 'created' : 'replayed',
+          async dispatch() {
+            throw parseErrorResponse(
+              502,
+              JSON.stringify({
+                error: `Sandbox ${environment.id} is RUNNING but INCOMPLETELY PROVISIONED`,
+                code: 'PROFILE_FILES_MATERIALIZE_INTERRUPTED',
+              }),
+            )
+          },
+          async destroy() {
+            destroys.push(environment.id)
+            throw new Error('Request timed out after 30000ms')
+          },
+        }
+        if (destroy === 'is absent') Reflect.deleteProperty(box, 'destroy')
+        return box
+      },
+    }
+    const { records, failure } = await driveRetainedTurn(provider, directory, 2)
+
+    // Runtime did not destroy the box it created and kept the replayed one, so neither attempt
+    // spent the key: the turn was sent again under it instead of stopping.
+    expect(creates).toEqual(['partial-provision', 'partial-provision'])
+    expect(destroys).toEqual(destroy === 'fails' ? ['environment-partial-provision'] : [])
+    expect(records[0]?.error).toContain('INCOMPLETELY PROVISIONED')
+    expect(records).toMatchObject([
+      { attempt: 1, classification: 'transient' },
+      { attempt: 2, classification: 'transient' },
+    ])
+    expect(partialProvision(failure)).toMatchObject({ status: 502 })
+  },
+  60_000,
+)
+
 /** A root that spawns one worker whose profile mounts {@link FILES} on `peer`'s Sandbox. */
 async function superviseWorker(
   peer: Awaited<ReturnType<typeof partialProvisionPeer>>,
@@ -411,11 +469,14 @@ it('a worker resends only the partially provisioned box its failed delete kept',
   expect(peer.outcomes).toEqual(['created', ...replays])
   expect(peer.deletes).toEqual(['sandbox-1'])
   expect(peer.standing()).toEqual(['sandbox-1'])
-  expect(attempts[0]).toMatchObject({
-    record: { attempt: 1, classification: 'transient', pendingCause: 'transport' },
-  })
+  expect(attempts[0]).toMatchObject({ record: { attempt: 1, classification: 'transient' } })
   expect(attempts[0]).toHaveProperty('record.error', expect.stringContaining('cleanup both failed'))
   expect(nested.filter((event) => event.kind === 'execution-abandoned')).toEqual([])
+  // The same write-batch timeout ends every attempt, so the driver stops on the repeated cause, a
+  // definitive refusal of the intent rather than one still in doubt (driver-executor.ts).
+  expect(attempts.at(-1)).toMatchObject({
+    record: { stop: 'repeated-failure', pendingCause: 'transport' },
+  })
   // The settlement is the platform's infrastructure failure and names the box that still stands.
   expect(settled).toMatchObject({
     status: 'down',

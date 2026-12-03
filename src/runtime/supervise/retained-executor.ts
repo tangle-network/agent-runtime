@@ -8,7 +8,7 @@ import type {
 } from '../retained-run-types'
 import { isCredentialRefusal } from './credential-refusal'
 import type { DriverAttemptRecord } from './driver-attempt-evidence'
-import { causeChain, errorProperty } from './error-message'
+import { causeChain, errorProperty, leavesBoxStanding } from './error-message'
 import { detachedSnapshot } from './snapshot'
 import { type TraceRootWriter, traceRootWriter } from './trace-root'
 import type {
@@ -207,11 +207,12 @@ const TEXT_REFUSALS = /Refusing to replace existing profile file: |Duplicate pro
  * The Sandbox SDK's partial provision: the box it created is RUNNING, but delivering the profile's
  * deferred inline file mounts was cut off partway, so no turn can run in it (`PartialFailureError`,
  * 502). The failure is the platform's. The Tangle provider deletes a box it created that fails
- * this way, and Sandbox spends the create key once its box is deleted (agent-container
- * docs/invariants.md): the same key is refused 409 `CREATION_RESULT_UNAVAILABLE`, never answered
- * with a second box. A new key is a new allocation, and this error does not name the allocation
- * whose retirement would make one safe. real-work-benchmark-20261202c:s1 (spawn journal rows
- * 67-182) resent four such keys, each refused 409, and settled as its own refusal.
+ * this way, as Runtime destroys an environment it created whose dispatch fails, and Sandbox spends
+ * the create key once its box is deleted (agent-container docs/invariants.md): the same key is
+ * refused 409 `CREATION_RESULT_UNAVAILABLE`, never answered with a second box. A new key is a new
+ * allocation, and this error does not name the allocation whose retirement would make one safe.
+ * real-work-benchmark-20261202c:s1 (spawn journal rows 67-182) resent four such keys, each refused
+ * 409, and settled as its own refusal.
  */
 const PARTIAL_PROVISIONS: ReadonlyMap<string, number> = new Map([
   ['PROFILE_FILES_MATERIALIZE_INTERRUPTED', 502],
@@ -221,11 +222,13 @@ const PARTIAL_PROVISIONS: ReadonlyMap<string, number> = new Map([
 export const isPartialProvision = (value: object): boolean => refusedAs(PARTIAL_PROVISIONS, value)
 
 /**
- * True for a link that hands the caller a box that still stands. The Tangle provider attaches
- * `cleanupHandle` when it replayed the box rather than creating it, and when its delete of the box
- * it created failed, in which case the handle is on an `AggregateError` around the failure.
+ * True for a link that says its box still stands. The Tangle provider attaches `cleanupHandle`
+ * when it replayed the box rather than creating it, and when its delete of the box it created
+ * failed, in which case the handle is on an `AggregateError` around the failure. Runtime marks the
+ * error it rethrows when it keeps the environment or its destroy fails (`markBoxStanding`).
  */
 function holdsBox(value: object): boolean {
+  if (leavesBoxStanding(value)) return true
   try {
     return Reflect.get(value, 'cleanupHandle') !== undefined
   } catch {
@@ -233,8 +236,14 @@ function holdsBox(value: object): boolean {
   }
 }
 
-/** True when `chain` holds a partial provision and no link hands back its box: the box was
- *  deleted, so the create key is spent. A box that still stands keeps its key, which replays it. */
+/**
+ * True when `chain` holds a partial provision and no link says its box still stands: the box was
+ * deleted, so the create key is spent. The evidence is a delete that returned without error, either
+ * the provider's of the box it created (it rethrows the 502 without a handle only then) or
+ * Runtime's of the environment it created. Neither reads the delete's outcome; Sandbox confirms
+ * the key spent only by refusing it 409. A box that still stands keeps its key, which replays it.
+ * Runtime's mark is in memory: after a restart the key is sent again, which replays a standing box.
+ */
 const spentPartialProvision = (chain: readonly object[]): boolean =>
   chain.some(isPartialProvision) && !chain.some(holdsBox)
 
