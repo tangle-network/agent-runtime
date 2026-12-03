@@ -1,8 +1,12 @@
 import { type ChildProcess, spawn } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
+import {
+  AgentExactRunControlRefSchema,
+  type AgentRunCancellationRequest,
+  canonicalCandidateDigest,
+} from '@tangle-network/agent-interface'
 import type {
   AgentEnvironment,
   AgentEnvironmentEvent,
@@ -10,7 +14,11 @@ import type {
 } from '@tangle-network/agent-interface/environment-provider'
 import { afterEach, describe, expect, it } from 'vitest'
 import { providerAsExecutor } from '../../src/runtime/environment-provider/provider-executor-admission'
-import { RunCancellationReason } from '../../src/runtime/index'
+import {
+  RunCancellationReason,
+  reconnectRetainedRun,
+  startRetainedRun,
+} from '../../src/runtime/index'
 import { cancelRun } from '../../src/runtime/supervise/run-cancellation'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import { supervise } from '../../src/runtime/supervise/supervise'
@@ -67,10 +75,22 @@ function liveProcessProvider(
      *  `stopped`. */
     readonly asynchronousStopMs?: number
     readonly stopUnavailable?: boolean
+    readonly unavailableDuringRestart?: boolean
+    readonly restart?: 'before-acceptance' | 'after-acceptance'
   } = {},
 ) {
   const processes = new Map<string, ChildProcess>()
   const stoppedAt = new Map<string, number>()
+  const cancelRequests: AgentRunCancellationRequest[] = []
+  const destroyedWhileRunning: string[] = []
+  const requestedAt: number[] = []
+  const retryAfterMs = 1_600
+  const restarting = () =>
+    Object.assign(new Error('Sandbox host is restarting'), {
+      status: 503,
+      code: 'HOST_AGENT_RESTARTING',
+      retryAfterMs,
+    })
   let observing!: () => void
   const observation = new Promise<void>((resolve) => {
     observing = resolve
@@ -122,13 +142,22 @@ function liveProcessProvider(
           return { ...(await session.result()), success: false, error: 'native process stopped' }
         },
         status: async (statusOptions) => {
+          if (cancelRequests.length && options.stopUnavailable) return 'unknown'
           if (running(harness())) return 'running'
+          if (options.restart === 'after-acceptance') return 'stopped'
           return options.asynchronousStopMs === undefined
             ? await session.status(statusOptions)
             : 'stopped'
         },
         cancelRun: async (request, cancelOptions) => {
-          if (options.stopUnavailable) throw new Error('native stop transport unavailable')
+          requestedAt.push(performance.now())
+          cancelRequests.push(structuredClone(request))
+          const first = cancelRequests.length === 1
+          if (first && options.restart === 'before-acceptance') throw restarting()
+          if (options.stopUnavailable) {
+            if (options.unavailableDuringRestart) throw restarting()
+            throw new Error('native stop transport unavailable')
+          }
           const child = harness()
           if (options.asynchronousStopMs !== undefined) {
             const acknowledgement = await session.cancelRun!(request, cancelOptions)
@@ -139,14 +168,19 @@ function liveProcessProvider(
             killGroup(child, 'SIGTERM')
             await exited(child)
           }
-          return await session.cancelRun!(request, cancelOptions)
+          const ack = await session.cancelRun!(request, cancelOptions)
+          if (first && options.restart === 'after-acceptance') throw restarting()
+          return ack
         },
       }
     },
     destroy: async () => {
       destroys += 1
       // Destroying a box ends every process in it.
-      for (const harness of processes.values()) killGroup(harness, 'SIGKILL')
+      for (const [executionId, harness] of processes) {
+        if (running(harness)) destroyedWhileRunning.push(executionId)
+        killGroup(harness, 'SIGKILL')
+      }
       await environment.destroy?.()
     },
   })
@@ -169,6 +203,10 @@ function liveProcessProvider(
     provider,
     processes,
     stoppedAt,
+    cancelRequests,
+    destroyedWhileRunning,
+    requestedAt,
+    retryAfterMs,
     observed: () => within(observation, HANG_BOUND_MS, 'observation of the native process'),
     creates: () => creates,
     destroys: () => destroys,
@@ -396,6 +434,48 @@ describe('native custody when a retained run is cancelled', () => {
   })
 })
 
+it('keeps the operation acknowledgement unknown when only terminal status survives a lost reply', async () => {
+  const directory = await scratch('native-stop-lost-ack-')
+  const live = liveProcessProvider(join(directory, 'provider.json'), {
+    restart: 'after-acceptance',
+  })
+  const dispatchFile = join(directory, 'dispatched.json')
+  const run = await startRetainedRun({
+    provider: live.provider,
+    environment: { profile: testAgentProfile('worker'), idempotencyKey: 'original-environment' },
+    turn: { prompt: 'run until stopped', turnId: 'original-turn' },
+    onAdmission: async (admission) => {
+      if (admission.phase === 'dispatched') {
+        await writeFile(dispatchFile, JSON.stringify(admission.controlRef))
+      }
+    },
+  })
+  const reconnected = await reconnectRetainedRun({
+    provider: live.provider,
+    controlRef: AgentExactRunControlRefSchema.parse(
+      JSON.parse(await readFile(dispatchFile, 'utf8')),
+    ),
+  })
+  if (!reconnected) throw new Error('dispatched execution missing on reconnect')
+  const request = {
+    operationId: 'director-stop',
+    reason: 'director accepted a result',
+    signal: AbortSignal.timeout(HANG_BOUND_MS),
+  }
+  const answer = await reconnected.cancel(request)
+  expect(answer).toMatchObject({
+    operationId: request.operationId,
+    reason: request.reason,
+    status: 'unknown',
+    effect: 'cancelled',
+    snapshot: { controlRef: run.controlRef, status: 'stopped', effect: 'cancelled' },
+  })
+  expect(live.cancelRequests).toHaveLength(1)
+  const harness = live.processes.get(run.controlRef.executionId)!
+  expect(running(harness)).toBe(false)
+  expect(live.destroys()).toBe(0)
+})
+
 describe('a deadline that ends a retained turn', () => {
   it.each([undefined, 1_500])(
     'records settlement only after the physical process stops (async stop: %s)',
@@ -450,13 +530,27 @@ describe('a deadline that ends a retained turn', () => {
 })
 
 describe('terminal recovery of a previously admitted native process', () => {
-  it.each(['deadline', 'cancelled', 'unknown', 'undispatched', 'retry-stop'] as const)(
+  it.each([
+    'deadline',
+    'cancelled',
+    'unknown',
+    'undispatched',
+    'retry-stop',
+    'before-acceptance',
+    'after-acceptance',
+  ] as const)(
     'stops only the exact original process on %s recovery and releases only confirmed custody',
     async (ending) => {
       const directory = await scratch('native-stop-terminal-resume-')
       const runDir = join(directory, 'run')
       const context = createFileRunContext(runDir)
-      const availability = { stopUnavailable: ending === 'unknown' || ending === 'retry-stop' }
+      const restart =
+        ending === 'before-acceptance' || ending === 'after-acceptance' ? ending : undefined
+      const availability = {
+        stopUnavailable: ending === 'unknown' || ending === 'retry-stop',
+        unavailableDuringRestart: ending === 'retry-stop',
+        ...(restart ? { restart } : {}),
+      }
       const live = liveProcessProvider(join(directory, 'provider.json'), availability)
       const factory = providerAsExecutor(live.provider)
       const worker = retainedLeaf(live.provider)
@@ -540,7 +634,7 @@ describe('terminal recovery of a previously admitted native process', () => {
           },
           retainedAtSettlement: 'release',
           signal: cancel.signal,
-          teardownConfirmMs: 1_000,
+          teardownConfirmMs: restart === undefined ? 1_000 : HANG_BOUND_MS,
         },
       )
       expect(result).toMatchObject({
@@ -570,7 +664,31 @@ describe('terminal recovery of a previously admitted native process', () => {
         environmentId: original?.environmentId,
         destroyed: !unresolved,
       })
+      if (restart !== undefined) {
+        // The provider can delete a box and kill the process as a side effect. Only an exact
+        // stop confirmed before that delete establishes what happened to the native execution.
+        expect(live.destroyedWhileRunning).toEqual([])
+        expect(live.cancelRequests.length).toBeGreaterThanOrEqual(
+          restart === 'before-acceptance' ? 2 : 1,
+        )
+        if (restart === 'before-acceptance') {
+          // Node timers round to milliseconds. Reject an immediate retry of the same 503.
+          expect(live.requestedAt[1]! - live.requestedAt[0]!).toBeGreaterThanOrEqual(
+            live.retryAfterMs - 1,
+          )
+        }
+        expect(result.spentTotal.tokensKnown).toBe(false)
+      }
       if (ending === 'retry-stop') {
+        // The native status is unreadable and the execution has supplied no usage receipt.
+        // Teardown and a separate release attempt must both preserve the original source.
+        expect(result.spentTotal.tokensKnown).toBe(false)
+        expect(await recovered!.teardown('brutalKill')).toMatchObject({ destroyed: false })
+        expect(await recovered!.releaseRetained!(AbortSignal.timeout(1_000))).toMatchObject([
+          { environmentId: original?.environmentId, destroyed: false },
+        ])
+        expect(live.destroys()).toBe(0)
+        expect(running(harness!)).toBe(true)
         availability.stopUnavailable = false
         const receipts = await recovered!.releaseRetained!(AbortSignal.timeout(HANG_BOUND_MS))
         expect(running(harness!)).toBe(false)
@@ -580,6 +698,15 @@ describe('terminal recovery of a previously admitted native process', () => {
         ])
         expect(live.destroys()).toBe(1)
         expect({ creates: live.creates(), dispatches: live.dispatches() }).toEqual(before)
+        expect(live.cancelRequests.length).toBeGreaterThanOrEqual(2)
+        expect(live.destroyedWhileRunning).toEqual([])
+      }
+      if (restart !== undefined || ending === 'retry-stop') {
+        const first = live.cancelRequests[0]!
+        expect(first.operationId).toEqual(expect.any(String))
+        expect(first.reason).toMatch(/\S/)
+        expect(first.run).toEqual(original)
+        for (const request of live.cancelRequests) expect(request).toEqual(first)
       }
     },
     HANG_TEST_TIMEOUT_MS,
