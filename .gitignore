@@ -11,6 +11,7 @@ bench/runs/
 bench/ab-runs/
 **/__pycache__/
 .claude/
+/.tangle/claude-settings/
 
 # local rollout-corpus scratch (raw jsonl, per work-line)
 corpus/
