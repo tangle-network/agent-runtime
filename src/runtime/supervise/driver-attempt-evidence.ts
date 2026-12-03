@@ -88,7 +88,7 @@ export interface DriverAttemptRecord {
   /** With `stop: 'pending-unresolved'`: why the invocation it left pending cannot be resolved. */
   readonly pendingCause?: RetainedPendingCause
   /** With `stop: 'repeated-failure'` or `'pending-unresolved'` from `driverRetry.maxCauseFailures`:
-   *  this cause's failed attempts across the node's run, earlier processes' included. */
+   *  this cause's failures in its current allowance, including earlier processes. */
   readonly causeFailures?: number
   /** With `driverRetry.maxCauseFailures`, on a failed attempt: the cause the bound counts it
    *  under, the capacity signal (`rate-limit` for every rate limit), else the producer's code, else
