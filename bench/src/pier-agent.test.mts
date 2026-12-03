@@ -39,6 +39,12 @@ function prepared(root: string): PreparedAgentCandidateExecution {
     kind: 'agent-candidate-execution-plan-material',
     runCell: { bundleDigest },
     executionId,
+    launch: {
+      executable: 'python3',
+      args: [{ kind: 'public', value: '/opt/tangle-candidate/runner.py' }],
+      env: { PUBLIC_MODE: { kind: 'public', value: 'fixture' } },
+      cwd: { workspace: 'task', path: '.' },
+    },
     limits: {
       timeoutMs: 60_000,
       maxSteps: 8,

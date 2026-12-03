@@ -8,6 +8,10 @@ Seal a graph invocation from verified candidate inputs and require matching grap
 
 ## 13.0.2
 
+Whole-candidate search accepts the installed Eval release's existing recorder options, including the shared final evidence policy on releases that support it.
+
+Bind sealed profile, strategy and whole-candidate searches to the caller's shared final-evidence ledger, including interrupted searches created with callback-era Eval.
+
 Runtime and Agent Bench support Agent Eval 3 alongside the existing Eval 2 line. The release checks use a shared Eval and Knowledge installation and qualify both Eval floors.
 
 A parked coordinator reports `deadline` when its pause ends exactly at the run deadline, including when the caller already shortened the pause to that instant.

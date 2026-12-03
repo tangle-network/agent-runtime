@@ -14653,6 +14653,13 @@ What the numbers may claim. `independentUnit` is a path into each task, for exam
 `id`, or `meta.repo` when tasks from one repository are not independent. The power
 check needs `minimumEffect`.
 
+##### finalEvidence?
+
+> `optional` **finalEvidence?**: `FinalEvidencePolicy`
+
+Shared final-evidence ledger and request identity for a new sealed comparison or
+certification. Resume a bound search with its original policy.
+
 ##### executionRef
 
 > **executionRef**: `` `sha256:${string}` ``
