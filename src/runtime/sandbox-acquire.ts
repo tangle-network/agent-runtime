@@ -30,6 +30,7 @@
 import type { AgentTurnFailure } from '@tangle-network/agent-interface/environment-provider'
 import type { CreateSandboxOptions, SandboxInstance } from '@tangle-network/sandbox'
 import { ValidationError } from '../errors'
+import { runtimeLimitMs } from './runtime-limits'
 import { SAME_CAUSE_LIMIT, unavailablePauseMs } from './supervise/upstream-unavailable'
 import type { SandboxClient } from './types'
 import { sleep as abortableSleep, deleteBoxSafe, randomUuid, throwIfAborted } from './util'
@@ -46,8 +47,9 @@ const TERMINAL_STATUS = new Set(['failed', 'expired', 'stopped'])
 export interface AcquireOptions {
   /**
    * Total budget for the sandbox to reach `running`, covering on-demand node
-   * cold-start. Default 600_000ms — matches the orchestrator's pending-host
-   * registration window so we never give up before the platform itself would.
+   * cold-start. Default: the run's `sandbox-ready-seconds` limit, 600_000ms — matches the
+   * orchestrator's pending-host registration window so we never give up before the platform
+   * itself would.
    */
   readyTimeoutMs?: number
   /** Poll interval while waiting for `running` / for the named sandbox to appear. */
@@ -97,7 +99,8 @@ export async function acquireSandbox(
   const now = acquire.now ?? Date.now
   const sleep = acquire.sleep ?? ((ms: number) => abortableSleep(ms, acquire.signal))
   const pollMs = acquire.pollIntervalMs ?? 3000
-  const budgetMs = acquire.readyTimeoutMs ?? 600_000
+  // The run's `sandbox-ready-seconds` (default 600 s); `Infinity` when unlimited.
+  const budgetMs = acquire.readyTimeoutMs ?? runtimeLimitMs('sandbox-ready-seconds')
   // After a retryable create error (commonly a gateway/request timeout on a cold
   // scale-from-zero), the orchestrator has usually ACCEPTED the request and is
   // still provisioning the NAMED box — which appears in list() a few seconds

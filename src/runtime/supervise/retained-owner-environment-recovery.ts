@@ -1,6 +1,6 @@
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
 import { ValidationError } from '../../errors'
-import { ENVIRONMENT_LOOKUP_TIMEOUT_MS } from '../retained-interactive-lifecycle'
+import { environmentLookupDeadline } from '../retained-interactive-lifecycle'
 import type { RetainedRunEnvironmentAdmission } from '../retained-run-types'
 import { sleep } from '../util'
 import { runAbortable } from './abortable'
@@ -170,7 +170,7 @@ export async function reconcileScopeRetainedOwnerEnvironment(
         // One request per attempt: the SDK's own 503 retry would surface only its last answer and
         // hide the Retry-After this loop paces by.
         () => provider.get!(environmentId, { retry: { attempts: 1 } }),
-        AbortSignal.any([scope.signal, AbortSignal.timeout(ENVIRONMENT_LOOKUP_TIMEOUT_MS)]),
+        AbortSignal.any([scope.signal, environmentLookupDeadline()]),
         'retained owner environment check timed out',
       )
       if (environment !== null) {
@@ -179,7 +179,7 @@ export async function reconcileScopeRetainedOwnerEnvironment(
           return { state: 'unknown', environmentId }
         status = await runAbortable(
           () => found.status(),
-          AbortSignal.any([scope.signal, AbortSignal.timeout(ENVIRONMENT_LOOKUP_TIMEOUT_MS)]),
+          AbortSignal.any([scope.signal, environmentLookupDeadline()]),
           'retained owner environment status timed out',
         )
         if (status === 'failed' || status === 'expired') terminalStatus = status
@@ -265,7 +265,7 @@ export async function assertRetainedOwnerCoordinationRekey(scope: Scope<unknown>
   const admission = state?.admissions.find((record) => record.phase === 'environment')
   if (!state || admission?.phase !== 'environment') return
   const { environmentId: id, sessionId, provider: name } = admission
-  const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(ENVIRONMENT_LOOKUP_TIMEOUT_MS)])
+  const signal = AbortSignal.any([scope.signal, environmentLookupDeadline()])
   await runAbortable(
     async () => {
       const environment = await state.provider?.get?.(id, { signal })

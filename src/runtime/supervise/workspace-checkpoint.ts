@@ -5,6 +5,7 @@
  */
 
 import type { AgentEnvironment } from '@tangle-network/agent-interface/environment-provider'
+import { RUNTIME_LIMIT_DEFAULTS, runtimeLimitMs } from '../runtime-limits'
 import type { WorkspaceCheckpointMarker } from './types'
 
 /** Workspace-relative path of the marker Runtime writes before every checkpoint. */
@@ -14,11 +15,23 @@ export const WORKSPACE_CHECKPOINT_MARKER_PATH = '.agent-runtime-checkpoint'
 export const WORKSPACE_CHECKPOINT_MIN_INTERVAL_MS = 60_000
 
 /** Bound on one checkpoint: environment lookup, marker write, and the provider operation. */
-export const WORKSPACE_CHECKPOINT_TIMEOUT_MS = 120_000
+export const WORKSPACE_CHECKPOINT_TIMEOUT_MS =
+  RUNTIME_LIMIT_DEFAULTS['workspace-checkpoint-seconds'] * 1000
+
+/** The checkpoint bound in effect: the run's `workspace-checkpoint-seconds`; `Infinity` when unlimited. */
+export function workspaceCheckpointMs(): number {
+  return runtimeLimitMs('workspace-checkpoint-seconds')
+}
 
 /** After this long, a checkpoint request the provider answers `not_found` for was never created:
  *  ten times the bound on the request itself, so nothing it started can still be in flight. */
 export const WORKSPACE_CHECKPOINT_ABSENT_AFTER_MS = 10 * WORKSPACE_CHECKPOINT_TIMEOUT_MS
+
+/** {@link WORKSPACE_CHECKPOINT_ABSENT_AFTER_MS} for the bound in effect; `Infinity` (a request is
+ *  never presumed absent) when the bound is unlimited. */
+export function workspaceCheckpointAbsentAfterMs(): number {
+  return 10 * workspaceCheckpointMs()
+}
 
 /** Checkpoints kept per source environment; older ones are deleted once a newer one is journaled. */
 export const WORKSPACE_CHECKPOINTS_KEPT = 2

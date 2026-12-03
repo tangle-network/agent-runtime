@@ -1,4 +1,5 @@
 import { ValidationError } from '../../errors'
+import { withRuntimeLimits } from '../runtime-limits'
 import type { ToolLoopChat } from '../tool-loop'
 import { withRunContext } from './run-context'
 import { assertRunParking } from './run-parking'
@@ -48,22 +49,25 @@ function superviseWithContext(
       'supervise: driverRetry.pauseRootStops pauses where a retry would stop; it cannot be combined with driverRetry.enabled: false',
     )
   }
-  if (opts.runContext?.acquire === undefined) return superviseInternal(profile, task, opts, brain)
-  const options = captureSuperviseOptions(opts)
-  const capturedProfile = freezeDetached(profile)
-  const capturedTask = freezeDetached(task)
-  return withRunContext(opts.runContext, options.signal, (runContext, signal) =>
-    superviseInternal(
-      capturedProfile,
-      capturedTask,
-      {
-        ...options,
-        runContext,
-        ...(signal === undefined ? {} : { signal }),
-      },
-      brain,
-    ),
-  )
+  // Every call the run makes, its timers and callbacks included, reads these limits.
+  return withRuntimeLimits(opts.runtimeLimits, () => {
+    if (opts.runContext?.acquire === undefined) return superviseInternal(profile, task, opts, brain)
+    const options = captureSuperviseOptions(opts)
+    const capturedProfile = freezeDetached(profile)
+    const capturedTask = freezeDetached(task)
+    return withRunContext(opts.runContext, options.signal, (runContext, signal) =>
+      superviseInternal(
+        capturedProfile,
+        capturedTask,
+        {
+          ...options,
+          runContext,
+          ...(signal === undefined ? {} : { signal }),
+        },
+        brain,
+      ),
+    )
+  })
 }
 
 export {

@@ -9,9 +9,10 @@ import type { AgentEnvironment } from '@tangle-network/agent-interface/environme
 import { agentHarness } from '../harness-role'
 import {
   captureHarnessTranscript,
-  HARNESS_TRANSCRIPT_SETTLE_TIMEOUT_MS,
   type HarnessTranscriptCapture,
+  harnessTranscriptSettleMs,
 } from '../harness-transcript'
+import { limitTimeoutSignal } from '../runtime-limits'
 import { runAbortable } from '../supervise/abortable'
 import type { RetainedExecutorContext } from '../supervise/retained-executor'
 import { detachedSnapshot } from '../supervise/snapshot'
@@ -29,7 +30,7 @@ async function readEnvironmentHarnessTranscript(
   // keeper abort recorded `enumeration-failed` while its box still answered, and the box was
   // destroyed 7 s later. As on the native path, a stopped source reads under its own bound.
   const signal = sourceSignal?.aborted
-    ? AbortSignal.timeout(HARNESS_TRANSCRIPT_SETTLE_TIMEOUT_MS)
+    ? limitTimeoutSignal(harnessTranscriptSettleMs())
     : sourceSignal
   const fallback = await captureHarnessTranscript(
     environment as Parameters<typeof captureHarnessTranscript>[0],
@@ -96,7 +97,7 @@ async function readProviderHarnessTranscript(
       'Native capture requires the exact admitted provider, session, execution and Scope identity',
     )
   // A stopped source signal must not discard an already-ended native process's evidence.
-  const signal = AbortSignal.timeout(HARNESS_TRANSCRIPT_SETTLE_TIMEOUT_MS)
+  const signal = limitTimeoutSignal(harnessTranscriptSettleMs())
   try {
     return await runAbortable(
       async () => {
