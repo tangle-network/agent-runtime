@@ -6,7 +6,7 @@ export {
   hasRetriableTeardowns,
   meterRuntimeOwnedAccounting,
   meterRuntimeOwnedProviderAttempt,
-  readScopeOwnerDriverAttempts,
+  readScopeOwnerDriverHistory,
   recordScopeOwnerBarrenPause,
   recordScopeOwnerDriverAttempt,
   recordScopeOwnerPause,
