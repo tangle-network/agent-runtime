@@ -89,7 +89,13 @@ export function expandGraphMacros(
   // Every named graph is checked as a subgraph once its parameters are bound, used or not, so a
   // mistake in one is found when the file loads and not when an edge first names it.
   for (const name of graphs.keys()) {
-    const scratch = { graphs, params, groups: new Map<string, string>(), stack: [], where: 'graphs' }
+    const scratch = {
+      graphs,
+      params,
+      groups: new Map<string, string>(),
+      stack: [],
+      where: 'graphs',
+    }
     const expanded = expandNamed(name, scratch, `graphs.${name}`)
     const bound = compileGraphParameters(expanded, { params }, { defer: ['trigger'] }).value
     const parsed = graphFileSubgraphSchema.safeParse(bound)

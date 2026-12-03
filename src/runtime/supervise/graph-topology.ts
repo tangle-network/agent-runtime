@@ -122,7 +122,7 @@ export const forkContinuityRefusal =
   "bridge's retained sessions declare branching.fork false and list no messages, the interface " +
   'fork is a workspace checkpoint fork, and a context transfer into a fresh session needs the ' +
   'source conversation and an accepted receipt, which Runtime does not produce for a node. Use ' +
-  "'resume' to continue the node's own conversation, or pass the other node as evidence
+  "'resume' to continue the node's own conversation, or pass the other node as evidence"
 
 /** Validate a topology and resolve every directive BEFORE any compute is spent — an invalid
  *  topology or an unknown directive is a configuration fault, never a mid-run surprise. */

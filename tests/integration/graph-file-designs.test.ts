@@ -879,7 +879,11 @@ it('inlines a named graph where a call vertex names it, and refuses what a file 
           kind: 'maps',
           from: 'list',
           pointer: '/items',
-          graph: { nodes: [{ id: 'probe', check: { command: 'true' } }], entry: ['probe'], edges: [] },
+          graph: {
+            nodes: [{ id: 'probe', check: { command: 'true' } }],
+            entry: ['probe'],
+            edges: [],
+          },
           join: 'gather',
           directive,
           maxItems: 4,
@@ -1189,12 +1193,14 @@ it('runs peers of four from its stored file: a convener starts four members who 
               subject: 'finding',
               body: `${name} answers B`,
             })
-            if (sent.delivered !== true) throw new Error(`${name} -> ${label}: ${JSON.stringify(sent)}`)
+            if (sent.delivered !== true)
+              throw new Error(`${name} -> ${label}: ${JSON.stringify(sent)}`)
           }
           let inbox: NonNullable<Readout['inbox']> = []
           for (let attempt = 0; inbox.length < others.length && attempt < 400; attempt += 1) {
             inbox = ((await call(url, 'read_mail', {})) as Readout).inbox ?? []
-            if (inbox.length < others.length) await new Promise((resolve) => setTimeout(resolve, 10))
+            if (inbox.length < others.length)
+              await new Promise((resolve) => setTimeout(resolve, 10))
           }
           const from = inbox
             .map((letter) => peers.find((peer) => peer.workerId === letter.from)?.label ?? '?')
