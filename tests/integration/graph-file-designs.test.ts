@@ -214,9 +214,7 @@ it('runs a lone agent best of N from its stored file, N bound from a parameter',
   const pick = steps.find((step) => step.name === 'pick')
   expect(pick?.budget?.maxIterations).toBe(8)
   const read = (pick?.task as { evidence?: object } | undefined)?.evidence ?? {}
-  expect(Object.keys(read).sort()).toEqual(
-    attempts.map((step) => step.name).sort(),
-  )
+  expect(Object.keys(read).sort()).toEqual(attempts.map((step) => step.name).sort())
 
   // The same file with n: 1 is the lone agent, and the numeric bar in its route ends the run.
   const loneSteps: Step[] = []
@@ -322,31 +320,33 @@ it('runs explore-then-prove from its stored file: a panel per candidate and a se
     readonly statement: string
   }
   // Round one proposes c1, c2 and c3 (explorer 3 also repeats c1). Nothing is proved: both provers
-  // refute c1, one prover's proof of c2 fails the judge, and a prover settles c3 malformed (its
-  // `holds` is the string `malformed`, or a boolean when that is null). Round
-  // two refines the drawn candidate, and the second variant is provable when `provable` says so.
+  // refute c1, one prover's proof of c2 fails the judge, and a prover settles c3 malformed: its
+  // `holds` is the string `malformed` names, where a well-formed proof holds a boolean. Round two
+  // refines the drawn candidate, and the second variant is provable when `provable` says so.
   const scriptFor =
     (provable: boolean, malformed: string | null = 'unsure') =>
     (name: string, input: unknown) => {
-    if (name.startsWith('explorer-')) {
-      const seat = seatOf(name)
-      const lead = (input as { draw?: { item: Candidate } }).draw?.item.id
-      if (lead !== undefined) {
-        return { candidates: [{ id: `${lead}.${seat}`, statement: `variant ${seat} of ${lead}` }] }
+      if (name.startsWith('explorer-')) {
+        const seat = seatOf(name)
+        const lead = (input as { draw?: { item: Candidate } }).draw?.item.id
+        if (lead !== undefined) {
+          return {
+            candidates: [{ id: `${lead}.${seat}`, statement: `variant ${seat} of ${lead}` }],
+          }
+        }
+        const own = { id: `c${seat}`, statement: `lemma ${seat}` }
+        return { candidates: seat === 3 ? [own, { id: 'c1', statement: 'lemma 1, again' }] : [own] }
       }
-      const own = { id: `c${seat}`, statement: `lemma ${seat}` }
-      return { candidates: seat === 3 ? [own, { id: 'c1', statement: 'lemma 1, again' }] : [own] }
+      if (name.startsWith('prover-')) {
+        const { id } = input as Candidate
+        if (malformed !== null && id === 'c3' && name === 'prover-2') return { holds: malformed }
+        const holds = (provable && id.endsWith('.2')) || (id === 'c2' && name === 'prover-1')
+        return { holds, argument: holds ? 'by induction' : 'counterexample at n = 2' }
+      }
+      const { evidence } = input as { evidence: Record<string, { holds?: unknown }> }
+      const proved = evidence['prover-1']?.holds === true && evidence['prover-2']?.holds === true
+      return { proved, reason: proved ? 'both proofs check' : 'one proof has a gap' }
     }
-    if (name.startsWith('prover-')) {
-      const { id } = input as Candidate
-      if (malformed !== null && id === 'c3' && name === 'prover-2') return { holds: malformed }
-      const holds = (provable && id.endsWith('.2')) || (id === 'c2' && name === 'prover-1')
-      return { holds, argument: holds ? 'by induction' : 'counterexample at n = 2' }
-    }
-    const { evidence } = input as { evidence: Record<string, { holds?: unknown }> }
-    const proved = evidence['prover-1']?.holds === true && evidence['prover-2']?.holds === true
-    return { proved, reason: proved ? 'both proofs check' : 'one proof has a gap' }
-  }
   const run = async (
     params: Record<string, unknown>,
     runId: string,
