@@ -64,7 +64,7 @@ export interface PeerMailEvent {
 
 /** Hard bounds. Every one fails closed with a refusal the sender can read. */
 export interface PeerMailLimits {
-  /** Mail one worker may attempt to send for the whole run. */
+  /** Mail one worker may attempt to send for the whole run. Zero means unlimited. */
   readonly maxSentPerWorker: number
   /** Mail one worker may receive for the whole run. */
   readonly maxInboxPerWorker: number
