@@ -22,10 +22,12 @@ import {
   type DriverAttemptRecord,
   HarnessTurnFailedError,
 } from '../../src/runtime/supervise/driver-attempt-evidence'
+import { RunParkedError } from '../../src/runtime/supervise/run-parking'
 import { cancelRun } from '../../src/runtime/supervise/run-cancellation'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import type { SpawnEvent } from '../../src/runtime/supervise/types'
 import { zeroSpend } from '../../src/runtime/util'
+import { forbiddenCheckpointForks } from '../helpers/checkpoint-capture'
 import { testContinuation } from '../helpers/continuation'
 import { nativeSeatProvider } from '../helpers/native-seat-provider'
 import { testAgentProfile } from '../kernel/test-agent-profile'
@@ -255,13 +257,71 @@ it('a refused seat switch after a usage limit waits for the declared reset inste
 
 /** The ordinary GLM root recorded a reset at row 242 of real-work-benchmark-20261203c.
  * Its OpenCode box cannot accept another native credential. The one eligible account is spent. */
-it('honors the account reset without requesting native continuation for OpenCode', async () => {
+it.each(['stopped', 'unobservable'] as const)('reacquires the OpenCode account after its reset with its old environment %s', async (state) => {
   const directory = await mkdtemp(join(tmpdir(), 'opencode-seat-reset-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const runId = 'opencode-seat-reset'
   const runDir = join(directory, 'run')
   const resetAt = new Date(Date.now() + 3_600_000).toISOString()
-  const provider = refusingProvider(directory, () => true, quotaRefusal(resetAt))
+  let resumed = false
+  const source = refusingProvider(directory, () => !resumed, quotaRefusal(resetAt))
+  let oldId: string | undefined
+  const files = new Map<string, Map<string, string>>()
+  const snapshots = new Map<string, Map<string, string>>()
+  const dispatches: string[] = []
+  const wrap = (environment: AgentEnvironment): AgentEnvironment => ({
+    ...environment,
+    status: () => resumed && environment.id === oldId ? Promise.resolve('stopped') : environment.status(),
+    read: async (path) => {
+      const value = files.get(environment.id)?.get(path)
+      if (value === undefined) throw new Error('absent workspace file')
+      return value
+    },
+    write: async (path, value) => { files.get(environment.id)!.set(path, value) },
+    workspaceBranching: {
+      ...forbiddenCheckpointForks,
+      checkpoint: async (request) => {
+        const checkpointId = request.idempotencyKey
+        snapshots.set(checkpointId, new Map(files.get(environment.id)))
+        return {
+          status: 'created', idempotencyKey: request.idempotencyKey, requestDigest: request.requestDigest,
+          checkpoint: { checkpointId, provider: environment.provider, source: request.source,
+            idempotencyKey: request.idempotencyKey, requestDigest: request.requestDigest, createdAt: new Date().toISOString() },
+        }
+      },
+      lookupCheckpoint: async (input) => ({ ...input, status: 'not_found' }),
+      deleteCheckpoint: async (input) => {
+        snapshots.delete(input.targetId)
+        return { ...input, status: 'deleted' }
+      },
+    },
+    destroy: async () => {
+      if (!resumed) throw new Error('the source could not be retired before the pause')
+      await environment.destroy!()
+    },
+    dispatch: async (turn) => {
+      dispatches.push(environment.id)
+      if (resumed && environment.id === oldId) throw new Error('dispatch reached the stopped allocation')
+      return environment.dispatch!(turn)
+    },
+  })
+  const provider: AgentEnvironmentProvider = {
+    ...source,
+    capabilities: async () => ({ ...(await source.capabilities()), create: { runtimeAttachments: { mcp: true }, workspaceCheckpoint: true } }),
+    create: async (input) => {
+      const environment = await source.create(input)
+      oldId ??= environment.id
+      const checkpoint = input.workspace?.checkpoint
+      files.set(environment.id, new Map(checkpoint ? snapshots.get(checkpoint.checkpointId) : []))
+      return wrap(environment)
+    },
+    get: async (id, options) => {
+      if (resumed && id === oldId && state === 'unobservable')
+        throw Object.assign(new Error('allocation lookup unavailable'), { status: 503 })
+      const environment = await source.get!(id, options)
+      return environment && wrap(environment)
+    },
+  }
   const backend = { backend: 'provider' as const, provider }
   const selections: Array<{
     excludedSeatIds: string[]
@@ -314,28 +374,47 @@ it('honors the account reset without requesting native continuation for OpenCode
     minimumValidUntil: new Date(Date.now() + 600_000).toISOString(),
     createBackend: () => backend,
   })
-  await supervisePursuit(seatProfile, 'Produce one checked native result.', {
-    pursuitId: runId,
-    runId,
-    runDir,
-    backend,
-    driverBackend: backend,
-    budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 15_000 },
-    driverRetry: { initialBackoffMs: 10, maxBackoffMs: 20 },
-    continuation: testContinuation(),
-    maxDepth: 0,
-    coordination,
-    finalizer: () => 'done',
-    deliverable: { check: async () => false },
-    selectSeat,
-  })
+  const options = {
+    pursuitId: runId, runId, runDir, backend, driverBackend: backend,
+    now: () => Date.now() + (resumed ? 3_601_000 : 0),
+    budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 7_200_000 },
+    parking: { afterMs: 20 },
+    driverRetry: { initialBackoffMs: 10, maxBackoffMs: 20, maxAttempts: 2 },
+    continuation: testContinuation(), maxDepth: 0, coordination, finalizer: () => 'done',
+    deliverable: { check: async (value: unknown) => resumed && value === 'done' }, selectSeat,
+  }
+  const task = 'Produce one checked native result.'
+  await expect(supervisePursuit(seatProfile, task, { ...options, signal: AbortSignal.timeout(20_000) })).rejects.toBeInstanceOf(RunParkedError)
   expect(paths).toEqual(['/v1/model-credentials/resolve', '/v1/model-credentials/resolve'])
   expect(selections.map((s) => s.excludedSeatIds)).toEqual([[], ['seat-a']])
   expect(selections[1]).toMatchObject({ requiresNativeTurnGrant: false })
   expect(selections[1]).not.toHaveProperty('retainedEnvironmentId')
   expect(await receiptsIn(directory)).toHaveLength(1)
-  const events = (await createFileRunContext(runDir).journal.loadTree(runId)) ?? []
-  expect(ofKind(events, 'seat-paused').some((event) => event.resumeAt === resetAt)).toBe(true)
+  const journal = async () => (await createFileRunContext(runDir).journal.loadTree(runId)) ?? []
+  const prefix = await journal()
+  expect(ofKind(prefix, 'seat-paused').some((event) => event.resumeAt === resetAt)).toBe(true)
+  const checkpoint = ofKind(prefix, 'workspace-checkpoint').at(-1)
+  expect(checkpoint?.environmentId).toBe(oldId)
+  expect(ofKind(prefix, 'environment-teardown')).toEqual([])
+
+  resumed = true
+  const { result } = await supervisePursuit(seatProfile, task, { ...options, resume: true, signal: AbortSignal.timeout(20_000) })
+  const after = (await journal()).slice(prefix.length)
+  const attempts = ofKind(after, 'driver-attempt').map((event) => event.record)
+  expect(selections[2]).toMatchObject({ excludedSeatIds: [], requiresNativeTurnGrant: false })
+  expect(selections[2]).not.toHaveProperty('retainedEnvironmentId')
+  if (state === 'stopped') {
+    expect(result.kind, JSON.stringify(attempts)).toBe('winner')
+    expect(dispatches).toHaveLength(2)
+    expect(dispatches[1]).not.toBe(oldId)
+    expect(ofKind(after, 'workspace-restored')).toMatchObject([{ environmentId: dispatches[1],
+      checkpointId: checkpoint!.checkpoint.checkpointId, sourceEnvironmentId: oldId, verified: true }])
+  } else {
+    expect(dispatches).toEqual([oldId])
+    expect(attempts).toContainEqual(expect.objectContaining({
+      failure: expect.objectContaining({ code: 'retained_allocation_unconfirmed' }),
+    }))
+  }
 }, 120_000)
 
 /** Row 133 in elliptic-grh-open-20261126a came from a selector which returned no code. */
