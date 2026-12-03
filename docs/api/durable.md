@@ -2488,7 +2488,7 @@ The conserved compute pool for the whole run.
 
 ###### Inherited from
 
-[`SuperviseOptions`](runtime.md#superviseoptions).[`budget`](runtime.md#budget-19)
+[`SuperviseOptions`](runtime.md#superviseoptions).[`budget`](runtime.md#budget-20)
 
 ##### rootHandle?
 
@@ -2510,7 +2510,7 @@ root scope and every live child, including acquisition and backend execution.
 
 ###### Inherited from
 
-[`SuperviseOptions`](runtime.md#superviseoptions).[`signal`](runtime.md#signal-35)
+[`SuperviseOptions`](runtime.md#superviseoptions).[`signal`](runtime.md#signal-37)
 
 ##### execution?
 
@@ -2629,7 +2629,7 @@ OPT-IN peer mail for the run's workers: sibling-to-sibling `send_mail` / `read_m
 
 ###### Inherited from
 
-[`SuperviseOptions`](runtime.md#superviseoptions).[`peerMail`](runtime.md#peermail-1)
+[`SuperviseOptions`](runtime.md#superviseoptions).[`peerMail`](runtime.md#peermail-2)
 
 ##### peerAudit?
 
@@ -3063,6 +3063,18 @@ See `SupervisorOpts.teardownConfirmMs`.
 
 [`SuperviseOptions`](runtime.md#superviseoptions).[`teardownConfirmMs`](runtime.md#teardownconfirmms-4)
 
+##### retainedResume?
+
+> `readonly` `optional` **retainedResume?**: [`RetainedResumeSettings`](runtime.md#retainedresumesettings)
+
+How a released box's confirmation waits on a host that answers 503 with Retry-After. See
+ `SupervisorOpts.retainedResume`. Default: honour every Retry-After (at least 1 s apart) until
+ the run's deadline.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`retainedResume`](runtime.md#retainedresume-3)
+
 ##### retainRestorePoint?
 
 > `readonly` `optional` **retainRestorePoint?**: `boolean`
@@ -3256,6 +3268,19 @@ How long a keyed worker whose turn ended over its budget keeps its environment f
 ###### Inherited from
 
 [`SuperviseOptions`](runtime.md#superviseoptions).[`budgetStopHoldMs`](runtime.md#budgetstopholdms-3)
+
+##### runtimeLimits?
+
+> `readonly` `optional` **runtimeLimits?**: [`RuntimeLimits`](runtime.md#runtimelimits)
+
+Named per-call bounds for this run, by name (`RUNTIME_LIMITS` lists them with their
+ defaults): a number in the name's unit, `'unlimited'`, or `null` for the default. Every call
+ the run makes reads them; an invalid value is refused before any compute. See
+ `runtime-limits.ts`; `withRuntimeLimits` sets the same limits around any other entry.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`runtimeLimits`](runtime.md#runtimelimits-2)
 
 ##### workerSlots?
 
@@ -3995,7 +4020,7 @@ root scope and every live child, including acquisition and backend execution.
 
 ###### Inherited from
 
-[`SuperviseOptions`](runtime.md#superviseoptions).[`signal`](runtime.md#signal-35)
+[`SuperviseOptions`](runtime.md#superviseoptions).[`signal`](runtime.md#signal-37)
 
 ##### execution?
 
@@ -4080,7 +4105,7 @@ OPT-IN peer mail for the run's workers: sibling-to-sibling `send_mail` / `read_m
 
 ###### Inherited from
 
-[`SuperviseOptions`](runtime.md#superviseoptions).[`peerMail`](runtime.md#peermail-1)
+[`SuperviseOptions`](runtime.md#superviseoptions).[`peerMail`](runtime.md#peermail-2)
 
 ##### peerAudit?
 
@@ -4381,6 +4406,18 @@ See `SupervisorOpts.teardownConfirmMs`.
 
 [`SuperviseOptions`](runtime.md#superviseoptions).[`teardownConfirmMs`](runtime.md#teardownconfirmms-4)
 
+##### retainedResume?
+
+> `readonly` `optional` **retainedResume?**: [`RetainedResumeSettings`](runtime.md#retainedresumesettings)
+
+How a released box's confirmation waits on a host that answers 503 with Retry-After. See
+ `SupervisorOpts.retainedResume`. Default: honour every Retry-After (at least 1 s apart) until
+ the run's deadline.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`retainedResume`](runtime.md#retainedresume-3)
+
 ##### retainRestorePoint?
 
 > `readonly` `optional` **retainRestorePoint?**: `boolean`
@@ -4545,6 +4582,19 @@ How long a keyed worker whose turn ended over its budget keeps its environment f
 ###### Inherited from
 
 [`SuperviseOptions`](runtime.md#superviseoptions).[`budgetStopHoldMs`](runtime.md#budgetstopholdms-3)
+
+##### runtimeLimits?
+
+> `readonly` `optional` **runtimeLimits?**: [`RuntimeLimits`](runtime.md#runtimelimits)
+
+Named per-call bounds for this run, by name (`RUNTIME_LIMITS` lists them with their
+ defaults): a number in the name's unit, `'unlimited'`, or `null` for the default. Every call
+ the run makes reads them; an invalid value is refused before any compute. See
+ `runtime-limits.ts`; `withRuntimeLimits` sets the same limits around any other entry.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`runtimeLimits`](runtime.md#runtimelimits-2)
 
 ##### workerSlots?
 
@@ -5084,6 +5134,12 @@ The node that receives `{ map, source, items, results, failures }`.
 > `readonly` `optional` **itemBudget?**: `Readonly`\<`Record`\<`string`, `unknown`\>\>
 
 Each item's budget, merged over the per-worker default as `spawn_worker`'s `budget` is.
+
+##### joinBudget?
+
+> `readonly` `optional` **joinBudget?**: `Readonly`\<`Record`\<`string`, `unknown`\>\>
+
+The join's budget, merged the same way.
 
 ***
 
@@ -5857,10 +5913,11 @@ Why a retained execution has no accepted terminal result. `unobservable` means i
 and nothing local can say, including a 4xx, not-found, or client deadline after admission, and
 any plain `Error`. `provider-contract` is an answer the provider's contract forbids, or an event
 bound to another run. `request-rejected` is a refusal before the request ran: schema, admission
-4xx, admission capacity code, unsupported credential route, or a session owned by another
-execution. `transport` is HTTP 5xx, a socket error, or a platform server error. `nested-recovery`
-is stated by the thrower. Classification reads class, `code`, HTTP `status`, and a Zod issue
-list, plus two untyped Sandbox refusal strings, never other message text. A
+4xx, admission capacity code, unsupported credential route, a session owned by another
+execution, or a box that could not be provisioned for the turn, including Sandbox's partial
+provision at 502. `transport` is any other HTTP 5xx, a socket error, or a platform server error.
+`nested-recovery` is stated by the thrower. Classification reads class, `code`, HTTP `status`,
+and a Zod issue list, plus two untyped Sandbox refusal strings, never other message text. A
 `RetainedRunProviderContractError` for `RETAINED_RESULT_READ_FAILED` or
 `RETAINED_CONTROL_REF_READ_FAILED` is classified by what it wraps.
 
