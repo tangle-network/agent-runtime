@@ -18,6 +18,10 @@ Reconcile an exact native cancellation after a provider restart. Runtime checks 
 
 Model prices from the Router catalog at c05733b91a (committed 2026-12-02): 125 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
 
+Document the authored graph topology projection with its public structural input and output types.
+
+Retained JSON turns carry distinct failure attribution for incomplete event streams and malformed assistant output. Evaluation consumers can keep missing observations unmeasured while scoring completed turns.
+
 ## 13.0.0
 
 Runtime now builds and tests against `@tangle-network/agent-interface` 5.10.39 and `@tangle-network/sandbox` 1.0.810, the newest versions its peer ranges admit. A packed consumer previously loaded two Interface copies (5.10.37 from Runtime and 5.10.39 through `@tangle-network/cli-agent-registry`); it now loads one. Peer ranges are unchanged.
