@@ -19,7 +19,10 @@ import { ValidationError } from '../../errors'
 import type { AnalystRegistry, AnalyzeOnSettleRoute } from '../../mcp/tools/coordination-analysts'
 import type { CoordinationEvent } from '../../mcp/tools/coordination-events'
 import { safeJsonText as stringifyPayload } from '../../mcp/tools/coordination-json'
-import type { MapOnSettleRoute, MapTraversalEvent } from '../../mcp/tools/coordination-map-contracts'
+import type {
+  MapOnSettleRoute,
+  MapTraversalEvent,
+} from '../../mcp/tools/coordination-map-contracts'
 import type { AuthorizedDownMessage, ContinuityMode } from '../../mcp/tools/coordination-messages'
 import type { RouteFlowEvent, RouteSpawnMarker } from '../../mcp/tools/coordination-route-contracts'
 import type {
