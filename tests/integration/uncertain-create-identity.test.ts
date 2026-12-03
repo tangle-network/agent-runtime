@@ -633,12 +633,10 @@ describe('typed real command credential refusal and accepted evidence', () => {
         const child = `${rootId}:s0`
         if (scenario === 'unsupported-descendant') {
           await fixture.wait(
-            'accepted manager turn and actual grandchild create',
+            'accepted manager turn and same-key grandchild create in flight',
             async () =>
               executionResults(await fixture.events(), child).length > 0 &&
-              (await fixture.state()).requests.some(
-                (row) => row.kind === 'create' && row.profile === 'pending-grandchild',
-              ),
+              requests(await fixture.state(), 'grandchild-create-in-flight').length > 0,
           )
           const commands = readRecords(join(fixture.directory, 'credential-calls.jsonl'))
           expect(commands.length).toBeGreaterThan(0)
@@ -674,6 +672,12 @@ describe('typed real command credential refusal and accepted evidence', () => {
             )
           )
         })
+        if (scenario === 'unsupported-descendant')
+          await fixture.wait(
+            'live grandchild create closed before coordinator shutdown',
+            async () =>
+              requests(await fixture.state(), 'steered-grandchild-create-closed').length > 0,
+          )
         await fixture.killCoordinator()
         const events = await fixture.events()
         const commands = readRecords(join(fixture.directory, 'credential-calls.jsonl'))
@@ -854,7 +858,7 @@ describe('accepted native recovery and historical identities', () => {
   }, 120_000)
 
   it('UC7 accepted native result, descendant accounting and delivered-only finalizer survive process recovery', async () => {
-    await withFixture('accepted', executables, async (fixture) => {
+    const recoverSteeredChild = async (fixture: ProcessFixture) => {
       await fixture.wait(
         'child admission durable',
         async () =>
@@ -863,7 +867,62 @@ describe('accepted native recovery and historical identities', () => {
               event.kind === 'execution-admitted' &&
               event.id === `${rootId}:s0` &&
               event.admission.phase === 'dispatched',
-          ) && executionResults(await fixture.events(), rootId).length > 0,
+          ) &&
+          requests(await fixture.state(), 'mcp-call').some((call) => call.name === 'steer_agent'),
+      )
+      const coordination = () =>
+        readRecords(join(fixture.directory, 'run', 'coordination-log.jsonl')).map((row) =>
+          object(row.event),
+        )
+      const instruction = object(
+        coordination().find(
+          (event) => event.type === 'instruction' && object(event.instruction).kind === 'steer',
+        )?.instruction,
+      )
+      expect(instruction).toMatchObject({
+        receiptId: expect.any(String),
+        toWorker: `${rootId}:s0`,
+        instruction: 'Record the second measurement before finishing.',
+        interrupt: true,
+      })
+      await fixture.wait(
+        'native admission acknowledged to the parent for the exact child',
+        async () =>
+          coordination().some(
+            (event) =>
+              event.type === 'acknowledgement' &&
+              object(event.acknowledgement).messageId === instruction.receiptId,
+          ),
+      )
+      const steeringState = await fixture.state()
+      const steeredChild = steeringState.runs.find((run) => run.environmentId === 'box-2')!
+      expect(steeredChild).toBeDefined()
+      expect(coordination()).toContainEqual(
+        expect.objectContaining({
+          type: 'acknowledgement',
+          acknowledgement: expect.objectContaining({
+            by: 'queued',
+            messageId: instruction.receiptId,
+            attemptId: steeredChild.executionId,
+          }),
+        }),
+      )
+      expect(requests(steeringState, 'native-steer')).toEqual([
+        expect.objectContaining({
+          environmentId: steeredChild.environmentId,
+          sessionId: steeredChild.sessionId,
+          instruction: {
+            run: steeredChild.runControlRef,
+            operationId: instruction.receiptId,
+            message: expect.stringContaining(String(instruction.instruction)),
+            interrupt: true,
+          },
+        }),
+      ])
+      await fixture.control({ childSteerObserved: true })
+      await fixture.wait(
+        'parent native result committed',
+        async () => executionResults(await fixture.events(), rootId).length > 0,
       )
       await fixture.killCoordinator()
       const committed = await fixture.events()
@@ -936,7 +995,9 @@ describe('accepted native recovery and historical identities', () => {
         finalizers.filter((row) => Array.isArray(row.delivered) && row.delivered.length === 1),
       ).toHaveLength(1)
       expect(executionResults(events, child)).toHaveLength(1)
-      const allDispatches = requests(await fixture.state(), 'dispatch')
+      const finalState = await fixture.state()
+      expect(requests(finalState, 'native-steer')).toEqual(requests(steeringState, 'native-steer'))
+      const allDispatches = requests(finalState, 'dispatch')
       const childDispatch = dispatched.find((row) => row.environmentId === 'box-2')!
       expect(childDispatch).toBeDefined()
       expect(
@@ -1025,7 +1086,8 @@ describe('accepted native recovery and historical identities', () => {
       expect(pursuit.result.spentTotal.usdKnown).toBe(false)
       expect(pursuit.result.tree.inFlight).toBe(0)
       expect(abandoned(events)).toHaveLength(0)
-    })
+    }
+    await withFixture('accepted', executables, recoverSteeredChild, { steerAcceptedChild: true })
   }, 45000)
 
   it('UC8 historical uncertain abandonment remains closed without rewriting or claiming cleanup', async () => {

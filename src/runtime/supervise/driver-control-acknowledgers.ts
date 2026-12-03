@@ -149,6 +149,9 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
   // The stop each queued root steer's acknowledgement last named: a new pause is written once,
   // never again as a live child's spend moves `tokensLeft`.
   const named = new Map<string, string>()
+  // The exclusive claim has one owner. Serialize its provisional writes with its final receipt.
+  const provisional = new Map<string, Promise<void>>()
+
   const paused = (): Pick<WorkerSteerAcknowledgement, 'pausedOn'> & { why: string } => {
     const pause = deps.rootPause?.()
     if (pause === undefined) return { why: '' }
@@ -162,29 +165,49 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
     const key = pausedOn?.stop ?? ''
     if (named.get(request.operationId) === key) return
     named.set(request.operationId, key)
-    await writeWorkerSteerAcknowledgement(deps.dir, {
-      ...base(request),
-      effect: 'unknown',
-      observedAt: iso(),
-      detail: `queued in the root inbox; no root turn has consumed it yet${why}`,
-      ...(pausedOn === undefined ? {} : { pausedOn }),
-    })
+    const write = (provisional.get(request.operationId) ?? Promise.resolve()).then(() =>
+      writeWorkerSteerAcknowledgement(deps.dir, {
+        ...base(request),
+        effect: 'unknown',
+        observedAt: iso(),
+        detail: `queued in the root inbox; no root turn has consumed it yet${why}`,
+        ...(pausedOn === undefined ? {} : { pausedOn }),
+      }),
+    )
+    provisional.set(request.operationId, write)
+    try {
+      await write
+    } finally {
+      if (provisional.get(request.operationId) === write) provisional.delete(request.operationId)
+    }
   }
   const answerRoot = async (request: WorkerSteerRequest, receipt: InboxReceipt): Promise<void> => {
     if (!awaiting.delete(request.operationId)) return
     named.delete(request.operationId)
+    await provisional.get(request.operationId)
     const { pausedOn, why }: ReturnType<typeof paused> =
-      receipt.status === 'consumed' ? { why: '' } : paused()
+      receipt.status === 'failed' ? paused() : { why: '' }
     await writeWorkerSteerAcknowledgement(deps.dir, {
       ...base(request),
-      ...(receipt.status === 'consumed'
+      messageId: receipt.messageId,
+      ...(receipt.status === 'failed'
         ? {
-            effect: 'delivered',
-            detail: `the root consumed the steer in ${receipt.attemptId}`,
+            effect: receipt.cause === 'unconfirmed' ? 'unknown' : 'not_live',
+            detail: `the root steer receipt failed: ${receipt.reason}${why}`,
           }
         : {
-            effect: 'not_live',
-            detail: `the root did not consume the steer: ${receipt.reason}${why}`,
+            effect: 'delivered',
+            deliveryStage: receipt.status,
+            ...(receipt.interrupted === false ? { interrupted: false as const } : {}),
+            detail:
+              (receipt.status === 'queued'
+                ? `the native execution queued the root steer in ${receipt.attemptId}`
+                : receipt.status === 'offered'
+                  ? `the manager tool response offered the root steer in ${receipt.attemptId}`
+                  : `the root consumed the steer in ${receipt.attemptId}`) +
+              (receipt.interrupted === false
+                ? '; this delivery did not interrupt the active step'
+                : ''),
           }),
       observedAt: iso(),
       ...(pausedOn === undefined ? {} : { pausedOn }),
@@ -299,7 +322,8 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
           continue
         }
         try {
-          let outcome: Pick<DownMessageEvent, 'delivered' | 'outcome'>
+          let outcome: Pick<DownMessageEvent, 'delivered' | 'outcome'> &
+            Partial<Pick<DownMessageEvent, 'receiptId'>>
           if (rootRequest) {
             awaiting.set(request.operationId, request)
             const delivered = deps.deliverRoot!({
@@ -331,6 +355,7 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
           await writeWorkerSteerAcknowledgement(deps.dir, {
             ...base(request),
             effect,
+            ...(outcome.receiptId === undefined ? {} : { messageId: outcome.receiptId }),
             observedAt: iso(),
             detail: rootRequest
               ? 'the root exposes no accepting inbox at delivery time'
