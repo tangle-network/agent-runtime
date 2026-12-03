@@ -1418,7 +1418,7 @@ describe('retained environments at root settlement', () => {
     async (shape) => {
       const base = durableRetainedProvider(join(directory, 'worker-provider.json'))
       const box = { live: true, destroys: 0, checkpoints: new Set<string>() }
-      const statesAtDestroy: string[] = []
+      const statesAtDestroy: Array<string | null> = []
       let run: Awaited<ReturnType<typeof startRetainedRun>>
       const withCheckpoints = (environment: AgentEnvironment): AgentEnvironment => ({
         ...environment,
