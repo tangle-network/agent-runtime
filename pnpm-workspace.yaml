@@ -63,7 +63,7 @@ catalog:
   '@tangle-network/agent-interface': ^5.10.40
   '@tangle-network/agent-knowledge': ^23.0.8
   '@tangle-network/agent-trace-contract': ^2.2.2
-  '@tangle-network/sandbox': ^1.0.812
+  '@tangle-network/sandbox': ^1.0.813
   publint: 0.3.25
   tsdown: 0.23.5
   tsx: 4.23.15
