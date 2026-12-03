@@ -65,14 +65,6 @@ interface Control {
   readonly executionId: string
 }
 
-interface ProviderState {
-  readonly environments: Record<string, { readonly sessions: Record<string, StoredSession> }>
-}
-
-interface StoredSession {
-  readonly dispatches: readonly unknown[]
-}
-
 /** The native seat provider, whose turns the model refuses as too long where `overflows` says.
  *  A refused turn spends nothing. */
 function overflowingProvider(
@@ -82,11 +74,18 @@ function overflowingProvider(
 ) {
   const native = nativeSeatProvider(directory, { recordOutput: true })
   const sessions: string[] = []
+  const environments: string[] = []
+  const dispatchInputs = new Map<string, unknown>()
   const served = new Map<string, number>()
   const refused = new Map<string, boolean>()
   const forgotten = new Set<string>()
   const wrap = (environment: AgentEnvironment): AgentEnvironment => ({
     ...environment,
+    async dispatch(turn) {
+      const admitted = await environment.dispatch!(turn)
+      dispatchInputs.set(admitted.controlRef!.executionId!, turn)
+      return admitted
+    },
     session(id, options) {
       const session = environment.session!(id, options)
       return {
@@ -120,7 +119,11 @@ function overflowingProvider(
       ...(await native.capabilities()),
       create: { runtimeAttachments: { mcp: true } },
     }),
-    create: async (input) => wrap(await native.create(input)),
+    async create(input) {
+      const environment = await native.create(input)
+      environments.push(environment.id)
+      return wrap(environment)
+    },
     get: async (id, options) => {
       if (forgotten.has(id)) return null
       const environment = await native.get!(id, options)
@@ -128,7 +131,7 @@ function overflowingProvider(
     },
   }
   const servedIn = (session: number) => served.get(sessions[session] ?? '') ?? 0
-  return { provider, servedIn }
+  return { provider, servedIn, environments, dispatchInputs }
 }
 
 const jsonLines = async (path: string): Promise<unknown[]> =>
@@ -187,19 +190,17 @@ async function pursue(
   return { result, attempts, failed }
 }
 
-/** What the provider holds for the run in `directory`: every dispatch, and each environment. */
-async function providerRecords(directory: string) {
-  const dispatches = (await jsonLines(join(directory, 'dispatches.jsonl'))) as Control[]
-  const providerFile = join(directory, 'provider.json')
-  const state: ProviderState = JSON.parse(await readFile(providerFile, 'utf8'))
-  return { dispatches, environments: state.environments }
-}
-
 async function run(name: string, overflows: Overflows, options: RunOptions = {}) {
   const directory = await runDirectory(name)
   const overflowing = overflowingProvider(directory, overflows, options)
   const settled = await pursue(directory, name, overflowing, options)
-  return { ...settled, ...(await providerRecords(directory)) }
+  const dispatches = (await jsonLines(join(directory, 'dispatches.jsonl'))) as Control[]
+  return {
+    ...settled,
+    dispatches,
+    environments: overflowing.environments,
+    dispatchInputs: overflowing.dispatchInputs,
+  }
 }
 
 /** The sessions `dispatches` ran in, numbered by first appearance. */
@@ -225,7 +226,7 @@ it.each([
 ])(
   'a conversation refused as too long continues in a new one in the same environment, from $form',
   async ({ typed }) => {
-    const { result, attempts, failed, dispatches, environments } = await run(
+    const { result, attempts, failed, dispatches, environments, dispatchInputs } = await run(
       'context-transition',
       (session, served) => session === 0 && served >= 1,
       { typed, done: (servedIn) => servedIn(1) >= 1 },
@@ -235,7 +236,7 @@ it.each([
     expect(sessionOrder(dispatches)).toEqual([0, 0, 1])
     const [first, overflowed, fresh] = dispatches
     expect(new Set(dispatches.map((control) => control.environmentId)).size).toBe(1)
-    expect(Object.keys(environments)).toEqual([first!.environmentId])
+    expect(environments).toEqual([first!.environmentId])
     expect(failed).toHaveLength(1)
     const transition = failed[0]!
     expect(transition.error).toContain('upstream code 1261')
@@ -261,8 +262,7 @@ it.each([
     expect(next).toMatchObject({ reentry: 'driver-failure' })
     expect(next?.error).toBeUndefined()
     // The new conversation was given its task, the run's state, and where the last one left off.
-    const sessions = environments[first!.environmentId]!.sessions
-    const opening = JSON.stringify(sessions[fresh!.sessionId]!.dispatches[0])
+    const opening = JSON.stringify(dispatchInputs.get(fresh!.executionId))
     expect(opening).toContain(TASK)
     expect(opening).toContain('## Where your previous conversation left off')
     expect(opening).toContain(`Your last committed turn ended at ${started.handoff.lastTurn.at}`)
@@ -288,7 +288,7 @@ it('a new conversation refused as too long before it serves a turn stops the run
   )
   expect(result.kind, JSON.stringify(result)).toBe('no-winner')
   expect(sessionOrder(dispatches)).toEqual([0, 0, 1])
-  expect(Object.keys(environments)).toHaveLength(1)
+  expect(environments).toHaveLength(1)
   expect(failed.map((record) => record.contextTransition?.outcome)).toEqual(['started', 'repeated'])
   expect(failed[1]).toMatchObject({
     stop: 'repeated-failure',
@@ -330,7 +330,7 @@ it('an overflow whose environment is gone stops the run without creating another
   )
   expect(result.kind, JSON.stringify(result)).toBe('no-winner')
   expect(sessionOrder(dispatches)).toEqual([0, 0])
-  expect(Object.keys(environments)).toHaveLength(1)
+  expect(environments).toHaveLength(1)
   expect(failed).toHaveLength(1)
   expect(failed[0]).toMatchObject({
     stop: 'terminal-error',
@@ -359,7 +359,7 @@ it('an authored maxCauseFailures counts overflows across transitions and stops a
   )
   expect(result.kind, JSON.stringify(result)).toBe('no-winner')
   expect(sessionOrder(dispatches)).toEqual([0, 0, 1, 1, 2, 2])
-  expect(Object.keys(environments)).toHaveLength(1)
+  expect(environments).toHaveLength(1)
   expect(failed.map((record) => record.contextTransition?.outcome)).toEqual([
     'started',
     'started',
