@@ -5,6 +5,7 @@ import type {
   AgentTurnInput,
 } from '@tangle-network/agent-interface/environment-provider'
 import { recordValue } from '../../record-value'
+import { environmentLookupDeadline } from '../retained-interactive-lifecycle'
 import { exactSession, retainedSessionReplaced } from '../retained-run-binding'
 import {
   assertRetainedRunReplayMaterial,
@@ -15,9 +16,13 @@ import {
   startRetainedRun,
 } from '../retained-run-start'
 import type { RetainedRunHandle } from '../retained-run-types'
-import { hostRestartReconnect } from '../supervise/host-restart'
+import { runAbortable } from '../supervise/abortable'
 import { causeChain, errMessage } from '../supervise/error-message'
-import { RetainedExecutionPendingError, SeatCheckpointProofError } from '../supervise/retained-executor'
+import { hostRestartReconnect } from '../supervise/host-restart'
+import {
+  RetainedExecutionPendingError,
+  SeatCheckpointProofError,
+} from '../supervise/retained-executor'
 import { verifyWorkspaceMarker } from '../supervise/workspace-checkpoint'
 import type { StreamProviderExecutorArgs } from './provider-invocation'
 import { type RetainedAwaitingResult, RetainedObservation } from './provider-retained-observation'
@@ -201,18 +206,37 @@ async function retainedExecution(
     if (restore?.requireVerified && admission.phase === 'environment') {
       // Every fresh or replayed dispatch awaits its environment admission. Refuse here while
       // the old checkpoint is still the only authority to run the task on a new allocation.
-      const environment = await args.provider.get?.(admission.environmentId, { signal }).catch((error: unknown) => {
+      const id = admission.environmentId
+      const bound = AbortSignal.any([signal, environmentLookupDeadline()])
+      let evidence: Awaited<ReturnType<typeof verifyWorkspaceMarker>>
+      try {
+        evidence = await runAbortable(
+          async () => {
+            const env = await args.provider.get?.(id, { signal: bound })
+            if (!env || env.id !== id || env.provider !== admission.provider)
+              throw new Error('the provider did not confirm the exact replacement allocation')
+            return verifyWorkspaceMarker(env, restore.marker, bound)
+          },
+          bound,
+          'replacement checkpoint observation timed out',
+        )
+      } catch (error) {
         signal.throwIfAborted()
-        throw new SeatCheckpointProofError(`cannot observe the replacement allocation ${admission.environmentId}: ${errMessage(error)}`, error)
+        throw new SeatCheckpointProofError(
+          `cannot verify checkpoint ${restore.checkpoint.checkpointId} on replacement ${id}: ${errMessage(error)}`,
+          error,
+        )
+      }
+      signal.throwIfAborted()
+      await retention.onWorkspaceRestored?.({
+        environmentId: id,
+        checkpoint: restore.checkpoint,
+        ...evidence,
       })
-      signal.throwIfAborted()
-      if (!environment || environment.id !== admission.environmentId || environment.provider !== admission.provider)
-        throw new SeatCheckpointProofError(`the provider did not confirm the exact replacement allocation ${admission.environmentId}`)
-      const evidence = await verifyWorkspaceMarker(environment, restore.marker, signal)
-      signal.throwIfAborted()
-      await retention.onWorkspaceRestored?.({ environmentId: environment.id, checkpoint: restore.checkpoint, ...evidence })
       if (!evidence.verified)
-        throw new SeatCheckpointProofError(`checkpoint ${restore.checkpoint.checkpointId} in ${environment.id}: ${evidence.detail}`)
+        throw new SeatCheckpointProofError(
+          `checkpoint ${restore.checkpoint.checkpointId} in ${id}: ${evidence.detail}`,
+        )
     }
   }
   const { material, restore, turnId } = retainedDispatchMaterial(

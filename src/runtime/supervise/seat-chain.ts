@@ -291,7 +291,11 @@ export class SeatChain {
             }),
       }
       if (!resume) {
-        const resumeCheckpoint = await this.beforeStart?.(active, prior, afterRecheck && closed?.reason === 'usage-limit')
+        const resumeCheckpoint = await this.beforeStart?.(
+          active,
+          prior,
+          afterRecheck && closed?.reason === 'usage-limit',
+        )
         const at = new Date(this.now()).toISOString()
         await this.journal.appendEvent(this.rootId, {
           kind: 'seat-segment',

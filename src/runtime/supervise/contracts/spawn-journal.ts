@@ -759,7 +759,7 @@ export type SpawnEvent =
       at: string
     }
   | {
-      /** A subscription segment boundary. Informational: execution and cost replay skip it.
+      /** A subscription segment boundary. A resumed segment may require an exact workspace.
        * The open and close records share a segment index, and never contain credentials. */
       kind: 'seat-segment'
       /** The exact replacement workspace required to start this segment after a seat reset. */

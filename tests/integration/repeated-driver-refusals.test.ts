@@ -257,7 +257,17 @@ it('a refused seat switch after a usage limit waits for the declared reset inste
 
 /** The ordinary GLM root recorded a reset at row 242 of real-work-benchmark-20261203c.
  * Its OpenCode box cannot accept another native credential. The one eligible account is spent. */
-it.each(['stopped', 'unobservable', 'stale checkpoint', 'capability withdrawn', 'wrong replacement', 'unobservable replacement', 'unreadable marker', 'mismatched marker'] as const)(
+it.each([
+  'stopped',
+  'unobservable',
+  'stale checkpoint',
+  'capability withdrawn',
+  'wrong replacement',
+  'unobservable replacement',
+  'unreadable marker',
+  'mismatched marker',
+  'caller cancels',
+] as const)(
   'reacquires the OpenCode account after its reset with its old environment %s',
   async (state) => {
     const directory = await mkdtemp(join(tmpdir(), 'opencode-seat-reset-'))
@@ -268,7 +278,8 @@ it.each(['stopped', 'unobservable', 'stale checkpoint', 'capability withdrawn', 
     let resumed = false
     const source = refusingProvider(directory, () => !resumed, {
       ...quotaRefusal(resetAt),
-      error: 'opencode execution failed: OpenCode prompt returned an invalid assistant message (APIError 429) (upstream code 1308): 已达到 5 小时的使用上限。您的限额将在 2026-12-03 21:39:14 重置。',
+      error:
+        'opencode execution failed: OpenCode prompt returned an invalid assistant message (APIError 429) (upstream code 1308): 已达到 5 小时的使用上限。您的限额将在 2026-12-03 21:39:14 重置。',
     })
     const journal = async () => (await createFileRunContext(runDir).journal.loadTree(runId)) ?? []
     let coordinationPort = 0
@@ -278,17 +289,31 @@ it.each(['stopped', 'unobservable', 'stale checkpoint', 'capability withdrawn', 
     const captureDuringExecution = async () => {
       const response = await fetch(`http://127.0.0.1:${coordinationPort}/manager`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${coordinationToken}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 'read', method: 'tools/call', params: { name: 'read_journal', arguments: {} } }),
+        headers: {
+          Authorization: `Bearer ${coordinationToken}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'read',
+          method: 'tools/call',
+          params: { name: 'read_journal', arguments: {} },
+        }),
       })
       expect(response.status).toBe(200)
       await response.arrayBuffer()
-      await expect.poll(async () => ofKind(await journal(), 'workspace-checkpoint').length, { timeout: 8_000 }).toBeGreaterThan(0)
+      await expect
+        .poll(async () => ofKind(await journal(), 'workspace-checkpoint').length, {
+          timeout: 8_000,
+        })
+        .toBeGreaterThan(0)
     }
     let oldId: string | undefined
     const files = new Map<string, Map<string, string>>()
     const snapshots = new Map<string, Map<string, string>>()
     const dispatches: string[] = []
+    const cancellation = new AbortController()
+    let replacementLookupRefused = false
     const wrap = (environment: AgentEnvironment): AgentEnvironment => ({
       ...environment,
       status: () =>
@@ -296,6 +321,8 @@ it.each(['stopped', 'unobservable', 'stale checkpoint', 'capability withdrawn', 
       read: async (path) => {
         if (resumed && environment.id !== oldId && state === 'unreadable marker')
           throw new Error('the restored marker is unreadable')
+        if (resumed && environment.id !== oldId && state === 'mismatched marker')
+          return 'another snapshot marker'
         const value = files.get(environment.id)?.get(path)
         if (value === undefined) throw new Error('absent workspace file')
         return value
@@ -306,7 +333,8 @@ it.each(['stopped', 'unobservable', 'stale checkpoint', 'capability withdrawn', 
       workspaceBranching: {
         ...forbiddenCheckpointForks,
         checkpoint: async (request) => {
-          if (state === 'stale checkpoint' && sourceTurnEnded) throw new Error('no checkpoint after the quota turn')
+          if (state === 'stale checkpoint' && sourceTurnEnded)
+            throw new Error('no checkpoint after the quota turn')
           const checkpointId = request.idempotencyKey
           snapshots.set(checkpointId, new Map(files.get(environment.id)))
           return {
@@ -358,22 +386,41 @@ it.each(['stopped', 'unobservable', 'stale checkpoint', 'capability withdrawn', 
       ...source,
       capabilities: async () => ({
         ...(await source.capabilities()),
-        create: { runtimeAttachments: { mcp: true }, workspaceCheckpoint: !(resumed && state === 'capability withdrawn' &&
-          (await journal()).some((event) => event.kind === 'seat-segment' && event.resumeCheckpoint)) },
+        create: {
+          runtimeAttachments: { mcp: true },
+          workspaceCheckpoint: !(
+            resumed &&
+            state === 'capability withdrawn' &&
+            (await journal()).some(
+              (event) => event.kind === 'seat-segment' && event.resumeCheckpoint,
+            )
+          ),
+        },
       }),
       create: async (input) => {
         coordinationToken = input.env?.AGENT_RUNTIME_COORDINATION_TOKEN ?? coordinationToken
         const environment = await source.create(input)
         oldId ??= environment.id
         const checkpoint = input.workspace?.checkpoint
-        files.set(environment.id, new Map(checkpoint && state !== 'mismatched marker' ? snapshots.get(checkpoint.checkpointId) : []))
+        files.set(environment.id, new Map(checkpoint ? snapshots.get(checkpoint.checkpointId) : []))
         return wrap(environment)
       },
       get: async (id, options) => {
         if (resumed && id === oldId && state === 'unobservable')
           throw Object.assign(new Error('allocation lookup unavailable'), { status: 503 })
-        if (resumed && id !== oldId && state === 'unobservable replacement')
+        if (
+          resumed &&
+          id !== oldId &&
+          state === 'unobservable replacement' &&
+          !replacementLookupRefused
+        ) {
+          replacementLookupRefused = true
           throw new Error('the replacement lookup failed')
+        }
+        if (resumed && id !== oldId && state === 'caller cancels' && !cancellation.signal.aborted) {
+          cancellation.abort(new Error('caller stopped the replacement observation'))
+          return new Promise<never>(() => {})
+        }
         const environment = await source.get!(id, options)
         if (resumed && id !== oldId && state === 'wrong replacement' && environment)
           return wrap({ ...environment, id: 'another-allocation' })
@@ -444,10 +491,13 @@ it.each(['stopped', 'unobservable', 'stale checkpoint', 'capability withdrawn', 
       driverRetry: { initialBackoffMs: 10, maxBackoffMs: 20, maxAttempts: 2 },
       continuation: testContinuation(),
       maxDepth: 0,
-      coordination: { ...coordination, publicUrl: (address: { port: number }) => {
-        coordinationPort = address.port
-        return coordination.publicUrl(address)
-      } },
+      coordination: {
+        ...coordination,
+        publicUrl: (address: { port: number }) => {
+          coordinationPort = address.port
+          return coordination.publicUrl(address)
+        },
+      },
       finalizer: () => 'done',
       deliverable: { check: async (value: unknown) => resumed && value === 'done' },
       selectSeat,
@@ -467,19 +517,29 @@ it.each(['stopped', 'unobservable', 'stale checkpoint', 'capability withdrawn', 
     expect(checkpoint?.environmentId).toBe(oldId)
     expect(ofKind(prefix, 'environment-teardown')).toEqual([])
     if (state === 'stale checkpoint')
-      expect(prefix.indexOf(checkpoint!)).toBeLessThan(prefix.indexOf(ofKind(prefix, 'execution-result').at(-1)!))
+      expect(prefix.indexOf(checkpoint!)).toBeLessThan(
+        prefix.indexOf(ofKind(prefix, 'execution-result').at(-1)!),
+      )
 
     resumed = true
     const { result } = await supervisePursuit(seatProfile, task, {
       ...options,
       resume: true,
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.any([cancellation.signal, AbortSignal.timeout(20_000)]),
     })
     const after = (await journal()).slice(prefix.length)
     const attempts = ofKind(after, 'driver-attempt').map((event) => event.record)
     expect(selections[2]).toMatchObject({ excludedSeatIds: [], requiresNativeTurnGrant: false })
     expect(selections[2]).not.toHaveProperty('retainedEnvironmentId')
-    if (state === 'stopped') {
+    expect(selections).toHaveLength(3)
+    if (state === 'caller cancels') {
+      expect(cancellation.signal.aborted).toBe(true)
+      expect(dispatches).toEqual([oldId])
+      expect(result.kind).toBe('no-winner')
+      expect(attempts.some((item) => item.failure?.code === 'retained_checkpoint_unverified')).toBe(
+        false,
+      )
+    } else if (state === 'stopped') {
       expect(result.kind, JSON.stringify(attempts)).toBe('winner')
       expect(dispatches).toHaveLength(2)
       expect(dispatches[1]).not.toBe(oldId)
@@ -494,7 +554,9 @@ it.each(['stopped', 'unobservable', 'stale checkpoint', 'capability withdrawn', 
     } else {
       expect(dispatches).toEqual([oldId])
       const sourceMissing = state === 'stale checkpoint' || state === 'unobservable'
-      const code = sourceMissing ? 'retained_allocation_unconfirmed' : 'retained_checkpoint_unverified'
+      const code = sourceMissing
+        ? 'retained_allocation_unconfirmed'
+        : 'retained_checkpoint_unverified'
       expect(attempts, JSON.stringify(attempts)).toContainEqual(
         expect.objectContaining({
           failure: expect.objectContaining({ code }),
