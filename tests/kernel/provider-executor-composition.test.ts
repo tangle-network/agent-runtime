@@ -483,6 +483,37 @@ describe('provider evidence on the spawn journal', () => {
     })
   })
 
+  it('retains a Bridge model observation without qualifying an immutable revision', async () => {
+    const model = 'openai/gpt-6.1-sol'
+    const events = servedEvents(undefined)
+    events.splice(1, 0, { type: 'raw', data: { provider_models: [model] } })
+    const { settled } = await settledLeaf(events)
+    expect(settled.spent.tokens).toMatchObject({ input: 2939, output: 149 })
+    expect(settled.providerModel).toEqual({
+      status: 'unknown',
+      reason: 'provider-model-missing',
+      attempts: [{ observations: [model], providerReportedModels: [model] }],
+      models: [model],
+    })
+  })
+
+  it('keeps authoritative platform identity when Bridge supplements it with a model name', async () => {
+    const model = 'gpt-6.1-sol'
+    const events = servedEvents({ provider: 'openai', model, source: 'profile' })
+    events.splice(1, 0, { type: 'raw', data: { provider_models: [`openai/${model}`] } })
+    const { settled } = await settledLeaf(events)
+    expect(settled.providerModel).toMatchObject({
+      status: 'known',
+      models: [model, `openai/${model}`],
+      attempts: [
+        {
+          observations: [model, `openai/${model}`, model],
+          providerReportedModels: [`openai/${model}`],
+        },
+      ],
+    })
+  })
+
   it('records the applied sizes the environment reported, never the create request', async () => {
     const { materialized } = await settledLeaf(
       servedEvents(undefined),
