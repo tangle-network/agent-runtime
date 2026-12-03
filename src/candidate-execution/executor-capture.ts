@@ -2,6 +2,7 @@ import {
   type AgentCandidateTaskOutcomeSpec,
   agentCandidateTerminationSchema,
   agentCandidateWorkspaceManifestMaterialSchema,
+  sha256DigestSchema,
 } from '@tangle-network/agent-interface'
 import { assertExactObjectKeys as assertExactKeys } from './exact-object'
 import type { AgentCandidateExecutorFinalCapture, AgentCandidateProtectedRunCapture } from './types'
@@ -35,6 +36,7 @@ export function sealAgentCandidateExecutorFinalCapture(
   const capture = requireRecord(value, 'candidate final capture')
   assertExactKeys(capture, [], 'candidate final capture', [
     'taskOutcome',
+    'graphExecution',
     'memoryAfter',
     'evidence',
   ])
@@ -43,15 +45,44 @@ export function sealAgentCandidateExecutorFinalCapture(
     ? sealTaskOutcomeCapture(capture.taskOutcome, expectedOutcome)
     : undefined
   const memoryAfter = capture.memoryAfter ? sealMemoryCapture(capture.memoryAfter) : undefined
+  const graphExecution =
+    capture.graphExecution === undefined ? undefined : sealGraphExecution(capture.graphExecution)
   if (capture.evidence !== undefined && !(capture.evidence instanceof Uint8Array)) {
     throw new Error('candidate executor evidence must be a byte array')
   }
   const evidence = capture.evidence ? Uint8Array.from(capture.evidence) : undefined
   return Object.freeze({
     ...(taskOutcome ? { taskOutcome } : {}),
+    ...(graphExecution ? { graphExecution } : {}),
     ...(memoryAfter ? { memoryAfter: Object.freeze(memoryAfter) } : {}),
     ...(evidence ? { evidence } : {}),
     [sealedFinalCaptureBrand]: true as const,
+  })
+}
+
+function sealGraphExecution(
+  value: unknown,
+): NonNullable<AgentCandidateExecutorFinalCapture['graphExecution']> {
+  const graph = requireRecord(value, 'graph execution capture')
+  assertExactKeys(
+    graph,
+    ['runId', 'graphDigest', 'invocationDigest', 'taskArtifactDigest', 'record'],
+    'graph execution capture',
+  )
+  if (
+    typeof graph.runId !== 'string' ||
+    graph.runId.length === 0 ||
+    !(graph.record instanceof Uint8Array) ||
+    graph.record.byteLength === 0
+  ) {
+    throw new Error('graph execution capture must include the run id and retained graph record')
+  }
+  return Object.freeze({
+    runId: graph.runId,
+    graphDigest: sha256DigestSchema.parse(graph.graphDigest),
+    invocationDigest: sha256DigestSchema.parse(graph.invocationDigest),
+    taskArtifactDigest: sha256DigestSchema.parse(graph.taskArtifactDigest),
+    record: Uint8Array.from(graph.record),
   })
 }
 

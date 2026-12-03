@@ -6,6 +6,7 @@ import type { BenchmarkEvaluation } from '@tangle-network/agent-eval'
 import {
   type AgentCandidateArtifactRef,
   type AgentCandidateBenchmarkResultEvidence,
+  type AgentCandidateGraphExecution,
   type AgentCandidateModelSettlementEvidence,
   type AgentCandidateResolvedModel,
   type AgentCandidateTaskOutcomeEvidence,
@@ -138,11 +139,31 @@ export async function persistVerifiedAgentCandidateExecutorCapture(
 ): Promise<{
   persistedCapture: PersistedAgentCandidateExecutorCapture
   taskOutcome: VerifiedAgentCandidateTaskOutcome
+  graphExecution?: AgentCandidateGraphExecution
 }> {
   signal?.throwIfAborted()
   const taskCapture = capture.taskOutcome
   if (!taskCapture) throw new Error('candidate final capture is missing the task outcome')
   if (capture.evidence) assertNoProtectedBytes(capture.evidence, protectedValues)
+  const dispatch = state.executionPlan.value.material.launch.graph
+  const graph = capture.graphExecution
+  if (dispatch) {
+    if (
+      !graph ||
+      graph.runId !== state.trace.runId ||
+      graph.graphDigest !== dispatch.graphDigest ||
+      graph.invocationDigest !== dispatch.invocation.sha256
+    ) {
+      throw new Error('candidate graph execution does not match the admitted invocation')
+    }
+    const artifact = taskCapture.kind === 'workspace' ? taskCapture.gitDiff : taskCapture.bytes
+    if (graph.taskArtifactDigest !== sha256Bytes(artifact)) {
+      throw new Error('candidate graph execution does not bind the captured task artifact')
+    }
+    assertNoProtectedBytes(graph.record, protectedValues)
+  } else if (graph) {
+    throw new Error('candidate process execution reported unplanned graph evidence')
+  }
   const expected = state.benchmarkTask.outcome
   if (taskCapture.kind !== expected.kind) {
     throw new Error(
@@ -185,7 +206,22 @@ export async function persistVerifiedAgentCandidateExecutorCapture(
           )
         : undefined
   if (!taskOutcome) throw new Error('persisted task outcome kind could not be narrowed')
-  return Object.freeze({ persistedCapture, taskOutcome })
+  const graphRecord = persistedCapture.graphRecord
+  return Object.freeze({
+    persistedCapture,
+    taskOutcome,
+    ...(graph && graphRecord
+      ? {
+          graphExecution: Object.freeze({
+            runId: graph.runId,
+            graphDigest: graph.graphDigest,
+            invocationDigest: graph.invocationDigest,
+            taskOutcomeDigest: taskOutcome.evidence.digest,
+            record: graphRecord,
+          }),
+        }
+      : {}),
+  })
 }
 
 interface VerifiedWorkspaceTaskCapture {

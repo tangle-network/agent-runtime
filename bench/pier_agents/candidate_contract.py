@@ -608,6 +608,10 @@ def _verify_plan_envelope(
         raise CandidateContractError(
             "receipt execution-plan artifact differs from the executed bytes"
         )
+    if "graph" in _object(plan.get("launch"), "plan.launch"):
+        raise CandidateContractError(
+            "this Pier process adapter cannot execute a sealed graph invocation"
+        )
     return search, receipt_digest, plan_digest
 
 

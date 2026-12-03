@@ -363,6 +363,9 @@ export async function stagePreparedPierCandidateExecution(
   request: AgentCandidateExecutorRequest<AgentCandidateExecutionFormat>,
 ): Promise<StagedPierCandidateExecution> {
   const { prepared } = options
+  if (request.executionPlan.value.material.launch.graph) {
+    throw new Error('this Pier process adapter cannot execute a sealed graph invocation')
+  }
   nonEmpty(options.pierVersion, 'pierVersion')
   const directory = absoluteHostPath(options.directory, 'directory')
   await mkdir(directory, { mode: 0o700 })

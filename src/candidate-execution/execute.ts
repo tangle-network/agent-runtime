@@ -148,6 +148,9 @@ export async function executePreparedAgentCandidate<Format extends AgentCandidat
   options: ExecutePreparedAgentCandidateOptions<Format>,
 ): Promise<AgentCandidateRunFinalization> {
   const initialState = assertPreparedCandidateIntegrity(prepared)
+  if (initialState.graphInvocation && options.executor.graphDispatch !== true) {
+    throw new Error('candidate executor does not support the sealed graph invocation')
+  }
   const cleanupTimeoutMs = candidateCleanupTimeout(
     options.cleanupTimeoutMs ?? initialState.cleanupTimeoutMs,
   )
@@ -596,7 +599,7 @@ async function finalizeEvidence(
           persistedTrace.runId,
           settlement,
         )
-        const { persistedCapture, taskOutcome } =
+        const { persistedCapture, taskOutcome, graphExecution } =
           await persistVerifiedAgentCandidateExecutorCapture(
             state,
             execution.finalCapture,
@@ -624,6 +627,7 @@ async function finalizeEvidence(
             persistedCapture,
             modelSettlement,
             taskOutcome,
+            ...(graphExecution ? { graphExecution } : {}),
             benchmarkResult,
             outputArtifacts: options.outputArtifacts,
           },

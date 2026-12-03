@@ -43,6 +43,7 @@ export interface PreparedCandidateState {
   profilePlan: ProtectedCandidatePreparation['profilePlan']
   profileActivation: ProtectedCandidatePreparation['profileActivation']
   executionPlan: ProtectedCandidatePreparation['executionPlan']
+  graphInvocation?: Uint8Array
   materializationReceipt: ProtectedCandidatePreparation['materializationReceipt']
   launch: ProtectedCandidatePreparation['launch']
   instruction: ProtectedCandidatePreparation['instruction']
@@ -207,6 +208,7 @@ export function beginPreparedCandidateRun(
     profilePlan: evidenceView(state.profilePlan),
     profileActivation: state.profileActivation,
     executionPlan: evidenceView(state.executionPlan),
+    ...(state.graphInvocation ? { graphInvocation: Uint8Array.from(state.graphInvocation) } : {}),
     materializationReceipt: state.materializationReceipt,
     launch: immutableCandidateValue({ ...state.launch, env: completeEnvironment }),
     instruction: bytesView(state.instruction, 'bytes'),
@@ -312,6 +314,7 @@ function detachPreparedCandidateState(input: PreparedCandidateState): PreparedCa
       value: executionPlan,
       bytes: Uint8Array.from(input.executionPlan.bytes),
     }),
+    ...(input.graphInvocation ? { graphInvocation: Uint8Array.from(input.graphInvocation) } : {}),
     materializationReceipt,
     launch: immutableCandidateValue(input.launch),
     instruction: Object.freeze({
@@ -364,6 +367,17 @@ function assertPrivateCandidateIntegrity(state: PreparedCandidateState): void {
   parseAgentCandidateProfileActivation(state.profileActivation, state.profilePlan.value.digest)
   assertPlanEvidence(state.executionPlan.value, state.executionPlan.bytes, 'execution plan')
   parseProtectedExecutionPlanEvidence(state.executionPlan.value)
+  const invocation = state.executionPlan.value.material.launch.graph?.invocation
+  const invocationBytes = state.graphInvocation
+  if (
+    invocation
+      ? !invocationBytes ||
+        invocation.sha256 !== sha256Bytes(invocationBytes) ||
+        invocation.byteLength !== invocationBytes.byteLength
+      : invocationBytes !== undefined
+  ) {
+    throw new Error('prepared graph invocation differs from the sealed execution plan')
+  }
 
   const receipt = parseProtectedMaterializationReceipt(state.materializationReceipt.value)
   const receiptBytes = canonicalCandidateBytes(omitTopLevelDigest(receipt))
@@ -488,7 +502,7 @@ function bytesView<T extends { bytes: Uint8Array }>(value: T, key: 'bytes'): T {
   })
 }
 
-function knowledgeView(
+export function knowledgeView(
   knowledge: NonNullable<ProtectedCandidatePreparation['knowledge']>,
 ): NonNullable<ProtectedCandidatePreparation['knowledge']> {
   const retrievalConfig = knowledge.retrievalConfig

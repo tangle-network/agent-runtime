@@ -63,6 +63,7 @@ export interface AgentCandidateArtifactPort {
 
 export type AgentCandidateOutputPurpose =
   | 'execution-plan'
+  | 'graph-invocation'
   | 'materialization-receipt'
   | 'candidate-workspace-manifest'
   | 'candidate-workspace-archive'
@@ -433,6 +434,15 @@ export interface AgentCandidateExecutorMemoryCapture {
 /** Replayable evaluator result captured only after process death and trace drain. */
 export interface AgentCandidateExecutorFinalCapture {
   readonly taskOutcome?: AgentCandidateExecutorTaskOutcomeCapture
+  /** Evaluator-owned graph evidence captured independently of candidate output. */
+  readonly graphExecution?: {
+    readonly runId: string
+    readonly graphDigest: Sha256Digest
+    readonly invocationDigest: Sha256Digest
+    /** Exact binary patch or output captured after graph and child processes stopped. */
+    readonly taskArtifactDigest: Sha256Digest
+    readonly record: Uint8Array
+  }
   /** Required only when the prepared candidate uses isolated task memory. */
   readonly memoryAfter?: AgentCandidateExecutorMemoryCapture
   /** Executor-native bytes preserved when a fresh worker cannot reconstruct a verified outcome. */
@@ -523,6 +533,8 @@ export interface AgentCandidateExecutorRequest<
   readonly profilePlan: PreparedAgentCandidateExecution['profilePlan']
   readonly profileActivation: AgentCandidateProfileActivation
   readonly executionPlan: PreparedAgentCandidateExecution<Format>['executionPlan']
+  /** Exact canonical bytes of the graph invocation named by the signed plan. */
+  readonly graphInvocation?: Uint8Array
   readonly materializationReceipt: PreparedAgentCandidateExecution<Format>['materializationReceipt']
   readonly launch: PreparedAgentCandidateLaunch
   readonly instruction: PreparedAgentCandidateInstruction
@@ -547,6 +559,8 @@ export interface AgentCandidateExecutorRequest<
 export interface AgentCandidateExecutorPort<
   Format extends AgentCandidateExecutionFormat = 'experiment',
 > {
+  /** This adapter dispatches the exact sealed graph invocation instead of the process launch. */
+  readonly graphDispatch?: true
   execute(
     request: AgentCandidateExecutorRequest<Format>,
     context: {
