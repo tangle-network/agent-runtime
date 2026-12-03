@@ -12,10 +12,10 @@ import {
   RetainedRunProviderContractError,
 } from '../retained-run-binding'
 import type { RetainedRunHandle } from '../retained-run-types'
-import { limitTimeoutSignal, runtimeLimitMs } from '../runtime-limits'
+import { runtimeLimitMs } from '../runtime-limits'
 import { extractTransportEventIdentity } from '../sandbox-transport-events'
 import { linkAbort } from '../supervise/abortable'
-import { armDeadlineTimer } from '../supervise/deadline'
+import { armDeadlineTimer, armSilenceTimer } from '../supervise/deadline'
 import { causeChain } from '../supervise/error-message'
 import { turnFailureOf } from '../supervise/executor-outcome'
 import { hostRestartReconnect } from '../supervise/host-restart'
@@ -407,11 +407,20 @@ export class RetainedObservation {
     replayedFrom: string | undefined,
     replayExactTail: boolean,
   ): AsyncGenerator<AgentEnvironmentEvent | RetainedAwaitingResult, DrainOutcome> {
-    const replayDeadline = replayExactTail
-      ? limitTimeoutSignal(runtimeLimitMs('retained-status-read-seconds'))
-      : undefined
+    // An exact-tail replay is cut only after `retained-tail-replay-silence-seconds` without a frame.
+    const replaySilence = replayExactTail ? new AbortController() : undefined
+    const clearReplaySilence = replaySilence
+      ? armSilenceTimer(
+          runtimeLimitMs('retained-tail-replay-silence-seconds'),
+          () => this.lastObservedAt,
+          () =>
+            replaySilence.abort(
+              new Error('retained provider tail replay sent no frame within its silence bound'),
+            ),
+        )
+      : () => {}
     const subscription = linkAbort(
-      replayDeadline ? AbortSignal.any([this.signal, replayDeadline]) : this.signal,
+      replaySilence ? AbortSignal.any([this.signal, replaySilence.signal]) : this.signal,
     )
     const since = replayedFrom ?? this.resumedFrom
     let iterator: AsyncIterator<AgentEnvironmentEvent> | undefined
@@ -490,6 +499,7 @@ export class RetainedObservation {
         }
       }
     } finally {
+      clearReplaySilence()
       subscription.abort()
       this.pendingRead = undefined
       // A pending read must stop before return(), which queues behind it.

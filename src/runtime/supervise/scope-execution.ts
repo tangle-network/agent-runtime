@@ -322,13 +322,7 @@ async function settleRetainedPending<C>(
     const refused = accounting === undefined && refusedBeforeItRan(err)
     const floor = refused ? (spend: Spend) => spend : unknownSpendFloor
     live.spent = {
-      ...floor(
-        withBudgetResources(
-          accounting?.reported ?? live.spent,
-          opts.budget,
-          accounting !== undefined || refused,
-        ),
-      ),
+      ...floor(withBudgetResources(accounting?.reported ?? live.spent, opts.budget, refused)),
       ms,
     }
     attempt.reconcile({ ...floor(accounting?.reservation ?? live.spent), ms })
