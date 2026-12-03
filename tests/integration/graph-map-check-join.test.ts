@@ -1,12 +1,16 @@
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { canonicalAgentProfileDigest } from '@tangle-network/agent-interface'
+import { discoverDurableSupervisionRun } from '@tangle-network/agent-runtime/durable'
 import {
   type AgentProfile,
   type AgentSpec,
   contentAddress,
   createPrivateCasArtifactPort,
   type ExecutorResult,
+  FileCoordinationLog,
+  graphFlowSpawnProfile,
   graphFromStored,
   loadGraphFile,
   runGraph,
@@ -144,6 +148,28 @@ PY`,
     expect(result.result.kind, JSON.stringify(result)).toBe(accepted ? 'winner' : 'no-winner')
     if (!accepted) expect(result.stopped?.reason, JSON.stringify(result)).toBe('candidate-rejected')
     expect(leaves).toBe(2)
+    const discovered = await discoverDurableSupervisionRun(runDir)
+    const coordination = new FileCoordinationLog(discovered.coordinationLogPath)
+    const streams = await Promise.all(
+      discovered.coordinationStreams.flatMap(({ runId, ownerIds }) =>
+        ownerIds.map((owner) => coordination.load(runId, owner)),
+      ),
+    )
+    const items = streams.flatMap(({ records }) =>
+      records.flatMap(({ event }) =>
+        event.type === 'map' && event.map.phase === 'item' ? [event.map] : [],
+      ),
+    )
+    expect(items.map(({ index }) => index).sort()).toEqual([0, 1])
+    for (const item of items) {
+      const worker = result.result.tree.nodes.find(({ id }) => id === item.workerId)
+      expect(worker?.label).toBe(`worker#${item.index}`)
+      const profile = graphFlowSpawnProfile(graph, item)
+      expect(canonicalAgentProfileDigest(profile)).toBe(worker?.identity?.profileDigest)
+      expect(() => graphFlowSpawnProfile(graph, { ...item, phase: 'join' })).toThrow(
+        'requires an admitted direct map item',
+      )
+    }
     expect(await readFile(join(cwd, 'join-count'), 'utf8')).toBe('joined\n')
     const file = join(runDir, 'command-checks.jsonl')
     const receipts = parseCommittedJsonLines<{

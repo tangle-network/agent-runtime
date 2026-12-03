@@ -19,7 +19,7 @@ import { ValidationError } from '../../errors'
 import type { AnalystRegistry, AnalyzeOnSettleRoute } from '../../mcp/tools/coordination-analysts'
 import type { CoordinationEvent } from '../../mcp/tools/coordination-events'
 import { safeJsonText as stringifyPayload } from '../../mcp/tools/coordination-json'
-import type { MapOnSettleRoute } from '../../mcp/tools/coordination-map-contracts'
+import type { MapOnSettleRoute, MapTraversalEvent } from '../../mcp/tools/coordination-map-contracts'
 import type { AuthorizedDownMessage, ContinuityMode } from '../../mcp/tools/coordination-messages'
 import type { RouteFlowEvent, RouteSpawnMarker } from '../../mcp/tools/coordination-route-contracts'
 import type {
@@ -351,9 +351,7 @@ function pinMapSpawn(
     return (validated.mapNodes.get(edge.join) as GraphNode).profile
   }
   if (edge.to !== undefined) {
-    if (requested !== edge.to) refuse(`names ${JSON.stringify(requested)}, not its item node`)
-    const node = validated.mapNodes.get(edge.to) as GraphNode
-    return withDirective(node.profile, registry.resolve(edge.directive).text)
+    return directMapSpawnProfile(validated, registry, edge, requested)
   }
   // A graph item runs the root profile `run_graph` prepared from this edge's topology. Admit it
   // only when it carries exactly that topology.
@@ -366,6 +364,21 @@ function pinMapSpawn(
     refuse("carries a graph other than its maps edge's")
   }
   return input.profile
+}
+
+function directMapSpawnProfile(
+  validated: ValidatedGraph,
+  registry: PromptRegistry,
+  edge: ValidatedGraph['maps'][number],
+  requested: string | undefined,
+): AgentProfile {
+  if (edge.to === undefined || requested !== edge.to)
+    throw new ValidationError(
+      `runGraph: map spawn for ${JSON.stringify(edgeId(edge))} names ` +
+        `${JSON.stringify(requested)}, not its item node`,
+    )
+  const node = validated.mapNodes.get(edge.to) as GraphNode
+  return withDirective(node.profile, registry.resolve(edge.directive).text)
 }
 
 // An entry or route spawn gets its node with the edge directive; a resume into an entry node keeps
@@ -400,27 +413,44 @@ function flowSpawnProfile(
     : withDirective(node.profile, registry.resolve(edge.directive).text)
 }
 
-/** Derive the exact flow-node profile named by an actual retained route traversal.
+/** Derive the exact flow-node profile named by a retained route or direct map item.
  * Uses the execution transform; arbitrary authorization callbacks are outside this contract. */
 export function graphFlowSpawnProfile(
   graph: GraphTopology,
-  traversal: Extract<RouteFlowEvent, { kind: 'traversal' }>,
+  traversal: Extract<RouteFlowEvent, { kind: 'traversal' }> | MapTraversalEvent,
   options: {
     registry?: PromptRegistry
     analysts?: AnalystRegistry
     profileGuidance?: SuperviseOptions['profileGuidance']
   } = {},
 ): AgentProfile {
-  if (traversal.kind !== 'traversal' || traversal.outcome !== 'delivered' || !traversal.workerId)
-    throw new ValidationError('graphFlowSpawnProfile requires an admitted worker traversal')
   const registry = options.registry ?? kernelPromptRegistry()
   const validated = validateFlowGraph(graph, registry, options.analysts)
-  const profile = flowSpawnProfile(
-    validated.flow,
-    registry,
-    { edge: traversal.edge, node: traversal.to },
-    traversal.to,
-  )
+  let profile: AgentProfile
+  if ('phase' in traversal) {
+    const edge = validated.maps.find((candidate) => edgeId(candidate) === traversal.edge)
+    if (
+      edge?.to === undefined ||
+      traversal.phase !== 'item' ||
+      traversal.outcome === 'unpropagated' ||
+      !traversal.workerId ||
+      !traversal.sourceWorker ||
+      traversal.index === undefined ||
+      !Number.isSafeInteger(traversal.index) ||
+      traversal.index < 0
+    )
+      throw new ValidationError('graphFlowSpawnProfile requires an admitted direct map item')
+    profile = directMapSpawnProfile(validated, registry, edge, edge.to)
+  } else {
+    if (traversal.kind !== 'traversal' || traversal.outcome !== 'delivered' || !traversal.workerId)
+      throw new ValidationError('graphFlowSpawnProfile requires an admitted worker traversal')
+    profile = flowSpawnProfile(
+      validated.flow,
+      registry,
+      { edge: traversal.edge, node: traversal.to },
+      traversal.to,
+    )
+  }
   const guidance = profileGuidanceComposer(options.profileGuidance)
   return guidance ? guidance(profile) : profile
 }
