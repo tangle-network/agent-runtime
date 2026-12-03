@@ -55,7 +55,10 @@ export async function prepareExecutables(): Promise<{ bundle: string; executable
   return { bundle, executables }
 }
 
-type CoordinatorOptions = Pick<Configuration, 'holdCreateFailure' | 'maxDriverAttempts'>
+type CoordinatorOptions = Pick<
+  Configuration,
+  'holdCreateFailure' | 'maxDriverAttempts' | 'withoutRunDeadline'
+>
 type FixtureOptions = CoordinatorOptions & { rootReadOutage?: true; steerAcceptedChild?: true }
 
 export class ProcessFixture {
@@ -80,10 +83,11 @@ export class ProcessFixture {
   ): Promise<ProcessFixture> {
     const directory =
       options.directory ?? (await mkdtemp(join(tmpdir(), 'uncertain-create-integration-')))
-    const { holdCreateFailure, maxDriverAttempts } = options
+    const { holdCreateFailure, maxDriverAttempts, withoutRunDeadline } = options
     const fixture = new ProcessFixture(directory, scenario, executables, {
       ...(holdCreateFailure ? { holdCreateFailure } : {}),
       ...(maxDriverAttempts === undefined ? {} : { maxDriverAttempts }),
+      ...(withoutRunDeadline ? { withoutRunDeadline } : {}),
     })
     // A timed-out test never reaches its own cleanup; ending its processes ends its waits too.
     ;(options.onTestFinished ?? onTestFinished)(() => fixture.close())
