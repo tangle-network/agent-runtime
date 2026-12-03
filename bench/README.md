@@ -129,6 +129,10 @@ For a zero-model task, set `graphDispatch: true` on `createPierTaskTrialControll
 
 Stock Pier copies only the files declared in a command node's `outputs` after its candidate processes have stopped. Runtime checks their size and retains them in the trial's artifact store, including when the command fails. An unchanged, missing or unsafe file makes that check incomplete.
 
+Stock Pier can also run the bundle's signed command as the admitted profile leaf. Set `graphLeafDispatch: true` with `graphDispatch: true`. The leaf takes the exact benchmark instruction, starts before other graph commands and returns one JSON object on stdout. The controller accepts one such launch per trial and retains its exit, output, profile plan and graph assignment in the executor receipt. Subsequent verification still uses the official captured task patch.
+
+A model-backed leaf needs a zero-cost grant from the evaluator's existing model port and a task container confined to the signed gateway domain. Its graph allocation must cover the entire trial grant. Runtime keeps the leaf's actual token and cost counts unknown until the trial owner closes and checks the authoritative model settlement.
+
 Custom evaluators can use `FilePierCandidateTrialController` with a graph-aware launcher and durable result reader. The launcher receives `staged.graphInvocationPath` from Runtime's signed plan and calls `runProtectedCandidateGraph` with its isolated command and agent executors. The durable reader returns the graph registry record and the digest of the evaluator-captured task patch.
 Run `PIER_REPO=/path/to/pier pnpm verify:pier` for the zero-model failure/pass and fresh-process recovery proof, and see `HARNESS.md` for the exact invocation and failure contract.
 From an installed npm package, expose the shipped Python module with `export PYTHONPATH="$(npm root)/@tangle-network/agent-bench${PYTHONPATH:+:$PYTHONPATH}"` before invoking Pier.

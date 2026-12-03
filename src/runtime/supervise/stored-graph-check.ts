@@ -93,6 +93,7 @@ type IsolatedCheckCommandResult = Awaited<ReturnType<typeof runSettledCommand>> 
   readonly outputSnapshot?: {
     readonly directory: string
     readonly failures?: Readonly<Record<string, IsolatedCheckOutputFailure>>
+    readonly redact?: (bytes: Uint8Array) => Uint8Array
   }
 }
 
@@ -499,20 +500,32 @@ async function runLocalCheck(
   const timedOut = result.timedOut ? `\n[check timed out after ${timeoutMs} ms]` : ''
   const snapshot = result.outputSnapshot
   const readOutput = localCheckOutputReader(snapshot?.directory ?? cwd, snapshot?.failures)
-  const captured = retention
-    ? await retainIsolatedCheckOutputs(retention, inputDigest!, async (path, maxBytes, signal) => {
-        const before = snapshot ? undefined : prior.get(path)
-        if (before) {
-          const after = await lstat(join(cwd, path), { bigint: true })
-          if (
-            (['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'] as const).every(
-              (key) => before[key] === after[key],
-            )
-          )
-            throw new Error('Declared local check output was not changed by this command')
+  const redactSnapshot = snapshot?.redact
+  const captureOptions =
+    retention && redactSnapshot
+      ? {
+          ...retention,
+          redact: (bytes: Uint8Array) => redactSnapshot(retention.redact?.(bytes) ?? bytes),
         }
-        return readOutput(path, maxBytes, signal)
-      })
+      : retention
+  const captured = captureOptions
+    ? await retainIsolatedCheckOutputs(
+        captureOptions,
+        inputDigest!,
+        async (path, maxBytes, signal) => {
+          const before = snapshot ? undefined : prior.get(path)
+          if (before) {
+            const after = await lstat(join(cwd, path), { bigint: true })
+            if (
+              (['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'] as const).every(
+                (key) => before[key] === after[key],
+              )
+            )
+              throw new Error('Declared local check output was not changed by this command')
+          }
+          return readOutput(path, maxBytes, signal)
+        },
+      )
     : undefined
   const outputs =
     captured?.status === 'incomplete'

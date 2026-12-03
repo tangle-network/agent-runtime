@@ -83,6 +83,7 @@ export {
   type CreateProtectedAgentCandidateModelPortOptions,
   createProtectedAgentCandidateModelPort,
 } from './protected-model-port'
+export { redactProtectedValue } from './protected-redaction'
 export { type RunProtectedCandidateGraphOptions, runProtectedCandidateGraph } from './run-graph'
 export type {
   AgentCandidateArtifactPort,

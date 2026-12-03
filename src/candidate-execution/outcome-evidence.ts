@@ -618,11 +618,13 @@ export async function persistFailureEvidence(
   outputArtifacts: AgentCandidateOutputArtifactPort,
   failedGraph?: {
     readonly capture: NonNullable<AgentCandidateExecutorFinalCapture['graphExecution']>
+    readonly evidence?: Uint8Array
     readonly protectedValues: readonly string[]
     readonly signal: AbortSignal
   },
 ) {
   let graphExecution: Omit<AgentCandidateGraphExecution, 'taskOutcomeDigest'> | undefined
+  let executorEvidence: AgentCandidateArtifactRef | undefined
   if (failedGraph) {
     const { capture, protectedValues, signal } = failedGraph
     verifyCandidateGraphRecord(state, capture, protectedValues)
@@ -638,6 +640,15 @@ export async function persistFailureEvidence(
       invocationDigest: capture.invocationDigest,
       record,
     }
+    if (failedGraph.evidence) {
+      assertNoProtectedBytes(failedGraph.evidence, protectedValues)
+      executorEvidence = await persistCandidateOutputArtifact(outputArtifacts, {
+        executionId: state.executionId,
+        purpose: 'executor-native-evidence',
+        bytes: failedGraph.evidence,
+        signal,
+      })
+    }
   }
   const bytes = canonicalCandidateBytes({
     kind: 'agent-candidate-execution-failure',
@@ -648,6 +659,7 @@ export async function persistFailureEvidence(
     reason,
     ...(termination ? { termination } : {}),
     ...(graphExecution ? { graphExecution } : {}),
+    ...(executorEvidence ? { executorEvidence } : {}),
   })
   return await persistCandidateOutputArtifact(outputArtifacts, {
     executionId: state.executionId,

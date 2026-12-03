@@ -81,6 +81,8 @@ export interface PierCandidateTrialController<
 > {
   /** This controller runs the sealed graph through the protected Pier trial. */
   readonly graphDispatch?: true
+  /** This controller can launch the signed profile as a leaf of the sealed graph. */
+  readonly graphLeafDispatch?: true
   start(
     staged: StagedPierCandidateExecution,
     context: {
@@ -109,6 +111,8 @@ export interface PierCandidateTrialResult {
   readonly graphExecution?: AgentCandidateExecutorFinalCapture['graphExecution']
   /** The trusted coordinator reached a graph deliverable that may be independently graded. */
   readonly graphDelivered?: boolean
+  /** Evaluator-side observation of the signed native graph leaf. */
+  readonly nativeEvidence?: Uint8Array
 }
 
 export interface PierCandidateOfficialResult {
@@ -568,6 +572,7 @@ function sealPierTrialResult(value: PierCandidateTrialResult): PierCandidateTria
     throw new Error('Pier graph execution requires raw evaluator record bytes')
   }
   const graphExecution = graph && Object.freeze({ ...graph, record: Uint8Array.from(graph.record) })
+  const nativeEvidence = value.nativeEvidence && Uint8Array.from(value.nativeEvidence)
   return Object.freeze({
     value: parsed,
     get resultBytes(): Uint8Array {
@@ -578,6 +583,7 @@ function sealPierTrialResult(value: PierCandidateTrialResult): PierCandidateTria
     },
     ...(graphExecution ? { graphExecution } : {}),
     ...(value.graphDelivered === undefined ? {} : { graphDelivered: value.graphDelivered }),
+    ...(nativeEvidence ? { nativeEvidence } : {}),
   })
 }
 
@@ -738,7 +744,7 @@ export function createPierCandidateExecutionOptions<Format extends AgentCandidat
       if (result.graphExecution && result.graphDelivered === false) {
         trials.delete(identity)
         officialResults.delete(request.executionId)
-        return { graphExecution: result.graphExecution }
+        return { graphExecution: result.graphExecution, ...(result.nativeEvidence ? { evidence: result.nativeEvidence } : {}) }
       }
       officialResults.set(request.executionId, result)
       const task = options.prepared.benchmark.task
@@ -758,6 +764,7 @@ export function createPierCandidateExecutionOptions<Format extends AgentCandidat
       return {
         taskOutcome,
         ...(result.graphExecution ? { graphExecution: result.graphExecution } : {}),
+        ...(result.nativeEvidence ? { evidence: result.nativeEvidence } : {}),
       }
     },
   }
