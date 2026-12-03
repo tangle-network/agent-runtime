@@ -105,6 +105,7 @@ export type AcknowledgementEnv = {
 export function answerLeadReceipt(
   { opts, state, leadReceipts }: Omit<AcknowledgementEnv, 'bus'>,
   delivery: Delivery,
+  stage: 'consumed' | 'offered' = 'consumed',
 ): void {
   const event = delivery.record.event
   const messageId = event.type === 'lead-message' ? event.message.messageId : undefined
@@ -113,7 +114,10 @@ export function answerLeadReceipt(
   leadReceipts.delete(messageId)
   try {
     receipt({
-      status: 'consumed',
+      status: stage,
+      ...(event.type === 'lead-message' && event.message.interrupt
+        ? { interrupted: false as const }
+        : {}),
       messageId,
       attemptId: `${opts.scope.view.root}#attempt-${delivery.attempt ?? state.driverAttempt ?? 1}`,
     })

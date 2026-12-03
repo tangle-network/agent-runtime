@@ -3,7 +3,11 @@ import {
   canonicalCandidateDigest,
 } from '@tangle-network/agent-interface'
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
-import { awaitAbortable, isTerminalSessionStatus } from './retained-run-binding'
+import {
+  awaitAbortable,
+  isTerminalSessionStatus,
+  sameControlCoordinates,
+} from './retained-run-binding'
 import { reconnectRetainedRun } from './retained-run-start'
 import type { RetainedRunEffect, RetainedRunHandle } from './retained-run-types'
 import { errorText } from './supervise/error-message'
@@ -61,6 +65,8 @@ export async function stopRetainedNativeExecution(options: {
       (await reconnectRetainedRun({ provider: options.provider, controlRef: options.controlRef }))
     // The provider no longer holds the environment, so nothing inside it can still run.
     if (handle === null) return 'not_live'
+    if (!sameControlCoordinates(options.controlRef, handle.controlRef)) return 'unknown'
+    options.signal.throwIfAborted()
     const cancellation = await handle.cancel({
       operationId,
       reason: NATIVE_STOP_REASON,
@@ -74,6 +80,7 @@ export async function stopRetainedNativeExecution(options: {
       const current = await handle.status({ signal: options.signal })
       // Any terminal status ends the run. After an accepted stop, `cancelled` or `stopped` is that
       // stop; `completed`, `failed` and `expired` say the run ended on its own first.
+      if (!sameControlCoordinates(options.controlRef, current.controlRef)) return 'unknown'
       if (isTerminalSessionStatus(current.status)) {
         effect =
           current.status === 'cancelled' || current.status === 'stopped' ? 'cancelled' : 'not_live'

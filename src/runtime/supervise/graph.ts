@@ -27,6 +27,8 @@ import type {
   GateDecision,
   GateDecisionRecord,
   GateRequest,
+  RouteDraw,
+  RouteDrawRecord,
   RouteGate,
   RouteWhen,
 } from '../../mcp/tools/coordination-route-contracts'
@@ -55,6 +57,7 @@ import {
   type ValidatedGraph,
   validateGraphTopology,
 } from './graph-topology'
+import type { PeerMailLimits } from './peer-mail'
 import { kernelPromptRegistry, type PromptHandle, type PromptRegistry } from './prompt-registry'
 import { createFileRunContext, createInMemoryRunContext, withRunContext } from './run-context'
 import { detachedSnapshot } from './snapshot'
@@ -79,10 +82,14 @@ export type {
   GateDecision,
   GateRequest,
   JsonScalar,
+  RouteCounter,
+  RouteDraw,
+  RouteDrawRecord,
   RouteGate as GraphGate,
   RouteMatch,
   RouteWhen,
 } from '../../mcp/tools/coordination-route-contracts'
+export { routeDrawIndex } from '../../mcp/tools/coordination-route-match'
 export { GraphRouteError } from './graph-flow'
 export { defaultEdgeTraversalCap } from './graph-topology'
 
@@ -97,6 +104,11 @@ export interface GraphNode {
   /** A check node: Runtime runs this command instead of an agent (flow graphs only). Its profile is
    *  `{ name: id }`; `graphFromStored` writes both. */
   readonly check?: GraphCheckNode
+  /** This node's own reservation from the conserved pool, merged over the per-worker default each
+   *  time Runtime spawns it: as an entry, a routes target, a maps item (under the edge's
+   *  `itemBudget`) or a maps join. A delegates target's reservation is its driver's `spawn_worker`
+   *  argument, so a budget there is refused, and a check node spends none. */
+  readonly budget?: Partial<Budget>
 }
 
 export type GraphEdge =
@@ -228,6 +240,12 @@ export type GraphEdge =
       /** `'resume'` re-attaches each spawn of the target to its latest settled session. Omit =
        *  `'fresh'`. */
       readonly continuity?: ContinuityMode
+      /** A seeded uniform choice among the elements of a settled list, made each time the edge
+       *  fires and handed to its target as `task.draw = { seed, firing, index, count, item }`. The
+       *  index is a pure function of the seed, the edge id and which firing of the edge it is
+       *  ({@link routeDrawIndex}), and the row of the traversal carries it. A join names the
+       *  `node` it draws from. */
+      readonly draw?: RouteDraw
     }
 
 /** A topology without the run's own budget and deliverable: the form a `maps` edge runs per item,
@@ -276,6 +294,11 @@ export interface AgentGraph {
   readonly workspace?: 'cwd' | 'fresh'
   /** The authored root's continuation; a flow has no root manager. */
   readonly continuation?: PortableContinuationPolicy
+  /** Worker-to-worker mail for this graph's run, with its limits as data. Each limit is a named
+   *  setting and `0` or absent leaves it unlimited. The graph owns the value: a caller's
+   *  `RunGraphOptions.peerMail` beside it is refused. Mail needs a harness-driven root, so a flow
+   *  graph (whose root is Runtime's) is refused. */
+  readonly peerMail?: { readonly limits?: Partial<PeerMailLimits> }
 }
 
 // ── The edge ledger ────────────────────────────────────────────────────────────
@@ -316,6 +339,9 @@ export interface EdgeTraversal {
   readonly map?: { readonly phase: 'expand' | 'item' | 'join'; readonly index?: number }
   /** Present on a gate's decision row (`gate:<id>`, `traversal` = visit): who decided, and what. */
   readonly gate?: GateDecisionRecord
+  /** Present on a routes row whose edge draws: the seed, which firing of the edge drew, the index
+   *  drawn and the list's length. */
+  readonly draw?: RouteDrawRecord
 }
 
 /** A delegates edge exhausted its traversal cap and the run produced no winner: the cap, not the
@@ -439,6 +465,7 @@ const GRAPH_FORWARDED_SUPERVISE_OPTIONS = [
   'continuation',
   'childSettleGraceMs',
   'teardownConfirmMs',
+  'retainedResume',
   'retainedAtSettlement',
   'retainRestorePoint',
   'resolveDriveHarness',
@@ -470,6 +497,8 @@ const GRAPH_FORWARDED_SUPERVISE_OPTIONS = [
   'allowedModels',
   'finalizer',
   'otel',
+  // Forwarded: every node of the graph runs inside the root's run, so its limits are the graph's.
+  'runtimeLimits',
   // Forwarded: the registry a manager's `run_graph` resolves stored graphs against. A node of this
   // graph cannot start another graph (pinning refuses it), so it matters to no node here.
   'graphRegistry',
@@ -744,6 +773,15 @@ export function assertRunGraphAuthoring(
     throw new ValidationError('a graph with an entry has no manager to submit its result')
   if (graph.perWorker !== undefined && opts.perWorker !== undefined)
     throw new ValidationError('runGraph: graph.perWorker and opts.perWorker have two budget owners')
+  if (graph.peerMail !== undefined) {
+    if (opts.peerMail !== undefined)
+      throw new ValidationError('runGraph: graph.peerMail and opts.peerMail have two owners')
+    if (graph.entry !== undefined)
+      throw new ValidationError(
+        'runGraph: graph.peerMail with graph.entry — mail is served by a harness-driven root, ' +
+          "and a flow graph's root is Runtime's own; give the team a root node and delegates edges",
+      )
+  }
   if (graph.continuation !== undefined) {
     portableContinuationPolicySchema.parse(graph.continuation)
     if (opts.continuation !== undefined)
@@ -911,6 +949,7 @@ export function superviseAgentGraph(
       budget: graph.budget,
       ...(graph.perWorker === undefined ? {} : { perWorker: graph.perWorker }),
       ...(graph.continuation === undefined ? {} : { continuation: graph.continuation }),
+      ...(graph.peerMail === undefined ? {} : { peerMail: graph.peerMail }),
       deliverable: flow?.routeCheck(graph.deliverable) ?? graph.deliverable,
       authorizeSpawn: overlay.authorizeSpawn,
       resolveSpawnProfile: overlay.resolveSpawnProfile,
@@ -940,13 +979,14 @@ export function superviseAgentGraph(
       ...(Object.keys(overlay.continuityByProfile).length > 0
         ? { continuityByProfile: overlay.continuityByProfile }
         : {}),
+      // Check nodes of the flow itself, and of the graphs its maps edges run per item.
+      ...(checkNodes && { checkNodes }),
+      ...(checkNodes?.recoverExecutor && { recoverExecutor: checkNodes.recoverExecutor }),
       // A flow root's wake batches nothing for a decision, so it ends its turn on the first event.
       ...(flow === undefined
         ? {}
         : {
             routeFlow: routeFlowOf(validated),
-            ...(checkNodes && { checkNodes }),
-            ...(checkNodes?.recoverExecutor && { recoverExecutor: checkNodes.recoverExecutor }),
             ...(opts.decideGate && {
               decideGate: journaledGateDecider(opts.decideGate, journal, runId),
             }),

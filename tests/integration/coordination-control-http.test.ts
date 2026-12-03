@@ -169,7 +169,7 @@ async function withControl(
           blobs,
           makeWorkerAgent: processWorker(directory),
           perWorker: { maxIterations: 2, maxTokens: 1000 },
-          toolNames: ['spawn_worker'],
+          toolNames: ['spawn_worker', 'read_journal'],
           authentication: {
             ...(options.ttlMs === undefined ? {} : { ttlMs: options.ttlMs }),
             ...(options.signed
@@ -287,6 +287,28 @@ it.each([false, true])(
             })
           ).body.error.code,
         ).toBe(-32601)
+        const instruction = 'Use the revised acceptance document for the next step.'
+        const receipts: unknown[] = []
+        const queued = controls.awaitLeadMessage(AbortSignal.timeout(5000))
+        expect(
+          controls.receiveLeadMessage({
+            steer: instruction,
+            messageId: 'acceptance-update',
+            receipt: (receipt: unknown) => receipts.push(receipt),
+          }),
+        ).toBe(true)
+        await queued
+        expect(receipts).toEqual([])
+        // Other authenticated readers can inspect the same event while the recipient still owns it.
+        for (const observer of [mcp.readOnly, access]) {
+          const journal = await rpc(observer.url, observer.headers, 'tools/call', {
+            name: 'read_journal',
+            arguments: { kinds: ['lead-message'] },
+          })
+          expect(JSON.stringify(toolOutput(journal).entries)).toContain(instruction)
+          expect(receipts).toEqual([])
+          expect(controls.queuedLeadMessages()).toHaveLength(1)
+        }
         const spawned = await rpc(mcp.url, mcp.headers, 'tools/call', {
           name: 'spawn_worker',
           arguments: {
@@ -298,6 +320,41 @@ it.each([false, true])(
             task: 'Remain live until the operator cancels this process.',
           },
         })
+        expect(spawned.body.result.content.slice(1)).toEqual([
+          {
+            type: 'text',
+            text: `[SUPERVISOR OPERATION] "acceptance-update"\n[SUPERVISOR] ${instruction}`,
+            annotations: { audience: ['assistant'] },
+          },
+        ])
+        expect(receipts).toEqual([
+          expect.objectContaining({ status: 'offered', messageId: 'acceptance-update' }),
+        ])
+        expect(controls.queuedLeadMessages()).toEqual([])
+        const nextInstruction = 'Revise the page before repeating the read.'
+        const nextQueued = controls.awaitLeadMessage(AbortSignal.timeout(5000))
+        expect(
+          controls.receiveLeadMessage({
+            steer: nextInstruction,
+            messageId: 'page-update',
+            receipt: (receipt: unknown) => receipts.push(receipt),
+          }),
+        ).toBe(true)
+        await nextQueued
+        const invalidRead = () =>
+          rpc(mcp.url, mcp.headers, 'tools/call', {
+            name: 'read_journal',
+            arguments: { sinceRow: -1 },
+          })
+        const refused = await invalidRead()
+        const normalRefusal = await invalidRead()
+        expect(refused.body.error).toEqual({
+          ...normalRefusal.body.error,
+          message: `${normalRefusal.body.error.message}\n\n[SUPERVISOR OPERATION] "page-update"\n[SUPERVISOR] ${nextInstruction}`,
+        })
+        expect(normalRefusal.body.error.code).toBe(-32000)
+        expect(receipts.at(-1)).toMatchObject({ status: 'offered', messageId: 'page-update' })
+        expect(controls.queuedLeadMessages()).toEqual([])
         const { workerId } = toolOutput(spawned)
         expect(typeof workerId).toBe('string')
         if (typeof workerId !== 'string') throw new Error('spawn_worker did not return workerId')

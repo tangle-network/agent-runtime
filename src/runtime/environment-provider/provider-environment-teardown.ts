@@ -30,6 +30,13 @@ export async function destroyExecutorEnvironment(
   cleanupSignal?: AbortSignal,
 ): Promise<TeardownAnswer> {
   const { state } = scope
+  // This debt can clear on a later exact status read; do not cache a refusal for it.
+  if (state.workspacePreservationRequired)
+    return {
+      destroyed: false,
+      detail: 'native stop unconfirmed; source preserved',
+      permanent: true,
+    }
   if (state.workspaceCleanupPromise !== undefined) return await state.workspaceCleanupPromise
   const cleanupPromise = attemptDestroy(scope, cleanupSignal)
   let cleanupReference!: Promise<TeardownAnswer>
@@ -40,7 +47,7 @@ export async function destroyExecutorEnvironment(
     if (
       !result.destroyed &&
       state.workspaceCleanupPromise === cleanupReference &&
-      !state.sourcePreservationRequired
+      (state.workspacePreservationRequired || !state.sourcePreservationRequired)
     ) {
       state.workspaceCleanupPromise = undefined
     }

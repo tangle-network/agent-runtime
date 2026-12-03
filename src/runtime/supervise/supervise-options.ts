@@ -22,6 +22,7 @@ import type {
 } from '../../mcp/tools/coordination-route-contracts'
 import type { RuntimeHooks } from '../../runtime-hooks'
 import type { RouterTransportConfig } from '../router-http-transport'
+import type { RuntimeLimits } from '../runtime-limits'
 import type { ToolLoopChat, ToolLoopCompactionOptions } from '../tool-loop'
 import type { DeliverableSpec } from './completion-gate'
 import type { ContinuationPolicy } from './continuation'
@@ -53,6 +54,7 @@ import type {
   NodeExecutionIdentity,
   RecursiveReservationPolicy,
   ResultBlobStore,
+  RetainedResumeSettings,
   RootHandle,
   SpawnJournal,
 } from './types'
@@ -300,6 +302,10 @@ export interface SuperviseOptions {
    * See `SupervisorOpts.teardownConfirmMs`.
    */
   readonly teardownConfirmMs?: number
+  /** How a released box's confirmation waits on a host that answers 503 with Retry-After. See
+   *  `SupervisorOpts.retainedResume`. Default: honour every Retry-After (at least 1 s apart) until
+   *  the run's deadline. */
+  readonly retainedResume?: RetainedResumeSettings
   /**
    * What root settlement does with provider environments that settled children still hold for a
    * retained execution: `'release'` them with one `environment-teardown` receipt each and close
@@ -382,6 +388,11 @@ export interface SuperviseOptions {
    *  `spawn_worker` of the same key with a larger budget to continue the same session (ms).
    *  Default 600,000; `0` keeps none. Released earlier by `cancel_worker` or the run's end. */
   readonly budgetStopHoldMs?: number
+  /** Named per-call bounds for this run, by name (`RUNTIME_LIMITS` lists them with their
+   *  defaults): a number in the name's unit, `'unlimited'`, or `null` for the default. Every call
+   *  the run makes reads them; an invalid value is refused before any compute. See
+   *  `runtime-limits.ts`; `withRuntimeLimits` sets the same limits around any other entry. */
+  readonly runtimeLimits?: RuntimeLimits
   /** Bound on concurrently WORKING agents across the whole recursive tree: a number, or one
    *  `createWorkerSlots` allocator that several runs in this process share. A spawn past it keeps
    *  its budget slice and waits in a queue (deepest first) instead of being refused, and a manager

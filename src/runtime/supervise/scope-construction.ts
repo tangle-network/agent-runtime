@@ -164,6 +164,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
   bindChildTeardown(scope, args, children, now)
   registerScopeRetainedOwner(scope as Scope<unknown>, {
     ...(args.hooks ? { hooks: args.hooks } : {}),
+    ...(args.retainedResume ? { retainedResume: args.retainedResume } : {}),
     rootId: args.root,
     executionRootId: args.ownerMaterialization?.journalRoot ?? args.root,
     nodeId: args.parentId,

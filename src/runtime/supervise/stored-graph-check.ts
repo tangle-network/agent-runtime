@@ -33,7 +33,8 @@ import {
 } from '../isolated-checker-outputs'
 import type { CompletionCheckContext } from './completion-gate'
 import { runtimeCheckFactory } from './flow-brain'
-import type { AgentGraph, RunGraphOptions } from './graph'
+import type { AgentGraph, GraphTopology, RunGraphOptions } from './graph'
+import { holdsCheckNode, parseGraphSubtaskTopology } from './graph-topology'
 import { attestRuntimeOwnedNoProviderDispatch } from './materialization'
 import {
   prepareRetainedExecutor,
@@ -252,7 +253,7 @@ export function bindGraphCommand(
     throw new ValidationError(
       'graphFromStored: command check needs a command and positive timeoutMs',
     )
-  if (options.makeLeafAgent || graph.nodes.some((node) => node.check))
+  if (options.makeLeafAgent || holdsCheckNode(graph))
     throw new ValidationError('runGraph: command checks need a backend and no check nodes')
   const { cwd, runDir } = localCheckDirectories(options)
   const file = join(runDir, 'command-checks.jsonl')
@@ -337,8 +338,17 @@ export function bindGraphCommand(
 
 /** The leaves of a flow's check nodes, for `supervise()`'s leaf path. */
 export interface GraphCheckNodes {
+  /** The check nodes of the run's own flow. */
   readonly names: ReadonlyArray<string>
   readonly leaf: MakeWorkerAgent
+  /** The check nodes of the graphs this run's maps edges run per item, at any depth. */
+  readonly nestedNames?: ReadonlyArray<string>
+  /** The leaf of a check node inside a maps item graph. It runs only a command the run's own
+   *  graph holds for a node of that name, so a topology carried by a spawn can never add one. */
+  readonly nestedLeaf?: (
+    check: GraphCheckNode,
+    ...spawn: Parameters<MakeWorkerAgent>
+  ) => ReturnType<MakeWorkerAgent>
 }
 
 const CHECK_OUTPUT_LIMIT = 64 * 1024
@@ -642,11 +652,17 @@ async function replayCheckReceipt(
   })
 }
 
+/** A nested check's identity: the node it runs as and the exact command data. */
+const nestedCheckKey = (id: string, check: GraphCheckNode): string => contentAddress({ id, check })
+
 /**
  * Bind a flow graph's check nodes. Each spawn of a check node runs its command once and settles
  * `{ pass, exitCode, output, json }` as a usable result, so routes branch on `/pass`. The receipt
  * rides the run's `command-checks.jsonl` beside the command deliverable's, and a node attempt that
  * already holds a receipt replays it instead of running the command again.
+ *
+ * A maps edge's item graph may hold check nodes too: one deterministic command step per item. They
+ * are bound here from the run's own graph and run under the item graph's manager.
  */
 export function bindGraphCheckNodes(
   graph: AgentGraph,
@@ -655,21 +671,45 @@ export function bindGraphCheckNodes(
   const checks = new Map(
     graph.nodes.flatMap((node) => (node.check === undefined ? [] : [[node.id, node.check]])),
   )
-  if (checks.size === 0) return undefined
-  if (graph.entry === undefined)
+  // Check nodes of the graphs maps edges run per item, in the form a spawn carries them.
+  const nested = new Map<string, readonly [string, GraphCheckNode]>()
+  const assertCheckTopology = (topology: Pick<GraphTopology, 'nodes' | 'edges'>): void => {
+    const own = new Set(topology.nodes.flatMap((node) => (node.check ? [node.id] : [])))
+    if (own.size === 0) return
+    for (const node of topology.nodes)
+      if (!safeNodeFile.test(node.id))
+        throw new ValidationError(
+          `runGraph: node id ${JSON.stringify(node.id)} cannot name an evidence file; use letters, digits, '.', '_' and '-'`,
+        )
+    for (const edge of topology.edges)
+      if (edge.kind === 'maps' && edge.to && own.has(edge.to))
+        throw new ValidationError(
+          'runGraph: a check node runs from entry, routes or a maps join, not a maps item',
+        )
+  }
+  const collectNested = (topology: Pick<GraphTopology, 'edges'>): void => {
+    for (const edge of topology.edges) {
+      if (edge.kind !== 'maps' || edge.graph === undefined) continue
+      const item = parseGraphSubtaskTopology(edge.graph, { checks: true })
+      assertCheckTopology(item)
+      for (const node of item.nodes) {
+        if (node.check === undefined) continue
+        if (item.entry === undefined)
+          throw new ValidationError(
+            `runGraph: check node ${node.id} is in a maps item graph with no entry; check nodes run in a flow`,
+          )
+        nested.set(nestedCheckKey(node.id, node.check), [node.id, node.check])
+      }
+      collectNested(item)
+    }
+  }
+  collectNested(graph)
+  if (checks.size === 0 && nested.size === 0) return undefined
+  if (checks.size > 0 && graph.entry === undefined)
     throw new ValidationError('runGraph: check nodes run only in a flow graph (one with entry)')
-  for (const node of graph.nodes)
-    if (!safeNodeFile.test(node.id))
-      throw new ValidationError(
-        `runGraph: node id ${JSON.stringify(node.id)} cannot name an evidence file; use letters, digits, '.', '_' and '-'`,
-      )
-  for (const edge of graph.edges)
-    if (edge.kind === 'maps' && edge.to && checks.has(edge.to))
-      throw new ValidationError(
-        'runGraph: a check node runs from entry, routes or a maps join, not a maps item',
-      )
+  assertCheckTopology(graph)
   const placement = options.checkPlacement
-  for (const [id, check] of checks) {
+  for (const [id, check] of [...checks, ...nested.values()]) {
     const timeoutMs = check.timeoutMs ?? CHECK_TIMEOUT_MS
     if (!check.command.trim() || !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)
       throw new ValidationError(`runGraph: check node ${id} needs a command and positive timeoutMs`)
@@ -693,23 +733,30 @@ export function bindGraphCheckNodes(
   const runDir = context ? undefined : (local?.runDir ?? driverRunDir(options, workspace))
   const file = runDir === undefined ? undefined : join(runDir, 'command-checks.jsonl')
   const runId = options.runId ?? options.runContext?.runId
-  const leaf = (...[profile, spawn]: Parameters<MakeWorkerAgent>) => {
-    const id = profile.name as string
-    const check = checks.get(id)
-    if (check === undefined) throw new ValidationError(`runGraph: ${id} is not a check node`)
+  const commandLeaf = (
+    id: string,
+    check: GraphCheckNode,
+    judges: 'assignment' | 'task',
+    ...[profile, spawn]: Parameters<MakeWorkerAgent>
+  ) => {
     const checkDigest = contentAddress({
       ...check,
       timeoutMs: check.timeoutMs ?? CHECK_TIMEOUT_MS,
       at: local?.cwd ?? 'box',
     })
     // The spawn's assignment is stable across a resume, so a settled traversal replays its receipt.
-    const binding = contentAddress({
-      runId,
-      node: id,
-      checkDigest,
-      at: spawn?.assignmentId,
-      ...(options.trigger === undefined ? {} : { trigger: options.trigger }),
-    })
+    // A maps item that failed runs again on a resume under the same assignments, so a check inside
+    // an item graph is bound to the task it judges as well: the same task replays its receipt, and
+    // another task runs the command again.
+    const bindingOf = (task: unknown): string =>
+      contentAddress({
+        runId,
+        node: id,
+        checkDigest,
+        at: spawn?.assignmentId,
+        ...(options.trigger === undefined ? {} : { trigger: options.trigger }),
+        ...(judges === 'task' ? { task: contentAddress(task) } : {}),
+      })
     const executorFactory: ExecutorFactory<unknown> = (_spec, context_) => {
       let artifact: ExecutorResult<unknown> | undefined
       const settle = (out: GraphCheckOutput, ms: number): ExecutorResult<unknown> => {
@@ -732,6 +779,7 @@ export function bindGraphCheckNodes(
         const node = context_.node
         if (!node?.nodeId || !node.attemptId || !spawn)
           throw new ValidationError(`runGraph: check node ${id} ran outside a supervised node`)
+        const binding = bindingOf(task)
         const attempt = { binding, checkDigest, nodeId: node.nodeId, attemptId: node.attemptId }
         const prior = file
           ? await replayCheckReceipt(file, binding, checkDigest)
@@ -823,6 +871,20 @@ export function bindGraphCheckNodes(
     } satisfies AgentSpec
     return { name: id, act: async () => '', executorSpec: spec }
   }
+  const leaf = (...[profile, spawn]: Parameters<MakeWorkerAgent>) => {
+    const id = profile.name as string
+    const check = checks.get(id)
+    if (check === undefined) throw new ValidationError(`runGraph: ${id} is not a check node`)
+    return commandLeaf(id, check, 'assignment', profile, spawn)
+  }
+  const nestedLeaf: NonNullable<GraphCheckNodes['nestedLeaf']> = (check, profile, spawn) => {
+    const id = profile.name as string
+    if (!nested.has(nestedCheckKey(id, check)))
+      throw new ValidationError(
+        `runGraph: ${id} is not a check node of a maps item graph this run's graph holds`,
+      )
+    return commandLeaf(id, check, 'task', profile, spawn)
+  }
   const fallback = options.recoverExecutor
   // The host recovers model seats. A command check belongs to this graph and its original assignment.
   const recoverExecutor =
@@ -845,5 +907,13 @@ export function bindGraphCheckNodes(
         return { spec, factory: spec.executorFactory }
       },
     )
-  return { names: [...checks.keys()], leaf, ...(recoverExecutor && { recoverExecutor }) }
+  return {
+    names: [...checks.keys()],
+    leaf,
+    ...(nested.size > 0 && {
+      nestedNames: [...new Set([...nested.values()].map(([id]) => id))],
+      nestedLeaf,
+    }),
+    ...(recoverExecutor && { recoverExecutor }),
+  }
 }

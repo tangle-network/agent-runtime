@@ -1,6 +1,6 @@
 {
   "name": "@tangle-network/agent-runtime",
-  "version": "12.0.4",
+  "version": "13.0.0",
   "description": "Shared task-lifecycle skeleton for agents: a recursive loop kernel for chat turns, one-shot tasks, and multi-attempt loops, with trace capture and eval-gated self-improvement. Domain behavior lives in adapters; scoring and ship-gates in @tangle-network/agent-eval.",
   "homepage": "https://github.com/tangle-network/agent-runtime#readme",
   "repository": {
@@ -135,7 +135,7 @@
     "check:version-bump": "node scripts/check-version-bump.mjs",
     "check:release-notes": "node scripts/release-notes.mjs",
     "check:api-surface": "node scripts/check-api-surface.mjs",
-    "release:check": "pnpm run check:publish-workflow && node --test scripts/release-publication.integration.mjs && node scripts/check-release-version-free.mjs && pnpm run verify:package:static && node scripts/check-api-surface.mjs --record && rm -rf .release-admission && pnpm pack --pack-destination .release-admission >/dev/null && node scripts/check-release-archive.mjs .release-admission && node scripts/check-version-bump.mjs --archive .release-admission/*.tgz --consumer 'its CHANGELOG' && node scripts/verify-package-exports.mjs .release-admission/*.tgz && pnpm run verify:official-optimizers && pnpm run verify:bench && pnpm run build && pnpm run typecheck && pnpm run lint && node scripts/run-beside.mjs 'pnpm run test:placement-windows' vitest run --project parallel --project serial && node scripts/check-release-version-free.mjs",
+    "release:check": "pnpm run check:publish-workflow && node --test scripts/release-publication.integration.mjs && node --test scripts/registry-cutoff.integration.mjs && node scripts/check-release-version-free.mjs && pnpm run verify:package:static && node scripts/check-api-surface.mjs --record && rm -rf .release-admission && pnpm pack --pack-destination .release-admission >/dev/null && node scripts/check-release-archive.mjs .release-admission && node scripts/check-version-bump.mjs --archive .release-admission/*.tgz --consumer 'its CHANGELOG' && node scripts/verify-package-exports.mjs .release-admission/*.tgz && pnpm run verify:official-optimizers && pnpm run verify:bench && pnpm run build && pnpm run typecheck && pnpm run lint && node scripts/run-beside.mjs 'pnpm run test:placement-windows' vitest run --project parallel --project serial && node scripts/check-release-version-free.mjs",
     "test:placement-windows": "RUNTIME_FULL_PLACEMENT_WINDOWS=1 vitest run --project placement-windows",
     "api:surface": "node scripts/check-api-surface.mjs --write",
     "release:prepare": "node scripts/prepare-release.mjs",
@@ -160,12 +160,12 @@
     "@biomejs/biome": "^2.6.4",
     "@modelcontextprotocol/sdk": "catalog:",
     "@tangle-network/agent-eval": "2.0.43",
-    "@tangle-network/agent-interface": "5.10.37",
+    "@tangle-network/agent-interface": "5.10.39",
     "@tangle-network/agent-provider-cli-bridge": "2.0.25",
     "@tangle-network/agent-provider-daytona": "0.8.0",
     "@tangle-network/agent-provider-e2b": "0.7.0",
-    "@tangle-network/agent-provider-tangle": "5.0.24",
-    "@tangle-network/sandbox": "1.0.780",
+    "@tangle-network/agent-provider-tangle": "5.0.26",
+    "@tangle-network/sandbox": "1.0.812",
     "sandbox-trace-test": "npm:@tangle-network/sandbox@1.0.575",
     "@tangle-network/sandbox-ui": "7.0.9",
     "@types/node": "catalog:",
@@ -189,13 +189,13 @@
   "packageManager": "pnpm@12.15.0",
   "peerDependencies": {
     "@tangle-network/agent-eval": "^2.0.29",
-    "@tangle-network/agent-interface": "^5.10.37",
-    "@tangle-network/sandbox": "^1.0.780"
+    "@tangle-network/agent-interface": "^5.10.39",
+    "@tangle-network/sandbox": "^1.0.812"
   },
   "dependencies": {
     "@earendil-works/pi-codemode": "1.5.0",
     "@tangle-network/agent-core": "^1.0.1",
-    "@tangle-network/agent-knowledge": "^23.0.0",
+    "@tangle-network/agent-knowledge": "^23.0.8",
     "@tangle-network/agent-profile-materialize": "^1.1.64",
     "@tangle-network/agent-trace-contract": "catalog:",
     "@tangle-network/harness-sessions": "^1.0.13",

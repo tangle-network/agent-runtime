@@ -8,7 +8,7 @@ import type {
 } from '../retained-run-types'
 import { isCredentialRefusal } from './credential-refusal'
 import type { DriverAttemptRecord } from './driver-attempt-evidence'
-import { errorProperty } from './error-message'
+import { causeChain, errorProperty, leavesBoxStanding } from './error-message'
 import { detachedSnapshot } from './snapshot'
 import { type TraceRootWriter, traceRootWriter } from './trace-root'
 import type {
@@ -30,6 +30,8 @@ import { UNAVAILABLE_CODES } from './upstream-unavailable'
 export const retainedExecutorSeamKey = 'runtime.retainedExecutor'
 
 export interface RetainedExecutorContext {
+  /** The supervising run’s clock for durable native-stop evidence. */
+  readonly now?: () => number
   /** Stable across recovery; distinct for deliberate later invocations of one owner. */
   readonly executionId?: string
   /** Prior committed environment admission to reuse for a deliberate later invocation. */
@@ -44,7 +46,7 @@ export interface RetainedExecutorContext {
   readonly priorSpent?: Spend
   /** Keep the retained provider environment alive across deliberate invocations. */
   readonly preserveEnvironment?: boolean
-  /** The run's absolute deadline: a create refused for placement waits for room until it. */
+  /** Absolute cutoff of the granted execution for placement and retained reads. */
   readonly deadlineMs?: number
   /** Asked once when a turn settles with a result: `true` keeps the environment for a keyed
    *  continuation (`Executor.heldForContinuation`), as the scope answers for a keyed leaf whose
@@ -148,10 +150,11 @@ export function retainedExecutorContext(ctx: ExecutorContext): RetainedExecutorC
  * and nothing local can say, including a 4xx, not-found, or client deadline after admission, and
  * any plain `Error`. `provider-contract` is an answer the provider's contract forbids, or an event
  * bound to another run. `request-rejected` is a refusal before the request ran: schema, admission
- * 4xx, admission capacity code, unsupported credential route, or a session owned by another
- * execution. `transport` is HTTP 5xx, a socket error, or a platform server error. `nested-recovery`
- * is stated by the thrower. Classification reads class, `code`, HTTP `status`, and a Zod issue
- * list, plus two untyped Sandbox refusal strings, never other message text. A
+ * 4xx, admission capacity code, unsupported credential route, a session owned by another
+ * execution, or a box that could not be provisioned for the turn, including Sandbox's partial
+ * provision at 502. `transport` is any other HTTP 5xx, a socket error, or a platform server error.
+ * `nested-recovery` is stated by the thrower. Classification reads class, `code`, HTTP `status`,
+ * and a Zod issue list, plus two untyped Sandbox refusal strings, never other message text. A
  * `RetainedRunProviderContractError` for `RETAINED_RESULT_READ_FAILED` or
  * `RETAINED_CONTROL_REF_READ_FAILED` is classified by what it wraps.
  */
@@ -202,10 +205,62 @@ const PROVISIONING_REFUSALS: ReadonlyMap<string, number> = new Map([
 ])
 const TEXT_REFUSALS = /Refusing to replace existing profile file: |Duplicate profile file target: /u
 
-/** True for an error that is itself a deterministic provisioning refusal (see above). */
-export const isProvisioningRefusal = (value: object): boolean =>
+/**
+ * The Sandbox SDK's partial provision: the box it created is RUNNING, but delivering the profile's
+ * deferred inline file mounts was cut off partway, so no turn can run in it (`PartialFailureError`,
+ * 502). The failure is the platform's. The Tangle provider deletes a box it created that fails
+ * this way, as Runtime destroys an environment it created whose dispatch fails, and Sandbox spends
+ * the create key once its box is deleted (agent-container docs/invariants.md): the same key is
+ * refused 409 `CREATION_RESULT_UNAVAILABLE`, never answered with a second box. A new key is a new
+ * allocation, and this error does not name the allocation whose retirement would make one safe.
+ * real-work-benchmark-20261202c:s1 (spawn journal rows 67-182) resent four such keys, each refused
+ * 409, and settled as its own refusal.
+ */
+const PARTIAL_PROVISIONS: ReadonlyMap<string, number> = new Map([
+  ['PROFILE_FILES_MATERIALIZE_INTERRUPTED', 502],
+])
+
+/** True for an error that is itself Sandbox's partial provision of a created box (see above). */
+export const isPartialProvision = (value: object): boolean => refusedAs(PARTIAL_PROVISIONS, value)
+
+/**
+ * True for a link that says its box still stands. The Tangle provider attaches `cleanupHandle`
+ * when it replayed the box rather than creating it, and when its delete of the box it created
+ * failed, in which case the handle is on an `AggregateError` around the failure. Runtime marks the
+ * error it rethrows when it keeps the environment or its destroy fails (`markBoxStanding`).
+ */
+function holdsBox(value: object): boolean {
+  if (leavesBoxStanding(value)) return true
+  try {
+    return Reflect.get(value, 'cleanupHandle') !== undefined
+  } catch {
+    return true
+  }
+}
+
+/**
+ * True when `chain` holds a partial provision and no link says its box still stands: the box was
+ * deleted, so the create key is spent. The evidence is a delete that returned without error, either
+ * the provider's of the box it created (it rethrows the 502 without a handle only then) or
+ * Runtime's of the environment it created. Neither reads the delete's outcome; Sandbox confirms
+ * the key spent only by refusing it 409. A box that still stands keeps its key, which replays it.
+ * Runtime's mark is in memory: after a restart the key is sent again, which replays a standing box.
+ */
+const spentPartialProvision = (chain: readonly object[]): boolean =>
+  chain.some(isPartialProvision) && !chain.some(holdsBox)
+
+/** True for an error that is itself a provisioning refusal (see above): the box cannot take this
+ *  profile's turn under this create key. */
+const isProvisioningRefusal = (value: object): boolean =>
   refusedAs(PROVISIONING_REFUSALS, value) ||
   (value instanceof Error && TEXT_REFUSALS.test(errorProperty(value, 'message') ?? ''))
+
+/** True when `error`'s whole cause chain refuses provisioning under this create key: a link is a
+ *  provisioning refusal, or the chain is a partial provision whose box was deleted (see above). */
+export function provisioningRefused(error: unknown): boolean {
+  const chain = causeChain(error)
+  return chain.some(isProvisioningRefusal) || spentPartialProvision(chain)
+}
 
 /**
  * Sandbox's refusal of a keyed create whose recorded box no longer exists (409): "The keyed
@@ -316,6 +371,8 @@ export function classifyRetainedPendingCause(
 ): RetainedPendingCause {
   const seen = new Set<object>()
   const queue: Array<{ value: unknown; phase: RetainedPendingPhase }> = [{ value: cause, phase }]
+  // Read from the whole chain: a box that still stands keeps its key (see above).
+  const spent = spentPartialProvision(causeChain(cause))
   let steps = 0
   while (queue.length > 0 && steps < 12) {
     steps += 1
@@ -353,6 +410,7 @@ export function classifyRetainedPendingCause(
     if (code === DISPATCH_EXECUTION_CHANGED_CODE) return 'provider-contract'
     // The box could not be provisioned for this profile, at either phase: no turn ran in it.
     if (isProvisioningRefusal(value)) return 'request-rejected'
+    if (spent && isPartialProvision(value)) return 'request-rejected'
     // The credential command refused this route before dispatch. After admission, a refusal
     // encountered while observing the run cannot establish whether the admitted execution ran.
     if (isCredentialRefusal(value)) {

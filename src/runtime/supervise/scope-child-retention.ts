@@ -158,6 +158,7 @@ export function createChildRetention({
         }
       | undefined,
   ): RetainedExecutorContext => ({
+    now,
     ...(continuing === undefined
       ? {}
       : {
@@ -166,6 +167,10 @@ export function createChildRetention({
           ...(continuing.priorSpent === undefined ? {} : { priorSpent: continuing.priorSpent }),
         }),
     admissions,
+    // The scope builds this context before grant, when a queued child's cutoff is still unset.
+    get deadlineMs() {
+      return admission.deadlineAtMs
+    },
     ...(holdOnSettle === undefined ? {} : { holdOnSettle }),
     ...(markRecoveryReady && continuing === undefined ? { onReady: markRecoveryReady } : {}),
     onAdmission,

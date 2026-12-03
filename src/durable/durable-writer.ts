@@ -12,11 +12,13 @@
  * - `durableCallAsync` resolves with the writer's answer and leaves the event loop free.
  * - On the writer thread both run the operation inline, so a fenced helper may call another.
  * - Operations run in the order they were sent, sync and async alike.
- * - A waiting call fails only when the writer finishes no operation for the stall window
- *   (`durableWriterStallMs`), and the writer keeps running. A writer that is slow but finishing
- *   operations is waited for however long its queue takes. A writer that errors or exits fails
- *   every waiting and later call and is never replaced. Nothing falls back to writing on the
- *   calling thread.
+ * - A call that blocks its thread fails when the writer finishes no operation for the stall window
+ *   (`durableWriterStallMs`): a blocked thread cannot see the writer exit any other way. An
+ *   awaited call records each such window as a process warning (`DURABLE_WRITER_STALL_WARNING`)
+ *   and keeps waiting, so a slow disk never ends a run; the writer keeps running either way. A
+ *   writer that is slow but finishing operations is waited for however long its queue takes. A
+ *   writer that errors or exits fails every waiting and later call and is never replaced. Nothing
+ *   falls back to writing on the calling thread.
  *
  * @internal
  */
@@ -25,6 +27,7 @@ import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { isMainThread, MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_threads'
+import { RUNTIME_LIMIT_DEFAULTS, runtimeLimitMs } from '../runtime/runtime-limits'
 import {
   currentRunWriteClaim,
   markDurableWriterThread,
@@ -39,14 +42,22 @@ import {
  * disk outwaited it while the writer kept finishing writes, and three driver attempts of
  * real-work-benchmark-20261202a ended "did not answer ... within 180000 ms".
  */
-export const DURABLE_WRITER_DEADLINE_MS = 180_000
+export const DURABLE_WRITER_DEADLINE_MS =
+  RUNTIME_LIMIT_DEFAULTS['durable-writer-silence-seconds'] * 1000
 
-/** The stall window: `AGENT_RUNTIME_DURABLE_WRITER_STALL_MS` when it is a positive integer, else the default. */
+/** Node's largest timer delay; an unlimited stall window re-arms its watch at this period. */
+const MAX_WATCH_MS = 2_147_483_647
+
+/**
+ * The stall window: the run's `durable-writer-silence-seconds` limit (`Infinity` when unlimited),
+ * else `AGENT_RUNTIME_DURABLE_WRITER_STALL_MS` when it is a positive integer, else the default.
+ */
 export function durableWriterStallMs(): number {
   const configured = Number(process.env.AGENT_RUNTIME_DURABLE_WRITER_STALL_MS)
-  return Number.isSafeInteger(configured) && configured > 0
-    ? configured
-    : DURABLE_WRITER_DEADLINE_MS
+  return runtimeLimitMs(
+    'durable-writer-silence-seconds',
+    Number.isSafeInteger(configured) && configured > 0 ? configured : DURABLE_WRITER_DEADLINE_MS,
+  )
 }
 
 /** The shared words: the sync caller's wake flag, and how many operations the writer has finished. @internal */
@@ -244,6 +255,17 @@ function revive(error: Extract<Reply, { ok: false }>['error']): Error {
   })
 }
 
+/** The warning code a stalled awaited write records, once per silent window. */
+export const DURABLE_WRITER_STALL_WARNING = 'AGENT_RUNTIME_DURABLE_WRITER_STALL'
+
+function recordStall(operation: DurableOperation, stallMs: number): void {
+  process.emitWarning(
+    `durable writer finished no operation for ${stallMs} ms while ${operation.name} waited; ` +
+      'the write keeps waiting for it',
+    { code: DURABLE_WRITER_STALL_WARNING },
+  )
+}
+
 function overdue(operation: DurableOperation, stallMs: number): Error {
   // The writer keeps running: stopping it inside a fence would leave the run's mutation lock held.
   return new Error(
@@ -317,20 +339,20 @@ export function durableCallAsync<T>(operation: DurableOperation): Promise<T> {
   const sent = request(operation, false)
   const stallMs = durableWriterStallMs()
   return new Promise<T>((resolve, reject) => {
-    // Each window that saw the writer finish an operation arms the next; one that saw none fails.
+    // Each window that saw the writer finish no operation records a stall and the call keeps
+    // waiting: the operation is still queued on the writer and will run, so failing the call would
+    // only end a run over a slow disk. A writer that errors or exits still fails it (see `current`).
     const watch = (finished: number): NodeJS.Timeout => {
-      const timer = setTimeout(() => {
-        const waiting = state.pending.get(sent.id)
-        if (!waiting) return
-        const seen = Atomics.load(state.signal, FINISHED)
-        if (seen !== finished) {
+      const timer = setTimeout(
+        () => {
+          const waiting = state.pending.get(sent.id)
+          if (!waiting) return
+          const seen = Atomics.load(state.signal, FINISHED)
+          if (seen === finished && Number.isFinite(stallMs)) recordStall(operation, stallMs)
           waiting.timer = watch(seen)
-          return
-        }
-        state.pending.delete(sent.id)
-        if (state.pending.size === 0) state.worker.unref()
-        reject(overdue(operation, stallMs))
-      }, stallMs)
+        },
+        Math.min(stallMs, MAX_WATCH_MS),
+      )
       timer.unref()
       return timer
     }

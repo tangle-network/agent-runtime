@@ -1,3 +1,37 @@
+## 13.0.0
+
+Runtime now builds and tests against `@tangle-network/agent-interface` 5.10.39 and `@tangle-network/sandbox` 1.0.810, the newest versions its peer ranges admit. A packed consumer previously loaded two Interface copies (5.10.37 from Runtime and 5.10.39 through `@tangle-network/cli-agent-registry`); it now loads one. Peer ranges are unchanged.
+
+Retain CLI Bridge's provider-reported model names separately from setup metadata, even when no immutable revision was reported. Snapshot qualification still requires a pinned model revision.
+
+Export the Runtime token-usage converter used by Eval dispatch. Graph campaign hosts can record fresh input, cache reads, cache writes and output in Eval without pricing cached prompt tokens twice.
+
+Late cancellation during a deliverable check or result mapping retains the completed worker’s usage and reservation accounting.
+
+Interrupted router-tools workers preserve unknown usage for capped resources when the provider has supplied no receipt.
+
+Runtime limits on calls that report progress now bound silence, not total time: `accepted-result-silence-seconds`, `retained-tail-replay-silence-seconds`, `release-checkpoint-cleanup-silence-seconds` and `sandbox-ready-silence-seconds` (renamed from their `-seconds`/`-grace-seconds` forms, same defaults). A silent bridge route probe on a driver turn is asked again instead of refusing the turn, and an awaited durable write records an `AGENT_RUNTIME_DURABLE_WRITER_STALL` warning and keeps waiting instead of failing.
+
+The new optional `driverRetry.maxCauseFailures` (off by default) bounds each cause across a node's whole run, counting the attempts earlier processes journaled: failures of other causes between them, progress, completions, capacity waits and seat-switch holds erase none of the count, every rate limit is one cause, and every attempt keeps its record, with the `cause` it counted under (`DriverAttemptRecord.cause`); the attempt that reaches the bound stops `repeated-failure` with the count as `DriverAttemptRecord.causeFailures`. When set, it replaces the default stop on a third unchanged failure in a row, and re-reading a live root execution within a deadline stays outside it; when omitted, the default stop is unchanged. When a usage limit rotates a seat chain and the chain refuses the switch, the node keeps its seat and waits for the limit's declared reset, never past the run's deadline, instead of driving the exhausted seat again; that attempt's record carries `seatSwitch: 'refused'` and `resumeAt`. A reconnect to admitted work that the Sandbox answers 503 `SIDECAR_BUSY` now waits under its Retry-After and reattaches the same execution, within the window a placement refusal waits (the run's deadline, when there is one), instead of failing the driver attempt.
+
+Coordination tools return a Sandbox refusal’s error code, HTTP status, retryability and advised delay to MCP clients, including when the result arrives later on the original receipt.
+
+Stored graph files express organizations with no TypeScript: node budgets, replicas bound from parameters, named graphs used by reference (a maps edge's `graph: { ref }` and `call` vertices), check nodes inside a maps item graph, numeric (`gt`, `gte`, `lt`, `lte`) and `settles` counter conditions on routes, and a seeded, journaled `draw` among a settled list. Exhaustive `RouteMatch` consumers must handle the numeric tests and the `counter` form, which carries no `pointer`. Peer mail limits are named settings in the graph file (`peerMail.limits`) and in a SearchSpec run's inputs (`peerMailLimits`, beside `peerMailSends`); every limit in `DEFAULT_PEER_MAIL_LIMITS` is now off, and a limit of `0` (including `maxThreadDepth`) means unlimited, so a run that relied on the earlier defaults names its limits. A resumed run whose retried map item is followed only by journaled steps now settles at once instead of at the next heartbeat. A resume replays a failed map item from the journal once its map's join has committed, instead of running it again. A draw's `seed` may be a whole `${trigger.<name>}` slot, bound per run by `graphFromStored`, so per-run data stays out of a design's digest. Loader `seat` and `nodeSeats` overrides now reach maps item graph nodes and replica groups, and an unknown `nodeSeats` key is refused. Newly refused at load: a node budget larger than the pool, entries whose node budgets the pool cannot hold at once, an unknown key or an invalid subgraph under `graphs`, a draw into a gate, and a check node in an item graph beside a command check. A SearchSpec `code` or `fixed` run refuses a graph that carries its own `peerMail`. These constructs are proven by integration tests with scripted agents; no run with real models has used them yet.
+
+Graph executors can bind a member-private shared log, observe live idle, write and token crossings, archive the team's publications, and cancel siblings when the owner accepts a result. Interrupted router-tools workers retain measured spend from completed replies.
+
+A Sandbox partial provision (`PROFILE_FILES_MATERIALIZE_INTERRUPTED`, HTTP 502) now stops its turn as a platform-owned infrastructure failure. Runtime no longer resends the create key its deleted box spent, and the down settlement names the Sandbox code and status. A partial provision whose box still stands keeps its key. The box stands when the provider replayed it or its delete of the box failed, or when Runtime kept the environment at dispatch or could not destroy it. The turn is resent under that key, which replays the same box, as before.
+
+Supervised runs honor a provider’s full quota reset or Retry-After during a budget pause and when the coordinator reopens a recorded wait. A steer can wake the remaining budget wait after the provider reset. A recorded retry ceiling survives a coordinator crash. An operator reopen renews the allowance for the stopped cause.
+
+Recover a stalled retained provider stream from its last observed cursor after the exact result arrives. Runtime requires the replayed terminal evidence before marking the stream complete.
+
+Confirming a released box no longer stops honouring the host's 503 Retry-After at a fixed 180 s, nor clamps one Retry-After to 60 s: both are now settings on `SupervisorOpts.retainedResume` (`retryBudgetMs`, `maxRetryAfterMs`), unlimited unless a caller sets them, so the run's own deadline ends the wait. `minRetryWaitMs` keeps its 1 s default so a Retry-After of 0 cannot loop on the shared Sandbox API. A retirement now names every answer, including a single one.
+
+Name 13 per-call bounds as runtime limits a run's caller sets once: `supervise({ runtimeLimits })` or `withRuntimeLimits(limits, fn)` from `/kernel`. `RUNTIME_LIMITS` lists each kebab-case name, unit and default; a value is a number in the name's unit, `'unlimited'`, or `null` for the default. Unset limits keep today's values.
+
+SearchSpec message channels now allow unlimited send attempts per worker by default. Pass a positive integer as `inputs.peerMailSends` to cap attempts for a run.
+
 ## 12.0.4
 
 Preserve the authored JSON Schema on fresh native subscription turns so the provider can authenticate the selected profile and enforce the same schema after reconnecting.

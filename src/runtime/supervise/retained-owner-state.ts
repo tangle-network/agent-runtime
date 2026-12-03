@@ -2,6 +2,7 @@ import type { AgentWorkspaceBranching } from '@tangle-network/agent-interface'
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
 import type { RuntimeHooks } from '../../runtime-hooks'
 import type { RetainedRunAdmission, RetainedRunEnvironmentAdmission } from '../retained-run-types'
+import type { RetainedResumeSettings } from './contracts/supervisor-port'
 import type { RetainedExecutorContext, RetainedWorkspaceRestore } from './retained-executor'
 import type {
   NodeId,
@@ -39,6 +40,9 @@ export interface OwnerState {
   /** Current environment id. Admissions miss a provider that never writes one. */
   liveEnvironmentId?: () => string | undefined
   nextSequence: () => number
+  /** When this owner last took a journal sequence (epoch ms): each checkpoint or cleanup
+   *  operation journals its outcome, so a release reads its progress here. */
+  journaledAt?: number
   /** A failed or unanswered destroy, not a source preserved on purpose. */
   releaseRetriable?: boolean
   /** Each environment's destroy in flight, joined by every later release until it succeeds. */
@@ -75,6 +79,7 @@ export interface OwnerState {
 
 /** @internal */
 export interface OwnerRegistration {
+  readonly retainedResume?: RetainedResumeSettings
   readonly hooks?: RuntimeHooks
   readonly rootId: NodeId
   readonly executionRootId?: NodeId

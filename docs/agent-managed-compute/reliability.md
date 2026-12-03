@@ -37,6 +37,9 @@ A retained provider contract violation stops automatic driver retries of the unc
 It leaves the invocation unresolved, with its original admission and evidence available under the caller's retention policy.
 After repairing the provider or reader, recovery reconnects to that exact execution; it does not dispatch replacement computation.
 Transient transport and unavailable-result observations retain reconciliation retries.
+Inside a run's declared deadline, a read of an admitted execution that loses its transport (a 5xx, a refused connection or a timed-out request to the environment or its exact result) is repeated within the same driver attempt on the same execution: Retry-After at least, then doubling to 30 s per wait, until the deadline or a cancel. real-work-benchmark-20261201a's root instead spent 16 driver attempts on such reads of one execution. A dispatch the provider never admitted, an answer naming another environment or session, and a terminal refusal of the result fail the read. A transport failure without a run deadline keeps its existing disposition. If the provider explicitly refuses placement, the event stream and exact-result read each use the configured capacity retry window. Both continue on the admitted execution.
+
+Runtime journals the first transport refusal and one summary when a retained environment, reattachment or exact-result read finishes. The execution-evidence blob identifies the execution and operation and records the failure count, last HTTP status and longest provider advice. A read waits for the full Retry-After or absolute retry time, within the earlier of the manager and run deadlines.
 An execution without sufficient recovery proof stays unresolved; it does not authorize replacement work.
 An intent record proves durable admission intent, not whether the provider created an environment.
 Driver attempt records and final failures preserve bounded, redacted cause chains.
@@ -53,6 +56,8 @@ Recovery revokes journal writers on failure and drains writes already admitted b
 Cancellation and cleanup failures preserve accepted output; budget and execution-evidence violations remain failures.
 
 The built-in provider recovery path supports one-shot, nonsteering execution.
+A native seat change can continue in its retained environment only when the harness supports that operation and the selector confirms the grant. OpenCode uses a fresh environment for an independently admitted seat. The account owner receives the same authored stage and exhausted-seat exclusions. When the account returns a reset, the node parks without another model dispatch. The existing retained-work checkpoint and settlement rules apply to any environment replacement.
+
 Retained execution does not create a steering capability the provider lacks.
 Spawn-journal append validation keeps only rebuildable node, admission, and cursor indexes.
 Healthy appends do not reload prior events; cold reads validate each record once.

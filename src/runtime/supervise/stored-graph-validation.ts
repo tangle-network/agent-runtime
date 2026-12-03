@@ -3,12 +3,19 @@ import { z } from 'zod'
 import { ValidationError } from '../../errors'
 import { assertJsonData } from '../../json-data'
 import type { AnalystRegistry } from '../../mcp/tools/coordination-analysts'
+import type { RouteDraw } from '../../mcp/tools/coordination-route-contracts'
 import type { GraphEdge, GraphTopology } from './graph'
-import { graphCheckNodeSchema, graphFileSchema, graphRouteWhenSchema } from './graph-file-schema'
+import {
+  graphCheckNodeSchema,
+  graphFileSchema,
+  graphNodeBudgetSchema,
+  graphRouteDrawSchema,
+  graphRouteWhenSchema,
+} from './graph-file-schema'
 import { validateFlowGraph } from './graph-flow'
 import { assertGraphTriggerBindings, graphTriggerBindingsSchema } from './graph-parameters'
 import { graphDigest, type StoredGraph } from './graph-registry'
-import { validateGraphTopology } from './graph-topology'
+import { holdsCheckNode, validateGraphTopology } from './graph-topology'
 import { assertExecutableAgentProfile } from './model-policy'
 import { kernelPromptRegistry, type PromptRegistry } from './prompt-registry'
 import { detachedSnapshot } from './snapshot'
@@ -24,7 +31,14 @@ export interface ValidateStoredGraphOptions {
 const name = z.string().min(1)
 const positiveInteger = z.number().int().positive()
 const directive = z.strictObject({ surface: name, version: z.number().int().nonnegative() })
-const node = z.strictObject({ id: name, profile: agentProfileSchema })
+// A check node and a node budget are stored data at any depth: in the graph and in the graph a
+// maps edge runs per item.
+const node = z.strictObject({
+  id: name,
+  profile: agentProfileSchema,
+  check: graphCheckNodeSchema.optional(),
+  budget: graphNodeBudgetSchema.optional(),
+})
 const entry = z
   .array(
     z.strictObject({
@@ -91,6 +105,8 @@ const edge: z.ZodType<GraphEdge> = z.lazy(() =>
       evidence: z.array(name).optional(),
       maxTraversals: positiveInteger.optional(),
       continuity,
+      // A seed still awaiting its trigger is a string until graphFromStored binds it.
+      draw: (graphRouteDrawSchema as unknown as z.ZodType<RouteDraw>).optional(),
     }),
   ]),
 )
@@ -100,10 +116,11 @@ const storedGraphSchema = graphFileSchema
   .extend({
     observed: z.literal(false).optional(),
     triggerBindings: graphTriggerBindingsSchema.optional(),
-    nodes: z.array(node.extend({ check: graphCheckNodeSchema.optional() })).min(1),
+    nodes: z.array(node).min(1),
     workspace: graphFileSchema.shape.workspace,
     continuation: graphFileSchema.shape.continuation,
     perWorker: graphFileSchema.shape.perWorker,
+    peerMail: graphFileSchema.shape.peerMail,
     edges: z.array(edge),
     entry: entry.optional(),
     gates: gates.optional(),
@@ -114,9 +131,15 @@ function refuse(message: string): never {
 }
 
 function assertExecutableNodes(graph: GraphTopology): void {
-  for (const item of graph.nodes)
-    if (item.check === undefined)
+  for (const item of graph.nodes) {
+    if (item.check === undefined) {
       assertExecutableAgentProfile(item.profile, `validateStoredGraph node ${item.id}`)
+      continue
+    }
+    if (!graph.entry) refuse(`check node ${item.id} needs a flow graph (one with entry)`)
+    if (item.profile.name !== item.id || Object.keys(item.profile).length !== 1)
+      refuse(`check node ${item.id} carries a profile; its profile is { name: id }`)
+  }
   for (const item of graph.edges)
     if (item.kind === 'maps' && item.graph) assertExecutableNodes(item.graph)
 }
@@ -164,13 +187,13 @@ export function validateStoredGraph(
       if (condition.node !== undefined && !ids.has(condition.node))
         refuse(`check references unknown node ${condition.node}`)
   }
-  for (const item of graph.nodes) {
-    if (item.check === undefined) continue
-    if (!graph.entry || check.command)
-      refuse('check nodes need a flow graph without a command check')
-    if (item.profile.name !== item.id || Object.keys(item.profile).length !== 1)
-      refuse(`check node ${item.id} carries a profile; its profile is { name: id }`)
-  }
+  if (graph.nodes.some((item) => item.check !== undefined) && !graph.entry)
+    refuse('check nodes need a flow graph without a command check')
+  // A command check judges only the run's own nodes, so a check node at any depth is refused
+  // beside one.
+  if (check.command && holdsCheckNode(graph))
+    refuse('check nodes need a flow graph without a command check')
+  if (graph.peerMail && graph.entry) refuse('peerMail with entry has no harness-driven root')
   assertExecutableNodes(graph)
   const registry = options.registry ?? kernelPromptRegistry()
   if (graph.entry) validateFlowGraph(graph, registry, options.analysts)

@@ -42,6 +42,21 @@ export interface RootSegmentEntry {
   readonly reason: string
 }
 
+/**
+ * How a released box's confirmation waits when its host refuses a lookup with 503 and Retry-After.
+ * Each field is a setting a press may override; unset means unlimited, except the floor.
+ */
+export interface RetainedResumeSettings {
+  /** Total time one confirmation keeps honouring Retry-After. Unset: until the run's deadline. */
+  readonly retryBudgetMs?: number
+  /** The longest single Retry-After honoured as given; a longer one waits this long. Unset: the
+   *  host's own answer. */
+  readonly maxRetryAfterMs?: number
+  /** The shortest wait between lookups. Default 1000 ms, so a Retry-After of 0 cannot loop on the
+   *  shared production Sandbox API. */
+  readonly minRetryWaitMs?: number
+}
+
 export interface SupervisorOpts {
   /** The root conserved-pool ceiling (tokens + usd + iterations + deadline). */
   readonly budget: Budget
@@ -107,6 +122,9 @@ export interface SupervisorOpts {
    * retained-owner-release.ts owns the default, RELEASE_DESTROY_MS; supervisor-child-join.ts
    * owns the retry backoff. */
   readonly teardownConfirmMs?: number
+  /** How a released box's confirmation waits on a host that answers 503 with Retry-After; see
+   *  `RetainedResumeSettings`. Inherited by every nested scope. */
+  readonly retainedResume?: RetainedResumeSettings
   /**
    * Load prior journal state and expose committed settlements through `Scope.resume`.
    * Use persistent journal and blob stores to recover across process restarts.

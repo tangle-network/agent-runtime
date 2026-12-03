@@ -1,5 +1,6 @@
 import { resolve } from 'node:path'
 import { runtimeFailureCause } from '../runtime/failure-cause'
+import { withRuntimeLimits } from '../runtime/runtime-limits'
 import { FileCoordinationLog } from '../runtime/supervise/coordination-log'
 import { causeChain, errMessage, providerTraceId } from '../runtime/supervise/error-message'
 import {
@@ -147,6 +148,15 @@ export class SupervisePursuitError extends Error {
  * an abandoned `supervise.lock.guard` requires confirmation of inactivity before removal.
  */
 export async function supervisePursuit(
+  profile: SupervisorProfile,
+  task: unknown,
+  opts: SupervisePursuitOptions,
+): Promise<SupervisedPursuitResult<Awaited<ReturnType<typeof supervise>>>> {
+  // The run's limits cover its directory lifecycle too: lock, journals and settlement records.
+  return withRuntimeLimits(opts.runtimeLimits, () => supervisePursuitScoped(profile, task, opts))
+}
+
+async function supervisePursuitScoped(
   profile: SupervisorProfile,
   task: unknown,
   opts: SupervisePursuitOptions,

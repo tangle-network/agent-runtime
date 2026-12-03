@@ -239,6 +239,41 @@ describe('SearchSpec validation', () => {
   const root = testAgentProfile('root', { tools: runtimeToolDeclarations('spawn_worker') })
   const compileRefusals: Array<[string, () => unknown, RegExp]> = [
     [
+      'a send allowance without peer messages',
+      () => compileSearchSpec(sla, inputs({ profile: root, peerMailSends: 3 })),
+      /inputs.peerMailSends requires comms 'messages'/,
+    ],
+    [
+      'a fractional send allowance',
+      () =>
+        compileSearchSpec(searchPresets.peers(4), inputs({ profile: root, peerMailSends: 1.5 })),
+      /inputs.peerMailSends must be an integer/,
+    ],
+    [
+      'mailbox limits without peer messages',
+      () =>
+        compileSearchSpec(sla, inputs({ profile: root, peerMailLimits: { maxThreadDepth: 2 } })),
+      /inputs.peerMailLimits requires comms 'messages'/,
+    ],
+    [
+      'an unknown mailbox limit',
+      () =>
+        compileSearchSpec(
+          searchPresets.peers(4),
+          inputs({ profile: root, peerMailLimits: { maxSends: 2 } as never }),
+        ),
+      /inputs.peerMailLimits has unknown key 'maxSends'/,
+    ],
+    [
+      'a send allowance among the other mailbox limits',
+      () =>
+        compileSearchSpec(
+          searchPresets.peers(4),
+          inputs({ profile: root, peerMailLimits: { maxSentPerWorker: 2 } as never }),
+        ),
+      /maxSentPerWorker has another owner: set inputs.peerMailSends/,
+    ],
+    [
       'an option an axis decides',
       () => compileSearchSpec(sla, inputs({ profile: root, options: { workerSlots: 9 } as never })),
       /options.workerSlots is decided by workers.count/,
@@ -354,11 +389,27 @@ describe('SearchSpec presets', () => {
     )
     if (peers.call !== 'supervise') throw new Error('peers compile to supervise')
     expect(peers.options).toMatchObject({
-      peerMail: true,
+      peerMail: { limits: { maxSentPerWorker: 0 } },
       workerSlots: 2,
       continuation: { session: 'native' },
     })
     expect(peers.options.registry?.profiles?.names()).toEqual(['peer-a', 'peer-b'])
+    // The mailbox's other limits are named settings of the run, off unless it names one. A limit
+    // of 0 is off, so it is not passed on. Limits bound a run as its budget does, so the spec's
+    // digest does not move.
+    const boundedPeers = compileSearchSpec(
+      searchPresets.peers(2),
+      inputs({
+        profile: root,
+        workers: [worker('peer-a'), worker('peer-b')],
+        peerMailSends: 8,
+        peerMailLimits: { maxThreadDepth: 3, maxBodyBytes: 0 },
+      }),
+    )
+    expect(boundedPeers.options.peerMail).toEqual({
+      limits: { maxSentPerWorker: 8, maxThreadDepth: 3 },
+    })
+    expect(boundedPeers.digest).toBe(peers.digest)
     const placement = { kind: 'test-placement' } as never
     const swarm = compileSearchSpec(
       searchPresets.swarm(16),

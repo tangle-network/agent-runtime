@@ -106,6 +106,7 @@ export type {
 } from './contracts/spawn-journal'
 export type {
   RecursiveReservationPolicy,
+  RetainedResumeSettings,
   RootHandle,
   RootSegment,
   RootSegmentEntry,

@@ -25,6 +25,12 @@ export function readReleaseCohort(path = defaultReleaseCohortPath) {
     throw new Error('release cohort must use schema version 1 and contain packages')
   }
 
+  if (typeof value.registryCutoff !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(value.registryCutoff) ||
+    !Number.isFinite(Date.parse(value.registryCutoff))) {
+    throw new Error('release cohort must name registryCutoff, the UTC instant release verifiers resolve npm at')
+  }
+
   const keys = Object.keys(value.packages).sort()
   const expectedKeys = [...packageKeys].sort()
   if (JSON.stringify(keys) !== JSON.stringify(expectedKeys)) {
@@ -55,7 +61,7 @@ export function readReleaseCohort(path = defaultReleaseCohortPath) {
     })
   }
 
-  return Object.freeze({ schemaVersion: 1, packages: Object.freeze(packages) })
+  return Object.freeze({ schemaVersion: 1, registryCutoff: value.registryCutoff, packages: Object.freeze(packages) })
 }
 
 export function releaseCohortOutputKey(key, field) {
