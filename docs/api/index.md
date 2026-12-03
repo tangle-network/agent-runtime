@@ -3772,7 +3772,7 @@ Total stdout + stderr byte budget. Output is drained, not retained in memory.
 
 ##### budget
 
-> **budget**: [`Budget`](runtime.md#budget-10)
+> **budget**: [`Budget`](runtime.md#budget-11)
 
 ##### readinessCheck?
 
@@ -4032,7 +4032,7 @@ Missing on older owners means unavailable completeness, not proven-known usage.
 
 ##### budget
 
-> **budget**: [`Budget`](runtime.md#budget-10)
+> **budget**: [`Budget`](runtime.md#budget-11)
 
 ##### backend?
 

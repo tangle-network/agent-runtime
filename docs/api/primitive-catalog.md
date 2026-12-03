@@ -448,7 +448,7 @@ Import from `@tangle-network/agent-runtime/intelligence` — 167 exports.
 
 ### Execution kernel — recursive atom, supervision, executors, round-synchronous loop
 
-Import from `@tangle-network/agent-runtime/kernel` — 1109 exports.
+Import from `@tangle-network/agent-runtime/kernel` — 1113 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
@@ -568,7 +568,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1109 exports.
 | `graphCorpusSummary` | function | Query and rank the same registry records using the opt-in observational |
 | `graphDesignerExtraTools` | function | The designer's three tools over one registry. Record-every-run is enforced |
 | `graphDigest` | function | Digest of the exact graph (nodes + edges + budget + deliverable describe, and a flow graph's |
-| `graphFlowSpawnProfile` | function | Derive the exact flow-node profile named by an actual retained route traversal. |
+| `graphFlowSpawnProfile` | function | Derive the exact flow-node profile named by a retained route or direct map item. |
 | `graphFromSessionFacts` | function | Project an existing canonical span run tree into an observed graph design, |
 | `graphFromStored` | function | Rehydrate a stored graph, binding trigger data and an environment-owned named check. |
 | `graphRegistry` | function | Open (or lazily create) a registry rooted at a workspace directory. The |
@@ -874,6 +874,9 @@ Import from `@tangle-network/agent-runtime/kernel` — 1109 exports.
 | `CompletionEvidence` | interface | Trace-derived evidence for a completion claim — an artifact (output) or a verifier metric, |
 | `CompletionPolicy` | interface | When a verdict authorizes the driver to END. Deterministic → trust (ground truth); |
 | `CompletionVerdict` | interface | The "is it done?" verdict an analyst returns to the parent. |
+| `ContextHandoff` | interface | What a new conversation starts from after its predecessor overflowed. Every part is retained by |
+| `ContextOverflow` | interface | A confirmed refusal of a request longer than the model accepts. |
+| `ContextTransition` | interface | What the drive that starts the new conversation carries (`DriverReentry`, `driver-failure`). |
 | `ContinuationEntry` | interface | One continuation as the settle record carries it (`DriverContinuationRecord.continuations`). |
 | `ContinuationInstruction` | interface | Durable authorization receipt written before a continuation reaches a worker. |
 | `ContinuationPanelInput` | interface | What the question panel reads for one continuation. |
@@ -1227,6 +1230,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1109 exports.
 | `CodexForkBoundary` | type | How this reader isolated the session's own rows from the parent rows prepended to its file. |
 | `CombinatorShape` | type | A combinator is just a `LoopShape`: a factory `(ShapeContext) => Agent` whose `Agent.act` |
 | `CompiledSearchSpec` | type | The one call a spec compiles to, with every option inspectable before spend. |
+| `ContextTransitionRecord` | type | How the retry loop answered a confirmed overflow, on that attempt's record. `started`: a new |
 | `ContinuationAppend` | type | A play's own section for one note. Return `undefined` to add nothing this time. |
 | `ContinuationPanel` | type | Ask the panel's questions over the run's own traces. |
 | `CoordinationEvent` | type | Every message on the one typed pipe. UP (child→parent): question / settled / finding — queued for |
