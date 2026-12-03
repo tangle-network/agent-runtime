@@ -86,7 +86,9 @@ export type CandidateExecutionPlacement<Format extends AgentCandidateExecutionFo
   | ExecutePreparedAgentCandidateOptions<Format>
   | ((
       prepared: PreparedAgentCandidateExecution<Format>,
-    ) => ExecutePreparedAgentCandidateOptions<Format>)
+    ) =>
+      | ExecutePreparedAgentCandidateOptions<Format>
+      | Promise<ExecutePreparedAgentCandidateOptions<Format>>)
 
 /** Bind a transport only after verified preparation and close rejected placements. */
 export async function executePlacedCandidate<Format extends AgentCandidateExecutionFormat>(
@@ -97,7 +99,8 @@ export async function executePlacedCandidate<Format extends AgentCandidateExecut
   let execution: ExecutePreparedAgentCandidateOptions<Format>
   try {
     signal?.throwIfAborted()
-    execution = typeof placement === 'function' ? placement(prepared) : placement
+    execution = typeof placement === 'function' ? await placement(prepared) : placement
+    signal?.throwIfAborted()
   } catch (error) {
     try {
       await disposePreparedAgentCandidateExecution(prepared)
