@@ -237,7 +237,7 @@ async function retainedExecution(
       return { environment, events, retained: true }
     } catch (thrown) {
       // The same execution id is resent or reattached, never a second run.
-      if ((reattach = await restart.retry(thrown))) continue
+      if ((reattach = await restart.retry(thrown, proof.executionAdmitted))) continue
       // A wait for room that the signal cut before any environment ends on the refusal it waited
       // for, not on the abort.
       const placing = admissions.every((admission) => admission.phase === 'intent')

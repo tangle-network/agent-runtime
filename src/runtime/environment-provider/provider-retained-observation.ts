@@ -42,6 +42,7 @@ type FrameRead =
   | { kind: 'exact-result' }
   | { kind: 'quiet' }
 type DrainOutcome = 'stop' | 'interrupted' | 'replay-tail'
+type ObservedPosition = Pick<RetainedExecutorContext, 'observed' | 'onObserved' | 'deadlineMs'>
 
 const streamFailure = (message: string) =>
   Object.assign(new Error(message), { name: 'RetainedStreamError' })
@@ -108,11 +109,11 @@ export class RetainedObservation {
   constructor(
     private readonly handle: RetainedRunHandle,
     private readonly signal: AbortSignal,
-    private readonly position?: Pick<RetainedExecutorContext, 'observed' | 'onObserved'>,
+    private readonly position?: ObservedPosition,
     private readonly quietMs = RETAINED_AWAITING_RESULT_AFTER_MS,
     capacityWindowMs?: number,
   ) {
-    this.restart = hostRestartReconnect(signal, 0, capacityWindowMs)
+    this.restart = hostRestartReconnect(signal, position?.deadlineMs, capacityWindowMs)
     const observed = position?.observed
     if (observed?.executionId === handle.controlRef.executionId)
       this.lastReplayPosition = this.resumedFrom = observed.replayPosition
@@ -252,9 +253,10 @@ export class RetainedObservation {
 
   private readExactResult(retried = false): Promise<AgentTurnResult> {
     if (this.exactResult === undefined) {
+      // The handle names an admitted execution, so a read that lost its transport reads it again.
       const read = (): Promise<AgentTurnResult> =>
         this.handle.result().catch(async (error: unknown) => {
-          if (await this.restart.retry(error)) return read()
+          if (await this.restart.retry(error, true)) return read()
           throw error
         })
       this.exactResult = awaitAbortable(Promise.resolve().then(read), this.signal)

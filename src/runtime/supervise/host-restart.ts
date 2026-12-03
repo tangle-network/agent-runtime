@@ -1,5 +1,6 @@
 import { sleep } from '../util'
 import { causeChain } from './error-message'
+import { classifyRetainedPendingCause } from './retained-executor'
 import { cappedDoublingMs, placementRefusal } from './upstream-unavailable'
 
 /** A release roll restarts a host agent for about 18 s; past this window the failure stands. */
@@ -18,6 +19,14 @@ const CAPACITY_RETRY_WINDOW_MS = 10 * 60_000
  * `capacityWindowMs`, before the same retained invocation counts as a failed attempt; `refused` is
  * the refusal the last wait was for, which a wait the signal cut ends on instead of the abort.
  * `settled` opens a new window after progress; the caller's signal still bounds every wait.
+ *
+ * `admitted` says the provider admitted the execution the failed read names. Inside the run's
+ * deadline, such a read that lost its transport (a 5xx, a refused connection, a timed-out request)
+ * waits the same way until `deadlineMs` and the same execution is read again: it runs on while
+ * its reads fail. real-work-benchmark-20261201a's root spent
+ * 16 driver attempts on timed-out and unreachable reads of one admitted execution (spawn journal
+ * rows 567-613) before attempt 82 read its typed result. Without a deadline, or before admission,
+ * the read fails as it did; a typed refusal or another session's answer is never waited on.
  */
 export function hostRestartReconnect(
   signal: AbortSignal,
@@ -29,15 +38,26 @@ export function hostRestartReconnect(
   let refused: object | undefined
   const ms = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
   return {
-    async retry(error: unknown): Promise<boolean> {
+    async retry(error: unknown, admitted = false): Promise<boolean> {
       const capacity = placementRefusal(error)
       const code = (cause: object) => Reflect.get(cause, 'code') === 'HOST_AGENT_RESTARTING'
-      const refusal = capacity ?? causeChain(error).find(code)
+      const restarting = causeChain(error).find(code)
+      const lost =
+        admitted &&
+        deadlineMs > 0 &&
+        classifyRetainedPendingCause(error, 'execution') === 'transport'
+      // A lost read names no refusal; Retry-After, when its answer carried one, is on its chain.
+      const advised = (cause: object) =>
+        ms(Reflect.get(cause, 'retryAfterMs')) > 0 || ms(Reflect.get(cause, 'retryUntil')) > 0
+      const refusal =
+        capacity ?? restarting ?? (lost ? (causeChain(error).find(advised) ?? {}) : undefined)
       if (refusal === undefined || signal.aborted) return false
       since ??= Date.now()
       const end =
         capacity === undefined
-          ? since + HOST_RESTART_WINDOW_MS
+          ? restarting === undefined
+            ? deadlineMs
+            : since + HOST_RESTART_WINDOW_MS
           : deadlineMs > 0
             ? deadlineMs
             : since + capacityWindowMs
