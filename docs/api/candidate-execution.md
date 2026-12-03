@@ -5097,6 +5097,44 @@ it to cross into candidate execution or durable receipt finalization.
 
 ***
 
+### redactProtectedValue()
+
+> **redactProtectedValue**\<`T`\>(`value`, `protectedValues`): `object`
+
+**`Experimental`**
+
+Redact protected values at the first persistence boundary, including object keys and bytes.
+
+#### Type Parameters
+
+##### T
+
+`T`
+
+#### Parameters
+
+##### value
+
+`T`
+
+##### protectedValues
+
+readonly `string`[]
+
+#### Returns
+
+`object`
+
+##### value
+
+> **value**: `T`
+
+##### report
+
+> **report**: [`ProtectedRedactionReport`](https://github.com/tangle-network/agent-runtime/blob/main/src/candidate-execution/protected-redaction.ts)
+
+***
+
 ### runProtectedCandidateGraph()
 
 > **runProtectedCandidateGraph**\<`Format`\>(`request`, `options`): `Promise`\<`Pick`\<`AgentCandidateGraphExecution`, `"runId"` \| `"graphDigest"` \| `"invocationDigest"`\> & `object`\>
