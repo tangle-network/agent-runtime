@@ -13,8 +13,8 @@ it.concurrent.for(['capacity', 'keyed'] as const)(
       onTestFinished,
     )
     // The create waited inside the first drive: no attempt failed, paused or was charged.
-    const diagnostic = JSON.stringify(capacityTimeline(state.requests))
-    expect(records, diagnostic).toEqual([expect.objectContaining({ attempt: 1, stop: 'completed' })])
+    const timeline = JSON.stringify(capacityTimeline(state.requests))
+    expect(records, timeline).toEqual([expect.objectContaining({ attempt: 1, stop: 'completed' })])
     expect(records[0]).not.toHaveProperty('error')
     expect(result.continuation).toMatchObject({
       ended: 'completed',

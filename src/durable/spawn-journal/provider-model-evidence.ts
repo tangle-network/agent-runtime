@@ -217,6 +217,9 @@ function reduceProviderModelEvidence(
       observe(
         Object.freeze({
           observations: Object.freeze(observations),
+          ...(rawAttempt.providerReportedModels && {
+            providerReportedModels: Object.freeze([...rawAttempt.providerReportedModels]),
+          }),
           ...(rawAttempt.identityConflict === true ? { identityConflict: true } : {}),
         }),
         treeRoot,
@@ -298,12 +301,16 @@ function hasOnlyNotStartedAttempts(evidence: ProviderModelExecutionEvidence): bo
 }
 
 function isProviderAttemptEvidence(value: unknown): value is ProviderModelAttemptEvidence {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const attempt = value as Partial<ProviderModelAttemptEvidence>
+  const observations = attempt.observations
   return (
-    typeof value === 'object' &&
-    value !== null &&
-    !Array.isArray(value) &&
-    Array.isArray((value as { observations?: unknown }).observations) &&
-    ((value as { providerDispatch?: unknown }).providerDispatch === undefined ||
-      (value as { providerDispatch?: unknown }).providerDispatch === 'not_started')
+    Array.isArray(observations) &&
+    (attempt.providerDispatch === undefined || attempt.providerDispatch === 'not_started') &&
+    (attempt.providerReportedModels === undefined ||
+      (Array.isArray(attempt.providerReportedModels) &&
+        attempt.providerReportedModels.every(
+          (model) => typeof model === 'string' && model.length > 0 && observations.includes(model),
+        )))
   )
 }
