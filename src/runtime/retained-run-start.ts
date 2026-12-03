@@ -70,6 +70,7 @@ import {
   type BoundaryAttempt,
   boundaryAttempt,
   boundaryAttemptLine,
+  markBoxStanding,
 } from './supervise/error-message'
 import { detachedSnapshot } from './supervise/snapshot'
 import { freshTurnInput } from './turn-input'
@@ -562,15 +563,24 @@ async function dispatchRetainedRun(
   // Dispatch failure leaks a paid environment when THIS call provisioned it, and deletes another
   // caller's workspace when it did not. The provider's creation receipt is what separates the two:
   // only `created` is destroyed, and `replayed` or an absent receipt is kept, because an
-  // environment whose creation cannot be proven may be held by someone else.
+  // environment whose creation cannot be proven may be held by someone else. A kept environment,
+  // or one whose destroy failed, still stands, so its create key still replays it: the error says
+  // so (`markBoxStanding`), and the driver does not read the key as spent.
   const destroyIfCreated = async (cause: unknown): Promise<never> => {
-    if (options.preserveEnvironment || environment.creation !== 'created') throw cause
+    if (
+      options.preserveEnvironment ||
+      environment.creation !== 'created' ||
+      environment.destroy === undefined
+    )
+      throw markBoxStanding(cause)
     try {
       await environment.destroy?.()
     } catch (cleanupError) {
-      throw new AggregateError(
-        [cause, cleanupError],
-        'retained run dispatch failed and the environment it created could not be destroyed',
+      throw markBoxStanding(
+        new AggregateError(
+          [cause, cleanupError],
+          'retained run dispatch failed and the environment it created could not be destroyed',
+        ),
       )
     }
     throw cause
