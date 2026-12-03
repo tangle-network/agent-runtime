@@ -1,5 +1,6 @@
 import { it } from 'vitest'
 import { runPlacementCapacityRoot } from './fixtures/placement-capacity-root'
+import { capacityTimeline } from './fixtures/uncertain-create-protocol'
 
 // Each case starts its own service, provider and run directory; they wait out the same windows
 // together rather than one after the other, each closing only its own fixture.
@@ -12,7 +13,8 @@ it.concurrent.for(['capacity', 'keyed'] as const)(
       onTestFinished,
     )
     // The create waited inside the first drive: no attempt failed, paused or was charged.
-    expect(records).toEqual([expect.objectContaining({ attempt: 1, stop: 'completed' })])
+    const diagnostic = JSON.stringify(capacityTimeline(state.requests))
+    expect(records, diagnostic).toEqual([expect.objectContaining({ attempt: 1, stop: 'completed' })])
     expect(records[0]).not.toHaveProperty('error')
     expect(result.continuation).toMatchObject({
       ended: 'completed',
