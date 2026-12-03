@@ -7,6 +7,7 @@ import { createServer, type IncomingMessage, type Server } from 'node:http'
 import type { McpToolDescriptor } from '../../mcp/server'
 import { createStdioToolServer } from '../../mcp/tool-server'
 import type { CoordinationTools } from '../../mcp/tools/coordination-contracts'
+import type { createCoordinationToolsForManager } from '../../mcp/tools/coordination-manager'
 import { recordValue } from '../../record-value'
 import {
   bearerToken,
@@ -73,13 +74,14 @@ function authority(
 
 type HttpHandler = ReturnType<typeof coordinationHttpHandler>
 
-function readOnlyHandler(ctx: CoordinationListenerContext, coord: CoordinationTools): HttpHandler {
+function readOnlyHandler(
+  ctx: CoordinationListenerContext,
+  tools: ReadonlyArray<McpToolDescriptor>,
+): HttpHandler {
   const readMcp = createStdioToolServer({
     serverName: 'supervisor-reader',
     serverVersion: '1',
-    tools: coord.tools.filter(
-      (tool) => tool.name === 'observe_agent' || tool.name === 'read_journal',
-    ),
+    tools: tools.filter((tool) => tool.name === 'observe_agent' || tool.name === 'read_journal'),
   })
   return coordinationHttpHandler({
     options: ctx.opts,
@@ -98,12 +100,15 @@ function readOnlyHandler(ctx: CoordinationListenerContext, coord: CoordinationTo
 }
 
 /** Operator access calls the same owned-worker handlers, with no spawn/submit/stop authority. */
-function controlHandler(ctx: CoordinationListenerContext, coord: CoordinationTools): HttpHandler {
+function controlHandler(
+  ctx: CoordinationListenerContext,
+  tools: ReadonlyArray<McpToolDescriptor>,
+): HttpHandler {
   const toolNames: ReadonlySet<string> = new Set(coordinationControlToolNames)
   const controlMcp = createStdioToolServer({
     serverName: 'supervisor-control',
     serverVersion: '1',
-    tools: coord.tools.filter((tool) => toolNames.has(tool.name)),
+    tools: tools.filter((tool) => toolNames.has(tool.name)),
   })
   return coordinationHttpHandler({
     options: ctx.opts,
@@ -184,17 +189,15 @@ function peerMailHandler(
 export function createCoordinationListener(
   ctx: CoordinationListenerContext,
   bound: {
-    readonly coord: CoordinationTools & {
-      attachLeadMessages(content: unknown[]): ((written: boolean) => void) | undefined
-    }
+    readonly coord: ReturnType<typeof createCoordinationToolsForManager>
     readonly mcp: ReturnType<typeof createStdioToolServer>
     readonly servedTools: ReadonlyArray<McpToolDescriptor>
     readonly background: () => number
   },
 ): Server {
   const { coord } = bound
-  const readHandler = readOnlyHandler(ctx, coord)
-  const operatorHandler = controlHandler(ctx, coord)
+  const readHandler = readOnlyHandler(ctx, coord.externalTools)
+  const operatorHandler = controlHandler(ctx, coord.externalTools)
   const peerHandlers = new Map<string, HttpHandler>()
   const mainHandler = managerHandler(
     ctx,

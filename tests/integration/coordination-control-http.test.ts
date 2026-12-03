@@ -299,6 +299,16 @@ it.each([false, true])(
         ).toBe(true)
         await queued
         expect(receipts).toEqual([])
+        // Other authenticated readers can inspect the same event while the recipient still owns it.
+        for (const observer of [mcp.readOnly, access]) {
+          const journal = await rpc(observer.url, observer.headers, 'tools/call', {
+            name: 'read_journal',
+            arguments: { kinds: ['lead-message'] },
+          })
+          expect(JSON.stringify(toolOutput(journal).entries)).toContain(instruction)
+          expect(receipts).toEqual([])
+          expect(controls.queuedLeadMessages()).toHaveLength(1)
+        }
         const spawned = await rpc(mcp.url, mcp.headers, 'tools/call', {
           name: 'spawn_worker',
           arguments: {
