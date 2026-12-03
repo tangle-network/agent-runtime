@@ -44,7 +44,9 @@ const FILES = ['inputs/commission.md', 'inputs/sources/handoff.md'].map((path) =
  * then refused 409 `CREATION_RESULT_UNAVAILABLE`, never answered with a second box. With
  * `deleteFails`, every delete times out 504 and the box stands, so its key replays it.
  */
-async function partialProvisionPeer(options: { deleteFails?: boolean } = {}) {
+async function partialProvisionPeer(
+  options: { deleteFails?: boolean; hideRetirement?: boolean } = {},
+) {
   const requests: string[] = []
   const creates: string[] = []
   // How Sandbox answered each create, in order.
@@ -128,6 +130,8 @@ async function partialProvisionPeer(options: { deleteFails?: boolean } = {}) {
       spent.add(box.key)
       return json(200, { id, outcome: 'destroyed', removal: 'complete' })
     }
+    if (options.hideRetirement && box?.deleted && request.method === 'GET')
+      return json(403, { error: { code: 'FORBIDDEN', message: 'Cannot observe allocation' } })
     if (box && !box.deleted) return json(200, boxInfo(id, 'idempotent_replay'))
     return json(404, { error: { code: 'NOT_FOUND', message: 'Sandbox not found' } })
   })
@@ -369,6 +373,8 @@ it.each(['fails', 'is absent'] as const)(
 async function superviseWorker(
   peer: Awaited<ReturnType<typeof partialProvisionPeer>>,
   prefix: string,
+  maxAttempts = 4,
+  maxCauseFailures?: number,
 ) {
   const directory = await mkdtemp(join(tmpdir(), prefix))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
@@ -391,7 +397,8 @@ async function superviseWorker(
     perWorker: { maxIterations: 3, maxTokens: 20 },
     // Room for the key to be resent and a new key opened, as s1 did over eight attempts.
     driverRetry: {
-      maxAttempts: 4,
+      maxAttempts,
+      ...(maxCauseFailures === undefined ? {} : { maxCauseFailures }),
       initialBackoffMs: 0,
       maxBackoffMs: 0,
       transientOutageMs: 0,
@@ -435,7 +442,7 @@ async function superviseWorker(
 
 it('a worker whose box is partially provisioned settles down as infrastructure', async () => {
   const peer = await partialProvisionPeer()
-  const { attempts, settled } = await superviseWorker(peer, 'partial-provision-worker-')
+  const { attempts, settled } = await superviseWorker(peer, 'partial-provision-worker-', 1)
 
   // One create per key, and no key after the first: the spent attempt stops at its refusal.
   expect(peer.creates).toHaveLength(1)
@@ -455,6 +462,54 @@ it('a worker whose box is partially provisioned settles down as infrastructure',
     },
   })
   expect(settled).toHaveProperty('failure.cause', expect.stringContaining('INCOMPLETELY'))
+}, 180_000)
+
+it.each([
+  { bound: 'worker attempts', maxAttempts: 2, maxCauseFailures: undefined },
+  { bound: 'authored cause ceiling', maxAttempts: 4, maxCauseFailures: 2 },
+])(
+  'an identified and retired partial allocation is retried under a fresh key within the $bound',
+  async ({ maxAttempts, maxCauseFailures }) => {
+    const peer = await partialProvisionPeer()
+    const { attempts, nested, settled } = await superviseWorker(
+      peer,
+      'partial-provision-fresh-',
+      maxAttempts,
+      maxCauseFailures,
+    )
+
+    expect(peer.outcomes).toEqual(['created', 'created'])
+    expect(new Set(peer.creates).size).toBe(2)
+    expect(peer.deletes).toEqual(['sandbox-1', 'sandbox-2'])
+    expect(peer.standing()).toEqual([])
+    const intents = nested.flatMap((event) =>
+      event.kind === 'execution-admitted' && event.admission.phase === 'intent'
+        ? [event.admission.idempotencyKey]
+        : [],
+    )
+    expect(intents).toEqual(peer.creates)
+    expect(nested.filter((event) => event.kind === 'execution-abandoned')).toMatchObject([
+      { pendingCause: 'request-rejected', outcome: 'stopped' },
+    ])
+    expect(attempts).toHaveLength(2)
+    expect(settled).toMatchObject({
+      status: 'down',
+      infra: true,
+      failure: { owner: 'platform', providerCode: 'PROFILE_FILES_MATERIALIZE_INTERRUPTED' },
+    })
+  },
+  180_000,
+)
+
+it('a failed lookup of a partial allocation cannot authorize its replacement', async () => {
+  const peer = await partialProvisionPeer({ hideRetirement: true })
+  const { attempts, nested, settled } = await superviseWorker(peer, 'partial-provision-unknown-', 2)
+  expect(peer.requests).toContain('GET /v1/sandboxes/sandbox-1')
+  expect(peer.outcomes).toEqual(['created'])
+  expect(peer.deletes).toEqual(['sandbox-1'])
+  expect(nested.filter((event) => event.kind === 'execution-abandoned')).toEqual([])
+  expect(attempts).toHaveLength(1)
+  expect(settled).toMatchObject({ status: 'down', infra: true })
 }, 180_000)
 
 it('a worker resends only the partially provisioned box its failed delete kept', async () => {
