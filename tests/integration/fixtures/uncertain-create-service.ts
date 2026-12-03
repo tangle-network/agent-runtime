@@ -427,6 +427,16 @@ async function create(request: IncomingMessage, response: ServerResponse): Promi
   }
   // Sandbox's real refusals of a create its key gets placed by later: for 8 minutes, or always.
   if (scenario.startsWith('json-observation-long-create-capacity-')) {
+    const started = Date.now()
+    response.once('close', () => {
+      state.requests.push({
+        kind: 'capacity-create-response',
+        at: new Date().toISOString(),
+        elapsedMs: Date.now() - started,
+        finished: response.writableFinished,
+        status: response.headersSent ? response.statusCode : undefined,
+      })
+    })
     if (!capacityOutage) throw new Error('the placement case sets no outage')
     const since = (outageSince.acquisition ??= Date.now())
     if (scenario.endsWith('-deadline') || Date.now() - since < capacityOutage.ms) {
