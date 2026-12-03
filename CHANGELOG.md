@@ -1,3 +1,9 @@
+## 13.0.3
+
+Needed by: tangle-network/disco
+
+A retained executor checks its allocation before resuming on the same seat after a quota pause. When it restores the workspace into a replacement allocation, the seat segment records the verified checkpoint before dispatch.
+
 ## 13.0.2
 
 Whole-candidate search accepts the installed Eval release's existing recorder options, including the shared final evidence policy on releases that support it.
