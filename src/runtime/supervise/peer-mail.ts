@@ -65,9 +65,9 @@ export interface PeerMailEvent {
 /**
  * The mail limits, each a named setting. `0` leaves a limit off, and every limit is off unless a
  * run sets it: `SuperviseOptions.peerMail.limits`, a stored graph's `peerMail.limits`, or a
- * `SearchSpec`'s `peerMailLimits`. A limit that is set fails closed with a refusal the sender can
- * read. The run's conserved budget bounds what mail costs either way, and a body that claims the
- * supervisor's authority is refused whatever the limits are.
+ * `SearchSpec` run's `inputs.peerMailSends` and `inputs.peerMailLimits`. A limit that is set fails
+ * closed with a refusal the sender can read. The run's conserved budget bounds what mail costs
+ * either way, and a body that claims the supervisor's authority is refused whatever the limits are.
  */
 export interface PeerMailLimits {
   /** Mail one worker may attempt to send for the whole run. */
