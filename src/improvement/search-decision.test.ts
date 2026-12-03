@@ -1,12 +1,14 @@
 import { appendFileSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { CostLedger } from '@tangle-network/agent-eval'
 import {
   type FinalEvidencePolicy,
   incumbent,
+  openSearchLedger,
   type SearchClaim,
+  searchClaimDecision,
   type SurfaceProposer,
   uniform,
 } from '@tangle-network/agent-eval/campaign'
@@ -84,7 +86,7 @@ async function runSearch(
   runDir: string,
   failOnce: readonly string[],
   costCeiling: number,
-  finalEvidence?: FinalEvidencePolicy,
+  finalEvidence: FinalEvidencePolicy | undefined,
   options?: {
     proposer?: SurfaceProposer
     childrenPerProposal?: number
@@ -147,6 +149,14 @@ async function runSearch(
   }) as Promise<ImproveSearchResult>
 }
 
+function comparisonPolicy(directory: string, requestId: string): FinalEvidencePolicy {
+  return {
+    ledger: openFinalEvidenceLedger({ path: join(directory, 'shared-final-evidence.jsonl') }),
+    requestId,
+    evaluatorDigest: canonicalCandidateDigest({ test: 'search-final-evidence' }),
+  }
+}
+
 const searchDirOf = (runDir: string) => {
   const [dir] = readdirSync(join(runDir, 'search'))
   return join(runDir, 'search', dir!)
@@ -158,7 +168,7 @@ describe('a search whose calls failed with no receipt', () => {
     const phase = 'search.proposal'
     const failure = 'incumbent usage is incomplete'
     await expect(
-      runSearch(runDir, [], 1, undefined, {
+      runSearch(runDir, [], 1, comparisonPolicy(runDir, 'cancelled-sibling'), {
         proposer: {
           kind: 'cancelled-proposal-receipt',
           async propose({ costLedger }) {
@@ -213,7 +223,9 @@ describe('a search whose calls failed with no receipt', () => {
 
   it('carries exact earlier training attempts into a fresh campaign without exposing its sealed cases', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'search-improvement-memory-'))
-    const prior = await runSearch(join(directory, 'prior'), [], 1, undefined, {
+    const priorPolicy = comparisonPolicy(directory, 'prior-search')
+    const nextPolicy = comparisonPolicy(directory, 'next-search')
+    const prior = await runSearch(join(directory, 'prior'), [], 1, priorPolicy, {
       trainScenarios: tasks('prior-train', 2),
       testScenarios: tasks('prior-sealed-case', 20),
       childrenPerProposal: 2,
@@ -238,7 +250,7 @@ describe('a search whose calls failed with no receipt', () => {
     expect(prior.searchHistory.complete).toBe(true)
     const memory = { receipts: [prior.searchHistory] }
     const summaries: string[] = []
-    const next = await runSearch(join(directory, 'next'), [], 1, undefined, {
+    const next = await runSearch(join(directory, 'next'), [], 1, nextPolicy, {
       memory,
       proposer: {
         ...proposer,
@@ -271,30 +283,26 @@ describe('a search whose calls failed with no receipt', () => {
     expect(summaries[0]).not.toContain('claim:')
 
     await expect(
-      runSearch(join(directory, 'overlap'), [], 1, undefined, {
+      runSearch(join(directory, 'overlap'), [], 1, nextPolicy, {
         memory,
         testScenarios: tasks('prior-train', 20),
       }),
     ).rejects.toThrow('Search memory ledger overlaps the current sealed units')
     await expect(
-      runSearch(join(directory, 'too-recent'), [], 1, undefined, {
+      runSearch(join(directory, 'too-recent'), [], 1, nextPolicy, {
         memory: { ...memory, notAfter: 1 },
       }),
     ).rejects.toThrow('Search memory ledger closed after the current campaign began')
     appendFileSync(new URL(prior.searchHistory.ledger.uri), '\n')
     await expect(
-      runSearch(join(directory, 'damaged'), [], 1, undefined, { memory }),
+      runSearch(join(directory, 'damaged'), [], 1, nextPolicy, { memory }),
     ).rejects.toThrow('search history ledger byte length mismatch')
   }, 240_000)
 
   it('resumes an exposed sealed claim and refuses the same evidence in a fresh search directory', async () => {
     const runDir = mkdtempSync(join(tmpdir(), 'search-final-evidence-'))
-    const ledger = openFinalEvidenceLedger({ path: join(runDir, 'shared-final-evidence.jsonl') })
-    const policy: FinalEvidencePolicy = {
-      ledger,
-      requestId: 'protected-search',
-      evaluatorDigest: canonicalCandidateDigest({ test: 'search-final-evidence' }),
-    }
+    const policy = comparisonPolicy(runDir, 'protected-search')
+    const { ledger } = policy
     let interrupted = false
     const interruptedPolicy: FinalEvidencePolicy = {
       ...policy,
@@ -313,6 +321,18 @@ describe('a search whose calls failed with no receipt', () => {
     await expect(runSearch(runDir, [], 1, interruptedPolicy)).rejects.toThrow(
       'process stopped after durable final exposure',
     )
+    const searchDir = searchDirOf(runDir)
+    const opened = await openSearchLedger({
+      path: join(searchDir, 'ledger.jsonl'),
+      searchId: basename(searchDir),
+    }).state()
+    if (!opened.header) throw new Error('expected a durable search opening')
+    if ('finalEvidence' in opened.header) {
+      // Recorder-bound Eval refuses a fresh sealed opening without the shared policy.
+      await expect(runSearch(join(runDir, 'missing-policy'), [], 1, undefined)).rejects.toThrow(
+        'shared final evidence policy',
+      )
+    }
     const consumed = await ledger.read()
     if (!consumed.succeeded) throw new Error(consumed.error.message)
     expect(consumed.value).toHaveLength(1)
@@ -328,9 +348,61 @@ describe('a search whose calls failed with no receipt', () => {
     await expect(runSearch(freshRunDir, [], 1, policy)).rejects.toThrow(/exposed|sealed|final/i)
   }, 240_000)
 
+  it('resumes a callback-era opening against its original shared reservation', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'search-legacy-final-evidence-'))
+    const policy = comparisonPolicy(directory, 'callback-era-search')
+    const currentRun = join(directory, 'current')
+    await expect(
+      runSearch(currentRun, [], 1, {
+        ...policy,
+        ledger: {
+          ...policy.ledger,
+          async expose() {
+            throw new Error('process stopped before final exposure')
+          },
+        },
+      }),
+    ).rejects.toThrow('process stopped before final exposure')
+
+    const searchDir = searchDirOf(currentRun)
+    const searchId = basename(searchDir)
+    const current = openSearchLedger({ searchId, path: join(searchDir, 'ledger.jsonl') })
+    const opening = (await current.state()).header
+    if (!opening) throw new Error('expected a persisted search opening')
+    const legacyOpening = { ...opening }
+    if ('finalEvidence' in legacyOpening) delete legacyOpening.finalEvidence
+    const reserved = await policy.ledger.read()
+    if (!reserved.succeeded) throw new Error(reserved.error.message)
+    expect(reserved.value).toHaveLength(1)
+    expect(reserved.value[0]).toMatchObject({
+      reservationHash: expect.stringMatching(/^sha256:[0-9a-f]{64}$/),
+      reservation: { requestId: policy.requestId },
+      exposure: null,
+    })
+
+    // The published callback stored the reservation in the shared ledger only.
+    const legacyRun = join(directory, 'legacy')
+    const legacy = openSearchLedger({
+      searchId,
+      path: join(legacyRun, 'search', searchId, 'ledger.jsonl'),
+    })
+    await legacy.append(legacyOpening)
+    const result = await runSearch(legacyRun, [], 1, policy)
+    const final = await policy.ledger.read()
+    if (!final.succeeded) throw new Error(final.error.message)
+    expect(final.value).toHaveLength(1)
+    expect(final.value[0]!.reservationHash).toBe(reserved.value[0]!.reservationHash)
+    expect(final.value[0]!.exposure).not.toBeNull()
+    expect(result.finalEvidence?.record).toEqual(final.value[0])
+    const resumed = await legacy.state()
+    expect(resumed.header).toEqual(legacyOpening)
+    expect(resumed.cells().some((cell) => cell.split === 'test')).toBe(true)
+  }, 240_000)
+
   it('ships with the unknown cost counted at its declared maximum, and cites its claim as a promotion', async () => {
     const runDir = mkdtempSync(join(tmpdir(), 'search-decision-'))
-    const result = await runSearch(runDir, ['selection-1', 'test-3', 'test-7'], 1)
+    const policy = comparisonPolicy(runDir, 'unknown-cost')
+    const result = await runSearch(runDir, ['selection-1', 'test-3', 'test-7'], 1, policy)
 
     expect(result.claim.decision, result.claim.reason).toBe('ship')
     expect(result.cost.accountingComplete).toBe(false)
@@ -357,12 +429,20 @@ describe('a search whose calls failed with no receipt', () => {
       profileDigest: canonicalAgentProfileDigest(profile),
     })
     const shipped = result.claim.finalists.find((entry) => entry.nodeId === result.claim.selected)!
-    expect([promotion.decision.low, promotion.decision.high]).toEqual(shipped.test!.interval)
+    // A continuous Eval 3 claim reports Student-t bounds alongside the decision's paired bootstrap.
+    const [low, high] = shipped.test!.interval
+    expect(result.liftInterval).toEqual({ low, high })
+    const searchDir = searchDirOf(runDir)
+    const ledger = openSearchLedger({
+      path: join(searchDir, 'ledger.jsonl'),
+      searchId: basename(searchDir),
+    })
+    expect(promotion.decision).toEqual(searchClaimDecision(await ledger.state(), shipped.nodeId))
 
     // The closed directory alone gives the same decision and promotion, and spends nothing.
-    const costLedger = join(searchDirOf(runDir), 'cost-ledger.jsonl')
+    const costLedger = join(searchDir, 'cost-ledger.jsonl')
     const before = readFileSync(costLedger, 'utf8')
-    const again = await decideSearchImprovement({ searchDir: searchDirOf(runDir) })
+    const again = await decideSearchImprovement({ searchDir })
     expect(again.decision).toBe('ship')
     expect(again.reason).toBe(result.reason)
     expect(again.promotion).toEqual(promotion)
@@ -371,7 +451,7 @@ describe('a search whose calls failed with no receipt', () => {
     expect(readFileSync(costLedger, 'utf8')).toBe(before)
 
     // improve() again with the same inputs returns the closed search, decided the same way.
-    const rerun = await runSearch(runDir, [], 1)
+    const rerun = await runSearch(runDir, [], 1, policy)
     expect(rerun.decision).toBe('ship')
     expect(rerun.promotion).toEqual(promotion)
     expect(readFileSync(costLedger, 'utf8')).toBe(before)

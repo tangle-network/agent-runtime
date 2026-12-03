@@ -2,7 +2,8 @@
  * Offline proof of a nested execution id and a transient judge retry through
  * `improve(searchMethod)`, the same entrypoint a consumer uses.
  *
- *   pnpm exec tsx examples/improve/search-execution-proof.ts <empty-run-dir> [--record-fault]
+ *   FINAL_EVIDENCE_LEDGER=./rule-evidence.jsonl FINAL_EVIDENCE_REQUEST_ID=execution-proof \
+ *     pnpm exec tsx examples/improve/search-execution-proof.ts <run-dir> [--record-fault]
  */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -11,7 +12,7 @@ import { join } from 'node:path'
 
 import { validateRunRecord } from '@tangle-network/agent-eval'
 import { incumbent, uniform } from '@tangle-network/agent-eval/campaign'
-import { canonicalAgentProfileDigest } from '@tangle-network/agent-interface'
+import { canonicalAgentProfileDigest, canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import {
   dedicatedLane,
   improve,
@@ -20,6 +21,7 @@ import {
 } from '@tangle-network/agent-runtime'
 
 import {
+  exampleFinalEvidence,
   type RuleScenario,
   ruleClaim,
   ruleExecutionRef,
@@ -32,6 +34,10 @@ import {
 
 const runDir = process.argv[2]
 if (!runDir) throw new Error('pass an empty run directory')
+const judgeVersion = 'search-execution-proof/1'
+const finalEvidence = exampleFinalEvidence(
+  canonicalCandidateDigest({ executionRef: ruleExecutionRef, judge: judgeVersion }),
+)
 const outages = new Set<string>()
 const recordFault = process.argv[3] === '--record-fault'
 let recordFaults = 0
@@ -50,13 +56,14 @@ const run = () =>
       maxAttempts: 2,
     }),
     claim: ruleClaim,
+    finalEvidence,
     trainScenarios: ruleTrainScenarios.slice(0, 2),
     selectionScenarios: ruleSelectionScenarios.slice(0, 6),
     testScenarios: ruleTestScenarios.slice(0, 6),
     judges: [
       {
         name: 'transient-judge',
-        judgeVersion: 'search-execution-proof/1',
+        judgeVersion,
         dimensions: [{ key: 'quality', description: 'constant fixture score' }],
         score({ scenario }) {
           if (scenario.id === 'train-0' && !outages.has(scenario.id)) {

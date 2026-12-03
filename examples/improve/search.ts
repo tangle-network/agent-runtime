@@ -2,10 +2,11 @@
  * Runtime's native search, offline and deterministic: `improve()` with
  * `searchMethod(...)` grows a tree of prompt candidates on Eval's search
  * kernel, ranks them on a private selection split, and claims once on a sealed
- * test split. The ledger it writes is the only checkpoint: run the file again
- * with the same directory and the search continues where it stopped.
+ * test split. Repeat the command with the same directory, shared evidence
+ * ledger and request ID to continue the search where it stopped.
  *
- *   pnpm tsx examples/improve/search.ts [runDir]
+ *   FINAL_EVIDENCE_LEDGER=./rule-evidence.jsonl FINAL_EVIDENCE_REQUEST_ID=rule-search \
+ *     pnpm tsx examples/improve/search.ts ./rule-search
  *
  * The agent and judge make no model calls. Each prompt line is a rule with a
  * fixed effect on the score, plus deterministic per-task variation, so the
@@ -16,9 +17,9 @@
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { SurfaceProposer } from '@tangle-network/agent-eval/campaign'
+import type { FinalEvidencePolicy, SurfaceProposer } from '@tangle-network/agent-eval/campaign'
 import type { DispatchContext, JudgeConfig, Scenario } from '@tangle-network/agent-eval/contract'
-import type { EvaluationClaim } from '@tangle-network/agent-eval/experiment'
+import { type EvaluationClaim, openFinalEvidenceLedger } from '@tangle-network/agent-eval/experiment'
 import { type AgentProfile, canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import {
   type ImproveSearchResult,
@@ -138,7 +139,22 @@ export const ruleClaim: EvaluationClaim = {
   minimumEffect: 0.1,
 }
 
-export async function runSearchExample(runDir: string): Promise<ImproveSearchResult> {
+export function exampleFinalEvidence(
+  evaluatorDigest: FinalEvidencePolicy['evaluatorDigest'],
+): FinalEvidencePolicy | undefined {
+  const path = process.env.FINAL_EVIDENCE_LEDGER
+  const requestId = process.env.FINAL_EVIDENCE_REQUEST_ID
+  if (path === undefined && requestId === undefined) return undefined
+  if (!path?.trim() || !requestId?.trim()) {
+    throw new Error('Set FINAL_EVIDENCE_LEDGER and FINAL_EVIDENCE_REQUEST_ID together')
+  }
+  return { ledger: openFinalEvidenceLedger({ path }), requestId, evaluatorDigest }
+}
+
+export async function runSearchExample(
+  runDir: string,
+  finalEvidence?: FinalEvidencePolicy,
+): Promise<ImproveSearchResult> {
   return improve(ruleProfile, {
     surface: 'prompt',
     executionRef: ruleExecutionRef,
@@ -150,6 +166,7 @@ export async function runSearchExample(runDir: string): Promise<ImproveSearchRes
       lanes: [routerLane({ capacity: 4, cellUsd: 0.0001 })],
     }),
     claim: ruleClaim,
+    finalEvidence,
     trainScenarios: ruleTrainScenarios,
     selectionScenarios: ruleSelectionScenarios,
     testScenarios: ruleTestScenarios,
@@ -162,7 +179,14 @@ export async function runSearchExample(runDir: string): Promise<ImproveSearchRes
 
 async function main(): Promise<void> {
   const runDir = process.argv[2] ?? mkdtempSync(join(tmpdir(), 'improve-search-'))
-  const result = await runSearchExample(runDir)
+  const finalEvidence = exampleFinalEvidence(
+    canonicalCandidateDigest({
+      executionRef: ruleExecutionRef,
+      judge: 'rule-effects/1',
+      ruleEffects,
+    }),
+  )
+  const result = await runSearchExample(runDir, finalEvidence)
   const { summary } = result.searchHistory
   console.log(`ledger: ${result.searchHistory.ledger.uri}`)
   console.log(

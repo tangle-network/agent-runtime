@@ -20,7 +20,9 @@
 import { mkdirSync } from 'node:fs'
 import { gzipSync } from 'node:zlib'
 import {
+  captureFinalEvidencePolicy,
   estimateNode,
+  type FinalEvidencePolicy,
   type NodeEstimate,
   openSearchLedger,
   renderSearchSummary,
@@ -34,9 +36,10 @@ import {
   type SearchNodeStatus,
   type SearchPolicy,
   type SearchProposerPort,
-  SearchRecorder,
+  type SearchRecorder,
   type SearchSplit,
   type SearchStateView,
+  type SearchTask,
   searchClaimReserveUsd,
   searchModelIdentity,
   surfaceDiff,
@@ -45,6 +48,7 @@ import type { EvaluationClaim } from '@tangle-network/agent-eval/experiment'
 import type { AgentProfile, Sha256Digest } from '@tangle-network/agent-interface'
 import { canonicalCandidateDigest, sha256Bytes } from '../candidate-execution/digest'
 import { runtimeShipDecision } from '../improvement/search-decision'
+import { openSearchWithFinalEvidence } from '../improvement/search-final-evidence'
 import type { RuntimeHooks } from '../runtime-hooks'
 import { type BenchmarkConfig, type Environment, preflightModels } from './run-benchmark'
 import type { AgenticOptions, AgenticTask } from './strategy'
@@ -85,6 +89,9 @@ export interface StrategyEvolutionConfig {
    * `id`, or `meta.repo` when tasks from one repository are not independent. The power
    * check needs `minimumEffect`. */
   claim: EvaluationClaim
+  /** Shared final-evidence ledger and request identity for a new sealed comparison or
+   * certification. Resume a bound search with its original policy. */
+  finalEvidence?: FinalEvidencePolicy
   /** Digest of what the ledger cannot see: the environment's code and state, the root's
    * code, transports and callbacks. Change it whenever one of them changes. */
   executionRef: Sha256Digest
@@ -208,8 +215,8 @@ const NO_MODULE = 'the author reply carried no fenced ts module'
 export async function runStrategyEvolution(cfg: StrategyEvolutionConfig): Promise<EvolutionReport> {
   const plan = planStrategyEvolution(cfg)
   mkdirSync(plan.searchDir, { recursive: true })
-  const recorder = await openEvolutionRecorder(cfg, plan)
-  if (!(await recorder.state()).closed) {
+  const { recorder, opened, beforeClaim } = await openEvolutionRecorder(cfg, plan)
+  if (!opened.closed) {
     await preflightModels({
       worker: cfg.worker,
       modelPreflight: cfg.modelPreflight,
@@ -225,6 +232,7 @@ export async function runStrategyEvolution(cfg: StrategyEvolutionConfig): Promis
 
   const result = await runSearch({
     recorder,
+    ...(beforeClaim ? { beforeClaim } : {}),
     root: rootNode,
     codec,
     policy: plan.policy,
@@ -246,13 +254,21 @@ export async function runStrategyEvolution(cfg: StrategyEvolutionConfig): Promis
   })
 }
 
-function openEvolutionRecorder(
-  cfg: StrategyEvolutionConfig,
-  plan: EvolutionPlan,
-): Promise<SearchRecorder> {
+function openEvolutionRecorder(cfg: StrategyEvolutionConfig, plan: EvolutionPlan) {
   const { splits, policy, allocation, maxUsd } = plan
-  return SearchRecorder.open(
-    { ledger: openSearchLedger({ path: plan.ledgerPath, searchId: plan.searchId }) },
+  const scenarios = (tasks: readonly SearchTask[]) =>
+    tasks.map(({ taskId }) => ({ kind: 'strategy-task', ...plan.taskById.get(taskId)! }))
+  return openSearchWithFinalEvidence(
+    {
+      ledger: openSearchLedger({ path: plan.ledgerPath, searchId: plan.searchId }),
+      ...(cfg.finalEvidence && {
+        finalEvidence: {
+          policy: captureFinalEvidencePolicy(cfg.finalEvidence),
+          finalScenarios: scenarios(splits.test),
+          developmentScenarios: scenarios([...splits.train, ...splits.selection]),
+        },
+      }),
+    },
     {
       subject: `strategy/${cfg.environment.name}`,
       process: { name: 'strategy-evolution', executionRef: STRATEGY_EVOLUTION_SOURCE },

@@ -13,8 +13,14 @@ The ledger is the only checkpoint, and the returned report is its projection.
 
 ```bash
 pnpm build
+export FINAL_EVIDENCE_LEDGER=/path/to/shared/final-evidence.jsonl
+export FINAL_EVIDENCE_REQUEST_ID=counter-comparison-01
 pnpm tsx examples/strategy-evolution/strategy-evolution.ts [outDir]
 ```
+
+The ledger is shared across comparisons. Keep the same request ID, ledger and output directory
+when resuming a bound search. To resume a historical search opened without a binding, leave both
+environment variables unset and pass its original output directory.
 
 The run is offline.
 The worker is the counter's deterministic transport from [`../strategy-suite/counter-env.ts`](../strategy-suite/counter-env.ts), and each shot runs at most 3 tool turns.
