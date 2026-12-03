@@ -22,6 +22,7 @@ import { writeAtomicDurableFile } from '../../../src/runtime/supervise/durable-f
 import { type Configuration, localUrl, object, record } from './uncertain-create-protocol'
 
 const config = JSON.parse(readFileSync(process.argv[2]!, 'utf8')) as Configuration
+const runWindowMs = config.noRunDeadline ? undefined : 120_000
 const directory = config.directory
 localUrl(config.url)
 const baseProvider = createTangleProvider({
@@ -352,7 +353,11 @@ try {
                 ? { defaults: { resources: { cpu: 16 } } }
                 : {}),
             },
-            budget: { maxIterations: 200, maxTokens: 10000, deadlineMs: 120000 },
+            budget: {
+              maxIterations: 200,
+              maxTokens: 10000,
+              ...(runWindowMs === undefined ? {} : { deadlineMs: runWindowMs }),
+            },
             perWorker: { maxIterations: 20, maxTokens: 1000 },
             workerSlots: 4,
             driverRetry: {
@@ -368,7 +373,7 @@ try {
               maxConsecutiveFailures: 100,
             },
             continuation: {
-              deadline: Date.now() + 120000,
+              ...(runWindowMs === undefined ? {} : { deadline: Date.now() + runWindowMs }),
               maxBarren: 100,
               failures: 'verbatim',
               panel: 'off',

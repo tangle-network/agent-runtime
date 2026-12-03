@@ -761,27 +761,20 @@ describe('accepted native recovery and historical identities', () => {
       'accepted',
       executables,
       async (fixture) => {
-        await fixture.wait(
-          'four retried root observations with its native child admitted',
-          async () => {
-            const attempts = fixture.attempts()
-            expect(
-              attempts.find((row) => row.stop !== undefined)?.stop,
-              'root stopped during its retained read outage',
-            ).toBeUndefined()
-            return (
-              attempts.filter(
-                (row) => row.classification === 'transient' && row.retryInMs !== undefined,
-              ).length >= 4 &&
-              (await fixture.events()).some(
-                (event) =>
-                  event.kind === 'execution-admitted' &&
-                  event.id === `${rootId}:s0` &&
-                  event.admission.phase === 'dispatched',
-              )
+        await fixture.wait('root HTTP reads retried in place while its child works', async () => {
+          const events = await fixture.events()
+          return (
+            requests(await fixture.state(), 'root-read-timeout').length >= 4 &&
+            events.some((event) => event.kind === 'execution-evidence' && event.id === rootId) &&
+            events.some(
+              (event) =>
+                event.kind === 'execution-admitted' &&
+                event.id === `${rootId}:s0` &&
+                event.admission.phase === 'dispatched',
             )
-          },
-        )
+          )
+        })
+        expect(fixture.attempts().filter((row) => row.error || row.stop)).toEqual([])
         const held = await fixture.state()
         expect(held.runs).toHaveLength(2)
         const [root, leaf] = held.runs
@@ -794,6 +787,20 @@ describe('accepted native recovery and historical identities', () => {
         expect(requests(held, 'delete')).toEqual([])
         expect(abandoned(await fixture.events())).toEqual([])
 
+        const blobs = new FileResultBlobStore(join(fixture.directory, 'run', 'blobs'))
+        const evidenceRefs = (await fixture.events()).flatMap((event) =>
+          event.kind === 'execution-evidence' && event.id === rootId ? [event.outRef] : [],
+        )
+        const readEvidence = await Promise.all(evidenceRefs.map((ref) => blobs.get(ref)))
+        expect(readEvidence).toContainEqual(
+          expect.objectContaining({
+            kind: 'retained-read',
+            operation: 'exact-result',
+            executionId: root!.executionId,
+            state: 'waiting',
+            lastStatus: 504,
+          }),
+        )
         await fixture.control({ rootReadOutage: false, finish: true })
         await fixture.wait(
           'original child committed its result and the pursuit settled',
@@ -853,7 +860,8 @@ describe('accepted native recovery and historical identities', () => {
         expect(held.runs).toHaveLength(2)
         expect(requests(held, 'dispatch')).toHaveLength(2)
       },
-      { rootReadOutage: true, maxDriverAttempts: 5 },
+      // Without a run deadline, each generic transport failure returns to the driver retry policy.
+      { rootReadOutage: true, maxDriverAttempts: 5, noRunDeadline: true },
     )
   }, 120_000)
 
