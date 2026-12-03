@@ -51,6 +51,8 @@ export function driveHarnessFromBackend(
     const { scope } = args
     const priorCommittedArtifact = state.managerArtifact
     state.managerArtifact = undefined
+    manager.keepTranscript(state.lastExecutor?.harnessTranscript?.())
+    state.lastExecutor = undefined
     manager.switchedProviderCheckpointAt = undefined
     // A seat pause retires the box of the backend bound before it.
     const bound = await bindDriveRetainedOwner(manager, args)
@@ -128,7 +130,9 @@ export function driveHarnessFromBackend(
     return deliver.call(state.activeExecutor, message) !== false
   }
   drive.deliverReady = (): boolean => state.activeExecutor !== undefined
-  drive.traceSource = () => state.activeExecutor?.traceSource?.()
+  // The enclosing scope collects the trace after this drive clears its live executor.
+  // Keep the current attempt's source available without making it a live delivery target.
+  drive.traceSource = () => state.lastExecutor?.traceSource?.()
   drive.progress = () => manager.progress()
   if (
     state.boundBackend.backend === 'provider' ||
