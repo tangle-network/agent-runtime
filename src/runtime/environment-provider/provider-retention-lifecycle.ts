@@ -8,11 +8,8 @@ import {
 } from '../retained-native-stop'
 import { awaitAbortable } from '../retained-run-binding'
 import type { RetainedRunHandle } from '../retained-run-types'
-import {
-  ACCEPTED_RESULT_GRACE_MS,
-  armDeadlineTimer,
-  isDeadlineAbortReason,
-} from '../supervise/deadline'
+import { bindRuntimeLimits, limitTimeoutSignal, runtimeLimitMs } from '../runtime-limits'
+import { armAcceptedResultGrace, isDeadlineAbortReason } from '../supervise/deadline'
 import type { RetainedExecutorContext } from '../supervise/retained-executor'
 import type { EnvironmentTeardownReceipt } from '../supervise/types'
 import { admittedEnvironmentId } from './provider-environment-teardown'
@@ -22,6 +19,8 @@ interface ProviderNativeControlState {
   harnessStopped: boolean
   workspacePreservationRequired: boolean
   workspaceRunActive: boolean
+  /** When the execution's last provider event arrived (epoch ms): the turn's progress signal. */
+  readonly lastEventAt: number | undefined
   cancelledExplicitly(): boolean
 }
 
@@ -43,10 +42,12 @@ export function createProviderNativeControl(
         })
         .catch(() => undefined)
     }
-    const stop = (): void =>
+    // Bound to the run's limits: whoever stops the manager runs this in their context.
+    const stop = bindRuntimeLimits((): void =>
       managerStop.reason === 'result-accepted'
-        ? void armDeadlineTimer(ACCEPTED_RESULT_GRACE_MS, cancel)
-        : cancel()
+        ? void armAcceptedResultGrace(() => state.lastEventAt, cancel)
+        : cancel(),
+    )
     if (managerStop.aborted) stop()
     else managerStop.addEventListener('abort', stop, { once: true })
   }
@@ -60,7 +61,7 @@ export function createProviderNativeControl(
       provider,
       controlRef,
       ...(state.retained === undefined ? {} : { handle: state.retained }),
-      signal: AbortSignal.timeout(NATIVE_STOP_TIMEOUT_MS),
+      signal: limitTimeoutSignal(runtimeLimitMs('native-stop-seconds')),
     }).then((stop) => {
       if (stop.effect === 'cancelled' || stop.effect === 'not_live') {
         state.harnessStopped = true
@@ -128,6 +129,3 @@ export function admittedControlRef(
   }
   return undefined
 }
-
-/** Bounds one provider stop: a reconnect, the exact cancellation and its status read. */
-const NATIVE_STOP_TIMEOUT_MS = 30_000

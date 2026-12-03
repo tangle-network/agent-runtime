@@ -1,5 +1,6 @@
 import { contentAddress } from '../../durable/content-address'
 import { ValidationError } from '../../errors'
+import { bindRuntimeLimits } from '../runtime-limits'
 import { unreportedSpend, zeroSpend } from '../util'
 import { runAbortable } from './abortable'
 import {
@@ -591,7 +592,8 @@ class ScopeSpawner<Out> {
   private armChildAbort(child: AdmittedChild, cleanup: StartCleanup): AbortController {
     const { args } = this.deps
     const controller = new AbortController()
-    cleanup.cascadeAbort = () => controller.abort(args.signal.reason)
+    // Bound to the run's limits: the child's teardown starts in whatever context aborts the parent.
+    cleanup.cascadeAbort = bindRuntimeLimits(() => controller.abort(args.signal.reason))
     if (args.signal.aborted) controller.abort(args.signal.reason)
     else args.signal.addEventListener('abort', cleanup.cascadeAbort, { once: true })
     this.armDeadline(

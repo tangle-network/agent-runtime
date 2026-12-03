@@ -386,6 +386,20 @@ export {
   printBenchmarkReport,
   runBenchmark,
 } from './run-benchmark'
+// Named per-call bounds a run's caller sets once: `supervise({ runtimeLimits })` or
+// `withRuntimeLimits(limits, fn)` around any other entry. `RUNTIME_LIMITS` lists every name, unit and default.
+export {
+  assertRuntimeLimits,
+  MAX_LIMIT_SECONDS,
+  RUNTIME_LIMIT_DEFAULTS,
+  RUNTIME_LIMITS,
+  type RuntimeLimitName,
+  type RuntimeLimitSpec,
+  type RuntimeLimits,
+  type RuntimeLimitValue,
+  runtimeLimitsInEffect,
+  withRuntimeLimits,
+} from './runtime-limits'
 // The product-facing backend selector: one call picks sandbox/bridge/router transport.
 export * from './s3-private-cas-store'
 export { type AcquireOptions, acquireSandbox } from './sandbox-acquire'
@@ -672,6 +686,14 @@ export { profileBridgeWireModel } from './supervise/model-policy'
 // multi-agent shape — with no per-system reader. Telemetry only: the spawn journal remains the sole
 // replay/resume record, and nothing here is ever read back.
 export * from './supervise/otel-spans'
+export {
+  createOwnedTeam,
+  type OwnedTeam,
+  type OwnedTeamEntry,
+  type OwnedTeamEvent,
+  type OwnedTeamMember,
+  type OwnedTeamOptions,
+} from './supervise/owned-team'
 // PEER MAIL: the bounded, audited sibling channel. A worker reaches a live sibling through the
 // parent's post office — typed envelopes, per-sender and per-receiver caps, a reply-depth ceiling,
 // and an authority marking that keeps a peer's message from reading as the supervisor's.

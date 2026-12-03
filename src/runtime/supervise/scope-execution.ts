@@ -5,7 +5,7 @@ import { retainedSessionReplaced } from '../retained-run-binding'
 import { cloneTokenUsage, isAsyncIterable } from '../util'
 import { runAbortable, signalAbortError } from './abortable'
 import type { BudgetPool, ReservationTicket } from './budget'
-import { DEFAULT_SUCCESSFUL_SHUTDOWN_MS } from './deadline'
+import { successfulShutdownGrace } from './deadline'
 import { causeChain, errMessage } from './error-message'
 import { executorFailure, executorFailureInfra } from './executor-outcome'
 import { runtimeOwnedExecutorProviderEvidence } from './materialization'
@@ -31,7 +31,12 @@ import type {
   UsageEvent,
   WorkerTraceEvidence,
 } from './types'
-import { meterUsageEvent, newUsageTotals, spendFromUsageTotals } from './usage-metering'
+import {
+  meterUsageEvent,
+  newUsageTotals,
+  spendFromUsageTotals,
+  unknownSpendFloor,
+} from './usage-metering'
 
 export async function runChild<C>(
   live: LiveChild,
@@ -196,7 +201,7 @@ async function settleExecuted<C>(
 
   const failure = executorFailure(artifact)
   if (failure !== undefined) {
-    await attempt.teardown(opts.shutdown ?? DEFAULT_SUCCESSFUL_SHUTDOWN_MS).catch(() => undefined)
+    await attempt.teardown(opts.shutdown ?? successfulShutdownGrace()).catch(() => undefined)
     return failureRecord(
       failure,
       trace,
@@ -211,7 +216,7 @@ async function settleExecuted<C>(
   // scope releases it at its hold ceiling, on cancel_worker, or at the join barrier.
   const held = executor.heldForContinuation?.()
   if (held !== undefined && live.budgetViolation !== undefined) live.held = { continuation: held }
-  else await attempt.teardown(opts.shutdown ?? DEFAULT_SUCCESSFUL_SHUTDOWN_MS)
+  else await attempt.teardown(opts.shutdown ?? successfulShutdownGrace())
   return doneRecord(
     artifact,
     live.spent,
@@ -268,7 +273,7 @@ async function settleAccepted<C>(
 ): Promise<PreSeqSettled> {
   const { executor, opts } = attempt
   const trace = await attempt.captureTrace()
-  await attempt.teardown(opts.shutdown ?? DEFAULT_SUCCESSFUL_SHUTDOWN_MS).catch(() => undefined)
+  await attempt.teardown(opts.shutdown ?? successfulShutdownGrace()).catch(() => undefined)
   const metered = executor.metered?.()
   const failure = executorFailure(accepted)
   if (failure !== undefined) {
@@ -315,15 +320,9 @@ async function settleRetainedPending<C>(
     const ms = Math.max(0, now() - live.startedAt)
     // Refused at admission, nothing ran: the observed spend is the whole spend.
     const refused = accounting === undefined && refusedBeforeItRan(err)
-    const floor = refused ? (spend: Spend) => spend : unknownFloor
+    const floor = refused ? (spend: Spend) => spend : unknownSpendFloor
     live.spent = {
-      ...floor(
-        withBudgetResources(
-          accounting?.reported ?? live.spent,
-          opts.budget,
-          accounting !== undefined || refused,
-        ),
-      ),
+      ...floor(withBudgetResources(accounting?.reported ?? live.spent, opts.budget, refused)),
       ms,
     }
     attempt.reconcile({ ...floor(accounting?.reservation ?? live.spent), ms })
@@ -389,7 +388,7 @@ async function settleCrashed<C>(
     // No terminal usage receipt arrived (a crash or an abort): keep observed partial counts as a
     // lower bound, never read the unreported remainder as zero. A recursive executor's explicit
     // accounting stays authoritative, as after a persistence failure behind a terminal artifact.
-    live.spent = unknownFloor(live.spent)
+    live.spent = unknownSpendFloor(live.spent)
   }
   const reconcileError = attempt.reconcile(accounting?.reservation ?? live.spent)
   const failure = runtimeFailureCause(err, { signal: childAbort.signal })
@@ -576,26 +575,6 @@ async function awaitAbortable<T>(work: Promise<T>, signal: AbortSignal): Promise
   // runAbortable defers the abort one microtask: a cooperative executor often resolves its
   // terminal usage receipt from an abort listener, and that already-triggered result still wins.
   return await runAbortable(() => work, signal, 'execution aborted')
-}
-
-/** Observed partial counts as a lower bound on every channel: the work happened, its remainder went
- *  unreported, and no reader may take the counts for a measurement. */
-function unknownFloor(spend: Spend): Spend {
-  return {
-    ...spend,
-    tokensKnown: false,
-    usdKnown: false,
-    ...(spend.resources === undefined
-      ? {}
-      : {
-          resources: Object.fromEntries(
-            Object.entries(spend.resources).map(([name, value]) => [
-              name,
-              { ...value, known: false },
-            ]),
-          ),
-        }),
-  }
 }
 
 export function downRecord(

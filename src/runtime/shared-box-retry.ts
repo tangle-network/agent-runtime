@@ -1,3 +1,4 @@
+import { runtimeLimitCount } from './runtime-limits'
 import type { SharedBoxHandle, SharedBoxProcess } from './shared-box-worker'
 import { sleep } from './util'
 
@@ -8,11 +9,20 @@ import { sleep } from './util'
  * time out: 8 of 64 workers failed with `502 platform_unavailable` (reason `platform_timeout`) in
  * one burst, and 3 more lost their transcript enumeration the same way. The check
  * refuses the request before it reaches the box, so repeating it is safe; five attempts over about
- * fifteen seconds rode out every such failure measured.
+ * fifteen seconds rode out every such failure measured. The run's `sandbox-transient-attempts`
+ * sets it; unlimited repeats a transient failure until it changes or the call is aborted.
  */
-const TRANSIENT_ATTEMPTS = 5
+function transientAttempts(): number {
+  return runtimeLimitCount('sandbox-transient-attempts')
+}
 
 export const TRANSIENT_BASE_DELAY_MS = 1_000
+
+/** The wait after a failed attempt: doubling from the base, held at 16 times it so that a raised
+ *  or unlimited attempt count keeps retrying at a fixed pace. Five attempts never reach the hold. */
+function backoff(delayMs: number, attempt: number): number {
+  return delayMs * 2 ** Math.min(attempt - 1, 4)
+}
 
 /** A failure that a repeated request can change: the platform, the gateway or the network. */
 export function isTransientSandboxFailure(error: unknown): boolean {
@@ -35,13 +45,14 @@ export async function transientRetry<T>(
   options: { signal?: AbortSignal; delayMs?: number } = {},
 ): Promise<T> {
   const delayMs = options.delayMs ?? TRANSIENT_BASE_DELAY_MS
+  const attempts = transientAttempts()
   for (let attempt = 1; ; attempt += 1) {
     try {
       return await operation(attempt)
     } catch (error) {
-      if (attempt >= TRANSIENT_ATTEMPTS || !isTransientSandboxFailure(error)) throw error
+      if (attempt >= attempts || !isTransientSandboxFailure(error)) throw error
       options.signal?.throwIfAborted()
-      await sleep(delayMs * 2 ** (attempt - 1), options.signal)
+      await sleep(backoff(delayMs, attempt), options.signal)
     }
   }
 }
@@ -100,6 +111,7 @@ export function resilientBox(box: SharedBoxHandle, delayMs: number) {
       })
     },
     async *output(process: SharedBoxProcess, stream: 'stdout' | 'stderr'): AsyncGenerator<string> {
+      const attempts = transientAttempts()
       let delivered = 0
       let source: SharedBoxProcess = process
       for (let attempt = 1; ; attempt += 1) {
@@ -116,8 +128,8 @@ export function resilientBox(box: SharedBoxHandle, delayMs: number) {
           }
           return
         } catch (error) {
-          if (attempt >= TRANSIENT_ATTEMPTS || !isTransientSandboxFailure(error)) throw error
-          await sleep(delayMs * 2 ** (attempt - 1))
+          if (attempt >= attempts || !isTransientSandboxFailure(error)) throw error
+          await sleep(backoff(delayMs, attempt))
           source = (await retry(() => box.process.get(process.pid))) ?? source
         }
       }

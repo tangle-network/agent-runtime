@@ -28,6 +28,8 @@ export class ProviderExecutorState {
   fileOutputRequired = false
 
   environment: AgentEnvironment | undefined
+  /** When the last provider event of this execution arrived (epoch ms). */
+  lastEventAt: number | undefined
   artifact: ExecutorResult<unknown> | undefined
   retained: RetainedRunHandle | undefined
   pending = false

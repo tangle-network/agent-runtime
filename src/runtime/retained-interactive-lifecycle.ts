@@ -3,11 +3,15 @@ import type {
   AgentEnvironmentProvider,
 } from '@tangle-network/agent-interface/environment-provider'
 import { awaitAbortable } from './retained-run-binding'
+import { limitTimeoutSignal, runtimeLimitMs } from './runtime-limits'
 import { abortError } from './util'
 
 const INTERACTIVE_CLEANUP_TIMEOUT_MS = 30_000
-/** Bound on one lookup that asks the provider whether it still holds an environment. */
-export const ENVIRONMENT_LOOKUP_TIMEOUT_MS = 30_000
+/** Bound on one lookup that asks the provider whether it still holds an environment:
+ *  the run's `environment-lookup-seconds`; never aborts when unlimited. */
+export function environmentLookupDeadline(): AbortSignal {
+  return limitTimeoutSignal(runtimeLimitMs('environment-lookup-seconds'))
+}
 
 /**
  * Whether the provider no longer holds `environmentId`, asked after a destroy failed.
@@ -25,7 +29,7 @@ export async function environmentGone(
   signal?: AbortSignal,
 ): Promise<boolean> {
   if (provider.get === undefined) return false
-  const bound = AbortSignal.timeout(ENVIRONMENT_LOOKUP_TIMEOUT_MS)
+  const bound = environmentLookupDeadline()
   try {
     const found = await awaitAbortable(
       Promise.resolve().then(() => provider.get!(environmentId)),

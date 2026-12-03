@@ -27,6 +27,8 @@ const placementWindows = [
 const serial = [
   // The archive qualification writes about 9 GiB when it cannot use tmpfs. Other tests fsync.
   'tests/candidate-workspace-streaming-memory.test.ts',
+  // A real lock holder must run before the writer's stall timer expires.
+  'tests/durability/durable-writer-progress.test.ts',
   // Knowledge activation hashes and restores real snapshots. Concurrent filesystem suites
   // exhausted its time bound before the explicit-default and research restores finished.
   'tests/knowledge-improvement-job.test.ts',

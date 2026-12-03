@@ -1,10 +1,18 @@
 import { ValidationError } from '../../errors'
+import { RUNTIME_LIMIT_DEFAULTS, runtimeLimitMs } from '../runtime-limits'
 import type { Executor } from './types'
 
 // Node clamps larger delays to 1 ms instead of waiting, so long budgets must be armed in chunks.
 const MAX_TIMER_DELAY_MS = 2_147_483_647
 
-export const DEFAULT_SUCCESSFUL_SHUTDOWN_MS = 5_000
+export const DEFAULT_SUCCESSFUL_SHUTDOWN_MS =
+  RUNTIME_LIMIT_DEFAULTS['successful-shutdown-seconds'] * 1000
+
+/** The teardown grace after a completed attempt: the run's `successful-shutdown-seconds`. */
+export function successfulShutdownGrace(): number | 'infinity' {
+  const ms = runtimeLimitMs('successful-shutdown-seconds')
+  return Number.isFinite(ms) ? ms : 'infinity'
+}
 
 /** The abort reason a child's own deadline carries. */
 export const CHILD_DEADLINE_REASON = 'child deadline exceeded'
@@ -52,7 +60,57 @@ export function checkInIdleMs(policy: DeadlineCheckIn | undefined): number | und
 /** How long a manager whose result was accepted has to end the turn that submitted it before an
  *  abort, or Runtime's cancel of its retained run, stops its harness: the turn's end meters its
  *  usage and commits its result; its workspace capture runs after, in the manager's owner. */
-export const ACCEPTED_RESULT_GRACE_MS = 5 * 60_000
+export const ACCEPTED_RESULT_GRACE_MS =
+  RUNTIME_LIMIT_DEFAULTS['accepted-result-silence-seconds'] * 1000
+
+/**
+ * Arm a silence bound: `onSilent` runs once `silenceMs` passes with no progress newer than
+ * `lastProgressAt()` (epoch ms) or the arming itself. A caller whose call reports no progress
+ * passes `() => undefined`, which makes the bound a total one. Unlimited arms nothing. Returns
+ * its clear.
+ */
+export function armSilenceTimer(
+  silenceMs: number,
+  lastProgressAt: () => number | undefined,
+  onSilent: () => void,
+): () => void {
+  if (!Number.isFinite(silenceMs)) return () => {}
+  const armedAt = Date.now()
+  let clear = (): void => {}
+  let cleared = false
+  const check = (): void => {
+    if (cleared) return
+    const since = Math.max(armedAt, lastProgressAt() ?? 0)
+    const remaining = since + silenceMs - Date.now()
+    if (remaining <= 0) onSilent()
+    else clear = armDeadlineTimer(remaining, check)
+  }
+  clear = armDeadlineTimer(silenceMs, check)
+  return () => {
+    cleared = true
+    clear()
+  }
+}
+
+/** The newest activity an agent or executor reports, epoch ms; undefined when it reports none. */
+export function lastReportedActivityAt(
+  progress: { readonly recentActivity?: ReadonlyArray<{ readonly at: number }> } | undefined,
+): number | undefined {
+  return progress?.recentActivity?.at(-1)?.at
+}
+
+/** Arm the accepted-result grace: a silence bound (`accepted-result-silence-seconds`) over the
+ *  submitting turn's reported activity. Unlimited arms nothing. */
+export function armAcceptedResultGrace(
+  lastProgressAt: () => number | undefined,
+  onGraceEnd: () => void,
+): () => void {
+  return armSilenceTimer(
+    runtimeLimitMs('accepted-result-silence-seconds'),
+    lastProgressAt,
+    onGraceEnd,
+  )
+}
 
 /** Whether an abort reason is a deadline: the child's own or the root budget's. */
 export function isDeadlineAbortReason(reason: unknown): boolean {

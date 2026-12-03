@@ -5,6 +5,7 @@ import {
   workspaceCheckpointResultMatchesRequest,
 } from '@tangle-network/agent-interface'
 import type { AgentEnvironment } from '@tangle-network/agent-interface/environment-provider'
+import { limitTimeoutSignal } from '../runtime-limits'
 import { runAbortable } from './abortable'
 import { errorText } from './error-message'
 import { cleanCheckpoints } from './retained-owner-checkpoint-capture'
@@ -15,8 +16,8 @@ import {
   WORKSPACE_CHECKPOINT_MARKER_PATH,
   WORKSPACE_CHECKPOINT_MIN_INTERVAL_MS,
   WORKSPACE_CHECKPOINT_ROTATION_CAPTURES_MS,
-  WORKSPACE_CHECKPOINT_TIMEOUT_MS,
   WORKSPACE_CHECKPOINTS_KEPT,
+  workspaceCheckpointMs,
   writeWorkspaceMarker,
 } from './workspace-checkpoint'
 
@@ -66,10 +67,7 @@ export async function checkpointOwnerWorkspace(
     .find((admission) => admission.phase === 'dispatched')
   if (dispatched?.phase !== 'dispatched') return
   const source = dispatched.controlRef
-  const signal = AbortSignal.any([
-    scope.signal,
-    AbortSignal.timeout(WORKSPACE_CHECKPOINT_TIMEOUT_MS),
-  ])
+  const signal = AbortSignal.any([scope.signal, limitTimeoutSignal(workspaceCheckpointMs())])
   const get = provider.get.bind(provider)
   const environment = await runAbortable(
     () => get(source.environmentId),

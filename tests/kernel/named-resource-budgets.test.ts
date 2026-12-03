@@ -1,3 +1,4 @@
+import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,8 +9,11 @@ import { FileResultBlobStore } from '../../src/durable/spawn-journal/result-blob
 import { materializeTreeView } from '../../src/durable/spawn-journal/tree-view'
 import { createBudgetPool } from '../../src/runtime/supervise/budget'
 import { prepareScopeResume } from '../../src/runtime/supervise/recover-executors'
-
-import { createExecutorRegistry } from '../../src/runtime/supervise/runtime'
+import { createFileRunContext } from '../../src/runtime/supervise/run-context'
+import {
+  createExecutorRegistry,
+  routerToolsInlineExecutor,
+} from '../../src/runtime/supervise/runtime'
 
 import { createSupervisor } from '../../src/runtime/supervise/supervisor'
 import type { Agent, Budget, Executor, Spend, UsageEvent } from '../../src/runtime/supervise/types'
@@ -36,6 +40,76 @@ function conserved(pool: ReturnType<typeof createBudgetPool>) {
 }
 
 describe('caller-named resource conservation', () => {
+  it('journals unreported capped resources as unknown when a router request is cancelled', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'router-capped-resource-'))
+    try {
+      const runId = 'interrupted-router'
+      const context = createFileRunContext(dir)
+      let requestStarted!: () => void
+      const started = new Promise<void>((resolve) => {
+        requestStarted = resolve
+      })
+      const worker: Agent<unknown, string> = {
+        name: 'worker',
+        act: async () => 'unused',
+        executorSpec: {
+          profile: testAgentProfile('worker', { harness: 'cli-base' }),
+          harness: null,
+          executorFactory: (spec, ctx) =>
+            routerToolsInlineExecutor(spec, {
+              ...ctx,
+              seams: {
+                ...ctx.seams,
+                'router-tools': {
+                  routerBaseUrl: 'http://unused.invalid/v1',
+                  routerKey: 'offline',
+                  tools: [],
+                  executeToolCall: async () => 'unused',
+                  complete: async () => {
+                    requestStarted()
+                    await once(ctx.signal, 'abort')
+                    throw ctx.signal.reason
+                  },
+                },
+              },
+            }),
+        },
+      }
+      let ledgerKnown: boolean | undefined
+      await createSupervisor<unknown, string>().run(
+        {
+          name: 'root',
+          async act(task, scope) {
+            const child = scope.spawn(worker, task, { budget: budget(4) })
+            if (!child.ok) throw new Error(child.reason)
+            await started
+            child.handle.abort('stop before the usage receipt')
+            await scope.next()
+            ledgerKnown = scope.budget.resources?.gpu.known
+            return 'done'
+          },
+        },
+        'task',
+        { ...context, resume: false, runId, budget: budget() },
+      )
+      expect(ledgerKnown).toBe(false)
+      const events = (await createFileRunContext(dir).journal.loadTree(runId)) ?? []
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          kind: 'cancelled',
+          spent: expect.objectContaining({
+            resources: {
+              gpu: { unit: 'seconds', amount: 0, known: false },
+              io: { unit: 'bytes', amount: 0, known: false },
+            },
+          }),
+        }),
+      )
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it.each([false, true])(
     'retains exact component receipts through durable replay (overflow=%s)',
     async (overflow) => {

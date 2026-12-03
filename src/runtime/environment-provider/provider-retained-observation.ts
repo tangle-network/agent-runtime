@@ -12,9 +12,10 @@ import {
   RetainedRunProviderContractError,
 } from '../retained-run-binding'
 import type { RetainedRunHandle } from '../retained-run-types'
+import { runtimeLimitMs } from '../runtime-limits'
 import { extractTransportEventIdentity } from '../sandbox-transport-events'
 import { linkAbort } from '../supervise/abortable'
-import { armDeadlineTimer } from '../supervise/deadline'
+import { armDeadlineTimer, armSilenceTimer } from '../supervise/deadline'
 import { causeChain } from '../supervise/error-message'
 import { turnFailureOf } from '../supervise/executor-outcome'
 import { hostRestartReconnect } from '../supervise/host-restart'
@@ -25,7 +26,6 @@ import {
 import { isTerminalEnvironmentEvent } from './provider-event-projection'
 
 const RETAINED_AWAITING_RESULT_AFTER_MS = 8 * 60_000
-const RETAINED_PROVIDER_READ_MS = 60_000
 
 // Bound post-result work; later reconciliation resumes after the last position read.
 const RETAINED_OBSERVATION_BATCH_EVENTS = 1_024
@@ -189,9 +189,13 @@ export class RetainedObservation {
   /** Status diagnoses the observation stop; it cannot substitute for a frame or exact result. */
   private async stopQuietObservation(): Promise<void> {
     const deadline = new AbortController()
-    const clear = armDeadlineTimer(RETAINED_PROVIDER_READ_MS, () =>
-      deadline.abort(new Error(`no status answer within ${RETAINED_PROVIDER_READ_MS} ms`)),
-    )
+    // `retained-status-read-seconds`; unlimited waits for the answer.
+    const readMs = runtimeLimitMs('retained-status-read-seconds')
+    const clear = Number.isFinite(readMs)
+      ? armDeadlineTimer(readMs, () =>
+          deadline.abort(new Error(`no status answer within ${readMs} ms`)),
+        )
+      : () => {}
     const signal = AbortSignal.any([this.signal, deadline.signal])
     let cause: unknown
     try {
@@ -417,11 +421,20 @@ export class RetainedObservation {
     replayedFrom: string | undefined,
     replayExactTail: boolean,
   ): AsyncGenerator<AgentEnvironmentEvent | RetainedAwaitingResult, DrainOutcome> {
-    const replayDeadline = replayExactTail
-      ? AbortSignal.timeout(RETAINED_PROVIDER_READ_MS)
-      : undefined
+    // An exact-tail replay is cut only after `retained-tail-replay-silence-seconds` without a frame.
+    const replaySilence = replayExactTail ? new AbortController() : undefined
+    const clearReplaySilence = replaySilence
+      ? armSilenceTimer(
+          runtimeLimitMs('retained-tail-replay-silence-seconds'),
+          () => this.lastObservedAt,
+          () =>
+            replaySilence.abort(
+              new Error('retained provider tail replay sent no frame within its silence bound'),
+            ),
+        )
+      : () => {}
     const subscription = linkAbort(
-      replayDeadline ? AbortSignal.any([this.signal, replayDeadline]) : this.signal,
+      replaySilence ? AbortSignal.any([this.signal, replaySilence.signal]) : this.signal,
     )
     const since = replayedFrom ?? this.resumedFrom
     let iterator: AsyncIterator<AgentEnvironmentEvent> | undefined
@@ -500,6 +513,7 @@ export class RetainedObservation {
         }
       }
     } finally {
+      clearReplaySilence()
       subscription.abort()
       this.pendingRead = undefined
       // A pending read must stop before return(), which queues behind it.

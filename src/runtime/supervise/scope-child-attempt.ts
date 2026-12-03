@@ -140,10 +140,11 @@ export class ChildExecutionAttempt<C> {
     try {
       try {
         spend = withBudgetResources(spend, opts.budget, !this.started)
+        const accounting = this.executor.accounting?.()
         live.spent = withBudgetResources(
           live.spent,
           opts.budget,
-          !this.started || this.executor.accounting?.() !== undefined,
+          !this.started || (accounting !== undefined && accounting.kind !== 'leaf'),
         )
       } catch (error) {
         // Invalid resource receipts cannot leave a ticket open or authorize a refund.
