@@ -955,7 +955,7 @@ Dollar accounting is known unless explicitly false. A false value must not be tr
 
 ###### Inherited from
 
-[`Spend`](runtime.md#spend-1).[`usd`](runtime.md#usd-6)
+[`Spend`](runtime.md#spend-1).[`usd`](runtime.md#usd-7)
 
 ##### workers
 
@@ -1130,7 +1130,7 @@ Dollar accounting is known unless explicitly false. A false value must not be tr
 
 ###### Inherited from
 
-[`Spend`](runtime.md#spend-1).[`usd`](runtime.md#usd-6)
+[`Spend`](runtime.md#spend-1).[`usd`](runtime.md#usd-7)
 
 ##### ms
 

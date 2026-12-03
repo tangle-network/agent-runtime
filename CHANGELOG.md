@@ -1,3 +1,17 @@
+## 15.0.0
+
+Retain the provider tool trace when a supervised driver finishes so hosted graph inspection can reopen it.
+
+Runtime can hold a sandbox acquisition through a payer-debt retry window. The public `RuntimeLimitSpec.default` now accepts `'unlimited'`. Check for that value before using the default in numeric arithmetic or arming a timer.
+
+Run authored map item flows inside a protected graph without granting delegation to candidate agents.
+
+Allow stock Pier to run one signed native profile leaf under the candidate trial's existing zero-cost model grant and retain the leaf's execution evidence with the graph.
+
+Subscription executions retain native request counts and their Router list prices separately from billed dollars. Dollar-capped supervisors account for this work and interrupt at a reported request boundary. Admission names unpriced subscription models. Search ledgers retain the price basis and pause a subscription lane on a dated capacity refusal.
+
+Handle the new `subscription-turn` case in exhaustive `UsageEvent` consumers. Its receipt identifies the pricing basis for a subscription request.
+
 ## 14.0.0
 
 Retain declared files from protected Pier graph checks through the existing Runtime artifact store so verification evidence can be read after the task container stops.
