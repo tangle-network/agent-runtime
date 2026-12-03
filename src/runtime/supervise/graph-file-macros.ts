@@ -13,6 +13,7 @@
 
 import { isRecord } from '@tangle-network/agent-core'
 import { ValidationError } from '../../errors'
+import { assertJsonData } from '../../json-data'
 import { graphFileReplicasSchema, graphFileSubgraphSchema } from './graph-file-schema'
 import { bindGraphParameters, compileGraphParameters } from './graph-parameters'
 
@@ -39,6 +40,7 @@ interface Context {
   readonly stack: ReadonlyArray<string>
   /** Where this topology sits in the file, for refusals. */
   readonly where: string
+  readonly bindReplicas: boolean
 }
 
 function refuse(message: string): never {
@@ -56,16 +58,7 @@ export interface ExpandedGraphFile {
 
 const namedGraphKeys: ReadonlyArray<string> = ['describe', 'nodes', 'edges', 'entry', 'perWorker']
 
-/**
- * Expand a file's `graphs`, `call` vertices and `replicas` into plain nodes and edges. `declared`
- * is the authored document without `params` and `on`; the result has no `graphs` key, no `call`
- * and no `replicas`, and every other slot (`${params.x}`, `${trigger.x}`) is exactly as authored.
- */
-export function expandGraphMacros(
-  declared: Readonly<Record<string, unknown>>,
-  params: Readonly<Record<string, unknown>>,
-): ExpandedGraphFile {
-  const { graphs: named, ...root } = declared
+function graphCatalog(named: unknown): ReadonlyMap<string, Raw> {
   const graphs = new Map<string, Raw>()
   if (named !== undefined) {
     if (!isRecord(named)) refuse('graphs must be an object of named subgraphs')
@@ -84,16 +77,45 @@ export function expandGraphMacros(
       graphs.set(name, graph)
     }
   }
+  return graphs
+}
+
+/** Resolve named graphs and calls for policies checking topology before Runtime binds parameters.
+ * Each replicated node has one symbolic copy, and parameter/trigger slots keep their authored
+ * text. Use `loadGraphFile` to validate and compile the executable graph for a task. */
+export function projectAuthoredGraphTopology(declared: Readonly<Raw>): Readonly<Raw> {
+  assertJsonData(declared, 'projectAuthoredGraphTopology')
+  const { graphs: named, ...root } = declared
+  return expandTopology(root, {
+    graphs: graphCatalog(named),
+    params: {},
+    groups: new Map(),
+    stack: [],
+    where: 'graph',
+    bindReplicas: false,
+  })
+}
+
+/**
+ * Expand a file's `graphs`, `call` vertices and `replicas` into plain nodes and edges. `declared`
+ * is the authored document without `params` and `on`; the result has no `graphs` key, no `call`
+ * and no `replicas`, and every other slot (`${params.x}`, `${trigger.x}`) is exactly as authored.
+ */
+export function expandGraphMacros(
+  declared: Readonly<Raw>,
+  params: Readonly<Raw>,
+): ExpandedGraphFile {
+  const { graphs: named, ...root } = declared
+  const graphs = graphCatalog(named)
   const groups = new Map<string, string>()
-  const graph = expandTopology(root, { graphs, params, groups, stack: [], where: 'graph' })
+  const context = { graphs, params, groups, stack: [], where: 'graph', bindReplicas: true }
+  const graph = expandTopology(root, context)
   // Every named graph is checked as a subgraph once its parameters are bound, used or not, so a
   // mistake in one is found when the file loads and not when an edge first names it.
   for (const name of graphs.keys()) {
     const scratch = {
-      graphs,
-      params,
+      ...context,
       groups: new Map<string, string>(),
-      stack: [],
       where: 'graphs',
     }
     const expanded = expandNamed(name, scratch, `graphs.${name}`)
@@ -146,7 +168,7 @@ function expandTopology(topology: Raw, ctx: Context): Raw {
     check: topology.check,
     deliverable: topology.deliverable,
   }
-  const plain = expandCalls(expandReplicas(frame, ctx), ctx)
+  const plain = expandCalls(ctx.bindReplicas ? expandReplicas(frame, ctx) : frame, ctx)
   return {
     ...topology,
     nodes: plain.nodes,
@@ -246,7 +268,7 @@ function expandCalls(frame: Frame, ctx: Context): Frame {
       continue
     }
     const where = `${ctx.where}.nodes[${index}]`
-    const { id, call, ...rest } = node
+    const { id, call, replicas: _replicas, ...rest } = node
     if (typeof id !== 'string' || id.length === 0) refuse(`${where} with call needs an id`)
     if (typeof call !== 'string') refuse(`${where}.call must name one of the file's graphs`)
     if (Object.keys(rest).length > 0) {

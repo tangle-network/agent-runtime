@@ -2,6 +2,8 @@
 
 `loadGraphFile` from `@tangle-network/agent-runtime/kernel` reads YAML or JSON into canonical `StoredGraph` data. It validates topology and profiles before execution. Pass `source` in loader options to compile exact authored bytes without a temporary file; the path argument still selects YAML/JSON format and the default working directory. `validateStoredGraph(value)` validates untrusted compiled graph data, its digest, profiles and named checks before storage or execution; authoring envelopes belong to the loader. `graphFromStored` binds the named independent completion check; registration with `recordStoredGraphRun(registry, graph)` computes a missing digest without inventing a run record.
 
+`projectAuthoredGraphTopology` uses the same named-graph resolver as `loadGraphFile`. A candidate policy can compare checks in the projected topology while keeping parameter and trigger templates intact. Each replica is represented by its template. Load the graph with exact task inputs before running it.
+
 A loaded file is `StoredGraph` data whose `check` became a `route` deliverable reference; `graphFromStored(loaded.graph)` (from `/kernel`) binds that check and returns the `AgentGraph` to run (`examples/graphs/debate-rounds.ts` runs both forms). The host starts or attaches CLI Bridge and supplies `{ backend: 'bridge', bridgeUrl, bridgeBearer, cwd }` to `runGraph` or the existing durable `superviseGraphPursuit` entry. Every node uses a Bridge session in that environment. A cloud placement runs the same graph and Bridge inside one Sandbox. The host owns the server lifecycle and credentials.
 
 ## What a file can express
