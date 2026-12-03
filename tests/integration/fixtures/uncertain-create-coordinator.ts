@@ -352,7 +352,11 @@ try {
                 ? { defaults: { resources: { cpu: 16 } } }
                 : {}),
             },
-            budget: { maxIterations: 200, maxTokens: 10000, deadlineMs: 120000 },
+            budget: {
+              maxIterations: 200,
+              maxTokens: 10000,
+              ...(config.withoutRunDeadline ? {} : { deadlineMs: 120000 }),
+            },
             perWorker: { maxIterations: 20, maxTokens: 1000 },
             workerSlots: 4,
             driverRetry: {
