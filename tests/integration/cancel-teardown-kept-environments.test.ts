@@ -345,7 +345,7 @@ it.concurrent('settles a cancelled 28-box run and preserves held or unconfirmed 
     })
     const detail = node?.detail ?? ''
     expect(detail, box).toContain(`native execution ${executionId} stop unconfirmed`)
-    expect(detail, box).toContain('cannot control a retry-safe retained run')
+    expect(detail, box).toContain('effect unknown')
     expect(detail, box).toContain('it may still be running')
     expect(detail, box).not.toContain(`native execution ${executionId} stopped`)
   }
