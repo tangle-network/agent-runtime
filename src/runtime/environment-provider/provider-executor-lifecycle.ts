@@ -8,6 +8,7 @@ import {
 } from '@tangle-network/agent-interface'
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
 import type { HarnessTranscriptCapture } from '../harness-transcript'
+import { sameControlCoordinates } from '../retained-run-binding'
 import { bridgeStopSignalKey } from '../supervise/bridge-config'
 import type { TeardownAnswer } from '../supervise/deadline'
 import { readOptionalAbortSignal } from '../supervise/executor-seams'
@@ -268,7 +269,19 @@ async function cancelExecution(
   const { state, provider } = scope
   const retained = state.retained
   if (retained) {
+    // A concurrent teardown must preserve the source while the exact stop is unresolved.
+    if (!state.harnessStopped) state.workspacePreservationRequired = true
+    const target = retained.controlRef
     const acknowledgement = await retained.cancel(request)
+    if (
+      state.retained === retained &&
+      sameControlCoordinates(retained.controlRef, target) &&
+      acknowledgement.status !== 'conflict' &&
+      (acknowledgement.effect === 'cancelled' || acknowledgement.effect === 'not_live')
+    ) {
+      state.harnessStopped = true
+      state.workspacePreservationRequired = false
+    }
     return {
       status:
         acknowledgement.status === 'conflict'
@@ -278,7 +291,7 @@ async function cancelExecution(
             : acknowledgement.status,
       effect: acknowledgement.effect,
       observedAt: acknowledgement.snapshot.observedAt,
-      evidence: { operationId: request.operationId, controlRef: retained.controlRef },
+      evidence: { operationId: request.operationId, controlRef: target },
       ...(acknowledgement.reason ? { detail: acknowledgement.reason } : {}),
     }
   }

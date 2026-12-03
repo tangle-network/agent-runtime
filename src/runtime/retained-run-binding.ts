@@ -248,7 +248,10 @@ export async function exactSessionCancel(
     throw new Error('provider session does not expose durable cancellation operations')
   }
   const acknowledgement: unknown = await awaitAbortable(
-    Promise.resolve().then(() => session.cancelRun!(request, options)),
+    Promise.resolve().then(() => {
+      if (options.signal?.aborted) throw abortError(options.signal.reason)
+      return session.cancelRun!(request, options)
+    }),
     options.signal,
   )
   let exactAcknowledgement: AgentRunCancellationAcknowledgement

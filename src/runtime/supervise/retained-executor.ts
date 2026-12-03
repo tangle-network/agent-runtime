@@ -30,6 +30,8 @@ import { UNAVAILABLE_CODES } from './upstream-unavailable'
 export const retainedExecutorSeamKey = 'runtime.retainedExecutor'
 
 export interface RetainedExecutorContext {
+  /** The supervising run’s clock for durable native-stop evidence. */
+  readonly now?: () => number
   /** Stable across recovery; distinct for deliberate later invocations of one owner. */
   readonly executionId?: string
   /** Prior committed environment admission to reuse for a deliberate later invocation. */

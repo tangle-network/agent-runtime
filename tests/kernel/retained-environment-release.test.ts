@@ -47,6 +47,7 @@ import { replaySpawnTree } from '../../src/durable/spawn-journal/replay'
 import { materializeTreeView } from '../../src/durable/spawn-journal/tree-view'
 import { providerAsExecutor } from '../../src/runtime/environment-provider/provider-executor-admission'
 import { harnessTranscriptArtifact } from '../../src/runtime/harness-transcript'
+import { startRetainedRun } from '../../src/runtime/retained-run-start'
 import { driverChild } from '../../src/runtime/supervise/driver-executor'
 import { sumSpendFromEvents } from '../../src/runtime/supervise/recover-executors'
 import { RetainedExecutionPendingError } from '../../src/runtime/supervise/retained-executor'
@@ -276,6 +277,9 @@ describe('retained environments at root settlement', () => {
         provider: 'durable-test',
         environmentId,
         destroyed: true,
+        detail: expect.stringMatching(
+          /^native execution retained-execution-[a-f0-9]+ stopped at (\S+); usage unknown: killed at \1$/,
+        ),
         seq: 0,
         at: expect.any(String),
       },
@@ -1412,17 +1416,19 @@ describe('retained environments at root settlement', () => {
   it.each(['an uncaptured restore-point checkpoint', 'a box destroy that failed once'] as const)(
     "confirms a nested manager whose worker's box held %s",
     async (shape) => {
+      const base = durableRetainedProvider(join(directory, 'worker-provider.json'))
       const box = { live: true, destroys: 0, checkpoints: new Set<string>() }
-      const environment: AgentEnvironment = {
-        id: 'worker-box',
-        provider: 'owner-box',
-        status: async () => 'running',
-        async *stream() {},
+      const statesAtDestroy: Array<string | null> = []
+      let run: Awaited<ReturnType<typeof startRetainedRun>>
+      const withCheckpoints = (environment: AgentEnvironment): AgentEnvironment => ({
+        ...environment,
         write: async () => {},
         destroy: async () => {
+          statesAtDestroy.push((await run.status()).status)
           box.destroys += 1
           if (shape === 'a box destroy that failed once' && box.destroys === 1)
             throw new Error('504 Gateway Timeout: delete still running')
+          await environment.destroy!()
           box.live = false
         },
         workspaceBranching: {
@@ -1434,7 +1440,7 @@ describe('retained environments at root settlement', () => {
               requestDigest: request.requestDigest,
               checkpoint: {
                 checkpointId: request.idempotencyKey,
-                provider: 'owner-box',
+                provider: base.name,
                 source: request.source,
                 idempotencyKey: request.idempotencyKey,
                 requestDigest: request.requestDigest,
@@ -1449,12 +1455,18 @@ describe('retained environments at root settlement', () => {
           },
           ...forbiddenCheckpointForks,
         },
-      }
+      })
       const ownerProvider: AgentEnvironmentProvider = {
-        name: 'owner-box',
-        capabilities: async () => ({ create: { workspaceCheckpoint: true } }),
-        create: async () => environment,
-        get: async (id) => (id === environment.id && box.live ? environment : null),
+        ...base,
+        capabilities: async () => ({
+          ...(await base.capabilities()),
+          create: { workspaceCheckpoint: true },
+        }),
+        create: async (input) => withCheckpoints(await base.create(input)),
+        get: async (id) => {
+          const environment = await base.get!(id)
+          return environment && withCheckpoints(environment)
+        },
       }
       const context = createInMemoryRunContext({ withDriver: true })
       const worker = driverChild(
@@ -1465,40 +1477,15 @@ describe('retained environments at root settlement', () => {
             bindScopeRetainedOwnerProvider(scope, ownerProvider)
             await prepareScopeRetainedOwnerTask(scope, 'work')
             const owner = scopeRetainedOwnerContext(scope)!
-            const executionId = owner.executionId
-            await owner.onAdmission({
-              phase: 'intent',
-              provider: ownerProvider.name,
-              sessionId: 'worker-session',
-              executionId,
-              idempotencyKey: 'worker-input',
-              turnId: 'worker-turn',
-              runId: 'root',
-              requestedProfileDigest: `sha256:${'b'.repeat(64)}`,
-              requestDigest: `sha256:${'a'.repeat(64)}`,
+            run = await startRetainedRun({
+              provider: ownerProvider,
+              environment: { profile: testAgentProfile('worker'), idempotencyKey: 'worker-input' },
+              turn: { prompt: 'work', turnId: 'worker-turn' },
+              identity: { sessionId: 'worker-session', executionId: owner.executionId },
+              journalRoot: directory,
+              onAdmission: owner.onAdmission,
             })
-            await owner.onAdmission({
-              phase: 'environment',
-              provider: ownerProvider.name,
-              environmentId: environment.id,
-              sessionId: 'worker-session',
-              executionId,
-              idempotencyKey: 'worker-input',
-              turnId: 'worker-turn',
-            })
-            await owner.onAdmission({
-              phase: 'dispatched',
-              controlRef: {
-                runId: 'root',
-                provider: ownerProvider.name,
-                environmentId: environment.id,
-                sessionId: 'worker-session',
-                executionId,
-                requestDigest: `sha256:${'a'.repeat(64)}`,
-              },
-              idempotencyKey: 'worker-input',
-              turnId: 'worker-turn',
-            })
+            expect((await run.status()).status).toBe('running')
             noteScopeRetainedOwnerCoordination(scope)
             await scopeRetainedOwnerCheckpointing(scope)
             expect(box.checkpoints.size).toBe(1)
@@ -1537,6 +1524,9 @@ describe('retained environments at root settlement', () => {
       )
       expect(result.kind, JSON.stringify(result)).toBe('winner')
       expect(box).toMatchObject({ live: false, checkpoints: new Set() })
+      expect(statesAtDestroy).toEqual(
+        shape === 'a box destroy that failed once' ? ['cancelled', 'cancelled'] : ['cancelled'],
+      )
       expect(result.teardownUnconfirmed).toBeUndefined()
       const receipts = releaseReceipts(
         (await context.journal.loadTree('root/root:s0/root:s0:s0')) ?? [],

@@ -3,7 +3,6 @@ import { ValidationError } from '../../errors'
 import { notifyRuntimeHookEvent } from '../../runtime-hooks'
 import { errMessage } from './error-message'
 import { isTerminalNodeStatus } from './node-status'
-import { retainedOwnerReleaseRetriable } from './retained-scope-owner'
 import {
   closeRetainedSlots,
   hasRetriableTeardowns,
@@ -117,9 +116,7 @@ export function bindChildTeardown<Out>(
     })
   teardownRetriable.set(
     scope,
-    (release) =>
-      retriableTeardowns().length > 0 ||
-      (release && (releasable().length > 0 || retainedOwnerReleaseRetriable(scope))),
+    (release) => retriableTeardowns().length > 0 || (release && releasable().length > 0),
   )
   nestedManagerScopeReaders.set(scope, () =>
     [...children.values()].flatMap((child) => {
