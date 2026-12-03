@@ -287,6 +287,16 @@ export async function providerExecutionSource(
   if (args.retention !== undefined && capabilities?.retainedControl !== undefined) {
     return retainedExecution(args, args.retention, turn, selectedTurn, signal)
   }
+  if (
+    args.node?.maxUsd !== undefined &&
+    [args.profile, args.createProfile].some(
+      (profile) => profile.model?.metadata?.credentialSource === 'subscription',
+    )
+  ) {
+    throw new Error(
+      `provider ${args.provider.name} cannot enforce this subscription dollar cap without exact native cancellation`,
+    )
+  }
   if (args.recovering)
     throw new Error(`provider ${args.provider.name} cannot recover retained executions`)
   const environment = await args.provider.create({

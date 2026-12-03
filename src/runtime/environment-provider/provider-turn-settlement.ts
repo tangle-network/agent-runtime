@@ -3,7 +3,7 @@ import { retainedSessionReplaced } from '../retained-run-binding'
 import type { SandboxOutcomeCarrier } from '../sandbox-outcome'
 import { CheckUnavailableError } from '../supervise/completion-gate'
 import { errorText } from '../supervise/error-message'
-import { contentRef } from '../supervise/executor-outcome'
+import { contentRef, turnFailureOf } from '../supervise/executor-outcome'
 import { RetainedExecutionPendingError } from '../supervise/retained-executor'
 import type { ExecutorResult, UsageEvent } from '../supervise/types'
 import { unavailableSignalOfFailure } from '../supervise/upstream-unavailable'
@@ -80,7 +80,8 @@ export class ProviderTurnSettlement {
     const { args, usage } = this
     const file = args.scope.state.fileOutput
     await file?.settled()
-    yield* usage.settleTurn()
+    const outcome = this.observer.failures.finish()
+    yield* usage.settleTurn(outcome?.failure?.kind === 'capacity')
     yield* usage.settleUnpricedWork()
     if ((args.options.requireTerminalEvent ?? true) && !this.observer.terminal) {
       throw new ValidationError(
@@ -90,7 +91,6 @@ export class ProviderTurnSettlement {
     // Continuations share one iteration; recovery restores it from the prior committed spend.
     if (args.carried === undefined) yield { kind: 'iteration' }
     await this.readLiveTranscript()
-    const outcome = this.observer.failures.finish()
     const result: ProviderLeafOut & SandboxOutcomeCarrier = {
       ...resultFromEvents(this.observer.archive.events(), this.observer.text),
       ...(this.observer.archive.superseded > 0
@@ -208,7 +208,7 @@ export class ProviderTurnSettlement {
       }
     }
     // A limit or transport stop may omit the terminal aggregate: credit completed native receipts.
-    yield* this.usage.settleTurn()
+    yield* this.usage.settleTurn(turnFailureOf(error)?.kind === 'capacity')
     this.failure =
       this.retained && !retainedSessionReplaced(error)
         ? new RetainedExecutionPendingError(error)

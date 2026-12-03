@@ -6,7 +6,14 @@ import {
 } from '@tangle-network/agent-interface'
 import { RuntimeRunStateError, ValidationError } from '../../errors'
 import { providerEnvironmentMaterializer } from '../environment-provider/provider-materialization'
-import { addSpend as addRetainedSpend, chargedTokens, unmeteredSpend, zeroSpend } from '../util'
+import {
+  addSpend as addRetainedSpend,
+  budgetUsd,
+  budgetUsdKnown,
+  chargedTokens,
+  unmeteredSpend,
+  zeroSpend,
+} from '../util'
 import { DEFAULT_SUCCESSFUL_SHUTDOWN_MS, teardownExecutor } from './deadline'
 import { HarnessTurnFailedError } from './driver-attempt-evidence'
 import { errMessage } from './error-message'
@@ -116,6 +123,13 @@ function ownerSpendDelta(total: Spend, committed: Spend): Spend {
       ...unmeteredOwnerCache(total.tokens, committed.tokens),
     },
     usd: Math.max(0, total.usd - committed.usd),
+    ...(total.subscriptionTurns
+      ? {
+          subscriptionTurns: total.subscriptionTurns.slice(
+            committed.subscriptionTurns?.length ?? 0,
+          ),
+        }
+      : {}),
     ...(total.usdEstimated === undefined
       ? {}
       : {
@@ -265,7 +279,7 @@ export class DriverExecutionAttempt {
 
   // Charged tokens (input − cacheRead + output) per receipt cut a turn at its grant (s4:s8: 328,290 of
   // 6,200); children's held reservations end the turn at its boundary in `meterPending`, never here.
-  private stopAtGrant(): void {
+  private stopAtGrant(event: UsageEvent): void {
     if (this.stops.signal.aborted) return
     const projected = newUsageTotals(spendFromUsageTotals(this.ownerUsage))
     for (const event of this.pendingUsage) meterUsageEvent(projected, event)
@@ -274,6 +288,16 @@ export class DriverExecutionAttempt {
       this.retainedOwner ? this.committedOwnerSpend : this.observedOwnerSpend,
     )
     const { budget } = this.scope
+    if (event.kind === 'subscription-turn' && budget.usdCapped) {
+      const spent = budgetUsd(unmetered)
+      if (!budgetUsdKnown(unmetered) || spent >= budget.usdLeft) {
+        const reason = budgetUsdKnown(unmetered)
+          ? `USD: ${Math.max(0, spent - budget.usdLeft)} over the cap`
+          : 'subscription request has an incomplete catalog valuation'
+        this.stops.budgetStop.abort(`supervise: budget exhausted (${reason})`)
+        return
+      }
+    }
     const left = budget.tokensLeft + budget.reservedTokens - chargedTokens(unmetered.tokens)
     if (budget.tokensCapped === false || left > 0) return
     this.stops.budgetStop.abort(`supervise: budget exhausted (tokens: ${-left} over the cap)`)
@@ -438,7 +462,7 @@ export class DriverExecutionAttempt {
         sink.onModelEvent?.()
       } else {
         this.pendingUsage.push(event)
-        if (event.kind === 'tokens') this.stopAtGrant()
+        if (event.kind === 'tokens' || event.kind === 'subscription-turn') this.stopAtGrant(event)
       }
     }
     await this.meterPending()

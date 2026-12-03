@@ -42,7 +42,7 @@ const DAY_MS = 86_400_000
  * One price per model id. A row states its rates directly or under `policy` (the rates the Router
  * bills by); a `free` row prices at zero. Where two providers list the same id, the provider's own
  * published price wins, then the most recent. Request-size tiers (`policy.tiers`) depend on each
- * request's prompt, which a run total does not keep, so the base rates are used.
+ * request's prompt, which a run total does not keep, so the base rates are used for aggregated receipts.
  */
 export function routerPrices(rows) {
   const chosen = new Map()
@@ -59,6 +59,7 @@ export function routerPrices(rows) {
       cachedInput: free ? 0 : rate(source.cachedInputPerToken),
       cacheWrite: free ? 0 : rate(source.cacheWriteInputPerToken),
       output,
+      ...(!free && source.tiers?.length ? { tiers: source.tiers } : {}),
       effectiveFrom: row.effectiveFrom ?? null,
       official: row.authority === 'provider_official',
     }

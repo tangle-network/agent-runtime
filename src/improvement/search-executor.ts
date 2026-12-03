@@ -53,6 +53,7 @@ import {
   type SearchCellWork,
   type SearchExecutionIdentity,
   type SearchExecutor,
+  SearchLanePausedError,
   type SearchSplit,
   type SearchTraceRef,
   searchReceiptAccounting,
@@ -69,6 +70,7 @@ import {
   type OtelExporter,
   type OtelSpan,
 } from '../otel-export'
+import { ROUTER_PRICE_SOURCE, subscriptionPricingRefusal } from '../pricing/router-prices'
 import {
   DEFAULT_SHARED_BOX_WORKERS,
   type SharedBoxPlacement,
@@ -77,6 +79,7 @@ import {
 } from '../runtime/shared-box'
 import { isTransientSandboxFailure } from '../runtime/shared-box-retry'
 import type { BudgetPool, ReservationTicket } from '../runtime/supervise/budget'
+import type { SubscriptionTurnPrice } from '../runtime/supervise/contracts/accounting'
 import type { Spend } from '../runtime/supervise/types'
 import { openSlotGroup, type SlotGroup, type WorkerSlots } from '../runtime/supervise/worker-slots'
 
@@ -101,6 +104,7 @@ export interface SearchLane extends KernelSearchLane {
 /** Options every lane builder takes. */
 export interface SearchLaneOptions {
   name?: string
+  pausedUntil?: () => number | undefined
   recoverReceipt?: SearchLane['recoverReceipt']
 }
 
@@ -187,7 +191,7 @@ export function dedicatedLane(
 
 /**
  * Cells on subscription seats, one cell a seat. A seat charges no dollar per call, so its own
- * work costs $0 and reports no tokens. `cellUsd` bounds the cell's priced calls, such as its
+ * work carries its native token receipt and a separate catalog valuation. `cellUsd` bounds the cell's priced calls, such as its
  * judges; every one of them must declare a maximum, and the lane refuses a call past it.
  */
 export function subscriptionLane(
@@ -196,10 +200,11 @@ export function subscriptionLane(
   return Object.freeze({
     name: laneName(options.name, 'subscription'),
     kind: 'subscription' as const,
+    ...(options.pausedUntil ? { pausedUntil: options.pausedUntil } : {}),
     capacity: positiveInteger(options.seats, 'subscriptionLane(): seats'),
     costCap: 'hard' as const,
     cellUsd: dollars(options.cellUsd ?? 0, 'subscriptionLane(): cellUsd'),
-    refusal: acceptEveryProfile,
+    refusal: (profile: AgentProfile) => subscriptionPricingRefusal(profile.model?.default),
     ...laneReceipts(options),
   })
 }
@@ -272,6 +277,7 @@ export interface SearchCellContext {
   readonly runId: string
   readonly lane: SearchLane
   /** The attempt's trace. Parent your own spans on `spanId`. Null when tracing is off. */
+  readonly recordSubscriptionUsage?: (receiptId: string, receipt: SubscriptionTurnPrice) => void
   readonly trace: { readonly traceId: string; readonly spanId: string } | null
 }
 
@@ -386,6 +392,35 @@ export function searchExecutor<TArtifact>(
       const queueMs = Date.now() - queuedAt
       const trace = tracing.open(work, lane)
       let result: SearchCellResult | undefined
+      let refusedBeforeWork = false
+      const turnFile = join(
+        options.dir,
+        'attempts',
+        `${work.runId.replace(/[^A-Za-z0-9_-]/gu, '.')}.subscription.jsonl`,
+      )
+      const previous = lane.kind === 'subscription' ? (options.storage.read(turnFile) ?? '') : ''
+      const turns = new Map<string, SubscriptionTurnPrice>()
+      for (const line of previous.split('\n').filter(Boolean)) {
+        const row = JSON.parse(line) as { id: string; receipt: SubscriptionTurnPrice }
+        turns.set(row.id, row.receipt)
+      }
+      let turnBytes = Buffer.byteLength(previous)
+      const recordSubscriptionUsage = (id: string, receipt: SubscriptionTurnPrice): void => {
+        const prior = turns.get(id)
+        if (prior) {
+          if (JSON.stringify(prior) !== JSON.stringify(receipt))
+            throw new Error(`subscription receipt changed during replay: ${id}`)
+          return
+        }
+        const next = options.storage.append(
+          turnFile,
+          `${JSON.stringify({ id, receipt })}\n`,
+          turnBytes,
+        )
+        if (next === undefined) throw new Error('concurrent subscription attempt writer')
+        turnBytes = next
+        turns.set(id, receipt)
+      }
       try {
         const context: SearchCellContext = Object.freeze({
           searchId: work.searchId,
@@ -398,6 +433,7 @@ export function searchExecutor<TArtifact>(
           runId: work.runId,
           lane,
           trace: trace.ids,
+          ...(lane.kind === 'subscription' ? { recordSubscriptionUsage } : {}),
         })
         const tags = searchCallTags(work.searchId, { run: work.runId, lane: lane.name })
         const { recordCell, ...measured } = await options.runAttempt({
@@ -412,7 +448,7 @@ export function searchExecutor<TArtifact>(
           measured.traceRef && 'execRunId' in measured.traceRef ? measured.traceRef.execRunId : null
         result = {
           ...measured,
-          accounting: attemptAccounting(options.costLedger, lane, tags),
+          accounting: attemptAccounting(options.costLedger, lane, tags, [...turns.values()]),
           queueMs,
           placement: { lane: lane.name, boxId: measured.placement?.boxId ?? null },
           traceRef: execRunId && 'traceId' in traceRef ? { ...traceRef, execRunId } : traceRef,
@@ -420,8 +456,18 @@ export function searchExecutor<TArtifact>(
         if (recordCell && result.outcome.status !== 'errored') {
           result.runRecord = await recordCell(result)
         }
+      } catch (error) {
+        if (error instanceof SearchLanePausedError && turns.size === 0) {
+          const filter = {
+            tags: searchCallTags(work.searchId, { run: work.runId, lane: lane.name }),
+          }
+          refusedBeforeWork =
+            options.costLedger.list(filter).length === 0 &&
+            options.costLedger.listPending?.(filter)?.length === 0
+        }
+        throw error
       } finally {
-        hold.release(result)
+        hold.release(result, refusedBeforeWork)
       }
       // An attempt interrupted by the search stopping is not recorded: the next process runs
       // the same attempt again instead of adopting an interruption as the attempt's result.
@@ -458,7 +504,7 @@ function interrupted(
 }
 
 interface FleetHold {
-  release(result: SearchCellResult | undefined): void
+  release(result: SearchCellResult | undefined, refusedBeforeWork: boolean): void
 }
 
 /** Take the attempt's fleet dollars, then its fleet slot. A cell waiting for budget holds no
@@ -503,11 +549,14 @@ async function holdFleet(
     }
   }
   return {
-    release(result) {
+    release(result, refusedBeforeWork) {
       permit?.release()
       if (!ticket) return
       try {
-        pool!.reconcile(ticket, result ? spendOf(result) : unknownSpend())
+        pool!.reconcile(
+          ticket,
+          result ? spendOf(result) : refusedBeforeWork ? noSpend() : unknownSpend(),
+        )
       } catch {
         // The pool has committed the spend and, for an unknown dollar cost under its cap,
         // closed dollar admission; its next reservation refuses and stops the searches that
@@ -553,7 +602,8 @@ function spendOf(result: SearchCellResult): Spend {
         ? { input: tokens.inputTokens, output: tokens.outputTokens }
         : { input: 0, output: 0 },
     ...(tokens.status === 'known' ? {} : { tokensKnown: false }),
-    usd: cost.status === 'known' ? cost.usd : cost.knownLowerBoundUsd,
+    usd:
+      (cost.status === 'known' ? cost.usd : cost.knownLowerBoundUsd) + (cost.listPrice?.usd ?? 0),
     ...(cost.status === 'known' ? {} : { usdKnown: false }),
     ms: result.wallMs ?? 0,
   }
@@ -655,12 +705,13 @@ function attemptLedger(
 /**
  * An attempt's cost is every call tagged with its run id, a call a process that ended made for
  * it included; a call still pending makes the cost unknown with the settled calls as its floor.
- * A subscription seat reports no tokens, and its own work charges no dollar.
+ * A subscription seat also contributes its native receipts at catalog rates.
  */
 function attemptAccounting(
   ledger: CostLedgerHandle,
   lane: SearchLane,
   tags: Record<string, string>,
+  turns: readonly SubscriptionTurnPrice[],
 ): SearchAttemptAccounting {
   const receipts = ledger.list({ tags })
   const accounting = searchReceiptAccounting(receipts)
@@ -679,12 +730,78 @@ function attemptAccounting(
           receipts.some((receipt) => receipt.actualCostUsd === undefined)
         ? { ...accounting.cost, source: 'pricing-table' }
         : accounting.cost
+  if (lane.kind !== 'subscription') return { tokens: accounting.tokens, cost }
+  if (!turns.length)
+    return {
+      tokens: {
+        status: 'unknown',
+        cause: 'not-recorded',
+        reason: 'no native subscription usage receipt for this attempt',
+      },
+      cost: {
+        status: 'unknown',
+        knownLowerBoundUsd: floorUsd,
+        reason: 'subscription usage was not captured',
+      },
+    }
+  const counts = { inputTokens: 0, outputTokens: 0, cachedTokens: 0 }
+  if (accounting.tokens.status === 'known') {
+    counts.inputTokens = accounting.tokens.inputTokens
+    counts.outputTokens = accounting.tokens.outputTokens
+    counts.cachedTokens = accounting.tokens.cachedTokens
+  }
+  let listUsd = 0
+  const revisions = new Set<string>()
+  for (const turn of turns) {
+    // CostReceipt inputTokens is fresh input. Native input includes both cache classes.
+    counts.inputTokens += turn.tokens.freshInput ?? 0
+    counts.outputTokens += turn.tokens.output
+    counts.cachedTokens += turn.tokens.cacheRead ?? 0
+    if (turn.usd !== undefined) {
+      listUsd += turn.usd
+      revisions.add(turn.catalogRevision)
+    }
+  }
+  const listPrice = revisions.size
+    ? {
+        listPrice: {
+          usd: listUsd,
+          basis: [...revisions].map((revision) => ({
+            uri: `https://github.com/${ROUTER_PRICE_SOURCE.repository}/blob/${revision}/${ROUTER_PRICE_SOURCE.path}`,
+            revision,
+          })),
+        },
+      }
+    : {}
   return {
     tokens:
-      lane.kind === 'subscription'
-        ? { status: 'unknown', reason: 'a subscription seat reports no token usage' }
-        : accounting.tokens,
-    cost,
+      accounting.tokens.status === 'known' &&
+      turns.every(
+        (turn) =>
+          turn.tokens.tokensKnown !== false &&
+          (turn.tokens.input === 0 || turn.tokens.freshInput !== undefined),
+      )
+        ? { status: 'known', ...counts }
+        : {
+            status: 'unknown',
+            cause: 'partial',
+            lowerBound: counts,
+            reason: 'one or more calls lack a complete native receipt',
+          },
+    cost:
+      cost.status === 'known' && turns.every((turn) => turn.usd !== undefined)
+        ? {
+            status: 'known',
+            usd: cost.usd,
+            source: cost.usd === 0 ? 'subscription' : 'combined',
+            ...listPrice,
+          }
+        : {
+            status: 'unknown',
+            knownLowerBoundUsd: floorUsd,
+            reason: 'one or more calls lack a settlement or catalog valuation',
+            ...listPrice,
+          },
   }
 }
 

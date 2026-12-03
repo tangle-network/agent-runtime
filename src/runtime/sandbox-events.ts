@@ -312,6 +312,19 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
       return total
     },
     observe(event, agentRunName) {
+      try {
+        event = sandboxRequestUsage(event, harness) ?? event
+      } catch (error) {
+        turnUsageUnknown = true
+        turnTokens.tokensKnown = false
+        return {
+          type: 'llm_call',
+          model: agentRunName,
+          tokensKnown: false,
+          usdKnown: false,
+          tokensUnknownReason: error instanceof Error ? error.message : 'invalid native usage',
+        }
+      }
       const call = extractLlmCallEvent(event, agentRunName)
       if (call) {
         sawCanonical = true
@@ -388,6 +401,69 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
       turnTokens = zeroTokenUsage()
       turnUsageUnknown = false
       return receipt
+    },
+  }
+}
+
+/** Project the harness's own request updates onto the same ledger as terminal totals. */
+export function sandboxRequestUsage(
+  event: SandboxEvent,
+  harness?: HarnessType,
+): SandboxEvent | undefined {
+  if (event.type !== 'raw') return undefined
+  const envelope = plainRecord(event.data)
+  const raw = plainRecord(envelope?.event) ?? envelope
+  if (!raw) return undefined
+  if (raw.type === 'thread/tokenUsage/updated' && (!harness || harness === 'codex')) {
+    const usage = plainRecord(raw.usage)
+    if (!usage) return undefined
+    return { ...event, type: 'usage', data: { usageMode: 'cumulative', usage } }
+  }
+  if (raw.type === 'assistant.usage' && (!harness || harness === 'claude-code')) {
+    const decoded = decodeHarnessUsage(event, 'claude-code')
+    if (!decoded) return undefined
+    return {
+      ...event,
+      type: 'usage',
+      data: {
+        usageMode: 'delta',
+        usage: {
+          inputTokens: decoded.input,
+          outputTokens: decoded.output,
+          cacheReadInputTokens: decoded.cachedInput,
+          cacheCreationInputTokens: decoded.cacheWriteInput,
+        },
+      },
+    }
+  }
+  if (raw.type !== 'step_finish' || (harness && harness !== 'opencode')) return undefined
+  const part = plainRecord(raw.part)
+  if (typeof part?.id === 'string') event = { ...event, id: `opencode:step_finish:${part.id}` }
+  const tokens = plainRecord(part?.tokens)
+  if (!tokens) return undefined
+  const cache = plainRecord(tokens.cache)
+  const { input, output, reasoning } = tokens
+  const read = cache?.read
+  const write = cache?.write
+  if (
+    ![input, output, reasoning, read, write].every(
+      (v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0,
+    )
+  ) {
+    return { ...event, type: 'usage', data: { usageMode: 'delta', tokensKnown: false } }
+  }
+  return {
+    ...event,
+    type: 'usage',
+    data: {
+      usageMode: 'delta',
+      usage: {
+        inputTokens: Number(input) + Number(read) + Number(write),
+        outputTokens: Number(output) + Number(reasoning),
+        reasoningTokens: reasoning,
+        cacheReadInputTokens: read,
+        cacheCreationInputTokens: write,
+      },
     },
   }
 }
@@ -477,7 +553,10 @@ function creditCanonicalUsage(
   }
   for (const [key, value] of Object.entries(supplemental)) {
     if (typeof value !== 'number') reason = `usage receipt has an invalid ${key}`
-    else credit(key, value)
+    else {
+      const delta = credit(key, value)
+      if (key === 'reasoningTokens') result.reasoningTokens = delta
+    }
   }
   if (call.promptCache) {
     result.promptCache = Object.fromEntries(

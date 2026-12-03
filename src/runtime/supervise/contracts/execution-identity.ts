@@ -157,6 +157,8 @@ export type RootMaterialization =
 
 /** Kernel-owned context for the concrete supervised node a factory is constructing. */
 export interface ExecutorNodeContext {
+  /** Node dollar ceiling applied at subscription turn boundaries. */
+  readonly maxUsd?: number
   readonly rootId: NodeId
   readonly parentId: NodeId
   readonly nodeId: NodeId
