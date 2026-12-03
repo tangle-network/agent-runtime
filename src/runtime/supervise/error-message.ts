@@ -195,6 +195,21 @@ export function causeChain(error: unknown): object[] {
   return chain
 }
 
+/**
+ * Errors Runtime rethrew while the box of the environment that failed still stands: it kept the
+ * environment, or its destroy failed. A provider marks its own such errors with `cleanupHandle`.
+ */
+const standingBoxErrors = new WeakSet<object>()
+
+/** Record that `error` leaves its environment's box standing (see above), and return it. */
+export function markBoxStanding<T>(error: T): T {
+  if (typeof error === 'object' && error !== null) standingBoxErrors.add(error)
+  return error
+}
+
+/** True for an error recorded by {@link markBoxStanding}. */
+export const leavesBoxStanding = (value: object): boolean => standingBoxErrors.has(value)
+
 /** The upstream request's W3C trace ID, when the provider supplied one. */
 export const providerTraceIdPattern = /^(?!0{32}$)[0-9a-f]{32}$/u
 
