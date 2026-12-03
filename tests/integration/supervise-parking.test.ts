@@ -192,18 +192,24 @@ describe('durable coordinator parking across real process exits', () => {
     const outcome = await coordinator(dir, 'steer')
     expect(outcome.kind).toBe('settled')
     expect(['driver-failed', 'cancelled']).not.toContain(outcome.result.reason)
-    expect(outcome.steer.effect).toBe('delivered')
-    const drives = (await readFile(join(dir, 'drives.jsonl'), 'utf8'))
-      .trim()
-      .split('\n')
-      .map((line) => JSON.parse(line))
-    expect(drives.length).toBeGreaterThanOrEqual(2)
-    expect(
-      drives
-        .slice(1)
-        .some((drive) => String(drive.task).includes('Continue after this durable correction.')),
-    ).toBe(true)
-    expect((await events(dir)).some((event) => event.kind === 'run-parked')).toBe(false)
+    expect(outcome.steer).toMatchObject({
+      effect: 'delivered',
+      deliveryStage: 'consumed',
+      messageId: 'parking-steer',
+    })
+    expect(outcome.steerRead.drive).toBeGreaterThan(1)
+    expect(outcome.steerRead.stopped).toBe(true)
+    expect(outcome.steerRead.page.entries).toMatchObject([
+      {
+        event: {
+          type: 'lead-message',
+          message: { messageId: 'parking-steer', text: 'Continue after this durable correction.' },
+        },
+      },
+    ])
+    const journal = await events(dir)
+    expect(journal.some((event) => event.kind === 'paused' && event.replacesStop)).toBe(true)
+    expect(journal.some((event) => event.kind === 'run-parked')).toBe(false)
   })
 })
 
