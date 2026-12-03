@@ -8,6 +8,7 @@ import {
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
 import type { AgentIdentity } from '@tangle-network/agent-trace-contract'
 import { ValidationError } from '../../errors'
+import { observedModelHasSnapshot } from '../model-identity'
 import { snapshotProviderObservations } from '../provider-observation-snapshot'
 import { detachedSnapshot } from './snapshot'
 import type {
@@ -61,6 +62,7 @@ interface ProviderEvidenceState {
     readonly observations: string[]
     identityConflict?: boolean
     providerDispatch?: 'not_started'
+    requiresSnapshot?: boolean
   }>
   dispatchesNoProvider?: true
 }
@@ -296,12 +298,17 @@ export function recordRuntimeOwnedProviderDispatchNotStarted<Out>(executor: Exec
 }
 
 /** Record a trusted served model on the current provider attempt. */
-export function recordRuntimeOwnedProviderModel<Out>(executor: Executor<Out>, model: string): void {
+export function recordRuntimeOwnedProviderModel<Out>(
+  executor: Executor<Out>,
+  model: string,
+  options?: { requiresSnapshot: true },
+): void {
   const state = runtimeOwnedExecutorProviderEvidenceState.get(executor as object)
   const attempt = state?.attempts.at(-1)
   if (attempt === undefined) {
     throw new ValidationError('provider model observation arrived before an attempt started')
   }
+  if (options?.requiresSnapshot) attempt.requiresSnapshot = true
   if (attempt.observations.at(-1) !== model) attempt.observations.push(model)
 }
 
@@ -318,8 +325,11 @@ export function runtimeOwnedExecutorProviderEvidence<Out>(
     state.attempts,
   )
   const models = Object.freeze([...new Set(attempts.flatMap((attempt) => attempt.observations))])
-  const missing = attempts.some(
-    (attempt) => attempt.observations.length === 0 && attempt.providerDispatch !== 'not_started',
+  const missing = state.attempts.some(
+    (attempt) =>
+      attempt.providerDispatch !== 'not_started' &&
+      (attempt.observations.length === 0 ||
+        (attempt.requiresSnapshot && !attempt.observations.some(observedModelHasSnapshot))),
   )
   const conflict = attempts.some((attempt) => attempt.identityConflict === true)
   const served = attempts.some((attempt) => attempt.observations.length > 0)
@@ -360,8 +370,10 @@ export function recordRuntimeOwnedDriveHarnessProviderEvidence(
   }
   const attempts = Object.freeze([...prior.attempts, ...evidence.attempts])
   const models = Object.freeze([...new Set([...prior.models, ...evidence.models])])
-  const missing = attempts.some(
-    (attempt) => attempt.observations.length === 0 && attempt.providerDispatch !== 'not_started',
+  const missing = [prior, evidence].some(
+    (record) =>
+      record.status === 'unknown' &&
+      record.attempts.some((attempt) => attempt.providerDispatch !== 'not_started'),
   )
   const conflict = attempts.some((attempt) => attempt.identityConflict === true)
   const served = attempts.some((attempt) => attempt.observations.length > 0)

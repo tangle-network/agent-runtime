@@ -43,8 +43,8 @@ export class ProviderTurnObserver {
 
   /** The platform's `effectiveBackend` (on `execution.started` and the terminal event) is the
    *  attempt's provider evidence; a model other than the declared one is an identity conflict
-   *  (the leaf's rule). Without one, a CLI Bridge provider's `provider_models` are judged by the
-   *  bridge path's rule. */
+   *  (the leaf's rule). Without one, retain a CLI Bridge provider's explicit `provider_models`.
+   *  A matching name without an immutable revision leaves the attempt's snapshot unknown. */
   private recordServedModel(sandboxEvent: SandboxEvent): void {
     const executor = this.args.scope.executor()
     const declared = this.turnModel ?? concreteProfileModel(this.args.profile)
@@ -54,7 +54,7 @@ export class ProviderTurnObserver {
       for (const model of sandboxEventProviderModels(sandboxEvent)) {
         const verdict = reportedServedModel(model, declared)
         if (verdict === 'conflict') recordRuntimeOwnedProviderIdentityConflict(executor)
-        else if (verdict === 'record') recordRuntimeOwnedProviderModel(executor, model)
+        else recordRuntimeOwnedProviderModel(executor, model, { requiresSnapshot: true })
       }
       return
     }
