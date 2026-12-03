@@ -83,21 +83,9 @@ const driveHarness: DriveHarness = async ({
     `${JSON.stringify({ phase, drive: drives, task, at: now() })}\n`,
   )
   if (phase === 'resume' || phase === 'reopen') return
-  if (mode === 'steer') {
-    if (drives > 1) {
-      await callTool(coordinationMcpUrl, coordinationMcpHeaders, 'stop')
-      return
-    }
-    cancelTimer = setTimeout(
-      () =>
-        writeWorkerSteer(runDir, 'parking-proof', 'parking-proof', {
-          operationId: 'parking-steer',
-          source: 'integration',
-          message: 'Continue after this durable correction.',
-          eventDir: supervisorRunDir(runDir, 'parking-proof'),
-        }),
-      100,
-    )
+  if (mode === 'steer' && drives > 1) {
+    await callTool(coordinationMcpUrl, coordinationMcpHeaders, 'stop')
+    return
   }
   if (mode === 'tool') {
     const receipt = await callTool(coordinationMcpUrl, coordinationMcpHeaders, 'slow_effect')
@@ -148,6 +136,20 @@ try {
     },
     perWorker: { maxIterations: 2, maxTokens: 500 },
     driverRetry: { pauseRootStops: true, maxAttempts: 1, transientOutageMs: 0 },
+    ...(mode === 'steer'
+      ? {
+          onDriverAttempt: (record) => {
+            // A steer during the failing drive exercises a different path from a paused root.
+            if (record.replacesStop === undefined || record.stopPauseStreak !== 1) return
+            writeWorkerSteer(runDir, 'parking-proof', 'parking-proof', {
+              operationId: 'parking-steer',
+              source: 'integration',
+              message: 'Continue after this durable correction.',
+              eventDir: supervisorRunDir(runDir, 'parking-proof'),
+            })
+          },
+        }
+      : {}),
     ...(phase === 'reopen'
       ? {
           reopen: {

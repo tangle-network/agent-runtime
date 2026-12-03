@@ -203,7 +203,11 @@ describe('durable coordinator parking across real process exits', () => {
         .slice(1)
         .some((drive) => String(drive.task).includes('Continue after this durable correction.')),
     ).toBe(true)
-    expect((await events(dir)).some((event) => event.kind === 'run-parked')).toBe(false)
+    const journal = await events(dir)
+    expect(journal).toContainEqual(
+      expect.objectContaining({ kind: 'paused', id: 'parking-proof', streak: 1 }),
+    )
+    expect(journal.some((event) => event.kind === 'run-parked')).toBe(false)
   })
 })
 
