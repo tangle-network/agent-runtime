@@ -2209,7 +2209,7 @@ Idempotency key: calling again with it finishes a reopen that crashed partway.
 
 ##### budget?
 
-> `readonly` `optional` **budget?**: [`Budget`](runtime.md#budget-10)
+> `readonly` `optional` **budget?**: [`Budget`](runtime.md#budget-11)
 
 The budget the reopened run is held to, recorded on its `reopened` row, which a later resume
 must then match. Omit and the call's `budget` must equal the recorded one: the root's, or the
@@ -2482,13 +2482,13 @@ Whole-run persistence and ownership. SQL contexts are acquired before replay and
 
 ##### budget
 
-> `readonly` **budget**: [`Budget`](runtime.md#budget-10)
+> `readonly` **budget**: [`Budget`](runtime.md#budget-11)
 
 The conserved compute pool for the whole run.
 
 ###### Inherited from
 
-[`SuperviseOptions`](runtime.md#superviseoptions).[`budget`](runtime.md#budget-20)
+[`SuperviseOptions`](runtime.md#superviseoptions).[`budget`](runtime.md#budget-21)
 
 ##### rootHandle?
 
@@ -2765,7 +2765,7 @@ Stable manager-scoped assignment, including deterministic unkeyed siblings.
 
 ###### budget
 
-[`Budget`](runtime.md#budget-10)
+[`Budget`](runtime.md#budget-11)
 
 ###### label
 
@@ -3222,7 +3222,7 @@ Runs an `extraTools` call; null/undefined falls through to the coordination disp
 
 ##### perWorker?
 
-> `readonly` `optional` **perWorker?**: [`Budget`](runtime.md#budget-10)
+> `readonly` `optional` **perWorker?**: [`Budget`](runtime.md#budget-11)
 
 The root's default slice for a child whose manager names no `budget`. Defaults to a quarter
  of the part of the pool children may reserve (the pool less any owner share). A nested
@@ -4200,7 +4200,7 @@ Stable manager-scoped assignment, including deterministic unkeyed siblings.
 
 ###### budget
 
-[`Budget`](runtime.md#budget-10)
+[`Budget`](runtime.md#budget-11)
 
 ###### label
 
@@ -4536,7 +4536,7 @@ Runs an `extraTools` call; null/undefined falls through to the coordination disp
 
 ##### perWorker?
 
-> `readonly` `optional` **perWorker?**: [`Budget`](runtime.md#budget-10)
+> `readonly` `optional` **perWorker?**: [`Budget`](runtime.md#budget-11)
 
 The root's default slice for a child whose manager names no `budget`. Defaults to a quarter
  of the part of the pool children may reserve (the pool less any owner share). A nested
@@ -5671,7 +5671,7 @@ Exact trusted context after a manager-authored spawn has passed product authoriz
 
 ##### budget
 
-> `readonly` **budget**: [`Budget`](runtime.md#budget-10)
+> `readonly` **budget**: [`Budget`](runtime.md#budget-11)
 
 ##### label
 

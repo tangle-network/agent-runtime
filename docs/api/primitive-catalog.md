@@ -7,7 +7,7 @@
 
 # Primitive catalog — the never-stale anti-reinvention inventory
 
-> **GENERATED** from `@tangle-network/agent-runtime@13.0.0` and `@tangle-network/agent-eval@2.0.43` by `scripts/gen-primitive-catalog.mjs`. Do NOT hand-edit — run `pnpm run docs:api`. This is the mechanical companion to the JUDGMENT in `canonical-api.md` (§2 decision table + §1.5 AgentProfile law): that doc says WHICH primitive to reach for and what NOT to build; this catalog proves WHAT exists. Per-symbol signatures + `file:line` live in the per-module pages under `docs/api/`.
+> **GENERATED** from `@tangle-network/agent-runtime@13.0.1` and `@tangle-network/agent-eval@2.0.43` by `scripts/gen-primitive-catalog.mjs`. Do NOT hand-edit — run `pnpm run docs:api`. This is the mechanical companion to the JUDGMENT in `canonical-api.md` (§2 decision table + §1.5 AgentProfile law): that doc says WHICH primitive to reach for and what NOT to build; this catalog proves WHAT exists. Per-symbol signatures + `file:line` live in the per-module pages under `docs/api/`.
 
 ## 1. agent-runtime — own public surface
 
@@ -448,7 +448,7 @@ Import from `@tangle-network/agent-runtime/intelligence` — 167 exports.
 
 ### Execution kernel — recursive atom, supervision, executors, round-synchronous loop
 
-Import from `@tangle-network/agent-runtime/kernel` — 1108 exports.
+Import from `@tangle-network/agent-runtime/kernel` — 1113 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
@@ -568,7 +568,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1108 exports.
 | `graphCorpusSummary` | function | Query and rank the same registry records using the opt-in observational |
 | `graphDesignerExtraTools` | function | The designer's three tools over one registry. Record-every-run is enforced |
 | `graphDigest` | function | Digest of the exact graph (nodes + edges + budget + deliverable describe, and a flow graph's |
-| `graphFlowSpawnProfile` | function | Derive the exact flow-node profile named by an actual retained route traversal. |
+| `graphFlowSpawnProfile` | function | Derive the exact flow-node profile named by a retained route or direct map item. |
 | `graphFromSessionFacts` | function | Project an existing canonical span run tree into an observed graph design, |
 | `graphFromStored` | function | Rehydrate a stored graph, binding trigger data and an environment-owned named check. |
 | `graphRegistry` | function | Open (or lazily create) a registry rooted at a workspace directory. The |
@@ -628,6 +628,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1108 exports.
 | `profileRegistry` | function | Open (or lazily create) a profile registry rooted at a workspace directory. |
 | `profileRichnessFinding` | function | Turn a {@link ProfileRichness} verdict into a bus-routable `AnalystFinding` (area `profile-quality`). |
 | `profileRunsForName` | function | All records for one name, newest last. |
+| `projectAuthoredGraphTopology` | function | Resolve named graphs and calls for policies checking topology before Runtime binds parameters. |
 | `promptHandle` | function | Parse `'<surface>/v<n>'` into a {@link PromptHandle}. The shorthand for authoring a graph edge: |
 | `providerAsExecutor` | function | Adapt an environment provider into an `ExecutorFactory` for `createExecutor`. |
 | `providerAsSandboxClient` | function | Expose a neutral provider through the existing Sandbox client port. |
@@ -873,6 +874,9 @@ Import from `@tangle-network/agent-runtime/kernel` — 1108 exports.
 | `CompletionEvidence` | interface | Trace-derived evidence for a completion claim — an artifact (output) or a verifier metric, |
 | `CompletionPolicy` | interface | When a verdict authorizes the driver to END. Deterministic → trust (ground truth); |
 | `CompletionVerdict` | interface | The "is it done?" verdict an analyst returns to the parent. |
+| `ContextHandoff` | interface | What a new conversation starts from after its predecessor overflowed. Every part is retained by |
+| `ContextOverflow` | interface | A confirmed refusal of a request longer than the model accepts. |
+| `ContextTransition` | interface | What the drive that starts the new conversation carries (`DriverReentry`, `driver-failure`). |
 | `ContinuationEntry` | interface | One continuation as the settle record carries it (`DriverContinuationRecord.continuations`). |
 | `ContinuationInstruction` | interface | Durable authorization receipt written before a continuation reaches a worker. |
 | `ContinuationPanelInput` | interface | What the question panel reads for one continuation. |
@@ -1226,6 +1230,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1108 exports.
 | `CodexForkBoundary` | type | How this reader isolated the session's own rows from the parent rows prepended to its file. |
 | `CombinatorShape` | type | A combinator is just a `LoopShape`: a factory `(ShapeContext) => Agent` whose `Agent.act` |
 | `CompiledSearchSpec` | type | The one call a spec compiles to, with every option inspectable before spend. |
+| `ContextTransitionRecord` | type | How the retry loop answered a confirmed overflow, on that attempt's record. `started`: a new |
 | `ContinuationAppend` | type | A play's own section for one note. Return `undefined` to add nothing this time. |
 | `ContinuationPanel` | type | Ask the panel's questions over the run's own traces. |
 | `CoordinationEvent` | type | Every message on the one typed pipe. UP (child→parent): question / settled / finding — queued for |
@@ -1424,7 +1429,7 @@ Import from `@tangle-network/agent-runtime/platform` — 28 exports.
 
 ### Candidate execution — immutable prepare, run, grade, and receipt
 
-Import from `@tangle-network/agent-runtime/candidate-execution` — 123 exports.
+Import from `@tangle-network/agent-runtime/candidate-execution` — 125 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
@@ -1445,6 +1450,7 @@ Import from `@tangle-network/agent-runtime/candidate-execution` — 123 exports.
 | `exactProcessProviderAsCandidateExecutor` | function | Adapt one neutral exact-process provider to Runtime's trusted candidate boundary. |
 | `executePreparedAgentCandidate` | function | Executes and finalizes one durably claimed candidate without exposing an unproven result. |
 | `freezeGenericAgentCandidateProfile` | function | Convert only behavior-preserving generic profile fields into the closed candidate contract. |
+| `loadPreparedAgentCandidateGraph` | function | Load the exact graph and apply its prepared candidate profile without changing its checks. |
 | `materializeAgentCandidateWorkspaceFromArtifacts` | function | Restore regular files into an empty destination after complete verification; paths selects a subset. |
 | `materializeAgentWorkspaceSnapshot` | function | Restore canonical workspace references before an agent starts. |
 | `parseExactAgentProfileDiff` | function | Parse a profile diff without silently discarding unsupported fields. |
@@ -1510,7 +1516,7 @@ Import from `@tangle-network/agent-runtime/candidate-execution` — 123 exports.
 | `WorkspaceTreeEntryPolicy` | type | What a walk does with an entry it refuses to describe: fail, or record and continue. |
 | `WorkspaceTreeExclusionReason` | type | Why one entry contributed its name instead of its content. |
 
-**Undocumented supporting types** (add a TSDoc line at the declaration to earn a table row): `AgentCandidateContainerPort`, `AgentCandidateExecutionAttemptRef`, `AgentCandidateExecutionPorts`, `AgentCandidateExecutorWorkspaceFile`, `AgentCandidateExecutorWorkspaceInput`, `AgentCandidateMemoryPort`, `AgentCandidateMemoryResetResult`, `AgentCandidateModelPort`, `AgentCandidatePreparationEvidence`, `AgentCandidateProtectedModelActivation`, `AgentCandidateProtectedModelReservation`, `AgentCandidateProtectedModelSettlement`, `AgentCandidateProtectedRunCapture`, `AgentCandidateVerificationPorts`, `AgentCandidateWorkspaceArtifactsOptions`, `CanonicalCandidateDocument`, `CaptureAgentCandidateWorkspaceOptions`, `CaptureAgentCandidateWorkspaceToArtifactsOptions`, `CapturedAgentCandidateWorkspace`, `CreateAgentCandidateWorkspacePortOptions`, `CreateProtectedAgentCandidateModelPortOptions`, `DescribeWorkspaceTreeOptions`, `DisposePreparedAgentCandidateOptions`, `ExactProcessCandidateExecutorOptions`, `ExecutePreparedAgentCandidateOptions`, `FileAgentCandidateExecutionClaimStoreOptions`, `MaterializeAgentWorkspaceSnapshotOptions`, `PreparedAgentCandidateExecution`, `PreparedAgentCandidateInstruction`, `PreparedAgentCandidateLaunch`, `PreparedAgentCandidateTrace`, `ResolvedAgentCandidateContainer`, `SeedWorkspaceTreeInput`, `VerifiedAgentCandidate`, `WorkspaceTreeDescriptor`, `AgentCandidateExecutionFormat`, `AgentCandidateModelGrantReserveInput`, `AgentCandidateOutputPurpose`, `AgentCandidateRetryRejection`, `AgentCandidateRunFinalization`, `CandidateExecutionPlacement`, `CaptureAgentWorkspaceSnapshotOptions`.
+**Undocumented supporting types** (add a TSDoc line at the declaration to earn a table row): `AgentCandidateContainerPort`, `AgentCandidateExecutionAttemptRef`, `AgentCandidateExecutionPorts`, `AgentCandidateExecutorWorkspaceFile`, `AgentCandidateExecutorWorkspaceInput`, `AgentCandidateMemoryPort`, `AgentCandidateMemoryResetResult`, `AgentCandidateModelPort`, `AgentCandidatePreparationEvidence`, `AgentCandidateProtectedModelActivation`, `AgentCandidateProtectedModelReservation`, `AgentCandidateProtectedModelSettlement`, `AgentCandidateProtectedRunCapture`, `AgentCandidateVerificationPorts`, `AgentCandidateWorkspaceArtifactsOptions`, `CanonicalCandidateDocument`, `CaptureAgentCandidateWorkspaceOptions`, `CaptureAgentCandidateWorkspaceToArtifactsOptions`, `CapturedAgentCandidateWorkspace`, `CreateAgentCandidateWorkspacePortOptions`, `CreateProtectedAgentCandidateModelPortOptions`, `DescribeWorkspaceTreeOptions`, `DisposePreparedAgentCandidateOptions`, `ExactProcessCandidateExecutorOptions`, `ExecutePreparedAgentCandidateOptions`, `FileAgentCandidateExecutionClaimStoreOptions`, `LoadPreparedAgentCandidateGraphOptions`, `MaterializeAgentWorkspaceSnapshotOptions`, `PreparedAgentCandidateExecution`, `PreparedAgentCandidateInstruction`, `PreparedAgentCandidateLaunch`, `PreparedAgentCandidateTrace`, `ResolvedAgentCandidateContainer`, `SeedWorkspaceTreeInput`, `VerifiedAgentCandidate`, `WorkspaceTreeDescriptor`, `AgentCandidateExecutionFormat`, `AgentCandidateModelGrantReserveInput`, `AgentCandidateOutputPurpose`, `AgentCandidateRetryRejection`, `AgentCandidateRunFinalization`, `CandidateExecutionPlacement`, `CaptureAgentWorkspaceSnapshotOptions`.
 
 ### Testing fixtures — validated Runtime wire records
 

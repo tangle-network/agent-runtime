@@ -21,6 +21,7 @@ import {
   requiredPackedPackageVersion,
 } from './lib/packed-package-test.mjs'
 import { installAcrossPropagation } from './lib/npm-registry.mjs'
+import { npmCutoffArgs, releaseRegistryCutoff } from './lib/registry-cutoff.mjs'
 
 const gepaVersion = '0.1.4'
 const gepaSourceRevision = 'ce5b0d6e3d6af6c6dbec6de2c54536bbb961d309'
@@ -154,6 +155,7 @@ try {
         '--cache',
         join(tempRoot, 'npm-cache'),
         '--prefer-online',
+        ...npmCutoffArgs(releaseRegistryCutoff()),
       ],
       appDir,
     ),

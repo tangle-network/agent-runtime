@@ -2530,7 +2530,7 @@ Trusted immutable source refs this manager may read using its granted observe_ag
 
 ##### perWorker
 
-> `readonly` **perWorker**: [`Budget`](runtime.md#budget-10)
+> `readonly` **perWorker**: [`Budget`](runtime.md#budget-11)
 
 ##### graphs?
 

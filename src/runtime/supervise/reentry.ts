@@ -1,4 +1,5 @@
 import type { ManagerReentryState } from '../../mcp/tools/coordination-events'
+import type { ContextTransition } from './context-overflow'
 import type { DriverReentry } from './driver-retry'
 
 export interface ReentryContinuity {
@@ -33,6 +34,7 @@ export interface ReentryTaskInput {
 /** The task a re-entered driver receives: what changed, why it re-entered, and its objective. */
 export function composeReentryTask(input: ReentryTaskInput): string {
   const { reentry, continuity, state } = input
+  const transition = reentry.reason === 'driver-failure' ? reentry.contextTransition : undefined
   if (reentry.reason === 'unmet-contract' && continuity.session === 'continued') {
     const changes = stateLines(state, false, input.tools)
     return [
@@ -69,6 +71,9 @@ export function composeReentryTask(input: ReentryTaskInput): string {
     '## Run state, from the coordinator',
     '',
     ...stateLines(state, true, input.tools),
+    ...(transition === undefined
+      ? []
+      : ['', '## Where your previous conversation left off', '', transition.lastTurn]),
     '',
     '## What to do now',
     '',
@@ -97,9 +102,23 @@ function whyLine(reentry: DriverReentry): string {
     return 'Your previous turn ended while your workers ran, and Runtime woke you with what happened.'
   }
   if (reentry.reason === 'run-reentered') return restartLine(reentry)
+  if (reentry.reason === 'driver-failure' && reentry.contextTransition !== undefined)
+    return contextLine(reentry.contextTransition)
   return reentry.reason === 'upstream-unavailable'
     ? 'Your previous turn was interrupted before it finished; the run itself is intact.'
     : `Your previous turn ended before it finished (retry ${reentry.retry}); the run itself is intact.`
+}
+
+function contextLine(transition: ContextTransition): string {
+  const { code, reason } = transition.overflow
+  const refusal = reason === undefined ? code : `${code}: ${reason}`
+  return [
+    'Your previous conversation grew longer than the model accepts,',
+    `and the provider refused its next request (code ${refusal}).`,
+    'Runtime started this new conversation in the same environment, on the same model seat, with the same budget and deadline.',
+    'The run lost nothing: your files, the coordinator journal and your workers are as you left them; only the earlier conversation is not in your context.',
+    'This conversation ends the same way if it grows as long, so write what you conclude to your files as you go.',
+  ].join(' ')
 }
 
 function barrenLines(reentry: Extract<DriverReentry, { reason: 'unmet-contract' }>): string[] {
