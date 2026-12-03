@@ -156,6 +156,7 @@ export class ProviderTurnSettlement {
           signal,
           cause: errorText(nativeFailure.error ?? ''),
           ...(nativeFailure.failure ? { failure: nativeFailure.failure } : {}),
+          ...(nativeFailure.resetAt ? { resetAt: nativeFailure.resetAt } : {}),
         }
     }
     await this.commit(settled)

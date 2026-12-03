@@ -154,12 +154,8 @@ const FAR_RESET_PROBE_MS = 60 * 60_000
 /** Read canonical reset/retry-after before legacy structured reset fields; never parse text. */
 export function reportedResetAt(error: unknown, nowMs = Date.now()): number | undefined {
   const typed = turnFailureOf(error)
-  if (typed)
-    return typed.resetAt !== undefined
-      ? Date.parse(typed.resetAt)
-      : typed.retryAfterMs !== undefined
-        ? nowMs + typed.retryAfterMs
-        : undefined
+  if (typed?.resetAt !== undefined) return Date.parse(typed.resetAt)
+  if (typed?.retryAfterMs !== undefined) return nowMs + typed.retryAfterMs
   for (const cause of causeChain(error)) {
     let value: unknown
     try {

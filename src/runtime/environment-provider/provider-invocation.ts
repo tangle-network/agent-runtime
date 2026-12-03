@@ -129,6 +129,7 @@ export interface ProviderInvocationEnd {
     readonly signal: string
     readonly cause: string
     readonly failure?: AgentTurnFailure
+    readonly resetAt?: string
   }
   /** The execution's spend so far, this invocation included. */
   readonly spent?: Spend
