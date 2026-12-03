@@ -17,6 +17,7 @@ import {
 } from './supervise/executor-outcome'
 import {
   classifyRetainedPendingCause,
+  isPartialProvision,
   isPlatformPredispatchRefusal,
   RetainedExecutionPendingError,
   type RetainedPendingCause,
@@ -284,8 +285,12 @@ export function runtimeFailureCause(
       // A retained execution names why it has no accepted result as a value; a provider contract
       // error is classified the way the retained settlement classifies it.
       if (link instanceof RetainedExecutionPendingError) {
-        // A named platform refusal before dispatch: nothing ran, and the platform must act.
-        if (link.pendingCause === 'request-rejected' && links.some(isPlatformPredispatchRefusal))
+        // A named platform refusal before dispatch, or a box the platform could not finish
+        // provisioning: nothing ran, and the platform must act.
+        if (
+          link.pendingCause === 'request-rejected' &&
+          links.some((each) => isPlatformPredispatchRefusal(each) || isPartialProvision(each))
+        )
           return failure({ code: 'request-rejected', owner: 'platform' })
         return failure(retainedFailures[link.pendingCause])
       }

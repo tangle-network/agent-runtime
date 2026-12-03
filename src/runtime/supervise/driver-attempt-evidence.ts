@@ -23,9 +23,9 @@ import {
 import {
   DISPATCH_EXECUTION_CHANGED_CODE,
   DISPATCH_NOT_ADMITTED_CODE,
-  isProvisioningRefusal,
   isSchemaRejection,
   isSpentCreateKeyRefusal,
+  provisioningRefused,
   RetainedExecutionPendingError,
   type RetainedPendingCause,
 } from './retained-executor'
@@ -348,7 +348,7 @@ export function classifyDriverFailure(
   }
   if (error instanceof Error && isProviderSchemaRejection(error)) return 'terminal'
   if (isCredentialRefusal(error)) return 'terminal'
-  if (causeChain(error).some(isProvisioningRefusal)) return 'terminal'
+  if (provisioningRefused(error)) return 'terminal'
   if (error instanceof AgentEvalError && !(error instanceof BackendTransportError))
     return 'terminal'
   const typed = turnFailureOf(error)
