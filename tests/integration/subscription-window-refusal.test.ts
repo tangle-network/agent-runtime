@@ -34,7 +34,7 @@ function sandboxRefusal(resetAt: string): HarnessTurnFailedError {
   )
 }
 
-it.each(['legacy', 'typed', 'rate', 'sandbox'] as const)(
+it.each(['legacy', 'typed', 'rate', 'sandbox', 'mixed', 'unzoned'] as const)(
   'replays the recorded %s refusal through driver retry and a cold journal read',
   async (mode) => {
     const directory = await mkdtemp(join(tmpdir(), 'subscription-window-'))
@@ -48,7 +48,7 @@ it.each(['legacy', 'typed', 'rate', 'sandbox'] as const)(
     // The legacy refusal names its reset only in unzoned text and arrives with no seat chain to
     // ask: nothing can say when the seat serves, so the node stops after this one turn instead of
     // redriving the model blind. Every other mode names its wait.
-    const stops = mode === 'legacy'
+    const stops = mode === 'legacy' || mode === 'unzoned'
     try {
       await journal.beginTree('root', new Date(now).toISOString())
       const replay = expect(
@@ -70,6 +70,16 @@ it.each(['legacy', 'typed', 'rate', 'sandbox'] as const)(
           async drive() {
             calls++
             if (mode === 'sandbox') throw sandboxRefusal(resetAt)
+            // A typed failure without a reset beside the outcome's top-level one (agent-runtime
+            // #2925, a served Factory OpenCode webhook): zoned, it is the reset; unzoned, none.
+            if (mode === 'mixed' || mode === 'unzoned')
+              throw new HarnessTurnFailedError('opencode', {
+                error: refusal,
+                errorCode: 'provider_quota_exhausted',
+                statusCode: 429,
+                failure: { kind: 'capacity' as const, code: 'provider_quota_exhausted' },
+                resetAt: mode === 'mixed' ? resetAt : '2026-11-11 21:29:38',
+              })
             throw new HarnessTurnFailedError('opencode', {
               error: mode === 'rate' ? '已达到速率限制，请您控制请求频率' : refusal,
               errorCode: mode === 'typed' ? 'provider_quota_exhausted' : 'rate_limit_error',
@@ -110,7 +120,7 @@ it.each(['legacy', 'typed', 'rate', 'sandbox'] as const)(
       expect(records).toHaveLength(1)
       expect(waits).toHaveLength(stops ? 0 : 1)
       if (stops) expect(records[0]).toMatchObject({ stop: 'terminal-error' })
-      const held = mode === 'typed' || mode === 'sandbox'
+      const held = mode === 'typed' || mode === 'sandbox' || mode === 'mixed'
       expect(records[0]).toMatchObject({
         classification: 'unavailable',
         ...(mode === 'sandbox'

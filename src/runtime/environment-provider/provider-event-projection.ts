@@ -118,6 +118,8 @@ function providerFailureEvent(
     failureStatusCode(sandboxEvent.data) ?? failureStatusCode(outcome) ?? failureStatusCode(result)
   const failure =
     turnFailureOf(sandboxEvent.data) ?? turnFailureOf(outcome) ?? turnFailureOf(result)
+  const resetAt =
+    providerResetAt(sandboxEvent.data) ?? providerResetAt(outcome) ?? providerResetAt(result)
   const remediation =
     turnRemediationOf(sandboxEvent.data) ?? turnRemediationOf(outcome) ?? turnRemediationOf(result)
   return {
@@ -128,6 +130,7 @@ function providerFailureEvent(
       ...(errorCode ? { errorCode } : {}),
       ...(statusCode === undefined ? {} : { statusCode }),
       ...(failure === undefined ? {} : { failure }),
+      ...(resetAt === undefined ? {} : { resetAt }),
       ...(remediation === undefined ? {} : { remediation }),
     },
   }
@@ -189,6 +192,9 @@ export function createProviderFailureLedger(): {
       const tracker = createAgentRunOutcomeTracker()
       for (const frame of failures) tracker.observe(frame)
       const outcome = tracker.finish()
+      const resetAt =
+        outcome.resetAt ??
+        failures.map(({ data }) => providerResetAt(data)).find((value) => value !== undefined)
       const failure =
         turnFailureOf(outcome) ??
         failures
@@ -204,9 +210,24 @@ export function createProviderFailureLedger(): {
         .find((value) => value !== undefined)
       return outcome === undefined
         ? undefined
-        : { ...outcome, failure, ...(remediation === undefined ? {} : { remediation }) }
+        : {
+            ...outcome,
+            failure,
+            ...(resetAt === undefined ? {} : { resetAt }),
+            ...(remediation === undefined ? {} : { remediation }),
+          }
     },
   }
+}
+
+function providerResetAt(value: Record<string, unknown> | undefined): string | undefined {
+  const resetAt = value?.resetAt
+  // Only an absolute time: an unzoned reset is not a deadline.
+  return typeof resetAt === 'string' &&
+    /(?:Z|[+-]\d\d:?\d\d)$/iu.test(resetAt) &&
+    Number.isFinite(Date.parse(resetAt))
+    ? resetAt
+    : undefined
 }
 
 function failureDetail(value: Record<string, unknown> | undefined): string | undefined {
