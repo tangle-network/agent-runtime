@@ -79,7 +79,10 @@ it.each([
     const checkpoints = new Map<string, ReadonlyMap<string, string>>()
     const deleted: string[] = []
     const deleteCalls: string[] = []
-    const held = mode === 'resume_generation_unconfirmed' || mode === 'held batch'
+    const singleHold = mode === 'resume_generation_unconfirmed'
+    const held = singleHold || mode === 'held batch'
+    const survivesReopen = mode === 'survives' || singleHold
+    const savedState = mode === 'release' ? undefined : singleHold ? '{"stage":1}' : '{"stage":2}'
     const refusedCleanup =
       held ||
       mode === 'mismatched acknowledgement' ||
@@ -304,7 +307,7 @@ it.each([
         return wrap(environment)
       },
       get: async (id, options) => {
-        if (phase === 'gone' && id === firstBox && mode !== 'survives') return null
+        if (phase === 'gone' && id === firstBox && !survivesReopen) return null
         const environment = await native().get!(id, options)
         return environment && wrap(environment)
       },
@@ -349,8 +352,8 @@ it.each([
             value === 'done' &&
             phase === 'gone' &&
             last !== undefined &&
-            (last.environmentId === firstBox) === (mode === 'survives') &&
-            last.state === (mode === 'release' ? undefined : '{"stage":2}')
+            (last.environmentId === firstBox) === survivesReopen &&
+            last.state === savedState
           )
         },
       },
@@ -408,6 +411,7 @@ it.each([
       }
       if (mode === 'mismatched acknowledgement') {
         expect(cleanups[0]).not.toHaveProperty('refusal')
+        expect(cleanups[0]?.refused).toContain('did not match')
         expect(cleanups[0]?.refused).not.toContain('resume_generation_unconfirmed')
       }
       if (mode === 'transient')
@@ -415,9 +419,8 @@ it.each([
           refusal: { status: 'transport_failure', retryable: true },
           refused: expect.stringContaining('temporary upstream failure'),
         })
-      return
-    }
-    if (mode !== 'release') {
+      if (!singleHold) return
+    } else if (mode !== 'release') {
       // Settlement deleted the superseded checkpoint and kept the restore point and its box.
       expect(deleted, `the restore point was deleted at settlement: ${await story()}`).toEqual([
         'checkpoint-1',
@@ -459,7 +462,7 @@ it.each([
     // The kept box when it still runs; else one new box, from the kept checkpoint or, with nothing
     // kept, from no checkpoint at all.
     const reopenedCreates = creates.slice(createsBefore)
-    if (mode === 'survives') expect(reopenedCreates, await story()).toEqual([])
+    if (survivesReopen) expect(reopenedCreates, await story()).toEqual([])
     else
       expect(reopenedCreates, await story()).toEqual([
         {
@@ -468,9 +471,15 @@ it.each([
         },
       ])
     expect(dispatched.at(-1)).toEqual({
-      environmentId: mode === 'survives' ? firstBox : reopenedCreates[0]?.environmentId,
-      state: mode === 'release' ? undefined : '{"stage":2}',
+      environmentId: survivesReopen ? firstBox : reopenedCreates[0]?.environmentId,
+      state: savedState,
     })
+    if (singleHold) {
+      const releases = ofKind(await journal(), 'workspace-checkpoint-cleanup').filter(
+        (event) => event.environmentId === firstBox && event.checkpointId === 'checkpoint-1',
+      )
+      expect(releases.map((event) => event.confirmed)).toEqual([false, true])
+    }
   },
   240_000,
 )
