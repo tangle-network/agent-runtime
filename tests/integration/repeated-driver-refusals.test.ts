@@ -434,6 +434,7 @@ it('reconstructs each seat reset before an account recheck after another seat ex
       selectSeat,
       () => clock,
     )
+  await createFileRunContext(directory).journal.beginTree(runId, new Date(clock).toISOString())
   const chain = openChain()
   const recordQuota = async (attempt: number, reset?: string) => {
     await createFileRunContext(directory).journal.appendEvent(runId, {
