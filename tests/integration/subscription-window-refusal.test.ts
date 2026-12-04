@@ -34,7 +34,7 @@ function sandboxRefusal(resetAt: string): HarnessTurnFailedError {
   )
 }
 
-it.each(['legacy', 'typed', 'rate', 'sandbox', 'mixed', 'unzoned'] as const)(
+it.each(['legacy', 'typed', 'rate', 'sandbox', 'spaced', 'mixed', 'unzoned'] as const)(
   'replays the recorded %s refusal through driver retry and a cold journal read',
   async (mode) => {
     const directory = await mkdtemp(join(tmpdir(), 'subscription-window-'))
@@ -70,6 +70,8 @@ it.each(['legacy', 'typed', 'rate', 'sandbox', 'mixed', 'unzoned'] as const)(
           async drive() {
             calls++
             if (mode === 'sandbox') throw sandboxRefusal(resetAt)
+            // A zoned reset written with a space, not 'T': the same instant, held as ISO.
+            if (mode === 'spaced') throw sandboxRefusal('2026-11-11 13:29:38+00:00')
             // A typed failure without a reset beside the outcome's top-level one (agent-runtime
             // #2925, a served Factory OpenCode webhook): zoned, it is the reset; unzoned, none.
             if (mode === 'mixed' || mode === 'unzoned')
@@ -120,10 +122,10 @@ it.each(['legacy', 'typed', 'rate', 'sandbox', 'mixed', 'unzoned'] as const)(
       expect(records).toHaveLength(1)
       expect(waits).toHaveLength(stops ? 0 : 1)
       if (stops) expect(records[0]).toMatchObject({ stop: 'terminal-error' })
-      const held = mode === 'typed' || mode === 'sandbox' || mode === 'mixed'
+      const held = mode === 'typed' || mode === 'sandbox' || mode === 'spaced' || mode === 'mixed'
       expect(records[0]).toMatchObject({
         classification: 'unavailable',
-        ...(mode === 'sandbox'
+        ...(mode === 'sandbox' || mode === 'spaced'
           ? {}
           : {
               unavailableSignal: mode === 'rate' ? 'rate_limit_error' : 'subscription-usage-limit',
