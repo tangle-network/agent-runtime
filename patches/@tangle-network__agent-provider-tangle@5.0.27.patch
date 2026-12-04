@@ -1,0 +1,36 @@
+diff --git a/dist/tangle-workspace-branching.js b/dist/tangle-workspace-branching.js
+--- a/dist/tangle-workspace-branching.js
++++ b/dist/tangle-workspace-branching.js
+@@ -259,7 +259,10 @@
+         }
+         let result;
+         try {
+-            result = await awaitWithSignal(box.deleteSnapshot?.(known.snapshotId, operation), operation?.signal);
++            result = await awaitWithSignal(box.deleteSnapshot?.(known.snapshotId, {
++                signal: operation?.signal,
++                onRetained: operation?.onRetained,
++            }), operation?.signal);
+         }
+         catch (error) {
+             operation?.signal?.throwIfAborted();
+@@ -878,15 +881,18 @@
+     const details = typeof error === "object" && error !== null
+         ? error
+         : undefined;
++    const reason = details?.reason;
+     if (onRetained === "return" && details?.status === 409 &&
+-        details.code === "RESUME_SNAPSHOT_RETAINED" && details.reason === "resume_generation_unconfirmed") {
++        details.code === "RESUME_SNAPSHOT_RETAINED" &&
++        typeof reason === "string" &&
++        (reason === "resume_generation_unconfirmed" || reason === "snapshot_delete_in_flight")) {
+         const message = typeof details.message === "string"
+             ? details.message.slice(0, MAX_STRING_LENGTH)
+             : undefined;
+         return WorkspaceCleanupAcknowledgementSchema.parse({
+             ...request,
+             status: "retained",
+-            reason: details.reason,
++            reason,
+             providerCode: details.code,
+             httpStatus: details.status,
+             message: message || "Sandbox retained the checkpoint",

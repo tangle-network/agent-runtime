@@ -120,13 +120,16 @@ export async function cleanCheckpoints(
             status === 'retained' &&
             httpStatus === 409 &&
             providerCode === 'RESUME_SNAPSHOT_RETAINED' &&
-            providerReason === 'resume_generation_unconfirmed'
+            (providerReason === 'resume_generation_unconfirmed' ||
+              providerReason === 'snapshot_delete_in_flight')
           const detail = acknowledgement.message && errorText(acknowledgement.message)
           reason = [
             `provider acknowledged '${status}'`,
             providerReason,
             generationUnconfirmed
-              ? 'wait for platform confirmation of the source resume generation before retrying cleanup'
+              ? providerReason === 'snapshot_delete_in_flight'
+                ? 'wait for the in-flight snapshot delete to finish before retrying cleanup'
+                : 'wait for platform confirmation of the source resume generation before retrying cleanup'
               : undefined,
             detail,
           ]

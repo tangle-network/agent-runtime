@@ -241,6 +241,8 @@ overrides:
   cross-spawn: 7.1.2
 
 patchedDependencies:
+  '@tangle-network/agent-provider-tangle@5.0.27': 9e636dd02ea9171f4719f69dd39bc3849b9706a6012e7c26c78dd34949562f7b
+  '@tangle-network/sandbox@1.0.833': 169322b663574a7d4cab428710f2641bd0f43667d1a2c5e6657445e227879510
   typedoc@0.28.20: f86253e1c5651a28b90fe1f7faf662b4477eb5798b1a8c6668074f06f85cc668
 
 importers:
@@ -304,10 +306,10 @@ importers:
         version: 0.7.0(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
       '@tangle-network/agent-provider-tangle':
         specifier: 5.0.27
-        version: 5.0.27(@tangle-network/sandbox@1.0.833(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7)))
+        version: 5.0.27(patch_hash=9e636dd02ea9171f4719f69dd39bc3849b9706a6012e7c26c78dd34949562f7b)(@tangle-network/sandbox@1.0.833(patch_hash=169322b663574a7d4cab428710f2641bd0f43667d1a2c5e6657445e227879510)(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7)))
       '@tangle-network/sandbox':
         specifier: 1.0.833
-        version: 1.0.833(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7))
+        version: 1.0.833(patch_hash=169322b663574a7d4cab428710f2641bd0f43667d1a2c5e6657445e227879510)(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7))
       '@tangle-network/sandbox-ui':
         specifier: 7.0.9
         version: 7.0.9(@shikijs/themes@4.5.0)(@tangle-network/agent-interface@5.10.42)(@tangle-network/brand@1.31.4(react@19.3.1))(@tangle-network/ui@11.51.17(@shikijs/themes@4.5.0)(@tangle-network/brand@1.31.4(react@19.3.1))(@types/react@19.3.0)(nanostores@1.5.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(tailwindcss@4.3.3)
@@ -373,7 +375,7 @@ importers:
         version: link:..
       '@tangle-network/sandbox':
         specifier: 'catalog:'
-        version: 1.0.833(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7))
+        version: 1.0.833(patch_hash=169322b663574a7d4cab428710f2641bd0f43667d1a2c5e6657445e227879510)(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7))
     devDependencies:
       '@arethetypeswrong/cli':
         specifier: 'catalog:'
@@ -6608,10 +6610,10 @@ snapshots:
     transitivePeerDependencies:
       - '@modelcontextprotocol/sdk'
 
-  '@tangle-network/agent-provider-tangle@5.0.27(@tangle-network/sandbox@1.0.833(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7)))':
+  '@tangle-network/agent-provider-tangle@5.0.27(patch_hash=9e636dd02ea9171f4719f69dd39bc3849b9706a6012e7c26c78dd34949562f7b)(@tangle-network/sandbox@1.0.833(patch_hash=169322b663574a7d4cab428710f2641bd0f43667d1a2c5e6657445e227879510)(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7)))':
     dependencies:
       '@tangle-network/agent-interface': 5.10.42
-      '@tangle-network/sandbox': 1.0.833(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7))
+      '@tangle-network/sandbox': 1.0.833(patch_hash=169322b663574a7d4cab428710f2641bd0f43667d1a2c5e6657445e227879510)(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7))
 
   '@tangle-network/agent-trace-contract@2.2.2': {}
 
@@ -6684,7 +6686,7 @@ snapshots:
       - bare-buffer
       - react-native-b4a
 
-  '@tangle-network/sandbox@1.0.833(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7))':
+  '@tangle-network/sandbox@1.0.833(patch_hash=169322b663574a7d4cab428710f2641bd0f43667d1a2c5e6657445e227879510)(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7))':
     dependencies:
       '@tangle-network/agent-core': 1.0.3(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
       '@tangle-network/agent-interface': 5.10.42
