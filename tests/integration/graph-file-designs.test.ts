@@ -1356,7 +1356,10 @@ it('loads the Campaign-10 design from its file: budgets per node, replicas from 
     'numerics-3',
   ])
   const edges = loaded.graph.edges as Array<{ kind: string; to?: unknown; evidence?: unknown }>
-  const toReferees = edges.filter((edge) => JSON.stringify(edge.to).includes('referee'))
+  const toReferees = edges.filter((edge) => {
+    const to = JSON.stringify(edge.to)
+    return /referee-\d/.test(to)
+  })
   expect(toReferees).toHaveLength(1)
   const evidence = JSON.stringify(toReferees[0].evidence)
   for (const receipt of ['reconcile', 'm1-check', 'numerics', 'satisfiable-check'])
