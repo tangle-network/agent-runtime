@@ -375,8 +375,16 @@ export class SeatChain {
     }
     // A provider may know that quota is exhausted without publishing its reset, so this is not a
     // claimed reset time.
-    const turnReset = Number.isFinite(this.exhaustedUntil) ? this.exhaustedUntil : 0
-    const recheckAt = Math.max(earliestReset ?? turnReset, this.now() + SEAT_RECHECK_MS)
+    const now = this.now()
+    let nextCheck = earliestReset
+    for (const seat of starts) {
+      const reset = resets.get(stageSeatKey(seat)) ?? 0
+      // The account selector excluded previously used seats. Each known reset is another
+      // opportunity to ask for admission; without advice an unknown window gets the usual poll.
+      if (earliestReset !== undefined && reset <= now) continue
+      nextCheck = nextCheck === undefined ? reset : Math.min(nextCheck, reset)
+    }
+    const recheckAt = Math.max(nextCheck ?? 0, now + SEAT_RECHECK_MS)
     throw new SeatPauseError(new Date(recheckAt).toISOString())
   }
 

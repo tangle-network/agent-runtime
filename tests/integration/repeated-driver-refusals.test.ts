@@ -389,91 +389,105 @@ it.each([
   180_000,
 )
 
-it('reconstructs each seat reset before an account recheck after another seat exhausts', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'quota-seat-reopen-'))
-  onTestFinished(() => rm(directory, { recursive: true, force: true }))
-  const runId = 'quota-seat-reopen'
-  const profile = subscriptionProfile('opencode')
-  const backend = { backend: 'provider' as const, provider: nativeSeatProvider(directory) }
-  let clock = Date.now()
-  const resetAt = new Date(clock + 3_600_000).toISOString()
-  const requests: string[][] = []
-  let selectorUnavailable = false
-  const selectSeat = createSelectSeat({
-    client: {} as Parameters<typeof createSelectSeat>[0]['client'],
-    transport: async ({ selection }) => {
-      const excluded = [...selection.excludedSeatIds]
-      requests.push(excluded)
-      if (selectorUnavailable) throw new Error('account status unavailable')
-      const seatId = ['seat-a', 'seat-b'].find((seat) => !excluded.includes(seat))
-      return seatId
-        ? {
-            ok: true,
-            status: 200,
-            body: {
-              seatId,
-              credentials: { apiKeyEnv: 'FIXTURE_MODEL_KEY', baseUrl: 'https://fixture.invalid' },
-            },
-          }
-        : {
-            ok: false,
-            status: 429,
-            body: { error: { code: 'provider_quota_exhausted', reason: 'exhausted' } },
-          }
-    },
-    runId,
-    minimumValidUntil: new Date(clock + 7_200_000).toISOString(),
-    createBackend: () => backend,
-  })
-  const openChain = () =>
-    new SeatChain(
-      profile,
-      runId,
-      runId,
-      createFileRunContext(directory).journal,
-      selectSeat,
-      () => clock,
-    )
-  await createFileRunContext(directory).journal.beginTree(runId, new Date(clock).toISOString())
-  const chain = openChain()
-  const recordQuota = async (attempt: number, reset?: string) => {
-    await createFileRunContext(directory).journal.appendEvent(runId, {
-      kind: 'driver-attempt',
-      id: runId,
-      seq: attempt,
-      at: new Date(clock).toISOString(),
-      record: {
-        attempt,
-        durationMs: 10,
-        classification: 'unavailable',
-        unavailableSignal: 'subscription-usage-limit',
-        failure: {
-          kind: 'capacity',
-          code: 'provider_quota_exhausted',
-          ...(reset ? { resetAt: reset } : {}),
-        },
+it.each(['undated', 'later'] as const)(
+  'reconstructs each seat reset before a recheck when the later seat reset is %s',
+  async (window) => {
+    const directory = await mkdtemp(join(tmpdir(), 'quota-seat-reopen-'))
+    onTestFinished(() => rm(directory, { recursive: true, force: true }))
+    const runId = 'quota-seat-reopen'
+    const profile = subscriptionProfile('opencode')
+    const backend = { backend: 'provider' as const, provider: nativeSeatProvider(directory) }
+    let clock = Date.now()
+    const resetAt = new Date(clock + 3_600_000).toISOString()
+    const requests: string[][] = []
+    let selectorUnavailable = false
+    const selectSeat = createSelectSeat({
+      client: {} as Parameters<typeof createSelectSeat>[0]['client'],
+      transport: async ({ selection }) => {
+        const excluded = [...selection.excludedSeatIds]
+        requests.push(excluded)
+        if (selectorUnavailable) throw new Error('account status unavailable')
+        const seatId = ['seat-a', 'seat-b'].find((seat) => !excluded.includes(seat))
+        return seatId
+          ? {
+              ok: true,
+              status: 200,
+              body: {
+                seatId,
+                credentials: { apiKeyEnv: 'FIXTURE_MODEL_KEY', baseUrl: 'https://fixture.invalid' },
+              },
+            }
+          : {
+              ok: false,
+              status: 429,
+              body: { error: { code: 'provider_quota_exhausted', reason: 'exhausted' } },
+            }
       },
+      runId,
+      minimumValidUntil: new Date(clock + 7_200_000).toISOString(),
+      createBackend: () => backend,
     })
-  }
-  expect((await chain.next()).seat).toBe('seat-a')
-  await recordQuota(1, resetAt)
-  expect((await chain.next(true)).seat).toBe('seat-b')
-  await recordQuota(2)
-  await expect(chain.next(true)).rejects.toBeInstanceOf(SeatPauseError)
-  clock += 120_000
-  const reopened = openChain()
-  expect((await reopened.next(false, true)).seat).toBe('seat-b')
-  expect(requests).toEqual([[], ['seat-a'], ['seat-a', 'seat-b'], ['seat-a']])
-  await recordQuota(3)
-  await expect(reopened.next(true)).rejects.toBeInstanceOf(SeatPauseError)
-  clock = Date.parse(resetAt) + 1
-  const newWindow = openChain()
-  expect((await newWindow.next(false, true)).seat).toBe('seat-a')
-  await recordQuota(4)
-  selectorUnavailable = true
-  await expect(newWindow.next(true)).rejects.toThrow('account status unavailable')
-  expect(newWindow.needsAdmission()).toBe(true)
-})
+    const openChain = () =>
+      new SeatChain(
+        profile,
+        runId,
+        runId,
+        createFileRunContext(directory).journal,
+        selectSeat,
+        () => clock,
+      )
+    await createFileRunContext(directory).journal.beginTree(runId, new Date(clock).toISOString())
+    const chain = openChain()
+    const recordQuota = async (attempt: number, reset?: string) => {
+      await createFileRunContext(directory).journal.appendEvent(runId, {
+        kind: 'driver-attempt',
+        id: runId,
+        seq: attempt,
+        at: new Date(clock).toISOString(),
+        record: {
+          attempt,
+          durationMs: 10,
+          classification: 'unavailable',
+          unavailableSignal: 'subscription-usage-limit',
+          failure: {
+            kind: 'capacity',
+            code: 'provider_quota_exhausted',
+            ...(reset ? { resetAt: reset } : {}),
+          },
+        },
+      })
+    }
+    expect((await chain.next()).seat).toBe('seat-a')
+    await recordQuota(1, resetAt)
+    expect((await chain.next(true)).seat).toBe('seat-b')
+    const laterReset = window === 'later' ? new Date(clock + 7_200_000).toISOString() : undefined
+    await recordQuota(2, laterReset)
+    const recheckAt = laterReset ? resetAt : new Date(clock + 120_000).toISOString()
+    await expect(chain.next(true)).rejects.toMatchObject({
+      name: 'SeatPauseError',
+      resumeAt: recheckAt,
+    })
+    if (laterReset) {
+      clock = Date.parse(recheckAt) + 1
+      expect((await openChain().next(false, true)).seat).toBe('seat-a')
+      expect(requests.at(-1)).toEqual(['seat-b'])
+      return
+    }
+    clock += 120_000
+    const reopened = openChain()
+    expect((await reopened.next(false, true)).seat).toBe('seat-b')
+    expect(requests).toEqual([[], ['seat-a'], ['seat-a', 'seat-b'], ['seat-a']])
+    await recordQuota(3)
+    await expect(reopened.next(true)).rejects.toBeInstanceOf(SeatPauseError)
+    clock = Date.parse(resetAt) + 1
+    const newWindow = openChain()
+    expect((await newWindow.next(false, true)).seat).toBe('seat-a')
+    await recordQuota(4)
+    selectorUnavailable = true
+    await expect(newWindow.next(true)).rejects.toThrow('account status unavailable')
+    expect(newWindow.needsAdmission()).toBe(true)
+  },
+)
 
 /** The ordinary GLM root recorded a reset at row 242 of real-work-benchmark-20261203c.
  * Its OpenCode box cannot accept another native credential. The one eligible account is spent. */
