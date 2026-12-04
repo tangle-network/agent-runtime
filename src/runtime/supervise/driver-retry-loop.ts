@@ -530,9 +530,10 @@ export class DriverRetryLoop {
     const pending = abandonablePending(error)
     const cause = causeOf(error)
     const { maxCauseFailures } = this.limits
-    // A subscription usage limit is a pause, never a failure (Drew: a quota is a pause): the
-    // seat is redriven after each wait, or rotated by a seat chain, until it serves again. It
-    // counts toward no same-cause stop, authored or default.
+    // A subscription usage limit is a pause, never a failure (Drew: a quota is a pause), and it
+    // counts toward no same-cause stop, authored or default. The model is never redriven blind:
+    // a seat chain asks its seat service, which grants an eligible seat or names when one can
+    // start; a typed reset is waited out; with neither, the node stops after this one turn.
     const usageLimit =
       classification === 'unavailable' &&
       (refusal === 'subscription-usage-limit' || refusal === 'provider_quota_exhausted')
@@ -573,6 +574,22 @@ export class DriverRetryLoop {
     // `maxCauseFailures` counts a cause in its allowance, including earlier processes' attempts:
     // progress erases none of it. When it is set, it alone bounds a cause; the unchanged streak's
     // own limit applies only when it is not.
+    if (
+      usageLimit &&
+      this.run.seatChain !== true &&
+      !this.run.signal.aborted &&
+      unavailableResumeAt(reportedResetAt(error, this.limits.now()), this.limits.now()) ===
+        undefined
+    ) {
+      // Nothing can say when this seat serves again: Codex names its reset only in unzoned text
+      // (real-work-benchmark-20261204a), which is never read as a deadline.
+      await this.emit({
+        ...this.failureRecord(failure),
+        unavailableSignal: upstreamUnavailableSignal(error) ?? refusal,
+        stop: 'terminal-error',
+      })
+      throw new DriverAttemptsExhaustedError(error, this.attempts, 'terminal-error')
+    }
     const runCauseFailures =
       runCause === undefined ? 0 : (this.runCauseFailures.get(runCause) ?? 0) + 1
     if (runCause !== undefined) this.runCauseFailures.set(runCause, runCauseFailures)
