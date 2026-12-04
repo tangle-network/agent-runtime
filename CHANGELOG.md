@@ -1,3 +1,13 @@
+## 15.0.2
+
+A retained leaf whose seat refuses for its usage limit with no typed reset (Codex's words included) ends on that refused turn instead of continuing blind; a typed reset is still waited out, and other capacity refusals still pause and continue.
+
+Model prices from the Router catalog at c398d0fa43 (committed 2026-12-03): 125 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+
+An authored subscription seat that reports quota exhaustion waits for its declared reset or fresh account admission. When the account service confirms exhaustion without a reset time, Runtime journals an admission recheck. A failed selection can retry the account service without starting another model turn on the exhausted seat.
+
+A subscription usage limit is never a driver failure: Codex's "You’ve hit your usage limit" (typographic apostrophe) is recognized, a usage limit counts toward no same-cause stop, and the model is never redriven blind: a typed reset is waited out, a seat chain asks its seat service, and with neither the node stops after the one refused turn. The unchanged-cause stops are named limits: `same-cause-attempts` (3), `same-deterministic-attempts` (2) and `same-pending-attempts` (2), each settable or `'unlimited'` through `runtimeLimits`.
+
 ## 15.0.1
 
 Needed by: tangle-network/disco
