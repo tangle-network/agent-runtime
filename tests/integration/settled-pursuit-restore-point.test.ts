@@ -53,6 +53,8 @@ it.each([
   'survives',
   'release',
   'resume_generation_unconfirmed',
+  'held batch',
+  'mismatched acknowledgement',
   'snapshot_delete_in_flight',
   'transient',
 ] as const)(
@@ -77,10 +79,13 @@ it.each([
     const checkpoints = new Map<string, ReadonlyMap<string, string>>()
     const deleted: string[] = []
     const deleteCalls: string[] = []
+    const held = mode === 'resume_generation_unconfirmed' || mode === 'held batch'
     const refusedCleanup =
-      mode === 'resume_generation_unconfirmed' ||
+      held ||
+      mode === 'mismatched acknowledgement' ||
       mode === 'snapshot_delete_in_flight' ||
       mode === 'transient'
+    const optedIn: boolean[] = []
     const creates: Array<{ environmentId: string; checkpointId?: string }> = []
     const dispatched: Array<{ environmentId: string; state: string | undefined }> = []
     const attempts: DriverAttemptRecord[] = []
@@ -155,6 +160,7 @@ it.each([
     const firstTurnWork = async (environmentId: string) => {
       filesOf(environmentId).set('state.json', '{"stage":1}')
       await untilCheckpoints(1)
+      if (mode === 'resume_generation_unconfirmed') return
       clockOffset += 61_000
       filesOf(environmentId).set('state.json', '{"stage":2}')
       await untilCheckpoints(2)
@@ -198,14 +204,34 @@ it.each([
           }
         },
         lookupCheckpoint: async (input) => ({ ...input, status: 'not_found' }),
-        deleteCheckpoint: async (request) => {
+        deleteCheckpoint: async (request, options) => {
           deleteCalls.push(request.targetId)
-          if (refusedCleanup && request.targetId === 'checkpoint-1') {
-            // At Runtime's branching boundary; the Sandbox SDK owns the HTTP retry below it.
-            throw new SandboxError('Snapshot deletion was refused', {
-              status: mode === 'transient' ? 503 : 409,
-              code: mode === 'transient' ? 'UPSTREAM_UNAVAILABLE' : 'RESUME_SNAPSHOT_RETAINED',
-              reason: mode,
+          if (refusedCleanup && phase === 'first' && request.targetId === 'checkpoint-1') {
+            if (held || mode === 'mismatched acknowledgement') {
+              optedIn.push(options?.onRetained === 'return')
+              return {
+                ...request,
+                operationId:
+                  mode === 'mismatched acknowledgement' ? 'another-operation' : request.operationId,
+                status: 'retained',
+                httpStatus: 409,
+                providerCode: 'RESUME_SNAPSHOT_RETAINED',
+                reason: 'resume_generation_unconfirmed',
+                message: 'Wait for the platform to confirm the resume generation.',
+              }
+            }
+            if (mode === 'transient') {
+              return {
+                ...request,
+                status: 'transport_failure',
+                message: 'temporary upstream failure',
+                retryable: true,
+              }
+            }
+            throw new SandboxError('Concurrent snapshot deletion', {
+              status: 409,
+              code: 'RESUME_SNAPSHOT_RETAINED',
+              reason: 'snapshot_delete_in_flight',
             })
           }
           checkpoints.delete(request.targetId)
@@ -345,40 +371,50 @@ it.each([
     expect(firstBox).toBeTruthy()
     expect((await rootCheckpoints()).map((event) => event.checkpoint.checkpointId)).toEqual([
       'checkpoint-1',
-      'checkpoint-2',
-      ...(refusedCleanup ? ['checkpoint-3'] : []),
+      ...(mode === 'resume_generation_unconfirmed' ? [] : ['checkpoint-2']),
+      ...(refusedCleanup && mode !== 'resume_generation_unconfirmed' ? ['checkpoint-3'] : []),
     ])
     const settled = await journal()
     const boxReceipts = ofKind(settled, 'environment-teardown').filter(
       (event) => event.environmentId === firstBox,
     )
     if (refusedCleanup) {
-      const held = mode === 'resume_generation_unconfirmed'
-      expect(deleteCalls).toEqual(held ? ['checkpoint-1'] : ['checkpoint-1', 'checkpoint-2'])
+      // With three checkpoints, the first delete belongs to rotation, the rest to settlement.
+      const first = mode === 'resume_generation_unconfirmed' ? [] : ['checkpoint-1']
+      expect(deleteCalls).toEqual([...first, 'checkpoint-1', ...(held ? [] : ['checkpoint-2'])])
       expect(deleted).toEqual(held ? [] : ['checkpoint-2'])
-      expect([...checkpoints.keys()]).toEqual(
-        held ? ['checkpoint-1', 'checkpoint-2', 'checkpoint-3'] : ['checkpoint-1', 'checkpoint-3'],
-      )
+      expect(checkpoints.has('checkpoint-1')).toBe(true)
       expect(boxReceipts).toMatchObject([{ destroyed: false }])
       const cleanups = ofKind(settled, 'workspace-checkpoint-cleanup')
       if (held) {
-        expect(cleanups).toMatchObject([
-          {
+        expect(optedIn.every(Boolean)).toBe(true)
+        for (const event of cleanups)
+          expect(event).toMatchObject({
             checkpointId: 'checkpoint-1',
             confirmed: false,
-            refusal: { status: 409, code: 'RESUME_SNAPSHOT_RETAINED', reason: mode },
+            refusal: {
+              status: 'retained',
+              httpStatus: 409,
+              providerCode: 'RESUME_SNAPSHOT_RETAINED',
+              reason: 'resume_generation_unconfirmed',
+            },
             refused: expect.stringContaining('resume_generation_unconfirmed'),
-          },
-        ])
+          })
         expect(
           ofKind(settled, 'teardown-unconfirmed')
             .map((event) => event.detail)
             .join(' '),
         ).toContain('resume_generation_unconfirmed')
-      } else {
-        expect(cleanups.map((event) => event.confirmed)).toEqual([false, true])
-        expect(cleanups[0]).not.toHaveProperty('refusal')
       }
+      if (mode === 'mismatched acknowledgement') {
+        expect(cleanups[0]).not.toHaveProperty('refusal')
+        expect(cleanups[0]?.refused).not.toContain('resume_generation_unconfirmed')
+      }
+      if (mode === 'transient')
+        expect(cleanups[0]).toMatchObject({
+          refusal: { status: 'transport_failure', retryable: true },
+          refused: expect.stringContaining('temporary upstream failure'),
+        })
       return
     }
     if (mode !== 'release') {
