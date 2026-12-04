@@ -58,6 +58,8 @@ interface Dispatch {
 async function leafFixture(options: {
   readonly failure: (dispatch: number) => string | undefined
   readonly failureCode?: string
+  /** A dated reset on the refusal's error event, as a legacy outcome carries it. */
+  readonly failureResetAt?: string
   readonly profile?: AgentProfile
   readonly costMode?: 'known' | 'estimated'
   readonly executor?: Omit<ProviderExecutorOptions, 'destroyOnSettle'>
@@ -108,6 +110,9 @@ async function leafFixture(options: {
                 data: {
                   error: failure,
                   code: options.failureCode,
+                  ...(options.failureResetAt === undefined
+                    ? {}
+                    : { resetAt: options.failureResetAt }),
                   executionId: session.controlRef?.executionId,
                   sessionId: session.id,
                 },
@@ -727,6 +732,30 @@ describe('a leaf whose model provider refuses its turn for capacity', () => {
     const events = await fixture.leafEvents()
     expect(events.some((event) => event.kind === 'paused')).toBe(false)
     expect(await fixture.liveEnvironments()).toEqual([])
+  })
+
+  // The control: the same typed seat quota, dated. The leaf waits for the reset and continues.
+  it('waits out a dated typed seat quota and continues in the same session', async () => {
+    const resetAtMs = Date.now() + 400
+    const fixture = await leafFixture({
+      failure: (dispatch) => (dispatch === 1 ? 'Usage window exhausted' : undefined),
+      failureCode: 'provider_quota_exhausted',
+      failureResetAt: new Date(resetAtMs).toISOString(),
+    })
+    const result = await fixture.run(async (scope) => {
+      scope.spawn(fixture.worker(), 'task', {
+        key: 'work',
+        budget: { maxIterations: 1, maxTokens: 100 },
+      })
+      expect((await scope.next())?.kind).toBe('done')
+      return 'completed'
+    })
+    expect(result.kind).toBe('winner')
+    expect(fixture.dispatches).toHaveLength(2)
+    expect(new Set(fixture.dispatches.map((dispatch) => dispatch.sessionId)).size).toBe(1)
+    expect((await fixture.leafEvents()).filter((event) => event.kind === 'paused')).toMatchObject([
+      { signal: 'subscription-usage-limit' },
+    ])
   })
 
   it('does not continue a failure that is not a capacity refusal', async () => {

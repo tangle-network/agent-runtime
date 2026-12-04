@@ -165,6 +165,11 @@ export class ProviderTurnSettlement {
           signal,
           cause: errorText(nativeFailure.error ?? ''),
           ...(nativeFailure.failure ? { failure: nativeFailure.failure } : {}),
+          // A legacy outcome dates its reset at the top level, outside `failure`; the continuation
+          // waits for it, and only an undated seat limit ends the leaf.
+          ...(nativeFailure.resetAt && Number.isFinite(Date.parse(nativeFailure.resetAt))
+            ? { resetAt: nativeFailure.resetAt }
+            : {}),
         }
     }
     await this.commit(settled)
