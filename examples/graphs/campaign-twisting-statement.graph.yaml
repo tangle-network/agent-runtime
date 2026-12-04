@@ -73,6 +73,12 @@ nodes:
       timeoutMs: 600000
       outputs: { paths: [verification.log], maxFileBytes: 262144, maxTotalBytes: 262144 }
     # Verifies the exhibited example meets every hypothesis, deterministically, from the example's own values.
+  - id: referees-joined
+    check:
+      command: node -e "require('fs').writeFileSync('joined.json', JSON.stringify({joined:true}))"
+      timeoutMs: 30000
+      outputs: { paths: [joined.json], maxFileBytes: 1024, maxTotalBytes: 1024 }
+    # Join of both referees; verdicts branch after this settle (a join cannot carry a when).
   - id: ledger
     check:
       command: node plays/cm-hecke-grh-twisting/checks/ledger.mjs
@@ -186,16 +192,22 @@ edges:
     to: [referee-1, referee-2]
     directive: { surface: delegates/worker-brief, version: 1 }
     evidence: [reconcile, m1-check, numerics, satisfiable-check]
-  # Established: every receipt retained and both referees confirm. Recorded, never voted in.
+  # Both referees settled: join first (a join cannot carry a when), then branch on verdicts.
   - kind: routes
     from: [referee-1, referee-2]
+    to: referees-joined
+    directive: { surface: delegates/worker-brief, version: 1 }
+    evidence: [reconcile, m1-check, numerics, satisfiable-check, referee-1, referee-2]
+  # Established: every receipt retained and both referees confirm. Recorded, never voted in.
+  - kind: routes
+    from: referees-joined
     to: ledger
     when: { all: [ { node: referee-1, pointer: /verdict, equals: confirm }, { node: referee-2, pointer: /verdict, equals: confirm } ] }
     directive: { surface: delegates/worker-brief, version: 1 }
     evidence: [reconcile, m1-check, numerics, satisfiable-check, referee-1, referee-2]
   # Refuted: a refutation is a result, recorded the same way.
   - kind: routes
-    from: [referee-1, referee-2]
+    from: referees-joined
     to: ledger
     when: { any: [ { node: referee-1, pointer: /verdict, equals: refute }, { node: referee-2, pointer: /verdict, equals: refute } ] }
     directive: { surface: delegates/worker-brief, version: 1 }
