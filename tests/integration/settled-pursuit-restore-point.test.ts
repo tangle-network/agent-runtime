@@ -5,6 +5,7 @@ import type {
   AgentEnvironment,
   AgentEnvironmentProvider,
 } from '@tangle-network/agent-interface/environment-provider'
+import { SandboxError } from '@tangle-network/sandbox'
 import { expect, it, onTestFinished } from 'vitest'
 import { supervisePursuit } from '../../src/durable/supervise-pursuit'
 import type { DriverAttemptRecord } from '../../src/runtime/supervise/driver-attempt-evidence'
@@ -47,7 +48,14 @@ const DELETED = 'Snapshot not found — The requested snapshot was deleted'
  * - release: the default settlement keeps nothing, and the reopen never creates from the
  *   checkpoint whose delete was answered `unknown`; it starts in a fresh box.
  */
-it.each(['keeps', 'survives', 'release'] as const)(
+it.each([
+  'keeps',
+  'survives',
+  'release',
+  'resume_generation_unconfirmed',
+  'snapshot_delete_in_flight',
+  'transient',
+] as const)(
   'a reopened pursuit continues its root workspace and never restores a deleted checkpoint (%s)',
   async (mode) => {
     const directory = await mkdtemp(join(tmpdir(), 'settled-restore-point-'))
@@ -68,6 +76,11 @@ it.each(['keeps', 'survives', 'release'] as const)(
     let taken = 0
     const checkpoints = new Map<string, ReadonlyMap<string, string>>()
     const deleted: string[] = []
+    const deleteCalls: string[] = []
+    const refusedCleanup =
+      mode === 'resume_generation_unconfirmed' ||
+      mode === 'snapshot_delete_in_flight' ||
+      mode === 'transient'
     const creates: Array<{ environmentId: string; checkpointId?: string }> = []
     const dispatched: Array<{ environmentId: string; state: string | undefined }> = []
     const attempts: DriverAttemptRecord[] = []
@@ -145,6 +158,10 @@ it.each(['keeps', 'survives', 'release'] as const)(
       clockOffset += 61_000
       filesOf(environmentId).set('state.json', '{"stage":2}')
       await untilCheckpoints(2)
+      if (refusedCleanup) {
+        clockOffset += 61_000
+        await untilCheckpoints(3)
+      }
     }
 
     // The first segment's turns fail as real-work-benchmark-20261129b's did; the reopen's succeed.
@@ -182,6 +199,15 @@ it.each(['keeps', 'survives', 'release'] as const)(
         },
         lookupCheckpoint: async (input) => ({ ...input, status: 'not_found' }),
         deleteCheckpoint: async (request) => {
+          deleteCalls.push(request.targetId)
+          if (refusedCleanup && request.targetId === 'checkpoint-1') {
+            // At Runtime's branching boundary; the Sandbox SDK owns the HTTP retry below it.
+            throw new SandboxError('Snapshot deletion was refused', {
+              status: mode === 'transient' ? 503 : 409,
+              code: mode === 'transient' ? 'UPSTREAM_UNAVAILABLE' : 'RESUME_SNAPSHOT_RETAINED',
+              reason: mode,
+            })
+          }
           checkpoints.delete(request.targetId)
           deleted.push(request.targetId)
           // Sandbox removes the newest one and answers that it cannot say which.
@@ -274,7 +300,7 @@ it.each(['keeps', 'survives', 'release'] as const)(
       continuation: testContinuation(),
       maxDepth: 0,
       now: () => Date.now() + clockOffset,
-      ...(mode === 'release' ? {} : { retainRestorePoint: true }),
+      ...(mode === 'release' || refusedCleanup ? {} : { retainRestorePoint: true }),
       coordination: {
         authentication: {
           signingKeys: {
@@ -320,11 +346,41 @@ it.each(['keeps', 'survives', 'release'] as const)(
     expect((await rootCheckpoints()).map((event) => event.checkpoint.checkpointId)).toEqual([
       'checkpoint-1',
       'checkpoint-2',
+      ...(refusedCleanup ? ['checkpoint-3'] : []),
     ])
     const settled = await journal()
     const boxReceipts = ofKind(settled, 'environment-teardown').filter(
       (event) => event.environmentId === firstBox,
     )
+    if (refusedCleanup) {
+      const held = mode === 'resume_generation_unconfirmed'
+      expect(deleteCalls).toEqual(held ? ['checkpoint-1'] : ['checkpoint-1', 'checkpoint-2'])
+      expect(deleted).toEqual(held ? [] : ['checkpoint-2'])
+      expect([...checkpoints.keys()]).toEqual(
+        held ? ['checkpoint-1', 'checkpoint-2', 'checkpoint-3'] : ['checkpoint-1', 'checkpoint-3'],
+      )
+      expect(boxReceipts).toMatchObject([{ destroyed: false }])
+      const cleanups = ofKind(settled, 'workspace-checkpoint-cleanup')
+      if (held) {
+        expect(cleanups).toMatchObject([
+          {
+            checkpointId: 'checkpoint-1',
+            confirmed: false,
+            refusal: { status: 409, code: 'RESUME_SNAPSHOT_RETAINED', reason: mode },
+            refused: expect.stringContaining('resume_generation_unconfirmed'),
+          },
+        ])
+        expect(
+          ofKind(settled, 'teardown-unconfirmed')
+            .map((event) => event.detail)
+            .join(' '),
+        ).toContain('resume_generation_unconfirmed')
+      } else {
+        expect(cleanups.map((event) => event.confirmed)).toEqual([false, true])
+        expect(cleanups[0]).not.toHaveProperty('refusal')
+      }
+      return
+    }
     if (mode !== 'release') {
       // Settlement deleted the superseded checkpoint and kept the restore point and its box.
       expect(deleted, `the restore point was deleted at settlement: ${await story()}`).toEqual([
