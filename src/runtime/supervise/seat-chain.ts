@@ -199,14 +199,22 @@ export class SeatChain {
       if (event.id !== this.nodeId) continue
       if (event.kind === 'seat-segment') {
         activeSeatKey = event.phase === 'started' ? stageSeatKey(event) : undefined
+        // A newly admitted turn after a reset can exhaust a different window without an ETA.
+        if (
+          activeSeatKey !== undefined &&
+          (resets.get(activeSeatKey) ?? 0) <= Date.parse(event.at)
+        ) {
+          resets.delete(activeSeatKey)
+        }
       }
       if (
         activeSeatKey !== undefined &&
         event.kind === 'driver-attempt' &&
         event.record.unavailableSignal === 'subscription-usage-limit'
       ) {
-        const reset = reportedResetAt(event.record, Date.parse(event.at))
-        if (reset !== undefined)
+        const at = Date.parse(event.at)
+        const reset = reportedResetAt(event.record, at)
+        if (reset !== undefined && reset > at)
           resets.set(activeSeatKey, Math.max(resets.get(activeSeatKey) ?? 0, reset))
       }
       if (event.kind === 'execution-admitted' && event.admission.phase === 'environment') {

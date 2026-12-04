@@ -398,11 +398,13 @@ it('reconstructs each seat reset before an account recheck after another seat ex
   let clock = Date.now()
   const resetAt = new Date(clock + 3_600_000).toISOString()
   const requests: string[][] = []
+  let selectorUnavailable = false
   const selectSeat = createSelectSeat({
     client: {} as Parameters<typeof createSelectSeat>[0]['client'],
     transport: async ({ selection }) => {
       const excluded = [...selection.excludedSeatIds]
       requests.push(excluded)
+      if (selectorUnavailable) throw new Error('account status unavailable')
       const seatId = ['seat-a', 'seat-b'].find((seat) => !excluded.includes(seat))
       return seatId
         ? {
@@ -458,8 +460,18 @@ it('reconstructs each seat reset before an account recheck after another seat ex
   await recordQuota(2)
   await expect(chain.next(true)).rejects.toBeInstanceOf(SeatPauseError)
   clock += 120_000
-  expect((await openChain().next(false, true)).seat).toBe('seat-b')
+  const reopened = openChain()
+  expect((await reopened.next(false, true)).seat).toBe('seat-b')
   expect(requests).toEqual([[], ['seat-a'], ['seat-a', 'seat-b'], ['seat-a']])
+  await recordQuota(3)
+  await expect(reopened.next(true)).rejects.toBeInstanceOf(SeatPauseError)
+  clock = Date.parse(resetAt) + 1
+  const newWindow = openChain()
+  expect((await newWindow.next(false, true)).seat).toBe('seat-a')
+  await recordQuota(4)
+  selectorUnavailable = true
+  await expect(newWindow.next(true)).rejects.toThrow('account status unavailable')
+  expect(newWindow.needsAdmission()).toBe(true)
 })
 
 /** The ordinary GLM root recorded a reset at row 242 of real-work-benchmark-20261203c.
