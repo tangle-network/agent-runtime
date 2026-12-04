@@ -193,7 +193,7 @@ export function createProviderFailureLedger(): {
       for (const frame of failures) tracker.observe(frame)
       const outcome = tracker.finish()
       const resetAt =
-        outcome.resetAt ??
+        providerResetAt({ resetAt: outcome.resetAt }) ??
         failures.map(({ data }) => providerResetAt(data)).find((value) => value !== undefined)
       const failure =
         turnFailureOf(outcome) ??
@@ -222,11 +222,12 @@ export function createProviderFailureLedger(): {
 
 function providerResetAt(value: Record<string, unknown> | undefined): string | undefined {
   const resetAt = value?.resetAt
-  // Only an absolute time: an unzoned reset is not a deadline.
+  // Only an absolute time: an unzoned reset is not a deadline. It leaves as ISO 8601, the form
+  // executorFailure's schema accepts ('2026-12-05 00:00:00+00:00' parses but fails that schema).
   return typeof resetAt === 'string' &&
     /(?:Z|[+-]\d\d:?\d\d)$/iu.test(resetAt) &&
     Number.isFinite(Date.parse(resetAt))
-    ? resetAt
+    ? new Date(resetAt).toISOString()
     : undefined
 }
 
