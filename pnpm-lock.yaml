@@ -241,6 +241,7 @@ overrides:
   cross-spawn: 7.1.2
 
 patchedDependencies:
+  '@tangle-network/agent-provider-tangle@5.0.27': 40ff958217f39c19d92bcb9bcee0e5699a6c2e61313dbf075f342a3524b6c4c5
   typedoc@0.28.20: f86253e1c5651a28b90fe1f7faf662b4477eb5798b1a8c6668074f06f85cc668
 
 importers:
@@ -304,7 +305,7 @@ importers:
         version: 0.7.0(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
       '@tangle-network/agent-provider-tangle':
         specifier: 5.0.27
-        version: 5.0.27(@tangle-network/sandbox@1.0.833(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7)))
+        version: 5.0.27(patch_hash=40ff958217f39c19d92bcb9bcee0e5699a6c2e61313dbf075f342a3524b6c4c5)(@tangle-network/sandbox@1.0.833(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7)))
       '@tangle-network/sandbox':
         specifier: 1.0.833
         version: 1.0.833(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7))
@@ -6608,7 +6609,7 @@ snapshots:
     transitivePeerDependencies:
       - '@modelcontextprotocol/sdk'
 
-  '@tangle-network/agent-provider-tangle@5.0.27(@tangle-network/sandbox@1.0.833(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7)))':
+  '@tangle-network/agent-provider-tangle@5.0.27(patch_hash=40ff958217f39c19d92bcb9bcee0e5699a6c2e61313dbf075f342a3524b6c4c5)(@tangle-network/sandbox@1.0.833(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7)))':
     dependencies:
       '@tangle-network/agent-interface': 5.10.42
       '@tangle-network/sandbox': 1.0.833(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7))
