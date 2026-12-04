@@ -20,7 +20,8 @@ const CODEX_USAGE_LIMIT =
 
 /** An infrastructure cause that is not a usage limit and repeats unchanged. (A cause the same input
  *  reproduces is deterministic, bounded by `same-deterministic-attempts` instead.) */
-const UNCHANGED_FAILURE = 'codex execution failed: unexpected status code 502 from the model gateway'
+const UNCHANGED_FAILURE =
+  'codex execution failed: unexpected status code 502 from the model gateway'
 
 /** A driver whose first `refusals` drives fail with `error` (and `resetAt`, when typed); every later
  *  drive is served. `turns()` counts every model turn, refused or served. */
@@ -151,17 +152,21 @@ it.each([
   { limits: undefined, stopsAt: 3 },
   { limits: { 'same-cause-attempts': 5 } as const, stopsAt: 5 },
   { limits: { 'same-cause-attempts': 'unlimited' } as const, stopsAt: undefined },
-])('an unchanged failure under same-cause-attempts $limits', async ({ limits, stopsAt }) => {
-  const { result, failed } = await run('same-cause', 7, UNCHANGED_FAILURE, {
-    ...(limits === undefined ? {} : { runtimeLimits: limits }),
-  })
-  if (stopsAt === undefined) {
-    expect(result.kind, JSON.stringify(result)).toBe('winner')
-    expect(failed).toHaveLength(7)
-    expect(failed.filter((record) => record.stop !== undefined)).toEqual([])
-  } else {
-    expect(result.kind, JSON.stringify(result)).toBe('no-winner')
-    expect(failed).toHaveLength(stopsAt)
-    expect(failed.at(-1)).toMatchObject({ stop: 'repeated-failure' })
-  }
-}, 60_000)
+])(
+  'an unchanged failure under same-cause-attempts $limits',
+  async ({ limits, stopsAt }) => {
+    const { result, failed } = await run('same-cause', 7, UNCHANGED_FAILURE, {
+      ...(limits === undefined ? {} : { runtimeLimits: limits }),
+    })
+    if (stopsAt === undefined) {
+      expect(result.kind, JSON.stringify(result)).toBe('winner')
+      expect(failed).toHaveLength(7)
+      expect(failed.filter((record) => record.stop !== undefined)).toEqual([])
+    } else {
+      expect(result.kind, JSON.stringify(result)).toBe('no-winner')
+      expect(failed).toHaveLength(stopsAt)
+      expect(failed.at(-1)).toMatchObject({ stop: 'repeated-failure' })
+    }
+  },
+  60_000,
+)
