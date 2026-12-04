@@ -173,10 +173,13 @@ export class ProviderTurnSettlement {
         nativeFailure.failure && resetAt !== undefined
           ? { ...nativeFailure.failure, resetAt }
           : nativeFailure.failure
+      // A typed failure's positive retryAfterMs is the producer's relative advice, which the
+      // continuation honors as it does a reset (reportedResetAt).
+      const timed = resetAt !== undefined || (failure?.retryAfterMs ?? 0) > 0
       // A seat's usage limit with no reset has nothing to continue toward, and a leaf has no seat
       // service to ask: the refused turn is the outcome, and the environment is released as
       // authored instead of kept for a continuation that never runs blind (lead 660).
-      if (signal !== undefined && !(signal === 'subscription-usage-limit' && resetAt === undefined))
+      if (signal !== undefined && !(signal === 'subscription-usage-limit' && !timed))
         this.unavailable = {
           signal,
           cause: errorText(nativeFailure.error ?? ''),

@@ -60,6 +60,8 @@ async function leafFixture(options: {
   readonly failureCode?: string
   /** A dated reset on the refusal's error event, as a legacy outcome carries it. */
   readonly failureResetAt?: string
+  /** A typed failure on the refusal's error event, as a canonical producer sends it. */
+  readonly failureTyped?: Record<string, unknown>
   readonly profile?: AgentProfile
   readonly costMode?: 'known' | 'estimated'
   readonly executor?: Omit<ProviderExecutorOptions, 'destroyOnSettle'>
@@ -113,6 +115,7 @@ async function leafFixture(options: {
                   ...(options.failureResetAt === undefined
                     ? {}
                     : { resetAt: options.failureResetAt }),
+                  ...(options.failureTyped === undefined ? {} : { failure: options.failureTyped }),
                   executionId: session.controlRef?.executionId,
                   sessionId: session.id,
                 },
@@ -760,6 +763,29 @@ describe('a leaf whose model provider refuses its turn for capacity', () => {
     expect(result.kind).toBe('winner')
     expect(fixture.dispatches).toHaveLength(2)
     expect(new Set(fixture.dispatches.map((dispatch) => dispatch.sessionId)).size).toBe(1)
+    expect((await fixture.leafEvents()).filter((event) => event.kind === 'paused')).toMatchObject([
+      { signal: 'subscription-usage-limit' },
+    ])
+  })
+
+  // The producer's relative advice is a timing too: a typed seat quota with a positive
+  // retryAfterMs and no reset waits that long and continues.
+  it('waits out a typed seat quota that names retryAfterMs and continues', async () => {
+    const fixture = await leafFixture({
+      failure: (dispatch) => (dispatch === 1 ? 'Usage window exhausted' : undefined),
+      failureCode: 'provider_quota_exhausted',
+      failureTyped: { kind: 'capacity', code: 'provider_quota_exhausted', retryAfterMs: 300 },
+    })
+    const result = await fixture.run(async (scope) => {
+      scope.spawn(fixture.worker(), 'task', {
+        key: 'work',
+        budget: { maxIterations: 1, maxTokens: 100 },
+      })
+      expect((await scope.next())?.kind).toBe('done')
+      return 'completed'
+    })
+    expect(result.kind).toBe('winner')
+    expect(fixture.dispatches).toHaveLength(2)
     expect((await fixture.leafEvents()).filter((event) => event.kind === 'paused')).toMatchObject([
       { signal: 'subscription-usage-limit' },
     ])
