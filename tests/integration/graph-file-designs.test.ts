@@ -1359,10 +1359,13 @@ it('loads the Campaign-10 design from its file: budgets per node, replicas from 
   const toReferees = edges.filter((edge) => JSON.stringify(edge.to).includes('referee'))
   expect(toReferees).toHaveLength(1)
   const evidence = JSON.stringify(toReferees[0].evidence)
-  for (const receipt of ['reconcile', 'm1-check', 'numerics', 'satisfiable-check']) expect(evidence, receipt).toContain(receipt)
+  for (const receipt of ['reconcile', 'm1-check', 'numerics', 'satisfiable-check'])
+    expect(evidence, receipt).toContain(receipt)
   expect(evidence, 'a referee never sees a finder').not.toContain('finder')
   expect(edges.filter((edge) => JSON.stringify(edge.to).includes('ledger'))).toHaveLength(3)
   const two = await loadGraphFile(file, { params: { computeReplicas: 2 } })
   expect(two.graph.digest).not.toBe(loaded.graph.digest)
-  expect(two.graph.nodes.map((node) => node.id).filter((id) => id.startsWith('numerics-'))).toEqual(['numerics-1', 'numerics-2'])
+  expect(two.graph.nodes.map((node) => node.id).filter((id) => id.startsWith('numerics-'))).toEqual(
+    ['numerics-1', 'numerics-2'],
+  )
 })
