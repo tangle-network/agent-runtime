@@ -1356,7 +1356,12 @@ it('loads the Campaign-10 design from its file: budgets per node, replicas from 
     'numerics-3',
   ])
   const edges = loaded.graph.edges as Array<{ kind: string; to?: unknown; evidence?: unknown }>
-  const toReferees = edges.filter((edge) => JSON.stringify(edge.to).includes('referee'))
+  // Array targets only: 'referees-joined'.includes('referee') is true and is a join, not a referee.
+  const toReferees = edges.filter(
+    (edge) =>
+      Array.isArray(edge.to) &&
+      edge.to.some((id) => typeof id === 'string' && /^referee-\d+$/.test(id)),
+  )
   expect(toReferees).toHaveLength(1)
   const evidence = JSON.stringify(toReferees[0].evidence)
   for (const receipt of ['reconcile', 'm1-check', 'numerics', 'satisfiable-check'])
