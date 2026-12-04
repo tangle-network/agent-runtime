@@ -1,7 +1,6 @@
-diff --git a/dist/tangle-workspace-branching.js b/dist/tangle-workspace-branching.js
 --- a/dist/tangle-workspace-branching.js
 +++ b/dist/tangle-workspace-branching.js
-@@ -259,7 +259,11 @@
+@@ -259,7 +259,10 @@
          }
          let result;
          try {
@@ -9,12 +8,11 @@ diff --git a/dist/tangle-workspace-branching.js b/dist/tangle-workspace-branchin
 +            result = await awaitWithSignal(box.deleteSnapshot?.(known.snapshotId, {
 +                signal: operation?.signal,
 +                onRetained: operation?.onRetained,
-+                ...(operation?.onRetained === "return" ? { timeoutMs: 1 } : {}),
 +            }), operation?.signal);
          }
          catch (error) {
              operation?.signal?.throwIfAborted();
-@@ -878,15 +882,18 @@
+@@ -878,15 +881,18 @@
      const details = typeof error === "object" && error !== null
          ? error
          : undefined;
