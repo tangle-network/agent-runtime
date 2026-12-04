@@ -49,6 +49,8 @@ overrides:
 patchedDependencies:
   # TypeDoc still calls Minimatch's removed internal matchOne during glob traversal.
   typedoc@0.28.20: patches/typedoc@0.28.20.patch
+  # Lead 825: end cleanup on first typed retention hold (incl. snapshot_delete_in_flight).
+  '@tangle-network/agent-provider-tangle@5.0.27': patches/@tangle-network__agent-provider-tangle@5.0.27.patch
 
 allowBuilds:
   '@ax-llm/ax': false
