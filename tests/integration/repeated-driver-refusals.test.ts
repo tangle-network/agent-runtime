@@ -25,6 +25,7 @@ import {
 import { cancelRun } from '../../src/runtime/supervise/run-cancellation'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import { RunParkedError } from '../../src/runtime/supervise/run-parking'
+import { SeatChain, SeatPauseError } from '../../src/runtime/supervise/seat-chain'
 import type { SpawnEvent } from '../../src/runtime/supervise/types'
 import { zeroSpend } from '../../src/runtime/util'
 import { forbiddenCheckpointForks } from '../helpers/checkpoint-capture'
@@ -387,6 +388,79 @@ it.each([
   },
   180_000,
 )
+
+it('reconstructs each seat reset before an account recheck after another seat exhausts', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'quota-seat-reopen-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const runId = 'quota-seat-reopen'
+  const profile = subscriptionProfile('opencode')
+  const backend = { backend: 'provider' as const, provider: nativeSeatProvider(directory) }
+  let clock = Date.now()
+  const resetAt = new Date(clock + 3_600_000).toISOString()
+  const requests: string[][] = []
+  const selectSeat = createSelectSeat({
+    client: {} as Parameters<typeof createSelectSeat>[0]['client'],
+    transport: async ({ selection }) => {
+      const excluded = [...selection.excludedSeatIds]
+      requests.push(excluded)
+      const seatId = ['seat-a', 'seat-b'].find((seat) => !excluded.includes(seat))
+      return seatId
+        ? {
+            ok: true,
+            status: 200,
+            body: {
+              seatId,
+              credentials: { apiKeyEnv: 'FIXTURE_MODEL_KEY', baseUrl: 'https://fixture.invalid' },
+            },
+          }
+        : {
+            ok: false,
+            status: 429,
+            body: { error: { code: 'provider_quota_exhausted', reason: 'exhausted' } },
+          }
+    },
+    runId,
+    minimumValidUntil: new Date(clock + 7_200_000).toISOString(),
+    createBackend: () => backend,
+  })
+  const openChain = () =>
+    new SeatChain(
+      profile,
+      runId,
+      runId,
+      createFileRunContext(directory).journal,
+      selectSeat,
+      () => clock,
+    )
+  const chain = openChain()
+  const recordQuota = async (attempt: number, reset?: string) => {
+    await createFileRunContext(directory).journal.appendEvent(runId, {
+      kind: 'driver-attempt',
+      id: runId,
+      seq: attempt,
+      at: new Date(clock).toISOString(),
+      record: {
+        attempt,
+        durationMs: 10,
+        classification: 'unavailable',
+        unavailableSignal: 'subscription-usage-limit',
+        failure: {
+          kind: 'capacity',
+          code: 'provider_quota_exhausted',
+          ...(reset ? { resetAt: reset } : {}),
+        },
+      },
+    })
+  }
+  expect((await chain.next()).seat).toBe('seat-a')
+  await recordQuota(1, resetAt)
+  expect((await chain.next(true)).seat).toBe('seat-b')
+  await recordQuota(2)
+  await expect(chain.next(true)).rejects.toBeInstanceOf(SeatPauseError)
+  clock += 120_000
+  expect((await openChain().next(false, true)).seat).toBe('seat-b')
+  expect(requests).toEqual([[], ['seat-a'], ['seat-a', 'seat-b'], ['seat-a']])
+})
 
 /** The ordinary GLM root recorded a reset at row 242 of real-work-benchmark-20261203c.
  * Its OpenCode box cannot accept another native credential. The one eligible account is spent. */
@@ -838,6 +912,9 @@ it('a failed admission retries the selector without another native turn on the e
     backend,
     driverBackend: backend,
     budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 20_000 },
+    // Exercise the authored three-failure transport bound independently of the shorter
+    // default for consecutive deterministic errors.
+    runtimeLimits: { 'same-deterministic-attempts': 'unlimited' },
     driverRetry: { initialBackoffMs: 20, maxBackoffMs: 40, maxCauseFailures: 3 },
     continuation: testContinuation(),
     maxDepth: 0,
