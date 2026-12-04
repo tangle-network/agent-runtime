@@ -74,7 +74,10 @@ it.each([
         const chunks = []
         for await (const chunk of req) chunks.push(chunk)
         snapshot.tags = JSON.parse(Buffer.concat(chunks).toString()).tags
-        return reply(200, { ...snapshot, idempotency: { outcome: 'created', requestDigest: digest } })
+        return reply(200, {
+          ...snapshot,
+          idempotency: { outcome: 'created', requestDigest: digest },
+        })
       }
       if (route === `POST ${path}/workspace-operations/lookup`) {
         return reply(
