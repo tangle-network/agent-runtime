@@ -51,7 +51,7 @@ const RATE_LIMIT_TEXT =
 
 type Refusal = {
   readonly error: string
-  readonly failure: { readonly kind: 'capacity'; readonly code: string; readonly resetAt?: string }
+  readonly failure?: { readonly kind: 'capacity'; readonly code: string; readonly resetAt?: string }
 }
 
 const quotaRefusal = (resetAt: string | undefined): Refusal => ({
@@ -108,7 +108,7 @@ function refusingProvider(
             usage: { inputTokens: 0, outputTokens: 0 },
             success: false,
             error: refusal.error,
-            failure: refusal.failure,
+            ...(refusal.failure === undefined ? {} : { failure: refusal.failure }),
           }
         },
       }
@@ -254,6 +254,123 @@ it('a refused seat switch after a usage limit waits for the declared reset inste
   expect(resumed).toBeDefined()
   expect(Date.parse(resumed!.at) - resumed!.record.durationMs).toBeGreaterThanOrEqual(resetAtMs)
 }, 120_000)
+
+// Rows 688/704 and 746/762 from 04a carry only this failed executor outcome. The time
+// in its prose has no timezone. A typed producer can separately supply an authoritative reset.
+const CODEX_QUOTA =
+  'codex execution failed: You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 10th, 2026 7:51 AM.'
+
+it.each(['typed with reset', 'typed without reset', 'recorded text'] as const)(
+  'keeps a single Codex account refusal out of model retries (%s)',
+  async (mode) => {
+    const directory = await mkdtemp(join(tmpdir(), 'codex-account-quota-'))
+    onTestFinished(() => rm(directory, { recursive: true, force: true }))
+    const runId = 'codex-account-quota'
+    const runDir = join(directory, 'run')
+    const resetAt =
+      mode === 'typed with reset' ? new Date(Date.now() + 3_600_000).toISOString() : undefined
+    const provider = refusingProvider(directory, () => true, {
+      ...(mode === 'recorded text' ? {} : quotaRefusal(resetAt)),
+      error: CODEX_QUOTA,
+    })
+    const backend = { backend: 'provider' as const, provider }
+    const requests: string[][] = []
+    const selectSeat = createSelectSeat({
+      client: {
+        get: async (id: string) => ({
+          id,
+          status: 'running',
+          capabilities: async () => ({
+            cliAuthReferences: true,
+            codexCredentialContinuations: true,
+          }),
+        }),
+      } as unknown as Parameters<typeof createSelectSeat>[0]['client'],
+      transport: async ({ selection }) => {
+        requests.push([...selection.excludedSeatIds])
+        if (requests.length === 1)
+          return {
+            ok: true,
+            status: 200,
+            body: {
+              seatId: 'seat-a',
+              credentials: { apiKeyEnv: 'FIXTURE_MODEL_KEY', baseUrl: 'https://fixture.invalid' },
+            },
+          }
+        return {
+          ok: false,
+          status: 429,
+          body: {
+            error: {
+              code: 'provider_quota_exhausted',
+              reason: 'exhausted',
+              ...(resetAt ? { resetAt } : {}),
+            },
+          },
+        }
+      },
+      runId,
+      minimumValidUntil: new Date(Date.now() + 600_000).toISOString(),
+      createBackend: () => backend,
+    })
+    const profile = testAgentProfile('root', {
+      harness: 'codex',
+      model: { provider: 'openai', default: 'gpt-6.1-sol' },
+      seats: [
+        {
+          harness: 'codex',
+          provider: 'openai',
+          model: 'gpt-6.1-sol',
+          selector: { kind: 'all-eligible' },
+        },
+      ],
+    })
+    const abort = new AbortController()
+    await supervisePursuit(profile, 'Produce one checked native result.', {
+      pursuitId: runId,
+      runId,
+      runDir,
+      backend,
+      driverBackend: backend,
+      budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 20_000 },
+      driverRetry: { initialBackoffMs: 10, maxBackoffMs: 20, maxCauseFailures: 2 },
+      continuation: testContinuation(),
+      maxDepth: 0,
+      coordination,
+      finalizer: () => 'done',
+      deliverable: { check: async () => false },
+      selectSeat,
+      signal: abort.signal,
+      hooks: {
+        onEvent(event) {
+          if (
+            event.target === 'agent.seat' &&
+            (event.payload as { phase?: string })?.phase === 'paused'
+          )
+            abort.abort(new Error('checked the durable account wait'))
+        },
+      },
+    })
+    const events = (await createFileRunContext(runDir).journal.loadTree(runId)) ?? []
+    const records = ofKind(events, 'driver-attempt').map((event) => event.record)
+    const quota = records.filter((record) => record.error?.includes(CODEX_QUOTA))
+    expect(await receiptsIn(directory), JSON.stringify(records)).toHaveLength(1)
+    expect(quota).toHaveLength(1)
+    expect(quota[0]).toMatchObject({
+      classification: 'unavailable',
+      unavailableSignal: 'subscription-usage-limit',
+      failure: { kind: 'capacity', code: 'provider_quota_exhausted' },
+    })
+    expect(quota[0]?.failure?.resetAt).toBe(resetAt)
+    expect(requests).toEqual([[], ['seat-a']])
+    const segments = ofKind(events, 'seat-segment').filter((event) => event.phase === 'started')
+    expect(segments.map(({ seat }) => seat)).toEqual(['seat-a'])
+    const pauses = ofKind(events, 'seat-paused')
+    if (resetAt) expect(pauses.map(({ resumeAt }) => resumeAt)).toContain(resetAt)
+    else expect(pauses.length > 0 || records.some((record) => record.stop !== undefined)).toBe(true)
+  },
+  120_000,
+)
 
 /** The ordinary GLM root recorded a reset at row 242 of real-work-benchmark-20261203c.
  * Its OpenCode box cannot accept another native credential. The one eligible account is spent. */
