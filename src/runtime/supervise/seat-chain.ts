@@ -194,28 +194,25 @@ export class SeatChain {
     const unusable = unusableEnvironmentIds(allEvents.filter((event) => event.id === this.nodeId))
     let admittedEnvironmentId: string | undefined
     const resets = new Map<string, number>()
-    let activeSeatKey: string | undefined
+    let segmentSeat: string | undefined
+    let currentRefusalReset: number | undefined
     for (const event of allEvents) {
       if (event.id !== this.nodeId) continue
-      if (event.kind === 'seat-segment') {
-        activeSeatKey = event.phase === 'started' ? stageSeatKey(event) : undefined
-        // A newly admitted turn after a reset can exhaust a different window without an ETA.
-        if (
-          activeSeatKey !== undefined &&
-          (resets.get(activeSeatKey) ?? 0) <= Date.parse(event.at)
-        ) {
-          resets.delete(activeSeatKey)
-        }
+      if (event.kind === 'seat-segment' && event.phase === 'started') {
+        segmentSeat = stageSeatKey(event)
+        currentRefusalReset = undefined
       }
       if (
-        activeSeatKey !== undefined &&
         event.kind === 'driver-attempt' &&
         event.record.unavailableSignal === 'subscription-usage-limit'
       ) {
         const at = Date.parse(event.at)
         const reset = reportedResetAt(event.record, at)
-        if (reset !== undefined && reset > at)
-          resets.set(activeSeatKey, Math.max(resets.get(activeSeatKey) ?? 0, reset))
+        // A new refusal without advice cannot borrow an older window's reset on the same seat.
+        currentRefusalReset = reset !== undefined && reset > at ? reset : undefined
+        if (segmentSeat !== undefined && currentRefusalReset !== undefined) {
+          resets.set(segmentSeat, Math.max(resets.get(segmentSeat) ?? 0, currentRefusalReset))
+        }
       }
       if (event.kind === 'execution-admitted' && event.admission.phase === 'environment') {
         admittedEnvironmentId = event.admission.environmentId
@@ -232,8 +229,7 @@ export class SeatChain {
       last &&
       events.find((event) => event.phase === 'ended' && event.segmentIndex === last.segmentIndex)
     if (afterUsageLimit || closed?.reason === 'usage-limit') {
-      const reset = last && resets.get(stageSeatKey(last))
-      this.exhaustedUntil = reset ?? Number.POSITIVE_INFINITY
+      this.exhaustedUntil = currentRefusalReset ?? Number.POSITIVE_INFINITY
     }
     if (last && !closed && afterUsageLimit) await this.end(last, 'usage-limit')
     const resume = last && !closed && !afterUsageLimit
