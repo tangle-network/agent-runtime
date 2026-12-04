@@ -1,0 +1,241 @@
+# campaign-twisting-statement — Campaign-10 as a stored graph: a design with a digest, not a script.
+#
+# The missing statement between the Alpœge–Claude mechanism at m = 1 and the multi-rate case: the twisting statement (a twisted
+# Hecke character's period identity, normalized by its Gauss factor). Two frontier statement-finders work from different sources;
+# a reconciler writes one canonical Lean statement, or names an obstruction. The statement must pass three checks before it counts,
+# because Lean cannot check that a new statement means what its author meant (Drew, 2026-12-03):
+#   1. m1-check:      it reproduces the already-proved m = 1 case, in Lean (a deterministic check node);
+#   2. numerics:      both sides agree across many twisted characters (GLM replicas, high precision);
+#   3. example:       its hypotheses can be satisfied, shown by an example a check node verifies.
+# Two blind referees from another model family then receive the statement and the four receipts, never the finders' reasoning,
+# and must confirm or refute; a refutation is recorded as a result. A claim is established by its receipts, never by votes:
+# the ledger node appends to agent-eval's findings ledger with status established | refuted | obstruction-proved.
+#
+# Pass: a statement through the three checks with both referees confirming, or a proved obstruction. Nothing here votes.
+graph: campaign-twisting-statement
+describe: Campaign-10 on the twisting statement for GRH of the CM L-function of 32a3 past m = 1.
+params:
+  frontierTokens: { type: integer, default: 400000 }   # per frontier node, from the graph's pool
+  cheapTokens: { type: integer, default: 60000 }        # per GLM replica
+  computeReplicas: { type: integer, default: 3 }        # twisted-character slices, evaluated in parallel
+  leanProject: { type: string, default: "lean/GrhCm" }  # the kernel-checked chain the m = 1 case lives in
+
+nodes:
+  # --- statement-finders: frontier seats, different sources, no shared reasoning -------------------------------
+  - id: finder-yang
+    budget: { maxTokens: "${params.frontierTokens}" }
+    profile:
+      harness: claude-code
+      model: { provider: anthropic, default: claude-opus-5-5 }
+      prompt:
+        systemPrompt: >-
+          You are a number theorist stating a lemma. From Yang (1997) on period identities of twisted Hecke characters
+          and their Gauss factors, state the twisting statement for the CM Hecke character of Q(i) of infinity type 1
+          (E0 = 32a3) in exact Lean 4 (Mathlib) terms: hypotheses, conclusion, every object named and typed. If the
+          literature gives no such statement, state the obstruction to stating it and why. Settle JSON:
+          { statement_lean, statement_informal, hypotheses, source_cites, obstruction }. No proof.
+  - id: finder-brandt
+    budget: { maxTokens: "${params.frontierTokens}" }
+    profile:
+      harness: codex
+      model: { provider: openai, default: gpt-6.2-astra }
+      prompt:
+        systemPrompt: >-
+          You are a number theorist stating a lemma. From the Brandt module of Q(i) with optimal embeddings and the
+          CM theory of Gross–Zagier style period relations, state the twisting statement for the CM Hecke character of
+          Q(i) of infinity type 1 (E0 = 32a3) in exact Lean 4 (Mathlib) terms. If the module gives no such statement,
+          state the obstruction to stating it and why. Settle JSON:
+          { statement_lean, statement_informal, hypotheses, source_cites, obstruction }. No proof.
+  # --- reconciler: one canonical statement, or a named obstruction --------------------------------------------
+  - id: reconcile
+    budget: { maxTokens: "${params.frontierTokens}" }
+    profile:
+      harness: claude-code
+      model: { provider: anthropic, default: claude-opus-5-5 }
+      prompt:
+        systemPrompt: >-
+          Read the two candidate statements and their sources. Write one canonical Lean statement that the evidence
+          supports, keeping every hypothesis explicit and every object typed; if the two disagree irreconcilably or
+          both report an obstruction, write the obstruction instead. Settle JSON:
+          { canonical: { statement_lean, statement_informal, hypotheses, differs_from: [...] } | null,
+            obstruction: { informal, why_no_statement } | null }.
+  # --- checks: deterministic check nodes, no model, fail closed -----------------------------------------------
+  - id: m1-check
+    check:
+      command: node plays/cm-hecke-grh-twisting/checks/m1.mjs ${params.leanProject}
+      timeoutMs: 1200000
+      outputs: { paths: [verification.log], maxFileBytes: 1048576, maxTotalBytes: 1048576 }
+    # Instantiates the canonical statement at m = 1 in the GrhCm project and has Lean's kernel check it reproduces the
+    # proved case. Incomplete or missing Lean keeps the receipt 'incomplete', which fails the referees' route.
+  - id: satisfiable-check
+    check:
+      command: node plays/cm-hecke-grh-twisting/checks/satisfiable.mjs
+      timeoutMs: 600000
+      outputs: { paths: [verification.log], maxFileBytes: 262144, maxTotalBytes: 262144 }
+    # Verifies the exhibited example meets every hypothesis, deterministically, from the example's own values.
+  - id: referees-joined
+    check:
+      command: node -e "require('fs').writeFileSync('joined.json', JSON.stringify({joined:true}))"
+      timeoutMs: 30000
+      outputs: { paths: [joined.json], maxFileBytes: 1024, maxTotalBytes: 1024 }
+    # Join of both referees; verdicts branch after this settle (a join cannot carry a when).
+  - id: ledger
+    check:
+      command: node plays/cm-hecke-grh-twisting/checks/ledger.mjs
+      timeoutMs: 120000
+      outputs: { paths: [ledger.log], maxFileBytes: 65536, maxTotalBytes: 65536 }
+    # Appends the claim with its receipts to agent-eval's findings ledger (hash-chained); status from the referees'
+    # verdicts and the receipts, never from a count of models.
+  # --- numerics: cheap replicas, high precision, slices of twisted characters --------------------------------
+  - id: numerics
+    replicas: "${params.computeReplicas}"
+    budget: { maxTokens: "${params.cheapTokens}" }
+    profile:
+      harness: opencode
+      model: { provider: zai-coding-plan, default: glm-5.4 }
+      prompt:
+        systemPrompt: >-
+          You are a numerical analyst. Your replica index selects one slice of twisted characters. For each, evaluate
+          both sides of the canonical statement at 60-digit precision (mpmath) and report the maximum relative error.
+          Run code; do not reason your way to agreement. Settle JSON: { replica, n, max_relative_error, agrees }.
+  # --- example: a cheap seat exhibits a satisfying example; a check verifies it ------------------------------
+  - id: example
+    budget: { maxTokens: "${params.cheapTokens}" }
+    profile:
+      harness: opencode
+      model: { provider: zai-coding-plan, default: glm-5.4 }
+      prompt:
+        systemPrompt: >-
+          Exhibit one example that satisfies every hypothesis of the canonical statement: a twisted character and a
+          twist, with the values that meet each hypothesis, computed, not asserted. Settle JSON:
+          { example: { character, twist, values }, hypotheses_met: { ... } }.
+  # --- blind referees: another model family, the claim and the receipts, never the finders' reasoning -------------
+  - id: referee-1
+    budget: { maxTokens: "${params.cheapTokens}" }
+    profile:
+      harness: opencode
+      model: { provider: zai-coding-plan, default: glm-5.4 }
+      prompt:
+        systemPrompt: >-
+          You are a referee. You receive a Lean statement and four receipts. Your job is to break it or confirm it by
+          running the checks yourself: instantiate the statement on a case the receipts did not cover; look for a
+          hypothesis that cannot be met or a conclusion that is trivially true. Settle JSON:
+          { verdict: confirm | refute, reason, check_run }. Never confirm on reading alone.
+  - id: referee-2
+    budget: { maxTokens: "${params.cheapTokens}" }
+    profile:
+      harness: kimi-code
+      model: { provider: kimi-code-plan-cn, default: k3.1-pro }
+      prompt:
+        systemPrompt: >-
+          You are a referee. You receive a Lean statement and four receipts. Your job is to break it or confirm it by
+          running the checks yourself: instantiate the statement on a case the receipts did not cover; look for a
+          hypothesis that cannot be met or a conclusion that is trivially true. Settle JSON:
+          { verdict: confirm | refute, reason, check_run }. Never confirm on reading alone.
+  # --- obstruction: when no statement can be written, prove the obstruction, and have the kernel check it ---------
+  - id: obstruction
+    budget: { maxTokens: "${params.frontierTokens}" }
+    profile:
+      harness: codex
+      model: { provider: openai, default: gpt-6.2-astra }
+      prompt:
+        systemPrompt: >-
+          No statement could be written. Prove the obstruction: a theorem, in Lean, that the twisting statement cannot
+          take the form the mechanism needs, with the exact hypothesis that fails. Settle JSON:
+          { theorem_lean, theorem_informal, failing_hypothesis, proof_status }.
+  - id: obstruction-check
+    check:
+      command: node plays/cm-hecke-grh-twisting/checks/obstruction.mjs ${params.leanProject}
+      timeoutMs: 1200000
+      outputs: { paths: [verification.log], maxFileBytes: 1048576, maxTotalBytes: 1048576 }
+
+entry:
+  - node: finder-yang
+    task: { question: "State the twisting statement for the CM Hecke character of Q(i), infinity type 1, from Yang 1997." }
+  - node: finder-brandt
+    task: { question: "State the twisting statement for the CM Hecke character of Q(i), infinity type 1, from the Brandt module." }
+
+edges:
+  # Both finders settled: the reconciler reads both.
+  - kind: routes
+    from: [finder-yang, finder-brandt]
+    to: reconcile
+    directive: { surface: delegates/worker-brief, version: 1 }
+    evidence: [finder-yang, finder-brandt]
+  # A canonical statement: into the three checks, the kernel first; numerics and the example in parallel.
+  - kind: routes
+    from: reconcile
+    to: m1-check
+    when: { pointer: /canonical, exists: true }
+    directive: { surface: delegates/worker-brief, version: 1 }
+    evidence: [reconcile]
+  - kind: routes
+    from: reconcile
+    to: numerics
+    when: { pointer: /canonical, exists: true }
+    directive: { surface: delegates/worker-brief, version: 1 }
+    evidence: [reconcile]
+  - kind: routes
+    from: reconcile
+    to: example
+    when: { pointer: /canonical, exists: true }
+    directive: { surface: delegates/worker-brief, version: 1 }
+    evidence: [reconcile]
+  - kind: routes
+    from: example
+    to: satisfiable-check
+    directive: { surface: delegates/worker-brief, version: 1 }
+    evidence: [example]
+  # The three checks done: the blind referees get the statement and the receipts, nothing from the finders.
+  - kind: routes
+    from: [m1-check, numerics, satisfiable-check]
+    to: [referee-1, referee-2]
+    directive: { surface: delegates/worker-brief, version: 1 }
+    evidence: [reconcile, m1-check, numerics, satisfiable-check]
+  # Both referees settled: join first (a join cannot carry a when), then branch on verdicts.
+  - kind: routes
+    from: [referee-1, referee-2]
+    to: referees-joined
+    directive: { surface: delegates/worker-brief, version: 1 }
+    evidence: [reconcile, m1-check, numerics, satisfiable-check, referee-1, referee-2]
+  # Established: every receipt retained and both referees confirm. Recorded, never voted in.
+  - kind: routes
+    from: referees-joined
+    to: ledger
+    when: { all: [ { node: referee-1, pointer: /verdict, equals: confirm }, { node: referee-2, pointer: /verdict, equals: confirm } ] }
+    directive: { surface: delegates/worker-brief, version: 1 }
+    evidence: [reconcile, m1-check, numerics, satisfiable-check, referee-1, referee-2]
+  # Refuted: a refutation is a result, recorded the same way.
+  - kind: routes
+    from: referees-joined
+    to: ledger
+    when: { any: [ { node: referee-1, pointer: /verdict, equals: refute }, { node: referee-2, pointer: /verdict, equals: refute } ] }
+    directive: { surface: delegates/worker-brief, version: 1 }
+    evidence: [reconcile, m1-check, numerics, satisfiable-check, referee-1, referee-2]
+  # No statement could be written: prove the obstruction, and have the kernel check it, then record it.
+  - kind: routes
+    from: reconcile
+    to: obstruction
+    when: { pointer: /obstruction, exists: true }
+    directive: { surface: delegates/worker-brief, version: 1 }
+    evidence: [reconcile]
+  - kind: routes
+    from: obstruction
+    to: obstruction-check
+    directive: { surface: delegates/worker-brief, version: 1 }
+    evidence: [obstruction]
+  - kind: routes
+    from: obstruction-check
+    to: ledger
+    directive: { surface: delegates/worker-brief, version: 1 }
+    evidence: [reconcile, obstruction, obstruction-check]
+
+budget:
+  maxIterations: 60
+  # sized from the seat meter, not a round number: four frontier nodes at frontierTokens and five cheap at cheapTokens.
+  maxTokens: 2000000
+
+check:
+  describe: a ledger receipt with a status
+  all:
+    - { node: ledger, pointer: /status, exists: true }
