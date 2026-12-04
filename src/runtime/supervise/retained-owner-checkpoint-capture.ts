@@ -1,14 +1,16 @@
 import {
   type AgentWorkspaceBranching,
+  workspaceCleanupAcknowledgementBoundTo,
   workspaceCleanupAcknowledgementMatches,
   workspaceCleanupRequestDigest,
 } from '@tangle-network/agent-interface'
 import { deadlineSignal, runAbortable } from './abortable'
-import { errMessage } from './error-message'
+import { errMessage, errorText } from './error-message'
 import { type CheckpointEvent, checkpointHandle } from './retained-owner-checkpoint-requests'
 import type { OwnerState } from './retained-owner-state'
 import type { SpawnEvent } from './types'
 
+type CheckpointCleanupEvent = Extract<SpawnEvent, { kind: 'workspace-checkpoint-cleanup' }>
 type ForkTeardownEvent = Extract<SpawnEvent, { kind: 'workspace-checkpoint-fork-teardown' }>
 
 /** The two cleanups that never reached the provider, so the checkpoint is as it was. */
@@ -74,20 +76,45 @@ export async function cleanCheckpoints(
     }
     let confirmed = false
     let reason: string | undefined
+    let refusal: CheckpointCleanupEvent['refusal']
     const signal = deadlineSignal(parent, 30_000)
     try {
       if (parent?.aborted) reason = CLEANUP_CANCELLED
       else if (branching === undefined) throw new Error(CLEANUP_UNREACHABLE)
       else {
         const acknowledgement = await runAbortable(
-          () => branching.deleteCheckpoint(request, { signal }),
+          () => branching.deleteCheckpoint(request, { signal, onRetained: 'return' }),
           signal,
           'retained owner checkpoint cleanup timed out',
         )
-        confirmed =
-          workspaceCleanupAcknowledgementMatches(request, acknowledgement) &&
-          (acknowledgement.status === 'deleted' || acknowledgement.status === 'already_absent')
-        if (!confirmed) reason = `provider acknowledged '${acknowledgement.status}'`
+        if (!workspaceCleanupAcknowledgementBoundTo(request, acknowledgement)) {
+          reason = 'provider acknowledgement did not match the checkpoint cleanup request'
+        } else if (
+          acknowledgement.status === 'deleted' ||
+          acknowledgement.status === 'already_absent'
+        ) {
+          confirmed = true
+        } else {
+          const {
+            status,
+            retryable,
+            reason: providerReason,
+            providerCode,
+            httpStatus,
+          } = acknowledgement
+          refusal = {
+            status,
+            ...(retryable === undefined ? {} : { retryable }),
+            ...(providerReason === undefined ? {} : { reason: providerReason }),
+            ...(providerCode === undefined ? {} : { providerCode }),
+            ...(httpStatus === undefined ? {} : { httpStatus }),
+          }
+          const detail = acknowledgement.message && errorText(acknowledgement.message)
+          reason = [`provider acknowledged '${status}'`, providerReason, detail]
+            .filter(Boolean)
+            .join(': ')
+            .slice(0, 1_000)
+        }
       }
     } catch (error) {
       // The journal and settle result retain the unresolved resource, with its reason (#1594).
@@ -101,10 +128,20 @@ export async function cleanCheckpoints(
       environmentId: event.environmentId,
       checkpointId: event.checkpoint.checkpointId,
       confirmed,
+      ...(refusal === undefined ? {} : { refusal }),
       ...(reason === undefined ? {} : { refused: reason.slice(0, 1_000) }),
       seq: state.nextSequence(),
       at: new Date(state.args.now()).toISOString(),
     })
+    // The provider declined deletion while it reconciles the source's resume generation.
+    // Leave the unattempted checkpoints pending for a later cleanup of this source.
+    if (
+      refusal?.status === 'retained' &&
+      refusal.httpStatus === 409 &&
+      refusal.providerCode === 'RESUME_SNAPSHOT_RETAINED' &&
+      refusal.reason === 'resume_generation_unconfirmed'
+    )
+      break
   }
   return unconfirmed
 }
