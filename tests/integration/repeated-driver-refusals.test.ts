@@ -685,11 +685,13 @@ it.each([
 )
 
 /**
- * A transient selector transport failure alternating with a quota refusal that declares no reset: nothing says when the seat can
- * serve. Under an authored `maxCauseFailures: 3`, the node stops on the third refusal of that
- * cause, with the other cause between them, and its record names the cause and how often it failed.
+ * A transient selector transport failure alternating with a quota refusal that declares no reset.
+ * Under an authored `maxCauseFailures: 3`, the node stops on the third transport failure, with the
+ * quota refusals between them; its record names that cause and how often it failed. A usage limit
+ * is a pause, never a failure, so the quota refusals count toward no cause
+ * (real-work-benchmark-20261204a, where the count of a usage limit ended a 60-hour run at 2 h).
  */
-it('alternating refusals stop on the third failure of one cause under maxCauseFailures: 3', async () => {
+it('alternating refusals stop on the third transport failure under maxCauseFailures: 3; the quota counts for nothing', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'alternating-refusals-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const runId = 'alternating-refusals'
@@ -727,14 +729,16 @@ it('alternating refusals stop on the third failure of one cause under maxCauseFa
     record.error?.includes('Temporary seat selector transport failure'),
   )
   expect(quota).toHaveLength(3)
-  expect(switches).toHaveLength(2)
-  expect(failed).toHaveLength(5)
-  expect(new Set(quota.map((record) => record.cause)).size).toBe(1)
+  expect(switches).toHaveLength(3)
+  expect(failed).toHaveLength(6)
+  expect(quota.every((record) => record.cause === undefined && record.stop === undefined)).toBe(
+    true,
+  )
+  expect(new Set(switches.map((record) => record.cause)).size).toBe(1)
   expect(failed.at(-1)).toMatchObject({
     stop: 'repeated-failure',
     causeFailures: 3,
-    cause: quota[0]?.cause,
-    failure: { code: 'provider_quota_exhausted' },
+    cause: switches[0]?.cause,
   })
   expect(await receiptsIn(directory)).toHaveLength(3)
 }, 120_000)

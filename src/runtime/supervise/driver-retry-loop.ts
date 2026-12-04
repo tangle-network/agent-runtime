@@ -1,4 +1,5 @@
 import { ValidationError } from '../../errors'
+import { runtimeLimitCount } from '../runtime-limits'
 import { sleep } from '../util'
 import {
   type ContextHandoffVerdict,
@@ -49,7 +50,7 @@ import {
   PLACEMENT_SIGNALS,
   RATE_LIMIT_SIGNALS,
   reportedResetAt,
-  SAME_CAUSE_LIMIT,
+  sameCauseLimit,
   unavailablePauseMs,
   unavailableResumeAt,
 } from './upstream-unavailable'
@@ -92,12 +93,6 @@ const PAUSED_STOPS: ReadonlySet<DriverAttemptStop> = new Set<DriverAttemptStop>(
 function barrenPauseMs(streak: number, maxBarren: number): number {
   return cappedDoublingMs(streak - maxBarren + 1, BARREN_PAUSE_FIRST_MS, BARREN_PAUSE_MAX_MS)
 }
-
-/** Consecutive identical reconciliation failures of one pending invocation that resolve it. */
-const SAME_PENDING_LIMIT = 2
-
-/** Deterministic failures without progress stop on their second identical cause. */
-const SAME_DETERMINISTIC_LIMIT = 2
 
 /** `deadline` when a deadline cut the run, else `aborted`. Read before classification, which calls
  *  every failure after an abort terminal: 61 of 62 `terminal-error` runs were a cut deadline. */
@@ -535,8 +530,17 @@ export class DriverRetryLoop {
     const pending = abandonablePending(error)
     const cause = causeOf(error)
     const { maxCauseFailures } = this.limits
+    // A subscription usage limit is a pause, never a failure (Drew: a quota is a pause), and it
+    // counts toward no same-cause stop, authored or default. The model is never redriven blind:
+    // a seat chain asks its seat service, which grants an eligible seat or names when one can
+    // start; a typed reset is waited out; with neither, the node stops after this one turn.
+    // A typed seat quota (Sandbox's provider_quota_exhausted and kin) reads as this signal; a
+    // Router's text `(provider_quota_exhausted)` is its upstream provider's, not a seat's.
+    const usageLimit = classification === 'unavailable' && refusal === 'subscription-usage-limit'
     const runCause =
-      maxCauseFailures === undefined ? undefined : runCauseOf(classification, refusal, cause)
+      maxCauseFailures === undefined || usageLimit
+        ? undefined
+        : runCauseOf(classification, refusal, cause)
     const failure: DriverFailure = {
       error,
       attempt,
@@ -570,15 +574,32 @@ export class DriverRetryLoop {
     // `maxCauseFailures` counts a cause in its allowance, including earlier processes' attempts:
     // progress erases none of it. When it is set, it alone bounds a cause; the unchanged streak's
     // own limit applies only when it is not.
+    if (
+      usageLimit &&
+      this.run.seatChain !== true &&
+      !this.run.signal.aborted &&
+      unavailableResumeAt(reportedResetAt(error, this.limits.now()), this.limits.now()) ===
+        undefined
+    ) {
+      // Nothing can say when this seat serves again: Codex names its reset only in unzoned text
+      // (real-work-benchmark-20261204a), which is never read as a deadline.
+      await this.emit({
+        ...this.failureRecord(failure),
+        unavailableSignal: upstreamUnavailableSignal(error) ?? refusal,
+        stop: 'terminal-error',
+      })
+      throw new DriverAttemptsExhaustedError(error, this.attempts, 'terminal-error')
+    }
     const runCauseFailures =
       runCause === undefined ? 0 : (this.runCauseFailures.get(runCause) ?? 0) + 1
     if (runCause !== undefined) this.runCauseFailures.set(runCause, runCauseFailures)
     const deadline = this.run.budget().deadlineMs > 0
     const causeCapped =
-      maxCauseFailures === undefined
+      !usageLimit &&
+      (maxCauseFailures === undefined
         ? !(deadline && (observingRoot || waitingForCapacity)) &&
-          (this.sameIdle?.count ?? 0) >= SAME_CAUSE_LIMIT
-        : !(deadline && observingRoot) && runCauseFailures >= maxCauseFailures
+          (this.sameIdle?.count ?? 0) >= sameCauseLimit()
+        : !(deadline && observingRoot) && runCauseFailures >= maxCauseFailures)
     if (
       (classification !== 'terminal' || spentCreateKey(pending)) &&
       !this.run.signal.aborted &&
@@ -783,7 +804,7 @@ export class DriverRetryLoop {
     if (
       kind === 'deterministic' &&
       failure.pending === undefined &&
-      (this.sameIdle?.count ?? 0) >= SAME_DETERMINISTIC_LIMIT
+      (this.sameIdle?.count ?? 0) >= runtimeLimitCount('same-deterministic-attempts')
     )
       return 'repeated-failure'
     if (inOutage) return undefined
@@ -828,7 +849,7 @@ export class DriverRetryLoop {
       (this.sameIdle === undefined ||
         !(
           stop === 'no-progress' ||
-          (stop === undefined && this.pendingTries >= SAME_PENDING_LIMIT)
+          (stop === undefined && this.pendingTries >= runtimeLimitCount('same-pending-attempts'))
         ))
     ) {
       return false

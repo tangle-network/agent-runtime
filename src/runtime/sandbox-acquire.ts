@@ -31,7 +31,7 @@ import type { AgentTurnFailure } from '@tangle-network/agent-interface/environme
 import type { CreateSandboxOptions, SandboxInstance } from '@tangle-network/sandbox'
 import { ValidationError } from '../errors'
 import { runtimeLimitMs } from './runtime-limits'
-import { SAME_CAUSE_LIMIT, unavailablePauseMs } from './supervise/upstream-unavailable'
+import { sameCauseLimit, unavailablePauseMs } from './supervise/upstream-unavailable'
 import type { SandboxClient } from './types'
 import { sleep as abortableSleep, deleteBoxSafe, randomUuid, throwIfAborted } from './util'
 
@@ -247,7 +247,7 @@ export async function acquireSandbox(
       )
     } catch (error) {
       const another = error instanceof SandboxAcquireTimeoutError && !boxed
-      if (!another || misses >= SAME_CAUSE_LIMIT) throw error
+      if (!another || misses >= sameCauseLimit()) throw error
       await sleep(unavailablePauseMs(misses))
     }
   }
