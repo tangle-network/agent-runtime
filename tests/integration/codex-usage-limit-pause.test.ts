@@ -22,18 +22,25 @@ const CODEX_USAGE_LIMIT =
  *  reproduces is deterministic, bounded by `same-deterministic-attempts` instead.) */
 const UNCHANGED_FAILURE = 'codex execution failed: unexpected status code 502 from the model gateway'
 
-/** A driver whose first `refusals` drives fail with `error`; every later drive is served. */
-function refusingDriver(refusals: number, error: string) {
+/** A driver whose first `refusals` drives fail with `error` (and `resetAt`, when typed); every later
+ *  drive is served. `turns()` counts every model turn, refused or served. */
+function refusingDriver(refusals: number, error: string, resetAt?: string) {
   let turns = 0
   let served = 0
+  const startedAt: number[] = []
   const driveHarness: DriveHarness = async (driver) => {
     turns += 1
-    if (turns <= refusals) throw new HarnessTurnFailedError('tangle-sandbox', { error })
+    startedAt.push(Date.now())
+    if (turns <= refusals)
+      throw new HarnessTurnFailedError('tangle-sandbox', {
+        error,
+        ...(resetAt === undefined ? {} : { resetAt }),
+      })
     served += 1
     await driver.scope.meter({ ...zeroSpend(), tokens: { input: 5, output: 1 } })
     driver.onModelEvent?.()
   }
-  return { driveHarness, served: () => served }
+  return { driveHarness, served: () => served, turns: () => turns, startedAt }
 }
 
 async function run(
@@ -44,13 +51,15 @@ async function run(
     readonly runtimeLimits?: RuntimeLimits
     readonly deadlineMs?: number
     readonly maxCauseFailures?: number
+    readonly resetAt?: string
   } = {},
 ) {
   const directory = await mkdtemp(join(tmpdir(), `${name}-`))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const runDir = join(directory, 'run')
   const context = createFileRunContext(runDir)
-  const { driveHarness, served } = refusingDriver(refusals, error)
+  const driver = refusingDriver(refusals, error, options.resetAt)
+  const { driveHarness, served } = driver
   const attempts: DriverAttemptRecord[] = []
   const result = await supervise(
     testAgentProfile(`${name}-root`, { harness: 'codex' }),
@@ -89,40 +98,51 @@ async function run(
       },
     },
   )
-  return { result, failed: attempts.filter((record) => record.error !== undefined) }
+  return { result, driver, failed: attempts.filter((record) => record.error !== undefined) }
 }
 
 /**
  * real-work-benchmark-20261204a: the Codex seat's usage ran out 2 h in. Each node read the refusal
- * as transient, and the unchanged-cause stop ended the root at its fifth attempt and four workers
- * at their second, so a 60-hour run settled no-winner. A usage limit is a pause: the node waits and
- * redrives its seat however many times it refuses, and resumes when the seat serves. With no
- * deadline it would wait for the seat indefinitely; the reset text names no timezone, so no wait is
- * taken from it.
+ * as transient and redrove the model until the unchanged-cause stops ended the root at its fifth
+ * attempt and four workers at their second. The refusal is now a typed usage limit, and the model
+ * is never redriven blind: with no seat chain to ask and no typed reset (the reset is unzoned text,
+ * never read as a deadline), the node stops after the one refused turn, naming the usage limit.
  */
-it('a Codex usage limit with the typographic apostrophe pauses until the seat serves, past the same-cause stop', async () => {
-  const { result, failed } = await run('codex-usage-limit', 6, CODEX_USAGE_LIMIT)
-  expect(result.kind, JSON.stringify(result)).toBe('winner')
-  expect(failed).toHaveLength(6)
-  for (const record of failed) {
-    expect(record).toMatchObject({
-      classification: 'unavailable',
-      unavailableSignal: 'subscription-usage-limit',
-    })
-    expect(record.stop).toBeUndefined()
-    expect(record.cause).toBeUndefined()
-    // Polled at the pause schedule, never held to the unzoned reset text (six days out).
-    expect(record.retryInMs ?? 0).toBeLessThanOrEqual(40)
-  }
+it('a Codex usage limit with the typographic apostrophe stops after one model turn when nothing names its reset', async () => {
+  const { result, failed, driver } = await run('codex-usage-limit', 6, CODEX_USAGE_LIMIT, {
+    maxCauseFailures: 9,
+  })
+  expect(result.kind, JSON.stringify(result)).toBe('no-winner')
+  expect(driver.turns()).toBe(1)
+  expect(failed).toHaveLength(1)
+  expect(failed[0]).toMatchObject({
+    classification: 'unavailable',
+    unavailableSignal: 'subscription-usage-limit',
+    stop: 'terminal-error',
+  })
+  expect(failed[0]?.cause).toBeUndefined()
 }, 60_000)
 
-it('a Codex usage limit is not counted under an authored maxCauseFailures either', async () => {
-  const { result, failed } = await run('codex-usage-authored', 5, CODEX_USAGE_LIMIT, {
+/** A typed reset is authoritative: the node waits it out without a model turn, then the seat
+ *  serves. An authored `maxCauseFailures: 1` does not count the refusal. */
+it('a Codex usage limit with a typed reset waits for it, then the seat serves', async () => {
+  const resetAtMs = Date.now() + 1_500
+  const resetAt = new Date(resetAtMs).toISOString()
+  const { result, failed, driver } = await run('codex-usage-reset', 1, CODEX_USAGE_LIMIT, {
     deadlineMs: 120_000,
-    maxCauseFailures: 2,
+    maxCauseFailures: 1,
+    resetAt,
   })
   expect(result.kind, JSON.stringify(result)).toBe('winner')
-  expect(failed.filter((record) => record.stop !== undefined)).toEqual([])
+  expect(failed).toHaveLength(1)
+  expect(failed[0]).toMatchObject({
+    classification: 'unavailable',
+    unavailableSignal: 'subscription-usage-limit',
+    resumeAt: resetAt,
+  })
+  expect(failed[0]?.stop).toBeUndefined()
+  expect(driver.turns()).toBe(2)
+  expect(driver.startedAt[1]).toBeGreaterThanOrEqual(resetAtMs)
 }, 60_000)
 
 /** The unchanged-cause stop is the named limit `same-cause-attempts`: 3 by default, and off when
