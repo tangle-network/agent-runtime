@@ -140,6 +140,8 @@ export interface ProviderInvocationEnd {
     readonly signal: string
     readonly cause: string
     readonly failure?: AgentTurnFailure
+    /** The producer's dated reset, when it gave one outside `failure` (a legacy outcome). */
+    readonly resetAt?: string
   }
   /** The execution's spend so far, this invocation included. */
   readonly spent?: Spend
