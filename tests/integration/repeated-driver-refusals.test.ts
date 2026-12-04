@@ -25,6 +25,7 @@ import {
 import { cancelRun } from '../../src/runtime/supervise/run-cancellation'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import { RunParkedError } from '../../src/runtime/supervise/run-parking'
+import { SeatChain, SeatPauseError } from '../../src/runtime/supervise/seat-chain'
 import type { SpawnEvent } from '../../src/runtime/supervise/types'
 import { zeroSpend } from '../../src/runtime/util'
 import { forbiddenCheckpointForks } from '../helpers/checkpoint-capture'
@@ -51,7 +52,7 @@ const RATE_LIMIT_TEXT =
 
 type Refusal = {
   readonly error: string
-  readonly failure: { readonly kind: 'capacity'; readonly code: string; readonly resetAt?: string }
+  readonly failure?: { readonly kind: 'capacity'; readonly code: string; readonly resetAt?: string }
 }
 
 const quotaRefusal = (resetAt: string | undefined): Refusal => ({
@@ -108,7 +109,7 @@ function refusingProvider(
             usage: { inputTokens: 0, outputTokens: 0 },
             success: false,
             error: refusal.error,
-            failure: refusal.failure,
+            ...(refusal.failure === undefined ? {} : { failure: refusal.failure }),
           }
         },
       }
@@ -254,6 +255,239 @@ it('a refused seat switch after a usage limit waits for the declared reset inste
   expect(resumed).toBeDefined()
   expect(Date.parse(resumed!.at) - resumed!.record.durationMs).toBeGreaterThanOrEqual(resetAtMs)
 }, 120_000)
+
+// Rows 688/704 and 746/762 from 04a carry only this failed executor outcome. The time
+// in its prose has no timezone. A typed producer can separately supply an authoritative reset.
+const CODEX_QUOTA =
+  'codex execution failed: You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 10th, 2026 7:51 AM.'
+
+it.each([
+  'typed with reset',
+  'reset from turn only',
+  'typed without reset',
+  'recorded text',
+] as const)(
+  'keeps a single Codex account refusal out of model retries (%s)',
+  async (mode) => {
+    const directory = await mkdtemp(join(tmpdir(), 'codex-account-quota-'))
+    onTestFinished(() => rm(directory, { recursive: true, force: true }))
+    const runId = 'codex-account-quota'
+    const runDir = join(directory, 'run')
+    const resetAt =
+      mode === 'typed with reset' || mode === 'reset from turn only'
+        ? new Date(Date.now() + 3_600_000).toISOString()
+        : undefined
+    const provider = refusingProvider(directory, () => true, {
+      ...(mode === 'recorded text' ? {} : quotaRefusal(resetAt)),
+      error: CODEX_QUOTA,
+    })
+    const backend = { backend: 'provider' as const, provider }
+    const requests: string[][] = []
+    const abort = new AbortController()
+    const crossWake = mode === 'typed without reset'
+    const selectSeat = createSelectSeat({
+      client: {
+        get: async (id: string) => ({
+          id,
+          status: 'running',
+          capabilities: async () => ({
+            cliAuthReferences: true,
+            codexCredentialContinuations: true,
+          }),
+        }),
+      } as unknown as Parameters<typeof createSelectSeat>[0]['client'],
+      transport: async ({ selection }) => {
+        requests.push([...selection.excludedSeatIds])
+        if (crossWake && requests.length === 3)
+          abort.abort(new Error('rechecked account admission'))
+        if (requests.length === 1)
+          return {
+            ok: true,
+            status: 200,
+            body: {
+              seatId: 'seat-a',
+              credentials: { apiKeyEnv: 'FIXTURE_MODEL_KEY', baseUrl: 'https://fixture.invalid' },
+            },
+          }
+        return {
+          ok: false,
+          status: 429,
+          body: {
+            error: {
+              code: 'provider_quota_exhausted',
+              reason: 'exhausted',
+              ...(mode === 'typed with reset' ? { resetAt } : {}),
+            },
+          },
+        }
+      },
+      runId,
+      minimumValidUntil: new Date(Date.now() + 600_000).toISOString(),
+      createBackend: () => backend,
+    })
+    const profile = testAgentProfile('root', {
+      harness: 'codex',
+      model: { provider: 'openai', default: 'gpt-6.1-sol' },
+      seats: [
+        {
+          harness: 'codex',
+          provider: 'openai',
+          model: 'gpt-6.1-sol',
+          selector: { kind: 'all-eligible' },
+        },
+      ],
+    })
+    await supervisePursuit(profile, 'Produce one checked native result.', {
+      pursuitId: runId,
+      runId,
+      runDir,
+      backend,
+      driverBackend: backend,
+      budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: crossWake ? 150_000 : 20_000 },
+      driverRetry: { initialBackoffMs: 10, maxBackoffMs: 20, maxCauseFailures: 2 },
+      continuation: testContinuation(),
+      maxDepth: 0,
+      coordination,
+      finalizer: () => 'done',
+      deliverable: { check: async () => false },
+      selectSeat,
+      signal: abort.signal,
+      hooks: {
+        onEvent(event) {
+          if (
+            !crossWake &&
+            event.target === 'agent.seat' &&
+            (event.payload as { phase?: string })?.phase === 'paused'
+          )
+            abort.abort(new Error('checked the durable account wait'))
+        },
+      },
+    })
+    const events = (await createFileRunContext(runDir).journal.loadTree(runId)) ?? []
+    const records = ofKind(events, 'driver-attempt').map((event) => event.record)
+    const quota = records.filter((record) => record.error?.includes(CODEX_QUOTA))
+    expect(await receiptsIn(directory), JSON.stringify(records)).toHaveLength(1)
+    expect(quota).toHaveLength(1)
+    expect(quota[0]).toMatchObject({
+      classification: 'unavailable',
+      unavailableSignal: 'subscription-usage-limit',
+    })
+    if (mode !== 'recorded text') {
+      expect(quota[0]?.failure).toMatchObject({
+        kind: 'capacity',
+        code: 'provider_quota_exhausted',
+      })
+    }
+    expect(quota[0]?.failure?.resetAt).toBe(resetAt)
+    expect(requests).toEqual(crossWake ? [[], ['seat-a'], []] : [[], ['seat-a']])
+    const segments = ofKind(events, 'seat-segment').filter((event) => event.phase === 'started')
+    expect(segments.map(({ seat }) => seat)).toEqual(['seat-a'])
+    const pauses = ofKind(events, 'seat-paused')
+    if (resetAt) expect(pauses.map(({ resumeAt }) => resumeAt)).toContain(resetAt)
+    else expect(pauses.length).toBeGreaterThan(0)
+  },
+  180_000,
+)
+
+it.each(['undated', 'later'] as const)(
+  'reconstructs each seat reset before a recheck when the later seat reset is %s',
+  async (window) => {
+    const directory = await mkdtemp(join(tmpdir(), 'quota-seat-reopen-'))
+    onTestFinished(() => rm(directory, { recursive: true, force: true }))
+    const runId = 'quota-seat-reopen'
+    const profile = subscriptionProfile('opencode')
+    const backend = { backend: 'provider' as const, provider: nativeSeatProvider(directory) }
+    let clock = Date.now()
+    const resetAt = new Date(clock + 3_600_000).toISOString()
+    const requests: string[][] = []
+    let selectorUnavailable = false
+    const selectSeat = createSelectSeat({
+      client: {} as Parameters<typeof createSelectSeat>[0]['client'],
+      transport: async ({ selection }) => {
+        const excluded = [...selection.excludedSeatIds]
+        requests.push(excluded)
+        if (selectorUnavailable) throw new Error('account status unavailable')
+        const seatId = ['seat-a', 'seat-b'].find((seat) => !excluded.includes(seat))
+        return seatId
+          ? {
+              ok: true,
+              status: 200,
+              body: {
+                seatId,
+                credentials: { apiKeyEnv: 'FIXTURE_MODEL_KEY', baseUrl: 'https://fixture.invalid' },
+              },
+            }
+          : {
+              ok: false,
+              status: 429,
+              body: { error: { code: 'provider_quota_exhausted', reason: 'exhausted' } },
+            }
+      },
+      runId,
+      minimumValidUntil: new Date(clock + 7_200_000).toISOString(),
+      createBackend: () => backend,
+    })
+    const openChain = () =>
+      new SeatChain(
+        profile,
+        runId,
+        runId,
+        createFileRunContext(directory).journal,
+        selectSeat,
+        () => clock,
+      )
+    await createFileRunContext(directory).journal.beginTree(runId, new Date(clock).toISOString())
+    const chain = openChain()
+    const recordQuota = async (attempt: number, reset?: string) => {
+      await createFileRunContext(directory).journal.appendEvent(runId, {
+        kind: 'driver-attempt',
+        id: runId,
+        seq: attempt,
+        at: new Date(clock).toISOString(),
+        record: {
+          attempt,
+          durationMs: 10,
+          classification: 'unavailable',
+          unavailableSignal: 'subscription-usage-limit',
+          failure: {
+            kind: 'capacity',
+            code: 'provider_quota_exhausted',
+            ...(reset ? { resetAt: reset } : {}),
+          },
+        },
+      })
+    }
+    expect((await chain.next()).seat).toBe('seat-a')
+    await recordQuota(1, resetAt)
+    expect((await chain.next(true)).seat).toBe('seat-b')
+    const laterReset = window === 'later' ? new Date(clock + 7_200_000).toISOString() : undefined
+    await recordQuota(2, laterReset)
+    const recheckAt = laterReset ? resetAt : new Date(clock + 120_000).toISOString()
+    await expect(chain.next(true)).rejects.toMatchObject({
+      name: 'SeatPauseError',
+      resumeAt: recheckAt,
+    })
+    if (laterReset) {
+      clock = Date.parse(recheckAt) + 1
+      expect((await openChain().next(false, true)).seat).toBe('seat-a')
+      expect(requests.at(-1)).toEqual(['seat-b'])
+      return
+    }
+    clock += 120_000
+    const reopened = openChain()
+    expect((await reopened.next(false, true)).seat).toBe('seat-b')
+    expect(requests).toEqual([[], ['seat-a'], ['seat-a', 'seat-b'], ['seat-a']])
+    await recordQuota(3)
+    await expect(reopened.next(true)).rejects.toBeInstanceOf(SeatPauseError)
+    clock = Date.parse(resetAt) + 1
+    const newWindow = openChain()
+    expect((await newWindow.next(false, true)).seat).toBe('seat-a')
+    await recordQuota(4)
+    selectorUnavailable = true
+    await expect(newWindow.next(true)).rejects.toThrow('account status unavailable')
+    expect(newWindow.needsAdmission()).toBe(true)
+  },
+)
 
 /** The ordinary GLM root recorded a reset at row 242 of real-work-benchmark-20261203c.
  * Its OpenCode box cannot accept another native credential. The one eligible account is spent. */
@@ -684,14 +918,8 @@ it.each([
   30_000,
 )
 
-/**
- * A transient selector transport failure alternating with a quota refusal that declares no reset.
- * Under an authored `maxCauseFailures: 3`, the node stops on the third transport failure, with the
- * quota refusals between them; its record names that cause and how often it failed. A usage limit
- * is a pause, never a failure, so the quota refusals count toward no cause
- * (real-work-benchmark-20261204a, where the count of a usage limit ended a 60-hour run at 2 h).
- */
-it('alternating refusals stop on the third transport failure under maxCauseFailures: 3; the quota counts for nothing', async () => {
+/** A selector transport failure after an undated quota refusal can retry account admission. */
+it('a failed admission retries the selector without another native turn on the exhausted seat', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'alternating-refusals-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const runId = 'alternating-refusals'
@@ -711,6 +939,9 @@ it('alternating refusals stop on the third transport failure under maxCauseFailu
     backend,
     driverBackend: backend,
     budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 20_000 },
+    // Exercise the authored three-failure transport bound independently of the shorter
+    // default for consecutive deterministic errors.
+    runtimeLimits: { 'same-deterministic-attempts': 'unlimited' },
     driverRetry: { initialBackoffMs: 20, maxBackoffMs: 40, maxCauseFailures: 3 },
     continuation: testContinuation(),
     maxDepth: 0,
@@ -728,9 +959,9 @@ it('alternating refusals stop on the third transport failure under maxCauseFailu
   const switches = failed.filter((record) =>
     record.error?.includes('Temporary seat selector transport failure'),
   )
-  expect(quota).toHaveLength(3)
+  expect(quota).toHaveLength(1)
   expect(switches).toHaveLength(3)
-  expect(failed).toHaveLength(6)
+  expect(failed).toHaveLength(4)
   expect(quota.every((record) => record.cause === undefined && record.stop === undefined)).toBe(
     true,
   )
@@ -740,7 +971,7 @@ it('alternating refusals stop on the third transport failure under maxCauseFailu
     causeFailures: 3,
     cause: switches[0]?.cause,
   })
-  expect(await receiptsIn(directory)).toHaveLength(3)
+  expect(await receiptsIn(directory)).toHaveLength(1)
 }, 120_000)
 
 /**
