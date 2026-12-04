@@ -152,10 +152,10 @@ it('settles a held checkpoint after the first Sandbox refusal and preserves its 
     },
   )
   expect(result.kind).toBe('winner')
-  expect(unexpected).toEqual([])
   const rows = await createFileRunContext(directory).journal.loadTree(runId)
   const cleanup = rows?.filter((row) => row.kind === 'workspace-checkpoint-cleanup')
   expect(deletes, JSON.stringify(cleanup)).toEqual([`DELETE ${path}/snapshots/${snapshotId}`])
+  expect(unexpected).toEqual([])
   expect(cleanup).toMatchObject([
     {
       environmentId,
