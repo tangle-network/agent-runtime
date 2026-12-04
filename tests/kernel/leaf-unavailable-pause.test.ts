@@ -698,6 +698,37 @@ describe('a leaf whose model provider refuses its turn for capacity', () => {
     expect(await fixture.liveEnvironments()).toEqual([])
   })
 
+  // real-work-benchmark-20261204a: Codex refuses an exhausted seat in words, with a typographic
+  // apostrophe and an unzoned reset. A typed seat quota with no reset says no more. Nothing says
+  // when the seat serves again and a leaf has no seat service to ask, so the refused turn is the
+  // leaf's outcome: it is never driven again blind, and the manager reads it down.
+  it.each([
+    {
+      name: 'Codex usage-limit text',
+      failure:
+        'codex execution failed: You\u2019ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 10th, 2026 7:51 AM.',
+      failureCode: undefined,
+    },
+    { name: 'typed seat quota', failure: 'Usage window exhausted', failureCode: 'provider_quota_exhausted' },
+  ])('ends on a $name with no typed reset instead of continuing blind', async ({ failure, failureCode }) => {
+    const fixture = await leafFixture({
+      failure: () => failure,
+      ...(failureCode === undefined ? {} : { failureCode }),
+    })
+    await fixture.run(async (scope) => {
+      scope.spawn(fixture.worker(), 'task', {
+        key: 'work',
+        budget: { maxIterations: 1, maxTokens: 10 },
+      })
+      expect(await scope.next()).toMatchObject({ kind: 'down' })
+      return 'inspected'
+    })
+    expect(fixture.dispatches).toHaveLength(1)
+    const events = await fixture.leafEvents()
+    expect(events.some((event) => event.kind === 'paused')).toBe(false)
+    expect(await fixture.liveEnvironments()).toEqual([])
+  })
+
   it('does not continue a failure that is not a capacity refusal', async () => {
     const fixture = await leafFixture({
       failure: (dispatch) => (dispatch === 1 ? 'the harness exited: tool crashed' : undefined),

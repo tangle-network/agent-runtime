@@ -272,6 +272,10 @@ async function pauseForContinuation(
   const refusalsInARow = ended.madeProgress ? 1 : refusalsBefore + 1
   const now = Date.now()
   const reset = unavailableResumeAt(reportedResetAt(refusal, now), now)
+  // A seat's usage limit with no typed reset: nothing says when the seat serves again, and a leaf
+  // has no seat service to ask, so the refused turn is the outcome; the model is never driven
+  // again blind (real-work-benchmark-20261204a; lead 660). The manager reads the leaf as down.
+  if (reset === undefined && refusal.signal === 'subscription-usage-limit') return undefined
   const pauseMs =
     reset === undefined
       ? unavailablePauseMs(refusalsInARow, options.unavailablePause || {})

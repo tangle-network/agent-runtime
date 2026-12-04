@@ -6,6 +6,7 @@ import { errorText } from '../supervise/error-message'
 import { contentRef, turnFailureOf } from '../supervise/executor-outcome'
 import { RetainedExecutionPendingError } from '../supervise/retained-executor'
 import type { ExecutorResult, UsageEvent } from '../supervise/types'
+import { subscriptionUsageLimitSignal } from '../supervise/seat-chain'
 import { unavailableSignalOfFailure } from '../supervise/upstream-unavailable'
 import { destroyExecutorEnvironment } from './provider-environment-teardown'
 import {
@@ -146,11 +147,19 @@ export class ProviderTurnSettlement {
           : nativeFailure.failure.kind === 'infra'
             ? nativeFailure.failure.code
             : undefined
+      // A seat's usage limit reads as the driver reads it (Codex's typographic text included).
       const signal =
+        subscriptionUsageLimitSignal({
+          error: nativeFailure.error ?? '',
+          ...(nativeFailure.failure?.code ?? nativeFailure.errorCode
+            ? { errorCode: nativeFailure.failure?.code ?? nativeFailure.errorCode }
+            : {}),
+        }) ??
         unavailableSignalOfFailure({
           ...nativeFailure,
           error: nativeFailure.error ?? '',
-        }) ?? (transport === 'TRANSPORT_LOST' ? transport : undefined)
+        }) ??
+        (transport === 'TRANSPORT_LOST' ? transport : undefined)
       if (signal !== undefined)
         this.unavailable = {
           signal,
