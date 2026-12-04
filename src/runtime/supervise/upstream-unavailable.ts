@@ -1,3 +1,4 @@
+import { runtimeLimitCount } from '../runtime-limits'
 import type { AgentTurnFailure } from '@tangle-network/agent-interface/environment-provider'
 import { causeChain } from './error-message'
 import { turnFailureOf, turnFailurePolicy } from './executor-outcome'
@@ -105,10 +106,10 @@ export function unavailableSignalOfFailure(failure: {
   return unavailableSignalInText(failure.error)
 }
 
-/** No unchanged no-progress failure earns a fourth drive, including root pauses and capacity,
- *  except a rate limit or placement refusal on a run with a deadline. An authored
- *  `driverRetry.maxCauseFailures` replaces this limit. */
-export const SAME_CAUSE_LIMIT = 3
+/** Unchanged no-progress failures that end a node: the run's `same-cause-attempts` (default 3),
+ *  except a subscription usage limit, and a rate limit or placement refusal on a run with a
+ *  deadline. An authored `driverRetry.maxCauseFailures` replaces it. */
+export const sameCauseLimit = (): number => runtimeLimitCount('same-cause-attempts')
 
 const DEFAULT_UNAVAILABLE_PAUSE_MS = 15_000
 const DEFAULT_MAX_UNAVAILABLE_PAUSE_MS = 300_000

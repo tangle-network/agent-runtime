@@ -180,6 +180,33 @@ export const RUNTIME_LIMITS = Object.freeze([
       'waits that long and creates again, reporting each wait; a waiting run spends nothing. ' +
       'Reached: the acquire fails with the 402. A 402 that names no retry time fails at once.',
   ),
+  spec(
+    'same-cause-attempts',
+    'attempts',
+    'count',
+    3,
+    'Driver attempts in a row that fail with one unchanged cause and no progress, when the run ' +
+      'authors no driverRetry.maxCauseFailures; also the timed-out acquires of one sandbox that ' +
+      'never appeared. Reached: the node stops repeated-failure (an opted-in root pauses instead). ' +
+      'A subscription usage limit never counts: it waits for its seat. A rate limit or placement ' +
+      'refusal on a run with a deadline never counts.',
+  ),
+  spec(
+    'same-deterministic-attempts',
+    'attempts',
+    'count',
+    2,
+    'Driver attempts in a row that fail with one unchanged deterministic cause (one the same ' +
+      'input reproduces) and no progress. Reached: the node stops repeated-failure.',
+  ),
+  spec(
+    'same-pending-attempts',
+    'attempts',
+    'count',
+    2,
+    'Reconciliation reads of one pending invocation that fail the same way without progress. ' +
+      'Reached: the invocation is abandoned and the next drive starts a new one.',
+  ),
 ] as const)
 
 /** A runtime limit's name. */
