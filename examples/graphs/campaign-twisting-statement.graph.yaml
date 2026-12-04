@@ -205,11 +205,18 @@ edges:
     when: { all: [ { node: referee-1, pointer: /verdict, equals: confirm }, { node: referee-2, pointer: /verdict, equals: confirm } ] }
     directive: { surface: delegates/worker-brief, version: 1 }
     evidence: [reconcile, m1-check, numerics, satisfiable-check, referee-1, referee-2]
-  # Refuted: a refutation is a result, recorded the same way.
+  # Refuted: a refutation is a result, recorded the same way. RouteWhen admits a match or
+  # { all: [...] } only (graph-file-schema); two edges are the OR of the two referee refutes.
   - kind: routes
     from: referees-joined
     to: ledger
-    when: { any: [ { node: referee-1, pointer: /verdict, equals: refute }, { node: referee-2, pointer: /verdict, equals: refute } ] }
+    when: { node: referee-1, pointer: /verdict, equals: refute }
+    directive: { surface: delegates/worker-brief, version: 1 }
+    evidence: [reconcile, m1-check, numerics, satisfiable-check, referee-1, referee-2]
+  - kind: routes
+    from: referees-joined
+    to: ledger
+    when: { node: referee-2, pointer: /verdict, equals: refute }
     directive: { surface: delegates/worker-brief, version: 1 }
     evidence: [reconcile, m1-check, numerics, satisfiable-check, referee-1, referee-2]
   # No statement could be written: prove the obstruction, and have the kernel check it, then record it.
