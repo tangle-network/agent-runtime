@@ -41,6 +41,17 @@ it('settles a held checkpoint after the first Sandbox refusal and preserves its 
         capabilities: [],
       })
     }
+    if (route === `GET ${path}/runtime/backend`) {
+      return reply(200, { type: 'opencode', status: 'running' })
+    }
+    if (route === `GET ${path}/runtime/capabilities`) {
+      return reply(200, {
+        schema: 1,
+        agentInterface: 'fixture',
+        sidecarVersion: 'fixture',
+        image: 'fixture',
+      })
+    }
     if (route === `GET ${path}/snapshots`) {
       return reply(200, { snapshots: snapshot.tags.length ? [snapshot] : [] })
     }
