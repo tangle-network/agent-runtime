@@ -61,6 +61,7 @@ const serial = [
   'tests/integration/stored-graph-command.test.ts',
   'tests/integration/pursuit-versions-http.test.ts',
   'tests/integration/recovered-leaf-custody.test.ts',
+  'tests/integration/supervise-native-control-cancel.test.ts',
   'tests/integration/supervise-parking.test.ts',
   'tests/kernel/in-place-cli-executor.test.ts',
   'tests/kernel/provider-executor-composition.test.ts',
