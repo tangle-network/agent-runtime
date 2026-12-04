@@ -221,7 +221,7 @@ async function releaseOwnerEnvironment(
           failed.length > 0 ||
           pendingSources.has(sourceEnvironmentId) ||
           state.held?.has(sourceEnvironmentId) === true)
-      if (newest !== undefined && !standing)
+      if (newest !== undefined && !standing && !failed.some((entry) => entry.generationUnconfirmed))
         checkpointFailures.push(
           ...(await cleanCheckpoints(state, branching, [newest], captures.signal)),
         )
