@@ -45,9 +45,13 @@ it.each(['legacy', 'typed', 'rate', 'sandbox'] as const)(
     const paused = new Error('replay reached its first capacity wait')
     let calls = 0
     const waits: number[] = []
+    // The legacy refusal names its reset only in unzoned text and arrives with no seat chain to
+    // ask: nothing can say when the seat serves, so the node stops after this one turn instead of
+    // redriving the model blind. Every other mode names its wait.
+    const stops = mode === 'legacy'
     try {
       await journal.beginTree('root', new Date(now).toISOString())
-      await expect(
+      const replay = expect(
         runDriverWithRetry({
           now: () => now,
           signal: new AbortController().signal,
@@ -96,13 +100,16 @@ it.each(['legacy', 'typed', 'rate', 'sandbox'] as const)(
             throw paused
           },
         }),
-      ).rejects.toBe(paused)
+      ).rejects
+      if (stops) await replay.toMatchObject({ stop: 'terminal-error' })
+      else await replay.toBe(paused)
       const records: DriverAttemptRecord[] = (await new FileSpawnJournal(file).loadTree(
         'root',
       ))!.flatMap((event) => (event.kind === 'driver-attempt' ? [event.record] : []))
       expect(calls).toBe(1)
       expect(records).toHaveLength(1)
-      expect(waits).toHaveLength(1)
+      expect(waits).toHaveLength(stops ? 0 : 1)
+      if (stops) expect(records[0]).toMatchObject({ stop: 'terminal-error' })
       const held = mode === 'typed' || mode === 'sandbox'
       expect(records[0]).toMatchObject({
         classification: 'unavailable',

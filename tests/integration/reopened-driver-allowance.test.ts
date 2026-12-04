@@ -26,7 +26,7 @@ it('preserves a stopped allowance across a crash and reopens only the cause the 
   await expect(phase('crash')).rejects.toMatchObject({ signal: 'SIGKILL' })
   const first = await dispatches()
   expect(first.map((row) => row.code)).toEqual([
-    'provider_quota_exhausted',
+    'upstream_unavailable',
     'rate_limit_error',
     'rate_limit_error',
   ])
@@ -38,7 +38,7 @@ it('preserves a stopped allowance across a crash and reopens only the cause the 
   expect((await dispatches()).slice(first.length)).toEqual([
     { phase: 'operator-1', code: 'rate_limit_error' },
     { phase: 'operator-1', code: 'rate_limit_error' },
-    { phase: 'operator-2', code: 'provider_quota_exhausted' },
+    { phase: 'operator-2', code: 'upstream_unavailable' },
   ])
   const journal = createFileRunContext(join(directory, 'run')).journal
   const events = (await journal.loadTree('reopened-allowance')) ?? []
@@ -57,6 +57,6 @@ it('preserves a stopped allowance across a crash and reopens only the cause the 
   expect(stops).toEqual([
     ['rate-limit', 2],
     ['rate-limit', 2],
-    ['subscription-usage-limit', 2],
+    ['upstream_unavailable', 2],
   ])
 }, 120_000)
