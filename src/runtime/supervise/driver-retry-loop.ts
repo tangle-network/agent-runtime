@@ -534,9 +534,9 @@ export class DriverRetryLoop {
     // counts toward no same-cause stop, authored or default. The model is never redriven blind:
     // a seat chain asks its seat service, which grants an eligible seat or names when one can
     // start; a typed reset is waited out; with neither, the node stops after this one turn.
-    const usageLimit =
-      classification === 'unavailable' &&
-      (refusal === 'subscription-usage-limit' || refusal === 'provider_quota_exhausted')
+    // A typed seat quota (Sandbox's provider_quota_exhausted and kin) reads as this signal; a
+    // Router's text `(provider_quota_exhausted)` is its upstream provider's, not a seat's.
+    const usageLimit = classification === 'unavailable' && refusal === 'subscription-usage-limit'
     const runCause =
       maxCauseFailures === undefined || usageLimit
         ? undefined

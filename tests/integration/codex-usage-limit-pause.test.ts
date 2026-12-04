@@ -73,7 +73,11 @@ async function run(
       makeWorkerAgent: () => {
         throw new Error('a refused turn cannot delegate')
       },
-      budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: options.deadlineMs ?? 0 },
+      budget: {
+        maxTokens: 1000,
+        maxIterations: 40,
+        ...(options.deadlineMs === undefined ? {} : { deadlineMs: options.deadlineMs }),
+      },
       driveHarnessMaterialization: { name, axes: AGENT_PROFILE_MATERIALIZATION_AXES },
       coordination: { host: '127.0.0.1', port: 0, authentication: true },
       driveHarness,

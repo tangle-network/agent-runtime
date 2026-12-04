@@ -26,13 +26,15 @@ const { result } = await supervisePursuit(testAgentProfile('root'), 'Deliver a c
   },
   driveHarness: async () => {
     dispatches += 1
-    const quota = (phase === 'crash' && dispatches === 1) || phase === 'operator-2'
-    const code = quota ? 'provider_quota_exhausted' : 'rate_limit_error'
+    // Two capacity causes, counted apart: a Router upstream outage and a rate limit. (A seat's
+    // usage limit counts toward no cause: it waits for its reset or seat, or stops at once.)
+    const outage = (phase === 'crash' && dispatches === 1) || phase === 'operator-2'
+    const code = outage ? 'upstream_unavailable' : 'rate_limit_error'
     await appendFile(join(directory, 'dispatches.jsonl'), `${JSON.stringify({ phase, code })}\n`)
     throw new HarnessTurnFailedError('opencode', {
       error: code,
       errorCode: code,
-      statusCode: 429,
+      statusCode: outage ? 503 : 429,
       failure: { kind: 'capacity', code },
     })
   },
