@@ -262,7 +262,7 @@ export class ManagerDriveSession {
     const usageLimit =
       reentry?.reason.reason === 'upstream-unavailable' &&
       reentry.reason.signal === 'subscription-usage-limit'
-    if (this.activeSeat !== undefined && !usageLimit) return
+    if (this.activeSeat !== undefined && !usageLimit && !this.seatChain.needsAdmission()) return
     const activeSeat = await this.nextSeat(
       this.seatChain,
       scope,

@@ -4,6 +4,7 @@ import { causeChain, errorHttpStatus, errorProperty } from './error-message'
 import { unusableEnvironmentIds } from './retained-owner-evidence'
 import type { ExecutorConfig } from './runtime'
 import type { NodeId, SpawnEvent, SpawnJournal } from './types'
+import { reportedResetAt } from './upstream-unavailable'
 
 /** A stage is authored in the immutable profile. A selection is a concrete, private placement. */
 export type SeatStage = Readonly<NonNullable<AgentProfile['seats']>[number]>
@@ -134,6 +135,12 @@ export interface ActiveSeat {
 /** One logical node's durable chain. The spawn journal is the sole transition authority. */
 export class SeatChain {
   private observedThrough = -1
+  /** An exhausted binding needs a positive selection until its producer-declared reset. */
+  private exhaustedUntil = 0
+
+  needsAdmission(): boolean {
+    return this.now() < this.exhaustedUntil
+  }
 
   constructor(
     private readonly profile: AgentProfile,
@@ -153,10 +160,21 @@ export class SeatChain {
     ) => Promise<Extract<SpawnEvent, { kind: 'seat-segment' }>['resumeCheckpoint']>,
   ) {}
 
-  private async selectStage(input: SeatSelectionInput): Promise<SeatSelection> {
+  private async selectStage(input: SeatSelectionInput): Promise<SeatSelection | undefined> {
     try {
-      return await this.select(input)
+      return checkedSeatSelection(input.stage, await this.select(input))
     } catch (error) {
+      // The Sandbox SDK throws when account selection confirms exhaustion without a reset or
+      // recheck time. This still exhausts the stage and admits no model execution.
+      if (error instanceof Error) {
+        const status = errorHttpStatus(error)
+        if (
+          (status === 429 || status === 503) &&
+          Object.getOwnPropertyDescriptor(error, 'code')?.value === 'provider_quota_exhausted' &&
+          Object.getOwnPropertyDescriptor(error, 'reason')?.value === 'exhausted'
+        )
+          return undefined
+      }
       throw nativeSeatSelectionError(error)
     }
   }
@@ -191,7 +209,18 @@ export class SeatChain {
     const closed =
       last &&
       events.find((event) => event.phase === 'ended' && event.segmentIndex === last.segmentIndex)
-    if (last && !closed && afterUsageLimit) await this.end(last, 'usage-limit')
+    if (afterUsageLimit) {
+      const attempt = allEvents.findLast(
+        (event) => event.id === this.nodeId && event.kind === 'driver-attempt',
+      )
+      const reset =
+        attempt?.kind === 'driver-attempt' &&
+        attempt.record.unavailableSignal === 'subscription-usage-limit'
+          ? reportedResetAt(attempt.record, Date.parse(attempt.at))
+          : undefined
+      this.exhaustedUntil = reset ?? Number.POSITIVE_INFINITY
+      if (last && !closed) await this.end(last, 'usage-limit')
+    }
     const resume = last && !closed && !afterUsageLimit
     const segmentIndex = resume ? last.segmentIndex : (last?.segmentIndex ?? -1) + 1
     const firstStageIndex = afterRecheck ? 0 : (last?.stageIndex ?? 0)
@@ -231,26 +260,25 @@ export class SeatChain {
       const requiresNativeTurnGrant = changingRetainedSeat && supportsNativeGrant
       const selectionEnvironment =
         changingRetainedSeat && !supportsNativeGrant ? undefined : retainedEnvironmentId
-      const selection = checkedSeatSelection(
+      const selection = await this.selectStage({
+        profile: this.profile,
+        nodeId: this.nodeId,
         stage,
-        await this.selectStage({
-          profile: this.profile,
-          nodeId: this.nodeId,
-          stage,
-          stageIndex,
-          segmentIndex,
-          excludedSeatIds,
-          requiresNativeTurnGrant,
-          ...(selectionEnvironment === undefined
-            ? {}
-            : { retainedEnvironmentId: selectionEnvironment }),
-          ...(prior === undefined ? {} : { previous: prior }),
-          ...(rebind ? { resumeSeatId: last.seat } : {}),
-        }),
-      )
-      if ('resumeAt' in selection) {
-        const reset = Date.parse(selection.resumeAt)
-        earliestReset = earliestReset === undefined ? reset : Math.min(earliestReset, reset)
+        stageIndex,
+        segmentIndex,
+        excludedSeatIds,
+        requiresNativeTurnGrant,
+        ...(selectionEnvironment === undefined
+          ? {}
+          : { retainedEnvironmentId: selectionEnvironment }),
+        ...(prior === undefined ? {} : { previous: prior }),
+        ...(rebind ? { resumeSeatId: last.seat } : {}),
+      })
+      if (selection === undefined || 'resumeAt' in selection) {
+        if (selection) {
+          const reset = Date.parse(selection.resumeAt)
+          earliestReset = earliestReset === undefined ? reset : Math.min(earliestReset, reset)
+        }
         if (resume) break
         continue
       }
@@ -322,13 +350,14 @@ export class SeatChain {
           'started',
         )
         this.observedThrough = events.length
-        return active
       }
+      this.exhaustedUntil = 0
       return active
     }
     // A provider may know that quota is exhausted without publishing its reset, so this is not a
     // claimed reset time.
-    const recheckAt = Math.max(earliestReset ?? 0, this.now() + SEAT_RECHECK_MS)
+    const turnReset = Number.isFinite(this.exhaustedUntil) ? this.exhaustedUntil : 0
+    const recheckAt = Math.max(earliestReset ?? turnReset, this.now() + SEAT_RECHECK_MS)
     throw new SeatPauseError(new Date(recheckAt).toISOString())
   }
 

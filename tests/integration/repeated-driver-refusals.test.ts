@@ -260,7 +260,12 @@ it('a refused seat switch after a usage limit waits for the declared reset inste
 const CODEX_QUOTA =
   'codex execution failed: You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 10th, 2026 7:51 AM.'
 
-it.each(['typed with reset', 'typed without reset', 'recorded text'] as const)(
+it.each([
+  'typed with reset',
+  'reset from turn only',
+  'typed without reset',
+  'recorded text',
+] as const)(
   'keeps a single Codex account refusal out of model retries (%s)',
   async (mode) => {
     const directory = await mkdtemp(join(tmpdir(), 'codex-account-quota-'))
@@ -268,13 +273,17 @@ it.each(['typed with reset', 'typed without reset', 'recorded text'] as const)(
     const runId = 'codex-account-quota'
     const runDir = join(directory, 'run')
     const resetAt =
-      mode === 'typed with reset' ? new Date(Date.now() + 3_600_000).toISOString() : undefined
+      mode === 'typed with reset' || mode === 'reset from turn only'
+        ? new Date(Date.now() + 3_600_000).toISOString()
+        : undefined
     const provider = refusingProvider(directory, () => true, {
       ...(mode === 'recorded text' ? {} : quotaRefusal(resetAt)),
       error: CODEX_QUOTA,
     })
     const backend = { backend: 'provider' as const, provider }
     const requests: string[][] = []
+    const abort = new AbortController()
+    const crossWake = mode === 'typed without reset'
     const selectSeat = createSelectSeat({
       client: {
         get: async (id: string) => ({
@@ -288,6 +297,8 @@ it.each(['typed with reset', 'typed without reset', 'recorded text'] as const)(
       } as unknown as Parameters<typeof createSelectSeat>[0]['client'],
       transport: async ({ selection }) => {
         requests.push([...selection.excludedSeatIds])
+        if (crossWake && requests.length === 3)
+          abort.abort(new Error('rechecked account admission'))
         if (requests.length === 1)
           return {
             ok: true,
@@ -304,7 +315,7 @@ it.each(['typed with reset', 'typed without reset', 'recorded text'] as const)(
             error: {
               code: 'provider_quota_exhausted',
               reason: 'exhausted',
-              ...(resetAt ? { resetAt } : {}),
+              ...(mode === 'typed with reset' ? { resetAt } : {}),
             },
           },
         }
@@ -325,14 +336,13 @@ it.each(['typed with reset', 'typed without reset', 'recorded text'] as const)(
         },
       ],
     })
-    const abort = new AbortController()
     await supervisePursuit(profile, 'Produce one checked native result.', {
       pursuitId: runId,
       runId,
       runDir,
       backend,
       driverBackend: backend,
-      budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 20_000 },
+      budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: crossWake ? 150_000 : 20_000 },
       driverRetry: { initialBackoffMs: 10, maxBackoffMs: 20, maxCauseFailures: 2 },
       continuation: testContinuation(),
       maxDepth: 0,
@@ -344,6 +354,7 @@ it.each(['typed with reset', 'typed without reset', 'recorded text'] as const)(
       hooks: {
         onEvent(event) {
           if (
+            !crossWake &&
             event.target === 'agent.seat' &&
             (event.payload as { phase?: string })?.phase === 'paused'
           )
@@ -359,17 +370,22 @@ it.each(['typed with reset', 'typed without reset', 'recorded text'] as const)(
     expect(quota[0]).toMatchObject({
       classification: 'unavailable',
       unavailableSignal: 'subscription-usage-limit',
-      failure: { kind: 'capacity', code: 'provider_quota_exhausted' },
     })
+    if (mode !== 'recorded text') {
+      expect(quota[0]?.failure).toMatchObject({
+        kind: 'capacity',
+        code: 'provider_quota_exhausted',
+      })
+    }
     expect(quota[0]?.failure?.resetAt).toBe(resetAt)
-    expect(requests).toEqual([[], ['seat-a']])
+    expect(requests).toEqual(crossWake ? [[], ['seat-a'], []] : [[], ['seat-a']])
     const segments = ofKind(events, 'seat-segment').filter((event) => event.phase === 'started')
     expect(segments.map(({ seat }) => seat)).toEqual(['seat-a'])
     const pauses = ofKind(events, 'seat-paused')
     if (resetAt) expect(pauses.map(({ resumeAt }) => resumeAt)).toContain(resetAt)
-    else expect(pauses.length > 0 || records.some((record) => record.stop !== undefined)).toBe(true)
+    else expect(pauses.length).toBeGreaterThan(0)
   },
-  120_000,
+  180_000,
 )
 
 /** The ordinary GLM root recorded a reset at row 242 of real-work-benchmark-20261203c.
@@ -801,14 +817,8 @@ it.each([
   30_000,
 )
 
-/**
- * A transient selector transport failure alternating with a quota refusal that declares no reset.
- * Under an authored `maxCauseFailures: 3`, the node stops on the third transport failure, with the
- * quota refusals between them; its record names that cause and how often it failed. A usage limit
- * is a pause, never a failure, so the quota refusals count toward no cause
- * (real-work-benchmark-20261204a, where the count of a usage limit ended a 60-hour run at 2 h).
- */
-it('alternating refusals stop on the third transport failure under maxCauseFailures: 3; the quota counts for nothing', async () => {
+/** A selector transport failure after an undated quota refusal can retry account admission. */
+it('a failed admission retries the selector without another native turn on the exhausted seat', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'alternating-refusals-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const runId = 'alternating-refusals'
@@ -845,9 +855,9 @@ it('alternating refusals stop on the third transport failure under maxCauseFailu
   const switches = failed.filter((record) =>
     record.error?.includes('Temporary seat selector transport failure'),
   )
-  expect(quota).toHaveLength(3)
+  expect(quota).toHaveLength(1)
   expect(switches).toHaveLength(3)
-  expect(failed).toHaveLength(6)
+  expect(failed).toHaveLength(4)
   expect(quota.every((record) => record.cause === undefined && record.stop === undefined)).toBe(
     true,
   )
@@ -857,7 +867,7 @@ it('alternating refusals stop on the third transport failure under maxCauseFailu
     causeFailures: 3,
     cause: switches[0]?.cause,
   })
-  expect(await receiptsIn(directory)).toHaveLength(3)
+  expect(await receiptsIn(directory)).toHaveLength(1)
 }, 120_000)
 
 /**
