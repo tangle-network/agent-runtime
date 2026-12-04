@@ -51,7 +51,12 @@ it('settles a held checkpoint after the first Sandbox refusal and preserves its 
       return reply(200, { ...snapshot, idempotency: { outcome: 'created', requestDigest: digest } })
     }
     if (route === `POST ${path}/workspace-operations/lookup`) {
-      return reply(200, { kind: 'checkpoint', outcome: 'not_found' })
+      return reply(
+        200,
+        snapshot.tags.length
+          ? { kind: 'checkpoint', outcome: 'found', state: 'succeeded', result: snapshot }
+          : { kind: 'checkpoint', outcome: 'not_found' },
+      )
     }
     if (route === `DELETE ${path}/snapshots/${snapshotId}`) {
       if (deletes.length > 1) return reply(200, { outcome: 'deleted', deleted: true })
@@ -126,7 +131,12 @@ it('settles a held checkpoint after the first Sandbox refusal and preserves its 
           },
         ] as const
         for (const [i, row] of rows.entries()) {
-          await context.journal.appendEvent(runId, { ...row, id: runId, seq: i + 1, at: createdAt })
+          await context.journal.appendEvent(runId, {
+            ...row,
+            id: runId,
+            seq: i + 1,
+            at: new Date().toISOString(),
+          })
         }
         return 'complete'
       },
@@ -143,9 +153,10 @@ it('settles a held checkpoint after the first Sandbox refusal and preserves its 
   )
   expect(result.kind).toBe('winner')
   expect(unexpected).toEqual([])
-  expect(deletes).toEqual([`DELETE ${path}/snapshots/${snapshotId}`])
   const rows = await createFileRunContext(directory).journal.loadTree(runId)
-  expect(rows?.filter((row) => row.kind === 'workspace-checkpoint-cleanup')).toMatchObject([
+  const cleanup = rows?.filter((row) => row.kind === 'workspace-checkpoint-cleanup')
+  expect(deletes, JSON.stringify(cleanup)).toEqual([`DELETE ${path}/snapshots/${snapshotId}`])
+  expect(cleanup).toMatchObject([
     {
       environmentId,
       checkpointId: snapshotId,
