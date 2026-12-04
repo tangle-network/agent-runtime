@@ -1,5 +1,5 @@
-import { runtimeLimitCount } from '../runtime-limits'
 import type { AgentTurnFailure } from '@tangle-network/agent-interface/environment-provider'
+import { runtimeLimitCount } from '../runtime-limits'
 import { causeChain } from './error-message'
 import { turnFailureOf, turnFailurePolicy } from './executor-outcome'
 /** Shared capacity recognition and pause policy for drivers and retained leaves. */

@@ -450,7 +450,9 @@ export function subscriptionUsageLimitSignal(failure: {
   // raise it at https://claude.ai/settings/usage" (drew-gtr-pro). Codex writes the apostrophe as
   // U+2019: "You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more
   // credits or try again at Dec 10th, 2026 7:51 AM." (real-work-benchmark-20261204a, every node).
-  if (/\bYou['\u2019]ve hit your (?:usage|weekly|session|monthly spend) limit\b/iu.test(failure.error)) {
+  if (
+    /\bYou['\u2019]ve hit your (?:usage|weekly|session|monthly spend) limit\b/iu.test(failure.error)
+  ) {
     return 'subscription-usage-limit'
   }
   // The Z.ai Coding Plan (OpenCode, zai-coding-plan/*) states its rolling-window refusal only in words:

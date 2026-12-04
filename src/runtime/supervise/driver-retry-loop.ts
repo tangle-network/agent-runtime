@@ -1,5 +1,5 @@
-import { runtimeLimitCount } from '../runtime-limits'
 import { ValidationError } from '../../errors'
+import { runtimeLimitCount } from '../runtime-limits'
 import { sleep } from '../util'
 import {
   type ContextHandoffVerdict,
@@ -93,8 +93,6 @@ const PAUSED_STOPS: ReadonlySet<DriverAttemptStop> = new Set<DriverAttemptStop>(
 function barrenPauseMs(streak: number, maxBarren: number): number {
   return cappedDoublingMs(streak - maxBarren + 1, BARREN_PAUSE_FIRST_MS, BARREN_PAUSE_MAX_MS)
 }
-
-
 
 /** `deadline` when a deadline cut the run, else `aborted`. Read before classification, which calls
  *  every failure after an abort terminal: 61 of 62 `terminal-error` runs were a cut deadline. */
