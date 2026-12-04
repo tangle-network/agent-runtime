@@ -190,12 +190,17 @@ export class SeatChain {
     // Destroyed, terminal or retired: the provider cannot continue a native session there.
     const unusable = unusableEnvironmentIds(allEvents.filter((event) => event.id === this.nodeId))
     let admittedEnvironmentId: string | undefined
+    let lastQuotaReset: number | undefined
     for (const event of allEvents) {
+      if (event.id !== this.nodeId) continue
+      if (event.kind === 'seat-segment' && event.phase === 'started') lastQuotaReset = undefined
       if (
-        event.kind === 'execution-admitted' &&
-        event.id === this.nodeId &&
-        event.admission.phase === 'environment'
+        event.kind === 'driver-attempt' &&
+        event.record.unavailableSignal === 'subscription-usage-limit'
       ) {
+        lastQuotaReset = reportedResetAt(event.record, Date.parse(event.at))
+      }
+      if (event.kind === 'execution-admitted' && event.admission.phase === 'environment') {
         admittedEnvironmentId = event.admission.environmentId
       }
     }
@@ -209,18 +214,10 @@ export class SeatChain {
     const closed =
       last &&
       events.find((event) => event.phase === 'ended' && event.segmentIndex === last.segmentIndex)
-    if (afterUsageLimit) {
-      const attempt = allEvents.findLast(
-        (event) => event.id === this.nodeId && event.kind === 'driver-attempt',
-      )
-      const reset =
-        attempt?.kind === 'driver-attempt' &&
-        attempt.record.unavailableSignal === 'subscription-usage-limit'
-          ? reportedResetAt(attempt.record, Date.parse(attempt.at))
-          : undefined
-      this.exhaustedUntil = reset ?? Number.POSITIVE_INFINITY
-      if (last && !closed) await this.end(last, 'usage-limit')
+    if (afterUsageLimit || closed?.reason === 'usage-limit') {
+      this.exhaustedUntil = lastQuotaReset ?? Number.POSITIVE_INFINITY
     }
+    if (last && !closed && afterUsageLimit) await this.end(last, 'usage-limit')
     const resume = last && !closed && !afterUsageLimit
     const segmentIndex = resume ? last.segmentIndex : (last?.segmentIndex ?? -1) + 1
     const firstStageIndex = afterRecheck ? 0 : (last?.stageIndex ?? 0)
@@ -232,7 +229,11 @@ export class SeatChain {
         stageIndex === last.stageIndex &&
         !afterUsageLimit &&
         closed?.reason !== 'usage-limit'
-      const excludedSeatIds = (afterRecheck ? [] : starts)
+      // A fresh account check may admit a previously exhausted seat with no known reset.
+      // A different seat's earlier recheck does not shorten this seat's own declared reset.
+      const stillLimited = last && lastQuotaReset !== undefined && this.now() < lastQuotaReset
+      const previousSeats = afterRecheck ? (stillLimited ? [last] : []) : starts
+      const excludedSeatIds = previousSeats
         .filter((event) => event.stageIndex === stageIndex && (!rebind || event.seat !== last.seat))
         .map((event) => event.seat)
       const prior =
