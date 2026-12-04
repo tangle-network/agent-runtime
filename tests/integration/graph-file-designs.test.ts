@@ -1367,7 +1367,8 @@ it('loads the Campaign-10 design from its file: budgets per node, replicas from 
   for (const receipt of ['reconcile', 'm1-check', 'numerics', 'satisfiable-check'])
     expect(evidence, receipt).toContain(receipt)
   expect(evidence, 'a referee never sees a finder').not.toContain('finder')
-  expect(edges.filter((edge) => JSON.stringify(edge.to).includes('ledger'))).toHaveLength(3)
+  // confirm-all, refute-referee-1, refute-referee-2, obstruction-check (RouteWhen has no any)
+  expect(edges.filter((edge) => JSON.stringify(edge.to).includes('ledger'))).toHaveLength(4)
   const two = await loadGraphFile(file, { params: { computeReplicas: 2 } })
   expect(two.graph.digest).not.toBe(loaded.graph.digest)
   expect(two.graph.nodes.map((node) => node.id).filter((id) => id.startsWith('numerics-'))).toEqual(
