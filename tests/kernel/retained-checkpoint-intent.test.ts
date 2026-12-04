@@ -275,7 +275,8 @@ describe('retained checkpoint effects with unresolved outcomes', () => {
       expect.objectContaining({
         kind: 'workspace-checkpoint-cleanup',
         confirmed: false,
-        refused: "provider acknowledged 'unknown'",
+        refused: "provider acknowledged 'unknown': storage unavailable",
+        refusal: { status: 'unknown', retryable: true },
       }),
     )
     expect(cleanup).toContainEqual(
