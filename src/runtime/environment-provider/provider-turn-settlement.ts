@@ -5,8 +5,8 @@ import { CheckUnavailableError } from '../supervise/completion-gate'
 import { errorText } from '../supervise/error-message'
 import { contentRef, turnFailureOf } from '../supervise/executor-outcome'
 import { RetainedExecutionPendingError } from '../supervise/retained-executor'
-import type { ExecutorResult, UsageEvent } from '../supervise/types'
 import { subscriptionUsageLimitSignal } from '../supervise/seat-chain'
+import type { ExecutorResult, UsageEvent } from '../supervise/types'
 import { unavailableSignalOfFailure } from '../supervise/upstream-unavailable'
 import { destroyExecutorEnvironment } from './provider-environment-teardown'
 import {
@@ -24,6 +24,12 @@ import { environmentAsSandboxInstance } from './provider-sandbox-adapter'
 import type { ProviderTurnObserver } from './provider-turn-observer'
 import type { ProviderUsageAccount } from './provider-usage-account'
 import { ValidationError } from './provider-validation-error'
+
+/** An absolute time still ahead: ISO with a zone. An unzoned time is never a deadline. */
+const futureInstant = (value: unknown): value is string =>
+  typeof value === 'string' &&
+  /(?:Z|[+-]\d\d:?\d\d)$/iu.test(value) &&
+  Date.parse(value) > Date.now()
 
 /** What the settled turn left behind and what the teardown must still decide about. */
 export class ProviderTurnSettlement {
@@ -151,7 +157,7 @@ export class ProviderTurnSettlement {
       const signal =
         subscriptionUsageLimitSignal({
           error: nativeFailure.error ?? '',
-          ...(nativeFailure.failure?.code ?? nativeFailure.errorCode
+          ...((nativeFailure.failure?.code ?? nativeFailure.errorCode)
             ? { errorCode: nativeFailure.failure?.code ?? nativeFailure.errorCode }
             : {}),
         }) ??
@@ -160,16 +166,22 @@ export class ProviderTurnSettlement {
           error: nativeFailure.error ?? '',
         }) ??
         (transport === 'TRANSPORT_LOST' ? transport : undefined)
-      if (signal !== undefined)
+      // The producer's absolute, future reset: the typed failure's, else a legacy outcome's
+      // top-level one, folded into the failure so the continuation reads it.
+      const resetAt = [nativeFailure.failure?.resetAt, nativeFailure.resetAt].find(futureInstant)
+      const failure =
+        nativeFailure.failure && resetAt !== undefined
+          ? { ...nativeFailure.failure, resetAt }
+          : nativeFailure.failure
+      // A seat's usage limit with no reset has nothing to continue toward, and a leaf has no seat
+      // service to ask: the refused turn is the outcome, and the environment is released as
+      // authored instead of kept for a continuation that never runs blind (lead 660).
+      if (signal !== undefined && !(signal === 'subscription-usage-limit' && resetAt === undefined))
         this.unavailable = {
           signal,
           cause: errorText(nativeFailure.error ?? ''),
-          ...(nativeFailure.failure ? { failure: nativeFailure.failure } : {}),
-          // A legacy outcome dates its reset at the top level, outside `failure`; the continuation
-          // waits for it, and only an undated seat limit ends the leaf.
-          ...(nativeFailure.resetAt && Number.isFinite(Date.parse(nativeFailure.resetAt))
-            ? { resetAt: nativeFailure.resetAt }
-            : {}),
+          ...(failure ? { failure } : {}),
+          ...(resetAt === undefined ? {} : { resetAt }),
         }
     }
     await this.commit(settled)

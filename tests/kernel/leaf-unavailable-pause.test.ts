@@ -714,25 +714,32 @@ describe('a leaf whose model provider refuses its turn for capacity', () => {
         'codex execution failed: You\u2019ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 10th, 2026 7:51 AM.',
       failureCode: undefined,
     },
-    { name: 'typed seat quota', failure: 'Usage window exhausted', failureCode: 'provider_quota_exhausted' },
-  ])('ends on a $name with no typed reset instead of continuing blind', async ({ failure, failureCode }) => {
-    const fixture = await leafFixture({
-      failure: () => failure,
-      ...(failureCode === undefined ? {} : { failureCode }),
-    })
-    await fixture.run(async (scope) => {
-      scope.spawn(fixture.worker(), 'task', {
-        key: 'work',
-        budget: { maxIterations: 1, maxTokens: 10 },
+    {
+      name: 'typed seat quota',
+      failure: 'Usage window exhausted',
+      failureCode: 'provider_quota_exhausted',
+    },
+  ])(
+    'ends on a $name with no typed reset instead of continuing blind',
+    async ({ failure, failureCode }) => {
+      const fixture = await leafFixture({
+        failure: () => failure,
+        ...(failureCode === undefined ? {} : { failureCode }),
       })
-      expect(await scope.next()).toMatchObject({ kind: 'down' })
-      return 'inspected'
-    })
-    expect(fixture.dispatches).toHaveLength(1)
-    const events = await fixture.leafEvents()
-    expect(events.some((event) => event.kind === 'paused')).toBe(false)
-    expect(await fixture.liveEnvironments()).toEqual([])
-  })
+      await fixture.run(async (scope) => {
+        scope.spawn(fixture.worker(), 'task', {
+          key: 'work',
+          budget: { maxIterations: 1, maxTokens: 10 },
+        })
+        expect(await scope.next()).toMatchObject({ kind: 'down' })
+        return 'inspected'
+      })
+      expect(fixture.dispatches).toHaveLength(1)
+      const events = await fixture.leafEvents()
+      expect(events.some((event) => event.kind === 'paused')).toBe(false)
+      expect(await fixture.liveEnvironments()).toEqual([])
+    },
+  )
 
   // The control: the same typed seat quota, dated. The leaf waits for the reset and continues.
   it('waits out a dated typed seat quota and continues in the same session', async () => {
