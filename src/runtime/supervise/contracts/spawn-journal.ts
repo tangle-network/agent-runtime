@@ -4,6 +4,7 @@ import type {
   Sha256Digest,
   WorkspaceCheckpointRef,
   WorkspaceCheckpointRequest,
+  WorkspaceCleanupAcknowledgement,
 } from '@tangle-network/agent-interface'
 import type { RuntimeFailureCause } from '../../failure-cause'
 import type { HarnessTranscriptEvidence } from '../../harness-transcript'
@@ -638,6 +639,14 @@ export type SpawnEvent =
       confirmed: boolean
       capturedDigest?: Sha256Digest
       refused?: string
+      /** Provider-reported disposition, bound to the cleanup request's identity and digest. */
+      refusal?: {
+        status: Exclude<WorkspaceCleanupAcknowledgement['status'], 'deleted' | 'already_absent'>
+        retryable?: boolean
+        reason?: string
+        providerCode?: string
+        httpStatus?: number
+      }
       seq: number
       at: string
     }

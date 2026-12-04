@@ -1,13 +1,21 @@
 import {
   type AgentWorkspaceBranching,
+  workspaceCleanupAcknowledgementBoundTo,
   workspaceCleanupAcknowledgementMatches,
   workspaceCleanupRequestDigest,
 } from '@tangle-network/agent-interface'
 import { deadlineSignal, runAbortable } from './abortable'
-import { errMessage } from './error-message'
+import { errMessage, errorText } from './error-message'
 import { type CheckpointEvent, checkpointHandle } from './retained-owner-checkpoint-requests'
 import type { OwnerState } from './retained-owner-state'
 import type { SpawnEvent } from './types'
+
+type CheckpointCleanupEvent = Extract<SpawnEvent, { kind: 'workspace-checkpoint-cleanup' }>
+interface CheckpointCleanupFailure {
+  readonly event: CheckpointEvent
+  readonly reason: string
+  readonly generationUnconfirmed?: true
+}
 
 type ForkTeardownEvent = Extract<SpawnEvent, { kind: 'workspace-checkpoint-fork-teardown' }>
 
@@ -59,8 +67,8 @@ export async function cleanCheckpoints(
   branching: AgentWorkspaceBranching | undefined,
   checkpoints: readonly CheckpointEvent[],
   parent?: AbortSignal,
-): Promise<ReadonlyArray<{ readonly event: CheckpointEvent; readonly reason: string }>> {
-  const unconfirmed: Array<{ readonly event: CheckpointEvent; readonly reason: string }> = []
+): Promise<readonly CheckpointCleanupFailure[]> {
+  const unconfirmed: CheckpointCleanupFailure[] = []
   for (const event of checkpoints) {
     const material = {
       kind: 'checkpoint' as const,
@@ -74,26 +82,69 @@ export async function cleanCheckpoints(
     }
     let confirmed = false
     let reason: string | undefined
+    let refusal: CheckpointCleanupEvent['refusal']
+    let generationUnconfirmed = false
     const signal = deadlineSignal(parent, 30_000)
     try {
       if (parent?.aborted) reason = CLEANUP_CANCELLED
       else if (branching === undefined) throw new Error(CLEANUP_UNREACHABLE)
       else {
         const acknowledgement = await runAbortable(
-          () => branching.deleteCheckpoint(request, { signal }),
+          () => branching.deleteCheckpoint(request, { signal, onRetained: 'return' }),
           signal,
           'retained owner checkpoint cleanup timed out',
         )
-        confirmed =
-          workspaceCleanupAcknowledgementMatches(request, acknowledgement) &&
-          (acknowledgement.status === 'deleted' || acknowledgement.status === 'already_absent')
-        if (!confirmed) reason = `provider acknowledged '${acknowledgement.status}'`
+        if (!workspaceCleanupAcknowledgementBoundTo(request, acknowledgement)) {
+          reason = 'provider acknowledgement did not match the checkpoint cleanup request'
+        } else if (
+          acknowledgement.status === 'deleted' ||
+          acknowledgement.status === 'already_absent'
+        ) {
+          confirmed = true
+        } else {
+          const {
+            status,
+            retryable,
+            reason: providerReason,
+            providerCode,
+            httpStatus,
+          } = acknowledgement
+          refusal = {
+            status,
+            ...(retryable === undefined ? {} : { retryable }),
+            ...(providerReason === undefined ? {} : { reason: providerReason }),
+            ...(providerCode === undefined ? {} : { providerCode }),
+            ...(httpStatus === undefined ? {} : { httpStatus }),
+          }
+          generationUnconfirmed =
+            status === 'retained' &&
+            httpStatus === 409 &&
+            providerCode === 'RESUME_SNAPSHOT_RETAINED' &&
+            providerReason === 'resume_generation_unconfirmed'
+          const detail = acknowledgement.message && errorText(acknowledgement.message)
+          reason = [
+            `provider acknowledged '${status}'`,
+            providerReason,
+            generationUnconfirmed
+              ? 'wait for platform confirmation of the source resume generation before retrying cleanup'
+              : undefined,
+            detail,
+          ]
+            .filter(Boolean)
+            .join(': ')
+            .slice(0, 1_000)
+        }
       }
     } catch (error) {
       // The journal and settle result retain the unresolved resource, with its reason (#1594).
       reason = errMessage(error).slice(0, 1_000)
     }
-    if (!confirmed) unconfirmed.push({ event, reason: reason ?? 'delete was not confirmed' })
+    if (!confirmed)
+      unconfirmed.push({
+        event,
+        reason: reason ?? 'delete was not confirmed',
+        ...(generationUnconfirmed ? { generationUnconfirmed: true } : {}),
+      })
     await state.args.journal.appendEvent(state.args.rootId, {
       kind: 'workspace-checkpoint-cleanup',
       id: state.args.nodeId,
@@ -101,10 +152,14 @@ export async function cleanCheckpoints(
       environmentId: event.environmentId,
       checkpointId: event.checkpoint.checkpointId,
       confirmed,
+      ...(refusal === undefined ? {} : { refusal }),
       ...(reason === undefined ? {} : { refused: reason.slice(0, 1_000) }),
       seq: state.nextSequence(),
       at: new Date(state.args.now()).toISOString(),
     })
+    // The provider declined deletion while it reconciles the source's resume generation.
+    // Leave the unattempted checkpoints pending for a later cleanup of this source.
+    if (generationUnconfirmed) break
   }
   return unconfirmed
 }
