@@ -76,8 +76,9 @@ export interface IsolatedCheckOptions {
   signal?: AbortSignal
   /** Run the check in its own Sandbox box instead of Linux Bubblewrap on this host. */
   box?: IsolatedCheckBox
-  /** Environment the command receives beside PATH, HOME and LANG: a declared check's named
-   *  secrets and its own settings. Nothing else of this process's environment reaches it. */
+  /** Environment merged onto the box's runtime/image environment for the check command:
+   *  a declared check's named secrets and its own settings. The host process's environment
+   *  never reaches the command; a digest image's PATH and declared ENV stay unless overridden. */
   env?: Readonly<Record<string, string>>
   /** Retain explicitly approved output files, on command success or failure, before cleanup. */
   outputs?: IsolatedCheckOutputOptions
@@ -780,10 +781,12 @@ async function executeInBox(
   try {
     child = await runAbortable(
       () => {
+        // Inherit the box runtime so a digest image's PATH and declared ENV reach the
+        // command (#18620). Do not force PATH; caller `env` still overrides after inherit.
         const launching = box.process.spawnExact(executable, args, {
           cwd: BOX_TREE,
-          env: { PATH: '/usr/bin:/bin', HOME: '/tmp', LANG: 'C', ...env },
-          inheritEnv: false,
+          env: { HOME: '/tmp', LANG: 'C', ...env },
+          inheritEnv: true,
           timeoutMs: timeoutMs + BOX_PROCESS_BACKSTOP_MS,
         })
         // A late response must not leave a newly observed process running after the caller stopped.
