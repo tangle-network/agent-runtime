@@ -16,6 +16,19 @@ export interface ResourceSpend {
   readonly known: boolean
 }
 
+/** One subscription turn valued at a pinned Router catalog revision. */
+export interface SubscriptionTurnPrice {
+  readonly model: string
+  readonly modelSource: 'requested' | 'observed'
+  readonly catalogRevision: string
+  readonly granularity: 'request' | 'unsegmented-turn'
+  readonly tokens: LoopTokenUsage
+  /** Included in output, when reported by the native harness. */
+  readonly reasoningOutputTokens?: number
+  /** Absent when the counters or model price needed for this valuation are unavailable. */
+  readonly usd?: number
+}
+
 /** Explicit ceilings on a spawn or root. An omitted channel is uncapped and reserves nothing. */
 export interface Budget {
   readonly maxIterations?: number
@@ -37,6 +50,8 @@ export interface Spend {
    *  when enforcing a dollar-denominated comparison or limit. */
   usdKnown?: boolean
   usd: number
+  /** Turn list prices, separate from per-call charges. */
+  subscriptionTurns?: readonly SubscriptionTurnPrice[]
   /** The priced part of `usd`, present only with `usdKnown: false`. `usd - usdEstimated` was billed. */
   usdEstimated?: number
   ms: number

@@ -26,6 +26,7 @@ import {
 import {
   type IsolatedCheckOutputDeclaration,
   type IsolatedCheckOutputEvidence,
+  type IsolatedCheckOutputFailure,
   type IsolatedCheckOutputOptions,
   localCheckOutputReader,
   prepareIsolatedCheckOutputs,
@@ -85,6 +86,29 @@ export interface GraphCheckPlacement
         readonly secrets: readonly string[]
         readonly signal: AbortSignal
       }) => Promise<Readonly<Record<string, string | undefined>>>)
+}
+
+type IsolatedCheckCommandResult = Awaited<ReturnType<typeof runSettledCommand>> & {
+  /** A private copy of declared outputs captured after an isolated command settled. */
+  readonly outputSnapshot?: {
+    readonly directory: string
+    readonly failures?: Readonly<Record<string, IsolatedCheckOutputFailure>>
+    readonly redact?: (bytes: Uint8Array) => Uint8Array
+  }
+}
+
+/** Evaluator-owned command process in an already isolated workspace.
+ * The runner owns process death, egress, and the workspace mapping for evidence paths. */
+export interface GraphCheckProcess {
+  readonly cwd: string
+  /** Exact environment values available to named check bindings. */
+  readonly env?: Readonly<Record<string, string | undefined>>
+  readonly run: typeof runSettledCommand
+  /** Capture declared files when the command's workspace is outside the Runtime process. */
+  readonly runWithOutputs?: (
+    command: Parameters<typeof runSettledCommand>[0],
+    outputs: IsolatedCheckOutputDeclaration,
+  ) => Promise<IsolatedCheckCommandResult>
 }
 
 /** A check node's settled output. `json` is the last stdout line when it parses as an object. */
@@ -201,7 +225,9 @@ function within(directory: string, path: string): boolean {
 /** The run's working directory (a loopback Bridge cwd or local CLI workspace) and its driver-owned
  *  run directory, which must lie outside it. */
 function localCheckDirectories(options: RunGraphOptions): { cwd: string; runDir: string } {
-  const cwd = backendWorkspace(options)
+  const cwd = options.checkProcess
+    ? realpathSync(options.checkProcess.cwd)
+    : backendWorkspace(options)
   if (!cwd)
     throw new ValidationError(
       'runGraph: command checks require a loopback Bridge or local CLI workspace; provider node binding is unsupported',
@@ -248,6 +274,9 @@ export function bindGraphCommand(
 ): { graph: AgentGraph; options: RunGraphOptions } {
   const { command: definition, ...deliverable } = graph.deliverable
   if (!definition) return { graph, options }
+  if (options.checkProcess) {
+    throw new ValidationError('runGraph: an isolated check process requires explicit check nodes')
+  }
   const { command, timeoutMs = 60_000 } = definition
   if (!command.trim() || !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)
     throw new ValidationError(
@@ -432,6 +461,7 @@ async function runLocalCheck(
   signal: AbortSignal,
   secrets: Record<string, string>,
   retention?: IsolatedCheckOutputOptions,
+  checkProcess?: GraphCheckProcess,
 ): Promise<CheckExecution> {
   const prior = new Map(
     await Promise.all(
@@ -451,7 +481,7 @@ async function runLocalCheck(
     ? canonicalCandidateDigest(await scanMaterializedWorkspaceManifest(evidence))
     : undefined
   const timeoutMs = check.timeoutMs ?? CHECK_TIMEOUT_MS
-  const result = await runSettledCommand({
+  const command: Parameters<typeof runSettledCommand>[0] = {
     command: '/bin/sh',
     args: ['-c', check.command],
     cwd,
@@ -462,23 +492,40 @@ async function runLocalCheck(
       GRAPH_EVIDENCE: evidence,
       GRAPH_INPUT: join(evidence, '_input', 'task.json'),
     },
-  })
+  }
+  const result: IsolatedCheckCommandResult =
+    check.outputs && checkProcess?.runWithOutputs
+      ? await checkProcess.runWithOutputs(command, check.outputs)
+      : await (checkProcess?.run ?? runSettledCommand)(command)
   const timedOut = result.timedOut ? `\n[check timed out after ${timeoutMs} ms]` : ''
-  const readOutput = localCheckOutputReader(cwd)
-  const captured = retention
-    ? await retainIsolatedCheckOutputs(retention, inputDigest!, async (path, maxBytes, signal) => {
-        const before = prior.get(path)
-        if (before) {
-          const after = await lstat(join(cwd, path), { bigint: true })
-          if (
-            (['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'] as const).every(
-              (key) => before[key] === after[key],
-            )
-          )
-            throw new Error('Declared local check output was not changed by this command')
+  const snapshot = result.outputSnapshot
+  const readOutput = localCheckOutputReader(snapshot?.directory ?? cwd, snapshot?.failures)
+  const redactSnapshot = snapshot?.redact
+  const captureOptions =
+    retention && redactSnapshot
+      ? {
+          ...retention,
+          redact: (bytes: Uint8Array) => redactSnapshot(retention.redact?.(bytes) ?? bytes),
         }
-        return readOutput(path, maxBytes, signal)
-      })
+      : retention
+  const captured = captureOptions
+    ? await retainIsolatedCheckOutputs(
+        captureOptions,
+        inputDigest!,
+        async (path, maxBytes, signal) => {
+          const before = snapshot ? undefined : prior.get(path)
+          if (before) {
+            const after = await lstat(join(cwd, path), { bigint: true })
+            if (
+              (['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'] as const).every(
+                (key) => before[key] === after[key],
+              )
+            )
+              throw new Error('Declared local check output was not changed by this command')
+          }
+          return readOutput(path, maxBytes, signal)
+        },
+      )
     : undefined
   const outputs =
     captured?.status === 'incomplete'
@@ -709,6 +756,10 @@ export function bindGraphCheckNodes(
     throw new ValidationError('runGraph: check nodes run only in a flow graph (one with entry)')
   assertCheckTopology(graph)
   const placement = options.checkPlacement
+  const checkProcess = options.checkProcess
+  if (placement && checkProcess) {
+    throw new ValidationError('runGraph: choose one check process boundary')
+  }
   for (const [id, check] of [...checks, ...nested.values()]) {
     const timeoutMs = check.timeoutMs ?? CHECK_TIMEOUT_MS
     if (!check.command.trim() || !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)
@@ -793,10 +844,11 @@ export function bindGraphCheckNodes(
           contentAddress(attempt).slice('sha256:'.length, 'sha256:'.length + 24),
         )
         const box = placement as GraphCheckPlacement
+        const localEnv = checkProcess ? (checkProcess.env ?? {}) : process.env
         const secrets = await readSecrets(
-          local ? check.secrets?.filter((name) => process.env[name]) : check.secrets,
+          local ? check.secrets?.filter((name) => localEnv[name]) : check.secrets,
           local
-            ? process.env
+            ? localEnv
             : typeof box.env === 'function'
               ? await box.env({ node: id, secrets: check.secrets ?? [], signal })
               : (box.env ?? {}),
@@ -812,7 +864,15 @@ export function bindGraphCheckNodes(
         try {
           await writeEvidence(evidence, task, options.trigger)
           ran = local
-            ? await runLocalCheck(check, local.cwd, evidence, signal, secrets, retention)
+            ? await runLocalCheck(
+                check,
+                local.cwd,
+                evidence,
+                signal,
+                secrets,
+                retention,
+                checkProcess,
+              )
             : await runBoxCheck(
                 check,
                 id,

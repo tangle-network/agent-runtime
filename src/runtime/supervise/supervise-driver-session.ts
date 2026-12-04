@@ -1,5 +1,6 @@
 import { ValidationError } from '../../errors'
 import { resolveAgentEnvironmentProvider } from '../environment-provider/provider-registry'
+import { ContextTransitionRefusedError } from './context-overflow'
 import { harnessTurnFailure } from './driver-execution-attempt'
 import {
   committedTranscriptDigest,
@@ -50,6 +51,8 @@ export function driveHarnessFromBackend(
     const { scope } = args
     const priorCommittedArtifact = state.managerArtifact
     state.managerArtifact = undefined
+    manager.keepTranscript(state.lastExecutor?.harnessTranscript?.())
+    state.lastExecutor = undefined
     manager.switchedProviderCheckpointAt = undefined
     // A seat pause retires the box of the backend bound before it.
     const bound = await bindDriveRetainedOwner(manager, args)
@@ -127,7 +130,9 @@ export function driveHarnessFromBackend(
     return deliver.call(state.activeExecutor, message) !== false
   }
   drive.deliverReady = (): boolean => state.activeExecutor !== undefined
-  drive.traceSource = () => state.activeExecutor?.traceSource?.()
+  // The enclosing scope collects the trace after this drive clears its live executor.
+  // Keep the current attempt's source available without making it a live delivery target.
+  drive.traceSource = () => state.lastExecutor?.traceSource?.()
   drive.progress = () => manager.progress()
   if (
     state.boundBackend.backend === 'provider' ||
@@ -196,6 +201,15 @@ async function reentryDriveTask(
             workspace: 'restored',
             checkpointAt: switchedProviderCheckpointAt,
           }
+  // A context transition runs only in the environment its handoff verified: it never moves.
+  const why = reentry.reason
+  const transition = why.reason === 'driver-failure' ? why.contextTransition : undefined
+  if (transition !== undefined && proven.environmentId !== transition.handoff.environmentId) {
+    throw new ContextTransitionRefusedError(
+      transition.overflow,
+      `environment ${transition.handoff.environmentId} was not held when the new conversation was to start (${proven.environment})`,
+    )
+  }
   if (
     activeSeat?.nativeTurnGrant === true &&
     activeSeat.previous &&

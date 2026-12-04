@@ -58,6 +58,10 @@ export {
 } from './execute'
 export type { AgentCandidateExecutionRoots } from './execution-roots'
 export { readCandidateGitTreeFiles } from './git-materialize'
+export {
+  type LoadPreparedAgentCandidateGraphOptions,
+  loadPreparedAgentCandidateGraph,
+} from './graph'
 export { prepareAgentCandidateExecution } from './prepare'
 export {
   agentCandidateProfileAsAgentProfile,
@@ -79,6 +83,8 @@ export {
   type CreateProtectedAgentCandidateModelPortOptions,
   createProtectedAgentCandidateModelPort,
 } from './protected-model-port'
+export { redactProtectedValue } from './protected-redaction'
+export { type RunProtectedCandidateGraphOptions, runProtectedCandidateGraph } from './run-graph'
 export type {
   AgentCandidateArtifactPort,
   AgentCandidateBenchmarkGraderPort,

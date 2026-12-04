@@ -3,8 +3,9 @@ import { retainedSessionReplaced } from '../retained-run-binding'
 import type { SandboxOutcomeCarrier } from '../sandbox-outcome'
 import { CheckUnavailableError } from '../supervise/completion-gate'
 import { errorText } from '../supervise/error-message'
-import { contentRef } from '../supervise/executor-outcome'
+import { contentRef, turnFailureOf } from '../supervise/executor-outcome'
 import { RetainedExecutionPendingError } from '../supervise/retained-executor'
+import { subscriptionUsageLimitSignal } from '../supervise/seat-chain'
 import type { ExecutorResult, UsageEvent } from '../supervise/types'
 import { unavailableSignalOfFailure } from '../supervise/upstream-unavailable'
 import { destroyExecutorEnvironment } from './provider-environment-teardown'
@@ -23,6 +24,12 @@ import { environmentAsSandboxInstance } from './provider-sandbox-adapter'
 import type { ProviderTurnObserver } from './provider-turn-observer'
 import type { ProviderUsageAccount } from './provider-usage-account'
 import { ValidationError } from './provider-validation-error'
+
+/** An absolute time still ahead: ISO with a zone. An unzoned time is never a deadline. */
+const futureInstant = (value: unknown): value is string =>
+  typeof value === 'string' &&
+  /(?:Z|[+-]\d\d:?\d\d)$/iu.test(value) &&
+  Date.parse(value) > Date.now()
 
 /** What the settled turn left behind and what the teardown must still decide about. */
 export class ProviderTurnSettlement {
@@ -80,7 +87,8 @@ export class ProviderTurnSettlement {
     const { args, usage } = this
     const file = args.scope.state.fileOutput
     await file?.settled()
-    yield* usage.settleTurn()
+    const outcome = this.observer.failures.finish()
+    yield* usage.settleTurn(outcome?.failure?.kind === 'capacity')
     yield* usage.settleUnpricedWork()
     if ((args.options.requireTerminalEvent ?? true) && !this.observer.terminal) {
       throw new ValidationError(
@@ -90,7 +98,6 @@ export class ProviderTurnSettlement {
     // Continuations share one iteration; recovery restores it from the prior committed spend.
     if (args.carried === undefined) yield { kind: 'iteration' }
     await this.readLiveTranscript()
-    const outcome = this.observer.failures.finish()
     const result: ProviderLeafOut & SandboxOutcomeCarrier = {
       ...resultFromEvents(this.observer.archive.events(), this.observer.text),
       ...(this.observer.archive.superseded > 0
@@ -146,16 +153,38 @@ export class ProviderTurnSettlement {
           : nativeFailure.failure.kind === 'infra'
             ? nativeFailure.failure.code
             : undefined
+      // A seat's usage limit reads as the driver reads it (Codex's typographic text included).
       const signal =
+        subscriptionUsageLimitSignal({
+          error: nativeFailure.error ?? '',
+          ...((nativeFailure.failure?.code ?? nativeFailure.errorCode)
+            ? { errorCode: nativeFailure.failure?.code ?? nativeFailure.errorCode }
+            : {}),
+        }) ??
         unavailableSignalOfFailure({
           ...nativeFailure,
           error: nativeFailure.error ?? '',
-        }) ?? (transport === 'TRANSPORT_LOST' ? transport : undefined)
-      if (signal !== undefined)
+        }) ??
+        (transport === 'TRANSPORT_LOST' ? transport : undefined)
+      // The producer's absolute, future reset: the typed failure's, else a legacy outcome's
+      // top-level one, folded into the failure so the continuation reads it.
+      const resetAt = [nativeFailure.failure?.resetAt, nativeFailure.resetAt].find(futureInstant)
+      const failure =
+        nativeFailure.failure && resetAt !== undefined
+          ? { ...nativeFailure.failure, resetAt }
+          : nativeFailure.failure
+      // A typed failure's positive retryAfterMs is the producer's relative advice, which the
+      // continuation honors as it does a reset (reportedResetAt).
+      const timed = resetAt !== undefined || (failure?.retryAfterMs ?? 0) > 0
+      // A seat's usage limit with no reset has nothing to continue toward, and a leaf has no seat
+      // service to ask: the refused turn is the outcome, and the environment is released as
+      // authored instead of kept for a continuation that never runs blind (lead 660).
+      if (signal !== undefined && !(signal === 'subscription-usage-limit' && !timed))
         this.unavailable = {
           signal,
           cause: errorText(nativeFailure.error ?? ''),
-          ...(nativeFailure.failure ? { failure: nativeFailure.failure } : {}),
+          ...(failure ? { failure } : {}),
+          ...(resetAt === undefined ? {} : { resetAt }),
         }
     }
     await this.commit(settled)
@@ -208,7 +237,7 @@ export class ProviderTurnSettlement {
       }
     }
     // A limit or transport stop may omit the terminal aggregate: credit completed native receipts.
-    yield* this.usage.settleTurn()
+    yield* this.usage.settleTurn(turnFailureOf(error)?.kind === 'capacity')
     this.failure =
       this.retained && !retainedSessionReplaced(error)
         ? new RetainedExecutionPendingError(error)

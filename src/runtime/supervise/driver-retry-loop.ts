@@ -1,5 +1,12 @@
 import { ValidationError } from '../../errors'
+import { runtimeLimitCount } from '../runtime-limits'
 import { sleep } from '../util'
+import {
+  type ContextHandoffVerdict,
+  type ContextTransitionRecord,
+  ContextTransitionRefusedError,
+  contextOverflowOf,
+} from './context-overflow'
 import { isDeadlineAbortReason } from './deadline'
 import {
   abandonablePending,
@@ -43,7 +50,7 @@ import {
   PLACEMENT_SIGNALS,
   RATE_LIMIT_SIGNALS,
   reportedResetAt,
-  SAME_CAUSE_LIMIT,
+  sameCauseLimit,
   unavailablePauseMs,
   unavailableResumeAt,
 } from './upstream-unavailable'
@@ -86,12 +93,6 @@ const PAUSED_STOPS: ReadonlySet<DriverAttemptStop> = new Set<DriverAttemptStop>(
 function barrenPauseMs(streak: number, maxBarren: number): number {
   return cappedDoublingMs(streak - maxBarren + 1, BARREN_PAUSE_FIRST_MS, BARREN_PAUSE_MAX_MS)
 }
-
-/** Consecutive identical reconciliation failures of one pending invocation that resolve it. */
-const SAME_PENDING_LIMIT = 2
-
-/** Deterministic failures without progress stop on their second identical cause. */
-const SAME_DETERMINISTIC_LIMIT = 2
 
 /** `deadline` when a deadline cut the run, else `aborted`. Read before classification, which calls
  *  every failure after an abort terminal: 61 of 62 `terminal-error` runs were a cut deadline. */
@@ -529,8 +530,17 @@ export class DriverRetryLoop {
     const pending = abandonablePending(error)
     const cause = causeOf(error)
     const { maxCauseFailures } = this.limits
+    // A subscription usage limit is a pause, never a failure (Drew: a quota is a pause), and it
+    // counts toward no same-cause stop, authored or default. The model is never redriven blind:
+    // a seat chain asks its seat service, which grants an eligible seat or names when one can
+    // start; a typed reset is waited out; with neither, the node stops after this one turn.
+    // A typed seat quota (Sandbox's provider_quota_exhausted and kin) reads as this signal; a
+    // Router's text `(provider_quota_exhausted)` is its upstream provider's, not a seat's.
+    const usageLimit = classification === 'unavailable' && refusal === 'subscription-usage-limit'
     const runCause =
-      maxCauseFailures === undefined ? undefined : runCauseOf(classification, refusal, cause)
+      maxCauseFailures === undefined || usageLimit
+        ? undefined
+        : runCauseOf(classification, refusal, cause)
     const failure: DriverFailure = {
       error,
       attempt,
@@ -564,23 +574,40 @@ export class DriverRetryLoop {
     // `maxCauseFailures` counts a cause in its allowance, including earlier processes' attempts:
     // progress erases none of it. When it is set, it alone bounds a cause; the unchanged streak's
     // own limit applies only when it is not.
+    if (
+      usageLimit &&
+      this.run.seatChain !== true &&
+      !this.run.signal.aborted &&
+      unavailableResumeAt(reportedResetAt(error, this.limits.now()), this.limits.now()) ===
+        undefined
+    ) {
+      // Nothing can say when this seat serves again: Codex names its reset only in unzoned text
+      // (real-work-benchmark-20261204a), which is never read as a deadline.
+      await this.emit({
+        ...this.failureRecord(failure),
+        unavailableSignal: upstreamUnavailableSignal(error) ?? refusal,
+        stop: 'terminal-error',
+      })
+      throw new DriverAttemptsExhaustedError(error, this.attempts, 'terminal-error')
+    }
     const runCauseFailures =
       runCause === undefined ? 0 : (this.runCauseFailures.get(runCause) ?? 0) + 1
     if (runCause !== undefined) this.runCauseFailures.set(runCause, runCauseFailures)
     const deadline = this.run.budget().deadlineMs > 0
     const causeCapped =
-      maxCauseFailures === undefined
+      !usageLimit &&
+      (maxCauseFailures === undefined
         ? !(deadline && (observingRoot || waitingForCapacity)) &&
-          (this.sameIdle?.count ?? 0) >= SAME_CAUSE_LIMIT
-        : !(deadline && observingRoot) && runCauseFailures >= maxCauseFailures
+          (this.sameIdle?.count ?? 0) >= sameCauseLimit()
+        : !(deadline && observingRoot) && runCauseFailures >= maxCauseFailures)
     if (
-      classification !== 'terminal' &&
+      (classification !== 'terminal' || spentCreateKey(pending)) &&
       !this.run.signal.aborted &&
       budgetStop(this.run.budget(), this.limits.now()) === undefined &&
       causeCapped
     ) {
       const stop =
-        pending === undefined || classification === 'unavailable'
+        pending === undefined || spentCreateKey(pending) || classification === 'unavailable'
           ? 'repeated-failure'
           : 'pending-unresolved'
       await this.emit({
@@ -777,7 +804,7 @@ export class DriverRetryLoop {
     if (
       kind === 'deterministic' &&
       failure.pending === undefined &&
-      (this.sameIdle?.count ?? 0) >= SAME_DETERMINISTIC_LIMIT
+      (this.sameIdle?.count ?? 0) >= runtimeLimitCount('same-deterministic-attempts')
     )
       return 'repeated-failure'
     if (inOutage) return undefined
@@ -811,11 +838,18 @@ export class DriverRetryLoop {
     // A spent key's refusal is final at once, so its one failure is the whole streak.
     const spent = spentCreateKey(pending)
     if (
+      spent &&
+      (this.chargedFailures >= limits.maxAttempts ||
+        run.stopSignal?.aborted ||
+        budgetStop(run.budget(), limits.now()) !== undefined)
+    )
+      return false
+    if (
       !spent &&
       (this.sameIdle === undefined ||
         !(
           stop === 'no-progress' ||
-          (stop === undefined && this.pendingTries >= SAME_PENDING_LIMIT)
+          (stop === undefined && this.pendingTries >= runtimeLimitCount('same-pending-attempts'))
         ))
     ) {
       return false
@@ -1052,5 +1086,123 @@ export class DriverRetryLoop {
     await this.emit({ ...completed, waitedMs: idleMs, retryInMs: 0 })
     this.reentry = { reason: 'wake', input, wake: this.wakes }
     return { reentered: true, progress: afterWait }
+  }
+
+  // Context transitions started by this loop (`DriverRetryRun.contextTransition`).
+  private contextTransitions = 0
+  // The attempt whose overflow started the current conversation, until that conversation serves a
+  // turn: a second overflow before then is the same refusal, and stops.
+  private unservedTransition: number | undefined
+
+  /** A drive completed: the conversation it ran in served a turn. */
+  servedTurn(): void {
+    this.unservedTransition = undefined
+  }
+
+  /**
+   * Read a failed drive for a confirmed context overflow; true when it was answered here. A
+   * verified handoff makes the next drive a new conversation, with no failure charged and no wait.
+   * A handoff that does not verify stops the loop `terminal-error`, and a second overflow before
+   * the new conversation served a turn stops it `repeated-failure`, each with the transition on
+   * the record and without a root pause. Anything else, an overflow after an abort or a spent
+   * budget included, is left to `afterFailure`, as is the overflow that reaches an authored
+   * `maxCauseFailures`.
+   */
+  async afterContextOverflow(
+    error: unknown,
+    attempt: number,
+    before: DriverProgressMark,
+    startedAt: number,
+  ): Promise<boolean> {
+    const { run, limits } = this
+    const after = run.progress()
+    const progressed = madeProgress(before, after)
+    // A failed drive that still moved the run was served by its conversation.
+    if (progressed) this.unservedTransition = undefined
+    const refused = error instanceof ContextTransitionRefusedError ? error : undefined
+    const overflow = refused?.overflow ?? contextOverflowOf(error)
+    if (
+      overflow === undefined ||
+      run.contextTransition === undefined ||
+      !limits.retryEnabled ||
+      run.signal.aborted ||
+      run.stopSignal?.aborted === true ||
+      budgetStop(run.budget(), limits.now()) !== undefined
+    )
+      return false
+    const classification = classifyDriverFailure(error, run.signal, run.stopSignal)
+    // An authored `maxCauseFailures` counts an overflow under its cause as `afterFailure` reads
+    // it, across transitions, progress and earlier processes. The overflow that reaches the bound
+    // starts no new conversation: `afterFailure` counts it and stops the loop as the bound does.
+    const { maxCauseFailures } = limits
+    let cause: string | undefined
+    let causeFailures = 0
+    if (maxCauseFailures !== undefined) {
+      const signal = (upstreamUnavailableSignal(error) ?? '').toLowerCase()
+      cause = runCauseOf(classification, signal, causeOf(error))
+      causeFailures = (this.runCauseFailures.get(cause) ?? 0) + 1
+      if (causeFailures >= maxCauseFailures) return false
+    }
+    const record = this.failureRecord({
+      error,
+      attempt,
+      startedAt,
+      durationMs: limits.now() - startedAt,
+      classification,
+      before,
+      after,
+      progressed,
+      pending: abandonablePending(error),
+      ...(cause === undefined ? {} : { cause }),
+    })
+    const charge = () => {
+      if (cause !== undefined) this.runCauseFailures.set(cause, causeFailures)
+    }
+    const stop = async (contextTransition: ContextTransitionRecord): Promise<never> => {
+      const ended = contextTransition.outcome === 'repeated' ? 'repeated-failure' : 'terminal-error'
+      charge()
+      await this.emit({ ...record, stop: ended, contextTransition })
+      throw new DriverAttemptsExhaustedError(error, this.attempts, ended)
+    }
+    const transition = this.contextTransitions
+    if (refused !== undefined)
+      return stop({ outcome: 'refused', transition, overflow, reason: refused.message })
+    if (this.unservedTransition !== undefined)
+      return stop({ outcome: 'repeated', transition, overflow, since: this.unservedTransition })
+    let verdict: ContextHandoffVerdict
+    try {
+      verdict = await run.contextTransition(overflow)
+    } catch (verification) {
+      // A cancel during verification ends the run as a cancel does.
+      if (run.signal.aborted) return false
+      verdict = { refused: `the handoff could not be verified: ${errMessage(verification)}` }
+    }
+    if ('refused' in verdict)
+      return stop({ outcome: 'refused', transition, overflow, reason: verdict.refused })
+    charge()
+    this.contextTransitions += 1
+    this.unservedTransition = attempt
+    await this.emit({
+      ...record,
+      contextTransition: {
+        outcome: 'started',
+        transition: this.contextTransitions,
+        overflow,
+        handoff: verdict.handoff,
+      },
+      retryInMs: 0,
+    })
+    this.reentry = {
+      reason: 'driver-failure',
+      failure: errMessage(error),
+      retry: this.failures,
+      contextTransition: {
+        transition: this.contextTransitions,
+        overflow,
+        handoff: verdict.handoff,
+        lastTurn: verdict.lastTurn,
+      },
+    }
+    return true
   }
 }

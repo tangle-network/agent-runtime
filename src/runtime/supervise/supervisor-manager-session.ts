@@ -276,8 +276,8 @@ function managerInboxRoute(
       [INBOX_RECEIPT_KEY]: (receipt: InboxReceipt) => {
         const queued =
           receipt.status === 'failed' &&
-          receipt.cause === 'closed' &&
-          nextTurnInbox.deliver(message)
+          ((receipt.cause === 'unavailable' && controls.receiveLeadMessage(message)) ||
+            (receipt.cause === 'closed' && nextTurnInbox.deliver(message)))
         if (!queued && typeof original === 'function') original(receipt)
       },
     }

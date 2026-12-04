@@ -83,6 +83,13 @@ Validate a graph a manager wrote, or load a stored one by digest, and compose th
 
 `string`
 
+###### mapItem?
+
+`boolean`
+
+Set by Runtime for a maps edge's item graph, which the run's own graph holds and which may
+ therefore carry check nodes. A graph a manager wrote never sets it.
+
 ###### Returns
 
 `Promise`\<[`GraphSubtaskPreparation`](#graphsubtaskpreparation)\>
@@ -264,7 +271,7 @@ Serve `run_graph` — see `CoordinationToolsOptions.graphs`.
 
 ##### perWorker
 
-> `readonly` **perWorker**: [`Budget`](runtime.md#budget-10)
+> `readonly` **perWorker**: [`Budget`](runtime.md#budget-11)
 
 Per-child budget reserved from the conserved pool on each spawn.
 
@@ -872,6 +879,16 @@ Where check nodes run: a fresh Sandbox box per check, created by `client` on the
 
 [`RunGraphOptions`](runtime.md#rungraphoptions).[`checkPlacement`](runtime.md#checkplacement)
 
+##### checkProcess?
+
+> `readonly` `optional` **checkProcess?**: [`GraphCheckProcess`](https://github.com/tangle-network/agent-runtime/blob/main/src/runtime/supervise/stored-graph-check.ts)
+
+Trusted process executor for a workspace already isolated by the evaluator.
+
+###### Inherited from
+
+[`RunGraphOptions`](runtime.md#rungraphoptions).[`checkProcess`](runtime.md#checkprocess)
+
 ##### checkArtifacts?
 
 > `readonly` `optional` **checkArtifacts?**: [`AgentCandidateOutputArtifactPort`](candidate-execution.md#agentcandidateoutputartifactport)
@@ -943,7 +960,7 @@ root scope and every live child, including acquisition and backend execution.
 
 ###### Inherited from
 
-[`SuperviseOptions`](runtime.md#superviseoptions).[`signal`](runtime.md#signal-35)
+[`SuperviseOptions`](runtime.md#superviseoptions).[`signal`](runtime.md#signal-37)
 
 ##### execution?
 
@@ -1028,7 +1045,7 @@ OPT-IN peer mail for the run's workers: sibling-to-sibling `send_mail` / `read_m
 
 ###### Inherited from
 
-[`SuperviseOptions`](runtime.md#superviseoptions).[`peerMail`](runtime.md#peermail-1)
+[`SuperviseOptions`](runtime.md#superviseoptions).[`peerMail`](runtime.md#peermail-2)
 
 ##### peerAudit?
 
@@ -1123,7 +1140,7 @@ Stable manager-scoped assignment, including deterministic unkeyed siblings.
 
 ###### budget
 
-[`Budget`](runtime.md#budget-10)
+[`Budget`](runtime.md#budget-11)
 
 ###### label
 
@@ -1329,6 +1346,18 @@ See `SupervisorOpts.teardownConfirmMs`.
 
 [`SuperviseOptions`](runtime.md#superviseoptions).[`teardownConfirmMs`](runtime.md#teardownconfirmms-4)
 
+##### retainedResume?
+
+> `readonly` `optional` **retainedResume?**: [`RetainedResumeSettings`](runtime.md#retainedresumesettings)
+
+How a released box's confirmation waits on a host that answers 503 with Retry-After. See
+ `SupervisorOpts.retainedResume`. Default: honour every Retry-After (at least 1 s apart) until
+ the run's deadline.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`retainedResume`](runtime.md#retainedresume-3)
+
 ##### retainedAtSettlement?
 
 > `readonly` `optional` **retainedAtSettlement?**: `"release"` \| `"keep"`
@@ -1462,7 +1491,7 @@ Runs an `extraTools` call; null/undefined falls through to the coordination disp
 
 ##### perWorker?
 
-> `readonly` `optional` **perWorker?**: [`Budget`](runtime.md#budget-10)
+> `readonly` `optional` **perWorker?**: [`Budget`](runtime.md#budget-11)
 
 The root's default slice for a child whose manager names no `budget`. Defaults to a quarter
  of the part of the pool children may reserve (the pool less any owner share). A nested
@@ -1508,6 +1537,19 @@ How long a keyed worker whose turn ended over its budget keeps its environment f
 ###### Inherited from
 
 [`SuperviseOptions`](runtime.md#superviseoptions).[`budgetStopHoldMs`](runtime.md#budgetstopholdms-3)
+
+##### runtimeLimits?
+
+> `readonly` `optional` **runtimeLimits?**: [`RuntimeLimits`](runtime.md#runtimelimits)
+
+Named per-call bounds for this run, by name (`RUNTIME_LIMITS` lists them with their
+ defaults): a number in the name's unit, `'unlimited'`, or `null` for the default. Every call
+ the run makes reads them; an invalid value is refused before any compute. See
+ `runtime-limits.ts`; `withRuntimeLimits` sets the same limits around any other entry.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`runtimeLimits`](runtime.md#runtimelimits-2)
 
 ##### workerSlots?
 
@@ -1856,13 +1898,13 @@ Whole-run persistence and ownership. SQL contexts are acquired before replay and
 
 ##### budget
 
-> `readonly` **budget**: [`Budget`](runtime.md#budget-10)
+> `readonly` **budget**: [`Budget`](runtime.md#budget-11)
 
 The conserved compute pool for the whole run.
 
 ###### Inherited from
 
-[`SuperviseOptions`](runtime.md#superviseoptions).[`budget`](runtime.md#budget-19)
+[`SuperviseOptions`](runtime.md#superviseoptions).[`budget`](runtime.md#budget-21)
 
 ##### rootHandle?
 
@@ -1884,7 +1926,7 @@ root scope and every live child, including acquisition and backend execution.
 
 ###### Inherited from
 
-[`SuperviseOptions`](runtime.md#superviseoptions).[`signal`](runtime.md#signal-35)
+[`SuperviseOptions`](runtime.md#superviseoptions).[`signal`](runtime.md#signal-37)
 
 ##### execution?
 
@@ -2003,7 +2045,7 @@ OPT-IN peer mail for the run's workers: sibling-to-sibling `send_mail` / `read_m
 
 ###### Inherited from
 
-[`SuperviseOptions`](runtime.md#superviseoptions).[`peerMail`](runtime.md#peermail-1)
+[`SuperviseOptions`](runtime.md#superviseoptions).[`peerMail`](runtime.md#peermail-2)
 
 ##### peerAudit?
 
@@ -2139,7 +2181,7 @@ Stable manager-scoped assignment, including deterministic unkeyed siblings.
 
 ###### budget
 
-[`Budget`](runtime.md#budget-10)
+[`Budget`](runtime.md#budget-11)
 
 ###### label
 
@@ -2437,6 +2479,18 @@ See `SupervisorOpts.teardownConfirmMs`.
 
 [`SuperviseOptions`](runtime.md#superviseoptions).[`teardownConfirmMs`](runtime.md#teardownconfirmms-4)
 
+##### retainedResume?
+
+> `readonly` `optional` **retainedResume?**: [`RetainedResumeSettings`](runtime.md#retainedresumesettings)
+
+How a released box's confirmation waits on a host that answers 503 with Retry-After. See
+ `SupervisorOpts.retainedResume`. Default: honour every Retry-After (at least 1 s apart) until
+ the run's deadline.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`retainedResume`](runtime.md#retainedresume-3)
+
 ##### retainedAtSettlement?
 
 > `readonly` `optional` **retainedAtSettlement?**: `"release"` \| `"keep"`
@@ -2599,7 +2653,7 @@ Runs an `extraTools` call; null/undefined falls through to the coordination disp
 
 ##### perWorker?
 
-> `readonly` `optional` **perWorker?**: [`Budget`](runtime.md#budget-10)
+> `readonly` `optional` **perWorker?**: [`Budget`](runtime.md#budget-11)
 
 The root's default slice for a child whose manager names no `budget`. Defaults to a quarter
  of the part of the pool children may reserve (the pool less any owner share). A nested
@@ -2645,6 +2699,19 @@ How long a keyed worker whose turn ended over its budget keeps its environment f
 ###### Inherited from
 
 [`SuperviseOptions`](runtime.md#superviseoptions).[`budgetStopHoldMs`](runtime.md#budgetstopholdms-3)
+
+##### runtimeLimits?
+
+> `readonly` `optional` **runtimeLimits?**: [`RuntimeLimits`](runtime.md#runtimelimits)
+
+Named per-call bounds for this run, by name (`RUNTIME_LIMITS` lists them with their
+ defaults): a number in the name's unit, `'unlimited'`, or `null` for the default. Every call
+ the run makes reads them; an invalid value is refused before any compute. See
+ `runtime-limits.ts`; `withRuntimeLimits` sets the same limits around any other entry.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`runtimeLimits`](runtime.md#runtimelimits-2)
 
 ##### workerSlots?
 
@@ -3163,7 +3230,7 @@ Product authorization for every down-leg continuation to a child.
 
 ##### perWorker
 
-> `readonly` **perWorker**: [`Budget`](runtime.md#budget-10)
+> `readonly` **perWorker**: [`Budget`](runtime.md#budget-11)
 
 Per-child budget reserved from the conserved pool on each spawn.
 
@@ -3697,7 +3764,7 @@ Pass-through subscriber for every coordination bus event (both arms) — the sea
 
 ###### Inherited from
 
-[`SupervisorAgentDeps`](runtime.md#supervisoragentdeps).[`onEvent`](runtime.md#onevent)
+[`SupervisorAgentDeps`](runtime.md#supervisoragentdeps).[`onEvent`](runtime.md#onevent-1)
 
 ##### priorCoordination?
 
@@ -3850,7 +3917,7 @@ OPT-IN peer mail (external arm): serve the sibling `send_mail` / `read_mail` pos
 
 ###### Inherited from
 
-[`SupervisorAgentDeps`](runtime.md#supervisoragentdeps).[`peerMail`](runtime.md#peermail-2)
+[`SupervisorAgentDeps`](runtime.md#supervisoragentdeps).[`peerMail`](runtime.md#peermail-3)
 
 ##### controlDir?
 

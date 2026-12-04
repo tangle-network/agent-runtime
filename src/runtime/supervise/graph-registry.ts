@@ -293,7 +293,8 @@ function storeGraph(graph: AgentGraph): StoredGraph {
   return { digest: graphDigest(content), ...content }
 }
 
-function assertRecord(record: GraphRunRecord): void {
+/** Check a graph run's required digests, timestamps, outcome details, and recorded costs. */
+export function assertGraphRunRecord(record: GraphRunRecord): void {
   if (typeof record.graphDigest !== 'string' || record.graphDigest.length === 0)
     throw new ValidationError('graph-registry: record.graphDigest is required')
   if (typeof record.taskDigest !== 'string' || record.taskDigest.length === 0)
@@ -327,7 +328,7 @@ function assertRecord(record: GraphRunRecord): void {
 }
 
 function recordKey(record: GraphRunRecord): string {
-  assertRecord(record)
+  assertGraphRunRecord(record)
   if (record.source) return JSON.stringify(['source', record.source.kind, record.source.id])
   return JSON.stringify([record.taskDigest, record.graphDigest, record.startedAt])
 }
@@ -373,7 +374,7 @@ export async function recordStoredGraphRun(
   if (stored.observed && !record)
     throw new ValidationError('graph-registry: observed graphs require a source run identity')
   if (record) {
-    assertRecord(record)
+    assertGraphRunRecord(record)
     if (stored.observed && !record.source)
       throw new ValidationError('graph-registry: observed graphs require a source run identity')
     if (!stored.observed && !record.finishedAt)
@@ -447,7 +448,7 @@ export async function recordStoredGraphRun(
         }
       }
     }
-    assertRecord(persisted)
+    assertGraphRunRecord(persisted)
     await persistGraph(reg, stored)
     await upsertCommittedJsonLine(canonicalPath, persisted, recordKey)
     return stored

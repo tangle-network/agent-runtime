@@ -11,6 +11,12 @@
  * Repeated deterministic failures stop sooner; work failures consume the normal attempt bounds.
  * With a declared check, progress means delivery or an improved verdict, not spend alone.
  *
+ * A conversation the provider refused as longer than the model accepts is refused on every retry,
+ * so it continues as a new conversation in the same environment from a verified handoff: a context
+ * transition, which charges no failure bound. A handoff that does not verify stops
+ * `terminal-error`; a new conversation refused the same way before it served a turn stops
+ * `repeated-failure`. The attempt's `contextTransition` record says which.
+ *
  * Completed drives with an unmet contract continue with Runtime's note. Barren continuations
  * wait with increasing backoff; progress resets their streak. A resumed run first receives its
  * open workers, and counts barren drives only after a model event in this process.
@@ -21,6 +27,7 @@
  */
 
 import { ValidationError } from '../../errors'
+import type { ContextHandoffVerdict, ContextOverflow, ContextTransition } from './context-overflow'
 import type { ContinuationContext } from './continuation'
 import type { DriverAttemptRecord } from './driver-attempt-evidence'
 import type { DriverRetryHistory } from './driver-retry-history'
@@ -57,7 +64,9 @@ export interface DriverRetryPolicy extends UnavailablePausePolicy {
    *  re-reading a live root execution after its transport dropped stays outside it, so admitted
    *  work is still reconciled. When set, it replaces the default stop on a third unchanged
    *  failure in a row without progress, so a higher value is not cut short at three; when omitted,
-   *  that default stays, and rate limits and placement refusals wait within a deadline. */
+   *  that default stays, and rate limits and placement refusals wait within a deadline. A context
+   *  overflow counts under its cause like any failure, a transition's included, and the one that
+   *  reaches the bound starts no new conversation. */
   readonly maxCauseFailures?: number
   /** Backoff before the first retry, doubling per consecutive failure. Default 2000ms. */
   readonly initialBackoffMs?: number
@@ -109,10 +118,15 @@ export type DriverReentry =
       readonly reason: 'driver-failure'
       /** The failure that ended the previous drive, as recorded. */
       readonly failure: string
-      /** 1-based: which failure retry this is. */
+      /** 1-based: which failure retry this is. With `contextTransition`, the failure retries
+       *  before it, 0 when none: a transition is not one. */
       readonly retry: number
       /** Present when the failure would have stopped the run and the root paused instead. */
       readonly pausedMs?: number
+      /** Present when the provider refused the previous drive's conversation as longer than the
+       *  model accepts: this drive starts a new conversation in the same environment, on the same
+       *  seat and under the same budget, from the verified handoff. */
+      readonly contextTransition?: ContextTransition
     }
   | {
       /** The previous turn ended with work open and Runtime woke the manager; `input` is what it waited for. */
@@ -236,6 +250,14 @@ export interface DriverRetryRun {
     failure: RetainedExecutionPendingError,
     failures: number,
   ) => Promise<boolean>
+  /**
+   * Verify the retained handoff a new conversation would start from after the provider refused the
+   * drive's conversation as too long, in the same environment and on the same seat. Answers the
+   * handoff, or why there is none, which stops the loop `terminal-error`. Asked once per
+   * confirmed overflow, and only after the conversation started by the previous transition served
+   * a turn. Omit = an overflow is an ordinary failure.
+   */
+  readonly contextTransition?: (overflow: ContextOverflow) => Promise<ContextHandoffVerdict>
   readonly now?: () => number
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>
   /** The jitter source, in `[0, 1)`. Default `Math.random`. */
@@ -290,9 +312,11 @@ export async function runDriverWithRetry(run: DriverRetryRun): Promise<void> {
       await run.drive(attempt, loop.reentry)
     } catch (error) {
       if (error instanceof RunParkedError) throw error
+      if (await loop.afterContextOverflow(error, attempt, before, startedAt)) continue
       await loop.afterFailure(error, attempt, before, startedAt)
       continue
     }
+    loop.servedTurn()
     if (!(await loop.afterCompletion(attempt, before, startedAt))) return
   }
 }

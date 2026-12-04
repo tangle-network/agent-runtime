@@ -531,6 +531,14 @@ export {
   mapExecutorResult,
   verdictFromJudgeScore,
 } from './supervise/completion-gate'
+// A conversation refused as longer than the model accepts continues as a new one in the same
+// environment from a verified handoff; each driver attempt record says how (`contextTransition`).
+export type {
+  ContextHandoff,
+  ContextOverflow,
+  ContextTransition,
+  ContextTransitionRecord,
+} from './supervise/context-overflow'
 export {
   admitContinuationPolicy,
   type ContinuationAppend,
@@ -639,6 +647,7 @@ export {
   type TraversalContinuity,
 } from './supervise/graph'
 export * from './supervise/graph-file'
+export { projectAuthoredGraphTopology } from './supervise/graph-file-macros'
 export {
   graphCheckWhenSchema,
   graphFileNeedSchema,

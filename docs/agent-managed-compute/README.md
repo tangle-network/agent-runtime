@@ -29,6 +29,12 @@ Remote MCP uses scoped credentials, bounded requests, and caller-provided networ
 Providers must advertise runtime MCP attachment support before receiving coordination tools beside the unchanged profile.
 One-shot providers remain nonsteerable.
 
+A provider with retained-run steering receives the instruction, its operation ID and the interrupt flag for the active execution.
+Runtime checks the acknowledgement against the operation, execution and request digest.
+A `queued` receipt records provider admission. A manager can also receive a pending instruction in an authorized coordination tool response, alongside the tool result or error.
+An `offered` receipt records that the response flushed. Observer reads leave the instruction pending for its recipient.
+The first inference input containing the instruction establishes when the model saw it.
+
 The file run lock coordinates local ownership and fences durable writes by acquisition generation.
 `createFencedSqlRunContext` adds a SQL ownership lease, generation-checked publications, and a durable coordination log.
 A second live process cannot acquire the run; after owner loss, a contender can take over without local files.

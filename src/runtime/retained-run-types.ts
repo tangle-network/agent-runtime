@@ -5,6 +5,8 @@ import type {
   AgentInteractiveSessionStart,
   AgentNativeContextContinuationOptions,
   AgentNativeContextContinuationResult,
+  AgentRunSteerAcknowledgement,
+  AgentRunSteerRequest,
   AgentSessionStatus,
   ContextTransferReceipt,
   ContextTransferRequest,
@@ -95,6 +97,10 @@ export interface RetainedRunHandle {
   readonly retainFileOutput?: AgentEnvironment['retainFileOutput']
   /** Capabilities measured from the exact environment that owns this run. */
   readonly capabilities: AgentEnvironmentCapabilities
+  steer?(
+    input: Omit<AgentRunSteerRequest, 'run'>,
+    options?: { signal?: AbortSignal },
+  ): Promise<AgentRunSteerAcknowledgement>
   status(options?: { waitMs?: number; signal?: AbortSignal }): Promise<RetainedRunSnapshot>
   events(options?: RetainedRunEventOptions): AsyncIterable<RuntimeEventEnvelope>
   result(): Promise<AgentTurnResult>

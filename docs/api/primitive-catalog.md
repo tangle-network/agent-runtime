@@ -7,7 +7,7 @@
 
 # Primitive catalog — the never-stale anti-reinvention inventory
 
-> **GENERATED** from `@tangle-network/agent-runtime@12.0.4` and `@tangle-network/agent-eval@2.0.43` by `scripts/gen-primitive-catalog.mjs`. Do NOT hand-edit — run `pnpm run docs:api`. This is the mechanical companion to the JUDGMENT in `canonical-api.md` (§2 decision table + §1.5 AgentProfile law): that doc says WHICH primitive to reach for and what NOT to build; this catalog proves WHAT exists. Per-symbol signatures + `file:line` live in the per-module pages under `docs/api/`.
+> **GENERATED** from `@tangle-network/agent-runtime@15.0.1` and `@tangle-network/agent-eval@3.0.2` by `scripts/gen-primitive-catalog.mjs`. Do NOT hand-edit — run `pnpm run docs:api`. This is the mechanical companion to the JUDGMENT in `canonical-api.md` (§2 decision table + §1.5 AgentProfile law): that doc says WHICH primitive to reach for and what NOT to build; this catalog proves WHAT exists. Per-symbol signatures + `file:line` live in the per-module pages under `docs/api/`.
 
 ## 1. agent-runtime — own public surface
 
@@ -448,7 +448,7 @@ Import from `@tangle-network/agent-runtime/intelligence` — 167 exports.
 
 ### Execution kernel — recursive atom, supervision, executors, round-synchronous loop
 
-Import from `@tangle-network/agent-runtime/kernel` — 1084 exports.
+Import from `@tangle-network/agent-runtime/kernel` — 1115 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
@@ -464,7 +464,9 @@ Import from `@tangle-network/agent-runtime/kernel` — 1084 exports.
 | `areaUnderCurve` | function | Mean of a best-so-far curve — the anytime AUC when the curve is normalized to [0,1]. Higher = |
 | `asAuthoredProfile` | function | Narrow an untyped `spawn_worker` profile argument to an `AuthoredProfile`, or null if the |
 | `assertDeclaredCheck` | function | Refuse a malformed declaration before any compute. |
+| `assertGraphRunRecord` | function | Check a graph run's required digests, timestamps, outcome details, and recorded costs. |
 | `assertProfileMaterializes` | function | Throw when the CHOSEN HARNESS has no control for a dimension the profile asks for. |
+| `assertRuntimeLimits` | function | Refuse anything that is not a valid {@link RuntimeLimits}, naming the offending name or value. |
 | `assertSearchSpec` | function | Check a spec and return its canonical frozen form: every axis present, no unknown key, no |
 | `assertStrategyContract` | function | Static CONTRACT lint over an authored strategy module — the module-boundary |
 | `assessAuthoredProfile` | function | OBSERVE one authored `AgentProfile` and score its richness (no judge verdict is read). The task |
@@ -502,6 +504,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1084 exports.
 | `connectStdioMcp` | function | Spawn a trusted host command, complete the stdio MCP handshake, and return |
 | `contentAddress` | function | Stable content address shared by result and trace artifacts. |
 | `copyUntrackedIntoClone` | function | Copy every untracked file of `sourceDir`'s working tree — including git-ignored |
+| `costReceiptFromUsage` | function | Map Runtime usage into Eval's canonical paid-call receipt without inventing cache classes. |
 | `createActivityLog` | function | Create a bounded activity ring. `limit` caps memory for a worker that runs thousands of tools. |
 | `createAgentEnvironmentProviderRegistry` | function | Create a registry that resolves provider names to concrete provider instances. |
 | `createBudgetPool` | function | Create a conserved reservation pool from a root `Budget`. `runStartedAtMs` is the WALL-CLOCK |
@@ -518,6 +521,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1084 exports.
 | `createIsolatedCheckCpuSession` | function | Requires delegation from the execution placement; never creates a host-wide scope or fallback. |
 | `createMcpEnvironment` | function | Wrap any MCP server as an `Environment`: `tools/list` becomes `AgenticTool[]` with provider-safe schemas; the domain supplies only the artifact lifecycle hooks. |
 | `createOtelExporter` | function | Create an OTLP/HTTP exporter. Returns undefined when no endpoint is configured. |
+| `createOwnedTeam` | function | Bind team coordination to an existing graph or executor. Keep this owner handle outside |
 | `createPeerMailbox` | function | Create the run's post office. One per manager scope; the manager's siblings are its addresses. |
 | `createPrivateCasArtifactPort` | function | Private content-addressed storage scoped to one recorded run identity. |
 | `createPromptRegistry` | function | Create a registry, optionally seeded. Entries are copied; the registry never aliases caller state. |
@@ -565,7 +569,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1084 exports.
 | `graphCorpusSummary` | function | Query and rank the same registry records using the opt-in observational |
 | `graphDesignerExtraTools` | function | The designer's three tools over one registry. Record-every-run is enforced |
 | `graphDigest` | function | Digest of the exact graph (nodes + edges + budget + deliverable describe, and a flow graph's |
-| `graphFlowSpawnProfile` | function | Derive the exact flow-node profile named by an actual retained route traversal. |
+| `graphFlowSpawnProfile` | function | Derive the exact flow-node profile named by a retained route or direct map item. |
 | `graphFromSessionFacts` | function | Project an existing canonical span run tree into an observed graph design, |
 | `graphFromStored` | function | Rehydrate a stored graph, binding trigger data and an environment-owned named check. |
 | `graphRegistry` | function | Open (or lazily create) a registry rooted at a workspace directory. The |
@@ -625,6 +629,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1084 exports.
 | `profileRegistry` | function | Open (or lazily create) a profile registry rooted at a workspace directory. |
 | `profileRichnessFinding` | function | Turn a {@link ProfileRichness} verdict into a bus-routable `AnalystFinding` (area `profile-quality`). |
 | `profileRunsForName` | function | All records for one name, newest last. |
+| `projectAuthoredGraphTopology` | function | Resolve named graphs and calls for policies checking topology before Runtime binds parameters. |
 | `promptHandle` | function | Parse `'<surface>/v<n>'` into a {@link PromptHandle}. The shorthand for authoring a graph edge: |
 | `providerAsExecutor` | function | Adapt an environment provider into an `ExecutorFactory` for `createExecutor`. |
 | `providerAsSandboxClient` | function | Expose a neutral provider through the existing Sandbox client port. |
@@ -670,6 +675,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1084 exports.
 | `resolveSecretEnv` | function | Resolve a declared secret-env map into the real env entries for a server |
 | `retainHarnessTranscript` | function | Describe already-verified retention, without reading the environment or copying archive bytes. |
 | `rollingDispatch` | function | Run the refilling dispatch loop over `scope` until the queue is dry (or a stop fires) and every |
+| `routeDrawIndex` | function | The index a routes edge's seeded draw picks among `count` elements on one firing of the edge: |
 | `runAgentic` | function | Run a Strategy through the keystone Supervisor — `Agent.act` over a conserved-budget Scope. |
 | `runAgentRounds` | function | The round-synchronous MULTI-AGENT kernel: each round `driver.plan()` fans N tasks |
 | `runBenchmark` | function | Run the requested strategies over the tasks, scored by the Environment's own check. |
@@ -680,6 +686,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1084 exports.
 | `runPersonified` | function | Compose the persona + chosen shape onto a fresh keystone `Supervisor`. Resolves the shape |
 | `runStrategyEvolution` | function | Evolve a strategy on the search kernel and claim once on the sealed test split. |
 | `runTaskQueue` | function | Admit bounded work and yield settlements for the caller's policy to interpret. |
+| `runtimeLimitsInEffect` | function | Every limit in effect here, in its unit; `'unlimited'` where unbounded. |
 | `runToolSpans` | function | Every span of a manager's run: its own root stream, then each settled worker's tool trace. A |
 | `safeWorkerFile` | function | A worker label reduced to a safe filename stem. Empty labels get a stable fallback. |
 | `sandboxCheckRunner` | function | Default CheckRunner backend: pipes the check program into `python3` over the sandbox |
@@ -724,6 +731,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1084 exports.
 | `watchTrace` | function | Subscribe to a `TraceSource` and run the streaming detectors over its live spans. Returns an |
 | `widen` | function | `widen(spec)` — the streaming spawn-on-completion driver. Spawns the seed lineages, then REACTS |
 | `withRunContext` | function | Hold a run context's ownership (when it has any) across the whole run, releasing after. |
+| `withRuntimeLimits` | function | Run `fn` with `limits` set for every call it makes, sync or async. An enclosing scope's limits |
 | `withUntrackedArtifacts` | function | Wrap a `Workspace` so every `materialize` (the per-worker `git clone` inside |
 | `workerFromBackend` | function | Build the worker seam from a backend (WHERE workers run) + an optional completion oracle (the |
 | `workerFromInteractiveProvider` | function | Build a `MakeWorkerAgent` that starts one provider-owned native TUI per worker. A Scope supplies |
@@ -737,7 +745,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1084 exports.
 | `AUTHORITY_MARKERS` | const | Phrases that mark the run's AUTHORITY in a folded prompt. A peer that writes one of these is |
 | `bestDelivered` | const | Keep-best under the completion oracle — the DEFAULT finalizer and the exact behavior every |
 | `DEFAULT_MAX_DEPTH` | const | The default recursion-depth ceiling. The conserved pool bounds depth (every level draws its |
-| `DEFAULT_PEER_MAIL_LIMITS` | const | Bounds chosen so a peer channel cannot become the dominant cost of a run: eight sends and |
+| `DEFAULT_PEER_MAIL_LIMITS` | const | No limit is on by default. |
 | `DEFAULT_SANDBOX_STEERING_MAX_TURNS` | const | Ceiling on continuation turns (turn 0 is the task, each later turn a folded steer). |
 | `DEFAULT_SHARED_BOX_RESOURCES` | const | The box shape the default placement creates: memory for 8 workers at about 0.5 GB each plus |
 | `DEFAULT_SHARED_BOX_WORKERS` | const | The most workers one default box carries at once. |
@@ -751,11 +759,14 @@ Import from `@tangle-network/agent-runtime/kernel` — 1084 exports.
 | `dumbContinuationFailPrompt` | const | Default DUMB steering continuations — the pass/fail-only control re-expressed as data: two |
 | `dumbContinuationPassPrompt` | const | The pass branch of the dumb steering control — see {@link dumbContinuationFailPrompt}. |
 | `EVIDENCE_MAX_CHARS` | const | Hard cap on one worker's evidence block so the brain's context cannot blow up. |
+| `graphCheckWhenSchema` | const | The final check's condition. It reads settled results only: the run that a counter counts is |
 | `graphFileNeedSchema` | const | Portable provider selection; credentials and concrete connection IDs belong to the host. |
 | `graphFileSchema` | const | Authoring envelope. Canonical profiles and topology are validated by their existing owners. |
-| `graphRouteWhenSchema` | const | The same data grammar as routes; no executable expressions or additional operators. |
+| `graphPeerMailSchema` | const | Peer mail limits as data. Each is a named setting; `0` or absent leaves it unlimited. |
+| `graphRouteWhenSchema` | const | A routes edge's condition: pointer and counter matches, as data; no executable expression. |
 | `HARNESS_TRANSCRIPT_READ_LIMITS` | const | One native capture/read bound per child; replay resolves references rather than copying bytes. |
 | `HARNESS_TRANSCRIPT_SETTLE_TIMEOUT_MS` | const | The longest a settle waits for an executor's final transcript. The provider executor's own |
+| `MAX_LIMIT_SECONDS` | const | Longest finite duration a limit accepts: Node's largest timer delay (2**31-1 ms), in seconds. |
 | `mcpSecretEnvMetadataKey` | const | The `AgentProfileMcpServer.metadata` key the declarative secret-env map |
 | `naiveContinuationPrompt` | const | Default NAIVE steering continuation — the no-signal control re-expressed as data: the same |
 | `NOTE_MAX_CHARS` | const | Cap on the worker's closing note inside the evidence block. |
@@ -765,6 +776,8 @@ Import from `@tangle-network/agent-runtime/kernel` — 1084 exports.
 | `questionEscalationTargets` | const | Where a question this driver cannot answer goes next. `answer_question` accepts these and |
 | `refine` | const | Built-in `Strategy`: attempt → `observe()` reads the trace → steer the next attempt → repeat (deepen one lineage). |
 | `ROUTER_CLIENT_HEADER` | const | The request header the router records as a usage row's `clientName`. |
+| `RUNTIME_LIMIT_DEFAULTS` | const | Each limit's default, in its unit, by name. |
+| `RUNTIME_LIMITS` | const | Every runtime limit, in the order a caller would print them. |
 | `sample` | const | Built-in `Strategy`: K independent attempts, keep the best-verifying (best-of-N / resample). |
 | `sampleThenRefine` | const | The explore-then-exploit MIX: spend ⌈budget/2⌉ on independent samples (kept open), |
 | `SEARCH_SPEC_CORRELATION_KEY` | const | The correlation key the compiled call records the spec's digest under. Runtime writes it; a |
@@ -862,6 +875,9 @@ Import from `@tangle-network/agent-runtime/kernel` — 1084 exports.
 | `CompletionEvidence` | interface | Trace-derived evidence for a completion claim — an artifact (output) or a verifier metric, |
 | `CompletionPolicy` | interface | When a verdict authorizes the driver to END. Deterministic → trust (ground truth); |
 | `CompletionVerdict` | interface | The "is it done?" verdict an analyst returns to the parent. |
+| `ContextHandoff` | interface | What a new conversation starts from after its predecessor overflowed. Every part is retained by |
+| `ContextOverflow` | interface | A confirmed refusal of a request longer than the model accepts. |
+| `ContextTransition` | interface | What the drive that starts the new conversation carries (`DriverReentry`, `driver-failure`). |
 | `ContinuationEntry` | interface | One continuation as the settle record carries it (`DriverContinuationRecord.continuations`). |
 | `ContinuationInstruction` | interface | Durable authorization receipt written before a continuation reaches a worker. |
 | `ContinuationPanelInput` | interface | What the question panel reads for one continuation. |
@@ -904,7 +920,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1084 exports.
 | `EvolutionStrategy` | interface | One strategy the search registered, as the ledger records it. |
 | `ExecCtx` | interface | Execution context for `runAgentRounds`: the sandbox client the kernel creates boxes through, plus optional runtime hooks. |
 | `Executor` | interface | The leaf runtime — ONE open interface, not a closed union. `execute` returns a |
-| `ExecutorAccounting` | interface | Split used by a recursive executor when journaled child work differs from the full amount |
+| `ExecutorAccounting` | interface | Execution spend to journal and reconcile against the parent reservation. |
 | `ExecutorCancellation` | interface | What a backend acknowledged about one cancellation ask. |
 | `ExecutorCancellationRequest` | interface | One cancellation ask. `operationId` makes the request idempotent per attempt, exactly as the |
 | `ExecutorContext` | interface | Construction context handed to a `ExecutorFactory` — the seams a built-in needs |
@@ -992,6 +1008,8 @@ Import from `@tangle-network/agent-runtime/kernel` — 1084 exports.
 | `ObservedSessionFacts` | interface | Structural projection of traces' SessionFacts. The trace reader owns all |
 | `OpenSandboxRunBeforeStartContext` | interface | Context available after the box/session exists and before the first prompt is |
 | `OutputAdapter` | interface | Stream of `SandboxEvent`s → typed `Output`. |
+| `OwnedTeamEntry` | interface | One team-private publication. Sequence numbers start at one and span all writers. |
+| `OwnedTeamMember` | interface | Bind this capability to one node's trusted executor. Its operations take no actor argument. |
 | `PairwiseVerdict` | interface | One profile pair compared on the scenarios they BOTH ran — the "who actually beat whom" verdict. |
 | `PanelFinding` | interface | One answer the panel proposes for the note. |
 | `PanelJudge` | interface | One judge in a panel — a labeled persona-derived judge child. Content (the rubric) lives in |
@@ -1001,7 +1019,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1084 exports.
 | `PeerInboxMessage` | interface | A message from a SIBLING worker. Information, never instruction — the parent stays the only |
 | `PeerMailEnvelope` | interface | One admitted peer message. `threadId` is the root mail's id; `depth` is 0 for a root mail and |
 | `PeerMailEvent` | interface | The audit record for one attempt — published whether it delivered or was refused, because a |
-| `PeerMailLimits` | interface | Hard bounds. Every one fails closed with a refusal the sender can read. |
+| `PeerMailLimits` | interface | The mail limits, each a named setting. `0` leaves a limit off, and every limit is off unless a |
 | `PeerMailReadout` | interface | What a worker sees when it reads its own mailbox. |
 | `Persona` | interface | The "act like X" record. A thin composition over the keystone's `AgentSpec`: it pairs the |
 | `PersonaContext` | interface | The persona context blob — who the loop is acting as. Open by intent: a persona names its |
@@ -1077,6 +1095,8 @@ Import from `@tangle-network/agent-runtime/kernel` — 1084 exports.
 | `RootSegment` | interface | One root's model, harness and package versions. Changed execution starts a new segment |
 | `RootSegmentEntry` | interface | The segment a root enters with this process. |
 | `RootStreamReceipt` | interface | Root executor progress, when captured; outRef instead names selected output. |
+| `RouteDraw` | interface | A seeded uniform choice a routes edge makes when it fires: one element of the array at `pointer` |
+| `RouteDrawRecord` | interface | A draw's facts on its ledger row and journal twin: everything `routeDrawIndex` needs beside the |
 | `RouteGate` | interface | A vertex that is not an agent: reaching it asks the caller for one of `choices`. The edges |
 | `RouterResponseReceipt` | interface | Exact buffered HTTP evidence. Authentication and cookie headers are excluded. |
 | `RouterRouting` | interface | Router provider routing, lowered into every request a transport sends as |
@@ -1092,6 +1112,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1084 exports.
 | `RunPersonifiedOptions` | interface | The end-to-end entrypoint. Builds the persona's root `Agent` from the chosen shape, then |
 | `RunProvenance` | interface | Domain-free run provenance: a manifest of what was mounted into the run's |
 | `RunState` | interface | Runtime evidence only. Product-specific launch, checks and trace completeness belong to callers. |
+| `RuntimeLimitSpec` | interface | One named limit: its default, its unit, and what reaching it does. |
 | `RunTraceSources` | interface | What a run's trace is read from: the director's root stream, when it has one, and its workers. |
 | `S3PrivateCasStore` | interface | The S3 store also holds small named pointers beside its content-addressed objects. A pointer |
 | `S3PrivateCasStoreOptions` | interface | An S3-compatible bucket (Amazon S3, Cloudflare R2) addressed with path-style requests. |
@@ -1150,6 +1171,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1084 exports.
 | `StrategyTournament` | interface | Every settled cell of one split, by task and strategy. Strategies measured on different |
 | `StructuralRolloutPolicy` | interface | The rollout's compute recipe — promoted from the proven rigs' env vars (K/REPAIRS/ |
 | `StructuralRolloutResult` | interface | The body's deliverable — a `StrategyResult` plus selection provenance. The extra |
+| `SubscriptionTurnPrice` | interface | One subscription turn valued at a pinned Router catalog revision. |
 | `SubtreeResult` | interface | One direct child of a manager, as its lead sees it in a {@link SubtreeSummary}. |
 | `SubtreeSummary` | interface | A bounded account of the team a manager led, carried up on its settlement. |
 | `SuperviseDispatchOptions` | interface | Adapt a recursive Runtime `supervise()` tree to one Agent Eval profile-matrix cell. |
@@ -1210,6 +1232,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1084 exports.
 | `CodexForkBoundary` | type | How this reader isolated the session's own rows from the parent rows prepended to its file. |
 | `CombinatorShape` | type | A combinator is just a `LoopShape`: a factory `(ShapeContext) => Agent` whose `Agent.act` |
 | `CompiledSearchSpec` | type | The one call a spec compiles to, with every option inspectable before spend. |
+| `ContextTransitionRecord` | type | How the retry loop answered a confirmed overflow, on that attempt's record. `started`: a new |
 | `ContinuationAppend` | type | A play's own section for one note. Return `undefined` to add nothing this time. |
 | `ContinuationPanel` | type | Ask the panel's questions over the run's own traces. |
 | `CoordinationEvent` | type | Every message on the one typed pipe. UP (child→parent): question / settled / finding — queued for |
@@ -1243,7 +1266,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1084 exports.
 | `InteractiveWorkerEnvironment` | type | Environment fields supplied to every interactive worker after Runtime adds the exact profile. |
 | `IsolatedCheckCpuEvidence` | type | Only the blocked workload tree enters this cgroup; the caller stays outside it. |
 | `IsolatedCheckOutputFailure` | type | Bounded codes, never exception text, command output, or secret-bearing provider diagnostics. |
-| `JsonScalar` | type | A JSON scalar: what a route condition compares. A numeric or stateful rule is a field the |
+| `JsonScalar` | type | A JSON scalar: what `equals` and `in` compare. |
 | `LoopOptionsForDispatch` | type | runAgentRounds options minus the `ctx` (loopDispatch builds the ctx). |
 | `LoopShape` | type | A reusable act-body factory. Given the persona's content + seams (`ShapeContext`), it |
 | `MapItemFailurePolicy` | type | What a map does when one of its items fails. See {@link MapOnSettleRoute.onItemFailure}. |
@@ -1282,15 +1305,20 @@ Import from `@tangle-network/agent-runtime/kernel` — 1084 exports.
 | `RootMaterialization` | type | Trusted root composition evidence. Generic `Agent.act` roots omit this and remain unknown. |
 | `RootProviderModelEvidence` | type | Provider receipts only; requested aliases never fill missing served identity. |
 | `RootSignal` | type | Cancellation of a running root. Send steering or answers through the root's `deliver` inbox. |
+| `RouteCounter` | type | A count Runtime keeps per flow node. `settles` is the number of usable results the node has |
 | `RouteFlowEvent` | type | One flow step, published as a record-only `route` event (the settle that caused it already woke |
-| `RouteMatch` | type | One condition over a settled result: the RFC 6901 `pointer` in the latest usable result of |
+| `RouteMatch` | type | One condition over a flow node (default: the edge's source): a selection and exactly one test. |
 | `RouteWhen` | type | A route condition: one match, or every match of `all`. |
 | `RunContext` | type | The stores a supervised run needs, in-memory or file-backed. `InMemoryRunContext` is the |
 | `RunPersonified` | type | The composed run signature. |
 | `Runtime` | type | The runtime tag of a `Executor` impl. Open by intent: custom runtimes use their own string name. |
+| `RuntimeLimitName` | type | A runtime limit's name. |
+| `RuntimeLimits` | type | The limits a caller sets for one run; an omitted name keeps its default. |
+| `RuntimeLimitValue` | type | A limit's value: a number in its unit, `'unlimited'`, or `null` for the default. |
 | `SandboxOutputMarker` | type | What a settled turn produced, as an explicit marker. |
 | `ScoreOf` | type | Pull the headline score in [0,1] from a record. Default: the held-out split, else the search split, |
 | `SearchSpecOwnedOption` | type | A `SuperviseOptions` key that an axis or a typed input decides. |
+| `SearchSpecPeerMailLimits` | type | The mailbox limits a run names beside its send allowance, which `inputs.peerMailSends` owns. |
 | `SeatStage` | type | A stage is authored in the immutable profile. A selection is a concrete, private placement. |
 | `Settled` | type | A settled child, delivered by `scope.next()`. `seq` is the monotonic cursor order |
 | `Shell` | type | Command runner seam. Host code can use `localShell`; sandbox code can wrap `box.exec`. |
@@ -1333,7 +1361,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1084 exports.
 | `WorktreeCheckRunner` | type | The single shell-command-in-worktree runner seam (replaces the per-executor copies). |
 | `WorktreePatchArtifact` | type | Terminal artifact of one worktree-CLI run — the canonical worktree-harness result (the captured |
 
-**Undocumented supporting types** (add a TSDoc line at the declaration to earn a table row): `AcquireOptions`, `AgentCandidateWorkspaceArchiveLimits`, `AgentEnvironment`, `AgentEnvironmentCapabilities`, `AgentEnvironmentEvent`, `AgentEnvironmentProvider`, `AgentEnvironmentQuery`, `AgentEnvironmentSummary`, `AgentGraph`, `AgenticOptions`, `AgenticRunResult`, `AgenticTask`, `AgenticTool`, `AgentSession`, `AgentSessionRef`, `AgentTurnInput`, `AgentTurnResult`, `AllWorkersStalledOptions`, `AnalystRegistry`, `AnytimeReport`, `AnytimeStrategySummary`, `AnytimeTaskCurve`, `ArtifactHandle`, `AuthoredHarness`, `AuthoredStrategy`, `AuthorStrategyOptions`, `BenchmarkConfig`, `BenchmarkLift`, `BenchmarkStrategySummary`, `BenchmarkTaskRow`, `BoundHarnessSession`, `BudgetPool`, `BusStats`, `CanonicalObservedModelParts`, `CheckpointRef`, `CheckpointRequest`, `CheckRunContext`, `CliWorktreeBridgeSeam`, `CodeModeTool`, `CodeModeToolContext`, `CodeModeToolset`, `ContinuationPanelResult`, `CoordinationMcpHandle`, `CopyOptions`, `CorpusReadbackOptions`, `CreateAgentEnvironmentInput`, `DefinedLeaderboard`, `DesignerToolsEnv`, `DispatchReport`, `Driver`, `EvolutionAuthor`, `EvolutionReport`, `ExecRequest`, `ExecResult`, `ExecutorResultMapping`, `ForkRequest`, `GitWorkspaceOptions`, `GraphDesignerExtraTools`, `GraphFromStoredOptions`, `GraphRegistryDir`, `GraphResult`, `HarnessFileBinding`, `HarnessTranscriptArtifact`, `HarnessTranscriptFile`, `HarnessTranscriptMetadata`, `HarnessTranscriptReadOptions`, `HarnessTranscriptUnavailable`, `HarvestFailure`, `HarvestReport`, `HttpMcpServerSpec`, `Inbox`, `InPlaceCliExecutorOptions`, `InProcessSandboxClientOptions`, `IsolatedCheckCpuCounters`, `IsolatedCheckCpuIdentity`, `IsolatedCheckCpuResources`, `IsolatedCheckOptions`, `IsolatedCheckOutputEvidence`, `Iteration`, `Leaderboard`, `LeaderboardOptions`, `LoadedGraphFile`, `LoadGraphFileOptions`, `LocalHarnessResult`, `LocalSandboxClientOptions`, `LoopDecisionPayload`, `LoopDispatchOptions`, `LoopEndedPayload`, `LoopIterationEndedPayload`, `LoopIterationStartedPayload`, `LoopPlanDescription`, `LoopResult`, `LoopSandboxPlacement`, `LoopStartedPayload`, `LoopTraceEmitter`, `LoopWinner`, `MaterializeLocalMcpOptions`, `McpEnvironmentOptions`, `McpListedTool`, `NodeSnapshot`, `NoProgressForOptions`, `Observation`, `ObserveInput`, `OpenSandboxRunOptions`, `PairedCommandCall`, `PairedCommandMeasurement`, `PairedCommandOptions`, `PairwiseOptions`, `PeerMailbox`, `PeerMailboxOptions`, `PeerMailSendInput`, `PlacementInfo`, `PlateauOptions`, `PrivateCasArtifactPort`, `PrivateCasNamespaceObject`, `PrivateCasNamespaceRetirement`, `PrivateCasOptions`, `ProfileRegistryDir`, `ProviderModelRosterAttempt`, `ProviderWorkspaceCaptureReceipt`, `ProviderWorkspaceCaptureResult`, `PublishOptions`, `QuestionRecord`, `ReentryContinuity`, `ReentryTaskInput`, `ResolveSandboxClientOptions`, `ResourceRequest`, `RetainedHarnessTranscriptCapture`, `RollingDispatchOptions`, `RunAgenticOptions`, `RunAgentRoundsOptions`, `RunCodeModeOptions`, `SandboxRun`, `SeatSegment`, `ShotSpec`, `SpawnJournalReadOptions`, `SpawnJournalReadResult`, `SpawnOpts`, `SqlRunContextOptions`, `StdioMcpConnection`, `StdioMcpServerSpec`, `SteerableSandboxArgs`, `Strategy`, `StrategyEvolutionConfig`, `StrategyResult`, `StreamAgentTurnOptions`, `StructuralRolloutConfig`, `SuperviseOptions`, `SupervisorAgentDeps`, `SupervisorOpts`, `SupervisorSpanOptions`, `SupervisorSpanRecorder`, `SurfaceScore`, `TaskQueueOptions`, `ToolSpec`, `ToolStepInput`, `TournamentRow`, `TraceSource`, `TrajectoryAnalysis`, `UntrackedCopyStats`, `ValidateStoredGraphOptions`, `ValidationCtx`, `Validator`, `VerdictSummary`, `VerifierEnvironmentOptions`, `WatchTraceOptions`, `WaterfallCollector`, `WaterfallReport`, `WaterfallSpan`, `WorkerEventEntry`, `WorkerEvidenceInput`, `Workspace`, `WorkspaceRequest`, `WorkspaceRun`, `WorktreeCliExecutorOptions`, `WorktreeFanoutOptions`, `AgentEnvironmentStatus`, `AgentSessionStatus`, `CodeModeStore`, `GraphEdge`, `GraphFileNeed`, `GraphFileSeat`, `GraphSelection`, `GraphTriggerBinding`, `HarvestCorpusOptions`, `InboxMessage`, `IsolatedCheckCpuSessionResult`, `IsolatedCheckResult`, `LoopTraceEvent`, `MakeWorkerAgent`, `ObserveOptions`, `PairedCommandInput`, `PeerMailOutcome`, `ProviderModelRosterEvidence`, `QuestionDecision`, `QuestionEscalationTarget`, `QuestionPolicy`, `RemoteSupervisorCancelResult`, `RepairStop`, `SnapshotKind`, `SpawnEvent`, `UsageEvent`, `WorkerEventPage`, `WorkspaceCommit`.
+**Undocumented supporting types** (add a TSDoc line at the declaration to earn a table row): `AcquireOptions`, `AgentCandidateWorkspaceArchiveLimits`, `AgentEnvironment`, `AgentEnvironmentCapabilities`, `AgentEnvironmentEvent`, `AgentEnvironmentProvider`, `AgentEnvironmentQuery`, `AgentEnvironmentSummary`, `AgentGraph`, `AgenticOptions`, `AgenticRunResult`, `AgenticTask`, `AgenticTool`, `AgentSession`, `AgentSessionRef`, `AgentTurnInput`, `AgentTurnResult`, `AllWorkersStalledOptions`, `AnalystRegistry`, `AnytimeReport`, `AnytimeStrategySummary`, `AnytimeTaskCurve`, `ArtifactHandle`, `AuthoredHarness`, `AuthoredStrategy`, `AuthorStrategyOptions`, `BenchmarkConfig`, `BenchmarkLift`, `BenchmarkStrategySummary`, `BenchmarkTaskRow`, `BoundHarnessSession`, `BudgetPool`, `BusStats`, `CanonicalObservedModelParts`, `CheckpointRef`, `CheckpointRequest`, `CheckRunContext`, `CliWorktreeBridgeSeam`, `CodeModeTool`, `CodeModeToolContext`, `CodeModeToolset`, `ContinuationPanelResult`, `CoordinationMcpHandle`, `CopyOptions`, `CorpusReadbackOptions`, `CreateAgentEnvironmentInput`, `DefinedLeaderboard`, `DesignerToolsEnv`, `DispatchReport`, `Driver`, `EvolutionAuthor`, `EvolutionReport`, `ExecRequest`, `ExecResult`, `ExecutorResultMapping`, `ForkRequest`, `GitWorkspaceOptions`, `GraphDesignerExtraTools`, `GraphFromStoredOptions`, `GraphRegistryDir`, `GraphResult`, `HarnessFileBinding`, `HarnessTranscriptArtifact`, `HarnessTranscriptFile`, `HarnessTranscriptMetadata`, `HarnessTranscriptReadOptions`, `HarnessTranscriptUnavailable`, `HarvestFailure`, `HarvestReport`, `HttpMcpServerSpec`, `Inbox`, `InPlaceCliExecutorOptions`, `InProcessSandboxClientOptions`, `IsolatedCheckCpuCounters`, `IsolatedCheckCpuIdentity`, `IsolatedCheckCpuResources`, `IsolatedCheckOptions`, `IsolatedCheckOutputEvidence`, `Iteration`, `Leaderboard`, `LeaderboardOptions`, `LoadedGraphFile`, `LoadGraphFileOptions`, `LocalHarnessResult`, `LocalSandboxClientOptions`, `LoopDecisionPayload`, `LoopDispatchOptions`, `LoopEndedPayload`, `LoopIterationEndedPayload`, `LoopIterationStartedPayload`, `LoopPlanDescription`, `LoopResult`, `LoopSandboxPlacement`, `LoopStartedPayload`, `LoopTraceEmitter`, `LoopWinner`, `MaterializeLocalMcpOptions`, `McpEnvironmentOptions`, `McpListedTool`, `NodeSnapshot`, `NoProgressForOptions`, `Observation`, `ObserveInput`, `OpenSandboxRunOptions`, `OwnedTeam`, `OwnedTeamOptions`, `PairedCommandCall`, `PairedCommandMeasurement`, `PairedCommandOptions`, `PairwiseOptions`, `PeerMailbox`, `PeerMailboxOptions`, `PeerMailSendInput`, `PlacementInfo`, `PlateauOptions`, `PrivateCasArtifactPort`, `PrivateCasNamespaceObject`, `PrivateCasNamespaceRetirement`, `PrivateCasOptions`, `ProfileRegistryDir`, `ProviderModelRosterAttempt`, `ProviderWorkspaceCaptureReceipt`, `ProviderWorkspaceCaptureResult`, `PublishOptions`, `QuestionRecord`, `ReentryContinuity`, `ReentryTaskInput`, `ResolveSandboxClientOptions`, `ResourceRequest`, `RetainedHarnessTranscriptCapture`, `RollingDispatchOptions`, `RunAgenticOptions`, `RunAgentRoundsOptions`, `RunCodeModeOptions`, `SandboxRun`, `SeatSegment`, `ShotSpec`, `SpawnJournalReadOptions`, `SpawnJournalReadResult`, `SpawnOpts`, `SqlRunContextOptions`, `StdioMcpConnection`, `StdioMcpServerSpec`, `SteerableSandboxArgs`, `Strategy`, `StrategyEvolutionConfig`, `StrategyResult`, `StreamAgentTurnOptions`, `StructuralRolloutConfig`, `SuperviseOptions`, `SupervisorAgentDeps`, `SupervisorOpts`, `SupervisorSpanOptions`, `SupervisorSpanRecorder`, `SurfaceScore`, `TaskQueueOptions`, `ToolSpec`, `ToolStepInput`, `TournamentRow`, `TraceSource`, `TrajectoryAnalysis`, `UntrackedCopyStats`, `ValidateStoredGraphOptions`, `ValidationCtx`, `Validator`, `VerdictSummary`, `VerifierEnvironmentOptions`, `WatchTraceOptions`, `WaterfallCollector`, `WaterfallReport`, `WaterfallSpan`, `WorkerEventEntry`, `WorkerEvidenceInput`, `Workspace`, `WorkspaceRequest`, `WorkspaceRun`, `WorktreeCliExecutorOptions`, `WorktreeFanoutOptions`, `AgentEnvironmentStatus`, `AgentSessionStatus`, `CodeModeStore`, `GraphEdge`, `GraphFileNeed`, `GraphFileSeat`, `GraphSelection`, `GraphTriggerBinding`, `HarvestCorpusOptions`, `InboxMessage`, `IsolatedCheckCpuSessionResult`, `IsolatedCheckResult`, `LoopTraceEvent`, `MakeWorkerAgent`, `ObserveOptions`, `OwnedTeamEvent`, `PairedCommandInput`, `PeerMailOutcome`, `ProviderModelRosterEvidence`, `QuestionDecision`, `QuestionEscalationTarget`, `QuestionPolicy`, `RemoteSupervisorCancelResult`, `RepairStop`, `SnapshotKind`, `SpawnEvent`, `UsageEvent`, `WorkerEventPage`, `WorkspaceCommit`.
 
 ### Analyst loop — trace findings on a running loop
 
@@ -1403,7 +1431,7 @@ Import from `@tangle-network/agent-runtime/platform` — 28 exports.
 
 ### Candidate execution — immutable prepare, run, grade, and receipt
 
-Import from `@tangle-network/agent-runtime/candidate-execution` — 123 exports.
+Import from `@tangle-network/agent-runtime/candidate-execution` — 128 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
@@ -1424,13 +1452,16 @@ Import from `@tangle-network/agent-runtime/candidate-execution` — 123 exports.
 | `exactProcessProviderAsCandidateExecutor` | function | Adapt one neutral exact-process provider to Runtime's trusted candidate boundary. |
 | `executePreparedAgentCandidate` | function | Executes and finalizes one durably claimed candidate without exposing an unproven result. |
 | `freezeGenericAgentCandidateProfile` | function | Convert only behavior-preserving generic profile fields into the closed candidate contract. |
+| `loadPreparedAgentCandidateGraph` | function | Load the exact graph and apply its prepared candidate profile without changing its checks. |
 | `materializeAgentCandidateWorkspaceFromArtifacts` | function | Restore regular files into an empty destination after complete verification; paths selects a subset. |
 | `materializeAgentWorkspaceSnapshot` | function | Restore canonical workspace references before an agent starts. |
 | `parseExactAgentProfileDiff` | function | Parse a profile diff without silently discarding unsupported fields. |
 | `prepareAgentCandidateExecution` | function | Materializes a verified candidate into one immutable evaluator-owned execution plan. |
 | `readAgentCandidateWorkspaceArtifactFiles` | function | Read selected files only after the existing verifier has accepted the entire archive. |
 | `readCandidateGitTreeFiles` | function | Read the exact regular files and contained symbolic links of one signed Git tree. |
+| `redactProtectedValue` | function | Redact protected values at the first persistence boundary, including object keys and bytes. |
 | `runProtectedAgentCandidateModelGrant` | function | Run one bounded unit under a protected model grant. |
+| `runProtectedCandidateGraph` | function | Run the invocation received at a protected executor boundary, with an evaluator-owned |
 | `sealAgentCandidateBundle` | function | Validate and content-address a candidate bundle before it crosses an approval boundary. |
 | `verifyAgentCandidateBundle` | function | Verifies every digest, resource, workspace, and Git object in a candidate bundle. |
 | `verifyAgentCandidateWorkspaceArtifacts` | function | Verify durable regular-file workspace evidence without retaining archive or file contents. |
@@ -1489,7 +1520,7 @@ Import from `@tangle-network/agent-runtime/candidate-execution` — 123 exports.
 | `WorkspaceTreeEntryPolicy` | type | What a walk does with an entry it refuses to describe: fail, or record and continue. |
 | `WorkspaceTreeExclusionReason` | type | Why one entry contributed its name instead of its content. |
 
-**Undocumented supporting types** (add a TSDoc line at the declaration to earn a table row): `AgentCandidateContainerPort`, `AgentCandidateExecutionAttemptRef`, `AgentCandidateExecutionPorts`, `AgentCandidateExecutorWorkspaceFile`, `AgentCandidateExecutorWorkspaceInput`, `AgentCandidateMemoryPort`, `AgentCandidateMemoryResetResult`, `AgentCandidateModelPort`, `AgentCandidatePreparationEvidence`, `AgentCandidateProtectedModelActivation`, `AgentCandidateProtectedModelReservation`, `AgentCandidateProtectedModelSettlement`, `AgentCandidateProtectedRunCapture`, `AgentCandidateVerificationPorts`, `AgentCandidateWorkspaceArtifactsOptions`, `CanonicalCandidateDocument`, `CaptureAgentCandidateWorkspaceOptions`, `CaptureAgentCandidateWorkspaceToArtifactsOptions`, `CapturedAgentCandidateWorkspace`, `CreateAgentCandidateWorkspacePortOptions`, `CreateProtectedAgentCandidateModelPortOptions`, `DescribeWorkspaceTreeOptions`, `DisposePreparedAgentCandidateOptions`, `ExactProcessCandidateExecutorOptions`, `ExecutePreparedAgentCandidateOptions`, `FileAgentCandidateExecutionClaimStoreOptions`, `MaterializeAgentWorkspaceSnapshotOptions`, `PreparedAgentCandidateExecution`, `PreparedAgentCandidateInstruction`, `PreparedAgentCandidateLaunch`, `PreparedAgentCandidateTrace`, `ResolvedAgentCandidateContainer`, `SeedWorkspaceTreeInput`, `VerifiedAgentCandidate`, `WorkspaceTreeDescriptor`, `AgentCandidateExecutionFormat`, `AgentCandidateModelGrantReserveInput`, `AgentCandidateOutputPurpose`, `AgentCandidateRetryRejection`, `AgentCandidateRunFinalization`, `CandidateExecutionPlacement`, `CaptureAgentWorkspaceSnapshotOptions`.
+**Undocumented supporting types** (add a TSDoc line at the declaration to earn a table row): `AgentCandidateContainerPort`, `AgentCandidateExecutionAttemptRef`, `AgentCandidateExecutionPorts`, `AgentCandidateExecutorWorkspaceFile`, `AgentCandidateExecutorWorkspaceInput`, `AgentCandidateMemoryPort`, `AgentCandidateMemoryResetResult`, `AgentCandidateModelPort`, `AgentCandidatePreparationEvidence`, `AgentCandidateProtectedModelActivation`, `AgentCandidateProtectedModelReservation`, `AgentCandidateProtectedModelSettlement`, `AgentCandidateProtectedRunCapture`, `AgentCandidateVerificationPorts`, `AgentCandidateWorkspaceArtifactsOptions`, `CanonicalCandidateDocument`, `CaptureAgentCandidateWorkspaceOptions`, `CaptureAgentCandidateWorkspaceToArtifactsOptions`, `CapturedAgentCandidateWorkspace`, `CreateAgentCandidateWorkspacePortOptions`, `CreateProtectedAgentCandidateModelPortOptions`, `DescribeWorkspaceTreeOptions`, `DisposePreparedAgentCandidateOptions`, `ExactProcessCandidateExecutorOptions`, `ExecutePreparedAgentCandidateOptions`, `FileAgentCandidateExecutionClaimStoreOptions`, `LoadPreparedAgentCandidateGraphOptions`, `MaterializeAgentWorkspaceSnapshotOptions`, `PreparedAgentCandidateExecution`, `PreparedAgentCandidateInstruction`, `PreparedAgentCandidateLaunch`, `PreparedAgentCandidateTrace`, `ResolvedAgentCandidateContainer`, `RunProtectedCandidateGraphOptions`, `SeedWorkspaceTreeInput`, `VerifiedAgentCandidate`, `WorkspaceTreeDescriptor`, `AgentCandidateExecutionFormat`, `AgentCandidateModelGrantReserveInput`, `AgentCandidateOutputPurpose`, `AgentCandidateRetryRejection`, `AgentCandidateRunFinalization`, `CandidateExecutionPlacement`, `CaptureAgentWorkspaceSnapshotOptions`.
 
 ### Testing fixtures — validated Runtime wire records
 
@@ -1772,7 +1803,7 @@ Import from `@tangle-network/agent-eval` — 59 exports.
 
 ### CAMPAIGN — profile matrix, gates, improvement loop
 
-Import from `@tangle-network/agent-eval/campaign` — 553 exports.
+Import from `@tangle-network/agent-eval/campaign` — 691 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
@@ -1803,6 +1834,7 @@ Import from `@tangle-network/agent-eval/campaign` — 553 exports.
 | `componentSurfaceIdentityMaterial` | function | Deterministic identity material for a component surface. |
 | `composeGate` | function | Compose gates — all must `ship` for the composite to `ship`. First |
 | `costFromLedgerSummary` | function | Keep the cost fields a custom optimization method must report. |
+| `countUnusedFinalUnits` | function | Distinct unused independent units in a candidate pool. This read is advisory; |
 | `createProfileMatrixPlan` | function | _(no summary — add a TSDoc line at the declaration)_ |
 | `createRetainedDispatch` | function | Persist dispatch intent before an external call and its validated result afterward. |
 | `createRunCostLedger` | function | Open the durable spend account stored beside a logical run. |
@@ -1814,12 +1846,15 @@ Import from `@tangle-network/agent-eval/campaign` — 553 exports.
 | `developmentClaim` | function | The default claim: development numbers over exactly the supplied tasks. |
 | `dimensionRegressions` | function | Report required-dimension evidence after full pairing and optional unit means. |
 | `discoverEvalFixtures` | function | Walk `evalsDir` and return the relative name of every fixture directory (one containing an exact-case `PROMPT.md`). |
+| `drawSearchTasks` | function | Draw the three splits from a dataset's tasks. |
 | `emitLoopProvenance` | function | Build the provenance record + OTel spans and persist them durably under the |
 | `estimateNode` | function | `estimateNodeFromCells` over the cells a search state holds: `nodeId` |
 | `estimateNodeFromCells` | function | The paired contrast of `nodeId` against `against` on the units both scored. |
 | `externalSurface` | function | An optimizer candidate as the mutable surface it represents. |
 | `externalTextOptimizationMethod` | function | Adapt a third-party text optimizer without reimplementing its search. |
 | `finalizeProfileMatrix` | function | _(no summary — add a TSDoc line at the declaration)_ |
+| `finalUnitsHeldElsewhere` | function | Independent units of `scenarios` the shared ledger holds for a request other |
+| `formatNoiseFloor` | function | A record as text, for `agent-eval search show --noise-floor`. |
 | `fsCampaignStorage` | function | Node-filesystem storage — the default. Lazily requires `node:fs` so the |
 | `gepaOptimizationMethod` | function | Environment for a bridge child that spawns `claude` CLI subprocesses. |
 | `gitWorktreeAdapter` | function | Git-backed `WorktreeAdapter`: creates isolated worktrees on fresh branches, commits agent changes, and discards losers. |
@@ -1830,21 +1865,33 @@ Import from `@tangle-network/agent-eval/campaign` — 553 exports.
 | `incumbent` | function | The hill climb. The leader starts at the root; a screened node that dodged no |
 | `incumbentWithOperatorBandit` | function | The hill climb (as `incumbent`), with its operator drawn from the |
 | `inMemoryCampaignStorage` | function | In-memory storage for filesystem-less runtimes. Artifacts + trace spans |
+| `isNoiseFloorSearch` | function | True when the search ran as an A/A (`runNoiseFloor`). |
 | `isProposedCandidate` | function | Type guard: a proposal carrying its rationale vs a bare |
 | `isTransientTransportFailure` | function | True when the error text describes an infrastructure hiccup that should be |
+| `kernelSearchOpening` | function | The header `openKernelSearch` opens, before anything is checked, reserved or |
 | `llmJudge` | function | Build a campaign-shaped `JudgeConfig` whose `score()` makes ONE LLM call |
 | `loadEvalFixture` | function | Load ONE fixture by name: reads `PROMPT.md` (plus `EVAL.ts`/`EVAL.tsx` and `package.json` under |
 | `loadEvalFixtureScenarios` | function | Load fixtures (all discovered, or just `names`) as campaign `Scenario`s tagged `eval-fixture`. |
 | `makeProposalFinding` | function | Build a finding whose source is explicitly allowed during candidate generation. |
 | `measureCampaignCost` | function | Read the source rates for this execution, never a copied model price table. |
+| `measureNoiseFloor` | function | `noiseFloor` over runs a caller already holds. Every copy must be a run of |
+| `measureSearchTierValidity` | function | Measure a tier's validity: the spread between two known-different designs |
 | `neutralizationGate` | function | Composable placebo gate: ships only when the candidate's held-out lift is NOT |
 | `neutralizeText` | function | Blank every non-whitespace character to a 1-byte filler while preserving all |
+| `noiseFloor` | function | The noise floor of an A/A search. Throws for a search that did not run as |
+| `noiseFloorDifference` | function | The smallest mean difference over `units` units that is more than the |
+| `noiseFloorExpansion` | function | The expansion policy name of an A/A with these settings. |
+| `noiseFloorOpening` | function | The header of the A/A that backs a search: the search's own subject, |
+| `noiseFloorSettings` | function | The settings an A/A expansion name carries; null for any other policy. |
+| `openKernelSearch` | function | Open the search, or continue the one the ledger holds when the options |
 | `openSearchLedger` | function | Open a durable filesystem search ledger. Construction performs no I/O; the |
 | `pairHoldout` | function | Pair candidate vs baseline holdout observations by FULL cellId. `select` |
 | `paretoSignificanceGate` | function | Wrap the bus + a policy as a `Gate`. Plugs into the existing |
 | `parseSearchLedgerLine` | function | Verify one stored ledger line in isolation: the schema tag, the entry and |
 | `planCampaignRun` | function | Plan a campaign WITHOUT dispatching: computes the manifest hash and the per-cell |
+| `planDesignSearch` | function | Read the current evidence exclusions and price the same draw and schedule as a new |
 | `planEvalFixtureRun` | function | Dry-run planner for a fixture campaign: loads the scenarios, delegates to `planCampaignRun`, |
+| `planSearch` | function | Plan a search from stated inputs. Pure and seeded: the same input gives the same plan. |
 | `planSearchClaim` | function | Fix the claim's design from a search that stopped expanding. |
 | `powerPreflight` | function | Estimate detectable lift from baseline independent observations before budgeting a comparison. |
 | `prepareSearchFinalEvidence` | function | Reserve before development; expose only the recorder's durable sealed roster. |
@@ -1853,17 +1900,24 @@ Import from `@tangle-network/agent-eval/campaign` — 553 exports.
 | `raceProfileMatrix` | function | Successive halving over a profile-matrix plan. After each batch a profile |
 | `readExternalOptimizerObservationArtifact` | function | Read and verify the exact callback observation artifact addressed by method provenance. |
 | `readGepaCandidatePopulationArtifact` | function | Read GEPA's exact candidate graph from the artifact addressed by method provenance. |
+| `readSearchHeaderRecord` | function | A header record read back from the blob store, or undefined when the header binds none. |
 | `renderProfileMatrixReport` | function | Render the decision page for a profile matrix or a race over one. |
 | `renderScoreboardMarkdown` | function | Render the scoreboard as a launch-readiness Markdown document — the literal |
+| `renderSearchPlan` | function | A plan as text: its counts, its totals, its claim, its screen and every flag. |
+| `renderSearchPlanReport` | function | A planned-against-realized report as text. |
 | `renderSearchSummary` | function | `SearchState` as compact text: a header line with the search's shape and |
 | `renderSurfaceDiff` | function | Canonical customer-visible description of the exact before/after surfaces. |
 | `repeatReliability` | function | pass^k beside mean success over a campaign's seeded repeats. |
 | `replaySearchLedgerText` | function | Verify and project immutable search-ledger JSONL through the same codec as |
 | `resolveRunDir` | function | Resolve a campaign `runDir`. An absolute path is honored as-is (the caller |
+| `resolveSearchClaimForm` | function | The one reading of `objective.claimForm`, for the claim, the kernel and |
 | `resolveWorktreePath` | function | Resolve a code candidate for evaluation only after verifying its immutable |
 | `runCampaign` | function | Core campaign orchestrator: fan scenarios through dispatch, score with judges, aggregate bootstrap CIs, and persist reproducible `CampaignResult` records. |
+| `runDesignNoiseFloor` | function | The noise floor of a design search's path: its control run against copies |
+| `runDesignSearch` | function | Run a pool of designs to a sealed claim, or continue the search its ledger holds. |
 | `runEval` | function | Simplest evaluation preset: run scenarios through dispatch, score with judges, and return a `CampaignResult` — no optimizer, no gate, no PR. |
 | `runImprovementLoop` | function | Gated-promotion shell over `runOptimization`: scores the winner against the baseline on a holdout set, runs the release gate, and optionally opens a PR. |
+| `runNoiseFloor` | function | Run one design against itself and read the noise floor of the path. The |
 | `runOptimization` | function | Improve a surface as a search on the kernel; see the module comment. |
 | `runProfileMatrix` | function | Profile × scenario matrix runner: fan N agent profiles across M scenarios, project each cell to a validated `RunRecord` with real token usage, and enforce the backend-integrity guard before returning. |
 | `runProfileMatrixSegment` | function | _(no summary — add a TSDoc line at the declaration)_ |
@@ -1875,19 +1929,39 @@ Import from `@tangle-network/agent-eval/campaign` — 553 exports.
 | `scoreUserStory` | function | Score one story's produced state against its requirements. Thin wrapper over |
 | `searchCellId` | function | Deterministic cell id: one node on one task in one split at one repeat. |
 | `searchCellSetDigest` | function | Digest of the cells an estimate reads, with the contrast they serve. Cells |
+| `searchClaimConfidence` | function | The confidence of every contrast of a claim whose family holds `family` decisions. |
+| `searchClaimDecidingAll` | function | Every contrast `finalists` make under the header decides. |
 | `searchClaimDecision` | function | The paired decision a closed search's claim made for one finalist it |
-| `searchClaimReserveUsd` | function | The claim reserve a search needs: the root and 3 finalists on every test |
+| `searchClaimFamily` | function | The decisions a claim's family-wise confidence is divided among when |
+| `searchClaimPairedTest` | function | The claim's paired test of `after` over `before`: per-unit values already |
+| `searchClaimPower` | function | The power of one contrast of the claim: `pairedPromotionPower` of the same |
+| `searchClaimResamples` | function | Bootstrap resamples the claim's continuous decision runs at `confidence`. |
+| `searchClaimReserveUsd` | function | The claim reserve a search needs: the root and its finalists on every test |
+| `searchClaimSetSize` | function | Finalists the set contrast averages when `finalists` go to test; 0 when |
+| `searchDesignCodec` | function | The codec for designs: `searchConfigCodec` with the blob role `design` and |
 | `searchDivergence` | function | The divergence rule: a node whose train mean rose over its parent's on the |
 | `searchEdgeId` | function | Deterministic edge id: one proposal of one child within one search. |
 | `searchEstimateMethod` | function | The method a paired sample of `pairs` units supports: the one staging |
+| `searchIntakeIndex` | function | The intake index a kernel operation id encodes, or null. |
+| `searchLaneBlockReport` | function | Read from a ledger whether every unit's cells stayed on one lane. |
+| `searchLaneBlocks` | function | Assign each unit one lane. Units in a seeded order take the lanes' slots in |
+| `searchLaneRate` | function | A lane's rate as an earlier search measured it: its settled cells over the |
 | `searchModelIdentity` | function | A provider-reported model: a snapshot when its name pins one, else a moving alias. |
 | `searchNodeId` | function | Deterministic node id: identical content in one search is one node. |
+| `searchNodeStages` | function | A node's evidence on `split`, split by the promotion that opened it: stage 0 |
+| `searchNoiseFloorNoise` | function | A noise floor (`runNoiseFloor`) as the plan's noise: the per-unit variance |
+| `searchPilotNoise` | function | The pilot variance of an earlier search: the pooled between-unit variance of |
+| `searchPlanRefusal` | function | The error a refused plan is thrown as; null for an admitted plan. |
+| `searchPlanReport` | function | Compare a plan with the ledger it planned. `closing` names the close a |
 | `searchPolicyView` | function | A policy's read of a search: `screened` lists the admitted nodes whose screen |
+| `searchPoolProposer` | function | _(no summary — add a TSDoc line at the declaration)_ |
 | `searchPosterior` | function | The posterior every node's parent-selection draw uses. Each node's mean is |
 | `searchProposalExecution` | function | What ran a proposal: a model when it made a paid call other than a judge's, |
 | `searchProposalPortfolio` | function | Compose named proposal ports without replacing the shared search kernel. |
 | `searchProposerView` | function | Capture the train evidence a proposer can keep reading as other cells settle. |
+| `searchRandomPromotionDrawn` | function | Whether the random-promotion share of the search's `asha` allocator draws |
 | `searchReceiptAccounting` | function | The accounting of a proposal's cost receipts: token and dollar sums, each |
+| `searchReportedEstimates` | function | The estimate to report for every node, beside the raw one. A node that ran |
 | `searchTaskSetDigest` | function | Digest a split's task list in taskId order. |
 | `searchUnitScores` | function | Per-unit means of scored cells, in unitId order. Each unit sums its cells in |
 | `sequentialDecide` | function | SurfaceProposer.decide adapter that stops exploration at an e-value threshold. |
@@ -1895,6 +1969,8 @@ Import from `@tangle-network/agent-eval/campaign` — 553 exports.
 | `sequentialPairedGate` | function | Anytime-valid sequential paired gate. Conforms to the existing `Gate` |
 | `skillOptOptimizationMethod` | function | Run Microsoft's SkillOpt trainer as a complete optimization method. |
 | `skyDiscoverSolutionOptimizationMethod` | function | Run official SkyDiscover solution search with its pinned strategy. |
+| `storedSearchPlan` | function | The plan a search opened with, read from its header's artifact; null when |
+| `storedSearchPlanReport` | function | The planned-against-realized report a search closed with, or the reason it |
 | `surfaceContentHash` | function | Full SHA-256 content identity for a prompt or finalized code surface. |
 | `surfaceDiff` | function | A parent-to-child diff of two mutable surfaces, stored as a blob. |
 | `surfaceDispatchRef` | function | Bind a campaign cache entry to the exact surface and caller-owned execution revision. |
@@ -1908,16 +1984,31 @@ Import from `@tangle-network/agent-eval/campaign` — 553 exports.
 | `verifySearchClaim` | function | Make a closed search's claim again from its ledger alone and compare it with |
 | `verifySearchHistoryArtifact` | function | Verify the receipt, then resolve its ledger bytes, check them, and replay |
 | `verifySearchHistoryReceipt` | function | Verify a receipt's own consistency and digest. |
+| `verifySearchTaskDraw` | function | Make a header's task draw again from its record and compare: the record's |
 | `withFinalEvidenceSources` | function | Opt into content-based exposure checks without teaching Eval a product's input schema. |
 | `DEFAULT_EXTERNAL_OPTIMIZER_CALLBACK_LIMITS` | const | _(no summary — add a TSDoc line at the declaration)_ |
 | `DEFAULT_EXTERNAL_OPTIMIZER_PROCESS_LIMITS` | const | _(no summary — add a TSDoc line at the declaration)_ |
+| `DEFAULT_SEARCH_CLAIM_MAX_FINALISTS` | const | Finalists a claim tests against the root when its header names no limit. |
+| `DEFAULT_SEARCH_JUDGE_ERROR_CONFIDENCE` | const | Joint confidence of a judge's two error-rate intervals when the header's |
+| `NOISE_FLOOR_EXPANSION` | const | The expansion policy an A/A search records, alone or with its settings: |
+| `NOISE_FLOOR_REPLICATION_SOURCE` | const | The proposer every copy's edge names; `noiseFloor` refuses a node without it. |
+| `NOISE_FLOOR_RULE` | const | The procedure every `NoiseFloorRecord` names. |
 | `paretoPolicy` | const | Require a supported gain and every configured regression floor to clear. |
 | `SEARCH_CLAIM_RULE` | const | The claim procedure every `SearchClaim` and claim plan names. |
+| `SEARCH_DESIGN_ROLE` | const | The role of a design's stored blob. |
 | `SEARCH_ESTIMATOR` | const | The estimator every `NodeEstimate` names. |
+| `SEARCH_KERNEL_SOURCE` | const | The kernel every `runSearch` ledger names as its search implementation. |
 | `SEARCH_LEDGER_SCHEMA` | const | Schema tag every search-ledger entry carries. A ledger written under another |
+| `SEARCH_PLAN_DEFAULTS` | const | _(no summary — add a TSDoc line at the declaration)_ |
+| `SEARCH_PLAN_RULE` | const | The planning procedure every `SearchPlan` and its report name. |
+| `SEARCH_RANDOM_PROMOTION_RULE` | const | The rule an `advanced` decision records when `asha`'s random-promotion share |
+| `SEARCH_TASK_DRAW_ROLE` | const | The role of the draw's record among the header's artifacts. |
 | `FileSearchLedger` | class | Append-only file-backed search ledger with idempotent writes. |
+| `SearchLanePausedError` | class | The provider paused the lane until its stated reset. Work may already have been metered. |
 | `SearchLedgerError` | class | Base error for invalid search-ledger input or operations. |
 | `SearchLedgerIntegrityError` | class | Error raised when durable search-ledger data fails an integrity check. |
+| `SearchPlanRefusedError` | class | A plan a limit refuses: the infrastructure balance, a stated limit, the task |
+| `SearchPlanUnsoundError` | class | A plan whose design a setting refuses and no limit does: a claim that cannot |
 | `SearchRecorder` | class | Writes one search's events into its ledger as they happen. |
 | `SearchState` | class | The pure, incremental projection of one search ledger. `apply` refuses any |
 | `SearchStateView` | class | A read of `SearchState` at one ledger position. Header, head, audit and |
@@ -1957,6 +2048,11 @@ Import from `@tangle-network/agent-eval/campaign` — 553 exports.
 | `ModelTreatment` | interface | Declare model changes as part of the treatment; each arm must serve this exact build. |
 | `NodeEstimate` | interface | A paired contrast of one node against another on shared units. `none` below |
 | `NodePosterior` | interface | A node's normal posterior on its improvement over the root. |
+| `NoiseFloorArm` | interface | One run of the design: every scored cell of one node on the measured split. |
+| `NoiseFloorComparison` | interface | One decision between two copies on one block of units. |
+| `NoiseFloorRate` | interface | Promotions over decided comparisons, as a rate with its interval and verdicts. |
+| `NoiseFloorRecord` | interface | The noise floor of one design on one path, read from its A/A search. |
+| `NoiseFloorSettings` | interface | What an A/A header carries for its reader, in its expansion policy name. |
 | `ObservedHarnessReceipt` | interface | The harness a runtime reports it ran: `{harness, harnessVersion}`, as agent-interface's |
 | `OpenAICompatibleOptimizerModel` | interface | One metered model path supplied by the package that owns execution. |
 | `OptimizationMethod` | interface | A complete optimization method, including candidate generation and selection. |
@@ -1975,14 +2071,17 @@ Import from `@tangle-network/agent-eval/campaign` — 553 exports.
 | `ProposalTrackContext` | interface | The lineage track that requested a proposal. |
 | `ProposeContext` | interface | Search state supplied to one candidate-generation call. |
 | `ProposedCandidate` | interface | A proposer output carrying the surface AND the WHY behind |
+| `ResolvedSearchClaimForm` | interface | A header's claim settings with every default filled in. |
 | `RetainedDispatchOptions` | interface | One logical run owns this directory. Callers bind authority and execution/decoder revisions in scope. |
 | `RolloutCall` | interface | One tool/action call observed in a rollout: a name plus its arguments. |
+| `RunOptimizationSearchOptions` | interface | The parts of the kernel's path `runOptimization` leaves off unless asked. |
 | `Scenario` | interface | Stable identifier + kind tag for any scenario. Consumers |
 | `ScenarioSignal` | interface | Per-scenario observation: the composite scores each candidate earned on it. |
 | `ScoreboardRow` | interface | One row of the launch scoreboard — story × requirement → PASS/FAIL. |
 | `ScoreboardSummary` | interface | Launch-readiness headline counts rolled up from the per-requirement rows. |
 | `ScoredRollout` | interface | A scored rollout: its calls plus the scalar outcome used to split pass/fail. |
 | `ScoredSurfaceOutcome` | interface | Exact measured state for the surface an optimizer is learning from. |
+| `SearchAllocationSchedule` | interface | What an allocator's rule allocates on a search's splits, before any evidence |
 | `SearchAllocationView` | interface | What an allocator reads when it decides. |
 | `SearchArtifactCodec` | interface | How a search stores, compares and restores its artifacts. |
 | `SearchArtifactRef` | interface | Content-addressed artifact or receipt. Mutable paths are locators only; the |
@@ -1992,33 +2091,65 @@ Import from `@tangle-network/agent-eval/campaign` — 553 exports.
 | `SearchCellSettledEvent` | interface | One attempt at a cell finished. Its RunRecord, when the producer minted one, |
 | `SearchCellWork` | interface | One attempt at one cell, as the kernel hands it to an executor. |
 | `SearchClaim` | interface | The claim made once, on the sealed test split. `selected` names the node the |
+| `SearchClaimDeciding` | interface | Which of a claim's contrasts decide. The plan fixes it from selection data |
 | `SearchClaimDecision` | interface | A node decision the claim makes, ready for `recorder.decideNode`. |
+| `SearchClaimForm` | interface | The claim's named settings. A header without them tests up to 3 finalists |
+| `SearchClaimGradingStratum` | interface | The claim's results on the test units of one grading method. |
+| `SearchClaimJudgeError` | interface | A node's judge error on the plants graded in its test cells. |
+| `SearchClaimPairedTest` | interface | The claim's paired test of one arm over another, as every contrast runs it. |
 | `SearchClaimPlan` | interface | The claim's design, fixed before any test cell runs, and stored as the |
-| `SearchClaimTest` | interface | A finalist's paired test against the root at its Bonferroni confidence. |
+| `SearchClaimPowerInput` | interface | What one power check of the claim's design simulates. |
+| `SearchClaimTest` | interface | A paired test of the claim at its Bonferroni confidence. |
 | `SearchClosedEvent` | interface | Last event, once. More work on a closed search is a derived search. |
 | `SearchEdgeRecordedEvent` | interface | The proposal that derived a node from its parents. |
 | `SearchExecutor` | interface | The executor port: lanes, placement, running a cell, and adopting an |
 | `SearchExpansion` | interface | One expansion: the parents a proposer derives a child from, and how. |
 | `SearchHistoryAuditSummary` | interface | Bounded summary of a search's audit. Exact ids stay in the ledger. |
 | `SearchHistoryReceipt` | interface | A bounded proof envelope over one search ledger. |
+| `SearchIntakeBlob` | interface | The stored output of an intake: enough to register its children again. |
+| `SearchIntakeRequest` | interface | What the kernel hands a proposer when it takes the artifacts the caller already holds. |
+| `SearchKernelPreflight` | interface | What the search will run with, read by the check a new search passes before it opens. |
 | `SearchLane` | interface | An execution lane: a pool of slots whose cells share a cost rule. |
 | `SearchLedgerBinding` | interface | A ledger and the identities a loop records into it. |
 | `SearchNodeDecidedEvent` | interface | A policy, allocator or claim decision about a node. May repeat; the latest wins. |
 | `SearchNodeRegisteredEvent` | interface | A content-addressed artifact enters the search. `nodeId` is |
+| `SearchNodeStage` | interface | A node's scored cells on one split that one promotion opened. |
 | `SearchOpenedEvent` | interface | First event, once: what is searched, against what, on which tasks, under which budget. |
+| `SearchPlanFigures` | interface | Totals of one count of the cells. Each figure sums the rows that know it; null when none does. |
+| `SearchPlanLimits` | interface | Stated limits. An absent limit is unlimited. |
+| `SearchPlanNoise` | interface | The variance of one design's per-unit improvement over the root. |
+| `SearchPlanProportion` | interface | A simulated probability with its Monte Carlo error and Wilson 95% interval. |
+| `SearchPlanRate` | interface | A lane's measured rate per cell. A null field is unmeasured, never zero. |
+| `SearchPlanReportFigure` | interface | A figure as planned and as the ledger recorded it; null is unknown. |
+| `SearchPlanReportUnavailable` | interface | Why a closed search carries no comparison with its plan. |
+| `SearchPlanRequest` | interface | A plan as a search asks for it when it opens. The rungs, the reduction |
+| `SearchPlanResolutionAt` | interface | What the test split resolves when the family-wise confidence is divided among `finalists`. |
+| `SearchPlanResolvedInput` | interface | The input with every default resolved, as stored in the plan. |
+| `SearchPlanRow` | interface | The cells of one stage on one tier, priced at the expected count. |
+| `SearchPlanRung` | interface | One rung of the screen. |
+| `SearchPlanTier` | interface | A cell size: the lane that runs it and the per-cell caps it enforces. A |
+| `SearchPlanTierPrice` | interface | What one cell of a tier is priced at, and where each price came from. |
+| `SearchPlanTotals` | interface | The expected totals, with the same totals at the barrier and the upper count. |
 | `SearchPolicyNode` | interface | What a policy may read about one node. |
+| `SearchPolicyTrial` | interface | One admitted trial on the policy split, covering every execution attempt. |
 | `SearchPolicyView` | interface | What a policy may read about a search. |
+| `SearchPooling` | interface | How a search's nodes were pooled; see `searchPosterior`. |
 | `SearchProposalBlob` | interface | The stored output of one proposal: enough to register its children again. |
 | `SearchProposalDispatch` | interface | Identifies the portfolio configuration and the method selected by it. |
 | `SearchProposedChild` | interface | One child a proposal returned. |
 | `SearchProposerPort` | interface | The proposer port: derives children from the parents the policy chose. |
 | `SearchProposerView` | interface | The proposer's own read of a search: its node's cells on the train split, |
+| `SearchReportedEstimate` | interface | What a report states for one node of a search. |
 | `SearchReservation` | interface | Dollars held for a cell or operation before it runs. `hard`: the lane |
 | `SearchRungDecision` | interface | A rank decision an allocator asks the kernel to record. |
 | `SearchRunIdentity` | interface | Identities the ledger needs and a loop cannot infer. |
 | `SearchScoredCell` | interface | A cell's scored attempt: the inputs of every per-unit statistic. |
 | `SearchSourceRef` | interface | Repository, dataset, or package source pinned to an immutable commit or |
 | `SearchSurfaceEvidence` | interface | Per-attempt proof that a declared node surface did or did not fire. A |
+| `SearchTaskDraw` | interface | The record the header binds: enough to make the draw again. |
+| `SearchTierDesignScores` | interface | A design measured on a tier and on the tier above it. |
+| `SearchTierValidityInput` | interface | The measurements a tier's validity is decided from. Nothing produces them |
+| `SearchTierValidityRecord` | interface | Whether a tier's scores can carry a selection. |
 | `SearchTokenCounts` | interface | The tokens an attempt reported, in the ledger's three counters. |
 | `SearchUnitExtension` | interface | How `asha` chooses the units a rung adds beyond the rung below it, for |
 | `SearchUnitScore` | interface | Scores of one node on one unit of one split: the sum and count of its |
@@ -2061,19 +2192,27 @@ Import from `@tangle-network/agent-eval/campaign` — 553 exports.
 | `SearchArtifactKind` | type | What a search's nodes are: a mutable agent surface, or an output artifact. |
 | `SearchCellResult` | type | What an attempt produced: everything `cell-settled` records except the |
 | `SearchCellStage` | type | Where a cell ran relative to the search's decisions. |
+| `SearchClaimContrast` | type | A contrast the claim makes beyond one finalist against the root. |
+| `SearchClaimContrastKind` | type | A finalist against the root, a pair of finalists, or the top-k set. |
 | `SearchClaimEstimator` | type | How the claim's paired decision reads per-unit test means, fixed before any |
+| `SearchClaimOutcome` | type | What the claim reads from each test unit, fixed in the header before any |
+| `SearchClaimPlantRate` | type | One kind of plant error of one node's judge, over distinct plants. |
 | `SearchClaimPower` | type | Whether the test split can resolve the claim's minimum effect, checked on |
 | `SearchClaimVerification` | type | Whether a closed search's claim is the one its own ledger supports. |
+| `SearchDesignFactor` | type | The value of one named feature of a design. |
 | `SearchEdgeAttribution` | type | How an edge's parents are known. `explicit`: the proposer that created the |
 | `SearchLedgerTrustedHeadMode` | type | How this ledger uses its trusted head — the `(sequence, entryHash)` pin kept |
 | `SearchModelIdentity` | type | The model an attempt ran: an immutable snapshot, or a moving alias whose |
 | `SearchOpening` | type | The header of a search, with plain task lists; the recorder digests them. |
+| `SearchPlanBlobReader` | type | Reads a blob a ledger names; undefined when it is not available. |
+| `SearchPlanOutcome` | type | `binary` is pass or fail per unit, scored 0 or `scale` (default 1). |
+| `SearchPlanResolution` | type | What the plan's test split can resolve, and what the claim does with it. |
 | `SearchSplit` | type | train is the proposer's feedback, selection is private to the policy and |
 | `SearchTaskOutcome` | type | `failed` is the agent's defect and carries a score; `errored` is the |
 | `SearchTokenUnknownCause` | type | Why an attempt's tokens are unknown. Each is a different fact, and none is zero. |
 | `SequentialStreamState` | type | Snapshot of one observe-stream: the e-process state plus the gate's own |
 
-**Undocumented supporting types** (add a TSDoc line at the declaration to earn a table row): `AideOptions`, `AllocateSearchCellInput`, `AnalyzeCrossSurfaceInteractionsInput`, `ArtifactEvidenceOptions`, `AshaOptions`, `AutoevalsScoreLike`, `AxisEvidence`, `BuildEvidenceVectorOptions`, `BuildLoopProvenanceArgs`, `BuildTraceAnalystSurfaceDispatchOptions`, `CampaignAggregates`, `CampaignBreakdown`, `CampaignCellResult`, `CampaignCoverage`, `CampaignResult`, `CampaignRunPlan`, `CampaignRunPlanCell`, `CodeSurfaceVerification`, `CompareOptimizationMethodsOptions`, `CreateProfileMatrixPlanOptions`, `CreateSearchHistoryReceiptInput`, `CrossSurfaceAdditionDecision`, `CrossSurfaceBestSingleSelection`, `CrossSurfaceBootstrapPolicy`, `CrossSurfaceCandidateComparison`, `CrossSurfaceCandidateEvidence`, `CrossSurfaceCandidateOutcome`, `CrossSurfaceCandidateSummary`, `CrossSurfaceCompositionStep`, `CrossSurfaceDistribution`, `CrossSurfaceEligibility`, `CrossSurfaceEvidenceBreakdown`, `CrossSurfaceInteractionAwareSelection`, `CrossSurfaceInteractionEffect`, `CrossSurfaceInteractionReport`, `CrossSurfaceInteractionTask`, `CrossSurfaceNaiveStackSelection`, `CrossSurfacePairCompatibility`, `CrossSurfacePairEvidence`, `CrossSurfacePairwiseEntry`, `CrossSurfaceRankedSingle`, `CrossSurfaceRelativeCost`, `CrossSurfaceSelections`, `DefaultProductionGateOptions`, `DimensionRegression`, `DiscriminationScore`, `EmitLoopProvenanceArgs`, `EmitLoopProvenanceResult`, `EstimateNodeCellsInput`, `EvalFixture`, `EvalFixtureFile`, `EvalFixtureLoadOptions`, `EvalFixtureScenario`, `EvidenceVector`, `ExternalOptimizationExample`, `ExternalOptimizerCallbackLimits`, `ExternalOptimizerExecutionSummary`, `ExternalOptimizerModelBudget`, `ExternalOptimizerObservationArtifact`, `ExternalOptimizerObservationSummary`, `ExternalOptimizerProcessLimits`, `ExternalOptimizerRunnerCommand`, `ExternalOptimizerSubmittedCandidate`, `ExternalTextEvaluationResponse`, `ExternalTextOptimizerContext`, `ExternalTextOptimizerResult`, `FinalEvidenceUse`, `FinalizedProfileMatrixResult`, `FinalizeProfileMatrixOptions`, `FsLabeledScenarioStoreOptions`, `GateContext`, `GateContribution`, `GateResult`, `GenerationRecord`, `GepaCandidatePopulationArtifact`, `GepaCandidatePopulationCandidate`, `GepaCandidatePopulationSummary`, `GepaCandidateSelectionScore`, `GepaEvaluationImport`, `GepaOptimizationMethodConfig`, `GepaPopulationImport`, `GitWorktreeAdapterOptions`, `HarnessReport`, `HarnessScenario`, `HarnessScope`, `HarnessTiming`, `HeldOutGateOptions`, `HeldoutSignificance`, `HeldoutSignificanceOptions`, `JudgeAggregate`, `JudgeDimension`, `LabeledScenarioRecord`, `LabeledScenarioSampleArgs`, `LabeledScenarioStore`, `LlmJudgeOptions`, `LoadEvalFixtureScenariosOptions`, `LoopProvenanceArgsFromResult`, `LoopProvenanceBackend`, `LoopProvenanceCandidate`, `LoopProvenanceEvidence`, `LoopProvenanceOptimizationMethod`, `ModelComparison`, `NeutralizationGateOptions`, `OpenAutoPrOptions`, `OpenAutoPrResult`, `OpenSearchLedgerOptions`, `OptimizationMethodComparison`, `OptimizationMethodPairwise`, `OptimizationMethodProvenance`, `OptimizationMethodResult`, `OptimizationMethodScore`, `OptimizationPackageSource`, `OptimizationTokenUsage`, `OptimizerConfig`, `PairedHoldout`, `ParetoSignificanceGateOptions`, `PendingCostCallView`, `PhoenixEvaluationResultLike`, `PhoenixEvaluatorLike`, `PlanCampaignRunOptions`, `PlanEvalFixtureRunOptions`, `PlanSearchClaimInput`, `PowerPreflight`, `PrismOptimizationMethodConfig`, `ProfileMatrixAnalysis`, `ProfileMatrixAxisSummary`, `ProfileMatrixCalibration`, `ProfileMatrixCaseDifficulty`, `ProfileMatrixCoverage`, `ProfileMatrixErrorOverlap`, `ProfileMatrixFactorEffect`, `ProfileMatrixInterval`, `ProfileMatrixPlan`, `ProfileMatrixPower`, `ProfileMatrixProfileStats`, `ProfileMatrixRaceBatch`, `ProfileMatrixRaceFinalRow`, `ProfileMatrixRaceResult`, `ProfileMatrixRaceStanding`, `ProfileMatrixReportOptions`, `ProfileMatrixRow`, `ProfileMatrixSegmentResult`, `ProfileMatrixSliceCell`, `ProfileSummary`, `PromotionObjective`, `RaceProfileMatrixOptions`, `RecordSearchEdgeInput`, `ReferenceEquivalenceJudgeOptions`, `ReferenceEquivalenceScenario`, `RegisterSearchNodeInput`, `RepeatReliability`, `RepeatReliabilityOptions`, `RolloutArgumentDiff`, `RolloutArgumentDiffOptions`, `RunCampaignOptions`, `RunEvalOptions`, `RunImprovementLoopResult`, `RunOptimizationOptions`, `RunOptimizationResult`, `RunProfileMatrixOptions`, `RunProfileMatrixResult`, `RunProfileMatrixSegmentOptions`, `RunSearchOptions`, `ScenarioAggregate`, `ScenarioRepeatReliability`, `ScenarioRollup`, `ScoreboardRenderOptions`, `SearchAllocator`, `SearchAttemptAccounting`, `SearchBudget`, `SearchCandidateSurface`, `SearchCell`, `SearchCellCancelledEvent`, `SearchClaimFinalist`, `SearchCompletion`, `SearchDecisionRecord`, `SearchExecutionIdentity`, `SearchFailureReason`, `SearchHistoryAdmissionOptions`, `SearchHistoryCoverage`, `SearchHistoryCoverageRow`, `SearchLedger`, `SearchLedgerAppendResult`, `SearchLedgerEntry`, `SearchNode`, `SearchNodeRef`, `SearchOperation`, `SearchOperationRecordedEvent`, `SearchOperationStartedEvent`, `SearchPolicy`, `SearchPosterior`, `SearchProposalPortfolioOptions`, `SearchProposalRequest`, `SearchProposalResult`, `SearchProposalSelection`, `SearchProposer`, `SearchRecorderOptions`, `SearchRunResult`, `SearchSpend`, `SearchSplits`, `SearchSplitTasks`, `SearchSummaryOptions`, `SearchTask`, `SequentialDecideFn`, `SequentialDecideOptions`, `SequentialObservation`, `SequentialPairedGate`, `SequentialPairedGateOptions`, `SettleSearchCellInput`, `SingleRunLock`, `SkillOptOptimizationMethodConfig`, `SkillOptTrainerConfig`, `SkyDiscoverSolutionMethodConfig`, `TraceAnalystArtifact`, `TraceAnalystScenario`, `TraceSpan`, `TransientFailureOptions`, `UngroundedLiteralReport`, `Worktree`, `WorktreeAdapter`, `AutoevalsScorerLike`, `CacheIssueReason`, `CacheRead`, `CellScheduleSlot`, `CrossSurfaceAdditionRejectionReason`, `CrossSurfaceIneligibilityReason`, `CrossSurfacePairIncompatibilityReason`, `DefaultProductionGateCheck`, `DefaultProductionRewardHackingOptions`, `EvalFixtureRunPlan`, `EvalFixtureValidationMode`, `ExternalOptimizerEndpointFormat`, `ExternalOptimizerEvaluationRefusalReason`, `ExternalTextCandidate`, `HarnessExpectation`, `OptimizerModelBudget`, `RedactionStatus`, `RetainedDispatchOutcome`, `RunImprovementLoopOptions`, `SearchCancelReason`, `SearchCloseReason`, `SearchCostAccounting`, `SearchEdgeOperator`, `SearchEstimateMethod`, `SearchHistoryPolicy`, `SearchLedgerEvent`, `SearchLedgerHash`, `SearchNodeDecision`, `SearchNodeStatus`, `SearchOperationKind`, `SearchProposerKind`, `SearchSurfaceEffect`, `SearchSurfaceKind`, `SearchTokenAccounting`, `SearchTraceRef`, `SequentialGateDecision`, `SkillOptRunnerCommand`.
+**Undocumented supporting types** (add a TSDoc line at the declaration to earn a table row): `AideOptions`, `AllocateSearchCellInput`, `AnalyzeCrossSurfaceInteractionsInput`, `ArtifactEvidenceOptions`, `AshaOptions`, `AutoevalsScoreLike`, `AxisEvidence`, `BuildEvidenceVectorOptions`, `BuildLoopProvenanceArgs`, `BuildTraceAnalystSurfaceDispatchOptions`, `CampaignAggregates`, `CampaignBreakdown`, `CampaignCellResult`, `CampaignCoverage`, `CampaignResult`, `CampaignRunPlan`, `CampaignRunPlanCell`, `CodeSurfaceVerification`, `CompareOptimizationMethodsOptions`, `CreateProfileMatrixPlanOptions`, `CreateSearchHistoryReceiptInput`, `CrossSurfaceAdditionDecision`, `CrossSurfaceBestSingleSelection`, `CrossSurfaceBootstrapPolicy`, `CrossSurfaceCandidateComparison`, `CrossSurfaceCandidateEvidence`, `CrossSurfaceCandidateOutcome`, `CrossSurfaceCandidateSummary`, `CrossSurfaceCompositionStep`, `CrossSurfaceDistribution`, `CrossSurfaceEligibility`, `CrossSurfaceEvidenceBreakdown`, `CrossSurfaceInteractionAwareSelection`, `CrossSurfaceInteractionEffect`, `CrossSurfaceInteractionReport`, `CrossSurfaceInteractionTask`, `CrossSurfaceNaiveStackSelection`, `CrossSurfacePairCompatibility`, `CrossSurfacePairEvidence`, `CrossSurfacePairwiseEntry`, `CrossSurfaceRankedSingle`, `CrossSurfaceRelativeCost`, `CrossSurfaceSelections`, `DefaultProductionGateOptions`, `DimensionRegression`, `DiscriminationScore`, `EmitLoopProvenanceArgs`, `EmitLoopProvenanceResult`, `EstimateNodeCellsInput`, `EvalFixture`, `EvalFixtureFile`, `EvalFixtureLoadOptions`, `EvalFixtureScenario`, `EvidenceVector`, `ExternalOptimizationExample`, `ExternalOptimizerCallbackLimits`, `ExternalOptimizerExecutionSummary`, `ExternalOptimizerModelBudget`, `ExternalOptimizerObservationArtifact`, `ExternalOptimizerObservationSummary`, `ExternalOptimizerProcessLimits`, `ExternalOptimizerRunnerCommand`, `ExternalOptimizerSubmittedCandidate`, `ExternalTextEvaluationResponse`, `ExternalTextOptimizerContext`, `ExternalTextOptimizerResult`, `FinalEvidenceUse`, `FinalizedProfileMatrixResult`, `FinalizeProfileMatrixOptions`, `FsLabeledScenarioStoreOptions`, `GateContext`, `GateContribution`, `GateResult`, `GenerationRecord`, `GepaCandidatePopulationArtifact`, `GepaCandidatePopulationCandidate`, `GepaCandidatePopulationSummary`, `GepaCandidateSelectionScore`, `GepaEvaluationImport`, `GepaOptimizationMethodConfig`, `GepaPopulationImport`, `GitWorktreeAdapterOptions`, `HarnessReport`, `HarnessScenario`, `HarnessScope`, `HarnessTiming`, `HeldOutGateOptions`, `HeldoutSignificance`, `HeldoutSignificanceOptions`, `JudgeAggregate`, `JudgeDimension`, `LabeledScenarioRecord`, `LabeledScenarioSampleArgs`, `LabeledScenarioStore`, `LlmJudgeOptions`, `LoadEvalFixtureScenariosOptions`, `LoopProvenanceArgsFromResult`, `LoopProvenanceBackend`, `LoopProvenanceCandidate`, `LoopProvenanceEvidence`, `LoopProvenanceOptimizationMethod`, `ModelComparison`, `NeutralizationGateOptions`, `NoiseFloorMeasure`, `NoiseFloorOpeningOptions`, `NoiseFloorOptions`, `NoiseFloorRun`, `OpenAutoPrOptions`, `OpenAutoPrResult`, `OpenKernelSearchOptions`, `OpenSearchLedgerOptions`, `OptimizationMethodComparison`, `OptimizationMethodPairwise`, `OptimizationMethodProvenance`, `OptimizationMethodResult`, `OptimizationMethodScore`, `OptimizationPackageSource`, `OptimizationTokenUsage`, `OptimizerConfig`, `PairedHoldout`, `ParetoSignificanceGateOptions`, `PendingCostCallView`, `PhoenixEvaluationResultLike`, `PhoenixEvaluatorLike`, `PlanCampaignRunOptions`, `PlanEvalFixtureRunOptions`, `PlanSearchClaimInput`, `PowerPreflight`, `PrismOptimizationMethodConfig`, `ProfileMatrixAnalysis`, `ProfileMatrixAxisSummary`, `ProfileMatrixCalibration`, `ProfileMatrixCaseDifficulty`, `ProfileMatrixCoverage`, `ProfileMatrixErrorOverlap`, `ProfileMatrixFactorEffect`, `ProfileMatrixInterval`, `ProfileMatrixPlan`, `ProfileMatrixPower`, `ProfileMatrixProfileStats`, `ProfileMatrixRaceBatch`, `ProfileMatrixRaceFinalRow`, `ProfileMatrixRaceResult`, `ProfileMatrixRaceStanding`, `ProfileMatrixReportOptions`, `ProfileMatrixRow`, `ProfileMatrixSegmentResult`, `ProfileMatrixSliceCell`, `ProfileSummary`, `PromotionObjective`, `RaceProfileMatrixOptions`, `RecordSearchEdgeInput`, `ReferenceEquivalenceJudgeOptions`, `ReferenceEquivalenceScenario`, `RegisterSearchNodeInput`, `RepeatReliability`, `RepeatReliabilityOptions`, `RolloutArgumentDiff`, `RolloutArgumentDiffOptions`, `RunCampaignOptions`, `RunDesignNoiseFloorOptions`, `RunDesignSearchOptions`, `RunDesignSearchResult`, `RunEvalOptions`, `RunImprovementLoopResult`, `RunNoiseFloorOptions`, `RunOptimizationOptions`, `RunOptimizationResult`, `RunProfileMatrixOptions`, `RunProfileMatrixResult`, `RunProfileMatrixSegmentOptions`, `RunSearchOptions`, `ScenarioAggregate`, `ScenarioRepeatReliability`, `ScenarioRollup`, `ScoreboardRenderOptions`, `SearchAllocator`, `SearchAttemptAccounting`, `SearchBudget`, `SearchCandidateSurface`, `SearchCell`, `SearchCellCancelledEvent`, `SearchClaimFinalist`, `SearchCompletion`, `SearchDecisionRecord`, `SearchDesign`, `SearchExecutionIdentity`, `SearchFailureReason`, `SearchHistoryAdmissionOptions`, `SearchHistoryCoverage`, `SearchHistoryCoverageRow`, `SearchLaneBlockReport`, `SearchLaneBlocks`, `SearchLedger`, `SearchLedgerAppendResult`, `SearchLedgerEntry`, `SearchNode`, `SearchNodeRef`, `SearchOperation`, `SearchOperationRecordedEvent`, `SearchOperationStartedEvent`, `SearchPlan`, `SearchPlanFlag`, `SearchPlanInput`, `SearchPlanReport`, `SearchPlanReportRow`, `SearchPlanSettings`, `SearchPolicy`, `SearchPoolCandidate`, `SearchPoolProposerOptions`, `SearchPosterior`, `SearchProposalPortfolioOptions`, `SearchProposalRequest`, `SearchProposalResult`, `SearchProposalSelection`, `SearchProposer`, `SearchRecorderOptions`, `SearchReportedEstimates`, `SearchRunResult`, `SearchSpend`, `SearchSplits`, `SearchSplitTasks`, `SearchSummaryOptions`, `SearchTask`, `SearchTaskDrawOptions`, `SearchTaskDrawResult`, `SearchTierValidityRules`, `SequentialDecideFn`, `SequentialDecideOptions`, `SequentialObservation`, `SequentialPairedGate`, `SequentialPairedGateOptions`, `SettleSearchCellInput`, `SingleRunLock`, `SkillOptOptimizationMethodConfig`, `SkillOptTrainerConfig`, `SkyDiscoverSolutionMethodConfig`, `TraceAnalystArtifact`, `TraceAnalystScenario`, `TraceSpan`, `TransientFailureOptions`, `UngroundedLiteralReport`, `Worktree`, `WorktreeAdapter`, `AutoevalsScorerLike`, `CacheIssueReason`, `CacheRead`, `CellScheduleSlot`, `CrossSurfaceAdditionRejectionReason`, `CrossSurfaceIneligibilityReason`, `CrossSurfacePairIncompatibilityReason`, `DefaultProductionGateCheck`, `DefaultProductionRewardHackingOptions`, `EvalFixtureRunPlan`, `EvalFixtureValidationMode`, `ExternalOptimizerEndpointFormat`, `ExternalOptimizerEvaluationRefusalReason`, `ExternalTextCandidate`, `HarnessExpectation`, `OptimizerModelBudget`, `RedactionStatus`, `RetainedDispatchOutcome`, `RunImprovementLoopOptions`, `SearchCancelReason`, `SearchCloseReason`, `SearchCostAccounting`, `SearchDesignFactors`, `SearchEdgeOperator`, `SearchEstimateMethod`, `SearchFrontierResource`, `SearchHistoryPolicy`, `SearchLedgerEvent`, `SearchLedgerHash`, `SearchNodeDecision`, `SearchNodeStatus`, `SearchOperationKind`, `SearchPlanFlagCode`, `SearchPlanScreen`, `SearchPlanStage`, `SearchProposerKind`, `SearchSurfaceEffect`, `SearchSurfaceKind`, `SearchTaskDrawVerification`, `SearchTokenAccounting`, `SearchTraceRef`, `SequentialGateDecision`, `SkillOptRunnerCommand`.
 
 ### TOKEN / USAGE — usage extraction + run-record usage types
 

@@ -34,7 +34,7 @@ function sandboxRefusal(resetAt: string): HarnessTurnFailedError {
   )
 }
 
-it.each(['legacy', 'typed', 'rate', 'sandbox'] as const)(
+it.each(['legacy', 'typed', 'rate', 'sandbox', 'spaced', 'mixed', 'unzoned'] as const)(
   'replays the recorded %s refusal through driver retry and a cold journal read',
   async (mode) => {
     const directory = await mkdtemp(join(tmpdir(), 'subscription-window-'))
@@ -45,9 +45,13 @@ it.each(['legacy', 'typed', 'rate', 'sandbox'] as const)(
     const paused = new Error('replay reached its first capacity wait')
     let calls = 0
     const waits: number[] = []
+    // The legacy refusal names its reset only in unzoned text and arrives with no seat chain to
+    // ask: nothing can say when the seat serves, so the node stops after this one turn instead of
+    // redriving the model blind. Every other mode names its wait.
+    const stops = mode === 'legacy' || mode === 'unzoned'
     try {
       await journal.beginTree('root', new Date(now).toISOString())
-      await expect(
+      const replay = expect(
         runDriverWithRetry({
           now: () => now,
           signal: new AbortController().signal,
@@ -66,6 +70,18 @@ it.each(['legacy', 'typed', 'rate', 'sandbox'] as const)(
           async drive() {
             calls++
             if (mode === 'sandbox') throw sandboxRefusal(resetAt)
+            // A zoned reset written with a space, not 'T': the same instant, held as ISO.
+            if (mode === 'spaced') throw sandboxRefusal('2026-11-11 13:29:38+00:00')
+            // A typed failure without a reset beside the outcome's top-level one (agent-runtime
+            // #2925, a served Factory OpenCode webhook): zoned, it is the reset; unzoned, none.
+            if (mode === 'mixed' || mode === 'unzoned')
+              throw new HarnessTurnFailedError('opencode', {
+                error: refusal,
+                errorCode: 'provider_quota_exhausted',
+                statusCode: 429,
+                failure: { kind: 'capacity' as const, code: 'provider_quota_exhausted' },
+                resetAt: mode === 'mixed' ? resetAt : '2026-11-11 21:29:38',
+              })
             throw new HarnessTurnFailedError('opencode', {
               error: mode === 'rate' ? '已达到速率限制，请您控制请求频率' : refusal,
               errorCode: mode === 'typed' ? 'provider_quota_exhausted' : 'rate_limit_error',
@@ -96,17 +112,20 @@ it.each(['legacy', 'typed', 'rate', 'sandbox'] as const)(
             throw paused
           },
         }),
-      ).rejects.toBe(paused)
+      ).rejects
+      if (stops) await replay.toMatchObject({ stop: 'terminal-error' })
+      else await replay.toBe(paused)
       const records: DriverAttemptRecord[] = (await new FileSpawnJournal(file).loadTree(
         'root',
       ))!.flatMap((event) => (event.kind === 'driver-attempt' ? [event.record] : []))
       expect(calls).toBe(1)
       expect(records).toHaveLength(1)
-      expect(waits).toHaveLength(1)
-      const held = mode === 'typed' || mode === 'sandbox'
+      expect(waits).toHaveLength(stops ? 0 : 1)
+      if (stops) expect(records[0]).toMatchObject({ stop: 'terminal-error' })
+      const held = mode === 'typed' || mode === 'sandbox' || mode === 'spaced' || mode === 'mixed'
       expect(records[0]).toMatchObject({
         classification: 'unavailable',
-        ...(mode === 'sandbox'
+        ...(mode === 'sandbox' || mode === 'spaced'
           ? {}
           : {
               unavailableSignal: mode === 'rate' ? 'rate_limit_error' : 'subscription-usage-limit',

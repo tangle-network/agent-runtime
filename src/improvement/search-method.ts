@@ -31,7 +31,6 @@ import {
   isProposedCandidate,
   openSearchLedger,
   type ProposeContext,
-  prepareSearchFinalEvidence,
   type RunCampaignOptions,
   renderSearchSummary,
   resolveRunDir,
@@ -44,7 +43,6 @@ import {
   type SearchExecutionIdentity,
   type SearchPolicy,
   type SearchProposerPort,
-  SearchRecorder,
   type SearchSourceRef,
   type SearchTask,
   type SurfaceProposer,
@@ -56,11 +54,13 @@ import {
 import {
   defineEvaluationClaim,
   type EvaluationClaim,
+  FinalEvidenceError,
   summarizeEvaluationUnits,
 } from '@tangle-network/agent-eval/experiment'
 import { type AgentProfile, canonicalAgentProfileDigest } from '@tangle-network/agent-interface'
 import { canonicalCandidateDigest } from '../candidate-execution/digest'
 import { ConfigError } from '../errors'
+import { observeSubscriptionUsage } from '../runtime/supervise/subscription-usage'
 import { privateValuePaths } from './candidate-validation'
 import type {
   ImprovementProfileCandidate,
@@ -77,8 +77,10 @@ import {
   type SearchLane,
   searchCallTags,
   searchExecutor,
+  subscriptionSearchPause,
   taggedLedger,
 } from './search-executor'
+import { openSearchWithFinalEvidence, type SearchFinalEvidence } from './search-final-evidence'
 import {
   captureSearchImprovementMemory,
   readSearchImprovementMemory,
@@ -199,7 +201,7 @@ const SEARCH_METHOD_DEFINITION = {
     'a candidate is refused when it does not materialize, declares training on a test task, fails the caller validator, carries a credential or private value, or no lane can run its profile',
   cell: 'a one-cell runCampaign of the materialized profile in a directory addressed by its digest, on a lane that accepts the profile; a cached cell is read back, not run again; a finished attempt is recorded by run id before it settles and adopted after a restart',
   lanes:
-    'a hard lane refuses a paid call that declares no priced maximum or would take the cell past its cellUsd; an environment fault settles errored and retryable; a subscription seat reports no tokens and charges no dollars',
+    'a hard lane refuses a paid call that declares no priced maximum or would take the cell past its cellUsd; an environment fault settles errored and retryable; a subscription seat records native tokens and catalog value alongside the zero marginal charge',
   proposer:
     'a SurfaceProposer reads the parents, the train view and the train summary; paid calls it makes are its operation accounting',
 } as const
@@ -287,7 +289,12 @@ export async function runSearchImprovement<TScenario extends Scenario, TArtifact
     inputCostLedger ??
     createRunCostLedger({ storage, runDir: searchDir, costCeilingUsd: costCeiling })
   const execution = searchExecutionIdentity(prepared)
-  const recorder = await openSearchRecorder({
+  const evidence = finalEvidencePolicy && {
+    policy: finalEvidencePolicy,
+    finalScenarios: testScenarios,
+    developmentScenarios: [...trainScenarios, ...selectionScenarios],
+  }
+  const { recorder, opened, binding, legacyEvidence, beforeClaim } = await openSearchRecorder({
     method,
     prepared,
     claim,
@@ -299,16 +306,8 @@ export async function runSearchImprovement<TScenario extends Scenario, TArtifact
     costCeiling,
     concurrency,
     execution,
+    finalEvidence: evidence,
   })
-  const finalEvidence = finalEvidencePolicy
-    ? await prepareSearchFinalEvidence({
-        policy: finalEvidencePolicy,
-        recorder,
-        claim,
-        finalScenarios: testScenarios,
-        developmentScenarios: [...trainScenarios, ...selectionScenarios],
-      })
-    : undefined
   const session: SearchSession<TScenario, TArtifact> = {
     method,
     prepared,
@@ -320,7 +319,7 @@ export async function runSearchImprovement<TScenario extends Scenario, TArtifact
 
   const profiles = new Map<string, AgentProfile | null>()
   const codec = registeringProfileCodec(prepared, searchId, profiles)
-  for (const node of (await recorder.state()).nodes()) codec.load(recorder, node)
+  for (const node of opened.nodes()) codec.load(recorder, node)
   await reconcileInterruptedSearchCalls(costLedger, searchId, lanes)
   const root = profileNodeOf(prepared, prepared.baselineSurface)
   if (root.profile) {
@@ -374,11 +373,24 @@ export async function runSearchImprovement<TScenario extends Scenario, TArtifact
     admit: (node) => admissionRefusal(session, node),
     maxExpansions: method.maxExpansions,
     maxAttempts: method.maxAttempts,
-    ...(finalEvidence ? { beforeClaim: finalEvidence.beforeClaim } : {}),
+    ...(beforeClaim ? { beforeClaim } : {}),
     ...(signal ? { signal } : {}),
   })
   const decided = await decideSearchResult({ session, codec, result, costCeiling, startedAt })
-  return { ...decided, ...(finalEvidence ? { finalEvidence: finalEvidence.receipt() } : {}) }
+  if (legacyEvidence) return { ...decided, finalEvidence: legacyEvidence.receipt() }
+  if (!finalEvidencePolicy || !binding) return decided
+
+  const history = await finalEvidencePolicy.ledger.read()
+  if (!history.succeeded) throw new FinalEvidenceError(history.error.kind, history.error.message)
+  const record = history.value.find(
+    (row) =>
+      row.reservation.requestId === binding.requestId &&
+      row.reservationHash === binding.reservationHash,
+  )
+  if (!record) {
+    throw new FinalEvidenceError('conflict', 'The shared ledger is missing the search reservation')
+  }
+  return { ...decided, finalEvidence: structuredClone({ claim, record }) }
 }
 
 interface OpenSearchRecorderInput<TScenario extends Scenario, TArtifact> {
@@ -393,12 +405,13 @@ interface OpenSearchRecorderInput<TScenario extends Scenario, TArtifact> {
   costCeiling: number | undefined
   concurrency: number
   execution: SearchExecutionIdentity
+  finalEvidence?: SearchFinalEvidence
 }
 
 /** Open the search's ledger: a fresh search records its opening, an interrupted one continues. */
-function openSearchRecorder<TScenario extends Scenario, TArtifact>(
+async function openSearchRecorder<TScenario extends Scenario, TArtifact>(
   input: OpenSearchRecorderInput<TScenario, TArtifact>,
-): Promise<SearchRecorder> {
+) {
   const { method, prepared, claim, splits, storage, searchId, searchDir, seed, costCeiling } = input
   const { policy, allocation, lanes } = method
   const reservedClaimUsd = Math.max(
@@ -409,14 +422,13 @@ function openSearchRecorder<TScenario extends Scenario, TArtifact>(
       cellUsd: Math.max(...lanes.map((lane) => lane.cellUsd)),
     }),
   )
-  return SearchRecorder.open(
-    {
-      ledger:
-        storage.kind === 'filesystem'
-          ? openSearchLedger({ path: `${searchDir}/ledger.jsonl`, searchId })
-          : openSearchLedger({ path: `${searchDir}/ledger.jsonl`, searchId, store: storage }),
-      storage,
-    },
+  const ledger = openSearchLedger({
+    path: `${searchDir}/ledger.jsonl`,
+    searchId,
+    ...(storage.kind === 'filesystem' ? {} : { store: storage }),
+  })
+  return openSearchWithFinalEvidence(
+    { ledger, storage, finalEvidence: input.finalEvidence },
     {
       subject: prepared.searchIdentity.subject,
       process: { name: method.name, executionRef: SEARCH_METHOD_SOURCE },
@@ -763,7 +775,7 @@ function searchCellRunner<TScenario extends Scenario, TArtifact>(
     let fault: unknown
     const campaign = await runCampaign<TScenario, TArtifact>({
       ...campaignOptions,
-      // A seat's work leaves no receipt, which the campaign would otherwise report as a stub.
+      // Subscription receipts belong to the search ledger. The paid-call ledger may be empty.
       ...(lane.kind === 'subscription' &&
       (campaignOptions as { expectUsage?: unknown }).expectUsage === undefined
         ? { expectUsage: 'off' as const }
@@ -787,8 +799,15 @@ function searchCellRunner<TScenario extends Scenario, TArtifact>(
       dispatchRef: `improve:${env.evaluationRef}:${profileDigest}`,
       async dispatch(scenario, ctx) {
         try {
-          return await env.agent(nodeProfile, scenario, { ...ctx, search: context })
+          const dispatch = () => env.agent(nodeProfile, scenario, { ...ctx, search: context })
+          return lane.kind === 'subscription' && context.recordSubscriptionUsage
+            ? await observeSubscriptionUsage(context.recordSubscriptionUsage, dispatch)
+            : await dispatch()
         } catch (error) {
+          if (lane.kind === 'subscription') {
+            const pause = subscriptionSearchPause(error)
+            if (pause) throw pause
+          }
           if (isSearchEnvironmentFault(error)) fault = error
           throw error
         }

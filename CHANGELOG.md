@@ -1,3 +1,105 @@
+## 15.0.1
+
+Needed by: tangle-network/disco
+
+Isolated checks batch small input files and stream large files through Sandbox upload sessions before verifying their captured digests in the check box.
+
+## 15.0.0
+
+Retain the provider tool trace when a supervised driver finishes so hosted graph inspection can reopen it.
+
+Runtime can hold a sandbox acquisition through a payer-debt retry window. The public `RuntimeLimitSpec.default` now accepts `'unlimited'`. Check for that value before using the default in numeric arithmetic or arming a timer.
+
+Run authored map item flows inside a protected graph without granting delegation to candidate agents.
+
+Allow stock Pier to run one signed native profile leaf under the candidate trial's existing zero-cost model grant and retain the leaf's execution evidence with the graph.
+
+Subscription executions retain native request counts and their Router list prices separately from billed dollars. Dollar-capped supervisors account for this work and interrupt at a reported request boundary. Admission names unpriced subscription models. Search ledgers retain the price basis and pause a subscription lane on a dated capacity refusal.
+
+Handle the new `subscription-turn` case in exhaustive `UsageEvent` consumers. Its receipt identifies the pricing basis for a subscription request.
+
+## 14.0.0
+
+Retain declared files from protected Pier graph checks through the existing Runtime artifact store so verification evidence can be read after the task container stops.
+
+The public `AgentCandidateOutputPurpose` union in `@tangle-network/agent-runtime/candidate-execution` adds `graph-invocation`. Update exhaustive matches and artifact writers to handle this purpose when storing sealed graph invocations.
+
+Seal a graph invocation from verified candidate inputs and require matching graph and task evidence before independent grading. Stock Pier can opt into protected graph execution for zero-model tasks. When a graph stops without delivering, its run record remains available in the failure evidence.
+
+## 13.0.2
+
+Whole-candidate search accepts the installed Eval release's existing recorder options, including the shared final evidence policy on releases that support it.
+
+Bind sealed profile, strategy and whole-candidate searches to the caller's shared final-evidence ledger, including interrupted searches created with callback-era Eval.
+
+Runtime and Agent Bench support Agent Eval 3 alongside the existing Eval 2 line. The release checks use a shared Eval and Knowledge installation and qualify both Eval floors.
+
+A parked coordinator reports `deadline` when its pause ends exactly at the run deadline, including when the caller already shortened the pause to that instant.
+
+## 13.0.1
+
+Reconstruct a direct maps item's exact executed profile from its retained traversal through `graphFlowSpawnProfile`. The reader uses the same profile and directive transform as live execution.
+
+A driver turn the model provider refuses as longer than the model accepts (`upstream code 1261` with HTTP 400, or a `context_length_exceeded` code) no longer sends the same conversation again until `repeated-failure`; on Discovery run elliptic-grh-open-20261126a the root's one native session was refused twice and the run ended. When the provider still holds the node's retained environment and its last committed turn reads back under its content address, the next drive starts a new conversation in that environment, on the same seat, budget and deadline, given the original task, the coordinator's run state and the end of the last committed answer. That attempt records `contextTransition` (`outcome: 'started'`, the overflow and the verified handoff), charges no failure retry, and the next drive re-enters as `driver-failure` with `contextTransition`. A handoff that cannot be verified (no committed turn, a result that fails its address, an environment the provider no longer holds) stops `terminal-error` with `outcome: 'refused'` and the reason, without creating another environment; a new conversation refused the same way before it serves a turn stops `repeated-failure` with `outcome: 'repeated'`. Neither stop pauses a root under `pauseRootStops`. Under an authored `driverRetry.maxCauseFailures` each overflow counts under its cause, transitions and earlier processes' attempts included, and the overflow that reaches the bound stops `repeated-failure` with `causeFailures` instead of starting another conversation. `DriverContinuationRecord.contextTransitions` counts the transitions. New type exports: `ContextHandoff`, `ContextOverflow`, `ContextTransition`, `ContextTransitionRecord`.
+
+A supervised worker can retry a partial profile mount under a fresh invocation when the Sandbox identifies the worker's create key and confirms its allocation is gone. The retry keeps the worker's attempt and failure allowances.
+
+A read of an admitted retained execution that loses its transport no longer fails the driver attempt while the run's declared deadline allows a wait. On Discovery run real-work-benchmark-20261201a the root's execution was dispatched once, and then 16 driver attempts each reattached it and failed on one read: its exact result timed out twice, its environment read timed out with HTTP 504, or the Sandbox API could not be reached (HTTP 503), before attempt 82 read its typed `provider_quota_exhausted` result. Inside the deadline, a 5xx, a refused connection or a timed-out request to an admitted execution's environment or exact result now waits (Retry-After at least, then doubling to 30 s per wait) and reads the same execution again within the same attempt: no new dispatch, environment, seat or grant. The deadline and a cancel end the wait as before. A dispatch the provider never admitted, an answer naming another environment or session, and a terminal refusal of the result fail the read. Without a run deadline, a transport loss keeps its existing disposition. An explicit placement refusal on an admitted execution uses the capacity retry window independently for the event stream and exact result. The execution journal retains a bounded summary of each recovered read. Provider advice survives the local polling interval, and a nested manager observes its own deadline.
+
+Export the authored graph topology projection so candidate checks can follow named graph references and calls before binding task inputs.
+
+Runtime qualifies against Interface 5.10.40 and Sandbox 1.0.813. 13.0.0 was tagged but never reached npm: between its gate and Publish, cli-agent-registry 0.15.349 published with Interface ^5.10.40, and Publish refused the second Interface copy. Release verifiers now resolve npm as of the cohort's registry cutoff, so Publish installs what the gate installed.
+
+Load a graph from prepared candidate bytes with the exact sealed profile for its admitted node and an evaluator-owned binding for its verified Knowledge snapshot.
+
+Supervisors can steer a retained provider execution by operation ID. Managers can also receive pending instructions with an authorized coordination tool response, including when the tool reports an error.
+
+Native seat selection journals the Sandbox capability refusal and its recovery action. A missing or ended retained environment and an unsupported native grant stop that selection. A provisioning environment can be checked again. When a seat switch fails after quota exhaustion, the original seat still waits for its declared reset.
+
+OpenCode asks the account owner for ordinary seat admission with the exhausted seats excluded. When the owner reports a reset, the node parks. An independently admitted seat starts in a fresh environment.
+
+Reconcile an exact native cancellation after a provider restart. Runtime checks the original execution before replaying its cancellation and preserves its source when cleanup cannot confirm the process has ended.
+
+Model prices from the Router catalog at c05733b91a (committed 2026-12-02): 125 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+
+Document the authored graph topology projection with its public structural input and output types.
+
+Retained JSON turns carry distinct failure attribution for incomplete event streams and malformed assistant output. Evaluation consumers can keep missing observations unmeasured while scoring completed turns.
+
+## 13.0.0
+
+Runtime now builds and tests against `@tangle-network/agent-interface` 5.10.39 and `@tangle-network/sandbox` 1.0.810, the newest versions its peer ranges admit. A packed consumer previously loaded two Interface copies (5.10.37 from Runtime and 5.10.39 through `@tangle-network/cli-agent-registry`); it now loads one. Peer ranges are unchanged.
+
+Retain CLI Bridge's provider-reported model names separately from setup metadata, even when no immutable revision was reported. Snapshot qualification still requires a pinned model revision.
+
+Export the Runtime token-usage converter used by Eval dispatch. Graph campaign hosts can record fresh input, cache reads, cache writes and output in Eval without pricing cached prompt tokens twice.
+
+Late cancellation during a deliverable check or result mapping retains the completed worker’s usage and reservation accounting.
+
+Interrupted router-tools workers preserve unknown usage for capped resources when the provider has supplied no receipt.
+
+Runtime limits on calls that report progress now bound silence, not total time: `accepted-result-silence-seconds`, `retained-tail-replay-silence-seconds`, `release-checkpoint-cleanup-silence-seconds` and `sandbox-ready-silence-seconds` (renamed from their `-seconds`/`-grace-seconds` forms, same defaults). A silent bridge route probe on a driver turn is asked again instead of refusing the turn, and an awaited durable write records an `AGENT_RUNTIME_DURABLE_WRITER_STALL` warning and keeps waiting instead of failing.
+
+The new optional `driverRetry.maxCauseFailures` (off by default) bounds each cause across a node's whole run, counting the attempts earlier processes journaled: failures of other causes between them, progress, completions, capacity waits and seat-switch holds erase none of the count, every rate limit is one cause, and every attempt keeps its record, with the `cause` it counted under (`DriverAttemptRecord.cause`); the attempt that reaches the bound stops `repeated-failure` with the count as `DriverAttemptRecord.causeFailures`. When set, it replaces the default stop on a third unchanged failure in a row, and re-reading a live root execution within a deadline stays outside it; when omitted, the default stop is unchanged. When a usage limit rotates a seat chain and the chain refuses the switch, the node keeps its seat and waits for the limit's declared reset, never past the run's deadline, instead of driving the exhausted seat again; that attempt's record carries `seatSwitch: 'refused'` and `resumeAt`. A reconnect to admitted work that the Sandbox answers 503 `SIDECAR_BUSY` now waits under its Retry-After and reattaches the same execution, within the window a placement refusal waits (the run's deadline, when there is one), instead of failing the driver attempt.
+
+Coordination tools return a Sandbox refusal’s error code, HTTP status, retryability and advised delay to MCP clients, including when the result arrives later on the original receipt.
+
+Stored graph files express organizations with no TypeScript: node budgets, replicas bound from parameters, named graphs used by reference (a maps edge's `graph: { ref }` and `call` vertices), check nodes inside a maps item graph, numeric (`gt`, `gte`, `lt`, `lte`) and `settles` counter conditions on routes, and a seeded, journaled `draw` among a settled list. Exhaustive `RouteMatch` consumers must handle the numeric tests and the `counter` form, which carries no `pointer`. Peer mail limits are named settings in the graph file (`peerMail.limits`) and in a SearchSpec run's inputs (`peerMailLimits`, beside `peerMailSends`); every limit in `DEFAULT_PEER_MAIL_LIMITS` is now off, and a limit of `0` (including `maxThreadDepth`) means unlimited, so a run that relied on the earlier defaults names its limits. A resumed run whose retried map item is followed only by journaled steps now settles at once instead of at the next heartbeat. A resume replays a failed map item from the journal once its map's join has committed, instead of running it again. A draw's `seed` may be a whole `${trigger.<name>}` slot, bound per run by `graphFromStored`, so per-run data stays out of a design's digest. Loader `seat` and `nodeSeats` overrides now reach maps item graph nodes and replica groups, and an unknown `nodeSeats` key is refused. Newly refused at load: a node budget larger than the pool, entries whose node budgets the pool cannot hold at once, an unknown key or an invalid subgraph under `graphs`, a draw into a gate, and a check node in an item graph beside a command check. A SearchSpec `code` or `fixed` run refuses a graph that carries its own `peerMail`. These constructs are proven by integration tests with scripted agents; no run with real models has used them yet.
+
+Graph executors can bind a member-private shared log, observe live idle, write and token crossings, archive the team's publications, and cancel siblings when the owner accepts a result. Interrupted router-tools workers retain measured spend from completed replies.
+
+A Sandbox partial provision (`PROFILE_FILES_MATERIALIZE_INTERRUPTED`, HTTP 502) now stops its turn as a platform-owned infrastructure failure. Runtime no longer resends the create key its deleted box spent, and the down settlement names the Sandbox code and status. A partial provision whose box still stands keeps its key. The box stands when the provider replayed it or its delete of the box failed, or when Runtime kept the environment at dispatch or could not destroy it. The turn is resent under that key, which replays the same box, as before.
+
+Supervised runs honor a provider’s full quota reset or Retry-After during a budget pause and when the coordinator reopens a recorded wait. A steer can wake the remaining budget wait after the provider reset. A recorded retry ceiling survives a coordinator crash. An operator reopen renews the allowance for the stopped cause.
+
+Recover a stalled retained provider stream from its last observed cursor after the exact result arrives. Runtime requires the replayed terminal evidence before marking the stream complete.
+
+Confirming a released box no longer stops honouring the host's 503 Retry-After at a fixed 180 s, nor clamps one Retry-After to 60 s: both are now settings on `SupervisorOpts.retainedResume` (`retryBudgetMs`, `maxRetryAfterMs`), unlimited unless a caller sets them, so the run's own deadline ends the wait. `minRetryWaitMs` keeps its 1 s default so a Retry-After of 0 cannot loop on the shared Sandbox API. A retirement now names every answer, including a single one.
+
+Name 13 per-call bounds as runtime limits a run's caller sets once: `supervise({ runtimeLimits })` or `withRuntimeLimits(limits, fn)` from `/kernel`. `RUNTIME_LIMITS` lists each kebab-case name, unit and default; a value is a number in the name's unit, `'unlimited'`, or `null` for the default. Unset limits keep today's values.
+
+SearchSpec message channels now allow unlimited send attempts per worker by default. Pass a positive integer as `inputs.peerMailSends` to cap attempts for a run.
+
 ## 12.0.4
 
 Preserve the authored JSON Schema on fresh native subscription turns so the provider can authenticate the selected profile and enforce the same schema after reconnecting.

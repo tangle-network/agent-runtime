@@ -1,9 +1,10 @@
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { ValidationError } from '../../errors'
-import { causeChain } from './error-message'
+import { causeChain, errorHttpStatus, errorProperty } from './error-message'
 import { unusableEnvironmentIds } from './retained-owner-evidence'
 import type { ExecutorConfig } from './runtime'
 import type { NodeId, SpawnEvent, SpawnJournal } from './types'
+import { reportedResetAt } from './upstream-unavailable'
 
 /** A stage is authored in the immutable profile. A selection is a concrete, private placement. */
 export type SeatStage = Readonly<NonNullable<AgentProfile['seats']>[number]>
@@ -47,6 +48,49 @@ export type SeatSelection =
 /** The caller owns account eligibility and credential resolution; Runtime owns the chain order. */
 export type SelectSeat = (input: SeatSelectionInput) => Promise<SeatSelection>
 
+const nativeSeatRemedies = new Map([
+  [
+    'NATIVE_SEAT_RETAINED_ENVIRONMENT_REQUIRED',
+    'A native continuation needs its retained environment.',
+  ],
+  [
+    'NATIVE_SEAT_RETAINED_ENVIRONMENT_NOT_RUNNING',
+    'Wait for the retained environment to finish starting.',
+  ],
+  [
+    'NATIVE_SEAT_RETAINED_ENVIRONMENT_ENDED',
+    'The retained environment ended. Restore from a verified checkpoint before continuing.',
+  ],
+  [
+    'NATIVE_SEAT_GRANT_UNAVAILABLE',
+    'The retained environment cannot grant this native seat. Use an authorized fresh environment or wait for the original seat.',
+  ],
+])
+
+/** Normalize only failures from seat selection. A legacy SDK returned a generic capability
+ * error for these two operations. Its ambiguous running-environment refusal stays unclassified. */
+function nativeSeatSelectionError(error: unknown): unknown {
+  for (const link of causeChain(error)) {
+    if (!(link instanceof Error)) continue
+    const reported: unknown = Object.getOwnPropertyDescriptor(link, 'code')?.value
+    let code = typeof reported === 'string' ? reported : undefined
+    if (!code || !nativeSeatRemedies.has(code)) {
+      if ((code !== undefined && code !== 'UNSUPPORTED') || errorHttpStatus(link) !== 501) continue
+      const message = errorProperty(link, 'message')
+      if (message === 'The retained environment cannot grant this native seat')
+        code = 'NATIVE_SEAT_GRANT_UNAVAILABLE'
+      else if (message === 'Native seat continuation requires a retained environment')
+        code = 'NATIVE_SEAT_RETAINED_ENVIRONMENT_REQUIRED'
+      else continue
+    }
+    const kind = code === 'NATIVE_SEAT_RETAINED_ENVIRONMENT_NOT_RUNNING' ? 'infra' : 'caller'
+    return Object.assign(new Error(nativeSeatRemedies.get(code), { cause: error }), {
+      failure: { kind, code },
+    })
+  }
+  return error
+}
+
 /** How often a pause with no known reset asks again, the account cache's cadence. */
 export const SEAT_RECHECK_MS = 120_000
 
@@ -88,9 +132,18 @@ export interface ActiveSeat {
   readonly previous?: Pick<SeatSegment, 'seat' | 'harness' | 'provider' | 'model'>
 }
 
+const stageSeatKey = (segment: { stageIndex: number; seat: string }) =>
+  `${segment.stageIndex}:${segment.seat}`
+
 /** One logical node's durable chain. The spawn journal is the sole transition authority. */
 export class SeatChain {
   private observedThrough = -1
+  /** An exhausted binding needs a positive selection until its producer-declared reset. */
+  private exhaustedUntil = 0
+
+  needsAdmission(): boolean {
+    return this.now() < this.exhaustedUntil
+  }
 
   constructor(
     private readonly profile: AgentProfile,
@@ -105,9 +158,29 @@ export class SeatChain {
     ) => Promise<void>,
     private readonly beforeStart?: (
       selection: ActiveSeat,
-      previous?: Pick<SeatSegment, 'seat' | 'harness' | 'provider' | 'model'>,
-    ) => Promise<void>,
+      previous: Pick<SeatSegment, 'seat' | 'harness' | 'provider' | 'model'> | undefined,
+      resumedFromQuota: boolean,
+    ) => Promise<Extract<SpawnEvent, { kind: 'seat-segment' }>['resumeCheckpoint']>,
   ) {}
+
+  private async selectStage(input: SeatSelectionInput): Promise<SeatSelection | undefined> {
+    try {
+      return checkedSeatSelection(input.stage, await this.select(input))
+    } catch (error) {
+      // The Sandbox SDK throws when account selection confirms exhaustion without a reset or
+      // recheck time. This still exhausts the stage and admits no model execution.
+      if (error instanceof Error) {
+        const status = errorHttpStatus(error)
+        if (
+          (status === 429 || status === 503) &&
+          Object.getOwnPropertyDescriptor(error, 'code')?.value === 'provider_quota_exhausted' &&
+          Object.getOwnPropertyDescriptor(error, 'reason')?.value === 'exhausted'
+        )
+          return undefined
+      }
+      throw nativeSeatSelectionError(error)
+    }
+  }
 
   async next(afterUsageLimit = false, afterRecheck = false): Promise<ActiveSeat> {
     const stages = authoredSeatStages(this.profile)
@@ -120,12 +193,28 @@ export class SeatChain {
     // Destroyed, terminal or retired: the provider cannot continue a native session there.
     const unusable = unusableEnvironmentIds(allEvents.filter((event) => event.id === this.nodeId))
     let admittedEnvironmentId: string | undefined
+    const resets = new Map<string, number>()
+    let segmentSeat: string | undefined
+    let currentRefusalReset: number | undefined
     for (const event of allEvents) {
+      if (event.id !== this.nodeId) continue
+      if (event.kind === 'seat-segment' && event.phase === 'started') {
+        segmentSeat = stageSeatKey(event)
+        currentRefusalReset = undefined
+      }
       if (
-        event.kind === 'execution-admitted' &&
-        event.id === this.nodeId &&
-        event.admission.phase === 'environment'
+        event.kind === 'driver-attempt' &&
+        event.record.unavailableSignal === 'subscription-usage-limit'
       ) {
+        const at = Date.parse(event.at)
+        const reset = reportedResetAt(event.record, at)
+        // A new refusal without advice cannot borrow an older window's reset on the same seat.
+        currentRefusalReset = reset !== undefined && reset > at ? reset : undefined
+        if (segmentSeat !== undefined && currentRefusalReset !== undefined) {
+          resets.set(segmentSeat, Math.max(resets.get(segmentSeat) ?? 0, currentRefusalReset))
+        }
+      }
+      if (event.kind === 'execution-admitted' && event.admission.phase === 'environment') {
         admittedEnvironmentId = event.admission.environmentId
       }
     }
@@ -139,6 +228,9 @@ export class SeatChain {
     const closed =
       last &&
       events.find((event) => event.phase === 'ended' && event.segmentIndex === last.segmentIndex)
+    if (afterUsageLimit || closed?.reason === 'usage-limit') {
+      this.exhaustedUntil = currentRefusalReset ?? Number.POSITIVE_INFINITY
+    }
     if (last && !closed && afterUsageLimit) await this.end(last, 'usage-limit')
     const resume = last && !closed && !afterUsageLimit
     const segmentIndex = resume ? last.segmentIndex : (last?.segmentIndex ?? -1) + 1
@@ -151,8 +243,16 @@ export class SeatChain {
         stageIndex === last.stageIndex &&
         !afterUsageLimit &&
         closed?.reason !== 'usage-limit'
-      const excludedSeatIds = (afterRecheck ? [] : starts)
-        .filter((event) => event.stageIndex === stageIndex && (!rebind || event.seat !== last.seat))
+      // A fresh account check may admit a previously exhausted seat with no known reset.
+      // A different seat's earlier recheck does not shorten this seat's own declared reset.
+      const checkedAt = this.now()
+      const excludedSeatIds = starts
+        .filter(
+          (event) =>
+            event.stageIndex === stageIndex &&
+            (!rebind || event.seat !== last.seat) &&
+            (!afterRecheck || (resets.get(stageSeatKey(event)) ?? 0) > checkedAt),
+        )
         .map((event) => event.seat)
       const prior =
         last === undefined
@@ -166,31 +266,38 @@ export class SeatChain {
       const preceding = resume ? starts.at(-2) : last
       // A native session continues only in its retained environment. Without one, the seat starts
       // in a new environment: asking for a grant there was refused every time.
-      const requiresNativeTurnGrant = Boolean(
+      const changingRetainedSeat = Boolean(
         retainedEnvironmentId !== undefined &&
           preceding &&
           preceding.provider === stage.provider &&
           preceding.harness === stage.harness &&
           (!rebind || preceding.seat !== last.seat),
       )
-      const selection = checkedSeatSelection(
+      // Sandbox supports retained credential continuation for these two harnesses. A different
+      // credential for any other harness requires independent admission and a fresh environment.
+      const supportsNativeGrant = stage.harness === 'claude-code' || stage.harness === 'codex'
+      const requiresNativeTurnGrant = changingRetainedSeat && supportsNativeGrant
+      const selectionEnvironment =
+        changingRetainedSeat && !supportsNativeGrant ? undefined : retainedEnvironmentId
+      const selection = await this.selectStage({
+        profile: this.profile,
+        nodeId: this.nodeId,
         stage,
-        await this.select({
-          profile: this.profile,
-          nodeId: this.nodeId,
-          stage,
-          stageIndex,
-          segmentIndex,
-          excludedSeatIds,
-          requiresNativeTurnGrant,
-          ...(retainedEnvironmentId === undefined ? {} : { retainedEnvironmentId }),
-          ...(prior === undefined ? {} : { previous: prior }),
-          ...(rebind ? { resumeSeatId: last.seat } : {}),
-        }),
-      )
-      if ('resumeAt' in selection) {
-        const reset = Date.parse(selection.resumeAt)
-        earliestReset = earliestReset === undefined ? reset : Math.min(earliestReset, reset)
+        stageIndex,
+        segmentIndex,
+        excludedSeatIds,
+        requiresNativeTurnGrant,
+        ...(selectionEnvironment === undefined
+          ? {}
+          : { retainedEnvironmentId: selectionEnvironment }),
+        ...(prior === undefined ? {} : { previous: prior }),
+        ...(rebind ? { resumeSeatId: last.seat } : {}),
+      })
+      if (selection === undefined || 'resumeAt' in selection) {
+        if (selection) {
+          const reset = Date.parse(selection.resumeAt)
+          earliestReset = earliestReset === undefined ? reset : Math.min(earliestReset, reset)
+        }
         if (resume) break
         continue
       }
@@ -216,7 +323,9 @@ export class SeatChain {
         segmentIndex,
         stage,
         backend: selection.backend,
-        ...(selection.nativeTurnGrant === true ? { nativeTurnGrant: true } : {}),
+        ...(requiresNativeTurnGrant && selection.nativeTurnGrant === true
+          ? { nativeTurnGrant: true }
+          : {}),
         ...(preceding === undefined
           ? {}
           : {
@@ -229,7 +338,11 @@ export class SeatChain {
             }),
       }
       if (!resume) {
-        await this.beforeStart?.(active, prior)
+        const resumeCheckpoint = await this.beforeStart?.(
+          active,
+          prior,
+          afterRecheck && closed?.reason === 'usage-limit',
+        )
         const at = new Date(this.now()).toISOString()
         await this.journal.appendEvent(this.rootId, {
           kind: 'seat-segment',
@@ -237,6 +350,7 @@ export class SeatChain {
           segmentIndex,
           stageIndex,
           phase: 'started',
+          ...(resumeCheckpoint ? { resumeCheckpoint } : {}),
           seat: selection.seat,
           harness: stage.harness,
           provider: stage.provider,
@@ -255,13 +369,22 @@ export class SeatChain {
           'started',
         )
         this.observedThrough = events.length
-        return active
       }
+      this.exhaustedUntil = 0
       return active
     }
     // A provider may know that quota is exhausted without publishing its reset, so this is not a
     // claimed reset time.
-    const recheckAt = Math.max(earliestReset ?? 0, this.now() + SEAT_RECHECK_MS)
+    const now = this.now()
+    let nextCheck = earliestReset
+    for (const seat of starts) {
+      const reset = resets.get(stageSeatKey(seat)) ?? 0
+      // The account selector excluded previously used seats. Each known reset is another
+      // opportunity to ask for admission; without advice an unknown window gets the usual poll.
+      if (earliestReset !== undefined && reset <= now) continue
+      nextCheck = nextCheck === undefined ? reset : Math.min(nextCheck, reset)
+    }
+    const recheckAt = Math.max(nextCheck ?? 0, now + SEAT_RECHECK_MS)
     throw new SeatPauseError(new Date(recheckAt).toISOString())
   }
 
@@ -380,8 +503,12 @@ export function subscriptionUsageLimitSignal(failure: {
   }
   // Native Codex and Claude Code often expose their limit only as an exact CLI stop message.
   // Claude Code reports exhausted extra-usage credits as "You've hit your monthly spend limit ·
-  // raise it at https://claude.ai/settings/usage" (drew-gtr-pro).
-  if (/\bYou've hit your (?:usage|weekly|session|monthly spend) limit\b/iu.test(failure.error)) {
+  // raise it at https://claude.ai/settings/usage" (drew-gtr-pro). Codex writes the apostrophe as
+  // U+2019: "You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more
+  // credits or try again at Dec 10th, 2026 7:51 AM." (real-work-benchmark-20261204a, every node).
+  if (
+    /\bYou['\u2019]ve hit your (?:usage|weekly|session|monthly spend) limit\b/iu.test(failure.error)
+  ) {
     return 'subscription-usage-limit'
   }
   // The Z.ai Coding Plan (OpenCode, zai-coding-plan/*) states its rolling-window refusal only in words:

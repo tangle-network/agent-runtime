@@ -32,6 +32,7 @@ import {
   peerCompatibility,
   sandboxCompatibilityVersions,
 } from './lib/dependency-contract.mjs'
+import { pnpmCutoffSettings } from './lib/registry-cutoff.mjs'
 import { assertReleaseCohortArtifacts, readReleaseCohort } from './release-cohort.mjs'
 
 const PACKAGES = {
@@ -100,6 +101,8 @@ const sourceRepos = {
 if (values['sandbox-repo'] && values['sandbox-archive']) {
   throw new Error('Choose either --sandbox-repo or --sandbox-archive')
 }
+// Consumers resolve npm as of the cohort's cutoff, so this run and Publish install the same graph.
+const registryCutoff = readReleaseCohort(values['cohort-manifest']).registryCutoff
 const tempRoot = mkdtempSync(join(tmpdir(), 'agent-package-cohort-'))
 const artifactsDir = join(tempRoot, 'artifacts')
 const packageManagerBin = join(tempRoot, 'bin')
@@ -191,6 +194,7 @@ try {
     )
   }
   const report = {
+    registryCutoff,
     packages: artifacts.map(({ name, version, sourceCommit, sha256 }) => ({
       name,
       version,
@@ -542,7 +546,8 @@ function verifyConsumerFor(cohortArtifacts, { sandboxVersion, registryEvalVersio
   )
   writeFileSync(
     join(appDir, 'pnpm-workspace.yaml'),
-    ['packages: []', 'autoInstallPeers: true', 'strictPeerDependencies: true', ''].join('\n'),
+    ['packages: []', 'autoInstallPeers: true', 'strictPeerDependencies: true',
+      ...pnpmCutoffSettings(registryCutoff), ''].join('\n'),
   )
   captured(
     'corepack',

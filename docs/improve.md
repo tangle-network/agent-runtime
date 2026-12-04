@@ -7,7 +7,7 @@ It returns `ship` only when Eval permits promotion, the deciding interval clears
 Eval's decision includes the registered effect, independent observation count, interval validity, and applicable exact-test checks.
 An inconclusive result retains the selected candidate and the full decision in `result.raw.best.decision`.
 
-The existing options accept Eval's optional `claim` and `finalEvidence` through both improvement paths.
+Both improvement paths accept Eval's `claim` and `finalEvidence`. A new filesystem-backed comparison or certification with sealed test tasks requires a shared final-evidence policy when the search opens.
 Method reports retain them in `result.raw`, including source-unit counts and final exposure records.
 See [Eval's evaluation-integrity guide](https://github.com/tangle-network/agent-eval/blob/main/docs/evaluation-integrity.md) for their scope and host responsibilities.
 These controls do not grant product activation authority.
@@ -201,7 +201,8 @@ const result = await improve(baseProfile, {
     maxExpansions: 20,
     lanes: [dedicatedLane({ capacity: 8, cellUsd: 0.05 })],
   }),
-  claim, // an EvaluationClaim: independentUnit names each scenario's unit field; minimumEffect is required
+  claim, // independentUnit names each scenario's unit field, and minimumEffect is required
+  finalEvidence: { ledger: sharedEvidenceLedger, requestId, evaluatorDigest },
   trainScenarios,
   selectionScenarios,
   testScenarios,

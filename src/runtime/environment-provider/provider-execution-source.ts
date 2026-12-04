@@ -5,6 +5,7 @@ import type {
   AgentTurnInput,
 } from '@tangle-network/agent-interface/environment-provider'
 import { recordValue } from '../../record-value'
+import { environmentLookupDeadline } from '../retained-interactive-lifecycle'
 import { exactSession, retainedSessionReplaced } from '../retained-run-binding'
 import {
   assertRetainedRunReplayMaterial,
@@ -15,8 +16,13 @@ import {
   startRetainedRun,
 } from '../retained-run-start'
 import type { RetainedRunHandle } from '../retained-run-types'
+import { runAbortable } from '../supervise/abortable'
+import { causeChain, errMessage } from '../supervise/error-message'
 import { hostRestartReconnect } from '../supervise/host-restart'
-import { RetainedExecutionPendingError } from '../supervise/retained-executor'
+import {
+  RetainedExecutionPendingError,
+  SeatCheckpointProofError,
+} from '../supervise/retained-executor'
 import { verifyWorkspaceMarker } from '../supervise/workspace-checkpoint'
 import type { StreamProviderExecutorArgs } from './provider-invocation'
 import { type RetainedAwaitingResult, RetainedObservation } from './provider-retained-observation'
@@ -126,6 +132,7 @@ async function acquireRetainedHandle(
   material: RetainedMaterial,
   onAdmission: (admission: RetentionAdmission) => Promise<void>,
   turnInputs: { turn: AgentTurnInput; selectedTurn: AgentTurnInput; turnId: string },
+  restart: ReturnType<typeof hostRestartReconnect>,
 ): Promise<RetainedRunHandle> {
   const admissions = retention.admissions
   const dispatched = [...admissions].reverse().find((admission) => admission.phase === 'dispatched')
@@ -145,10 +152,12 @@ async function acquireRetainedHandle(
     )
   }
   if (args.recovering && dispatched?.phase === 'dispatched') {
-    const reconnected = await reconnectRetainedRun({
-      provider: args.provider,
-      controlRef: dispatched.controlRef,
-    })
+    const reconnected = await restart.read(
+      'reattach',
+      dispatched.controlRef.executionId,
+      retention.onEvidence,
+      () => reconnectRetainedRun({ provider: args.provider, controlRef: dispatched.controlRef }),
+    )
     if (!reconnected) throw new Error('retained provider environment is unavailable')
     return reconnected
   }
@@ -194,6 +203,41 @@ async function retainedExecution(
     admissions.push(admission)
     proof.admitted = true
     args.scope.state.pending = true
+    if (restore?.requireVerified && admission.phase === 'environment') {
+      // Every fresh or replayed dispatch awaits its environment admission. Refuse here while
+      // the old checkpoint is still the only authority to run the task on a new allocation.
+      const id = admission.environmentId
+      const bound = AbortSignal.any([signal, environmentLookupDeadline()])
+      let evidence: Awaited<ReturnType<typeof verifyWorkspaceMarker>>
+      try {
+        evidence = await runAbortable(
+          async () => {
+            const env = await args.provider.get?.(id, { signal: bound })
+            if (!env || env.id !== id || env.provider !== admission.provider)
+              throw new Error('the provider did not confirm the exact replacement allocation')
+            return verifyWorkspaceMarker(env, restore.marker, bound)
+          },
+          bound,
+          'replacement checkpoint observation timed out',
+        )
+      } catch (error) {
+        signal.throwIfAborted()
+        throw new SeatCheckpointProofError(
+          `cannot verify checkpoint ${restore.checkpoint.checkpointId} on replacement ${id}: ${errMessage(error)}`,
+          error,
+        )
+      }
+      signal.throwIfAborted()
+      await retention.onWorkspaceRestored?.({
+        environmentId: id,
+        checkpoint: restore.checkpoint,
+        ...evidence,
+      })
+      if (!evidence.verified)
+        throw new SeatCheckpointProofError(
+          `checkpoint ${restore.checkpoint.checkpointId} in ${id}: ${evidence.detail}`,
+        )
+    }
   }
   const { material, restore, turnId } = retainedDispatchMaterial(
     args,
@@ -210,13 +254,19 @@ async function retainedExecution(
         material,
         onAdmission,
         { turn, selectedTurn, turnId },
+        restart,
       )
       proof.executionAdmitted = true
       args.onRetained(handle)
       args.scope.state.pending = true
-      const environment = await args.provider.get?.(handle.controlRef.environmentId)
+      const environment = await restart.read(
+        'environment-get',
+        handle.controlRef.executionId,
+        retention.onEvidence,
+        async () => args.provider.get?.(handle.controlRef.environmentId),
+      )
       if (!environment) throw new Error('retained provider environment is unavailable')
-      if (restore !== undefined && !args.recovering) {
+      if (restore !== undefined && !restore.requireVerified && !args.recovering) {
         // The provider restores a checkpoint or fails the create; the marker Runtime wrote before
         // the checkpoint is the evidence it did, journaled before the turn's result is judged.
         const found = await verifyWorkspaceMarker(environment, restore.marker, signal)
@@ -236,8 +286,14 @@ async function retainedExecution(
       ).observe(session)
       return { environment, events, retained: true }
     } catch (thrown) {
+      const refused = causeChain(thrown).find((cause) => cause instanceof SeatCheckpointProofError)
+      if (refused) {
+        signal.throwIfAborted()
+        throw refused
+      }
       // The same execution id is resent or reattached, never a second run.
-      if ((reattach = await restart.retry(thrown))) continue
+      reattach = await restart.retry(thrown)
+      if (reattach) continue
       // A wait for room that the signal cut before any environment ends on the refusal it waited
       // for, not on the abort.
       const placing = admissions.every((admission) => admission.phase === 'intent')
@@ -286,6 +342,16 @@ export async function providerExecutionSource(
   assertRuntimeMcpAttachments(args.provider.name, args.options.defaults, capabilities)
   if (args.retention !== undefined && capabilities?.retainedControl !== undefined) {
     return retainedExecution(args, args.retention, turn, selectedTurn, signal)
+  }
+  if (
+    args.node?.maxUsd !== undefined &&
+    [args.profile, args.createProfile].some(
+      (profile) => profile.model?.metadata?.credentialSource === 'subscription',
+    )
+  ) {
+    throw new Error(
+      `provider ${args.provider.name} cannot enforce this subscription dollar cap without exact native cancellation`,
+    )
   }
   if (args.recovering)
     throw new Error(`provider ${args.provider.name} cannot recover retained executions`)

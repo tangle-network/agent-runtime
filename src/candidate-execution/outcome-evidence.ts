@@ -6,6 +6,7 @@ import type { BenchmarkEvaluation } from '@tangle-network/agent-eval'
 import {
   type AgentCandidateArtifactRef,
   type AgentCandidateBenchmarkResultEvidence,
+  type AgentCandidateGraphExecution,
   type AgentCandidateModelSettlementEvidence,
   type AgentCandidateResolvedModel,
   type AgentCandidateTaskOutcomeEvidence,
@@ -22,6 +23,7 @@ import {
   type Sha256Digest,
 } from '@tangle-network/agent-interface'
 
+import { assertGraphRunRecord, type GraphRunRecord } from '../runtime/supervise/graph-registry'
 import { readMaterializedWorkspaceFiles } from './artifacts'
 import { runBoundCandidateBenchmarkGrader } from './benchmark-grader'
 import type { AgentCandidateExecutionFailureClass } from './claim'
@@ -44,6 +46,7 @@ import type { PreparedCandidateState } from './prepared-state'
 import { assertNoProtectedBytes } from './protected-redaction'
 import type {
   AgentCandidateBenchmarkGraderPort,
+  AgentCandidateExecutorFinalCapture,
   AgentCandidateExecutorTaskOutcomeCapture,
   AgentCandidateOutputArtifactPort,
   VerifiedAgentCandidateTaskOutcome,
@@ -138,11 +141,26 @@ export async function persistVerifiedAgentCandidateExecutorCapture(
 ): Promise<{
   persistedCapture: PersistedAgentCandidateExecutorCapture
   taskOutcome: VerifiedAgentCandidateTaskOutcome
+  graphExecution?: AgentCandidateGraphExecution
 }> {
   signal?.throwIfAborted()
   const taskCapture = capture.taskOutcome
   if (!taskCapture) throw new Error('candidate final capture is missing the task outcome')
   if (capture.evidence) assertNoProtectedBytes(capture.evidence, protectedValues)
+  const dispatch = state.executionPlan.value.material.launch.graph
+  const graph = capture.graphExecution
+  if (dispatch) {
+    const record = verifyCandidateGraphRecord(state, graph, protectedValues)
+    const artifact = taskCapture.kind === 'workspace' ? taskCapture.gitDiff : taskCapture.bytes
+    if (graph?.taskArtifactDigest !== sha256Bytes(artifact)) {
+      throw new Error('candidate graph execution does not bind the captured task artifact')
+    }
+    if (record.outcome.kind !== 'delivered') {
+      throw new Error('candidate graph ended without a deliverable to grade')
+    }
+  } else if (graph) {
+    throw new Error('candidate process execution reported unplanned graph evidence')
+  }
   const expected = state.benchmarkTask.outcome
   if (taskCapture.kind !== expected.kind) {
     throw new Error(
@@ -185,7 +203,54 @@ export async function persistVerifiedAgentCandidateExecutorCapture(
           )
         : undefined
   if (!taskOutcome) throw new Error('persisted task outcome kind could not be narrowed')
-  return Object.freeze({ persistedCapture, taskOutcome })
+  const graphRecord = persistedCapture.graphRecord
+  return Object.freeze({
+    persistedCapture,
+    taskOutcome,
+    ...(graph && graphRecord
+      ? {
+          graphExecution: Object.freeze({
+            runId: graph.runId,
+            graphDigest: graph.graphDigest,
+            invocationDigest: graph.invocationDigest,
+            taskOutcomeDigest: taskOutcome.evidence.digest,
+            record: graphRecord,
+          }),
+        }
+      : {}),
+  })
+}
+
+function verifyCandidateGraphRecord(
+  state: PreparedCandidateState,
+  graph: AgentCandidateExecutorFinalCapture['graphExecution'],
+  protectedValues: readonly string[],
+): GraphRunRecord {
+  const dispatch = state.executionPlan.value.material.launch.graph
+  if (
+    !dispatch ||
+    !graph ||
+    graph.runId !== state.trace.runId ||
+    graph.graphDigest !== dispatch.graphDigest ||
+    graph.invocationDigest !== dispatch.invocation.sha256
+  ) {
+    throw new Error('candidate graph execution does not match the admitted invocation')
+  }
+  assertNoProtectedBytes(graph.record, protectedValues)
+  const record: GraphRunRecord = JSON.parse(
+    new TextDecoder('utf-8', { fatal: true }).decode(graph.record),
+  )
+  assertGraphRunRecord(record)
+  if (
+    `sha256:${record.graphDigest}` !== dispatch.graphDigest ||
+    record.taskDigest !== state.benchmarkTask.digest ||
+    (record.traceRunId ?? record.source?.id) !== graph.runId ||
+    !record.finishedAt ||
+    (record.outcome.kind !== 'delivered' && record.outcome.kind !== 'no-winner')
+  ) {
+    throw new Error('candidate graph record is not the terminal record of the admitted invocation')
+  }
+  return record
 }
 
 interface VerifiedWorkspaceTaskCapture {
@@ -551,7 +616,40 @@ export async function persistFailureEvidence(
   failureClass: AgentCandidateExecutionFailureClass,
   termination: AgentCandidateTermination | undefined,
   outputArtifacts: AgentCandidateOutputArtifactPort,
+  failedGraph?: {
+    readonly capture: NonNullable<AgentCandidateExecutorFinalCapture['graphExecution']>
+    readonly evidence?: Uint8Array
+    readonly protectedValues: readonly string[]
+    readonly signal: AbortSignal
+  },
 ) {
+  let graphExecution: Omit<AgentCandidateGraphExecution, 'taskOutcomeDigest'> | undefined
+  let executorEvidence: AgentCandidateArtifactRef | undefined
+  if (failedGraph) {
+    const { capture, protectedValues, signal } = failedGraph
+    verifyCandidateGraphRecord(state, capture, protectedValues)
+    const record = await persistCandidateOutputArtifact(outputArtifacts, {
+      executionId: state.executionId,
+      purpose: 'executor-native-evidence',
+      bytes: capture.record,
+      signal,
+    })
+    graphExecution = {
+      runId: capture.runId,
+      graphDigest: capture.graphDigest,
+      invocationDigest: capture.invocationDigest,
+      record,
+    }
+    if (failedGraph.evidence) {
+      assertNoProtectedBytes(failedGraph.evidence, protectedValues)
+      executorEvidence = await persistCandidateOutputArtifact(outputArtifacts, {
+        executionId: state.executionId,
+        purpose: 'executor-native-evidence',
+        bytes: failedGraph.evidence,
+        signal,
+      })
+    }
+  }
   const bytes = canonicalCandidateBytes({
     kind: 'agent-candidate-execution-failure',
     executionId: state.executionId,
@@ -560,10 +658,13 @@ export async function persistFailureEvidence(
     failureClass,
     reason,
     ...(termination ? { termination } : {}),
+    ...(graphExecution ? { graphExecution } : {}),
+    ...(executorEvidence ? { executorEvidence } : {}),
   })
   return await persistCandidateOutputArtifact(outputArtifacts, {
     executionId: state.executionId,
     purpose: 'failure-evidence',
     bytes,
+    signal: failedGraph?.signal,
   })
 }

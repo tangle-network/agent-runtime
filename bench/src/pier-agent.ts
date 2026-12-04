@@ -8,6 +8,7 @@ import type {
   AgentCandidateBenchmarkGraderPort,
   AgentCandidateExecutionClaimStore,
   AgentCandidateExecutionFormat,
+  AgentCandidateExecutorFinalCapture,
   AgentCandidateExecutorRequest,
   AgentCandidateExecutorStopRequest,
   AgentCandidateExecutorPort,
@@ -44,6 +45,8 @@ export interface StagedPierCandidateExecution {
   readonly profileDirectory: string
   readonly planPath: string
   readonly receiptPath: string
+  /** Evaluator-owned copy of the exact graph invocation when the controller supports it. */
+  readonly graphInvocationPath?: string
   readonly agentArgs: readonly string[]
   /** Executor-only model and trace bindings; never present on the prepared object or disk. */
   readonly evaluatorEnv: Readonly<Record<string, string>>
@@ -76,6 +79,10 @@ export type PierCandidateTrialIdentity = Readonly<AgentCandidateExecutorStopRequ
 export interface PierCandidateTrialController<
   Format extends AgentCandidateExecutionFormat = 'experiment',
 > {
+  /** This controller runs the sealed graph through the protected Pier trial. */
+  readonly graphDispatch?: true
+  /** This controller can launch the signed profile as a leaf of the sealed graph. */
+  readonly graphLeafDispatch?: true
   start(
     staged: StagedPierCandidateExecution,
     context: {
@@ -100,6 +107,12 @@ export interface PierCandidateTrialResult {
   readonly resultBytes: Uint8Array
   /** Exact `/logs/artifacts/model.patch` bytes emitted before official tests. */
   readonly taskPatch: Uint8Array
+  /** Retained evaluator graph record. Agent metadata and stdout cannot supply this field. */
+  readonly graphExecution?: AgentCandidateExecutorFinalCapture['graphExecution']
+  /** The trusted coordinator reached a graph deliverable that may be independently graded. */
+  readonly graphDelivered?: boolean
+  /** Evaluator-side observation of the signed native graph leaf. */
+  readonly nativeEvidence?: Uint8Array
 }
 
 export interface PierCandidateOfficialResult {
@@ -361,8 +374,13 @@ async function stageKnowledge(
 export async function stagePreparedPierCandidateExecution(
   options: StagePreparedPierCandidateOptions<AgentCandidateExecutionFormat>,
   request: AgentCandidateExecutorRequest<AgentCandidateExecutionFormat>,
+  graphDispatch?: true,
 ): Promise<StagedPierCandidateExecution> {
   const { prepared } = options
+  const graph = request.executionPlan.value.material.launch.graph
+  if (graph && graphDispatch !== true) {
+    throw new Error('this Pier process adapter cannot execute a sealed graph invocation')
+  }
   nonEmpty(options.pierVersion, 'pierVersion')
   const directory = absoluteHostPath(options.directory, 'directory')
   await mkdir(directory, { mode: 0o700 })
@@ -428,6 +446,9 @@ export async function stagePreparedPierCandidateExecution(
 
   const planPath = join(directory, 'execution-plan.json')
   const receiptPath = join(directory, 'materialization-receipt.json')
+  const graphInvocationPath = graph
+    ? await stageGraphInvocation(directory, graph.invocation, request.graphInvocation)
+    : undefined
   await Promise.all([
     writeFile(planPath, request.executionPlan.bytes, { mode: 0o600, flag: 'wx' }),
     writeFile(receiptPath, request.materializationReceipt.bytes, { mode: 0o600, flag: 'wx' }),
@@ -466,10 +487,24 @@ export async function stagePreparedPierCandidateExecution(
     profileDirectory,
     planPath,
     receiptPath,
+    ...(graphInvocationPath ? { graphInvocationPath } : {}),
     agentArgs,
     evaluatorEnv: protectedEnvironment(prepared, request),
     attemptArgs: ['--n-attempts', '1', '--max-retries', '0'],
   }
+}
+
+async function stageGraphInvocation(
+  directory: string,
+  artifact: { sha256: string; byteLength: number },
+  bytes: Uint8Array | undefined,
+): Promise<string> {
+  if (!bytes || bytes.byteLength !== artifact.byteLength || sha256(bytes) !== artifact.sha256) {
+    throw new Error('Pier graph invocation bytes differ from the sealed plan')
+  }
+  const path = join(directory, 'graph-invocation.json')
+  await writeFile(path, bytes, { mode: 0o600, flag: 'wx' })
+  return path
 }
 
 function exceptionType(value: unknown): string | undefined {
@@ -532,6 +567,12 @@ function sealPierTrialResult(value: PierCandidateTrialResult): PierCandidateTria
   assert.deepEqual(parsed, value.value, 'Pier parsed result differs from result.json bytes')
   const resultBytes = Uint8Array.from(value.resultBytes)
   const taskPatch = Uint8Array.from(value.taskPatch)
+  const graph = value.graphExecution
+  if (graph && !(graph.record instanceof Uint8Array)) {
+    throw new Error('Pier graph execution requires raw evaluator record bytes')
+  }
+  const graphExecution = graph && Object.freeze({ ...graph, record: Uint8Array.from(graph.record) })
+  const nativeEvidence = value.nativeEvidence && Uint8Array.from(value.nativeEvidence)
   return Object.freeze({
     value: parsed,
     get resultBytes(): Uint8Array {
@@ -540,6 +581,9 @@ function sealPierTrialResult(value: PierCandidateTrialResult): PierCandidateTria
     get taskPatch(): Uint8Array {
       return Uint8Array.from(taskPatch)
     },
+    ...(graphExecution ? { graphExecution } : {}),
+    ...(value.graphDelivered === undefined ? {} : { graphDelivered: value.graphDelivered }),
+    ...(nativeEvidence ? { nativeEvidence } : {}),
   })
 }
 
@@ -614,6 +658,7 @@ export function createPierCandidateExecutionOptions<Format extends AgentCandidat
   const trialIdentity = (executionId: string, executionPlanDigest: string): string =>
     JSON.stringify([executionId, executionPlanDigest])
   const executor: AgentCandidateExecutorPort<Format> = {
+    ...(options.controller.graphDispatch ? { graphDispatch: true } : {}),
     execute: async (request, context) => {
       context.signal.throwIfAborted()
       if (
@@ -622,7 +667,11 @@ export function createPierCandidateExecutionOptions<Format extends AgentCandidat
       ) {
         throw new Error('Pier executor received a different prepared candidate')
       }
-      const staged = await stagePreparedPierCandidateExecution(options, request)
+      const staged = await stagePreparedPierCandidateExecution(
+        options,
+        request,
+        options.controller.graphDispatch,
+      )
       context.signal.throwIfAborted()
       const identity = trialIdentity(request.executionId, request.executionPlan.value.digest)
       if (trials.has(identity)) throw new Error('Pier trial identity is already active')
@@ -692,6 +741,11 @@ export function createPierCandidateExecutionOptions<Format extends AgentCandidat
         result = recovered ? sealPierTrialResult(recovered) : undefined
       }
       if (!result) return {}
+      if (result.graphExecution && result.graphDelivered === false) {
+        trials.delete(identity)
+        officialResults.delete(request.executionId)
+        return { graphExecution: result.graphExecution, ...(result.nativeEvidence ? { evidence: result.nativeEvidence } : {}) }
+      }
       officialResults.set(request.executionId, result)
       const task = options.prepared.benchmark.task
       const outcome = task.outcome
@@ -707,7 +761,11 @@ export function createPierCandidateExecutionOptions<Format extends AgentCandidat
         patch: result.taskPatch,
       })
       trials.delete(identity)
-      return { taskOutcome }
+      return {
+        taskOutcome,
+        ...(result.graphExecution ? { graphExecution: result.graphExecution } : {}),
+        ...(result.nativeEvidence ? { evidence: result.nativeEvidence } : {}),
+      }
     },
   }
   const grader: AgentCandidateBenchmarkGraderPort = {

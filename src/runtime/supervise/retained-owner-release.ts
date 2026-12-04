@@ -136,12 +136,50 @@ async function releaseOwnerEnvironment(
         : [],
     ),
   )
+  // An admitted process without a result can still be using its source. Establish native state
+  // before releasing checkpoints or starting a destroy, including when the owner was reopened.
+  const stopDetails = new Map<string, string>()
+  const unconfirmedStops = new Set<string>()
+  const stopDeadline = limitTimeoutSignal(runtimeLimitMs('native-stop-seconds'))
+  await Promise.all(
+    [...environments].map(async (id) => {
+      if (released.has(id) || state.destroys?.has(id)) return
+      const runs = unsettledOwnerRuns(events, args.nodeId, provider.name, id)
+      if (runs.length === 0) return
+      if (state.held?.has(id)) {
+        stopDetails.set(
+          id,
+          runs
+            .map(
+              (run) =>
+                `native execution ${run.executionId} ${HELD_STOP}; ${NATIVE_STOP_UNCONFIRMED}`,
+            )
+            .join('; '),
+        )
+        return
+      }
+      const stops = await Promise.all(
+        runs.map((controlRef) =>
+          stopRetainedNativeExecution({
+            provider,
+            controlRef,
+            signal: stopDeadline,
+            now: args.now,
+          }),
+        ),
+      )
+      stopDetails.set(id, describeRetainedNativeStops(stops))
+      if (stops.some((stop) => stop.effect !== 'cancelled' && stop.effect !== 'not_live'))
+        unconfirmedStops.add(id)
+    }),
+  )
   const retentionFailures = await ownerWorkspaceRetentionFailures(events, args)
   const unconfirmed: string[] = []
   // Sources preserved for lack of a verified workspace receipt: evidence, never swept.
   const preserved: string[] = []
   let lastDetail: string | undefined
-  let retriable = false
+  // Preserve an unconfirmed source and retry its exact stop during settlement.
+  let retriable = unconfirmedStops.size > 0
   const checkpointFailures: { readonly event: CheckpointEvent; readonly reason: string }[] = []
   let restorePoint: CheckpointEvent | undefined
   let reopenBoxes: ReadonlySet<string> = new Set()
@@ -152,7 +190,10 @@ async function releaseOwnerEnvironment(
     if (state.keepRestorePoint === true)
       ({ restorePoint, boxes: reopenBoxes } = reopenKeep(args.nodeId, events, owned, released))
     const pending = owned.filter(
-      (event) => event !== restorePoint && !retentionFailures.has(event.environmentId),
+      (event) =>
+        event !== restorePoint &&
+        !retentionFailures.has(event.environmentId) &&
+        !unconfirmedStops.has(event.environmentId),
     )
     for (const sourceEnvironmentId of new Set(pending.map((event) => event.environmentId))) {
       const branching = await checkpointHandle(
@@ -180,7 +221,7 @@ async function releaseOwnerEnvironment(
           failed.length > 0 ||
           pendingSources.has(sourceEnvironmentId) ||
           state.held?.has(sourceEnvironmentId) === true)
-      if (newest !== undefined && !standing)
+      if (newest !== undefined && !standing && !failed.some((entry) => entry.generationUnconfirmed))
         checkpointFailures.push(
           ...(await cleanCheckpoints(state, branching, [newest], captures.signal)),
         )
@@ -195,6 +236,7 @@ async function releaseOwnerEnvironment(
     (id) =>
       !released.has(id) &&
       !retentionFailures.has(id) &&
+      !unconfirmedStops.has(id) &&
       !pendingSources.has(id) &&
       !held.has(id) &&
       !reopenBoxes.has(id),
@@ -237,7 +279,11 @@ async function releaseOwnerEnvironment(
     const retentionReason = retentionFailures.get(environmentId) ?? heldBefore
     const nativeHold = retentionReason?.startsWith('native session copy incomplete:') === true
     const keptForReopen = reopenBoxes.has(environmentId) ? restorePoint : undefined
-    if (retentionReason !== undefined || pendingSources.has(environmentId)) {
+    if (
+      retentionReason !== undefined ||
+      pendingSources.has(environmentId) ||
+      unconfirmedStops.has(environmentId)
+    ) {
       detail =
         !nativeHold && pendingSources.has(environmentId)
           ? 'checkpoint cleanup unresolved: source preserved for exact lookup and cleanup'
@@ -268,36 +314,10 @@ async function releaseOwnerEnvironment(
         }
       }
     }
-    // A delete still running ends the harness with the box; a stop would reconnect to it.
-    if (!destroyed && !state.destroys?.has(environmentId)) {
-      // A kept environment keeps its files, never its running harness: the run has settled, so
-      // nothing will observe or reconcile an owner turn still executing inside it.
-      const runs = unsettledOwnerRuns(events, args.nodeId, environmentId)
-      // A held box was stopped by its provider's refusal, and a reconnect to stop its harness
-      // would wake it; the receipt names the stop as not attempted, never as done.
-      if (runs.length > 0 && held.has(environmentId)) {
-        const stops = runs.map(
-          (run) => `native execution ${run.executionId} ${HELD_STOP}; ${NATIVE_STOP_UNCONFIRMED}`,
-        )
-        detail = `${detail}; ${stops.join('; ')}`
-        lastDetail = detail
-      } else if (runs.length > 0) {
-        const stops = await Promise.all(
-          runs.map((controlRef) =>
-            stopRetainedNativeExecution({
-              provider,
-              controlRef,
-              signal: AbortSignal.timeout(30_000),
-              now: args.now,
-            }),
-          ),
-        )
-        detail = `${detail}; ${describeRetainedNativeStops(stops)}`
-        lastDetail = detail
-      }
-      // A kept box whose harness may still run is named, as any other preserved source is.
-      if (keptForReopen !== undefined && detail?.includes(NATIVE_STOP_UNCONFIRMED) === true)
-        preserved.push(environmentId)
+    const stopDetail = stopDetails.get(environmentId)
+    if (stopDetail !== undefined) {
+      detail = detail === undefined ? stopDetail : `${detail}; ${stopDetail}`
+      if (!destroyed) lastDetail = detail
     }
     await args.journal.appendEvent(args.rootId, {
       kind: 'environment-teardown',
@@ -471,6 +491,7 @@ function ownerEnvironmentDestroy(
 function unsettledOwnerRuns(
   events: readonly SpawnEvent[],
   nodeId: NodeId,
+  provider: string,
   environmentId: string,
 ): AgentExactRunControlRef[] {
   const runs = new Map<string, AgentExactRunControlRef>()
@@ -482,7 +503,16 @@ function unsettledOwnerRuns(
   for (const event of events) {
     if (!('id' in event) || event.id !== nodeId) continue
     if (event.kind === 'execution-input') close()
-    else if (event.kind === 'execution-result') turn = []
+    else if (
+      event.kind === 'environment-terminal' &&
+      event.provider === provider &&
+      event.environmentId === environmentId
+    ) {
+      // The provider confirmed that every process in this environment has stopped. Its
+      // remaining control-plane record still needs teardown. Preserve any later dispatch.
+      runs.clear()
+      turn = []
+    } else if (event.kind === 'execution-result') turn = []
     else if (
       event.kind === 'execution-admitted' &&
       event.admission.phase === 'dispatched' &&

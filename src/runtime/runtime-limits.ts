@@ -29,17 +29,17 @@ export interface RuntimeLimitSpec {
   readonly unit: 'seconds' | 'attempts'
   /** `silence`: time since the call's last progress; `total`: the whole call; `count`: no clock. */
   readonly bound: 'silence' | 'total' | 'count'
-  /** Today's value, in `unit`. */
-  readonly default: number
+  /** Today's value, in `unit`, or `'unlimited'` for a bound that is off unless a caller sets it. */
+  readonly default: number | 'unlimited'
   /** What the bound limits and what happens when a call reaches it. */
   readonly description: string
 }
 
-const spec = <const Name extends string>(
+const spec = <const Name extends string, const Value extends number | 'unlimited'>(
   name: Name,
   unit: RuntimeLimitSpec['unit'],
   bound: RuntimeLimitSpec['bound'],
-  value: number,
+  value: Value,
   description: string,
 ) => Object.freeze({ name, unit, bound, default: value, description })
 
@@ -170,6 +170,43 @@ export const RUNTIME_LIMITS = Object.freeze([
       'the box found, a status change), when the acquire names no readyTimeoutMs. Reached: the ' +
       'acquire fails and the box is destroyed.',
   ),
+  spec(
+    'funds-hold-seconds',
+    'seconds',
+    'total',
+    'unlimited',
+    "How long acquiring a sandbox may wait out its payer's debt. A create refused with HTTP 402 " +
+      'that names when a retry can first succeed (retryAfterSeconds, sent with the payer debt) ' +
+      'waits that long and creates again, reporting each wait; a waiting run spends nothing. ' +
+      'Reached: the acquire fails with the 402. A 402 that names no retry time fails at once.',
+  ),
+  spec(
+    'same-cause-attempts',
+    'attempts',
+    'count',
+    3,
+    'Driver attempts in a row that fail with one unchanged cause and no progress, when the run ' +
+      'authors no driverRetry.maxCauseFailures; also the timed-out acquires of one sandbox that ' +
+      'never appeared. Reached: the node stops repeated-failure (an opted-in root pauses instead). ' +
+      'A subscription usage limit never counts: it waits for its seat. A rate limit or placement ' +
+      'refusal on a run with a deadline never counts.',
+  ),
+  spec(
+    'same-deterministic-attempts',
+    'attempts',
+    'count',
+    2,
+    'Driver attempts in a row that fail with one unchanged deterministic cause (one the same ' +
+      'input reproduces) and no progress. Reached: the node stops repeated-failure.',
+  ),
+  spec(
+    'same-pending-attempts',
+    'attempts',
+    'count',
+    2,
+    'Reconciliation reads of one pending invocation that fail the same way without progress. ' +
+      'Reached: the invocation is abandoned and the next drive starts a new one.',
+  ),
 ] as const)
 
 /** A runtime limit's name. */
@@ -191,7 +228,18 @@ const specs: ReadonlyMap<string, (typeof RUNTIME_LIMITS)[number]> = new Map(
 /** Each limit's default, in its unit, by name. */
 export const RUNTIME_LIMIT_DEFAULTS = Object.freeze(
   Object.fromEntries(RUNTIME_LIMITS.map((limit) => [limit.name, limit.default])),
-) as { readonly [Name in RuntimeLimitName]: number }
+) as {
+  readonly [Name in RuntimeLimitName]: Extract<
+    (typeof RUNTIME_LIMITS)[number],
+    { name: Name }
+  >['default']
+}
+
+/** A default in milliseconds; `Infinity` for one that is unlimited. */
+const defaultMs = (name: RuntimeLimitName): number => {
+  const value: number | 'unlimited' = RUNTIME_LIMIT_DEFAULTS[name]
+  return value === 'unlimited' ? Number.POSITIVE_INFINITY : value * 1000
+}
 
 /** Refuse anything that is not a valid {@link RuntimeLimits}, naming the offending name or value. */
 export function assertRuntimeLimits(
@@ -273,14 +321,15 @@ export function runtimeLimitMs(name: RuntimeLimitName, fallbackMs?: number): num
   const value = configured(name)
   if (value === 'unlimited') return Number.POSITIVE_INFINITY
   if (value !== undefined) return Math.round(value * 1000)
-  return fallbackMs ?? RUNTIME_LIMIT_DEFAULTS[name] * 1000
+  return fallbackMs ?? defaultMs(name)
 }
 
 /** A count or size limit here; `Infinity` when unlimited. @internal */
 export function runtimeLimitCount(name: RuntimeLimitName): number {
   const value = configured(name)
   if (value === 'unlimited') return Number.POSITIVE_INFINITY
-  return value ?? RUNTIME_LIMIT_DEFAULTS[name]
+  const fallback: number | 'unlimited' = RUNTIME_LIMIT_DEFAULTS[name]
+  return value ?? (fallback === 'unlimited' ? Number.POSITIVE_INFINITY : fallback)
 }
 
 const never = new AbortController().signal

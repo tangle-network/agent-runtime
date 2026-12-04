@@ -219,8 +219,16 @@ export class ManagerDriveSession {
       seatSelection.select,
       now,
       (segment, phase) => seatSelection.onSegment(scope.view.root, segment, phase),
-      async (selection, previous) => {
-        if (!previous || previous.seat === selection.seat) return
+      async (selection, previous, resumedFromQuota) => {
+        if (!previous) return
+        if (previous.seat === selection.seat) {
+          if (resumedFromQuota && !selection.nativeTurnGrant) {
+            const prior = await reconcileScopeRetainedOwnerEnvironment(scope, 'seat-reset')
+            if (prior.state === 'lost' && prior.checkpointId)
+              return { sourceEnvironmentId: prior.environmentId, checkpointId: prior.checkpointId }
+          }
+          return
+        }
         // Only a granted native turn continues in the old environment; any other seat change
         // starts in a new one.
         const sameEnvironment =
@@ -254,7 +262,7 @@ export class ManagerDriveSession {
     const usageLimit =
       reentry?.reason.reason === 'upstream-unavailable' &&
       reentry.reason.signal === 'subscription-usage-limit'
-    if (this.activeSeat !== undefined && !usageLimit) return
+    if (this.activeSeat !== undefined && !usageLimit && !this.seatChain.needsAdmission()) return
     const activeSeat = await this.nextSeat(
       this.seatChain,
       scope,

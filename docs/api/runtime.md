@@ -1198,6 +1198,16 @@ An empty observation list is unknown served identity unless dispatch was proven 
 
 [`ProviderModelAttemptEvidence`](#providermodelattemptevidence).[`observations`](#observations-1)
 
+##### providerReportedModels?
+
+> `readonly` `optional` **providerReportedModels?**: readonly `string`[]
+
+Models explicitly reported as served by the provider stream, independent of setup metadata.
+
+###### Inherited from
+
+[`ProviderModelAttemptEvidence`](#providermodelattemptevidence).[`providerReportedModels`](#providerreportedmodels-1)
+
 ##### identityConflict?
 
 > `readonly` `optional` **identityConflict?**: `boolean`
@@ -1320,7 +1330,7 @@ Typed terminal diagnosis, beside status and never a replacement for lifecycle re
 
 ###### Inherited from
 
-[`NodeSnapshot`](#nodesnapshot).[`status`](#status-18)
+[`NodeSnapshot`](#nodesnapshot).[`status`](#status-19)
 
 ##### runtime
 
@@ -1332,11 +1342,11 @@ Typed terminal diagnosis, beside status and never a replacement for lifecycle re
 
 ##### budget
 
-> `readonly` **budget**: [`Budget`](#budget-10)
+> `readonly` **budget**: [`Budget`](#budget-11)
 
 ###### Inherited from
 
-[`NodeSnapshot`](#nodesnapshot).[`budget`](#budget-13)
+[`NodeSnapshot`](#nodesnapshot).[`budget`](#budget-14)
 
 ##### ownedTreeRoot?
 
@@ -2505,7 +2515,7 @@ Trusted concrete manager node authorizing this spawn. Never accepted from model 
 
 ##### budget
 
-> `readonly` **budget**: [`Budget`](#budget-10)
+> `readonly` **budget**: [`Budget`](#budget-11)
 
 The exact allocation this node receives after the tool's optional override is merged.
 
@@ -2687,11 +2697,13 @@ Bus `seq` of each acknowledged event, in this process's sequence space. Empty fo
 
 ##### by
 
-> `readonly` **by**: `"failed"` \| `"manager"` \| `"turn-completed"` \| `"result-accepted"` \| `"consumed"`
+> `readonly` **by**: `"failed"` \| `"queued"` \| `"manager"` \| `"turn-completed"` \| `"result-accepted"` \| `"offered"` \| `"consumed"`
 
 `manager`: legacy rows from a manager that named them. `turn-completed`: the
  driver turn that received them ended normally. `result-accepted`: a submission passed the
- completion check after they were delivered. `consumed`: the recipient's provider accepted a
+ completion check after they were delivered. `queued`: the native execution admitted an
+ instruction for a future model step. `offered`: the manager HTTP response carried the
+ instruction as supplemental content. `consumed`: the recipient's provider accepted a
  model input carrying the steer or answer `messageId`. `failed`: the recipient stopped without
  reading it, for `reason`.
 
@@ -2705,13 +2717,19 @@ The 1-based driver attempt that received them, when the manager has driver attem
 
 > `readonly` `optional` **messageId?**: `string`
 
-`consumed` / `failed`: the `receiptId` of the steer or answer this row answers.
+The `receiptId` of the steer or answer this row answers.
 
 ##### attemptId?
 
 > `readonly` `optional` **attemptId?**: `string`
 
-`consumed`: the recipient attempt whose accepted input carried the message.
+The recipient execution that queued the instruction or accepted the input carrying it.
+
+##### interrupted?
+
+> `readonly` `optional` **interrupted?**: `false`
+
+A requested interrupt was delivered through a route that could only return text.
 
 ##### reason?
 
@@ -2844,6 +2862,28 @@ The tool's result, when it succeeded.
 > `readonly` `optional` **error?**: `string`
 
 The tool's error message, when it failed.
+
+##### structuredContent?
+
+> `readonly` `optional` **structuredContent?**: `object`
+
+A typed Sandbox refusal, with the same advice as a call that finished before the fence.
+
+###### code
+
+> `readonly` **code**: `string`
+
+###### retryable
+
+> `readonly` **retryable**: `boolean`
+
+###### retryAfterSeconds?
+
+> `readonly` `optional` **retryAfterSeconds?**: `number`
+
+###### httpStatus
+
+> `readonly` **httpStatus**: `number`
 
 ##### elapsedMs
 
@@ -3183,6 +3223,30 @@ Why it was not delivered. Absent on a delivered escalation.
 
 ***
 
+### RouteDraw
+
+A seeded uniform choice a routes edge makes when it fires: one element of the array at `pointer`
+in the latest usable result of `node` (default: the edge's source). The element's index is a pure
+function of `seed`, the edge id and which firing of the edge it is, so a replay draws the same
+element. The target's task carries `draw: { seed, firing, index, count, item }`; the traversal's
+ledger row and journal event carry `draw: { seed, firing, index, count }`.
+
+#### Properties
+
+##### node?
+
+> `readonly` `optional` **node?**: `string`
+
+##### pointer
+
+> `readonly` **pointer**: `string`
+
+##### seed
+
+> `readonly` **seed**: `number`
+
+***
+
 ### RouteGate
 
 A vertex that is not an agent: reaching it asks the caller for one of `choices`. The edges
@@ -3230,6 +3294,33 @@ What a gate asks its caller. `visit` is the 1-based count of times this run reac
 ##### evidence
 
 > `readonly` **evidence**: `Readonly`\<`Record`\<`string`, `unknown`\>\>
+
+***
+
+### RouteDrawRecord
+
+A draw's facts on its ledger row and journal twin: everything `routeDrawIndex` needs beside the
+ edge id, so one row verifies its own draw.
+
+#### Properties
+
+##### seed
+
+> `readonly` **seed**: `number`
+
+##### firing
+
+> `readonly` **firing**: `number`
+
+Which firing of the edge drew, 1-based. A fork's rows share one firing and one draw.
+
+##### index
+
+> `readonly` **index**: `number`
+
+##### count
+
+> `readonly` **count**: `number`
 
 ***
 
@@ -7965,7 +8056,7 @@ The analyst agent the combinator spawns over the trace. `harness` is the persona
 
 ##### budget
 
-> `readonly` **budget**: [`Budget`](#budget-10)
+> `readonly` **budget**: [`Budget`](#budget-11)
 
 The conserved budget reserved for one analyst spawn. The pool reserves against it and fails
  closed; an analyst that cannot be admitted is a fail-loud abort, never silent empty findings.
@@ -8215,7 +8306,7 @@ against them and fails closed, so an over-eager shape can never overspend.
 
 ##### perChild
 
-> `readonly` **perChild**: [`Budget`](#budget-10)
+> `readonly` **perChild**: [`Budget`](#budget-11)
 
 Per-child spawn budget the shape reserves for each leaf/sub-loop it opens.
 
@@ -8417,7 +8508,7 @@ A resolved shape factory OR a registered shape name.
 
 ##### budget
 
-> `readonly` **budget**: [`Budget`](#budget-10)
+> `readonly` **budget**: [`Budget`](#budget-11)
 
 ##### shapeBudget?
 
@@ -11377,6 +11468,26 @@ Capabilities measured from the exact environment that owns this run.
 
 #### Methods
 
+##### steer()?
+
+> `optional` **steer**(`input`, `options?`): `Promise`\<\{ \}\>
+
+###### Parameters
+
+###### input
+
+`Omit`\<`AgentRunSteerRequest`, `"run"`\>
+
+###### options?
+
+###### signal?
+
+`AbortSignal`
+
+###### Returns
+
+`Promise`\<\{ \}\>
+
 ##### status()
 
 > **status**(`options?`): `Promise`\<[`RetainedRunSnapshot`](#retainedrunsnapshot)\>
@@ -12526,6 +12637,40 @@ The headline when both `refine` and `sample` ran: paired-bootstrap lift of refin
 
 ***
 
+### RuntimeLimitSpec
+
+One named limit: its default, its unit, and what reaching it does.
+
+#### Properties
+
+##### name
+
+> `readonly` **name**: `string`
+
+##### unit
+
+> `readonly` **unit**: `"seconds"` \| `"attempts"`
+
+##### bound
+
+> `readonly` **bound**: `"silence"` \| `"total"` \| `"count"`
+
+`silence`: time since the call's last progress; `total`: the whole call; `count`: no clock.
+
+##### default
+
+> `readonly` **default**: `number` \| `"unlimited"`
+
+Today's value, in `unit`, or `'unlimited'` for a bound that is off unless a caller sets it.
+
+##### description
+
+> `readonly` **description**: `string`
+
+What the bound limits and what happens when a call reaches it.
+
+***
+
 ### PrivateCasNamespaceObject
 
 #### Properties
@@ -12950,8 +13095,9 @@ The pointer's bytes, or undefined when none was written.
 
 **`Experimental`**
 
-Total budget for the sandbox to reach `running`, covering on-demand node
-cold-start. Default 600_000ms — matches the orchestrator's pending-host
+How long acquiring may go without progress toward `running` (a create answered, the named
+box found, a status change), covering on-demand node cold-start. Default: the run's
+`sandbox-ready-silence-seconds` limit, 600_000ms — matches the orchestrator's pending-host
 registration window so we never give up before the platform itself would.
 
 ##### pollIntervalMs?
@@ -13007,6 +13153,35 @@ Sleep override for deterministic tests.
 ###### Returns
 
 `Promise`\<`void`\>
+
+##### onFundsHold?
+
+> `optional` **onFundsHold?**: (`hold`) => `void`
+
+**`Experimental`**
+
+Told of each payer-debt wait before it starts, so the caller can record why acquiring holds.
+Without it, each wait emits a process warning with code `AGENT_RUNTIME_FUNDS_HOLD`.
+
+###### Parameters
+
+###### hold
+
+###### waitMs
+
+`number`
+
+###### heldMs
+
+`number`
+
+###### error
+
+`unknown`
+
+###### Returns
+
+`void`
 
 ***
 
@@ -14507,6 +14682,13 @@ What the numbers may claim. `independentUnit` is a path into each task, for exam
 `id`, or `meta.repo` when tasks from one repository are not independent. The power
 check needs `minimumEffect`.
 
+##### finalEvidence?
+
+> `optional` **finalEvidence?**: `FinalEvidencePolicy`
+
+Shared final-evidence ledger and request identity for a new sealed comparison or
+certification. Resume a bound search with its original policy.
+
 ##### executionRef
 
 > **executionRef**: `` `sha256:${string}` ``
@@ -15359,7 +15541,7 @@ budget: refine→max shots; sample→rollout width.
 
 ##### rootBudget?
 
-> `optional` **rootBudget?**: [`Budget`](#budget-10)
+> `optional` **rootBudget?**: [`Budget`](#budget-11)
 
 ##### teardownConfirmMs?
 
@@ -16299,7 +16481,7 @@ Opaque, single-use reservation handle returned by `reserve` and consumed by
 
 ##### limits?
 
-> `readonly` `optional` **limits?**: `Pick`\<[`Budget`](#budget-10), `"maxIterations"` \| `"maxTokens"`\>
+> `readonly` `optional` **limits?**: `Pick`\<[`Budget`](#budget-11), `"maxIterations"` \| `"maxTokens"`\>
 
 Child ceilings, including caps enforced without a corresponding root reservation.
 Absent on historical tickets, whose reserved amounts remain their ceilings.
@@ -16512,11 +16694,11 @@ The part of `committed` the owner's own work spent, charged against its kept sha
 
 ##### uncertainReservations?
 
-> `readonly` `optional` **uncertainReservations?**: readonly [`Budget`](#budget-10)[]
+> `readonly` `optional` **uncertainReservations?**: readonly [`Budget`](#budget-11)[]
 
 ##### heldReservations?
 
-> `readonly` `optional` **heldReservations?**: readonly [`Budget`](#budget-10)[]
+> `readonly` `optional` **heldReservations?**: readonly [`Budget`](#budget-11)[]
 
 Precisely journaled remaining liabilities, separate from historical unmeasured ceilings.
 
@@ -16538,7 +16720,7 @@ can fund it. Unfunded reservations retain asking order and reconcile withdraws t
 
 ###### b
 
-[`Budget`](#budget-10)
+[`Budget`](#budget-11)
 
 ###### holder?
 
@@ -17030,6 +17212,148 @@ One `FAIL <item> <where>: <reason>` line per failed item, in the check's order.
 > `readonly` `optional` **review?**: `string`
 
 The check's prose review of the result, when it writes one.
+
+***
+
+### ContextOverflow
+
+A confirmed refusal of a request longer than the model accepts.
+
+#### Properties
+
+##### code
+
+> `readonly` **code**: `string`
+
+The provider's code: `1261` or `context_length_exceeded`.
+
+##### status?
+
+> `readonly` `optional` **status?**: `number`
+
+The HTTP status the refusal carried, when it carried one.
+
+##### reason?
+
+> `readonly` `optional` **reason?**: `string`
+
+The provider's own reason, bounded.
+
+##### source
+
+> `readonly` **source**: `"typed"` \| `"printed"`
+
+`typed`: a code field named it. `printed`: only the harness's failure line did.
+
+***
+
+### ContextHandoff
+
+What a new conversation starts from after its predecessor overflowed. Every part is retained by
+the run and was verified before the new conversation started: the provider confirmed it still
+holds the environment, and each ref was read back and matched its content address.
+
+#### Properties
+
+##### environmentId
+
+> `readonly` **environmentId**: `string`
+
+The environment both conversations run in.
+
+##### from
+
+> `readonly` **from**: `object`
+
+The overflowed conversation: its native session, the execution the provider refused, that
+ refusal's committed result, and the profile digest the turn was admitted under. The new
+ conversation's own admission names the same profile: the same instructions, tools and seat.
+
+###### sessionId
+
+> `readonly` **sessionId**: `string`
+
+###### executionId
+
+> `readonly` **executionId**: `string`
+
+###### resultRef
+
+> `readonly` **resultRef**: `string`
+
+###### profileDigest?
+
+> `readonly` `optional` **profileDigest?**: `string`
+
+##### lastTurn
+
+> `readonly` **lastTurn**: `object`
+
+The last turn this node committed, where the new conversation is told it left off.
+
+###### resultRef
+
+> `readonly` **resultRef**: `string`
+
+###### at
+
+> `readonly` **at**: `string`
+
+##### taskRef
+
+> `readonly` **taskRef**: `string`
+
+The run's original task, the same objective, by content address.
+
+##### journalRows
+
+> `readonly` **journalRows**: `number`
+
+Rows in the coordinator's journal when the transition began; the new conversation is given
+ the run state they hold, and reads them with its journal tool.
+
+##### budget
+
+> `readonly` **budget**: `object`
+
+The run's pool when the transition began: the new conversation spends from the same one,
+ under the same deadline.
+
+###### tokensLeft
+
+> `readonly` **tokensLeft**: `number`
+
+###### deadlineMs
+
+> `readonly` **deadlineMs**: `number`
+
+***
+
+### ContextTransition
+
+What the drive that starts the new conversation carries (`DriverReentry`, `driver-failure`).
+
+#### Properties
+
+##### transition
+
+> `readonly` **transition**: `number`
+
+1-based: which context transition of this driver loop this is.
+
+##### overflow
+
+> `readonly` **overflow**: [`ContextOverflow`](#contextoverflow)
+
+##### handoff
+
+> `readonly` **handoff**: [`ContextHandoff`](#contexthandoff)
+
+##### lastTurn
+
+> `readonly` **lastTurn**: `string`
+
+Where the previous conversation left off: the end of its last committed answer.
 
 ***
 
@@ -17533,6 +17857,46 @@ Select sufficiently fine units, such as GPU-milliseconds.
 
 ***
 
+### SubscriptionTurnPrice
+
+One subscription turn valued at a pinned Router catalog revision.
+
+#### Properties
+
+##### model
+
+> `readonly` **model**: `string`
+
+##### modelSource
+
+> `readonly` **modelSource**: `"requested"` \| `"observed"`
+
+##### catalogRevision
+
+> `readonly` **catalogRevision**: `string`
+
+##### granularity
+
+> `readonly` **granularity**: `"request"` \| `"unsegmented-turn"`
+
+##### tokens
+
+> `readonly` **tokens**: [`LoopTokenUsage`](#looptokenusage)
+
+##### reasoningOutputTokens?
+
+> `readonly` `optional` **reasoningOutputTokens?**: `number`
+
+Included in output, when reported by the native harness.
+
+##### usd?
+
+> `readonly` `optional` **usd?**: `number`
+
+Absent when the counters or model price needed for this valuation are unavailable.
+
+***
+
 ### Budget
 
 Explicit ceilings on a spawn or root. An omitted channel is uncapped and reserves nothing.
@@ -17596,6 +17960,12 @@ Dollar accounting is known unless explicitly false. A false value must not be tr
 ##### usd
 
 > **usd**: `number`
+
+##### subscriptionTurns?
+
+> `optional` **subscriptionTurns?**: readonly [`SubscriptionTurnPrice`](#subscriptionturnprice)[]
+
+Turn list prices, separate from per-call charges.
 
 ##### usdEstimated?
 
@@ -18586,6 +18956,12 @@ Kernel-owned context for the concrete supervised node a factory is constructing.
 
 #### Properties
 
+##### maxUsd?
+
+> `readonly` `optional` **maxUsd?**: `number`
+
+Node dollar ceiling applied at subscription turn boundaries.
+
 ##### rootId
 
 > `readonly` **rootId**: `string`
@@ -19086,12 +19462,12 @@ driver branched on, its verdict, and the conserved spend. Read once, after settl
 
 > `optional` **accounting**(): [`ExecutorAccounting`](#executoraccounting) \| `undefined`
 
-Optional accounting split for recursive executors.
+Optional settlement accounting for recursive executors or partially observed leaf work.
 `reported` is the child-work spend written on this node's settlement; `reservation` is the
 whole amount reconciled against this node's parent reservation.
 They differ when a driver owns a nested allocation: its child work and own inference consume
 that allocation together, while the journal keeps those two categories separate.
-Valid after `execute` resolves or throws; ordinary leaf executors omit it.
+A leaf with partial receipts uses the same spend for both. Valid after `execute` resolves or throws.
 
 ###### Returns
 
@@ -19219,10 +19595,15 @@ Backend-native proof, persisted by digest only.
 
 ### ExecutorAccounting
 
-Split used by a recursive executor when journaled child work differs from the full amount
-reconciled against its parent reservation.
+Execution spend to journal and reconcile against the parent reservation.
 
 #### Properties
+
+##### kind?
+
+> `readonly` `optional` **kind?**: `"leaf"` \| `"recursive"`
+
+A partial leaf receipt leaves unreported resources unknown. Defaults to recursive child-work accounting.
 
 ##### reported
 
@@ -19442,7 +19823,7 @@ With `destroyed: false`: another release cannot change this answer, because the 
 
 ##### budget
 
-> `readonly` **budget**: [`Budget`](#budget-10)
+> `readonly` **budget**: [`Budget`](#budget-11)
 
 ##### label
 
@@ -19696,7 +20077,7 @@ Typed terminal diagnosis, beside status and never a replacement for lifecycle re
 
 ##### budget
 
-> `readonly` **budget**: [`Budget`](#budget-10)
+> `readonly` **budget**: [`Budget`](#budget-11)
 
 ##### ownedTreeRoot?
 
@@ -20118,13 +20499,42 @@ What the root runs on from this entry.
 
 ***
 
+### RetainedResumeSettings
+
+How a released box's confirmation waits when its host refuses a lookup with 503 and Retry-After.
+Each field is a setting a press may override; unset means unlimited, except the floor.
+
+#### Properties
+
+##### retryBudgetMs?
+
+> `readonly` `optional` **retryBudgetMs?**: `number`
+
+Total time one confirmation keeps honouring Retry-After. Unset: until the run's deadline.
+
+##### maxRetryAfterMs?
+
+> `readonly` `optional` **maxRetryAfterMs?**: `number`
+
+The longest single Retry-After honoured as given; a longer one waits this long. Unset: the
+ host's own answer.
+
+##### minRetryWaitMs?
+
+> `readonly` `optional` **minRetryWaitMs?**: `number`
+
+The shortest wait between lookups. Default 1000 ms, so a Retry-After of 0 cannot loop on the
+ shared production Sandbox API.
+
+***
+
 ### SupervisorOpts
 
 #### Properties
 
 ##### budget
 
-> `readonly` **budget**: [`Budget`](#budget-10)
+> `readonly` **budget**: [`Budget`](#budget-11)
 
 The root conserved-pool ceiling (tokens + usd + iterations + deadline).
 
@@ -20256,6 +20666,13 @@ teardownUnconfirmed. Kept environments, environments a provider holds for retent
 permanent refusals are not retried. Zero makes one attempt.
 retained-owner-release.ts owns the default, RELEASE_DESTROY_MS; supervisor-child-join.ts
 owns the retry backoff.
+
+##### retainedResume?
+
+> `readonly` `optional` **retainedResume?**: [`RetainedResumeSettings`](#retainedresumesettings)
+
+How a released box's confirmation waits on a host that answers 503 with Retry-After; see
+ `RetainedResumeSettings`. Inherited by every nested scope.
 
 ##### resume?
 
@@ -20575,6 +20992,12 @@ An empty observation list is unknown served identity unless dispatch was proven 
 ##### observations
 
 > `readonly` **observations**: readonly `string`[]
+
+##### providerReportedModels?
+
+> `readonly` `optional` **providerReportedModels?**: readonly `string`[]
+
+Models explicitly reported as served by the provider stream, independent of setup metadata.
 
 ##### identityConflict?
 
@@ -21006,7 +21429,7 @@ WHERE the authored workers run — the worker-execution backend (`router-tools` 
 
 ##### budget?
 
-> `readonly` `optional` **budget?**: [`Budget`](#budget-10)
+> `readonly` `optional` **budget?**: [`Budget`](#budget-11)
 
 The conserved compute pool for the whole delegation. Defaults to [defaultDelegateBudget](#defaultdelegatebudget).
 
@@ -21437,6 +21860,28 @@ True when this attempt's pending invocation was abandoned rather than retried: s
 
 With `stop: 'pending-unresolved'`: why the invocation it left pending cannot be resolved.
 
+##### causeFailures?
+
+> `readonly` `optional` **causeFailures?**: `number`
+
+With `stop: 'repeated-failure'` or `'pending-unresolved'` from `driverRetry.maxCauseFailures`:
+ this cause's failures in its current allowance, including earlier processes.
+
+##### cause?
+
+> `readonly` `optional` **cause?**: `string`
+
+With `driverRetry.maxCauseFailures`, on a failed attempt: the cause the bound counts it
+ under, the capacity signal (`rate-limit` for every rate limit), else the producer's code, else
+ the message with ids and times blanked. A restarted run counts its causes from these.
+
+##### seatSwitch?
+
+> `readonly` `optional` **seatSwitch?**: `"refused"`
+
+`refused` when this attempt's seat chain could not move off the seat a usage limit ended. The
+ node kept that seat, so `resumeAt` is the limit's declared reset (or the run's deadline).
+
 ##### retryInMs?
 
 > `readonly` `optional` **retryInMs?**: `number`
@@ -21525,6 +21970,14 @@ For a completed attempt that left work open: how long the manager then waited, w
 Why an unmet contract did NOT re-enter the session. Absent when the contract was met, when
  the manager has no continuation policy, or when the continuation was sent.
 
+##### contextTransition?
+
+> `readonly` `optional` **contextTransition?**: [`ContextTransitionRecord`](#contexttransitionrecord)
+
+For an attempt the provider refused as longer than the model accepts: whether a new
+ conversation started from a verified handoff, and from what, or why the loop stopped. The
+ attempt keeps its error and classification as the provider answered them.
+
 ***
 
 ### DriverContinuationRecord
@@ -21562,11 +22015,23 @@ Genuine continuations: completed drives with the contract unmet that were re-ent
 > `readonly` **failureRetries**: `number`
 
 Re-entries after a failed drive. A pause on an unavailable upstream is not one, nor is a
- stop-pause.
+ stop-pause, nor a context transition.
 
 ###### Inherited from
 
 `DriverLoopRecord.failureRetries`
+
+##### contextTransitions?
+
+> `readonly` `optional` **contextTransitions?**: `number`
+
+Re-entries in a new conversation after the provider refused the previous one as too long
+ (`DriverAttemptRecord.contextTransition` with outcome `started`). Absent on records written
+ before context transitions.
+
+###### Inherited from
+
+`DriverLoopRecord.contextTransitions`
 
 ##### stopPauses
 
@@ -21725,6 +22190,24 @@ Consecutive failures that changed NOTHING before the run gives up. Default 3; pr
 Ceiling on failed invocations across this driver run, regardless of progress (default none,
  minimum 1). Successful continuations and transient failures inside the outage window neither
  consume nor reset it.
+
+##### maxCauseFailures?
+
+> `readonly` `optional` **maxCauseFailures?**: `number`
+
+Failed attempts one cause may spend in a node's allowance (default off, minimum 1),
+ counting earlier processes. An operator reopen after that cause stops grants it a new allowance.
+Other causes keep their counts. The attempt that reaches the limit stops
+ `repeated-failure`; progress, completions, rate-limit and placement waits and seat-switch holds
+ erase none of the count, and every attempt keeps its record, with the `cause` it counted under.
+ A cause is the refusal's signal for a capacity refusal (every rate limit is one cause), else
+ the producer's code, else the message with ids and times blanked. Within a deadline,
+ re-reading a live root execution after its transport dropped stays outside it, so admitted
+ work is still reconciled. When set, it replaces the default stop on a third unchanged
+ failure in a row without progress, so a higher value is not cut short at three; when omitted,
+ that default stays, and rate limits and placement refusals wait within a deadline. A context
+ overflow counts under its cause like any failure, a transition's included, and the one that
+ reaches the bound starts no new conversation.
 
 ##### initialBackoffMs?
 
@@ -22227,11 +22710,15 @@ Concrete Bridge inventory defaults, in preference order. No authentication is pe
 
 > `readonly` `optional` **seat?**: `string`
 
-One CLI override for every node, ahead of per-node options and authored seats.
+One CLI override for every agent node, at any depth (a maps item graph's nodes included),
+ ahead of per-node options and authored seats.
 
 ##### nodeSeats?
 
 > `readonly` `optional` **nodeSeats?**: `Readonly`\<`Record`\<`string`, `string` \| readonly `string`[]\>\>
+
+Per-node overrides, keyed by a node id at any depth or by the id a replicated node was
+ written with (`prover` for `prover-1` to `prover-N`). An exact id wins over its group.
 
 ##### resolveSeat?
 
@@ -22873,6 +23360,15 @@ A graph node: an id and a canonical `AgentProfile`. The profile is the ONLY way 
 A check node: Runtime runs this command instead of an agent (flow graphs only). Its profile is
  `{ name: id }`; `graphFromStored` writes both.
 
+##### budget?
+
+> `readonly` `optional` **budget?**: `Partial`\<[`Budget`](#budget-11)\>
+
+This node's own reservation from the conserved pool, merged over the per-worker default each
+ time Runtime spawns it: as an entry, a routes target, a maps item (under the edge's
+ `itemBudget`) or a maps join. A delegates target's reservation is its driver's `spawn_worker`
+ argument, so a budget there is refused, and a check node spends none.
+
 ***
 
 ### GraphTopology
@@ -22898,7 +23394,7 @@ A topology without the run's own budget and deliverable: the form a `maps` edge 
 
 ##### perWorker?
 
-> `readonly` `optional` **perWorker?**: [`Budget`](#budget-10)
+> `readonly` `optional` **perWorker?**: [`Budget`](#budget-11)
 
 ##### gates?
 
@@ -22948,13 +23444,13 @@ Termination is mandatory, not optional: the independent completion oracle.
 
 ##### budget
 
-> `readonly` **budget**: [`Budget`](#budget-10)
+> `readonly` **budget**: [`Budget`](#budget-11)
 
 One conserved pool across the whole graph — cycles without conservation never terminate.
 
 ##### perWorker?
 
-> `readonly` `optional` **perWorker?**: [`Budget`](#budget-10)
+> `readonly` `optional` **perWorker?**: [`Budget`](#budget-11)
 
 Default child reservation drawn from the graph's conserved pool.
 
@@ -22991,6 +23487,19 @@ Where nodes run: `cwd` (default) is the run's working directory; `fresh` is a ne
 > `readonly` `optional` **continuation?**: [`PortableContinuationPolicy`](#portablecontinuationpolicy)
 
 The authored root's continuation; a flow has no root manager.
+
+##### peerMail?
+
+> `readonly` `optional` **peerMail?**: `object`
+
+Worker-to-worker mail for this graph's run, with its limits as data. Each limit is a named
+ setting and `0` or absent leaves it unlimited. The graph owns the value: a caller's
+ `RunGraphOptions.peerMail` beside it is refused. Mail needs a harness-driven root, so a flow
+ graph (whose root is Runtime's) is refused.
+
+###### limits?
+
+> `readonly` `optional` **limits?**: `Partial`\<[`PeerMailLimits`](#peermaillimits)\>
 
 ***
 
@@ -23078,6 +23587,13 @@ Present on maps rows: the expansion of the source's list, one item by its index,
 > `readonly` `optional` **gate?**: [`GateDecisionRecord`](https://github.com/tangle-network/agent-runtime/blob/main/src/mcp/tools/coordination-route-contracts.ts)
 
 Present on a gate's decision row (`gate:<id>`, `traversal` = visit): who decided, and what.
+
+##### draw?
+
+> `readonly` `optional` **draw?**: [`RouteDrawRecord`](#routedrawrecord)
+
+Present on a routes row whose edge draws: the seed, which firing of the edge drew, the index
+ drawn and the list's length.
 
 ***
 
@@ -23229,6 +23745,12 @@ Where check nodes run: a fresh Sandbox box per check, created by `client` on the
  from each node's `environment`. Absent = locally, in the run's working directory (a loopback
  Bridge `cwd` or a `cli-in-place` workspace).
 
+##### checkProcess?
+
+> `readonly` `optional` **checkProcess?**: [`GraphCheckProcess`](https://github.com/tangle-network/agent-runtime/blob/main/src/runtime/supervise/stored-graph-check.ts)
+
+Trusted process executor for a workspace already isolated by the evaluator.
+
 ##### checkArtifacts?
 
 > `readonly` `optional` **checkArtifacts?**: [`AgentCandidateOutputArtifactPort`](candidate-execution.md#agentcandidateoutputartifactport)
@@ -23271,7 +23793,7 @@ root scope and every live child, including acquisition and backend execution.
 
 ###### Inherited from
 
-[`SuperviseOptions`](#superviseoptions).[`signal`](#signal-35)
+[`SuperviseOptions`](#superviseoptions).[`signal`](#signal-37)
 
 ##### execution?
 
@@ -23356,7 +23878,7 @@ OPT-IN peer mail for the run's workers: sibling-to-sibling `send_mail` / `read_m
 
 ###### Inherited from
 
-[`SuperviseOptions`](#superviseoptions).[`peerMail`](#peermail-1)
+[`SuperviseOptions`](#superviseoptions).[`peerMail`](#peermail-2)
 
 ##### peerAudit?
 
@@ -23451,7 +23973,7 @@ Stable manager-scoped assignment, including deterministic unkeyed siblings.
 
 ###### budget
 
-[`Budget`](#budget-10)
+[`Budget`](#budget-11)
 
 ###### label
 
@@ -23657,6 +24179,18 @@ See `SupervisorOpts.teardownConfirmMs`.
 
 [`SuperviseOptions`](#superviseoptions).[`teardownConfirmMs`](#teardownconfirmms-4)
 
+##### retainedResume?
+
+> `readonly` `optional` **retainedResume?**: [`RetainedResumeSettings`](#retainedresumesettings)
+
+How a released box's confirmation waits on a host that answers 503 with Retry-After. See
+ `SupervisorOpts.retainedResume`. Default: honour every Retry-After (at least 1 s apart) until
+ the run's deadline.
+
+###### Inherited from
+
+[`SuperviseOptions`](#superviseoptions).[`retainedResume`](#retainedresume-3)
+
 ##### retainedAtSettlement?
 
 > `readonly` `optional` **retainedAtSettlement?**: `"release"` \| `"keep"`
@@ -23790,7 +24324,7 @@ Runs an `extraTools` call; null/undefined falls through to the coordination disp
 
 ##### perWorker?
 
-> `readonly` `optional` **perWorker?**: [`Budget`](#budget-10)
+> `readonly` `optional` **perWorker?**: [`Budget`](#budget-11)
 
 The root's default slice for a child whose manager names no `budget`. Defaults to a quarter
  of the part of the pool children may reserve (the pool less any owner share). A nested
@@ -23836,6 +24370,19 @@ How long a keyed worker whose turn ended over its budget keeps its environment f
 ###### Inherited from
 
 [`SuperviseOptions`](#superviseoptions).[`budgetStopHoldMs`](#budgetstopholdms-3)
+
+##### runtimeLimits?
+
+> `readonly` `optional` **runtimeLimits?**: [`RuntimeLimits`](#runtimelimits)
+
+Named per-call bounds for this run, by name (`RUNTIME_LIMITS` lists them with their
+ defaults): a number in the name's unit, `'unlimited'`, or `null` for the default. Every call
+ the run makes reads them; an invalid value is refused before any compute. See
+ `runtime-limits.ts`; `withRuntimeLimits` sets the same limits around any other entry.
+
+###### Inherited from
+
+[`SuperviseOptions`](#superviseoptions).[`runtimeLimits`](#runtimelimits-2)
 
 ##### workerSlots?
 
@@ -24871,6 +25418,222 @@ What this run's exporter has delivered and lost so far. Also surfaced once, as a
 
 ***
 
+### OwnedTeamEntry
+
+One team-private publication. Sequence numbers start at one and span all writers.
+
+#### Properties
+
+##### writer
+
+> `readonly` **writer**: `string`
+
+##### sequence
+
+> `readonly` **sequence**: `number`
+
+##### text
+
+> `readonly` **text**: `string`
+
+***
+
+### OwnedTeamOptions
+
+#### Properties
+
+##### members
+
+> `readonly` **members**: readonly `string`[]
+
+##### signal?
+
+> `readonly` `optional` **signal?**: `AbortSignal`
+
+##### meterThreshold?
+
+> `readonly` `optional` **meterThreshold?**: `number`
+
+Optional per-member token crossing notification. No budget is imposed.
+
+##### onEvent?
+
+> `readonly` `optional` **onEvent?**: (`event`) => `void`
+
+Synchronous owner hook, invoked during the member operation.
+
+###### Parameters
+
+###### event
+
+[`OwnedTeamEvent`](#ownedteamevent)
+
+###### Returns
+
+`void`
+
+***
+
+### OwnedTeamMember
+
+Bind this capability to one node's trusted executor. Its operations take no actor argument.
+
+#### Properties
+
+##### signal
+
+> `readonly` **signal**: `AbortSignal`
+
+#### Methods
+
+##### append()
+
+> **append**(`callId`, `text`): [`OwnedTeamEntry`](#ownedteamentry)
+
+###### Parameters
+
+###### callId
+
+`string`
+
+###### text
+
+`string`
+
+###### Returns
+
+[`OwnedTeamEntry`](#ownedteamentry)
+
+##### read()
+
+> **read**(`options?`): `Promise`\<readonly [`OwnedTeamEntry`](#ownedteamentry)[]\>
+
+###### Parameters
+
+###### options?
+
+###### waitForAllWriters?
+
+`boolean`
+
+###### signal?
+
+`AbortSignal`
+
+###### Returns
+
+`Promise`\<readonly [`OwnedTeamEntry`](#ownedteamentry)[]\>
+
+##### charge()
+
+> **charge**(`responseId`, `tokens`): `number`
+
+Account the measured token delta once per native response.
+
+###### Parameters
+
+###### responseId
+
+`string`
+
+###### tokens
+
+`number`
+
+###### Returns
+
+`number`
+
+***
+
+### OwnedTeam
+
+#### Methods
+
+##### member()
+
+> **member**(`id`): [`OwnedTeamMember`](#ownedteammember)
+
+###### Parameters
+
+###### id
+
+`string`
+
+###### Returns
+
+[`OwnedTeamMember`](#ownedteammember)
+
+##### attach()
+
+> **attach**(`id`, `handle`): `void`
+
+Bind the actual child admitted by Scope.spawn so acceptance reaches scope settlement.
+
+###### Parameters
+
+###### id
+
+`string`
+
+###### handle
+
+[`Handle`](#handle-3)\<`unknown`\>
+
+###### Returns
+
+`void`
+
+##### closeMember()
+
+> **closeMember**(`id`): `void`
+
+Revoke the member's live operations on settlement. Its publications survive.
+
+###### Parameters
+
+###### id
+
+`string`
+
+###### Returns
+
+`void`
+
+##### accept()
+
+> **accept**(`id`): `boolean`
+
+Commit the first verified result and cancel the other members' executor signals.
+
+###### Parameters
+
+###### id
+
+`string`
+
+###### Returns
+
+`boolean`
+
+##### archive()
+
+> **archive**(`store`): `Promise`\<`string`\>
+
+Save a point-in-time snapshot to the owner's private result store. Read it with store.get(ref).
+
+###### Parameters
+
+###### store
+
+[`ResultBlobStore`](#resultblobstore)
+
+###### Returns
+
+`Promise`\<`string`\>
+
+***
+
 ### PeerMailEnvelope
 
 One admitted peer message. `threadId` is the root mail's id; `depth` is 0 for a root mail and
@@ -24960,7 +25723,11 @@ Canonical digest of the exact admitted body, so a later claim can name the bytes
 
 ### PeerMailLimits
 
-Hard bounds. Every one fails closed with a refusal the sender can read.
+The mail limits, each a named setting. `0` leaves a limit off, and every limit is off unless a
+run sets it: `SuperviseOptions.peerMail.limits`, a stored graph's `peerMail.limits`, or a
+`SearchSpec` run's `inputs.peerMailSends` and `inputs.peerMailLimits`. A limit that is set fails
+closed with a refusal the sender can read. The run's conserved budget bounds what mail costs
+either way, and a body that claims the supervisor's authority is refused whatever the limits are.
 
 #### Properties
 
@@ -25911,7 +26678,7 @@ Provider source for `attachWorker`; omitted only when resolution did not produce
 
 ##### terminalTakeover
 
-> `readonly` **terminalTakeover**: `"required"` \| `"unsupported"` \| `"unspecified"`
+> `readonly` **terminalTakeover**: `"unsupported"` \| `"required"` \| `"unspecified"`
 
 Capability-derived terminal takeover requirement.
 
@@ -26583,7 +27350,7 @@ Runtime acknowledgement for one exact steer operation.
 
 ##### effect
 
-> `readonly` **effect**: `"refused"` \| `"unknown"` \| `"not_live"` \| `"delivered"` \| `"unsupported"`
+> `readonly` **effect**: `"refused"` \| `"unknown"` \| `"not_live"` \| `"unsupported"` \| `"delivered"`
 
 ##### requestedAt
 
@@ -26596,6 +27363,24 @@ Runtime acknowledgement for one exact steer operation.
 ##### detail
 
 > `readonly` **detail**: `string`
+
+##### messageId?
+
+> `readonly` `optional` **messageId?**: `string`
+
+The child coordination instruction id or the root operation id, for correlation with the recipient.
+
+##### deliveryStage?
+
+> `readonly` `optional` **deliveryStage?**: `"queued"` \| `"offered"` \| `"consumed"`
+
+Evidence available at acknowledgement time. Older records do not distinguish these stages.
+
+##### interrupted?
+
+> `readonly` `optional` **interrupted?**: `false`
+
+This response delivered text without interrupting an active step.
 
 ##### pausedOn?
 
@@ -27904,7 +28689,7 @@ Optional policy that keeps part of each manager's budget for its own inference.
 
 ##### ownerBudget?
 
-> `readonly` `optional` **ownerBudget?**: [`Budget`](#budget-10)
+> `readonly` `optional` **ownerBudget?**: [`Budget`](#budget-11)
 
 The budget from which this scope's owner-share floor is derived.
 
@@ -27946,6 +28731,12 @@ Injected clock — keeps the journal `at` timestamp deterministic in tests.
 Lifecycle stream sink. `spawn` emits `agent.spawn`, `next` emits `agent.child` — the
  SAME stream `runAgentRounds`/`tool-loop` feed, so the recursive tree is ONE observable stream
  (the topology viewer reads it). Undefined ⇒ the journal stays the only record.
+
+##### retainedResume?
+
+> `readonly` `optional` **retainedResume?**: [`RetainedResumeSettings`](#retainedresumesettings)
+
+`SupervisorOpts.retainedResume`, inherited by nested scopes.
 
 ##### workerTrace?
 
@@ -28189,7 +28980,21 @@ select `code`: the caller's brain that makes every root call (`RunGraphOptions.b
 
 ##### budget
 
-> `readonly` **budget**: [`Budget`](#budget-10)
+> `readonly` **budget**: [`Budget`](#budget-11)
+
+##### peerMailSends?
+
+> `readonly` `optional` **peerMailSends?**: `number` \| `null`
+
+Send attempts per worker for message communication. Omitted or null is unlimited.
+ A finite allowance must be a positive safe integer.
+
+##### peerMailLimits?
+
+> `readonly` `optional` **peerMailLimits?**: `Partial`\<`Omit`\<[`PeerMailLimits`](#peermaillimits), `"maxSentPerWorker"`\>\> \| `null`
+
+The mailbox's other limits for message communication, each a named setting: mail and bytes
+ one worker may receive, reply depth, body and subject size. A limit left out, or 0, is off.
 
 ##### deliverable
 
@@ -28851,9 +29656,38 @@ The leaves of a flow's check nodes, for `supervise()`'s leaf path.
 
 > `readonly` **names**: readonly `string`[]
 
+The check nodes of the run's own flow.
+
 ##### leaf
 
 > `readonly` **leaf**: [`MakeWorkerAgent`](#makeworkeragent)
+
+##### nestedNames?
+
+> `readonly` `optional` **nestedNames?**: readonly `string`[]
+
+The check nodes of the graphs this run's maps edges run per item, at any depth.
+
+##### nestedLeaf?
+
+> `readonly` `optional` **nestedLeaf?**: (`check`, ...`spawn`) => [`Agent`](#agent)\<`unknown`\>
+
+The leaf of a check node inside a maps item graph. It runs only a command the run's own
+ graph holds for a node of that name, so a topology carried by a spawn can never add one.
+
+###### Parameters
+
+###### check
+
+[`GraphCheckNode`](#graphchecknode)
+
+###### spawn
+
+...\[`profile`: `AgentProfile`, `context?`: [`WorkerSpawnContext`](#workerspawncontext)\]
+
+###### Returns
+
+[`Agent`](#agent)\<`unknown`\>
 
 ***
 
@@ -28894,7 +29728,7 @@ Whole-run persistence and ownership. SQL contexts are acquired before replay and
 
 ##### budget
 
-> `readonly` **budget**: [`Budget`](#budget-10)
+> `readonly` **budget**: [`Budget`](#budget-11)
 
 The conserved compute pool for the whole run.
 
@@ -29105,7 +29939,7 @@ Stable manager-scoped assignment, including deterministic unkeyed siblings.
 
 ###### budget
 
-[`Budget`](#budget-10)
+[`Budget`](#budget-11)
 
 ###### label
 
@@ -29343,6 +30177,14 @@ against it, and no destroy wait outlasts the later of the window and one release
 (90 s). `0` makes one attempt only. Default: 90000 (90 seconds).
 See `SupervisorOpts.teardownConfirmMs`.
 
+##### retainedResume?
+
+> `readonly` `optional` **retainedResume?**: [`RetainedResumeSettings`](#retainedresumesettings)
+
+How a released box's confirmation waits on a host that answers 503 with Retry-After. See
+ `SupervisorOpts.retainedResume`. Default: honour every Retry-After (at least 1 s apart) until
+ the run's deadline.
+
 ##### retainedAtSettlement?
 
 > `readonly` `optional` **retainedAtSettlement?**: `"release"` \| `"keep"`
@@ -29465,7 +30307,7 @@ Runs an `extraTools` call; null/undefined falls through to the coordination disp
 
 ##### perWorker?
 
-> `readonly` `optional` **perWorker?**: [`Budget`](#budget-10)
+> `readonly` `optional` **perWorker?**: [`Budget`](#budget-11)
 
 The root's default slice for a child whose manager names no `budget`. Defaults to a quarter
  of the part of the pool children may reserve (the pool less any owner share). A nested
@@ -29495,6 +30337,15 @@ What a child's own time box (a `spawn_worker` `budget.deadlineMs`) does. Default
 How long a keyed worker whose turn ended over its budget keeps its environment for a
  `spawn_worker` of the same key with a larger budget to continue the same session (ms).
  Default 600,000; `0` keeps none. Released earlier by `cancel_worker` or the run's end.
+
+##### runtimeLimits?
+
+> `readonly` `optional` **runtimeLimits?**: [`RuntimeLimits`](#runtimelimits)
+
+Named per-call bounds for this run, by name (`RUNTIME_LIMITS` lists them with their
+ defaults): a number in the name's unit, `'unlimited'`, or `null` for the default. Every call
+ the run makes reads them; an invalid value is refused before any compute. See
+ `runtime-limits.ts`; `withRuntimeLimits` sets the same limits around any other entry.
 
 ##### workerSlots?
 
@@ -30658,7 +31509,7 @@ Product authorization for every down-leg continuation to a child.
 
 ##### perWorker
 
-> `readonly` **perWorker**: [`Budget`](#budget-10)
+> `readonly` **perWorker**: [`Budget`](#budget-11)
 
 Per-child budget reserved from the conserved pool on each spawn.
 
@@ -34291,28 +35142,38 @@ Where a question this driver cannot answer goes next. `answer_question` accepts 
 
 > **JsonScalar** = `string` \| `number` \| `boolean` \| `null`
 
-A JSON scalar: what a route condition compares. A numeric or stateful rule is a field the
- settling node writes (a boolean or a counter), never an expression evaluated here.
+A JSON scalar: what `equals` and `in` compare.
+
+***
+
+### RouteCounter
+
+> **RouteCounter** = `"settles"`
+
+A count Runtime keeps per flow node. `settles` is the number of usable results the node has
+ settled in this flow so far, the settle being routed included. A replayed flow re-walks the
+ same settles in the same order, so the count is the same on a resume.
 
 ***
 
 ### RouteMatch
 
-> **RouteMatch** = `object` & (\{ `equals`: [`JsonScalar`](#jsonscalar); \} \| \{ `in`: `ReadonlyArray`\<[`JsonScalar`](#jsonscalar)\>; \} \| \{ `exists`: `boolean`; \})
+> **RouteMatch** = `object` & (\{ `pointer`: `string`; \} \| \{ `counter`: [`RouteCounter`](#routecounter); \}) & (\{ `equals`: [`JsonScalar`](#jsonscalar); \} \| \{ `in`: `ReadonlyArray`\<[`JsonScalar`](#jsonscalar)\>; \} \| \{ `exists`: `boolean`; \} \| \{ `gt`: `number`; \} \| \{ `gte`: `number`; \} \| \{ `lt`: `number`; \} \| \{ `lte`: `number`; \})
 
-One condition over a settled result: the RFC 6901 `pointer` in the latest usable result of
- `node` (default: the edge's source). A node that has not settled matches nothing. `equals` and
- `in` need the pointer to resolve; `exists` tests whether it resolves.
+One condition over a flow node (default: the edge's source): a selection and exactly one test.
+
+The selection is the RFC 6901 `pointer` into the node's latest usable result, or the `counter`
+Runtime keeps for the node. A node that has not settled matches nothing by pointer and counts 0.
+
+`equals` and `in` compare JSON scalars and need the pointer to resolve; `exists` tests whether it
+resolves. `gt`, `gte`, `lt` and `lte` compare numbers: they hold only when the selected value is
+a finite number, so a missing field or a string never passes a threshold.
 
 #### Type Declaration
 
 ##### node?
 
 > `readonly` `optional` **node?**: `string`
-
-##### pointer
-
-> `readonly` **pointer**: `string`
 
 ***
 
@@ -34335,7 +35196,7 @@ The caller's answer to one gate visit: route on a choice, or end the run. `by` n
 
 ### RouteFlowEvent
 
-> **RouteFlowEvent** = \{ `kind`: `"analysis-attempt"`; `edge`: `string`; `assignmentId`: `string`; `traceRef`: `string`; \} \| \{ `kind`: `"traversal"`; `edge`: `string`; `from`: `string`; `to`: `string`; `outcome`: `"delivered"` \| `"unpropagated"`; `continuity`: [`ContinuityMode`](durable.md#continuitymode); `bytes`: `number`; `reason?`: `string`; `workerId?`: `string`; `sourceWorker?`: `string`; `gate?`: [`GateDecisionRecord`](https://github.com/tangle-network/agent-runtime/blob/main/src/mcp/tools/coordination-route-contracts.ts) & `object`; \} \| \{ `kind`: `"output"`; `node`: `string`; `workerId`: `string`; `result`: `unknown`; `edge?`: `string`; \} \| \{ `kind`: `"stopped"`; `code?`: `string`; `at`: `string`; `workerId`: `string`; `reason`: `string`; `edge?`: `string`; \} \| \{ `kind`: `"unrouted"`; `reason`: `"unrouted"` \| `"target-live"`; `node`: `string`; `workerId`: `string`; `detail`: `string`; `result?`: `unknown`; \}
+> **RouteFlowEvent** = \{ `kind`: `"analysis-attempt"`; `edge`: `string`; `assignmentId`: `string`; `traceRef`: `string`; \} \| \{ `kind`: `"traversal"`; `edge`: `string`; `from`: `string`; `to`: `string`; `outcome`: `"delivered"` \| `"unpropagated"`; `continuity`: [`ContinuityMode`](durable.md#continuitymode); `bytes`: `number`; `reason?`: `string`; `workerId?`: `string`; `sourceWorker?`: `string`; `gate?`: [`GateDecisionRecord`](https://github.com/tangle-network/agent-runtime/blob/main/src/mcp/tools/coordination-route-contracts.ts) & `object`; `draw?`: [`RouteDrawRecord`](#routedrawrecord); \} \| \{ `kind`: `"output"`; `node`: `string`; `workerId`: `string`; `result`: `unknown`; `edge?`: `string`; \} \| \{ `kind`: `"stopped"`; `code?`: `string`; `at`: `string`; `workerId`: `string`; `reason`: `string`; `edge?`: `string`; \} \| \{ `kind`: `"unrouted"`; `reason`: `"unrouted"` \| `"target-live"`; `node`: `string`; `workerId`: `string`; `detail`: `string`; `result?`: `unknown`; \}
 
 One flow step, published as a record-only `route` event (the settle that caused it already woke
 the manager):
@@ -34360,7 +35221,7 @@ the manager):
 
 ##### Type Literal
 
-\{ `kind`: `"traversal"`; `edge`: `string`; `from`: `string`; `to`: `string`; `outcome`: `"delivered"` \| `"unpropagated"`; `continuity`: [`ContinuityMode`](durable.md#continuitymode); `bytes`: `number`; `reason?`: `string`; `workerId?`: `string`; `sourceWorker?`: `string`; `gate?`: [`GateDecisionRecord`](https://github.com/tangle-network/agent-runtime/blob/main/src/mcp/tools/coordination-route-contracts.ts) & `object`; \}
+\{ `kind`: `"traversal"`; `edge`: `string`; `from`: `string`; `to`: `string`; `outcome`: `"delivered"` \| `"unpropagated"`; `continuity`: [`ContinuityMode`](durable.md#continuitymode); `bytes`: `number`; `reason?`: `string`; `workerId?`: `string`; `sourceWorker?`: `string`; `gate?`: [`GateDecisionRecord`](https://github.com/tangle-network/agent-runtime/blob/main/src/mcp/tools/coordination-route-contracts.ts) & `object`; `draw?`: [`RouteDrawRecord`](#routedrawrecord); \}
 
 ###### kind
 
@@ -34419,6 +35280,13 @@ A gate decision: who decided and what. `replayed` decisions are already journale
 ###### replayed?
 
 > `readonly` `optional` **replayed?**: `boolean`
+
+###### draw?
+
+> `readonly` `optional` **draw?**: [`RouteDrawRecord`](#routedrawrecord)
+
+The seeded choice this traversal made: the edge's seed, the index drawn and the list's
+ length.
 
 ***
 
@@ -35585,6 +36453,30 @@ A checkable task domain — implement these 5 hooks and the suite does the rest.
 
 ***
 
+### RuntimeLimitName
+
+> **RuntimeLimitName** = *typeof* [`RUNTIME_LIMITS`](#runtime_limits)\[`number`\]\[`"name"`\]
+
+A runtime limit's name.
+
+***
+
+### RuntimeLimitValue
+
+> **RuntimeLimitValue** = `number` \| `"unlimited"` \| `null`
+
+A limit's value: a number in its unit, `'unlimited'`, or `null` for the default.
+
+***
+
+### RuntimeLimits
+
+> **RuntimeLimits** = `{ readonly [Name in RuntimeLimitName]?: RuntimeLimitValue }`
+
+The limits a caller sets for one run; an omitted name keeps its default.
+
+***
+
 ### SandboxOutputMarker
 
 > **SandboxOutputMarker** = \{ `kind`: `"text"`; `bytes`: `number`; \} \| \{ `kind`: `"empty"`; \} \| \{ `kind`: `"absent"`; \}
@@ -35741,6 +36633,93 @@ fix is to budget the root, not to ask for less.
 > **ChatCompletionsTransport** = `NonNullable`\<[`RouterToolsSeam`](#routertoolsseam)\[`"complete"`\]\>
 
 Buffered OpenAI-compatible completion port used only for offline execution.
+
+***
+
+### ContextTransitionRecord
+
+> **ContextTransitionRecord** = \{ `outcome`: `"started"`; `transition`: `number`; `overflow`: [`ContextOverflow`](#contextoverflow); `handoff`: [`ContextHandoff`](#contexthandoff); \} \| \{ `outcome`: `"refused"`; `transition`: `number`; `overflow`: [`ContextOverflow`](#contextoverflow); `reason`: `string`; \} \| \{ `outcome`: `"repeated"`; `transition`: `number`; `overflow`: [`ContextOverflow`](#contextoverflow); `since`: `number`; \}
+
+How the retry loop answered a confirmed overflow, on that attempt's record. `started`: a new
+conversation starts from `handoff`; the attempt is not a failure retry and charges no failure
+bound. `refused`: the handoff is absent or unusable, and the loop stopped `terminal-error`.
+`repeated`: the conversation started at attempt `since` was refused for its length before it
+served a turn, and the loop stopped `repeated-failure`. Neither stop pauses an opted-in root: a
+new drive would send the same conversation, or one with nothing to start from.
+
+#### Union Members
+
+##### Type Literal
+
+\{ `outcome`: `"started"`; `transition`: `number`; `overflow`: [`ContextOverflow`](#contextoverflow); `handoff`: [`ContextHandoff`](#contexthandoff); \}
+
+###### outcome
+
+> `readonly` **outcome**: `"started"`
+
+###### transition
+
+> `readonly` **transition**: `number`
+
+1-based: which transition of this loop this is.
+
+###### overflow
+
+> `readonly` **overflow**: [`ContextOverflow`](#contextoverflow)
+
+###### handoff
+
+> `readonly` **handoff**: [`ContextHandoff`](#contexthandoff)
+
+***
+
+##### Type Literal
+
+\{ `outcome`: `"refused"`; `transition`: `number`; `overflow`: [`ContextOverflow`](#contextoverflow); `reason`: `string`; \}
+
+###### outcome
+
+> `readonly` **outcome**: `"refused"`
+
+###### transition
+
+> `readonly` **transition**: `number`
+
+Transitions this loop started before the refusal.
+
+###### overflow
+
+> `readonly` **overflow**: [`ContextOverflow`](#contextoverflow)
+
+###### reason
+
+> `readonly` **reason**: `string`
+
+***
+
+##### Type Literal
+
+\{ `outcome`: `"repeated"`; `transition`: `number`; `overflow`: [`ContextOverflow`](#contextoverflow); `since`: `number`; \}
+
+###### outcome
+
+> `readonly` **outcome**: `"repeated"`
+
+###### transition
+
+> `readonly` **transition**: `number`
+
+Transitions this loop started, the refused one included.
+
+###### overflow
+
+> `readonly` **overflow**: [`ContextOverflow`](#contextoverflow)
+
+###### since
+
+> `readonly` **since**: `number`
+
+The attempt whose overflow started the conversation that was refused again.
 
 ***
 
@@ -35912,9 +36891,15 @@ How a token count was obtained.
 
 ### UsageEvent
 
-> **UsageEvent** = \{ `kind`: `"tokens"`; `mode?`: `"cumulative"`; `tokensKnown?`: `false`; `input`: `number`; `output`: `number`; `freshInput?`: `number`; `cacheRead?`: `number`; `cacheWrite?`: `number`; `cacheBreakdownKnown?`: `false`; `provenance?`: [`TokenUsageProvenance`](#tokenusageprovenance); \} \| \{ `kind`: `"cost"`; `usdKnown`: `true`; `usd`: `number`; `provenance`: `"provider-receipt"` \| `"billing-receipt"`; \} \| \{ `kind`: `"cost"`; `usdKnown`: `false`; `usd`: `number`; `usdEstimated?`: `number`; `provenance`: `"catalog-estimate"` \| `"uncaptured"`; \} \| \{ `kind`: `"progress"`; `progress`: [`ExecutorProgressEvent`](#executorprogressevent); \} \| \{ `kind`: `"resource"`; `name`: `string`; `unit`: `string`; `amount`: `number`; `known`: `boolean`; \} \| \{ `kind`: `"iteration"`; \}
+> **UsageEvent** = \{ `kind`: `"subscription-turn"`; `receipt`: [`SubscriptionTurnPrice`](#subscriptionturnprice); \} \| \{ `kind`: `"tokens"`; `mode?`: `"cumulative"`; `tokensKnown?`: `false`; `input`: `number`; `output`: `number`; `freshInput?`: `number`; `cacheRead?`: `number`; `cacheWrite?`: `number`; `cacheBreakdownKnown?`: `false`; `provenance?`: [`TokenUsageProvenance`](#tokenusageprovenance); \} \| \{ `kind`: `"cost"`; `usdKnown`: `true`; `usd`: `number`; `provenance`: `"provider-receipt"` \| `"billing-receipt"`; \} \| \{ `kind`: `"cost"`; `usdKnown`: `false`; `usd`: `number`; `usdEstimated?`: `number`; `provenance`: `"catalog-estimate"` \| `"uncaptured"`; \} \| \{ `kind`: `"progress"`; `progress`: [`ExecutorProgressEvent`](#executorprogressevent); \} \| \{ `kind`: `"resource"`; `name`: `string`; `unit`: `string`; `amount`: `number`; `known`: `boolean`; \} \| \{ `kind`: `"iteration"`; \}
 
 #### Union Members
+
+##### Type Literal
+
+\{ `kind`: `"subscription-turn"`; `receipt`: [`SubscriptionTurnPrice`](#subscriptionturnprice); \}
+
+***
 
 ##### Type Literal
 
@@ -36633,13 +37618,13 @@ settles on the ordinary path and the recorded-result path writes no marker.
 
 ### SpawnEvent
 
-> **SpawnEvent** = \{ `kind`: `"spawned"`; `id`: [`NodeId`](#nodeid-6); `attemptId?`: `string`; `parent?`: [`NodeId`](#nodeid-6); `label`: `string`; `key?`: `string`; `assignmentId?`: `string`; `successorOf?`: [`NodeId`](#nodeid-6); `continues?`: \{ `ofWorker`: [`NodeId`](#nodeid-6); `environmentId`: `string`; \}; `budget`: [`Budget`](#budget-10); `runtime`: [`Runtime`](#runtime-7); `recursiveAdmission?`: \{ `policy`: [`RecursiveReservationPolicy`](#recursivereservationpolicy); \}; `ownedTreeRoot?`: [`NodeId`](#nodeid-6); `identity?`: [`NodeExecutionIdentity`](#nodeexecutionidentity); `profileRef?`: `string`; `modelSubstitution?`: [`SpawnModelSubstitution`](#spawnmodelsubstitution); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"admission-queued"`; `id`: [`NodeId`](#nodeid-6); `attemptId`: `string`; `gate`: `"budget"` \| `"slot"` \| `"seat"`; `resumeAt?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"admission-granted"`; `id`: [`NodeId`](#nodeid-6); `attemptId`: `string`; `deadlineArmedAt`: `string`; `deadlineAt?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"execution-input"`; `id`: [`NodeId`](#nodeid-6); `taskRef`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"execution-admitted"`; `id`: [`NodeId`](#nodeid-6); `admission`: [`RetainedRunAdmission`](#retainedrunadmission); `seq`: `number`; `at`: `string`; \} \| `object` & `Omit`\<[`ExecutorResult`](#executorresult)\<`unknown`\>, `"out"` \| `"teardown"`\> \| \{ `kind`: `"execution-abandoned"`; `id`: [`NodeId`](#nodeid-6); `inputSeq`: `number`; `pendingCause`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `failures`: `number`; `detail`: `string`; `outcome`: `"stopped"` \| `"uncertain"`; `stop?`: \{ `executionId`: `string`; `effect`: [`RetainedRunEffect`](#retainedruneffect); `error?`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"execution-evidence"`; `id`: [`NodeId`](#nodeid-6); `attemptId?`: `string`; `outRef`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `seq`: `number`; `at`: `string`; \} \| [`EvidencePendingEvent`](#evidencependingevent) \| \{ `kind`: `"execution-bound"`; `id`: [`NodeId`](#nodeid-6); `binding`: [`ExecutionBindingReceipt`](#executionbindingreceipt); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"materialized"`; `id`: [`NodeId`](#nodeid-6); `receipt`: [`ProfileMaterializationReceipt`](#profilematerializationreceipt); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"settled"`; `id`: [`NodeId`](#nodeid-6); `status`: `"done"` \| `"down"`; `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `verdict?`: `DefaultVerdict`; `spent`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `reason?`: `string`; `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `retainedExecution?`: `Exclude`\<[`RetainedExecutionState`](#retainedexecutionstate), `"pending"`\>; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `subtree?`: [`SubtreeSummary`](#subtreesummary); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"cancelled"`; `id`: [`NodeId`](#nodeid-6); `reason`: `string`; `source?`: `string`; `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `spent?`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `retainedExecution?`: `Exclude`\<[`RetainedExecutionState`](#retainedexecutionstate), `"pending"`\>; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `subtree?`: [`SubtreeSummary`](#subtreesummary); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"node-inputs-resolved"`; `id`: [`NodeId`](#nodeid-6); `node`: `string`; `instance`: `string`; `inputRef`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"edge-verdict"`; `id`: [`NodeId`](#nodeid-6); `edge`: `string`; `fired`: `boolean`; `sourceStatus`: `"done"` \| `"down"` \| `"invalid"`; `capped?`: `boolean`; `inputRef?`: `string`; `toInstance?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"join-state"`; `id`: [`NodeId`](#nodeid-6); `node`: `string`; `rule`: `"all"` \| `"any"` \| `"any_failed"` \| `"all_done"`; `satisfiedBy`: `ReadonlyArray`\<`string`\>; `consumedPending`: `ReadonlyArray`\<`string`\>; `instance`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"metered"`; `id`: [`NodeId`](#nodeid-6); `spend`: [`Spend`](#spend-1); `accountingOnly?`: `true`; `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"progress"`; `id`: [`NodeId`](#nodeid-6); `spend`: [`Spend`](#spend-1); `awaitingResult?`: \{ `since`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"reconciled"`; `id`: [`NodeId`](#nodeid-6); `spent`: [`Spend`](#spend-1); `reservation?`: [`Budget`](#budget-10); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `settledSeq?`: `number`; `reason?`: `string`; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `cancellation?`: \{ `source`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"teardown-unconfirmed"`; `id`: [`NodeId`](#nodeid-6); `label`: `string`; `runtime`: [`Runtime`](#runtime-7); `status`: [`NodeStatus`](#nodestatus); `environments?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `kept?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `attempts?`: `number`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"teardown-pending"`; `id`: [`NodeId`](#nodeid-6); `label`: `string`; `runtime`: [`Runtime`](#runtime-7); `status`: [`NodeStatus`](#nodestatus); `environments?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `kept?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `attempts?`: `number`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"teardown-confirmed"`; `id`: [`NodeId`](#nodeid-6); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"environment-terminal"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `status`: `"failed"` \| `"expired"`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"environment-teardown"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `destroyed`: `boolean`; `detail?`: `string`; `heldRelease?`: [`HeldRelease`](#heldrelease); `retired?`: `true`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-requested"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `request`: `WorkspaceCheckpointRequest`; `marker?`: [`WorkspaceCheckpointMarker`](#workspacecheckpointmarker); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-refused"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `idempotencyKey`: `string`; `message`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `checkpoint`: `WorkspaceCheckpointRef`; `marker?`: [`WorkspaceCheckpointMarker`](#workspacecheckpointmarker); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-fork-requested"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `idempotencyKey`: `string`; `requestDigest`: `Sha256Digest`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-fork-ready"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-fork-teardown"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `destroyed`: `boolean`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-capture"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `tree`: \{ `digest`: `Sha256Digest`; `manifest`: `AgentCandidateArtifactRef`; `files`: `number`; `bytes`: `number`; `storedBytes`: `number`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-cleanup"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `confirmed`: `boolean`; `capturedDigest?`: `Sha256Digest`; `refused?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-restored"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `sourceEnvironmentId`: `string`; `verified`: `boolean`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-capture-started"`; `id`: [`NodeId`](#nodeid-6); `executionId`: `string`; `environmentId`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-capture"`; `id`: [`NodeId`](#nodeid-6); `executionId`: `string`; `environmentId`: `string`; `ahead`: `number`; `queuedMs`: `number`; `captureMs?`: `number`; `archiveBytes?`: `number`; `outcome`: `"captured"` \| `"failed"`; `error?`: `string`; `stages?`: `Readonly`\<`Record`\<`string`, `number`\>\>; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"edge"`; `id`: [`NodeId`](#nodeid-6); `graph?`: [`NodeId`](#nodeid-6); `edge`: \{ `kind`: `"delegates"` \| `"analyzes"` \| `"maps"` \| `"routes"` \| `"data"`; `from`: `string`; `to`: `string`; `directive?`: `string`; `port?`: `string`; \}; `traversal`: `number`; `outcome`: `"delivered"` \| `"stripped"` \| `"empty"` \| `"unpropagated"` \| `"failed"`; `map?`: \{ `phase`: `"expand"` \| `"item"` \| `"join"`; `index?`: `number`; \}; `gate?`: `object` & (\{ `choice`: `string`; \} \| \{ `stop`: `string`; \}); `continuity?`: `"fresh"` \| `"resume"` \| `"steer"`; `bytes`: `number`; `reason?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"trace-unpropagated"`; `id`: [`NodeId`](#nodeid-6); `expectedTraceId`: `string`; `backend`: `string`; `reason`: `"no-env-channel"` \| `"no-worker-process"` \| `"caller-omitted"`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"seat-segment"`; `id`: [`NodeId`](#nodeid-6); `segmentIndex`: `number`; `stageIndex`: `number`; `phase`: `"started"` \| `"ended"`; `seat`: `string`; `harness`: `string`; `provider`: `string`; `model`: `string`; `reason?`: `"usage-limit"` \| `"completed"` \| `"failed"` \| `"cancelled"` \| `"paused"`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"seat-materialized"`; `id`: [`NodeId`](#nodeid-6); `segmentIndex`: `number`; `receipt`: [`ProfileMaterializationReceipt`](#profilematerializationreceipt); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"driver-attempt"`; `id`: [`NodeId`](#nodeid-6); `record`: [`DriverAttemptRecord`](#driverattemptrecord); `attemptId?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"seat-paused"`; `id`: [`NodeId`](#nodeid-6); `resumeAt`: `string`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| `object` & [`RunParkingRecord`](durable.md#runparkingrecord) \| \{ `kind`: `"root-segment"`; `id`: [`NodeId`](#nodeid-6); `from?`: [`RootSegment`](#rootsegment); `to`: [`RootSegment`](#rootsegment); `reason`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"root-reentered"`; `id`: [`NodeId`](#nodeid-6); `live`: `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>; `replaced`: `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"reopened"`; `id`: [`NodeId`](#nodeid-6); `operator`: `string`; `reason`: `string`; `operationId`: `string`; `prior`: \{ `kind`: `string`; `reason?`: `string`; `digest`: `string`; `archivedAs`: `string`; \}; `budget?`: [`Budget`](#budget-10); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"paused"`; `id`: [`NodeId`](#nodeid-6); `attempt`: `number`; `signal`: `string`; `cause`: `string`; `attemptMs`: `number`; `pauseMs`: `number`; `madeProgress`: `boolean`; `replacesStop?`: [`DriverAttemptStop`](#driverattemptstop); `streak?`: `number`; `resumeAt?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"barren-pause"`; `id`: [`NodeId`](#nodeid-6); `attempt`: `number`; `streak`: `number`; `pauseMs`: `number`; `resumeAt`: `string`; `lastProgressAt`: `string`; `seq`: `number`; `at`: `string`; \}
+> **SpawnEvent** = \{ `kind`: `"spawned"`; `id`: [`NodeId`](#nodeid-6); `attemptId?`: `string`; `parent?`: [`NodeId`](#nodeid-6); `label`: `string`; `key?`: `string`; `assignmentId?`: `string`; `successorOf?`: [`NodeId`](#nodeid-6); `continues?`: \{ `ofWorker`: [`NodeId`](#nodeid-6); `environmentId`: `string`; \}; `budget`: [`Budget`](#budget-11); `runtime`: [`Runtime`](#runtime-7); `recursiveAdmission?`: \{ `policy`: [`RecursiveReservationPolicy`](#recursivereservationpolicy); \}; `ownedTreeRoot?`: [`NodeId`](#nodeid-6); `identity?`: [`NodeExecutionIdentity`](#nodeexecutionidentity); `profileRef?`: `string`; `modelSubstitution?`: [`SpawnModelSubstitution`](#spawnmodelsubstitution); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"admission-queued"`; `id`: [`NodeId`](#nodeid-6); `attemptId`: `string`; `gate`: `"budget"` \| `"slot"` \| `"seat"`; `resumeAt?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"admission-granted"`; `id`: [`NodeId`](#nodeid-6); `attemptId`: `string`; `deadlineArmedAt`: `string`; `deadlineAt?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"execution-input"`; `id`: [`NodeId`](#nodeid-6); `taskRef`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"execution-admitted"`; `id`: [`NodeId`](#nodeid-6); `admission`: [`RetainedRunAdmission`](#retainedrunadmission); `seq`: `number`; `at`: `string`; \} \| `object` & `Omit`\<[`ExecutorResult`](#executorresult)\<`unknown`\>, `"out"` \| `"teardown"`\> \| \{ `kind`: `"execution-abandoned"`; `id`: [`NodeId`](#nodeid-6); `inputSeq`: `number`; `pendingCause`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `failures`: `number`; `detail`: `string`; `outcome`: `"stopped"` \| `"uncertain"`; `stop?`: \{ `executionId`: `string`; `effect`: [`RetainedRunEffect`](#retainedruneffect); `error?`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"execution-evidence"`; `id`: [`NodeId`](#nodeid-6); `attemptId?`: `string`; `outRef`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `seq`: `number`; `at`: `string`; \} \| [`EvidencePendingEvent`](#evidencependingevent) \| \{ `kind`: `"execution-bound"`; `id`: [`NodeId`](#nodeid-6); `binding`: [`ExecutionBindingReceipt`](#executionbindingreceipt); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"materialized"`; `id`: [`NodeId`](#nodeid-6); `receipt`: [`ProfileMaterializationReceipt`](#profilematerializationreceipt); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"settled"`; `id`: [`NodeId`](#nodeid-6); `status`: `"done"` \| `"down"`; `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `verdict?`: `DefaultVerdict`; `spent`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `reason?`: `string`; `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `retainedExecution?`: `Exclude`\<[`RetainedExecutionState`](#retainedexecutionstate), `"pending"`\>; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `subtree?`: [`SubtreeSummary`](#subtreesummary); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"cancelled"`; `id`: [`NodeId`](#nodeid-6); `reason`: `string`; `source?`: `string`; `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `spent?`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `retainedExecution?`: `Exclude`\<[`RetainedExecutionState`](#retainedexecutionstate), `"pending"`\>; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `subtree?`: [`SubtreeSummary`](#subtreesummary); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"node-inputs-resolved"`; `id`: [`NodeId`](#nodeid-6); `node`: `string`; `instance`: `string`; `inputRef`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"edge-verdict"`; `id`: [`NodeId`](#nodeid-6); `edge`: `string`; `fired`: `boolean`; `sourceStatus`: `"done"` \| `"down"` \| `"invalid"`; `capped?`: `boolean`; `inputRef?`: `string`; `toInstance?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"join-state"`; `id`: [`NodeId`](#nodeid-6); `node`: `string`; `rule`: `"all"` \| `"any"` \| `"any_failed"` \| `"all_done"`; `satisfiedBy`: `ReadonlyArray`\<`string`\>; `consumedPending`: `ReadonlyArray`\<`string`\>; `instance`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"metered"`; `id`: [`NodeId`](#nodeid-6); `spend`: [`Spend`](#spend-1); `accountingOnly?`: `true`; `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"progress"`; `id`: [`NodeId`](#nodeid-6); `spend`: [`Spend`](#spend-1); `awaitingResult?`: \{ `since`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"reconciled"`; `id`: [`NodeId`](#nodeid-6); `spent`: [`Spend`](#spend-1); `reservation?`: [`Budget`](#budget-11); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `settledSeq?`: `number`; `reason?`: `string`; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `cancellation?`: \{ `source`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"teardown-unconfirmed"`; `id`: [`NodeId`](#nodeid-6); `label`: `string`; `runtime`: [`Runtime`](#runtime-7); `status`: [`NodeStatus`](#nodestatus); `environments?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `kept?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `attempts?`: `number`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"teardown-pending"`; `id`: [`NodeId`](#nodeid-6); `label`: `string`; `runtime`: [`Runtime`](#runtime-7); `status`: [`NodeStatus`](#nodestatus); `environments?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `kept?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `attempts?`: `number`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"teardown-confirmed"`; `id`: [`NodeId`](#nodeid-6); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"environment-terminal"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `status`: `"failed"` \| `"expired"`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"environment-teardown"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `destroyed`: `boolean`; `detail?`: `string`; `heldRelease?`: [`HeldRelease`](#heldrelease); `retired?`: `true`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-requested"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `request`: `WorkspaceCheckpointRequest`; `marker?`: [`WorkspaceCheckpointMarker`](#workspacecheckpointmarker); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-refused"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `idempotencyKey`: `string`; `message`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `checkpoint`: `WorkspaceCheckpointRef`; `marker?`: [`WorkspaceCheckpointMarker`](#workspacecheckpointmarker); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-fork-requested"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `idempotencyKey`: `string`; `requestDigest`: `Sha256Digest`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-fork-ready"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-fork-teardown"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `destroyed`: `boolean`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-capture"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `tree`: \{ `digest`: `Sha256Digest`; `manifest`: `AgentCandidateArtifactRef`; `files`: `number`; `bytes`: `number`; `storedBytes`: `number`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-cleanup"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `confirmed`: `boolean`; `capturedDigest?`: `Sha256Digest`; `refused?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-restored"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `sourceEnvironmentId`: `string`; `verified`: `boolean`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-capture-started"`; `id`: [`NodeId`](#nodeid-6); `executionId`: `string`; `environmentId`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-capture"`; `id`: [`NodeId`](#nodeid-6); `executionId`: `string`; `environmentId`: `string`; `ahead`: `number`; `queuedMs`: `number`; `captureMs?`: `number`; `archiveBytes?`: `number`; `outcome`: `"captured"` \| `"failed"`; `error?`: `string`; `stages?`: `Readonly`\<`Record`\<`string`, `number`\>\>; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"edge"`; `id`: [`NodeId`](#nodeid-6); `graph?`: [`NodeId`](#nodeid-6); `edge`: \{ `kind`: `"delegates"` \| `"analyzes"` \| `"maps"` \| `"routes"` \| `"data"`; `from`: `string`; `to`: `string`; `directive?`: `string`; `port?`: `string`; \}; `traversal`: `number`; `outcome`: `"delivered"` \| `"stripped"` \| `"empty"` \| `"unpropagated"` \| `"failed"`; `map?`: \{ `phase`: `"expand"` \| `"item"` \| `"join"`; `index?`: `number`; \}; `gate?`: `object` & (\{ `choice`: `string`; \} \| \{ `stop`: `string`; \}); `draw?`: \{ `seed`: `number`; `firing`: `number`; `index`: `number`; `count`: `number`; \}; `continuity?`: `"fresh"` \| `"resume"` \| `"steer"`; `bytes`: `number`; `reason?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"trace-unpropagated"`; `id`: [`NodeId`](#nodeid-6); `expectedTraceId`: `string`; `backend`: `string`; `reason`: `"no-env-channel"` \| `"no-worker-process"` \| `"caller-omitted"`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"seat-segment"`; `resumeCheckpoint?`: \{ `sourceEnvironmentId`: `string`; `checkpointId`: `string`; \}; `id`: [`NodeId`](#nodeid-6); `segmentIndex`: `number`; `stageIndex`: `number`; `phase`: `"started"` \| `"ended"`; `seat`: `string`; `harness`: `string`; `provider`: `string`; `model`: `string`; `reason?`: `"usage-limit"` \| `"completed"` \| `"failed"` \| `"cancelled"` \| `"paused"`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"seat-materialized"`; `id`: [`NodeId`](#nodeid-6); `segmentIndex`: `number`; `receipt`: [`ProfileMaterializationReceipt`](#profilematerializationreceipt); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"driver-attempt"`; `id`: [`NodeId`](#nodeid-6); `record`: [`DriverAttemptRecord`](#driverattemptrecord); `attemptId?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"seat-paused"`; `id`: [`NodeId`](#nodeid-6); `resumeAt`: `string`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| `object` & [`RunParkingRecord`](durable.md#runparkingrecord) \| \{ `kind`: `"root-segment"`; `id`: [`NodeId`](#nodeid-6); `from?`: [`RootSegment`](#rootsegment); `to`: [`RootSegment`](#rootsegment); `reason`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"root-reentered"`; `id`: [`NodeId`](#nodeid-6); `live`: `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>; `replaced`: `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"reopened"`; `id`: [`NodeId`](#nodeid-6); `operator`: `string`; `reason`: `string`; `operationId`: `string`; `prior`: \{ `kind`: `string`; `reason?`: `string`; `digest`: `string`; `archivedAs`: `string`; \}; `budget?`: [`Budget`](#budget-11); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"paused"`; `id`: [`NodeId`](#nodeid-6); `attempt`: `number`; `signal`: `string`; `cause`: `string`; `attemptMs`: `number`; `pauseMs`: `number`; `madeProgress`: `boolean`; `replacesStop?`: [`DriverAttemptStop`](#driverattemptstop); `streak?`: `number`; `resumeAt?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"barren-pause"`; `id`: [`NodeId`](#nodeid-6); `attempt`: `number`; `streak`: `number`; `pauseMs`: `number`; `resumeAt`: `string`; `lastProgressAt`: `string`; `seq`: `number`; `at`: `string`; \}
 
 #### Union Members
 
 ##### Type Literal
 
-\{ `kind`: `"spawned"`; `id`: [`NodeId`](#nodeid-6); `attemptId?`: `string`; `parent?`: [`NodeId`](#nodeid-6); `label`: `string`; `key?`: `string`; `assignmentId?`: `string`; `successorOf?`: [`NodeId`](#nodeid-6); `continues?`: \{ `ofWorker`: [`NodeId`](#nodeid-6); `environmentId`: `string`; \}; `budget`: [`Budget`](#budget-10); `runtime`: [`Runtime`](#runtime-7); `recursiveAdmission?`: \{ `policy`: [`RecursiveReservationPolicy`](#recursivereservationpolicy); \}; `ownedTreeRoot?`: [`NodeId`](#nodeid-6); `identity?`: [`NodeExecutionIdentity`](#nodeexecutionidentity); `profileRef?`: `string`; `modelSubstitution?`: [`SpawnModelSubstitution`](#spawnmodelsubstitution); `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"spawned"`; `id`: [`NodeId`](#nodeid-6); `attemptId?`: `string`; `parent?`: [`NodeId`](#nodeid-6); `label`: `string`; `key?`: `string`; `assignmentId?`: `string`; `successorOf?`: [`NodeId`](#nodeid-6); `continues?`: \{ `ofWorker`: [`NodeId`](#nodeid-6); `environmentId`: `string`; \}; `budget`: [`Budget`](#budget-11); `runtime`: [`Runtime`](#runtime-7); `recursiveAdmission?`: \{ `policy`: [`RecursiveReservationPolicy`](#recursivereservationpolicy); \}; `ownedTreeRoot?`: [`NodeId`](#nodeid-6); `identity?`: [`NodeExecutionIdentity`](#nodeexecutionidentity); `profileRef?`: `string`; `modelSubstitution?`: [`SpawnModelSubstitution`](#spawnmodelsubstitution); `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -36698,7 +37683,7 @@ The budget-stopped node whose held environment and session this node continues.
 
 ###### budget
 
-> **budget**: [`Budget`](#budget-10)
+> **budget**: [`Budget`](#budget-11)
 
 ###### runtime
 
@@ -37508,7 +38493,7 @@ Present on the row a worker publishes when it starts waiting on its exact result
 
 ##### Type Literal
 
-\{ `kind`: `"reconciled"`; `id`: [`NodeId`](#nodeid-6); `spent`: [`Spend`](#spend-1); `reservation?`: [`Budget`](#budget-10); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `settledSeq?`: `number`; `reason?`: `string`; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `cancellation?`: \{ `source`: `string`; \}; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"reconciled"`; `id`: [`NodeId`](#nodeid-6); `spent`: [`Spend`](#spend-1); `reservation?`: [`Budget`](#budget-11); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `settledSeq?`: `number`; `reason?`: `string`; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `cancellation?`: \{ `source`: `string`; \}; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -37540,7 +38525,7 @@ A retained child's reservation was reconciled at the child-work floor its execut
 
 ###### reservation?
 
-> `optional` **reservation?**: [`Budget`](#budget-10)
+> `optional` **reservation?**: [`Budget`](#budget-11)
 
 Remaining backing of an active seat-paused allocation, including unacknowledged or
 unmeasured liabilities. Execution may already be terminal; only later custody/accounting
@@ -38487,7 +39472,7 @@ The capture port's own split of `captureMs`, in its names and units (ms, bytes).
 
 ##### Type Literal
 
-\{ `kind`: `"edge"`; `id`: [`NodeId`](#nodeid-6); `graph?`: [`NodeId`](#nodeid-6); `edge`: \{ `kind`: `"delegates"` \| `"analyzes"` \| `"maps"` \| `"routes"` \| `"data"`; `from`: `string`; `to`: `string`; `directive?`: `string`; `port?`: `string`; \}; `traversal`: `number`; `outcome`: `"delivered"` \| `"stripped"` \| `"empty"` \| `"unpropagated"` \| `"failed"`; `map?`: \{ `phase`: `"expand"` \| `"item"` \| `"join"`; `index?`: `number`; \}; `gate?`: `object` & (\{ `choice`: `string`; \} \| \{ `stop`: `string`; \}); `continuity?`: `"fresh"` \| `"resume"` \| `"steer"`; `bytes`: `number`; `reason?`: `string`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"edge"`; `id`: [`NodeId`](#nodeid-6); `graph?`: [`NodeId`](#nodeid-6); `edge`: \{ `kind`: `"delegates"` \| `"analyzes"` \| `"maps"` \| `"routes"` \| `"data"`; `from`: `string`; `to`: `string`; `directive?`: `string`; `port?`: `string`; \}; `traversal`: `number`; `outcome`: `"delivered"` \| `"stripped"` \| `"empty"` \| `"unpropagated"` \| `"failed"`; `map?`: \{ `phase`: `"expand"` \| `"item"` \| `"join"`; `index?`: `number`; \}; `gate?`: `object` & (\{ `choice`: `string`; \} \| \{ `stop`: `string`; \}); `draw?`: \{ `seed`: `number`; `firing`: `number`; `index`: `number`; `count`: `number`; \}; `continuity?`: `"fresh"` \| `"resume"` \| `"steer"`; `bytes`: `number`; `reason?`: `string`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -38578,6 +39563,29 @@ A flow gate's decision row (`from` is the gate, `traversal` its visit): who deci
 
 > **by**: `string`
 
+###### draw?
+
+> `optional` **draw?**: `object`
+
+A routes edge's seeded draw: the edge's seed, which firing of the edge drew, the index
+ drawn and the list's length. A replayed run derives the same index from the same values.
+
+###### draw.seed
+
+> **seed**: `number`
+
+###### draw.firing
+
+> **firing**: `number`
+
+###### draw.index
+
+> **index**: `number`
+
+###### draw.count
+
+> **count**: `number`
+
 ###### continuity?
 
 > `optional` **continuity?**: `"fresh"` \| `"resume"` \| `"steer"`
@@ -38657,14 +39665,28 @@ The worker-execution backend that has no propagation channel.
 
 ##### Type Literal
 
-\{ `kind`: `"seat-segment"`; `id`: [`NodeId`](#nodeid-6); `segmentIndex`: `number`; `stageIndex`: `number`; `phase`: `"started"` \| `"ended"`; `seat`: `string`; `harness`: `string`; `provider`: `string`; `model`: `string`; `reason?`: `"usage-limit"` \| `"completed"` \| `"failed"` \| `"cancelled"` \| `"paused"`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"seat-segment"`; `resumeCheckpoint?`: \{ `sourceEnvironmentId`: `string`; `checkpointId`: `string`; \}; `id`: [`NodeId`](#nodeid-6); `segmentIndex`: `number`; `stageIndex`: `number`; `phase`: `"started"` \| `"ended"`; `seat`: `string`; `harness`: `string`; `provider`: `string`; `model`: `string`; `reason?`: `"usage-limit"` \| `"completed"` \| `"failed"` \| `"cancelled"` \| `"paused"`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
 > **kind**: `"seat-segment"`
 
-A subscription segment boundary. Informational: execution and cost replay skip it.
+A subscription segment boundary. A resumed segment may require an exact workspace.
 The open and close records share a segment index, and never contain credentials.
+
+###### resumeCheckpoint?
+
+> `optional` **resumeCheckpoint?**: `object`
+
+The exact replacement workspace required to start this segment after a seat reset.
+
+###### resumeCheckpoint.sourceEnvironmentId
+
+> **sourceEnvironmentId**: `string`
+
+###### resumeCheckpoint.checkpointId
+
+> **checkpointId**: `string`
 
 ###### id
 
@@ -38899,7 +39921,7 @@ A supervisor resumed a run that an earlier process drove, typically one that sto
 
 ##### Type Literal
 
-\{ `kind`: `"reopened"`; `id`: [`NodeId`](#nodeid-6); `operator`: `string`; `reason`: `string`; `operationId`: `string`; `prior`: \{ `kind`: `string`; `reason?`: `string`; `digest`: `string`; `archivedAs`: `string`; \}; `budget?`: [`Budget`](#budget-10); `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"reopened"`; `id`: [`NodeId`](#nodeid-6); `operator`: `string`; `reason`: `string`; `operationId`: `string`; `prior`: \{ `kind`: `string`; `reason?`: `string`; `digest`: `string`; `archivedAs`: `string`; \}; `budget?`: [`Budget`](#budget-11); `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -38957,7 +39979,7 @@ The archive, relative to the run directory, such as `settles/1.json`.
 
 ###### budget?
 
-> `optional` **budget?**: [`Budget`](#budget-10)
+> `optional` **budget?**: [`Budget`](#budget-11)
 
 ###### seq
 
@@ -39391,7 +40413,7 @@ Whether the declared completion check has passed; `'none'` means the caller decl
 
 ### DriverReentry
 
-> **DriverReentry** = \{ `reason`: `"unmet-contract"`; `steer`: `string`; `continuation`: `number`; `barren?`: \{ `streak`: `number`; `pausedMs`: `number`; \}; \} \| \{ `reason`: `"driver-failure"`; `failure`: `string`; `retry`: `number`; `pausedMs?`: `number`; \} \| \{ `reason`: `"wake"`; `input`: `string`; `wake`: `number`; \} \| \{ `reason`: `"upstream-unavailable"`; `signal`: `string`; `pause`: `number`; \} \| \{ `reason`: `"run-reentered"`; `live`: `ReadonlyArray`\<`string`\>; `replaced`: `ReadonlyArray`\<`string`\>; \}
+> **DriverReentry** = \{ `reason`: `"unmet-contract"`; `steer`: `string`; `continuation`: `number`; `barren?`: \{ `streak`: `number`; `pausedMs`: `number`; \}; \} \| \{ `reason`: `"driver-failure"`; `failure`: `string`; `retry`: `number`; `pausedMs?`: `number`; `contextTransition?`: [`ContextTransition`](#contexttransition); \} \| \{ `reason`: `"wake"`; `input`: `string`; `wake`: `number`; \} \| \{ `reason`: `"upstream-unavailable"`; `signal`: `string`; `pause`: `number`; \} \| \{ `reason`: `"run-reentered"`; `live`: `ReadonlyArray`\<`string`\>; `replaced`: `ReadonlyArray`\<`string`\>; \}
 
 Why the loop is entering the driver again (absent on the first attempt only). An `unmet-contract`
  re-entry carries Runtime's continuation note; a `driver-failure` re-entry carries none, since
@@ -39438,7 +40460,7 @@ Present when the barren streak had reached `maxBarren` and the loop paused befor
 
 ##### Type Literal
 
-\{ `reason`: `"driver-failure"`; `failure`: `string`; `retry`: `number`; `pausedMs?`: `number`; \}
+\{ `reason`: `"driver-failure"`; `failure`: `string`; `retry`: `number`; `pausedMs?`: `number`; `contextTransition?`: [`ContextTransition`](#contexttransition); \}
 
 ###### reason
 
@@ -39454,13 +40476,22 @@ The failure that ended the previous drive, as recorded.
 
 > `readonly` **retry**: `number`
 
-1-based: which failure retry this is.
+1-based: which failure retry this is. With `contextTransition`, the failure retries
+ before it, 0 when none: a transition is not one.
 
 ###### pausedMs?
 
 > `readonly` `optional` **pausedMs?**: `number`
 
 Present when the failure would have stopped the run and the root paused instead.
+
+###### contextTransition?
+
+> `readonly` `optional` **contextTransition?**: [`ContextTransition`](#contexttransition)
+
+Present when the provider refused the previous drive's conversation as longer than the
+ model accepts: this drive starts a new conversation in the same environment, on the same
+ seat and under the same budget, from the verified handoff.
 
 ***
 
@@ -39649,7 +40680,17 @@ A flow graph's entry and gates; absent for any other graph.
 
 ##### perWorker?
 
-> `readonly` `optional` **perWorker?**: [`Budget`](#budget-10)
+> `readonly` `optional` **perWorker?**: [`Budget`](#budget-11)
+
+##### peerMail?
+
+> `readonly` `optional` **peerMail?**: `object`
+
+Peer mail limits; absent for a graph that serves no mail.
+
+###### peerMail.limits?
+
+> `readonly` `optional` **limits?**: `Partial`\<[`PeerMailLimits`](#peermaillimits)\>
 
 ***
 
@@ -39691,7 +40732,7 @@ Named authored text slots that a graph profile candidate may change.
 
 ### GraphEdge
 
-> **GraphEdge** = \{ `kind`: `"delegates"`; `from`: [`NodeId`](#nodeid-6); `to`: [`NodeId`](#nodeid-6); `directive`: [`PromptHandle`](#prompthandle); `maxTraversals?`: `number`; `continuity?`: [`ContinuityMode`](durable.md#continuitymode); \} \| \{ `kind`: `"analyzes"`; `analyst`: `string`; `over`: `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>; `to`: [`NodeId`](#nodeid-6); `directive`: [`PromptHandle`](#prompthandle); `maxTraversals?`: `number`; \} \| \{ `kind`: `"maps"`; `from`: [`NodeId`](#nodeid-6); `pointer`: `string`; `to?`: [`NodeId`](#nodeid-6); `graph?`: [`GraphTopology`](#graphtopology); `join`: [`NodeId`](#nodeid-6); `directive`: [`PromptHandle`](#prompthandle); `maxItems`: `number`; `concurrency`: `number`; `onItemFailure`: [`MapItemFailurePolicy`](#mapitemfailurepolicy); `itemBudget?`: `Partial`\<[`Budget`](#budget-10)\>; \} \| \{ `kind`: `"routes"`; `from`: [`NodeId`](#nodeid-6) \| `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>; `to`: [`NodeId`](#nodeid-6) \| `ReadonlyArray`\<[`NodeId`](#nodeid-6)\> \| \{ `stop`: `string`; \} \| \{ `finish`: `string`; \}; `directive`: [`PromptHandle`](#prompthandle); `when?`: [`RouteWhen`](#routewhen); `evidence?`: `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>; `maxTraversals?`: `number`; `continuity?`: [`ContinuityMode`](durable.md#continuitymode); \}
+> **GraphEdge** = \{ `kind`: `"delegates"`; `from`: [`NodeId`](#nodeid-6); `to`: [`NodeId`](#nodeid-6); `directive`: [`PromptHandle`](#prompthandle); `maxTraversals?`: `number`; `continuity?`: [`ContinuityMode`](durable.md#continuitymode); \} \| \{ `kind`: `"analyzes"`; `analyst`: `string`; `over`: `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>; `to`: [`NodeId`](#nodeid-6); `directive`: [`PromptHandle`](#prompthandle); `maxTraversals?`: `number`; \} \| \{ `kind`: `"maps"`; `from`: [`NodeId`](#nodeid-6); `pointer`: `string`; `to?`: [`NodeId`](#nodeid-6); `graph?`: [`GraphTopology`](#graphtopology); `join`: [`NodeId`](#nodeid-6); `directive`: [`PromptHandle`](#prompthandle); `maxItems`: `number`; `concurrency`: `number`; `onItemFailure`: [`MapItemFailurePolicy`](#mapitemfailurepolicy); `itemBudget?`: `Partial`\<[`Budget`](#budget-11)\>; \} \| \{ `kind`: `"routes"`; `from`: [`NodeId`](#nodeid-6) \| `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>; `to`: [`NodeId`](#nodeid-6) \| `ReadonlyArray`\<[`NodeId`](#nodeid-6)\> \| \{ `stop`: `string`; \} \| \{ `finish`: `string`; \}; `directive`: [`PromptHandle`](#prompthandle); `when?`: [`RouteWhen`](#routewhen); `evidence?`: `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>; `maxTraversals?`: `number`; `continuity?`: [`ContinuityMode`](durable.md#continuitymode); `draw?`: [`RouteDraw`](#routedraw); \}
 
 #### Union Members
 
@@ -39788,7 +40829,7 @@ Traversals beyond this are ledgered as exhausted (`unpropagated`). In a flow the
 
 ##### Type Literal
 
-\{ `kind`: `"maps"`; `from`: [`NodeId`](#nodeid-6); `pointer`: `string`; `to?`: [`NodeId`](#nodeid-6); `graph?`: [`GraphTopology`](#graphtopology); `join`: [`NodeId`](#nodeid-6); `directive`: [`PromptHandle`](#prompthandle); `maxItems`: `number`; `concurrency`: `number`; `onItemFailure`: [`MapItemFailurePolicy`](#mapitemfailurepolicy); `itemBudget?`: `Partial`\<[`Budget`](#budget-10)\>; \}
+\{ `kind`: `"maps"`; `from`: [`NodeId`](#nodeid-6); `pointer`: `string`; `to?`: [`NodeId`](#nodeid-6); `graph?`: [`GraphTopology`](#graphtopology); `join`: [`NodeId`](#nodeid-6); `directive`: [`PromptHandle`](#prompthandle); `maxItems`: `number`; `concurrency`: `number`; `onItemFailure`: [`MapItemFailurePolicy`](#mapitemfailurepolicy); `itemBudget?`: `Partial`\<[`Budget`](#budget-11)\>; \}
 
 Fan-out over a list that exists only at run time, then one join. When `from` settles `done`,
 the array at `pointer` in its result is expanded: each element becomes the TASK of one item
@@ -39872,7 +40913,7 @@ How many items run at once.
 
 ###### itemBudget?
 
-> `readonly` `optional` **itemBudget?**: `Partial`\<[`Budget`](#budget-10)\>
+> `readonly` `optional` **itemBudget?**: `Partial`\<[`Budget`](#budget-11)\>
 
 Each item's budget, merged over the per-worker default as `spawn_worker`'s `budget` is.
 
@@ -39880,7 +40921,7 @@ Each item's budget, merged over the per-worker default as `spawn_worker`'s `budg
 
 ##### Type Literal
 
-\{ `kind`: `"routes"`; `from`: [`NodeId`](#nodeid-6) \| `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>; `to`: [`NodeId`](#nodeid-6) \| `ReadonlyArray`\<[`NodeId`](#nodeid-6)\> \| \{ `stop`: `string`; \} \| \{ `finish`: `string`; \}; `directive`: [`PromptHandle`](#prompthandle); `when?`: [`RouteWhen`](#routewhen); `evidence?`: `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>; `maxTraversals?`: `number`; `continuity?`: [`ContinuityMode`](durable.md#continuitymode); \}
+\{ `kind`: `"routes"`; `from`: [`NodeId`](#nodeid-6) \| `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>; `to`: [`NodeId`](#nodeid-6) \| `ReadonlyArray`\<[`NodeId`](#nodeid-6)\> \| \{ `stop`: `string`; \} \| \{ `finish`: `string`; \}; `directive`: [`PromptHandle`](#prompthandle); `when?`: [`RouteWhen`](#routewhen); `evidence?`: `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>; `maxTraversals?`: `number`; `continuity?`: [`ContinuityMode`](durable.md#continuitymode); `draw?`: [`RouteDraw`](#routedraw); \}
 
 A route in a flow graph (one with `entry`): Runtime traverses it when `from` settles, so no
 root decides the order, the branch, the repair loop or the stop. On each usable settle of
@@ -39944,6 +40985,16 @@ Traversals beyond this are skipped (ledgered `unpropagated`) and matching contin
 `'resume'` re-attaches each spawn of the target to its latest settled session. Omit =
  `'fresh'`.
 
+###### draw?
+
+> `readonly` `optional` **draw?**: [`RouteDraw`](#routedraw)
+
+A seeded uniform choice among the elements of a settled list, made each time the edge
+ fires and handed to its target as `task.draw = { seed, firing, index, count, item }`. The
+ index is a pure function of the seed, the edge id and which firing of the edge it is
+ ([routeDrawIndex](#routedrawindex)), and the row of the traversal carries it. A join names the
+ `node` it draws from.
+
 ***
 
 ### EdgeDeliveryOutcome
@@ -39985,6 +41036,12 @@ Environment fields supplied to every interactive worker after Runtime adds the e
 > **SupervisorSpanAttributes** = `Record`\<`string`, `string` \| `number` \| `boolean`\>
 
 OTLP span attribute values; exported because `SupervisorSpanOptions.attributes` is public.
+
+***
+
+### OwnedTeamEvent
+
+> **OwnedTeamEvent** = \{ `type`: `"log_written"`; `member`: `string`; `sequence`: `number`; `callId`: `string`; \} \| \{ `type`: `"idle"`; `member`: `string`; \} \| \{ `type`: `"meter_crossed"`; `member`: `string`; `previous`: `number`; `total`: `number`; `threshold`: `number`; \}
 
 ***
 
@@ -40030,6 +41087,14 @@ Actual handler outcomes; queue admission never stands in for delivered steering.
 
 The stores a supervised run needs, in-memory or file-backed. `InMemoryRunContext` is the
  historical name for the same shape.
+
+***
+
+### SearchSpecPeerMailLimits
+
+> **SearchSpecPeerMailLimits** = `Partial`\<`Omit`\<[`PeerMailLimits`](#peermaillimits), `"maxSentPerWorker"`\>\>
+
+The mailbox limits a run names beside its send allowance, which `inputs.peerMailSends` owns.
 
 ***
 
@@ -40384,6 +41449,92 @@ One native capture/read bound per child; replay resolves references rather than 
 
 ***
 
+### RUNTIME\_LIMITS
+
+> `const` **RUNTIME\_LIMITS**: readonly \[`Readonly`\<\{ `name`: `"durable-writer-silence-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `180`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"successful-shutdown-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `5`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"accepted-result-silence-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `300`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"retained-status-read-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `60`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"retained-tail-replay-silence-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `60`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"native-stop-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `30`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"harness-transcript-settle-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `360`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"environment-lookup-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `30`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"release-checkpoint-cleanup-silence-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `900`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"release-destroy-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `90`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"workspace-checkpoint-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `120`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"bridge-route-probe-silence-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `30`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"sandbox-transient-attempts"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `5`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"sandbox-ready-silence-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `600`; `description`: `string`; \}\>, `Readonly`\<\{ `name`: `"funds-hold-seconds"`; `unit`: `"seconds"` \| `"attempts"`; `bound`: `"silence"` \| `"total"` \| `"count"`; `default`: `"unlimited"`; `description`: `string`; \}\>\]
+
+Every runtime limit, in the order a caller would print them.
+
+***
+
+### MAX\_LIMIT\_SECONDS
+
+> `const` **MAX\_LIMIT\_SECONDS**: `number`
+
+Longest finite duration a limit accepts: Node's largest timer delay (2**31-1 ms), in seconds.
+
+***
+
+### RUNTIME\_LIMIT\_DEFAULTS
+
+> `const` **RUNTIME\_LIMIT\_DEFAULTS**: `object`
+
+Each limit's default, in its unit, by name.
+
+#### Type Declaration
+
+##### durable-writer-silence-seconds
+
+> **durable-writer-silence-seconds**: `180`
+
+##### successful-shutdown-seconds
+
+> **successful-shutdown-seconds**: `5`
+
+##### accepted-result-silence-seconds
+
+> **accepted-result-silence-seconds**: `300`
+
+##### retained-status-read-seconds
+
+> **retained-status-read-seconds**: `60`
+
+##### retained-tail-replay-silence-seconds
+
+> **retained-tail-replay-silence-seconds**: `60`
+
+##### native-stop-seconds
+
+> **native-stop-seconds**: `30`
+
+##### harness-transcript-settle-seconds
+
+> **harness-transcript-settle-seconds**: `360`
+
+##### environment-lookup-seconds
+
+> **environment-lookup-seconds**: `30`
+
+##### release-checkpoint-cleanup-silence-seconds
+
+> **release-checkpoint-cleanup-silence-seconds**: `900`
+
+##### release-destroy-seconds
+
+> **release-destroy-seconds**: `90`
+
+##### workspace-checkpoint-seconds
+
+> **workspace-checkpoint-seconds**: `120`
+
+##### bridge-route-probe-silence-seconds
+
+> **bridge-route-probe-silence-seconds**: `30`
+
+##### sandbox-transient-attempts
+
+> **sandbox-transient-attempts**: `5`
+
+##### sandbox-ready-silence-seconds
+
+> **sandbox-ready-silence-seconds**: `600`
+
+##### funds-hold-seconds
+
+> **funds-hold-seconds**: `"unlimited"`
+
+***
+
 ### ROUTER\_CLIENT\_HEADER
 
 > `const` **ROUTER\_CLIENT\_HEADER**: `"x-tangle-client"` = `'x-tangle-client'`
@@ -40494,7 +41645,7 @@ The canonical policy admission, restricted to portable JSON rather than host cal
 
 ### defaultDelegateBudget
 
-> `const` **defaultDelegateBudget**: [`Budget`](#budget-10)
+> `const` **defaultDelegateBudget**: [`Budget`](#budget-11)
 
 The conserved pool a `delegate()` call applies when the caller does not pass its own `budget`.
  A modest token ceiling + a small iteration ceiling — generous enough for a few-worker decompose,
@@ -40514,9 +41665,26 @@ Keep-best under the completion oracle — the DEFAULT finalizer and the exact be
 
 ### graphRouteWhenSchema
 
-> `const` **graphRouteWhenSchema**: `ZodUnion`\<readonly \[`ZodUnion`\<readonly \[`ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `equals`: `ZodUnion`\<readonly \[`ZodString`, `ZodNumber`, `ZodBoolean`, `ZodNull`\]\>; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `in`: `ZodArray`\<`ZodUnion`\<readonly \[`ZodString`, `ZodNumber`, `ZodBoolean`, `ZodNull`\]\>\>; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `exists`: `ZodBoolean`; \}, `$strict`\>\]\>, `ZodObject`\<\{ `all`: `ZodArray`\<`ZodUnion`\<readonly \[`ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `equals`: `ZodUnion`\<readonly \[..., ..., ..., ...\]\>; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `in`: `ZodArray`\<`ZodUnion`\<...\>\>; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `exists`: `ZodBoolean`; \}, `$strict`\>\]\>\>; \}, `$strict`\>\]\>
+> `const` **graphRouteWhenSchema**: `ZodUnion`\<readonly \[`ZodUnion`\<readonly \[`ZodUnion`\<readonly \[`ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `equals`: `ZodUnion`\<readonly \[`ZodString`, `ZodNumber`, `ZodBoolean`, `ZodNull`\]\>; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `in`: `ZodArray`\<`ZodUnion`\<readonly \[..., ..., ..., ...\]\>\>; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `exists`: `ZodBoolean`; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `gt`: `ZodNumber`; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `gte`: `ZodNumber`; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `lt`: `ZodNumber`; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `lte`: `ZodNumber`; \}, `$strict`\>\]\>, `ZodUnion`\<readonly \[`ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `counter`: `ZodLiteral`\<`"settles"`\>; `equals`: `ZodUnion`\<readonly \[`ZodString`, `ZodNumber`, `ZodBoolean`, `ZodNull`\]\>; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `counter`: `ZodLiteral`\<`"settles"`\>; `in`: `ZodArray`\<`ZodUnion`\<readonly \[..., ..., ..., ...\]\>\>; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `counter`: `ZodLiteral`\<`"settles"`\>; `gt`: `ZodNumber`; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `counter`: `ZodLiteral`\<`"settles"`\>; `gte`: `ZodNumber`; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `counter`: `ZodLiteral`\<`"settles"`\>; `lt`: `ZodNumber`; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `counter`: `ZodLiteral`\<`"settles"`\>; `lte`: `ZodNumber`; \}, `$strict`\>\]\>\]\>, `ZodObject`\<\{ `all`: `ZodArray`\<`ZodUnion`\<readonly \[`ZodUnion`\<readonly \[`ZodObject`\<\{ `node`: ...; `pointer`: ...; `equals`: ...; \}, `$strict`\>, `ZodObject`\<\{ `node`: ...; `pointer`: ...; `in`: ...; \}, `$strict`\>, `ZodObject`\<\{ `node`: ...; `pointer`: ...; `exists`: ...; \}, `$strict`\>, `ZodObject`\<\{ `node`: ...; `pointer`: ...; `gt`: ...; \}, `$strict`\>, `ZodObject`\<\{ `node`: ...; `pointer`: ...; `gte`: ...; \}, `$strict`\>, `ZodObject`\<\{ `node`: ...; `pointer`: ...; `lt`: ...; \}, `$strict`\>, `ZodObject`\<\{ `node`: ...; `pointer`: ...; `lte`: ...; \}, `$strict`\>\]\>, `ZodUnion`\<readonly \[`ZodObject`\<\{ `node`: ...; `counter`: ...; `equals`: ...; \}, `$strict`\>, `ZodObject`\<\{ `node`: ...; `counter`: ...; `in`: ...; \}, `$strict`\>, `ZodObject`\<\{ `node`: ...; `counter`: ...; `gt`: ...; \}, `$strict`\>, `ZodObject`\<\{ `node`: ...; `counter`: ...; `gte`: ...; \}, `$strict`\>, `ZodObject`\<\{ `node`: ...; `counter`: ...; `lt`: ...; \}, `$strict`\>, `ZodObject`\<\{ `node`: ...; `counter`: ...; `lte`: ...; \}, `$strict`\>\]\>\]\>\>; \}, `$strict`\>\]\>
 
-The same data grammar as routes; no executable expressions or additional operators.
+A routes edge's condition: pointer and counter matches, as data; no executable expression.
+
+***
+
+### graphCheckWhenSchema
+
+> `const` **graphCheckWhenSchema**: `ZodUnion`\<readonly \[`ZodUnion`\<readonly \[`ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `equals`: `ZodUnion`\<readonly \[`ZodString`, `ZodNumber`, `ZodBoolean`, `ZodNull`\]\>; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `in`: `ZodArray`\<`ZodUnion`\<readonly \[`ZodString`, `ZodNumber`, `ZodBoolean`, `ZodNull`\]\>\>; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `exists`: `ZodBoolean`; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `gt`: `ZodNumber`; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `gte`: `ZodNumber`; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `lt`: `ZodNumber`; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `lte`: `ZodNumber`; \}, `$strict`\>\]\>, `ZodObject`\<\{ `all`: `ZodArray`\<`ZodUnion`\<readonly \[`ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `equals`: `ZodUnion`\<readonly \[..., ..., ..., ...\]\>; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `in`: `ZodArray`\<`ZodUnion`\<...\>\>; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `exists`: `ZodBoolean`; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `gt`: `ZodNumber`; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `gte`: `ZodNumber`; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `lt`: `ZodNumber`; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `lte`: `ZodNumber`; \}, `$strict`\>\]\>\>; \}, `$strict`\>\]\>
+
+The final check's condition. It reads settled results only: the run that a counter counts is
+ over when the check runs.
+
+***
+
+### graphPeerMailSchema
+
+> `const` **graphPeerMailSchema**: `ZodObject`\<\{ `limits`: `ZodOptional`\<`ZodObject`\<\{ `maxSentPerWorker`: `ZodOptional`\<`ZodNumber`\>; `maxInboxPerWorker`: `ZodOptional`\<`ZodNumber`\>; `maxInboxBytesPerWorker`: `ZodOptional`\<`ZodNumber`\>; `maxThreadDepth`: `ZodOptional`\<`ZodNumber`\>; `maxBodyBytes`: `ZodOptional`\<`ZodNumber`\>; `maxSubjectBytes`: `ZodOptional`\<`ZodNumber`\>; \}, `$strict`\>\>; \}, `$strict`\>
+
+Peer mail limits as data. Each is a named setting; `0` or absent leaves it unlimited.
 
 ***
 
@@ -40530,7 +41698,7 @@ Portable provider selection; credentials and concrete connection IDs belong to t
 
 ### graphFileSchema
 
-> `const` **graphFileSchema**: `ZodObject`\<\{ `digest`: `ZodOptional`\<`ZodString`\>; `graph`: `ZodOptional`\<`ZodString`\>; `describe`: `ZodOptional`\<`ZodString`\>; `params`: `ZodOptional`\<`ZodRecord`\<`ZodString`, `ZodObject`\<\{ `default`: `ZodOptional`\<`ZodUnknown`\>; `type`: `ZodOptional`\<`ZodEnum`\<\{ `string`: `"string"`; `number`: `"number"`; `boolean`: `"boolean"`; `object`: `"object"`; `null`: `"null"`; `array`: `"array"`; `integer`: `"integer"`; \}\>\>; \}, `$strict`\>\>\>; `nodes`: `ZodArray`\<`ZodObject`\<\{ `id`: `ZodString`; `profile`: `ZodOptional`\<`ZodRecord`\<`ZodString`, `ZodUnknown`\>\>; `seat`: `ZodOptional`\<`ZodUnion`\<readonly \[`ZodString`, `ZodArray`\<`ZodString`\>\]\>\>; `needs`: `ZodOptional`\<`ZodArray`\<`ZodUnion`\<readonly \[`ZodString`, `ZodObject`\<\{ `provider`: ...; `account`: ...; `capabilities`: ...; `alias`: ...; \}, `$strict`\>\]\>\>\>; `check`: `ZodOptional`\<`ZodObject`\<\{ `command`: `ZodString`; `timeoutMs`: `ZodOptional`\<`ZodNumber`\>; `environment`: `ZodOptional`\<`ZodString`\>; `egress`: `ZodOptional`\<`ZodArray`\<`ZodString`\>\>; `runtime`: `ZodOptional`\<`ZodEnum`\<\{ `docker`: ...; `firecracker`: ...; \}\>\>; `secrets`: `ZodOptional`\<`ZodArray`\<`ZodString`\>\>; `outputs`: `ZodOptional`\<`ZodPipe`\<`ZodUnknown`, `ZodTransform`\<..., ...\>\>\>; `resources`: `ZodOptional`\<`ZodObject`\<\{ `cpuCores`: ...; `memoryMB`: ...; `diskGB`: ...; \}, `$strict`\>\>; \}, `$strict`\>\>; \}, `$strict`\>\>; `workspace`: `ZodOptional`\<`ZodEnum`\<\{ `cwd`: `"cwd"`; `fresh`: `"fresh"`; \}\>\>; `continuation`: `ZodOptional`\<`ZodPipe`\<`ZodUnknown`, `ZodTransform`\<[`PortableContinuationPolicy`](#portablecontinuationpolicy), `unknown`\>\>\>; `entry`: `ZodOptional`\<`ZodArray`\<`ZodUnion`\<readonly \[`ZodString`, `ZodObject`\<\{ `node`: `ZodString`; `task`: `ZodUnknown`; \}, `$strict`\>\]\>\>\>; `edges`: `ZodArray`\<`ZodRecord`\<`ZodString`, `ZodUnknown`\>\>; `gates`: `ZodOptional`\<`ZodArray`\<`ZodUnknown`\>\>; `budget`: `ZodObject`\<\{ `maxIterations`: `ZodOptional`\<`ZodNumber`\>; `maxTokens`: `ZodOptional`\<`ZodNumber`\>; `maxUsd`: `ZodOptional`\<`ZodNumber`\>; `deadlineMs`: `ZodOptional`\<`ZodNumber`\>; `resources`: `ZodOptional`\<`ZodRecord`\<`ZodString`, `ZodObject`\<\{ `unit`: `ZodString`; `limit`: `ZodNumber`; \}, `$strict`\>\>\>; \}, `$strict`\>; `perWorker`: `ZodOptional`\<`ZodObject`\<\{ `maxIterations`: `ZodOptional`\<`ZodNumber`\>; `maxTokens`: `ZodOptional`\<`ZodNumber`\>; `maxUsd`: `ZodOptional`\<`ZodNumber`\>; `deadlineMs`: `ZodOptional`\<`ZodNumber`\>; `resources`: `ZodOptional`\<`ZodRecord`\<`ZodString`, `ZodObject`\<\{ `unit`: `ZodString`; `limit`: `ZodNumber`; \}, `$strict`\>\>\>; \}, `$strict`\>\>; `check`: `ZodOptional`\<`ZodUnion`\<readonly \[`ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `equals`: `ZodUnion`\<readonly \[`ZodString`, `ZodNumber`, `ZodBoolean`, `ZodNull`\]\>; `describe`: `ZodOptional`\<`ZodString`\>; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `in`: `ZodArray`\<`ZodUnion`\<readonly \[`ZodString`, `ZodNumber`, `ZodBoolean`, `ZodNull`\]\>\>; `describe`: `ZodOptional`\<`ZodString`\>; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `exists`: `ZodBoolean`; `describe`: `ZodOptional`\<`ZodString`\>; \}, `$strict`\>, `ZodObject`\<\{ `describe`: `ZodOptional`\<`ZodString`\>; `all`: `ZodArray`\<`ZodUnion`\<readonly \[`ZodObject`\<..., ...\>, `ZodObject`\<..., ...\>, `ZodObject`\<..., ...\>\]\>\>; \}, `$strict`\>, `ZodObject`\<\{ `describe`: `ZodOptional`\<`ZodString`\>; `command`: `ZodObject`\<\{ `command`: `ZodString`; `timeoutMs`: `ZodOptional`\<`ZodNumber`\>; \}, `$strict`\>; \}, `$strict`\>\]\>\>; `deliverable`: `ZodOptional`\<`ZodObject`\<\{ `describe`: `ZodOptional`\<`ZodString`\>; `checkRef`: `ZodString`; `requireSubmission`: `ZodOptional`\<`ZodBoolean`\>; `command`: `ZodOptional`\<`ZodObject`\<\{ `command`: `ZodString`; `timeoutMs`: `ZodOptional`\<`ZodNumber`\>; \}, `$strict`\>\>; `when`: `ZodOptional`\<`ZodUnion`\<readonly \[`ZodUnion`\<readonly \[`ZodObject`\<..., ...\>, `ZodObject`\<..., ...\>, `ZodObject`\<..., ...\>\]\>, `ZodObject`\<\{ `all`: `ZodArray`\<...\>; \}, `$strict`\>\]\>\>; \}, `$strict`\>\>; `on`: `ZodOptional`\<`ZodUnknown`\>; \}, `$strict`\>
+> `const` **graphFileSchema**: `ZodObject`\<\{ `digest`: `ZodOptional`\<`ZodString`\>; `graph`: `ZodOptional`\<`ZodString`\>; `describe`: `ZodOptional`\<`ZodString`\>; `params`: `ZodOptional`\<`ZodRecord`\<`ZodString`, `ZodObject`\<\{ `default`: `ZodOptional`\<`ZodUnknown`\>; `type`: `ZodOptional`\<`ZodEnum`\<\{ `string`: `"string"`; `number`: `"number"`; `boolean`: `"boolean"`; `object`: `"object"`; `null`: `"null"`; `array`: `"array"`; `integer`: `"integer"`; \}\>\>; \}, `$strict`\>\>\>; `nodes`: `ZodArray`\<`ZodObject`\<\{ `id`: `ZodString`; `profile`: `ZodOptional`\<`ZodRecord`\<`ZodString`, `ZodUnknown`\>\>; `seat`: `ZodOptional`\<`ZodUnion`\<readonly \[`ZodString`, `ZodArray`\<`ZodString`\>\]\>\>; `needs`: `ZodOptional`\<`ZodArray`\<`ZodUnion`\<readonly \[`ZodString`, `ZodObject`\<\{ `provider`: ...; `account`: ...; `capabilities`: ...; `alias`: ...; \}, `$strict`\>\]\>\>\>; `check`: `ZodOptional`\<`ZodObject`\<\{ `command`: `ZodString`; `timeoutMs`: `ZodOptional`\<`ZodNumber`\>; `environment`: `ZodOptional`\<`ZodString`\>; `egress`: `ZodOptional`\<`ZodArray`\<`ZodString`\>\>; `runtime`: `ZodOptional`\<`ZodEnum`\<\{ `docker`: ...; `firecracker`: ...; \}\>\>; `secrets`: `ZodOptional`\<`ZodArray`\<`ZodString`\>\>; `outputs`: `ZodOptional`\<`ZodPipe`\<`ZodUnknown`, `ZodTransform`\<..., ...\>\>\>; `resources`: `ZodOptional`\<`ZodObject`\<\{ `cpuCores`: ...; `memoryMB`: ...; `diskGB`: ...; \}, `$strict`\>\>; \}, `$strict`\>\>; `budget`: `ZodOptional`\<`ZodObject`\<\{ `maxIterations`: `ZodOptional`\<`ZodOptional`\<`ZodNumber`\>\>; `maxTokens`: `ZodOptional`\<`ZodOptional`\<`ZodNumber`\>\>; `maxUsd`: `ZodOptional`\<`ZodOptional`\<`ZodNumber`\>\>; `deadlineMs`: `ZodOptional`\<`ZodOptional`\<`ZodNumber`\>\>; `resources`: `ZodOptional`\<`ZodOptional`\<`ZodRecord`\<..., ...\>\>\>; \}, `$strict`\>\>; \}, `$strict`\>\>; `workspace`: `ZodOptional`\<`ZodEnum`\<\{ `cwd`: `"cwd"`; `fresh`: `"fresh"`; \}\>\>; `continuation`: `ZodOptional`\<`ZodPipe`\<`ZodUnknown`, `ZodTransform`\<[`PortableContinuationPolicy`](#portablecontinuationpolicy), `unknown`\>\>\>; `entry`: `ZodOptional`\<`ZodArray`\<`ZodUnion`\<readonly \[`ZodString`, `ZodObject`\<\{ `node`: `ZodString`; `task`: `ZodUnknown`; \}, `$strict`\>\]\>\>\>; `edges`: `ZodArray`\<`ZodRecord`\<`ZodString`, `ZodUnknown`\>\>; `gates`: `ZodOptional`\<`ZodArray`\<`ZodUnknown`\>\>; `budget`: `ZodObject`\<\{ `maxIterations`: `ZodOptional`\<`ZodNumber`\>; `maxTokens`: `ZodOptional`\<`ZodNumber`\>; `maxUsd`: `ZodOptional`\<`ZodNumber`\>; `deadlineMs`: `ZodOptional`\<`ZodNumber`\>; `resources`: `ZodOptional`\<`ZodRecord`\<`ZodString`, `ZodObject`\<\{ `unit`: `ZodString`; `limit`: `ZodNumber`; \}, `$strict`\>\>\>; \}, `$strict`\>; `perWorker`: `ZodOptional`\<`ZodObject`\<\{ `maxIterations`: `ZodOptional`\<`ZodNumber`\>; `maxTokens`: `ZodOptional`\<`ZodNumber`\>; `maxUsd`: `ZodOptional`\<`ZodNumber`\>; `deadlineMs`: `ZodOptional`\<`ZodNumber`\>; `resources`: `ZodOptional`\<`ZodRecord`\<`ZodString`, `ZodObject`\<\{ `unit`: `ZodString`; `limit`: `ZodNumber`; \}, `$strict`\>\>\>; \}, `$strict`\>\>; `peerMail`: `ZodOptional`\<`ZodObject`\<\{ `limits`: `ZodOptional`\<`ZodObject`\<\{ `maxSentPerWorker`: `ZodOptional`\<`ZodNumber`\>; `maxInboxPerWorker`: `ZodOptional`\<`ZodNumber`\>; `maxInboxBytesPerWorker`: `ZodOptional`\<`ZodNumber`\>; `maxThreadDepth`: `ZodOptional`\<`ZodNumber`\>; `maxBodyBytes`: `ZodOptional`\<`ZodNumber`\>; `maxSubjectBytes`: `ZodOptional`\<`ZodNumber`\>; \}, `$strict`\>\>; \}, `$strict`\>\>; `check`: `ZodOptional`\<`ZodUnion`\<readonly \[`ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `equals`: `ZodUnion`\<readonly \[`ZodString`, `ZodNumber`, `ZodBoolean`, `ZodNull`\]\>; `describe`: `ZodOptional`\<`ZodString`\>; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `in`: `ZodArray`\<`ZodUnion`\<readonly \[`ZodString`, `ZodNumber`, `ZodBoolean`, `ZodNull`\]\>\>; `describe`: `ZodOptional`\<`ZodString`\>; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `exists`: `ZodBoolean`; `describe`: `ZodOptional`\<`ZodString`\>; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `gt`: `ZodNumber`; `describe`: `ZodOptional`\<`ZodString`\>; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `gte`: `ZodNumber`; `describe`: `ZodOptional`\<`ZodString`\>; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `lt`: `ZodNumber`; `describe`: `ZodOptional`\<`ZodString`\>; \}, `$strict`\>, `ZodObject`\<\{ `node`: `ZodOptional`\<`ZodString`\>; `pointer`: `ZodString`; `lte`: `ZodNumber`; `describe`: `ZodOptional`\<`ZodString`\>; \}, `$strict`\>, `ZodObject`\<\{ `describe`: `ZodOptional`\<`ZodString`\>; `all`: `ZodArray`\<`ZodUnion`\<readonly \[`ZodObject`\<..., ...\>, `ZodObject`\<..., ...\>, `ZodObject`\<..., ...\>, `ZodObject`\<..., ...\>, `ZodObject`\<..., ...\>, `ZodObject`\<..., ...\>, `ZodObject`\<..., ...\>\]\>\>; \}, `$strict`\>, `ZodObject`\<\{ `describe`: `ZodOptional`\<`ZodString`\>; `command`: `ZodObject`\<\{ `command`: `ZodString`; `timeoutMs`: `ZodOptional`\<`ZodNumber`\>; \}, `$strict`\>; \}, `$strict`\>\]\>\>; `deliverable`: `ZodOptional`\<`ZodObject`\<\{ `describe`: `ZodOptional`\<`ZodString`\>; `checkRef`: `ZodString`; `requireSubmission`: `ZodOptional`\<`ZodBoolean`\>; `command`: `ZodOptional`\<`ZodObject`\<\{ `command`: `ZodString`; `timeoutMs`: `ZodOptional`\<`ZodNumber`\>; \}, `$strict`\>\>; `when`: `ZodOptional`\<`ZodUnion`\<readonly \[`ZodUnion`\<readonly \[`ZodObject`\<..., ...\>, `ZodObject`\<..., ...\>, `ZodObject`\<..., ...\>, `ZodObject`\<..., ...\>, `ZodObject`\<..., ...\>, `ZodObject`\<..., ...\>, `ZodObject`\<..., ...\>\]\>, `ZodObject`\<\{ `all`: `ZodArray`\<...\>; \}, `$strict`\>\]\>\>; \}, `$strict`\>\>; `on`: `ZodOptional`\<`ZodUnknown`\>; \}, `$strict`\>
 
 Authoring envelope. Canonical profiles and topology are validated by their existing owners.
 
@@ -40548,8 +41716,7 @@ Default per-edge traversal cap — the cyclic-graph backstop when an edge names 
 
 > `const` **DEFAULT\_PEER\_MAIL\_LIMITS**: [`PeerMailLimits`](#peermaillimits)
 
-Bounds chosen so a peer channel cannot become the dominant cost of a run: eight sends and
- sixteen receives per worker, 32 KiB of received body, and a reply chain that terminates.
+No limit is on by default.
 
 ***
 
@@ -40862,6 +42029,41 @@ matches the recorded cursor. It does not recover live executors or driver state 
 #### Returns
 
 [`TreeView`](#treeview)
+
+***
+
+### routeDrawIndex()
+
+> **routeDrawIndex**(`draw`, `count`): `number`
+
+The index a routes edge's seeded draw picks among `count` elements on one firing of the edge:
+uniform over `0..count-1`, and a pure function of the seed, the edge id and which firing it is
+(1-based), so a resumed or replayed run draws the same element. The stream is agent-eval's
+`mulberry32`, seeded with the first 32 bits of the content address of `{ seed, edge, firing }`.
+
+#### Parameters
+
+##### draw
+
+###### seed
+
+`number`
+
+###### edge
+
+`string`
+
+###### firing
+
+`number`
+
+##### count
+
+`number`
+
+#### Returns
+
+`number`
 
 ***
 
@@ -42154,6 +43356,46 @@ Rules, all fail-closed:
 #### Returns
 
 `Promise`\<[`ResolvedMcpServerLaunch`](#resolvedmcpserverlaunch)\>
+
+***
+
+### costReceiptFromUsage()
+
+> **costReceiptFromUsage**(`usage`, `model`, `cost`): `CostReceiptInput`
+
+Map Runtime usage into Eval's canonical paid-call receipt without inventing cache classes.
+
+#### Parameters
+
+##### usage
+
+[`LoopTokenUsage`](#looptokenusage)
+
+##### model
+
+`string`
+
+##### cost
+
+###### usageUnknown?
+
+`boolean`
+
+###### actualCostUsd?
+
+`number`
+
+###### costUnknown?
+
+`boolean`
+
+###### estimatedCostUsd?
+
+`number`
+
+#### Returns
+
+`CostReceiptInput`
 
 ***
 
@@ -43520,6 +44762,129 @@ Pretty-print a report — the "free optimization" verdict, with the cost vector.
 
 ***
 
+### assertRuntimeLimits()
+
+> **assertRuntimeLimits**(`limits`, `context?`): `asserts limits is RuntimeLimits`
+
+Refuse anything that is not a valid [RuntimeLimits](#runtimelimits), naming the offending name or value.
+
+#### Parameters
+
+##### limits
+
+`unknown`
+
+##### context?
+
+`string` = `'runtimeLimits'`
+
+#### Returns
+
+`asserts limits is RuntimeLimits`
+
+***
+
+### withRuntimeLimits()
+
+> **withRuntimeLimits**\<`T`\>(`limits`, `fn`): `T`
+
+Run `fn` with `limits` set for every call it makes, sync or async. An enclosing scope's limits
+apply to the names this one omits. Refuses an invalid value before `fn` runs.
+
+#### Type Parameters
+
+##### T
+
+`T`
+
+#### Parameters
+
+##### limits
+
+[`RuntimeLimits`](#runtimelimits) \| `undefined`
+
+##### fn
+
+() => `T`
+
+#### Returns
+
+`T`
+
+***
+
+### runtimeLimitsInEffect()
+
+> **runtimeLimitsInEffect**(): `object`
+
+Every limit in effect here, in its unit; `'unlimited'` where unbounded.
+
+#### Returns
+
+`object`
+
+##### durable-writer-silence-seconds
+
+> **durable-writer-silence-seconds**: `number` \| `"unlimited"`
+
+##### successful-shutdown-seconds
+
+> **successful-shutdown-seconds**: `number` \| `"unlimited"`
+
+##### accepted-result-silence-seconds
+
+> **accepted-result-silence-seconds**: `number` \| `"unlimited"`
+
+##### retained-status-read-seconds
+
+> **retained-status-read-seconds**: `number` \| `"unlimited"`
+
+##### retained-tail-replay-silence-seconds
+
+> **retained-tail-replay-silence-seconds**: `number` \| `"unlimited"`
+
+##### native-stop-seconds
+
+> **native-stop-seconds**: `number` \| `"unlimited"`
+
+##### harness-transcript-settle-seconds
+
+> **harness-transcript-settle-seconds**: `number` \| `"unlimited"`
+
+##### environment-lookup-seconds
+
+> **environment-lookup-seconds**: `number` \| `"unlimited"`
+
+##### release-checkpoint-cleanup-silence-seconds
+
+> **release-checkpoint-cleanup-silence-seconds**: `number` \| `"unlimited"`
+
+##### release-destroy-seconds
+
+> **release-destroy-seconds**: `number` \| `"unlimited"`
+
+##### workspace-checkpoint-seconds
+
+> **workspace-checkpoint-seconds**: `number` \| `"unlimited"`
+
+##### bridge-route-probe-silence-seconds
+
+> **bridge-route-probe-silence-seconds**: `number` \| `"unlimited"`
+
+##### sandbox-transient-attempts
+
+> **sandbox-transient-attempts**: `number` \| `"unlimited"`
+
+##### sandbox-ready-silence-seconds
+
+> **sandbox-ready-silence-seconds**: `number` \| `"unlimited"`
+
+##### funds-hold-seconds
+
+> **funds-hold-seconds**: `number` \| `"unlimited"`
+
+***
+
 ### createS3PrivateCasStore()
 
 > **createS3PrivateCasStore**(`options`): [`S3PrivateCasStore`](#s3privatecasstore)
@@ -44686,7 +46051,7 @@ none), an absolute instant. A resumed pool passes the ORIGINAL instant.
 
 ##### root
 
-[`Budget`](#budget-10)
+[`Budget`](#budget-11)
 
 ##### runStartedAtMs
 
@@ -45070,7 +46435,7 @@ readonly `object`[]
 
 ##### budget
 
-[`Budget`](#budget-10)
+[`Budget`](#budget-11)
 
 #### Returns
 
@@ -45147,6 +46512,26 @@ harness-derived runtime (`'sandbox'` for any `BackendType`); else fail loud.
 
 ***
 
+### projectAuthoredGraphTopology()
+
+> **projectAuthoredGraphTopology**(`declared`): `Readonly`\<`Record`\<`string`, `unknown`\>\>
+
+Resolve named graphs and calls for policies checking topology before Runtime binds parameters.
+Each replicated node has one symbolic copy, and parameter/trigger slots keep their authored
+text. Use `loadGraphFile` to validate and compile the executable graph for a task.
+
+#### Parameters
+
+##### declared
+
+`Readonly`\<`Record`\<`string`, `unknown`\>\>
+
+#### Returns
+
+`Readonly`\<`Record`\<`string`, `unknown`\>\>
+
+***
+
 ### loadGraphFile()
 
 > **loadGraphFile**(`file`, `options?`): `Promise`\<[`LoadedGraphFile`](#loadedgraphfile)\>
@@ -45208,7 +46593,7 @@ the backend's working directory, where agent and check nodes both run.
 
 > **graphFlowSpawnProfile**(`graph`, `traversal`, `options?`): `AgentProfile`
 
-Derive the exact flow-node profile named by an actual retained route traversal.
+Derive the exact flow-node profile named by a retained route or direct map item.
 Uses the execution transform; arbitrary authorization callbacks are outside this contract.
 
 #### Parameters
@@ -45218,6 +46603,16 @@ Uses the execution transform; arbitrary authorization callbacks are outside this
 [`GraphTopology`](#graphtopology)
 
 ##### traversal
+
+[`MapTraversalEvent`](#maptraversalevent) \| \{ `kind`: `"traversal"`; `edge`: `string`; `from`: `string`; `to`: `string`; `outcome`: `"delivered"` \| `"unpropagated"`; `continuity`: [`ContinuityMode`](durable.md#continuitymode); `bytes`: `number`; `reason?`: `string`; `workerId?`: `string`; `sourceWorker?`: `string`; `gate?`: GateDecisionRecord & \{ readonly replayed?: boolean \| undefined; \}; `draw?`: [`RouteDrawRecord`](#routedrawrecord); \}
+
+[`MapTraversalEvent`](#maptraversalevent)
+
+***
+
+###### Type Literal
+
+\{ `kind`: `"traversal"`; `edge`: `string`; `from`: `string`; `to`: `string`; `outcome`: `"delivered"` \| `"unpropagated"`; `continuity`: [`ContinuityMode`](durable.md#continuitymode); `bytes`: `number`; `reason?`: `string`; `workerId?`: `string`; `sourceWorker?`: `string`; `gate?`: GateDecisionRecord & \{ readonly replayed?: boolean \| undefined; \}; `draw?`: [`RouteDrawRecord`](#routedrawrecord); \}
 
 ###### kind
 
@@ -45270,6 +46665,13 @@ The settled worker whose result fired the edge. Absent on an entry.
 GateDecisionRecord & \{ readonly replayed?: boolean \| undefined; \}
 
 A gate decision: who decided and what. `replayed` decisions are already journaled.
+
+###### draw?
+
+[`RouteDrawRecord`](#routedrawrecord)
+
+The seeded choice this traversal made: the edge's seed, the index drawn and the list's
+ length.
 
 ##### options?
 
@@ -45346,6 +46748,24 @@ Digest of a runnable graph exactly as the registry stores it — the value
 #### Returns
 
 `string`
+
+***
+
+### assertGraphRunRecord()
+
+> **assertGraphRunRecord**(`record`): `void`
+
+Check a graph run's required digests, timestamps, outcome details, and recorded costs.
+
+#### Parameters
+
+##### record
+
+[`GraphRunRecord`](#graphrunrecord)
+
+#### Returns
+
+`void`
 
 ***
 
@@ -45911,6 +47331,28 @@ Build the span recorder for one run, or `undefined` when no exporter resolves (o
 #### Returns
 
 [`SupervisorSpanRecorder`](#supervisorspanrecorder) \| `undefined`
+
+***
+
+### createOwnedTeam()
+
+> **createOwnedTeam**(`options`): [`OwnedTeam`](#ownedteam)
+
+**`Experimental`**
+
+Bind team coordination to an existing graph or executor. Keep this owner handle outside
+model tools; pass a bound member and its signal to each executor. The owner controls
+acceptance, archive access and the storage namespace.
+
+#### Parameters
+
+##### options
+
+[`OwnedTeamOptions`](#ownedteamoptions)
+
+#### Returns
+
+[`OwnedTeam`](#ownedteam)
 
 ***
 
@@ -47745,7 +49187,7 @@ and a watched path that was also mounted compares against its mount (never repor
 
 The harvest takes no `AbortSignal`: it is pure fan-out over the read seam and waits on nothing
 itself, so every cancellable moment belongs to the reader. Pass a signal to the reader instead
-([BoxSurfaceReaderOptions.signal](#signal-38), or close over one in a custom [SurfaceReader](#surfacereader)) —
+([BoxSurfaceReaderOptions.signal](#signal-40), or close over one in a custom [SurfaceReader](#surfacereader)) —
 that cuts the backoff waits, and the harvest still returns the diffs it did establish rather
 than discarding settle-time evidence on a late cancellation.
 

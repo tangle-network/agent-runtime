@@ -298,10 +298,9 @@ try {
             harness: config.scenario === 'terminal-ceiling' ? 'codex' : 'opencode',
             model: {
               provider: 'openai',
-              default: 'fixture-model',
               ...(config.scenario === 'terminal-ceiling'
-                ? { metadata: { credentialSource: 'subscription' } }
-                : {}),
+                ? { default: 'gpt-6.1-sol', metadata: { credentialSource: 'subscription' } }
+                : { default: 'fixture-model' }),
             },
             tools: {
               agent_runtime_coordination_spawn_worker: true,
@@ -352,7 +351,11 @@ try {
                 ? { defaults: { resources: { cpu: 16 } } }
                 : {}),
             },
-            budget: { maxIterations: 200, maxTokens: 10000, deadlineMs: 120000 },
+            budget: {
+              maxIterations: 200,
+              maxTokens: 10000,
+              ...(config.withoutRunDeadline ? {} : { deadlineMs: 120000 }),
+            },
             perWorker: { maxIterations: 20, maxTokens: 1000 },
             workerSlots: 4,
             driverRetry: {

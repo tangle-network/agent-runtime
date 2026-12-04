@@ -253,6 +253,10 @@ function canonicalUsageData(event: SandboxEvent): Record<string, unknown> | unde
     const field = type === 'error' ? 'tokenUsage' : sandboxTerminalUsageField(type)
     const usage =
       plainRecord(data[field]) ?? plainRecord(data[field === 'usage' ? 'tokenUsage' : 'usage'])
+    // A native TokenUsage marker is absent or literal false. Reject malformed
+    // nested counters while retaining independent evidence from the envelope.
+    if (usage?.tokensKnown !== undefined && usage.tokensKnown !== false)
+      return { ...usageReceiptData(data), tokensKnown: false }
     // Completeness and cost provenance describe the receipt from its envelope.
     // Keep that envelope instead of projecting only counters from the nested usage.
     return usageReceiptData(data, usage)
@@ -312,6 +316,19 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
       return total
     },
     observe(event, agentRunName) {
+      try {
+        event = sandboxRequestUsage(event, harness, credited) ?? event
+      } catch (error) {
+        turnUsageUnknown = true
+        turnTokens.tokensKnown = false
+        return {
+          type: 'llm_call',
+          model: agentRunName,
+          tokensKnown: false,
+          usdKnown: false,
+          tokensUnknownReason: error instanceof Error ? error.message : 'invalid native usage',
+        }
+      }
       const call = extractLlmCallEvent(event, agentRunName)
       if (call) {
         sawCanonical = true
@@ -392,6 +409,115 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
   }
 }
 
+/** Project the harness's own request updates onto the same ledger as terminal totals. */
+function sandboxRequestUsage(
+  event: SandboxEvent,
+  harness: HarnessType | undefined,
+  credited: Readonly<Record<string, number>>,
+): SandboxEvent | undefined {
+  if (event.type !== 'raw') return undefined
+  const envelope = plainRecord(event.data)
+  const raw = plainRecord(envelope?.event) ?? envelope
+  if (!raw) return undefined
+  if (raw.type === 'thread/tokenUsage/updated' && (!harness || harness === 'codex')) {
+    const usage = plainRecord(raw.usage)
+    const last = plainRecord(raw.last)
+    if (!usage || !last) throw new Error('Codex usage has no verified request boundary')
+    if (
+      (usage.tokensKnown !== undefined && usage.tokensKnown !== false) ||
+      (last.tokensKnown !== undefined && last.tokensKnown !== false)
+    )
+      throw new Error('Codex usage contains an invalid tokensKnown marker')
+    if (usage.tokensKnown === false || last.tokensKnown === false)
+      throw new Error('Codex provider could not establish the turn or request counters')
+    // On a resumed thread, accepting its lifetime total as a single request can stop the
+    // wrong turn. The adapter's turn subtotal must advance by exactly its native last row.
+    let replay = true
+    let matchesLast = true
+    const counters: Record<string, number> = {}
+    for (const [field, ledgerKey] of [
+      ['inputTokens', 'tokensIn'],
+      ['outputTokens', 'tokensOut'],
+      ['cacheReadInputTokens', 'promptCache.readTokens'],
+      ['cacheCreationInputTokens', 'promptCache.writeTokens'],
+      ['reasoningTokens', 'reasoningTokens'],
+    ] as const) {
+      const value = usage[field]
+      const increment = last[field]
+      if (field === 'reasoningTokens' && (value === undefined || increment === undefined)) continue
+      if (
+        value === undefined &&
+        increment === undefined &&
+        field !== 'inputTokens' &&
+        field !== 'outputTokens'
+      )
+        continue
+      if (
+        typeof value !== 'number' ||
+        !Number.isSafeInteger(value) ||
+        value < 0 ||
+        typeof increment !== 'number' ||
+        !Number.isSafeInteger(increment) ||
+        increment < 0
+      )
+        throw new Error(`Codex usage has an invalid ${field}`)
+      counters[field] = value
+      const delta = value - (credited[ledgerKey] ?? 0)
+      replay &&= delta === 0
+      matchesLast &&= delta === increment
+    }
+    if (!replay && !matchesLast) throw new Error('Codex turn usage disagrees with its last request')
+    return { ...event, type: 'usage', data: { usageMode: 'cumulative', usage: counters } }
+  }
+  if (raw.type === 'assistant.usage' && (!harness || harness === 'claude-code')) {
+    const decoded = decodeHarnessUsage(event, 'claude-code')
+    if (!decoded) return undefined
+    return {
+      ...event,
+      type: 'usage',
+      data: {
+        usageMode: 'delta',
+        usage: {
+          inputTokens: decoded.input,
+          outputTokens: decoded.output,
+          cacheReadInputTokens: decoded.cachedInput,
+          cacheCreationInputTokens: decoded.cacheWriteInput,
+        },
+      },
+    }
+  }
+  if (raw.type !== 'step_finish' || (harness && harness !== 'opencode')) return undefined
+  const part = plainRecord(raw.part)
+  if (typeof part?.id === 'string') event = { ...event, id: `opencode:step_finish:${part.id}` }
+  const tokens = plainRecord(part?.tokens)
+  if (!tokens) return undefined
+  const cache = plainRecord(tokens.cache)
+  const { input, output, reasoning } = tokens
+  const read = cache?.read
+  const write = cache?.write
+  if (
+    ![input, output, reasoning, read, write].every(
+      (v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0,
+    )
+  ) {
+    return { ...event, type: 'usage', data: { usageMode: 'delta', tokensKnown: false } }
+  }
+  return {
+    ...event,
+    type: 'usage',
+    data: {
+      usageMode: 'delta',
+      usage: {
+        inputTokens: Number(input) + Number(read) + Number(write),
+        outputTokens: Number(output) + Number(reasoning),
+        reasoningTokens: reasoning,
+        cacheReadInputTokens: read,
+        cacheCreationInputTokens: write,
+      },
+    },
+  }
+}
+
 /** Shared receipt semantics; an undeclared nonterminal observation is not a cumulative total. */
 export function canonicalSandboxUsageMode(event: SandboxEvent): 'delta' | 'cumulative' | undefined {
   const declaredMode = plainRecord(event.data)?.usageMode
@@ -427,11 +553,15 @@ function creditCanonicalUsage(
         : [[key, typeof value === 'number' && Number.isFinite(value) ? value : null]]
     }),
   )
-  const explicitTokensUnknown = [data, plainRecord(data.usage), plainRecord(data.tokenUsage)].some(
-    (receipt) =>
-      ['tokensKnown', 'tokens_known'].some(
-        (key) => receipt?.[key] !== undefined && receipt[key] !== true,
-      ),
+  const explicitTokensUnknown = [
+    usageData,
+    data,
+    plainRecord(data.usage),
+    plainRecord(data.tokenUsage),
+  ].some((receipt) =>
+    ['tokensKnown', 'tokens_known'].some(
+      (key) => receipt?.[key] !== undefined && receipt[key] !== true,
+    ),
   )
   if (
     call.tokensIn === undefined &&
@@ -477,7 +607,10 @@ function creditCanonicalUsage(
   }
   for (const [key, value] of Object.entries(supplemental)) {
     if (typeof value !== 'number') reason = `usage receipt has an invalid ${key}`
-    else credit(key, value)
+    else {
+      const delta = credit(key, value)
+      if (key === 'reasoningTokens') result.reasoningTokens = delta
+    }
   }
   if (call.promptCache) {
     result.promptCache = Object.fromEntries(

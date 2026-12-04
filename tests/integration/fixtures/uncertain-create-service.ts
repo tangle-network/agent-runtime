@@ -1,6 +1,10 @@
 import { appendFileSync, readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { join } from 'node:path'
+import {
+  AgentRunSteerRequestSchema,
+  canonicalCandidateDigest,
+} from '@tangle-network/agent-interface'
 import { writeAtomicDurableFile } from '../../../src/runtime/supervise/durable-file'
 import { runFixtureProcess } from '../../helpers/fixture-process'
 import {
@@ -24,6 +28,7 @@ import {
 
 const directory = process.argv[2]!
 const scenario = process.argv[3] as Scenario
+const steerAcceptedChild = scenario === 'accepted' && process.argv[4] === '--steer-accepted-child'
 // The capacity case's outage, set by its test through control before the first environment read.
 // Each phase it names is refused from that phase's own first read: acquisition's environment
 // reads, and observation's event-stream and exact-result reads. No frame reaches the run during an
@@ -42,6 +47,10 @@ let observationStreamed = false
 let rootReadOutage = false
 const ledger = join(directory, 'service-ledger.jsonl')
 const stopping = new AbortController()
+let releaseSteeredRun!: () => void
+const steeredRunCanSubmit = new Promise<void>((resolve) => {
+  releaseSteeredRun = resolve
+})
 const state: ServiceState = {
   scenario,
   createStatus: scenario === 'create-503' ? 503 : 408,
@@ -66,11 +75,16 @@ const captureProof = {
 }
 let origin = ''
 const holds = new Set<ServerResponse>()
+const pendingGrandchildCreates = new Map<ServerResponse, string>()
 const nativeActions = new Map<string, Promise<void>>()
 const sessions = new Map<
   string,
   { backend: Record<string, unknown>; receipt?: string; publicDigest?: unknown }
 >()
+let signalChildObservation!: () => void
+const childObservation = new Promise<void>((resolve) => {
+  signalChildObservation = resolve
+})
 const acceptedSubscribers = new Map<string, Set<ServerResponse>>()
 const exactSubscribers = new WeakSet<ServerResponse>()
 const observedResults = new Map<string, { received: Promise<void>; observed: () => void }>()
@@ -158,6 +172,8 @@ function subscribeAccepted(run: NativeRun, response: ServerResponse, exactResult
   response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
   writeFrames(response, terminal(run, scenario).slice(0, 1))
   note('healthy-stream-open', { executionId: run.executionId, environmentId: run.environmentId })
+  if (steerAcceptedChild && !exactResult && runProfile(run).name === 'delivered-leaf')
+    signalChildObservation()
 }
 function flushAccepted(run: NativeRun): void {
   if (scenario !== 'accepted' || run.status !== 'completed') return
@@ -316,6 +332,8 @@ async function act(run: NativeRun): Promise<void> {
       closedAt: Date.now(),
     }
     note('json-worker-closed', { executionId: run.executionId, code: worker.exitCode })
+    // Keep the retained session active until the supervisor has durably recorded admission.
+    if (scenario === 'trace-owner') await steeredRunCanSubmit
     if (scenario === 'json-owner-capture' || scenario.startsWith('trace-owner'))
       await tool(run, 'submit_result', { result: { answer: 'delivered' } })
   }
@@ -348,7 +366,7 @@ async function act(run: NativeRun): Promise<void> {
           harness: manager ? 'codex' : 'opencode',
           model: {
             provider: 'openai',
-            default: 'fixture-model',
+            default: manager ? 'gpt-6.1-sol' : 'fixture-model',
             ...(manager ? { metadata: { credentialSource: 'subscription' } } : {}),
           },
           ...(manager
@@ -373,11 +391,17 @@ async function act(run: NativeRun): Promise<void> {
         },
       }),
     )
-    note('spawned-by-service', {
-      owner: name,
-      childName,
-      workerId: object(spawned.structuredContent).workerId,
-    })
+    const workerId = object(spawned.structuredContent).workerId
+    note('spawned-by-service', { owner: name, childName, workerId })
+    if (steerAcceptedChild) {
+      await childObservation
+      await tool(run, 'steer_agent', {
+        workerId,
+        instruction: 'Record the second measurement before finishing.',
+        interrupt: true,
+      })
+      await steeredRunCanSubmit
+    }
   }
   // No model runs here. This process implements the external service's deterministic native turn.
   run.status = 'completed'
@@ -403,6 +427,16 @@ async function create(request: IncomingMessage, response: ServerResponse): Promi
   }
   // Sandbox's real refusals of a create its key gets placed by later: for 8 minutes, or always.
   if (scenario.startsWith('json-observation-long-create-capacity-')) {
+    const started = Date.now()
+    response.once('close', () => {
+      state.requests.push({
+        kind: 'capacity-create-response',
+        at: new Date().toISOString(),
+        elapsedMs: Date.now() - started,
+        finished: response.writableFinished,
+        status: response.headersSent ? response.statusCode : undefined,
+      })
+    })
     if (!capacityOutage) throw new Error('the placement case sets no outage')
     const since = (outageSince.acquisition ??= Date.now())
     if (scenario.endsWith('-deadline') || Date.now() - since < capacityOutage.ms) {
@@ -454,6 +488,14 @@ async function create(request: IncomingMessage, response: ServerResponse): Promi
     return json(response, 409, {
       error: { code: 'IDEMPOTENCY_CONFLICT', message: 'same create key changed public input' },
     })
+  }
+  if (scenario === 'unsupported-descendant' && profile.name === 'pending-grandchild' && provision) {
+    // The first create returned a real 408. Keep its same-key retry in flight so this
+    // case measures the manager cancelling live work, even when its credential check is slow.
+    pendingGrandchildCreates.set(response, key)
+    response.once('close', () => pendingGrandchildCreates.delete(response))
+    note('grandchild-create-in-flight', { key, provisionId: provision.id })
+    return
   }
   if (!provision) {
     provision = { id: `box-${state.provisions.length + 1}`, key, publicDigest }
@@ -707,6 +749,32 @@ async function runtime(
     }
     return
   }
+  const steer = path.match(/^\/agents\/sessions\/([^/]+)\/steer$/)
+  if (steer && request.method === 'POST') {
+    const instruction = AgentRunSteerRequestSchema.parse(input)
+    const sessionId = decodeURIComponent(steer[1]!)
+    const current = state.runs.find((run) => run.executionId === instruction.run.executionId)
+    if (
+      !current ||
+      current.environmentId !== environmentId ||
+      current.sessionId !== sessionId ||
+      canonicalCandidateDigest(current.runControlRef) !== canonicalCandidateDigest(instruction.run)
+    )
+      return jsonError(response, 409, { message: 'steer does not match the active execution' })
+    // The Sidecar acknowledges that the exact execution has stopped instead of failing the request.
+    const status = current.status === 'running' ? 'queued' : 'not_live'
+    note(status === 'queued' ? 'native-steer' : 'native-steer-not-live', {
+      environmentId,
+      sessionId,
+      instruction,
+    })
+    return json(response, 200, {
+      operationId: instruction.operationId,
+      run: instruction.run,
+      requestDigest: canonicalCandidateDigest(instruction),
+      status,
+    })
+  }
   if (path === '/agents/run/cancel') {
     const run = object(input.run)
     const effect = state.cancelEffect
@@ -861,13 +929,16 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
         (row) => row.kind === 'spawned-by-service' && row.owner === 'root',
       )
       const root = state.runs.find((run) => runProfile(run).name === 'root')
-      if (
-        !root ||
-        typeof spawn?.workerId !== 'string' ||
-        !state.requests.some((row) => row.kind === 'create' && row.profile === 'pending-grandchild')
-      )
-        throw new Error('descendant steer requires actual root/manager/grandchild identities')
-      note('descendant-steer-started', { executionId: root.executionId, workerId: spawn.workerId })
+      const [pending] = pendingGrandchildCreates
+      if (!root || typeof spawn?.workerId !== 'string' || !pending)
+        throw new Error('descendant steer requires a live grandchild create retry')
+      const [retry, key] = pending
+      retry.once('close', () => note('steered-grandchild-create-closed', { key }))
+      note('descendant-steer-started', {
+        executionId: root.executionId,
+        workerId: spawn.workerId,
+        key,
+      })
       const result = object(
         await tool(root, 'steer_agent', {
           workerId: spawn.workerId,
@@ -883,6 +954,11 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       })
     }
     if (typeof control.finish === 'boolean') state.finish = control.finish
+    if (
+      (control.finish === true && scenario === 'trace-owner') ||
+      (control.childSteerObserved === true && steerAcceptedChild)
+    )
+      releaseSteeredRun()
     if (control.capacityOutage !== undefined) {
       const { ms, retryAfterSeconds, phases, refusal = 'capacity' } = object(control.capacityOutage)
       if (

@@ -4,6 +4,7 @@ import type {
   Sha256Digest,
   WorkspaceCheckpointRef,
   WorkspaceCheckpointRequest,
+  WorkspaceCleanupAcknowledgement,
 } from '@tangle-network/agent-interface'
 import type { RuntimeFailureCause } from '../../failure-cause'
 import type { HarnessTranscriptEvidence } from '../../harness-transcript'
@@ -638,6 +639,14 @@ export type SpawnEvent =
       confirmed: boolean
       capturedDigest?: Sha256Digest
       refused?: string
+      /** Provider-reported disposition, bound to the cleanup request's identity and digest. */
+      refusal?: {
+        status: Exclude<WorkspaceCleanupAcknowledgement['status'], 'deleted' | 'already_absent'>
+        retryable?: boolean
+        reason?: string
+        providerCode?: string
+        httpStatus?: number
+      }
       seq: number
       at: string
     }
@@ -759,9 +768,11 @@ export type SpawnEvent =
       at: string
     }
   | {
-      /** A subscription segment boundary. Informational: execution and cost replay skip it.
+      /** A subscription segment boundary. A resumed segment may require an exact workspace.
        * The open and close records share a segment index, and never contain credentials. */
       kind: 'seat-segment'
+      /** The exact replacement workspace required to start this segment after a seat reset. */
+      resumeCheckpoint?: { sourceEnvironmentId: string; checkpointId: string }
       id: NodeId
       segmentIndex: number
       stageIndex: number

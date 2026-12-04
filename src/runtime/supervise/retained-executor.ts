@@ -30,6 +30,8 @@ import { UNAVAILABLE_CODES } from './upstream-unavailable'
 export const retainedExecutorSeamKey = 'runtime.retainedExecutor'
 
 export interface RetainedExecutorContext {
+  /** The supervising run’s clock for durable native-stop evidence. */
+  readonly now?: () => number
   /** Stable across recovery; distinct for deliberate later invocations of one owner. */
   readonly executionId?: string
   /** Prior committed environment admission to reuse for a deliberate later invocation. */
@@ -44,7 +46,7 @@ export interface RetainedExecutorContext {
   readonly priorSpent?: Spend
   /** Keep the retained provider environment alive across deliberate invocations. */
   readonly preserveEnvironment?: boolean
-  /** The run's absolute deadline: a create refused for placement waits for room until it. */
+  /** Absolute cutoff of the granted execution for placement and retained reads. */
   readonly deadlineMs?: number
   /** Asked once when a turn settles with a result: `true` keeps the environment for a keyed
    *  continuation (`Executor.heldForContinuation`), as the scope answers for a keyed leaf whose
@@ -118,8 +120,18 @@ export function executorEvidenceWriter(args: {
   }
 }
 
+export class SeatCheckpointProofError extends Error {
+  readonly failure = { kind: 'caller', code: 'retained_checkpoint_unverified' } as const
+
+  constructor(detail: string, cause?: unknown) {
+    super(`Cannot resume the quota-paused seat: ${detail}`, { cause })
+  }
+}
+
 /** A checkpoint to create the next environment from, with the marker it must hold. */
 export interface RetainedWorkspaceRestore {
+  /** A parked account may resume work only after its replacement proves the source marker. */
+  readonly requireVerified?: true
   readonly checkpoint: WorkspaceCheckpointRef
   readonly marker?: WorkspaceCheckpointMarker
 }
@@ -246,6 +258,27 @@ function holdsBox(value: object): boolean {
  */
 const spentPartialProvision = (chain: readonly object[]): boolean =>
   chain.some(isPartialProvision) && !chain.some(holdsBox)
+
+/** SDK identity of a partially provisioned allocation whose original cleanup did not report a
+ * standing box. Its absence and ownership still need confirmation before opening a new key. */
+export function partialProvisionIdentity(
+  error: unknown,
+): { allocationId: string; idempotencyKey: string } | undefined {
+  const chain = causeChain(error)
+  if (chain.some(holdsBox)) return undefined
+  const partial = chain.find(isPartialProvision)
+  if (!partial) return undefined
+  const allocationId: unknown = Object.getOwnPropertyDescriptor(partial, 'allocationId')?.value
+  const idempotencyKey: unknown = Object.getOwnPropertyDescriptor(partial, 'idempotencyKey')?.value
+  if (
+    typeof allocationId !== 'string' ||
+    !allocationId ||
+    typeof idempotencyKey !== 'string' ||
+    !idempotencyKey
+  )
+    return undefined
+  return { allocationId, idempotencyKey }
+}
 
 /** True for an error that is itself a provisioning refusal (see above): the box cannot take this
  *  profile's turn under this create key. */

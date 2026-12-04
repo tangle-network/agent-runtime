@@ -27,7 +27,7 @@ import type {
   AgentCandidateExecutorRequest,
 } from '@tangle-network/agent-runtime/candidate-execution'
 
-import type { TraceStore } from '@tangle-network/agent-eval'
+import { canonicalJson, type TraceStore } from '@tangle-network/agent-eval'
 
 import type {
   PierCandidateTerminationAcknowledgement,
@@ -105,6 +105,10 @@ export interface FilePierCandidateTrialControllerOptions<
 > {
   /** Shared evaluator-owned control root, available to crash-recovery workers. */
   readonly directory: string
+  /** Both the registered launch and durable result reader handle sealed graph dispatch. */
+  readonly graphDispatch?: true
+  /** Registered graph dispatch can start the signed profile as a leaf. */
+  readonly graphLeafDispatch?: true
   readonly launch?: (
     staged: StagedPierCandidateExecution,
     context: {
@@ -137,6 +141,10 @@ export interface CreatePierTaskTrialControllerOptions {
     readonly prefix?: readonly string[]
   }
   readonly dockerConnection?: PierDockerConnection
+  /** Allow the bundled graph coordinator for approved tasks. */
+  readonly graphDispatch?: true
+  /** Allow the signed process launch to run once as the admitted graph leaf. */
+  readonly graphLeafDispatch?: true
 }
 
 /** Run one approved Pier task and reopen its official result through the durable controller. */
@@ -158,16 +166,28 @@ export function createPierTaskTrialController<
   const { prefix = [], env, ...command } = options.command
   const argumentsPrefix = [...prefix]
   const environment = { ...env }
+  const graphDriver = fileURLToPath(new URL('../pier_agents/graph_driver.mjs', import.meta.url))
   const readResult = async ({ jobsDirectory, jobName }: { jobsDirectory: string; jobName: string }) =>
     readOfficialTrial(join(jobsDirectory, jobName), maxEvidenceBytes)
   return new FilePierCandidateTrialController<Format>({
     directory: options.directory,
     dockerConnection: options.dockerConnection,
+    ...(options.graphDispatch ? { graphDispatch: true } : {}),
+    ...(options.graphLeafDispatch ? { graphLeafDispatch: true } : {}),
     readResult,
     launch(staged, { request }) {
       const task = tasks.get(request.benchmark.task.digest)
       if (!task) throw new Error('Pier has no directory for this approved task')
       assertRealDirectory(task, 'Pier task directory')
+      if (staged.graphInvocationPath && request.benchmark.task.limits.maxModelCalls !== 0) {
+        const { limits, model } = request.executionPlan.value.material
+        if (
+          !options.graphLeafDispatch || limits.maxCostUsd !== 0 ||
+          model.access.network.mode !== 'gateway-only' || model.access.network.domains.length !== 1
+        ) {
+          throw new Error('A model-backed Pier graph requires an admitted profile leaf and a zero-cost gateway grant')
+        }
+      }
       const jobName = `candidate-${trialKey({
         executionId: request.executionId,
         executionPlanDigest: request.executionPlan.value.digest,
@@ -178,6 +198,14 @@ export function createPierTaskTrialController<
           ...argumentsPrefix,
           'run', '--path', task,
           ...staged.agentArgs,
+          ...(staged.graphInvocationPath
+            ? [
+                '--agent-kwarg', `graph_invocation_path=${staged.graphInvocationPath}`,
+                '--agent-kwarg', `graph_node_path=${process.execPath}`,
+                '--agent-kwarg', `graph_driver_path=${graphDriver}`,
+                ...(options.graphLeafDispatch ? ['--agent-kwarg', 'graph_leaf_dispatch=true'] : []),
+              ]
+            : []),
           ...staged.attemptArgs,
           ...Object.keys(staged.evaluatorEnv).flatMap((name) => ['--agent-env', `${name}=\${${name}}`]),
           '--env', 'docker', '--job-name', jobName, '--jobs-dir', jobsDirectory,
@@ -213,9 +241,64 @@ function readOfficialTrial(directory: string, maxEvidenceBytes: number): PierCan
     if (result) throw new Error('Expected one official result for the approved Pier task')
     const artifacts = join(trial, 'artifacts')
     assertRealDirectory(artifacts, 'Pier trial artifacts directory')
-    result = { value, resultBytes, taskPatch: readOfficialTrialFile(join(artifacts, 'model.patch'), maxEvidenceBytes) }
+    const taskPatch = readOfficialTrialFile(join(artifacts, 'model.patch'), maxEvidenceBytes)
+    result = { value, resultBytes, taskPatch, ...readOfficialGraph(value, taskPatch) }
   }
   return result
+}
+
+function readOfficialGraph(
+  value: unknown,
+  patch: Uint8Array,
+): Pick<PierCandidateTrialResult, 'graphExecution' | 'graphDelivered' | 'nativeEvidence'> {
+  const raw = (value as {
+    agent_result?: { metadata?: { graphExecution?: unknown } }
+  }).agent_result?.metadata?.graphExecution
+  if (raw === undefined) return {}
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Pier emitted invalid evaluator graph evidence')
+  }
+  const graph = raw as {
+    runId: string
+    graphDigest: `sha256:${string}`
+    invocationDigest: `sha256:${string}`
+    record: string
+    delivered: boolean
+    nativeEvidence?: Record<string, unknown>
+  }
+  if (
+    typeof graph.runId !== 'string' ||
+    !graph.runId ||
+    !sha256Pattern.test(graph.graphDigest) ||
+    !sha256Pattern.test(graph.invocationDigest) ||
+    typeof graph.delivered !== 'boolean' ||
+    typeof graph.record !== 'string'
+  ) {
+    throw new Error('Pier emitted invalid evaluator graph evidence')
+  }
+  const record = Buffer.from(graph.record, 'base64')
+  if (!record.length || record.toString('base64') !== graph.record) {
+    throw new Error('Pier emitted invalid evaluator graph record bytes')
+  }
+  return {
+    graphDelivered: graph.delivered,
+    ...(graph.nativeEvidence ? {
+      nativeEvidence: Buffer.from(canonicalJson({
+        ...graph.nativeEvidence,
+        kind: 'pier-native-graph-leaf',
+        runId: graph.runId,
+        graphDigest: graph.graphDigest,
+        invocationDigest: graph.invocationDigest,
+      })),
+    } : {}),
+    graphExecution: {
+      runId: graph.runId,
+      graphDigest: graph.graphDigest,
+      invocationDigest: graph.invocationDigest,
+      taskArtifactDigest: `sha256:${createHash('sha256').update(patch).digest('hex')}`,
+      record,
+    },
+  }
 }
 
 function readOfficialTrialFile(path: string, maxEvidenceBytes: number): Buffer {
@@ -620,6 +703,8 @@ function assertRealDirectory(path: string, label: string): void {
 export class FilePierCandidateTrialController<
   Format extends AgentCandidateExecutionFormat = 'experiment',
 > implements PierCandidateTrialController<Format> {
+  readonly graphDispatch?: true
+  readonly graphLeafDispatch?: true
   private readonly directory: string
   private readonly launch?: NonNullable<FilePierCandidateTrialControllerOptions<Format>['launch']>
   private readonly readResult?: NonNullable<FilePierCandidateTrialControllerOptions<Format>['readResult']>
@@ -631,6 +716,14 @@ export class FilePierCandidateTrialController<
     this.directory = absolutePath(options.directory, 'Pier controller directory')
     this.launch = options.launch
     this.readResult = options.readResult
+    if (options.graphDispatch && (!options.launch || !options.readResult)) {
+      throw new Error('Pier graph dispatch requires both launch and durable graph capture')
+    }
+    if (options.graphLeafDispatch && !options.graphDispatch) {
+      throw new Error('A protected Pier profile leaf requires graph dispatch')
+    }
+    this.graphDispatch = options.graphDispatch
+    this.graphLeafDispatch = options.graphLeafDispatch
     const configuredDocker = options.dockerConnection
     if (configuredDocker?.id === defaultDockerConnectionId) {
       throw new Error(`${defaultDockerConnectionId} is reserved for the implicit local connection`)

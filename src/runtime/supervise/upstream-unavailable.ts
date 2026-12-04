@@ -1,4 +1,5 @@
 import type { AgentTurnFailure } from '@tangle-network/agent-interface/environment-provider'
+import { runtimeLimitCount } from '../runtime-limits'
 import { causeChain } from './error-message'
 import { turnFailureOf, turnFailurePolicy } from './executor-outcome'
 /** Shared capacity recognition and pause policy for drivers and retained leaves. */
@@ -105,10 +106,10 @@ export function unavailableSignalOfFailure(failure: {
   return unavailableSignalInText(failure.error)
 }
 
-/** No unchanged no-progress failure earns a fourth drive, including root pauses and capacity,
- *  except a rate limit or placement refusal on a run with a deadline. An authored
- *  `driverRetry.maxCauseFailures` replaces this limit. */
-export const SAME_CAUSE_LIMIT = 3
+/** Unchanged no-progress failures that end a node: the run's `same-cause-attempts` (default 3),
+ *  except a subscription usage limit, and a rate limit or placement refusal on a run with a
+ *  deadline. An authored `driverRetry.maxCauseFailures` replaces it. */
+export const sameCauseLimit = (): number => runtimeLimitCount('same-cause-attempts')
 
 const DEFAULT_UNAVAILABLE_PAUSE_MS = 15_000
 const DEFAULT_MAX_UNAVAILABLE_PAUSE_MS = 300_000
@@ -146,15 +147,13 @@ export function cappedDoublingMs(consecutive: number, first: number, ceiling: nu
   return Math.min(Math.max(start, ceiling), start * 2 ** Math.max(0, consecutive - 1))
 }
 
-/** Read canonical reset/retry-after before legacy structured reset fields; never parse text. */
+/** Read canonical reset/retry-after before legacy structured reset fields; never parse text. A
+ *  typed failure that names neither falls through to a legacy field beside it (a Sandbox outcome's
+ *  top-level resetAt). A string reset counts only with its zone: an unzoned time is not a deadline. */
 export function reportedResetAt(error: unknown, nowMs = Date.now()): number | undefined {
   const typed = turnFailureOf(error)
-  if (typed)
-    return typed.resetAt !== undefined
-      ? Date.parse(typed.resetAt)
-      : typed.retryAfterMs !== undefined
-        ? nowMs + typed.retryAfterMs
-        : undefined
+  if (typed?.resetAt !== undefined) return Date.parse(typed.resetAt)
+  if (typed?.retryAfterMs !== undefined) return nowMs + typed.retryAfterMs
   for (const cause of causeChain(error)) {
     let value: unknown
     try {
@@ -163,11 +162,18 @@ export function reportedResetAt(error: unknown, nowMs = Date.now()): number | un
       continue
     }
     const at =
-      typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : Number.NaN
+      typeof value === 'number'
+        ? value
+        : typeof value === 'string' && ZONED_TIME.test(value)
+          ? Date.parse(value)
+          : Number.NaN
     if (Number.isFinite(at)) return at
   }
   return undefined
 }
+
+/** An ISO time that names its zone. */
+const ZONED_TIME = /(?:Z|[+-]\d\d:?\d\d)$/iu
 
 /** A future provider reset governs its next turn. The shared sleep timer handles long waits. */
 export function unavailableResumeAt(

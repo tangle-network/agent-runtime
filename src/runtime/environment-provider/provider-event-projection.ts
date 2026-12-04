@@ -27,6 +27,15 @@ export function sandboxEventFromEnvironmentEvent(event: AgentEnvironmentEvent): 
   const type = normalized?.type ?? event.type
   const baseData = normalized ? sandboxDataFromNormalizedEvent(event.data, normalized) : event.data
   const usage = event.usage ? tokenUsageData(event.usage) : undefined
+  if (usage && (isSandboxTerminalEvent(type) || type === 'error')) {
+    // A normalized usage object must not discard the producer's missing-evidence mark.
+    if (
+      [event.data, baseData].some((data) =>
+        [data.tokenUsage, data.usage].some((row) => recordValue(row)?.tokensKnown !== undefined),
+      )
+    )
+      usage.tokensKnown = false
+  }
   const data = (() => {
     if (!usage) return baseData
     if (isUsageType(type))
@@ -109,6 +118,8 @@ function providerFailureEvent(
     failureStatusCode(sandboxEvent.data) ?? failureStatusCode(outcome) ?? failureStatusCode(result)
   const failure =
     turnFailureOf(sandboxEvent.data) ?? turnFailureOf(outcome) ?? turnFailureOf(result)
+  const resetAt =
+    providerResetAt(sandboxEvent.data) ?? providerResetAt(outcome) ?? providerResetAt(result)
   const remediation =
     turnRemediationOf(sandboxEvent.data) ?? turnRemediationOf(outcome) ?? turnRemediationOf(result)
   return {
@@ -119,6 +130,7 @@ function providerFailureEvent(
       ...(errorCode ? { errorCode } : {}),
       ...(statusCode === undefined ? {} : { statusCode }),
       ...(failure === undefined ? {} : { failure }),
+      ...(resetAt === undefined ? {} : { resetAt }),
       ...(remediation === undefined ? {} : { remediation }),
     },
   }
@@ -180,6 +192,9 @@ export function createProviderFailureLedger(): {
       const tracker = createAgentRunOutcomeTracker()
       for (const frame of failures) tracker.observe(frame)
       const outcome = tracker.finish()
+      const resetAt =
+        providerResetAt({ resetAt: outcome.resetAt }) ??
+        failures.map(({ data }) => providerResetAt(data)).find((value) => value !== undefined)
       const failure =
         turnFailureOf(outcome) ??
         failures
@@ -195,9 +210,25 @@ export function createProviderFailureLedger(): {
         .find((value) => value !== undefined)
       return outcome === undefined
         ? undefined
-        : { ...outcome, failure, ...(remediation === undefined ? {} : { remediation }) }
+        : {
+            ...outcome,
+            failure,
+            ...(resetAt === undefined ? {} : { resetAt }),
+            ...(remediation === undefined ? {} : { remediation }),
+          }
     },
   }
+}
+
+function providerResetAt(value: Record<string, unknown> | undefined): string | undefined {
+  const resetAt = value?.resetAt
+  // Only an absolute time: an unzoned reset is not a deadline. It leaves as ISO 8601, the form
+  // executorFailure's schema accepts ('2026-12-05 00:00:00+00:00' parses but fails that schema).
+  return typeof resetAt === 'string' &&
+    /(?:Z|[+-]\d\d:?\d\d)$/iu.test(resetAt) &&
+    Number.isFinite(Date.parse(resetAt))
+    ? new Date(resetAt).toISOString()
+    : undefined
 }
 
 function failureDetail(value: Record<string, unknown> | undefined): string | undefined {
@@ -285,10 +316,13 @@ function sandboxDataFromNormalizedEvent(
   }
 }
 
-function tokenUsageData(usage: TokenUsage): Record<string, number> {
+function tokenUsageData(usage: TokenUsage): Record<string, number | false> {
   return {
     inputTokens: usage.inputTokens,
     outputTokens: usage.outputTokens,
+    ...('tokensKnown' in usage && usage.tokensKnown !== undefined
+      ? { tokensKnown: false as const }
+      : {}),
     ...(usage.totalTokens !== undefined ? { totalTokens: usage.totalTokens } : {}),
     ...(usage.cacheReadInputTokens !== undefined
       ? { cacheReadInputTokens: usage.cacheReadInputTokens }
@@ -395,7 +429,10 @@ export function jsonResultFromEvents(
   authored?: { schema: AgentOutputSchema; run: AgentExactRunControlRef | undefined },
 ): Pick<ExecutorResult<unknown>, 'out' | 'outcome'> {
   if (events.some((event) => event.type === 'result' && event.data.eventStreamComplete === false))
-    return refusedJson('complete native event observation is required')
+    return refusedJson('complete native event observation is required', {
+      kind: 'infra',
+      code: 'native-observation-incomplete',
+    })
   if (authored !== undefined) {
     const receipts = events.flatMap(({ normalized, data }) => {
       if (normalized?.type !== 'raw') return []
@@ -434,13 +471,24 @@ export function jsonResultFromEvents(
     if (!(error instanceof SyntaxError)) throw error
     return refusedJson(
       `${text === undefined ? 'missing final assistant message' : 'invalid final assistant JSON'}; return only a JSON value after tool use`,
+      { kind: 'work', code: 'invalid-final-json' },
     )
   }
 }
 
-function refusedJson(reason: string): Pick<ExecutorResult<unknown>, 'out' | 'outcome'> {
-  const outcome = { success: false, error: `provider JSON output: ${reason}` }
-  return { out: null, outcome: { ...outcome, errorCode: 'RUNTIME_OUTPUT_FORMAT_INVALID' } }
+function refusedJson(
+  reason: string,
+  failure?: AgentTurnFailure,
+): Pick<ExecutorResult<unknown>, 'out' | 'outcome'> {
+  return {
+    out: null,
+    outcome: {
+      success: false,
+      error: `provider JSON output: ${reason}`,
+      errorCode: 'RUNTIME_OUTPUT_FORMAT_INVALID',
+      ...(failure === undefined ? {} : { failure }),
+    },
+  }
 }
 
 export function textFromEnvironmentEvent(event: AgentEnvironmentEvent): string {

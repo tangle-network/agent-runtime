@@ -89,6 +89,11 @@ interface DriverAttemptInput extends Omit<Parameters<DriveHarness>[0], 'task' | 
 
 export async function executeDriverAttempt(input: DriverAttemptInput): Promise<void> {
   const { state, scope, retainedOwner, turnCap } = input
+  const localDeadline = scope.budget.deadlineMs
+  const retainedDeadline =
+    localDeadline > 0
+      ? Math.min(localDeadline, scope.rootDeadlineAtMs || localDeadline)
+      : scope.rootDeadlineAtMs
   assertDriverBudget(input)
   const identity = admitDriverProfiles(input)
   const spec: AgentSpec = {
@@ -124,7 +129,7 @@ export async function executeDriverAttempt(input: DriverAttemptInput): Promise<v
     seams: {
       [executorObservationSeamKey]: observation,
       ...retainedOwnerSeam(
-        retainedOwner && { ...retainedOwner, deadlineMs: scope.rootDeadlineAtMs },
+        retainedOwner && { ...retainedOwner, deadlineMs: retainedDeadline },
         async (result) => attempt.commitOwnerResult(result),
         () => {
           transcriptRecorded = true
@@ -136,7 +141,6 @@ export async function executeDriverAttempt(input: DriverAttemptInput): Promise<v
         : bridgeCoordinationSeams(input, peerMailAttachment)),
     },
   })
-  input.keepTranscript(state.lastExecutor?.harnessTranscript?.())
   state.activeExecutor = executor
   state.lastExecutor = executor
   const attempt = new DriverExecutionAttempt(

@@ -5,7 +5,14 @@
  * ceiling rather than a measurement, and the named-resource states.
  */
 
-import { addSpend, chargedTokens, hasCompleteCacheBreakdown, zeroTokenUsage } from '../util'
+import {
+  addSpend,
+  budgetUsd,
+  budgetUsdKnown,
+  chargedTokens,
+  hasCompleteCacheBreakdown,
+  zeroTokenUsage,
+} from '../util'
 import type { BudgetPoolRestore, ReservationFloor, ReservationShortfall } from './budget'
 import { withBudgetResources } from './resources'
 import { assertValidBudget, assertValidSpend } from './spend-validation'
@@ -103,7 +110,7 @@ export function ledgerValidateUnits(l: BudgetLedger, spend: Spend): void {
 function noteUnknowns(l: BudgetLedger, spend: Spend): void {
   if (spend.tokensKnown === false) l.tokensTainted = true
   if (!hasCompleteCacheBreakdown(spend.tokens)) l.cacheBreakdownTainted = true
-  if (spend.usdKnown === false) l.usdMeasured = false
+  if (!budgetUsdKnown(spend)) l.usdMeasured = false
 }
 
 /**
@@ -233,7 +240,7 @@ export function ledgerClassifyOverspend(
   spent: Spend,
   limits?: Pick<Budget, 'maxTokens' | 'maxIterations'>,
 ): { overspent: BudgetOverspend[]; unknownUnderCap: boolean } {
-  const unknownUnderCap = l.usdCapped && spent.usdKnown === false
+  const unknownUnderCap = l.usdCapped && !budgetUsdKnown(spent)
   const spentTokens = chargedTokens(spent.tokens)
   const overspent: BudgetOverspend[] = []
   const tokens = limits === undefined ? held.tokens : limits.maxTokens
@@ -249,8 +256,8 @@ export function ledgerClassifyOverspend(
   // channels settle, then the dollar channel is tainted and admission closes.
   // USD is conserved ONLY when the root AND the child declared a ceiling (`maxUsd` is optional on
   // both); otherwise it is an OBSERVED quantity, and an unset ceiling must not act as a hard $0.
-  if (!unknownUnderCap && l.usdCapped && usdBudgeted && spent.usd > held.usd) {
-    overspent.push({ channel: 'usd', reserved: held.usd, spent: spent.usd })
+  if (!unknownUnderCap && l.usdCapped && usdBudgeted && budgetUsd(spent) > held.usd) {
+    overspent.push({ channel: 'usd', reserved: held.usd, spent: budgetUsd(spent) })
   }
   for (const name of l.resources.keys()) {
     const value = spent.resources?.[name]
@@ -286,7 +293,7 @@ export function ledgerSettle(
 
   if (l.usdCapped) {
     l.reservedUsd -= held.usd
-    l.committedUsd += spent.usd
+    l.committedUsd += budgetUsd(spent)
     if (unknownUnderCap) {
       l.usdTainted = true
       l.freeUsd = 0
@@ -294,11 +301,11 @@ export function ledgerSettle(
       // `held.usd` is 0 for a child that declared no ceiling, so this debits its observed
       // dollars straight out of the capped root's free balance — the root's `usdLeft`
       // shrinks by what the child really spent and admission closes when it runs out.
-      l.freeUsd += held.usd - spent.usd
+      l.freeUsd += held.usd - budgetUsd(spent)
     }
   } else {
     // With no root dollar limit, record observed spend without a reservation channel.
-    l.committedUsd += spent.usd
+    l.committedUsd += budgetUsd(spent)
   }
   return ledgerCommitResources(l, spent, held.resources ?? {})
 }
@@ -329,8 +336,8 @@ function debit(l: BudgetLedger, spend: Spend): void {
   l.committedTokens += tokens
   if (l.iterationsCapped) l.freeIterations -= spend.iterations
   l.committedIterations += spend.iterations
-  l.committedUsd += spend.usd
-  if (l.usdCapped) l.freeUsd -= spend.usd
+  l.committedUsd += budgetUsd(spend)
+  if (l.usdCapped) l.freeUsd -= budgetUsd(spend)
 }
 
 /**
@@ -369,7 +376,7 @@ export function ledgerRestore(l: BudgetLedger, root: Budget, restore: BudgetPool
     ledgerValidateUnits(l, committed)
     ledgerCommitResources(l, committed)
     debit(l, committed)
-    if (l.usdCapped && committed.usdKnown === false) {
+    if (l.usdCapped && !budgetUsdKnown(committed)) {
       // The prior process spent dollars it could not measure under a dollar cap: the remaining
       // balance is not a sound bound, so consume it and close dollar admission.
       l.usdTainted = true

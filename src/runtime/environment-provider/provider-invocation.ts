@@ -4,6 +4,7 @@ import type {
   AgentEnvironmentProvider,
   AgentTurnFailure,
 } from '@tangle-network/agent-interface/environment-provider'
+import { subscriptionPricingRefusal } from '../../pricing/router-prices'
 import type { RetainedRunHandle } from '../retained-run-types'
 import { recordRuntimeOwnedProviderAttemptStart } from '../supervise/materialization'
 import { concreteProfileModel } from '../supervise/model-policy'
@@ -61,6 +62,16 @@ export async function* streamProviderExecutor(
 ): AsyncGenerator<UsageEvent, ProviderInvocationEnd, undefined> {
   const started = Date.now()
   const turn = invocationTurn(args)
+  if (
+    [args.profile, args.createProfile].some(
+      (p) => p.model?.metadata?.credentialSource === 'subscription',
+    )
+  ) {
+    const refusal = subscriptionPricingRefusal(
+      turn.model ?? concreteProfileModel(args.createProfile) ?? concreteProfileModel(args.profile),
+    )
+    if (refusal) throw new ValidationError(refusal)
+  }
   args.scope.state.providerSessionId = turn.sessionId ?? null
   recordRuntimeOwnedProviderAttemptStart(args.scope.executor()) // one attempt per dispatch
   const source = await providerExecutionSource(args, turn, args.signal)
@@ -129,6 +140,8 @@ export interface ProviderInvocationEnd {
     readonly signal: string
     readonly cause: string
     readonly failure?: AgentTurnFailure
+    /** The producer's dated reset, when it gave one outside `failure` (a legacy outcome). */
+    readonly resetAt?: string
   }
   /** The execution's spend so far, this invocation included. */
   readonly spent?: Spend

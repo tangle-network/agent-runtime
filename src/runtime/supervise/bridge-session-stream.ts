@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { AgentProfile, AgentProfileMcpServer } from '@tangle-network/agent-interface'
 import { BackendTransportError, ValidationError } from '../../errors'
+import { subscriptionPricingRefusal } from '../../pricing/router-prices'
 import { mergeObservedModelIdentity, reportedServedModel } from '../model-identity'
 import { linkAbort, runAbortable } from './abortable'
 import {
@@ -26,6 +27,7 @@ import { BridgeTurnSignals } from './bridge-turn-signals'
 import { HarnessTurnFailedError } from './driver-attempt-evidence'
 import type { Inbox, InboxLease } from './inbox'
 import { describeToolArgs } from './progress'
+import { recordSubscriptionUsage } from './subscription-usage'
 import { taskToPrompt } from './task-prompt'
 import type { ToolStepInput } from './trace-source'
 import type { ExecutorResult, UsageEvent } from './types'
@@ -43,6 +45,7 @@ interface StreamBridgeArgs {
   seam: ResolvedBridgeSeam
   sessionId: string
   maxTurns: number
+  maxUsd?: number
   maxReconnects: number
   /** Trace request headers ({@link workerTraceHeaders}); empty when the run records no spans. */
   traceHeaders: Readonly<Record<string, string>>
@@ -80,6 +83,13 @@ export async function* streamBridgeSession(args: StreamBridgeArgs): AsyncIterabl
       observation.note = 'settled after completion request'
       break
     }
+    if (
+      args.profile.model?.metadata?.credentialSource === 'subscription' &&
+      ledger.subscriptionLimitReached(args.maxUsd)
+    ) {
+      observation.note = 'subscription dollar budget exhausted'
+      break
+    }
     // Take queued down-messages; on turns > 0 they ARE the prompt (resume content).
     const turnLease = inbox.take()
     lease = turnLease
@@ -106,6 +116,7 @@ export async function* streamBridgeSession(args: StreamBridgeArgs): AsyncIterabl
       ledger,
       signals,
       turnLease,
+      harnessStore,
       messages,
       initialModelCredential: preflight.credential,
       external,
@@ -114,13 +125,7 @@ export async function* streamBridgeSession(args: StreamBridgeArgs): AsyncIterabl
     t += 1
     observation.turns = ledger.turns
     observation.activity.push({ at: Date.now(), kind: 'turn', label: `turn ${ledger.turns}` })
-    yield* ledger.settleTurn(
-      activeRun.profileMaterialization?.inference?.observation?.usage,
-      harnessStore,
-      observation,
-      seam.providerModel,
-      args.profile.model?.metadata?.credentialSource,
-    )
+    yield* settleBridgeUsage(args, ledger, activeRun, harnessStore)
     yield { kind: 'iteration' }
     if (!interrupted) {
       if (ledger.turn.text) ledger.lastText = ledger.turn.text
@@ -184,6 +189,10 @@ async function preflightBridgeTurn(
       ? signals.controller.signal
       : AbortSignal.any([signals.controller.signal, args.stopSignal])
   try {
+    if (args.profile.model?.metadata?.credentialSource === 'subscription') {
+      const refusal = subscriptionPricingRefusal(seam.providerModel)
+      if (refusal) throw new ValidationError(refusal)
+    }
     await assertBridgeExecutionCapabilities(
       seam,
       preflightSignal,
@@ -228,8 +237,43 @@ async function preflightBridgeTurn(
   return { kind: 'ready', credential: initialModelCredential }
 }
 
+/** Preserve partial accounting on the error path as well as normal completion. */
+async function* settleBridgeUsage(
+  args: StreamBridgeArgs,
+  ledger: BridgeSessionLedger,
+  activeRun: ActiveBridgeRun,
+  harnessStore: ReturnType<typeof openBridgeHarnessStore>,
+): AsyncGenerator<UsageEvent> {
+  const inference = activeRun.profileMaterialization?.inference?.observation
+  const credentialSource = args.profile.model?.metadata?.credentialSource
+  const codexTerminalMatched =
+    args.profile.harness === 'codex' && credentialSource === 'subscription'
+      ? activeRun.terminal &&
+        inference !== undefined &&
+        inference.accountingMatched &&
+        inference.inFlightRequests === 0 &&
+        inference.usageReceipts >= inference.generationRequests
+      : undefined
+  let receiptIndex = ledger.subscriptionTurns.length
+  for await (const event of ledger.settleTurn(
+    inference?.usage,
+    harnessStore,
+    args.observation,
+    args.seam.providerModel,
+    credentialSource,
+    codexTerminalMatched,
+  )) {
+    if (event.kind === 'subscription-turn') {
+      receiptIndex += 1
+      recordSubscriptionUsage(`${args.sessionId}:usage:${receiptIndex}`, event.receipt)
+    }
+    yield event
+  }
+}
+
 interface BridgeTurn {
   readonly ledger: BridgeSessionLedger
+  readonly harnessStore: ReturnType<typeof openBridgeHarnessStore>
   readonly signals: BridgeTurnSignals
   readonly turnLease: InboxLease
   readonly messages: Array<{ role: string; content: string }>
@@ -305,8 +349,23 @@ async function* streamBridgeTurn(
       signals.noteChunk(chunk)
       observeChunkIdentity(chunk, ledger, args)
       yield* chunkProgress(chunk, ledger, args)
-      if (chunk.usage) yield* ledger.creditStreamUsage(chunk.usage)
-      yield* ledger.creditStreamCost(chunk)
+      if (args.profile.model?.metadata?.credentialSource === 'subscription') {
+        for (const event of ledger.creditSubscriptionStream(chunk, seam.providerModel)) {
+          if (event.kind === 'subscription-turn') {
+            recordSubscriptionUsage(
+              `${args.sessionId}:usage:${ledger.subscriptionTurns.length}`,
+              event.receipt,
+            )
+            if (ledger.subscriptionLimitReached(args.maxUsd) && !activeRun.terminal) {
+              await requestBridgeRunCancellation(seam, activeRun, 0)
+            }
+          }
+          yield event
+        }
+      } else {
+        if (chunk.usage) yield* ledger.creditStreamUsage(chunk.usage)
+        yield* ledger.creditStreamCost(chunk)
+      }
     }
     accept()
     publishProfileMaterialization()
@@ -315,7 +374,18 @@ async function* streamBridgeTurn(
     if (isTrustedPreProviderRejection(error)) {
       args.onProviderDispatchNotStarted()
     }
-    await settleFailedTurn(error, args, signals, activeRun, turn.external)
+    try {
+      await settleFailedTurn(error, args, signals, activeRun, turn.external)
+    } catch (failure) {
+      if (
+        args.profile.harness === 'codex' &&
+        args.profile.model?.metadata?.credentialSource === 'subscription' &&
+        (!isTrustedPreProviderRejection(error) || ledger.turn.sawTokenUsage)
+      ) {
+        yield* settleBridgeUsage(args, ledger, activeRun, turn.harnessStore)
+      }
+      throw failure
+    }
     interrupted = true
   } finally {
     ledger.transportAttempts += activeRun.transportAttempts
@@ -386,7 +456,10 @@ function observeChunkIdentity(
         )
       }
       // Record each snapshot before merging so a later conflict stays visible (fail-closed).
-      if (verdict === 'record') args.onProviderModel(chunk.model)
+      if (verdict === 'record') {
+        args.onProviderModel(chunk.model)
+        ledger.turn.servedModel = chunk.model
+      }
       // The exact request id is transport metadata: never served identity.
       if (chunk.model !== seam.model) {
         ledger.observedModel = mergeBridgeObservedModel(ledger.observedModel, chunk.model)

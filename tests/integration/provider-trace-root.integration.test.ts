@@ -12,7 +12,10 @@ import {
   createFileRunContext,
   FileResultBlobStore,
   FileSpawnJournal,
+  readWorkerSteerAcknowledgement,
   type SpawnEvent,
+  supervisorRunDir,
+  writeWorkerSteer,
 } from '../../src/runtime'
 import { createPrivateCasArtifactPort } from '../../src/runtime/private-cas'
 import { createBudgetPool } from '../../src/runtime/supervise/budget'
@@ -40,6 +43,50 @@ it.each<Scenario>(['trace-owner', 'trace-owner-evidence', 'trace-owner-cancel'])
   'roots actual retained process %s, with durable replay, integrity and cleanup',
   async (scenario) => {
     await withFixture(scenario, executables, async (fixture) => {
+      if (scenario === 'trace-owner') {
+        const runId = 'uncertain-create-proof'
+        const runDir = join(fixture.directory, 'run')
+        const eventDir = supervisorRunDir(runDir, runId)
+        const operationId = 'check-native-provider-admission'
+        const message = 'Include the process exit code in the result.'
+        await fixture.wait('retained provider is observing the active root', async () => {
+          const { requests, runs } = await fixture.state()
+          const executionId = runs[0]?.executionId
+          return (
+            executionId !== undefined &&
+            requests.some((row) => row.executionId === executionId && row.kind === 'events') &&
+            requests.some(
+              (row) => row.executionId === executionId && row.kind === 'json-worker-closed',
+            )
+          )
+        })
+        const instruction = { operationId, message, interrupt: false }
+        writeWorkerSteer(runDir, runId, runId, instruction)
+        await fixture.wait(
+          'supervisor recorded a native queue receipt',
+          async () =>
+            readWorkerSteerAcknowledgement(eventDir, operationId)?.deliveryStage === 'queued',
+        )
+        expect(writeWorkerSteer(runDir, runId, runId, instruction).replayed).toBe(true)
+        const { requests, runs } = await fixture.state()
+        const active = runs[0]!
+        expect(active.status).toBe('running')
+        expect(requests.filter((row) => row.kind === 'native-steer')).toEqual([
+          expect.objectContaining({
+            environmentId: active.environmentId,
+            sessionId: active.sessionId,
+            instruction: {
+              run: active.runControlRef,
+              operationId,
+              interrupt: false,
+              message: expect.stringContaining(
+                `- New instruction from your supervisor: ${message}`,
+              ),
+            },
+          }),
+        ])
+        await fixture.control({ finish: true })
+      }
       await fixture.acknowledgeNativeReplay(0)
       await fixture.wait('retained process result committed', async () =>
         (await fixture.events()).some((row) => row.kind === 'execution-result'),

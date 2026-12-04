@@ -1,6 +1,9 @@
 import {
   type AgentExactRunControlRef,
+  AgentRunSteerAcknowledgementSchema,
+  AgentRunSteerRequestSchema,
   AgentTurnResultSchema,
+  agentRunSteerAcknowledgementMatchesRequest,
   canonicalCandidateDigest,
   type InteractionAcknowledgement,
   InteractionAcknowledgementSchema,
@@ -44,7 +47,10 @@ import type {
   RetainedRunHandle,
   RetainedRunSnapshot,
 } from './retained-run-types'
-import { abortError } from './util'
+import { limitTimeoutSignal, runtimeLimitMs } from './runtime-limits'
+import { boundaryAttempt } from './supervise/error-message'
+import { cappedDoublingMs } from './supervise/upstream-unavailable'
+import { abortError, isAbortError } from './util'
 
 async function snapshot(
   control: RetainedRunControl,
@@ -214,29 +220,57 @@ async function cancelRetainedRun(
   }
   const request = cancellationRequest(control.current, options.operationId, options.reason)
   let effect: RetainedRunEffect = 'unknown'
-  let providerStatus: RetainedRunCancellation['status'] | undefined
-  try {
-    const acknowledgement = await exactSessionCancel(control.session, request, {
-      signal: options.signal,
-    })
-    effect = acknowledgement.effect
-    providerStatus = acknowledgement.status
-  } catch (error) {
-    if (error instanceof RetainedRunProviderContractError) throw error
-    if (error instanceof Error && error.name === 'AbortError') throw error
-    effect = 'unknown'
+  let providerStatus: RetainedRunCancellation['status'] = 'unknown'
+  let signal = options.signal
+  let current: RetainedRunSnapshot
+  let refusals = 0
+  for (;;) {
+    try {
+      const acknowledgement = await exactSessionCancel(control.session, request, { signal })
+      effect = acknowledgement.effect
+      providerStatus = acknowledgement.status
+      current = await snapshot(control, clock, options.reason, signal)
+      break
+    } catch (error) {
+      if (error instanceof RetainedRunProviderContractError || isAbortError(error)) throw error
+      const refusal = boundaryAttempt(++refusals, 'refused', 0, error)
+      const restarting = refusal.status === 503 || refusal.code === 'HOST_AGENT_RESTARTING'
+      // The provider can fail before accepting the request or while returning its answer.
+      // Only a provider acknowledgement establishes the operation's acceptance.
+      if (restarting && refusals === 1) {
+        const timeout = limitTimeoutSignal(runtimeLimitMs('native-stop-seconds'))
+        signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
+      }
+      current = await snapshot(control, clock, options.reason, signal)
+      if (!sameControlCoordinates(request.run, current.controlRef)) break
+      if (restarting && !isTerminalSessionStatus(current.status)) {
+        await delay(
+          Math.max(refusal.retryAfterMs ?? 0, cappedDoublingMs(refusals, 1_000, 30_000)),
+          signal,
+        )
+        current = await snapshot(control, clock, options.reason, signal)
+        if (!sameControlCoordinates(request.run, current.controlRef)) break
+        if (
+          current.status === 'running' ||
+          current.status === 'pending' ||
+          current.status === 'provisioning'
+        ) {
+          continue
+        }
+      }
+      if (isTerminalSessionStatus(current.status)) {
+        effect =
+          current.status === 'cancelled' || current.status === 'stopped' ? 'cancelled' : 'not_live'
+      }
+      break
+    }
   }
-  const current = await snapshot(control, clock, options.reason, options.signal)
-  const observedEffect =
-    effect === 'unknown' && providerStatus === undefined && current.status === 'cancelled'
-      ? 'cancelled'
-      : effect
   return structuredClone({
     operationId: options.operationId,
     requestDigest: request.requestDigest,
-    status: providerStatus ?? (observedEffect === 'unknown' ? 'unknown' : ('accepted' as const)),
-    effect: observedEffect,
-    snapshot: { ...current, effect: observedEffect },
+    status: providerStatus,
+    effect,
+    snapshot: { ...current, effect },
     ...(options.reason === undefined ? {} : { reason: options.reason }),
     ...(options.signal?.aborted ? { signal: String(options.signal.reason ?? 'aborted') } : {}),
   })
@@ -252,6 +286,7 @@ export function createRetainedRunHandle(
   const clock = now ?? Date.now
   const measuredCapabilities = structuredClone(capabilities)
   const control = new RetainedRunControl(session, initialControlRef)
+  const steerRun = session.steerRun?.bind(session)
   return {
     get controlRef() {
       control.sync()
@@ -274,6 +309,23 @@ export function createRetainedRunHandle(
             return environment.retainFileOutput!(...args)
           },
         }
+      : {}),
+    ...(steerRun
+      ? ({
+          async steer(input, options) {
+            control.sync()
+            const request = AgentRunSteerRequestSchema.parse({ ...input, run: control.current })
+            const ack = AgentRunSteerAcknowledgementSchema.parse(await steerRun(request, options))
+            if (!agentRunSteerAcknowledgementMatchesRequest(request, ack))
+              throw new RetainedRunProviderContractError(
+                'provider returned an unrelated steer receipt',
+                {
+                  code: 'RETAINED_STEER_RECEIPT_MISMATCH',
+                },
+              )
+            return ack
+          },
+        } satisfies Pick<RetainedRunHandle, 'steer'>)
       : {}),
     status: (options) => retainedStatus(control, clock, options),
     events: (options) => {

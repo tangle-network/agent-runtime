@@ -86,7 +86,9 @@ export type CandidateExecutionPlacement<Format extends AgentCandidateExecutionFo
   | ExecutePreparedAgentCandidateOptions<Format>
   | ((
       prepared: PreparedAgentCandidateExecution<Format>,
-    ) => ExecutePreparedAgentCandidateOptions<Format>)
+    ) =>
+      | ExecutePreparedAgentCandidateOptions<Format>
+      | Promise<ExecutePreparedAgentCandidateOptions<Format>>)
 
 /** Bind a transport only after verified preparation and close rejected placements. */
 export async function executePlacedCandidate<Format extends AgentCandidateExecutionFormat>(
@@ -97,7 +99,8 @@ export async function executePlacedCandidate<Format extends AgentCandidateExecut
   let execution: ExecutePreparedAgentCandidateOptions<Format>
   try {
     signal?.throwIfAborted()
-    execution = typeof placement === 'function' ? placement(prepared) : placement
+    execution = typeof placement === 'function' ? await placement(prepared) : placement
+    signal?.throwIfAborted()
   } catch (error) {
     try {
       await disposePreparedAgentCandidateExecution(prepared)
@@ -145,6 +148,9 @@ export async function executePreparedAgentCandidate<Format extends AgentCandidat
   options: ExecutePreparedAgentCandidateOptions<Format>,
 ): Promise<AgentCandidateRunFinalization> {
   const initialState = assertPreparedCandidateIntegrity(prepared)
+  if (initialState.graphInvocation && options.executor.graphDispatch !== true) {
+    throw new Error('candidate executor does not support the sealed graph invocation')
+  }
   const cleanupTimeoutMs = candidateCleanupTimeout(
     options.cleanupTimeoutMs ?? initialState.cleanupTimeoutMs,
   )
@@ -221,6 +227,9 @@ async function recordTerminal(
   const { lease } = claimed.acquired
   const failureClass: AgentCandidateExecutionFailureClass =
     execution.kind === 'error' ? 'execution' : 'post-model-infrastructure'
+  const graphCapture = state.executionPlan.value.material.launch.graph
+    ? execution.finalCapture?.graphExecution
+    : undefined
   let terminal: AgentCandidateExecutionTerminalResult
   try {
     terminal = result.succeeded
@@ -238,13 +247,21 @@ async function recordTerminal(
           usage: settlement.usage,
           modelSettlement: modelSettlement.artifact,
           failureEvidence: await withinCandidateCleanupDeadline(
-            () =>
+            (signal) =>
               persistFailureEvidence(
                 state,
                 result.reason,
                 failureClass,
                 execution.termination,
                 run.outputArtifacts,
+                graphCapture
+                  ? {
+                      capture: graphCapture,
+                      evidence: execution.finalCapture?.evidence,
+                      protectedValues: settled.protectedValues,
+                      signal,
+                    }
+                  : undefined,
               ),
             lease.expiresAtMs,
             'candidate failure-evidence persistence',
@@ -593,7 +610,7 @@ async function finalizeEvidence(
           persistedTrace.runId,
           settlement,
         )
-        const { persistedCapture, taskOutcome } =
+        const { persistedCapture, taskOutcome, graphExecution } =
           await persistVerifiedAgentCandidateExecutorCapture(
             state,
             execution.finalCapture,
@@ -621,6 +638,7 @@ async function finalizeEvidence(
             persistedCapture,
             modelSettlement,
             taskOutcome,
+            ...(graphExecution ? { graphExecution } : {}),
             benchmarkResult,
             outputArtifacts: options.outputArtifacts,
           },
