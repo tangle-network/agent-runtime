@@ -736,6 +736,7 @@ export * from './supervise/provision-supervisor'
 export * from './supervise/reentry'
 export * from './supervise/remote-supervisor'
 export type { EvidencePendingEvent } from './supervise/retained-executor'
+export { bindScopeRetainedOwnerProvider } from './supervise/retained-scope-owner'
 export {
   type CancelRunOptions,
   cancelRun,
