@@ -829,6 +829,7 @@ export {
   workerFromBackend,
 } from './supervise/supervise'
 export { createRootHandle, createSupervisor, DEFAULT_MAX_DEPTH } from './supervise/supervisor'
+export { bindScopeRetainedOwnerProvider } from './supervise/retained-scope-owner'
 // Build a supervisor FROM its profile: the brain is resolved from `profile.harness` like
 // `createExecutor({backend})` resolves a worker — omitted/`cli-base` → the in-process router tool-loop,
 // a coding-CLI harness → a sandboxed harness driving the coordination verbs. No hand-built brain.

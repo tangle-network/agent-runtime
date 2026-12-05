@@ -448,7 +448,7 @@ Import from `@tangle-network/agent-runtime/intelligence` — 167 exports.
 
 ### Execution kernel — recursive atom, supervision, executors, round-synchronous loop
 
-Import from `@tangle-network/agent-runtime/kernel` — 1115 exports.
+Import from `@tangle-network/agent-runtime/kernel` — 1116 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
@@ -475,6 +475,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1115 exports.
 | `bestProfileFor` | function | The winning revision of a name, ready to mount. |
 | `bestSoFar` | function | The best-so-far fold — the ONE definition of "how good was the run after k results", shared by |
 | `bindGraphProfileText` | function | Read and replace only admitted authored text. The normal graph loader resolves the |
+| `bindScopeRetainedOwnerProvider` | function | Bind the provider that owns native stop, checkpoint and environment acknowledgements. |
 | `boxSurfaceReader` | function | A {@link SurfaceReader} over a sandbox box's filesystem — the same `box.fs.read` seam |
 | `breadthStrategy` | function | BREADTH: K independent rollouts (each own artifact), verifier picks the best. |
 | `buildSteerContext` | function | Build the `SteerContext` a combinator reads to steer (its `loopUntil.until`, `widen` gate, any |
