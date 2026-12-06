@@ -9,7 +9,7 @@ import type { GraphOverlay } from './graph-overlay'
 import type { GraphSubtaskTopology, validateGraphSubtask } from './graph-topology'
 import { assertProfileModelsAllowed } from './model-policy'
 import type { RunCancelRequest } from './run-cancellation'
-import { authoredSeatStages } from './seat-chain'
+import { executionSeatStages } from './seat-chain'
 import { canonicalExecution, freezeDetached, freezeDetachedProfile } from './supervise-identity'
 import { captureDeliverable } from './supervise-option-capture'
 import type { AuthorizedSpawnContext } from './supervise-options'
@@ -153,7 +153,7 @@ export function admitSpawn(
             `supervise deliverable for ${JSON.stringify(spawnContext.label)}`,
           )
   const seatManagedLeaf =
-    authoredSeatStages(authorized) !== undefined &&
+    executionSeatStages(authorized, options.useProfilePrimarySeat) !== undefined &&
     declaredRuntimeToolNames(authorized).length === 0 &&
     isExternalSupervisor(authorized)
   return {

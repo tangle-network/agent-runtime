@@ -64,6 +64,7 @@ export function managerHarnessResolver(
             ? undefined
             : {
                 select: options.selectSeat,
+                useProfilePrimarySeat: options.useProfilePrimarySeat,
                 journal: source.journal,
                 rootId: source.runId,
                 onSegment: async (nodeId, segment, phase) => {

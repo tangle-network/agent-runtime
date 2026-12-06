@@ -36,7 +36,7 @@ import type { PeerMailLimits } from './peer-mail'
 import type { PromptRegistry } from './prompt-registry'
 import type { RunContext } from './run-context'
 import type { ExecutorConfig } from './runtime'
-import type { SelectSeat } from './seat-chain'
+import type { SelectSeat, UseProfilePrimarySeat } from './seat-chain'
 import type { PlateauOptions, StopRule } from './stop-rules'
 import type { GraphCheckNodes } from './stored-graph-check'
 import type { SuperviseRegistry } from './supervise-registry'
@@ -81,6 +81,9 @@ export interface SuperviseOptions {
    * credential reference. The callback may report stage exhaustion with `resumeAt`; Runtime
    * advances the authored chain and never writes credentials into its record. */
   readonly selectSeat?: SelectSeat
+  /** Use the profile's exact harness and model as a single stage of `selectSeat` when the
+   * profile has no authored seat chain. The host supplies the same policy on resume. */
+  readonly useProfilePrimarySeat?: UseProfilePrimarySeat
   /** The independent completion check for backend-derived workers and direct supervisor
    *  submissions. Strongly recommended: without it the supervisor cannot submit its own work and
    *  backend-derived workers fall back to their own validity signal. A `string` names an entry in

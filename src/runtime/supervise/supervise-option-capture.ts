@@ -32,6 +32,7 @@ const superviseOptionKeys = [
   'authorizeSpawn',
   'backend',
   'selectSeat',
+  'useProfilePrimarySeat',
   'blobs',
   'budget',
   'childSettleGraceMs',
@@ -224,6 +225,7 @@ const superviseExecutableOptionKeys = [
   'resolveDriveHarness',
   'resolveSpawnProfile',
   'selectSeat',
+  'useProfilePrimarySeat',
   'resolveSupervisorTools',
   'stopRule',
 ] as const

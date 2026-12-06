@@ -242,21 +242,26 @@ describe('hosted graph seat parking over a SQL run context', () => {
     dir: string,
     mode: 'long' | 'short' | 'root-act' | 'gate-held',
     phase: string,
+    placement?: 'authored' | 'primary',
   ) {
-    const { stdout } = await exec(process.execPath, [hosted.path, dir, mode, phase], {
-      timeout: HANG_BOUND_MS,
-      maxBuffer: 20_000_000,
-    })
+    const { stdout } = await exec(
+      process.execPath,
+      [hosted.path, dir, mode, phase, placement ?? 'authored'],
+      {
+        timeout: HANG_BOUND_MS,
+        maxBuffer: 20_000_000,
+      },
+    )
     return JSON.parse(stdout.trim().split('\n').at(-1)!)
   }
   const parkedRows = (events: Array<{ kind: string }>) =>
     events.filter((event) => event.kind === 'run-parked')
 
-  it(
-    'parks a run whose only live node waits on a far seat reset, re-parks early and resumes after it',
-    async () => {
+  it.each(['authored', 'primary'] as const)(
+    'parks a run on its %s seat, re-parks early and resumes after its reset',
+    async (placement) => {
       const dir = await directory()
-      const parked = await host(dir, 'long', 'park')
+      const parked = await host(dir, 'long', 'park', placement)
       expect(parked.kind).toBe('parked')
       expect(parked.runId).toBe('hosted-seat-parking')
       expect(parked.parking.reason).toBe('seat-wait')
@@ -280,16 +285,26 @@ describe('hosted graph seat parking over a SQL run context', () => {
       ).toBe(false)
       expect(existsSync(join(dir, 'parking.json'))).toBe(false)
 
-      const early = await host(dir, 'long', 'early')
+      const early = await host(dir, 'long', 'early', placement)
       expect(early.kind).toBe('parked')
       expect(early.parking).toEqual(parked.parking)
       expect(early.selections).toBe(0)
       expect(parkedRows(early.events)).toHaveLength(1)
 
-      const resumed = await host(dir, 'long', 'resume')
+      const resumed = await host(dir, 'long', 'resume', placement)
       expect(resumed.kind).toBe('settled')
       expect(resumed.nodes).toEqual([{ label: 'work', status: 'done' }])
       expect(parkedRows(resumed.events)).toHaveLength(1)
+      expect(resumed.seatSegments).toContainEqual(
+        expect.objectContaining({
+          kind: 'seat-segment',
+          phase: 'started',
+          seat: 'ready-seat',
+          harness: 'opencode',
+          provider: 'anthropic',
+          model: 'claude-opus-4-1',
+        }),
+      )
       expect(
         resumed.events.some((event: { kind: string }) => event.kind === 'root-reentered'),
       ).toBe(true)

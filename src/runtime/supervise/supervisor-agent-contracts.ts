@@ -213,6 +213,8 @@ export interface DriveHarness {
   harnessTranscriptSettled?(): Promise<void>
   /** This harness owns the maintained seat chain's rotation and reset wait. */
   readonly seatChain?: true
+  /** Check whether the harness places this owner through a seat. */
+  readonly hasSeatPlan?: (profile: AgentProfile) => boolean
   /** Close the last subscription segment at this logical manager's settlement. */
   closeSeatSegment?(reason: 'completed' | 'failed' | 'cancelled' | 'paused'): Promise<void>
 }
