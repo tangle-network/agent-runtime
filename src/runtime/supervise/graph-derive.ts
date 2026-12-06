@@ -43,7 +43,7 @@ export interface GraphNodeDerive {
   readonly freshness?: unknown
 }
 
-/** The run's derive nodes, wrapped around whatever leaf the run builds for them. @internal */
+/** Workers whose graph declarations cache a result through the run's derivation ledger. */
 export interface GraphDeriveNodes {
   readonly names: ReadonlyArray<string>
   wrap(
