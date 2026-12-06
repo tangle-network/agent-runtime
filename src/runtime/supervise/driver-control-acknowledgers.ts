@@ -18,6 +18,7 @@ import {
   readWorkerCancellation,
   readWorkerCancelRequests,
   readWorkerSteerAcknowledgement,
+  readWorkerSteerRequest,
   readWorkerSteerRequests,
   type WorkerCancellation,
   type WorkerCancelRequest,
@@ -143,6 +144,8 @@ interface SteerAcknowledgerDeps {
 /** Unknown ack lands before delivery. A crash can lose the steer; a restart must not deliver it twice. */
 export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
   pass(phase: 'turn' | 'boundary' | 'final'): Promise<void>
+  flushRootSteers(): Promise<void>
+  confirmRootSteerInput(operationId: string, executionId: string): Promise<void>
 } {
   const iso = () => new Date(deps.now()).toISOString()
   const awaiting = new Map<string, WorkerSteerRequest>()
@@ -181,8 +184,12 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
       if (provisional.get(request.operationId) === write) provisional.delete(request.operationId)
     }
   }
-  const answerRoot = async (request: WorkerSteerRequest, receipt: InboxReceipt): Promise<void> => {
-    if (!awaiting.delete(request.operationId)) return
+  const answerRoot = async (
+    request: WorkerSteerRequest,
+    receipt: InboxReceipt,
+    recoveredInput = false,
+  ): Promise<void> => {
+    if (!awaiting.delete(request.operationId) && !recoveredInput) return
     named.delete(request.operationId)
     await provisional.get(request.operationId)
     const { pausedOn, why }: ReturnType<typeof paused> =
@@ -190,25 +197,7 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
     await writeWorkerSteerAcknowledgement(deps.dir, {
       ...base(request),
       messageId: receipt.messageId,
-      ...(receipt.status === 'failed'
-        ? {
-            effect: receipt.cause === 'unconfirmed' ? 'unknown' : 'not_live',
-            detail: `the root steer receipt failed: ${receipt.reason}${why}`,
-          }
-        : {
-            effect: 'delivered',
-            deliveryStage: receipt.status,
-            ...(receipt.interrupted === false ? { interrupted: false as const } : {}),
-            detail:
-              (receipt.status === 'queued'
-                ? `the native execution queued the root steer in ${receipt.attemptId}`
-                : receipt.status === 'offered'
-                  ? `the manager tool response offered the root steer in ${receipt.attemptId}`
-                  : `the root consumed the steer in ${receipt.attemptId}`) +
-              (receipt.interrupted === false
-                ? '; this delivery did not interrupt the active step'
-                : ''),
-          }),
+      ...rootSteerOutcome(receipt, why),
       observedAt: iso(),
       ...(pausedOn === undefined ? {} : { pausedOn }),
     })
@@ -225,22 +214,30 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
   })
   // A root answers its receipt synchronously; its acknowledgement write is awaited by the next
   // pass, and a failed one fails that pass and every pass after it.
-  const answering = new Set<Promise<void>>()
+  const answering = new Map<string, Promise<void>>()
   let answerFailure: { readonly error: unknown } | undefined
-  const answerLater = (request: WorkerSteerRequest, receipt: InboxReceipt): void => {
-    const write = answerRoot(request, receipt).catch((error: unknown) => {
+  const answerLater = (
+    request: WorkerSteerRequest,
+    receipt: InboxReceipt,
+    recoveredInput = false,
+  ): void => {
+    if (answering.has(request.operationId)) return
+    const write = answerRoot(request, receipt, recoveredInput).catch((error: unknown) => {
       answerFailure ??= { error }
     })
-    answering.add(write)
-    void write.finally(() => answering.delete(write))
+    answering.set(request.operationId, write)
+    void write.finally(() => answering.delete(request.operationId))
   }
   const answered = async (): Promise<void> => {
-    await Promise.all(answering)
+    await Promise.all(answering.values())
     if (answerFailure !== undefined) throw answerFailure.error
   }
   // Steers a pass is claiming or answering. Their writes await the durable writer, so another
   // pass can run before the acknowledgement reaches disk.
-  const deciding = new Set<string>()
+  const deciding = new Map<
+    string,
+    PromiseWithResolvers<{ error: unknown } | undefined> | undefined
+  >()
   // Delivery claims still on their way to disk, and whether the final pass has begun.
   const claiming = new Set<Promise<boolean>>()
   let finalizing = false
@@ -259,7 +256,10 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
     return changed
   }
 
-  const runPass = async (phase: 'turn' | 'boundary' | 'final'): Promise<void> => {
+  const runPass = async (
+    phase: 'turn' | 'boundary' | 'final',
+    sealingInput = false,
+  ): Promise<void> => {
     if (phase === 'final') {
       finalizing = true
       // Claims still reaching disk settle first, so the final pass reads them as claimed.
@@ -268,7 +268,7 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
     await answered()
     if (phase === 'turn') for (const request of [...awaiting.values()]) await queuedRoot(request)
     const changed = steerChanged(phase)
-    if (phase !== 'final' && !changed && steerIdle) return
+    if (!sealingInput && phase !== 'final' && !changed && steerIdle) return
     for (const request of readWorkerSteerRequests(deps.dir)) {
       if (phase !== 'final' && deps.signal?.aborted) {
         steerIdle = false
@@ -288,10 +288,21 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
         })
         continue
       }
+      if (deciding.has(request.operationId)) {
+        // An overlapping poll can have written the root claim before publishing the lead message.
+        // At input seal, wait for that root decision even when the claim is already on disk.
+        if (sealingInput) {
+          const failed = await deciding.get(request.operationId)?.promise
+          if (failed) throw failed.error
+        }
+        continue
+      }
       if (readWorkerSteerAcknowledgement(deps.dir, request.operationId) !== undefined) continue
-      // A steer another pass is answering counts as answered, as its acknowledgement on disk would.
-      if (deciding.has(request.operationId)) continue
-      deciding.add(request.operationId)
+      const rootDecision = rootRequest
+        ? Promise.withResolvers<{ error: unknown } | undefined>()
+        : undefined
+      deciding.set(request.operationId, rootDecision)
+      let failed: { error: unknown } | undefined
       try {
         if (phase === 'final') {
           await writeWorkerSteerAcknowledgement(deps.dir, {
@@ -371,14 +382,81 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
             detail: 'delivery outcome is unknown after a runtime error',
           })
         }
+      } catch (error) {
+        failed = { error }
+        throw error
       } finally {
         deciding.delete(request.operationId)
+        rootDecision?.resolve(failed)
       }
     }
     if (phase === 'final') await answered()
     if (phase === 'turn') steerIdle = true
   }
-  return { pass: runPass }
+  return {
+    pass: runPass,
+    // Re-read the durable request set: a worker poll may already have advanced its directory
+    // stamp while that worker's instruction is still being recorded.
+    flushRootSteers: () => runPass('boundary', true),
+    // A recovered owner supplies IDs from its sealed input and the exact confirmed dispatch.
+    // Its previous process's inbox callbacks no longer exist. Reconcile only an outstanding
+    // root claim, without applying the operation a second time.
+    async confirmRootSteerInput(operationId, executionId) {
+      if (!deps.deliverRoot) return
+      await answered()
+      const claim = readWorkerSteerAcknowledgement(deps.dir, operationId)
+      if (claim?.effect !== 'unknown' || claim.worker !== deps.ownerId) return
+      const request = readWorkerSteerRequest(deps.dir, operationId)
+      if (request?.worker !== deps.ownerId || request.requestDigest !== claim.requestDigest) return
+      answerLater(
+        request,
+        {
+          status: 'offered',
+          via: 'input',
+          messageId: operationId,
+          attemptId: executionId,
+          ...(request.interrupt ? { interrupted: false } : {}),
+        },
+        true,
+      )
+      await answered()
+    },
+  }
+}
+
+function rootSteerOutcome(
+  receipt: InboxReceipt,
+  pauseDetail: string,
+): Pick<WorkerSteerAcknowledgement, 'effect' | 'detail' | 'deliveryStage' | 'interrupted'> {
+  if (receipt.status === 'failed')
+    return {
+      effect: receipt.cause === 'unconfirmed' ? 'unknown' : 'not_live',
+      detail: `the root steer receipt failed: ${receipt.reason}${pauseDetail}`,
+    }
+  let detail: string
+  switch (receipt.status) {
+    case 'queued':
+      detail = `the native execution queued the root steer in ${receipt.attemptId}`
+      break
+    case 'offered':
+      detail =
+        receipt.via === 'input'
+          ? `the native execution accepted the root steer in its input for ${receipt.attemptId}`
+          : `the manager tool response offered the root steer in ${receipt.attemptId}`
+      break
+    case 'consumed':
+      detail = `the root consumed the steer in ${receipt.attemptId}`
+      break
+  }
+  return {
+    effect: 'delivered',
+    deliveryStage: receipt.status,
+    ...(receipt.interrupted === false ? { interrupted: false } : {}),
+    detail:
+      receipt.interrupted === false
+        ? `${detail}; this delivery did not interrupt the active step`
+        : detail,
+  }
 }
 
 function steerAcknowledgementDetail(outcome: Pick<DownMessageEvent, 'outcome'>): string {
