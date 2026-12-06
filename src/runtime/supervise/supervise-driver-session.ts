@@ -160,7 +160,7 @@ export function driveHarnessFromBackend(
         ? {
             seatChain: true as const,
             hasSeatPlan: (profile: DriveArgs['authoredProfile']) =>
-              executionSeatStages(profile, seatSelection.select) !== undefined,
+              executionSeatStages(profile, seatSelection.useProfilePrimarySeat) !== undefined,
           }
         : {},
     ),

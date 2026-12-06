@@ -45,12 +45,10 @@ export type SeatSelection =
     }
   | { readonly resumeAt: string }
 
-/** The caller owns eligibility and credentials. Runtime owns seat order and the journal. */
-export type SelectSeat = ((input: SeatSelectionInput) => Promise<SeatSelection>) & {
-  /** Opt into a single stage for a profile whose exact harness and model the owner controls.
-   * This placement stays outside the profile. Explicitly authored seat chains take precedence. */
-  readonly useProfilePrimary?: (profile: Readonly<AgentProfile>) => boolean
-}
+/** The caller owns account eligibility and credential resolution; Runtime owns the chain order. */
+export type SelectSeat = (input: SeatSelectionInput) => Promise<SeatSelection>
+
+export type UseProfilePrimarySeat = (profile: Readonly<AgentProfile>) => boolean
 
 const nativeSeatRemedies = new Map([
   [
@@ -165,6 +163,7 @@ export class SeatChain {
       previous: Pick<SeatSegment, 'seat' | 'harness' | 'provider' | 'model'> | undefined,
       resumedFromQuota: boolean,
     ) => Promise<Extract<SpawnEvent, { kind: 'seat-segment' }>['resumeCheckpoint']>,
+    private readonly stages: readonly SeatStage[] | undefined = authoredSeatStages(profile),
   ) {}
 
   private async selectStage(input: SeatSelectionInput): Promise<SeatSelection | undefined> {
@@ -187,7 +186,7 @@ export class SeatChain {
   }
 
   async next(afterUsageLimit = false, afterRecheck = false): Promise<ActiveSeat> {
-    const stages = executionSeatStages(this.profile, this.select)
+    const stages = this.stages
     if (!stages) throw new ValidationError('SeatChain requires an admitted seat plan')
     const allEvents = (await this.journal.loadTree(this.rootId)) ?? []
     const events = allEvents.filter(
@@ -488,10 +487,10 @@ export function authoredSeatStages(profile: AgentProfile): readonly SeatStage[] 
 
 export function executionSeatStages(
   profile: AgentProfile,
-  select?: SelectSeat,
+  useProfilePrimarySeat?: UseProfilePrimarySeat,
 ): readonly SeatStage[] | undefined {
   const authored = authoredSeatStages(profile)
-  if (authored || select?.useProfilePrimary?.(profile) !== true) return authored
+  if (authored || useProfilePrimarySeat?.(profile) !== true) return authored
   const primary = agentProfileSeatSchema.safeParse({
     harness: profile.harness,
     provider: profile.model?.provider,

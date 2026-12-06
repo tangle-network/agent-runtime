@@ -153,7 +153,7 @@ export function admitSpawn(
             `supervise deliverable for ${JSON.stringify(spawnContext.label)}`,
           )
   const seatManagedLeaf =
-    executionSeatStages(authorized, options.selectSeat) !== undefined &&
+    executionSeatStages(authorized, options.useProfilePrimarySeat) !== undefined &&
     declaredRuntimeToolNames(authorized).length === 0 &&
     isExternalSupervisor(authorized)
   return {

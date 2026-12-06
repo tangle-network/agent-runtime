@@ -146,22 +146,16 @@ const graph =
         edges: [],
         entry: [{ node: 'work', task: 'Finish the seated work.' }],
       }
-const selectSeat: SelectSeat = Object.assign(
-  async (input: Parameters<SelectSeat>[0]) => {
-    selections += 1
-    if (placement === 'primary') {
-      assert.equal(input.profile.prompt?.systemPrompt, systemPrompt)
-      assert.equal(input.profile.seats, undefined)
-      assert.deepEqual(input.stage, stage)
-    }
-    if (phase === 'resume') return { seat: 'ready-seat', backend }
-    return { resumeAt: new Date(now() + (mode === 'short' ? 300 : 360_000)).toISOString() }
-  },
-  {
-    useProfilePrimary: (candidate: Readonly<typeof profile>) =>
-      placement === 'primary' && candidate.name === profile.name,
-  },
-)
+const selectSeat: SelectSeat = async (input) => {
+  selections += 1
+  if (placement === 'primary') {
+    assert.equal(input.profile.prompt?.systemPrompt, systemPrompt)
+    assert.equal(input.profile.seats, undefined)
+    assert.deepEqual(input.stage, stage)
+  }
+  if (phase === 'resume') return { seat: 'ready-seat', backend }
+  return { resumeAt: new Date(now() + (mode === 'short' ? 300 : 360_000)).toISOString() }
+}
 const shared = {
   runId: RUN_ID,
   runContext: context,
@@ -170,6 +164,8 @@ const shared = {
   now,
   backend,
   selectSeat,
+  useProfilePrimarySeat: (candidate: Readonly<typeof profile>) =>
+    placement === 'primary' && candidate.name === profile.name,
   coordination: {
     authentication: {
       signingKeys: { activeKeyId: 'fixture', keys: { fixture: 'fixture-signing-key-'.repeat(4) } },

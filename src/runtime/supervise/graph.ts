@@ -461,6 +461,7 @@ const GRAPH_FORWARDED_SUPERVISE_OPTIONS = [
   'router',
   'driveHarness',
   'selectSeat',
+  'useProfilePrimarySeat',
   'driverRetry',
   'onDriverAttempt',
   'continuation',

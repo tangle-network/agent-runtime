@@ -371,7 +371,7 @@ function assertRunModelsAllowed(canonicalProfile: AgentProfile, options: Supervi
   const backendModel = (options.backend as { model?: unknown } | undefined)?.model
   const driverBackendModel = (options.driverBackend as { model?: unknown } | undefined)?.model
   assertProfileModelsAllowed(canonicalProfile, options.allowedModels)
-  for (const stage of executionSeatStages(canonicalProfile, options.selectSeat) ?? []) {
+  for (const stage of executionSeatStages(canonicalProfile, options.useProfilePrimarySeat) ?? []) {
     assertModelAllowed(stage.model, options.allowedModels)
   }
   assertModelAllowed(
@@ -496,11 +496,15 @@ function managerDriverPlan(
   }
   const hasCustomDriveHarness = Boolean(options.driveHarness || options.resolveDriveHarness)
   if (
-    executionSeatStages(canonicalProfile, options.selectSeat) &&
+    executionSeatStages(canonicalProfile, options.useProfilePrimarySeat) &&
     !hasCustomDriveHarness &&
     !options.selectSeat
   ) {
-    throw new ValidationError('supervise: AgentProfile.seats requires selectSeat before execution')
+    throw new ValidationError(
+      canonicalProfile.seats === undefined
+        ? 'supervise: useProfilePrimarySeat requires selectSeat before execution'
+        : 'supervise: AgentProfile.seats requires selectSeat before execution',
+    )
   }
   const automaticDriver =
     managerBackend !== undefined &&
@@ -519,7 +523,7 @@ function managerDriverPlan(
       const external = isExternalSupervisor(profile)
       const manager =
         declaredRuntimeToolNames(profile).length > 0 ||
-        (external && executionSeatStages(profile, options.selectSeat) !== undefined)
+        (external && executionSeatStages(profile, options.useProfilePrimarySeat) !== undefined)
       const custom = manager
         ? external && hasCustomDriveHarness
         : options.makeLeafAgent !== undefined

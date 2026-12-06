@@ -32,6 +32,7 @@ import {
   type SeatSegment,
   type SelectSeat,
   seatExecutionProfile,
+  type UseProfilePrimarySeat,
 } from './seat-chain'
 import type { DriverSessionState } from './supervise-driver-session'
 import { managerExecutorConfig } from './supervise-profile-admission'
@@ -47,6 +48,7 @@ import type {
 /** How a harness-brained manager with authored seats picks, journals, and pauses its seat. */
 export interface ManagerSeatSelection {
   readonly select: SelectSeat
+  readonly useProfilePrimarySeat?: UseProfilePrimarySeat
   readonly journal: SpawnJournal
   readonly rootId: string
   readonly onSegment: (
@@ -195,7 +197,8 @@ export class ManagerDriveSession {
     executionId: string,
     now: () => number,
   ): Promise<void> {
-    if (executionSeatStages(authoredProfile, seatSelection?.select) === undefined) return
+    const stages = executionSeatStages(authoredProfile, seatSelection?.useProfilePrimarySeat)
+    if (stages === undefined) return
     if (!seatSelection)
       throw new ValidationError('AgentProfile.seats requires SuperviseOptions.selectSeat')
     if (this.activeSeat === undefined) {
@@ -258,6 +261,7 @@ export class ManagerDriveSession {
           )
         }
       },
+      stages,
     )
     const usageLimit =
       reentry?.reason.reason === 'upstream-unavailable' &&
