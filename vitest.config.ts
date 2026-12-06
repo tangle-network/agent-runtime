@@ -29,6 +29,9 @@ const serial = [
   'tests/candidate-workspace-streaming-memory.test.ts',
   // A real lock holder must run before the writer's stall timer expires.
   'tests/durability/durable-writer-progress.test.ts',
+  // Two derive processes contend for one key under a 2 s lease; a starved holder misses its
+  // heartbeats and is taken over, which the case that proves one computation then reports.
+  'tests/durability/derive-contention.test.ts',
   // Knowledge activation hashes and restores real snapshots. Concurrent filesystem suites
   // exhausted its time bound before the explicit-default and research restores finished.
   'tests/knowledge-improvement-job.test.ts',

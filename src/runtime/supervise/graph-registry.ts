@@ -37,7 +37,7 @@ import { ValidationError } from '../../errors'
 import { portableContinuationPolicySchema } from './continuation-data'
 import { writeAtomicDurableFile } from './durable-file'
 import type { AgentGraph, GraphEdge } from './graph'
-import { checkGraphRoute } from './graph-file-schema'
+import { checkGraphRoute, storedGraphCheck } from './graph-file-schema'
 import {
   bindCompiledGraphTriggers,
   bindGraphParameters,
@@ -692,6 +692,18 @@ export async function lookupGraph(
   }
 }
 
+type GraphCheck = NonNullable<AgentGraph['deliverable']['check']>
+
+/** A stored route deliverable's check: the route's test over the output; a recheck keeps the
+ *  original verdict. */
+function storedRouteCheck(when: Parameters<typeof checkGraphRoute>[0]): GraphCheck {
+  const check: GraphCheck = (out, context) => {
+    if (context) return context.originalVerdict?.valid !== false
+    return checkGraphRoute(when, out)
+  }
+  return storedGraphCheck(check)
+}
+
 /** Rehydrate a stored graph, binding trigger data and an environment-owned named check. */
 export function graphFromStored(
   stored: StoredGraph | StoredGraphInput,
@@ -724,13 +736,7 @@ export function graphFromStored(
         : deliverable.checkRef === 'command'
           ? deliverable.command
           : deliverable.checkRef === 'route' && deliverable.when
-            ? (((out, context) =>
-                context
-                  ? context.originalVerdict?.valid !== false
-                  : checkGraphRoute(
-                      deliverable.when!,
-                      out,
-                    )) satisfies AgentGraph['deliverable']['check'])
+            ? storedRouteCheck(deliverable.when)
             : undefined
   if (!selected)
     throw new ValidationError(

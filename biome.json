@@ -1,7 +1,13 @@
 {
   "$schema": "https://biomejs.dev/schemas/2.6.3/schema.json",
   "files": {
-    "includes": ["src/**", "tests/**", "examples/**/*.ts", "examples/**/*.tsx"],
+    "includes": [
+      "src/**",
+      "!src/pricing/router-prices.generated.ts",
+      "tests/**",
+      "examples/**/*.ts",
+      "examples/**/*.tsx"
+    ],
     "ignoreUnknown": true
   },
   "formatter": {

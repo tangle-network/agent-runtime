@@ -18,7 +18,7 @@ Carry pending supervisor messages into a retained manager's next fresh execution
 
 Retained tool spans identify the worker and profile that made each call when the run recorded them.
 
-Model prices from the Router catalog at 7fd4648256 (committed 2026-12-05): 126 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+Model prices from the Router catalog at 488de9a4a6 (committed 2026-12-06): 126 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
 
 Export the primary seat policy from `/durable` and the graph derivation worker contract from `/kernel` so callers can type both supervisor options.
 
