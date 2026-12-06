@@ -374,6 +374,20 @@ export async function abandonScopeRetainedOwnerInvocation(
   return true
 }
 
+/** A prior process may have offered an operation without writing its receipt. Recover only
+ * requests admitted after this owner's last committed result, or before its first input. */
+function unexposedLeadMessage(owned: readonly SpawnEvent[]): (id: string, at: number) => boolean {
+  const sealed = new Set<string>()
+  let inactiveSince = Number.NEGATIVE_INFINITY
+  for (const event of owned) {
+    if (event.kind === 'execution-input') {
+      for (const id of event.leadMessageIds ?? []) sealed.add(id)
+      inactiveSince = Number.POSITIVE_INFINITY
+    } else if (event.kind === 'execution-result') inactiveSince = Date.parse(event.at)
+  }
+  return (id, at) => at > inactiveSince && !sealed.has(id)
+}
+
 async function offerSealedManagerInput(state: OwnerState, executionId: string): Promise<void> {
   for (const id of state.leadMessageIds ?? []) await state.managerInput?.offered(id, executionId)
 }
@@ -567,7 +581,7 @@ export async function prepareScopeRetainedOwnerTask(
   // exact bytes and its original execution intent, even across a seat transition.
   const messages =
     includeManagerInput && capabilities?.retainedControl !== undefined
-      ? ((await state.managerInput?.reserve()) ?? [])
+      ? ((await state.managerInput?.reserve(unexposedLeadMessage(owned))) ?? [])
       : []
   const input = messages.length
     ? [taskToTurnInput(task, scope.signal).prompt, ...messages.map((message) => message.text)].join(

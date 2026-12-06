@@ -58,7 +58,9 @@ export interface OwnerState {
    *  restore point and the environment it was taken from. */
   keepRestorePoint?: true
   managerInput?: {
-    reserve(): Promise<Array<{ id: string; text: string }>>
+    reserve(
+      recover: (id: string, at: number) => boolean,
+    ): Promise<Array<{ id: string; text: string }>>
     offered(id: string, executionId: string): Promise<void>
   }
   leadMessageIds?: readonly string[]

@@ -54,7 +54,9 @@ export function createCoordinationToolsForManager(
   lifetime?: AbortSignal,
 ): CoordinationTools & {
   readonly externalTools: ReadonlyArray<McpToolDescriptor>
-  reserveManagerInput(): Promise<Array<{ id: string; text: string }>>
+  reserveManagerInput(
+    recover: Parameters<ReturnType<typeof createJournalReader>['reserveManagerInput']>[0],
+  ): Promise<Array<{ id: string; text: string }>>
   offerManagerInput(id: string, executionId: string): boolean
   attachLeadMessages(append: (text: string) => void): ((written: boolean) => void) | undefined
 } {
@@ -223,9 +225,9 @@ export function createCoordinationToolsForManager(
   return {
     ...managerSurface(parts, tools),
     externalTools,
-    async reserveManagerInput() {
+    async reserveManagerInput(recover) {
       await intake.published()
-      return journal.reserveManagerInput()
+      return journal.reserveManagerInput(recover)
     },
     offerManagerInput: journal.offerManagerInput,
     attachLeadMessages: journal.attachLeadMessages,

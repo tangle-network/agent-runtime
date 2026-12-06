@@ -76,7 +76,7 @@ export interface CoordinationMcpHandle {
     install: (headers: Readonly<Record<string, string>>) => Promise<void>,
   ): Promise<() => Promise<void>>
   /** @internal Only the active manager can lease its own pending messages for a fresh input. */
-  reserveManagerInput?(): Promise<Array<{ id: string; text: string }>>
+  reserveManagerInput?: ReturnType<typeof createCoordinationToolsForManager>['reserveManagerInput']
   offerManagerInput?(id: string, executionId: string): boolean
   settled(): ReadonlyArray<SettledWorker>
   submittedResult: CoordinationTools['submittedResult']

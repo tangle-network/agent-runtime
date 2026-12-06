@@ -24,8 +24,8 @@ afterAll(async () => {
   if (bundle) await rm(bundle, { recursive: true, force: true })
 })
 
-it.each([false, true])(
-  'carries a seat-paused steer in the first native input (restart during placement: %s)',
+it.each(['none', 'before-seal', 'during-placement'] as const)(
+  'carries a seat-paused steer in the first native input (restart: %s)',
   async (restart) => {
     await withFixture(
       'accepted',
@@ -60,6 +60,17 @@ it.each([false, true])(
             (event) => event.kind === 'execution-input' && event.id === rootId,
           ),
         ).toBe(false)
+        await fixture.wait(
+          'the durable claim is still queued',
+          async () =>
+            readWorkerSteerAcknowledgement(dir, message.operationId)?.detail.startsWith(
+              'queued in the root inbox',
+            ) === true,
+        )
+        if (restart === 'before-seal') {
+          await fixture.killCoordinator()
+          await fixture.resume()
+        }
         await fixture.control({ grantSeat: true })
         await fixture.wait('the actual SDK is waiting for its first environment', async () =>
           (await fixture.state()).requests.some((row) => row.kind === 'placement-held'),
@@ -70,7 +81,7 @@ it.each([false, true])(
         if (sealed?.kind !== 'execution-input') throw new Error('expected the sealed manager input')
         const input = await new FileResultBlobStore(join(root, 'blobs')).get(sealed.taskRef)
         expect(readWorkerSteerAcknowledgement(dir, message.operationId)?.effect).toBe('unknown')
-        if (restart) {
+        if (restart === 'during-placement') {
           await fixture.killCoordinator()
           await fixture.resume()
         }

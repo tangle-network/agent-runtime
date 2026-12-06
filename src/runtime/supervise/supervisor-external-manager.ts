@@ -112,9 +112,14 @@ async function actExternalManager(
       const reserve = mcp.reserveManagerInput
       const offer = mcp.offerManagerInput
       owner.managerInput = {
-        async reserve() {
+        async reserve(recover) {
           await controlObserver?.flushRootSteers()
-          return reserve()
+          return reserve(
+            (message, at) =>
+              !!message.messageId &&
+              recover(message.messageId, at) &&
+              controlObserver?.pendingRootSteer(message) === true,
+          )
         },
         async offered(id, executionId) {
           if (!offer(id, executionId)) await controlObserver?.confirmRootSteerInput(id, executionId)
