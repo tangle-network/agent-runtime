@@ -1,5 +1,7 @@
 ## 15.0.3
 
+Retained observation now holds a `done` that sandbox 1.0.855 and later build from session status (`endedWithoutTerminalEvent`) when an exact event stream drops or its replay is refused. It starts the exact-result read and takes that `done` as the end only once the read confirms it. Until then it reads the stream again, with backoff, within the capacity window, or until the run deadline when that comes first, so a capacity outage on observation no longer skips the run's frames. When the exact read fails, the observation reports `retained provider exact-result read failed` as its failure. A `done` the SDK marks `replayUnavailable`, after a 404 inside its rejoin, still ends the stream at once.
+
 Expose evaluator-side Git patch capture for protected candidate executors. Pier uses the same detached tree reconstruction as Runtime finalization.
 
 End retained-owner checkpoint cleanup on the first typed Sandbox retention hold (`resume_generation_unconfirmed` or `snapshot_delete_in_flight`), keep the checkpoint owed, and never report the delete as done. Depends on published `@tangle-network/sandbox` (>=1.0.851) and `@tangle-network/agent-provider-tangle` (>=5.0.28); temporary pnpm patches were removed once those versions shipped.
