@@ -18,8 +18,9 @@ import { linkAbort } from '../supervise/abortable'
 import { armDeadlineTimer, armSilenceTimer } from '../supervise/deadline'
 import { causeChain } from '../supervise/error-message'
 import { turnFailureOf } from '../supervise/executor-outcome'
-import { hostRestartReconnect, RETAINED_STREAM_STATUS_SETTLED } from '../supervise/host-restart'
+import { CAPACITY_RETRY_WINDOW_MS, hostRestartReconnect } from '../supervise/host-restart'
 import type { RetainedExecutorContext } from '../supervise/retained-executor'
+import { cappedDoublingMs } from '../supervise/upstream-unavailable'
 import { isTerminalEnvironmentEvent } from './provider-event-projection'
 
 const RETAINED_AWAITING_RESULT_AFTER_MS = 8 * 60_000
@@ -50,23 +51,18 @@ type ObservedPosition = Pick<
 const streamFailure = (message: string) =>
   Object.assign(new Error(message), { name: 'RetainedStreamError' })
 
-const ENDED_STATUSES: ReadonlySet<unknown> = new Set(['completed', 'failed', 'cancelled'])
-
 /**
- * Sandbox 1.0.855 and later end a dropped or refused event stream with a `done` marked
- * `endedWithoutTerminalEvent` that it read from session status. Status cannot stand in for the
- * frames it skipped, so the stream is read again. The mark is evidence only when a recorded
- * `stream.terminal` frame came first, or when the replay answered 404 (`replayUnavailable`) and
- * no log is left to read.
+ * Sandbox 1.0.855 and later end an exact event stream that dropped, or whose replay was refused,
+ * with a `done` read from session status once the session has ended (`endedWithoutTerminalEvent`);
+ * earlier versions rejoined the stream. The same mark ends a replay whose log announced an end
+ * without a terminal frame. Runtime cannot tell the two apart, so it holds the `done` until the
+ * exact result confirms it and reads the stream again meanwhile. A 404 replay
+ * (`replayUnavailable`) has no log left to read and ends the stream at once.
  */
 const statusSettledEnd = (event: AgentEnvironmentEvent): boolean =>
   event.type === 'done' &&
   event.data.endedWithoutTerminalEvent === true &&
   event.data.replayUnavailable !== true
-
-const statusSettledFailure = (failure: { readonly error: unknown } | undefined): boolean =>
-  failure?.error instanceof Error &&
-  Reflect.get(failure.error, 'code') === RETAINED_STREAM_STATUS_SETTLED
 
 function observationFailureText({ error }: { readonly error: unknown }): string {
   const text = error instanceof Error ? error.message : String(error)
@@ -109,8 +105,11 @@ export class RetainedObservation {
   private hasExplicitReplayCursor = false
   private readonly resumedFrom: string | undefined
   private sawTerminal = false
-  // A provider frame recorded the execution's end, so the SDK's `done` after it is evidence.
-  private recordedEnd = false
+  // A `done` the SDK read from session status, held until the exact result confirms it.
+  private statusEnd: AgentEnvironmentEvent | undefined
+  private statusEndSince: number | undefined
+  private statusEndWaits = 0
+  private readonly capacityWindowMs: number
   private lastObservedAt = 0
   // The awaiting mark starts the next bounded liveness check, never a native deadline.
   private silenceHandledAt: number | undefined
@@ -140,6 +139,7 @@ export class RetainedObservation {
     this.restart = hostRestartReconnect(signal, position?.deadlineMs, capacityWindowMs)
     // Stream frames reset only the stream's backoff. The concurrent result read has its own window.
     this.resultRestart = hostRestartReconnect(signal, position?.deadlineMs, capacityWindowMs)
+    this.capacityWindowMs = capacityWindowMs ?? CAPACITY_RETRY_WINDOW_MS
     const observed = position?.observed
     if (observed?.executionId === handle.controlRef.executionId)
       this.lastReplayPosition = this.resumedFrom = observed.replayPosition
@@ -158,15 +158,23 @@ export class RetainedObservation {
       firstFailure ??= this.failure
       if (outcome === 'replay-tail') {
         replayExactTail = true
+      } else if (this.statusEnd !== undefined) {
+        const next = await this.awaitStatusEnd()
+        if (next === 'exact') {
+          const end = this.statusEnd
+          this.statusEnd = undefined
+          // A failed exact read stands; a result confirms the end the provider read from status.
+          this.failure = this.exactResultFailure
+          if (this.failure === undefined && this.acceptFrame(end)) yield end
+          break
+        }
+        if (next === 'spent' && !this.canReplayAfter(replayedFrom)) {
+          this.failure = firstFailure
+          break
+        }
       } else {
         if (replayExactTail) {
           this.failure ??= firstFailure
-          break
-        }
-        // A settled exact read ends the wait for a status-settled stream: its result is the
-        // outcome, and a failed read stands as the observation failure.
-        if (this.exactResultSettled && statusSettledFailure(this.failure)) {
-          this.failure = this.exactResultFailure ?? firstFailure
           break
         }
         const restarted = await this.restart.retry(this.failure?.error)
@@ -177,6 +185,7 @@ export class RetainedObservation {
       }
       replayedFrom = this.lastReplayPosition
       this.failure = undefined
+      this.statusEnd = undefined
     }
     // An earlier attempt read the frames up to a resumed position, usage receipts among them.
     const resumed = this.resumedFrom && `retained provider stream resumed after ${this.resumedFrom}`
@@ -193,6 +202,33 @@ export class RetainedObservation {
     }
     while (!(await this.exactOrQuiet())) await this.stopQuietObservation()
     yield await this.resultFrame()
+  }
+
+  /** Wait for the exact result, or until the stream a provider ended from status is read again. */
+  private awaitStatusEnd(): Promise<'exact' | 'replay' | 'spent'> {
+    const now = Date.now()
+    this.statusEndSince ??= now
+    const deadlineMs = this.position?.deadlineMs ?? 0
+    const end = deadlineMs > 0 ? deadlineMs : this.statusEndSince + this.capacityWindowMs
+    const waitMs = Math.min(cappedDoublingMs(++this.statusEndWaits, 1_000, 30_000), end - now)
+    let release = () => {}
+    return new Promise<'exact' | 'replay' | 'spent'>((resolve) => {
+      // The wait is the observation's own work, so its timer keeps the process alive.
+      const stopTimer = armDeadlineTimer(
+        Math.max(0, waitMs),
+        () => resolve(waitMs > 0 ? 'replay' : 'spent'),
+        true,
+      )
+      const unwatch = this.onExactResult(() => resolve('exact'))
+      const abort = () => resolve('spent')
+      if (this.signal.aborted) abort()
+      else this.signal.addEventListener('abort', abort, { once: true })
+      release = () => {
+        stopTimer()
+        unwatch()
+        this.signal.removeEventListener('abort', abort)
+      }
+    }).finally(() => release())
   }
 
   private canReplayAfter(replayedFrom?: string): boolean {
@@ -427,6 +463,8 @@ export class RetainedObservation {
     // A replayed frame is not progress: a provider repeating one cursor must not hold a finished turn open.
     this.lastObservedAt = Date.now()
     this.restart.settled()
+    this.statusEndSince = undefined
+    this.statusEndWaits = 0
     this.hasExplicitReplayCursor = identity.cursor !== undefined
     const replayPosition = identity.cursor ?? eventId
     if (replayPosition !== undefined) {
@@ -435,8 +473,6 @@ export class RetainedObservation {
       this.position?.onObserved?.({ executionId, replayPosition })
     }
     if (isTerminalEnvironmentEvent(event)) this.sawTerminal = true
-    if (event.type === 'stream.terminal' && ENDED_STATUSES.has(event.data.status))
-      this.recordedEnd = true
     this.readExactResult()
     return true
   }
@@ -531,13 +567,11 @@ export class RetainedObservation {
         }
         this.pendingRead = undefined
         if (observed.value.done) return this.sawTerminal ? 'stop' : 'interrupted'
-        if (!this.recordedEnd && statusSettledEnd(observed.value.value)) {
+        if (statusSettledEnd(observed.value.value)) {
+          this.statusEnd = observed.value.value
           this.failure = {
-            error: Object.assign(
-              streamFailure(
-                'retained provider stream ended from session status before its terminal frame',
-              ),
-              { code: RETAINED_STREAM_STATUS_SETTLED },
+            error: streamFailure(
+              'retained provider stream ended from session status before its terminal frame',
             ),
           }
           // Status says the execution ended, so its exact result is due while the stream waits.

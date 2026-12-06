@@ -16,8 +16,9 @@ import { exactSession } from '../../src/runtime/retained-run-binding'
 import { startRetainedRun } from '../../src/runtime/retained-run-start'
 import { durableRetainedProvider } from '../helpers/durable-retained-provider'
 
-// What sandbox 1.0.855 and later yield when an event stream drops or its replay is refused after
-// the session ended: a `done` read from session status, with no id and none of the skipped frames.
+// What sandbox 1.0.855 and later yield when an exact event stream drops or its replay is refused
+// after the session ended: a `done` read from session status, with no id and none of the skipped
+// frames. Runtime holds it until the exact result confirms it and reads the stream again meanwhile.
 const statusSettled: AgentEnvironmentEvent = {
   type: 'done',
   data: { status: 'completed', outcome: { type: 'completed' }, endedWithoutTerminalEvent: true },
@@ -117,6 +118,23 @@ it('reads the stream again when the provider ends it from session status', async
   expect(subscriptions).toBe(2)
   expect(rows).not.toContainEqual(statusSettled)
   expect(rows).toContainEqual(expect.objectContaining({ id: 'frame-1', type: 'result' }))
+  const settled = rows.at(-1) as { type: string; data: Record<string, unknown> }
+  expect(settled.type).toBe('result')
+  expect(settled.data.eventStreamError).toBeUndefined()
+  expect(settled.data, JSON.stringify(settled.data)).toMatchObject({ success: true })
+})
+
+it('takes the held end once the exact result confirms it, without reading again', async () => {
+  const { rows, subscriptions, error } = await observe(
+    'status-settled-confirmed',
+    async function* () {
+      yield statusSettled
+    },
+    (read) => read(),
+  )
+  expect(error).toBeUndefined()
+  expect(subscriptions).toBe(1)
+  expect(rows).toContainEqual(statusSettled)
   const settled = rows.at(-1) as { type: string; data: Record<string, unknown> }
   expect(settled.type).toBe('result')
   expect(settled.data.eventStreamError).toBeUndefined()
