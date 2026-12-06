@@ -1,4 +1,5 @@
 import type { CoordinationTools } from '../../mcp/tools/coordination-contracts'
+import type { LeadMessage } from '../../mcp/tools/coordination-events'
 import {
   createCancelAcknowledger,
   createSteerAcknowledger,
@@ -23,6 +24,7 @@ export function observeWorkerControls(options: {
   pass(): Promise<void>
   close(): Promise<void>
   flushRootSteers(): Promise<void>
+  pendingRootSteer(message: LeadMessage): boolean
   confirmRootSteerInput(operationId: string, executionId: string): Promise<void>
 } {
   const { dir, coord, scope, signal, controlScope, onError } = options
@@ -110,6 +112,8 @@ export function observeWorkerControls(options: {
       }
       if (failure) throw failure.error
     },
+    pendingRootSteer: (message) =>
+      options.controlScope === 'run' && steers?.pendingRootSteer(message) === true,
     async flushRootSteers() {
       if (active && options.deliverRoot) await steers?.flushRootSteers()
       if (failure) throw failure.error

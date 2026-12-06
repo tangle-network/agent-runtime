@@ -327,10 +327,33 @@ describe('durable root steering through the existing operation protocol', () => 
       },
     })
     await resumed.pass('turn')
+    const logged = {
+      kind: 'steer' as const,
+      messageId: request.operationId,
+      text: request.message,
+      interrupt: request.interrupt,
+    }
+    expect(resumed.pendingRootSteer(logged)).toBe(true)
+    expect(resumed.pendingRootSteer({ ...logged, kind: 'answer' })).toBe(false)
+    expect(resumed.pendingRootSteer({ ...logged, text: 'another message' })).toBe(false)
+    expect(resumed.pendingRootSteer({ ...logged, interrupt: false })).toBe(false)
+    const { request: ambiguous } = write('ambiguous')
+    await claimWorkerSteerDelivery(runDir, {
+      schemaVersion: 1,
+      operationId: ambiguous.operationId,
+      requestDigest: ambiguous.requestDigest,
+      worker: ambiguous.worker,
+      requestedAt: ambiguous.at,
+      observedAt: ambiguous.at,
+      effect: 'unknown',
+      detail: 'delivery admitted; outcome not yet known',
+    })
+    expect(resumed.pendingRootSteer({ ...logged, messageId: ambiguous.operationId })).toBe(false)
     await Promise.all([
       resumed.confirmRootSteerInput('sealed', 'exact-execution'),
       resumed.confirmRootSteerInput('sealed', 'exact-execution'),
     ])
+    expect(resumed.pendingRootSteer(logged)).toBe(false)
     const ack = readWorkerSteerAcknowledgement(runDir, 'sealed')
     expect(ack).toMatchObject({
       effect: 'delivered',

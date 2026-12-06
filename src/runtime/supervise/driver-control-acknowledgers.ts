@@ -2,6 +2,7 @@ import { closeSync, openSync, readSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnJournalRecordEvents } from '../../durable/spawn-journal/record-events'
 import type { SettledWorker } from '../../mcp/tools/coordination-contracts'
+import type { LeadMessage } from '../../mcp/tools/coordination-events'
 import type { DownMessageEvent } from '../../mcp/tools/coordination-messages'
 import type { InboxReceipt } from './inbox'
 import { isTerminalNodeStatus } from './node-status'
@@ -141,10 +142,40 @@ interface SteerAcknowledgerDeps {
   readonly signal?: AbortSignal
 }
 
+const QUEUED_ROOT_DETAIL = 'queued in the root inbox; no root turn has consumed it yet'
+
+function rootPauseDetail(pause: WorkerSteerAcknowledgement['pausedOn']): string {
+  if (pause === undefined) return ''
+  const left = pause.tokensLeft === undefined ? '' : ` with ${pause.tokensLeft} tokens left`
+  return `; the root is paused on ${pause.stop}${left}`
+}
+
+/** The prior journal and the durable root request must name exactly the same waiting operation.
+ * The caller separately proves the root had no execution that could have received that row. */
+function samePendingRootSteer(deps: SteerAcknowledgerDeps, message: LeadMessage): boolean {
+  if (!deps.deliverRoot || message.kind !== 'steer' || !message.messageId?.trim()) return false
+  const request = readWorkerSteerRequest(deps.dir, message.messageId)
+  if (
+    request?.worker !== deps.ownerId ||
+    request.message !== message.text ||
+    request.interrupt !== message.interrupt
+  )
+    return false
+  const claim = readWorkerSteerAcknowledgement(deps.dir, message.messageId)
+  return (
+    claim?.effect === 'unknown' &&
+    claim.worker === request.worker &&
+    claim.requestDigest === request.requestDigest &&
+    claim.requestedAt === request.at &&
+    claim.detail === QUEUED_ROOT_DETAIL + rootPauseDetail(claim.pausedOn)
+  )
+}
+
 /** Unknown ack lands before delivery. A crash can lose the steer; a restart must not deliver it twice. */
 export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
   pass(phase: 'turn' | 'boundary' | 'final'): Promise<void>
   flushRootSteers(): Promise<void>
+  pendingRootSteer(message: LeadMessage): boolean
   confirmRootSteerInput(operationId: string, executionId: string): Promise<void>
 } {
   const iso = () => new Date(deps.now()).toISOString()
@@ -158,8 +189,7 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
   const paused = (): Pick<WorkerSteerAcknowledgement, 'pausedOn'> & { why: string } => {
     const pause = deps.rootPause?.()
     if (pause === undefined) return { why: '' }
-    const left = pause.tokensLeft === undefined ? '' : ` with ${pause.tokensLeft} tokens left`
-    return { pausedOn: pause, why: `; the root is paused on ${pause.stop}${left}` }
+    return { pausedOn: pause, why: rootPauseDetail(pause) }
   }
   const queuedRoot = async (request: WorkerSteerRequest): Promise<void> => {
     // A receipt answered while an earlier write was awaited has already written the outcome.
@@ -173,7 +203,7 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
         ...base(request),
         effect: 'unknown',
         observedAt: iso(),
-        detail: `queued in the root inbox; no root turn has consumed it yet${why}`,
+        detail: QUEUED_ROOT_DETAIL + why,
         ...(pausedOn === undefined ? {} : { pausedOn }),
       }),
     )
@@ -395,6 +425,7 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
   }
   return {
     pass: runPass,
+    pendingRootSteer: (message) => samePendingRootSteer(deps, message),
     // Re-read the durable request set: a worker poll may already have advanced its directory
     // stamp while that worker's instruction is still being recorded.
     flushRootSteers: () => runPass('boundary', true),
