@@ -268,9 +268,7 @@ async function openSqlDerivationStore(
   await db.exec(`CREATE INDEX IF NOT EXISTS ${outputs}_digest ON ${outputs} (digest)`)
 
   const read = async (key: string): Promise<StoredDerivation | undefined> => {
-    const [row] = await db.query<DerivationRow>(`SELECT * FROM ${derivations} WHERE key = ?`, [
-      key,
-    ])
+    const [row] = await db.query<DerivationRow>(`SELECT * FROM ${derivations} WHERE key = ?`, [key])
     return row === undefined ? undefined : parseRow(row)
   }
   const notify = postgres
@@ -346,15 +344,7 @@ async function openSqlDerivationStore(
           `UPDATE ${derivations} SET owner = ?, fence = fence + 1, pulse = pulse + 1,
              state = 'running', lease_ms = ?, updated_at = ?
            WHERE key = ? AND state = ? AND fence = ? AND pulse = ?`,
-          [
-            input.owner,
-            input.leaseMs,
-            input.at,
-            input.key,
-            input.state,
-            input.fence,
-            input.pulse,
-          ],
+          [input.owner, input.leaseMs, input.at, input.key, input.state, input.fence, input.pulse],
         )
         moved = result.rowsAffected === 1
       } catch (error) {

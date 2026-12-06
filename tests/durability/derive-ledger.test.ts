@@ -5,10 +5,10 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { contentAddress } from '../../src/durable/content-address'
 import {
+  DerivationFailure,
   type DerivationLedger,
   type DerivationLedgerOptions,
   type DerivationRequest,
-  DerivationFailure,
   derivationKey,
   openDerivationLedger,
 } from '../../src/durable/derive'
@@ -129,9 +129,9 @@ for (const { name, make, skip } of backends) {
       expect(derivationKey(request({ inputs: two }))).toBe(
         derivationKey(request({ inputs: [...two].reverse() })),
       )
-      expect(
-        derivationKey(request({ inputs: [two[0]!, { ...two[1]!, role: 'uses' }] })),
-      ).not.toBe(derivationKey(request({ inputs: two })))
+      expect(derivationKey(request({ inputs: [two[0]!, { ...two[1]!, role: 'uses' }] }))).not.toBe(
+        derivationKey(request({ inputs: two })),
+      )
       expect(derivationKey(request({ params: { language: 'fr' } }))).not.toBe(key)
       expect(
         derivationKey(
@@ -385,9 +385,7 @@ for (const { name, make, skip } of backends) {
           record: {},
         }),
       ).toBe(true)
-      expect(await store!.outputs(key)).toEqual([
-        { key, name: 'result', digest: digest('fresh') },
-      ])
+      expect(await store!.outputs(key)).toEqual([{ key, name: 'result', digest: digest('fresh') }])
       expect(await store!.producers(digest('stale'))).toEqual([])
       expect(await store!.read(key)).toMatchObject({ state: 'done', fence: 2, owner: 'b' })
     })
@@ -414,17 +412,20 @@ for (const { name, make, skip } of backends) {
       expect(resumed).toMatchObject({ status: 'done', hit: true, result: 'a' })
     })
 
-    it.skipIf(name !== 'postgres')('wakes a waiter in another process by notification', async () => {
-      const [a, b] = await ledgers(2, { pollMs: 600_000 })
-      const held = await a!.ledger.claim(request())
-      if (held.status !== 'claimed') throw new Error(`expected a claim, got ${held.status}`)
-      const waiting = b!.ledger.derive(request(), async () => ({ result: 'b' }))
-      await new Promise((resolve) => setTimeout(resolve, 300))
-      const started = performance.now()
-      await held.run(async () => ({ result: 'a' }))
-      expect(await waiting).toMatchObject({ status: 'done', hit: true, result: 'a' })
-      expect(performance.now() - started).toBeLessThan(5_000)
-    })
+    it.skipIf(name !== 'postgres')(
+      'wakes a waiter in another process by notification',
+      async () => {
+        const [a, b] = await ledgers(2, { pollMs: 600_000 })
+        const held = await a!.ledger.claim(request())
+        if (held.status !== 'claimed') throw new Error(`expected a claim, got ${held.status}`)
+        const waiting = b!.ledger.derive(request(), async () => ({ result: 'b' }))
+        await new Promise((resolve) => setTimeout(resolve, 300))
+        const started = performance.now()
+        await held.run(async () => ({ result: 'a' }))
+        expect(await waiting).toMatchObject({ status: 'done', hit: true, result: 'a' })
+        expect(performance.now() - started).toBeLessThan(5_000)
+      },
+    )
 
     it('answers lineage both ways and closes over exactly the reachable derivations', async () => {
       const [{ ledger }] = await ledgers(1)
@@ -432,10 +433,9 @@ for (const { name, make, skip } of backends) {
       const heldOut = digest('held-out episodes')
       const other = digest('unrelated source')
       const step = (id: string, inputs: DerivationRequest['inputs']) =>
-        ledger!.derive(
-          { transform: { id, codeDigest: CODE, kind: 'code' }, inputs },
-          async () => ({ result: { id } }),
-        )
+        ledger!.derive({ transform: { id, codeDigest: CODE, kind: 'code' }, inputs }, async () => ({
+          result: { id },
+        }))
       const clean = await step('clean', [{ name: 'raw', digest: raw }])
       if (clean.status !== 'done') throw new Error('clean failed')
       const chunk = await step('chunk', [{ name: 'clean', digest: clean.resultDigest }])
