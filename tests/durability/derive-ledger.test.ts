@@ -51,7 +51,7 @@ function postgresBackend(url: string): Backend {
   return {
     name: 'postgres',
     async connect(prefix) {
-      const connection = openPostgres(url)
+      const connection = await openPostgres(url)
       const store = await createPostgresDerivationStore(connection.adapter, {
         tablePrefix: prefix,
         listen: connection.listen,
@@ -228,6 +228,30 @@ for (const { name, make, skip } of backends) {
         attempts: 3,
         fence: 1,
       })
+    })
+
+    it("publishes only the successful attempt's objects after a transient retry", async () => {
+      const [{ ledger }] = await ledgers(1)
+      const key = ledger!.key(request())
+      const failedDigest = digest('attempt 1 bytes')
+      const outcome = await ledger!.derive(request(), async ({ attempt, putObject }) => {
+        await putObject('out.json', new TextEncoder().encode(`attempt ${attempt} bytes`))
+        if (attempt === 1) {
+          await putObject('partial.json', new TextEncoder().encode('attempt 1 partial'))
+          throw new Error('provider 503')
+        }
+        return { result: { attempt } }
+      })
+      if (outcome.status !== 'done') throw new Error(`expected done, got ${outcome.status}`)
+      expect(outcome.record.attempts).toBe(2)
+      expect(outcome.outputs.map((output) => output.name).sort()).toEqual(['out.json', 'result'])
+      const out = outcome.outputs.find((output) => output.name === 'out.json')!
+      expect(new TextDecoder().decode(await ledger!.readObject(out))).toBe('attempt 2 bytes')
+      expect(await ledger!.lineage.producersOf(failedDigest)).toEqual([])
+      expect((await ledger!.lineage.outputsOf(key)).map((output) => output.name).sort()).toEqual([
+        'out.json',
+        'result',
+      ])
     })
 
     it('never makes a transient failure sticky', async () => {

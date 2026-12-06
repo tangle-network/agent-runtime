@@ -604,6 +604,7 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
         try {
           while (output === undefined) {
             attempt += 1
+            staged.length = 0 // attempt-local: a failed attempt's objects never publish
             if (!(await pulse(true))) return superseded()
             try {
               const result = await run({
@@ -625,18 +626,7 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
               if (lost.signal.aborted) return superseded()
               if (callOptions.signal?.aborted) throw error
               const kind = classifyFailure(error, options.classify)
-              const record: DerivationFailureRecord = {
-                kind,
-                errorClass:
-                  error instanceof DerivationFailure
-                    ? error.errorClass
-                    : error instanceof Error
-                      ? error.name
-                      : 'Error',
-                message: error instanceof Error ? error.message : String(error),
-                attempts: attempt,
-                at: now().toISOString(),
-              }
+              const record = failureRecord(error, kind, attempt, now())
               if (kind === 'transient' && attempt < attempts) {
                 await sleep(Math.min(maxMs, baseMs * 2 ** (attempt - 1)), signal).catch(() => {})
                 if (lost.signal.aborted) return superseded()
@@ -852,6 +842,26 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
     }
     signal.addEventListener('abort', abort, { once: true })
   })
+}
+
+function failureRecord(
+  error: unknown,
+  kind: DerivationFailureRecord['kind'],
+  attempts: number,
+  at: Date,
+): DerivationFailureRecord {
+  return {
+    kind,
+    errorClass:
+      error instanceof DerivationFailure
+        ? error.errorClass
+        : error instanceof Error
+          ? error.name
+          : 'Error',
+    message: error instanceof Error ? error.message : String(error),
+    attempts,
+    at: at.toISOString(),
+  }
 }
 
 /** Write one named output object of the current attempt to the ledger's object store. */

@@ -33,7 +33,7 @@ import {
   providerVisibleProfile,
 } from './provider-visible-profile'
 import type { ScopeArgs } from './scope-contract'
-import { authoredSeatStages, seatExecutionProfile } from './seat-chain'
+import { recordedSeatStages, seatExecutionProfile } from './seat-chain'
 import { detachedSnapshot } from './snapshot'
 import { assertValidSpend } from './spend-validation'
 import type {
@@ -201,7 +201,7 @@ async function publishOwnerMaterialization(
     const authoredProfile = authored.success ? authored.data : undefined
     const stage =
       authoredProfile && started?.kind === 'seat-segment'
-        ? authoredSeatStages(authoredProfile)?.[started.stageIndex]
+        ? recordedSeatStages(authoredProfile)?.[started.stageIndex]
         : undefined
     const seatProfile =
       authoredProfile &&
