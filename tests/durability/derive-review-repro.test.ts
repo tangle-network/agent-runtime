@@ -1,5 +1,5 @@
 /**
- * Review reproductions for the derive ledger at PR #3025 head eb29f6688. A case named FIXED asserts
+ * Review reproductions for the derive ledger at PR #3025 head 3ff57a8be. A case named FIXED asserts
  * the behavior the fix promises; a case named OPEN or NEW asserts the defect the reviewer claims,
  * so a green case confirms the claim and a red one refutes it. Scratch branch only; never merged.
  */
@@ -172,7 +172,7 @@ for (const backend of backends) {
       expect(ancestorsOfIndexB).toEqual([validB.key])
     })
 
-    it('NEW provenance: a shared derivation is in the closure of whichever chain claimed it first', async () => {
+    it('N2 DOCUMENTED: a shared derivation is in the closure of whichever chain claimed it first', async () => {
       const sourceA = digest('principal A transcript (order)')
       const sourceB = digest('principal B transcript (order)')
       // The same two chains in two fresh ledgers, A first in one and B first in the other.
@@ -198,7 +198,7 @@ for (const backend of backends) {
       }
       const aFirst = await chains('a')
       const bFirst = await chains('b')
-      console.log('NEW-provenance', JSON.stringify({ aFirst, bFirst }))
+      console.log('N2', JSON.stringify({ aFirst, bFirst }))
       // Both chains used the shared step in both ledgers, yet only the first claimant's closure
       // has it: the answer depends on which chain arrived first.
       expect(aFirst.a).toContain(aFirst.key)
@@ -207,7 +207,7 @@ for (const backend of backends) {
       expect(bFirst.a).not.toContain(bFirst.key)
     })
 
-    it('NEW schema: a table set created by #3018 refuses every claim with an input', async () => {
+    it('N1 FIXED: opening a store adds the producer column to a table set created by #3018', async () => {
       const prefix = newPrefix()
       const raw = backend.raw(root)
       closers.push(() => raw.close())
@@ -219,16 +219,20 @@ for (const backend of backends) {
         role TEXT NOT NULL,
         PRIMARY KEY (key, name)
       )`)
-      const [{ ledger }] = await open(1, {}, prefix)
-      const req = request('upgraded', [{ name: 'in', digest: digest('upgraded input') }])
-      let error: unknown
-      try {
-        await ledger!.derive(req, async () => ({ result: 1 }))
-      } catch (caught) {
-        error = caught
-      }
-      console.log('NEW-schema', String(error))
-      expect(String(error)).toMatch(/producer/)
+      // Three openers at once race the ALTER.
+      const opened = await Promise.all([open(1, {}, prefix), open(1, {}, prefix), open(1, {}, prefix)])
+      const ledger = opened[0]![0]!.ledger
+      const source = digest('upgraded input')
+      const first = await done(ledger, request('upgraded', [{ name: 'in', digest: source }]), 1)
+      const second = await done(
+        opened[2]![0]!.ledger,
+        request('upgraded-next', [{ name: 'in', digest: first.resultDigest, from: first.key }]),
+        2,
+      )
+      expect(await ledger.lineage.inputsOf(second.key)).toEqual([
+        expect.objectContaining({ name: 'in', producer: first.key }),
+      ])
+      expect((await ledger.lineage.descendantsOf(source)).sort()).toEqual([first.key, second.key].sort())
     })
 
     it.skipIf(backend.name !== 'postgres')(

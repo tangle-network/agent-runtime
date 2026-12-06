@@ -1,5 +1,5 @@
 #!/bin/sh
-# Review reproductions for the derive ledger at #3025 head eb29f6688. Scratch branch only.
+# Review reproductions for the derive ledger at #3025 head 3ff57a8be. Scratch branch only.
 fail=0
 step() { name=$1; shift; echo "=== STEP $name start $(date -u +%H:%M:%S)"; "$@"; s=$?; echo "=== STEP $name exit=$s $(date -u +%H:%M:%S)"; [ "$s" -eq 0 ] || fail=1; }
 repro=tests/durability/derive-review-repro.test.ts
