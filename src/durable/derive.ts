@@ -167,7 +167,8 @@ export interface DerivationDone {
   /** Every visible output, the inline result included. */
   readonly outputs: readonly DerivationOutputRow[]
   readonly record: DerivationRecord
-  /** How many times this caller computed the key and had its publish refused by a successor. */
+  /** How many times this caller computed the key and had its publish refused, because a
+   *  successor took the key over or because the holder outlived its lease and fenced itself. */
   readonly fencedAttempts: number
 }
 
@@ -826,8 +827,11 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
         continue
       }
       const outcome = await held.run(run)
+      if (outcome.status === 'done')
+        return fencedAttempts === 0 ? outcome : { ...outcome, fencedAttempts }
       if (outcome.status !== 'superseded') return outcome
-      // A successor owns the key now; replay what it publishes.
+      // A successor owns the key, or this holder released it after outliving its lease: replay
+      // what a successor publishes, or claim the key again.
       fencedAttempts += 1
       next = () => claim(request, callOptions)
     }
