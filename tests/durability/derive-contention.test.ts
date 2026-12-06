@@ -80,9 +80,13 @@ for (const { name, skip } of backends) {
         store = await createSqliteDerivationStore(adapter, { tablePrefix: prefix })
       }
       const start = (label: string): Child => {
-        const child = spawn(process.execPath, [fixture.path, name, location, prefix, shared, label], {
-          stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
-        })
+        const child = spawn(
+          process.execPath,
+          [fixture.path, name, location, prefix, shared, label],
+          {
+            stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+          },
+        )
         children.add(child)
         const seen: ChildMessage[] = []
         const waiting = new Map<string, (message: ChildMessage) => void>()
@@ -122,9 +126,10 @@ for (const { name, skip } of backends) {
       await new Promise((resolve) => setTimeout(resolve, 3_000))
       expect(waiter.seen.filter((message) => message.type === 'running')).toEqual([])
       holder.process.send('finish')
-      const outcomes = (await Promise.all([holder.next('outcome'), waiter.next('outcome')])) as Array<
-        Extract<ChildMessage, { type: 'outcome' }>
-      >
+      const outcomes = (await Promise.all([
+        holder.next('outcome'),
+        waiter.next('outcome'),
+      ])) as Array<Extract<ChildMessage, { type: 'outcome' }>>
       expect(computations()).toEqual([`${first.label} 1`])
       expect(outcomes.map((message) => message.outcome)).toEqual([
         expect.objectContaining({ status: 'done', hit: false, fencedAttempts: 0 }),

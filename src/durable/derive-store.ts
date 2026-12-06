@@ -1,4 +1,4 @@
-import { ValidationError } from '../errors'
+import { DerivationValidationError } from './derive'
 import type { SqlAdapter } from './sql-adapter'
 
 /** Who may read a derivation's inputs: a transform that reads an input to USE it, to EXCLUDE what
@@ -222,7 +222,7 @@ async function openSqlDerivationStore(
 ): Promise<DerivationStore> {
   const prefix = options.tablePrefix ?? 'agent_derive'
   if (!/^[A-Za-z_][A-Za-z0-9_]{0,39}$/.test(prefix))
-    throw new ValidationError(
+    throw new DerivationValidationError(
       'derivation store tablePrefix must be a SQL identifier of at most 40 characters',
     )
   const derivations = `${prefix}_derivations`
@@ -271,9 +271,7 @@ async function openSqlDerivationStore(
   await ddl(`CREATE INDEX IF NOT EXISTS ${outputs}_digest ON ${outputs} (digest)`)
 
   const read = async (key: string): Promise<StoredDerivation | undefined> => {
-    const [row] = await db.query<DerivationRow>(`SELECT * FROM ${derivations} WHERE key = ?`, [
-      key,
-    ])
+    const [row] = await db.query<DerivationRow>(`SELECT * FROM ${derivations} WHERE key = ?`, [key])
     return row === undefined ? undefined : parseRow(row)
   }
   const notify = postgres
@@ -287,7 +285,8 @@ async function openSqlDerivationStore(
   const roleFilter = (roles: ReadonlyArray<DerivationInputRole> | undefined, column: string) => {
     if (roles === undefined) return { sql: '', params: [] as string[] }
     for (const role of roles)
-      if (!ROLES.has(role)) throw new ValidationError(`unknown derivation input role ${role}`)
+      if (!ROLES.has(role))
+        throw new DerivationValidationError(`unknown derivation input role ${role}`)
     if (roles.length === 0) return { sql: ' AND 1 = 0', params: [] as string[] }
     return { sql: ` AND ${column} IN (${roles.map(() => '?').join(', ')})`, params: [...roles] }
   }
@@ -349,15 +348,7 @@ async function openSqlDerivationStore(
           `UPDATE ${derivations} SET owner = ?, fence = fence + 1, pulse = pulse + 1,
              state = 'running', lease_ms = ?, updated_at = ?
            WHERE key = ? AND state = ? AND fence = ? AND pulse = ?`,
-          [
-            input.owner,
-            input.leaseMs,
-            input.at,
-            input.key,
-            input.state,
-            input.fence,
-            input.pulse,
-          ],
+          [input.owner, input.leaseMs, input.at, input.key, input.state, input.fence, input.pulse],
         )
         moved = result.rowsAffected === 1
       } catch (error) {

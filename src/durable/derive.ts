@@ -1,8 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { AgentCandidateArtifactRef } from '@tangle-network/agent-interface'
 import type { AgentCandidateOutputArtifactPort } from '../candidate-execution/types'
-import { ValidationError } from '../errors'
-import { assertJsonData } from '../json-data'
+import { jsonDataProblem } from '../json-data-problem'
 import { contentAddress } from './content-address'
 import type {
   DerivationClosureOptions,
@@ -92,6 +91,19 @@ export interface DerivationRunResult {
 }
 
 export type DerivationRun = (context: DerivationRunContext) => Promise<DerivationRunResult>
+
+/**
+ * The caller passed the ledger something invalid: a malformed request, option or object name.
+ * `code` is `'validation'`, as on agent-eval's `ValidationError`, which this class does not extend:
+ * the `/derive` entry loads no agent-eval code.
+ */
+export class DerivationValidationError extends Error {
+  readonly code = 'validation' as const
+  constructor(message: string) {
+    super(message)
+    this.name = 'DerivationValidationError'
+  }
+}
 
 /** `transient` retries and never makes a key sticky; `input` is sticky: the same key fails the
  *  same way; `budget-refused` releases the key without computing it. */
@@ -295,43 +307,52 @@ export function derivationKey(request: DerivationRequest): string {
 function canonicalRequest(request: DerivationRequest) {
   const { transform, inputs, params } = request
   if (typeof transform !== 'object' || transform === null)
-    throw new ValidationError('derive: transform is required')
+    throw new DerivationValidationError('derive: transform is required')
   if (typeof transform.id !== 'string' || transform.id.length === 0 || transform.id.length > 200)
-    throw new ValidationError('derive: transform.id must be 1-200 characters')
+    throw new DerivationValidationError('derive: transform.id must be 1-200 characters')
   if (typeof transform.codeDigest !== 'string' || !SHA256.test(transform.codeDigest))
-    throw new ValidationError('derive: transform.codeDigest must be sha256:<64 hex>')
+    throw new DerivationValidationError('derive: transform.codeDigest must be sha256:<64 hex>')
   if (!KINDS.has(transform.kind))
-    throw new ValidationError('derive: transform.kind must be code, model, agent or observation')
+    throw new DerivationValidationError(
+      'derive: transform.kind must be code, model, agent or observation',
+    )
   const model = transform.model
   if (model !== undefined) {
     if (typeof model.id !== 'string' || model.id.length === 0)
-      throw new ValidationError('derive: transform.model.id must be a non-empty string')
+      throw new DerivationValidationError('derive: transform.model.id must be a non-empty string')
     if (model.salt !== undefined && typeof model.salt !== 'string')
-      throw new ValidationError('derive: transform.model.salt must be a string')
+      throw new DerivationValidationError('derive: transform.model.salt must be a string')
   } else if (transform.kind === 'model') {
-    throw new ValidationError('derive: a model transform must name its model')
+    throw new DerivationValidationError('derive: a model transform must name its model')
   }
-  if (params !== undefined) assertJsonData(params, 'derive: params')
+  const paramsProblem = params === undefined ? undefined : jsonDataProblem(params)
+  if (paramsProblem !== undefined)
+    throw new DerivationValidationError(`derive: params: ${paramsProblem}`)
   if (transform.kind === 'observation') {
     const freshness =
       typeof params === 'object' && params !== null && !Array.isArray(params)
         ? (params as Record<string, unknown>).freshness
         : undefined
     if (freshness === undefined || freshness === null)
-      throw new ValidationError('derive: an observation must state params.freshness')
+      throw new DerivationValidationError('derive: an observation must state params.freshness')
   }
-  if (!Array.isArray(inputs)) throw new ValidationError('derive: inputs must be an array')
+  if (!Array.isArray(inputs)) throw new DerivationValidationError('derive: inputs must be an array')
   const names = new Set<string>()
   const edges = inputs.map((input) => {
     if (typeof input.name !== 'string' || input.name.length === 0 || input.name.length > 200)
-      throw new ValidationError('derive: input names must be 1-200 characters')
-    if (names.has(input.name)) throw new ValidationError(`derive: input ${input.name} repeats`)
+      throw new DerivationValidationError('derive: input names must be 1-200 characters')
+    if (names.has(input.name))
+      throw new DerivationValidationError(`derive: input ${input.name} repeats`)
     names.add(input.name)
     if (typeof input.digest !== 'string' || !SHA256.test(input.digest))
-      throw new ValidationError(`derive: input ${input.name} digest must be sha256:<64 hex>`)
+      throw new DerivationValidationError(
+        `derive: input ${input.name} digest must be sha256:<64 hex>`,
+      )
     const role = input.role ?? 'uses'
     if (!ROLES.has(role))
-      throw new ValidationError(`derive: input ${input.name} role must be uses, excludes or observes`)
+      throw new DerivationValidationError(
+        `derive: input ${input.name} role must be uses, excludes or observes`,
+      )
     return { name: input.name, digest: input.digest, role }
   })
   edges.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
@@ -382,10 +403,14 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
     ['maxInlineResultBytes', maxInline, 1],
   ] as const) {
     if (!Number.isSafeInteger(value) || value < floor)
-      throw new ValidationError(`derivation ledger ${name} must be an integer of at least ${floor}`)
+      throw new DerivationValidationError(
+        `derivation ledger ${name} must be an integer of at least ${floor}`,
+      )
   }
   if (heartbeatMs * 3 > leaseMs)
-    throw new ValidationError('derivation ledger heartbeatMs must be at most a third of leaseMs')
+    throw new DerivationValidationError(
+      'derivation ledger heartbeatMs must be at most a third of leaseMs',
+    )
 
   const waiters = new Map<string, Set<() => void>>()
   let subscription: Promise<(() => Promise<void>) | undefined> | undefined
@@ -529,7 +554,8 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
           leaseMs,
           at: now().toISOString(),
         })
-        if (fence === undefined) return attemptClaim(request, canonical, key, undefined, callOptions)
+        if (fence === undefined)
+          return attemptClaim(request, canonical, key, undefined, callOptions)
       } else {
         const unchanged =
           seen !== undefined &&
@@ -592,7 +618,10 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
       if (timer !== undefined) clearTimeout(timer)
       await beat
     }
-    const settle = async (state: 'failed' | 'open', failure: DerivationFailureRecord | undefined) => {
+    const settle = async (
+      state: 'failed' | 'open',
+      failure: DerivationFailureRecord | undefined,
+    ) => {
       const settled = await store.settle({ ...write(), state, failure })
       wake(key)
       return settled
@@ -637,11 +666,17 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
                 signal,
                 putObject: async (name, bytes) => {
                   if (objects === undefined)
-                    throw new ValidationError('derive: putObject needs a ledger object store')
+                    throw new DerivationValidationError(
+                      'derive: putObject needs a ledger object store',
+                    )
                   if (!OBJECT_NAME.test(name) || name === 'result')
-                    throw new ValidationError(`derive: object name ${name} is not allowed`)
+                    throw new DerivationValidationError(
+                      `derive: object name ${name} is not allowed`,
+                    )
                   if (staged.some((object) => object.name === name))
-                    throw new ValidationError(`derive: object ${name} was already written`)
+                    throw new DerivationValidationError(
+                      `derive: object ${name} was already written`,
+                    )
                   const ref = await objects.put({
                     executionId: `derive-${key.slice('sha256:'.length)}`,
                     purpose: 'task-output',
@@ -691,8 +726,7 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
           if (failure !== undefined) {
             const sticky = failure.kind === 'input'
             if (!(await settle(sticky ? 'failed' : 'open', failure))) return superseded()
-            if (failure.kind === 'budget-refused')
-              return { status: 'budget-refused', key, failure }
+            if (failure.kind === 'budget-refused') return { status: 'budget-refused', key, failure }
             return { status: 'failed', key, hit: false, sticky, failure }
           }
           if (output === undefined) throw new Error(`derivation ${key} ended without a result`)
@@ -770,8 +804,7 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
     let next = start ?? (() => claim(request, callOptions))
     for (;;) {
       const held = await next()
-      if (held.status === 'done')
-        return fencedAttempts === 0 ? held : { ...held, fencedAttempts }
+      if (held.status === 'done') return fencedAttempts === 0 ? held : { ...held, fencedAttempts }
       if (held.status === 'failed') return held
       if (held.status === 'pending') {
         if (callOptions.wait === 'yield') {
@@ -801,9 +834,10 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
     claim,
     read: (key) => store.read(key),
     async readObject(output) {
-      if (objects === undefined) throw new ValidationError('derive: readObject needs an object store')
+      if (objects === undefined)
+        throw new DerivationValidationError('derive: readObject needs an object store')
       if (output.ref === undefined)
-        throw new ValidationError(`derive: output ${output.name} has no stored object`)
+        throw new DerivationValidationError(`derive: output ${output.name} has no stored object`)
       const ref = output.ref as AgentCandidateArtifactRef
       if (ref.sha256 !== output.digest)
         throw new Error(`derive: output ${output.name} names a different object`)
@@ -836,15 +870,17 @@ function classifyFailure(
 
 function checkResult(output: DerivationRunResult, maxInline: number): DerivationRunResult {
   if (typeof output !== 'object' || output === null)
-    throw new DerivationFailure('input', 'invalid-result', 'derive: a transform must return { result }')
-  try {
-    assertJsonData(output.result, 'derive: result')
-    if (output.detail !== undefined) assertJsonData(output.detail, 'derive: detail')
-  } catch (error) {
-    throw new DerivationFailure('input', 'invalid-result', (error as Error).message, {
-      cause: error,
-    })
-  }
+    throw new DerivationFailure(
+      'input',
+      'invalid-result',
+      'derive: a transform must return { result }',
+    )
+  const resultProblem = jsonDataProblem(output.result)
+  if (resultProblem !== undefined)
+    throw new DerivationFailure('input', 'invalid-result', `derive: result: ${resultProblem}`)
+  const detailProblem = output.detail === undefined ? undefined : jsonDataProblem(output.detail)
+  if (detailProblem !== undefined)
+    throw new DerivationFailure('input', 'invalid-result', `derive: detail: ${detailProblem}`)
   if (output.servedModel !== undefined && typeof output.servedModel !== 'string')
     throw new DerivationFailure('input', 'invalid-result', 'derive: servedModel must be a string')
   if (output.cost !== undefined && !(Number.isFinite(output.cost) && output.cost >= 0))

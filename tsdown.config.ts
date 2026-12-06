@@ -8,6 +8,7 @@ export default defineConfig({
     // Loaded as a worker by src/durable/durable-writer.ts, beside the chunks that start it.
     'durable-writer-thread': 'src/durable/durable-writer-thread.ts',
     'chat-turn': 'src/durable/chat-turn.ts',
+    derive: 'src/durable/derivations.ts',
     'tool-loop': 'src/tool-loop.ts',
     placement: 'src/placement/index.ts',
     intelligence: 'src/intelligence/index.ts',

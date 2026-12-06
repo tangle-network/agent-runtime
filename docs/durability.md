@@ -340,6 +340,8 @@ Limits:
 ## Content-addressed derivations
 
 `openDerivationLedger` (`/durable`) computes a derivation once and replays it afterwards, in any run and any process that opens the same store.
+The `/derive` entry exports the ledger, both stores and `SqlAdapter` alone and loads nothing beyond Node's own modules, so a host that only derives does not load the agent stack; `verify-package-exports.mjs` holds it to that, and `tests/durability/derive-entry.test.ts` derives from a copy of the built entry with no `node_modules` beside it.
+An invalid request, option or object name throws `DerivationValidationError` (`code: 'validation'`, as on agent-eval's `ValidationError`, which it does not extend so that the entry stays free of agent-eval).
 A request names its transform (`{ id, codeDigest, kind, model? }`), its inputs (`{ name, digest, role }`, with role `uses`, `excludes` or `observes`) and JSON `params`.
 Its key is `contentAddress` over the transform, the inputs sorted by name with their roles, and the params.
 A new code digest, model or salt is a new key; nothing keyed under the old one changes.

@@ -65,6 +65,7 @@ const ownSurfaceLabels = {
   './agent': 'Vertical agent — manifest + surface proposal source',
   './durable': 'Product chat turns — edge-safe streaming, persistence, and stable execution IDs',
   './chat-turn': 'Product chat turn engine alone — the turn stream and stable execution IDs, nothing file-backed',
+  './derive': 'Derivation ledger alone — content-addressed derive, SQLite and Postgres stores, lineage; Node built-ins only',
   './tool-loop': 'Bounded tool calls for browser and edge runtimes',
   './placement': 'Execution placement — cheapest tier a profile allows, edge-safe',
   './intelligence': 'Intelligence SDK — Observe + provable-OFF billing',

@@ -18,8 +18,8 @@ import {
   createSqliteDerivationStore,
   type DerivationStore,
 } from '../../src/durable/derive-store'
-import { runSettledCommand } from '../../src/mcp/worktree-harness'
 import type { WorkerSpawnContext } from '../../src/mcp/tools/coordination-contracts'
+import { runSettledCommand } from '../../src/mcp/worktree-harness'
 import { runGraph } from '../../src/runtime/supervise/graph'
 import { loadGraphFile } from '../../src/runtime/supervise/graph-file'
 import { graphFromStored } from '../../src/runtime/supervise/graph-registry'
