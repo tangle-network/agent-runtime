@@ -697,29 +697,8 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
                 fence,
                 attempt,
                 signal,
-                putObject: async (name, bytes) => {
-                  if (objects === undefined)
-                    throw new DerivationValidationError(
-                      'derive: putObject needs a ledger object store',
-                    )
-                  if (!OBJECT_NAME.test(name) || name === 'result')
-                    throw new DerivationValidationError(
-                      `derive: object name ${name} is not allowed`,
-                    )
-                  if (objectsOfAttempt.some((object) => object.name === name))
-                    throw new DerivationValidationError(
-                      `derive: object ${name} was already written`,
-                    )
-                  const ref = await objects.put({
-                    executionId: `derive-${key.slice('sha256:'.length)}`,
-                    purpose: 'task-output',
-                    bytes,
-                    signal,
-                  })
-                  const object = { name, digest: ref.sha256, byteLength: ref.byteLength, ref }
-                  objectsOfAttempt.push(object)
-                  return object
-                },
+                putObject: (name, bytes) =>
+                  stageObject(objects, objectsOfAttempt, key, name, bytes, signal),
               })
               // A code transform returns the same result for the same key, so a malformed one is
               // sticky; a model or agent may return a valid one on the next try.
@@ -919,7 +898,11 @@ function checkResult(
   kind: DerivationFailureKind,
 ): DerivationRunResult {
   if (typeof output !== 'object' || output === null)
-    throw new DerivationFailure(kind, 'invalid-result', 'derive: a transform must return { result }')
+    throw new DerivationFailure(
+      kind,
+      'invalid-result',
+      'derive: a transform must return { result }',
+    )
   const resultProblem = jsonDataProblem(output.result)
   if (resultProblem !== undefined)
     throw new DerivationFailure(kind, 'invalid-result', `derive: result: ${resultProblem}`)
@@ -970,4 +953,30 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
     }
     signal.addEventListener('abort', abort, { once: true })
   })
+}
+
+/** Put one object of the current attempt in the object store, invisible until the publish. */
+async function stageObject(
+  objects: AgentCandidateOutputArtifactPort | undefined,
+  staged: DerivationObject[],
+  key: string,
+  name: string,
+  bytes: Uint8Array,
+  signal: AbortSignal,
+): Promise<DerivationObject> {
+  if (objects === undefined)
+    throw new DerivationValidationError('derive: putObject needs a ledger object store')
+  if (!OBJECT_NAME.test(name) || name === 'result')
+    throw new DerivationValidationError(`derive: object name ${name} is not allowed`)
+  if (staged.some((object) => object.name === name))
+    throw new DerivationValidationError(`derive: object ${name} was already written`)
+  const ref = await objects.put({
+    executionId: `derive-${key.slice('sha256:'.length)}`,
+    purpose: 'task-output',
+    bytes,
+    signal,
+  })
+  const object = { name, digest: ref.sha256, byteLength: ref.byteLength, ref }
+  staged.push(object)
+  return object
 }

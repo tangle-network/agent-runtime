@@ -1,4 +1,5 @@
 import type { CoordinationTools } from '../../mcp/tools/coordination-contracts'
+import type { LeadMessage } from '../../mcp/tools/coordination-events'
 import {
   createCancelAcknowledger,
   createSteerAcknowledger,
@@ -19,7 +20,13 @@ export function observeWorkerControls(options: {
   deliverRoot?: (message: RootSteer) => boolean
   rootPause?: () => WorkerSteerAcknowledgement['pausedOn']
   onError: (error: unknown) => void
-}): { pass(): Promise<void>; close(): Promise<void> } {
+}): {
+  pass(): Promise<void>
+  close(): Promise<void>
+  flushRootSteers(): Promise<void>
+  pendingRootSteer(message: LeadMessage): boolean
+  confirmRootSteerInput(operationId: string, executionId: string): Promise<void>
+} {
   const { dir, coord, scope, signal, controlScope, onError } = options
   const steerDir = options.steerDir ?? dir
   const deps = { coord, scope, signal, now: Date.now, ownerId: scope.view.root, controlScope }
@@ -104,6 +111,15 @@ export function observeWorkerControls(options: {
         fail(error)
       }
       if (failure) throw failure.error
+    },
+    pendingRootSteer: (message) =>
+      options.controlScope === 'run' && steers?.pendingRootSteer(message) === true,
+    async flushRootSteers() {
+      if (active && options.deliverRoot) await steers?.flushRootSteers()
+      if (failure) throw failure.error
+    },
+    async confirmRootSteerInput(operationId, executionId) {
+      await steers?.confirmRootSteerInput(operationId, executionId)
     },
     close: () => (closing ??= finish()),
   }

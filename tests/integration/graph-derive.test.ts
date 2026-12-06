@@ -195,7 +195,8 @@ async function runsEachNodeOnce(open: (directory: string) => Promise<DerivationS
   if (first.result.result.kind !== 'winner' || second.result.result.kind !== 'winner')
     throw new Error('unreachable')
   expect(second.result.result.out).toEqual(first.result.result.out)
-  expect(first.result.result.spentSplit?.children.iterations).toBe(3)
+  // The three agent nodes and the merge command check each spend one iteration.
+  expect(first.result.result.spentSplit?.children.iterations).toBe(4)
   // A hit costs nothing against the run's budget.
   expect(second.result.result.spentSplit?.children).toMatchObject({
     iterations: 0,
@@ -301,15 +302,24 @@ it('refuses derive on a managed node and on the target of a resume edge', () => 
       { kind: 'routes', from: 'review', to: 'write', directive, continuity: 'resume' },
     ],
   )
-  expect(() => bind(resumed)).toThrow("derive node write is the target of a continuity: 'resume' edge")
+  expect(() => bind(resumed)).toThrow(
+    "derive node write is the target of a continuity: 'resume' edge",
+  )
   expect(bind(flow([{ id: 'write', profile, derive: {} }]))?.names).toEqual(['write'])
 })
 
 it('refuses derive nodes without a ledger, outside a flow, and inside a maps item graph', async () => {
   const loaded = await loadGraphFile('derive-fan-in.graph.json', { source: JSON.stringify(source) })
+  // Everything but the ledger is supplied, so the command check binds and the derive refusal fires.
+  const directory = await mkdtemp(join(tmpdir(), 'graph-derive-refusals-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const cwd = join(directory, 'work')
+  await mkdir(cwd)
   expect(() =>
     runGraph(graphFromStored(loaded.graph, { trigger: { left: 'a', right: 'b' } }), {
       runId: 'no-ledger',
+      runDir: join(directory, 'run'),
+      checkProcess: { cwd, run: runSettledCommand },
       makeLeafAgent: scripted([]),
     }),
   ).toThrow('derive nodes need RunGraphOptions.derivations')

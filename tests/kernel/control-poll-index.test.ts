@@ -65,6 +65,57 @@ describe('control poll reads new bytes only (#2430)', () => {
     ])
   })
 
+  it('input sealing joins current root admissions while a child steer is still pending', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'control-root-input-'))
+    dirs.push(dir)
+    const childStarted = Promise.withResolvers<void>()
+    const releaseChild = Promise.withResolvers<void>()
+    const received: string[] = []
+    const ack = createSteerAcknowledger({
+      dir,
+      ownerId: 'root',
+      now: Date.now,
+      deliverRoot: (message) => {
+        received.push(message.messageId)
+        return true
+      },
+      coord: {
+        steerWorker: async (worker, message) => {
+          childStarted.resolve()
+          await releaseChild.promise
+          return {
+            receiptId: 'child-receipt',
+            toWorker: worker,
+            instruction: message,
+            instructionDigest: 'digest',
+            delivered: true,
+            outcome: 'delivered',
+          }
+        },
+      },
+    })
+    await ack.pass('turn')
+    writeWorkerSteer('', '', 'root:s0', { eventDir: dir, operationId: 'a-child', message: 'first' })
+    writeWorkerSteer('', '', 'root', { eventDir: dir, operationId: 'b-root', message: 'second' })
+    const poll = ack.pass('turn')
+    try {
+      await childStarted.promise
+      // Both sealers must observe the committed root message, including the one which found
+      // the other's async claim in progress. The blocking child's receipt has not arrived.
+      await Promise.all(
+        [0, 1].map(async () => {
+          await ack.flushRootSteers()
+          expect(received).toEqual(['b-root'])
+        }),
+      )
+    } finally {
+      releaseChild.resolve()
+      await poll
+    }
+    expect(readWorkerSteerAcknowledgement(dir, 'a-child')?.effect).toBe('delivered')
+    expect(received).toEqual(['b-root'])
+  })
+
   it('a boundary pass leaves a new worker steer for the next turn, including one admitted during delivery', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'control-poll-steer-'))
     dirs.push(dir)

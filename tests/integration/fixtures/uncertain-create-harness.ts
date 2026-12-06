@@ -57,7 +57,7 @@ export async function prepareExecutables(): Promise<{ bundle: string; executable
 
 type CoordinatorOptions = Pick<
   Configuration,
-  'holdCreateFailure' | 'maxDriverAttempts' | 'withoutRunDeadline'
+  'holdManagerSeat' | 'holdCreateFailure' | 'maxDriverAttempts' | 'withoutRunDeadline'
 >
 type FixtureOptions = CoordinatorOptions & { rootReadOutage?: true; steerAcceptedChild?: true }
 
@@ -83,8 +83,9 @@ export class ProcessFixture {
   ): Promise<ProcessFixture> {
     const directory =
       options.directory ?? (await mkdtemp(join(tmpdir(), 'uncertain-create-integration-')))
-    const { holdCreateFailure, maxDriverAttempts, withoutRunDeadline } = options
+    const { holdManagerSeat, holdCreateFailure, maxDriverAttempts, withoutRunDeadline } = options
     const fixture = new ProcessFixture(directory, scenario, executables, {
+      ...(holdManagerSeat ? { holdManagerSeat } : {}),
       ...(holdCreateFailure ? { holdCreateFailure } : {}),
       ...(maxDriverAttempts === undefined ? {} : { maxDriverAttempts }),
       ...(withoutRunDeadline ? { withoutRunDeadline } : {}),
@@ -349,7 +350,7 @@ export async function withFixture(
   scenario: Scenario,
   executables: Executables,
   body: (fixture: ProcessFixture) => Promise<void>,
-  options: FixtureOptions = {},
+  options: FixtureOptions & { coordinator?: false } = {},
 ): Promise<void> {
   const fixture = await ProcessFixture.start(scenario, executables, options)
   const failures: unknown[] = []

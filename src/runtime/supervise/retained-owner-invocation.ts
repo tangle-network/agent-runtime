@@ -1,5 +1,6 @@
 import { contentAddress } from '../../durable/content-address'
 import { ValidationError } from '../../errors'
+import { taskToTurnInput } from '../environment-provider/provider-turn-input'
 import { environmentLookupDeadline } from '../retained-interactive-lifecycle'
 import { stopRetainedNativeExecution } from '../retained-native-stop'
 import type { RetainedRunAdmission, RetainedRunEnvironmentAdmission } from '../retained-run-types'
@@ -17,7 +18,7 @@ import {
   type RetainedWorkspaceRestoreReceipt,
   SeatCheckpointProofError,
 } from './retained-executor'
-import { restoreBefore, restoreCapable } from './retained-owner-environment-recovery'
+import { ownerProviderCapabilities, restoreBefore } from './retained-owner-environment-recovery'
 import {
   abandonInputAdmittedIntoDebt,
   reconcileOwnerWorkspaceBeforeReuse,
@@ -59,7 +60,11 @@ export function registerScopeRetainedOwner(scope: Scope<unknown>, args: OwnerReg
       return ++sequence
     },
     ...(taskEvent?.kind === 'execution-input'
-      ? { taskRef: taskEvent.taskRef, inputSequence: taskEvent.seq }
+      ? {
+          taskRef: taskEvent.taskRef,
+          inputSequence: taskEvent.seq,
+          leadMessageIds: taskEvent.leadMessageIds,
+        }
       : {}),
     ...(acceptedRef?.kind === 'execution-result' ? { acceptedRef } : {}),
     ...(acceptedConsumed ? { acceptedConsumed } : {}),
@@ -122,6 +127,8 @@ export function registerScopeRetainedOwner(scope: Scope<unknown>, args: OwnerReg
         })
         scope.signal.throwIfAborted()
         admissions.push(detachedSnapshot(admission, 'retained owner admission'))
+        if (admission.phase === 'dispatched')
+          await offerSealedManagerInput(state, admission.controlRef.executionId)
         notifyExecutionAdmitted(
           args.hooks,
           args.rootId,
@@ -367,11 +374,30 @@ export async function abandonScopeRetainedOwnerInvocation(
   return true
 }
 
+/** A prior process may have offered an operation without writing its receipt. Recover only
+ * requests admitted after this owner's last committed result, or before its first input. */
+function unexposedLeadMessage(owned: readonly SpawnEvent[]): (id: string, at: number) => boolean {
+  const sealed = new Set<string>()
+  let inactiveSince = Number.NEGATIVE_INFINITY
+  for (const event of owned) {
+    if (event.kind === 'execution-input') {
+      for (const id of event.leadMessageIds ?? []) sealed.add(id)
+      inactiveSince = Number.POSITIVE_INFINITY
+    } else if (event.kind === 'execution-result') inactiveSince = Date.parse(event.at)
+  }
+  return (id, at) => at > inactiveSince && !sealed.has(id)
+}
+
+async function offerSealedManagerInput(state: OwnerState, executionId: string): Promise<void> {
+  for (const id of state.leadMessageIds ?? []) await state.managerInput?.offered(id, executionId)
+}
+
 /** Resume the original prompt. A fresh session starts a new harness session in the environment. */
 export async function prepareScopeRetainedOwnerTask(
   scope: Scope<unknown>,
   task: unknown,
   session: 'native' | 'fresh' = 'native',
+  includeManagerInput = false,
 ): Promise<unknown> {
   const state = owners.get(scope)
   if (!state) return task
@@ -390,6 +416,10 @@ export async function prepareScopeRetainedOwnerTask(
       state.admissions.length,
       ...attempt.flatMap((event) => (event.kind === 'execution-admitted' ? [event.admission] : [])),
     )
+    state.leadMessageIds = latestInput.leadMessageIds
+    const dispatched = state.admissions.find((admission) => admission.phase === 'dispatched')
+    if (dispatched?.phase === 'dispatched')
+      await offerSealedManagerInput(state, dispatched.controlRef.executionId)
     const accepted = [...attempt].reverse().find((event) => event.kind === 'execution-result')
     if (accepted?.kind === 'execution-result') state.acceptedRef = accepted
   }
@@ -482,7 +512,8 @@ export async function prepareScopeRetainedOwnerTask(
     delete state.forceNewSession
   }
   // The journal fixes the restore point before input, so recovery replays that create.
-  const capable = await restoreCapable(state.provider)
+  const capabilities = await ownerProviderCapabilities(state.provider)
+  const capable = capabilities?.create?.workspaceCheckpoint === true
   scope.signal.throwIfAborted()
   const restoreFor = (inputIndex: number): RetainedWorkspaceRestore | undefined => {
     const required = latestSeat?.resumeCheckpoint
@@ -546,7 +577,18 @@ export async function prepareScopeRetainedOwnerTask(
   const restore = restoreFor(-1)
   if (restore === undefined) delete state.restore
   else state.restore = restore
-  const snapshot = detachedSnapshot(task, 'retained owner task')
+  // Only a genuinely new input can gain messages. Replaying a sealed task above keeps its
+  // exact bytes and its original execution intent, even across a seat transition.
+  const messages =
+    includeManagerInput && capabilities?.retainedControl !== undefined
+      ? ((await state.managerInput?.reserve(unexposedLeadMessage(owned))) ?? [])
+      : []
+  const input = messages.length
+    ? [taskToTurnInput(task, scope.signal).prompt, ...messages.map((message) => message.text)].join(
+        '\n\n',
+      )
+    : task
+  const snapshot = detachedSnapshot(input, 'retained owner task')
   const taskRef = contentAddress(snapshot)
   await args.blobs.put(taskRef, snapshot)
   scope.signal.throwIfAborted()
@@ -555,10 +597,12 @@ export async function prepareScopeRetainedOwnerTask(
     kind: 'execution-input',
     id: args.nodeId,
     taskRef,
+    ...(messages.length ? { leadMessageIds: messages.map((message) => message.id) } : {}),
     seq: inputSequence,
     at: new Date(args.now()).toISOString(),
   })
   state.taskRef = taskRef
+  state.leadMessageIds = messages.map((message) => message.id)
   state.inputSequence = inputSequence
   return snapshot
 }

@@ -11,6 +11,7 @@ import {
   type JournalEventKind,
   type JournalPage,
   journalEventKinds,
+  type LeadMessage,
 } from './coordination-events'
 import { obj } from './coordination-input'
 import { safeJsonText } from './coordination-json'
@@ -23,7 +24,7 @@ export function createJournalReader({
   readonly opts: CoordinationToolsOptions
   readonly bus: EventBus<CoordinationEvent>
   /** A lead message of this process the manager's own read returned in full, by bus `seq`. */
-  readonly readSteer: (seq: number, stage?: 'offered') => void
+  readonly readSteer: (seq: number, stage?: 'offered', inputExecutionId?: string) => void
 }) {
   let journalReadTo = 0
 
@@ -187,32 +188,87 @@ export function createJournalReader({
 
   // A pending write owns its response's messages until the connection finishes or closes.
   const reserved = new Set<number>()
-  function attachLeadMessages(append: (text: string) => void) {
-    const seqs: number[] = []
+  function renderLead(record: BusRecord<CoordinationEvent>, namedOnly: boolean) {
+    const event = recordValue(redactedRow(record))
+    const message = recordValue(event?.message)
+    if (typeof message?.text !== 'string') return undefined
+    const id = typeof message.messageId === 'string' ? message.messageId : undefined
+    if (
+      namedOnly &&
+      (id === undefined ||
+        record.event.type !== 'lead-message' ||
+        record.event.message.messageId !== id)
+    )
+      return undefined
+    const body = `[SUPERVISOR] ${message.text}`
+    return {
+      seq: record.seq,
+      id,
+      text: id === undefined ? body : supervisorOperationText(id, body),
+    }
+  }
+
+  function reserveLeadMessages(namedOnly = false) {
+    const messages = []
     for (const record of bus.queued(['lead-message'])) {
       if (reserved.has(record.seq)) continue
-      const event = recordValue(redactedRow(record))
-      const message = recordValue(event?.message)
-      if (typeof message?.text !== 'string') continue
-      const body = `[SUPERVISOR] ${message.text}`
-      const text =
-        typeof message.messageId === 'string'
-          ? supervisorOperationText(message.messageId, body)
-          : body
-      append(text)
+      const message = renderLead(record, namedOnly)
+      if (!message) continue
+      messages.push(message)
       reserved.add(record.seq)
-      seqs.push(record.seq)
     }
-    if (seqs.length === 0) return undefined
+    return messages
+  }
+  function attachLeadMessages(append: (text: string) => void) {
+    const messages = reserveLeadMessages()
+    if (!messages.length) return undefined
+    for (const message of messages) append(message.text)
     return (written: boolean) => {
-      for (const seq of seqs) {
+      for (const { seq } of messages) {
         reserved.delete(seq)
         if (written) readSteer(seq, 'offered')
       }
     }
   }
+  // A sealed manager input exclusively carries these rows until its exact dispatch is known.
+  // A later fresh input replaces an abandoned one; its pending rows become eligible again.
+  const inputRows = new Map<string, number>()
+  function reserveManagerInput(recover: (message: LeadMessage, at: number) => boolean) {
+    for (const seq of inputRows.values()) reserved.delete(seq)
+    inputRows.clear()
+    const messages = reserveLeadMessages(true)
+    for (const { id, seq } of messages) inputRows.set(id!, seq)
+    const result: Array<{ id: string; text: string }> = []
+    const seen = new Set(inputRows.keys())
+    for (const record of priorJournal) {
+      const event = record.event
+      const id = event.type === 'lead-message' ? event.message.messageId : undefined
+      if (
+        event.type !== 'lead-message' ||
+        !id ||
+        seen.has(id) ||
+        !recover(event.message, record.at)
+      )
+        continue
+      const rendered = renderLead(record, true)
+      if (!rendered) continue
+      seen.add(id)
+      result.push({ id, text: rendered.text })
+    }
+    return [...result, ...messages.map(({ id, text }) => ({ id: id!, text }))]
+  }
+  function offerManagerInput(id: string, executionId: string): boolean {
+    const seq = inputRows.get(id)
+    if (seq === undefined) return false
+    inputRows.delete(id)
+    reserved.delete(seq)
+    readSteer(seq, 'offered', executionId)
+    return true
+  }
   return {
     readJournal,
+    reserveManagerInput,
+    offerManagerInput,
     attachLeadMessages,
     priorJournal,
     redactJournalEvent,

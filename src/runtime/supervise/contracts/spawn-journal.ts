@@ -117,6 +117,8 @@ export type SpawnEvent =
       kind: 'execution-input'
       id: NodeId
       taskRef: string
+      /** Supervisor operations carried by this exact task. Older input records carry none. */
+      leadMessageIds?: readonly string[]
       /** @internal Whether this owner must preserve an unreceipted provider workspace on resume. */
       workspaceRetention?: boolean
       seq: number

@@ -106,6 +106,7 @@ export function answerLeadReceipt(
   { opts, state, leadReceipts }: Omit<AcknowledgementEnv, 'bus'>,
   delivery: Delivery,
   stage: 'consumed' | 'offered' = 'consumed',
+  inputExecutionId?: string,
 ): void {
   const event = delivery.record.event
   const messageId = event.type === 'lead-message' ? event.message.messageId : undefined
@@ -115,11 +116,14 @@ export function answerLeadReceipt(
   try {
     receipt({
       status: stage,
+      ...(inputExecutionId === undefined ? {} : { via: 'input' as const }),
       ...(event.type === 'lead-message' && event.message.interrupt
         ? { interrupted: false as const }
         : {}),
       messageId,
-      attemptId: `${opts.scope.view.root}#attempt-${delivery.attempt ?? state.driverAttempt ?? 1}`,
+      attemptId:
+        inputExecutionId ??
+        `${opts.scope.view.root}#attempt-${delivery.attempt ?? state.driverAttempt ?? 1}`,
     })
   } catch {
     // A sender's receipt handler cannot change what this manager processed.

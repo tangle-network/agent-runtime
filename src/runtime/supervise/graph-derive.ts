@@ -437,7 +437,7 @@ function derivedExecutor(
     const served = runtimeOwnedExecutorProviderEvidence(inner)
     const bytes = new TextEncoder().encode(JSON.stringify(artifact.out))
     const outcome = await claim.run(async ({ putObject }) => {
-      const result =
+      const result: DerivationJson =
         bytes.byteLength <= INLINE_RESULT_BYTES
           ? { out: artifact.out as DerivationJson }
           : { object: (await putObject(OUT_OBJECT, bytes)).name }

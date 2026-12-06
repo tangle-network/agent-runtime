@@ -642,11 +642,8 @@ for (const { name, make, skip } of backends) {
         producer: validB.key,
       })
       // An edge that names no producer is followed from any derivation that published its digest.
-      const anonymous = await step(
-        'audit',
-        [{ name: 'verdict', digest: validA.resultDigest }],
-        { audited: true },
-      )
+      const audited = [{ name: 'verdict', digest: validA.resultDigest }]
+      const anonymous = await step('audit', audited, { audited: true })
       expect(await ledger!.lineage.descendantsOf(sourceB)).toContain(anonymous.key)
       expect(sorted(await ledger!.lineage.ancestorsOf(anonymous.key))).toEqual(
         sorted([validA.key, validB.key]),
@@ -682,7 +679,11 @@ for (const { name, make, skip } of backends) {
         }
         return { result: { computations } }
       })
-      expect(outcome).toMatchObject({ status: 'done', result: { computations: 2 }, fencedAttempts: 1 })
+      expect(outcome).toMatchObject({
+        status: 'done',
+        result: { computations: 2 },
+        fencedAttempts: 1,
+      })
       // The released key was taken over at once, not after another lease of a running row.
       expect(observed).toEqual(['open'])
       expect(await probe!.read(ledger.key(request()))).toMatchObject({ state: 'done', fence: 2 })
@@ -731,7 +732,8 @@ describe('derivation lineage after a claim that wrote its edges but not its row'
     expect(await ledger.lineage.readersOf(input)).toEqual([])
     expect(await ledger.lineage.inputsOf(key)).toEqual([])
     // The next claim writes the row; the edges it finds already written become visible with it.
-    expect(await ledger.derive(orphan, async () => ({ result: 1 }))).toMatchObject({ status: 'done' })
+    const recovered = await ledger.derive(orphan, async () => ({ result: 1 }))
+    expect(recovered).toMatchObject({ status: 'done' })
     expect((await ledger.lineage.readersOf(input)).map((edge) => edge.key)).toEqual([key])
     await ledger.close()
   })

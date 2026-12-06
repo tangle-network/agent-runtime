@@ -38,15 +38,16 @@ export function restoreBefore(
   ).at(-1)
 }
 
-export async function restoreCapable(
-  provider: AgentEnvironmentProvider | undefined,
-): Promise<boolean> {
-  if (provider === undefined) return false
+export async function ownerProviderCapabilities(provider: AgentEnvironmentProvider | undefined) {
   try {
-    return (await provider.capabilities()).create?.workspaceCheckpoint === true
+    return await provider?.capabilities()
   } catch {
-    return false
+    return undefined
   }
+}
+
+async function restoreCapable(provider: AgentEnvironmentProvider | undefined): Promise<boolean> {
+  return (await ownerProviderCapabilities(provider))?.create?.workspaceCheckpoint === true
 }
 
 /** The verified checkpoint the next new environment starts from, if any. */
