@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { expect, it, onTestFinished } from 'vitest'
 import { contentAddress } from '../../src/durable/content-address'
-import { openDerivationLedger } from '../../src/durable/derive'
+import { type DerivationLedger, openDerivationLedger } from '../../src/durable/derive'
 import {
   createPostgresDerivationStore,
   createSqliteDerivationStore,
@@ -20,7 +20,8 @@ import {
 } from '../../src/durable/derive-store'
 import type { WorkerSpawnContext } from '../../src/mcp/tools/coordination-contracts'
 import { runSettledCommand } from '../../src/mcp/worktree-harness'
-import { runGraph } from '../../src/runtime/supervise/graph'
+import { type AgentGraph, type RunGraphOptions, runGraph } from '../../src/runtime/supervise/graph'
+import { bindGraphDeriveNodes } from '../../src/runtime/supervise/graph-derive'
 import { loadGraphFile } from '../../src/runtime/supervise/graph-file'
 import { graphFromStored } from '../../src/runtime/supervise/graph-registry'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
@@ -69,7 +70,7 @@ interface Step {
 }
 
 /** Agent nodes settle what they were handed, so a changed input changes their output. */
-function scripted(steps: Step[]) {
+function scripted(steps: Step[], runtime = 'scripted-derive') {
   return (agentProfile: AgentProfile, _context?: WorkerSpawnContext) => {
     const name = agentProfile.name ?? 'unnamed'
     let artifact: ExecutorResult<unknown> | undefined
@@ -77,7 +78,7 @@ function scripted(steps: Step[]) {
       profile: agentProfile,
       harness: null,
       executor: {
-        runtime: 'scripted-derive',
+        runtime,
         async execute(task) {
           steps.push({ name, task })
           const out = { by: name, saw: contentAddress(task) }
@@ -215,8 +216,94 @@ async function runsEachNodeOnce(open: (directory: string) => Promise<DerivationS
   const rightKeys = (await ledger.lineage.readersOf(contentAddress('R1'))).map((edge) => edge.key)
   expect(rightKeys).toHaveLength(1)
   expect(reached).not.toContain(rightKeys[0])
+  // Each edge that carries an upstream node's result names the derivation that produced it, so
+  // the closure follows that producer and not every node that ever settled the same JSON.
+  const edges = (await Promise.all(reached.map((key) => ledger.lineage.inputsOf(key)))).flat()
+  const upstream = edges.filter((edge) => /^(from|evidence):/.test(edge.name))
+  expect(upstream.length).toBeGreaterThan(0)
+  for (const edge of upstream) expect([...reached, ...rightKeys]).toContain(edge.producer)
   await ledger.close()
 }
+
+it('recomputes a derive node when the executor that runs it or the run check changes', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'graph-derive-identity-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const { database, adapter } = openSql(join(directory, 'ledger.db'))
+  onTestFinished(() => database.close())
+  const ledger = openDerivationLedger({ store: await createSqliteDerivationStore(adapter) })
+  const load = (pointer: string) =>
+    loadGraphFile('one.graph.json', {
+      source: JSON.stringify({
+        graph: 'derive-one',
+        nodes: [{ id: 'answer', profile, derive: {} }],
+        entry: [{ node: 'answer', task: '${trigger.q}' }],
+        edges: [{ kind: 'routes', from: 'answer', to: { finish: 'done' }, directive }],
+        budget: { maxIterations: 10 },
+        check: { node: 'answer', pointer, exists: true },
+      }),
+    })
+  const run = async (runId: string, runtime: string, pointer: string) => {
+    const steps: Step[] = []
+    const loaded = await load(pointer)
+    const result = await runGraph(graphFromStored(loaded.graph, { trigger: { q: 'same' } }), {
+      runId,
+      runDir: join(directory, runId),
+      derivations: ledger,
+      driverRetry: { enabled: false },
+      makeLeafAgent: scripted(steps, runtime),
+    })
+    expect(result.result.kind, JSON.stringify(result.stopped)).toBe('winner')
+    return steps.map((step) => step.name)
+  }
+  expect(await run('v1', 'scripted-v1', '/by')).toEqual(['answer'])
+  expect(await run('v1-again', 'scripted-v1', '/by')).toEqual([])
+  // Another executor computes the node again rather than replaying v1's output.
+  expect(await run('v2', 'scripted-v2', '/by')).toEqual(['answer'])
+  // A changed run check would judge the replayed verdict differently, so the node reruns.
+  expect(await run('v2-check', 'scripted-v2', '/saw')).toEqual(['answer'])
+  await ledger.close()
+})
+
+it('refuses derive on a managed node and on the target of a resume edge', () => {
+  const derivations = {} as DerivationLedger
+  const flow = (nodes: unknown[], edges: unknown[] = []) =>
+    ({
+      nodes,
+      edges,
+      entry: [{ node: (nodes[0] as { id: string }).id, task: 'go' }],
+      deliverable: { check: () => true },
+      budget: { maxIterations: 4 },
+    }) as unknown as AgentGraph
+  const bind = (graph: AgentGraph) =>
+    bindGraphDeriveNodes(graph, { derivations } as unknown as RunGraphOptions)
+  const coordinating = {
+    ...profile,
+    tools: { agent_runtime_coordination_spawn_worker: true },
+  }
+  expect(() => bind(flow([{ id: 'plan', profile: coordinating, derive: {} }]))).toThrow(
+    'derive node plan runs as a managed node',
+  )
+  const seated = {
+    harness: 'claude-code',
+    model: { provider: 'anthropic', default: 'claude-sonnet-5-5' },
+    seats: [{ harness: 'claude-code', provider: 'anthropic', model: 'claude-sonnet-5-5' }],
+  }
+  expect(() => bind(flow([{ id: 'write', profile: seated, derive: {} }]))).toThrow(
+    'derive node write runs as a managed node',
+  )
+  const resumed = flow(
+    [
+      { id: 'write', profile, derive: {} },
+      { id: 'review', profile },
+    ],
+    [
+      { kind: 'routes', from: 'write', to: 'review', directive },
+      { kind: 'routes', from: 'review', to: 'write', directive, continuity: 'resume' },
+    ],
+  )
+  expect(() => bind(resumed)).toThrow("derive node write is the target of a continuity: 'resume' edge")
+  expect(bind(flow([{ id: 'write', profile, derive: {} }]))?.names).toEqual(['write'])
+})
 
 it('refuses derive nodes without a ledger, outside a flow, and inside a maps item graph', async () => {
   const loaded = await loadGraphFile('derive-fan-in.graph.json', { source: JSON.stringify(source) })

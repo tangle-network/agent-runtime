@@ -5,12 +5,14 @@ import type { SqlAdapter } from './sql-adapter'
  *  it names (a split reads held-out groups to keep them out), or to OBSERVE the world. */
 export type DerivationInputRole = 'uses' | 'excludes' | 'observes'
 
-/** One declared input edge: the input's name within the transform, its content digest and role. */
+/** One declared input edge: the input's name within the transform, its content digest and role,
+ *  and the derivation that produced it when the claimant named one. */
 export interface DerivationEdge {
   readonly key: string
   readonly name: string
   readonly digest: string
   readonly role: DerivationInputRole
+  readonly producer?: string
 }
 
 /** One published output: the inline result (`name: 'result'`) or a bulk object in the object
@@ -126,6 +128,9 @@ export interface DerivationStore {
       readonly record: unknown
     },
   ): Promise<boolean>
+  /** Move a `failed` row to `open`, keeping its failure as information. False when the row is not
+   *  `failed`. */
+  reopen(input: { readonly key: string; readonly at: string }): Promise<boolean>
   /** End the holder's claim: `failed` keeps the failure sticky; `open` releases the key. */
   settle(
     write: DerivationFencedWrite & {
@@ -133,7 +138,7 @@ export interface DerivationStore {
       readonly failure?: unknown
     },
   ): Promise<boolean>
-  /** What `key` read: its input edges. */
+  /** What `key` read: its input edges, once its row exists. */
   inputs(key: string): Promise<DerivationEdge[]>
   /** Which derivations read `digest`, optionally only through some roles. */
   readers(digest: string, options?: DerivationClosureOptions): Promise<DerivationEdge[]>
@@ -141,9 +146,11 @@ export interface DerivationStore {
   outputs(key: string): Promise<DerivationOutputRow[]>
   /** Which `done` derivations published `digest`. */
   producers(digest: string): Promise<string[]>
-  /** Every derivation that read `digest` or, transitively, an output of one that did. */
+  /** Every derivation that read `digest` or, transitively, an output of one that did. An edge that
+   *  names its producer is followed only from that producer's outputs; one that names none is
+   *  followed from any derivation that published its digest. */
   descendants(digest: string, options?: DerivationClosureOptions): Promise<string[]>
-  /** Every `done` derivation whose output `key` read, transitively. */
+  /** Every `done` derivation whose output `key` read, transitively, by the same edge rule. */
   ancestors(key: string, options?: DerivationClosureOptions): Promise<string[]>
   /** Wake waiters on `key` in every process. A store without cross-process notification omits
    *  this, and waiters poll. */
@@ -256,6 +263,7 @@ async function openSqlDerivationStore(
     name TEXT NOT NULL,
     digest TEXT NOT NULL,
     role TEXT NOT NULL,
+    producer TEXT,
     PRIMARY KEY (key, name)
   )`)
   await ddl(`CREATE INDEX IF NOT EXISTS ${inputs}_digest ON ${inputs} (digest)`)
@@ -279,6 +287,14 @@ async function openSqlDerivationStore(
         await db.query('SELECT pg_notify(?, ?)', [channel, key])
       }
     : undefined
+  // A notification only shortens a wait: every waiter also polls. A failed one after a committed
+  // write must not report the write as failed.
+  const wakeOthers = async (key: string) => {
+    await notify?.(key).catch(() => undefined)
+  }
+  // An input edge the walk may follow from outputs published by `producer` (NULL: any producer).
+  const follows = (edge: string, producer: string) =>
+    `(${producer} IS NULL OR ${edge}.producer IS NULL OR ${edge}.producer = ${producer})`
   // Visible outputs: staged under the fence that published the row.
   const visible = `SELECT o.key, o.name, o.digest, o.byte_length, o.ref FROM ${outputs} o
     JOIN ${derivations} d ON d.key = o.key AND d.fence = o.fence AND d.state = 'done'`
@@ -303,10 +319,16 @@ async function openSqlDerivationStore(
     async claim(row) {
       if (row.inputs.length > 0) {
         await db.exec(
-          `INSERT INTO ${inputs} (key, name, digest, role) VALUES ${row.inputs
-            .map(() => '(?, ?, ?, ?)')
+          `INSERT INTO ${inputs} (key, name, digest, role, producer) VALUES ${row.inputs
+            .map(() => '(?, ?, ?, ?, ?)')
             .join(', ')} ON CONFLICT (key, name) DO NOTHING`,
-          row.inputs.flatMap((input) => [row.key, input.name, input.digest, input.role]),
+          row.inputs.flatMap((input) => [
+            row.key,
+            input.name,
+            input.digest,
+            input.role,
+            input.producer ?? null,
+          ]),
         )
       }
       let created = false
@@ -409,7 +431,7 @@ async function openSqlDerivationStore(
           throw error
         published = true
       }
-      if (published) await notify?.(write.key)
+      if (published) await wakeOthers(write.key)
       return published
     },
     async settle(write) {
@@ -435,20 +457,35 @@ async function openSqlDerivationStore(
           throw error
         settled = true
       }
-      if (settled) await notify?.(write.key)
+      if (settled) await wakeOthers(write.key)
       return settled
     },
+    async reopen(input) {
+      const result = await db.exec(
+        `UPDATE ${derivations} SET state = 'open', pulse = pulse + 1, updated_at = ?
+         WHERE key = ? AND state = 'failed'`,
+        [input.at, input.key],
+      )
+      const reopened = result.rowsAffected === 1
+      if (reopened) await wakeOthers(input.key)
+      return reopened
+    },
+    // Edges are written before their row, in a separate statement: an edge whose claim never
+    // created a row names no derivation, so lineage reads edges joined to rows.
     async inputs(key) {
-      const rows = await db.query<{ key: string; name: string; digest: string; role: string }>(
-        `SELECT key, name, digest, role FROM ${inputs} WHERE key = ? ORDER BY name`,
+      const rows = await db.query<EdgeRow>(
+        `SELECT i.key, i.name, i.digest, i.role, i.producer FROM ${inputs} i
+         JOIN ${derivations} d ON d.key = i.key WHERE i.key = ? ORDER BY i.name`,
         [key],
       )
       return rows.map(parseEdge)
     },
     async readers(digest, closure) {
-      const filter = roleFilter(closure?.roles, 'role')
-      const rows = await db.query<{ key: string; name: string; digest: string; role: string }>(
-        `SELECT key, name, digest, role FROM ${inputs} WHERE digest = ?${filter.sql} ORDER BY key, name`,
+      const filter = roleFilter(closure?.roles, 'i.role')
+      const rows = await db.query<EdgeRow>(
+        `SELECT i.key, i.name, i.digest, i.role, i.producer FROM ${inputs} i
+         JOIN ${derivations} d ON d.key = i.key
+         WHERE i.digest = ?${filter.sql} ORDER BY i.key, i.name`,
         [digest, ...filter.params],
       )
       return rows.map(parseEdge)
@@ -468,17 +505,19 @@ async function openSqlDerivationStore(
     },
     async descendants(digest, closure) {
       const filter = roleFilter(closure?.roles, 'i.role')
-      // Digests reachable from `digest`: read by a derivation, then published by it.
+      // Outputs reachable from `digest`, each with the derivation that published it: read by a
+      // derivation through an edge it follows, then published by that derivation.
       const rows = await db.query<{ key: string }>(
-        `WITH RECURSIVE reach(digest) AS (
-           SELECT CAST(? AS TEXT)
+        `WITH RECURSIVE reach(digest, producer) AS (
+           SELECT CAST(? AS TEXT), CAST(NULL AS TEXT)
            UNION
-           SELECT o.digest FROM reach r
-             JOIN ${inputs} i ON i.digest = r.digest${filter.sql}
+           SELECT o.digest, o.key FROM reach r
+             JOIN ${inputs} i ON i.digest = r.digest AND ${follows('i', 'r.producer')}${filter.sql}
              JOIN ${derivations} d ON d.key = i.key AND d.state = 'done'
              JOIN ${outputs} o ON o.key = d.key AND o.fence = d.fence
          )
-         SELECT DISTINCT i.key FROM reach r JOIN ${inputs} i ON i.digest = r.digest${filter.sql}
+         SELECT DISTINCT i.key FROM reach r
+           JOIN ${inputs} i ON i.digest = r.digest AND ${follows('i', 'r.producer')}${filter.sql}
            JOIN ${derivations} d ON d.key = i.key
          ORDER BY i.key`,
         [digest, ...filter.params, ...filter.params],
@@ -494,7 +533,7 @@ async function openSqlDerivationStore(
            UNION
            SELECT o.key FROM walk w
              JOIN ${inputs} i ON i.key = w.key${filter.sql}
-             JOIN ${outputs} o ON o.digest = i.digest
+             JOIN ${outputs} o ON o.digest = i.digest AND ${follows('i', 'o.key')}
              JOIN ${derivations} d ON d.key = o.key AND d.fence = o.fence AND d.state = 'done'
          )
          SELECT key FROM walk WHERE key <> ? ORDER BY key`,
@@ -552,13 +591,22 @@ function parseRow(row: DerivationRow): StoredDerivation {
   }
 }
 
-function parseEdge(row: { key: string; name: string; digest: string; role: string }) {
+interface EdgeRow {
+  key: string
+  name: string
+  digest: string
+  role: string
+  producer: string | null
+}
+
+function parseEdge(row: EdgeRow): DerivationEdge {
   if (!ROLES.has(row.role)) throw new Error(`derivation ${row.key} has an invalid input role`)
   return {
     key: row.key,
     name: row.name,
     digest: row.digest,
     role: row.role as DerivationInputRole,
+    ...(row.producer === null ? {} : { producer: row.producer }),
   }
 }
 

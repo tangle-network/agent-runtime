@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { contentAddress } from '../../src/durable/content-address'
 import {
   DerivationFailure,
@@ -272,15 +272,36 @@ for (const { name, make, skip } of backends) {
         sticky: true,
         failure: { errorClass: 'unsupported-codec' },
       })
-      const oversized = await a!.ledger.derive(
-        request({ params: { language: 'de' } }),
-        async () => ({ result: 'x'.repeat(300_000) }),
-      )
-      expect(oversized).toMatchObject({
+    })
+
+    it('keeps a malformed result sticky for code and retries it for a model, and reopens a key', async () => {
+      const [{ ledger, store }] = await ledgers(1)
+      const huge = async () => ({ result: 'x'.repeat(300_000) })
+      const code = request({ transform: { id: 'render', codeDigest: CODE, kind: 'code' } })
+      expect(await ledger!.derive(code, huge)).toMatchObject({
         status: 'failed',
         sticky: true,
-        failure: { kind: 'input', errorClass: 'inline-result-too-large' },
+        failure: { kind: 'input', errorClass: 'inline-result-too-large', attempts: 1 },
       })
+      // A model may answer within bounds on the next sample: the key is released, not sticky.
+      const model = request({ params: { language: 'de' } })
+      expect(await ledger!.derive(model, huge)).toMatchObject({
+        status: 'failed',
+        sticky: false,
+        failure: { kind: 'transient', errorClass: 'inline-result-too-large', attempts: 3 },
+      })
+      expect(await store!.read(ledger!.key(model))).toMatchObject({ state: 'open' })
+
+      // A sticky key whose cause is fixed outside the key is reopened, then computed once more.
+      expect(await ledger!.reopen(ledger!.key(code))).toBe(true)
+      expect(await ledger!.reopen(ledger!.key(code))).toBe(false)
+      expect(await ledger!.derive(code, async () => ({ result: 'fits' }))).toMatchObject({
+        status: 'done',
+        hit: false,
+        result: 'fits',
+      })
+      expect(await ledger!.reopen(ledger!.key(code))).toBe(false)
+      expect(await store!.read(ledger!.key(code))).toMatchObject({ state: 'done', fence: 2 })
     })
 
     it('releases a budget-refused key unsticky', async () => {
@@ -543,5 +564,202 @@ for (const { name, make, skip } of backends) {
         { key: chunk.key, name: 'clean', digest: clean.resultDigest, role: 'uses' },
       ])
     })
+
+    it('starts each transient retry with no objects and publishes only the last attempt', async () => {
+      const [{ ledger }] = await ledgers(1)
+      const bytes = (text: string) => new TextEncoder().encode(text)
+      const outcome = await ledger!.derive(request(), async ({ attempt, putObject }) => {
+        // The raw vendor response is stored before the call fails, under the same name each try.
+        await putObject('raw.json', bytes(`raw response ${attempt}`))
+        if (attempt === 1) {
+          await putObject('partial.json', bytes('half of attempt 1'))
+          throw new Error('provider 503 after the raw response was stored')
+        }
+        return { result: { attempt } }
+      })
+      if (outcome.status !== 'done') throw new Error(`expected done, got ${outcome.status}`)
+      expect(outcome.record.attempts).toBe(2)
+      expect(outcome.outputs.map((output) => [output.name, output.digest]).sort()).toEqual([
+        ['raw.json', digest('raw response 2')],
+        ['result', contentAddress({ attempt: 2 })],
+      ])
+      expect(await ledger!.lineage.producersOf(digest('half of attempt 1'))).toEqual([])
+      expect(await ledger!.lineage.producersOf(digest('raw response 1'))).toEqual([])
+    })
+
+    it('follows named producers, so equal small results join no unrelated chains', async () => {
+      const [{ ledger }] = await ledgers(1)
+      const step = async (id: string, inputs: DerivationRequest['inputs'], result: unknown) => {
+        const done = await ledger!.derive(
+          { transform: { id, codeDigest: CODE, kind: 'code' }, inputs },
+          async () => ({ result: result as never }),
+        )
+        if (done.status !== 'done') throw new Error(`${id} ${done.status}`)
+        return done
+      }
+      const sourceA = digest('principal A transcript')
+      const sourceB = digest('principal B transcript')
+      // Two validators of different principals return the same JSON: one output digest.
+      const validA = await step('validate', [{ name: 'in', digest: sourceA }], { ok: true })
+      const validB = await step('validate', [{ name: 'in', digest: sourceB }], { ok: true })
+      expect(validA.resultDigest).toBe(validB.resultDigest)
+      const indexA = await step(
+        'index',
+        [
+          { name: 'source', digest: sourceA },
+          { name: 'verdict', digest: validA.resultDigest, from: validA.key },
+        ],
+        { indexed: 'a' },
+      )
+      const indexB = await step(
+        'index',
+        [
+          { name: 'source', digest: sourceB },
+          { name: 'verdict', digest: validB.resultDigest, from: validB.key },
+        ],
+        { indexed: 'b' },
+      )
+      // Provenance is not part of the key.
+      expect(
+        ledger!.key({
+          transform: { id: 'index', codeDigest: CODE, kind: 'code' },
+          inputs: [
+            { name: 'source', digest: sourceB },
+            { name: 'verdict', digest: validB.resultDigest },
+          ],
+        }),
+      ).toBe(indexB.key)
+      const sorted = (keys: string[]) => [...keys].sort()
+      expect(sorted(await ledger!.lineage.descendantsOf(sourceA))).toEqual(
+        sorted([validA.key, indexA.key]),
+      )
+      expect(await ledger!.lineage.ancestorsOf(indexB.key)).toEqual([validB.key])
+      expect(await ledger!.lineage.inputsOf(indexB.key)).toContainEqual({
+        key: indexB.key,
+        name: 'verdict',
+        digest: validB.resultDigest,
+        role: 'uses',
+        producer: validB.key,
+      })
+      // An edge that names no producer is followed from any derivation that published its digest.
+      const anonymous = await step(
+        'audit',
+        [{ name: 'verdict', digest: validA.resultDigest }],
+        { audited: true },
+      )
+      expect(await ledger!.lineage.descendantsOf(sourceB)).toContain(anonymous.key)
+      expect(sorted(await ledger!.lineage.ancestorsOf(anonymous.key))).toEqual(
+        sorted([validA.key, validB.key]),
+      )
+    })
+
+    it('gives the key back when its holder fences itself after outliving its lease', async () => {
+      const [{ ledger: probe, store }] = await ledgers(1)
+      const observed: string[] = []
+      const watched: DerivationStore = {
+        ...store!,
+        async takeover(input) {
+          observed.push(input.state)
+          return store!.takeover(input)
+        },
+      }
+      const ledger = openDerivationLedger({
+        store: watched,
+        leaseMs: 600,
+        heartbeatMs: 200,
+        pollMs: 20,
+        retry: { attempts: 1 },
+      })
+      let computations = 0
+      const outcome = await ledger.derive(request(), async ({ signal }) => {
+        computations += 1
+        if (computations === 1) {
+          // A process paused past its lease: the event loop runs nothing for 700 ms.
+          const until = performance.now() + 700
+          while (performance.now() < until) {}
+          await new Promise((resolve) => setTimeout(resolve, 50))
+          signal.throwIfAborted()
+        }
+        return { result: { computations } }
+      })
+      expect(outcome).toMatchObject({ status: 'done', result: { computations: 2 }, fencedAttempts: 1 })
+      // The released key was taken over at once, not after another lease of a running row.
+      expect(observed).toEqual(['open'])
+      expect(await probe!.read(ledger.key(request()))).toMatchObject({ state: 'done', fence: 2 })
+      await ledger.close()
+    })
+
+    it('refuses an object whose bytes do not match its digest', async () => {
+      const objects = createPrivateCasArtifactPort(casRoot, 'derive')
+      const [{ ledger }] = await ledgers(1, {
+        objects: { ...objects, read: async () => new TextEncoder().encode('overwritten') },
+      })
+      const outcome = await ledger!.derive(request(), async ({ putObject }) => {
+        await putObject('segments.json', new TextEncoder().encode('segment bytes'))
+        return { result: 1 }
+      })
+      if (outcome.status !== 'done') throw new Error(`expected done, got ${outcome.status}`)
+      const object = outcome.outputs.find((output) => output.name === 'segments.json')!
+      await expect(ledger!.readObject(object)).rejects.toThrow('does not match its digest')
+    })
   })
 }
+
+describe('derivation lineage after a claim that wrote its edges but not its row', () => {
+  it('reports no reader and no inputs for a key with no row', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'derive-orphan-'))
+    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    let failRow = true
+    const { database, adapter } = openSql(join(root, 'ledger.db'), (when, sql) => {
+      if (when === 'before' && failRow && sql.includes('INSERT INTO orphan_derivations '))
+        throw new Error('connection reset')
+    })
+    onTestFinished(() => database.close())
+    const store = await createSqliteDerivationStore(adapter, { tablePrefix: 'orphan' })
+    const ledger = openDerivationLedger({ store, leaseMs: 15_000 })
+    const input = digest('orphan input')
+    const orphan: DerivationRequest = {
+      transform: { id: 'orphan', codeDigest: CODE, kind: 'code' },
+      inputs: [{ name: 'in', digest: input }],
+    }
+    await expect(ledger.derive(orphan, async () => ({ result: 1 }))).rejects.toThrow(
+      'connection reset',
+    )
+    failRow = false
+    const key = derivationKey(orphan)
+    expect(await store.read(key)).toBeUndefined()
+    expect(await ledger.lineage.readersOf(input)).toEqual([])
+    expect(await ledger.lineage.inputsOf(key)).toEqual([])
+    // The next claim writes the row; the edges it finds already written become visible with it.
+    expect(await ledger.derive(orphan, async () => ({ result: 1 }))).toMatchObject({ status: 'done' })
+    expect((await ledger.lineage.readersOf(input)).map((edge) => edge.key)).toEqual([key])
+    await ledger.close()
+  })
+
+  it('reports a publish as published when the Postgres NOTIFY after it fails', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'derive-notify-'))
+    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    const { database, adapter } = openSql(join(root, 'ledger.db'))
+    onTestFinished(() => database.close())
+    // The Postgres store over a database with no pg_notify: every NOTIFY it sends fails after the
+    // write it announces committed, as on a connection that drops between the two.
+    const store = await createPostgresDerivationStore(adapter, { tablePrefix: 'deaf' })
+    const ledger = openDerivationLedger({ store, leaseMs: 15_000, retry: { attempts: 1 } })
+    const notified: DerivationRequest = {
+      transform: { id: 'notify', codeDigest: CODE, kind: 'code' },
+      inputs: [{ name: 'in', digest: digest('notify input') }],
+    }
+    expect(await ledger.derive(notified, async () => ({ result: 'computed' }))).toMatchObject({
+      status: 'done',
+      result: 'computed',
+    })
+    const released = { ...notified, params: { attempt: 'transient' } }
+    expect(
+      await ledger.derive(released, async () => {
+        throw new Error('provider 503')
+      }),
+    ).toMatchObject({ status: 'failed', sticky: false })
+    expect(await store.read(derivationKey(released))).toMatchObject({ state: 'open' })
+    await ledger.close()
+  })
+})
