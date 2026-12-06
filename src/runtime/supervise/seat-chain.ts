@@ -48,6 +48,7 @@ export type SeatSelection =
 /** The caller owns account eligibility and credential resolution; Runtime owns the chain order. */
 export type SelectSeat = (input: SeatSelectionInput) => Promise<SeatSelection>
 
+/** Whether the host should select the exact primary seat of a profile with no authored seat chain. */
 export type UseProfilePrimarySeat = (profile: Readonly<AgentProfile>) => boolean
 
 const nativeSeatRemedies = new Map([

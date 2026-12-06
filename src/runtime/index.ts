@@ -646,7 +646,7 @@ export {
   runGraph,
   type TraversalContinuity,
 } from './supervise/graph'
-export type { GraphNodeDerive } from './supervise/graph-derive'
+export type { GraphDeriveNodes, GraphNodeDerive } from './supervise/graph-derive'
 export * from './supervise/graph-file'
 export { projectAuthoredGraphTopology } from './supervise/graph-file-macros'
 export {
