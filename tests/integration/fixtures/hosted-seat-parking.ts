@@ -12,6 +12,7 @@
  *
  * Usage: `node hosted-seat-parking.mjs <dir> <long|short|root-act|gate-held> <park|early|resume>`
  */
+import assert from 'node:assert/strict'
 import { appendFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
@@ -19,6 +20,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { recordValue } from '../../../src/record-value'
 import {
   createFencedSqlRunContext,
+  loadSpawnForest,
   promptHandle,
   type RunGraphOptions,
   RunParkedError,
@@ -32,7 +34,7 @@ import { durableRetainedProvider } from '../../helpers/durable-retained-provider
 import { nativeSeatProvider } from '../../helpers/native-seat-provider'
 import { runtimeToolDeclarations, testAgentProfile } from '../../kernel/test-agent-profile'
 
-const [dir, mode = 'long', phase = 'park'] = process.argv.slice(2)
+const [dir, mode = 'long', phase = 'park', placement = 'authored'] = process.argv.slice(2)
 if (dir === undefined) throw new Error('run directory required')
 const RUN_ID = 'hosted-seat-parking'
 const now = () => Date.now() + (phase === 'resume' ? 600_000 : 0)
@@ -48,17 +50,17 @@ const provider = {
   }),
 }
 const backend = { backend: 'provider' as const, provider }
+const stage = {
+  harness: 'opencode' as const,
+  provider: 'anthropic',
+  model: 'claude-opus-4-1',
+  selector: { kind: 'all-eligible' as const },
+}
+const systemPrompt = 'Use the native named primary agent for this profile.'
 const profile = testAgentProfile('work', {
-  harness: 'opencode',
-  model: { provider: 'anthropic', default: 'claude-opus-4-1' },
-  seats: [
-    {
-      harness: 'opencode',
-      provider: 'anthropic',
-      model: 'claude-opus-4-1',
-      selector: { kind: 'all-eligible' as const },
-    },
-  ],
+  harness: stage.harness,
+  model: { provider: stage.provider, default: stage.model },
+  ...(placement === 'primary' ? { prompt: { systemPrompt } } : { seats: [stage] }),
 })
 let selections = 0
 const abort = new AbortController()
@@ -144,11 +146,22 @@ const graph =
         edges: [],
         entry: [{ node: 'work', task: 'Finish the seated work.' }],
       }
-const selectSeat: SelectSeat = async () => {
-  selections += 1
-  if (phase === 'resume') return { seat: 'ready-seat', backend }
-  return { resumeAt: new Date(now() + (mode === 'short' ? 300 : 360_000)).toISOString() }
-}
+const selectSeat: SelectSeat = Object.assign(
+  async (input: Parameters<SelectSeat>[0]) => {
+    selections += 1
+    if (placement === 'primary') {
+      assert.equal(input.profile.prompt?.systemPrompt, systemPrompt)
+      assert.equal(input.profile.seats, undefined)
+      assert.deepEqual(input.stage, stage)
+    }
+    if (phase === 'resume') return { seat: 'ready-seat', backend }
+    return { resumeAt: new Date(now() + (mode === 'short' ? 300 : 360_000)).toISOString() }
+  },
+  {
+    useProfilePrimary: (candidate: Readonly<typeof profile>) =>
+      placement === 'primary' && candidate.name === profile.name,
+  },
+)
 const shared = {
   runId: RUN_ID,
   runContext: context,
@@ -216,6 +229,9 @@ try {
       reason: 'reason' in result ? result.reason : undefined,
       nodes: result.tree.nodes.map((node) => ({ label: node.label, status: node.status })),
       events: await journal(),
+      seatSegments: (await loadSpawnForest(context.journal, RUN_ID)).events
+        .map(({ event }) => event)
+        .filter(({ kind }) => kind === 'seat-segment'),
     })}\n`,
   )
 } catch (error) {

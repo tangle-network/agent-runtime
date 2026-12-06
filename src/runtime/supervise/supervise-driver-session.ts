@@ -25,6 +25,7 @@ import {
 } from './retained-scope-owner'
 import type { RootStreamSink } from './root-stream'
 import type { ExecutorConfig } from './runtime'
+import { executionSeatStages } from './seat-chain'
 import { executeDriverAttempt } from './supervise-driver-attempt'
 import type { DriveHarness } from './supervisor-agent'
 import type { Executor, ExecutorResult, Scope } from './types'
@@ -153,7 +154,16 @@ export function driveHarnessFromBackend(
     if (failures.length) throw new AggregateError(failures, 'manager settlement cleanup failed')
   }
   return attestRuntimeOwnedScopeOwner(
-    Object.assign(drive, seatSelection ? { seatChain: true as const } : {}),
+    Object.assign(
+      drive,
+      seatSelection
+        ? {
+            seatChain: true as const,
+            hasSeatPlan: (profile: DriveArgs['authoredProfile']) =>
+              executionSeatStages(profile, seatSelection.select) !== undefined,
+          }
+        : {},
+    ),
     manager.ownerRuntime,
   )
 }

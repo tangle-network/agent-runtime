@@ -24,7 +24,7 @@ import { restoreScopeOwnerAcceptedExecution } from './scope'
 import { pauseScopeSeatAdmission } from './scope-capabilities'
 import {
   type ActiveSeat,
-  authoredSeatStages,
+  executionSeatStages,
   markSeatSwitchRefused,
   SEAT_RECHECK_MS,
   SeatChain,
@@ -195,7 +195,7 @@ export class ManagerDriveSession {
     executionId: string,
     now: () => number,
   ): Promise<void> {
-    if (authoredSeatStages(authoredProfile) === undefined) return
+    if (executionSeatStages(authoredProfile, seatSelection?.select) === undefined) return
     if (!seatSelection)
       throw new ValidationError('AgentProfile.seats requires SuperviseOptions.selectSeat')
     if (this.activeSeat === undefined) {

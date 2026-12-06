@@ -30,7 +30,7 @@ import {
 import { createRootStreamSink } from './root-stream'
 import { createFileRunContext, createInMemoryRunContext } from './run-context'
 import { assertRecursiveReservationPolicy } from './scope'
-import { authoredSeatStages } from './seat-chain'
+import { executionSeatStages } from './seat-chain'
 import { assertValidBudget } from './spend-validation'
 import {
   assertPerWorkerAdmittable,
@@ -371,7 +371,7 @@ function assertRunModelsAllowed(canonicalProfile: AgentProfile, options: Supervi
   const backendModel = (options.backend as { model?: unknown } | undefined)?.model
   const driverBackendModel = (options.driverBackend as { model?: unknown } | undefined)?.model
   assertProfileModelsAllowed(canonicalProfile, options.allowedModels)
-  for (const stage of authoredSeatStages(canonicalProfile) ?? []) {
+  for (const stage of executionSeatStages(canonicalProfile, options.selectSeat) ?? []) {
     assertModelAllowed(stage.model, options.allowedModels)
   }
   assertModelAllowed(
@@ -495,7 +495,11 @@ function managerDriverPlan(
     throw new ValidationError('supervise: provide driveHarness or resolveDriveHarness, not both')
   }
   const hasCustomDriveHarness = Boolean(options.driveHarness || options.resolveDriveHarness)
-  if (authoredSeatStages(canonicalProfile) && !hasCustomDriveHarness && !options.selectSeat) {
+  if (
+    executionSeatStages(canonicalProfile, options.selectSeat) &&
+    !hasCustomDriveHarness &&
+    !options.selectSeat
+  ) {
     throw new ValidationError('supervise: AgentProfile.seats requires selectSeat before execution')
   }
   const automaticDriver =
@@ -515,7 +519,7 @@ function managerDriverPlan(
       const external = isExternalSupervisor(profile)
       const manager =
         declaredRuntimeToolNames(profile).length > 0 ||
-        (external && authoredSeatStages(profile) !== undefined)
+        (external && executionSeatStages(profile, options.selectSeat) !== undefined)
       const custom = manager
         ? external && hasCustomDriveHarness
         : options.makeLeafAgent !== undefined

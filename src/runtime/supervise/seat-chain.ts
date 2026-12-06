@@ -1,4 +1,4 @@
-import type { AgentProfile } from '@tangle-network/agent-interface'
+import { type AgentProfile, agentProfileSeatSchema } from '@tangle-network/agent-interface'
 import { ValidationError } from '../../errors'
 import { causeChain, errorHttpStatus, errorProperty } from './error-message'
 import { unusableEnvironmentIds } from './retained-owner-evidence'
@@ -45,8 +45,12 @@ export type SeatSelection =
     }
   | { readonly resumeAt: string }
 
-/** The caller owns account eligibility and credential resolution; Runtime owns the chain order. */
-export type SelectSeat = (input: SeatSelectionInput) => Promise<SeatSelection>
+/** The caller owns eligibility and credentials. Runtime owns seat order and the journal. */
+export type SelectSeat = ((input: SeatSelectionInput) => Promise<SeatSelection>) & {
+  /** Opt into a single stage for a profile whose exact harness and model the owner controls.
+   * This placement stays outside the profile. Explicitly authored seat chains take precedence. */
+  readonly useProfilePrimary?: (profile: Readonly<AgentProfile>) => boolean
+}
 
 const nativeSeatRemedies = new Map([
   [
@@ -183,8 +187,8 @@ export class SeatChain {
   }
 
   async next(afterUsageLimit = false, afterRecheck = false): Promise<ActiveSeat> {
-    const stages = authoredSeatStages(this.profile)
-    if (!stages) throw new ValidationError('SeatChain requires authored AgentProfile.seats')
+    const stages = executionSeatStages(this.profile, this.select)
+    if (!stages) throw new ValidationError('SeatChain requires an admitted seat plan')
     const allEvents = (await this.journal.loadTree(this.rootId)) ?? []
     const events = allEvents.filter(
       (event): event is Extract<SpawnEvent, { kind: 'seat-segment' }> =>
@@ -480,6 +484,27 @@ export function authoredSeatStages(profile: AgentProfile): readonly SeatStage[] 
     throw new ValidationError('AgentProfile.seats must be a nonempty ordered chain')
   }
   return seats as SeatStage[]
+}
+
+export function executionSeatStages(
+  profile: AgentProfile,
+  select?: SelectSeat,
+): readonly SeatStage[] | undefined {
+  const authored = authoredSeatStages(profile)
+  if (authored || select?.useProfilePrimary?.(profile) !== true) return authored
+  const primary = agentProfileSeatSchema.safeParse({
+    harness: profile.harness,
+    provider: profile.model?.provider,
+    model: profile.model?.default,
+    ...(profile.model?.reasoningEffort ? { reasoningEffort: profile.model.reasoningEffort } : {}),
+    selector: { kind: 'all-eligible' },
+  })
+  if (!primary.success) {
+    throw new ValidationError('Seat selection requires a concrete profile harness and model', {
+      cause: primary.error,
+    })
+  }
+  return [primary.data]
 }
 
 const USAGE_LIMIT_CODES = new Set([

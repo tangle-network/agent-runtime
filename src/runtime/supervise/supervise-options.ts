@@ -77,9 +77,9 @@ export interface SuperviseOptions {
   readonly execution?: AgentExecutionRef
   /** WHERE workers run — derives the worker seam. Provide this OR an explicit `makeWorkerAgent`. */
   readonly backend?: ExecutorConfig
-  /** Resolve an authored subscription stage to one eligible seat and a backend pinned to its
-   * credential reference. The callback may report stage exhaustion with `resumeAt`; Runtime
-   * advances the authored chain and never writes credentials into its record. */
+  /** Resolve a stage to one eligible seat and a backend pinned to its credential reference.
+   * The owner may opt into the profile's exact primary placement when it declares no chain.
+   * Runtime records the selected seat and advances only the declared stages on exhaustion. */
   readonly selectSeat?: SelectSeat
   /** The independent completion check for backend-derived workers and direct supervisor
    *  submissions. Strongly recommended: without it the supervisor cannot submit its own work and
