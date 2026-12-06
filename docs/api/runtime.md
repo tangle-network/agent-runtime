@@ -22696,8 +22696,13 @@ What a finalizer gets to decide with. `delivered` is the ONLY output material; `
 ### GraphNodeDerive
 
 A node that memoizes through the run's derivation ledger (`RunGraphOptions.derivations`). Its
-key is the node's identity (its pinned profile or check command, `code` and `salt`), its task
-and `params`; a key any run already published replays its result without running the node.
+key is the node's identity (its pinned profile or check command, the backend that runs it, the
+run's deliverable, `code` and `salt`), its task and `params`; a key any run already published
+replays its result without running the node. Only the JSON result replays: files the node
+wrote in a workspace do not. Do not declare `derive` on a node whose result depends on files
+another node writes during the run: no static field can name them, so a hit would replay a
+verdict on files it never read. Name other dependencies, such as the version of the harness
+CLI or a fixed script, in `code`, `salt` or `params`.
 
 #### Properties
 

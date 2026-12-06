@@ -8,6 +8,44 @@
 
 ## Classes
 
+### DerivationValidationError
+
+The caller passed the ledger something invalid: a malformed request, option or object name.
+`code` is `'validation'`, as on agent-eval's `ValidationError`, which this class does not extend:
+the `/derive` entry loads no agent-eval code.
+
+#### Extends
+
+- `Error`
+
+#### Constructors
+
+##### Constructor
+
+> **new DerivationValidationError**(`message`): [`DerivationValidationError`](#derivationvalidationerror)
+
+###### Parameters
+
+###### message
+
+`string`
+
+###### Returns
+
+[`DerivationValidationError`](#derivationvalidationerror)
+
+###### Overrides
+
+`Error.constructor`
+
+#### Properties
+
+##### code
+
+> `readonly` **code**: `"validation"`
+
+***
+
 ### DerivationFailure
 
 Throw from a transform to classify its failure. Anything else thrown is `transient`.
@@ -684,7 +722,8 @@ Content type for the response.
 
 ### DerivationEdge
 
-One declared input edge: the input's name within the transform, its content digest and role.
+One declared input edge: the input's name within the transform, its content digest and role,
+ and the derivation that produced it when the claimant named one.
 
 #### Properties
 
@@ -703,6 +742,10 @@ One declared input edge: the input's name within the transform, its content dige
 ##### role
 
 > `readonly` **role**: [`DerivationInputRole`](#derivationinputrole)
+
+##### producer?
+
+> `readonly` `optional` **producer?**: `string`
 
 ***
 
@@ -1041,6 +1084,29 @@ Make the result and the outputs staged under `fence` visible: `running` to `done
 
 `Promise`\<`boolean`\>
 
+##### reopen()
+
+> **reopen**(`input`): `Promise`\<`boolean`\>
+
+Move a `failed` row to `open`, keeping its failure as information. False when the row is not
+ `failed`.
+
+###### Parameters
+
+###### input
+
+###### key
+
+`string`
+
+###### at
+
+`string`
+
+###### Returns
+
+`Promise`\<`boolean`\>
+
 ##### settle()
 
 > **settle**(`write`): `Promise`\<`boolean`\>
@@ -1061,7 +1127,7 @@ End the holder's claim: `failed` keeps the failure sticky; `open` releases the k
 
 > **inputs**(`key`): `Promise`\<[`DerivationEdge`](#derivationedge)[]\>
 
-What `key` read: its input edges.
+What `key` read: its input edges, once its row exists.
 
 ###### Parameters
 
@@ -1129,7 +1195,9 @@ Which `done` derivations published `digest`.
 
 > **descendants**(`digest`, `options?`): `Promise`\<`string`[]\>
 
-Every derivation that read `digest` or, transitively, an output of one that did.
+Every derivation that read `digest` or, transitively, an output of one that did. An edge that
+ names its producer is followed only from that producer's outputs; one that names none is
+ followed from any derivation that published its digest.
 
 ###### Parameters
 
@@ -1149,7 +1217,7 @@ Every derivation that read `digest` or, transitively, an output of one that did.
 
 > **ancestors**(`key`, `options?`): `Promise`\<`string`[]\>
 
-Every `done` derivation whose output `key` read, transitively.
+Every `done` derivation whose output `key` read, transitively, by the same edge rule.
 
 ###### Parameters
 
@@ -1304,6 +1372,15 @@ The input's name within the transform. Names are unique within one request.
 > `readonly` `optional` **role?**: [`DerivationInputRole`](#derivationinputrole)
 
 Default `uses`.
+
+##### from?
+
+> `readonly` `optional` **from?**: `string`
+
+The key of the derivation that produced this input, when the caller knows it. It is not part
+ of the key: it records provenance, so a lineage closure follows this producer and not every
+ derivation that published the same digest. The first claimant's provenance is kept: a
+ closure follows the chain whose computation ran, not every chain that replayed its result.
 
 ***
 
@@ -1572,7 +1649,8 @@ Every visible output, the inline result included.
 
 > `readonly` **fencedAttempts**: `number`
 
-How many times this caller computed the key and had its publish refused by a successor.
+How many times this caller computed the key and had its publish refused, because a
+ successor took the key over or because the holder outlived its lease and fenced itself.
 
 ***
 
@@ -1974,6 +2052,24 @@ The bytes of an object output, checked against its digest.
 
 `Promise`\<`Uint8Array`\<`ArrayBufferLike`\>\>
 
+##### reopen()
+
+> **reopen**(`key`): `Promise`\<`boolean`\>
+
+Make a key that failed stickily claimable again, so the next `derive` computes it. False when
+ the key is not `failed`. For a failure whose cause was outside the key, such as a fixed
+ vendor fault; a changed transform takes a new code digest instead.
+
+###### Parameters
+
+###### key
+
+`string`
+
+###### Returns
+
+`Promise`\<`boolean`\>
+
 ##### close()
 
 > **close**(): `Promise`\<`void`\>
@@ -2023,12 +2119,18 @@ Backoff cap. Default 30000.
 > `readonly` `optional` **objects?**: [`AgentCandidateOutputArtifactPort`](candidate-execution.md#agentcandidateoutputartifactport)
 
 Where `putObject` writes bulk outputs. Without it a transform can publish only its result.
+ The port must address objects by content, as `createPrivateCasArtifactPort` does: every
+ object of a key, and every holder's attempt, is put under the same execution id, so a port
+ that locates by execution id lets one overwrite another. `readObject` checks the bytes.
 
 ##### leaseMs?
 
 > `readonly` `optional` **leaseMs?**: `number`
 
-A holder that makes no progress for this long may be taken over. Default 30000.
+A holder whose process stops heartbeating for this long may be taken over. Default 30000.
+ The heartbeat proves the holder's process is alive, not that its transform progresses: a
+ transform that can hang bounds itself with the call's `signal`, such as
+ `AbortSignal.timeout`, which releases the key when it fires.
 
 ##### heartbeatMs?
 

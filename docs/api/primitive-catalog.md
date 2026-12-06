@@ -173,7 +173,7 @@ Import from `@tangle-network/agent-runtime/agent` — 30 exports.
 
 ### Product chat turns — edge-safe streaming, persistence, and stable execution IDs
 
-Import from `@tangle-network/agent-runtime/durable` — 158 exports.
+Import from `@tangle-network/agent-runtime/durable` — 159 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
@@ -204,6 +204,7 @@ Import from `@tangle-network/agent-runtime/durable` — 158 exports.
 | `supervisePursuit` | function | Execute `supervise()` with a durable observer and return its verified pursuit projection. |
 | `RUN_FORK_CORRELATION_KEYS` | const | The `execution.correlation` keys a fork records on its root. Runtime writes them; a caller that |
 | `DerivationFailure` | class | Throw from a transform to classify its failure. Anything else thrown is `transient`. |
+| `DerivationValidationError` | class | The caller passed the ledger something invalid: a malformed request, option or object name. |
 | `FileObserverJournal` | class | Durable, append-only third-person history for one concrete Runtime execution. |
 | `NoSettleRecordError` | class | The directory has no settle record, so there is no settled run to reconcile. |
 | `RunDirectoryLockedError` | class | The directory is held by a live process. `holder` is what that process recorded. |
@@ -222,7 +223,7 @@ Import from `@tangle-network/agent-runtime/durable` — 158 exports.
 | `CoordinationReadAccess` | interface | Runtime-only read capability delivered to an operator client, never to the canonical profile. |
 | `DerivationClaimRow` | interface | The fields a claim writes when it creates a derivation row. |
 | `DerivationClosureOptions` | interface | Options for a lineage closure. `roles` limits which input edges the walk follows. |
-| `DerivationEdge` | interface | One declared input edge: the input's name within the transform, its content digest and role. |
+| `DerivationEdge` | interface | One declared input edge: the input's name within the transform, its content digest and role, |
 | `DerivationFencedWrite` | interface | A fenced write: it changes the row only while `owner` still holds `fence` and the row runs. |
 | `DerivationHeldClaim` | interface | A claim this caller holds. Its lease is kept alive until `run` or `release` ends it. |
 | `DerivationObject` | interface | A bulk output written to the ledger's object store under the running fence. |
@@ -312,6 +313,40 @@ Import from `@tangle-network/agent-runtime/chat-turn` — 8 exports.
 | `ChatTurnProducer` | interface | The live side of a turn returned by the product's `produce` hook. |
 | `ChatTurnResult` | interface | HTTP response values returned for one chat turn. |
 | `RunChatTurnInput` | interface | Inputs for one streamed product chat turn. |
+
+### Derivation ledger alone — content-addressed derive, SQLite and Postgres stores, lineage; Node built-ins only
+
+Import from `@tangle-network/agent-runtime/derive` — 44 exports.
+
+| Symbol | Kind | Summary |
+|---|---|---|
+| `createPostgresDerivationStore` | function | A derivation store in Postgres over the caller's adapter. The adapter takes `?` placeholders |
+| `createSqliteDerivationStore` | function | A derivation store in SQLite over the caller's adapter (`node:sqlite`, libSQL, D1). Waiters in |
+| `derivationKey` | function | The key of a derivation: a content address over its transform, sorted inputs and params. |
+| `openDerivationLedger` | function | Open a content-addressed derivation ledger. `derive(request, run)` returns the published |
+| `DerivationFailure` | class | Throw from a transform to classify its failure. Anything else thrown is `transient`. |
+| `DerivationValidationError` | class | The caller passed the ledger something invalid: a malformed request, option or object name. |
+| `DerivationClaimRow` | interface | The fields a claim writes when it creates a derivation row. |
+| `DerivationClosureOptions` | interface | Options for a lineage closure. `roles` limits which input edges the walk follows. |
+| `DerivationEdge` | interface | One declared input edge: the input's name within the transform, its content digest and role, |
+| `DerivationFencedWrite` | interface | A fenced write: it changes the row only while `owner` still holds `fence` and the row runs. |
+| `DerivationHeldClaim` | interface | A claim this caller holds. Its lease is kept alive until `run` or `release` ends it. |
+| `DerivationObject` | interface | A bulk output written to the ledger's object store under the running fence. |
+| `DerivationOutputRow` | interface | One published output: the inline result (`name: 'result'`) or a bulk object in the object |
+| `DerivationPending` | interface | Another holder runs the key. Await `ready` without holding a worker, then `resume`. |
+| `DerivationRecord` | interface | What the ledger records about the computation that published a key. |
+| `DerivationStore` | interface | Where a derivation ledger keeps its rows. Every write that changes a running row is a |
+| `DerivationSuperseded` | interface | This caller's publish was refused: another holder took the key over after its lease. |
+| `SqlAdapter` | interface | Minimal SQL driver shape. Implementations forward to whichever client the |
+| `StoredDerivation` | interface | A derivation row exactly as stored. JSON columns are parsed. |
+| `DerivationFailureKind` | type | `transient` retries and never makes a key sticky; `input` is sticky: the same key fails the |
+| `DerivationInputRole` | type | Who may read a derivation's inputs: a transform that reads an input to USE it, to EXCLUDE what |
+| `DerivationJson` | type | JSON data as the ledger stores it. |
+| `DerivationState` | type | `running` is held by one fenced owner; `done` and `failed` are terminal and replayed; `open` |
+| `DerivationTransformKind` | type | What a transform is. `code` and `agent` are deterministic up to their code and inputs, `model` |
+| `PostgresListen` | type | A dedicated Postgres connection's LISTEN: call `onPayload` for each NOTIFY on `channel`. |
+
+**Undocumented supporting types** (add a TSDoc line at the declaration to earn a table row): `DerivationBudgetRefused`, `DerivationCallOptions`, `DerivationDone`, `DerivationFailed`, `DerivationFailureRecord`, `DerivationInput`, `DerivationLedger`, `DerivationLedgerOptions`, `DerivationLineage`, `DerivationRequest`, `DerivationRetryPolicy`, `DerivationRunContext`, `DerivationRunResult`, `DerivationTransform`, `PostgresDerivationStoreOptions`, `SqlDerivationStoreOptions`, `DerivationClaimOutcome`, `DerivationOutcome`, `DerivationRun`.
 
 ### Bounded tool calls for browser and edge runtimes
 

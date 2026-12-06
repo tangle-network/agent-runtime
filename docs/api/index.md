@@ -7808,19 +7808,19 @@ The Router catalog file and commit these prices were copied from.
 
 ##### repository
 
-> `readonly` **repository**: `"tangle-network/tangle-router"` = `'tangle-network/tangle-router'`
+> `readonly` **repository**: `"tangle-network/tangle-router"` = `"tangle-network/tangle-router"`
 
 ##### path
 
-> `readonly` **path**: `"pricing/researched-provider-prices.json"` = `'pricing/researched-provider-prices.json'`
+> `readonly` **path**: `"pricing/researched-provider-prices.json"` = `"pricing/researched-provider-prices.json"`
 
 ##### commit
 
-> `readonly` **commit**: `"7fd4648256c4ce54ac15f2c6f63ccb37295cc082"` = `'7fd4648256c4ce54ac15f2c6f63ccb37295cc082'`
+> `readonly` **commit**: `"488de9a4a641c126c2e1ace9711cb842b239d014"` = `"488de9a4a641c126c2e1ace9711cb842b239d014"`
 
 ##### committedAt
 
-> `readonly` **committedAt**: `"2026-12-05T18:06:34-08:00"` = `'2026-12-05T18:06:34-08:00'`
+> `readonly` **committedAt**: `"2026-12-06T01:16:47-08:00"` = `"2026-12-06T01:16:47-08:00"`
 
 ***
 
