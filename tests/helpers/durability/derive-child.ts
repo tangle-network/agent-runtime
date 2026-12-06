@@ -25,7 +25,7 @@ const CONTENTION_REQUEST = {
 
 const connection =
   backend === 'postgres'
-    ? openPostgres(location)
+    ? await openPostgres(location)
     : (() => {
         const { database, adapter } = openSql(location)
         return { adapter, listen: undefined, close: async () => database.close() }

@@ -240,7 +240,7 @@ describe('hosted graph seat parking over a SQL run context', () => {
   /** The process must exit on its own: a parked run leaves no timer, listener or socket behind. */
   async function host(
     dir: string,
-    mode: 'long' | 'short' | 'root-act' | 'gate-held',
+    mode: 'long' | 'short' | 'root-act' | 'gate-held' | 'turned',
     phase: string,
     placement?: 'authored' | 'primary',
   ) {
@@ -316,6 +316,32 @@ describe('hosted graph seat parking over a SQL run context', () => {
       ).toHaveLength(1)
     },
     3 * HANG_BOUND_MS + 5_000,
+  )
+
+  it.each(['authored', 'primary'] as const)(
+    'resumes a run on its %s seat in a replacement environment after a materialized turn hit its limit',
+    async (placement) => {
+      const dir = await directory()
+      const parked = await host(dir, 'turned', 'park', placement)
+      expect(parked.kind, JSON.stringify(parked.events?.slice(-5))).toBe('parked')
+      expect(parked.parking.reason).toBe('seat-wait')
+      const seated = (rows: Array<{ kind: string; id: string }>, kind: string) =>
+        rows.some((row) => row.kind === kind && row.id !== 'hosted-seat-parking')
+      // The first seat's turn materialized before its limit ended it.
+      expect(seated(parked.materializations, 'materialized'), JSON.stringify(parked)).toBe(true)
+
+      const resumed = await host(dir, 'turned', 'resume', placement)
+      expect(resumed.kind, JSON.stringify(resumed)).toBe('settled')
+      expect(resumed.nodes, JSON.stringify(resumed.events.slice(-8))).toEqual([
+        { label: 'work', status: 'done' },
+      ])
+      // The replacement environment's turn commits as the next seat segment's materialization.
+      expect(
+        seated(resumed.materializations, 'seat-materialized'),
+        JSON.stringify(resumed.materializations),
+      ).toBe(true)
+    },
+    2 * HANG_BOUND_MS + 5_000,
   )
 
   /** Where a run ended, for an assertion message: a miss names it instead of only the field. */

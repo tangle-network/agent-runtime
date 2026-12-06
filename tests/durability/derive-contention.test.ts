@@ -71,7 +71,7 @@ for (const { name, skip } of backends) {
       const location = name === 'postgres' ? (POSTGRES_URL as string) : join(shared, 'ledger.db')
       let store: DerivationStore
       if (name === 'postgres') {
-        const connection = openPostgres(location)
+        const connection = await openPostgres(location)
         closers.push(() => connection.close())
         store = await createPostgresDerivationStore(connection.adapter, { tablePrefix: prefix })
       } else {

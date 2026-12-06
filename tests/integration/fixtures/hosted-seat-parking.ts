@@ -10,13 +10,21 @@
  * `gate-held` runs a flow whose second entry settles into a gate; answering it holds the same request
  * open while the seated entry waits on its far reset.
  *
- * Usage: `node hosted-seat-parking.mjs <dir> <long|short|root-act|gate-held> <park|early|resume>`
+ * `turned` mode materializes one turn on a first seat, which ends on its usage limit; the next
+ * selection parks on a far reset, and `resume` runs on a replacement environment (the parked
+ * process's environments are gone).
+ *
+ * Usage: `node hosted-seat-parking.mjs <dir> <long|short|root-act|gate-held|turned> <park|early|resume>`
  */
 import assert from 'node:assert/strict'
 import { appendFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import type {
+  AgentEnvironment,
+  AgentEnvironmentProvider,
+} from '@tangle-network/agent-interface/environment-provider'
 import { recordValue } from '../../../src/record-value'
 import {
   createFencedSqlRunContext,
@@ -41,13 +49,36 @@ const now = () => Date.now() + (phase === 'resume' ? 600_000 : 0)
 const base =
   mode === 'gate-held'
     ? nativeSeatProvider(dir, { emitOutput: true })
-    : durableRetainedProvider(join(dir, 'provider.json'))
-const provider = {
+    : durableRetainedProvider(join(dir, mode === 'turned' ? `provider-${phase}.json` : 'provider.json'))
+/** `turned`: the first seat's one turn ends on its usage limit after it materialized. */
+const limited = (environment: AgentEnvironment): AgentEnvironment => ({
+  ...environment,
+  session: (id, options) => {
+    const session = environment.session!(id, options)
+    return {
+      ...session,
+      result: async () => ({
+        ...(await session.result()),
+        ...(phase === 'park' ? { success: false, error: "You've hit your weekly limit" } : {}),
+      }),
+    }
+  },
+})
+const provider: AgentEnvironmentProvider = {
   ...base,
   capabilities: async () => ({
     ...(await base.capabilities()),
     create: { runtimeAttachments: { mcp: true } },
   }),
+  ...(mode === 'turned'
+    ? {
+        create: async (input) => limited(await base.create(input)),
+        get: async (id) => {
+          const environment = await base.get!(id)
+          return environment && limited(environment)
+        },
+      }
+    : {}),
 }
 const backend = { backend: 'provider' as const, provider }
 const stage = {
@@ -68,6 +99,12 @@ let cancelShortWait: ReturnType<typeof setTimeout> | undefined
 const sql = openSql(join(dir, 'run-context.sqlite'))
 const context = await createFencedSqlRunContext(sql.adapter, RUN_ID, TEST_LEASE)
 const journal = async () => (await context.journal.loadTree(RUN_ID)) ?? []
+/** Each materialization kind recorded anywhere in the run's forest, in order. */
+const materializations = async () =>
+  (await loadSpawnForest(context.journal, RUN_ID)).events
+    .map(({ event }) => event)
+    .filter(({ kind }) => kind === 'materialized' || kind === 'seat-materialized')
+    .map((event) => ({ kind: event.kind, id: event.id }))
 
 const PARK_AFTER_MS = 30
 let announceFarSeat!: () => void
@@ -154,6 +191,7 @@ const selectSeat: SelectSeat = async (input) => {
     assert.deepEqual(input.stage, stage)
   }
   if (phase === 'resume') return { seat: 'ready-seat', backend }
+  if (mode === 'turned' && input.excludedSeatIds.length === 0) return { seat: 'first-seat', backend }
   return { resumeAt: new Date(now() + (mode === 'short' ? 300 : 360_000)).toISOString() }
 }
 const shared = {
@@ -228,6 +266,7 @@ try {
       seatSegments: (await loadSpawnForest(context.journal, RUN_ID)).events
         .map(({ event }) => event)
         .filter(({ kind }) => kind === 'seat-segment'),
+      materializations: await materializations(),
     })}\n`,
   )
 } catch (error) {
@@ -239,6 +278,7 @@ try {
       parking: error.parking,
       selections,
       events: await journal(),
+      materializations: await materializations(),
     })}\n`,
   )
 } finally {
