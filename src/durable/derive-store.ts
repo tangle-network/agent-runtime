@@ -229,7 +229,10 @@ async function openSqlDerivationStore(
   const inputs = `${prefix}_derivation_inputs`
   const outputs = `${prefix}_derivation_outputs`
   const channel = `${prefix}_derived`
-  await db.exec(`CREATE TABLE IF NOT EXISTS ${derivations} (
+  // Postgres refuses one of two sessions that create the same table at once (a unique violation
+  // on its catalog) despite IF NOT EXISTS; the retry finds the table the other session made.
+  const ddl = (sql: string) => db.exec(sql).catch(() => db.exec(sql))
+  await ddl(`CREATE TABLE IF NOT EXISTS ${derivations} (
     key TEXT PRIMARY KEY,
     transform_id TEXT NOT NULL,
     transform_kind TEXT NOT NULL,
@@ -248,15 +251,15 @@ async function openSqlDerivationStore(
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   )`)
-  await db.exec(`CREATE TABLE IF NOT EXISTS ${inputs} (
+  await ddl(`CREATE TABLE IF NOT EXISTS ${inputs} (
     key TEXT NOT NULL,
     name TEXT NOT NULL,
     digest TEXT NOT NULL,
     role TEXT NOT NULL,
     PRIMARY KEY (key, name)
   )`)
-  await db.exec(`CREATE INDEX IF NOT EXISTS ${inputs}_digest ON ${inputs} (digest)`)
-  await db.exec(`CREATE TABLE IF NOT EXISTS ${outputs} (
+  await ddl(`CREATE INDEX IF NOT EXISTS ${inputs}_digest ON ${inputs} (digest)`)
+  await ddl(`CREATE TABLE IF NOT EXISTS ${outputs} (
     key TEXT NOT NULL,
     fence BIGINT NOT NULL,
     name TEXT NOT NULL,
@@ -265,7 +268,7 @@ async function openSqlDerivationStore(
     ref TEXT,
     PRIMARY KEY (key, fence, name)
   )`)
-  await db.exec(`CREATE INDEX IF NOT EXISTS ${outputs}_digest ON ${outputs} (digest)`)
+  await ddl(`CREATE INDEX IF NOT EXISTS ${outputs}_digest ON ${outputs} (digest)`)
 
   const read = async (key: string): Promise<StoredDerivation | undefined> => {
     const [row] = await db.query<DerivationRow>(`SELECT * FROM ${derivations} WHERE key = ?`, [
@@ -485,6 +488,7 @@ async function openSqlDerivationStore(
              JOIN ${outputs} o ON o.key = d.key AND o.fence = d.fence
          )
          SELECT DISTINCT i.key FROM reach r JOIN ${inputs} i ON i.digest = r.digest${filter.sql}
+           JOIN ${derivations} d ON d.key = i.key
          ORDER BY i.key`,
         [digest, ...filter.params, ...filter.params],
       )

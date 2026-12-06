@@ -14,6 +14,8 @@ function numbered(sql: string): string {
 /** A real pooled Postgres adapter plus a dedicated LISTEN connection. */
 export function openPostgres(url: string) {
   const pool = new pg.Pool({ connectionString: url, max: 4 })
+  // An idle client the server drops surfaces here; the next query opens another.
+  pool.on('error', () => undefined)
   const listeners: pg.Client[] = []
   const adapter: SqlAdapter = {
     async exec(sql, params = []) {
@@ -27,6 +29,8 @@ export function openPostgres(url: string) {
   }
   const listen: PostgresListen = async (channel, onPayload) => {
     const client = new pg.Client({ connectionString: url })
+    // A dropped LISTEN connection leaves waiters on their poll; it must not crash the process.
+    client.on('error', () => undefined)
     await client.connect()
     listeners.push(client)
     client.on('notification', (message) => {

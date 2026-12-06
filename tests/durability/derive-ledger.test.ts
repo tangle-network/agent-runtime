@@ -89,7 +89,9 @@ for (const { name, make, skip } of backends) {
       await rm(casRoot, { recursive: true, force: true })
     })
 
-    /** A fresh table set per case, and one ledger per simulated process on it. */
+    /** A fresh table set per case, and one ledger per simulated process on it. No case here
+     *  waits out a lease, so the lease is long enough that a loaded host never expires a live one;
+     *  derive-contention.test.ts proves takeover across real processes. */
     async function ledgers(count: number, options: Partial<DerivationLedgerOptions> = {}) {
       const prefix = `d_${randomUUID().replaceAll('-', '').slice(0, 16)}`
       const objects = createPrivateCasArtifactPort(casRoot, 'derive')
@@ -99,7 +101,7 @@ for (const { name, make, skip } of backends) {
         const ledger = openDerivationLedger({
           store,
           objects,
-          leaseMs: 1_500,
+          leaseMs: 15_000,
           heartbeatMs: 250,
           pollMs: 50,
           retry: { attempts: 3, baseMs: 10, maxMs: 40 },
@@ -424,6 +426,78 @@ for (const { name, make, skip } of backends) {
       await held.run(async () => ({ result: 'a' }))
       expect(await waiting).toMatchObject({ status: 'done', hit: true, result: 'a' })
       expect(performance.now() - started).toBeLessThan(5_000)
+    })
+
+    it('opens one table set from several connections at once', async () => {
+      const prefix = `d_${randomUUID().replaceAll('-', '').slice(0, 16)}`
+      const connections = await Promise.all(
+        Array.from({ length: 6 }, () => backend.connect(prefix)),
+      )
+      const each = connections.map(({ store, close }) => {
+        const ledger = openDerivationLedger({ store })
+        opened.push({ ledger, close })
+        return ledger
+      })
+      const ledger = each[0]!
+      expect(await ledger.derive(request(), async () => ({ result: 'one' }))).toMatchObject({
+        status: 'done',
+        hit: false,
+      })
+      for (const { store } of connections)
+        expect(await store.read(ledger.key(request()))).toMatchObject({ state: 'done' })
+    })
+
+    it('wakes a waiter whose read was in flight when the key published', async () => {
+      const prefix = `d_${randomUUID().replaceAll('-', '').slice(0, 16)}`
+      const { store, close } = await backend.connect(prefix)
+      let reads = 0
+      let stalled: () => void = () => undefined
+      const stall = new Promise<void>((resolve) => {
+        stalled = resolve
+      })
+      let release: () => void = () => undefined
+      const released = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      // The waiter's second read returns the row as it stood before the publish, after the
+      // publish has landed: exactly when a notification arrives during a read.
+      const slow: DerivationStore = {
+        ...store,
+        async read(key) {
+          const row = await store.read(key)
+          reads += 1
+          if (reads === 2) {
+            stalled()
+            await released
+          }
+          return row
+        },
+      }
+      // No heartbeat and no poll falls inside the case: only the publish's wakeup can end it.
+      const ledger = openDerivationLedger({
+        store: slow,
+        leaseMs: 60_000,
+        heartbeatMs: 20_000,
+        pollMs: 600_000,
+      })
+      opened.push({ ledger, close })
+      const held = await ledger.claim(request())
+      if (held.status !== 'claimed') throw new Error(`expected a claim, got ${held.status}`)
+      reads = 0
+      let runs = 0
+      const waiting = ledger.derive(request(), async () => {
+        runs += 1
+        return { result: 'waiter' }
+      })
+      await stall
+      expect(await held.run(async () => ({ result: 'holder' }))).toMatchObject({ status: 'done' })
+      release()
+      const outcome = await Promise.race([
+        waiting,
+        new Promise((resolve) => setTimeout(() => resolve('still waiting'), 5_000)),
+      ])
+      expect(outcome).toMatchObject({ status: 'done', hit: true, result: 'holder' })
+      expect(runs).toBe(0)
     })
 
     it('answers lineage both ways and closes over exactly the reachable derivations', async () => {

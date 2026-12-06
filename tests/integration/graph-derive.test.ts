@@ -2,9 +2,10 @@
  * Derive nodes of a stored flow graph memoize through one derivation ledger across runs: the same
  * graph under a second run id runs no node, and a changed input reruns only the nodes downstream
  * of it. Agent nodes run through `makeLeafAgent`; the check node runs a real /bin/sh command; the
- * ledger is SQLite on disk. The graph machinery around them is the shipped path.
+ * ledger is SQLite on disk, and Postgres when `DERIVE_POSTGRES_URL` names one. The graph machinery
+ * around them is the shipped path.
  */
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,7 +13,11 @@ import type { AgentProfile } from '@tangle-network/agent-interface'
 import { expect, it, onTestFinished } from 'vitest'
 import { contentAddress } from '../../src/durable/content-address'
 import { openDerivationLedger } from '../../src/durable/derive'
-import { createSqliteDerivationStore } from '../../src/durable/derive-store'
+import {
+  createPostgresDerivationStore,
+  createSqliteDerivationStore,
+  type DerivationStore,
+} from '../../src/durable/derive-store'
 import { runSettledCommand } from '../../src/mcp/worktree-harness'
 import type { WorkerSpawnContext } from '../../src/mcp/tools/coordination-contracts'
 import { runGraph } from '../../src/runtime/supervise/graph'
@@ -20,6 +25,7 @@ import { loadGraphFile } from '../../src/runtime/supervise/graph-file'
 import { graphFromStored } from '../../src/runtime/supervise/graph-registry'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import type { AgentSpec, ExecutorResult } from '../../src/runtime/supervise/types'
+import { openPostgres, POSTGRES_URL } from '../helpers/durability/postgres-adapter'
 import { openSql } from '../helpers/durability/sql-adapter'
 
 const profile = {
@@ -96,14 +102,48 @@ function scripted(steps: Step[]) {
   }
 }
 
-it('runs each derive node once across run ids and reruns only what a changed input reaches', async () => {
+/** The ledger's store on one backend, closed when the case finishes. */
+const backends: Array<{
+  readonly name: string
+  readonly skip: boolean
+  open(directory: string): Promise<DerivationStore>
+}> = [
+  {
+    name: 'sqlite',
+    skip: false,
+    async open(directory) {
+      const { database, adapter } = openSql(join(directory, 'ledger.db'))
+      onTestFinished(() => database.close())
+      return createSqliteDerivationStore(adapter)
+    },
+  },
+  {
+    name: 'postgres',
+    skip: POSTGRES_URL === undefined,
+    async open() {
+      const connection = openPostgres(POSTGRES_URL as string)
+      onTestFinished(() => connection.close())
+      return createPostgresDerivationStore(connection.adapter, {
+        tablePrefix: `g_${randomUUID().replaceAll('-', '').slice(0, 16)}`,
+        listen: connection.listen,
+      })
+    },
+  },
+]
+
+for (const backend of backends)
+  it.skipIf(backend.skip)(
+    `runs each derive node once across run ids and reruns only what a changed input reaches on ${backend.name}`,
+    () => runsEachNodeOnce(backend.open),
+    120_000,
+  )
+
+async function runsEachNodeOnce(open: (directory: string) => Promise<DerivationStore>) {
   const directory = await mkdtemp(join(tmpdir(), 'graph-derive-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const cwd = join(directory, 'work')
   await mkdir(cwd)
-  const { database, adapter } = openSql(join(directory, 'ledger.db'))
-  onTestFinished(() => database.close())
-  const ledger = openDerivationLedger({ store: await createSqliteDerivationStore(adapter) })
+  const ledger = openDerivationLedger({ store: await open(directory) })
   const loaded = await loadGraphFile('derive-fan-in.graph.json', { source: JSON.stringify(source) })
   expect(loaded.graph.nodes.map((node) => [node.id, node.derive])).toEqual([
     ['left', {}],
@@ -176,7 +216,7 @@ it('runs each derive node once across run ids and reruns only what a changed inp
   expect(rightKeys).toHaveLength(1)
   expect(reached).not.toContain(rightKeys[0])
   await ledger.close()
-}, 120_000)
+}
 
 it('refuses derive nodes without a ledger, outside a flow, and inside a maps item graph', async () => {
   const loaded = await loadGraphFile('derive-fan-in.graph.json', { source: JSON.stringify(source) })

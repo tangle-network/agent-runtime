@@ -143,7 +143,7 @@ for (const { name, skip } of backends) {
       const b = start('B')
       await new Promise((resolve) => setTimeout(resolve, 1_000))
       expect(b.seen).toEqual([])
-      a.process.kill('SIGSTOP')
+      a.process.send('pause')
       // B observes A's progress counter frozen for one lease and takes the key over at fence 2.
       expect(await b.next('running')).toMatchObject({ label: 'B', fence: 2 })
       b.process.send('finish')

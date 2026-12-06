@@ -395,42 +395,68 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
     waiters.delete(key)
     for (const resolve of set) resolve()
   }
-  const subscribe = () => {
+  /** Start the store's notifications and wait until they flow, or one poll interval at most: a
+   *  waiter that reads a key before its LISTEN is active would miss a publish that lands between. */
+  const listening = async () => {
     if (store.subscribe === undefined) return
     subscription ??= store.subscribe(wake).catch(() => undefined)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      subscription,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, pollMs)
+      }),
+    ])
+    clearTimeout(timer)
   }
 
-  /** Wait until the key is notified or one poll interval passes. */
-  const nap = (key: string, signal: AbortSignal | undefined) =>
-    new Promise<void>((resolve, reject) => {
+  /**
+   * Arm a wakeup for `key`: it resolves on the key's next notification or after one poll
+   * interval. A waiter arms before it reads the key, so a notification that lands while the read
+   * is in flight still wakes it.
+   */
+  const arm = (key: string, signal: AbortSignal | undefined) => {
+    let set = waiters.get(key)
+    if (set === undefined) waiters.set(key, (set = new Set()))
+    const armed = set
+    let wakeup: () => void = () => undefined
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let abort: (() => void) | undefined
+    const woken = new Promise<void>((resolve, reject) => {
+      wakeup = () => resolve()
       if (signal?.aborted) return reject(signal.reason)
-      subscribe()
-      let set = waiters.get(key)
-      if (set === undefined) waiters.set(key, (set = new Set()))
-      const done = () => {
-        clearTimeout(timer)
-        signal?.removeEventListener('abort', abort)
-        set?.delete(done)
-        resolve()
+      timer = setTimeout(wakeup, pollMs)
+      if (signal !== undefined) {
+        abort = () => reject(signal.reason)
+        signal.addEventListener('abort', abort, { once: true })
       }
-      const abort = () => {
-        clearTimeout(timer)
-        set?.delete(done)
-        reject(signal?.reason)
-      }
-      const timer = setTimeout(done, pollMs)
-      set.add(done)
-      signal?.addEventListener('abort', abort, { once: true })
     })
+    // An abort while the read is in flight rejects before anything awaits the wakeup.
+    woken.catch(() => undefined)
+    armed.add(wakeup)
+    const disarm = () => {
+      clearTimeout(timer)
+      if (abort !== undefined) signal?.removeEventListener('abort', abort)
+      armed.delete(wakeup)
+      if (armed.size === 0 && waiters.get(key) === armed) waiters.delete(key)
+    }
+    return { woken, disarm }
+  }
 
   /** Resolve once the key leaves the observed running state or its holder stalls past its lease. */
   const ready = async (key: string, seen: Observation, signal: AbortSignal | undefined) => {
+    await listening()
     for (;;) {
-      const row = await store.read(key)
-      if (row === undefined || row.state !== 'running') return
-      if (row.fence !== seen.fence || row.pulse !== seen.pulse) return
-      if (performance.now() - seen.since >= row.leaseMs) return
-      await nap(key, signal)
+      const wakeup = arm(key, signal)
+      try {
+        const row = await store.read(key)
+        if (row === undefined || row.state !== 'running') return
+        if (row.fence !== seen.fence || row.pulse !== seen.pulse) return
+        if (performance.now() - seen.since >= row.leaseMs) return
+        await wakeup.woken
+      } finally {
+        wakeup.disarm()
+      }
     }
   }
 
@@ -571,7 +597,11 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
       wake(key)
       return settled
     }
-    const superseded = (): DerivationSuperseded => ({ status: 'superseded', key, fence })
+    /** A successor owns the key: stop this holder's heartbeat and report the refusal. */
+    const superseded = async (): Promise<DerivationSuperseded> => {
+      await stop()
+      return { status: 'superseded', key, fence }
+    }
 
     let used = false
     return {

@@ -12,7 +12,10 @@ import { openSql } from './sql-adapter'
 
 /**
  * One process deriving the contention key. It reports when its transform starts, holds it until
- * the parent says `finish`, and reports the outcome. The parent pauses it with SIGSTOP.
+ * the parent says `finish`, and reports the outcome. On `pause` it stops itself with SIGSTOP until
+ * the parent sends SIGCONT: from the event loop, between statements, so a SQLite child never
+ * stops holding the database's write lock, which would block its successor's writes instead of
+ * its lease.
  */
 const [backend, location, prefix, shared, label] = process.argv.slice(2)
 if (!backend || !location || !prefix || !shared || !label) throw new Error('missing arguments')
@@ -47,6 +50,7 @@ const ledger = openDerivationLedger({
 const finish = new Promise<void>((resolve) =>
   process.on('message', (message) => {
     if (message === 'finish') resolve()
+    if (message === 'pause') process.kill(process.pid, 'SIGSTOP')
   }),
 )
 const outcome = await ledger.derive(CONTENTION_REQUEST, async ({ fence, putObject }) => {
