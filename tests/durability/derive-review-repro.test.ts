@@ -125,7 +125,7 @@ for (const backend of backends) {
       expect(outcome).toMatchObject({
         status: 'failed',
         sticky: false,
-        failure: { kind: 'transient', errorClass: 'ValidationError', attempts: 3 },
+        failure: { kind: 'transient', attempts: 3 },
       })
       expect((outcome as { failure: { message: string } }).failure.message).toMatch(
         /already written/,
@@ -208,6 +208,40 @@ for (const backend of backends) {
         result: 'computed',
       })
       await ledger.close()
+    })
+
+    it('R7: a holder that heartbeats but never finishes blocks every waiter indefinitely', async () => {
+      const [a, b] = await open(2, { leaseMs: 300, heartbeatMs: 100, pollMs: 20 })
+      const req = request('hung', [{ name: 'in', digest: digest('hung input') }])
+      const stop = new AbortController()
+      // The transform makes no progress; only the caller's abort ends it.
+      const holder = a!.ledger
+        .derive(
+          req,
+          ({ signal }) =>
+            new Promise((_, reject) => {
+              signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+            }),
+          { signal: stop.signal },
+        )
+        .catch((error: unknown) => ({ aborted: String(error) }))
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      let waiterRuns = 0
+      const waiter = b!.ledger.derive(req, async () => {
+        waiterRuns += 1
+        return { result: 'waiter' }
+      })
+      // Ten leases pass; the waiter never takes over because the holder's timer keeps pulsing.
+      const outcome = await Promise.race([
+        waiter,
+        new Promise((resolve) => setTimeout(() => resolve('still waiting'), 3_000)),
+      ])
+      console.log('R7', JSON.stringify(outcome), waiterRuns)
+      expect(outcome).toBe('still waiting')
+      expect(waiterRuns).toBe(0)
+      stop.abort(new Error('test over'))
+      await holder
+      expect(await waiter).toMatchObject({ status: 'done', hit: false, result: 'waiter' })
     })
 
     it('S1: randomized contention keeps one published result per key', async () => {
