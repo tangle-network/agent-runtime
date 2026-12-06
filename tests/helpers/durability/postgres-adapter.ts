@@ -11,10 +11,11 @@ interface PgClient {
     event: 'notification',
     listener: (message: { channel: string; payload?: string }) => void,
   ): void
+  on(event: 'error', listener: (error: Error) => void): void
   end(): Promise<void>
 }
 interface PgDriver {
-  Pool: new (options: { connectionString: string; max: number }) => Omit<PgClient, 'connect' | 'on'>
+  Pool: new (options: { connectionString: string; max: number }) => Omit<PgClient, 'connect'>
   Client: new (options: { connectionString: string }) => PgClient
 }
 
@@ -35,6 +36,8 @@ function numbered(sql: string): string {
 export async function openPostgres(url: string) {
   const pg = await loadPg()
   const pool = new pg.Pool({ connectionString: url, max: 4 })
+  // An idle client the server drops surfaces here; the next query opens another.
+  pool.on('error', () => undefined)
   const listeners: PgClient[] = []
   const adapter: SqlAdapter = {
     async exec(sql, params = []) {
@@ -48,6 +51,8 @@ export async function openPostgres(url: string) {
   }
   const listen: PostgresListen = async (channel, onPayload) => {
     const client = new pg.Client({ connectionString: url })
+    // A dropped LISTEN connection leaves waiters on their poll; it must not crash the process.
+    client.on('error', () => undefined)
     await client.connect()
     listeners.push(client)
     client.on('notification', (message) => {

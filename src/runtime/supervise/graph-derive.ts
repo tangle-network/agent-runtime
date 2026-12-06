@@ -15,6 +15,7 @@ import type { MakeWorkerAgent, WorkerSpawnContext } from '../../mcp/tools/coordi
 import { resolveJsonPointer } from '../../mcp/tools/coordination-map-routing'
 import { isRuntimeCheckFactory, runtimeCheckFactory } from './flow-brain'
 import type { AgentGraph, RunGraphOptions } from './graph'
+import { isStoredGraphCheck } from './graph-file-schema'
 import {
   attestRuntimeOwnedNoProviderDispatch,
   inheritRuntimeOwnedExecutorAttestation,
@@ -22,13 +23,21 @@ import {
   runtimeOwnedExecutorProviderEvidence,
 } from './materialization'
 import { retainedExecutorContext } from './retained-executor'
+import { executionSeatStages } from './seat-chain'
+import { isExternalSupervisor } from './supervise-profile-admission'
+import { declaredRuntimeToolNames } from './supervisor-agent-profile'
 import type { AgentSpec, Executor, ExecutorContext, ExecutorFactory, ExecutorResult } from './types'
 import { type WorkerSlotYield, workerSlotSeamKey } from './worker-slots'
 
 /**
  * A node that memoizes through the run's derivation ledger (`RunGraphOptions.derivations`). Its
- * key is the node's identity (its pinned profile or check command, `code` and `salt`), its task
- * and `params`; a key any run already published replays its result without running the node.
+ * key is the node's identity (its pinned profile or check command, the backend that runs it, the
+ * run's deliverable, `code` and `salt`), its task and `params`; a key any run already published
+ * replays its result without running the node. Only the JSON result replays: files the node
+ * wrote in a workspace do not. Do not declare `derive` on a node whose result depends on files
+ * another node writes during the run: no static field can name them, so a hit would replay a
+ * verdict on files it never read. Name other dependencies, such as the version of the harness
+ * CLI or a fixed script, in `code`, `salt` or `params`.
  */
 export interface GraphNodeDerive {
   /** `sha256:<hex>` of code the node runs that its profile or command does not show, such as a
@@ -128,8 +137,54 @@ export function bindGraphDeriveNodes(
   for (const edge of graph.edges)
     if (edge.kind === 'maps')
       pointersOf.set(edge.from, [...(pointersOf.get(edge.from) ?? []), edge.pointer])
+  for (const [id, node] of declared) {
+    if (node.check !== undefined) continue
+    // A node with coordination tools or execution seats runs on the managed driver path, which
+    // builds no leaf executor for the ledger to decide around.
+    if (
+      declaredRuntimeToolNames(node.profile).length > 0 ||
+      (isExternalSupervisor(node.profile) &&
+        executionSeatStages(node.profile, options.useProfilePrimarySeat) !== undefined)
+    )
+      throw new ValidationError(
+        `runGraph: derive node ${id} runs as a managed node (coordination tools or execution seats); derive memoizes leaf nodes only`,
+      )
+  }
+  // A resumed spawn continues the session of the node's previous spawn, which a hit never starts.
+  for (const edge of graph.edges) {
+    if ((edge as { continuity?: unknown }).continuity !== 'resume') continue
+    const to = (edge as { to?: unknown }).to
+    for (const target of Array.isArray(to) ? to : [to])
+      if (typeof target === 'string' && declared.has(target))
+        throw new ValidationError(
+          `runGraph: derive node ${target} is the target of a continuity: 'resume' edge; a hit starts no session to resume`,
+        )
+  }
   const trigger = options.trigger
   const runId = options.runId ?? options.runContext?.runId
+  // What runs a node beside its profile, and the check whose verdict a hit replays. A function's
+  // source stands for its code; data it closes over is the author's to name in `salt` or `params`.
+  const deliverable = graph.deliverable as Partial<AgentGraph['deliverable']>
+  const runIdentity = contentAddress({
+    backend: options.backend?.backend ?? (options.makeLeafAgent === undefined ? null : 'caller'),
+    deliverable: {
+      checkRef: deliverable.checkRef ?? null,
+      command: deliverable.command ?? null,
+      when: deliverable.when ?? null,
+      describe: deliverable.describe ?? null,
+      // A stored graph builds its check from the data above, so its source adds nothing.
+      check: isStoredGraphCheck(deliverable.check) ? 'stored' : sourceOf(deliverable.check),
+      checkState: sourceOf(deliverable.checkState),
+      requireSubmission: deliverable.requireSubmission ?? null,
+      feedback: deliverable.feedback ?? null,
+      sealed: deliverable.sealed ?? null,
+    },
+    resolveDeliverable: sourceOf(options.resolveDeliverable),
+  })
+  // The derivation that produced a node's result in this run, by node and result digest: an
+  // input edge that carries that result names it, so lineage follows provenance, not equal bytes.
+  const producers = new Map<string, string>()
+  const producerOf = (node: string, digest: string) => producers.get(`${node}\n${digest}`)
 
   const wrap: GraphDeriveNodes['wrap'] = (leaf, profile, spawn) => {
     const id = profile.name as string
@@ -144,13 +199,20 @@ export function bindGraphDeriveNodes(
       throw new ValidationError(
         `runGraph: derive node ${id} needs a leaf with an executor or executorFactory`,
       )
-    const request = derivationRequest(id, profile, node.check, declaration, spawn, trigger)
-    const executorFactory: ExecutorFactory<unknown> = (factorySpec, context) =>
-      derivedExecutor(ledger, request, inner(factorySpec, context), context, {
+    const executorFactory: ExecutorFactory<unknown> = (factorySpec, context) => {
+      const executor = inner(factorySpec, context)
+      // The executor that would run the node is part of what it computes.
+      const request = derivationRequest(id, profile, node.check, declaration, spawn, trigger, {
+        executor: { run: runIdentity, harness: spec.harness ?? null, runtime: executor.runtime },
+        producerOf,
+      })
+      return derivedExecutor(ledger, request, executor, context, {
         runRef: `${runId ?? 'run'}/${id}`,
         pointers: pointersOf.get(id) ?? [],
         task: spawn.task,
+        produced: (key, out) => producers.set(`${id}\n${contentAddress(out ?? null)}`, key),
       })
+    }
     return {
       ...leaf,
       executorSpec: {
@@ -172,11 +234,16 @@ function derivationRequest(
   declaration: GraphNodeDerive,
   spawn: WorkerSpawnContext,
   trigger: RunGraphOptions['trigger'],
+  context: {
+    readonly executor: DerivationJson
+    readonly producerOf: (node: string, digest: string) => string | undefined
+  },
 ): DerivationRequest {
   const model = profile.model?.default
   const codeDigest = contentAddress({
     node: id,
     ...(check === undefined ? { profile } : { check }),
+    executor: context.executor,
     code: declaration.code ?? null,
     // Without a model the salt has no model to ride on, so it changes the code identity.
     ...(model === undefined && declaration.salt !== undefined ? { salt: declaration.salt } : {}),
@@ -205,7 +272,7 @@ function derivationRequest(
           }),
     },
     // A check command reads the trigger beside its task; an agent sees only its task.
-    inputs: taskInputs(spawn, check === undefined ? undefined : trigger),
+    inputs: taskInputs(spawn, check === undefined ? undefined : trigger, context.producerOf),
     ...(Object.keys(params as object).length === 0 ? {} : { params }),
   }
 }
@@ -218,6 +285,7 @@ function derivationRequest(
 function taskInputs(
   spawn: WorkerSpawnContext,
   trigger: RunGraphOptions['trigger'],
+  producerOf: (node: string, digest: string) => string | undefined,
 ): DerivationInput[] {
   let task = spawn.task
   if (spawn.map?.role === 'join' && task && typeof task === 'object' && !Array.isArray(task)) {
@@ -232,15 +300,19 @@ function taskInputs(
     evidence?: unknown
     results?: unknown
   }
-  if (from && typeof from === 'object' && 'node' in from && 'result' in from)
-    inputs.push({
-      name: `from:${String((from as { node: unknown }).node)}`,
-      digest: contentAddress((from as { result: unknown }).result ?? null),
-    })
+  const upstream = (name: string, node: string, result: unknown): DerivationInput => {
+    const digest = contentAddress(result ?? null)
+    const from = producerOf(node, digest)
+    return { name, digest, ...(from === undefined ? {} : { from }) }
+  }
+  if (from && typeof from === 'object' && 'node' in from && 'result' in from) {
+    const node = String((from as { node: unknown }).node)
+    inputs.push(upstream(`from:${node}`, node, (from as { result: unknown }).result))
+  }
   if (evidence && typeof evidence === 'object' && !Array.isArray(evidence))
     for (const [node, result] of Object.entries(evidence))
       if (!inputs.some((input) => input.name === `from:${node}`))
-        inputs.push({ name: `evidence:${node}`, digest: contentAddress(result ?? null) })
+        inputs.push(upstream(`evidence:${node}`, node, result))
   if (spawn.map?.role === 'join' && Array.isArray(results))
     for (const entry of results as Array<{ index?: unknown; result?: unknown }>)
       if (Number.isSafeInteger(entry?.index))
@@ -267,6 +339,8 @@ function derivedExecutor(
     readonly runRef: string
     readonly pointers: readonly string[]
     readonly task: unknown
+    /** Record that `key` produced this node's `out` in this run. */
+    readonly produced: (key: string, out: unknown) => void
   },
 ): Executor<unknown> {
   let decision: Decision | undefined
@@ -276,21 +350,27 @@ function derivedExecutor(
       signal: context.signal,
       runRef: binding.runRef,
     })
-    while (outcome.status === 'pending') {
-      // Another holder computes this key: wait for it without holding a worker slot.
+    if (outcome.status === 'pending') {
+      // Another holder computes this key: wait for it without holding a worker slot, and take the
+      // slot back once the outcome is final, not on every heartbeat of the holder.
       slot?.pause()
       try {
-        await outcome.ready(context.signal)
+        while (outcome.status === 'pending') {
+          await outcome.ready(context.signal)
+          outcome = await outcome.resume()
+        }
       } finally {
         const resumed = slot?.resume()
         // An aborted child never runs, so it does not wait to take a slot back.
         if (context.signal.aborted) resumed?.catch(() => undefined)
         else await resumed
       }
-      outcome = await outcome.resume()
     }
-    if (outcome.status === 'done')
-      return { kind: 'hit', artifact: await replay(outcome), key: outcome.key }
+    if (outcome.status === 'done') {
+      const artifact = await replay(outcome)
+      binding.produced(outcome.key, artifact.out)
+      return { kind: 'hit', artifact, key: outcome.key }
+    }
     if (outcome.status === 'claimed') return { kind: 'held', claim: outcome }
     // A key another ledger user failed stickily is not this node's to replay: run it unmemoized.
     return { kind: 'unmemoized' }
@@ -331,6 +411,7 @@ function derivedExecutor(
   const publish = async (claim: DerivationHeldClaim, artifact: ExecutorResult<unknown>) => {
     try {
       const published = await publishSettle(claim, artifact)
+      if (published === 'done') binding.produced(claim.key, artifact.out)
       await evidence({ key: claim.key, hit: false, fence: claim.fence, published })
     } catch (error) {
       await claim.release().catch(() => undefined)
@@ -454,6 +535,11 @@ function partsOf(out: unknown, pointers: readonly string[]) {
       parts.push({ name: `item:${edge}/${index}`, digest: contentAddress(item ?? null) })
   }
   return parts
+}
+
+/** A function's source as the identity of the code it runs; absent is null. */
+function sourceOf(value: unknown): string | null {
+  return typeof value === 'function' ? String(value) : null
 }
 
 function isJson(value: unknown): boolean {

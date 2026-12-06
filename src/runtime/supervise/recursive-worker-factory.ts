@@ -49,9 +49,15 @@ export function recursiveWorkerFactoryFor(env: WorkerTreeEnv, seat: ParentSeat):
       throw new ValidationError('supervise: backend-derived workers require spawn context')
     }
     const admitted = admitSpawn(env, seat, authoredProfile, spawnContext, recovering)
-    return admitted.usesRuntimeCoordination
-      ? managedWorker(env, seat, admitted, spawnContext)
-      : leafWorker(env, seat, admitted, spawnContext, recovering)
+    if (!admitted.usesRuntimeCoordination)
+      return leafWorker(env, seat, admitted, spawnContext, recovering)
+    // Only a leaf executor can be decided around; a derive node never runs unmemoized silently.
+    const name = admitted.authorized.name ?? ''
+    if (seat.depth === 1 && env.setup.options.deriveNodes?.names.includes(name))
+      throw new ValidationError(
+        `runGraph: derive node ${name} runs as a managed node (coordination tools or execution seats); derive memoizes leaf nodes only`,
+      )
+    return managedWorker(env, seat, admitted, spawnContext)
   }
   registerRecovery(env, makeRecursiveWorker)
   return makeRecursiveWorker

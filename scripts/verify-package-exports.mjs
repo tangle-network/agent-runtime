@@ -99,6 +99,7 @@ try {
     '.',
     './agent',
     './durable',
+    './derive',
     './tool-loop',
     './placement',
     './intelligence',
@@ -136,6 +137,14 @@ try {
     if (externalImports.length > 0) {
       throw new Error(`${subpath} entry has static external imports: ${externalImports.join(', ')}`)
     }
+  }
+  // The derivation ledger alone: a host that only derives loads Node's own modules and no package.
+  const derivePackages = staticExternalImportClosure(
+    join(packageDir, packageExports['./derive'].import),
+    packageDir,
+  ).filter((specifier) => !specifier.startsWith('node:'))
+  if (derivePackages.length > 0) {
+    throw new Error(`./derive entry imports packages: ${derivePackages.join(', ')}`)
   }
 
   const knowledgePackageDir = join(

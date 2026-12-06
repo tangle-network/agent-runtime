@@ -119,6 +119,7 @@ export {
   type DerivationSuperseded,
   type DerivationTransform,
   type DerivationTransformKind,
+  DerivationValidationError,
   derivationKey,
   openDerivationLedger,
 } from './derive'

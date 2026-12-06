@@ -1,8 +1,7 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { AgentCandidateArtifactRef } from '@tangle-network/agent-interface'
 import type { AgentCandidateOutputArtifactPort } from '../candidate-execution/types'
-import { ValidationError } from '../errors'
-import { assertJsonData } from '../json-data'
+import { jsonDataProblem } from '../json-data-problem'
 import { contentAddress } from './content-address'
 import type {
   DerivationClosureOptions,
@@ -48,6 +47,11 @@ export interface DerivationInput {
   readonly digest: string
   /** Default `uses`. */
   readonly role?: DerivationInputRole
+  /** The key of the derivation that produced this input, when the caller knows it. It is not part
+   *  of the key: it records provenance, so a lineage closure follows this producer and not every
+   *  derivation that published the same digest. The first claimant's provenance is kept: a
+   *  closure follows the chain whose computation ran, not every chain that replayed its result. */
+  readonly from?: string
 }
 
 export interface DerivationRequest {
@@ -92,6 +96,19 @@ export interface DerivationRunResult {
 }
 
 export type DerivationRun = (context: DerivationRunContext) => Promise<DerivationRunResult>
+
+/**
+ * The caller passed the ledger something invalid: a malformed request, option or object name.
+ * `code` is `'validation'`, as on agent-eval's `ValidationError`, which this class does not extend:
+ * the `/derive` entry loads no agent-eval code.
+ */
+export class DerivationValidationError extends Error {
+  readonly code = 'validation' as const
+  constructor(message: string) {
+    super(message)
+    this.name = 'DerivationValidationError'
+  }
+}
 
 /** `transient` retries and never makes a key sticky; `input` is sticky: the same key fails the
  *  same way; `budget-refused` releases the key without computing it. */
@@ -150,7 +167,8 @@ export interface DerivationDone {
   /** Every visible output, the inline result included. */
   readonly outputs: readonly DerivationOutputRow[]
   readonly record: DerivationRecord
-  /** How many times this caller computed the key and had its publish refused by a successor. */
+  /** How many times this caller computed the key and had its publish refused, because a
+   *  successor took the key over or because the holder outlived its lease and fenced itself. */
   readonly fencedAttempts: number
 }
 
@@ -250,6 +268,10 @@ export interface DerivationLedger {
   read(key: string): Promise<StoredDerivation | undefined>
   /** The bytes of an object output, checked against its digest. */
   readObject(output: DerivationOutputRow): Promise<Uint8Array>
+  /** Make a key that failed stickily claimable again, so the next `derive` computes it. False when
+   *  the key is not `failed`. For a failure whose cause was outside the key, such as a fixed
+   *  vendor fault; a changed transform takes a new code digest instead. */
+  reopen(key: string): Promise<boolean>
   readonly lineage: DerivationLineage
   /** Stop listening for other processes' notifications. */
   close(): Promise<void>
@@ -266,9 +288,15 @@ export interface DerivationRetryPolicy {
 
 export interface DerivationLedgerOptions {
   readonly store: DerivationStore
-  /** Where `putObject` writes bulk outputs. Without it a transform can publish only its result. */
+  /** Where `putObject` writes bulk outputs. Without it a transform can publish only its result.
+   *  The port must address objects by content, as `createPrivateCasArtifactPort` does: every
+   *  object of a key, and every holder's attempt, is put under the same execution id, so a port
+   *  that locates by execution id lets one overwrite another. `readObject` checks the bytes. */
   readonly objects?: AgentCandidateOutputArtifactPort
-  /** A holder that makes no progress for this long may be taken over. Default 30000. */
+  /** A holder whose process stops heartbeating for this long may be taken over. Default 30000.
+   *  The heartbeat proves the holder's process is alive, not that its transform progresses: a
+   *  transform that can hang bounds itself with the call's `signal`, such as
+   *  `AbortSignal.timeout`, which releases the key when it fires. */
   readonly leaseMs?: number
   /** Heartbeat interval; at most a third of the lease. Default `leaseMs / 3`. */
   readonly heartbeatMs?: number
@@ -295,44 +323,55 @@ export function derivationKey(request: DerivationRequest): string {
 function canonicalRequest(request: DerivationRequest) {
   const { transform, inputs, params } = request
   if (typeof transform !== 'object' || transform === null)
-    throw new ValidationError('derive: transform is required')
+    throw new DerivationValidationError('derive: transform is required')
   if (typeof transform.id !== 'string' || transform.id.length === 0 || transform.id.length > 200)
-    throw new ValidationError('derive: transform.id must be 1-200 characters')
+    throw new DerivationValidationError('derive: transform.id must be 1-200 characters')
   if (typeof transform.codeDigest !== 'string' || !SHA256.test(transform.codeDigest))
-    throw new ValidationError('derive: transform.codeDigest must be sha256:<64 hex>')
+    throw new DerivationValidationError('derive: transform.codeDigest must be sha256:<64 hex>')
   if (!KINDS.has(transform.kind))
-    throw new ValidationError('derive: transform.kind must be code, model, agent or observation')
+    throw new DerivationValidationError(
+      'derive: transform.kind must be code, model, agent or observation',
+    )
   const model = transform.model
   if (model !== undefined) {
     if (typeof model.id !== 'string' || model.id.length === 0)
-      throw new ValidationError('derive: transform.model.id must be a non-empty string')
+      throw new DerivationValidationError('derive: transform.model.id must be a non-empty string')
     if (model.salt !== undefined && typeof model.salt !== 'string')
-      throw new ValidationError('derive: transform.model.salt must be a string')
+      throw new DerivationValidationError('derive: transform.model.salt must be a string')
   } else if (transform.kind === 'model') {
-    throw new ValidationError('derive: a model transform must name its model')
+    throw new DerivationValidationError('derive: a model transform must name its model')
   }
-  if (params !== undefined) assertJsonData(params, 'derive: params')
+  const paramsProblem = params === undefined ? undefined : jsonDataProblem(params)
+  if (paramsProblem !== undefined)
+    throw new DerivationValidationError(`derive: params: ${paramsProblem}`)
   if (transform.kind === 'observation') {
     const freshness =
       typeof params === 'object' && params !== null && !Array.isArray(params)
         ? (params as Record<string, unknown>).freshness
         : undefined
     if (freshness === undefined || freshness === null)
-      throw new ValidationError('derive: an observation must state params.freshness')
+      throw new DerivationValidationError('derive: an observation must state params.freshness')
   }
-  if (!Array.isArray(inputs)) throw new ValidationError('derive: inputs must be an array')
+  if (!Array.isArray(inputs)) throw new DerivationValidationError('derive: inputs must be an array')
   const names = new Set<string>()
   const edges = inputs.map((input) => {
     if (typeof input.name !== 'string' || input.name.length === 0 || input.name.length > 200)
-      throw new ValidationError('derive: input names must be 1-200 characters')
-    if (names.has(input.name)) throw new ValidationError(`derive: input ${input.name} repeats`)
+      throw new DerivationValidationError('derive: input names must be 1-200 characters')
+    if (names.has(input.name))
+      throw new DerivationValidationError(`derive: input ${input.name} repeats`)
     names.add(input.name)
     if (typeof input.digest !== 'string' || !SHA256.test(input.digest))
-      throw new ValidationError(`derive: input ${input.name} digest must be sha256:<64 hex>`)
+      throw new DerivationValidationError(
+        `derive: input ${input.name} digest must be sha256:<64 hex>`,
+      )
     const role = input.role ?? 'uses'
     if (!ROLES.has(role))
-      throw new ValidationError(
+      throw new DerivationValidationError(
         `derive: input ${input.name} role must be uses, excludes or observes`,
+      )
+    if (input.from !== undefined && (typeof input.from !== 'string' || !SHA256.test(input.from)))
+      throw new DerivationValidationError(
+        `derive: input ${input.name} from must be a derivation key, sha256:<64 hex>`,
       )
     return { name: input.name, digest: input.digest, role }
   })
@@ -384,10 +423,14 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
     ['maxInlineResultBytes', maxInline, 1],
   ] as const) {
     if (!Number.isSafeInteger(value) || value < floor)
-      throw new ValidationError(`derivation ledger ${name} must be an integer of at least ${floor}`)
+      throw new DerivationValidationError(
+        `derivation ledger ${name} must be an integer of at least ${floor}`,
+      )
   }
   if (heartbeatMs * 3 > leaseMs)
-    throw new ValidationError('derivation ledger heartbeatMs must be at most a third of leaseMs')
+    throw new DerivationValidationError(
+      'derivation ledger heartbeatMs must be at most a third of leaseMs',
+    )
 
   const waiters = new Map<string, Set<() => void>>()
   let subscription: Promise<(() => Promise<void>) | undefined> | undefined
@@ -397,42 +440,68 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
     waiters.delete(key)
     for (const resolve of set) resolve()
   }
-  const subscribe = () => {
+  /** Start the store's notifications and wait until they flow, or one poll interval at most: a
+   *  waiter that reads a key before its LISTEN is active would miss a publish that lands between. */
+  const listening = async () => {
     if (store.subscribe === undefined) return
     subscription ??= store.subscribe(wake).catch(() => undefined)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      subscription,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, pollMs)
+      }),
+    ])
+    clearTimeout(timer)
   }
 
-  /** Wait until the key is notified or one poll interval passes. */
-  const nap = (key: string, signal: AbortSignal | undefined) =>
-    new Promise<void>((resolve, reject) => {
+  /**
+   * Arm a wakeup for `key`: it resolves on the key's next notification or after one poll
+   * interval. A waiter arms before it reads the key, so a notification that lands while the read
+   * is in flight still wakes it.
+   */
+  const arm = (key: string, signal: AbortSignal | undefined) => {
+    let set = waiters.get(key)
+    if (set === undefined) waiters.set(key, (set = new Set()))
+    const armed = set
+    let wakeup: () => void = () => undefined
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let abort: (() => void) | undefined
+    const woken = new Promise<void>((resolve, reject) => {
+      wakeup = () => resolve()
       if (signal?.aborted) return reject(signal.reason)
-      subscribe()
-      let set = waiters.get(key)
-      if (set === undefined) waiters.set(key, (set = new Set()))
-      const done = () => {
-        clearTimeout(timer)
-        signal?.removeEventListener('abort', abort)
-        set?.delete(done)
-        resolve()
+      timer = setTimeout(wakeup, pollMs)
+      if (signal !== undefined) {
+        abort = () => reject(signal.reason)
+        signal.addEventListener('abort', abort, { once: true })
       }
-      const abort = () => {
-        clearTimeout(timer)
-        set?.delete(done)
-        reject(signal?.reason)
-      }
-      const timer = setTimeout(done, pollMs)
-      set.add(done)
-      signal?.addEventListener('abort', abort, { once: true })
     })
+    // An abort while the read is in flight rejects before anything awaits the wakeup.
+    woken.catch(() => undefined)
+    armed.add(wakeup)
+    const disarm = () => {
+      clearTimeout(timer)
+      if (abort !== undefined) signal?.removeEventListener('abort', abort)
+      armed.delete(wakeup)
+      if (armed.size === 0 && waiters.get(key) === armed) waiters.delete(key)
+    }
+    return { woken, disarm }
+  }
 
   /** Resolve once the key leaves the observed running state or its holder stalls past its lease. */
   const ready = async (key: string, seen: Observation, signal: AbortSignal | undefined) => {
+    await listening()
     for (;;) {
-      const row = await store.read(key)
-      if (row === undefined || row.state !== 'running') return
-      if (row.fence !== seen.fence || row.pulse !== seen.pulse) return
-      if (performance.now() - seen.since >= row.leaseMs) return
-      await nap(key, signal)
+      const wakeup = arm(key, signal)
+      try {
+        const row = await store.read(key)
+        if (row === undefined || row.state !== 'running') return
+        if (row.fence !== seen.fence || row.pulse !== seen.pulse) return
+        if (performance.now() - seen.since >= row.leaseMs) return
+        await wakeup.woken
+      } finally {
+        wakeup.disarm()
+      }
     }
   }
 
@@ -480,7 +549,10 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
         owner,
         leaseMs,
         at: now().toISOString(),
-        inputs: canonical.inputs,
+        inputs: canonical.inputs.map((edge) => {
+          const producer = request.inputs.find((input) => input.name === edge.name)?.from
+          return producer === undefined ? edge : { ...edge, producer }
+        }),
       })
       if (claimed.claimed) fence = claimed.fence
       else row = claimed.current
@@ -537,6 +609,8 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
   ): DerivationHeldClaim => {
     const lost = new AbortController()
     let ended = false
+    // A successor holds the key: this holder's fenced writes would all be refused.
+    let takenOver = false
     let lastProof = performance.now()
     let beat: Promise<void> = Promise.resolve()
     const write = () => ({ key, fence, owner, at: now().toISOString() })
@@ -545,15 +619,18 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
     }
     const pulse = async (attempt: boolean) => {
       const owned = await store.heartbeat({ ...write(), attempt })
-      if (!owned) loseLease('was taken over')
-      else lastProof = performance.now()
+      if (!owned) {
+        takenOver = true
+        loseLease('was taken over')
+      } else lastProof = performance.now()
       return owned
     }
     let timer: ReturnType<typeof setTimeout> | undefined
     const schedule = () => {
       timer = setTimeout(() => {
-        // A process paused past its lease must assume a successor and stop writing.
-        if (performance.now() - lastProof >= leaseMs) loseLease('outlived its lease')
+        // A process paused past its lease must assume a successor and stop writing. It sends no
+        // heartbeat: one that landed would keep a key nobody computes running for another lease.
+        if (performance.now() - lastProof >= leaseMs) return loseLease('outlived its lease')
         beat = pulse(false)
           .then(() => undefined)
           .catch(() => undefined)
@@ -577,7 +654,14 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
       wake(key)
       return settled
     }
-    const superseded = (): DerivationSuperseded => ({ status: 'superseded', key, fence })
+    /** This holder lost the key: stop its heartbeat and report the refusal. A holder that fenced
+     *  itself after outliving its lease gives the key back, in case no successor took it; the
+     *  release is a fenced write, refused when one did. */
+    const superseded = async (): Promise<DerivationSuperseded> => {
+      await stop()
+      if (!takenOver) await settle('open', undefined).catch(() => false)
+      return { status: 'superseded', key, fence }
+    }
 
     let used = false
     return {
@@ -588,13 +672,15 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
         if (used) return
         used = true
         await stop()
-        if (!lost.signal.aborted) await settle('open', undefined)
+        if (!takenOver) await settle('open', undefined)
       },
       async run(run) {
         if (used) throw new Error(`derivation ${key} claim was already used`)
         used = true
         const startedAt = now().toISOString()
-        const staged: DerivationObject[] = []
+        // The objects of the current attempt. A retry starts empty: it may write the same names
+        // again, and a failed attempt's objects never publish.
+        let staged: DerivationObject[] = []
         const signal = callOptions.signal
           ? AbortSignal.any([lost.signal, callOptions.signal])
           : lost.signal
@@ -604,20 +690,25 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
         try {
           while (output === undefined) {
             attempt += 1
-            staged.length = 0 // attempt-local: a failed attempt's objects never publish
+            staged = []
             if (!(await pulse(true))) return superseded()
+            const objectsOfAttempt = staged
             try {
               const result = await run({
                 key,
                 fence,
                 attempt,
                 signal,
-                putObject: (name, bytes) => stageObject(objects, staged, key, name, bytes, signal),
+                putObject: (name, bytes) =>
+                  stageObject(objects, objectsOfAttempt, key, name, bytes, signal),
               })
-              const checked = checkResult(result, maxInline)
+              // A code transform returns the same result for the same key, so a malformed one is
+              // sticky; a model or agent may return a valid one on the next try.
+              const shape = canonical.transform.kind === 'code' ? 'input' : 'transient'
+              const checked = checkResult(result, maxInline, shape)
               if (checked.parts?.some((part) => staged.some((object) => object.name === part.name)))
                 throw new DerivationFailure(
-                  'input',
+                  shape,
                   'invalid-result',
                   'derive: a part and an object share a name',
                 )
@@ -695,7 +786,7 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
         } catch (error) {
           await stop()
           // The caller aborted or the ledger failed: give the key back unless it moved on.
-          if (!lost.signal.aborted) await settle('open', undefined).catch(() => false)
+          if (!takenOver) await settle('open', undefined).catch(() => false)
           throw error
         }
       },
@@ -736,8 +827,11 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
         continue
       }
       const outcome = await held.run(run)
+      if (outcome.status === 'done')
+        return fencedAttempts === 0 ? outcome : { ...outcome, fencedAttempts }
       if (outcome.status !== 'superseded') return outcome
-      // A successor owns the key now; replay what it publishes.
+      // A successor owns the key, or this holder released it after outliving its lease: replay
+      // what a successor publishes, or claim the key again.
       fencedAttempts += 1
       next = () => claim(request, callOptions)
     }
@@ -750,13 +844,22 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
     read: (key) => store.read(key),
     async readObject(output) {
       if (objects === undefined)
-        throw new ValidationError('derive: readObject needs an object store')
+        throw new DerivationValidationError('derive: readObject needs an object store')
       if (output.ref === undefined)
-        throw new ValidationError(`derive: output ${output.name} has no stored object`)
+        throw new DerivationValidationError(`derive: output ${output.name} has no stored object`)
       const ref = output.ref as AgentCandidateArtifactRef
       if (ref.sha256 !== output.digest)
         throw new Error(`derive: output ${output.name} names a different object`)
-      return objects.read(ref)
+      const bytes = await objects.read(ref)
+      const read = `sha256:${createHash('sha256').update(bytes).digest('hex')}`
+      if (read !== output.digest)
+        throw new Error(`derive: object ${output.name} of ${output.key} does not match its digest`)
+      return bytes
+    },
+    async reopen(key) {
+      const reopened = await store.reopen({ key, at: now().toISOString() })
+      if (reopened) wake(key)
+      return reopened
     },
     lineage: {
       inputsOf: (key) => store.inputs(key),
@@ -783,25 +886,27 @@ function classifyFailure(
   return error instanceof DerivationFailure ? error.kind : 'transient'
 }
 
-function checkResult(output: DerivationRunResult, maxInline: number): DerivationRunResult {
+function checkResult(
+  output: DerivationRunResult,
+  maxInline: number,
+  kind: DerivationFailureKind,
+): DerivationRunResult {
   if (typeof output !== 'object' || output === null)
     throw new DerivationFailure(
-      'input',
+      kind,
       'invalid-result',
       'derive: a transform must return { result }',
     )
-  try {
-    assertJsonData(output.result, 'derive: result')
-    if (output.detail !== undefined) assertJsonData(output.detail, 'derive: detail')
-  } catch (error) {
-    throw new DerivationFailure('input', 'invalid-result', (error as Error).message, {
-      cause: error,
-    })
-  }
+  const resultProblem = jsonDataProblem(output.result)
+  if (resultProblem !== undefined)
+    throw new DerivationFailure(kind, 'invalid-result', `derive: result: ${resultProblem}`)
+  const detailProblem = output.detail === undefined ? undefined : jsonDataProblem(output.detail)
+  if (detailProblem !== undefined)
+    throw new DerivationFailure(kind, 'invalid-result', `derive: detail: ${detailProblem}`)
   if (output.servedModel !== undefined && typeof output.servedModel !== 'string')
-    throw new DerivationFailure('input', 'invalid-result', 'derive: servedModel must be a string')
+    throw new DerivationFailure(kind, 'invalid-result', 'derive: servedModel must be a string')
   if (output.cost !== undefined && !(Number.isFinite(output.cost) && output.cost >= 0))
-    throw new DerivationFailure('input', 'invalid-result', 'derive: cost must be non-negative')
+    throw new DerivationFailure(kind, 'invalid-result', 'derive: cost must be non-negative')
   const names = new Set<string>()
   for (const part of output.parts ?? []) {
     if (
@@ -813,7 +918,7 @@ function checkResult(output: DerivationRunResult, maxInline: number): Derivation
       !SHA256.test(part.digest)
     )
       throw new DerivationFailure(
-        'input',
+        kind,
         'invalid-result',
         'derive: each part needs a unique name and a sha256:<64 hex> digest',
       )
@@ -822,7 +927,7 @@ function checkResult(output: DerivationRunResult, maxInline: number): Derivation
   const bytes = Buffer.byteLength(JSON.stringify(output.result), 'utf8')
   if (bytes > maxInline)
     throw new DerivationFailure(
-      'input',
+      kind,
       'inline-result-too-large',
       `derive: the inline result is ${bytes} bytes, above ${maxInline}; put it in an object`,
     )
@@ -864,7 +969,7 @@ function failureRecord(
   }
 }
 
-/** Write one named output object of the current attempt to the ledger's object store. */
+/** Put one object of the current attempt in the object store, invisible until the publish. */
 async function stageObject(
   objects: AgentCandidateOutputArtifactPort | undefined,
   staged: DerivationObject[],
@@ -874,11 +979,11 @@ async function stageObject(
   signal: AbortSignal,
 ): Promise<DerivationObject> {
   if (objects === undefined)
-    throw new ValidationError('derive: putObject needs a ledger object store')
+    throw new DerivationValidationError('derive: putObject needs a ledger object store')
   if (!OBJECT_NAME.test(name) || name === 'result')
-    throw new ValidationError(`derive: object name ${name} is not allowed`)
+    throw new DerivationValidationError(`derive: object name ${name} is not allowed`)
   if (staged.some((object) => object.name === name))
-    throw new ValidationError(`derive: object ${name} was already written`)
+    throw new DerivationValidationError(`derive: object ${name} was already written`)
   const ref = await objects.put({
     executionId: `derive-${key.slice('sha256:'.length)}`,
     purpose: 'task-output',
