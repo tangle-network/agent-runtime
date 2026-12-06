@@ -42,7 +42,8 @@ The driver spends no turn on items or the join and must not spawn them; item and
 A list longer than `maxItems`, a pointer that does not select an array, or a `concurrency` above the run's worker slots is refused before any item runs, with a ledger row and a driver wake.
 `onItemFailure: 'all-or-refuse'` starts no item after a failure and refuses the join with the failures listed; `'settled-subset'` runs every item and joins the delivered results beside the failures.
 Each item reserves `itemBudget` from the shared budget.
-Map state is process-local: a restarted run does not re-expand a map whose source settled before the restart.
+Map state survives a restart in a flow graph: the route walker replays the journal, so a map whose source settled before the restart expands again, runs only the items that have no done settlement, and runs its join once ([kill-and-resume proof](https://github.com/tangle-network/agent-runtime/blob/main/tests/durability/graph-kill-resume.test.ts)).
+A root-driven graph replays no prior settle, so a restart there does not re-expand a map whose source already settled ([durability](https://github.com/tangle-network/agent-runtime/blob/main/docs/durability.md)).
 
 Routes edges run a flow graph and need `entry`; a flow graph takes no delegation or analysis edge.
 On each usable settle of `from`, its routes edges are tried in declaration order and the first whose `when` holds fires; one settle fires at most one edge.

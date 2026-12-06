@@ -6,6 +6,7 @@ import {
   runtimeOwnedDeferredExecutorRuntime,
   runtimeOwnedExecutorExecutionBinding,
   runtimeOwnedExecutorMaterialization,
+  runtimeOwnedExecutorPreparation,
   runtimeOwnedPendingExecutorMaterialization,
   unknownExecutionBindingReceipt,
   unknownMaterializationReceipt,
@@ -52,6 +53,8 @@ export function createChildMaterialization({
 }) {
   let pendingEvidence: { complete: () => Promise<void>; fail: () => Promise<void> } | undefined
   const ready = spawnCommitted.then(async () => {
+    // A trusted wrapper decides what it runs before its attestation is read.
+    await runtimeOwnedExecutorPreparation(executor)
     const profileDigest = identity?.profileDigest ?? authoredProfileDigest(spec.profile)
     let receipt: ProfileMaterializationReceipt
     let binding: ExecutionBindingReceipt

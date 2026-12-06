@@ -60,7 +60,12 @@ import type {
 } from './types'
 import { WorkerEvents } from './worker-events'
 import { writeWorkerInteractiveBindingAsync } from './worker-interactive'
-import type { SlotPermit, WorkerSlots } from './worker-slots'
+import {
+  type SlotPermit,
+  type WorkerSlots,
+  workerSlotSeamKey,
+  workerSlotYield,
+} from './worker-slots'
 import { type TraceContext, workerTraceSeamKey } from './worker-trace'
 
 type ChildRetention = ReturnType<typeof createChildRetention>
@@ -165,6 +170,7 @@ export function childExecutorContext(
         child.admission,
         seams.deferredOwner,
       ),
+      [workerSlotSeamKey]: workerSlotYield(seams.permit),
       ...(seams.workerTrace ? { [workerTraceSeamKey]: seams.workerTrace } : {}),
       ...(interactiveBindingDir
         ? {

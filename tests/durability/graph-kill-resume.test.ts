@@ -322,6 +322,8 @@ describe('flow graph kill-and-resume conformance (route walker replays the journ
     expect(flowCases.some((label) => label.startsWith('settled:'))).toBe(true)
     expect(flowCases.some((label) => label.endsWith(':mid'))).toBe(true)
     expect(flowCases).toContain('gate:ship:asked')
+    // The map-state case below: a kill after the map source settles and before any item runs.
+    expect(flowCases).toContain('settled:surveyor')
   })
 
   it.each(flowCases.map((label) => [label] as const))(
@@ -358,6 +360,14 @@ describe('flow graph kill-and-resume conformance (route walker replays the journ
       expect(rerun.filter((key) => committed.has(key))).toEqual([])
       expect([...rerun].sort()).toEqual(flowKeys.filter((key) => !committed.has(key)).sort())
 
+      // Map state survives a restart in a flow graph. Killed right after the map source settled,
+      // nothing of the map had run: the restarted walker replays the journal, re-expands the map,
+      // runs every item and its join once (skills/agent-graphs/references/authoring.md).
+      if (label === 'settled:surveyor') {
+        expect(committed.has(mapSourceKey)).toBe(true)
+        expect(mapItemKeys.some((key) => committed.has(key))).toBe(false)
+        expect(rerun.filter((key) => mapItemKeys.includes(key)).sort()).toEqual(mapItemKeys)
+      }
       // Killed after the map source settled and before its join: the map re-expanded, ran only
       // its unsettled items, and ran its join once.
       if (committed.has(mapSourceKey) && mapJoinKey !== undefined && !committed.has(mapJoinKey)) {

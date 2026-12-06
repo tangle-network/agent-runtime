@@ -202,6 +202,30 @@ function ensureProviderEvidenceState<Out>(executor: Executor<Out>): ProviderEvid
   return state
 }
 
+const runtimeOwnedExecutorPreparations = new WeakMap<object, Promise<void>>()
+
+/**
+ * Let a trusted wrapper finish deciding what it is before Scope reads its attestation: Scope awaits
+ * `preparation` after the spawn commits and before it reads the materialization brand. A memoizing
+ * wrapper uses it to learn whether it replays a stored result or runs its inner executor.
+ */
+export function prepareRuntimeOwnedExecutor<Out>(
+  executor: Executor<Out>,
+  preparation: Promise<void>,
+): Executor<Out> {
+  // Scope observes a rejection when it awaits; an executor Scope never readies must not crash.
+  preparation.catch(() => undefined)
+  runtimeOwnedExecutorPreparations.set(executor as object, preparation)
+  return executor
+}
+
+/** The preparation a trusted wrapper registered, if any. */
+export function runtimeOwnedExecutorPreparation<Out>(
+  executor: Executor<Out>,
+): Promise<void> | undefined {
+  return runtimeOwnedExecutorPreparations.get(executor as object)
+}
+
 /** Record that this built-in executor does not open a Runtime-managed provider session. */
 export function attestRuntimeOwnedNoProviderDispatch<Out>(executor: Executor<Out>): Executor<Out> {
   ensureProviderEvidenceState(executor).dispatchesNoProvider = true

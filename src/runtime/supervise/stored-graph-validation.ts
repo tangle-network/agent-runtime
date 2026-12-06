@@ -9,6 +9,7 @@ import {
   graphCheckNodeSchema,
   graphFileSchema,
   graphNodeBudgetSchema,
+  graphNodeDeriveSchema,
   graphRouteDrawSchema,
   graphRouteWhenSchema,
 } from './graph-file-schema'
@@ -39,6 +40,8 @@ const node = z.strictObject({
   check: graphCheckNodeSchema.optional(),
   budget: graphNodeBudgetSchema.optional(),
 })
+// Only the graph's own nodes memoize through the run's ledger.
+const rootNode = node.extend({ derive: graphNodeDeriveSchema.optional() })
 const entry = z
   .array(
     z.strictObject({
@@ -116,7 +119,7 @@ const storedGraphSchema = graphFileSchema
   .extend({
     observed: z.literal(false).optional(),
     triggerBindings: graphTriggerBindingsSchema.optional(),
-    nodes: z.array(node).min(1),
+    nodes: z.array(rootNode).min(1),
     workspace: graphFileSchema.shape.workspace,
     continuation: graphFileSchema.shape.continuation,
     perWorker: graphFileSchema.shape.perWorker,

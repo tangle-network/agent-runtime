@@ -64,6 +64,25 @@ function leafWorker(
   spawnContext: WorkerSpawnContext,
   recovering: boolean,
 ): ReturnType<MakeWorkerAgent> {
+  const leaf = selectedLeaf(env, seat, admitted, spawnContext, recovering)
+  const deriveNodes = env.setup.options.deriveNodes
+  // A derive node of the run's own flow memoizes through the ledger. A recovered execution
+  // reattaches to the work already running instead of replaying or claiming a key.
+  return deriveNodes !== undefined &&
+    !recovering &&
+    seat.depth === 1 &&
+    deriveNodes.names.includes(admitted.authorized.name ?? '')
+    ? deriveNodes.wrap(leaf, admitted.authorized, spawnContext)
+    : leaf
+}
+
+function selectedLeaf(
+  env: WorkerTreeEnv,
+  seat: ParentSeat,
+  admitted: AdmittedSpawn,
+  spawnContext: WorkerSpawnContext,
+  recovering: boolean,
+): ReturnType<MakeWorkerAgent> {
   const { options, deliverable, runNamespace } = env.setup
   const { childDeliverable } = admitted
   // A check node of the run's own flow runs its command for routes, map joins and recovery.

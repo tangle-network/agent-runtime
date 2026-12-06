@@ -55,6 +55,7 @@ Durable work breaks into six separate questions. Each has one owner.
 | `startRetainedInteractiveRun`, `recoverRetainedInteractiveRun`, `reconnectRetainedInteractiveRun`, `claimRetainedInteractiveControl` | native harness session (process) | `/kernel` | production | braid | The exact interactive process reference and its control claim |
 | `retainHarnessTranscript`, `captureHarnessTranscript` | native session evidence | `/kernel` | production | discovery, discovery-lab | Captured native transcripts. They are evidence, not resume state |
 | `traceRoot` on the record that cites an `outRef`; `TraceRootArtifact`, `TRACE_ROOT_SCHEMA` | evidence integrity | `/kernel` | production | none yet | A Merkle root over the events one output archived, plus a summary leaf of the event count and tool calls by name, with a random salt per leaf. The artifact sits in the result blob store beside the output. Salts make the root impossible to recompute, so recovery copies the recorded receipt and never derives one. An output with no event array has no root, and a record without one is unproven. One event array has one root per node: evidence that stores a committed turn again carries none, and a record that copies a receipt repeats its `ref`. A reader building a run root takes one leaf per distinct `ref`, at its first record in journal append order; `seq` does not order them, because a node's records can share one |
+| `openDerivationLedger` over `createSqliteDerivationStore` or `createPostgresDerivationStore` | accepted-work state, ownership and fencing, lineage | `/durable` | production | `runGraph` derive nodes | One published result per content-addressed key across every run and process: the fenced claim, the attempt count, a sticky input failure, the outputs made visible by the publish, the record of what computed it, and the input edges lineage walks. See [content-addressed derivations](#content-addressed-derivations) |
 | `supervisePursuit`, `superviseGraphPursuit`, `acquireRunDirectoryLock`, `readSettleRecord`, `readFailureRecord` | ownership, accepted-work terminal record | `/durable` | production (operator) | discovery-lab, discovery | One live owner per run directory, plus `result.json` or `failure.json`. `supervisePursuit`'s `reopen` archives a settled `result.json` to `settles/<n>.json` and resumes the same run id. `superviseGraphPursuit` gives a `runGraph` run the same lock, records and resume |
 | `FileObserverJournal`, `projectPursuit` | observation and read model | `/durable` | production | discovery-lab, Intelligence API (projection types) | Third-person history of one execution. The projection is rebuildable and owns no coordination |
 | `handleChatTurn`, `deriveExecutionId` | stream framing, accepted-work identity | `/durable` | production | Agent App; GTM and Insurance call `deriveExecutionId`; most chat products import the `ChatStreamEvent` type | No storage. One stable execution id per `(project, session, turnIndex)`, composed by Agent App's turn route |
@@ -336,6 +337,31 @@ Limits:
 - a map killed between its source's settle and its join re-expands, runs only its unsettled items, and runs its join once;
 - `decideGate` is asked again only when its decision was not journaled, and one decision row results.
 
+## Content-addressed derivations
+
+`openDerivationLedger` (`/durable`) computes a derivation once and replays it afterwards, in any run and any process that opens the same store.
+A request names its transform (`{ id, codeDigest, kind, model? }`), its inputs (`{ name, digest, role }`, with role `uses`, `excludes` or `observes`) and JSON `params`.
+Its key is `contentAddress` over the transform, the inputs sorted by name with their roles, and the params.
+A new code digest, model or salt is a new key; nothing keyed under the old one changes.
+An `observation` names the window it observed in `params.freshness`, so the same window replays and a new one recomputes.
+
+One holder computes a key at a time, as `openSqlRunStore` fences a run:
+- A claim inserts a `running` row at fence 1, or takes over a row at `fence + 1`: an `open` row at once, a `running` row only after its holder's progress counter stood still for the lease stored on the row. The observer measures the lease on its own clock; no two clocks are compared.
+- The holder heartbeats at a third of the lease. A holder that cannot prove progress for a lease, or finds its fence taken, aborts its transform's signal.
+- Every write that changes the row is a compare-and-set on `(key, fence, owner)`. A stale holder's publish, failure and release change nothing.
+- Outputs are staged under the holder's fence and are visible only joined to a `done` row of that fence, so a partial or stale output is never read. A host whose own rows must appear with a derivation tags them with the key and fence and reads them the same way.
+- A waiter awaits the store's notification (Postgres `LISTEN`/`NOTIFY` through the host's `listen`) or polls, and `wait: 'yield'` returns a pending handle instead of holding the caller.
+
+Failures have three classes. `transient` (anything a transform throws unclassified) retries under the same claim with capped exponential backoff, counts each attempt on the row, and once exhausted releases the key unsticky. `input` (`DerivationFailure('input', errorClass, …)`, an invalid result, or an inline result above the limit) marks the key `failed` with its error class, and every later call replays that failure. `budget-refused` releases the key without computing it.
+
+The inline result is small JSON; bulk bytes go to the ledger's object store (`AgentCandidateOutputArtifactPort`, such as `createPrivateCasArtifactPort`) through `putObject`, and only their digests and references enter the ledger. The record keeps the served model the transform reports, its cost, attempts, start and finish times and the caller's run reference.
+
+`ledger.lineage` answers both directions: `inputsOf(key)`, `readersOf(digest)`, `outputsOf(key)`, `producersOf(digest)`, and the closures `descendantsOf(digest)` and `ancestorsOf(key)`, each optionally limited to input roles. A closure follows only published outputs.
+
+A flow graph node opts in with `derive` (see [stored graphs](stored-graphs.md)). Before Scope reads the node's materialization, its spawn claims its key: a published key replays as an executor that dispatches nothing and spends nothing, a claimed key runs the node's executor and publishes a usable settle, and a key another run computes is awaited with the worker slot given back. A recovered in-flight execution reattaches without the ledger, and its next run computes the key again.
+
+`tests/durability/derive-ledger.test.ts` runs the store contract against SQLite and, with `DERIVE_POSTGRES_URL`, against Postgres. `tests/durability/derive-contention.test.ts` runs two OS processes on one key on both backends: one computes and the other replays; and a holder paused with SIGSTOP past its lease is taken over at fence 2, its staged outputs stay invisible, its publish is refused, and it replays its successor's result. `tests/integration/graph-derive.test.ts` runs one stored graph under two run ids, where the second runs no node, and with one changed entry input, which reruns only that entry and what it reaches.
+
 ## Conformance matrix
 
 | Failure | Proven by | Setting |
@@ -343,6 +369,7 @@ Limits:
 | Coordinator killed before or after dispatch, mid-turn, before or after commit, before or after an effect | Runtime `tests/durability/sql-run-context.test.ts` and the `runDir` graph kill matrix | Real OS processes; synthetic retained provider |
 | Flow graph killed mid-step, at a settle boundary, between a map's source settle and its join, or before or after a gate decision is journaled | Runtime `tests/durability/graph-kill-resume.test.ts`, flow matrix | Real OS processes; inline leaves |
 | Two contenders, a stale owner (SIGSTOP, then SIGCONT), lease expiry and takeover | Runtime fenced SQL suite | Real OS processes, SQLite |
+| Two processes deriving one key; a holder paused (SIGSTOP) past its lease, then resumed | Runtime `tests/durability/derive-contention.test.ts` | Real OS processes, SQLite and Postgres |
 | A manager turn left pending by a capacity refusal, a lost reply, a crash at any retained boundary, or an execution the provider can no longer resolve | Runtime `tests/durability/retained-owner-pending-invariants.test.ts` (seeded sequences) and `tests/kernel/supervise-retained-owner-pending.test.ts` | Production provider executor, owner journal and driver retry; durable synthetic provider |
 | Kill during a session resume | Harness conformance case 8 kills the CLI during a resume turn, and the session continues. In the `host-loss` restore scenario, a coordinator is killed during recovery, before the director's session resumes; the next coordinator resumes that same session. Runtime `tests/durability/session-reattach.test.ts` covers kills mid-session with re-attach | Real Claude Code, Codex, OpenCode and Pi; end to end; synthetic sessions |
 | CLI killed mid-tool, then resumed | Harness conformance case 7 | Real CLIs, scripted model |
