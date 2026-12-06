@@ -6,7 +6,7 @@ import { readRootStream } from '../runtime/supervise/root-stream'
 import { rootStreamToolSpans, runToolSpans } from '../runtime/supervise/run-traces'
 import { decodeToolPart, toToolSpan } from '../runtime/supervise/trace-source'
 import { FileObserverJournal } from './observer-journal'
-import { projectPursuit } from './observer-projection'
+import { type PursuitNodeProjection, projectPursuit } from './observer-projection'
 import { FileSpawnJournal } from './spawn-journal/journal-store'
 import { FileResultBlobStore } from './spawn-journal/result-blob-store'
 import { loadSpawnForest } from './spawn-journal/spawn-forest'
@@ -14,7 +14,8 @@ import { discoverDurableSupervisionRun } from './supervision-discovery'
 
 /**
  * Read the retained supervision trace from its run directory. The root and each worker are named
- * by node id. Worker trace blobs retain the provider's structured trace when available. Stored
+ * by node id. Spans carry the worker label and profile digest recorded for that node. Worker
+ * trace blobs retain the provider's structured trace when available. Stored
  * graph workers can instead record tool progress in their own durable node streams. Their
  * committed provider archives supply exact tool status and times when the call identity matches.
  *
@@ -30,9 +31,13 @@ export async function durableRunToolSpans(runDir: string): Promise<readonly Tool
   }
   const rootId = run.roots[0]
   const journal = run.observer && (await FileObserverJournal.open(run.observer.path))
-  const nodes = (journal === undefined ? [] : projectPursuit(await journal.read()).nodes).filter(
-    (node) => node.id !== rootId,
-  )
+  const observed = journal === undefined ? [] : projectPursuit(await journal.read()).nodes
+  const nodes = observed.filter((node) => node.id !== rootId)
+  const owners = new Map<string, PursuitNodeProjection | undefined>()
+  for (const node of observed) {
+    // Span runIds name workers. A reused worker id across nested trees has no unique owner.
+    owners.set(node.id, owners.has(node.id) ? undefined : node)
+  }
   const fallback = nodes.filter(({ trace }) => trace?.status !== 'available')
   const blobs = new FileResultBlobStore(join(run.runDir, 'blobs'))
   const archives = new Map(fallback.map(({ id }) => [id, new Map<string, number>()]))
@@ -66,7 +71,22 @@ export async function durableRunToolSpans(runDir: string): Promise<readonly Tool
       }),
     ),
   ])
-  return Object.freeze([...recordedSpans, ...nodeStreams.flat()])
+  return Object.freeze(
+    [...recordedSpans, ...nodeStreams.flat()].map((span) => {
+      const owner = owners.get(span.runId)
+      const identity = owner?.identity
+      const profileDigest = isRecord(identity) ? identity.profileDigest : undefined
+      if (owner?.label === undefined && typeof profileDigest !== 'string') return span
+      return {
+        ...span,
+        attributes: {
+          ...span.attributes,
+          ...(owner?.label === undefined ? {} : { workerLabel: owner.label }),
+          ...(typeof profileDigest === 'string' ? { profileDigest } : {}),
+        },
+      }
+    }),
+  )
 }
 
 async function enrichGraphWorkerSpans(
