@@ -1,5 +1,7 @@
 ## 15.0.3
 
+Local harness runs, Codex execution evidence, worktree commands and command profile trainers now wait up to 10 s, not 1 s, for a SIGKILLed process group to disappear before they fail with `process group … survived SIGKILL`. A killed member stays visible until its reaper collects it, and on a loaded host those runs failed although every process was already dead. On Linux that error now lists each remaining member's pid, state and parent.
+
 Retained observation now holds a `done` that sandbox 1.0.855 and later build from session status (`endedWithoutTerminalEvent`) when an exact event stream drops or its replay is refused. It starts the exact-result read and takes that `done` as the end only once the read confirms it. Until then it reads the stream again, with backoff, within the capacity window, or until the run deadline when that comes first, so a capacity outage on observation no longer skips the run's frames. When the exact read fails, the observation reports `retained provider exact-result read failed` as its failure. A `done` the SDK marks `replayUnavailable`, after a 404 inside its rejoin, still ends the stream at once.
 
 Expose evaluator-side Git patch capture for protected candidate executors. Pier uses the same detached tree reconstruction as Runtime finalization.
