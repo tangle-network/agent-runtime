@@ -3,1084 +3,1079 @@
 import type { RouterTokenPrice } from './router-prices'
 
 /** The Router catalog file and commit these prices were copied from. */
-export const ROUTER_PRICE_SOURCE = {
-  repository: 'tangle-network/tangle-router',
-  path: 'pricing/researched-provider-prices.json',
-  commit: '7fd4648256c4ce54ac15f2c6f63ccb37295cc082',
-  committedAt: '2026-12-05T18:06:34-08:00',
-} as const
+export const ROUTER_PRICE_SOURCE = {"repository":"tangle-network/tangle-router","path":"pricing/researched-provider-prices.json","commit":"7fd4648256c4ce54ac15f2c6f63ccb37295cc082","committedAt":"2026-12-05T18:06:34-08:00"} as const
 
 /** USD per token for each model id the Router prices. */
 export const ROUTER_TOKEN_PRICES: Readonly<Record<string, RouterTokenPrice>> = {
-  'accounts/fireworks/routers/deepseek-v4p1-flash-us': {
-    provider: 'fireworks',
-    input: 4.5000000000000003e-7,
-    cachedInput: 9e-9,
-    cacheWrite: 0,
-    output: 0.0000018000000000000001,
+  "accounts/fireworks/routers/deepseek-v4p1-flash-us": {
+    "provider": "fireworks",
+    "input": 4.5000000000000003e-7,
+    "cachedInput": 9e-9,
+    "cacheWrite": 0,
+    "output": 0.0000018000000000000001
   },
-  'claude-fable-5-1': {
-    provider: 'anthropic',
-    input: 0.00001,
-    cachedInput: 2.5e-7,
-    cacheWrite: null,
-    output: 0.00005,
+  "claude-fable-5-1": {
+    "provider": "anthropic",
+    "input": 0.00001,
+    "cachedInput": 2.5e-7,
+    "cacheWrite": null,
+    "output": 0.00005
   },
-  'claude-fable-5-2': {
-    provider: 'anthropic',
-    input: 0.000008,
-    cachedInput: 2e-7,
-    cacheWrite: null,
-    output: 0.00004,
+  "claude-fable-5-2": {
+    "provider": "anthropic",
+    "input": 0.000008,
+    "cachedInput": 2e-7,
+    "cacheWrite": null,
+    "output": 0.00004
   },
-  'claude-haiku-5-5': {
-    provider: 'anthropic',
-    input: 1e-7,
-    cachedInput: 1e-8,
-    cacheWrite: null,
-    output: 5e-7,
-    tiers: [
+  "claude-haiku-5-5": {
+    "provider": "anthropic",
+    "input": 1e-7,
+    "cachedInput": 1e-8,
+    "cacheWrite": null,
+    "output": 5e-7,
+    "tiers": [
       {
-        inputTokensGreaterThan: 100000,
-        inputMultiplier: 5,
-        cachedInputMultiplier: 5,
-        cacheWriteInputMultiplier: 5,
-        outputMultiplier: 5,
-      },
-    ],
+        "inputTokensGreaterThan": 100000,
+        "inputMultiplier": 5,
+        "cachedInputMultiplier": 5,
+        "cacheWriteInputMultiplier": 5,
+        "outputMultiplier": 5
+      }
+    ]
   },
-  'claude-opus-5': {
-    provider: 'anthropic',
-    input: 0.000005,
-    cachedInput: 5e-7,
-    cacheWrite: null,
-    output: 0.000025,
+  "claude-opus-5": {
+    "provider": "anthropic",
+    "input": 0.000005,
+    "cachedInput": 5e-7,
+    "cacheWrite": null,
+    "output": 0.000025
   },
-  'claude-opus-5-5': {
-    provider: 'anthropic',
-    input: 0.000004,
-    cachedInput: 2e-7,
-    cacheWrite: null,
-    output: 0.00002,
+  "claude-opus-5-5": {
+    "provider": "anthropic",
+    "input": 0.000004,
+    "cachedInput": 2e-7,
+    "cacheWrite": null,
+    "output": 0.00002
   },
-  'claude-sonnet-5-5': {
-    provider: 'anthropic',
-    input: 0.000002,
-    cachedInput: 1e-7,
-    cacheWrite: null,
-    output: 0.00001,
+  "claude-sonnet-5-5": {
+    "provider": "anthropic",
+    "input": 0.000002,
+    "cachedInput": 1e-7,
+    "cacheWrite": null,
+    "output": 0.00001
   },
-  'deepseek-ai/DeepSeek-V4-Pro-0813': {
-    provider: 'together',
-    input: 0.00000132,
-    cachedInput: 1.3e-7,
-    cacheWrite: 0.00000132,
-    output: 0.00000396,
+  "deepseek-ai/DeepSeek-V4-Pro-0813": {
+    "provider": "together",
+    "input": 0.00000132,
+    "cachedInput": 1.3e-7,
+    "cacheWrite": 0.00000132,
+    "output": 0.00000396
   },
-  'deepseek-ai/DeepSeek-V4.1-Flash': {
-    provider: 'together',
-    input: 3e-7,
-    cachedInput: 6e-9,
-    cacheWrite: 3e-7,
-    output: 0.0000012,
+  "deepseek-ai/DeepSeek-V4.1-Flash": {
+    "provider": "together",
+    "input": 3e-7,
+    "cachedInput": 6e-9,
+    "cacheWrite": 3e-7,
+    "output": 0.0000012
   },
-  'deepseek-flash': {
-    provider: 'deepseek',
-    input: 1.5e-7,
-    cachedInput: 3e-9,
-    cacheWrite: 1.5e-7,
-    output: 6e-7,
+  "deepseek-flash": {
+    "provider": "deepseek",
+    "input": 1.5e-7,
+    "cachedInput": 3e-9,
+    "cacheWrite": 1.5e-7,
+    "output": 6e-7
   },
-  'DeepSeek-V3.1': {
-    provider: 'sambanova',
-    input: 0.000003,
-    cachedInput: null,
-    cacheWrite: null,
-    output: 0.0000045,
+  "DeepSeek-V3.1": {
+    "provider": "sambanova",
+    "input": 0.000003,
+    "cachedInput": null,
+    "cacheWrite": null,
+    "output": 0.0000045
   },
-  'DeepSeek-V3.2': {
-    provider: 'sambanova',
-    input: 0.000003,
-    cachedInput: null,
-    cacheWrite: null,
-    output: 0.0000045,
+  "DeepSeek-V3.2": {
+    "provider": "sambanova",
+    "input": 0.000003,
+    "cachedInput": null,
+    "cacheWrite": null,
+    "output": 0.0000045
   },
-  'deepseek-v4-flash': {
-    provider: 'deepseek',
-    input: 1.5e-7,
-    cachedInput: 3e-9,
-    cacheWrite: 1.5e-7,
-    output: 6e-7,
+  "deepseek-v4-flash": {
+    "provider": "deepseek",
+    "input": 1.5e-7,
+    "cachedInput": 3e-9,
+    "cacheWrite": 1.5e-7,
+    "output": 6e-7
   },
-  'deepseek-v4-flash-vision-exp': {
-    provider: 'deepseek',
-    input: 1.5e-7,
-    cachedInput: 3e-9,
-    cacheWrite: 1.5e-7,
-    output: 6e-7,
+  "deepseek-v4-flash-vision-exp": {
+    "provider": "deepseek",
+    "input": 1.5e-7,
+    "cachedInput": 3e-9,
+    "cacheWrite": 1.5e-7,
+    "output": 6e-7
   },
-  'deepseek-v4-pro': {
-    provider: 'deepseek',
-    input: 6.6e-7,
-    cachedInput: 2.2e-8,
-    cacheWrite: 6.6e-7,
-    output: 0.00000198,
+  "deepseek-v4-pro": {
+    "provider": "deepseek",
+    "input": 6.6e-7,
+    "cachedInput": 2.2e-8,
+    "cacheWrite": 6.6e-7,
+    "output": 0.00000198
   },
-  'deepseek-v4p1-flash': {
-    provider: 'fireworks',
-    input: 3e-7,
-    cachedInput: 6e-9,
-    cacheWrite: 0,
-    output: 0.0000012,
+  "deepseek-v4p1-flash": {
+    "provider": "fireworks",
+    "input": 3e-7,
+    "cachedInput": 6e-9,
+    "cacheWrite": 0,
+    "output": 0.0000012
   },
-  'deepseek-v4p1-flash-1017': {
-    provider: 'fireworks',
-    input: 3e-7,
-    cachedInput: 6e-9,
-    cacheWrite: null,
-    output: 0.0000012,
+  "deepseek-v4p1-flash-1017": {
+    "provider": "fireworks",
+    "input": 3e-7,
+    "cachedInput": 6e-9,
+    "cacheWrite": null,
+    "output": 0.0000012
   },
-  'deepseek-v4p1-flash-1017-ultrafast': {
-    provider: 'fireworks',
-    input: 0.0000024,
-    cachedInput: 4.8e-8,
-    cacheWrite: null,
-    output: 0.0000096,
+  "deepseek-v4p1-flash-1017-ultrafast": {
+    "provider": "fireworks",
+    "input": 0.0000024,
+    "cachedInput": 4.8e-8,
+    "cacheWrite": null,
+    "output": 0.0000096
   },
-  'ember-1': {
-    provider: 'fireworks',
-    input: 0.000003,
-    cachedInput: 3e-7,
-    cacheWrite: 0.000003,
-    output: 0.000015,
+  "ember-1": {
+    "provider": "fireworks",
+    "input": 0.000003,
+    "cachedInput": 3e-7,
+    "cacheWrite": 0.000003,
+    "output": 0.000015
   },
-  'gemini-2.5-flash-image': {
-    provider: 'google',
-    input: 3e-7,
-    cachedInput: null,
-    cacheWrite: null,
-    output: 0.0000025,
+  "gemini-2.5-flash-image": {
+    "provider": "google",
+    "input": 3e-7,
+    "cachedInput": null,
+    "cacheWrite": null,
+    "output": 0.0000025
   },
-  'gemini-2.5-flash-lite': {
-    provider: 'google',
-    input: 1e-7,
-    cachedInput: 1e-8,
-    cacheWrite: 1e-7,
-    output: 4e-7,
+  "gemini-2.5-flash-lite": {
+    "provider": "google",
+    "input": 1e-7,
+    "cachedInput": 1e-8,
+    "cacheWrite": 1e-7,
+    "output": 4e-7
   },
-  'gemini-3.1-flash-image': {
-    provider: 'google',
-    input: 5e-7,
-    cachedInput: null,
-    cacheWrite: null,
-    output: 0.000003,
+  "gemini-3.1-flash-image": {
+    "provider": "google",
+    "input": 5e-7,
+    "cachedInput": null,
+    "cacheWrite": null,
+    "output": 0.000003
   },
-  'gemini-3.1-flash-lite-image': {
-    provider: 'google',
-    input: 2.5e-7,
-    cachedInput: null,
-    cacheWrite: null,
-    output: 0.0000015,
+  "gemini-3.1-flash-lite-image": {
+    "provider": "google",
+    "input": 2.5e-7,
+    "cachedInput": null,
+    "cacheWrite": null,
+    "output": 0.0000015
   },
-  'gemini-3.1-pro-preview': {
-    provider: 'google',
-    input: 0.000002,
-    cachedInput: 2e-7,
-    cacheWrite: 0.000002,
-    output: 0.000012,
-    tiers: [
+  "gemini-3.1-pro-preview": {
+    "provider": "google",
+    "input": 0.000002,
+    "cachedInput": 2e-7,
+    "cacheWrite": 0.000002,
+    "output": 0.000012,
+    "tiers": [
       {
-        inputTokensGreaterThan: 200000,
-        inputMultiplier: 2,
-        cachedInputMultiplier: 2,
-        cacheWriteInputMultiplier: 2,
-        outputMultiplier: 1.5,
-      },
-    ],
+        "inputTokensGreaterThan": 200000,
+        "inputMultiplier": 2,
+        "cachedInputMultiplier": 2,
+        "cacheWriteInputMultiplier": 2,
+        "outputMultiplier": 1.5
+      }
+    ]
   },
-  'gemini-3.1-pro-preview-customtools': {
-    provider: 'google',
-    input: 0.000002,
-    cachedInput: 2e-7,
-    cacheWrite: 0.000002,
-    output: 0.000012,
-    tiers: [
+  "gemini-3.1-pro-preview-customtools": {
+    "provider": "google",
+    "input": 0.000002,
+    "cachedInput": 2e-7,
+    "cacheWrite": 0.000002,
+    "output": 0.000012,
+    "tiers": [
       {
-        inputTokensGreaterThan: 200000,
-        inputMultiplier: 2,
-        cachedInputMultiplier: 2,
-        cacheWriteInputMultiplier: 2,
-        outputMultiplier: 1.5,
-      },
-    ],
+        "inputTokensGreaterThan": 200000,
+        "inputMultiplier": 2,
+        "cachedInputMultiplier": 2,
+        "cacheWriteInputMultiplier": 2,
+        "outputMultiplier": 1.5
+      }
+    ]
   },
-  'gemini-3.8-flash': {
-    provider: 'google',
-    input: 0.0000015,
-    cachedInput: 1.5e-7,
-    cacheWrite: 0.0000015,
-    output: 0.0000075,
+  "gemini-3.8-flash": {
+    "provider": "google",
+    "input": 0.0000015,
+    "cachedInput": 1.5e-7,
+    "cacheWrite": 0.0000015,
+    "output": 0.0000075
   },
-  'gemini-3.8-flash-lite-tts': {
-    provider: 'google',
-    input: 0.000001,
-    cachedInput: 2.5e-7,
-    cacheWrite: 0.000001,
-    output: 0.000012,
+  "gemini-3.8-flash-lite-tts": {
+    "provider": "google",
+    "input": 0.000001,
+    "cachedInput": 2.5e-7,
+    "cacheWrite": 0.000001,
+    "output": 0.000012
   },
-  'gemini-3.8-flash-tts': {
-    provider: 'google',
-    input: 0.000001,
-    cachedInput: 2.5e-7,
-    cacheWrite: 0.000001,
-    output: 0.000018,
+  "gemini-3.8-flash-tts": {
+    "provider": "google",
+    "input": 0.000001,
+    "cachedInput": 2.5e-7,
+    "cacheWrite": 0.000001,
+    "output": 0.000018
   },
-  'gemini-4-argon': {
-    provider: 'google',
-    input: 0.000002,
-    cachedInput: 1.0000000000000001e-7,
-    cacheWrite: 0.000002,
-    output: 0.00001,
+  "gemini-4-argon": {
+    "provider": "google",
+    "input": 0.000002,
+    "cachedInput": 1.0000000000000001e-7,
+    "cacheWrite": 0.000002,
+    "output": 0.00001
   },
-  'gemini-4-carbon': {
-    provider: 'google',
-    input: 0.000004,
-    cachedInput: 2.0000000000000002e-7,
-    cacheWrite: 0.000004,
-    output: 0.00002,
+  "gemini-4-carbon": {
+    "provider": "google",
+    "input": 0.000004,
+    "cachedInput": 2.0000000000000002e-7,
+    "cacheWrite": 0.000004,
+    "output": 0.00002
   },
-  'gemini-flash-latest': {
-    provider: 'google',
-    input: 0.0000015,
-    cachedInput: null,
-    cacheWrite: null,
-    output: 0.0000075,
+  "gemini-flash-latest": {
+    "provider": "google",
+    "input": 0.0000015,
+    "cachedInput": null,
+    "cacheWrite": null,
+    "output": 0.0000075
   },
-  'gemini-nano-banana-2.1': {
-    provider: 'google',
-    input: 0.0000015,
-    cachedInput: null,
-    cacheWrite: null,
-    output: 0.0000075,
+  "gemini-nano-banana-2.1": {
+    "provider": "google",
+    "input": 0.0000015,
+    "cachedInput": null,
+    "cacheWrite": null,
+    "output": 0.0000075
   },
-  'glm-5.2': {
-    provider: 'zai',
-    input: 0.0000014,
-    cachedInput: 2.6e-7,
-    cacheWrite: 0,
-    output: 0.0000044,
+  "glm-5.2": {
+    "provider": "zai",
+    "input": 0.0000014,
+    "cachedInput": 2.6e-7,
+    "cacheWrite": 0,
+    "output": 0.0000044
   },
-  'glm-5.3': {
-    provider: 'zai',
-    input: 0.0000014,
-    cachedInput: 2.6e-7,
-    cacheWrite: 0,
-    output: 0.0000044,
+  "glm-5.3": {
+    "provider": "zai",
+    "input": 0.0000014,
+    "cachedInput": 2.6e-7,
+    "cacheWrite": 0,
+    "output": 0.0000044
   },
-  'glm-5.3-flash': {
-    provider: 'moonmath',
-    input: 1.5e-7,
-    cachedInput: 4e-8,
-    cacheWrite: 1.5e-7,
-    output: 5e-7,
+  "glm-5.3-flash": {
+    "provider": "moonmath",
+    "input": 1.5e-7,
+    "cachedInput": 4e-8,
+    "cacheWrite": 1.5e-7,
+    "output": 5e-7
   },
-  'glm-5.3-flashx-legal': {
-    provider: 'zai',
-    input: 3.7e-7,
-    cachedInput: 7.5e-8,
-    cacheWrite: null,
-    output: 0.00000125,
+  "glm-5.3-flashx-legal": {
+    "provider": "zai",
+    "input": 3.7e-7,
+    "cachedInput": 7.5e-8,
+    "cacheWrite": null,
+    "output": 0.00000125
   },
-  'glm-5.4': {
-    provider: 'zai',
-    input: 0.0000014,
-    cachedInput: 2.6e-7,
-    cacheWrite: 0,
-    output: 0.0000044,
+  "glm-5.4": {
+    "provider": "zai",
+    "input": 0.0000014,
+    "cachedInput": 2.6e-7,
+    "cacheWrite": 0,
+    "output": 0.0000044
   },
-  'glm-5p3': {
-    provider: 'fireworks',
-    input: 0.0000014,
-    cachedInput: 2.6e-7,
-    cacheWrite: 0.0000014,
-    output: 0.0000044,
+  "glm-5p3": {
+    "provider": "fireworks",
+    "input": 0.0000014,
+    "cachedInput": 2.6e-7,
+    "cacheWrite": 0.0000014,
+    "output": 0.0000044
   },
-  'glm-5p3-fast': {
-    provider: 'fireworks',
-    input: 0.0000021,
-    cachedInput: 3.9e-7,
-    cacheWrite: null,
-    output: 0.0000066,
+  "glm-5p3-fast": {
+    "provider": "fireworks",
+    "input": 0.0000021,
+    "cachedInput": 3.9e-7,
+    "cacheWrite": null,
+    "output": 0.0000066
   },
-  'glm-5p3-flash': {
-    provider: 'fireworks',
-    input: 1.5e-7,
-    cachedInput: 3e-8,
-    cacheWrite: null,
-    output: 5e-7,
+  "glm-5p3-flash": {
+    "provider": "fireworks",
+    "input": 1.5e-7,
+    "cachedInput": 3e-8,
+    "cacheWrite": null,
+    "output": 5e-7
   },
-  'google/gemini-4-hydrogen': {
-    provider: 'google',
-    input: 0.0000015,
-    cachedInput: 7.5e-8,
-    cacheWrite: 0.0000015,
-    output: 0.0000075,
+  "google/gemini-4-hydrogen": {
+    "provider": "google",
+    "input": 0.0000015,
+    "cachedInput": 7.5e-8,
+    "cacheWrite": 0.0000015,
+    "output": 0.0000075
   },
-  'google/gemini-4-neon': {
-    provider: 'google',
-    input: 0.000003,
-    cachedInput: 1.5e-7,
-    cacheWrite: 0.000003,
-    output: 0.000015,
+  "google/gemini-4-neon": {
+    "provider": "google",
+    "input": 0.000003,
+    "cachedInput": 1.5e-7,
+    "cacheWrite": 0.000003,
+    "output": 0.000015
   },
-  'gpt-4o-mini-transcribe': {
-    provider: 'openai',
-    input: 0.00000125,
-    cachedInput: null,
-    cacheWrite: null,
-    output: 0.000005,
+  "gpt-4o-mini-transcribe": {
+    "provider": "openai",
+    "input": 0.00000125,
+    "cachedInput": null,
+    "cacheWrite": null,
+    "output": 0.000005
   },
-  'gpt-4o-mini-tts': {
-    provider: 'openai',
-    input: 6e-7,
-    cachedInput: 6e-7,
-    cacheWrite: 0,
-    output: 0.000012,
+  "gpt-4o-mini-tts": {
+    "provider": "openai",
+    "input": 6e-7,
+    "cachedInput": 6e-7,
+    "cacheWrite": 0,
+    "output": 0.000012
   },
-  'gpt-4o-mini-tts-2025-03-20': {
-    provider: 'openai',
-    input: 6e-7,
-    cachedInput: 6e-7,
-    cacheWrite: 0,
-    output: 0.000012,
+  "gpt-4o-mini-tts-2025-03-20": {
+    "provider": "openai",
+    "input": 6e-7,
+    "cachedInput": 6e-7,
+    "cacheWrite": 0,
+    "output": 0.000012
   },
-  'gpt-4o-mini-tts-2025-12-15': {
-    provider: 'openai',
-    input: 6e-7,
-    cachedInput: 6e-7,
-    cacheWrite: 0,
-    output: 0.000012,
+  "gpt-4o-mini-tts-2025-12-15": {
+    "provider": "openai",
+    "input": 6e-7,
+    "cachedInput": 6e-7,
+    "cacheWrite": 0,
+    "output": 0.000012
   },
-  'gpt-4o-transcribe': {
-    provider: 'openai',
-    input: 0.0000025,
-    cachedInput: null,
-    cacheWrite: null,
-    output: 0.00001,
+  "gpt-4o-transcribe": {
+    "provider": "openai",
+    "input": 0.0000025,
+    "cachedInput": null,
+    "cacheWrite": null,
+    "output": 0.00001
   },
-  'gpt-5.6-luna': {
-    provider: 'openai',
-    input: 2e-7,
-    cachedInput: 2e-8,
-    cacheWrite: 2.5e-7,
-    output: 0.0000012,
-    tiers: [
+  "gpt-5.6-luna": {
+    "provider": "openai",
+    "input": 2e-7,
+    "cachedInput": 2e-8,
+    "cacheWrite": 2.5e-7,
+    "output": 0.0000012,
+    "tiers": [
       {
-        inputTokensGreaterThan: 272000,
-        inputMultiplier: 2,
-        cachedInputMultiplier: 2,
-        cacheWriteInputMultiplier: 2,
-        outputMultiplier: 1.5,
-      },
-    ],
+        "inputTokensGreaterThan": 272000,
+        "inputMultiplier": 2,
+        "cachedInputMultiplier": 2,
+        "cacheWriteInputMultiplier": 2,
+        "outputMultiplier": 1.5
+      }
+    ]
   },
-  'gpt-5.6-sol': {
-    provider: 'openai',
-    input: 0.000004,
-    cachedInput: 4e-7,
-    cacheWrite: 0.000005,
-    output: 0.00002,
-    tiers: [
+  "gpt-5.6-sol": {
+    "provider": "openai",
+    "input": 0.000004,
+    "cachedInput": 4e-7,
+    "cacheWrite": 0.000005,
+    "output": 0.00002,
+    "tiers": [
       {
-        inputTokensGreaterThan: 272000,
-        inputMultiplier: 2,
-        cachedInputMultiplier: 2,
-        cacheWriteInputMultiplier: 2,
-        outputMultiplier: 1.5,
-      },
-    ],
+        "inputTokensGreaterThan": 272000,
+        "inputMultiplier": 2,
+        "cachedInputMultiplier": 2,
+        "cacheWriteInputMultiplier": 2,
+        "outputMultiplier": 1.5
+      }
+    ]
   },
-  'gpt-5.6-terra': {
-    provider: 'openai',
-    input: 0.000002,
-    cachedInput: 2e-7,
-    cacheWrite: 0.0000025,
-    output: 0.000012,
-    tiers: [
+  "gpt-5.6-terra": {
+    "provider": "openai",
+    "input": 0.000002,
+    "cachedInput": 2e-7,
+    "cacheWrite": 0.0000025,
+    "output": 0.000012,
+    "tiers": [
       {
-        inputTokensGreaterThan: 272000,
-        inputMultiplier: 2,
-        cachedInputMultiplier: 2,
-        cacheWriteInputMultiplier: 2,
-        outputMultiplier: 1.5,
-      },
-    ],
+        "inputTokensGreaterThan": 272000,
+        "inputMultiplier": 2,
+        "cachedInputMultiplier": 2,
+        "cacheWriteInputMultiplier": 2,
+        "outputMultiplier": 1.5
+      }
+    ]
   },
-  'gpt-6-astra': {
-    provider: 'openai',
-    input: 0.00001,
-    cachedInput: 0.000001,
-    cacheWrite: 0.0000125,
-    output: 0.00005,
-    tiers: [
+  "gpt-6-astra": {
+    "provider": "openai",
+    "input": 0.00001,
+    "cachedInput": 0.000001,
+    "cacheWrite": 0.0000125,
+    "output": 0.00005,
+    "tiers": [
       {
-        inputTokensGreaterThan: 272000,
-        inputMultiplier: 2,
-        cachedInputMultiplier: 2,
-        cacheWriteInputMultiplier: 2,
-        outputMultiplier: 1.5,
-      },
-    ],
+        "inputTokensGreaterThan": 272000,
+        "inputMultiplier": 2,
+        "cachedInputMultiplier": 2,
+        "cacheWriteInputMultiplier": 2,
+        "outputMultiplier": 1.5
+      }
+    ]
   },
-  'gpt-6-luna': {
-    provider: 'openai',
-    input: 1e-7,
-    cachedInput: 1e-8,
-    cacheWrite: 1.25e-7,
-    output: 5e-7,
-    tiers: [
+  "gpt-6-luna": {
+    "provider": "openai",
+    "input": 1e-7,
+    "cachedInput": 1e-8,
+    "cacheWrite": 1.25e-7,
+    "output": 5e-7,
+    "tiers": [
       {
-        inputTokensGreaterThan: 272000,
-        inputMultiplier: 2,
-        cachedInputMultiplier: 2,
-        cacheWriteInputMultiplier: 2,
-        outputMultiplier: 1.5,
-      },
-    ],
+        "inputTokensGreaterThan": 272000,
+        "inputMultiplier": 2,
+        "cachedInputMultiplier": 2,
+        "cacheWriteInputMultiplier": 2,
+        "outputMultiplier": 1.5
+      }
+    ]
   },
-  'gpt-6-sol': {
-    provider: 'openai',
-    input: 0.000002,
-    cachedInput: 2e-7,
-    cacheWrite: 0.0000025,
-    output: 0.00001,
-    tiers: [
+  "gpt-6-sol": {
+    "provider": "openai",
+    "input": 0.000002,
+    "cachedInput": 2e-7,
+    "cacheWrite": 0.0000025,
+    "output": 0.00001,
+    "tiers": [
       {
-        inputTokensGreaterThan: 272000,
-        inputMultiplier: 2,
-        cachedInputMultiplier: 2,
-        cacheWriteInputMultiplier: 2,
-        outputMultiplier: 1.5,
-      },
-    ],
+        "inputTokensGreaterThan": 272000,
+        "inputMultiplier": 2,
+        "cachedInputMultiplier": 2,
+        "cacheWriteInputMultiplier": 2,
+        "outputMultiplier": 1.5
+      }
+    ]
   },
-  'gpt-6.1-sol': {
-    provider: 'openai',
-    input: 0.000002,
-    cachedInput: 1e-7,
-    cacheWrite: 0.0000025,
-    output: 0.00001,
-    tiers: [
+  "gpt-6.1-sol": {
+    "provider": "openai",
+    "input": 0.000002,
+    "cachedInput": 1e-7,
+    "cacheWrite": 0.0000025,
+    "output": 0.00001,
+    "tiers": [
       {
-        inputTokensGreaterThan: 272000,
-        inputMultiplier: 2,
-        cachedInputMultiplier: 2,
-        cacheWriteInputMultiplier: 2,
-        outputMultiplier: 1.5,
-      },
-    ],
+        "inputTokensGreaterThan": 272000,
+        "inputMultiplier": 2,
+        "cachedInputMultiplier": 2,
+        "cacheWriteInputMultiplier": 2,
+        "outputMultiplier": 1.5
+      }
+    ]
   },
-  'gpt-6.1-terra': {
-    provider: 'openai',
-    input: 0.000001,
-    cachedInput: 5e-8,
-    cacheWrite: 0.00000125,
-    output: 0.000005,
-    tiers: [
+  "gpt-6.1-terra": {
+    "provider": "openai",
+    "input": 0.000001,
+    "cachedInput": 5e-8,
+    "cacheWrite": 0.00000125,
+    "output": 0.000005,
+    "tiers": [
       {
-        inputTokensGreaterThan: 272000,
-        inputMultiplier: 2,
-        cachedInputMultiplier: 2,
-        cacheWriteInputMultiplier: 2,
-        outputMultiplier: 1.5,
-      },
-    ],
+        "inputTokensGreaterThan": 272000,
+        "inputMultiplier": 2,
+        "cachedInputMultiplier": 2,
+        "cacheWriteInputMultiplier": 2,
+        "outputMultiplier": 1.5
+      }
+    ]
   },
-  'gpt-6.2-astra': {
-    provider: 'openai',
-    input: 0.000008,
-    cachedInput: 4.0000000000000003e-7,
-    cacheWrite: 0.00001,
-    output: 0.00004,
-    tiers: [
+  "gpt-6.2-astra": {
+    "provider": "openai",
+    "input": 0.000008,
+    "cachedInput": 4.0000000000000003e-7,
+    "cacheWrite": 0.00001,
+    "output": 0.00004,
+    "tiers": [
       {
-        inputTokensGreaterThan: 272000,
-        inputMultiplier: 2,
-        cachedInputMultiplier: 2,
-        cacheWriteInputMultiplier: 2,
-        outputMultiplier: 1.5,
-      },
-    ],
+        "inputTokensGreaterThan": 272000,
+        "inputMultiplier": 2,
+        "cachedInputMultiplier": 2,
+        "cacheWriteInputMultiplier": 2,
+        "outputMultiplier": 1.5
+      }
+    ]
   },
-  'gpt-6.2-sol': {
-    provider: 'openai',
-    input: 0.000002,
-    cachedInput: 1.0000000000000001e-7,
-    cacheWrite: 0.0000025,
-    output: 0.00001,
-    tiers: [
+  "gpt-6.2-sol": {
+    "provider": "openai",
+    "input": 0.000002,
+    "cachedInput": 1.0000000000000001e-7,
+    "cacheWrite": 0.0000025,
+    "output": 0.00001,
+    "tiers": [
       {
-        inputTokensGreaterThan: 272000,
-        inputMultiplier: 2,
-        cachedInputMultiplier: 2,
-        cacheWriteInputMultiplier: 2,
-        outputMultiplier: 1.5,
-      },
-    ],
+        "inputTokensGreaterThan": 272000,
+        "inputMultiplier": 2,
+        "cachedInputMultiplier": 2,
+        "cacheWriteInputMultiplier": 2,
+        "outputMultiplier": 1.5
+      }
+    ]
   },
-  'gpt-audio': {
-    provider: 'openai',
-    input: 0.0000025,
-    cachedInput: 0.0000025,
-    cacheWrite: 0,
-    output: 0.00001,
+  "gpt-audio": {
+    "provider": "openai",
+    "input": 0.0000025,
+    "cachedInput": 0.0000025,
+    "cacheWrite": 0,
+    "output": 0.00001
   },
-  'gpt-audio-1.5': {
-    provider: 'openai',
-    input: 0.0000025,
-    cachedInput: 0.0000025,
-    cacheWrite: 0,
-    output: 0.00001,
+  "gpt-audio-1.5": {
+    "provider": "openai",
+    "input": 0.0000025,
+    "cachedInput": 0.0000025,
+    "cacheWrite": 0,
+    "output": 0.00001
   },
-  'gpt-audio-mini': {
-    provider: 'openai',
-    input: 6e-7,
-    cachedInput: 6e-7,
-    cacheWrite: 0,
-    output: 0.0000024,
+  "gpt-audio-mini": {
+    "provider": "openai",
+    "input": 6e-7,
+    "cachedInput": 6e-7,
+    "cacheWrite": 0,
+    "output": 0.0000024
   },
-  'gpt-image-2': {
-    provider: 'openai',
-    input: 0.000005,
-    cachedInput: null,
-    cacheWrite: null,
-    output: 0.00003,
+  "gpt-image-2": {
+    "provider": "openai",
+    "input": 0.000005,
+    "cachedInput": null,
+    "cacheWrite": null,
+    "output": 0.00003
   },
-  'gpt-image-2.5-flare': {
-    provider: 'openai',
-    input: 0.000005,
-    cachedInput: null,
-    cacheWrite: null,
-    output: 0.00003,
+  "gpt-image-2.5-flare": {
+    "provider": "openai",
+    "input": 0.000005,
+    "cachedInput": null,
+    "cacheWrite": null,
+    "output": 0.00003
   },
-  'gpt-image-2.5-sunburst': {
-    provider: 'openai',
-    input: 0.000005,
-    cachedInput: null,
-    cacheWrite: null,
-    output: 0.00003,
+  "gpt-image-2.5-sunburst": {
+    "provider": "openai",
+    "input": 0.000005,
+    "cachedInput": null,
+    "cacheWrite": null,
+    "output": 0.00003
   },
-  'gpt-image-2.6-flare': {
-    provider: 'openai',
-    input: 0.000005,
-    cachedInput: null,
-    cacheWrite: null,
-    output: 0.00003,
+  "gpt-image-2.6-flare": {
+    "provider": "openai",
+    "input": 0.000005,
+    "cachedInput": null,
+    "cacheWrite": null,
+    "output": 0.00003
   },
-  'gpt-image-2.6-sunburst': {
-    provider: 'openai',
-    input: 0.000005,
-    cachedInput: null,
-    cacheWrite: null,
-    output: 0.00003,
+  "gpt-image-2.6-sunburst": {
+    "provider": "openai",
+    "input": 0.000005,
+    "cachedInput": null,
+    "cacheWrite": null,
+    "output": 0.00003
   },
-  'gpt-oss-120b': {
-    provider: 'fireworks',
-    input: 1.5e-7,
-    cachedInput: 1.5e-8,
-    cacheWrite: null,
-    output: 6e-7,
+  "gpt-oss-120b": {
+    "provider": "fireworks",
+    "input": 1.5e-7,
+    "cachedInput": 1.5e-8,
+    "cacheWrite": null,
+    "output": 6e-7
   },
-  'grok-4.20-0309-non-reasoning': {
-    provider: 'xai',
-    input: 0.00000125,
-    cachedInput: 2.0000000000000002e-7,
-    cacheWrite: 0.00000125,
-    output: 0.0000025,
-    tiers: [
+  "grok-4.20-0309-non-reasoning": {
+    "provider": "xai",
+    "input": 0.00000125,
+    "cachedInput": 2.0000000000000002e-7,
+    "cacheWrite": 0.00000125,
+    "output": 0.0000025,
+    "tiers": [
       {
-        inputTokensGreaterThan: 199999,
-        inputMultiplier: 2,
-        cachedInputMultiplier: 2,
-        cacheWriteInputMultiplier: 2,
-        outputMultiplier: 2,
-      },
-    ],
+        "inputTokensGreaterThan": 199999,
+        "inputMultiplier": 2,
+        "cachedInputMultiplier": 2,
+        "cacheWriteInputMultiplier": 2,
+        "outputMultiplier": 2
+      }
+    ]
   },
-  'grok-4.20-0309-reasoning': {
-    provider: 'xai',
-    input: 0.00000125,
-    cachedInput: 2.0000000000000002e-7,
-    cacheWrite: 0.00000125,
-    output: 0.0000025,
-    tiers: [
+  "grok-4.20-0309-reasoning": {
+    "provider": "xai",
+    "input": 0.00000125,
+    "cachedInput": 2.0000000000000002e-7,
+    "cacheWrite": 0.00000125,
+    "output": 0.0000025,
+    "tiers": [
       {
-        inputTokensGreaterThan: 199999,
-        inputMultiplier: 2,
-        cachedInputMultiplier: 2,
-        cacheWriteInputMultiplier: 2,
-        outputMultiplier: 2,
-      },
-    ],
+        "inputTokensGreaterThan": 199999,
+        "inputMultiplier": 2,
+        "cachedInputMultiplier": 2,
+        "cacheWriteInputMultiplier": 2,
+        "outputMultiplier": 2
+      }
+    ]
   },
-  'grok-4.20-multi-agent-0309': {
-    provider: 'xai',
-    input: 0.00000125,
-    cachedInput: 2.0000000000000002e-7,
-    cacheWrite: 0.00000125,
-    output: 0.0000025,
-    tiers: [
+  "grok-4.20-multi-agent-0309": {
+    "provider": "xai",
+    "input": 0.00000125,
+    "cachedInput": 2.0000000000000002e-7,
+    "cacheWrite": 0.00000125,
+    "output": 0.0000025,
+    "tiers": [
       {
-        inputTokensGreaterThan: 199999,
-        inputMultiplier: 2,
-        cachedInputMultiplier: 2,
-        cacheWriteInputMultiplier: 2,
-        outputMultiplier: 2,
-      },
-    ],
+        "inputTokensGreaterThan": 199999,
+        "inputMultiplier": 2,
+        "cachedInputMultiplier": 2,
+        "cacheWriteInputMultiplier": 2,
+        "outputMultiplier": 2
+      }
+    ]
   },
-  'grok-4.3': {
-    provider: 'xai',
-    input: 0.00000125,
-    cachedInput: 2.0000000000000002e-7,
-    cacheWrite: 0.00000125,
-    output: 0.0000025,
-    tiers: [
+  "grok-4.3": {
+    "provider": "xai",
+    "input": 0.00000125,
+    "cachedInput": 2.0000000000000002e-7,
+    "cacheWrite": 0.00000125,
+    "output": 0.0000025,
+    "tiers": [
       {
-        inputTokensGreaterThan: 199999,
-        inputMultiplier: 2,
-        cachedInputMultiplier: 2,
-        cacheWriteInputMultiplier: 2,
-        outputMultiplier: 2,
-      },
-    ],
+        "inputTokensGreaterThan": 199999,
+        "inputMultiplier": 2,
+        "cachedInputMultiplier": 2,
+        "cacheWriteInputMultiplier": 2,
+        "outputMultiplier": 2
+      }
+    ]
   },
-  'grok-4.5': {
-    provider: 'xai',
-    input: 0.000002,
-    cachedInput: 3e-7,
-    cacheWrite: 0.000002,
-    output: 0.000006,
-    tiers: [
+  "grok-4.5": {
+    "provider": "xai",
+    "input": 0.000002,
+    "cachedInput": 3e-7,
+    "cacheWrite": 0.000002,
+    "output": 0.000006,
+    "tiers": [
       {
-        inputTokensGreaterThan: 199999,
-        inputMultiplier: 2,
-        cachedInputMultiplier: 2,
-        cacheWriteInputMultiplier: 2,
-        outputMultiplier: 2,
-      },
-    ],
+        "inputTokensGreaterThan": 199999,
+        "inputMultiplier": 2,
+        "cachedInputMultiplier": 2,
+        "cacheWriteInputMultiplier": 2,
+        "outputMultiplier": 2
+      }
+    ]
   },
-  'grok-4.6': {
-    provider: 'xai',
-    input: 0.000002,
-    cachedInput: 5e-7,
-    cacheWrite: 0.000002,
-    output: 0.000006,
-    tiers: [
+  "grok-4.6": {
+    "provider": "xai",
+    "input": 0.000002,
+    "cachedInput": 5e-7,
+    "cacheWrite": 0.000002,
+    "output": 0.000006,
+    "tiers": [
       {
-        inputTokensGreaterThan: 199999,
-        inputMultiplier: 2,
-        cachedInputMultiplier: 2,
-        cacheWriteInputMultiplier: 2,
-        outputMultiplier: 2,
-      },
-    ],
+        "inputTokensGreaterThan": 199999,
+        "inputMultiplier": 2,
+        "cachedInputMultiplier": 2,
+        "cacheWriteInputMultiplier": 2,
+        "outputMultiplier": 2
+      }
+    ]
   },
-  'grok-4.7': {
-    provider: 'xai',
-    input: 0.000002,
-    cachedInput: 5e-7,
-    cacheWrite: 0.000002,
-    output: 0.000006,
-    tiers: [
+  "grok-4.7": {
+    "provider": "xai",
+    "input": 0.000002,
+    "cachedInput": 5e-7,
+    "cacheWrite": 0.000002,
+    "output": 0.000006,
+    "tiers": [
       {
-        inputTokensGreaterThan: 199999,
-        inputMultiplier: 2,
-        cachedInputMultiplier: 2,
-        cacheWriteInputMultiplier: 2,
-        outputMultiplier: 2,
-      },
-    ],
+        "inputTokensGreaterThan": 199999,
+        "inputMultiplier": 2,
+        "cachedInputMultiplier": 2,
+        "cacheWriteInputMultiplier": 2,
+        "outputMultiplier": 2
+      }
+    ]
   },
-  'grok-build-0.1': {
-    provider: 'xai',
-    input: 0.000001,
-    cachedInput: 2.0000000000000002e-7,
-    cacheWrite: 0.000001,
-    output: 0.000002,
-    tiers: [
+  "grok-build-0.1": {
+    "provider": "xai",
+    "input": 0.000001,
+    "cachedInput": 2.0000000000000002e-7,
+    "cacheWrite": 0.000001,
+    "output": 0.000002,
+    "tiers": [
       {
-        inputTokensGreaterThan: 199999,
-        inputMultiplier: 2,
-        cachedInputMultiplier: 2,
-        cacheWriteInputMultiplier: 2,
-        outputMultiplier: 2,
-      },
-    ],
+        "inputTokensGreaterThan": 199999,
+        "inputMultiplier": 2,
+        "cachedInputMultiplier": 2,
+        "cacheWriteInputMultiplier": 2,
+        "outputMultiplier": 2
+      }
+    ]
   },
-  k3: {
-    provider: 'moonshot',
-    input: 0.000003,
-    cachedInput: 3e-7,
-    cacheWrite: null,
-    output: 0.000015,
+  "k3": {
+    "provider": "moonshot",
+    "input": 0.000003,
+    "cachedInput": 3e-7,
+    "cacheWrite": null,
+    "output": 0.000015
   },
-  'k3.1-pro': {
-    provider: 'moonshot',
-    input: 0.000002,
-    cachedInput: 2.0000000000000002e-7,
-    cacheWrite: null,
-    output: 0.00001,
+  "k3.1-pro": {
+    "provider": "moonshot",
+    "input": 0.000002,
+    "cachedInput": 2.0000000000000002e-7,
+    "cacheWrite": null,
+    "output": 0.00001
   },
-  'kimi-k3': {
-    provider: 'moonshot',
-    input: 0.000003,
-    cachedInput: 3e-7,
-    cacheWrite: null,
-    output: 0.000015,
+  "kimi-k3": {
+    "provider": "moonshot",
+    "input": 0.000003,
+    "cachedInput": 3e-7,
+    "cacheWrite": null,
+    "output": 0.000015
   },
-  'kimi-k3-fast': {
-    provider: 'fireworks',
-    input: 0.0000045,
-    cachedInput: 4.5e-7,
-    cacheWrite: null,
-    output: 0.0000225,
+  "kimi-k3-fast": {
+    "provider": "fireworks",
+    "input": 0.0000045,
+    "cachedInput": 4.5e-7,
+    "cacheWrite": null,
+    "output": 0.0000225
   },
-  'kimi-k3.1-pro': {
-    provider: 'moonshot',
-    input: 0.000002,
-    cachedInput: 2.0000000000000002e-7,
-    cacheWrite: null,
-    output: 0.00001,
+  "kimi-k3.1-pro": {
+    "provider": "moonshot",
+    "input": 0.000002,
+    "cachedInput": 2.0000000000000002e-7,
+    "cacheWrite": null,
+    "output": 0.00001
   },
-  'kimi-k3.1-pro-highspeed': {
-    provider: 'moonshot',
-    input: 0.000004,
-    cachedInput: 2.0000000000000002e-7,
-    cacheWrite: null,
-    output: 0.00002,
+  "kimi-k3.1-pro-highspeed": {
+    "provider": "moonshot",
+    "input": 0.000004,
+    "cachedInput": 2.0000000000000002e-7,
+    "cacheWrite": null,
+    "output": 0.00002
   },
-  'labs-leanstral-1-5': {
-    provider: 'mistral',
-    input: 0,
-    cachedInput: 0,
-    cacheWrite: 0,
-    output: 0,
+  "labs-leanstral-1-5": {
+    "provider": "mistral",
+    "input": 0,
+    "cachedInput": 0,
+    "cacheWrite": 0,
+    "output": 0
   },
-  'Meta-Llama-3.3-70B-Instruct': {
-    provider: 'sambanova',
-    input: 6e-7,
-    cachedInput: null,
-    cacheWrite: null,
-    output: 0.0000012,
+  "Meta-Llama-3.3-70B-Instruct": {
+    "provider": "sambanova",
+    "input": 6e-7,
+    "cachedInput": null,
+    "cacheWrite": null,
+    "output": 0.0000012
   },
-  'meta-llama/llama-prompt-guard-2-22m': {
-    provider: 'groq',
-    input: 3e-8,
-    cachedInput: null,
-    cacheWrite: null,
-    output: 3e-8,
+  "meta-llama/llama-prompt-guard-2-22m": {
+    "provider": "groq",
+    "input": 3e-8,
+    "cachedInput": null,
+    "cacheWrite": null,
+    "output": 3e-8
   },
-  'meta-llama/llama-prompt-guard-2-86m': {
-    provider: 'groq',
-    input: 4e-8,
-    cachedInput: null,
-    cacheWrite: null,
-    output: 4e-8,
+  "meta-llama/llama-prompt-guard-2-86m": {
+    "provider": "groq",
+    "input": 4e-8,
+    "cachedInput": null,
+    "cacheWrite": null,
+    "output": 4e-8
   },
-  'meta-models/Muse-Spark-Open-816B-A42B': {
-    provider: 'together',
-    input: 0.00000125,
-    cachedInput: 1.5e-7,
-    cacheWrite: 0.00000125,
-    output: 0.00000425,
+  "meta-models/Muse-Spark-Open-816B-A42B": {
+    "provider": "together",
+    "input": 0.00000125,
+    "cachedInput": 1.5e-7,
+    "cacheWrite": 0.00000125,
+    "output": 0.00000425
   },
-  'minimax-m3': {
-    provider: 'fireworks',
-    input: 3e-7,
-    cachedInput: 6e-8,
-    cacheWrite: null,
-    output: 0.0000012,
+  "minimax-m3": {
+    "provider": "fireworks",
+    "input": 3e-7,
+    "cachedInput": 6e-8,
+    "cacheWrite": null,
+    "output": 0.0000012
   },
-  'MiniMax-M3': {
-    provider: 'sambanova',
-    input: 6e-7,
-    cachedInput: null,
-    cacheWrite: null,
-    output: 0.0000024,
+  "MiniMax-M3": {
+    "provider": "sambanova",
+    "input": 6e-7,
+    "cachedInput": null,
+    "cacheWrite": null,
+    "output": 0.0000024
   },
-  'minimax-m3p1-flash': {
-    provider: 'fireworks',
-    input: 1.5e-7,
-    cachedInput: 1.5e-8,
-    cacheWrite: null,
-    output: 6e-7,
+  "minimax-m3p1-flash": {
+    "provider": "fireworks",
+    "input": 1.5e-7,
+    "cachedInput": 1.5e-8,
+    "cacheWrite": null,
+    "output": 6e-7
   },
-  'mistral-large-4': {
-    provider: 'mistral',
-    input: 7e-7,
-    cachedInput: 7e-8,
-    cacheWrite: null,
-    output: 0.0000021,
+  "mistral-large-4": {
+    "provider": "mistral",
+    "input": 7e-7,
+    "cachedInput": 7e-8,
+    "cacheWrite": null,
+    "output": 0.0000021
   },
-  'mistral-large-4-0': {
-    provider: 'mistral',
-    input: 7e-7,
-    cachedInput: 7e-8,
-    cacheWrite: 7e-7,
-    output: 0.0000021000000000000002,
+  "mistral-large-4-0": {
+    "provider": "mistral",
+    "input": 7e-7,
+    "cachedInput": 7e-8,
+    "cacheWrite": 7e-7,
+    "output": 0.0000021000000000000002
   },
-  'mistral-medium-3': {
-    provider: 'mistral',
-    input: 0.0000015,
-    cachedInput: 1.5e-7,
-    cacheWrite: null,
-    output: 0.0000075,
+  "mistral-medium-3": {
+    "provider": "mistral",
+    "input": 0.0000015,
+    "cachedInput": 1.5e-7,
+    "cacheWrite": null,
+    "output": 0.0000075
   },
-  'mistral-medium-3-5': {
-    provider: 'mistral',
-    input: 0.0000015,
-    cachedInput: 1.5e-7,
-    cacheWrite: null,
-    output: 0.0000075,
+  "mistral-medium-3-5": {
+    "provider": "mistral",
+    "input": 0.0000015,
+    "cachedInput": 1.5e-7,
+    "cacheWrite": null,
+    "output": 0.0000075
   },
-  'mistral-moderation-2603': {
-    provider: 'mistral',
-    input: 0,
-    cachedInput: 0,
-    cacheWrite: 0,
-    output: 0,
+  "mistral-moderation-2603": {
+    "provider": "mistral",
+    "input": 0,
+    "cachedInput": 0,
+    "cacheWrite": 0,
+    "output": 0
   },
-  'moonshotai/Kimi-K3': {
-    provider: 'together',
-    input: 0.000003,
-    cachedInput: 3e-7,
-    cacheWrite: 0.000003,
-    output: 0.000015,
+  "moonshotai/Kimi-K3": {
+    "provider": "together",
+    "input": 0.000003,
+    "cachedInput": 3e-7,
+    "cacheWrite": 0.000003,
+    "output": 0.000015
   },
-  'nemotron-3-ultra-nvfp4': {
-    provider: 'fireworks',
-    input: 6e-7,
-    cachedInput: 1.2e-7,
-    cacheWrite: null,
-    output: 0.0000024,
+  "nemotron-3-ultra-nvfp4": {
+    "provider": "fireworks",
+    "input": 6e-7,
+    "cachedInput": 1.2e-7,
+    "cacheWrite": null,
+    "output": 0.0000024
   },
-  'nemotron-lightning-3p5-30b-a3b': {
-    provider: 'fireworks',
-    input: 5e-8,
-    cachedInput: 1e-8,
-    cacheWrite: null,
-    output: 2e-7,
+  "nemotron-lightning-3p5-30b-a3b": {
+    "provider": "fireworks",
+    "input": 5e-8,
+    "cachedInput": 1e-8,
+    "cacheWrite": null,
+    "output": 2e-7
   },
-  'nvidia/NVIDIA-Nemotron-3.5-Super-VL': {
-    provider: 'together',
-    input: 1.5e-7,
-    cachedInput: 2e-8,
-    cacheWrite: 1.5e-7,
-    output: 5e-7,
+  "nvidia/NVIDIA-Nemotron-3.5-Super-VL": {
+    "provider": "together",
+    "input": 1.5e-7,
+    "cachedInput": 2e-8,
+    "cacheWrite": 1.5e-7,
+    "output": 5e-7
   },
-  'openai/gpt-oss-120b': {
-    provider: 'groq',
-    input: 1.5e-7,
-    cachedInput: null,
-    cacheWrite: null,
-    output: 6e-7,
+  "openai/gpt-oss-120b": {
+    "provider": "groq",
+    "input": 1.5e-7,
+    "cachedInput": null,
+    "cacheWrite": null,
+    "output": 6e-7
   },
-  'openai/gpt-oss-20b': {
-    provider: 'groq',
-    input: 7.5e-8,
-    cachedInput: null,
-    cacheWrite: null,
-    output: 3e-7,
+  "openai/gpt-oss-20b": {
+    "provider": "groq",
+    "input": 7.5e-8,
+    "cachedInput": null,
+    "cacheWrite": null,
+    "output": 3e-7
   },
-  'openai/gpt-oss-safeguard-20b': {
-    provider: 'groq',
-    input: 7.5e-8,
-    cachedInput: null,
-    cacheWrite: null,
-    output: 3e-7,
+  "openai/gpt-oss-safeguard-20b": {
+    "provider": "groq",
+    "input": 7.5e-8,
+    "cachedInput": null,
+    "cacheWrite": null,
+    "output": 3e-7
   },
-  'qwen-3.8-27b': {
-    provider: 'cerebras',
-    input: 9.9e-7,
-    cachedInput: 9.9e-7,
-    cacheWrite: 9.9e-7,
-    output: 0.00000149,
+  "qwen-3.8-27b": {
+    "provider": "cerebras",
+    "input": 9.9e-7,
+    "cachedInput": 9.9e-7,
+    "cacheWrite": 9.9e-7,
+    "output": 0.00000149
   },
-  'qwen/qwen3.7-max': {
-    provider: 'together',
-    input: 0.0000025,
-    cachedInput: 5e-7,
-    cacheWrite: 0.0000025,
-    output: 0.0000075,
+  "qwen/qwen3.7-max": {
+    "provider": "together",
+    "input": 0.0000025,
+    "cachedInput": 5e-7,
+    "cacheWrite": 0.0000025,
+    "output": 0.0000075
   },
-  'qwen/qwen3.7-plus': {
-    provider: 'together',
-    input: 3.2e-7,
-    cachedInput: 3.2e-7,
-    cacheWrite: 3.2e-7,
-    output: 0.00000128,
+  "qwen/qwen3.7-plus": {
+    "provider": "together",
+    "input": 3.2e-7,
+    "cachedInput": 3.2e-7,
+    "cacheWrite": 3.2e-7,
+    "output": 0.00000128
   },
-  'qwen/qwen3.8-27b': {
-    provider: 'groq',
-    input: 8e-7,
-    cachedInput: 8e-7,
-    cacheWrite: 8e-7,
-    output: 0.000004,
+  "qwen/qwen3.8-27b": {
+    "provider": "groq",
+    "input": 8e-7,
+    "cachedInput": 8e-7,
+    "cacheWrite": 8e-7,
+    "output": 0.000004
   },
-  'qwen/qwen3.8-flash': {
-    provider: 'together',
-    input: 1.5e-7,
-    cachedInput: 1.5e-7,
-    cacheWrite: 1.5e-7,
-    output: 4.6999999999999995e-7,
+  "qwen/qwen3.8-flash": {
+    "provider": "together",
+    "input": 1.5e-7,
+    "cachedInput": 1.5e-7,
+    "cacheWrite": 1.5e-7,
+    "output": 4.6999999999999995e-7
   },
-  'ricursive-ai/Ripple-65B-Preview': {
-    provider: 'together',
-    input: 2.0000000000000002e-7,
-    cachedInput: 2e-8,
-    cacheWrite: 2.0000000000000002e-7,
-    output: 6e-7,
+  "ricursive-ai/Ripple-65B-Preview": {
+    "provider": "together",
+    "input": 2.0000000000000002e-7,
+    "cachedInput": 2e-8,
+    "cacheWrite": 2.0000000000000002e-7,
+    "output": 6e-7
   },
-  'together/deepseek-ai/DeepSeek-V4.1-Flash-1017': {
-    provider: 'together',
-    input: 3e-7,
-    cachedInput: 6e-9,
-    cacheWrite: 3e-7,
-    output: 0.0000012,
+  "together/deepseek-ai/DeepSeek-V4.1-Flash-1017": {
+    "provider": "together",
+    "input": 3e-7,
+    "cachedInput": 6e-9,
+    "cacheWrite": 3e-7,
+    "output": 0.0000012
   },
-  'together/deepseek-ai/DeepSeek-V4.1-Flash-1017-fast': {
-    provider: 'together',
-    input: 6e-7,
-    cachedInput: 1.2e-8,
-    cacheWrite: 6e-7,
-    output: 0.0000024,
+  "together/deepseek-ai/DeepSeek-V4.1-Flash-1017-fast": {
+    "provider": "together",
+    "input": 6e-7,
+    "cachedInput": 1.2e-8,
+    "cacheWrite": 6e-7,
+    "output": 0.0000024
   },
-  'together/meta-models/Muse-Glimmer-30B': {
-    provider: 'together',
-    input: 3.5e-7,
-    cachedInput: 4e-8,
-    cacheWrite: 3.5e-7,
-    output: 0.0000015,
+  "together/meta-models/Muse-Glimmer-30B": {
+    "provider": "together",
+    "input": 3.5e-7,
+    "cachedInput": 4e-8,
+    "cacheWrite": 3.5e-7,
+    "output": 0.0000015
   },
-  'together/MiniMaxAI/MiniMax-M3.1-Flash': {
-    provider: 'together',
-    input: 1.5e-7,
-    cachedInput: 1.5e-8,
-    cacheWrite: 1.5e-7,
-    output: 6e-7,
+  "together/MiniMaxAI/MiniMax-M3.1-Flash": {
+    "provider": "together",
+    "input": 1.5e-7,
+    "cachedInput": 1.5e-8,
+    "cacheWrite": 1.5e-7,
+    "output": 6e-7
   },
-  'together/moonshotai/Kimi-K3.1-Pro': {
-    provider: 'together',
-    input: 0.000002,
-    cachedInput: 2.0000000000000002e-7,
-    cacheWrite: 0.000002,
-    output: 0.00001,
+  "together/moonshotai/Kimi-K3.1-Pro": {
+    "provider": "together",
+    "input": 0.000002,
+    "cachedInput": 2.0000000000000002e-7,
+    "cacheWrite": 0.000002,
+    "output": 0.00001
   },
-  'together/openai/gpt-oss-120b': {
-    provider: 'together',
-    input: 1.5e-7,
-    cachedInput: 1.5e-7,
-    cacheWrite: 1.5e-7,
-    output: 6e-7,
+  "together/openai/gpt-oss-120b": {
+    "provider": "together",
+    "input": 1.5e-7,
+    "cachedInput": 1.5e-7,
+    "cacheWrite": 1.5e-7,
+    "output": 6e-7
   },
-  'together/Qwen/Qwen3.5-9B': {
-    provider: 'together',
-    input: 1.7000000000000001e-7,
-    cachedInput: 1.7000000000000001e-7,
-    cacheWrite: 1.7000000000000001e-7,
-    output: 2.5e-7,
+  "together/Qwen/Qwen3.5-9B": {
+    "provider": "together",
+    "input": 1.7000000000000001e-7,
+    "cachedInput": 1.7000000000000001e-7,
+    "cacheWrite": 1.7000000000000001e-7,
+    "output": 2.5e-7
   },
-  'together/Qwen/Qwen3.6-Plus': {
-    provider: 'together',
-    input: 5e-7,
-    cachedInput: 5e-7,
-    cacheWrite: 5e-7,
-    output: 0.000003,
+  "together/Qwen/Qwen3.6-Plus": {
+    "provider": "together",
+    "input": 5e-7,
+    "cachedInput": 5e-7,
+    "cacheWrite": 5e-7,
+    "output": 0.000003
   },
-  'together/Qwen/Qwen4-Max': {
-    provider: 'together',
-    input: 0.0000015,
-    cachedInput: 7.5e-8,
-    cacheWrite: 0.0000015,
-    output: 0.0000045,
+  "together/Qwen/Qwen4-Max": {
+    "provider": "together",
+    "input": 0.0000015,
+    "cachedInput": 7.5e-8,
+    "cacheWrite": 0.0000015,
+    "output": 0.0000045
   },
-  'together/reflection/Beam-1.0-501B-A23B': {
-    provider: 'together',
-    input: 4.0000000000000003e-7,
-    cachedInput: 4e-8,
-    cacheWrite: 4.0000000000000003e-7,
-    output: 0.0000012,
+  "together/reflection/Beam-1.0-501B-A23B": {
+    "provider": "together",
+    "input": 4.0000000000000003e-7,
+    "cachedInput": 4e-8,
+    "cacheWrite": 4.0000000000000003e-7,
+    "output": 0.0000012
   },
-  'together/stepfun-ai/Step-5': {
-    provider: 'together',
-    input: 0.000001,
-    cachedInput: 1.0000000000000001e-7,
-    cacheWrite: 0.000001,
-    output: 0.0000027,
+  "together/stepfun-ai/Step-5": {
+    "provider": "together",
+    "input": 0.000001,
+    "cachedInput": 1.0000000000000001e-7,
+    "cacheWrite": 0.000001,
+    "output": 0.0000027
   },
-  'together/tencent/Hy4': {
-    provider: 'together',
-    input: 8.34e-7,
-    cachedInput: 4.2000000000000006e-8,
-    cacheWrite: 8.34e-7,
-    output: 0.000002501,
+  "together/tencent/Hy4": {
+    "provider": "together",
+    "input": 8.34e-7,
+    "cachedInput": 4.2000000000000006e-8,
+    "cacheWrite": 8.34e-7,
+    "output": 0.000002501
   },
-  'together/thinkingmachines/Inkling-2-Small': {
-    provider: 'together',
-    input: 3e-7,
-    cachedInput: 3e-8,
-    cacheWrite: 3e-7,
-    output: 0.000001,
+  "together/thinkingmachines/Inkling-2-Small": {
+    "provider": "together",
+    "input": 3e-7,
+    "cachedInput": 3e-8,
+    "cacheWrite": 3e-7,
+    "output": 0.000001
   },
-  'together/zai-org/GLM-5.2': {
-    provider: 'together',
-    input: 0.0000014,
-    cachedInput: 2.6e-7,
-    cacheWrite: 0.0000014,
-    output: 0.0000044,
+  "together/zai-org/GLM-5.2": {
+    "provider": "together",
+    "input": 0.0000014,
+    "cachedInput": 2.6e-7,
+    "cacheWrite": 0.0000014,
+    "output": 0.0000044
   },
-  'voxtral-small-2507': {
-    provider: 'mistral',
-    input: 1e-7,
-    cachedInput: null,
-    cacheWrite: null,
-    output: 4e-7,
+  "voxtral-small-2507": {
+    "provider": "mistral",
+    "input": 1e-7,
+    "cachedInput": null,
+    "cacheWrite": null,
+    "output": 4e-7
   },
-  'voxtral-small-latest': {
-    provider: 'mistral',
-    input: 1e-7,
-    cachedInput: null,
-    cacheWrite: null,
-    output: 4e-7,
+  "voxtral-small-latest": {
+    "provider": "mistral",
+    "input": 1e-7,
+    "cachedInput": null,
+    "cacheWrite": null,
+    "output": 4e-7
   },
-  'zai-glm-5-2': {
-    provider: 'mistral',
-    input: 0.0000014,
-    cachedInput: 1.4e-7,
-    cacheWrite: null,
-    output: 0.0000044,
+  "zai-glm-5-2": {
+    "provider": "mistral",
+    "input": 0.0000014,
+    "cachedInput": 1.4e-7,
+    "cacheWrite": null,
+    "output": 0.0000044
   },
-  'zai-org/GLM-5.3': {
-    provider: 'together',
-    input: 0.0000014,
-    cachedInput: 2.6e-7,
-    cacheWrite: 0.0000014,
-    output: 0.0000044,
+  "zai-org/GLM-5.3": {
+    "provider": "together",
+    "input": 0.0000014,
+    "cachedInput": 2.6e-7,
+    "cacheWrite": 0.0000014,
+    "output": 0.0000044
   },
-  'zai-org/GLM-5.3-Flash': {
-    provider: 'together',
-    input: 1.5e-7,
-    cachedInput: 3e-8,
-    cacheWrite: 1.5e-7,
-    output: 5e-7,
+  "zai-org/GLM-5.3-Flash": {
+    "provider": "together",
+    "input": 1.5e-7,
+    "cachedInput": 3e-8,
+    "cacheWrite": 1.5e-7,
+    "output": 5e-7
   },
-  'zro/glm-5.3-flash': {
-    provider: 'moonmath',
-    input: 1.5e-7,
-    cachedInput: 4e-8,
-    cacheWrite: 1.5e-7,
-    output: 5e-7,
-  },
+  "zro/glm-5.3-flash": {
+    "provider": "moonmath",
+    "input": 1.5e-7,
+    "cachedInput": 4e-8,
+    "cacheWrite": 1.5e-7,
+    "output": 5e-7
+  }
 }

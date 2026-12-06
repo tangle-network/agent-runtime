@@ -1,9 +1,0 @@
-[Unit]
-Description=Refresh the agent-runtime Router price copy every six hours
-
-[Timer]
-OnCalendar=*-*-* 00,06,12,18:50:00 UTC
-Persistent=true
-
-[Install]
-WantedBy=timers.target

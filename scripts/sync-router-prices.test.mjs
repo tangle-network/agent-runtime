@@ -5,7 +5,7 @@ import { test } from 'vitest'
 
 import { readFileSync } from 'node:fs'
 
-import { CLI_ID_ALIASES, committedSource, formatted, render, routerPrices, staleCopy } from './sync-router-prices.mjs'
+import { CLI_ID_ALIASES, committedSource, render, routerPrices, staleCopy } from './sync-router-prices.mjs'
 
 const card = (modelId, provider, input, output) => ({ modelId, provider, status: 'priced', inputPerToken: input, outputPerToken: output, cachedInputPerToken: null, cacheWriteInputPerToken: null })
 
@@ -22,11 +22,12 @@ test('the copy carries the date of the Router commit it was synced from', () => 
   const source = { repository: 'tangle-network/tangle-router', path: 'pricing/researched-provider-prices.json', commit: 'a'.repeat(40), committedAt: '2026-11-28T20:00:00-08:00' }
   const text = render({ 'glm-5.4': { provider: 'zai', input: 1.4e-6, cachedInput: 2.6e-7, cacheWrite: 0, output: 4.4e-6 } }, source)
   assert.deepEqual(committedSource(text), source)
-  // The script writes the copy through Biome, which spreads the declaration over lines with single quotes and bare keys.
-  assert.deepEqual(committedSource(formatted(text)), source, 'the copy as the script writes it names its Router commit and date')
-  // The committed copy, formatted the same way, names its commit; it predates the recorded date, so a release refuses it until a sync.
-  const committed = committedSource(readFileSync(new URL('../src/pricing/router-prices.generated.ts', import.meta.url), 'utf8'))
+  // The committed copy is render()'s output byte for byte, with nothing reformatting it, and names its Router commit.
+  const file = readFileSync(new URL('../src/pricing/router-prices.generated.ts', import.meta.url), 'utf8')
+  const committed = committedSource(file)
   assert.match(committed?.commit ?? '', /^[0-9a-f]{40}$/u)
+  const prices = JSON.parse(file.slice(file.indexOf('= {\n') + 2))
+  assert.equal(file, render(prices, committed))
   assert.equal(committedSource('// no source line here\nexport const ROUTER_TOKEN_PRICES = {} as const\n'), null)
 })
 
