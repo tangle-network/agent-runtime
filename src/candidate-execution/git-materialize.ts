@@ -13,8 +13,11 @@ import { hasControlCharacter } from '../path-control-characters'
 
 import { assertWorkspaceManifest, candidateWorkspaceManifest, verifyBytes } from './artifacts'
 import { canonicalCandidateBytes } from './digest'
-import type { AgentCandidateRepositoryPort } from './types'
-import { workspaceLimits } from './workspace-archive'
+import type {
+  AgentCandidateExecutorTaskOutcomeCapture,
+  AgentCandidateRepositoryPort,
+} from './types'
+import { captureAgentCandidateWorkspaceFiles, workspaceLimits } from './workspace-archive'
 import { assertWorkspaceSymlinks } from './workspace-symlinks'
 
 interface GitResult {
@@ -116,76 +119,63 @@ export async function readCandidateGitHubResource(
 export async function verifyTaskCheckout(
   taskRoot: string,
   expected: { baseCommit: string; baseTree: string },
+  signal?: AbortSignal,
 ): Promise<void> {
   const root = resolve(taskRoot)
-  const head = (await runCandidateGit(root, ['rev-parse', 'HEAD'])).stdout.toString('utf8').trim()
+  const git = (args: string[]) => runCandidateGit(root, args, undefined, {}, { signal })
+  const head = (await git(['rev-parse', 'HEAD'])).stdout.toString('utf8').trim()
   if (head !== expected.baseCommit) {
     throw new Error(`task checkout HEAD ${head} does not match ${expected.baseCommit}`)
   }
-  const tree = (await runCandidateGit(root, ['rev-parse', 'HEAD^{tree}'])).stdout
-    .toString('utf8')
-    .trim()
+  const tree = (await git(['rev-parse', 'HEAD^{tree}'])).stdout.toString('utf8').trim()
   if (tree !== expected.baseTree) {
     throw new Error(`task checkout base tree ${tree} does not match ${expected.baseTree}`)
   }
 }
 
-/**
- * Apply an evaluator-captured binary diff in a detached object database and
- * prove its result tree exactly matches the captured after-state manifest.
- */
-export async function verifyTaskOutcomePatch(input: {
-  repositoryRoot: string
-  baseCommit: string
-  baseTree: string
-  resultTree: string
-  patch: Uint8Array
-  afterState: AgentCandidateWorkspaceManifestMaterial
-}): Promise<{ resultTree: string; resultCommit: string }> {
-  const repositoryRoot = resolve(input.repositoryRoot)
-  await verifyTaskCheckout(repositoryRoot, input)
-  const gitDir = resolve(
-    (await runCandidateGit(repositoryRoot, ['rev-parse', '--absolute-git-dir'])).stdout
-      .toString('utf8')
-      .trim(),
-  )
-  if ((await realpath(gitDir)) !== gitDir || gitDir.includes(':')) {
-    throw new Error('task Git object store has an unsupported path')
-  }
-  await assertNoGitIndirection(repositoryRoot, gitDir, 'task repository')
+export interface CaptureAgentCandidateTaskPatchOptions {
+  /** Evaluator-owned checkout at the admitted task base. */
+  readonly repositoryRoot: string
+  readonly baseCommit: string
+  readonly baseTree: string
+  /** Exact binary diff captured after the candidate has stopped. */
+  readonly patch: Uint8Array
+  readonly signal?: AbortSignal
+}
 
-  const temporary = await mkdtemp(join(tmpdir(), 'agent-candidate-task-outcome-'))
-  try {
-    const objectDirectory = join(temporary, 'objects')
-    const indexFile = join(temporary, 'index')
-    await mkdir(objectDirectory)
-    const gitEnvironment = {
-      GIT_INDEX_FILE: indexFile,
-      GIT_OBJECT_DIRECTORY: objectDirectory,
-      GIT_ALTERNATE_OBJECT_DIRECTORIES: join(gitDir, 'objects'),
+/** Reconstruct the workspace capture from an evaluator-owned binary diff. */
+export async function captureAgentCandidateTaskPatch(
+  options: CaptureAgentCandidateTaskPatchOptions,
+): Promise<Extract<AgentCandidateExecutorTaskOutcomeCapture, { kind: 'workspace' }>> {
+  const patch = Uint8Array.from(options.patch)
+  const limits = workspaceLimits({ maxEmbeddedArtifactBytes: 512 * 1024 * 1024 })
+  return await withTaskOutcomePatch({ ...options, patch }, async ({ resultTree, readFiles }) => {
+    const captured = await captureAgentCandidateWorkspaceFiles(await readFiles(limits), { limits })
+    options.signal?.throwIfAborted()
+    return {
+      kind: 'workspace',
+      resultTree,
+      afterState: captured.snapshot.material,
+      archive: captured.archive,
+      gitDiff: patch,
     }
-    await runCandidateGit(repositoryRoot, ['read-tree', input.baseTree], undefined, gitEnvironment)
-    if (input.patch.byteLength > 0) {
-      await runCandidateGit(
-        repositoryRoot,
-        ['apply', '--cached', '--binary', '--whitespace=nowarn', '-'],
-        input.patch,
-        gitEnvironment,
-      )
-    }
-    const resultTree = (
-      await runCandidateGit(repositoryRoot, ['write-tree'], undefined, gitEnvironment)
-    ).stdout
-      .toString('utf8')
-      .trim()
+  })
+}
+
+/** Verify the evaluator's capture against an independent reconstruction from the admitted base. */
+export async function verifyTaskOutcomePatch(
+  input: CaptureAgentCandidateTaskPatchOptions & {
+    resultTree: string
+    afterState: AgentCandidateWorkspaceManifestMaterial
+  },
+): Promise<{ resultTree: string; resultCommit: string }> {
+  return await withTaskOutcomePatch(input, async ({ resultTree, readFiles, git }) => {
     if (resultTree !== input.resultTree) {
       throw new Error(
         `task outcome patch materialized tree ${resultTree} does not match ${input.resultTree}`,
       )
     }
-    const files = await readCandidateGitTreeFiles(repositoryRoot, resultTree, gitEnvironment)
-    if (files.length === 0) throw new Error('candidate Git tree cannot be empty')
-    const observed = candidateWorkspaceManifest(files)
+    const observed = candidateWorkspaceManifest(await readFiles())
     if (
       !Buffer.from(canonicalCandidateBytes(observed)).equals(
         Buffer.from(canonicalCandidateBytes(input.afterState)),
@@ -193,38 +183,117 @@ export async function verifyTaskOutcomePatch(input: {
     ) {
       throw new Error('task outcome after-state does not match the materialized result tree')
     }
-    const resultCommit = (
-      await runCandidateGit(
-        repositoryRoot,
-        ['commit-tree', resultTree, '-p', input.baseCommit],
-        Buffer.from('candidate task outcome\n', 'utf8'),
-        {
-          ...gitEnvironment,
-          GIT_AUTHOR_NAME: 'Tangle Evaluator',
-          GIT_AUTHOR_EMAIL: 'evaluator@tangle.tools',
-          GIT_AUTHOR_DATE: '2000-01-01T00:00:00Z',
-          GIT_COMMITTER_NAME: 'Tangle Evaluator',
-          GIT_COMMITTER_EMAIL: 'evaluator@tangle.tools',
-          GIT_COMMITTER_DATE: '2000-01-01T00:00:00Z',
-        },
-      )
-    ).stdout
-      .toString('utf8')
-      .trim()
-    const committedTree = (
-      await runCandidateGit(
-        repositoryRoot,
-        ['rev-parse', `${resultCommit}^{tree}`],
-        undefined,
-        gitEnvironment,
-      )
-    ).stdout
-      .toString('utf8')
-      .trim()
+    const resultCommit = await git(
+      ['commit-tree', resultTree, '-p', input.baseCommit],
+      Buffer.from('candidate task outcome\n', 'utf8'),
+      {
+        GIT_AUTHOR_NAME: 'Tangle Evaluator',
+        GIT_AUTHOR_EMAIL: 'evaluator@tangle.tools',
+        GIT_AUTHOR_DATE: '2000-01-01T00:00:00Z',
+        GIT_COMMITTER_NAME: 'Tangle Evaluator',
+        GIT_COMMITTER_EMAIL: 'evaluator@tangle.tools',
+        GIT_COMMITTER_DATE: '2000-01-01T00:00:00Z',
+      },
+    )
+    const committedTree = await git(['rev-parse', `${resultCommit}^{tree}`])
     if (committedTree !== resultTree) {
       throw new Error('task outcome evaluator commit does not bind the verified result tree')
     }
     return { resultTree, resultCommit }
+  })
+}
+
+async function withTaskOutcomePatch<T>(
+  input: CaptureAgentCandidateTaskPatchOptions,
+  read: (sandbox: {
+    resultTree: string
+    git: (args: string[], bytes?: Uint8Array, env?: Record<string, string>) => Promise<string>
+    readFiles: (
+      limits?: Parameters<typeof readCandidateGitTreeFiles>[3],
+    ) => ReturnType<typeof readCandidateGitTreeFiles>
+  }) => Promise<T>,
+): Promise<T> {
+  const repositoryRoot = resolve(input.repositoryRoot)
+  const { signal } = input
+  await verifyTaskCheckout(repositoryRoot, input, signal)
+  const gitDir = resolve(
+    (
+      await runCandidateGit(
+        repositoryRoot,
+        ['rev-parse', '--absolute-git-dir'],
+        undefined,
+        {},
+        {
+          signal,
+        },
+      )
+    ).stdout
+      .toString('utf8')
+      .trim(),
+  )
+  if ((await realpath(gitDir)) !== gitDir || gitDir.includes(':')) {
+    throw new Error('task Git object store has an unsupported path')
+  }
+  await assertNoGitIndirection(repositoryRoot, gitDir, 'task repository', signal)
+  const originalObjects = await realpath(
+    resolve(
+      repositoryRoot,
+      (
+        await runCandidateGit(
+          repositoryRoot,
+          ['rev-parse', '--git-path', 'objects'],
+          undefined,
+          {},
+          {
+            signal,
+          },
+        )
+      ).stdout
+        .toString('utf8')
+        .trim(),
+    ),
+  )
+  if (originalObjects.includes(':')) {
+    throw new Error('task Git object store has an unsupported path')
+  }
+
+  const temporary = await mkdtemp(join(tmpdir(), 'agent-candidate-task-outcome-'))
+  try {
+    const objectDirectory = join(temporary, 'objects')
+    await mkdir(objectDirectory)
+    const environment = {
+      GIT_INDEX_FILE: join(temporary, 'index'),
+      GIT_OBJECT_DIRECTORY: objectDirectory,
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: originalObjects,
+    }
+    const git = async (args: string[], bytes?: Uint8Array, env = {}) =>
+      (
+        await runCandidateGit(repositoryRoot, args, bytes, { ...environment, ...env }, { signal })
+      ).stdout
+        .toString('utf8')
+        .trim()
+    await git(['read-tree', input.baseTree])
+    if (input.patch.byteLength > 0) {
+      await git(['apply', '--cached', '--binary', '--whitespace=nowarn', '-'], input.patch)
+    }
+    const resultTree = await git(['write-tree'])
+    return await read({
+      resultTree,
+      git,
+      async readFiles(limits) {
+        const files = await readCandidateGitTreeFiles(
+          repositoryRoot,
+          resultTree,
+          environment,
+          limits,
+          {
+            signal,
+          },
+        )
+        if (files.length === 0) throw new Error('candidate Git tree cannot be empty')
+        return files
+      },
+    })
   } finally {
     await rm(temporary, { recursive: true, force: true })
   }
@@ -262,10 +331,10 @@ export async function assertNoGitIndirection(
   repositoryRoot: string,
   gitDir: string,
   label: string,
+  signal?: AbortSignal,
 ): Promise<void> {
-  const replacements = (
-    await runCandidateGit(repositoryRoot, ['for-each-ref', '--format=%(refname)', 'refs/replace'])
-  ).stdout
+  const git = (args: string[]) => runCandidateGit(repositoryRoot, args, undefined, {}, { signal })
+  const replacements = (await git(['for-each-ref', '--format=%(refname)', 'refs/replace'])).stdout
     .toString('utf8')
     .trim()
   if (replacements) throw new Error(`${label} contains Git replace refs`)
@@ -277,9 +346,7 @@ export async function assertNoGitIndirection(
   const commonDir = await realpath(
     resolve(
       repositoryRoot,
-      (await runCandidateGit(repositoryRoot, ['rev-parse', '--git-common-dir'])).stdout
-        .toString('utf8')
-        .trim(),
+      (await git(['rev-parse', '--git-common-dir'])).stdout.toString('utf8').trim(),
     ),
   )
   if (commonDir.includes(':')) {

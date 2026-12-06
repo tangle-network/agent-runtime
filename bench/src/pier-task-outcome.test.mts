@@ -6,11 +6,10 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import {
+  captureAgentCandidateTaskPatch,
   captureAgentCandidateWorkspaceFiles,
   createAgentCandidateWorkspacePort,
 } from '@tangle-network/agent-runtime/candidate-execution'
-
-import { capturePierTaskOutcome } from './pier-task-outcome'
 
 test('Pier task outcome reconstructs the exact tree and deterministic archive from a patch', async () => {
   const root = mkdtempSync(join(tmpdir(), 'pier-task-outcome-test-'))
@@ -29,7 +28,7 @@ test('Pier task outcome reconstructs the exact tree and deterministic archive fr
     const patch = execFileSync('git', ['-C', root, 'diff', '--binary'])
     git(root, ['restore', '.'])
 
-    const captured = await capturePierTaskOutcome({ repositoryRoot: root, baseCommit, baseTree, patch })
+    const captured = await captureAgentCandidateTaskPatch({ repositoryRoot: root, baseCommit, baseTree, patch })
     assert.notEqual(captured.resultTree, baseTree)
     assert.deepEqual(Buffer.from(captured.gitDiff), patch)
     const expected = await captureAgentCandidateWorkspaceFiles([
@@ -62,7 +61,7 @@ test('Pier task outcome preserves the signed base for an empty patch', async () 
     const baseCommit = git(root, ['rev-parse', 'HEAD'])
     const baseTree = git(root, ['rev-parse', 'HEAD^{tree}'])
 
-    const captured = await capturePierTaskOutcome({
+    const captured = await captureAgentCandidateTaskPatch({
       repositoryRoot: root,
       baseCommit,
       baseTree,
@@ -87,7 +86,7 @@ test('Pier task outcome returns large workspace bytes for the runtime capture pa
     git(root, ['commit', '-m', 'base'])
     const baseCommit = git(root, ['rev-parse', 'HEAD'])
     const baseTree = git(root, ['rev-parse', 'HEAD^{tree}'])
-    const captured = await capturePierTaskOutcome({
+    const captured = await captureAgentCandidateTaskPatch({
       repositoryRoot: root,
       baseCommit,
       baseTree,
