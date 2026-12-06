@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Refresh the committed Router price copy without a repository secret.
+ * Refresh the committed Router price copy from a Router repository the caller has already fetched.
  *
  * The copy's owner is tangle-router `pricing/researched-provider-prices.json`: each row's cache
  * rates and the git commit those bytes were read from. The served catalog is a different owner.
@@ -8,26 +8,26 @@
  * `input_cache_read` and `input_cache_write` and publishes the trusted price row, and
  * `lib/model-catalog-price.ts` reads only prompt and completion. The repository is private and
  * is not a published npm package, so a consumer cannot read this card from the registry either.
- * Gate hosts already fetch private repositories over SSH (`git@github.com:<owner>/<repo>.git`).
- * This script uses that remote. It does not read a token.
  *
- *   node scripts/refresh-router-prices.mjs --schedule
- *   node scripts/refresh-router-prices.mjs --commit-log <gate-log> --runtime <checkout>
+ *   node scripts/refresh-router-prices.mjs --schedule --router-dir <tangle-router git dir> [--router-ref <ref>] [--runtime <checkout>]
+ *   node scripts/refresh-router-prices.mjs --commit-log <schedule log> --runtime <checkout>
  *
- * `--schedule` runs inside a gate: it fetches the Router tip and prints either `unchanged` or the
- * new copy. It does not edit the gate checkout. `--commit-log` runs on the build host, whose git
- * identity commits the copy and pushes the branch. The host timer opens the pull request.
+ * `--schedule` reads `<ref>:pricing/researched-provider-prices.json` (default ref HEAD) from a local
+ * repository, bare or not, and prints either `unchanged` or the new copy with its bytes and their
+ * hashes. It fetches nothing and edits nothing, and it needs only node and git: the copy is
+ * render()'s own output, which Biome does not format (biome.json), so no installed package is read.
+ * The build host fetches the Router with its own git identity and runs both steps; `--commit-log`
+ * commits the printed copy with that host's identity and pushes the branch. The host timer
+ * (tangle-tools `system-crons/router-price-refresh`) opens and gates the pull request.
  */
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { committedSource, formatted, render, routerPrices } from './sync-router-prices.mjs'
+import { committedSource, render, routerPrices } from './sync-router-prices.mjs'
 
-export const ROUTER_CLONE_URL = 'git@github.com:tangle-network/tangle-router.git'
 export const CATALOG = 'pricing/researched-provider-prices.json'
 export const GENERATED_PATH = 'src/pricing/router-prices.generated.ts'
 export const RELEASE_NOTE_PATH = '.release-notes/router-prices-sync.md'
@@ -49,14 +49,19 @@ export function branchName(routerSha, now = new Date()) {
   return `chore/router-prices-sync/${stamp}-${routerSha.slice(0, 7)}`
 }
 
-/** The catalog at `ref` in a Router checkout, formatted the way the committed copy is written. */
+/** The catalog at `ref` in a local Router repository, rendered the way the committed copy is written. */
 export function readCatalog(routerDir, ref = 'HEAD') {
-  const commit = git(routerDir, ['rev-parse', ref]).trim()
+  let commit
+  try {
+    commit = git(routerDir, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).trim()
+  } catch {
+    throw new Error(`${routerDir} holds no commit ${ref}: fetch the Router into it first`)
+  }
   const committedAt = git(routerDir, ['show', '-s', '--format=%cI', commit]).trim()
   const rows = JSON.parse(git(routerDir, ['show', `${commit}:${CATALOG}`]))
   const prices = routerPrices(rows)
   const source = { repository: 'tangle-network/tangle-router', path: CATALOG, commit, committedAt }
-  const text = formatted(render(prices, source))
+  const text = render(prices, source)
   const note = `type: patch\n---\nModel prices from the Router catalog at ${commit.slice(0, 10)} (committed ${committedAt.slice(0, 10)}): ${Object.keys(prices).length} model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.\n`
   return { commit, committedAt, text, note, count: Object.keys(prices).length }
 }
@@ -65,7 +70,7 @@ export function unchangedLine(catalog) {
   return `router-price-refresh: unchanged router=${catalog.commit} committedAt=${catalog.committedAt}\n`
 }
 
-/** The bytes a gate prints when the copy differs. Paths are the two files the commit may contain. */
+/** The bytes the schedule prints when the copy differs. Paths are the two files the commit may contain. */
 export function scheduleLines(catalog) {
   const files = [[GENERATED_PATH, catalog.text], [RELEASE_NOTE_PATH, catalog.note]]
   const lines = [`router-price-refresh: changed router=${catalog.commit} committedAt=${catalog.committedAt} count=${catalog.count}`]
@@ -141,23 +146,11 @@ export function commitParsed({ runtimeDir, parsed, now = new Date(), remote = 'o
   return { changed: true, branch, head, router: parsed.router, committedAt: parsed.committedAt }
 }
 
-function fetchRouter(dir) {
-  execFileSync('git', ['init', '-q', dir], { stdio: 'ignore' })
-  git(dir, ['remote', 'add', 'origin', ROUTER_CLONE_URL])
-  git(dir, ['fetch', '--depth', '1', 'origin', 'main'], { stdio: ['ignore', 'pipe', 'inherit'] })
-}
-
-function schedule(runtimeRoot) {
-  const dir = mkdtempSync(join(tmpdir(), 'router-price-'))
-  try {
-    fetchRouter(dir)
-    const catalog = readCatalog(dir, 'FETCH_HEAD')
-    const currentPath = join(runtimeRoot, GENERATED_PATH)
-    const current = existsSync(currentPath) ? readFileSync(currentPath, 'utf8') : ''
-    process.stdout.write(current === catalog.text ? unchangedLine(catalog) : scheduleLines(catalog))
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
+function schedule(runtimeRoot, routerDir, ref) {
+  const catalog = readCatalog(routerDir, ref)
+  const currentPath = join(runtimeRoot, GENERATED_PATH)
+  const current = existsSync(currentPath) ? readFileSync(currentPath, 'utf8') : ''
+  process.stdout.write(current === catalog.text ? unchangedLine(catalog) : scheduleLines(catalog))
 }
 
 function commitLog(logPath, runtimeDir) {
@@ -176,7 +169,9 @@ function main(argv) {
     return index >= 0 ? argv[index + 1] : null
   }
   if (argv.includes('--schedule')) {
-    schedule(value('--runtime') ?? ROOT)
+    const routerDir = value('--router-dir')
+    if (!routerDir) throw new Error('usage: refresh-router-prices.mjs --schedule --router-dir <tangle-router git dir> [--router-ref <ref>]')
+    schedule(value('--runtime') ?? ROOT, resolve(routerDir), value('--router-ref') ?? 'HEAD')
     return
   }
   if (argv.includes('--commit-log')) {
@@ -186,7 +181,7 @@ function main(argv) {
     commitLog(logPath, runtimeDir)
     return
   }
-  throw new Error('usage: refresh-router-prices.mjs --schedule | --commit-log <file> --runtime <checkout>')
+  throw new Error('usage: refresh-router-prices.mjs --schedule --router-dir <tangle-router git dir> | --commit-log <file> --runtime <checkout>')
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2))

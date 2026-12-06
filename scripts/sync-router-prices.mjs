@@ -24,9 +24,6 @@ const CATALOG = 'pricing/researched-provider-prices.json'
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const TARGET = join(ROOT, 'src', 'pricing', 'router-prices.generated.ts')
 
-// The repository's own formatter, so the copy passes `biome check` exactly as written.
-export const formatted = (text) => execFileSync(join(ROOT, 'node_modules', '.bin', 'biome'), ['format', `--stdin-file-path=${TARGET}`], { cwd: ROOT, input: text, encoding: 'utf8' })
-
 const rate = (value) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null)
 
 /**
@@ -91,17 +88,14 @@ export function staleCopy(source, { now = Date.now(), maxAgeDays }) {
 }
 
 /**
- * The source the committed copy names, read as text: the generated file is TypeScript, not JSON, and Biome writes the declaration
- * over several lines with bare keys, single-quoted strings and a trailing comma, as well as the one-line form render() returns.
+ * The source the committed copy names. The copy is render()'s output byte for byte, which Biome does not reformat
+ * (biome.json leaves the generated file out), so the declaration is the JSON object render() writes. Each key sits on
+ * its own line, so a refresh changes value lines and never an `export` line.
  */
 export function committedSource(text) {
   const match = /^export const ROUTER_PRICE_SOURCE = (\{[^{}]*\}) as const$/mu.exec(text)
   if (match === null) return null
-  const json = match[1]
-    .replace(/'((?:[^'\\]|\\.)*)'/gu, (_, body) => JSON.stringify(body.replace(/\\'/gu, "'")))
-    .replace(/([{,]\s*)([A-Za-z_$][\w$]*)\s*:/gu, '$1"$2":')
-    .replace(/,(\s*\})$/u, '$1')
-  try { return JSON.parse(json) } catch { return null }
+  try { return JSON.parse(match[1]) } catch { return null }
 }
 
 export function render(prices, source) {
@@ -110,7 +104,7 @@ export function render(prices, source) {
 import type { RouterTokenPrice } from './router-prices'
 
 /** The Router catalog file and commit these prices were copied from. */
-export const ROUTER_PRICE_SOURCE = ${JSON.stringify(source)} as const
+export const ROUTER_PRICE_SOURCE = ${JSON.stringify(source, null, 2)} as const
 
 /** USD per token for each model id the Router prices. */
 export const ROUTER_TOKEN_PRICES: Readonly<Record<string, RouterTokenPrice>> = ${JSON.stringify(prices, null, 2)}
@@ -134,7 +128,7 @@ function main(argv) {
   const committedAt = git('show', '-s', '--format=%cI', commit).trim()
   const rows = JSON.parse(git('show', `${commit}:${CATALOG}`))
   const prices = routerPrices(rows)
-  const text = formatted(render(prices, { repository: 'tangle-network/tangle-router', path: CATALOG, commit, committedAt }))
+  const text = render(prices, { repository: 'tangle-network/tangle-router', path: CATALOG, commit, committedAt })
   if (argv.includes('--check')) {
     const current = readFileSync(TARGET, 'utf8')
     if (current !== text) {
