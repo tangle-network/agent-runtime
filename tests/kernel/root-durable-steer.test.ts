@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, describe, expect, it } from 'vitest'
+import { createSteerAcknowledger } from '../../src/runtime/supervise/driver-control-acknowledgers'
 import {
   claimWorkerSteerDelivery,
   readWorkerSteerAcknowledgement,
@@ -281,6 +282,92 @@ describe('durable root steering through the existing operation protocol', () => 
     })
     expect(JSON.stringify(seen)).not.toContain('use the corrected evidence')
     expect(readWorkerSteerAcknowledgement(runDir, 'in-doubt-root')?.effect).toBe('unknown')
+  })
+
+  it('recovers the receipt of a dispatched root input without reoffering another claimed steer', async () => {
+    const { runDir, runId, write } = fixture()
+    const { request } = write('sealed')
+    write('unconfirmed')
+    // Both requests acquired their durable claims before the first coordinator exited.
+    // Its receipt callbacks die with the process.
+    const first = await promisify(execFile)(process.execPath, [
+      '--import',
+      'tsx',
+      '--input-type=module',
+      '-e',
+      `
+        import { createSteerAcknowledger } from './src/runtime/supervise/driver-control-acknowledgers.ts'
+        const received = [];
+        const controls = createSteerAcknowledger({
+          dir: process.argv[1], ownerId: process.argv[2], now: Date.now,
+          coord: {}, deliverRoot: (message) => { received.push(message.messageId); return true }
+        });
+        await controls.pass('turn');
+        process.stdout.write(JSON.stringify(received));
+      `,
+      runDir,
+      runId,
+    ])
+    expect(JSON.parse(first.stdout).sort()).toEqual(['sealed', 'unconfirmed'])
+    const unconfirmed = readWorkerSteerAcknowledgement(runDir, 'unconfirmed')
+    expect(unconfirmed?.effect).toBe('unknown')
+    expect(readWorkerSteerAcknowledgement(runDir, 'sealed')?.effect).toBe('unknown')
+
+    const resumed = createSteerAcknowledger({
+      dir: runDir,
+      ownerId: runId,
+      now: Date.now,
+      coord: {
+        steerWorker: async () => {
+          throw new Error('unexpected child delivery')
+        },
+      },
+      deliverRoot: () => {
+        throw new Error('a prior claim cannot be redelivered')
+      },
+    })
+    await resumed.pass('turn')
+    const logged = {
+      kind: 'steer' as const,
+      messageId: request.operationId,
+      text: request.message,
+      interrupt: request.interrupt,
+    }
+    expect(resumed.pendingRootSteer(logged)).toBe(true)
+    expect(resumed.pendingRootSteer({ ...logged, kind: 'answer' })).toBe(false)
+    expect(resumed.pendingRootSteer({ ...logged, text: 'another message' })).toBe(false)
+    expect(resumed.pendingRootSteer({ ...logged, interrupt: false })).toBe(false)
+    const { request: ambiguous } = write('ambiguous')
+    await claimWorkerSteerDelivery(runDir, {
+      schemaVersion: 1,
+      operationId: ambiguous.operationId,
+      requestDigest: ambiguous.requestDigest,
+      worker: ambiguous.worker,
+      requestedAt: ambiguous.at,
+      observedAt: ambiguous.at,
+      effect: 'unknown',
+      detail: 'delivery admitted; outcome not yet known',
+    })
+    expect(resumed.pendingRootSteer({ ...logged, messageId: ambiguous.operationId })).toBe(false)
+    await Promise.all([
+      resumed.confirmRootSteerInput('sealed', 'exact-execution'),
+      resumed.confirmRootSteerInput('sealed', 'exact-execution'),
+    ])
+    expect(resumed.pendingRootSteer(logged)).toBe(false)
+    const ack = readWorkerSteerAcknowledgement(runDir, 'sealed')
+    expect(ack).toMatchObject({
+      effect: 'delivered',
+      deliveryStage: 'offered',
+      requestDigest: request.requestDigest,
+      messageId: 'sealed',
+      interrupted: false,
+      detail:
+        'the native execution accepted the root steer in its input for exact-execution; this delivery did not interrupt the active step',
+    })
+    await resumed.confirmRootSteerInput('sealed', 'exact-execution')
+    await resumed.pass('final')
+    expect(readWorkerSteerAcknowledgement(runDir, 'sealed')).toEqual(ack)
+    expect(readWorkerSteerAcknowledgement(runDir, 'unconfirmed')).toEqual(unconfirmed)
   })
 
   it('expires a late root correction without delivering after the final turn', async () => {

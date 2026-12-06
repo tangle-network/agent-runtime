@@ -31,7 +31,7 @@ export function createLeadIntake({
   let receiptSeq = 0
   // Lead messages accepted and still being published. The sender is told `delivered` the moment the
   // message is accepted, so a manager that ends its turn then must still count it as open work.
-  let leadPublishing = 0
+  const publishing = new Set<Promise<void>>()
 
   const receiveLeadMessage: CoordinationTools['receiveLeadMessage'] = (message) => {
     const parsed = leadMessageOf(message)
@@ -40,9 +40,9 @@ export function createLeadIntake({
     if (parsed.messageId !== undefined && typeof receipt === 'function') {
       leadReceipts.set(parsed.messageId, receipt as (receipt: InboxReceipt) => void)
     }
-    leadPublishing += 1
-    bus
+    const publication = bus
       .publish({ type: 'lead-message', message: parsed })
+      .then(() => undefined)
       .catch((error: unknown) => {
         console.error('Runtime could not queue a lead message for its manager', {
           manager: opts.scope.view.root,
@@ -50,8 +50,9 @@ export function createLeadIntake({
         })
       })
       .finally(() => {
-        leadPublishing -= 1
+        publishing.delete(publication)
       })
+    publishing.add(publication)
     return true
   }
 
@@ -115,7 +116,8 @@ export function createLeadIntake({
     openToolReceipt,
     settleToolReceipt,
     retryToolOutcomes,
-    leadPublishing: () => leadPublishing,
+    leadPublishing: () => publishing.size,
+    published: () => Promise.all([...publishing]),
     openReceiptCount: () => openReceipts.size,
   }
 }

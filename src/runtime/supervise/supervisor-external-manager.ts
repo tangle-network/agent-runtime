@@ -3,6 +3,7 @@ import { errorMessage } from '../util'
 import type { CoordinationMcpHandle } from './coordination-mcp'
 import { attestRuntimeOwnedScopeOwner, runtimeOwnedScopeOwnerRuntime } from './materialization'
 import { providerVisibleProfile } from './provider-visible-profile'
+import { owners } from './retained-owner-state'
 import { isRunParked } from './run-parking'
 import { detachedSnapshot } from './snapshot'
 import { exhaustedBudgetChannels } from './supervise-budget'
@@ -106,6 +107,25 @@ async function actExternalManager(
   let controlObserver: ReturnType<typeof observeManagerControls>
   try {
     controlObserver = observeManagerControls(config, session)
+    const owner = owners.get(scope)
+    if (owner && mcp.reserveManagerInput && mcp.offerManagerInput) {
+      const reserve = mcp.reserveManagerInput
+      const offer = mcp.offerManagerInput
+      owner.managerInput = {
+        async reserve(recover) {
+          await controlObserver?.flushRootSteers()
+          return reserve(
+            (message, at) =>
+              !!message.messageId &&
+              recover(message.messageId, at) &&
+              controlObserver?.pendingRootSteer(message) === true,
+          )
+        },
+        async offered(id, executionId) {
+          if (!offer(id, executionId)) await controlObserver?.confirmRootSteerInput(id, executionId)
+        },
+      }
+    }
     // A restored `submission` record proves this manager's completion check already accepted
     // the value. Return it before starting another harness process.
     const recoveredSubmission = mcp.submittedResult()
@@ -133,6 +153,8 @@ async function actExternalManager(
     })
     throw error
   } finally {
+    const owner = owners.get(scope)
+    if (owner) delete owner.managerInput
     config.live.inbox = undefined
     state.nextTurnInbox.failPending('the manager finished before a turn read the message')
     state.coordinationLifetime.abort(new Error('supervisor manager stopped'))

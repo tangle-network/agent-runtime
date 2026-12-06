@@ -74,7 +74,14 @@ export function driveHarnessFromBackend(
             priorCommittedArtifact,
           )
     const originalTask = retainedOwner
-      ? await prepareScopeRetainedOwnerTask(scope, driveTask, args.session ?? 'native')
+      ? await prepareScopeRetainedOwnerTask(
+          scope,
+          driveTask,
+          args.session ?? 'native',
+          state.boundBackend.backend === 'provider' &&
+            state.boundBackend.taskToTurn === undefined &&
+            state.boundBackend.steering === undefined,
+        )
       : driveTask
     const acceptedOwner = retainedOwner ? await scopeRetainedOwnerResult(scope) : undefined
     if (acceptedOwner) {

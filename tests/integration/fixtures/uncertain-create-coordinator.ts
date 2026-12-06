@@ -19,6 +19,7 @@ import {
 import { createPrivateCasArtifactPort } from '../../../src/runtime/private-cas'
 import type { ProviderWorkspaceCaptureReceipt } from '../../../src/runtime/provider-workspace-retention'
 import { writeAtomicDurableFile } from '../../../src/runtime/supervise/durable-file'
+import { SeatPauseError } from '../../../src/runtime/supervise/seat-chain'
 import { type Configuration, localUrl, object, record } from './uncertain-create-protocol'
 
 const config = JSON.parse(readFileSync(process.argv[2]!, 'utf8')) as Configuration
@@ -315,6 +316,25 @@ try {
             runId: 'uncertain-create-proof',
             runDir: join(directory, 'run'),
             ...(legacyCapture ? { journal } : {}),
+            ...(config.holdManagerSeat
+              ? {
+                  useProfilePrimarySeat: (profile: { name: string }) => profile.name === 'root',
+                  selectSeat: async () => {
+                    const admission = await fetch(`${config.url}/fixture/manager-seat`)
+                    if (admission.status === 429)
+                      throw new SeatPauseError(new Date(Date.now() + 250).toISOString())
+                    if (!admission.ok) throw new Error('fixture manager seat unavailable')
+                    return {
+                      seat: 'fixture-seat',
+                      backend: {
+                        backend: 'provider' as const,
+                        provider,
+                        requireTerminalEvent: true,
+                      },
+                    }
+                  },
+                }
+              : {}),
             signal: controller.signal,
             ...(config.scenario === 'trace-owner-cancel'
               ? {

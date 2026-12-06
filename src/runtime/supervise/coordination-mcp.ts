@@ -75,6 +75,9 @@ export interface CoordinationMcpHandle {
   bindCredential?(
     install: (headers: Readonly<Record<string, string>>) => Promise<void>,
   ): Promise<() => Promise<void>>
+  /** @internal Only the active manager can lease its own pending messages for a fresh input. */
+  reserveManagerInput?: ReturnType<typeof createCoordinationToolsForManager>['reserveManagerInput']
+  offerManagerInput?(id: string, executionId: string): boolean
   settled(): ReadonlyArray<SettledWorker>
   submittedResult: CoordinationTools['submittedResult']
   drainResolved: CoordinationTools['drainResolved']
@@ -524,6 +527,8 @@ export async function serveCoordinationMcpForManager(
   mailbox?.setEndpoint(`${url.replace(/\/$/, '')}/mail`)
 
   const handle: CoordinationMcpHandle = {
+    reserveManagerInput: coord.reserveManagerInput,
+    offerManagerInput: coord.offerManagerInput,
     url,
     port,
     get readOnly() {

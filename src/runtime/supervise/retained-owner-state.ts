@@ -57,6 +57,13 @@ export interface OwnerState {
   /** A releasing settlement with `retainRestorePoint`: every release of this owner keeps its
    *  restore point and the environment it was taken from. */
   keepRestorePoint?: true
+  managerInput?: {
+    reserve(
+      recover: (id: string, at: number) => boolean,
+    ): Promise<Array<{ id: string; text: string }>>
+    offered(id: string, executionId: string): Promise<void>
+  }
+  leadMessageIds?: readonly string[]
   taskRef?: string
   acceptedRef?: Extract<SpawnEvent, { kind: 'execution-result' }>
   /** The checkpoint the current invocation's NEW environment starts from, if any. */

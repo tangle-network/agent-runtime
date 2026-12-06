@@ -45,6 +45,13 @@ const outageSince: Partial<Record<CapacityPhase, number>> = {}
 const probedKeys = new Set<string>()
 let observationStreamed = false
 let rootReadOutage = false
+let rootStartup:
+  | {
+      seatGranted: boolean
+      placement: PromiseWithResolvers<void>
+      firstTool: PromiseWithResolvers<void>
+    }
+  | undefined
 const ledger = join(directory, 'service-ledger.jsonl')
 const stopping = new AbortController()
 let releaseSteeredRun!: () => void
@@ -296,6 +303,7 @@ async function tool(run: NativeRun, name: string, args: object): Promise<unknown
     status: response.status,
     result,
   })
+  if (rootStartup && runProfile(run).name === 'root') rootStartup.firstTool.resolve()
   if (!response.ok || result.error || object(result.result).isError)
     throw new Error(`MCP ${name} refused: ${JSON.stringify(result)}`)
   return result.result
@@ -468,6 +476,11 @@ async function create(request: IncomingMessage, response: ServerResponse): Promi
             },
       )
     }
+  }
+  if (rootStartup && profile.name === 'root') {
+    note('placement-held', { key })
+    await rootStartup.placement.promise
+    if (response.destroyed) return
   }
   const prior = state.boxes.find((box) => box.key === key)
   const mustFail =
@@ -732,6 +745,12 @@ async function runtime(
         message: 'Admission reply lost',
       })
     }
+    if (rootStartup && runProfile(run).name === 'root' && state.runs.length === 1) {
+      // An independent native tool finishes before the SDK gets its dispatch response.
+      startAction(run)
+      await rootStartup.firstTool.promise
+      note('dispatch-reply-after-first-tool', { executionId: run.executionId })
+    }
     sse(response, terminal(run, scenario).slice(0, 1))
     if (scenario.startsWith('dispatch-')) {
       note('execution-started-sent', { environmentId, executionId: run.executionId })
@@ -902,8 +921,18 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   if (url.pathname === '/fixture/state') {
     return json(response, 200, state)
   }
+  if (url.pathname === '/fixture/manager-seat')
+    return json(response, rootStartup?.seatGranted ? 200 : 429, {})
   if (url.pathname === '/fixture/control') {
     const control = await body(request)
+    if (control.holdRootStartup === true)
+      rootStartup = {
+        seatGranted: false,
+        placement: Promise.withResolvers<void>(),
+        firstTool: Promise.withResolvers<void>(),
+      }
+    if (control.releasePlacement === true) rootStartup?.placement.resolve()
+    if (control.grantSeat === true && rootStartup) rootStartup.seatGranted = true
     if (typeof control.rootReadOutage === 'boolean') rootReadOutage = control.rootReadOutage
     if (typeof control.nativeExactResultObserved === 'string') {
       const result = observedResults.get(control.nativeExactResultObserved)

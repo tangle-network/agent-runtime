@@ -886,7 +886,8 @@ function steerAdmission(
   return { request: winner, replayed: true }
 }
 
-function readWorkerSteerRequest(
+/** Read the digest-verified request for this exact operation. @internal */
+export function readWorkerSteerRequest(
   eventDir: string,
   operationId: string,
 ): WorkerSteerRequest | undefined {
