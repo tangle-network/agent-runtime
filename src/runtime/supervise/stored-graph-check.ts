@@ -277,6 +277,13 @@ export function bindGraphCommand(
   if (options.checkProcess) {
     throw new ValidationError('runGraph: an isolated check process requires explicit check nodes')
   }
+  // The command runs inside each leaf and writes the receipt the final check reads. A derive hit
+  // runs no leaf, and the command bound here never reaches the node's key.
+  const derived = graph.nodes.find((node) => node.derive !== undefined)
+  if (derived !== undefined)
+    throw new ValidationError(
+      `runGraph: derive node ${derived.id} needs a data or caller check; a command check runs in every leaf and a hit runs none`,
+    )
   const { command, timeoutMs = 60_000 } = definition
   if (!command.trim() || !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)
     throw new ValidationError(

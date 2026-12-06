@@ -764,8 +764,7 @@ export function graphFromStored(
     deliverable: {
       ...deliverable,
       command,
-      // runGraph binds the independent command authority before execution.
-      check: storedGraphCheck(() => false),
+      check: () => false, // runGraph binds the independent command authority before execution.
     },
   }
 }

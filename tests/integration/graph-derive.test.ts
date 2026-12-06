@@ -26,6 +26,7 @@ import { loadGraphFile } from '../../src/runtime/supervise/graph-file'
 import { storedGraphCheck } from '../../src/runtime/supervise/graph-file-schema'
 import { graphFromStored } from '../../src/runtime/supervise/graph-registry'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
+import { bindGraphCommand } from '../../src/runtime/supervise/stored-graph-check'
 import type { AgentSpec, ExecutorResult } from '../../src/runtime/supervise/types'
 import { openPostgres, POSTGRES_URL } from '../helpers/durability/postgres-adapter'
 import { openSql } from '../helpers/durability/sql-adapter'
@@ -281,7 +282,7 @@ it('recomputes a derive node when the executor that runs it or the run check cha
   await ledger.close()
 })
 
-it('refuses derive on a managed node and on the target of a resume edge', () => {
+it('refuses derive on managed nodes, resume targets and command deliverables', () => {
   const derivations = {} as DerivationLedger
   const flow = (nodes: unknown[], edges: unknown[] = []) =>
     ({
@@ -320,6 +321,14 @@ it('refuses derive on a managed node and on the target of a resume edge', () => 
   )
   expect(() => bind(resumed)).toThrow(
     "derive node write is the target of a continuity: 'resume' edge",
+  )
+  // A command deliverable runs inside each leaf; a hit runs no leaf and writes no receipt.
+  const commanded = {
+    ...flow([{ id: 'write', profile, derive: {} }]),
+    deliverable: { check: () => true, command: { command: 'true' } },
+  } as unknown as AgentGraph
+  expect(() => bindGraphCommand(commanded, {} as RunGraphOptions)).toThrow(
+    'derive node write needs a data or caller check',
   )
   expect(bind(flow([{ id: 'write', profile, derive: {} }]))?.names).toEqual(['write'])
 })
