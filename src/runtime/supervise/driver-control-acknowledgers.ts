@@ -266,7 +266,7 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
   // pass can run before the acknowledgement reaches disk.
   const deciding = new Map<
     string,
-    PromiseWithResolvers<{ error: unknown } | undefined> | undefined
+    RootDecision | undefined
   >()
   // Delivery claims still on their way to disk, and whether the final pass has begun.
   const claiming = new Set<Promise<boolean>>()
@@ -328,9 +328,7 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
         continue
       }
       if (readWorkerSteerAcknowledgement(deps.dir, request.operationId) !== undefined) continue
-      const rootDecision = rootRequest
-        ? Promise.withResolvers<{ error: unknown } | undefined>()
-        : undefined
+      const rootDecision = rootRequest ? rootDecisionSlot() : undefined
       deciding.set(request.operationId, rootDecision)
       let failed: { error: unknown } | undefined
       try {
@@ -745,4 +743,18 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
 
 function isDirectChildNodeId(owner: { readonly ownerId: string }, ref: string): boolean {
   return ref.startsWith(`${owner.ownerId}:s`) && /^s\d+$/.test(ref.slice(owner.ownerId.length + 1))
+}
+
+// The package targets ES2022, which has no Promise.withResolvers.
+interface RootDecision {
+  readonly promise: Promise<{ error: unknown } | undefined>
+  readonly resolve: (failed: { error: unknown } | undefined) => void
+}
+
+function rootDecisionSlot(): RootDecision {
+  let resolve!: RootDecision['resolve']
+  const promise = new Promise<{ error: unknown } | undefined>((settle) => {
+    resolve = settle
+  })
+  return { promise, resolve }
 }
