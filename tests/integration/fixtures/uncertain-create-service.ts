@@ -45,6 +45,9 @@ const outageSince: Partial<Record<CapacityPhase, number>> = {}
 const probedKeys = new Set<string>()
 let observationStreamed = false
 let rootReadOutage = false
+let rootStartup:
+  | { placement: PromiseWithResolvers<void>; firstTool: PromiseWithResolvers<void> }
+  | undefined
 const ledger = join(directory, 'service-ledger.jsonl')
 const stopping = new AbortController()
 let releaseSteeredRun!: () => void
@@ -338,6 +341,7 @@ async function act(run: NativeRun): Promise<void> {
       await tool(run, 'submit_result', { result: { answer: 'delivered' } })
   }
   const name = String(profile.name)
+  if (name === 'root') await rootStartup?.firstTool.promise
   const spawnChild =
     (name === 'root' && (scenario.startsWith('unsupported-') || scenario === 'accepted')) ||
     (name === 'credential-manager' && scenario === 'unsupported-descendant')
@@ -513,6 +517,7 @@ async function create(request: IncomingMessage, response: ServerResponse): Promi
     status: mustFail ? state.createStatus : 200,
     metadata: input.metadata,
   })
+  if (profile.name === 'root') await rootStartup?.placement.promise
   if (mustFail && !state.finish) {
     jsonError(response, state.createStatus, {
       code: 'FIXTURE_AMBIGUOUS_CREATE',
@@ -904,6 +909,13 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   }
   if (url.pathname === '/fixture/control') {
     const control = await body(request)
+    if (control.holdRootStartup === true)
+      rootStartup = {
+        placement: Promise.withResolvers<void>(),
+        firstTool: Promise.withResolvers<void>(),
+      }
+    if (control.releasePlacement === true) rootStartup?.placement.resolve()
+    if (control.releaseFirstTool === true) rootStartup?.firstTool.resolve()
     if (typeof control.rootReadOutage === 'boolean') rootReadOutage = control.rootReadOutage
     if (typeof control.nativeExactResultObserved === 'string') {
       const result = observedResults.get(control.nativeExactResultObserved)

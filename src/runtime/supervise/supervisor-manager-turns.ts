@@ -175,6 +175,7 @@ export async function driveManagerTurns(inputs: ManagerTurnInputs): Promise<unkn
       drive: async (attempt, reentry) => {
         let handedOff = false
         session.state.pausedOn = undefined
+        session.state.providerInbox?.prepare()
         try {
           // A route that timed out fails this drive as unavailable, so the loop pauses and re-enters.
           await session.reachable()
@@ -184,6 +185,7 @@ export async function driveManagerTurns(inputs: ManagerTurnInputs): Promise<unkn
           throw error
         } finally {
           // Drain first. Do not apply a new control or await a worker. Parking sealed admission.
+          session.state.providerInbox?.finish('unavailable')
           if (!handedOff) await loop.controlPass?.()
         }
       },

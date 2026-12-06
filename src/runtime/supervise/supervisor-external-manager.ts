@@ -134,6 +134,7 @@ async function actExternalManager(
     throw error
   } finally {
     config.live.inbox = undefined
+    state.providerInbox?.finish('closed')
     state.nextTurnInbox.failPending('the manager finished before a turn read the message')
     state.coordinationLifetime.abort(new Error('supervisor manager stopped'))
     try {

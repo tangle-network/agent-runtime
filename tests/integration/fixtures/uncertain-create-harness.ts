@@ -349,7 +349,7 @@ export async function withFixture(
   scenario: Scenario,
   executables: Executables,
   body: (fixture: ProcessFixture) => Promise<void>,
-  options: FixtureOptions = {},
+  options: FixtureOptions & { coordinator?: false } = {},
 ): Promise<void> {
   const fixture = await ProcessFixture.start(scenario, executables, options)
   const failures: unknown[] = []

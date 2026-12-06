@@ -44,6 +44,7 @@ const serial = [
   'tests/integration/retained-interactive-delegation.test.ts',
   'tests/integration/retained-tail-window.test.ts',
   'tests/integration/uncertain-create-identity.test.ts',
+  'tests/integration/provider-manager-startup-steer.test.ts',
   'tests/integration/seat-pause-*.test.ts',
   'tests/integration/retained-silence.test.ts',
   'tests/integration/provider-trace-root.integration.test.ts',

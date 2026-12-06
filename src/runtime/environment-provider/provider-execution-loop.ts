@@ -6,6 +6,7 @@ import {
   finalizeRuntimeOwnedPendingExecutor,
   runtimeOwnedExecutorMaterialization,
 } from '../supervise/materialization'
+import { resolveManagerInboxBinding } from '../supervise/provider-manager-inbox'
 import type { RetainedExecutorContext } from '../supervise/retained-executor'
 import type { MaterializedResources, Spend, UsageEvent } from '../supervise/types'
 import {
@@ -140,6 +141,7 @@ function invocationArgs(
       state.workspaceControlRef = freezeControlRef(handle.controlRef)
       state.providerSessionId = state.workspaceControlRef.sessionId
       nativeControl.cancelRetainedOnManagerStop(handle)
+      resolveManagerInboxBinding(scope.ctx, 'bound')
     },
     onEnvironment: async (env) => {
       if (!continued) return adoptEnvironment(scope, env, signal)
