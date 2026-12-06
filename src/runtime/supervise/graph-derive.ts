@@ -11,8 +11,8 @@ import type {
 } from '../../durable/derive'
 import { ValidationError } from '../../errors'
 import { assertJsonData } from '../../json-data'
-import { resolveJsonPointer } from '../../mcp/tools/coordination-map-routing'
 import type { MakeWorkerAgent, WorkerSpawnContext } from '../../mcp/tools/coordination-contracts'
+import { resolveJsonPointer } from '../../mcp/tools/coordination-map-routing'
 import { isRuntimeCheckFactory, runtimeCheckFactory } from './flow-brain'
 import type { AgentGraph, RunGraphOptions } from './graph'
 import {
@@ -101,7 +101,7 @@ export function bindGraphDeriveNodes(
   options: RunGraphOptions,
 ): GraphDeriveNodes | undefined {
   const declared = new Map(
-    graph.nodes.flatMap((node) => (node.derive === undefined ? [] : [[node.id, node]] as const)),
+    graph.nodes.flatMap((node) => (node.derive === undefined ? [] : ([[node.id, node]] as const))),
   )
   const refuseNested = (edges: AgentGraph['edges']): void => {
     for (const edge of edges) {
@@ -190,7 +190,11 @@ function derivationRequest(
       id: `graph-node:${id}`,
       codeDigest,
       kind:
-        declaration.freshness !== undefined ? 'observation' : check !== undefined ? 'code' : 'agent',
+        declaration.freshness !== undefined
+          ? 'observation'
+          : check !== undefined
+            ? 'code'
+            : 'agent',
       ...(model === undefined
         ? {}
         : {
@@ -259,7 +263,11 @@ function derivedExecutor(
   request: DerivationRequest,
   inner: Executor<unknown>,
   context: ExecutorContext,
-  binding: { readonly runRef: string; readonly pointers: readonly string[]; readonly task: unknown },
+  binding: {
+    readonly runRef: string
+    readonly pointers: readonly string[]
+    readonly task: unknown
+  },
 ): Executor<unknown> {
   let decision: Decision | undefined
   const slot = context.seams[workerSlotSeamKey] as WorkerSlotYield | undefined
@@ -351,7 +359,7 @@ function derivedExecutor(
     const served = runtimeOwnedExecutorProviderEvidence(inner)
     const bytes = new TextEncoder().encode(JSON.stringify(artifact.out))
     const outcome = await claim.run(async ({ putObject }) => {
-      const result =
+      const result: DerivationJson =
         bytes.byteLength <= INLINE_RESULT_BYTES
           ? { out: artifact.out as DerivationJson }
           : { object: (await putObject(OUT_OBJECT, bytes)).name }
@@ -359,7 +367,10 @@ function derivedExecutor(
         result,
         detail: detail as DerivationJson,
         // The node's output by its own digest, as the next node's task carries it.
-        parts: [{ name: 'out', digest: contentAddress(artifact.out) }, ...partsOf(artifact.out, binding.pointers)],
+        parts: [
+          { name: 'out', digest: contentAddress(artifact.out) },
+          ...partsOf(artifact.out, binding.pointers),
+        ],
         ...(served?.status === 'known' && served.models.length > 0
           ? { servedModel: served.models.at(-1) as string }
           : {}),
@@ -414,8 +425,7 @@ function derivedExecutor(
     get(target, property) {
       if (property === 'execute') return execute
       if (property === 'resultArtifact')
-        return () =>
-          decision?.kind === 'hit' ? decision.artifact : target.resultArtifact()
+        return () => (decision?.kind === 'hit' ? decision.artifact : target.resultArtifact())
       if (property === 'teardown')
         return async (grace: Parameters<Executor<unknown>['teardown']>[0]) => {
           // A claim that never ran is given back; its key stays claimable.
@@ -440,9 +450,8 @@ function partsOf(out: unknown, pointers: readonly string[]) {
   for (const [edge, pointer] of pointers.entries()) {
     const found = resolveJsonPointer(out, pointer)
     if (!found.found || !Array.isArray(found.value)) continue
-    found.value.forEach((item, index) =>
-      parts.push({ name: `item:${edge}/${index}`, digest: contentAddress(item ?? null) }),
-    )
+    for (const [index, item] of found.value.entries())
+      parts.push({ name: `item:${edge}/${index}`, digest: contentAddress(item ?? null) })
   }
   return parts
 }
