@@ -49,13 +49,13 @@ interface Raw {
 const backends: Array<{
   name: 'sqlite' | 'postgres'
   skip: boolean
-  raw(root: string): Raw
+  raw(root: string): Promise<Raw>
   store(raw: Raw, prefix: string): Promise<DerivationStore>
 }> = [
   {
     name: 'sqlite',
     skip: false,
-    raw(root) {
+    async raw(root) {
       const { database, adapter } = openSql(join(root, 'ledger.db'))
       return { adapter, close: async () => database.close() }
     },
@@ -64,8 +64,8 @@ const backends: Array<{
   {
     name: 'postgres',
     skip: POSTGRES_URL === undefined,
-    raw() {
-      const connection = openPostgres(POSTGRES_URL as string)
+    async raw() {
+      const connection = await openPostgres(POSTGRES_URL as string)
       return { adapter: connection.adapter, listen: connection.listen, close: () => connection.close() }
     },
     store: (raw, prefix) =>
@@ -97,7 +97,7 @@ for (const backend of backends) {
       const objects = createPrivateCasArtifactPort(join(root, 'cas'), 'derive')
       const out: Array<{ ledger: DerivationLedger; store: DerivationStore }> = []
       for (let i = 0; i < count; i += 1) {
-        const raw = backend.raw(root)
+        const raw = await backend.raw(root)
         const store = await backend.store({ ...raw, adapter: wrap(raw.adapter) }, prefix)
         const ledger = openDerivationLedger({
           store,
@@ -209,7 +209,7 @@ for (const backend of backends) {
 
     it('N1 FIXED: opening a store adds the producer column to a table set created by #3018', async () => {
       const prefix = newPrefix()
-      const raw = backend.raw(root)
+      const raw = await backend.raw(root)
       closers.push(() => raw.close())
       // #3018's DDL for the input edges, as main created it before this PR.
       await raw.adapter.exec(`CREATE TABLE IF NOT EXISTS ${prefix}_derivation_inputs (
@@ -444,6 +444,8 @@ it('L2 OPEN: a check node recomputes when a trigger field it never reads changes
       runId,
       runDir: join(directory, runId),
       derivations: ledger,
+      // The check command reads the trigger from GRAPH_INPUT only when the run is given it.
+      trigger,
       checkProcess: { cwd, run: runSettledCommand },
       driverRetry: { enabled: false },
       makeLeafAgent: leaf('v1', steps),
