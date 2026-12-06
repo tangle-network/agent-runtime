@@ -1,3 +1,27 @@
+## 15.0.3
+
+Expose evaluator-side Git patch capture for protected candidate executors. Pier uses the same detached tree reconstruction as Runtime finalization.
+
+End retained-owner checkpoint cleanup on the first typed Sandbox retention hold (`resume_generation_unconfirmed` or `snapshot_delete_in_flight`), keep the checkpoint owed, and never report the delete as done. Depends on published `@tangle-network/sandbox` (>=1.0.851) and `@tangle-network/agent-provider-tangle` (>=5.0.28); temporary pnpm patches were removed once those versions shipped.
+
+A derivation retried after a transient failure publishes only its successful attempt's objects, and may write the same object names again. A run placed on its profile's inferred primary seat that materialized a turn, parked on a usage limit and resumed in a replacement environment commits the new seat segment's materialization instead of refusing it as changed across resume.
+
+A graph derive node's inline-or-object result is typed as `DerivationJson`, so the package typechecks again, and the derive ledger files from the derivation ledger change pass `biome check`.
+
+Add `openDerivationLedger` to `/durable`: content-addressed derivations computed once across runs and processes under a fenced claim (heartbeat, takeover after lease, compare-and-set publish), with transient, sticky input and budget-refused failures, outputs visible only at publish, bulk bytes in an object store, and lineage queries. Stores: `createSqliteDerivationStore` and `createPostgresDerivationStore` over the host's `SqlAdapter`. A flow graph node declares `derive` and memoizes through `RunGraphOptions.derivations`: a published key replays at zero spend. The agent-graphs authoring reference now states that a flow graph re-expands a map after a restart.
+
+Isolated checks inherit the box image PATH and declared ENV instead of forcing `/usr/bin:/bin`.
+
+Let hosts select and journal a profile's exact primary seat without adding a fallback policy to the profile.
+
+Carry pending supervisor messages into a retained manager's next fresh execution input after a seat wait, including when the coordinator restarts during placement.
+
+Retained tool spans identify the worker and profile that made each call when the run recorded them.
+
+Model prices from the Router catalog at 7fd4648256 (committed 2026-12-05): 126 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+
+Export the primary seat policy from `/durable` and the graph derivation worker contract from `/kernel` so callers can type both supervisor options.
+
 ## 15.0.2
 
 Checkpoint cleanup records a provider's request-bound refusal and keeps the source when its resume generation remains unconfirmed. Other checkpoints on that source stay pending for a later cleanup after recovery.

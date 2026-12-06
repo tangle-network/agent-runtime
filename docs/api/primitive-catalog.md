@@ -7,7 +7,7 @@
 
 # Primitive catalog — the never-stale anti-reinvention inventory
 
-> **GENERATED** from `@tangle-network/agent-runtime@15.0.2` and `@tangle-network/agent-eval@3.0.2` by `scripts/gen-primitive-catalog.mjs`. Do NOT hand-edit — run `pnpm run docs:api`. This is the mechanical companion to the JUDGMENT in `canonical-api.md` (§2 decision table + §1.5 AgentProfile law): that doc says WHICH primitive to reach for and what NOT to build; this catalog proves WHAT exists. Per-symbol signatures + `file:line` live in the per-module pages under `docs/api/`.
+> **GENERATED** from `@tangle-network/agent-runtime@15.0.3` and `@tangle-network/agent-eval@3.0.2` by `scripts/gen-primitive-catalog.mjs`. Do NOT hand-edit — run `pnpm run docs:api`. This is the mechanical companion to the JUDGMENT in `canonical-api.md` (§2 decision table + §1.5 AgentProfile law): that doc says WHICH primitive to reach for and what NOT to build; this catalog proves WHAT exists. Per-symbol signatures + `file:line` live in the per-module pages under `docs/api/`.
 
 ## 1. agent-runtime — own public surface
 
@@ -173,17 +173,21 @@ Import from `@tangle-network/agent-runtime/agent` — 30 exports.
 
 ### Product chat turns — edge-safe streaming, persistence, and stable execution IDs
 
-Import from `@tangle-network/agent-runtime/durable` — 115 exports.
+Import from `@tangle-network/agent-runtime/durable` — 158 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
 | `acquireRunDirectoryLock` | function | Take `runDir/supervise.lock`, or refuse. |
 | `assertPursuitVersions` | function | Validate a `versions` option before any compute. The same check runs inside `supervisePursuit`; |
+| `createPostgresDerivationStore` | function | A derivation store in Postgres over the caller's adapter. The adapter takes `?` placeholders |
+| `createSqliteDerivationStore` | function | A derivation store in SQLite over the caller's adapter (`node:sqlite`, libSQL, D1). Waiters in |
+| `derivationKey` | function | The key of a derivation: a content address over its transform, sorted inputs and params. |
 | `deriveExecutionId` | function | Derive a stable execution id from the run identity. |
 | `discoverDurableSupervisionRun` | function | Discover the stable identities recorded by Runtime's durable supervision |
 | `durableRunToolSpans` | function | Read the retained supervision trace from its run directory. The root and each worker are named |
 | `handleChatTurn` | function | Run one chat turn. Returns immediately with a `ReadableStream` body; |
 | `observerRecordDigest` | function | Compute the canonical SHA-256 digest for an unsigned observer record. |
+| `openDerivationLedger` | function | Open a content-addressed derivation ledger. `derive(request, run)` returns the published |
 | `projectPursuit` | function | Fold one append-only execution journal into a deterministic operator projection. |
 | `readFailureRecord` | function | Read the most recent failure record, or `undefined` when the directory holds none. |
 | `readRootStream` | function | Every committed line of the root stream, in order, or `undefined` when there is no file. A |
@@ -199,6 +203,7 @@ Import from `@tangle-network/agent-runtime/durable` — 115 exports.
 | `superviseGraphPursuit` | function | Graph twin of `supervisePursuit`, using its directory lifecycle and `runGraph` execution. |
 | `supervisePursuit` | function | Execute `supervise()` with a durable observer and return its verified pursuit projection. |
 | `RUN_FORK_CORRELATION_KEYS` | const | The `execution.correlation` keys a fork records on its root. Runtime writes them; a caller that |
+| `DerivationFailure` | class | Throw from a transform to classify its failure. Anything else thrown is `transient`. |
 | `FileObserverJournal` | class | Durable, append-only third-person history for one concrete Runtime execution. |
 | `NoSettleRecordError` | class | The directory has no settle record, so there is no settled run to reconcile. |
 | `RunDirectoryLockedError` | class | The directory is held by a live process. `holder` is what that process recorded. |
@@ -215,6 +220,17 @@ Import from `@tangle-network/agent-runtime/durable` — 115 exports.
 | `ChatTurnProducer` | interface | The live side of a turn returned by the product's `produce` hook. |
 | `ChatTurnResult` | interface | HTTP response values returned for one chat turn. |
 | `CoordinationReadAccess` | interface | Runtime-only read capability delivered to an operator client, never to the canonical profile. |
+| `DerivationClaimRow` | interface | The fields a claim writes when it creates a derivation row. |
+| `DerivationClosureOptions` | interface | Options for a lineage closure. `roles` limits which input edges the walk follows. |
+| `DerivationEdge` | interface | One declared input edge: the input's name within the transform, its content digest and role. |
+| `DerivationFencedWrite` | interface | A fenced write: it changes the row only while `owner` still holds `fence` and the row runs. |
+| `DerivationHeldClaim` | interface | A claim this caller holds. Its lease is kept alive until `run` or `release` ends it. |
+| `DerivationObject` | interface | A bulk output written to the ledger's object store under the running fence. |
+| `DerivationOutputRow` | interface | One published output: the inline result (`name: 'result'`) or a bulk object in the object |
+| `DerivationPending` | interface | Another holder runs the key. Await `ready` without holding a worker, then `resume`. |
+| `DerivationRecord` | interface | What the ledger records about the computation that published a key. |
+| `DerivationStore` | interface | Where a derivation ledger keeps its rows. Every write that changes a running row is a |
+| `DerivationSuperseded` | interface | This caller's publish was refused: another holder took the key over after its lease. |
 | `DownMessageAuthorizationInput` | interface | Detached continuation bytes and exact worker identity presented to product authorization before |
 | `DurableFailureRecord` | interface | What `failure.json` records about the most recent throw. |
 | `DurableSupervisionDiscovery` | interface | Identities discoverable from one `supervise({ runDir })` directory without |
@@ -246,6 +262,7 @@ Import from `@tangle-network/agent-runtime/durable` — 115 exports.
 | `RunState` | interface | Runtime evidence only. Product-specific launch, checks and trace completeness belong to callers. |
 | `SettledPursuitVersion` | interface | A settled version, as the judge and `next` read it. |
 | `SpawnJournalCursor` | interface | Serializable checkpoint of a committed byte boundary, bound to one file and its bytes. |
+| `StoredDerivation` | interface | A derivation row exactly as stored. JSON columns are parsed. |
 | `SuperviseGraphPursuitOptions` | interface | Options for {@link superviseGraphPursuit}: every `runGraph` option, plus the pursuit identity, |
 | `UnconfirmedEnvironmentPort` | interface | The caller's provider adapter. `read` and `delete` take the provider's own id. |
 | `UnconfirmedTeardownReconcile` | interface | The three sets one reconcile call returns. A repeated id is acted on once and reported |
@@ -256,11 +273,17 @@ Import from `@tangle-network/agent-runtime/durable` — 115 exports.
 | `ContinuityMode` | type | How a spawn CONTINUES a node's prior work: `'fresh'` starts a brand-new session (the default, |
 | `CoordinationRejectReason` | type | Why the coordination boundary refused a request. The refusal's JSON-RPC error body names it, so |
 | `DeadlineCheckIn` | type | What a steerable child's own time box does: a check-in, not a kill. At the child's deadline its |
+| `DerivationFailureKind` | type | `transient` retries and never makes a key sticky; `input` is sticky: the same key fails the |
+| `DerivationInputRole` | type | Who may read a derivation's inputs: a transform that reads an input to USE it, to EXCLUDE what |
+| `DerivationJson` | type | JSON data as the ledger stores it. |
+| `DerivationState` | type | `running` is held by one fenced owner; `done` and `failed` are terminal and replayed; `open` |
+| `DerivationTransformKind` | type | What a transform is. `code` and `agent` are deterministic up to their code and inputs, `model` |
 | `DriveHarnessOwnerContext` | type | Trusted manager identity available before its external harness starts. A product uses this to |
 | `EnvironmentDeletion` | type | What a delete of one environment the read found present proved. |
 | `EnvironmentPresence` | type | What a direct read of one environment proved. `unknown` means the read did not decide. |
 | `EscalateQuestion` | type | Where a question leaves this manager when `ask_parent` is called. |
 | `NextPursuitVersion` | type | Build the one change the next version applies to `best.profile`. Its `id` must be non-empty. |
+| `PostgresListen` | type | A dedicated Postgres connection's LISTEN: call `onPayload` for each NOTIFY on `channel`. |
 | `PursuitCostProvenance` | type | Where a node's dollar figure came from. `reported` = a provider billed all of it; `estimated` = |
 | `PursuitStatus` | type | One settled projection status, shared by runs and nodes. `down` is the journal's own word for a |
 | `QuestionEscalationOutcome` | type | The result of handing a question this manager cannot answer to whatever is above it. |
@@ -271,8 +294,9 @@ Import from `@tangle-network/agent-runtime/durable` — 115 exports.
 | `SelectSeat` | type | The caller owns account eligibility and credential resolution; Runtime owns the chain order. |
 | `SpawnJournalReadRecord` | type | Physical groups expand to event records; the owning tree is preserved for every event. |
 | `ToolLoopCompactionOptions` | type | Public supervisor-facing compaction config: same knobs as the primitive, but `distill` is optional |
+| `UseProfilePrimarySeat` | type | Whether the host should select the exact primary seat of a profile with no authored seat chain. |
 
-**Undocumented supporting types** (add a TSDoc line at the declaration to earn a table row): `CoordinationAuthentication`, `CoordinationHttpAudit`, `CoordinationPublicAddress`, `CoordinationTransportOptions`, `DurableCoordinationStreamIdentity`, `JudgedPursuitVersion`, `NextPursuitVersionInput`, `ObserverJournal`, `PursuitNodeProjection`, `PursuitProjection`, `RuntimeDecisionEvidenceRef`, `RuntimeDecisionPoint`, `SeatSelectionInput`, `SpawnJournalReadOptions`, `SpawnJournalReadResult`, `SupervisedPursuitResult`, `SupervisePursuitOptions`, `VersionVerdict`, `ObserverRecordKind`, `RuntimeDecisionKind`, `SeatSelection`.
+**Undocumented supporting types** (add a TSDoc line at the declaration to earn a table row): `CoordinationAuthentication`, `CoordinationHttpAudit`, `CoordinationPublicAddress`, `CoordinationTransportOptions`, `DerivationBudgetRefused`, `DerivationCallOptions`, `DerivationDone`, `DerivationFailed`, `DerivationFailureRecord`, `DerivationInput`, `DerivationLedger`, `DerivationLedgerOptions`, `DerivationLineage`, `DerivationRequest`, `DerivationRetryPolicy`, `DerivationRunContext`, `DerivationRunResult`, `DerivationTransform`, `DurableCoordinationStreamIdentity`, `JudgedPursuitVersion`, `NextPursuitVersionInput`, `ObserverJournal`, `PostgresDerivationStoreOptions`, `PursuitNodeProjection`, `PursuitProjection`, `RuntimeDecisionEvidenceRef`, `RuntimeDecisionPoint`, `SeatSelectionInput`, `SpawnJournalReadOptions`, `SpawnJournalReadResult`, `SqlDerivationStoreOptions`, `SupervisedPursuitResult`, `SupervisePursuitOptions`, `VersionVerdict`, `DerivationClaimOutcome`, `DerivationOutcome`, `DerivationRun`, `ObserverRecordKind`, `RuntimeDecisionKind`, `SeatSelection`.
 
 ### Product chat turn engine alone — the turn stream and stable execution IDs, nothing file-backed
 
@@ -448,7 +472,7 @@ Import from `@tangle-network/agent-runtime/intelligence` — 167 exports.
 
 ### Execution kernel — recursive atom, supervision, executors, round-synchronous loop
 
-Import from `@tangle-network/agent-runtime/kernel` — 1116 exports.
+Import from `@tangle-network/agent-runtime/kernel` — 1118 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
@@ -947,7 +971,9 @@ Import from `@tangle-network/agent-runtime/kernel` — 1116 exports.
 | `GraphCommandCheck` | interface | An environment-owned check command, run outside the agent's conversation. |
 | `GraphCorpusGroup` | interface | Descriptive task-type/topology measurements, with every population explicit. |
 | `GraphCorpusSummary` | interface | The registry's observational view. It neither authorizes replay nor proves a causal win. |
+| `GraphDeriveNodes` | interface | Workers whose graph declarations cache a result through the run's derivation ledger. |
 | `GraphNode` | interface | A graph node: an id and a canonical `AgentProfile`. The profile is the ONLY way a node is |
+| `GraphNodeDerive` | interface | A node that memoizes through the run's derivation ledger (`RunGraphOptions.derivations`). Its |
 | `GraphProfileMap` | interface | One authored maps edge on the path to an inline child graph. |
 | `GraphRunQuery` | interface | Filters over the existing graph run records. Missing source kind is native. |
 | `GraphRunRecord` | interface | One run or an explicitly incomplete observation of a graph, for one task shape. |
@@ -1432,7 +1458,7 @@ Import from `@tangle-network/agent-runtime/platform` — 28 exports.
 
 ### Candidate execution — immutable prepare, run, grade, and receipt
 
-Import from `@tangle-network/agent-runtime/candidate-execution` — 128 exports.
+Import from `@tangle-network/agent-runtime/candidate-execution` — 130 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
@@ -1441,6 +1467,7 @@ Import from `@tangle-network/agent-runtime/candidate-execution` — 128 exports.
 | `assertCandidateProfileBinding` | function | Prove the measured generic profile and sealed candidate profile describe the same behavior. |
 | `buildAgentCandidateBundle` | function | Compile one measured profile/code candidate into the immutable execution |
 | `candidateWorkspaceManifest` | function | Build the canonical manifest for files a caller already holds — the shape a remote executor |
+| `captureAgentCandidateTaskPatch` | function | Reconstruct the workspace capture from an evaluator-owned binary diff. |
 | `captureAgentCandidateWorkspace` | function | Capture one exact regular-file workspace for immutable candidate execution. |
 | `captureAgentCandidateWorkspaceFiles` | function | Capture detached files returned by a remote executor into the standard archive. |
 | `captureAgentCandidateWorkspaceToArtifacts` | function | Capture regular files to durable artifacts with memory bounded by the manifest and stream buffers. |
@@ -1521,7 +1548,7 @@ Import from `@tangle-network/agent-runtime/candidate-execution` — 128 exports.
 | `WorkspaceTreeEntryPolicy` | type | What a walk does with an entry it refuses to describe: fail, or record and continue. |
 | `WorkspaceTreeExclusionReason` | type | Why one entry contributed its name instead of its content. |
 
-**Undocumented supporting types** (add a TSDoc line at the declaration to earn a table row): `AgentCandidateContainerPort`, `AgentCandidateExecutionAttemptRef`, `AgentCandidateExecutionPorts`, `AgentCandidateExecutorWorkspaceFile`, `AgentCandidateExecutorWorkspaceInput`, `AgentCandidateMemoryPort`, `AgentCandidateMemoryResetResult`, `AgentCandidateModelPort`, `AgentCandidatePreparationEvidence`, `AgentCandidateProtectedModelActivation`, `AgentCandidateProtectedModelReservation`, `AgentCandidateProtectedModelSettlement`, `AgentCandidateProtectedRunCapture`, `AgentCandidateVerificationPorts`, `AgentCandidateWorkspaceArtifactsOptions`, `CanonicalCandidateDocument`, `CaptureAgentCandidateWorkspaceOptions`, `CaptureAgentCandidateWorkspaceToArtifactsOptions`, `CapturedAgentCandidateWorkspace`, `CreateAgentCandidateWorkspacePortOptions`, `CreateProtectedAgentCandidateModelPortOptions`, `DescribeWorkspaceTreeOptions`, `DisposePreparedAgentCandidateOptions`, `ExactProcessCandidateExecutorOptions`, `ExecutePreparedAgentCandidateOptions`, `FileAgentCandidateExecutionClaimStoreOptions`, `LoadPreparedAgentCandidateGraphOptions`, `MaterializeAgentWorkspaceSnapshotOptions`, `PreparedAgentCandidateExecution`, `PreparedAgentCandidateInstruction`, `PreparedAgentCandidateLaunch`, `PreparedAgentCandidateTrace`, `ResolvedAgentCandidateContainer`, `RunProtectedCandidateGraphOptions`, `SeedWorkspaceTreeInput`, `VerifiedAgentCandidate`, `WorkspaceTreeDescriptor`, `AgentCandidateExecutionFormat`, `AgentCandidateModelGrantReserveInput`, `AgentCandidateOutputPurpose`, `AgentCandidateRetryRejection`, `AgentCandidateRunFinalization`, `CandidateExecutionPlacement`, `CaptureAgentWorkspaceSnapshotOptions`.
+**Undocumented supporting types** (add a TSDoc line at the declaration to earn a table row): `AgentCandidateContainerPort`, `AgentCandidateExecutionAttemptRef`, `AgentCandidateExecutionPorts`, `AgentCandidateExecutorWorkspaceFile`, `AgentCandidateExecutorWorkspaceInput`, `AgentCandidateMemoryPort`, `AgentCandidateMemoryResetResult`, `AgentCandidateModelPort`, `AgentCandidatePreparationEvidence`, `AgentCandidateProtectedModelActivation`, `AgentCandidateProtectedModelReservation`, `AgentCandidateProtectedModelSettlement`, `AgentCandidateProtectedRunCapture`, `AgentCandidateVerificationPorts`, `AgentCandidateWorkspaceArtifactsOptions`, `CanonicalCandidateDocument`, `CaptureAgentCandidateTaskPatchOptions`, `CaptureAgentCandidateWorkspaceOptions`, `CaptureAgentCandidateWorkspaceToArtifactsOptions`, `CapturedAgentCandidateWorkspace`, `CreateAgentCandidateWorkspacePortOptions`, `CreateProtectedAgentCandidateModelPortOptions`, `DescribeWorkspaceTreeOptions`, `DisposePreparedAgentCandidateOptions`, `ExactProcessCandidateExecutorOptions`, `ExecutePreparedAgentCandidateOptions`, `FileAgentCandidateExecutionClaimStoreOptions`, `LoadPreparedAgentCandidateGraphOptions`, `MaterializeAgentWorkspaceSnapshotOptions`, `PreparedAgentCandidateExecution`, `PreparedAgentCandidateInstruction`, `PreparedAgentCandidateLaunch`, `PreparedAgentCandidateTrace`, `ResolvedAgentCandidateContainer`, `RunProtectedCandidateGraphOptions`, `SeedWorkspaceTreeInput`, `VerifiedAgentCandidate`, `WorkspaceTreeDescriptor`, `AgentCandidateExecutionFormat`, `AgentCandidateModelGrantReserveInput`, `AgentCandidateOutputPurpose`, `AgentCandidateRetryRejection`, `AgentCandidateRunFinalization`, `CandidateExecutionPlacement`, `CaptureAgentWorkspaceSnapshotOptions`.
 
 ### Testing fixtures — validated Runtime wire records
 
@@ -1585,7 +1612,7 @@ Import from `@tangle-network/agent-runtime/mcp` — 115 exports.
 | `AwaitWakeInput` | interface | What a manager waits for, from `awaitWake`. |
 | `CheckRead` | interface | One time the check ran inside the run, whatever started it. |
 | `CoordinationStats` | interface | Bus throughput plus the pre-flight's own refusal ledger. |
-| `CoordinationTools` | interface | The supervisor-side toolbox returned by {@link createCoordinationTools }: the MCP tool |
+| `CoordinationTools` | interface | The supervisor-side toolbox returned by {@link createCoordinationTools}: the MCP tool |
 | `DelegateCodeConfig` | interface | Minimal `CoderTask` overrides exposed over the MCP wire. The full |
 | `DelegateError` | interface | What killed a delegation, projected for the calling agent: the rejection's name and message. |
 | `DelegateUiAuditRoute` | interface | Optional per-route capture spec the agent surfaces over the wire. |

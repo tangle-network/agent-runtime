@@ -909,6 +909,17 @@ Structured event data for GRAPH_INPUT; bound to the run's task identity, never a
 
 [`RunGraphTestOptions`](#rungraphtestoptions).[`trigger`](#trigger)
 
+##### derivations?
+
+> `readonly` `optional` **derivations?**: [`DerivationLedger`](durable.md#derivationledger)
+
+The derivation ledger the graph's `derive` nodes memoize through, shared across runs. Required
+ when a node declares `derive`.
+
+###### Inherited from
+
+[`RunGraphOptions`](runtime.md#rungraphoptions).[`derivations`](runtime.md#derivations)
+
 ##### brain
 
 > `readonly` **brain**: [`ToolLoopChat`](runtime.md#toolloopchat)
@@ -984,6 +995,17 @@ advances the authored chain and never writes credentials into its record.
 ###### Inherited from
 
 [`SuperviseOptions`](runtime.md#superviseoptions).[`selectSeat`](runtime.md#selectseat-1)
+
+##### useProfilePrimarySeat?
+
+> `readonly` `optional` **useProfilePrimarySeat?**: [`UseProfilePrimarySeat`](durable.md#useprofileprimaryseat-2)
+
+Use the profile's exact harness and model as a single stage of `selectSeat` when the
+profile has no authored seat chain. The host supplies the same policy on resume.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`useProfilePrimarySeat`](runtime.md#useprofileprimaryseat-1)
 
 ##### resolveDeliverable?
 
@@ -1961,6 +1983,17 @@ advances the authored chain and never writes credentials into its record.
 
 [`SuperviseOptions`](runtime.md#superviseoptions).[`selectSeat`](runtime.md#selectseat-1)
 
+##### useProfilePrimarySeat?
+
+> `readonly` `optional` **useProfilePrimarySeat?**: [`UseProfilePrimarySeat`](durable.md#useprofileprimaryseat-2)
+
+Use the profile's exact harness and model as a single stage of `selectSeat` when the
+profile has no authored seat chain. The host supplies the same policy on resume.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`useProfilePrimarySeat`](runtime.md#useprofileprimaryseat-1)
+
 ##### deliverable?
 
 > `readonly` `optional` **deliverable?**: `string` \| [`DeliverableSpec`](runtime.md#deliverablespec)\<`unknown`\>
@@ -2785,6 +2818,17 @@ The leaves of `routeFlow`'s check nodes: a route spawn of one runs its command, 
 ###### Inherited from
 
 [`SuperviseOptions`](runtime.md#superviseoptions).[`checkNodes`](runtime.md#checknodes)
+
+##### deriveNodes?
+
+> `readonly` `optional` **deriveNodes?**: [`GraphDeriveNodes`](runtime.md#graphderivenodes)
+
+The derive nodes of `routeFlow`: each spawn of one memoizes through the run's derivation
+ ledger. An AgentGraph's derive declarations set it. Omit = none.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`deriveNodes`](runtime.md#derivenodes)
 
 ##### decideGate?
 
