@@ -6,7 +6,7 @@ import { cappedDoublingMs, placementRefusal } from './upstream-unavailable'
 /** A release roll restarts a host agent for about 18 s; past this window the failure stands. */
 export const HOST_RESTART_WINDOW_MS = 3 * 60_000
 /** The default `ProviderExecutorOptions.capacityRetryWindowMs`. */
-const CAPACITY_RETRY_WINDOW_MS = 10 * 60_000
+export const CAPACITY_RETRY_WINDOW_MS = 10 * 60_000
 
 /**
  * Sandbox answers a request that outlived a planned host-agent restart's hold with 503
