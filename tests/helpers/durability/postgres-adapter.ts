@@ -1,9 +1,30 @@
-import pg from 'pg'
 import type { PostgresListen } from '../../../src/durable/derive-store'
 import type { SqlAdapter } from '../../../src/durable/sql-adapter'
 
 /** The Postgres the derivation tests run against; the gate starts one in a container. */
 export const POSTGRES_URL = process.env.DERIVE_POSTGRES_URL
+
+interface PgClient {
+  connect(): Promise<void>
+  query(sql: string, params?: unknown[]): Promise<{ rows: unknown[]; rowCount: number | null }>
+  on(
+    event: 'notification',
+    listener: (message: { channel: string; payload?: string }) => void,
+  ): void
+  on(event: 'error', listener: (error: Error) => void): void
+  end(): Promise<void>
+}
+interface PgDriver {
+  Pool: new (options: { connectionString: string; max: number }) => Omit<PgClient, 'connect'>
+  Client: new (options: { connectionString: string }) => PgClient
+}
+
+/** `pg` is not a dependency: only a run with DERIVE_POSTGRES_URL loads it, so the SQLite cases run without it. */
+async function loadPg(): Promise<PgDriver> {
+  const name = 'pg'
+  const loaded = (await import(/* @vite-ignore */ name)) as { default?: PgDriver } & PgDriver
+  return loaded.default ?? loaded
+}
 
 /** Map Runtime's `?` placeholders to Postgres `$n`. The ledger's SQL has no `?` in literals. */
 function numbered(sql: string): string {
@@ -12,11 +33,12 @@ function numbered(sql: string): string {
 }
 
 /** A real pooled Postgres adapter plus a dedicated LISTEN connection. */
-export function openPostgres(url: string) {
+export async function openPostgres(url: string) {
+  const pg = await loadPg()
   const pool = new pg.Pool({ connectionString: url, max: 4 })
   // An idle client the server drops surfaces here; the next query opens another.
   pool.on('error', () => undefined)
-  const listeners: pg.Client[] = []
+  const listeners: PgClient[] = []
   const adapter: SqlAdapter = {
     async exec(sql, params = []) {
       const result = await pool.query(numbered(sql), params as unknown[])

@@ -491,19 +491,35 @@ export function executionSeatStages(
 ): readonly SeatStage[] | undefined {
   const authored = authoredSeatStages(profile)
   if (authored || useProfilePrimarySeat?.(profile) !== true) return authored
-  const primary = agentProfileSeatSchema.safeParse({
-    harness: profile.harness,
-    provider: profile.model?.provider,
-    model: profile.model?.default,
-    ...(profile.model?.reasoningEffort ? { reasoningEffort: profile.model.reasoningEffort } : {}),
-    selector: { kind: 'all-eligible' },
-  })
+  const primary = parsePrimarySeatStage(profile)
   if (!primary.success) {
     throw new ValidationError('Seat selection requires a concrete profile harness and model', {
       cause: primary.error,
     })
   }
   return [primary.data]
+}
+
+/**
+ * The stages a recorded seat segment of this profile ran on. A segment recorded for a profile
+ * without authored seats proves its run placed the profile's inferred primary stage
+ * (`executionSeatStages` with `useProfilePrimarySeat`), which a journal reader cannot re-ask.
+ */
+export function recordedSeatStages(profile: AgentProfile): readonly SeatStage[] | undefined {
+  const authored = authoredSeatStages(profile)
+  if (authored) return authored
+  const primary = parsePrimarySeatStage(profile)
+  return primary.success ? [primary.data] : undefined
+}
+
+function parsePrimarySeatStage(profile: AgentProfile) {
+  return agentProfileSeatSchema.safeParse({
+    harness: profile.harness,
+    provider: profile.model?.provider,
+    model: profile.model?.default,
+    ...(profile.model?.reasoningEffort ? { reasoningEffort: profile.model.reasoningEffort } : {}),
+    selector: { kind: 'all-eligible' },
+  })
 }
 
 const USAGE_LIMIT_CODES = new Set([

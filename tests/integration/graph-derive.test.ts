@@ -122,7 +122,7 @@ const backends: Array<{
     name: 'postgres',
     skip: POSTGRES_URL === undefined,
     async open() {
-      const connection = openPostgres(POSTGRES_URL as string)
+      const connection = await openPostgres(POSTGRES_URL as string)
       onTestFinished(() => connection.close())
       return createPostgresDerivationStore(connection.adapter, {
         tablePrefix: `g_${randomUUID().replaceAll('-', '').slice(0, 16)}`,
