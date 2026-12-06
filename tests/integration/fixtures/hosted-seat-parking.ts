@@ -49,7 +49,9 @@ const now = () => Date.now() + (phase === 'resume' ? 600_000 : 0)
 const base =
   mode === 'gate-held'
     ? nativeSeatProvider(dir, { emitOutput: true })
-    : durableRetainedProvider(join(dir, mode === 'turned' ? `provider-${phase}.json` : 'provider.json'))
+    : durableRetainedProvider(
+        join(dir, mode === 'turned' ? `provider-${phase}.json` : 'provider.json'),
+      )
 /** `turned`: the first seat's one turn ends on its usage limit after it materialized. */
 const limited = (environment: AgentEnvironment): AgentEnvironment => ({
   ...environment,
@@ -191,7 +193,8 @@ const selectSeat: SelectSeat = async (input) => {
     assert.deepEqual(input.stage, stage)
   }
   if (phase === 'resume') return { seat: 'ready-seat', backend }
-  if (mode === 'turned' && input.excludedSeatIds.length === 0) return { seat: 'first-seat', backend }
+  if (mode === 'turned' && input.excludedSeatIds.length === 0)
+    return { seat: 'first-seat', backend }
   return { resumeAt: new Date(now() + (mode === 'short' ? 300 : 360_000)).toISOString() }
 }
 const shared = {

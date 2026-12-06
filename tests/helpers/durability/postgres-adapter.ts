@@ -7,7 +7,10 @@ export const POSTGRES_URL = process.env.DERIVE_POSTGRES_URL
 interface PgClient {
   connect(): Promise<void>
   query(sql: string, params?: unknown[]): Promise<{ rows: unknown[]; rowCount: number | null }>
-  on(event: 'notification', listener: (message: { channel: string; payload?: string }) => void): void
+  on(
+    event: 'notification',
+    listener: (message: { channel: string; payload?: string }) => void,
+  ): void
   end(): Promise<void>
 }
 interface PgDriver {

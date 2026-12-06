@@ -331,7 +331,9 @@ function canonicalRequest(request: DerivationRequest) {
       throw new ValidationError(`derive: input ${input.name} digest must be sha256:<64 hex>`)
     const role = input.role ?? 'uses'
     if (!ROLES.has(role))
-      throw new ValidationError(`derive: input ${input.name} role must be uses, excludes or observes`)
+      throw new ValidationError(
+        `derive: input ${input.name} role must be uses, excludes or observes`,
+      )
     return { name: input.name, digest: input.digest, role }
   })
   edges.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
@@ -503,7 +505,8 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
           leaseMs,
           at: now().toISOString(),
         })
-        if (fence === undefined) return attemptClaim(request, canonical, key, undefined, callOptions)
+        if (fence === undefined)
+          return attemptClaim(request, canonical, key, undefined, callOptions)
       } else {
         const unchanged =
           seen !== undefined &&
@@ -566,7 +569,10 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
       if (timer !== undefined) clearTimeout(timer)
       await beat
     }
-    const settle = async (state: 'failed' | 'open', failure: DerivationFailureRecord | undefined) => {
+    const settle = async (
+      state: 'failed' | 'open',
+      failure: DerivationFailureRecord | undefined,
+    ) => {
       const settled = await store.settle({ ...write(), state, failure })
       wake(key)
       return settled
@@ -606,23 +612,7 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
                 fence,
                 attempt,
                 signal,
-                putObject: async (name, bytes) => {
-                  if (objects === undefined)
-                    throw new ValidationError('derive: putObject needs a ledger object store')
-                  if (!OBJECT_NAME.test(name) || name === 'result')
-                    throw new ValidationError(`derive: object name ${name} is not allowed`)
-                  if (staged.some((object) => object.name === name))
-                    throw new ValidationError(`derive: object ${name} was already written`)
-                  const ref = await objects.put({
-                    executionId: `derive-${key.slice('sha256:'.length)}`,
-                    purpose: 'task-output',
-                    bytes,
-                    signal,
-                  })
-                  const object = { name, digest: ref.sha256, byteLength: ref.byteLength, ref }
-                  staged.push(object)
-                  return object
-                },
+                putObject: (name, bytes) => stageObject(objects, staged, key, name, bytes, signal),
               })
               const checked = checkResult(result, maxInline)
               if (checked.parts?.some((part) => staged.some((object) => object.name === part.name)))
@@ -651,8 +641,7 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
           if (failure !== undefined) {
             const sticky = failure.kind === 'input'
             if (!(await settle(sticky ? 'failed' : 'open', failure))) return superseded()
-            if (failure.kind === 'budget-refused')
-              return { status: 'budget-refused', key, failure }
+            if (failure.kind === 'budget-refused') return { status: 'budget-refused', key, failure }
             return { status: 'failed', key, hit: false, sticky, failure }
           }
           if (output === undefined) throw new Error(`derivation ${key} ended without a result`)
@@ -730,8 +719,7 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
     let next = start ?? (() => claim(request, callOptions))
     for (;;) {
       const held = await next()
-      if (held.status === 'done')
-        return fencedAttempts === 0 ? held : { ...held, fencedAttempts }
+      if (held.status === 'done') return fencedAttempts === 0 ? held : { ...held, fencedAttempts }
       if (held.status === 'failed') return held
       if (held.status === 'pending') {
         if (callOptions.wait === 'yield') {
@@ -761,7 +749,8 @@ export function openDerivationLedger(options: DerivationLedgerOptions): Derivati
     claim,
     read: (key) => store.read(key),
     async readObject(output) {
-      if (objects === undefined) throw new ValidationError('derive: readObject needs an object store')
+      if (objects === undefined)
+        throw new ValidationError('derive: readObject needs an object store')
       if (output.ref === undefined)
         throw new ValidationError(`derive: output ${output.name} has no stored object`)
       const ref = output.ref as AgentCandidateArtifactRef
@@ -796,7 +785,11 @@ function classifyFailure(
 
 function checkResult(output: DerivationRunResult, maxInline: number): DerivationRunResult {
   if (typeof output !== 'object' || output === null)
-    throw new DerivationFailure('input', 'invalid-result', 'derive: a transform must return { result }')
+    throw new DerivationFailure(
+      'input',
+      'invalid-result',
+      'derive: a transform must return { result }',
+    )
   try {
     assertJsonData(output.result, 'derive: result')
     if (output.detail !== undefined) assertJsonData(output.detail, 'derive: detail')
@@ -869,4 +862,30 @@ function failureRecord(
     attempts,
     at: at.toISOString(),
   }
+}
+
+/** Write one named output object of the current attempt to the ledger's object store. */
+async function stageObject(
+  objects: AgentCandidateOutputArtifactPort | undefined,
+  staged: DerivationObject[],
+  key: string,
+  name: string,
+  bytes: Uint8Array,
+  signal: AbortSignal,
+): Promise<DerivationObject> {
+  if (objects === undefined)
+    throw new ValidationError('derive: putObject needs a ledger object store')
+  if (!OBJECT_NAME.test(name) || name === 'result')
+    throw new ValidationError(`derive: object name ${name} is not allowed`)
+  if (staged.some((object) => object.name === name))
+    throw new ValidationError(`derive: object ${name} was already written`)
+  const ref = await objects.put({
+    executionId: `derive-${key.slice('sha256:'.length)}`,
+    purpose: 'task-output',
+    bytes,
+    signal,
+  })
+  const object = { name, digest: ref.sha256, byteLength: ref.byteLength, ref }
+  staged.push(object)
+  return object
 }
