@@ -56,8 +56,9 @@ const streamFailure = (message: string) =>
  * with a `done` read from session status once the session has ended (`endedWithoutTerminalEvent`);
  * earlier versions rejoined the stream. The same mark ends a replay whose log announced an end
  * without a terminal frame. Runtime cannot tell the two apart, so it holds the `done` until the
- * exact result confirms it and reads the stream again meanwhile. A 404 replay
- * (`replayUnavailable`) has no log left to read and ends the stream at once.
+ * exact result confirms it and reads the stream again meanwhile. A 404 on a replay inside the
+ * SDK's rejoin (`replayUnavailable`) has no log left to read and ends the stream at once; the SDK
+ * does not mark a 404 on a subscription's first request, so that `done` is held like the rest.
  */
 const statusSettledEnd = (event: AgentEnvironmentEvent): boolean =>
   event.type === 'done' &&
@@ -208,8 +209,10 @@ export class RetainedObservation {
   private awaitStatusEnd(): Promise<'exact' | 'replay' | 'spent'> {
     const now = Date.now()
     this.statusEndSince ??= now
+    // A run deadline only shortens the window: past it the quiet-interval probe takes over.
     const deadlineMs = this.position?.deadlineMs ?? 0
-    const end = deadlineMs > 0 ? deadlineMs : this.statusEndSince + this.capacityWindowMs
+    const windowEnd = this.statusEndSince + this.capacityWindowMs
+    const end = deadlineMs > 0 ? Math.min(deadlineMs, windowEnd) : windowEnd
     const waitMs = Math.min(cappedDoublingMs(++this.statusEndWaits, 1_000, 30_000), end - now)
     let release = () => {}
     return new Promise<'exact' | 'replay' | 'spent'>((resolve) => {
