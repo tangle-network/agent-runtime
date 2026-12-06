@@ -266,6 +266,23 @@ async function openSqlDerivationStore(
     producer TEXT,
     PRIMARY KEY (key, name)
   )`)
+  // An input table created before edges named their producer lacks the column. The probe and
+  // the ALTER are plain SQL on both dialects; a concurrent opener may add the column first.
+  const hasProducer = async () => {
+    try {
+      await db.query(`SELECT producer FROM ${inputs} WHERE 1 = 0`)
+      return true
+    } catch {
+      return false
+    }
+  }
+  if (!(await hasProducer())) {
+    try {
+      await db.exec(`ALTER TABLE ${inputs} ADD COLUMN producer TEXT`)
+    } catch (error) {
+      if (!(await hasProducer())) throw error
+    }
+  }
   await ddl(`CREATE INDEX IF NOT EXISTS ${inputs}_digest ON ${inputs} (digest)`)
   await ddl(`CREATE TABLE IF NOT EXISTS ${outputs} (
     key TEXT NOT NULL,

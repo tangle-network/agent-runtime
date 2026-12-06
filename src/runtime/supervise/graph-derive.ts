@@ -15,6 +15,7 @@ import type { MakeWorkerAgent, WorkerSpawnContext } from '../../mcp/tools/coordi
 import { resolveJsonPointer } from '../../mcp/tools/coordination-map-routing'
 import { isRuntimeCheckFactory, runtimeCheckFactory } from './flow-brain'
 import type { AgentGraph, RunGraphOptions } from './graph'
+import { isStoredGraphCheck } from './graph-file-schema'
 import {
   attestRuntimeOwnedNoProviderDispatch,
   inheritRuntimeOwnedExecutorAttestation,
@@ -33,8 +34,10 @@ import { type WorkerSlotYield, workerSlotSeamKey } from './worker-slots'
  * key is the node's identity (its pinned profile or check command, the backend that runs it, the
  * run's deliverable, `code` and `salt`), its task and `params`; a key any run already published
  * replays its result without running the node. Only the JSON result replays: files the node
- * wrote in a workspace do not. A node whose result depends on anything else, such as files its
- * command reads or the version of the harness CLI, names it in `code`, `salt` or `params`.
+ * wrote in a workspace do not. Do not declare `derive` on a node whose result depends on files
+ * another node writes during the run: no static field can name them, so a hit would replay a
+ * verdict on files it never read. Name other dependencies, such as the version of the harness
+ * CLI or a fixed script, in `code`, `salt` or `params`.
  */
 export interface GraphNodeDerive {
   /** `sha256:<hex>` of code the node runs that its profile or command does not show, such as a
@@ -165,12 +168,12 @@ export function bindGraphDeriveNodes(
   const runIdentity = contentAddress({
     backend: options.backend?.backend ?? (options.makeLeafAgent === undefined ? null : 'caller'),
     deliverable: {
-      // A stored graph's check is a closure over this data.
       checkRef: deliverable.checkRef ?? null,
       command: deliverable.command ?? null,
       when: deliverable.when ?? null,
       describe: deliverable.describe ?? null,
-      check: sourceOf(deliverable.check),
+      // A stored graph builds its check from the data above, so its source adds nothing.
+      check: isStoredGraphCheck(deliverable.check) ? 'stored' : sourceOf(deliverable.check),
       checkState: sourceOf(deliverable.checkState),
       requireSubmission: deliverable.requireSubmission ?? null,
       feedback: deliverable.feedback ?? null,

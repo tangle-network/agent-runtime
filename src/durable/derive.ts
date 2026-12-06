@@ -49,7 +49,8 @@ export interface DerivationInput {
   readonly role?: DerivationInputRole
   /** The key of the derivation that produced this input, when the caller knows it. It is not part
    *  of the key: it records provenance, so a lineage closure follows this producer and not every
-   *  derivation that published the same digest. The first claimant's provenance is kept. */
+   *  derivation that published the same digest. The first claimant's provenance is kept: a
+   *  closure follows the chain whose computation ran, not every chain that replayed its result. */
   readonly from?: string
 }
 

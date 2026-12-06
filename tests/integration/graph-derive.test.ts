@@ -23,6 +23,7 @@ import { runSettledCommand } from '../../src/mcp/worktree-harness'
 import { type AgentGraph, type RunGraphOptions, runGraph } from '../../src/runtime/supervise/graph'
 import { bindGraphDeriveNodes } from '../../src/runtime/supervise/graph-derive'
 import { loadGraphFile } from '../../src/runtime/supervise/graph-file'
+import { storedGraphCheck } from '../../src/runtime/supervise/graph-file-schema'
 import { graphFromStored } from '../../src/runtime/supervise/graph-registry'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import type { AgentSpec, ExecutorResult } from '../../src/runtime/supervise/types'
@@ -243,10 +244,16 @@ it('recomputes a derive node when the executor that runs it or the run check cha
         check: { node: 'answer', pointer, exists: true },
       }),
     })
-  const run = async (runId: string, runtime: string, pointer: string) => {
+  const run = async (
+    runId: string,
+    runtime: string,
+    pointer: string,
+    edit = (graph: AgentGraph) => graph,
+  ) => {
     const steps: Step[] = []
     const loaded = await load(pointer)
-    const result = await runGraph(graphFromStored(loaded.graph, { trigger: { q: 'same' } }), {
+    const graph = edit(graphFromStored(loaded.graph, { trigger: { q: 'same' } }))
+    const result = await runGraph(graph, {
       runId,
       runDir: join(directory, runId),
       derivations: ledger,
@@ -262,6 +269,15 @@ it('recomputes a derive node when the executor that runs it or the run check cha
   expect(await run('v2', 'scripted-v2', '/by')).toEqual(['answer'])
   // A changed run check would judge the replayed verdict differently, so the node reruns.
   expect(await run('v2-check', 'scripted-v2', '/saw')).toEqual(['answer'])
+  // A stored graph's check is its data; the text of the function Runtime builds from it is not.
+  const rebuilt = (graph: AgentGraph): AgentGraph => ({
+    ...graph,
+    deliverable: {
+      ...graph.deliverable,
+      check: storedGraphCheck(graph.deliverable.check.bind(null)),
+    },
+  })
+  expect(await run('v2-rebuilt', 'scripted-v2', '/saw', rebuilt)).toEqual([])
   await ledger.close()
 })
 

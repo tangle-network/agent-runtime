@@ -215,6 +215,21 @@ export const graphFileSchema = z.strictObject({
   on: z.unknown().optional(),
 })
 
+// Checks built from a stored deliverable's data (`checkRef`, `when`, `command`). That data is
+// their identity; their source text is whatever the bundler emitted.
+const storedChecks = new WeakSet<object>()
+
+/** Mark a check built from stored deliverable data. @internal */
+export function storedGraphCheck<T extends object>(check: T): T {
+  storedChecks.add(check)
+  return check
+}
+
+/** Whether a check was built from stored deliverable data, not supplied by a caller. @internal */
+export function isStoredGraphCheck(check: unknown): boolean {
+  return typeof check === 'function' && storedChecks.has(check)
+}
+
 /** Judge the flow's terminal-output map with RouteWhen's own JSON-pointer semantics. A counter
  *  has nothing to count here, so a condition that names one never holds. */
 export function checkGraphRoute(when: RouteWhen, output: unknown): boolean {

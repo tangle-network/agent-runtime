@@ -25,11 +25,14 @@ vi.setConfig({ testTimeout: 60_000 })
 
 const digest = (text: string) => `sha256:${createHash('sha256').update(text).digest('hex')}`
 const CODE = digest('transform code v1')
+const freshPrefix = () => `d_${randomUUID().replaceAll('-', '').slice(0, 16)}`
 
 /** One connection to the backend under test: the ledgers of different processes each hold one. */
 interface Backend {
   readonly name: string
   connect(prefix: string): Promise<{ store: DerivationStore; close(): Promise<void> }>
+  /** Run one statement on its own connection, outside any store. */
+  exec(sql: string): Promise<void>
   dispose(): Promise<void>
 }
 
@@ -42,6 +45,11 @@ async function sqliteBackend(): Promise<Backend> {
       const { database, adapter } = openSql(path)
       const store = await createSqliteDerivationStore(adapter, { tablePrefix: prefix })
       return { store, close: async () => database.close() }
+    },
+    async exec(sql) {
+      const { database, adapter } = openSql(path)
+      await adapter.exec(sql)
+      database.close()
     },
     dispose: () => rm(root, { recursive: true, force: true }),
   }
@@ -57,6 +65,11 @@ function postgresBackend(url: string): Backend {
         listen: connection.listen,
       })
       return { store, close: () => connection.close() }
+    },
+    async exec(sql) {
+      const connection = await openPostgres(url)
+      await connection.adapter.exec(sql)
+      await connection.close()
     },
     dispose: async () => {},
   }
@@ -92,8 +105,11 @@ for (const { name, make, skip } of backends) {
     /** A fresh table set per case, and one ledger per simulated process on it. No case here
      *  waits out a lease, so the lease is long enough that a loaded host never expires a live one;
      *  derive-contention.test.ts proves takeover across real processes. */
-    async function ledgers(count: number, options: Partial<DerivationLedgerOptions> = {}) {
-      const prefix = `d_${randomUUID().replaceAll('-', '').slice(0, 16)}`
+    async function ledgers(
+      count: number,
+      options: Partial<DerivationLedgerOptions> = {},
+      prefix = freshPrefix(),
+    ) {
       const objects = createPrivateCasArtifactPort(casRoot, 'derive')
       const out: Array<{ ledger: DerivationLedger; store: DerivationStore }> = []
       for (let i = 0; i < count; i += 1) {
@@ -587,6 +603,42 @@ for (const { name, make, skip } of backends) {
       expect(await ledger!.lineage.inputsOf(chunk.key)).toEqual([
         { key: chunk.key, name: 'clean', digest: clean.resultDigest, role: 'uses' },
       ])
+    })
+
+    it('adds the producer column to an input table written before edges named one', async () => {
+      const prefix = freshPrefix()
+      await backend.exec(`CREATE TABLE ${prefix}_derivation_inputs (
+        key TEXT NOT NULL,
+        name TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        role TEXT NOT NULL,
+        PRIMARY KEY (key, name)
+      )`)
+      // The second opener finds the column the first added.
+      const [{ ledger }] = await ledgers(2, {}, prefix)
+      const source = digest('transcript before the upgrade')
+      const valid = await ledger!.derive(
+        {
+          transform: { id: 'validate', codeDigest: CODE, kind: 'code' },
+          inputs: [{ name: 'in', digest: source }],
+        },
+        async () => ({ result: { ok: true } }),
+      )
+      if (valid.status !== 'done') throw new Error(`validate ${valid.status}`)
+      const index = await ledger!.derive(
+        {
+          transform: { id: 'index', codeDigest: CODE, kind: 'code' },
+          inputs: [{ name: 'verdict', digest: valid.resultDigest, from: valid.key }],
+        },
+        async () => ({ result: { indexed: true } }),
+      )
+      if (index.status !== 'done') throw new Error(`index ${index.status}`)
+      expect(await ledger!.lineage.inputsOf(index.key)).toEqual([
+        expect.objectContaining({ name: 'verdict', producer: valid.key }),
+      ])
+      expect([...(await ledger!.lineage.descendantsOf(source))].sort()).toEqual(
+        [valid.key, index.key].sort(),
+      )
     })
 
     it('follows named producers, so equal small results join no unrelated chains', async () => {
