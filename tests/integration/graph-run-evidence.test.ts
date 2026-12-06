@@ -208,6 +208,10 @@ describe('runEvidence', () => {
         'step 3 output',
         'step 4 output',
       ])
+      for (const span of workerTools) {
+        expect(span.attributes?.workerLabel).toBe(node.node)
+        expect(span.attributes?.profileDigest).toMatch(/^sha256:[0-9a-f]{64}$/)
+      }
       expect(node.toolCalls.map((call) => call.name)).toEqual(['Bash2', 'Bash3', 'Bash4'])
       expect(node.toolCalls[0]?.args).toMatch(/^\{"command":"step 2 a{130}…$/)
       expect(node.message).toMatch(/^Done m{794}…$/)
