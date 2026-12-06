@@ -616,6 +616,12 @@ export function parseGraphSubtaskTopology(
       throw new ValidationError(`run_graph: graph.nodes[${index}] must be { id, profile }`)
     }
     const profile = node.profile as AgentProfile
+    if (node.derive !== undefined) {
+      throw new ValidationError(
+        `run_graph: graph.nodes[${index}] declares derive — only the nodes of the graph a run ` +
+          'starts memoize through its derivation ledger',
+      )
+    }
     if (node.check !== undefined && options.checks !== true) {
       throw new ValidationError(
         `run_graph: graph.nodes[${index}] is a check node — a check runs a command on the host, ` +

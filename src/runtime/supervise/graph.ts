@@ -18,6 +18,7 @@
 import { resolve } from 'node:path'
 import { type AgentProfile, canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import type { AgentCandidateOutputArtifactPort } from '../../candidate-execution/types'
+import type { DerivationLedger } from '../../durable/derive'
 import { ConfigError, ValidationError } from '../../errors'
 import type { AnalystRegistry } from '../../mcp/tools/coordination-analysts'
 import type { MakeWorkerAgent } from '../../mcp/tools/coordination-contracts'
@@ -42,6 +43,7 @@ import {
 } from './continuation-data'
 import { runtimeFlowBrain } from './flow-brain'
 import { graphExecutionOptions } from './graph-backend'
+import { bindGraphDeriveNodes, type GraphNodeDerive } from './graph-derive'
 import {
   createFlowRun,
   flowRootProfile,
@@ -110,6 +112,9 @@ export interface GraphNode {
    *  `itemBudget`) or a maps join. A delegates target's reservation is its driver's `spawn_worker`
    *  argument, so a budget there is refused, and a check node spends none. */
   readonly budget?: Partial<Budget>
+  /** Memoize this node through `RunGraphOptions.derivations` (flow graphs only): a spawn whose
+   *  key a run already published replays that result and spends nothing. */
+  readonly derive?: GraphNodeDerive
 }
 
 export type GraphEdge =
@@ -400,6 +405,8 @@ const GRAPH_OWNED_SUPERVISE_OPTIONS = [
   'routeFlow',
   // A flow graph's check nodes, bound from `checkPlacement` or the run's working directory.
   'checkNodes',
+  // A flow graph's derive nodes, bound to `RunGraphOptions.derivations`.
+  'deriveNodes',
   'continuityByProfile',
   // A graph pins every node and its delegation edges; a node never gains spawn rights it lacks.
   'inheritSpawnRights',
@@ -530,6 +537,7 @@ const runGraphOptionKeys = [
   'checkProcess',
   'checkArtifacts',
   'trigger',
+  'derivations',
 ] as const
 
 type UnlistedRunGraphOption = Exclude<keyof RunGraphOptions, (typeof runGraphOptionKeys)[number]>
@@ -679,6 +687,9 @@ export interface RunGraphOptions extends Pick<SuperviseOptions, GraphInheritedSu
   readonly checkArtifacts?: AgentCandidateOutputArtifactPort
   /** Structured event data for GRAPH_INPUT; bound to the run's task identity, never a shell slot. */
   readonly trigger?: GraphFromStoredOptions['trigger']
+  /** The derivation ledger the graph's `derive` nodes memoize through, shared across runs. Required
+   *  when a node declares `derive`. */
+  readonly derivations?: DerivationLedger
 }
 
 export interface GraphResult<Out = unknown> {
@@ -892,6 +903,7 @@ export function superviseAgentGraph(
     `graph-${canonicalCandidateDigest(graph.nodes.map((n) => n.id)).slice('sha256:'.length, 'sha256:'.length + 12)}`
   const now = opts.now ?? Date.now
   const checkNodes = bindGraphCheckNodes(graph, { ...opts, runId, trigger })
+  const deriveNodes = bindGraphDeriveNodes(graph, { ...opts, runId, trigger })
 
   // The graph layer: node pinning, analyst routes, continuity defaults and the edge ledger. A
   // `run_graph` subtask builds the same overlay around its nested manager.
@@ -987,6 +999,7 @@ export function superviseAgentGraph(
       // Check nodes of the flow itself, and of the graphs its maps edges run per item.
       ...(checkNodes && { checkNodes }),
       ...(checkNodes?.recoverExecutor && { recoverExecutor: checkNodes.recoverExecutor }),
+      ...(deriveNodes && { deriveNodes }),
       // A flow root's wake batches nothing for a decision, so it ends its turn on the first event.
       ...(flow === undefined
         ? {}

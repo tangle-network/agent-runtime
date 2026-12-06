@@ -31,6 +31,7 @@ import type { DriverAttemptRecord } from './driver-attempt-evidence'
 import type { DriverRetryPolicy } from './driver-retry'
 import type { BusRecord } from './event-bus'
 import type { SupervisorFinalizer } from './finalizer'
+import type { GraphDeriveNodes } from './graph-derive'
 import type { SupervisorSpanOptions } from './otel-spans'
 import type { PeerMailLimits } from './peer-mail'
 import type { PromptRegistry } from './prompt-registry'
@@ -421,6 +422,9 @@ export interface SuperviseOptions {
   /** The leaves of `routeFlow`'s check nodes: a route spawn of one runs its command, not an agent.
    *  An AgentGraph's check nodes set it. Omit = none. */
   readonly checkNodes?: GraphCheckNodes
+  /** The derive nodes of `routeFlow`: each spawn of one memoizes through the run's derivation
+   *  ledger. An AgentGraph's derive declarations set it. Omit = none. */
+  readonly deriveNodes?: GraphDeriveNodes
   /** Answers each gate visit of `routeFlow`; `runGraph` sets it from `RunGraphOptions.decideGate`,
    *  replaying a decision the run journal already holds. Omit = none. */
   readonly decideGate?: DecideGate

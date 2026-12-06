@@ -127,6 +127,21 @@ export const graphCheckNodeSchema = z.strictObject({
     .optional(),
 })
 
+/** A node that memoizes through the run's derivation ledger (`GraphNodeDerive`). Only the
+ *  graph's own nodes declare it, never a node of a graph a maps edge runs per item. */
+export const graphNodeDeriveSchema = z.strictObject({
+  code: z
+    .string()
+    .regex(/^sha256:[0-9a-f]{64}$/)
+    .optional(),
+  salt: z.string().optional(),
+  params: z.record(z.string(), z.unknown()).optional(),
+  freshness: z
+    .unknown()
+    .refine((value) => value !== undefined && value !== null, 'freshness must be a JSON value')
+    .optional(),
+})
+
 /** How many copies a node with `replicas` stands for, once its parameter is bound. */
 export const graphFileReplicasSchema = z.number().int().positive()
 
@@ -142,6 +157,7 @@ export const graphFileNodeSchema = z.strictObject({
   needs: z.array(graphFileNeedSchema).optional(),
   check: graphCheckNodeSchema.optional(),
   budget: graphNodeBudgetSchema.optional(),
+  derive: graphNodeDeriveSchema.optional(),
 })
 
 const graphFileEntrySchema = z

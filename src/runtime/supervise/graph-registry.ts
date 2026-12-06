@@ -70,6 +70,8 @@ interface StoredGraphContent {
     readonly check?: GraphCheckNode
     /** The node's own reservation, merged over the per-worker default. */
     readonly budget?: AgentGraph['nodes'][number]['budget']
+    /** The node memoizes through the run's derivation ledger. */
+    readonly derive?: AgentGraph['nodes'][number]['derive']
   }>
   readonly deliverable: Pick<
     AgentGraph['deliverable'],

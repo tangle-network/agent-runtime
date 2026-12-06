@@ -320,12 +320,15 @@ async function materializeNode(
 ): Promise<StoredGraphInput['nodes'][number]> {
   if (node.id === 'params' || node.id === 'trigger' || node.id === 'replica')
     refuse(`reserved node id ${node.id}`)
+  if (nested && node.derive !== undefined)
+    refuse(`node ${node.id} of a maps item graph declares derive; only the graph's own nodes do`)
+  const derive = node.derive === undefined ? {} : { derive: node.derive }
   if (node.check !== undefined) {
     if (node.profile || node.seat || node.needs || node.budget)
       refuse(`check node ${node.id} runs a command and takes no profile, seat, needs or budget`)
-    return { id: node.id, profile: { name: node.id }, check: node.check }
+    return { id: node.id, profile: { name: node.id }, check: node.check, ...derive }
   }
-  const budget = node.budget === undefined ? {} : { budget: node.budget }
+  const budget = { ...(node.budget === undefined ? {} : { budget: node.budget }), ...derive }
   const group = groups.get(node.id)
   if (
     nested &&

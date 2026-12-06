@@ -163,6 +163,42 @@ export function pauseWorkerSlot(handle: SlotPermit): void {
   pump(owner.allocator)
 }
 
+/** `ExecutorContext.seams` key of a child's {@link WorkerSlotYield}. @internal */
+export const workerSlotSeamKey = 'runtime.workerSlot'
+
+/** Lets a child that waits on work outside the tree hold no slot while it waits. @internal */
+export interface WorkerSlotYield {
+  /** Give back the slot this child holds, or the one it is granted while it waits. Idempotent. */
+  pause(): void
+  /** Stop yielding, and take back a slot given back through the ordinary fair queue. */
+  resume(): Promise<void>
+}
+
+/** @internal The yield seam over one child's permit. */
+export function workerSlotYield(handle: SlotPermit): WorkerSlotYield {
+  let yielding = false
+  let paused = false
+  const yieldNow = () => {
+    if (!yielding || paused || !handle.granted) return
+    pauseWorkerSlot(handle)
+    paused = true
+  }
+  return {
+    pause() {
+      if (yielding) return
+      yielding = true
+      if (handle.granted) yieldNow()
+      else handle.ready.then(yieldNow, () => undefined)
+    },
+    async resume() {
+      yielding = false
+      if (!paused) return
+      paused = false
+      await resumeWorkerSlot(handle)
+    },
+  }
+}
+
 /** Reacquire the same permit identity and child group using the ordinary fair queue. */
 export function resumeWorkerSlot(handle: SlotPermit): Promise<void> {
   const inner = deferredPermits.get(handle)?.() ?? handle

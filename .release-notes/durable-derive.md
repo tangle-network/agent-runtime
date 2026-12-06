@@ -1,0 +1,3 @@
+type: patch
+---
+Add `openDerivationLedger` to `/durable`: content-addressed derivations computed once across runs and processes under a fenced claim (heartbeat, takeover after lease, compare-and-set publish), with transient, sticky input and budget-refused failures, outputs visible only at publish, bulk bytes in an object store, and lineage queries. Stores: `createSqliteDerivationStore` and `createPostgresDerivationStore` over the host's `SqlAdapter`. A flow graph node declares `derive` and memoizes through `RunGraphOptions.derivations`: a published key replays at zero spend. The agent-graphs authoring reference now states that a flow graph re-expands a map after a restart.
