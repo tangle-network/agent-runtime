@@ -3,7 +3,12 @@
 import type { RouterTokenPrice } from './router-prices'
 
 /** The Router catalog file and commit these prices were copied from. */
-export const ROUTER_PRICE_SOURCE = {"repository":"tangle-network/tangle-router","path":"pricing/researched-provider-prices.json","commit":"7fd4648256c4ce54ac15f2c6f63ccb37295cc082","committedAt":"2026-12-05T18:06:34-08:00"} as const
+export const ROUTER_PRICE_SOURCE = {
+  "repository": "tangle-network/tangle-router",
+  "path": "pricing/researched-provider-prices.json",
+  "commit": "7fd4648256c4ce54ac15f2c6f63ccb37295cc082",
+  "committedAt": "2026-12-05T18:06:34-08:00"
+} as const
 
 /** USD per token for each model id the Router prices. */
 export const ROUTER_TOKEN_PRICES: Readonly<Record<string, RouterTokenPrice>> = {

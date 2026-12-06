@@ -89,7 +89,8 @@ export function staleCopy(source, { now = Date.now(), maxAgeDays }) {
 
 /**
  * The source the committed copy names. The copy is render()'s output byte for byte, which Biome does not reformat
- * (biome.json leaves the generated file out), so the declaration is the one JSON line render() writes.
+ * (biome.json leaves the generated file out), so the declaration is the JSON object render() writes. Each key sits on
+ * its own line, so a refresh changes value lines and never an `export` line.
  */
 export function committedSource(text) {
   const match = /^export const ROUTER_PRICE_SOURCE = (\{[^{}]*\}) as const$/mu.exec(text)
@@ -103,7 +104,7 @@ export function render(prices, source) {
 import type { RouterTokenPrice } from './router-prices'
 
 /** The Router catalog file and commit these prices were copied from. */
-export const ROUTER_PRICE_SOURCE = ${JSON.stringify(source)} as const
+export const ROUTER_PRICE_SOURCE = ${JSON.stringify(source, null, 2)} as const
 
 /** USD per token for each model id the Router prices. */
 export const ROUTER_TOKEN_PRICES: Readonly<Record<string, RouterTokenPrice>> = ${JSON.stringify(prices, null, 2)}

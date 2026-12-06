@@ -101,7 +101,7 @@ test('the schedule reads the named Router commit from a local repository and the
   const filed = git(runtime, 'show', `${line[2]}:${GENERATED_PATH}`)
   const printed = /^router-price-refresh-file: src\/pricing\/router-prices\.generated\.ts (\S+)$/mu.exec(scheduled.stdout)
   assert.equal(filed, Buffer.from(printed[1], 'base64').toString('utf8'))
-  const source = JSON.parse(/^export const ROUTER_PRICE_SOURCE = (\{.*\}) as const$/mu.exec(filed)[1])
+  const source = JSON.parse(/^export const ROUTER_PRICE_SOURCE = (\{[^{}]*\}) as const$/mu.exec(filed)[1])
   assert.deepEqual(source, {
     repository: 'tangle-network/tangle-router',
     path: CATALOG,

@@ -26,7 +26,7 @@ test('the copy carries the date of the Router commit it was synced from', () => 
   const file = readFileSync(new URL('../src/pricing/router-prices.generated.ts', import.meta.url), 'utf8')
   const committed = committedSource(file)
   assert.match(committed?.commit ?? '', /^[0-9a-f]{40}$/u)
-  const prices = JSON.parse(file.slice(file.indexOf('= {\n') + 2))
+  const prices = JSON.parse(file.slice(file.indexOf('= {\n', file.indexOf('ROUTER_TOKEN_PRICES')) + 2))
   assert.equal(file, render(prices, committed))
   assert.equal(committedSource('// no source line here\nexport const ROUTER_TOKEN_PRICES = {} as const\n'), null)
 })
