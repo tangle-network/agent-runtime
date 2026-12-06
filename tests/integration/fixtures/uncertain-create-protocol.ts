@@ -53,6 +53,7 @@ export interface Configuration {
   directory: string
   url: string
   resolver: string
+  holdManagerSeat?: true
   holdCreateFailure?: true
   maxDriverAttempts?: number
   withoutRunDeadline?: true

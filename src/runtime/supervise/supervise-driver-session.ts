@@ -12,7 +12,6 @@ import {
   attestRuntimeOwnedScopeOwner,
   runtimeOwnedExecutorMaterialization,
 } from './materialization'
-import { ProviderManagerInbox, providerManagerInboxes } from './provider-manager-inbox'
 import { type ReentryContinuity, UNPROVEN_CONTINUITY } from './reentry'
 import {
   bindScopeRetainedOwnerEnvironmentId,
@@ -75,7 +74,14 @@ export function driveHarnessFromBackend(
             priorCommittedArtifact,
           )
     const originalTask = retainedOwner
-      ? await prepareScopeRetainedOwnerTask(scope, driveTask, args.session ?? 'native')
+      ? await prepareScopeRetainedOwnerTask(
+          scope,
+          driveTask,
+          args.session ?? 'native',
+          state.boundBackend.backend === 'provider' &&
+            state.boundBackend.taskToTurn === undefined &&
+            state.boundBackend.steering === undefined,
+        )
       : driveTask
     const acceptedOwner = retainedOwner ? await scopeRetainedOwnerResult(scope) : undefined
     if (acceptedOwner) {
@@ -115,7 +121,6 @@ export function driveHarnessFromBackend(
       drive,
     })
   }
-  if (backend.backend === 'provider') providerManagerInboxes.set(drive, new ProviderManagerInbox())
   drive.resultArtifact = () => state.managerArtifact
   if (backend.backend === 'provider' && backend.outputFile !== undefined) {
     drive.withFileOutput = (submission, accept) => {

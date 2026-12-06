@@ -54,6 +54,8 @@ export function createCoordinationToolsForManager(
   lifetime?: AbortSignal,
 ): CoordinationTools & {
   readonly externalTools: ReadonlyArray<McpToolDescriptor>
+  reserveManagerInput(): Promise<Array<{ id: string; text: string }>>
+  offerManagerInput(id: string, executionId: string): boolean
   attachLeadMessages(append: (text: string) => void): ((written: boolean) => void) | undefined
 } {
   // The one child→parent pipe. Keep the event-first callback and also pass its exact stamp, so a
@@ -116,12 +118,12 @@ export function createCoordinationToolsForManager(
   const journal = createJournalReader({
     opts,
     bus,
-    readSteer: (seq, stage) => {
+    readSteer: (seq, stage, inputExecutionId) => {
       const record = bus.take?.(seq)
       if (record === undefined) return
       const delivery = { record, attempt: state.driverAttempt, acknowledged: false }
       state.deliveries.push(delivery)
-      answerLeadReceipt({ opts, state, leadReceipts }, delivery, stage)
+      answerLeadReceipt({ opts, state, leadReceipts }, delivery, stage, inputExecutionId)
     },
   })
   const ackEnv: AcknowledgementEnv = { opts, bus, state, leadReceipts }
@@ -221,6 +223,11 @@ export function createCoordinationToolsForManager(
   return {
     ...managerSurface(parts, tools),
     externalTools,
+    async reserveManagerInput() {
+      await intake.published()
+      return journal.reserveManagerInput()
+    },
+    offerManagerInput: journal.offerManagerInput,
     attachLeadMessages: journal.attachLeadMessages,
   }
 }

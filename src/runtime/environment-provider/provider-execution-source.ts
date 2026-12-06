@@ -19,7 +19,6 @@ import type { RetainedRunHandle } from '../retained-run-types'
 import { runAbortable } from '../supervise/abortable'
 import { causeChain, errMessage } from '../supervise/error-message'
 import { hostRestartReconnect } from '../supervise/host-restart'
-import { resolveManagerInboxBinding } from '../supervise/provider-manager-inbox'
 import {
   RetainedExecutionPendingError,
   SeatCheckpointProofError,
@@ -344,9 +343,6 @@ export async function providerExecutionSource(
   if (args.retention !== undefined && capabilities?.retainedControl !== undefined) {
     return retainedExecution(args, args.retention, turn, selectedTurn, signal)
   }
-  // No retained inbox will bind for this drive. Coordination takes its waiting messages
-  // before the environment can start issuing tools.
-  resolveManagerInboxBinding(args.scope.ctx, 'unavailable')
   if (
     args.node?.maxUsd !== undefined &&
     [args.profile, args.createProfile].some(

@@ -20,7 +20,6 @@ import { executorObservationSeamKey } from './executor-observation'
 import { seatProviderProfile } from './manager-drive-session'
 import { runtimeOwnedPendingExecutorMaterialization } from './materialization'
 import { assertExecutableAgentProfile } from './model-policy'
-import { managerInboxBindingSeam, providerManagerInboxes } from './provider-manager-inbox'
 import { retainedExecutorSeamKey } from './retained-executor'
 import { assertRetainedOwnerCoordinationRekey } from './retained-owner-environment-recovery'
 import {
@@ -124,13 +123,11 @@ export async function executeDriverAttempt(input: DriverAttemptInput): Promise<v
   // A retained provider turn journals its own capture through the owner seam; the driver writes
   // one only for an attempt that seam did not record, so each attempt has exactly one receipt.
   let transcriptRecorded = false
-  const managerInbox = providerManagerInboxes.get(input.drive)
   const executor = factory(spec, {
     signal: scope.signal,
     node: scopeOwnerExecutorNodeContext(scope),
     seams: {
       [executorObservationSeamKey]: observation,
-      ...(managerInbox ? { [managerInboxBindingSeam]: managerInbox.forExecutor() } : {}),
       ...retainedOwnerSeam(
         retainedOwner && { ...retainedOwner, deadlineMs: retainedDeadline },
         async (result) => attempt.commitOwnerResult(result),

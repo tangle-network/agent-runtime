@@ -6,15 +6,8 @@ import type { PriorCoordination } from './coordination-log'
 import { type CoordinationMcpHandle, serveCoordinationMcpForManager } from './coordination-mcp'
 import type { DriverAttemptStop } from './driver-attempt-evidence'
 import type { RootSteer } from './driver-control-acknowledgers'
-import {
-  createInbox,
-  INBOX_RECEIPT_KEY,
-  type Inbox,
-  type InboxReceipt,
-  parseInboxMessage,
-} from './inbox'
+import { createInbox, INBOX_RECEIPT_KEY, type Inbox, type InboxReceipt } from './inbox'
 import { isPeerMailEnvelope, PEER_MAIL_WIRE_KEY } from './peer-mail'
-import { type ProviderManagerInbox, providerManagerInboxes } from './provider-manager-inbox'
 import { createProgressTracker, progressStop, type SettledLedger } from './stop-rules'
 import type {
   CoordinationBinding,
@@ -77,7 +70,6 @@ export interface ManagerActState {
   /** Filled by `serveCoordinationMcp` right after it builds this manager's coordination tools
    *  and before it listens, so a product tool can compose from its first invocation. */
   readonly slot: VerbSlot
-  readonly providerInbox: ProviderManagerInbox | undefined
   /** What the manager's next harness invocation must read: sibling peer mail, and any steer or
    *  answer an ended invocation's executor still held. Folded into the next drive's task. */
   readonly nextTurnInbox: Inbox
@@ -125,7 +117,6 @@ export async function openManagerSession(
     scope,
     slot,
     nextTurnInbox,
-    providerInbox: providerManagerInboxes.get(config.driveHarness),
     stopController: new AbortController(),
     coordinationLifetime: linkAbort(scope.signal),
     harnessInvocationActive: false,
@@ -145,7 +136,6 @@ export async function openManagerSession(
   const { handle: mcp, controls } = served
   state.ledger = mcp
   config.live.coordinator = mcp
-  state.providerInbox?.prepare()
   config.live.inbox = managerInboxRoute(config, state, controls)
   return { state, mcp, controls, reachable: served.reachable }
 }
@@ -308,30 +298,6 @@ function managerInboxRoute(
     if (deps.peerMailUrl && isPeerMailEnvelope(envelope)) {
       return nextTurnInbox.deliver({ [PEER_MAIL_WIRE_KEY]: envelope })
     }
-    const parsed = state.providerInbox && parseInboxMessage(message)
-    if (
-      parsed &&
-      parsed.kind !== 'mail' &&
-      state.providerInbox?.defer((binding) => {
-        if (
-          binding === 'closed' ||
-          state.scope.signal.aborted ||
-          state.stopController.signal.aborted
-        ) {
-          const receipt = (message as Record<string, unknown>)[INBOX_RECEIPT_KEY]
-          if (typeof receipt === 'function')
-            receipt({
-              status: 'failed',
-              cause: 'closed',
-              messageId: parsed.id,
-              reason: 'the manager stopped before its native inbox bound',
-            } satisfies InboxReceipt)
-        } else if (binding !== 'bound' || !deliver?.(withNextTurnFallback(message))) {
-          controls.receiveLeadMessage(message)
-        }
-      })
-    )
-      return true
     return controls.receiveLeadMessage(message)
   }
 }
