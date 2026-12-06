@@ -19,10 +19,11 @@ import type {
   PreparedAgentCandidateExecution,
 } from '@tangle-network/agent-runtime/candidate-execution'
 
-import { executePreparedAgentCandidate } from '@tangle-network/agent-runtime/candidate-execution'
+import {
+  captureAgentCandidateTaskPatch,
+  executePreparedAgentCandidate,
+} from '@tangle-network/agent-runtime/candidate-execution'
 import { canonicalJson, type TraceStore } from '@tangle-network/agent-eval'
-
-import { capturePierTaskOutcome } from './pier-task-outcome'
 
 const adapterImportPath = 'pier_agents.tangle_candidate:TangleCandidateAgent'
 const sha256Pattern = /^sha256:[a-f0-9]{64}$/
@@ -725,7 +726,7 @@ export function createPierCandidateExecutionOptions<Format extends AgentCandidat
       )
       return { stopped: true }
     },
-    capture: async (request) => {
+    capture: async (request, context) => {
       const identity = trialIdentity(request.executionId, request.executionPlanDigest)
       const active = trials.get(identity)
       let result = active?.result
@@ -754,11 +755,12 @@ export function createPierCandidateExecutionOptions<Format extends AgentCandidat
       }
       const repository = task.repository
       if (!repository) throw new Error('Pier workspace task is missing repository identity')
-      const taskOutcome = await capturePierTaskOutcome({
+      const taskOutcome = await captureAgentCandidateTaskPatch({
         repositoryRoot: options.prepared.roots.staging.taskRoot,
         baseCommit: repository.baseCommit,
         baseTree: repository.baseTree,
         patch: result.taskPatch,
+        signal: context.signal,
       })
       trials.delete(identity)
       return {
