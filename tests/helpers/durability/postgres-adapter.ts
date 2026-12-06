@@ -1,6 +1,6 @@
 import pg from 'pg'
-import type { SqlAdapter } from '../../../src/durable/sql-adapter'
 import type { PostgresListen } from '../../../src/durable/derive-store'
+import type { SqlAdapter } from '../../../src/durable/sql-adapter'
 
 /** The Postgres the derivation tests run against; the gate starts one in a container. */
 export const POSTGRES_URL = process.env.DERIVE_POSTGRES_URL
