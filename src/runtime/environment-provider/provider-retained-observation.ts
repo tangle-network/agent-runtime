@@ -219,7 +219,10 @@ export class RetainedObservation {
         () => resolve(waitMs > 0 ? 'replay' : 'spent'),
         true,
       )
-      const unwatch = this.onExactResult(() => resolve('exact'))
+      // A failed first read wakes too while its one retry runs; only the final read decides.
+      const unwatch = this.onExactResult(() => {
+        if (this.exactResultSettled) resolve('exact')
+      })
       const abort = () => resolve('spent')
       if (this.signal.aborted) abort()
       else this.signal.addEventListener('abort', abort, { once: true })
