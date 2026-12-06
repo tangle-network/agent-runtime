@@ -1,7 +1,14 @@
 import type { ChildProcess } from 'node:child_process'
 
 const processKillGraceMs = 250
-const processGroupExitConfirmMs = 1_000
+/**
+ * SIGKILL cannot be caught, so a group outlives it only while a member is still in the kernel
+ * (uninterruptible I/O) or waits for its reaper, and `kill(-pgid, 0)` still finds it meanwhile.
+ * A loaded gate host took longer than one second to clear killed harness processes, and those
+ * runs failed as `survived SIGKILL` (release:check beelink1-50c0845a1108c5886d969306812d5e3f).
+ * The window still ends the wait on a member stuck in the kernel.
+ */
+const processGroupExitConfirmMs = 10_000
 const processGroupExitPollMs = 10
 
 function signalProcessTree(child: ChildProcess, signal: NodeJS.Signals): void {
