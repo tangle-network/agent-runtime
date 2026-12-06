@@ -264,10 +264,7 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
   }
   // Steers a pass is claiming or answering. Their writes await the durable writer, so another
   // pass can run before the acknowledgement reaches disk.
-  const deciding = new Map<
-    string,
-    RootDecision | undefined
-  >()
+  const deciding = new Map<string, RootDecision | undefined>()
   // Delivery claims still on their way to disk, and whether the final pass has begun.
   const claiming = new Set<Promise<boolean>>()
   let finalizing = false
