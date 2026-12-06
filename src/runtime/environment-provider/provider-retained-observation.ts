@@ -18,7 +18,7 @@ import { linkAbort } from '../supervise/abortable'
 import { armDeadlineTimer, armSilenceTimer } from '../supervise/deadline'
 import { causeChain } from '../supervise/error-message'
 import { turnFailureOf } from '../supervise/executor-outcome'
-import { hostRestartReconnect } from '../supervise/host-restart'
+import { hostRestartReconnect, RETAINED_STREAM_STATUS_SETTLED } from '../supervise/host-restart'
 import type { RetainedExecutorContext } from '../supervise/retained-executor'
 import { isTerminalEnvironmentEvent } from './provider-event-projection'
 
@@ -49,6 +49,24 @@ type ObservedPosition = Pick<
 
 const streamFailure = (message: string) =>
   Object.assign(new Error(message), { name: 'RetainedStreamError' })
+
+const ENDED_STATUSES: ReadonlySet<unknown> = new Set(['completed', 'failed', 'cancelled'])
+
+/**
+ * Sandbox 1.0.855 and later end a dropped or refused event stream with a `done` marked
+ * `endedWithoutTerminalEvent` that it read from session status. Status cannot stand in for the
+ * frames it skipped, so the stream is read again. The mark is evidence only when a recorded
+ * `stream.terminal` frame came first, or when the replay answered 404 (`replayUnavailable`) and
+ * no log is left to read.
+ */
+const statusSettledEnd = (event: AgentEnvironmentEvent): boolean =>
+  event.type === 'done' &&
+  event.data.endedWithoutTerminalEvent === true &&
+  event.data.replayUnavailable !== true
+
+const statusSettledFailure = (failure: { readonly error: unknown } | undefined): boolean =>
+  failure?.error instanceof Error &&
+  Reflect.get(failure.error, 'code') === RETAINED_STREAM_STATUS_SETTLED
 
 function observationFailureText({ error }: { readonly error: unknown }): string {
   const text = error instanceof Error ? error.message : String(error)
@@ -91,6 +109,8 @@ export class RetainedObservation {
   private hasExplicitReplayCursor = false
   private readonly resumedFrom: string | undefined
   private sawTerminal = false
+  // A provider frame recorded the execution's end, so the SDK's `done` after it is evidence.
+  private recordedEnd = false
   private lastObservedAt = 0
   // The awaiting mark starts the next bounded liveness check, never a native deadline.
   private silenceHandledAt: number | undefined
@@ -141,6 +161,12 @@ export class RetainedObservation {
       } else {
         if (replayExactTail) {
           this.failure ??= firstFailure
+          break
+        }
+        // A settled exact read ends the wait for a status-settled stream: its result is the
+        // outcome, and a failed read stands as the observation failure.
+        if (this.exactResultSettled && statusSettledFailure(this.failure)) {
+          this.failure = this.exactResultFailure ?? firstFailure
           break
         }
         const restarted = await this.restart.retry(this.failure?.error)
@@ -409,6 +435,8 @@ export class RetainedObservation {
       this.position?.onObserved?.({ executionId, replayPosition })
     }
     if (isTerminalEnvironmentEvent(event)) this.sawTerminal = true
+    if (event.type === 'stream.terminal' && ENDED_STATUSES.has(event.data.status))
+      this.recordedEnd = true
     this.readExactResult()
     return true
   }
@@ -503,6 +531,19 @@ export class RetainedObservation {
         }
         this.pendingRead = undefined
         if (observed.value.done) return this.sawTerminal ? 'stop' : 'interrupted'
+        if (!this.recordedEnd && statusSettledEnd(observed.value.value)) {
+          this.failure = {
+            error: Object.assign(
+              streamFailure(
+                'retained provider stream ended from session status before its terminal frame',
+              ),
+              { code: RETAINED_STREAM_STATUS_SETTLED },
+            ),
+          }
+          // Status says the execution ended, so its exact result is due while the stream waits.
+          this.readExactResult()
+          return 'interrupted'
+        }
         if (this.acceptFrame(observed.value.value)) {
           yield observed.value.value
           // Consumer persistence is backpressure, not silence on the provider connection.

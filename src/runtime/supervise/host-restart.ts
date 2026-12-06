@@ -7,6 +7,8 @@ import { cappedDoublingMs, placementRefusal } from './upstream-unavailable'
 export const HOST_RESTART_WINDOW_MS = 3 * 60_000
 /** The default `ProviderExecutorOptions.capacityRetryWindowMs`. */
 const CAPACITY_RETRY_WINDOW_MS = 10 * 60_000
+/** The code `RetainedObservation` gives a stream the provider ended from session status. */
+export const RETAINED_STREAM_STATUS_SETTLED = 'RETAINED_STREAM_STATUS_SETTLED'
 
 /**
  * Sandbox answers a request that outlived a planned host-agent restart's hold with 503
@@ -26,6 +28,11 @@ const CAPACITY_RETRY_WINDOW_MS = 10 * 60_000
  * execution is reattached after the wait, within the same window as a placement refusal.
  * real-work-benchmark-20261201b's root instead spent 126 driver attempts on this answer while its
  * admitted execution held the box (spawn journal rows 212-591).
+ *
+ * Sandbox 1.0.855 and later end an event stream whose replay dropped or was refused with a `done`
+ * read from session status once the session has ended, instead of rejoining the stream. The
+ * execution has ended, so its event log replays once the transport answers;
+ * `RETAINED_STREAM_STATUS_SETTLED` waits in the same window before the stream is read again.
  *
  * `admitted` says the provider admitted the execution the failed read names. Inside the run's
  * deadline, such a read that lost its transport (a 5xx, a refused connection, a timed-out request)
@@ -75,7 +82,7 @@ export function hostRestartReconnect(
     const capacity = placementRefusal(error)
     const codes = causeChain(error).map((cause) => Reflect.get(cause, 'code'))
     const restarting = codes.includes('HOST_AGENT_RESTARTING')
-    const busy = codes.includes('SIDECAR_BUSY')
+    const busy = codes.includes('SIDECAR_BUSY') || codes.includes(RETAINED_STREAM_STATUS_SETTLED)
     const lost =
       admitted && deadlineMs > 0 && classifyRetainedPendingCause(error, 'execution') === 'transport'
     if ((!capacity && !busy && !restarting && !lost) || signal.aborted) return false

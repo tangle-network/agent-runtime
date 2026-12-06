@@ -1,0 +1,141 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import type {
+  AgentEnvironment,
+  AgentEnvironmentEvent,
+  AgentEnvironmentProvider,
+  AgentSession,
+  AgentTurnResult,
+} from '@tangle-network/agent-interface/environment-provider'
+import { afterEach, expect, it } from 'vitest'
+import { appendCommittedJsonLine } from '../../src/durable/jsonl-file'
+import { RetainedObservation } from '../../src/runtime/environment-provider/provider-retained-observation'
+import { exactSession } from '../../src/runtime/retained-run-binding'
+import { startRetainedRun } from '../../src/runtime/retained-run-start'
+import { durableRetainedProvider } from '../helpers/durable-retained-provider'
+
+// What sandbox 1.0.855 and later yield when an event stream drops or its replay is refused after
+// the session ended: a `done` read from session status, with no id and none of the skipped frames.
+const statusSettled: AgentEnvironmentEvent = {
+  type: 'done',
+  data: { status: 'completed', outcome: { type: 'completed' }, endedWithoutTerminalEvent: true },
+}
+
+const cleanups: Array<() => Promise<void>> = []
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0)) await cleanup()
+})
+
+async function observe(
+  id: string,
+  events: (subscription: number) => AsyncIterable<AgentEnvironmentEvent>,
+  result: (read: () => Promise<AgentTurnResult>) => Promise<AgentTurnResult>,
+) {
+  const directory = await mkdtemp(join(tmpdir(), `${id}-`))
+  cleanups.push(() => rm(directory, { recursive: true, force: true }))
+  let subscriptions = 0
+  const base = durableRetainedProvider(join(directory, 'provider.json'))
+  const wrap = (environment: AgentEnvironment): AgentEnvironment => ({
+    ...environment,
+    session(sessionId, options) {
+      const session = environment.session!(sessionId, options)
+      return {
+        ...session,
+        events: () => events(++subscriptions),
+        result: () => result(() => session.result()),
+      } satisfies AgentSession
+    },
+  })
+  const provider: AgentEnvironmentProvider = {
+    ...base,
+    create: async (input) => wrap(await base.create(input)),
+    get: async (environmentId) => {
+      const environment = await base.get!(environmentId)
+      return environment && wrap(environment)
+    },
+  }
+  const handle = await startRetainedRun({
+    provider,
+    environment: {
+      idempotencyKey: id,
+      profile: {
+        name: 'native',
+        harness: 'opencode',
+        model: { provider: 'fixture', default: 'fixture/native' },
+      },
+    },
+    turn: { turnId: `${id}-turn`, prompt: 'offline native work' },
+    journalRoot: join(directory, 'admissions'),
+    async onAdmission(admission) {
+      await appendCommittedJsonLine(join(directory, 'admissions.jsonl'), admission)
+    },
+  })
+  const environment = (await provider.get!(handle.controlRef.environmentId))!
+  const session = exactSession(environment, handle.controlRef).session
+  const stop = new AbortController()
+  cleanups.push(async () => stop.abort())
+  const rows: unknown[] = []
+  try {
+    for await (const row of new RetainedObservation(handle, stop.signal).observe(session))
+      rows.push(row)
+    return { rows, subscriptions, error: undefined }
+  } catch (error) {
+    return { rows, subscriptions, error }
+  }
+}
+
+it('reads the stream again when the provider ends it from session status', async () => {
+  let resubscribed!: () => void
+  const replayed = new Promise<void>((resolve) => {
+    resubscribed = resolve
+  })
+  const { rows, subscriptions, error } = await observe(
+    'status-settled-replay',
+    async function* (subscription) {
+      if (subscription === 1) {
+        yield statusSettled
+        return
+      }
+      resubscribed()
+      yield { id: 'frame-0', type: 'message', data: { content: 'native progress' } }
+      yield {
+        id: 'frame-1',
+        type: 'result',
+        data: { finalText: 'durable result', finishReason: 'stop', status: 'completed' },
+      }
+    },
+    // Without a second read the result still settles, so a stream ended on status alone fails
+    // the frame assertions below instead of timing out.
+    async (read) => {
+      await Promise.race([replayed, delay(5_000)])
+      return read()
+    },
+  )
+  expect(error).toBeUndefined()
+  expect(subscriptions).toBe(2)
+  expect(rows).not.toContainEqual(statusSettled)
+  expect(rows).toContainEqual(expect.objectContaining({ id: 'frame-1', type: 'result' }))
+  const settled = rows.at(-1) as { type: string; data: Record<string, unknown> }
+  expect(settled.type).toBe('result')
+  expect(settled.data.eventStreamError).toBeUndefined()
+  expect(settled.data, JSON.stringify(settled.data)).toMatchObject({ success: true })
+})
+
+it('reports a failed exact read after the provider ends the stream from status', async () => {
+  const { rows, error } = await observe(
+    'status-settled-failed-read',
+    async function* () {
+      yield statusSettled
+    },
+    async () => {
+      throw new Error('exact observation temporarily unavailable')
+    },
+  )
+  expect(rows).not.toContainEqual(statusSettled)
+  expect(error).toBeInstanceOf(Error)
+  const message = (error as Error).message
+  expect(message).toContain('retained provider exact-result read failed')
+  expect(message).toContain('exact observation temporarily unavailable')
+})
