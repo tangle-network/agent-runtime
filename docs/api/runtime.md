@@ -565,7 +565,7 @@ Query accreted facts by filter — most-confident first. Returns the matching re
 
 ###### Implementation of
 
-[`Corpus`](#corpus).[`query`](#query-3)
+[`Corpus`](#corpus).[`query`](#query-2)
 
 ***
 
@@ -642,7 +642,7 @@ Query accreted facts by filter — most-confident first. Returns the matching re
 
 ###### Implementation of
 
-[`Corpus`](#corpus).[`query`](#query-3)
+[`Corpus`](#corpus).[`query`](#query-2)
 
 ***
 
@@ -1600,64 +1600,6 @@ Complete cold-readable view of one recursive supervision run.
 ##### missingTrees
 
 > `readonly` **missingTrees**: readonly [`SpawnForestMissingTree`](#spawnforestmissingtree)[]
-
-***
-
-### SqlAdapter
-
-Minimal SQL driver shape. Implementations forward to whichever client the
-deployment already uses; agent-runtime takes no opinion on which.
-
-Parameter placeholders MUST be `?` (positional). All adapters listed in the
-file header accept this convention.
-
-#### Methods
-
-##### exec()
-
-> **exec**(`sql`, `params?`): `Promise`\<\{ `rowsAffected`: `number`; \}\>
-
-Execute a write statement (INSERT/UPDATE/DELETE/DDL).
-
-###### Parameters
-
-###### sql
-
-`string`
-
-###### params?
-
-readonly `unknown`[]
-
-###### Returns
-
-`Promise`\<\{ `rowsAffected`: `number`; \}\>
-
-##### query()
-
-> **query**\<`TRow`\>(`sql`, `params?`): `Promise`\<`TRow`[]\>
-
-Execute a read statement (SELECT). Returns rows as plain objects.
-
-###### Type Parameters
-
-###### TRow
-
-`TRow` = `Record`\<`string`, `unknown`\>
-
-###### Parameters
-
-###### sql
-
-`string`
-
-###### params?
-
-readonly `unknown`[]
-
-###### Returns
-
-`Promise`\<`TRow`[]\>
 
 ***
 
@@ -48760,7 +48702,7 @@ an arbitrary unkeyed network effect into an exactly-once operation.
 
 ##### db
 
-[`SqlAdapter`](#sqladapter)
+[`SqlAdapter`](durable/derivations.md#sqladapter)
 
 ##### runId
 
@@ -49654,6 +49596,12 @@ Re-exports [SpawnJournalReadRecord](durable.md#spawnjournalreadrecord)
 ### SpawnJournalReadResult
 
 Re-exports [SpawnJournalReadResult](durable.md#spawnjournalreadresult)
+
+***
+
+### SqlAdapter
+
+Re-exports [SqlAdapter](durable/derivations.md#sqladapter)
 
 ***
 
