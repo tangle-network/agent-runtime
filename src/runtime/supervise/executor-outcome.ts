@@ -146,9 +146,14 @@ export const PLATFORM_FAILURE_CODES: ReadonlySet<string> = new Set(
   ].map((code) => code.toLowerCase()),
 )
 
-/** A harness process died mid-step. The sandbox can still name that execution as the session owner. */
+/**
+ * A harness process died mid-step (#2778). Any signal death (`killed by SIG…` or the Bridge's
+ * `terminated by SIG…`) and the OpenCode mid-step exit share this class: infra, and the dead
+ * execution is released so a same-session replacement can run. The sandbox can still name that
+ * execution as the session owner until Runtime cancels it.
+ */
 const HARNESS_PROCESS_DEATH =
-  /killed by SIGKILL|OpenCode exited while a model step was still in progress/u
+  /killed by SIG[A-Z]+|terminated by SIG[A-Z]+|OpenCode exited while a model step was still in progress/u
 
 export function harnessProcessDied(text: string): boolean {
   return HARNESS_PROCESS_DEATH.test(text)
