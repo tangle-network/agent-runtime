@@ -7805,7 +7805,7 @@ A derivation store in SQLite over the caller's adapter (`node:sqlite`, libSQL, D
 
 ##### db
 
-[`SqlAdapter`](runtime.md#sqladapter)
+[`SqlAdapter`](durable/derivations.md#sqladapter)
 
 ##### options?
 
@@ -7829,7 +7829,7 @@ and release sends `NOTIFY <prefix>_derived` with the key, which `listen` deliver
 
 ##### db
 
-[`SqlAdapter`](runtime.md#sqladapter)
+[`SqlAdapter`](durable/derivations.md#sqladapter)
 
 ##### options?
 
