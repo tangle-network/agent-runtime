@@ -1,3 +1,35 @@
+## 15.0.3
+
+Local harness runs, Codex execution evidence, worktree commands and command profile trainers now wait up to 10 s, not 1 s, for a SIGKILLed process group to disappear before they fail with `process group … survived SIGKILL`. A killed member stays visible until its reaper collects it, and on a loaded host those runs failed although every process was already dead. On Linux that error now lists each remaining member's pid, state and parent.
+
+Retained observation now holds a `done` that sandbox 1.0.855 and later build from session status (`endedWithoutTerminalEvent`) when an exact event stream drops or its replay is refused. It starts the exact-result read and takes that `done` as the end only once the read confirms it. Until then it reads the stream again, with backoff, within the capacity window, or until the run deadline when that comes first, so a capacity outage on observation no longer skips the run's frames. When the exact read fails, the observation reports `retained provider exact-result read failed` as its failure. A `done` the SDK marks `replayUnavailable`, after a 404 inside its rejoin, still ends the stream at once.
+
+Expose evaluator-side Git patch capture for protected candidate executors. Pier uses the same detached tree reconstruction as Runtime finalization.
+
+End retained-owner checkpoint cleanup on the first typed Sandbox retention hold (`resume_generation_unconfirmed` or `snapshot_delete_in_flight`), keep the checkpoint owed, and never report the delete as done. Depends on published `@tangle-network/sandbox` (>=1.0.851) and `@tangle-network/agent-provider-tangle` (>=5.0.28); temporary pnpm patches were removed once those versions shipped.
+
+Derivation ledger fixes: a waiter arms its wakeup and waits for its `LISTEN` before reading a key, so a publish that lands during the read wakes it at once instead of after a poll; a holder whose publish is refused stops its heartbeat; a holder that outlived its lease sends no further heartbeat and releases the key; a failed `NOTIFY` after a committed write no longer fails the call; several processes can open one Postgres table set at the same time; lineage reads only edges whose derivation row exists; and `readObject` checks the bytes it reads. An input may name the derivation that produced it (`from`), which lineage closures follow, so chains whose steps return the same small JSON stay apart; opening a store adds the `producer` column to an input table created without it. A malformed or oversized result is sticky only for a `code` transform; for a model, agent or observation it retries. `ledger.reopen(key)` makes a failed key claimable again. Graph derive nodes key on the executor that runs them and the run's check (a stored graph's check by its data, not by the text of the function Runtime builds from it), and `runGraph` refuses `derive` on a node with coordination tools or execution seats, on the target of a `continuity: 'resume'` edge, and in a graph with a command deliverable, whose command a hit would never run. A waiting derive node takes its worker slot back once, when the outcome is final. The derive proofs now run on Postgres as well as SQLite. New `/derive` entry: the ledger, both stores and the `SqlAdapter` type alone, loading only Node's own modules, for a host that only derives. Invalid ledger input throws `DerivationValidationError` (`code: 'validation'`) instead of agent-eval's `ValidationError`, so the entry loads no agent-eval code.
+
+A derivation retried after a transient failure publishes only its successful attempt's objects, and may write the same object names again. A run placed on its profile's inferred primary seat that materialized a turn, parked on a usage limit and resumed in a replacement environment commits the new seat segment's materialization instead of refusing it as changed across resume.
+
+A graph derive node's inline-or-object result is typed as `DerivationJson`, so the package typechecks again, and the derive ledger files from the derivation ledger change pass `biome check`.
+
+Add `openDerivationLedger` to `/durable`: content-addressed derivations computed once across runs and processes under a fenced claim (heartbeat, takeover after lease, compare-and-set publish), with transient, sticky input and budget-refused failures, outputs visible only at publish, bulk bytes in an object store, and lineage queries. Stores: `createSqliteDerivationStore` and `createPostgresDerivationStore` over the host's `SqlAdapter`. A flow graph node declares `derive` and memoizes through `RunGraphOptions.derivations`: a published key replays at zero spend. The agent-graphs authoring reference now states that a flow graph re-expands a map after a restart.
+
+Isolated checks inherit the box image PATH and declared ENV instead of forcing `/usr/bin:/bin`.
+
+Let hosts select and journal a profile's exact primary seat without adding a fallback policy to the profile.
+
+Carry pending supervisor messages into a retained manager's next fresh execution input after a seat wait, including when the coordinator restarts during placement.
+
+Retained tool spans identify the worker and profile that made each call when the run recorded them.
+
+The Router price copy (`src/pricing/router-prices.generated.ts`) is now committed exactly as `scripts/sync-router-prices.mjs` renders it, with Biome leaving it unformatted, so refreshing it needs only node and git; its prices and the Router commit it names are unchanged.
+
+Model prices from the Router catalog at 488de9a4a6 (committed 2026-12-06): 126 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+
+Export the primary seat policy from `/durable` and the graph derivation worker contract from `/kernel` so callers can type both supervisor options.
+
 ## 15.0.2
 
 Checkpoint cleanup records a provider's request-bound refusal and keeps the source when its resume generation remains unconfirmed. Other checkpoints on that source stay pending for a later cleanup after recovery.

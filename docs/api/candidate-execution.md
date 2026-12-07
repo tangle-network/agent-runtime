@@ -1001,6 +1001,48 @@ Private runtime HOME used for agent-scoped profile files, when needed.
 
 ***
 
+### CaptureAgentCandidateTaskPatchOptions
+
+**`Experimental`**
+
+#### Properties
+
+##### repositoryRoot
+
+> `readonly` **repositoryRoot**: `string`
+
+**`Experimental`**
+
+Evaluator-owned checkout at the admitted task base.
+
+##### baseCommit
+
+> `readonly` **baseCommit**: `string`
+
+**`Experimental`**
+
+##### baseTree
+
+> `readonly` **baseTree**: `string`
+
+**`Experimental`**
+
+##### patch
+
+> `readonly` **patch**: `Uint8Array`
+
+**`Experimental`**
+
+Exact binary diff captured after the candidate has stopped.
+
+##### signal?
+
+> `readonly` `optional` **signal?**: `AbortSignal`
+
+**`Experimental`**
+
+***
+
 ### LoadPreparedAgentCandidateGraphOptions
 
 **`Experimental`**
@@ -1063,7 +1105,7 @@ The execution host turns the verified arm snapshot into its existing read-only b
 
 ###### Inherited from
 
-[`LoadGraphFileOptions`](runtime.md#loadgraphfileoptions).[`params`](runtime.md#params)
+[`LoadGraphFileOptions`](runtime.md#loadgraphfileoptions).[`params`](runtime.md#params-1)
 
 ##### trigger?
 
@@ -4814,6 +4856,26 @@ Executes and finalizes one durably claimed candidate without exposing an unprove
 #### Returns
 
 `Promise`\<[`AgentCandidateRunFinalization`](#agentcandidaterunfinalization)\>
+
+***
+
+### captureAgentCandidateTaskPatch()
+
+> **captureAgentCandidateTaskPatch**(`options`): `Promise`\<\{ `kind`: `"workspace"`; `resultTree`: `string`; `afterState`: `AgentCandidateWorkspaceManifestMaterial`; `archive`: `Uint8Array`; `gitDiff`: `Uint8Array`; \}\>
+
+**`Experimental`**
+
+Reconstruct the workspace capture from an evaluator-owned binary diff.
+
+#### Parameters
+
+##### options
+
+[`CaptureAgentCandidateTaskPatchOptions`](#captureagentcandidatetaskpatchoptions)
+
+#### Returns
+
+`Promise`\<\{ `kind`: `"workspace"`; `resultTree`: `string`; `afterState`: `AgentCandidateWorkspaceManifestMaterial`; `archive`: `Uint8Array`; `gitDiff`: `Uint8Array`; \}\>
 
 ***
 

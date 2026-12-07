@@ -8,6 +8,98 @@
 
 ## Classes
 
+### DerivationValidationError
+
+The caller passed the ledger something invalid: a malformed request, option or object name.
+`code` is `'validation'`, as on agent-eval's `ValidationError`, which this class does not extend:
+the `/derive` entry loads no agent-eval code.
+
+#### Extends
+
+- `Error`
+
+#### Constructors
+
+##### Constructor
+
+> **new DerivationValidationError**(`message`): [`DerivationValidationError`](#derivationvalidationerror)
+
+###### Parameters
+
+###### message
+
+`string`
+
+###### Returns
+
+[`DerivationValidationError`](#derivationvalidationerror)
+
+###### Overrides
+
+`Error.constructor`
+
+#### Properties
+
+##### code
+
+> `readonly` **code**: `"validation"`
+
+***
+
+### DerivationFailure
+
+Throw from a transform to classify its failure. Anything else thrown is `transient`.
+
+#### Extends
+
+- `Error`
+
+#### Constructors
+
+##### Constructor
+
+> **new DerivationFailure**(`kind`, `errorClass`, `message`, `options?`): [`DerivationFailure`](#derivationfailure)
+
+###### Parameters
+
+###### kind
+
+[`DerivationFailureKind`](#derivationfailurekind)
+
+###### errorClass
+
+`string`
+
+###### message
+
+`string`
+
+###### options?
+
+###### cause?
+
+`unknown`
+
+###### Returns
+
+[`DerivationFailure`](#derivationfailure)
+
+###### Overrides
+
+`Error.constructor`
+
+#### Properties
+
+##### kind
+
+> `readonly` **kind**: [`DerivationFailureKind`](#derivationfailurekind)
+
+##### errorClass
+
+> `readonly` **errorClass**: `string`
+
+***
+
 ### FileObserverJournal
 
 Durable, append-only third-person history for one concrete Runtime execution.
@@ -129,7 +221,7 @@ Open existing committed history by its recorded identity; never creates a file.
 
 ###### Implementation of
 
-[`ObserverJournal`](#observerjournal).[`read`](#read)
+[`ObserverJournal`](#observerjournal).[`read`](#read-2)
 
 ***
 
@@ -625,6 +717,1466 @@ NDJSON body to return as the platform `Response` body.
 > **contentType**: `"application/x-ndjson"`
 
 Content type for the response.
+
+***
+
+### DerivationEdge
+
+One declared input edge: the input's name within the transform, its content digest and role,
+ and the derivation that produced it when the claimant named one.
+
+#### Properties
+
+##### key
+
+> `readonly` **key**: `string`
+
+##### name
+
+> `readonly` **name**: `string`
+
+##### digest
+
+> `readonly` **digest**: `string`
+
+##### role
+
+> `readonly` **role**: [`DerivationInputRole`](#derivationinputrole)
+
+##### producer?
+
+> `readonly` `optional` **producer?**: `string`
+
+***
+
+### DerivationOutputRow
+
+One published output: the inline result (`name: 'result'`) or a bulk object in the object
+ store, named by the transform. `ref` is the object store's locator, as JSON.
+
+#### Properties
+
+##### key
+
+> `readonly` **key**: `string`
+
+##### name
+
+> `readonly` **name**: `string`
+
+##### digest
+
+> `readonly` **digest**: `string`
+
+##### byteLength?
+
+> `readonly` `optional` **byteLength?**: `number`
+
+##### ref?
+
+> `readonly` `optional` **ref?**: `unknown`
+
+***
+
+### StoredDerivation
+
+A derivation row exactly as stored. JSON columns are parsed.
+
+#### Properties
+
+##### key
+
+> `readonly` **key**: `string`
+
+##### transformId
+
+> `readonly` **transformId**: `string`
+
+##### transformKind
+
+> `readonly` **transformKind**: `string`
+
+##### codeDigest
+
+> `readonly` **codeDigest**: `string`
+
+##### modelId?
+
+> `readonly` `optional` **modelId?**: `string`
+
+##### state
+
+> `readonly` **state**: [`DerivationState`](#derivationstate)
+
+##### owner
+
+> `readonly` **owner**: `string`
+
+##### fence
+
+> `readonly` **fence**: `number`
+
+##### pulse
+
+> `readonly` **pulse**: `number`
+
+##### leaseMs
+
+> `readonly` **leaseMs**: `number`
+
+##### attempts
+
+> `readonly` **attempts**: `number`
+
+##### failure?
+
+> `readonly` `optional` **failure?**: `unknown`
+
+The last failure: sticky when `state` is `failed`, informational when `open`.
+
+##### result?
+
+> `readonly` `optional` **result?**: `unknown`
+
+##### resultDigest?
+
+> `readonly` `optional` **resultDigest?**: `string`
+
+##### record?
+
+> `readonly` `optional` **record?**: `unknown`
+
+##### createdAt
+
+> `readonly` **createdAt**: `string`
+
+##### updatedAt
+
+> `readonly` **updatedAt**: `string`
+
+***
+
+### DerivationClaimRow
+
+The fields a claim writes when it creates a derivation row.
+
+#### Properties
+
+##### key
+
+> `readonly` **key**: `string`
+
+##### transformId
+
+> `readonly` **transformId**: `string`
+
+##### transformKind
+
+> `readonly` **transformKind**: `string`
+
+##### codeDigest
+
+> `readonly` **codeDigest**: `string`
+
+##### modelId?
+
+> `readonly` `optional` **modelId?**: `string`
+
+##### owner
+
+> `readonly` **owner**: `string`
+
+##### leaseMs
+
+> `readonly` **leaseMs**: `number`
+
+##### at
+
+> `readonly` **at**: `string`
+
+##### inputs
+
+> `readonly` **inputs**: readonly `Omit`\<[`DerivationEdge`](#derivationedge), `"key"`\>[]
+
+***
+
+### DerivationFencedWrite
+
+A fenced write: it changes the row only while `owner` still holds `fence` and the row runs.
+
+#### Properties
+
+##### key
+
+> `readonly` **key**: `string`
+
+##### fence
+
+> `readonly` **fence**: `number`
+
+##### owner
+
+> `readonly` **owner**: `string`
+
+##### at
+
+> `readonly` **at**: `string`
+
+***
+
+### DerivationClosureOptions
+
+Options for a lineage closure. `roles` limits which input edges the walk follows.
+
+#### Properties
+
+##### roles?
+
+> `readonly` `optional` **roles?**: readonly [`DerivationInputRole`](#derivationinputrole)[]
+
+***
+
+### DerivationStore
+
+Where a derivation ledger keeps its rows. Every write that changes a running row is a
+compare-and-set on `(key, fence, owner)`, so a holder that lost its lease cannot publish, fail
+or release a key another holder now owns. Outputs are staged under the writer's fence and are
+visible only once the row is `done` under that same fence.
+
+`createSqliteDerivationStore` and `createPostgresDerivationStore` implement it over the
+deployment's own `SqlAdapter`. A host whose own rows must appear together with a derivation
+tags them with the derivation key and fence and reads them joined to a `done` row of that fence,
+the rule this store applies to its own outputs.
+
+#### Methods
+
+##### read()
+
+> **read**(`key`): `Promise`\<[`StoredDerivation`](#storedderivation) \| `undefined`\>
+
+The row for `key`, or undefined.
+
+###### Parameters
+
+###### key
+
+`string`
+
+###### Returns
+
+`Promise`\<[`StoredDerivation`](#storedderivation) \| `undefined`\>
+
+##### claim()
+
+> **claim**(`row`): `Promise`\<\{ `claimed`: `true`; `fence`: `number`; \} \| \{ `claimed`: `false`; `current`: [`StoredDerivation`](#storedderivation); \}\>
+
+Insert the input edges and a `running` row at fence 1 owned by `row.owner`. Returns the
+ fence when this call created the row, or the row that already exists.
+
+###### Parameters
+
+###### row
+
+[`DerivationClaimRow`](#derivationclaimrow)
+
+###### Returns
+
+`Promise`\<\{ `claimed`: `true`; `fence`: `number`; \} \| \{ `claimed`: `false`; `current`: [`StoredDerivation`](#storedderivation); \}\>
+
+##### takeover()
+
+> **takeover**(`input`): `Promise`\<`number` \| `undefined`\>
+
+Take over a row observed in `state` at `fence` and `pulse`: an `open` row at once, a
+ `running` row only after its holder made no progress for its lease. The new owner holds
+ `fence + 1`. Returns the new fence, or undefined when the row moved since it was observed.
+
+###### Parameters
+
+###### input
+
+###### key
+
+`string`
+
+###### owner
+
+`string`
+
+###### state
+
+`"running"` \| `"open"`
+
+###### fence
+
+`number`
+
+###### pulse
+
+`number`
+
+###### leaseMs
+
+`number`
+
+###### at
+
+`string`
+
+###### Returns
+
+`Promise`\<`number` \| `undefined`\>
+
+##### heartbeat()
+
+> **heartbeat**(`write`): `Promise`\<`boolean`\>
+
+Advance the holder's progress counter, and the attempt count when `attempt` is set. False
+ when the holder no longer owns the fence.
+
+###### Parameters
+
+###### write
+
+[`DerivationFencedWrite`](#derivationfencedwrite) & `object`
+
+###### Returns
+
+`Promise`\<`boolean`\>
+
+##### stageOutputs()
+
+> **stageOutputs**(`key`, `fence`, `outputs`): `Promise`\<`void`\>
+
+Stage outputs under the writer's fence. Staged outputs stay invisible until `publish`.
+
+###### Parameters
+
+###### key
+
+`string`
+
+###### fence
+
+`number`
+
+###### outputs
+
+readonly `Omit`\<[`DerivationOutputRow`](#derivationoutputrow), `"key"`\>[]
+
+###### Returns
+
+`Promise`\<`void`\>
+
+##### publish()
+
+> **publish**(`write`): `Promise`\<`boolean`\>
+
+Make the result and the outputs staged under `fence` visible: `running` to `done`.
+
+###### Parameters
+
+###### write
+
+[`DerivationFencedWrite`](#derivationfencedwrite) & `object`
+
+###### Returns
+
+`Promise`\<`boolean`\>
+
+##### reopen()
+
+> **reopen**(`input`): `Promise`\<`boolean`\>
+
+Move a `failed` row to `open`, keeping its failure as information. False when the row is not
+ `failed`.
+
+###### Parameters
+
+###### input
+
+###### key
+
+`string`
+
+###### at
+
+`string`
+
+###### Returns
+
+`Promise`\<`boolean`\>
+
+##### settle()
+
+> **settle**(`write`): `Promise`\<`boolean`\>
+
+End the holder's claim: `failed` keeps the failure sticky; `open` releases the key.
+
+###### Parameters
+
+###### write
+
+[`DerivationFencedWrite`](#derivationfencedwrite) & `object`
+
+###### Returns
+
+`Promise`\<`boolean`\>
+
+##### inputs()
+
+> **inputs**(`key`): `Promise`\<[`DerivationEdge`](#derivationedge)[]\>
+
+What `key` read: its input edges, once its row exists.
+
+###### Parameters
+
+###### key
+
+`string`
+
+###### Returns
+
+`Promise`\<[`DerivationEdge`](#derivationedge)[]\>
+
+##### readers()
+
+> **readers**(`digest`, `options?`): `Promise`\<[`DerivationEdge`](#derivationedge)[]\>
+
+Which derivations read `digest`, optionally only through some roles.
+
+###### Parameters
+
+###### digest
+
+`string`
+
+###### options?
+
+[`DerivationClosureOptions`](#derivationclosureoptions)
+
+###### Returns
+
+`Promise`\<[`DerivationEdge`](#derivationedge)[]\>
+
+##### outputs()
+
+> **outputs**(`key`): `Promise`\<[`DerivationOutputRow`](#derivationoutputrow)[]\>
+
+The visible outputs of a `done` derivation, the inline result included.
+
+###### Parameters
+
+###### key
+
+`string`
+
+###### Returns
+
+`Promise`\<[`DerivationOutputRow`](#derivationoutputrow)[]\>
+
+##### producers()
+
+> **producers**(`digest`): `Promise`\<`string`[]\>
+
+Which `done` derivations published `digest`.
+
+###### Parameters
+
+###### digest
+
+`string`
+
+###### Returns
+
+`Promise`\<`string`[]\>
+
+##### descendants()
+
+> **descendants**(`digest`, `options?`): `Promise`\<`string`[]\>
+
+Every derivation that read `digest` or, transitively, an output of one that did. An edge that
+ names its producer is followed only from that producer's outputs; one that names none is
+ followed from any derivation that published its digest.
+
+###### Parameters
+
+###### digest
+
+`string`
+
+###### options?
+
+[`DerivationClosureOptions`](#derivationclosureoptions)
+
+###### Returns
+
+`Promise`\<`string`[]\>
+
+##### ancestors()
+
+> **ancestors**(`key`, `options?`): `Promise`\<`string`[]\>
+
+Every `done` derivation whose output `key` read, transitively, by the same edge rule.
+
+###### Parameters
+
+###### key
+
+`string`
+
+###### options?
+
+[`DerivationClosureOptions`](#derivationclosureoptions)
+
+###### Returns
+
+`Promise`\<`string`[]\>
+
+##### notify()?
+
+> `optional` **notify**(`key`): `Promise`\<`void`\>
+
+Wake waiters on `key` in every process. A store without cross-process notification omits
+ this, and waiters poll.
+
+###### Parameters
+
+###### key
+
+`string`
+
+###### Returns
+
+`Promise`\<`void`\>
+
+##### subscribe()?
+
+> `optional` **subscribe**(`listener`): `Promise`\<() => `Promise`\<`void`\>\>
+
+Receive `notify` calls from every process. Returns the unsubscribe.
+
+###### Parameters
+
+###### listener
+
+(`key`) => `void`
+
+###### Returns
+
+`Promise`\<() => `Promise`\<`void`\>\>
+
+***
+
+### SqlDerivationStoreOptions
+
+#### Extended by
+
+- [`PostgresDerivationStoreOptions`](#postgresderivationstoreoptions)
+
+#### Properties
+
+##### tablePrefix?
+
+> `readonly` `optional` **tablePrefix?**: `string`
+
+Table name prefix; the store owns `<prefix>_derivations`, `_derivation_inputs` and
+ `_derivation_outputs`. Default `agent_derive`.
+
+***
+
+### PostgresDerivationStoreOptions
+
+#### Extends
+
+- [`SqlDerivationStoreOptions`](#sqlderivationstoreoptions)
+
+#### Properties
+
+##### tablePrefix?
+
+> `readonly` `optional` **tablePrefix?**: `string`
+
+Table name prefix; the store owns `<prefix>_derivations`, `_derivation_inputs` and
+ `_derivation_outputs`. Default `agent_derive`.
+
+###### Inherited from
+
+[`SqlDerivationStoreOptions`](#sqlderivationstoreoptions).[`tablePrefix`](#tableprefix)
+
+##### listen?
+
+> `readonly` `optional` **listen?**: [`PostgresListen`](#postgreslisten)
+
+Wakes waiters in other processes the moment a key publishes, fails or is released. Without
+ it, waiters poll.
+
+***
+
+### DerivationTransform
+
+#### Properties
+
+##### id
+
+> `readonly` **id**: `string`
+
+Stable name of the transform, e.g. `transcribe` or `graph-node:collate`.
+
+##### codeDigest
+
+> `readonly` **codeDigest**: `string`
+
+`sha256:<hex>` of the transform's code, prompt and configuration. A new digest is a new
+ transform: every derivation keyed under the old one stays as it was.
+
+##### kind
+
+> `readonly` **kind**: [`DerivationTransformKind`](#derivationtransformkind)
+
+##### model?
+
+> `readonly` `optional` **model?**: `object`
+
+The model the transform calls; required for `model`. `salt` forces a recompute under the
+ same model id, for a provider that changed what the id serves.
+
+###### id
+
+> `readonly` **id**: `string`
+
+###### salt?
+
+> `readonly` `optional` **salt?**: `string`
+
+***
+
+### DerivationInput
+
+#### Properties
+
+##### name
+
+> `readonly` **name**: `string`
+
+The input's name within the transform. Names are unique within one request.
+
+##### digest
+
+> `readonly` **digest**: `string`
+
+`sha256:<hex>` content digest of the input.
+
+##### role?
+
+> `readonly` `optional` **role?**: [`DerivationInputRole`](#derivationinputrole)
+
+Default `uses`.
+
+##### from?
+
+> `readonly` `optional` **from?**: `string`
+
+The key of the derivation that produced this input, when the caller knows it. It is not part
+ of the key: it records provenance, so a lineage closure follows this producer and not every
+ derivation that published the same digest. The first claimant's provenance is kept: a
+ closure follows the chain whose computation ran, not every chain that replayed its result.
+
+***
+
+### DerivationRequest
+
+#### Properties
+
+##### transform
+
+> `readonly` **transform**: [`DerivationTransform`](#derivationtransform)
+
+##### inputs
+
+> `readonly` **inputs**: readonly [`DerivationInput`](#derivationinput)[]
+
+##### params?
+
+> `readonly` `optional` **params?**: [`DerivationJson`](#derivationjson)
+
+JSON parameters; part of the key. Observations carry `freshness` here.
+
+***
+
+### DerivationObject
+
+A bulk output written to the ledger's object store under the running fence.
+
+#### Properties
+
+##### name
+
+> `readonly` **name**: `string`
+
+##### digest
+
+> `readonly` **digest**: `string`
+
+##### byteLength
+
+> `readonly` **byteLength**: `number`
+
+##### ref
+
+> `readonly` **ref**: `AgentCandidateArtifactRef`
+
+***
+
+### DerivationRunContext
+
+#### Properties
+
+##### key
+
+> `readonly` **key**: `string`
+
+##### fence
+
+> `readonly` **fence**: `number`
+
+The fence this holder owns. A stale holder's publish is refused.
+
+##### attempt
+
+> `readonly` **attempt**: `number`
+
+1 on the first try, counting transient retries under this fence.
+
+##### signal
+
+> `readonly` **signal**: `AbortSignal`
+
+Aborts when this holder loses its lease or the caller aborts.
+
+#### Methods
+
+##### putObject()
+
+> **putObject**(`name`, `bytes`): `Promise`\<[`DerivationObject`](#derivationobject)\>
+
+Store `bytes` in the ledger's object store as output `name`. Invisible until publish.
+
+###### Parameters
+
+###### name
+
+`string`
+
+###### bytes
+
+`Uint8Array`
+
+###### Returns
+
+`Promise`\<[`DerivationObject`](#derivationobject)\>
+
+***
+
+### DerivationRunResult
+
+#### Properties
+
+##### result
+
+> `readonly` **result**: [`DerivationJson`](#derivationjson)
+
+Small JSON result kept inline in the ledger; its digest is output `result`.
+
+##### servedModel?
+
+> `readonly` `optional` **servedModel?**: `string`
+
+The model the provider says served the call, as echoed by the provider.
+
+##### cost?
+
+> `readonly` `optional` **cost?**: `number`
+
+Cost of the computation in USD, when known.
+
+##### detail?
+
+> `readonly` `optional` **detail?**: [`DerivationJson`](#derivationjson)
+
+Extra JSON evidence kept in the record.
+
+##### parts?
+
+> `readonly` `optional` **parts?**: readonly `object`[]
+
+Digests of parts of `result` that a reader may take alone, such as each element of a list a
+ later step fans out over. They publish as outputs so lineage follows a reader of one part.
+
+***
+
+### DerivationFailureRecord
+
+#### Properties
+
+##### kind
+
+> `readonly` **kind**: [`DerivationFailureKind`](#derivationfailurekind)
+
+##### errorClass
+
+> `readonly` **errorClass**: `string`
+
+##### message
+
+> `readonly` **message**: `string`
+
+##### attempts
+
+> `readonly` **attempts**: `number`
+
+##### at
+
+> `readonly` **at**: `string`
+
+***
+
+### DerivationRecord
+
+What the ledger records about the computation that published a key.
+
+#### Properties
+
+##### transform
+
+> `readonly` **transform**: `object`
+
+###### id
+
+> `readonly` **id**: `string`
+
+###### kind
+
+> `readonly` **kind**: [`DerivationTransformKind`](#derivationtransformkind)
+
+###### codeDigest
+
+> `readonly` **codeDigest**: `string`
+
+###### model?
+
+> `readonly` `optional` **model?**: `object`
+
+###### model.id
+
+> `readonly` **id**: `string`
+
+###### model.salt?
+
+> `readonly` `optional` **salt?**: `string`
+
+##### fence
+
+> `readonly` **fence**: `number`
+
+##### attempts
+
+> `readonly` **attempts**: `number`
+
+##### startedAt
+
+> `readonly` **startedAt**: `string`
+
+##### finishedAt
+
+> `readonly` **finishedAt**: `string`
+
+##### servedModel?
+
+> `readonly` `optional` **servedModel?**: `string`
+
+##### cost?
+
+> `readonly` `optional` **cost?**: `number`
+
+##### runRef?
+
+> `readonly` `optional` **runRef?**: `string`
+
+##### detail?
+
+> `readonly` `optional` **detail?**: [`DerivationJson`](#derivationjson)
+
+***
+
+### DerivationDone
+
+#### Properties
+
+##### status
+
+> `readonly` **status**: `"done"`
+
+##### key
+
+> `readonly` **key**: `string`
+
+##### hit
+
+> `readonly` **hit**: `boolean`
+
+True when the ledger replayed a published derivation instead of computing it here.
+
+##### result
+
+> `readonly` **result**: [`DerivationJson`](#derivationjson)
+
+##### resultDigest
+
+> `readonly` **resultDigest**: `string`
+
+##### outputs
+
+> `readonly` **outputs**: readonly [`DerivationOutputRow`](#derivationoutputrow)[]
+
+Every visible output, the inline result included.
+
+##### record
+
+> `readonly` **record**: [`DerivationRecord`](#derivationrecord)
+
+##### fencedAttempts
+
+> `readonly` **fencedAttempts**: `number`
+
+How many times this caller computed the key and had its publish refused, because a
+ successor took the key over or because the holder outlived its lease and fenced itself.
+
+***
+
+### DerivationFailed
+
+#### Properties
+
+##### status
+
+> `readonly` **status**: `"failed"`
+
+##### key
+
+> `readonly` **key**: `string`
+
+##### hit
+
+> `readonly` **hit**: `boolean`
+
+##### sticky
+
+> `readonly` **sticky**: `boolean`
+
+True for an `input` failure, which every later call replays.
+
+##### failure
+
+> `readonly` **failure**: [`DerivationFailureRecord`](#derivationfailurerecord)
+
+***
+
+### DerivationBudgetRefused
+
+#### Properties
+
+##### status
+
+> `readonly` **status**: `"budget-refused"`
+
+##### key
+
+> `readonly` **key**: `string`
+
+##### failure
+
+> `readonly` **failure**: [`DerivationFailureRecord`](#derivationfailurerecord)
+
+***
+
+### DerivationPending
+
+Another holder runs the key. Await `ready` without holding a worker, then `resume`.
+
+#### Type Parameters
+
+##### T
+
+`T`
+
+#### Properties
+
+##### status
+
+> `readonly` **status**: `"pending"`
+
+##### key
+
+> `readonly` **key**: `string`
+
+#### Methods
+
+##### ready()
+
+> **ready**(`signal?`): `Promise`\<`void`\>
+
+Resolves when the key may have moved: published, failed, released or past its lease.
+
+###### Parameters
+
+###### signal?
+
+`AbortSignal`
+
+###### Returns
+
+`Promise`\<`void`\>
+
+##### resume()
+
+> **resume**(): `Promise`\<`T`\>
+
+###### Returns
+
+`Promise`\<`T`\>
+
+***
+
+### DerivationSuperseded
+
+This caller's publish was refused: another holder took the key over after its lease.
+
+#### Properties
+
+##### status
+
+> `readonly` **status**: `"superseded"`
+
+##### key
+
+> `readonly` **key**: `string`
+
+##### fence
+
+> `readonly` **fence**: `number`
+
+***
+
+### DerivationHeldClaim
+
+A claim this caller holds. Its lease is kept alive until `run` or `release` ends it.
+
+#### Properties
+
+##### status
+
+> `readonly` **status**: `"claimed"`
+
+##### key
+
+> `readonly` **key**: `string`
+
+##### fence
+
+> `readonly` **fence**: `number`
+
+#### Methods
+
+##### run()
+
+> **run**(`run`): `Promise`\<[`DerivationBudgetRefused`](#derivationbudgetrefused) \| [`DerivationDone`](#derivationdone) \| [`DerivationFailed`](#derivationfailed) \| [`DerivationSuperseded`](#derivationsuperseded)\>
+
+Compute, publish and end the claim.
+
+###### Parameters
+
+###### run
+
+[`DerivationRun`](#derivationrun)
+
+###### Returns
+
+`Promise`\<[`DerivationBudgetRefused`](#derivationbudgetrefused) \| [`DerivationDone`](#derivationdone) \| [`DerivationFailed`](#derivationfailed) \| [`DerivationSuperseded`](#derivationsuperseded)\>
+
+##### release()
+
+> **release**(): `Promise`\<`void`\>
+
+Give the key back unpublished, not sticky.
+
+###### Returns
+
+`Promise`\<`void`\>
+
+***
+
+### DerivationCallOptions
+
+#### Properties
+
+##### wait?
+
+> `readonly` `optional` **wait?**: `"await"` \| `"yield"`
+
+`await` (default) waits for another holder; `yield` returns a pending handle instead.
+
+##### signal?
+
+> `readonly` `optional` **signal?**: `AbortSignal`
+
+##### runRef?
+
+> `readonly` `optional` **runRef?**: `string`
+
+Who asked, recorded with the derivation, e.g. `<runId>/<nodeId>`.
+
+***
+
+### DerivationLineage
+
+#### Methods
+
+##### inputsOf()
+
+> **inputsOf**(`key`): `Promise`\<[`DerivationEdge`](#derivationedge)[]\>
+
+The input edges of `key`.
+
+###### Parameters
+
+###### key
+
+`string`
+
+###### Returns
+
+`Promise`\<[`DerivationEdge`](#derivationedge)[]\>
+
+##### readersOf()
+
+> **readersOf**(`digest`, `options?`): `Promise`\<[`DerivationEdge`](#derivationedge)[]\>
+
+The derivations that read `digest`.
+
+###### Parameters
+
+###### digest
+
+`string`
+
+###### options?
+
+[`DerivationClosureOptions`](#derivationclosureoptions)
+
+###### Returns
+
+`Promise`\<[`DerivationEdge`](#derivationedge)[]\>
+
+##### outputsOf()
+
+> **outputsOf**(`key`): `Promise`\<[`DerivationOutputRow`](#derivationoutputrow)[]\>
+
+The visible outputs of `key`.
+
+###### Parameters
+
+###### key
+
+`string`
+
+###### Returns
+
+`Promise`\<[`DerivationOutputRow`](#derivationoutputrow)[]\>
+
+##### producersOf()
+
+> **producersOf**(`digest`): `Promise`\<`string`[]\>
+
+The published derivations that output `digest`.
+
+###### Parameters
+
+###### digest
+
+`string`
+
+###### Returns
+
+`Promise`\<`string`[]\>
+
+##### descendantsOf()
+
+> **descendantsOf**(`digest`, `options?`): `Promise`\<`string`[]\>
+
+Every derivation reachable from `digest` through inputs and published outputs.
+
+###### Parameters
+
+###### digest
+
+`string`
+
+###### options?
+
+[`DerivationClosureOptions`](#derivationclosureoptions)
+
+###### Returns
+
+`Promise`\<`string`[]\>
+
+##### ancestorsOf()
+
+> **ancestorsOf**(`key`, `options?`): `Promise`\<`string`[]\>
+
+Every published derivation whose output `key` read, transitively.
+
+###### Parameters
+
+###### key
+
+`string`
+
+###### options?
+
+[`DerivationClosureOptions`](#derivationclosureoptions)
+
+###### Returns
+
+`Promise`\<`string`[]\>
+
+***
+
+### DerivationLedger
+
+#### Properties
+
+##### lineage
+
+> `readonly` **lineage**: [`DerivationLineage`](#derivationlineage)
+
+#### Methods
+
+##### key()
+
+> **key**(`request`): `string`
+
+The content address of a request: what `derive` keys it by.
+
+###### Parameters
+
+###### request
+
+[`DerivationRequest`](#derivationrequest)
+
+###### Returns
+
+`string`
+
+##### derive()
+
+> **derive**(`request`, `run`, `options?`): `Promise`\<[`DerivationOutcome`](#derivationoutcome)\>
+
+Replay `request` if published, else compute it exactly once across every process.
+
+###### Parameters
+
+###### request
+
+[`DerivationRequest`](#derivationrequest)
+
+###### run
+
+[`DerivationRun`](#derivationrun)
+
+###### options?
+
+[`DerivationCallOptions`](#derivationcalloptions)
+
+###### Returns
+
+`Promise`\<[`DerivationOutcome`](#derivationoutcome)\>
+
+##### claim()
+
+> **claim**(`request`, `options?`): `Promise`\<[`DerivationClaimOutcome`](#derivationclaimoutcome)\>
+
+Two-phase form of `derive`: decide hit, hold or wait before running anything.
+
+###### Parameters
+
+###### request
+
+[`DerivationRequest`](#derivationrequest)
+
+###### options?
+
+`Omit`\<[`DerivationCallOptions`](#derivationcalloptions), `"wait"`\>
+
+###### Returns
+
+`Promise`\<[`DerivationClaimOutcome`](#derivationclaimoutcome)\>
+
+##### read()
+
+> **read**(`key`): `Promise`\<[`StoredDerivation`](#storedderivation) \| `undefined`\>
+
+###### Parameters
+
+###### key
+
+`string`
+
+###### Returns
+
+`Promise`\<[`StoredDerivation`](#storedderivation) \| `undefined`\>
+
+##### readObject()
+
+> **readObject**(`output`): `Promise`\<`Uint8Array`\<`ArrayBufferLike`\>\>
+
+The bytes of an object output, checked against its digest.
+
+###### Parameters
+
+###### output
+
+[`DerivationOutputRow`](#derivationoutputrow)
+
+###### Returns
+
+`Promise`\<`Uint8Array`\<`ArrayBufferLike`\>\>
+
+##### reopen()
+
+> **reopen**(`key`): `Promise`\<`boolean`\>
+
+Make a key that failed stickily claimable again, so the next `derive` computes it. False when
+ the key is not `failed`. For a failure whose cause was outside the key, such as a fixed
+ vendor fault; a changed transform takes a new code digest instead.
+
+###### Parameters
+
+###### key
+
+`string`
+
+###### Returns
+
+`Promise`\<`boolean`\>
+
+##### close()
+
+> **close**(): `Promise`\<`void`\>
+
+Stop listening for other processes' notifications.
+
+###### Returns
+
+`Promise`\<`void`\>
+
+***
+
+### DerivationRetryPolicy
+
+#### Properties
+
+##### attempts?
+
+> `readonly` `optional` **attempts?**: `number`
+
+Tries per claim, the first included. Default 3.
+
+##### baseMs?
+
+> `readonly` `optional` **baseMs?**: `number`
+
+Backoff before the second try, doubled per try. Default 500.
+
+##### maxMs?
+
+> `readonly` `optional` **maxMs?**: `number`
+
+Backoff cap. Default 30000.
+
+***
+
+### DerivationLedgerOptions
+
+#### Properties
+
+##### store
+
+> `readonly` **store**: [`DerivationStore`](#derivationstore)
+
+##### objects?
+
+> `readonly` `optional` **objects?**: [`AgentCandidateOutputArtifactPort`](candidate-execution.md#agentcandidateoutputartifactport)
+
+Where `putObject` writes bulk outputs. Without it a transform can publish only its result.
+ The port must address objects by content, as `createPrivateCasArtifactPort` does: every
+ object of a key, and every holder's attempt, is put under the same execution id, so a port
+ that locates by execution id lets one overwrite another. `readObject` checks the bytes.
+
+##### leaseMs?
+
+> `readonly` `optional` **leaseMs?**: `number`
+
+A holder whose process stops heartbeating for this long may be taken over. Default 30000.
+ The heartbeat proves the holder's process is alive, not that its transform progresses: a
+ transform that can hang bounds itself with the call's `signal`, such as
+ `AbortSignal.timeout`, which releases the key when it fires.
+
+##### heartbeatMs?
+
+> `readonly` `optional` **heartbeatMs?**: `number`
+
+Heartbeat interval; at most a third of the lease. Default `leaseMs / 3`.
+
+##### pollMs?
+
+> `readonly` `optional` **pollMs?**: `number`
+
+How often a waiter rereads a key when no notification arrives. Default `leaseMs / 6`.
+
+##### retry?
+
+> `readonly` `optional` **retry?**: [`DerivationRetryPolicy`](#derivationretrypolicy)
+
+##### maxInlineResultBytes?
+
+> `readonly` `optional` **maxInlineResultBytes?**: `number`
+
+Largest inline result in UTF-8 bytes. Default 262144. Larger results belong in objects.
+
+##### classify?
+
+> `readonly` `optional` **classify?**: (`error`) => [`DerivationFailureKind`](#derivationfailurekind) \| `undefined`
+
+Classify an error a transform threw. Default: a `DerivationFailure`'s kind, else transient.
+
+###### Parameters
+
+###### error
+
+`unknown`
+
+###### Returns
+
+[`DerivationFailureKind`](#derivationfailurekind) \| `undefined`
+
+##### now?
+
+> `readonly` `optional` **now?**: () => `Date`
+
+###### Returns
+
+`Date`
 
 ***
 
@@ -1632,7 +3184,7 @@ The sha256 of the version's `result.json` bytes: its seal.
 
 ###### Inherited from
 
-[`SettledPursuitVersion`](#settledpursuitversion).[`result`](#result)
+[`SettledPursuitVersion`](#settledpursuitversion).[`result`](#result-3)
 
 ##### profile
 
@@ -2053,7 +3605,7 @@ ISO instant the holder took the lock.
 
 ###### Inherited from
 
-[`RunDirectoryLockHolder`](#rundirectorylockholder).[`startedAt`](#startedat-1)
+[`RunDirectoryLockHolder`](#rundirectorylockholder).[`startedAt`](#startedat-2)
 
 ##### runId
 
@@ -2544,6 +4096,17 @@ advances the authored chain and never writes credentials into its record.
 ###### Inherited from
 
 [`SuperviseOptions`](runtime.md#superviseoptions).[`selectSeat`](runtime.md#selectseat-1)
+
+##### useProfilePrimarySeat?
+
+> `readonly` `optional` **useProfilePrimarySeat?**: [`UseProfilePrimarySeat`](#useprofileprimaryseat-2)
+
+Use the profile's exact harness and model as a single stage of `selectSeat` when the
+profile has no authored seat chain. The host supplies the same policy on resume.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`useProfilePrimarySeat`](runtime.md#useprofileprimaryseat-1)
 
 ##### deliverable?
 
@@ -3355,6 +4918,17 @@ The leaves of `routeFlow`'s check nodes: a route spawn of one runs its command, 
 
 [`SuperviseOptions`](runtime.md#superviseoptions).[`checkNodes`](runtime.md#checknodes)
 
+##### deriveNodes?
+
+> `readonly` `optional` **deriveNodes?**: [`GraphDeriveNodes`](runtime.md#graphderivenodes)
+
+The derive nodes of `routeFlow`: each spawn of one memoizes through the run's derivation
+ ledger. An AgentGraph's derive declarations set it. Omit = none.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`deriveNodes`](runtime.md#derivenodes)
+
 ##### decideGate?
 
 > `readonly` `optional` **decideGate?**: [`DecideGate`](https://github.com/tangle-network/agent-runtime/blob/main/src/mcp/tools/coordination-route-contracts.ts)
@@ -4000,6 +5574,17 @@ Structured event data for GRAPH_INPUT; bound to the run's task identity, never a
 
 [`RunGraphTestOptions`](testing.md#rungraphtestoptions).[`trigger`](testing.md#trigger)
 
+##### derivations?
+
+> `readonly` `optional` **derivations?**: [`DerivationLedger`](#derivationledger)
+
+The derivation ledger the graph's `derive` nodes memoize through, shared across runs. Required
+ when a node declares `derive`.
+
+###### Inherited from
+
+[`RunGraphOptions`](runtime.md#rungraphoptions).[`derivations`](runtime.md#derivations)
+
 ##### runContext?
 
 > `readonly` `optional` **runContext?**: [`InMemoryRunContext`](runtime.md#inmemoryruncontext)
@@ -4054,6 +5639,17 @@ advances the authored chain and never writes credentials into its record.
 ###### Inherited from
 
 [`SuperviseOptions`](runtime.md#superviseoptions).[`selectSeat`](runtime.md#selectseat-1)
+
+##### useProfilePrimarySeat?
+
+> `readonly` `optional` **useProfilePrimarySeat?**: [`UseProfilePrimarySeat`](#useprofileprimaryseat-2)
+
+Use the profile's exact harness and model as a single stage of `selectSeat` when the
+profile has no authored seat chain. The host supplies the same policy on resume.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`useProfilePrimarySeat`](runtime.md#useprofileprimaryseat-1)
 
 ##### resolveDeliverable?
 
@@ -5749,6 +7345,102 @@ Spawns that hold a budget slice and wait for a slot.
 
 ## Type Aliases
 
+### DerivationInputRole
+
+> **DerivationInputRole** = `"uses"` \| `"excludes"` \| `"observes"`
+
+Who may read a derivation's inputs: a transform that reads an input to USE it, to EXCLUDE what
+ it names (a split reads held-out groups to keep them out), or to OBSERVE the world.
+
+***
+
+### DerivationState
+
+> **DerivationState** = `"running"` \| `"done"` \| `"failed"` \| `"open"`
+
+`running` is held by one fenced owner; `done` and `failed` are terminal and replayed; `open`
+ was released (a transient or budget failure, or an abandoned claim) and is claimable again.
+
+***
+
+### PostgresListen
+
+> **PostgresListen** = (`channel`, `onPayload`) => `Promise`\<() => `Promise`\<`void`\>\>
+
+A dedicated Postgres connection's LISTEN: call `onPayload` for each NOTIFY on `channel`.
+ Returns the UNLISTEN. Pooled connections cannot hold a LISTEN; the host passes its own.
+
+#### Parameters
+
+##### channel
+
+`string`
+
+##### onPayload
+
+(`payload`) => `void`
+
+#### Returns
+
+`Promise`\<() => `Promise`\<`void`\>\>
+
+***
+
+### DerivationJson
+
+> **DerivationJson** = `null` \| `boolean` \| `number` \| `string` \| readonly [`DerivationJson`](#derivationjson)[] \| \{\[`key`: `string`\]: [`DerivationJson`](#derivationjson); \}
+
+JSON data as the ledger stores it.
+
+***
+
+### DerivationTransformKind
+
+> **DerivationTransformKind** = `"code"` \| `"model"` \| `"agent"` \| `"observation"`
+
+What a transform is. `code` and `agent` are deterministic up to their code and inputs, `model`
+names the model it calls, and `observation` reads the world, so its params name the freshness
+window it observed (`params.freshness`): the same window replays, a new one recomputes.
+
+***
+
+### DerivationRun
+
+> **DerivationRun** = (`context`) => `Promise`\<[`DerivationRunResult`](#derivationrunresult)\>
+
+#### Parameters
+
+##### context
+
+[`DerivationRunContext`](#derivationruncontext)
+
+#### Returns
+
+`Promise`\<[`DerivationRunResult`](#derivationrunresult)\>
+
+***
+
+### DerivationFailureKind
+
+> **DerivationFailureKind** = `"transient"` \| `"input"` \| `"budget-refused"`
+
+`transient` retries and never makes a key sticky; `input` is sticky: the same key fails the
+ same way; `budget-refused` releases the key without computing it.
+
+***
+
+### DerivationOutcome
+
+> **DerivationOutcome** = [`DerivationDone`](#derivationdone) \| [`DerivationFailed`](#derivationfailed) \| [`DerivationBudgetRefused`](#derivationbudgetrefused) \| [`DerivationPending`](#derivationpending)\<[`DerivationOutcome`](#derivationoutcome)\>
+
+***
+
+### DerivationClaimOutcome
+
+> **DerivationClaimOutcome** = [`DerivationDone`](#derivationdone) \| [`DerivationFailed`](#derivationfailed) \| [`DerivationHeldClaim`](#derivationheldclaim) \| [`DerivationPending`](#derivationpending)\<[`DerivationClaimOutcome`](#derivationclaimoutcome)\>
+
+***
+
 ### ObserverRecordKind
 
 > **ObserverRecordKind** = `"event"` \| `"decision"`
@@ -6012,6 +7704,24 @@ The caller owns account eligibility and credential resolution; Runtime owns the 
 
 ***
 
+### UseProfilePrimarySeat
+
+> **UseProfilePrimarySeat** = (`profile`) => `boolean`
+
+Whether the host should select the exact primary seat of a profile with no authored seat chain.
+
+#### Parameters
+
+##### profile
+
+`Readonly`\<`AgentProfile`\>
+
+#### Returns
+
+`boolean`
+
+***
+
 ### DriveHarnessOwnerContext
 
 > **DriveHarnessOwnerContext** = `Omit`\<[`SupervisorNodeContext`](runtime.md#supervisornodecontext), `"nodeId"`\>
@@ -6081,6 +7791,93 @@ failures surface as `error` + `session.run.failed` events.
 #### Returns
 
 [`ChatTurnResult`](#chatturnresult)
+
+***
+
+### createSqliteDerivationStore()
+
+> **createSqliteDerivationStore**(`db`, `options?`): `Promise`\<[`DerivationStore`](#derivationstore)\>
+
+A derivation store in SQLite over the caller's adapter (`node:sqlite`, libSQL, D1). Waiters in
+ other processes poll; waiters in this process are woken by the ledger.
+
+#### Parameters
+
+##### db
+
+[`SqlAdapter`](runtime.md#sqladapter)
+
+##### options?
+
+[`SqlDerivationStoreOptions`](#sqlderivationstoreoptions) = `{}`
+
+#### Returns
+
+`Promise`\<[`DerivationStore`](#derivationstore)\>
+
+***
+
+### createPostgresDerivationStore()
+
+> **createPostgresDerivationStore**(`db`, `options?`): `Promise`\<[`DerivationStore`](#derivationstore)\>
+
+A derivation store in Postgres over the caller's adapter. The adapter takes `?` placeholders
+like every Runtime `SqlAdapter`; the host maps them to its driver's form. Every publish, failure
+and release sends `NOTIFY <prefix>_derived` with the key, which `listen` delivers to waiters.
+
+#### Parameters
+
+##### db
+
+[`SqlAdapter`](runtime.md#sqladapter)
+
+##### options?
+
+[`PostgresDerivationStoreOptions`](#postgresderivationstoreoptions) = `{}`
+
+#### Returns
+
+`Promise`\<[`DerivationStore`](#derivationstore)\>
+
+***
+
+### derivationKey()
+
+> **derivationKey**(`request`): `string`
+
+The key of a derivation: a content address over its transform, sorted inputs and params.
+
+#### Parameters
+
+##### request
+
+[`DerivationRequest`](#derivationrequest)
+
+#### Returns
+
+`string`
+
+***
+
+### openDerivationLedger()
+
+> **openDerivationLedger**(`options`): [`DerivationLedger`](#derivationledger)
+
+Open a content-addressed derivation ledger. `derive(request, run)` returns the published
+result of the same transform over the same inputs and params if any process ever published it,
+and otherwise computes it once: one holder at a time owns a key under a fence, keeps it alive
+with heartbeats, and publishes only by compare-and-set on that fence, so a holder that stalled
+past its lease and was taken over cannot publish. Outputs become visible only with the publish.
+
+#### Parameters
+
+##### options
+
+[`DerivationLedgerOptions`](#derivationledgeroptions)
+
+#### Returns
+
+[`DerivationLedger`](#derivationledger)
 
 ***
 
@@ -6364,7 +8161,8 @@ advisory snapshots across independently published files, not a transaction or a 
 > **durableRunToolSpans**(`runDir`): `Promise`\<readonly `ToolSpan`[]\>
 
 Read the retained supervision trace from its run directory. The root and each worker are named
-by node id. Worker trace blobs retain the provider's structured trace when available. Stored
+by node id. Spans carry the worker label and profile digest recorded for that node. Worker
+trace blobs retain the provider's structured trace when available. Stored
 graph workers can instead record tool progress in their own durable node streams. Their
 committed provider archives supply exact tool status and times when the call identity matches.
 
