@@ -465,24 +465,15 @@ describe('a root harness turn that ends with a failed outcome', () => {
       'OpenCode exited while a model step was still in progress (killed by SIGKILL)',
       'SIGKILL',
     ],
-    [
-      'SIGABRT after Bridge continuation',
-      'claude was killed by SIGABRT',
-      'SIGABRT',
-    ],
-    [
-      'Bridge terminated-by wording',
-      'claude was terminated by SIGTERM',
-      'SIGTERM',
-    ],
+    ['SIGABRT after Bridge continuation', 'claude was killed by SIGABRT', 'SIGABRT'],
+    ['Bridge terminated-by wording', 'claude was terminated by SIGTERM', 'SIGTERM'],
   ] as const)(
     'replaces a %s harness death instead of retrying against its id (#2778)',
     async (_label, killed, signal) => {
       const fixture = await harnessFailureFixture({
         runId: `signal-replaceable-${signal.toLowerCase()}`,
         deadOwnerBlocksReplacement: true,
-        failures: (dispatch) =>
-          dispatch === 1 ? { error: killed, code: 'NODE_DOWN' } : undefined,
+        failures: (dispatch) => (dispatch === 1 ? { error: killed, code: 'NODE_DOWN' } : undefined),
       })
       const { result, attempts } = await fixture.run({ maxConsecutiveFailures: 2, maxAttempts: 5 })
       expect(result).toMatchObject({ kind: 'winner', out: { answer: 'retried' } })
