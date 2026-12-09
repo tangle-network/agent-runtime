@@ -559,7 +559,9 @@ describe('retained environments at root settlement', () => {
       'task',
       { ...context, runId: 'lost-result', budget: { maxIterations: 4, maxTokens: 4000 } },
     )
-    expect(result.kind).not.toBe('winner')
+    // The root's act returns 'finished' whatever the child did, so the root wins; the contract is
+    // the child's settlement, as in the barrier test above.
+    expect(result.kind, JSON.stringify(result)).toBe('winner')
     expect(live?.kind).toBe('down')
     expect(live && 'retainedPendingCause' in live ? live.retainedPendingCause : undefined).toBe(
       'unobservable',
