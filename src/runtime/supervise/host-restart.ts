@@ -1,11 +1,7 @@
 import { sleep } from '../util'
 import { causeChain } from './error-message'
 import { classifyRetainedPendingCause } from './retained-executor'
-import {
-  cappedDoublingMs,
-  placementRefusal,
-  RATE_LIMIT_SIGNALS,
-} from './upstream-unavailable'
+import { cappedDoublingMs, placementRefusal, RATE_LIMIT_SIGNALS } from './upstream-unavailable'
 
 /**
  * A provider rate limit (HTTP 429 or a {@link RATE_LIMIT_SIGNALS} code) in the observation cause

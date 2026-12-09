@@ -524,9 +524,7 @@ describe('retained environments at root settlement', () => {
         async act(_task, scope) {
           live = await spawnAndAwait(
             scope,
-            retainedWorker(
-              providerAsExecutor(fleet.provider(), { capacityRetryWindowMs: 30_000 }),
-            ),
+            retainedWorker(providerAsExecutor(fleet.provider(), { capacityRetryWindowMs: 30_000 })),
           )
           return 'finished'
         },
