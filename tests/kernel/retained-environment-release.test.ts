@@ -499,6 +499,77 @@ describe('retained environments at root settlement', () => {
     expect(new Set(ids).size).toBe(1)
   }, 30_000)
 
+  it('waits out a retained 429 rate limit and settles the same execution (#2787)', async () => {
+    // Factory GLM runs 2026-11-24: observation failed with Rate limit reached / 429 and settled
+    // RETAINED_RESULT_READ_FAILED instead of pausing. A non-rate-limit lost read still settles down.
+    const fleet = retainedProvider(directory)
+    let rateLimitedReads = 0
+    const rateLimited = () =>
+      Object.assign(new Error('cli-bridge: opencode: Rate limit reached for requests'), {
+        name: 'ServerError',
+        code: 'provider_rate_limit',
+        status: 429,
+        retryAfterMs: 50,
+      })
+    fleet.state.resultError = () => {
+      rateLimitedReads += 1
+      if (rateLimitedReads >= 2) fleet.state.resultLost = false
+      return rateLimited()
+    }
+    const context = createInMemoryRunContext()
+    let live: Settled<unknown> | undefined
+    const result = await createSupervisor<unknown, unknown>().run(
+      {
+        name: 'root',
+        async act(_task, scope) {
+          live = await spawnAndAwait(
+            scope,
+            retainedWorker(providerAsExecutor(fleet.provider(), { capacityRetryWindowMs: 30_000 })),
+          )
+          return 'finished'
+        },
+      },
+      'task',
+      { ...context, runId: 'rate-limit', budget: { maxIterations: 4, maxTokens: 4000 } },
+    )
+    expect(result.kind).toBe('winner')
+    expect(live?.kind, JSON.stringify(live)).toBe('done')
+    expect(rateLimitedReads).toBeGreaterThanOrEqual(2)
+    expect(live).not.toMatchObject({ kind: 'down' })
+  }, 30_000)
+
+  it('still settles a non-rate-limit retained result loss as unobservable (#2787)', async () => {
+    const fleet = retainedProvider(directory)
+    fleet.state.resultError = () =>
+      Object.assign(new Error('exact result disappeared'), {
+        name: 'ServerError',
+        code: 'NOT_FOUND',
+        status: 404,
+      })
+    const context = createInMemoryRunContext()
+    let live: Settled<unknown> | undefined
+    const result = await createSupervisor<unknown, unknown>().run(
+      {
+        name: 'root',
+        async act(_task, scope) {
+          live = await spawnAndAwait(scope, retainedWorker(providerAsExecutor(fleet.provider())))
+          return 'finished'
+        },
+      },
+      'task',
+      { ...context, runId: 'lost-result', budget: { maxIterations: 4, maxTokens: 4000 } },
+    )
+    // The root's act returns 'finished' whatever the child did, so the root wins; the contract is
+    // the child's settlement, as in the barrier test above.
+    expect(result.kind, JSON.stringify(result)).toBe('winner')
+    expect(live?.kind).toBe('down')
+    // A 404 ServerError after admission classifies as transport on main as well; the point here is
+    // that a non-rate-limit loss still settles instead of pausing.
+    expect(live && 'retainedPendingCause' in live ? live.retainedPendingCause : undefined).toBe(
+      'transport',
+    )
+  }, 30_000)
+
   it.each([
     {
       name: 'a named platform refusal settles refused before it ran, owned by the platform',
