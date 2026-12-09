@@ -1,25 +1,7 @@
 import { sleep } from '../util'
 import { causeChain } from './error-message'
 import { classifyRetainedPendingCause } from './retained-executor'
-import { cappedDoublingMs, placementRefusal, RATE_LIMIT_SIGNALS } from './upstream-unavailable'
-
-/**
- * A provider rate limit (HTTP 429 or a {@link RATE_LIMIT_SIGNALS} code) in the observation cause
- * chain (#2787). Waited out inside {@link hostRestartReconnect} like a placement refusal so a
- * retained turn pauses instead of settling `RETAINED_RESULT_READ_FAILED`.
- */
-export function rateLimitRefusal(error: unknown): object | undefined {
-  return causeChain(error).find((cause) => {
-    try {
-      const code = Reflect.get(cause, 'code')
-      if (typeof code === 'string' && RATE_LIMIT_SIGNALS.has(code.toLowerCase())) return true
-      const status = Reflect.get(cause, 'status') ?? Reflect.get(cause, 'statusCode')
-      return status === 429
-    } catch {
-      return false
-    }
-  })
-}
+import { cappedDoublingMs, placementRefusal } from './upstream-unavailable'
 
 /** A release roll restarts a host agent for about 18 s; past this window the failure stands. */
 export const HOST_RESTART_WINDOW_MS = 3 * 60_000
@@ -51,9 +33,7 @@ export const CAPACITY_RETRY_WINDOW_MS = 10 * 60_000
  * its reads fail. real-work-benchmark-20261201a's root spent
  * 16 driver attempts on timed-out and unreachable reads of one admitted execution (spawn journal
  * rows 567-613) before attempt 82 read its typed result. Without a deadline only an explicit
- * placement refusal paces the admitted read. A provider rate limit (429 / rate-limit codes) waits
- * the same way inside the capacity window (#2787) so observation does not settle
- * `RETAINED_RESULT_READ_FAILED`. Terminal refusals and mismatched sessions fail.
+ * placement refusal paces the admitted read. Terminal refusals and mismatched sessions fail.
  */
 export function hostRestartReconnect(
   signal: AbortSignal,
@@ -88,30 +68,28 @@ export function hostRestartReconnect(
   function retryableRead(error: unknown): boolean {
     return (
       placementRefusal(error) !== undefined ||
-      rateLimitRefusal(error) !== undefined ||
       (deadlineMs > 0 && classifyRetainedPendingCause(error, 'execution') === 'transport')
     )
   }
   async function retry(error: unknown, admitted = false): Promise<boolean> {
     const capacity = placementRefusal(error)
-    const rateLimit = rateLimitRefusal(error)
     const codes = causeChain(error).map((cause) => Reflect.get(cause, 'code'))
     const restarting = codes.includes('HOST_AGENT_RESTARTING')
     const busy = codes.includes('SIDECAR_BUSY')
     const lost =
       admitted && deadlineMs > 0 && classifyRetainedPendingCause(error, 'execution') === 'transport'
-    if ((!capacity && !rateLimit && !busy && !restarting && !lost) || signal.aborted) return false
+    if ((!capacity && !busy && !restarting && !lost) || signal.aborted) return false
     const now = Date.now()
     since ??= now
     const deadline = deadlineMs > 0 ? deadlineMs : Number.POSITIVE_INFINITY
     const end =
-      restarting && !capacity && !rateLimit && !busy
+      restarting && !capacity && !busy
         ? Math.min(deadline, since + HOST_RESTART_WINDOW_MS)
         : deadlineMs > 0
           ? deadlineMs
           : since + capacityWindowMs
     if (now >= end) return false
-    refused = capacity ?? rateLimit
+    refused = capacity
     const { retryAfterMs, retryUntil } = advice(error)
     const providerWake = Math.max(now + retryAfterMs, retryUntil)
     const wake = Math.max(providerWake, now + cappedDoublingMs(++waits, 1_000, 30_000))
