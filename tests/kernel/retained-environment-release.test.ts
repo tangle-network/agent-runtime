@@ -563,8 +563,10 @@ describe('retained environments at root settlement', () => {
     // the child's settlement, as in the barrier test above.
     expect(result.kind, JSON.stringify(result)).toBe('winner')
     expect(live?.kind).toBe('down')
+    // A 404 ServerError after admission classifies as transport on main as well; the point here is
+    // that a non-rate-limit loss still settles instead of pausing.
     expect(live && 'retainedPendingCause' in live ? live.retainedPendingCause : undefined).toBe(
-      'unobservable',
+      'transport',
     )
   }, 30_000)
 
