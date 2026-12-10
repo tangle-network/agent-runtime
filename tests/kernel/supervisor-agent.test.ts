@@ -369,13 +369,13 @@ describe('supervisorAgent — the brain is resolved from profile.harness (backen
       identity,
     }
     const calls: Array<{ raw: unknown; context: unknown }> = []
-    const resolveSupervisorTools: ResolveSupervisorTools = async () => [
+    const resolveSupervisorTools: ResolveSupervisorTools = async (node) => [
       {
         name: 'get_updates',
         description: 'Read notices',
         inputSchema: { type: 'object' },
         handler: async () => ({}),
-        advisory: (_completed, context) => `updates for ${context.nodeId}`,
+        advisory: () => `updates for ${node.nodeId}`,
       },
       {
         name: 'read_product_evidence',

@@ -26,7 +26,7 @@ import type { Scope } from './types'
  */
 export interface VerbSlot {
   readonly verbs: CoordinationVerbs
-  readonly descriptors: () => ReadonlyArray<Omit<McpToolDescriptor, 'handler' | 'advisory'>>
+  readonly descriptors: () => ReadonlyArray<Omit<McpToolDescriptor, 'handler'>>
   bind(
     tools: ReadonlyArray<McpToolDescriptor>,
     coordination: Pick<CoordinationTools, 'awaitSettlement'>,
@@ -75,7 +75,7 @@ export function createVerbSlot(): VerbSlot {
       readJournal: verb('read_journal'),
       defineAnalyst: verb('define_analyst'),
     }),
-    descriptors(): ReadonlyArray<Omit<McpToolDescriptor, 'handler' | 'advisory'>> {
+    descriptors(): ReadonlyArray<Omit<McpToolDescriptor, 'handler'>> {
       if (bound === undefined) {
         throw new ValidationError(
           "supervisorAgent: coordinationTools() was called before this manager's coordination tools were bound",
@@ -165,9 +165,7 @@ export async function bindSupervisorTools(
       )
       return Object.freeze({
         ...descriptor,
-        ...(advisory === undefined
-          ? {}
-          : { advisory: (completedTool?: string) => advisory(completedTool, invocationContext) }),
+        ...(advisory ? { advisory } : {}),
         handler: (raw: unknown) =>
           handler(
             detachedSnapshot(raw, `supervisorAgent tool ${JSON.stringify(name)} input`),
