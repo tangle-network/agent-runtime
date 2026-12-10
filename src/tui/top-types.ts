@@ -167,7 +167,6 @@ export type TopJournalEvent = {
       readonly kind: 'spawned'
       readonly identity?: NodeExecutionIdentity
       readonly parent?: string
-      readonly ownedTreeRoot?: string
       readonly label?: string
       readonly budget?: unknown
       readonly runtime?: string
