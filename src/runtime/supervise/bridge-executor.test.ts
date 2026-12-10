@@ -31,6 +31,7 @@ import {
 import { assertValidSpend } from './spend-validation'
 import { createSupervisor } from './supervisor'
 import type { Agent, AgentSpec, Scope, SpawnEvent, UsageEvent } from './types'
+import { reportedResetAt } from './upstream-unavailable'
 import { spendFromUsageEvents } from './usage-metering'
 
 const TEST_RUN_DIGEST = `sha256:${'b'.repeat(64)}`
@@ -332,16 +333,26 @@ describe('bridgeExecutor upstream-error propagation', () => {
     )
   })
 
-  it('still throws on a mid-stream terminated SSE error frame', async () => {
-    const body = `data: ${JSON.stringify({ error: { message: 'quota exhausted' } })}\n\n`
-    const stub = await startBridgeStub(body)
-    server = stub.server
-    const executor = makeExecutor(stub.url)
-    const stream = executor.execute('do the task', new AbortController().signal)
-    await expect(drain(stream as AsyncIterable<UsageEvent>)).rejects.toThrow(
-      /bridge stream error: quota exhausted/,
-    )
-  })
+  it.each([
+    ['upstream_unavailable', '2030-04-11T13:19:25.224Z', Date.parse('2030-04-11T13:19:25.224Z')],
+    ['upstream_unavailable', '2030-04-11T13:19:25', undefined],
+    ['upstream_unavailable', 'tomorrow', undefined],
+    ['upstream_unavailable', undefined, undefined],
+    ['invalid_request_error', '2030-04-11T13:19:25.224Z', undefined],
+  ] as const)(
+    'carries only structured, zoned reset times for capacity refusals (%s, %s)',
+    async (type, resetAt, expected) => {
+      const error = { type, message: 'retry at 2030-04-11T13:19:25.224Z', resetAt }
+      const stub = await startBridgeStub(`data: ${JSON.stringify({ error })}\n\n`)
+      server = stub.server
+      const stream = makeExecutor(stub.url).execute('do the task', new AbortController().signal)
+      const refused = await drain(stream as AsyncIterable<UsageEvent>).catch(
+        (error: unknown) => error,
+      )
+      expect(refused).toBeInstanceOf(BackendTransportError)
+      expect(reportedResetAt(refused)).toBe(expected)
+    },
+  )
 
   it('publishes a terminal profile acknowledgement before rethrowing a provider error', async () => {
     const body = [
