@@ -92,7 +92,10 @@ export function hostRestartReconnect(
       (deadlineMs > 0 && classifyRetainedPendingCause(error, 'execution') === 'transport')
     )
   }
-  async function retry(error: unknown, operation: 'admission' | 'stream' | 'read'): Promise<boolean> {
+  async function retry(
+    error: unknown,
+    operation: 'admission' | 'stream' | 'read',
+  ): Promise<boolean> {
     const capacity = placementRefusal(error)
     const rateLimit = operation === 'admission' ? undefined : rateLimitRefusal(error)
     const codes = causeChain(error).map((cause) => Reflect.get(cause, 'code'))
