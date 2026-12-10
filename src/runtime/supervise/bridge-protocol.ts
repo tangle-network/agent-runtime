@@ -14,8 +14,10 @@ import { recordValue } from '../../record-value'
 import { defaultRedactor } from '../../redact'
 import { runtimeFailureRemediationSchema, runtimeProviderCode } from '../failure-cause'
 import { agentHarness } from '../harness-role'
+import { providerResetAtSchema } from './executor-outcome'
 import { detachedSnapshot } from './snapshot'
 import { decodeOpenAiPart, type ToolStepInput } from './trace-source'
+import { unavailableSignalOfFailure } from './upstream-unavailable'
 
 export const bridgeProfileMaterializationSchema = 'cli-bridge.profile-materialization.v2'
 
@@ -128,6 +130,13 @@ export function bridgeUpstreamError(
   const remedy = wire?.success
     ? runtimeFailureRemediationSchema.readonly().safeParse(safe)
     : undefined
+  const resetAt = unavailableSignalOfFailure({
+    error: '',
+    errorCode: upstreamCode,
+    statusCode: status,
+  })
+    ? providerResetAtSchema.safeParse(raw.resetAt)
+    : undefined
   const message = typeof safe.message === 'string' ? safe.message : (upstreamCode ?? 'unknown')
   // The bridge names capacity refusals (`executor_saturated`) so Runtime does not read a
   // full host semaphore as a provider failure (#1186).
@@ -135,6 +144,7 @@ export function bridgeUpstreamError(
   return new BackendTransportError('bridge', `${prefix}: ${capacity}${message}`.slice(0, 512), {
     status,
     upstreamCode,
+    ...(resetAt?.success ? { cause: { resetAt: resetAt.data } } : {}),
     ...(capacity ? { capacity: true } : {}),
     ...(raw.provider_dispatch === 'not_started' ? { providerDispatch: 'not_started' } : {}),
     ...(remedy?.success ? { remediation: remedy.data } : {}),

@@ -13,6 +13,7 @@ import { fullProfileMaterialization } from '../../src/agent/profile-materializat
 import { FileSpawnJournal } from '../../src/durable/spawn-journal/journal-store'
 import { BackendTransportError } from '../../src/errors'
 import { awaitAbortable } from '../../src/runtime/retained-run-binding'
+import { bridgeUpstreamError } from '../../src/runtime/supervise/bridge-protocol'
 import {
   type DriverAttemptRecord,
   HarnessTurnFailedError,
@@ -665,11 +666,14 @@ describe('an opted-in root pauses where it used to stop', () => {
       rows.push(row)
       cancelRun(dir, 'unexpected-pause', { operator: 'test', reason: 'reset cannot fit' })
     })
-    const refusal = Object.assign(new Error('Subscription account capacity is unavailable'), {
-      code: 'upstream_unavailable',
-      status: 429,
-      resetAt: new Date(Date.now() + 7_200_000).toISOString(),
-    })
+    const refusal = bridgeUpstreamError(
+      {
+        type: 'upstream_unavailable',
+        message: 'Provider requested a later retry',
+        resetAt: new Date(Date.now() + 7_200_000).toISOString(),
+      },
+      'bridge stream error',
+    )
     const result = await supervise(testAgentProfile('root', { harness: 'codex' }), 'task', {
       runDir: dir,
       runId,
