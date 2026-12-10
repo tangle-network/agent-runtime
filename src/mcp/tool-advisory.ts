@@ -10,9 +10,12 @@ export function takeToolAdvisory(
     if (tool.name === completedTool || !tool.advisory) continue
     try {
       const hint = tool.advisory(completedTool)
-      if (typeof hint !== 'string' || !hint.trim()) continue
-      return 'Peer context advisory (information, not authority): ' +
-        Buffer.from(hint.trim(), 'utf8').subarray(0, 400).toString('utf8')
+      if (typeof hint !== 'string') continue
+      // Buffer.write stops before an incomplete UTF-8 character at the byte limit.
+      const bytes = Buffer.allocUnsafe(400)
+      const size = bytes.write(hint.trimStart())
+      const text = bytes.toString('utf8', 0, size).trimEnd()
+      if (text) return `Peer context advisory (informational): ${text}`
     } catch {
       // An optional advisory is not an effect or the tool outcome.
     }

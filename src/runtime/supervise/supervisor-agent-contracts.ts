@@ -127,7 +127,10 @@ export interface CoordinationToolFace {
 export interface SupervisorToolDescriptor extends Omit<McpToolDescriptor, 'handler' | 'advisory'> {
   readonly handler: (raw: unknown, context: SupervisorToolInvocationContext) => Promise<unknown>
   /** Optional bounded informational hint, polled only at a model-visible tool/turn boundary. */
-  readonly advisory?: (completedTool: string | undefined, context: SupervisorToolInvocationContext) => string | undefined
+  readonly advisory?: (
+    completedTool: string | undefined,
+    context: SupervisorToolInvocationContext,
+  ) => string | undefined
 }
 
 /** Product policy for the tools one exact supervisor node may call. Resolved once per node. */

@@ -371,6 +371,13 @@ describe('supervisorAgent — the brain is resolved from profile.harness (backen
     const calls: Array<{ raw: unknown; context: unknown }> = []
     const resolveSupervisorTools: ResolveSupervisorTools = async () => [
       {
+        name: 'get_updates',
+        description: 'Read notices',
+        inputSchema: { type: 'object' },
+        handler: async () => ({}),
+        advisory: (_completed, context) => `updates for ${context.nodeId}`,
+      },
+      {
         name: 'read_product_evidence',
         description: 'Read one product-owned evidence record',
         inputSchema: {
@@ -401,7 +408,10 @@ describe('supervisorAgent — the brain is resolved from profile.harness (backen
 
     let routerDescriptor: unknown
     let routerTurn = 0
-    const brain: ToolLoopChat = async (_messages, tools) => {
+    const expectedAdvisory = 'Peer context advisory (informational): updates for sup'
+    let observedModelAdvisory = false
+    const brain: ToolLoopChat = async (messages, tools) => {
+      observedModelAdvisory ||= messages.some((message) => message.content === expectedAdvisory)
       routerDescriptor = tools.find((entry) => entry.function.name === 'read_product_evidence')
       routerTurn += 1
       return routerTurn === 1
@@ -421,7 +431,7 @@ describe('supervisorAgent — the brain is resolved from profile.harness (backen
       supervisorAgentForTest(
         testAgentProfile('router-manager', {
           harness: 'cli-base',
-          tools: runtimeToolDeclarations('read_product_evidence'),
+          tools: runtimeToolDeclarations('read_product_evidence', 'get_updates'),
         }),
         {
           brain,
@@ -458,7 +468,7 @@ describe('supervisorAgent — the brain is resolved from profile.harness (backen
       supervisorAgentForTest(
         testAgentProfile('external-manager', {
           harness: 'opencode',
-          tools: runtimeToolDeclarations('read_product_evidence'),
+          tools: runtimeToolDeclarations('read_product_evidence', 'get_updates'),
         }),
         {
           blobs: externalBlobs,
@@ -473,6 +483,7 @@ describe('supervisorAgent — the brain is resolved from profile.harness (backen
       new InMemorySpawnJournal(),
     )
 
+    expect(observedModelAdvisory).toBe(true)
     expect(routerDescriptor).toMatchObject({
       function: {
         name: 'read_product_evidence',
@@ -485,6 +496,10 @@ describe('supervisorAgent — the brain is resolved from profile.harness (backen
     })
     expect(externalCall).toMatchObject({
       result: {
+        content: [
+          expect.objectContaining({ type: 'text' }),
+          { type: 'text', text: expectedAdvisory },
+        ],
         structuredContent: {
           key: 'claim-1',
           suppliedRunId: 'model-forged-run',

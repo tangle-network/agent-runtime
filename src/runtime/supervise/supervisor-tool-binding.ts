@@ -155,7 +155,9 @@ export async function bindSupervisorTools(
         throw new ValidationError(`supervisorAgent: resolved tool "${name}" needs a handler`)
       }
       if (advisory !== undefined && typeof advisory !== 'function') {
-        throw new ValidationError(`supervisorAgent: resolved tool "${name}" has an invalid advisory`)
+        throw new ValidationError(
+          `supervisorAgent: resolved tool "${name}" has an invalid advisory`,
+        )
       }
       const descriptor = detachedSnapshot(
         { name, description, inputSchema },
@@ -163,7 +165,9 @@ export async function bindSupervisorTools(
       )
       return Object.freeze({
         ...descriptor,
-        ...(advisory === undefined ? {} : { advisory: (completedTool?: string) => advisory(completedTool, invocationContext) }),
+        ...(advisory === undefined
+          ? {}
+          : { advisory: (completedTool?: string) => advisory(completedTool, invocationContext) }),
         handler: (raw: unknown) =>
           handler(
             detachedSnapshot(raw, `supervisorAgent tool ${JSON.stringify(name)} input`),
