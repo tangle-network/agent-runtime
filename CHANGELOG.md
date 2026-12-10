@@ -6,6 +6,8 @@ Open native transcripts for nested scope owners using their journaled parent and
 
 Read nested tree ownership from the original spawn record while preserving the public journal event type.
 
+A rate limit during the first retained dispatch leaves the original attempt pending. Observation of an already dispatched execution can still wait and retry its reads.
+
 Pause retained observation on provider rate limits (HTTP 429 / rate-limit codes) inside the capacity window, then re-read the same execution instead of settling RETAINED_RESULT_READ_FAILED (#2787).
 
 Model prices from the Router catalog at 067aa46538 (committed 2026-12-09): 126 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
