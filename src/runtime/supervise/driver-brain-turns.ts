@@ -1,4 +1,5 @@
 import { RuntimeRunStateError, ValidationError } from '../../errors'
+import { takeToolAdvisory } from '../../mcp/tool-advisory'
 import type { ToolSpec } from '../router-request-body'
 import type {
   ToolLoopCallContext,
@@ -328,6 +329,8 @@ export class DriverBrainTurns {
       messages.push({ role: 'user', content: this.inbox.fold(lease.messages) })
       this.leases.push(lease)
     }
+    const advisory = takeToolAdvisory(this.surface.byName.values())
+    if (advisory !== undefined) messages.push({ role: 'user', content: advisory })
     // Before a compaction can fold them away: the previous turn's tool results and this inbox.
     this.transcript.observe(messages)
   }
