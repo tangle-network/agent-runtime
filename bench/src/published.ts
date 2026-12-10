@@ -134,6 +134,8 @@ export interface PublishedBenchmark {
   measured: Measured
   /** The runner writes a folder of results rather than one file. */
   resultIsFolder?: boolean
+  /** Compatible interpreter for the publisher's uv install and execution. UV_PYTHON overrides it. */
+  python?: string
   install: string[][]
   run(endpoint: Endpoint, options: PublishedRunOptions, resultPath: string): string[]
   /** Read the publisher's result (a file or a folder) into one score per task, as the publisher's grader reported it. */
@@ -221,6 +223,7 @@ export const PUBLISHED_BENCHMARKS: Readonly<Record<string, PublishedBenchmark>> 
   },
   'enterpriseops-gym': {
     name: 'enterpriseops-gym',
+    python: '3.12',
     repository: 'https://github.com/ServiceNow/EnterpriseOps-Gym.git',
     ref: '271f2c357f763376997dfd16807fcde2474ae41b',
     version: '271f2c3 (no release tag)',
@@ -480,6 +483,7 @@ export async function runPublished(name: string, target: string, options: Publis
   const benchmark = PUBLISHED_BENCHMARKS[name]
   if (!benchmark) throw new Error(`no published benchmark '${name}'; registered: ${Object.keys(PUBLISHED_BENCHMARKS).join(', ')}`)
   const env = { ...process.env, ...options.env }
+  if (benchmark.python) env.UV_PYTHON ??= benchmark.python
   if (options.judge !== undefined && !benchmark.judgeSubstitutable) {
     throw new Error(`${benchmark.name} grades ${benchmark.judge === null ? 'deterministically' : `with ${benchmark.judge}`}; this registry cannot substitute its judge`)
   }

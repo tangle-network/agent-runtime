@@ -56,8 +56,8 @@ export async function run(command, args, env = process.env) {
       ...(timeoutMs === undefined ? {} : { timeout: timeoutMs }),
     })
   } catch (error) {
-    if (error?.stdout) process.stdout.write(error.stdout)
-    if (error?.stderr) process.stderr.write(error.stderr)
+    if (error?.stdout) await new Promise((resolve) => process.stdout.write(error.stdout, resolve))
+    if (error?.stderr) await new Promise((resolve) => process.stderr.write(error.stderr, resolve))
     const message = error instanceof Error ? error.message : String(error)
     throw new Error(`${[command, ...args].join(' ')} failed: ${message}`, { cause: error })
   }
