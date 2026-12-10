@@ -1,3 +1,15 @@
+## 15.0.4
+
+Treat any harness signal death (`killed by SIG…` / `terminated by SIG…`) like SIGKILL: infra, release the dead execution, and replace once in the same session (#2778).
+
+Open native transcripts for nested scope owners using their journaled parent and recover older self-parent receipts when the journal establishes the same scope and execution attempt.
+
+Read nested tree ownership from the original spawn record while preserving the public journal event type.
+
+Pause retained observation on provider rate limits (HTTP 429 / rate-limit codes) inside the capacity window, then re-read the same execution instead of settling RETAINED_RESULT_READ_FAILED (#2787).
+
+Model prices from the Router catalog at 067aa46538 (committed 2026-12-09): 126 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+
 ## 15.0.3
 
 Local harness runs, Codex execution evidence, worktree commands and command profile trainers now wait up to 10 s, not 1 s, for a SIGKILLed process group to disappear before they fail with `process group … survived SIGKILL`. A killed member stays visible until its reaper collects it, and on a loaded host those runs failed although every process was already dead. On Linux that error now lists each remaining member's pid, state and parent.
