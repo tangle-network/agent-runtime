@@ -5,9 +5,9 @@ import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
 import { parse } from 'yaml'
 import { promisify } from 'node:util'
-import { mkdtempSync, mkdirSync, cpSync, writeFileSync, rmSync, readFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, cpSync, existsSync, writeFileSync, rmSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const scripts = dirname(fileURLToPath(import.meta.url))
@@ -150,16 +150,21 @@ test('offline tag CLI preserves immutable Git releases and exact runner admissio
   const printReceipt = `printf '${receipt}\\n' "$3" "\${TESTED_COMMIT:-$3}"`
   writeFileSync(join(bin, 'beelink-gate'), `#!/bin/sh\n${printReceipt}\n`, { mode: 0o755 })
   writeFileSync(join(bin, 'gh-drew'), '#!/bin/sh\nendpoint="$2"\nshift 2\nexec gh api "$FIXTURE_API/$endpoint" "$@"\n', { mode: 0o755 })
-  const env = { ...fixtureEnv, PATH: `${bin}:${fixtureEnv.PATH}`, FIXTURE_API: `http://127.0.0.1:${server.address().port}`,
+  // The offline adapter owns gh-drew. Keep operator shims out of its search path so its real gh
+  // client talks directly to the fixture HTTP server using only the synthetic token.
+  const clientPath = fixtureEnv.PATH.split(delimiter).filter(dir => !existsSync(join(dir, 'gh-drew')))
+  const env = { ...fixtureEnv, PATH: [bin, ...clientPath].join(delimiter), FIXTURE_API: `http://127.0.0.1:${server.address().port}`,
     GH_TOKEN: 'offline-fixture', GH_ENTERPRISE_TOKEN: 'offline-fixture', GH_CONFIG_DIR: join(root, 'gh-config'), GH_NO_UPDATE_NOTIFIER: '1' }
+  let tagError
   const tag = async (...args) => {
+    tagError = undefined
     try {
       await promisify(execFile)(process.execPath, [join(scripts, 'tag-release.mjs'), '4.0.0', ...args], {
         cwd: repo, env: { ...env, TESTED_COMMIT: testedCommit ?? '' },
       })
       return 0
     }
-    catch (error) { return error.code }
+    catch (error) { tagError = error.stderr; return error.code }
   }
   run('git', ['switch', '-c', 'unmerged'], repo)
   writeFileSync(join(repo, 'change'), 'unmerged bytes\n')
@@ -182,7 +187,7 @@ test('offline tag CLI preserves immutable Git releases and exact runner admissio
   const advanced = run('git', ['rev-parse', 'HEAD'], repo)
   writeFileSync(join(repo, 'operator-note'), 'preserve uncommitted work\n')
   assert.notEqual(await tag('--gate', advanced), 0, 'default main version must match')
-  assert.equal(await tag('--commit', merged, '--gate', merged), 0)
+  assert.equal(await tag('--commit', merged, '--gate', merged), 0, tagError)
   assert.equal(run('git', ['rev-parse', 'v4.0.0^{}'], repo), merged)
   assert.equal(run('git', ['rev-parse', 'refs/heads/main'], remote), advanced)
   assert.equal(run('git', ['cat-file', '-t', 'refs/tags/v4.0.0'], repo), 'tag')
