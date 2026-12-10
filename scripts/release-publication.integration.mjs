@@ -62,12 +62,14 @@ test('real npm archives require matching release prose and fully consumed notes'
   run('git', ['add', 'CHANGELOG.md'], root)
   run('git', ['commit', '-m', 'published source fixture'], root)
   const base = run('git', ['rev-parse', 'HEAD'], root)
-  const check = (changelog, expected) => {
+  const check = (changelog, expected, compareOrigin = false) => {
     rmSync(join(root, 'archives'), { recursive: true }); mkdirSync(join(root, 'archives'))
     if (changelog === null) rmSync(join(root, 'package/CHANGELOG.md'), { force: true })
     else writeFileSync(join(root, 'package/CHANGELOG.md'), changelog)
     run('npm', ['pack', '--ignore-scripts', '--pack-destination', join(root, 'archives')], join(root, 'package'))
-    const result = spawnSync(process.execPath, ['scripts/check-release-archive.mjs', 'archives'], { cwd: root, encoding: 'utf8', env: { ...fixtureEnv, PACKAGE_VERSION_BUMP_BASE: base } })
+    const env = { ...fixtureEnv, PACKAGE_VERSION_BUMP_BASE: base }
+    if (compareOrigin) delete env.PACKAGE_VERSION_BUMP_BASE
+    const result = spawnSync(process.execPath, ['scripts/check-release-archive.mjs', 'archives'], { cwd: root, encoding: 'utf8', env })
     assert.equal(result.status === 0, expected, result.stderr)
   }
   check(null, false)
@@ -83,6 +85,27 @@ test('real npm archives require matching release prose and fully consumed notes'
   run('git', ['commit', '-m', 'consumer-visible fixture'], root)
   check('## 4.0.0\n\nConsumers must handle the changed contract.\n', false)
   check('## 4.0.0\n\nConsumers must adopt the new runtime behavior.\n', true)
+
+  const remote = join(fixture(t), 'origin.git')
+  run('git', ['init', '--bare', '--initial-branch=main', remote], root)
+  run('git', ['remote', 'add', 'origin', remote], root)
+  run('git', ['push', 'origin', `${base}:refs/heads/main`], root)
+  const publisher = fixture(t)
+  run('git', ['clone', remote, publisher], root)
+  run('git', ['commit', '--allow-empty', '-m', 'advance upstream'], publisher)
+  run('git', ['push', 'origin', 'main'], publisher)
+  const advanced = run('git', ['rev-parse', 'HEAD'], publisher)
+  const fetchHead = join(root, '.git/FETCH_HEAD')
+  writeFileSync(fetchHead, 'preserve this checkout\n')
+  check('## 4.0.0\n\nConsumers must handle the changed contract.\n', false, true)
+  check('## 4.0.0\n\nConsumers must adopt the new runtime behavior.\n', true, true)
+  run('git', ['push', 'origin', 'HEAD:refs/heads/candidate'], root)
+  run('git', ['fetch', 'origin', 'candidate'], publisher)
+  run('git', ['merge', '--no-edit', 'FETCH_HEAD'], publisher)
+  run('git', ['push', 'origin', 'main'], publisher)
+  check('## 4.0.0\n\nConsumers must handle the changed contract.\n', true, true)
+  assert.equal(readFileSync(fetchHead, 'utf8'), 'preserve this checkout\n')
+  assert.throws(() => run('git', ['cat-file', '-e', advanced], root))
 })
 
 test('offline tag CLI preserves immutable Git releases and exact runner admission over HTTP', async (t) => {
