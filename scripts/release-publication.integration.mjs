@@ -149,11 +149,11 @@ test('offline tag CLI preserves immutable Git releases and exact runner admissio
   })
   const printReceipt = `printf '${receipt}\\n' "$3" "\${TESTED_COMMIT:-$3}"`
   writeFileSync(join(bin, 'beelink-gate'), `#!/bin/sh\n${printReceipt}\n`, { mode: 0o755 })
-  writeFileSync(join(bin, 'gh-drew'), '#!/bin/sh\nendpoint="$2"\nshift 2\nexec gh api "$FIXTURE_API/$endpoint" "$@"\n', { mode: 0o755 })
+  writeFileSync(join(bin, 'gh-drew'), '#!/bin/sh\nendpoint="$2"\nshift 2\nclient=$(command -p -v gh || PATH="$FIXTURE_GH_PATH" command -v gh) || exit 127\nexec "$client" api "$FIXTURE_API/$endpoint" "$@"\n', { mode: 0o755 })
   // The offline adapter owns gh-drew. Keep operator shims out of its search path so its real gh
   // client talks directly to the fixture HTTP server using only the synthetic token.
   const clientPath = fixtureEnv.PATH.split(delimiter).filter(dir => !existsSync(join(dir, 'gh-drew')))
-  const env = { ...fixtureEnv, PATH: [bin, ...clientPath].join(delimiter), FIXTURE_API: `http://127.0.0.1:${server.address().port}`,
+  const env = { ...fixtureEnv, PATH: [bin, fixtureEnv.PATH].join(delimiter), FIXTURE_GH_PATH: clientPath.join(delimiter), FIXTURE_API: `http://127.0.0.1:${server.address().port}`,
     GH_TOKEN: 'offline-fixture', GH_ENTERPRISE_TOKEN: 'offline-fixture', GH_CONFIG_DIR: join(root, 'gh-config'), GH_NO_UPDATE_NOTIFIER: '1' }
   let tagError
   const tag = async (...args) => {
