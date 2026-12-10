@@ -92,14 +92,16 @@ export function hostRestartReconnect(
       (deadlineMs > 0 && classifyRetainedPendingCause(error, 'execution') === 'transport')
     )
   }
-  async function retry(error: unknown, admitted = false): Promise<boolean> {
+  async function retry(error: unknown, operation: 'admission' | 'stream' | 'read'): Promise<boolean> {
     const capacity = placementRefusal(error)
-    const rateLimit = rateLimitRefusal(error)
+    const rateLimit = operation === 'admission' ? undefined : rateLimitRefusal(error)
     const codes = causeChain(error).map((cause) => Reflect.get(cause, 'code'))
     const restarting = codes.includes('HOST_AGENT_RESTARTING')
     const busy = codes.includes('SIDECAR_BUSY')
     const lost =
-      admitted && deadlineMs > 0 && classifyRetainedPendingCause(error, 'execution') === 'transport'
+      operation === 'read' &&
+      deadlineMs > 0 &&
+      classifyRetainedPendingCause(error, 'execution') === 'transport'
     if ((!capacity && !rateLimit && !busy && !restarting && !lost) || signal.aborted) return false
     const now = Date.now()
     since ??= now
@@ -164,7 +166,7 @@ export function hostRestartReconnect(
             retryAfterMs = Math.max(retryAfterMs, diagnostic.retryAfterMs)
             retryUntil = Math.max(retryUntil, diagnostic.retryUntil)
             if (failures === 1) await persist('waiting')
-            if (!(await retry(error, true))) throw error
+            if (!(await retry(error, 'read'))) throw error
           }
         }
       } finally {
