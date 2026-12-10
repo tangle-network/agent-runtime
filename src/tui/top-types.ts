@@ -106,6 +106,7 @@ export interface WorkerView {
   readonly label: string
   readonly eventFile?: string
   readonly parent?: string
+  readonly ownedTreeRoot?: string
   readonly runtime?: string
   readonly status: 'running' | 'done' | 'down' | 'cancelled'
   readonly verdict?: string
@@ -166,6 +167,7 @@ export type TopJournalEvent = {
       readonly kind: 'spawned'
       readonly identity?: NodeExecutionIdentity
       readonly parent?: string
+      readonly ownedTreeRoot?: string
       readonly label?: string
       readonly budget?: unknown
       readonly runtime?: string

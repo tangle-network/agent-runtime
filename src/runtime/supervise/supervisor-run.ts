@@ -246,6 +246,7 @@ function createRootScope<Out>(
           ownerMaterialization: {
             runtime: opts.rootMaterialization.runtime,
             authoredProfile: opts.rootMaterialization.authoredProfile,
+            identity: opts.rootIdentity,
             attemptId: opened.rootAttemptId,
             requiredKnown: true,
             ...(priorRootMaterialization === undefined ? {} : { prior: priorRootMaterialization }),

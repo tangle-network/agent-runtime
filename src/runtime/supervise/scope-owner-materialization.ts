@@ -43,6 +43,7 @@ import type {
   ExecutorProgressEvent,
   ExecutorResult,
   MaterializedExecutionIdentity,
+  NodeExecutionIdentity,
   NodeId,
   NodeSnapshot,
   ProfileMaterializationReceipt,
@@ -59,6 +60,8 @@ interface OwnerMaterializationState {
   readonly blobs: ResultBlobStore
   readonly journal: SpawnJournal
   readonly root: NodeId
+  readonly parentId: NodeId
+  readonly identity?: NodeExecutionIdentity
   readonly nodeId: NodeId
   readonly depth: number
   readonly runtime: NodeSnapshot['runtime']
@@ -354,7 +357,8 @@ export function scopeOwnerExecutorNodeContext(scope: Scope<unknown>): ExecutorNo
   return Object.freeze({
     ...(scope.budget.usdCapped ? { maxUsd: Math.max(0, scope.budget.usdLeft) } : {}),
     rootId: state.root,
-    parentId: state.nodeId,
+    parentId: state.parentId,
+    ...(state.identity ? { identity: state.identity } : {}),
     nodeId: state.nodeId,
     depth: state.depth,
     attemptId: state.attemptId,
@@ -702,6 +706,8 @@ export function bindScopeOwnerMaterialization(
       blobs: args.blobs,
       journal: args.journal,
       root: args.ownerMaterialization.journalRoot ?? args.root,
+      parentId: args.ownerMaterialization.parentId ?? args.parentId,
+      identity: args.ownerMaterialization.identity,
       nodeId: args.ownerMaterialization.nodeId ?? args.parentId,
       depth: args.depth,
       runtime: args.ownerMaterialization.runtime,

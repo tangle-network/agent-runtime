@@ -5,6 +5,7 @@ import type { RetainedRunAdmission, RetainedRunEnvironmentAdmission } from '../r
 import type { RetainedResumeSettings } from './contracts/supervisor-port'
 import type { RetainedExecutorContext, RetainedWorkspaceRestore } from './retained-executor'
 import type {
+  NodeExecutionIdentity,
   NodeId,
   ResultBlobStore,
   Scope,
@@ -90,6 +91,8 @@ export interface OwnerRegistration {
   readonly hooks?: RuntimeHooks
   readonly rootId: NodeId
   readonly executionRootId?: NodeId
+  readonly parentId?: NodeId
+  readonly identity?: NodeExecutionIdentity
   readonly nodeId: NodeId
   readonly depth?: number
   readonly journal: SpawnJournal
