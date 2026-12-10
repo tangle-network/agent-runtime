@@ -1,3 +1,3 @@
 type: patch
 ---
-Add opt-in host-bound informational advisories to granted coordination tools, emitted at successful MCP response or local Runtime turn boundaries without changing structured tool results. External native-tool boundaries remain harness-specific.
+A product tool resolver can bind an informational advisory to its granted node. Runtime appends it to a successful MCP response or includes it at a local model-turn boundary. Structured tool results retain their original shape.
