@@ -22,12 +22,15 @@ export const runtimeFailureRemediationSchema = z.object({
   provider: z.string().min(1).max(128).nullable(),
 })
 
+/** Zoned retry instant shared by provider wire envelopes. */
+export const providerResetAtSchema = z.string().datetime({ offset: true })
+
 const outcomeSchema = AgentTurnResultSchema.pick({ success: true, error: true, failure: true })
   .extend({
     errorCode: AgentTurnResultSchema.shape.error,
     statusCode: z.number().int().min(400).max(599).optional(),
     remediation: runtimeFailureRemediationSchema.readonly().optional(),
-    resetAt: z.string().datetime({ offset: true }).optional(),
+    resetAt: providerResetAtSchema.optional(),
   })
   .strict()
 
