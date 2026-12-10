@@ -67,6 +67,8 @@ export function createChildMaterialization({
         authoredProfile: spec.profile,
         attemptId,
         journalRoot: args.root,
+        parentId: args.parentId,
+        identity,
         nodeId: id,
         requiredKnown: true,
         ...(recovery?.priorMaterialization ? { prior: recovery.priorMaterialization } : {}),

@@ -124,6 +124,8 @@ export interface ScopeArgs {
     readonly attemptId: string
     readonly prior?: ProfileMaterializationReceipt
     readonly journalRoot?: NodeId
+    readonly parentId?: NodeId
+    readonly identity?: NodeExecutionIdentity
     readonly nodeId?: NodeId
     readonly requiredKnown?: boolean
     readonly onReceipt?: (

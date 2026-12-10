@@ -217,6 +217,14 @@ describe("the root's harness session", () => {
     })
     const request = requests[0]!
     const events = (await journal.loadTree('root-provider-native')) ?? []
+    const spawned = events.find(
+      (event) => event.kind === 'spawned' && event.id === request.node?.nodeId,
+    )
+    expect(spawned?.kind === 'spawned' && spawned.identity).toMatchObject({
+      profileDigest: expect.any(String),
+      taskDigest: expect.any(String),
+    })
+    expect(request.node?.identity).toEqual(spawned?.kind === 'spawned' && spawned.identity)
     const evidence = events.filter((event) => event.kind === 'execution-evidence')
     expect(evidence.length).toBeGreaterThan(0)
     // The record holds content; the journal row names the exact attempt.

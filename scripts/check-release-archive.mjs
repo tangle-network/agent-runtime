@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process'
-import { readdirSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readReleaseNotes } from './release-notes.mjs'
 
@@ -16,14 +17,30 @@ const heading = /^## ([^\n]+)\n\n([\s\S]*?)(?=\n## |$)/.exec(changelog)
 if (!heading || heading[1] !== version || !heading[2].trim())
   throw new Error(`archive needs a nonempty leading CHANGELOG entry for ${version}`)
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
-let base = process.env.PACKAGE_VERSION_BUMP_BASE
-if (!base) { git('fetch', '--quiet', '--no-tags', 'origin', 'main'); base = 'FETCH_HEAD' }
-const ancestor = git('merge-base', base, 'HEAD')
-const changed = git('diff', '--name-only', ancestor, 'HEAD').split('\n')
-if (changed.some((path) => path.startsWith('src/') || ['package.json', 'pnpm-workspace.yaml'].includes(path))) {
-  const previous = git('show', `${ancestor}:CHANGELOG.md`)
-  const previousEntry = /^## ([^\n]+)\n\n([\s\S]*?)(?=\n## |$)/.exec(previous)
-  if (previousEntry?.[1] === version && previousEntry[2].trim() === heading[2].trim())
-    throw new Error('consumer-visible source changes need updated release prose before merge')
+const head = git('rev-parse', 'HEAD')
+function checkChanges(compare, base) {
+  const ancestor = compare('merge-base', base, head)
+  const changed = compare('diff', '--name-only', ancestor, head).split('\n')
+  if (changed.some((path) => path.startsWith('src/') || ['package.json', 'pnpm-workspace.yaml'].includes(path))) {
+    const previous = compare('show', `${ancestor}:CHANGELOG.md`)
+    const previousEntry = /^## ([^\n]+)\n\n([\s\S]*?)(?=\n## |$)/.exec(previous)
+    if (previousEntry?.[1] === version && previousEntry[2].trim() === heading[2].trim())
+      throw new Error('consumer-visible source changes need updated release prose before merge')
+  }
+}
+
+if (process.env.PACKAGE_VERSION_BUMP_BASE) {
+  checkChanges(git, process.env.PACKAGE_VERSION_BUMP_BASE)
+} else {
+  const remote = git('remote', 'get-url', 'origin')
+  const scratch = mkdtempSync(join(tmpdir(), 'runtime-archive-base-'))
+  try {
+    git('clone', '--quiet', '--bare', '--shared', '.', scratch)
+    const compare = (...args) => git('--git-dir', scratch, ...args)
+    compare('fetch', '--quiet', '--no-tags', remote, 'refs/heads/main')
+    checkChanges(compare, 'FETCH_HEAD')
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
 }
 console.log(`release notes admitted for the exact ${version} archive`)

@@ -228,7 +228,8 @@ function ownerCaptureIdentity(attempt: OwnerAttempt, owner: OwnerRegistration) {
       ? undefined
       : {
           rootId: owner.executionRootId ?? owner.rootId,
-          parentId: owner.nodeId,
+          parentId: owner.parentId ?? owner.nodeId,
+          ...(owner.identity ? { identity: owner.identity } : {}),
           nodeId: owner.nodeId,
           ...(owner.depth === undefined ? {} : { depth: owner.depth }),
           attemptId: attempt.binding.attemptId,

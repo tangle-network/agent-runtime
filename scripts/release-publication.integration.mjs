@@ -5,9 +5,9 @@ import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
 import { parse } from 'yaml'
 import { promisify } from 'node:util'
-import { mkdtempSync, mkdirSync, cpSync, writeFileSync, rmSync, readFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, cpSync, existsSync, writeFileSync, rmSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const scripts = dirname(fileURLToPath(import.meta.url))
@@ -62,12 +62,14 @@ test('real npm archives require matching release prose and fully consumed notes'
   run('git', ['add', 'CHANGELOG.md'], root)
   run('git', ['commit', '-m', 'published source fixture'], root)
   const base = run('git', ['rev-parse', 'HEAD'], root)
-  const check = (changelog, expected) => {
+  const check = (changelog, expected, compareOrigin = false) => {
     rmSync(join(root, 'archives'), { recursive: true }); mkdirSync(join(root, 'archives'))
     if (changelog === null) rmSync(join(root, 'package/CHANGELOG.md'), { force: true })
     else writeFileSync(join(root, 'package/CHANGELOG.md'), changelog)
     run('npm', ['pack', '--ignore-scripts', '--pack-destination', join(root, 'archives')], join(root, 'package'))
-    const result = spawnSync(process.execPath, ['scripts/check-release-archive.mjs', 'archives'], { cwd: root, encoding: 'utf8', env: { ...fixtureEnv, PACKAGE_VERSION_BUMP_BASE: base } })
+    const env = { ...fixtureEnv, PACKAGE_VERSION_BUMP_BASE: base }
+    if (compareOrigin) delete env.PACKAGE_VERSION_BUMP_BASE
+    const result = spawnSync(process.execPath, ['scripts/check-release-archive.mjs', 'archives'], { cwd: root, encoding: 'utf8', env })
     assert.equal(result.status === 0, expected, result.stderr)
   }
   check(null, false)
@@ -83,6 +85,27 @@ test('real npm archives require matching release prose and fully consumed notes'
   run('git', ['commit', '-m', 'consumer-visible fixture'], root)
   check('## 4.0.0\n\nConsumers must handle the changed contract.\n', false)
   check('## 4.0.0\n\nConsumers must adopt the new runtime behavior.\n', true)
+
+  const remote = join(fixture(t), 'origin.git')
+  run('git', ['init', '--bare', '--initial-branch=main', remote], root)
+  run('git', ['remote', 'add', 'origin', remote], root)
+  run('git', ['push', 'origin', `${base}:refs/heads/main`], root)
+  const publisher = fixture(t)
+  run('git', ['clone', remote, publisher], root)
+  run('git', ['commit', '--allow-empty', '-m', 'advance upstream'], publisher)
+  run('git', ['push', 'origin', 'main'], publisher)
+  const advanced = run('git', ['rev-parse', 'HEAD'], publisher)
+  const fetchHead = join(root, '.git/FETCH_HEAD')
+  writeFileSync(fetchHead, 'preserve this checkout\n')
+  check('## 4.0.0\n\nConsumers must handle the changed contract.\n', false, true)
+  check('## 4.0.0\n\nConsumers must adopt the new runtime behavior.\n', true, true)
+  run('git', ['push', 'origin', 'HEAD:refs/heads/candidate'], root)
+  run('git', ['fetch', 'origin', 'candidate'], publisher)
+  run('git', ['merge', '--no-edit', 'FETCH_HEAD'], publisher)
+  run('git', ['push', 'origin', 'main'], publisher)
+  check('## 4.0.0\n\nConsumers must handle the changed contract.\n', true, true)
+  assert.equal(readFileSync(fetchHead, 'utf8'), 'preserve this checkout\n')
+  assert.throws(() => run('git', ['cat-file', '-e', advanced], root))
 })
 
 test('offline tag CLI preserves immutable Git releases and exact runner admission over HTTP', async (t) => {
@@ -149,17 +172,22 @@ test('offline tag CLI preserves immutable Git releases and exact runner admissio
   })
   const printReceipt = `printf '${receipt}\\n' "$3" "\${TESTED_COMMIT:-$3}"`
   writeFileSync(join(bin, 'beelink-gate'), `#!/bin/sh\n${printReceipt}\n`, { mode: 0o755 })
-  writeFileSync(join(bin, 'gh-drew'), '#!/bin/sh\nendpoint="$2"\nshift 2\nexec gh api "$FIXTURE_API/$endpoint" "$@"\n', { mode: 0o755 })
-  const env = { ...fixtureEnv, PATH: `${bin}:${fixtureEnv.PATH}`, FIXTURE_API: `http://127.0.0.1:${server.address().port}`,
+  writeFileSync(join(bin, 'gh-drew'), '#!/bin/sh\nendpoint="$2"\nshift 2\nclient=$(command -p -v gh || PATH="$FIXTURE_GH_PATH" command -v gh) || exit 127\nexec "$client" api "$FIXTURE_API/$endpoint" "$@"\n', { mode: 0o755 })
+  // The offline adapter owns gh-drew. Keep operator shims out of its search path so its real gh
+  // client talks directly to the fixture HTTP server using only the synthetic token.
+  const clientPath = fixtureEnv.PATH.split(delimiter).filter(dir => !existsSync(join(dir, 'gh-drew')))
+  const env = { ...fixtureEnv, PATH: [bin, fixtureEnv.PATH].join(delimiter), FIXTURE_GH_PATH: clientPath.join(delimiter), FIXTURE_API: `http://127.0.0.1:${server.address().port}`,
     GH_TOKEN: 'offline-fixture', GH_ENTERPRISE_TOKEN: 'offline-fixture', GH_CONFIG_DIR: join(root, 'gh-config'), GH_NO_UPDATE_NOTIFIER: '1' }
+  let tagError
   const tag = async (...args) => {
+    tagError = undefined
     try {
       await promisify(execFile)(process.execPath, [join(scripts, 'tag-release.mjs'), '4.0.0', ...args], {
         cwd: repo, env: { ...env, TESTED_COMMIT: testedCommit ?? '' },
       })
       return 0
     }
-    catch (error) { return error.code }
+    catch (error) { tagError = error.stderr; return error.code }
   }
   run('git', ['switch', '-c', 'unmerged'], repo)
   writeFileSync(join(repo, 'change'), 'unmerged bytes\n')
@@ -182,7 +210,7 @@ test('offline tag CLI preserves immutable Git releases and exact runner admissio
   const advanced = run('git', ['rev-parse', 'HEAD'], repo)
   writeFileSync(join(repo, 'operator-note'), 'preserve uncommitted work\n')
   assert.notEqual(await tag('--gate', advanced), 0, 'default main version must match')
-  assert.equal(await tag('--commit', merged, '--gate', merged), 0)
+  assert.equal(await tag('--commit', merged, '--gate', merged), 0, tagError)
   assert.equal(run('git', ['rev-parse', 'v4.0.0^{}'], repo), merged)
   assert.equal(run('git', ['rev-parse', 'refs/heads/main'], remote), advanced)
   assert.equal(run('git', ['cat-file', '-t', 'refs/tags/v4.0.0'], repo), 'tag')
