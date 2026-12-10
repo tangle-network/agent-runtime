@@ -475,6 +475,7 @@ export function buildSupervisorView(
     if (event.kind === 'spawned') {
       for (const key of [
         'endedAt',
+        'ownedTreeRoot',
         'outRef',
         'harnessTranscript',
         'transcript',
@@ -486,6 +487,7 @@ export function buildSupervisorView(
       worker.label = event.label ?? worker.label
       if (event.identity) worker.identity = event.identity
       if (event.parent) worker.parent = event.parent
+      if (event.ownedTreeRoot) worker.ownedTreeRoot = event.ownedTreeRoot
       if (event.runtime) worker.runtime = event.runtime
       worker.status = 'running'
       if (event.at) worker.startedAt = event.at

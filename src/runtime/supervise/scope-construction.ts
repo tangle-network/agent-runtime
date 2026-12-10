@@ -167,6 +167,8 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
     ...(args.retainedResume ? { retainedResume: args.retainedResume } : {}),
     rootId: args.root,
     executionRootId: args.ownerMaterialization?.journalRoot ?? args.root,
+    parentId: args.ownerMaterialization?.parentId ?? args.parentId,
+    identity: args.ownerMaterialization?.identity,
     nodeId: args.parentId,
     depth: args.depth,
     journal: args.journal,

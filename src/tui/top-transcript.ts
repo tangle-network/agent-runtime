@@ -13,6 +13,7 @@ import {
   harnessTranscriptArtifact,
 } from '../runtime/harness-transcript'
 import { ROOT_STREAM_FILE } from '../runtime/supervise/root-stream'
+import { nestedDriverTreeRoot } from '../runtime/supervise/tree-key'
 import type { ResultBlobStore } from '../runtime/supervise/types'
 import type { SupervisorView, TopSnapshotDiagnostic, WorkerView } from './top-snapshot'
 
@@ -218,15 +219,27 @@ function inspectionBinding(metadata: HarnessTranscriptMetadata, worker: WorkerVi
     if (source.node !== undefined) mismatch.push('Capture node binding is malformed')
     else missing.push('Capture has no recorded node identity')
   } else {
+    const binding = worker.executionBindings?.at(-1)
+    // Older scope owners captured their own id in the parent slot. Only a journal-attested
+    // owned tree with this exact materialized attempt may use that encoding.
+    const legacyOwnerParent =
+      worker.parent !== undefined &&
+      worker.ownedTreeRoot === nestedDriverTreeRoot(runId, worker.id) &&
+      binding?.status === 'known' &&
+      binding.attemptId === node.attemptId &&
+      worker.materialization?.status === 'known' &&
+      typeof source.nativeSessionId === 'string' &&
+      source.nativeSessionId.length > 0 &&
+      node.parentId === worker.id
     for (const [key, expected] of [
       ['rootId', runId],
       ['nodeId', worker.id],
-      ['parentId', worker.parent],
+      ['parentId', legacyOwnerParent ? worker.id : worker.parent],
     ] as const) {
       if (expected !== undefined && node[key] !== expected)
         mismatch.push(`Capture ${key} does not match selected node`)
     }
-    const attempt = worker.executionBindings?.at(-1)?.attemptId
+    const attempt = binding?.attemptId
     if (typeof node.attemptId !== 'string' || !node.attemptId)
       mismatch.push('Capture attempt identity is malformed')
     else if (attempt && node.attemptId !== attempt)
