@@ -15,6 +15,7 @@ import type { RetainedRunHandle } from '../retained-run-types'
 import { runtimeLimitMs } from '../runtime-limits'
 import { extractTransportEventIdentity } from '../sandbox-transport-events'
 import { linkAbort } from '../supervise/abortable'
+import { isCredentialCapacityRefusal } from '../supervise/credential-refusal'
 import { armDeadlineTimer, armSilenceTimer } from '../supervise/deadline'
 import { causeChain } from '../supervise/error-message'
 import { turnFailureOf } from '../supervise/executor-outcome'
@@ -75,7 +76,7 @@ function exactQuotaRefusal(error: unknown) {
   try {
     const refusal = causeChain(error).find(
       (cause) =>
-        Reflect.get(cause, 'name') === 'TangleCredentialCapacityError' &&
+        isCredentialCapacityRefusal(cause) &&
         Reflect.get(cause, 'code') === 'provider_quota_exhausted',
     )
     if (refusal === undefined) return undefined
@@ -297,12 +298,15 @@ export class RetainedObservation {
       result = await this.readExactResult()
     } catch (error) {
       if (this.signal.aborted) throw error
-      if (this.failure === undefined) throw error
-      throw new AggregateError(
-        [this.failure.error, error],
-        `retained event observation failed (${observationFailureText(this.failure)}) and its exact result could not be reconciled`,
-        { cause: error },
-      )
+      const refusal = exactQuotaRefusal(error)
+      if (refusal !== undefined) result = refusal
+      else if (this.failure === undefined) throw error
+      else
+        throw new AggregateError(
+          [this.failure.error, error],
+          `retained event observation failed (${observationFailureText(this.failure)}) and its exact result could not be reconciled`,
+          { cause: error },
+        )
     }
     return {
       type: 'result',
@@ -334,30 +338,23 @@ export class RetainedObservation {
           'exact-result',
           this.handle.controlRef.executionId,
           this.position?.onEvidence,
-          async () => {
-            try {
-              return await this.handle.result()
-            } catch (error) {
-              const refusal = exactQuotaRefusal(error)
-              if (refusal === undefined || this.signal.aborted) throw error
-              return refusal
-            }
-          },
+          () => this.handle.result(),
         )
       this.exactResult = awaitAbortable(Promise.resolve().then(read), this.signal)
       const settle = (...failed: [error?: unknown]) => {
         if (this.observedFrames === 0) this.lastObservedAt = Date.now()
         // One failed read is not the exact result: observation reads on while one more read runs.
         const rejected = failed.length > 0
+        const quotaRefused = rejected && exactQuotaRefusal(failed[0]) !== undefined
         const pacedRead = rejected && this.resultRestart.retryableRead(failed[0])
-        const retry = !retried && rejected && !pacedRead && !this.signal.aborted
+        const retry = !retried && rejected && !quotaRefused && !pacedRead && !this.signal.aborted
         if (retry) this.exactResult = undefined
         else {
           this.exactResultSettled = true
           this.exactResultSettledAt = Date.now()
           // A rejected final read ends observation without proving an exact result arrived.
           // Keep its cause apart from stream failures, which observation may clear to replay.
-          if (rejected)
+          if (rejected && !quotaRefused)
             this.exactResultFailure = {
               error: new Error(
                 `retained provider exact-result read failed: ${observationFailureText({ error: failed[0] })}`,

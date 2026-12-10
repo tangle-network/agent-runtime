@@ -1,5 +1,13 @@
 import { causeChain } from './error-message'
 
+export function isCredentialCapacityRefusal(cause: object): boolean {
+  try {
+    return Reflect.get(cause, 'name') === 'TangleCredentialCapacityError'
+  } catch {
+    return false
+  }
+}
+
 /**
  * The account owner refused an unsupported credential route before dispatch. This is the
  * provider SDK's machine contract, not an HTTP status, class-name guess, or prose match.
