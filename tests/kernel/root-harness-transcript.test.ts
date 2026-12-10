@@ -217,7 +217,9 @@ describe("the root's harness session", () => {
     })
     const request = requests[0]!
     const events = (await journal.loadTree('root-provider-native')) ?? []
-    const spawned = events.find((event) => event.kind === 'spawned' && event.id === request.node?.nodeId)
+    const spawned = events.find(
+      (event) => event.kind === 'spawned' && event.id === request.node?.nodeId,
+    )
     expect(spawned?.kind === 'spawned' && spawned.identity).toMatchObject({
       profileDigest: expect.any(String),
       taskDigest: expect.any(String),
