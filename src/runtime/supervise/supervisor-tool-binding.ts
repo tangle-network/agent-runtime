@@ -26,7 +26,7 @@ import type { Scope } from './types'
  */
 export interface VerbSlot {
   readonly verbs: CoordinationVerbs
-  readonly descriptors: () => ReadonlyArray<Omit<McpToolDescriptor, 'handler'>>
+  readonly descriptors: () => ReadonlyArray<Omit<McpToolDescriptor, 'handler' | 'advisory'>>
   bind(
     tools: ReadonlyArray<McpToolDescriptor>,
     coordination: Pick<CoordinationTools, 'awaitSettlement'>,
@@ -75,7 +75,7 @@ export function createVerbSlot(): VerbSlot {
       readJournal: verb('read_journal'),
       defineAnalyst: verb('define_analyst'),
     }),
-    descriptors(): ReadonlyArray<Omit<McpToolDescriptor, 'handler'>> {
+    descriptors(): ReadonlyArray<Omit<McpToolDescriptor, 'handler' | 'advisory'>> {
       if (bound === undefined) {
         throw new ValidationError(
           "supervisorAgent: coordinationTools() was called before this manager's coordination tools were bound",
@@ -133,7 +133,7 @@ export async function bindSupervisorTools(
           `supervisorAgent: resolved tool at index ${index} must be a descriptor`,
         )
       }
-      const { name, description, inputSchema, handler } = rawTool
+      const { name, description, inputSchema, handler, advisory } = rawTool
       if (typeof name !== 'string' || name.length === 0) {
         throw new ValidationError(
           `supervisorAgent: resolved tool at index ${index} needs a non-empty name`,
@@ -154,12 +154,20 @@ export async function bindSupervisorTools(
       if (typeof handler !== 'function') {
         throw new ValidationError(`supervisorAgent: resolved tool "${name}" needs a handler`)
       }
+      if (advisory !== undefined && typeof advisory !== 'function') {
+        throw new ValidationError(
+          `supervisorAgent: resolved tool "${name}" has an invalid advisory`,
+        )
+      }
       const descriptor = detachedSnapshot(
         { name, description, inputSchema },
         `supervisorAgent resolved tool ${JSON.stringify(name)}`,
       )
       return Object.freeze({
         ...descriptor,
+        ...(advisory === undefined
+          ? {}
+          : { advisory: (completedTool?: string) => advisory(completedTool, invocationContext) }),
         handler: (raw: unknown) =>
           handler(
             detachedSnapshot(raw, `supervisorAgent tool ${JSON.stringify(name)} input`),

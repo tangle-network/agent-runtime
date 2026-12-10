@@ -124,8 +124,13 @@ export interface CoordinationToolFace {
 /** One product-owned tool. It reuses the canonical MCP descriptor fields while Runtime supplies
  *  the trusted invocation context as a separate argument and binds the result for either
  *  transport. Existing handlers remain compatible: the second argument only gains `signal`. */
-export interface SupervisorToolDescriptor extends Omit<McpToolDescriptor, 'handler'> {
+export interface SupervisorToolDescriptor extends Omit<McpToolDescriptor, 'handler' | 'advisory'> {
   readonly handler: (raw: unknown, context: SupervisorToolInvocationContext) => Promise<unknown>
+  /** Optional bounded informational hint, polled only at a model-visible tool/turn boundary. */
+  readonly advisory?: (
+    completedTool: string | undefined,
+    context: SupervisorToolInvocationContext,
+  ) => string | undefined
 }
 
 /** Product policy for the tools one exact supervisor node may call. Resolved once per node. */
@@ -173,7 +178,7 @@ export interface DriveHarness {
     readonly stopSignal?: AbortSignal
     /** Data-only product tool surface mounted on the coordination MCP. Runtime-owned drivers include
      *  this in their materialization evidence without persisting executable handlers. */
-    readonly coordinationTools: ReadonlyArray<Omit<McpToolDescriptor, 'handler'>>
+    readonly coordinationTools: ReadonlyArray<Omit<McpToolDescriptor, 'handler' | 'advisory'>>
     /** Fresh re-entry starts another native session in the same workspace; native continues it. */
     readonly session?: 'native' | 'fresh'
     /** Present when this drive re-enters the run. `task` then carries the original objective and

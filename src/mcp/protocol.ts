@@ -32,6 +32,8 @@ export interface McpToolDescriptor {
   /** Published in `tools/list` when present. */
   annotations?: McpToolAnnotations
   handler: (raw: unknown) => Promise<unknown>
+  /** Host-owned, non-authoritative context hint. Never exposed as a tool schema. */
+  advisory?: (completedTool?: string) => string | undefined
 }
 
 /** Stdio-shaped transport used by the shared JSON-RPC server implementation. @experimental */

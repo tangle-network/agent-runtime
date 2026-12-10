@@ -13,6 +13,7 @@ import { ValidationError } from '../errors'
 import { runtimeFailureCause, runtimeFailureCauseSchema } from '../runtime/failure-cause'
 import type { JsonRpcMessage, JsonRpcResponse, McpToolDescriptor, McpTransport } from './protocol'
 import { sandboxToolRefusal } from './sandbox-tool-refusal'
+import { takeToolAdvisory } from './tool-advisory'
 
 export type { JsonRpcMessage, JsonRpcResponse, McpToolDescriptor, McpTransport } from './protocol'
 
@@ -70,6 +71,7 @@ export function createStdioToolServer(options: StdioToolServerOptions): StdioToo
     tools.set(tool.name, tool)
   }
 
+  const advisories = [...tools.values()].filter((tool) => tool.advisory !== undefined)
   let stopped = false
   let activeReadline: ReadlineInterface | undefined
 
@@ -116,7 +118,10 @@ export function createStdioToolServer(options: StdioToolServerOptions): StdioToo
       }
       try {
         const output = await tool.handler(params.arguments ?? {})
-        return rpcResult(message.id ?? null, toolCallResult(output))
+        const result = toolCallResult(output)
+        const hint = takeToolAdvisory(advisories, name)
+        if (hint !== undefined) result.content.push({ type: 'text', text: hint })
+        return rpcResult(message.id ?? null, result)
       } catch (err) {
         const refusal = sandboxToolRefusal(err)
         if (refusal) {
@@ -185,7 +190,7 @@ export function createStdioToolServer(options: StdioToolServerOptions): StdioToo
 }
 
 function toolCallResult(output: unknown): {
-  content: [{ type: 'text'; text: string }]
+  content: { type: 'text'; text: string }[]
   structuredContent?: Record<string, unknown>
   isError: false
 } {
@@ -203,7 +208,7 @@ function toolCallResult(output: unknown): {
   const serialized = JSON.parse(json) as unknown
   // Preserve string content verbatim. MCP clients pass this text directly to the calling agent.
   const result: {
-    content: [{ type: 'text'; text: string }]
+    content: { type: 'text'; text: string }[]
     structuredContent?: Record<string, unknown>
     isError: false
   } = {
