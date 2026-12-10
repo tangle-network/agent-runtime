@@ -178,7 +178,7 @@ export class RetainedObservation {
           this.failure ??= firstFailure
           break
         }
-        const restarted = await this.restart.retry(this.failure?.error)
+        const restarted = await this.restart.retry(this.failure?.error, 'stream')
         if (!restarted && !this.canReplayAfter(replayedFrom)) {
           this.failure = firstFailure
           break
