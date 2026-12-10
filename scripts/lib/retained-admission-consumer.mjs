@@ -80,7 +80,7 @@ export async function verifyRetainedAdmissionConsumer(kernel) {
       admissions,
       stage === 'dispatch' ? ['intent', 'environment'] : ['intent', 'environment', 'dispatched'],
     )
-    assert.deepEqual(fixture.counts, { creates: 1, dispatches: 1 })
+    assert.deepEqual(fixture.counts, { creates: 1, dispatches: 1 }, `${stage} refused with HTTP ${status}`)
   }
 }
 
