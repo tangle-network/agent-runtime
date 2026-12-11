@@ -173,7 +173,9 @@ async function supervisePursuitScoped(
       opts.versions !== undefined ||
       opts.runContext !== undefined)
   ) {
-    throw new TypeError('Pending cancellation replay requires the existing file run and its directory lock')
+    throw new TypeError(
+      'Pending cancellation replay requires the existing file run and its directory lock',
+    )
   }
   if (opts.reopen !== undefined) assertRunReopen(opts.reopen, opts)
 
@@ -330,7 +332,9 @@ async function runDurablePursuit<Result>(
         }
         const ack = readRunCancellation(runDir, request.operationId)
         if (ack !== undefined && ack.effect !== 'cancel_requested') {
-          throw new Error(`Run cancellation '${request.operationId}' already has effect '${ack.effect}'`)
+          throw new Error(
+            `Run cancellation '${request.operationId}' already has effect '${ack.effect}'`,
+          )
         }
       }
       const observer = createFileObserverHooks(observerPath, pursuitId)
