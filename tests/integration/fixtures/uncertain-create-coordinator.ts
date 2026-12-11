@@ -44,9 +44,29 @@ const baseProvider = createTangleProvider({
     timeoutMs: 5000,
   }),
 })
+let retriedSuccessor = false
 // Returning from yield proves the real consumer processed done before its exact result
 // may close observation. Journal spend can be deferred until that result, so it is not a barrier.
 function acknowledgeTerminal(environment: AgentEnvironment): AgentEnvironment {
+  if (config.scenario === 'model-selection' && environment.dispatch) {
+    const dispatch = environment.dispatch.bind(environment)
+    return {
+      ...environment,
+      async dispatch(input) {
+        const admitted = await dispatch(input)
+        if (input.previousRun && !retriedSuccessor) {
+          retriedSuccessor = true
+          // Lose the first response and submit the same turn to the actual SDK again.
+          const retry = await dispatch(input)
+          record(join(directory, 'successor-replay.jsonl'), {
+            first: admitted.controlRef, replay: retry.controlRef,
+          })
+          return retry
+        }
+        return admitted
+      },
+    }
+  }
   if (!config.scenario.startsWith('create-') && config.scenario !== 'accepted') return environment
   return {
     ...environment,

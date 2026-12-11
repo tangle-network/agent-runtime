@@ -39,9 +39,8 @@ export async function nextNativeModelSelection(
   )
     return undefined
   const environment = await state.provider.get(run.environmentId, { signal })
-  if (!environment) return undefined
-  const { session } = exactSession(environment, run)
-  const observed = await session.modelChangeCapability?.(run, { signal })
+  const session = environment ? exactSession(environment, run).session : undefined
+  const observed = await session?.modelChangeCapability?.(run, { signal })
   signal.throwIfAborted()
   if (observed === undefined) {
     if (priorInput.modelSelection !== undefined)

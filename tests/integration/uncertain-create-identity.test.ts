@@ -919,11 +919,19 @@ describe('accepted native recovery and historical identities', () => {
       await fixture.control({ finish: true })
       await fixture.wait('native third turn submitted', async () => fixture.outcomes().some((row) => row.kind === 'settled'))
       const state = await fixture.state()
-      const selected = requests(state, 'stream-http-request')
-      expect(selected.map((row) => object(row.input).model)).toEqual([undefined, 'fixture-next-model', 'fixture-next-model'])
+      const posts = requests(state, 'stream-http-request')
+      const selected = state.runs.map((native) => {
+        const post = posts.find((row) => row.executionId === native.executionId)
+        if (!post) throw new Error('admitted execution lacks a native dispatch')
+        return object(post.input)
+      })
+      expect(readRecords(join(fixture.directory, 'successor-replay.jsonl'))).toEqual([
+        { first: state.runs[1]?.runControlRef, replay: state.runs[1]?.runControlRef },
+      ])
+      expect(selected.map((input) => input.model)).toEqual([undefined, 'fixture-next-model', 'fixture-next-model'])
       expect(state.runs.map((native) => native.sessionId)).toEqual([run.sessionId, run.sessionId, run.sessionId])
       expect(new Set(state.runs.map((native) => native.executionId)).size).toBe(3)
-      expect(selected.map((row) => object(row.input).previousRun)).toEqual([
+      expect(selected.map((input) => input.previousRun)).toEqual([
         undefined, state.runs[0]!.runControlRef, state.runs[1]!.runControlRef,
       ])
       const inputs = (await journal.loadTree(rootId) ?? []).filter((event) => event.kind === 'execution-input')
