@@ -15,7 +15,6 @@ import type { MakeWorkerAgent, WorkerSpawnContext } from '../../mcp/tools/coordi
 import { resolveJsonPointer } from '../../mcp/tools/coordination-map-routing'
 import { isRuntimeCheckFactory, runtimeCheckFactory } from './flow-brain'
 import type { AgentGraph, RunGraphOptions } from './graph'
-import { isStoredGraphCheck } from './graph-file-schema'
 import {
   attestRuntimeOwnedNoProviderDispatch,
   inheritRuntimeOwnedExecutorAttestation,
@@ -24,6 +23,7 @@ import {
 } from './materialization'
 import { retainedExecutorContext } from './retained-executor'
 import { executionSeatStages } from './seat-chain'
+import { isStoredGraphCheck } from './stored-route-check'
 import { isExternalSupervisor } from './supervise-profile-admission'
 import { declaredRuntimeToolNames } from './supervisor-agent-profile'
 import type { AgentSpec, Executor, ExecutorContext, ExecutorFactory, ExecutorResult } from './types'

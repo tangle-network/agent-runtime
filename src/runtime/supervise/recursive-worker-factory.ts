@@ -49,7 +49,7 @@ export function recursiveWorkerFactoryFor(env: WorkerTreeEnv, seat: ParentSeat):
       throw new ValidationError('supervise: backend-derived workers require spawn context')
     }
     const admitted = admitSpawn(env, seat, authoredProfile, spawnContext, recovering)
-    if (!admitted.usesRuntimeCoordination)
+    if (admitted.workerKind === 'leaf')
       return leafWorker(env, seat, admitted, spawnContext, recovering)
     // Only a leaf executor can be decided around; a derive node never runs unmemoized silently.
     const name = admitted.authorized.name ?? ''
@@ -168,11 +168,12 @@ function managedWorker(
     authorized,
     spawnContext,
   )
-  // A managed child, a graph node included, settles on its own accepted submission and its result
+  // A manager, a graph node included, settles on its own accepted submission and its result
   // goes to the assigning manager; the run's check judges the run's result, never a child's narrower
   // assignment. A deliverable `resolveDeliverable` chose still applies; a run with no check gives
   // its non-graph children none.
   const ownSubmission =
+    admitted.workerKind === 'manager' &&
     admitted.selectedDeliverable === undefined &&
     (subtreeGraph !== undefined || env.setup.deliverable !== undefined)
   const driveHarness = admitDriverSeat(env, seat, admitted, spawnContext, ownerId)
@@ -229,7 +230,12 @@ function managedWorker(
       () => child.acceptedSubmission,
       env.recoveryFactories.get(child.childFactory),
       () => child.unassessedOutput || ownFlow?.run.unassessedOutput() === true,
-      admitted.seatManagedLeaf ? child.managerDeliverable : undefined,
+      admitted.workerKind === 'managed-leaf'
+        ? {
+            deliverable: admitted.childDeliverable,
+            verdict: () => driveHarness?.resultArtifact?.()?.verdict,
+          }
+        : undefined,
       ownGraph ? (out) => graphSubtaskOutput(ownGraph, out, ownFlow?.run.failure) : undefined,
     ),
     admitted.modelSubstitution,

@@ -196,7 +196,7 @@ function nestedSettlementPolicy(child: ManagedChild): Partial<SupervisorAgentDep
 function nestedDeliverableDeps(child: ManagedChild): Partial<SupervisorAgentDeps> {
   const { env, admitted, ownerId, managerDeliverable } = child
   const { options } = env.setup
-  const checked = managerDeliverable && !admitted.seatManagedLeaf
+  const checked = managerDeliverable && admitted.workerKind === 'manager'
   return {
     ...(checked ? { deliverable: managerDeliverable } : {}),
     ...(checked

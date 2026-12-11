@@ -159,8 +159,11 @@ it.each(['checked', 'unchecked', 'score', 'checked-budget'] as const)(
               undefined,
               checked
                 ? {
-                    check: async (out) =>
-                      out === 'checked work' && (await readFile(artifact, 'utf8')) === out,
+                    deliverable: {
+                      check: async (out) =>
+                        out === 'checked work' && (await readFile(artifact, 'utf8')) === out,
+                    },
+                    verdict: () => undefined,
                   }
                 : undefined,
             ),

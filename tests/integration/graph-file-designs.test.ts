@@ -753,6 +753,33 @@ it('inlines a named graph where a call vertex names it, and refuses what a file 
     'second.editor',
   ])
   expect(JSON.stringify(loaded.graph)).not.toContain('"call"')
+  const outputSchema = { type: 'object', required: ['by'], properties: { by: { type: 'string' } } }
+  const conditional = (fields: unknown) => ({
+    ...source,
+    params: { typed: { type: 'boolean', default: false } },
+    graphs: {
+      review: {
+        ...review,
+        nodes: [{ id: 'critic', profile, profileWhen: { typed: fields } }, review.nodes[1]],
+      },
+    },
+  })
+  const portable = conditional({ outputSchema })
+  expect((await load(portable)).graph.digest).toBe(loaded.graph.digest)
+  const typed = await load(portable, { typed: 'true' })
+  expect(typed.graph.digest).not.toBe(loaded.graph.digest)
+  expect(typed.graph.nodes.filter((node) => node.id.endsWith('.critic'))).toMatchObject([
+    { profile: { outputSchema } },
+    { profile: { outputSchema } },
+  ])
+  await expect(load({ ...portable, params: {} })).rejects.toThrow('boolean parameter typed')
+  await expect(load(conditional({ model: {} }), { typed: true })).rejects.toThrow(
+    'would replace profile.model',
+  )
+  await expect(load(conditional({ outputSchema: null }), { typed: true })).rejects.toThrow(
+    'invalid profile',
+  )
+
   const steps: Step[] = []
   const result = await runGraph(graphFromStored(loaded.graph), {
     runId: 'draft-reviewed-twice',

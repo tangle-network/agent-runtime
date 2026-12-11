@@ -37,7 +37,7 @@ import { ValidationError } from '../../errors'
 import { portableContinuationPolicySchema } from './continuation-data'
 import { writeAtomicDurableFile } from './durable-file'
 import type { AgentGraph, GraphEdge } from './graph'
-import { checkGraphRoute, storedGraphCheck } from './graph-file-schema'
+import { checkGraphRoute } from './graph-file-schema'
 import {
   bindCompiledGraphTriggers,
   bindGraphParameters,
@@ -47,6 +47,7 @@ import {
 export type { GraphTriggerBinding } from './graph-parameters'
 
 import type { GraphCheckNode, GraphFromStoredOptions } from './stored-graph-check'
+import { storedGraphCheck } from './stored-route-check'
 import { assertPerWorkerWithinPool } from './supervise-budget'
 
 export type {
@@ -701,7 +702,7 @@ function storedRouteCheck(when: Parameters<typeof checkGraphRoute>[0]): GraphChe
     if (context) return context.originalVerdict?.valid !== false
     return checkGraphRoute(when, out)
   }
-  return storedGraphCheck(check)
+  return storedGraphCheck(check, when)
 }
 
 /** Rehydrate a stored graph, binding trigger data and an environment-owned named check. */

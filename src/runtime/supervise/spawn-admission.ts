@@ -5,9 +5,11 @@ import type {
   MakeWorkerAgent,
   WorkerSpawnContext,
 } from '../../mcp/tools/coordination-contracts'
+import { coordinationVerbNames } from '../../mcp/tools/coordination-events'
 import type { GraphOverlay } from './graph-overlay'
 import type { GraphSubtaskTopology, validateGraphSubtask } from './graph-topology'
 import { assertProfileModelsAllowed } from './model-policy'
+import { runtimeGraphMetadataKey } from './provider-visible-profile'
 import type { RunCancelRequest } from './run-cancellation'
 import { executionSeatStages } from './seat-chain'
 import { canonicalExecution, freezeDetached, freezeDetachedProfile } from './supervise-identity'
@@ -55,9 +57,8 @@ export interface AdmittedSpawn {
     NonNullable<ReturnType<typeof prepareSuperviseRun>['options']['resolveDeliverable']>
   >
   readonly childDeliverable: ReturnType<typeof captureDeliverable> | undefined
-  /** A Runtime tool grant (or an authored seat chain) makes this a managed persistent node. */
-  readonly seatManagedLeaf: boolean
-  readonly usesRuntimeCoordination: boolean
+  /** A seat or product tool needs the managed transport, but does not make a leaf a manager. */
+  readonly workerKind: 'leaf' | 'managed-leaf' | 'manager'
 }
 
 /** Authorize one spawn and decide everything about it that does not depend on how it runs. */
@@ -152,10 +153,16 @@ export function admitSpawn(
             selectedDeliverable,
             `supervise deliverable for ${JSON.stringify(spawnContext.label)}`,
           )
-  const seatManagedLeaf =
-    executionSeatStages(authorized, options.useProfilePrimarySeat) !== undefined &&
-    declaredRuntimeToolNames(authorized).length === 0 &&
-    isExternalSupervisor(authorized)
+  const tools = declaredRuntimeToolNames(authorized)
+  const external = isExternalSupervisor(authorized)
+  const managed =
+    tools.length > 0 ||
+    (external && executionSeatStages(authorized, options.useProfilePrimarySeat) !== undefined)
+  const manager =
+    !external ||
+    authorized.metadata?.[runtimeGraphMetadataKey] !== undefined ||
+    selectedDeliverable?.requireSubmission === true ||
+    coordinationVerbNames.some((name) => tools.includes(name))
   return {
     authorized,
     modelSubstitution,
@@ -163,7 +170,6 @@ export function admitSpawn(
     authorizedContext,
     selectedDeliverable,
     childDeliverable,
-    seatManagedLeaf,
-    usesRuntimeCoordination: declaredRuntimeToolNames(authorized).length > 0 || seatManagedLeaf,
+    workerKind: !managed ? 'leaf' : manager ? 'manager' : 'managed-leaf',
   }
 }
