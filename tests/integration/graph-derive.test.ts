@@ -23,10 +23,10 @@ import { runSettledCommand } from '../../src/mcp/worktree-harness'
 import { type AgentGraph, type RunGraphOptions, runGraph } from '../../src/runtime/supervise/graph'
 import { bindGraphDeriveNodes } from '../../src/runtime/supervise/graph-derive'
 import { loadGraphFile } from '../../src/runtime/supervise/graph-file'
-import { storedGraphCheck } from '../../src/runtime/supervise/graph-file-schema'
 import { graphFromStored } from '../../src/runtime/supervise/graph-registry'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import { bindGraphCommand } from '../../src/runtime/supervise/stored-graph-check'
+import { storedGraphCheck } from '../../src/runtime/supervise/stored-route-check'
 import type { AgentSpec, ExecutorResult } from '../../src/runtime/supervise/types'
 import { openPostgres, POSTGRES_URL } from '../helpers/durability/postgres-adapter'
 import { openSql } from '../helpers/durability/sql-adapter'
@@ -275,7 +275,7 @@ it('recomputes a derive node when the executor that runs it or the run check cha
     ...graph,
     deliverable: {
       ...graph.deliverable,
-      check: storedGraphCheck(graph.deliverable.check.bind(null)),
+      check: storedGraphCheck(graph.deliverable.check.bind(null), graph.deliverable.when!),
     },
   })
   expect(await run('v2-rebuilt', 'scripted-v2', '/saw', rebuilt)).toEqual([])
