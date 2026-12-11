@@ -160,8 +160,11 @@ function reduceProviderModelEvidence(
       }
       if (rawAttempt.identityConflict === true) markConflict()
       const observations = [...rawAttempt.observations]
+      const native = rawAttempt.nativeReportedModels
+        ? { nativeReportedModels: Object.freeze([...rawAttempt.nativeReportedModels]) }
+        : {}
       if (rawAttempt.providerDispatch === 'not_started') {
-        if (observations.length > 0) markMissing()
+        if (observations.length > 0 || rawAttempt.nativeReportedModels?.length) markMissing()
         observe(
           Object.freeze({
             observations: Object.freeze([]),
@@ -178,6 +181,7 @@ function reduceProviderModelEvidence(
         observe(
           Object.freeze({
             observations: Object.freeze([]),
+            ...native,
             ...(rawAttempt.identityConflict === true ? { identityConflict: true } : {}),
           }),
           treeRoot,
@@ -217,6 +221,7 @@ function reduceProviderModelEvidence(
       observe(
         Object.freeze({
           observations: Object.freeze(observations),
+          ...native,
           ...(rawAttempt.providerReportedModels && {
             providerReportedModels: Object.freeze([...rawAttempt.providerReportedModels]),
           }),
@@ -295,6 +300,7 @@ function hasOnlyNotStartedAttempts(evidence: ProviderModelExecutionEvidence): bo
         isProviderAttemptEvidence(attempt) &&
         attempt.providerDispatch === 'not_started' &&
         attempt.observations.length === 0 &&
+        !attempt.nativeReportedModels?.length &&
         attempt.identityConflict !== true,
     )
   )
@@ -307,6 +313,11 @@ function isProviderAttemptEvidence(value: unknown): value is ProviderModelAttemp
   return (
     Array.isArray(observations) &&
     (attempt.providerDispatch === undefined || attempt.providerDispatch === 'not_started') &&
+    (attempt.nativeReportedModels === undefined ||
+      (Array.isArray(attempt.nativeReportedModels) &&
+        attempt.nativeReportedModels.every(
+          (model) => typeof model === 'string' && model.trim().length > 0,
+        ))) &&
     (attempt.providerReportedModels === undefined ||
       (Array.isArray(attempt.providerReportedModels) &&
         attempt.providerReportedModels.every(

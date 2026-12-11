@@ -6,6 +6,7 @@ import {
 } from '@tangle-network/agent-interface'
 import type { AgentEnvironmentEvent } from '@tangle-network/agent-interface/environment-provider'
 import type { SandboxEvent } from '@tangle-network/sandbox'
+import { claudeAssistantUsageFrame } from '../harness-usage'
 import { observedModelMatchesDeclared, reportedServedModel } from '../model-identity'
 import {
   sameModelId,
@@ -106,6 +107,19 @@ export class ProviderTurnObserver {
    *  A matching name without an immutable revision leaves the attempt's snapshot unknown. */
   private recordServedModel(sandboxEvent: SandboxEvent): void {
     const executor = this.args.scope.executor()
+    const native =
+      this.args.profile.harness === 'claude-code'
+        ? claudeAssistantUsageFrame(sandboxEvent)
+        : undefined
+    if (
+      typeof native?.message_id === 'string' &&
+      native.message_id.length > 0 &&
+      typeof native.model === 'string' &&
+      native.model.trim().length > 0
+    ) {
+      this.observeModelBoundary(native.model)
+      recordRuntimeOwnedProviderModel(executor, native.model, { reportedByNativeHarness: true })
+    }
     const served = sandboxEventServedBackend(sandboxEvent)
     for (const model of sandboxEventProviderModels(sandboxEvent)) {
       this.observeModelBoundary(model)

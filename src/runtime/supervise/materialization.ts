@@ -61,6 +61,7 @@ interface ProviderEvidenceState {
   readonly attempts: Array<{
     readonly observations: string[]
     providerReportedModels?: string[]
+    nativeReportedModels?: string[]
     identityConflict?: boolean
     providerDispatch?: 'not_started'
     authoritativeModel?: true
@@ -330,12 +331,17 @@ export function recordRuntimeOwnedProviderDispatchNotStarted<Out>(executor: Exec
 export function recordRuntimeOwnedProviderModel<Out>(
   executor: Executor<Out>,
   model: string,
-  options?: { reportedByProvider: true },
+  options?: { reportedByProvider: true } | { reportedByNativeHarness: true },
 ): void {
   const state = runtimeOwnedExecutorProviderEvidenceState.get(executor as object)
   const attempt = state?.attempts.at(-1)
   if (attempt === undefined) {
     throw new ValidationError('provider model observation arrived before an attempt started')
+  }
+  if (options && 'reportedByNativeHarness' in options) {
+    attempt.nativeReportedModels ??= []
+    if (attempt.nativeReportedModels.at(-1) !== model) attempt.nativeReportedModels.push(model)
+    return
   }
   if (options?.reportedByProvider) {
     attempt.providerReportedModels ??= []

@@ -28,6 +28,8 @@ export interface ProviderModelAttemptEvidence {
   readonly observations: ReadonlyArray<string>
   /** Models explicitly reported as served by the provider stream, independent of setup metadata. */
   readonly providerReportedModels?: ReadonlyArray<string>
+  /** Models named by native assistant responses. A harness can report a compatibility alias. */
+  readonly nativeReportedModels?: ReadonlyArray<string>
   readonly identityConflict?: boolean
   /** Router-owned proof that this attempt never reached a provider. */
   readonly providerDispatch?: 'not_started'
