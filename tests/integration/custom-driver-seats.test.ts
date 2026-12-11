@@ -9,7 +9,13 @@ import { type AgentProfile, canonicalAgentProfileDigest } from '@tangle-network/
 import { createTangleProvider } from '@tangle-network/agent-provider-tangle'
 import { Sandbox } from '@tangle-network/sandbox'
 import { expect, it, onTestFinished } from 'vitest'
-import { type DriveHarness, type ExecutorConfig, supervise } from '../../src/runtime/index'
+import {
+  compileSearchSpec,
+  type DriveHarness,
+  type ExecutorConfig,
+  searchPresets,
+  supervise,
+} from '../../src/runtime/index'
 import { testContinuation } from '../helpers/continuation'
 
 // A real external process consumes the custom driver's canonical profile and authenticated MCP.
@@ -174,15 +180,18 @@ it.each(['driveHarness', 'resolveDriveHarness'] as const)(
       customDriver === 'driveHarness'
         ? { driveHarness }
         : { resolveDriveHarness: () => driveHarness }
-    const result = await supervise(profile, 'Write one checked native observation.', {
-      backend,
+    const compiled = compileSearchSpec(searchPresets.solo(), {
+      profile,
+      task: 'Write one checked native observation.',
       budget,
-      coordination,
-      ...driverOption,
       continuation: testContinuation(),
-      driverRetry: { enabled: false },
-      maxDepth: 0,
-      finalizer: () => observed,
+      options: {
+        backend,
+        coordination,
+        ...driverOption,
+        driverRetry: { enabled: false },
+        finalizer: () => observed,
+      },
       deliverable: {
         async check(candidate) {
           return (
@@ -196,6 +205,8 @@ it.each(['driveHarness', 'resolveDriveHarness'] as const)(
         },
       },
     })
+    if (compiled.call !== 'supervise') throw new Error('Solo search must supervise its root')
+    const result = await supervise(compiled.profile, compiled.task, compiled.options)
     expect(result.kind, nativeError).toBe('winner')
     expect(nativeTurns).toBe(1)
     expect(profile).toEqual(original)
