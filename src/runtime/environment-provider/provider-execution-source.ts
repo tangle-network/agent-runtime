@@ -326,10 +326,7 @@ export async function providerExecutionSource(
   AgentTurnInputSchema.parse(selectedTurn)
   const needsMcp = hasRuntimeMcpAttachments(args.options.defaults)
   const capabilities = args.retention || needsMcp ? await args.provider.capabilities() : undefined
-  if (
-    selectedTurn.toolChoice === 'none' &&
-    (!args.retention || !capabilities?.retainedControl)
-  )
+  if (selectedTurn.toolChoice === 'none' && (!args.retention || !capabilities?.retainedControl))
     throw new Error('the provider cannot enforce a tool-free retained turn')
   if (
     args.profile.outputSchema !== undefined &&
