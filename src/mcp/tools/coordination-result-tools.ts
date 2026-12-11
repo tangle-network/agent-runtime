@@ -2,6 +2,7 @@ import { CheckUnavailableError, type CheckVerdict } from '../../runtime/supervis
 import { checkVerdictOf } from '../../runtime/supervise/continuation'
 import type { EventBus } from '../../runtime/supervise/event-bus'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
+import { submissionNodes, submittedGraphValue } from '../../runtime/supervise/stored-route-check'
 import type { McpToolDescriptor } from '../server'
 import { refusalText } from './coordination-completion-refusal'
 import type { CoordinationToolsOptions } from './coordination-contracts'
@@ -52,6 +53,7 @@ const recordedRefusal = (decision: string, read: number) =>
   `${decision}\nManager completion evaluation #${read} (submissions and turn-end checks).`
 
 function submitResultTool(env: ResultToolsEnv, deliverable: Deliverable): McpToolDescriptor {
+  const nodes = submissionNodes(deliverable.check)
   return {
     name: 'submit_result',
     description: [
@@ -63,9 +65,15 @@ function submitResultTool(env: ResultToolsEnv, deliverable: Deliverable): McpToo
     inputSchema: {
       type: 'object',
       properties: {
-        result: {
-          description: 'The complete result in the form requested by the task.',
-        },
+        result: nodes
+          ? {
+              description: `An object with these node outputs: ${nodes.join(', ')}.`,
+              anyOf: [
+                { type: 'object', required: nodes },
+                { type: 'string', description: 'The same object encoded as JSON.' },
+              ],
+            }
+          : { description: 'The complete result in the form requested by the task.' },
       },
       required: ['result'],
       additionalProperties: false,
@@ -136,10 +144,11 @@ async function submitResult(
 async function checkAndCommitSubmission(
   env: ResultToolsEnv,
   deliverable: Deliverable,
-  result: unknown,
+  submitted: unknown,
   onAccepted?: () => void,
 ): Promise<unknown> {
   const { state } = env
+  const result = submittedGraphValue(deliverable.check, submitted)
   const { verdict, fault } = await runDeliverableCheck(deliverable, result)
   const read = appendCheckRead(state, {
     source: 'submit',

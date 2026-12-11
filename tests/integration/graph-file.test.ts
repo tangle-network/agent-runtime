@@ -1058,7 +1058,8 @@ it('stores an authored root policy and continues a real driver process after its
         const program = `
 const fs=require('node:fs'); const [url, headers, attempt]=process.argv.slice(1); const n=Number(attempt);
 const name=n===1?'spawn_worker':'submit_result';
-const args=n===1?{profile:{name:'worker'},task:'compute the result'}:{result:{worker:{done:n>=3}}};
+const value={worker:{done:n>=3}};
+const args=n===1?{profile:{name:'worker'},task:'compute the result'}:{result:n===2?value:JSON.stringify(value)};
 fetch(url,{method:'POST',headers:{'content-type':'application/json',...JSON.parse(headers)},body:JSON.stringify({jsonrpc:'2.0',id:n,method:'tools/call',params:{name,arguments:args}})})
 .then(async r=>{const body=await r.json();if(!r.ok||body.error||body.result?.isError)throw Error(JSON.stringify(body));fs.appendFileSync('root-attempts.jsonl',JSON.stringify({attempt:n,name,result:body.result})+'\\n')})
 .catch(e=>{console.error(e);process.exitCode=1});`
