@@ -278,7 +278,20 @@ function failureCode(value: Record<string, unknown> | undefined): string | undef
   )
 }
 
-export function usageSandboxEvent(event: AgentEnvironmentEvent): SandboxEvent | undefined {
+/** A cumulative snapshot includes the native request on its frame. Credit the request first
+ * so the ledger can reconcile cache classes, costs and any remaining usage with the snapshot. */
+export function sandboxFramesFromEnvironmentEvent(
+  event: AgentEnvironmentEvent,
+  native = sandboxEventFromEnvironmentEvent(event),
+): SandboxEvent[] {
+  const usage = usageSandboxEvent(event)
+  if (!usage) return [native]
+  return native.type === 'raw' && event.usageMode === 'cumulative'
+    ? [native, usage]
+    : [usage, native]
+}
+
+function usageSandboxEvent(event: AgentEnvironmentEvent): SandboxEvent | undefined {
   const type = event.normalized?.type ?? event.type
   if (!event.usage || isUsageType(type) || isNestedUsageType(type) || type === 'done') {
     return undefined

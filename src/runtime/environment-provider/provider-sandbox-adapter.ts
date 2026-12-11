@@ -44,8 +44,8 @@ import {
   isTerminalEnvironmentEvent,
   resultTextFromData,
   sandboxEventFromEnvironmentEvent,
+  sandboxFramesFromEnvironmentEvent,
   textFromEnvironmentEvent,
-  usageSandboxEvent,
 } from './provider-event-projection'
 import {
   assertRuntimeMcpAttachments,
@@ -264,9 +264,7 @@ export function environmentAsSandboxInstance(
       try {
         for await (const event of environment.stream(input)) {
           if (isTerminalEnvironmentEvent(event)) terminal = true
-          const usageEvent = usageSandboxEvent(event)
-          if (usageEvent) yield usageEvent
-          yield sandboxEventFromEnvironmentEvent(event)
+          yield* sandboxFramesFromEnvironmentEvent(event)
         }
       } catch (error) {
         streamFailed = true
@@ -316,9 +314,9 @@ export function environmentAsSandboxInstance(
         if (isTerminalEnvironmentEvent(event)) terminal = true
         const sandboxEvent = sandboxEventFromEnvironmentEvent(event)
         failures.observe(event, sandboxEvent)
-        const usageEvent = usageSandboxEvent(event)
-        if (usageEvent) usageLedger.observe(usageEvent, environment.id)
-        usageLedger.observe(sandboxEvent, environment.id)
+        for (const frame of sandboxFramesFromEnvironmentEvent(event, sandboxEvent)) {
+          usageLedger.observe(frame, environment.id)
+        }
         text += textFromEnvironmentEvent(event)
       }
       if (options.requireTerminalEvent && !terminal)
