@@ -102,13 +102,10 @@ export class ProviderTurnObserver {
         else recordRuntimeOwnedProviderModel(executor, model, { reportedByProvider: true })
       }
     }
-    if (
-      served?.model === undefined ||
-      (this.acceptedChanges.size > 0 && served.source === 'profile')
-    )
-      return
+    // Sidecar computes effectiveBackend from its resolved launch configuration. A repeated
+    // launch echo cannot name which model served a request inside a subsequently changed turn.
+    if (served?.model === undefined || this.acceptedChanges.size > 0) return
     if (served.source !== 'profile') {
-      this.observeModelBoundary(served.model)
       this.usage.recordServedModel(served.model)
     }
     const declared = this.declaredModel

@@ -580,6 +580,7 @@ async function runtime(
     if (scenario.startsWith('dispatch-')) note('required-capture-capabilities', { environmentId })
     return json(response, 200, {
       ...runtimeCapabilities,
+      ...(scenario === 'model-selection' && { dispatch: { ...runtimeCapabilities.dispatch, previousRun: true } }),
       ...(scenario.startsWith('dispatch-')
         ? { nativeSessionCaptureVersion: 2, nativeSessionCaptureHarnesses: ['opencode'] }
         : {}),
@@ -657,6 +658,12 @@ async function runtime(
     const executionId = request.headers['x-execution-id']
     note('stream-http-request', { environmentId, executionId, input, bodyDigest: digest(input) })
     const existing = state.runs.find((candidate) => candidate.executionId === executionId)
+    if (input.previousRun !== undefined && !existing) {
+      const previous = state.runs.filter((entry) => entry.environmentId === environmentId && entry.sessionId === input.sessionId).at(-1)
+      if (!previous || previous.status !== 'completed' ||
+        canonicalCandidateDigest(previous.runControlRef) !== canonicalCandidateDigest(input.previousRun))
+        return jsonError(response, 409, {message: 'retained predecessor no longer owns this session'})
+    }
     const prepared = sessions.get(`${environmentId}:${input.sessionId}`)
     const isolated =
       object(object(input.backend ?? {}).metadata ?? {}).profileSecretIsolation === true

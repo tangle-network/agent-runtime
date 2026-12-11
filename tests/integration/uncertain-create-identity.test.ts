@@ -901,11 +901,20 @@ describe('accepted native recovery and historical identities', () => {
       const first = await readActiveRetainedNodeControl(target)
       if (!first) throw new Error('root has no current dispatch')
       const run = first.controlRef
-      const handle = await reconnectRetainedRun({ provider: fixtureProvider(fixture, run.provider), controlRef: run })
+      const provider = fixtureProvider(fixture, run.provider)
+      const handle = await reconnectRetainedRun({ provider, controlRef: run })
       expect(await handle?.modelChangeCapability?.(run)).toMatchObject({ run, boundary: 'next_turn' })
       const request = { operationId: 'select-second-model', run, modelChange: { model: 'fixture-next-model', boundary: 'next_turn' as const } }
       const acknowledgement = await handle?.changeModel?.(request)
       expect(acknowledgement).toMatchObject({ status: 'queued', modelChange: request.modelChange })
+      const owner = await provider.get?.(run.environmentId)
+      if (!owner?.dispatch) throw new Error('missing actual retained session dispatch')
+      await expect(owner.dispatch({
+        sessionId: run.sessionId, executionId: 'stale-caller-target', turnId: 'stale-caller-turn',
+        prompt: 'This stale turn cannot run.', model: request.modelChange.model,
+        previousRun: {...run, executionId: 'superseded-source'},
+      })).rejects.toThrow(/predecessor|previousRun|previous run/i)
+
       expect((await fixture.state()).runs).toHaveLength(1)
       await fixture.control({ finish: true })
       await fixture.wait('native third turn submitted', async () => fixture.outcomes().some((row) => row.kind === 'settled'))
@@ -918,6 +927,7 @@ describe('accepted native recovery and historical identities', () => {
         undefined, state.runs[0]!.runControlRef, state.runs[1]!.runControlRef,
       ])
       const inputs = (await journal.loadTree(rootId) ?? []).filter((event) => event.kind === 'execution-input')
+      expect(inputs.map((input) => input.previousRun)).toEqual([undefined, state.runs[0]!.runControlRef, state.runs[1]!.runControlRef])
       expect(inputs.map((input) => input.modelSelection)).toEqual([undefined, {request, acknowledgement}, {request, acknowledgement}])
       expect(await readActiveRetainedNodeControl(target)).toBeNull()
     })

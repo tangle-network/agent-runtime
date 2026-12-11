@@ -553,6 +553,8 @@ async function dispatchRetainedRun(
   options: DispatchRetainedRunOptions,
 ): Promise<RetainedRunHandle> {
   const { environment, identity } = options
+  if (options.turn.previousRun && environment.capabilities?.retainedControl?.previousRun !== true)
+    throw new Error('this environment cannot fence the retained predecessor before dispatch')
   if (options.turn.toolChoice === 'none' && !options.capabilities.retainedControl?.toolChoiceNone)
     throw new Error(`provider "${options.provider.name}" cannot enforce a tool-free retained turn`)
   assertRequestedInteractionCapabilities(
