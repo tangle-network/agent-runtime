@@ -145,6 +145,13 @@ async function leafFixture(options: {
               }
             }
             yield* session.events!(eventOptions)
+            if (options.finalJson) {
+              yield {
+                type: 'result',
+                data: { finalText: options.finalJson(dispatches.length), success: true },
+                usage: { inputTokens: 3, outputTokens: 2 },
+              }
+            }
           },
           result: async () => ({
             ...(await session.result()),
