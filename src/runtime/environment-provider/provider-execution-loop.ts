@@ -15,6 +15,7 @@ import {
 } from '../supervise/upstream-unavailable'
 import { budgetUsd, budgetUsdKnown, errorMessage, sleep } from '../util'
 import type { ProviderExecutorScope } from './provider-executor-state'
+import { formatCorrection, isFormatCorrection } from './provider-format-correction'
 import {
   type ProviderInvocationEnd,
   type StreamProviderExecutorArgs,
@@ -134,7 +135,9 @@ function invocationArgs(
     ...(carried === undefined ? {} : { carried }),
     executionStartedAt,
     mayContinue:
-      options.unavailablePause !== false && invocation.retention?.continueInvocation !== undefined,
+      options.unavailablePause !== false &&
+      !isFormatCorrection(invocation.task) &&
+      invocation.retention?.continueInvocation !== undefined,
     onRetained: (handle) => {
       state.retained = handle
       state.workspaceControlRef = freezeControlRef(handle.controlRef)
@@ -228,6 +231,33 @@ export async function* runProviderExecution(
         (!budgetUsdKnown(ended.spent) || budgetUsd(ended.spent) >= maxUsd)
       )
         return
+      if (
+        ended.formatError &&
+        invocation.retention?.continueInvocation &&
+        !state.sourcePreservationRequired
+      ) {
+        linked.signal.throwIfAborted()
+        const correction = formatCorrection(invocation.task, ended.formatError)
+        const next = await invocation.retention.continueInvocation(correction)
+        if (
+          !next.executionId ||
+          next.priorSession?.sessionId !== state.retained?.controlRef.sessionId ||
+          next.priorSession?.environmentId !== state.environment?.id ||
+          next.newSession
+        ) {
+          throw new ValidationError(
+            'a JSON correction requires the original retained session and environment',
+          )
+        }
+        carried = ended.spent
+        invocation = {
+          task: correction,
+          executionId: next.executionId,
+          retention: next,
+          recovering: false,
+        }
+        continue
+      }
       const next = await pauseForContinuation(
         scope,
         invocation,

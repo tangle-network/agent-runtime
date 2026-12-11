@@ -8,6 +8,7 @@ import { RetainedExecutionPendingError } from '../supervise/retained-executor'
 import { subscriptionUsageLimitSignal } from '../supervise/seat-chain'
 import type { ExecutorResult, UsageEvent } from '../supervise/types'
 import { unavailableSignalOfFailure } from '../supervise/upstream-unavailable'
+import { budgetUsd, budgetUsdKnown } from '../util'
 import { destroyExecutorEnvironment } from './provider-environment-teardown'
 import {
   failedTurnOutcome,
@@ -15,6 +16,7 @@ import {
   resultFromEvents,
 } from './provider-event-projection'
 import type { ProviderLeafOut } from './provider-executor-admission'
+import { isFormatCorrection } from './provider-format-correction'
 import {
   captureProviderHarnessTranscript,
   persistProviderHarnessTranscript,
@@ -37,6 +39,7 @@ export class ProviderTurnSettlement {
    *  resource would not release" from "the work never finished". */
   private settled: ExecutorResult<unknown> | undefined
   private commitStarted = false
+  private formatError: string | undefined
   /** The body's own failure, held so a throwing teardown `finally` cannot mask it. */
   private failure: unknown
   private failed = false
@@ -59,6 +62,7 @@ export class ProviderTurnSettlement {
     if (this.failed) throw this.failure
     return {
       ...(this.unavailable === undefined ? {} : { unavailable: this.unavailable }),
+      ...(this.formatError === undefined ? {} : { formatError: this.formatError }),
       ...(this.settled === undefined ? {} : { spent: this.settled.spent }),
       madeProgress: this.usage.madeProgress,
       durationMs: Date.now() - this.started,
@@ -135,6 +139,7 @@ export class ProviderTurnSettlement {
                   schema: args.profile.outputSchema,
                   run: args.scope.state.retained?.controlRef,
                 },
+            isFormatCorrection(args.task),
           )
         : { out: settledResult }
     const nativeFailure = failedTurnOutcome(outcome)
@@ -186,6 +191,20 @@ export class ProviderTurnSettlement {
           ...(failure ? { failure } : {}),
           ...(resetAt === undefined ? {} : { resetAt }),
         }
+    }
+    const controls = args.scope.state.retained?.capabilities.retainedControl
+    const maxUsd = args.node?.maxUsd
+    if (
+      settled.outcome?.failure?.code === 'invalid-final-json' &&
+      this.retained &&
+      args.retention?.continueInvocation &&
+      !isFormatCorrection(args.task) &&
+      controls?.toolChoiceNone &&
+      !args.retention.holdOnSettle?.(executionSpent) &&
+      (maxUsd === undefined ||
+        (budgetUsdKnown(executionSpent) && budgetUsd(executionSpent) < maxUsd))
+    ) {
+      this.formatError = settled.outcome.error ?? 'Invalid final assistant JSON'
     }
     await this.commit(settled)
   }
@@ -272,6 +291,7 @@ export class ProviderTurnSettlement {
       this.settled !== undefined &&
       !this.failed &&
       this.unavailable === undefined &&
+      this.formatError === undefined &&
       args.retention?.preserveEnvironment !== true &&
       args.retention?.holdOnSettle?.(this.settled.spent) === true
     if (held) args.scope.state.holdingForContinuation = true
@@ -279,7 +299,7 @@ export class ProviderTurnSettlement {
       (!this.retained || (this.settled !== undefined && !this.failed)) &&
       !(this.retained && args.retention?.preserveEnvironment) &&
       // A refused turn keeps its environment: the executor continues in it.
-      !(this.unavailable !== undefined && !this.failed) &&
+      !((this.unavailable !== undefined || this.formatError !== undefined) && !this.failed) &&
       !held &&
       (args.options.destroyOnSettle ?? true)
     ) {

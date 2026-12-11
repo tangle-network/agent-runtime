@@ -27,6 +27,7 @@ export function freshTurnInput(
   const fresh: AgentTurnInput = {
     ...(input.prompt === undefined ? {} : { prompt: input.prompt }),
     ...(input.parts === undefined ? {} : { parts: input.parts }),
+    ...(input.toolChoice === undefined ? {} : { toolChoice: input.toolChoice }),
     ...(input.model === undefined ? {} : { model: input.model }),
     ...(input.profile === undefined ? {} : { profile: input.profile }),
     ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),

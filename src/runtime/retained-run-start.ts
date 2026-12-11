@@ -544,6 +544,8 @@ async function dispatchRetainedRun(
   options: DispatchRetainedRunOptions,
 ): Promise<RetainedRunHandle> {
   const { environment, identity } = options
+  if (options.turn.toolChoice === 'none' && !options.capabilities.retainedControl?.toolChoiceNone)
+    throw new Error(`provider "${options.provider.name}" cannot enforce a tool-free retained turn`)
   assertRequestedInteractionCapabilities(
     options.provider.name,
     options.turn.interactions,

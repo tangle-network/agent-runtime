@@ -196,8 +196,8 @@ catalogs:
       specifier: 1.32.2
       version: 1.32.2
     '@tangle-network/agent-interface':
-      specifier: ^5.10.42
-      version: 5.10.42
+      specifier: ^5.10.44
+      version: 5.10.44
     '@tangle-network/agent-knowledge':
       specifier: ^23.0.9
       version: 23.0.9
@@ -205,8 +205,8 @@ catalogs:
       specifier: ^2.2.2
       version: 2.2.2
     '@tangle-network/sandbox':
-      specifier: ^1.0.813
-      version: 1.0.855
+      specifier: 1.0.913
+      version: 1.0.913
     '@types/node':
       specifier: 26.6.6
       version: 26.6.6
@@ -255,10 +255,10 @@ importers:
         version: 1.0.3(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
       '@tangle-network/agent-knowledge':
         specifier: ^23.0.9
-        version: 23.0.9(@tangle-network/agent-eval@3.0.2(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7)))(@tangle-network/agent-interface@5.10.42)
+        version: 23.0.9(@tangle-network/agent-eval@3.0.2(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7)))(@tangle-network/agent-interface@5.10.44)
       '@tangle-network/agent-profile-materialize':
         specifier: ^1.1.64
-        version: 1.1.64(@tangle-network/agent-interface@5.10.42)
+        version: 1.1.64(@tangle-network/agent-interface@5.10.44)
       '@tangle-network/agent-trace-contract':
         specifier: 'catalog:'
         version: 2.2.2
@@ -291,11 +291,11 @@ importers:
         specifier: 3.0.2
         version: 3.0.2(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
       '@tangle-network/agent-interface':
-        specifier: 5.10.42
-        version: 5.10.42
+        specifier: 5.10.44
+        version: 5.10.44
       '@tangle-network/agent-provider-cli-bridge':
-        specifier: 2.0.25
-        version: 2.0.25(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
+        specifier: 2.0.28
+        version: 2.0.28(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
       '@tangle-network/agent-provider-daytona':
         specifier: 0.8.0
         version: 0.8.0(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)
@@ -303,14 +303,14 @@ importers:
         specifier: 0.7.0
         version: 0.7.0(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
       '@tangle-network/agent-provider-tangle':
-        specifier: 5.0.28
-        version: 5.0.28(@tangle-network/sandbox@1.0.855(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7)))
+        specifier: 5.0.31
+        version: 5.0.31(@tangle-network/sandbox@1.0.913(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7)))
       '@tangle-network/sandbox':
-        specifier: 1.0.855
-        version: 1.0.855(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7))
+        specifier: 1.0.913
+        version: 1.0.913(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7))
       '@tangle-network/sandbox-ui':
         specifier: 11.0.13
-        version: 11.0.13(@shikijs/themes@4.5.0)(@tangle-network/agent-interface@5.10.42)(@tangle-network/brand@1.31.14(react@19.3.1))(@tangle-network/ui@11.51.67(@shikijs/themes@4.5.0)(@tangle-network/brand@1.31.14(react@19.3.1))(@types/react@19.3.0)(nanostores@1.5.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(tailwindcss@4.3.3)
+        version: 11.0.13(@shikijs/themes@4.5.0)(@tangle-network/agent-interface@5.10.44)(@tangle-network/brand@1.31.14(react@19.3.1))(@tangle-network/ui@11.51.67(@shikijs/themes@4.5.0)(@tangle-network/brand@1.31.14(react@19.3.1))(@types/react@19.3.0)(nanostores@1.5.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(tailwindcss@4.3.3)
       '@tangle-network/sdk-provider-codex':
         specifier: 0.4.278
         version: 0.4.278(supports-color@10.2.2)
@@ -370,16 +370,16 @@ importers:
         version: 3.0.2(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
       '@tangle-network/agent-interface':
         specifier: 'catalog:'
-        version: 5.10.42
+        version: 5.10.44
       '@tangle-network/agent-knowledge':
         specifier: 'catalog:'
-        version: 23.0.9(@tangle-network/agent-eval@3.0.2(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7)))(@tangle-network/agent-interface@5.10.42)
+        version: 23.0.9(@tangle-network/agent-eval@3.0.2(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7)))(@tangle-network/agent-interface@5.10.44)
       '@tangle-network/agent-runtime':
         specifier: workspace:^
         version: link:..
       '@tangle-network/sandbox':
         specifier: 'catalog:'
-        version: 1.0.855(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7))
+        version: 1.0.913(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7))
     devDependencies:
       '@arethetypeswrong/cli':
         specifier: 'catalog:'
@@ -2367,8 +2367,8 @@ packages:
       playwright:
         optional: true
 
-  '@tangle-network/agent-interface@5.10.42':
-    resolution: {integrity: sha512-K7ackQ4AQy1aac9i1cRCkdk99Lo+aWBEY34xpHwpXxly05Qfm2L5Xk/fTMP1bi8x+17LVhNQPHd2EunolGJWXw==}
+  '@tangle-network/agent-interface@5.10.44':
+    resolution: {integrity: sha512-BI7q+uZGTuRxDYp0nO2+DhzlKcvMcDGApfzGp5QvnCT45xtViOaYRtoUQITawlk9l8RmEV8ucxdULR04uxxp8A==}
 
   '@tangle-network/agent-knowledge@23.0.9':
     resolution: {integrity: sha512-xfh01aXF1UvpVmNWv0V7hhvHtxDOs63iNjcZJSfu6J7q6H8WAdsxnSBTVVjJQ0kYQXNQ8iHrQcUHLvSlnuka3g==}
@@ -2388,8 +2388,8 @@ packages:
     peerDependencies:
       '@tangle-network/agent-interface': ^5.10.11
 
-  '@tangle-network/agent-provider-cli-bridge@2.0.25':
-    resolution: {integrity: sha512-QHfRlr6icNWtN+dnsupgGTZDZ/fF0c+7LGgTnbrZRd2ECMpfgvAA+SGWflsDnk+qQWxtGgkLtIdKivg7i5L4Bw==}
+  '@tangle-network/agent-provider-cli-bridge@2.0.28':
+    resolution: {integrity: sha512-XFtUqvOBI5Mk/ZaV0VBjTFDWalO3RqVojcSrhhphNek8lHCk8InbijBTWH1n85YpxWk9EhUo/qgi6XxFhADKdQ==}
     engines: {node: '>=22.19.0'}
 
   '@tangle-network/agent-provider-daytona@0.8.0':
@@ -2399,10 +2399,10 @@ packages:
   '@tangle-network/agent-provider-e2b@0.7.0':
     resolution: {integrity: sha512-UySeAbNi0pvKxij/mAhpxlrUF6QRBJ1aRcWQoKtQ/BGS6p1YPq1oRUlOeBNGVVFC4co4zEr2YqKz+l4c4p3/Ig==}
 
-  '@tangle-network/agent-provider-tangle@5.0.28':
-    resolution: {integrity: sha512-UZB+bHg/er4zMKKjcMMPQpcCPr8masy6plkwMuVOhqtT5xodtkTelwSE1R93FFbsBTQRj29roKce75cymu09eQ==}
+  '@tangle-network/agent-provider-tangle@5.0.31':
+    resolution: {integrity: sha512-BstJMb9gFoD4eaktA7ijUqwHH2IszbwQ58Rp3aE7GLITQorkgxoH7IK2run50MjnAiXb/AxzMsoyXq0eB+8LCA==}
     peerDependencies:
-      '@tangle-network/sandbox': '>=1.0.851 <2.0.0'
+      '@tangle-network/sandbox': '>=1.0.913 <2.0.0'
 
   '@tangle-network/agent-trace-contract@2.2.2':
     resolution: {integrity: sha512-46CGFTHw1E+Fvykjdf3tS0ysQugv+DdM9TptHjALVeFzO+Z4Baiw6XWJLYiP3fx/UEk3QCIiITD1qoPi8XfgkA==}
@@ -2418,9 +2418,6 @@ packages:
 
   '@tangle-network/cli-agent-registry@0.15.343':
     resolution: {integrity: sha512-5/KkEJMcd71U44Po1qGwj36FVmrG6R0FOl9VDR9oKxw7fHEWAd4CmdkfzBvQzYICmE2nE4NQfruMKrFbenx8Nw==}
-
-  '@tangle-network/cli-agent-registry@0.15.38':
-    resolution: {integrity: sha512-zu1S14GNzuHckEu6mlmLn63WFBsNSxXIwhIUkxvBFzTg2ZFuWFhuCJHVVqgO1JI1gimGL8HmsYnWzEojYYtohg==}
 
   '@tangle-network/harness-sessions@1.0.17':
     resolution: {integrity: sha512-AcqHwtr+CDXgVOBgsIcDcBiQTl1xGUcOh3kFH/eCKOSkR12X65QBpHOsptXO3GrU9aTJmX5rdDyjXuJbp9FMng==}
@@ -2511,8 +2508,8 @@ packages:
       viem:
         optional: true
 
-  '@tangle-network/sandbox@1.0.855':
-    resolution: {integrity: sha512-Na/fYWkeqL0PaV/+lbLMCcswDENCPb9TBSYV/ImNePDX5Z/+XxUs2GQDpj4EYx1CUAVPbDE1HBsHOW4NnEYeRA==}
+  '@tangle-network/sandbox@1.0.913':
+    resolution: {integrity: sha512-l/JyacX7DsRrum4ONdJo4F8hlZs1rx0riG7ESnW3y99uvSdUXXflHGY99++Km/Vsj4qYPMu00R6n7gbY3ctqbA==}
     peerDependencies:
       '@mastra/core': ^1.36.0
       '@modelcontextprotocol/sdk': ^1.30.0
@@ -3150,6 +3147,7 @@ packages:
   dts-resolver@3.0.0:
     resolution: {integrity: sha512-1T1f+z+4tl9XD+m+0HBgWoL/nm0bOIffyWaUuUSBlFg/86IWvfx+wjNaO/ybU0AJzG9/Mi5hBUgGV6zCmWEN7Q==}
     engines: {node: ^22.18.0 || >=24.0.0}
+    deprecated: 'Deprecated: oxc-resolver now has a built-in .d.ts resolver. Use ResolverFactory#resolveDtsSync from oxc-resolver >= 11.25.0 instead. See https://github.com/sxzz/dts-resolver#migration'
     peerDependencies:
       oxc-resolver: '>=11.0.0'
     peerDependenciesMeta:
@@ -3614,6 +3612,7 @@ packages:
   marked-terminal@7.3.0:
     resolution: {integrity: sha512-t4rBvPsHc57uE/2nJOLmMbZCQ4tgAccAED3ngXQqW6g+TxA488JzJ+FK3lQkzBQOI1mRV/r/Kq+1ZlJ4D0owQw==}
     engines: {node: '>=16.0.0'}
+    deprecated: Contains a bug, please upgrade to 7.3.1
     peerDependencies:
       marked: '>=1 <16'
 
@@ -6625,7 +6624,7 @@ snapshots:
 
   '@tangle-network/agent-core@1.0.3(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))':
     dependencies:
-      '@tangle-network/agent-interface': 5.10.42
+      '@tangle-network/agent-interface': 5.10.44
       '@tangle-network/agent-trace-contract': 2.2.2
       zod: 4.6.7
     optionalDependencies:
@@ -6636,7 +6635,7 @@ snapshots:
       '@asteasolutions/zod-to-openapi': 9.1.0(zod@4.6.7)
       '@hono/node-server': 2.1.6(hono@4.13.16)
       '@tangle-network/agent-core': 1.0.3(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
-      '@tangle-network/agent-interface': 5.10.42
+      '@tangle-network/agent-interface': 5.10.44
       '@tangle-network/agent-trace-contract': 2.2.2
       '@tangle-network/harness-sessions': 1.0.17(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
       hono: 4.13.16
@@ -6647,34 +6646,34 @@ snapshots:
     transitivePeerDependencies:
       - '@modelcontextprotocol/sdk'
 
-  '@tangle-network/agent-interface@5.10.42':
+  '@tangle-network/agent-interface@5.10.44':
     dependencies:
       '@noble/hashes': 2.4.0
       spdx-expression-parse: 5.0.0
       zod: 4.6.7
 
-  '@tangle-network/agent-knowledge@23.0.9(@tangle-network/agent-eval@3.0.2(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7)))(@tangle-network/agent-interface@5.10.42)':
+  '@tangle-network/agent-knowledge@23.0.9(@tangle-network/agent-eval@3.0.2(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7)))(@tangle-network/agent-interface@5.10.44)':
     dependencies:
       '@tangle-network/agent-eval': 3.0.2(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
-      '@tangle-network/agent-interface': 5.10.42
+      '@tangle-network/agent-interface': 5.10.44
       '@types/proper-lockfile': 4.1.4
       proper-lockfile: 4.1.2
       zod: 4.6.7
 
-  '@tangle-network/agent-profile-materialize@1.1.344(@tangle-network/agent-interface@5.10.42)':
+  '@tangle-network/agent-profile-materialize@1.1.344(@tangle-network/agent-interface@5.10.44)':
     dependencies:
-      '@tangle-network/agent-interface': 5.10.42
+      '@tangle-network/agent-interface': 5.10.44
 
-  '@tangle-network/agent-profile-materialize@1.1.64(@tangle-network/agent-interface@5.10.42)':
+  '@tangle-network/agent-profile-materialize@1.1.64(@tangle-network/agent-interface@5.10.44)':
     dependencies:
-      '@tangle-network/agent-interface': 5.10.42
+      '@tangle-network/agent-interface': 5.10.44
 
-  '@tangle-network/agent-provider-cli-bridge@2.0.25(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))':
+  '@tangle-network/agent-provider-cli-bridge@2.0.28(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))':
     dependencies:
       '@tangle-network/agent-core': 1.0.3(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
-      '@tangle-network/agent-interface': 5.10.42
-      '@tangle-network/agent-profile-materialize': 1.1.64(@tangle-network/agent-interface@5.10.42)
-      '@tangle-network/cli-agent-registry': 0.15.38
+      '@tangle-network/agent-interface': 5.10.44
+      '@tangle-network/agent-profile-materialize': 1.1.64(@tangle-network/agent-interface@5.10.44)
+      '@tangle-network/cli-agent-registry': 0.15.343
       undici: 8.12.3
     transitivePeerDependencies:
       - '@modelcontextprotocol/sdk'
@@ -6683,8 +6682,8 @@ snapshots:
     dependencies:
       '@daytonaio/sdk': 0.227.3(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)
       '@tangle-network/agent-core': 1.0.3(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
-      '@tangle-network/agent-interface': 5.10.42
-      '@tangle-network/agent-provider-cli-bridge': 2.0.25(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
+      '@tangle-network/agent-interface': 5.10.44
+      '@tangle-network/agent-provider-cli-bridge': 2.0.28(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
     transitivePeerDependencies:
       - '@modelcontextprotocol/sdk'
       - bufferutil
@@ -6694,16 +6693,16 @@ snapshots:
 
   '@tangle-network/agent-provider-e2b@0.7.0(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))':
     dependencies:
-      '@tangle-network/agent-interface': 5.10.42
-      '@tangle-network/agent-provider-cli-bridge': 2.0.25(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
+      '@tangle-network/agent-interface': 5.10.44
+      '@tangle-network/agent-provider-cli-bridge': 2.0.28(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
       e2b: 2.62.2
     transitivePeerDependencies:
       - '@modelcontextprotocol/sdk'
 
-  '@tangle-network/agent-provider-tangle@5.0.28(@tangle-network/sandbox@1.0.855(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7)))':
+  '@tangle-network/agent-provider-tangle@5.0.31(@tangle-network/sandbox@1.0.913(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7)))':
     dependencies:
-      '@tangle-network/agent-interface': 5.10.42
-      '@tangle-network/sandbox': 1.0.855(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7))
+      '@tangle-network/agent-interface': 5.10.44
+      '@tangle-network/sandbox': 1.0.913(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7))
 
   '@tangle-network/agent-trace-contract@2.2.2': {}
 
@@ -6713,13 +6712,7 @@ snapshots:
 
   '@tangle-network/cli-agent-registry@0.15.343':
     dependencies:
-      '@tangle-network/agent-interface': 5.10.42
-      jose: 6.2.15
-      zod: 4.6.7
-
-  '@tangle-network/cli-agent-registry@0.15.38':
-    dependencies:
-      '@tangle-network/agent-interface': 5.10.42
+      '@tangle-network/agent-interface': 5.10.44
       jose: 6.2.15
       zod: 4.6.7
 
@@ -6730,14 +6723,14 @@ snapshots:
     transitivePeerDependencies:
       - '@modelcontextprotocol/sdk'
 
-  '@tangle-network/sandbox-ui@11.0.13(@shikijs/themes@4.5.0)(@tangle-network/agent-interface@5.10.42)(@tangle-network/brand@1.31.14(react@19.3.1))(@tangle-network/ui@11.51.67(@shikijs/themes@4.5.0)(@tangle-network/brand@1.31.14(react@19.3.1))(@types/react@19.3.0)(nanostores@1.5.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(tailwindcss@4.3.3)':
+  '@tangle-network/sandbox-ui@11.0.13(@shikijs/themes@4.5.0)(@tangle-network/agent-interface@5.10.44)(@tangle-network/brand@1.31.14(react@19.3.1))(@tangle-network/ui@11.51.67(@shikijs/themes@4.5.0)(@tangle-network/brand@1.31.14(react@19.3.1))(@types/react@19.3.0)(nanostores@1.5.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(tailwindcss@4.3.3)':
     dependencies:
       '@lobehub/icons-static-svg': 1.101.0
       '@pierre/diffs': 1.6.2(@shikijs/themes@4.5.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-dialog': 1.3.1(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-dropdown-menu': 2.2.1(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-select': 2.4.1(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      '@tangle-network/agent-interface': 5.10.42
+      '@tangle-network/agent-interface': 5.10.44
       '@tangle-network/brand': 1.31.14(react@19.3.1)
       '@tangle-network/ui': 11.51.67(@shikijs/themes@4.5.0)(@tangle-network/brand@1.31.14(react@19.3.1))(@types/react@19.3.0)(nanostores@1.5.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)
       css-tree: 3.2.1
@@ -6764,7 +6757,7 @@ snapshots:
   '@tangle-network/sandbox@1.0.575(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7))':
     dependencies:
       '@tangle-network/agent-core': 1.0.3(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
-      '@tangle-network/agent-interface': 5.10.42
+      '@tangle-network/agent-interface': 5.10.44
       '@tangle-network/agent-trace-contract': 2.2.2
       tar-stream: 3.2.2
       zod: 4.6.7
@@ -6777,10 +6770,10 @@ snapshots:
       - bare-buffer
       - react-native-b4a
 
-  '@tangle-network/sandbox@1.0.855(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7))':
+  '@tangle-network/sandbox@1.0.913(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7))':
     dependencies:
       '@tangle-network/agent-core': 1.0.3(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
-      '@tangle-network/agent-interface': 5.10.42
+      '@tangle-network/agent-interface': 5.10.44
       '@tangle-network/agent-trace-contract': 2.2.2
       tar-stream: 3.2.2
       zod: 4.6.7
@@ -6799,8 +6792,8 @@ snapshots:
     dependencies:
       '@modelcontextprotocol/sdk': 1.32.2(supports-color@10.2.2)(zod@4.6.7)
       '@tangle-network/agent-core': 1.0.3(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
-      '@tangle-network/agent-interface': 5.10.42
-      '@tangle-network/agent-profile-materialize': 1.1.344(@tangle-network/agent-interface@5.10.42)
+      '@tangle-network/agent-interface': 5.10.44
+      '@tangle-network/agent-profile-materialize': 1.1.344(@tangle-network/agent-interface@5.10.44)
       '@tangle-network/agent-trace-contract': 2.2.2
       '@tangle-network/cli-agent-registry': 0.15.343
       '@tangle-network/sdk-cli-runner': 0.3.33
@@ -6813,7 +6806,7 @@ snapshots:
   '@tangle-network/sdk-provider-codex@0.4.278(supports-color@10.2.2)':
     dependencies:
       '@tangle-network/agent-backend-types': 1.3.16
-      '@tangle-network/agent-interface': 5.10.42
+      '@tangle-network/agent-interface': 5.10.44
       '@tangle-network/sdk-cli-runner': 0.3.33
       '@tangle-network/sdk-provider-cli-base': 0.13.327(supports-color@10.2.2)
       '@tangle-network/sdk-session-persistence': 0.7.31
@@ -6825,7 +6818,7 @@ snapshots:
 
   '@tangle-network/sdk-session-persistence@0.7.31':
     dependencies:
-      '@tangle-network/agent-interface': 5.10.42
+      '@tangle-network/agent-interface': 5.10.44
 
   '@tangle-network/ui@11.51.67(@shikijs/themes@4.5.0)(@tangle-network/brand@1.31.14(react@19.3.1))(@types/react@19.3.0)(nanostores@1.5.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)':
     dependencies:
@@ -6849,7 +6842,7 @@ snapshots:
       '@radix-ui/react-switch': 1.4.1(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-tabs': 1.2.1(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-tooltip': 1.4.1(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      '@tangle-network/agent-interface': 5.10.42
+      '@tangle-network/agent-interface': 5.10.44
       '@tangle-network/brand': 1.31.14(react@19.3.1)
       class-variance-authority: 0.7.1
       clsx: 2.1.1
