@@ -26,8 +26,8 @@ import {
   createTurnEventArchive,
   isTerminalEnvironmentEvent,
   sandboxEventFromEnvironmentEvent,
+  sandboxFramesFromEnvironmentEvent,
   textFromEnvironmentEvent,
-  usageSandboxEvent,
 } from './provider-event-projection'
 import type { StreamProviderExecutorArgs } from './provider-invocation'
 import type { RetainedAwaitingResult } from './provider-retained-observation'
@@ -142,11 +142,9 @@ export class ProviderTurnObserver {
       for (const progress of sandboxProgressEvents(sandboxEvent, toolParts)) {
         yield { kind: 'progress', progress }
       }
-      const usageEvent = usageSandboxEvent(event)
-      const metered = [
-        ...(usageEvent ? this.usage.observe(usageEvent) : []),
-        ...this.usage.observe(sandboxEvent, this.observeModelBoundary),
-      ]
+      const metered = sandboxFramesFromEnvironmentEvent(event, sandboxEvent).flatMap((frame) => [
+        ...this.usage.observe(frame, this.observeModelBoundary),
+      ])
       // The consumer may close this generator as soon as it sees the crossing.
       // Send the exact native stop first and retain the receipt even if cancellation fails.
       try {
