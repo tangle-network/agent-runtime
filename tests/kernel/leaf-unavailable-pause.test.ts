@@ -88,9 +88,8 @@ async function leafFixture(options: {
         ? { ...caps, retainedControl: { ...caps.retainedControl, toolChoiceNone: true as const } }
         : caps
     }
-    const wrap = async (environment: AgentEnvironment): Promise<AgentEnvironment> => ({
+    const wrap = (environment: AgentEnvironment): AgentEnvironment => ({
       ...environment,
-      ...(options.finalJson ? { capabilities: await capabilities() } : {}),
       dispatch: async (turn) => {
         dispatches.push({
           environmentId: environment.id,

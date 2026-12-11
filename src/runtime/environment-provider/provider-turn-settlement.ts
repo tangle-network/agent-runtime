@@ -192,7 +192,7 @@ export class ProviderTurnSettlement {
           ...(resetAt === undefined ? {} : { resetAt }),
         }
     }
-    const controls = this.environment.capabilities?.retainedControl
+    const controls = args.scope.state.retained?.capabilities.retainedControl
     const maxUsd = args.node?.maxUsd
     if (
       settled.outcome?.failure?.code === 'invalid-final-json' &&

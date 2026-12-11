@@ -328,7 +328,7 @@ export async function providerExecutionSource(
   const capabilities = args.retention || needsMcp ? await args.provider.capabilities() : undefined
   if (
     selectedTurn.toolChoice === 'none' &&
-    (!args.retention || !capabilities?.retainedControl?.toolChoiceNone)
+    (!args.retention || !capabilities?.retainedControl)
   )
     throw new Error('the provider cannot enforce a tool-free retained turn')
   if (

@@ -205,8 +205,8 @@ catalogs:
       specifier: ^2.2.2
       version: 2.2.2
     '@tangle-network/sandbox':
-      specifier: ^1.0.813
-      version: 1.0.855
+      specifier: 1.0.913
+      version: 1.0.913
     '@types/node':
       specifier: 26.6.6
       version: 26.6.6
@@ -379,7 +379,7 @@ importers:
         version: link:..
       '@tangle-network/sandbox':
         specifier: 'catalog:'
-        version: 1.0.855(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7))
+        version: 1.0.913(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7))
     devDependencies:
       '@arethetypeswrong/cli':
         specifier: 'catalog:'
@@ -2490,26 +2490,6 @@ packages:
 
   '@tangle-network/sandbox@1.0.575':
     resolution: {integrity: sha512-W6V0H0Wu45tv4hYs+Sce0p4Y39SOJV0jUbycixqv6RYV4OYQ88xHP14cRoiSXk6aJHh2NhETs0IVu1W+S/j01g==}
-    peerDependencies:
-      '@mastra/core': ^1.36.0
-      '@modelcontextprotocol/sdk': ^1.30.0
-      ai: ^6.0.175 || ^7.0.107
-      openai: ^6.36.0
-      viem: ^2.0.0
-    peerDependenciesMeta:
-      '@mastra/core':
-        optional: true
-      '@modelcontextprotocol/sdk':
-        optional: true
-      ai:
-        optional: true
-      openai:
-        optional: true
-      viem:
-        optional: true
-
-  '@tangle-network/sandbox@1.0.855':
-    resolution: {integrity: sha512-Na/fYWkeqL0PaV/+lbLMCcswDENCPb9TBSYV/ImNePDX5Z/+XxUs2GQDpj4EYx1CUAVPbDE1HBsHOW4NnEYeRA==}
     peerDependencies:
       '@mastra/core': ^1.36.0
       '@modelcontextprotocol/sdk': ^1.30.0
@@ -6775,22 +6755,6 @@ snapshots:
       - tailwindcss
 
   '@tangle-network/sandbox@1.0.575(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7))':
-    dependencies:
-      '@tangle-network/agent-core': 1.0.3(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
-      '@tangle-network/agent-interface': 5.10.44
-      '@tangle-network/agent-trace-contract': 2.2.2
-      tar-stream: 3.2.2
-      zod: 4.6.7
-    optionalDependencies:
-      '@modelcontextprotocol/sdk': 1.32.2(supports-color@10.2.2)(zod@4.6.7)
-      undici: 8.12.3
-      viem: 2.56.9(typescript@6.0.3)(zod@4.6.7)
-    transitivePeerDependencies:
-      - bare-abort-controller
-      - bare-buffer
-      - react-native-b4a
-
-  '@tangle-network/sandbox@1.0.855(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7))':
     dependencies:
       '@tangle-network/agent-core': 1.0.3(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
       '@tangle-network/agent-interface': 5.10.44
