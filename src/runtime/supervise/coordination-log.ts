@@ -111,13 +111,14 @@ function persisted(event: CoordinationEvent): boolean {
 /** FS-backed coordination log. Concurrent callers share a commit and wait for its fsync. */
 export class FileCoordinationLog implements CoordinationLog {
   private readonly writeContext = captureRunWriteContext()
-  private appendTail: Promise<void> = Promise.resolve()
-  private pending?: {
-    claim: ReturnType<typeof currentRunWriteClaim>
-    lines: string[]
-    characters: number
-    committed: Promise<void>
-  }
+  private appendTail:
+    | {
+        claim: ReturnType<typeof currentRunWriteClaim>
+        lines?: string[]
+        characters: number
+        committed: Promise<void>
+      }
+    | undefined
 
   constructor(private readonly path: string) {}
 
@@ -135,25 +136,28 @@ export class FileCoordinationLog implements CoordinationLog {
       ...record,
     }
     const line = encodeJsonLine(entry)
-    return this.writeContext(() => {
-      const claim = currentRunWriteClaim()
-      let group = this.pending
-      // Cap the temporary joined string. An oversized individual record still commits on its own.
-      if (!group || group.claim !== claim || group.characters + line.length > 1024 * 1024) {
-        const lines: string[] = []
-        const committed = this.appendTail.then(async () => {
-          if (this.pending?.lines === lines) this.pending = undefined
-          await mkdir(dirname(this.path), { recursive: true })
-          await appendEncodedJsonLines(this.path, lines.join('\n'))
-        })
-        this.appendTail = committed.catch(() => undefined)
-        group = { claim, lines, characters: 0, committed }
-        this.pending = group
-      }
-      group.lines.push(line)
-      group.characters += line.length + 1
-      return group.committed
-    })
+    return this.writeContext(() => this.appendRecord(line))
+  }
+
+  private appendRecord(line: string): Promise<void> {
+    const claim = currentRunWriteClaim()
+    const tail = this.appendTail
+    // Cap the joined string. A single oversized record still commits on its own.
+    if (tail?.lines && tail.claim === claim && tail.characters + line.length <= 1024 * 1024) {
+      tail.lines.push(line)
+      tail.characters += line.length + 1
+      return tail.committed
+    }
+
+    const lines = [line]
+    const commit = async () => {
+      if (this.appendTail?.lines === lines) this.appendTail.lines = undefined
+      await mkdir(dirname(this.path), { recursive: true })
+      await appendEncodedJsonLines(this.path, lines.join('\n'))
+    }
+    const committed = (tail?.committed ?? Promise.resolve()).then(commit, commit)
+    this.appendTail = { claim, lines, characters: line.length + 1, committed }
+    return committed
   }
 
   async load(runId: string, ownerId?: CoordinationOwnerId): Promise<PriorCoordination> {
