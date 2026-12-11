@@ -1,3 +1,4 @@
+import { hasCompleteCacheBreakdown } from '../util'
 import { assertResources } from './resources'
 import type { Budget, Spend } from './types'
 
@@ -84,7 +85,7 @@ export function assertValidSpend(spend: Spend, label: string): void {
     // after charging the request's output. Replay its recorded token floor and unknown price.
     const unpricedRemainder =
       turn.granularity === 'unsegmented-turn' &&
-      turn.tokens.tokensKnown === false &&
+      (turn.tokens.tokensKnown === false || !hasCompleteCacheBreakdown(turn.tokens)) &&
       turn.usd === undefined
     if (
       turn.reasoningOutputTokens !== undefined &&

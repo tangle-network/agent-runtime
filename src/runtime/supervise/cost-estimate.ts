@@ -16,25 +16,25 @@ export function priceSubscriptionTurn(
   const tokens = cloneTokenUsage(usage)
   // A partial terminal delta can classify output already accounted for by earlier requests.
   // It cannot assign those reasoning tokens to the unpriced remainder.
+  const hasPriceInputs = tokens.tokensKnown !== false && hasCompleteCacheBreakdown(tokens)
   const unallocatedReasoning =
     granularity === 'unsegmented-turn' &&
-    tokens.tokensKnown === false &&
+    !hasPriceInputs &&
     reasoningOutputTokens !== undefined &&
     Number.isSafeInteger(reasoningOutputTokens) &&
     reasoningOutputTokens > tokens.output
-  const usd =
-    tokens.tokensKnown === false || !hasCompleteCacheBreakdown(tokens)
-      ? undefined
-      : priceTokens(
-          {
-            model,
-            inputTokens: tokens.input,
-            outputTokens: tokens.output,
-            ...(tokens.cacheRead === undefined ? {} : { cacheReadTokens: tokens.cacheRead }),
-            ...(tokens.cacheWrite === undefined ? {} : { cacheWriteTokens: tokens.cacheWrite }),
-          },
-          granularity,
-        )
+  const usd = !hasPriceInputs
+    ? undefined
+    : priceTokens(
+        {
+          model,
+          inputTokens: tokens.input,
+          outputTokens: tokens.output,
+          ...(tokens.cacheRead === undefined ? {} : { cacheReadTokens: tokens.cacheRead }),
+          ...(tokens.cacheWrite === undefined ? {} : { cacheWriteTokens: tokens.cacheWrite }),
+        },
+        granularity,
+      )
   return {
     model,
     modelSource,

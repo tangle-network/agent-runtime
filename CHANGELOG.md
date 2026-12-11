@@ -1,6 +1,6 @@
 ## 15.0.5
 
-Resume and settle a run whose provider reported earlier reasoning tokens with an unpriced terminal usage remainder. Preserve the measured token floor and unknown price across replay.
+Resume and settle a run whose provider reported earlier reasoning tokens with an unpriced terminal usage remainder. Preserve the measured token floor and unknown price across replay, including multi-request turns with known token totals and incomplete cache attribution.
 
 Graph workers that end with malformed JSON can restate their result once in the original provider session when it supports a tool-free turn. Both invocations retain their evidence and share the original budget.
 
