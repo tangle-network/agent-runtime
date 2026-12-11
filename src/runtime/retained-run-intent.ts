@@ -119,6 +119,7 @@ export function retainedTurnMaterial(
   return definedMaterial({
     prompt: input.prompt,
     parts: input.parts,
+    toolChoice: input.toolChoice,
     model: input.model,
     profileDigest:
       input.profile === undefined ? undefined : canonicalAgentProfileDigest(input.profile),

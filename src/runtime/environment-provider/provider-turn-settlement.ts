@@ -199,9 +199,7 @@ export class ProviderTurnSettlement {
       this.retained &&
       args.retention?.continueInvocation &&
       !isFormatCorrection(args.task) &&
-      controls &&
-      'toolChoiceNone' in controls &&
-      controls.toolChoiceNone === true &&
+      controls?.toolChoiceNone &&
       !args.retention.holdOnSettle?.(executionSpent) &&
       (maxUsd === undefined ||
         (budgetUsdKnown(executionSpent) && budgetUsd(executionSpent) < maxUsd))
