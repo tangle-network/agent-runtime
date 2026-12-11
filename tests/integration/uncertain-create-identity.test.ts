@@ -947,8 +947,14 @@ describe('accepted native recovery and historical identities', () => {
         { current: state.runs[1]?.runControlRef, replay: state.runs[1]?.runControlRef },
         { current: state.runs[2]?.runControlRef, replay: state.runs[1]?.runControlRef },
       ])
-      expect(selected.map((input) => input.model)).toEqual([
+      expect(state.runs.map((native) => object(native.backend.model ?? {}).model)).toEqual([
         undefined,
+        'fixture-next-model',
+        'fixture-next-model',
+      ])
+      const profiles = state.runs.map((native) => object(object(native.backend.profile).model))
+      expect(profiles.map((model) => model.default)).toEqual([
+        'fixture-model',
         'fixture-next-model',
         'fixture-next-model',
       ])
