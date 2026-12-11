@@ -583,7 +583,11 @@ async function runtime(
     response.end()
     return
   }
-  const inventory = path === '/snapshots' && request.method === 'GET'
+  const inventory =
+    (path === '/snapshots' && request.method === 'GET') ||
+    (path === '/workspace-operations/lookup' &&
+      request.method === 'POST' &&
+      input.kind === 'checkpoint')
   if (
     inventory ||
     (request.method === 'POST' && ['/files/write', '/process/spawn'].includes(path))
@@ -1053,6 +1057,9 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     })
     return json(response, 200, { installed: true, harness: grant.harness, cliAuth: grant.cliAuth })
   }
+  const lookup = url.pathname.match(/^\/v1\/sandboxes\/([^/]+)\/workspace-operations\/lookup$/)
+  if (lookup && request.method === 'POST')
+    return runtime(request, response, url, lookup[1]!, '/workspace-operations/lookup')
   const snapshots = url.pathname.match(/^\/v1\/sandboxes\/([^/]+)\/snapshots$/)
   if (snapshots && request.method === 'GET')
     return runtime(request, response, url, snapshots[1]!, '/snapshots')

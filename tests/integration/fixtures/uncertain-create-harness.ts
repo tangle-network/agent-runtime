@@ -8,6 +8,7 @@ import { onTestFinished } from 'vitest'
 import { FileSpawnJournal, loadSpawnForest, type SpawnEvent } from '../../../src/runtime'
 import { writeAtomicDurableFile } from '../../../src/runtime/supervise/durable-file'
 import { waitForState } from '../../helpers/observable-state'
+import { identifyObservationReads } from './observation-read-kind.mjs'
 import {
   type Configuration,
   durableBytes,
@@ -65,6 +66,7 @@ export class ProcessFixture {
   readonly children: Array<{ process: ChildProcess; closed: Promise<void> }> = []
   coordinator: ChildProcess | undefined
   url = ''
+  private stopObserving: (() => void) | undefined
   private constructor(
     readonly directory: string,
     readonly scenario: Scenario,
@@ -106,6 +108,7 @@ export class ProcessFixture {
       fixture.url = String(
         object(JSON.parse(readFileSync(join(directory, 'service-ready.json'), 'utf8'))).url,
       )
+      fixture.stopObserving = identifyObservationReads(fixture.url)
       if (options.rootReadOutage) await fixture.control({ rootReadOutage: true })
       if (options.coordinator !== false) await fixture.resume()
       return fixture
@@ -343,6 +346,8 @@ export class ProcessFixture {
         failures.push(error)
       }
     }
+    this.stopObserving?.()
+    this.stopObserving = undefined
     if (failures.length) throw new AggregateError(failures, 'fixture process cleanup failed')
   }
 }

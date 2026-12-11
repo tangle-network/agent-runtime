@@ -6,7 +6,6 @@ import { expect, type onTestFinished } from 'vitest'
 import { FileSpawnJournal } from '../../../src/durable/spawn-journal/journal-store'
 import { createFileRunContext, supervise } from '../../../src/runtime'
 import { runtimeToolDeclarations, testAgentProfile } from '../../kernel/test-agent-profile'
-import { identifyObservationReads } from './observation-read-kind.mjs'
 import { ProcessFixture, prepareExecutables } from './uncertain-create-harness'
 
 // The release gate exercises the SDK and Runtime defaults past the original outage duration.
@@ -48,7 +47,6 @@ export async function runPlacementCapacityRoot(
     executables,
     { coordinator: false, ...(finished ? { onTestFinished: finished } : {}) },
   )
-  const stopObserving = identifyObservationReads(fixture.url)
   const runId = `placement-${refusal}-${end}`
   const runDir = join(fixture.directory, 'run')
   try {
@@ -123,7 +121,6 @@ export async function runPlacementCapacityRoot(
       ])
     return { result, records, state }
   } finally {
-    stopObserving()
     await fixture.close()
     await rm(bundle, { recursive: true, force: true })
   }
