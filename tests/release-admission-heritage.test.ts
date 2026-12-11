@@ -22,6 +22,7 @@ afterEach(async () => {
 /** A registry that `npm view` and `npm pack` read over HTTP, serving exact archive bytes. */
 async function startRegistry() {
   const packages = new Map<string, Map<string, Buffer>>()
+  const publishTimes = new Map<string, Record<string, string>>()
   let url = ''
   const server = createServer((request, response) => {
     const { pathname } = new URL(request.url ?? '/', 'http://registry')
@@ -47,7 +48,12 @@ async function startRegistry() {
       return [version, { name: path, version, dist }] as const
     })
     const latest = manifests.at(-1)?.[0]
-    const body = { name: path, 'dist-tags': { latest }, versions: Object.fromEntries(manifests) }
+    const body = {
+      name: path,
+      'dist-tags': { latest },
+      versions: Object.fromEntries(manifests),
+      time: publishTimes.get(path),
+    }
     response.writeHead(200).end(JSON.stringify(body))
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -56,7 +62,8 @@ async function startRegistry() {
   url = `http://127.0.0.1:${address.port}`
   return {
     url,
-    publish(name: string, version: string, bytes: Buffer) {
+    publish(name: string, version: string, bytes: Buffer, publishedAt = '2026-01-01T00:00:00Z') {
+      publishTimes.set(name, { ...publishTimes.get(name), [version]: publishedAt })
       packages.set(name, new Map([...(packages.get(name) ?? []), [version, bytes]]))
     },
     close: () =>
@@ -158,18 +165,25 @@ describe('release admission reads own members beside a heritage clause over a de
     peerDependencies: { '@fixture/waterfall': waterfallRange },
   })
 
-  async function released(options: { waterfallRange?: string; servesWaterfall?: boolean } = {}) {
+  async function released(
+    options: { waterfallRange?: string; servesWaterfall?: boolean; laterPublishedAt?: string } = {},
+  ) {
     const { waterfallRange = '^1.0.0', servesWaterfall = true } = options
     const fixture = await setup()
-    const publish = async (name: string, version: string, archive: Promise<string>) =>
-      fixture.registry.publish(name, version, await readFile(await archive))
+    const publish = async (name: string, version: string, archive: Promise<string>, at?: string) =>
+      fixture.registry.publish(name, version, await readFile(await archive), at)
     const exports = { '.': { types: './dist/index.d.ts' } }
     const dependency = (version: string, members?: string) =>
       pack(fixture.work, { name: '@fixture/waterfall', version, exports }, waterfall(members))
     if (servesWaterfall) {
       await publish('@fixture/waterfall', '1.0.0', dependency('1.0.0'))
       // A later patch of the dependency whose props lost `live`.
-      await publish('@fixture/waterfall', '1.0.1', dependency('1.0.1', ''))
+      await publish(
+        '@fixture/waterfall',
+        '1.0.1',
+        dependency('1.0.1', ''),
+        options.laterPublishedAt,
+      )
     }
     const previous = pack(fixture.work, manifest('1.0.0', waterfallRange), workspace())
     await publish('@fixture/workspace', '1.0.0', previous)
@@ -209,6 +223,22 @@ describe('release admission reads own members beside a heritage clause over a de
     const result = await admit(env, candidate)
     expect(result.output).toContain('@fixture/workspace@1.0.1 needs a major bump over 1.0.0')
     expect(result.admitted).toBe(false)
+  })
+
+  it('compares archive declarations using the peers published by the release cohort cutoff', async () => {
+    const { registryCutoff } = JSON.parse(await readFile('release/cohort.json', 'utf8'))
+    const laterPublishedAt = new Date(Date.parse(registryCutoff) + 1_000).toISOString()
+    const { work, env } = await released({ waterfallRange: '1.0.0', laterPublishedAt })
+    const candidate = await pack(
+      work,
+      manifest('1.0.1'),
+      workspace({ own: `${files}  context?: string;\n` }),
+    )
+
+    const current = await admit(env, candidate)
+    expect(current.output).toContain('needs a major bump over 1.0.0')
+    const frozen = await admit(env, candidate, '--cohort-dependencies')
+    expect(frozen.output).toContain('@fixture/workspace@1.0.1 admitted over 1.0.0')
   })
 
   it('still refuses an own member added beside a dependency it cannot read', async () => {

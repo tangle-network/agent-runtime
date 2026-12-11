@@ -83,7 +83,7 @@ const packed = mkdtempSync(join(tmpdir(), 'release-prepare-'))
 try {
   execFileSync('pnpm', ['pack', '--pack-destination', packed], { cwd: repoRoot, stdio: 'ignore' })
   const archive = join(packed, readdirSync(packed).find((file) => file.endsWith('.tgz')))
-  const admission = ['scripts/check-version-bump.mjs', '--archive', archive, '--as', version, '--consumer', consumer ?? 'its CHANGELOG']
+  const admission = ['scripts/check-version-bump.mjs', '--archive', archive, '--cohort-dependencies', '--as', version, '--consumer', consumer ?? 'its CHANGELOG']
   console.log(execFileSync(process.execPath, admission, { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim())
 } catch (error) {
   const hint = level !== 'major' && /needs a major bump/.test(error.stderr) ? '\nAdd a "type: major" release note that names this break (docs/release-versioning.md rule 2).' : ''

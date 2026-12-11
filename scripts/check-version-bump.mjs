@@ -307,7 +307,8 @@ const unpack = (archive, directory) => {
   const root = join(directory, 'package')
   // Nothing is installed beside an archive; a dependency whose heritage an interface reads is fetched once for both.
   execFileSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'check-api-surface.mjs'), '--write', '.'],
-    { env: { ...process.env, API_SURFACE_ROOT: root, API_SURFACE_DEPENDENCIES: join(dirname(directory), 'dependencies') },
+    { env: { ...process.env, API_SURFACE_ROOT: root, API_SURFACE_DEPENDENCIES: join(dirname(directory), 'dependencies'),
+      ...(dependencyCutoff && { API_SURFACE_DEPENDENCY_CUTOFF: dependencyCutoff }) },
       stdio: ['ignore', 'ignore', 'inherit'] })
   // Packages whose types a consumer compiles against through these declarations.
   const imports = new Set(declarations(root).flatMap((file) =>
@@ -383,6 +384,9 @@ const admitArchive = (archive, consumer, asVersion) => {
 }
 
 const flag = (name) => process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1]?.replace(/^--.*/, '') : undefined
+// Sparse consumers can continue to compare against the current registry without a Runtime cohort.
+const dependencyCutoff = process.argv.includes('--cohort-dependencies')
+  ? (await import('./lib/registry-cutoff.mjs')).releaseRegistryCutoff() : undefined
 if (flag('--archive') !== undefined) {
   try {
     process.stdout.write(`${admitArchive(flag('--archive'), flag('--consumer'), flag('--as'))}\n`)

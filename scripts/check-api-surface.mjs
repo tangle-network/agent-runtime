@@ -306,9 +306,14 @@ const fetchDependency = (name, manifest, cache) => {
   if (ranges.size !== 1) return null
   const [range] = ranges
   if (typeof range !== 'string' || /^[a-z]+:/i.test(range) || range.includes('/')) return null
-  const versions = [npmJson(['view', `${name}@${range}`, 'version', '--json'])].flat()
+  const matches = [npmJson(['view', `${name}@${range}`, 'version', '--json'])].flat()
     .map((version) => /^(\d+)\.(\d+)\.(\d+)$/.exec(String(version))?.slice(1).map(Number)).filter(Boolean)
-  if (versions.length === 0) return null
+  if (matches.length === 0) return null
+  const cutoff = process.env.API_SURFACE_DEPENDENCY_CUTOFF
+  // npm view lists every match even with --before. Intersect npm's matches with its publish times.
+  const times = cutoff ? npmJson(['view', name, 'time', '--json']) : undefined
+  const versions = cutoff ? matches.filter((parts) => Date.parse(times?.[parts.join('.')]) <= Date.parse(cutoff)) : matches
+  if (versions.length === 0) throw new DependencyUnavailable(`no ${name}@${range} published by ${cutoff}`)
   if (new Set(versions.map(([major, minor]) => (major >= 1 ? `${major}` : `0.${minor}`))).size !== 1) return null
   const version = versions.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]).at(-1).join('.')
   const directory = join(cache, `${name.replace('/', '+')}@${version}`)
