@@ -427,6 +427,7 @@ function finalJsonValue(text: string | undefined): string {
 export function jsonResultFromEvents(
   events: AgentEnvironmentEvent[],
   authored?: { schema: AgentOutputSchema; run: AgentExactRunControlRef | undefined },
+  toolFree = false,
 ): Pick<ExecutorResult<unknown>, 'out' | 'outcome'> {
   if (events.some((event) => event.type === 'result' && event.data.eventStreamComplete === false))
     return refusedJson('complete native event observation is required', {
@@ -456,6 +457,12 @@ export function jsonResultFromEvents(
     return { out: receipt.data.value }
   }
   const projected = events.map(sandboxEventFromEnvironmentEvent)
+  if (toolFree && projected.some(isToolBearingEvent)) {
+    return refusedJson('the tool-free correction contained tool activity', {
+      kind: 'infra',
+      code: 'tool-free-turn-violated',
+    })
+  }
   const text =
     collectAgentFinalMessageText(projected) ??
     (projected.some(isToolBearingEvent) ? undefined : collectAgentResponseText(projected))
@@ -469,8 +476,12 @@ export function jsonResultFromEvents(
     }
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error
+    // SyntaxError messages can include private assistant text. Only an offset may enter the outcome.
+    const position = /\bposition (\d+)\b/u.exec(error.message)?.[1]
+    const reason =
+      text === undefined ? 'missing final assistant message' : 'invalid final assistant JSON'
     return refusedJson(
-      `${text === undefined ? 'missing final assistant message' : 'invalid final assistant JSON'}; return only a JSON value after tool use`,
+      `${reason}${position === undefined ? '' : ` at position ${position}`}; return only a JSON value after tool use`,
       { kind: 'work', code: 'invalid-final-json' },
     )
   }

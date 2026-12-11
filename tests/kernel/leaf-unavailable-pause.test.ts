@@ -44,6 +44,7 @@ afterEach(async () => {
 interface Dispatch {
   readonly environmentId: string
   readonly sessionId: string | undefined
+  readonly toolChoice?: unknown
   readonly prompt: string | undefined
   readonly profile: AgentProfile | undefined
   readonly turnId: string | undefined
@@ -57,6 +58,7 @@ interface Dispatch {
  */
 async function leafFixture(options: {
   readonly failure: (dispatch: number) => string | undefined
+  readonly finalJson?: (dispatch: number) => string
   readonly failureCode?: string
   /** A dated reset on the refusal's error event, as a legacy outcome carries it. */
   readonly failureResetAt?: string
@@ -80,13 +82,21 @@ async function leafFixture(options: {
   let creates = 0
   const provider = (): AgentEnvironmentProvider => {
     const base = durableRetainedProvider(stateFile)
-    const wrap = (environment: AgentEnvironment): AgentEnvironment => ({
+    const capabilities = async () => {
+      const caps = await base.capabilities()
+      return options.finalJson && caps.retainedControl
+        ? { ...caps, retainedControl: { ...caps.retainedControl, toolChoiceNone: true as const } }
+        : caps
+    }
+    const wrap = async (environment: AgentEnvironment): Promise<AgentEnvironment> => ({
       ...environment,
+      ...(options.finalJson ? { capabilities: await capabilities() } : {}),
       dispatch: async (turn) => {
         dispatches.push({
           environmentId: environment.id,
           sessionId: turn.sessionId,
           prompt: turn.prompt,
+          ...('toolChoice' in turn ? { toolChoice: turn.toolChoice } : {}),
           profile: promptOptionsFromAgentTurnInput(turn).backend?.profile,
           turnId: turn.turnId,
           executionId: turn.executionId,
@@ -138,6 +148,7 @@ async function leafFixture(options: {
           },
           result: async () => ({
             ...(await session.result()),
+            ...(options.finalJson ? { text: options.finalJson(dispatches.length) } : {}),
             usage:
               failure === undefined
                 ? { inputTokens: 3, outputTokens: 2 }
@@ -154,6 +165,7 @@ async function leafFixture(options: {
     })
     return {
       ...base,
+      capabilities,
       create: async (input) => {
         creates += 1
         return wrap(await base.create(input))
@@ -264,6 +276,51 @@ async function nativeCapture(request: NativeCaptureRequest) {
     signal: request.signal,
   })
 }
+
+it.each([true, false])(
+  're-enters the same retained worker once to restate malformed JSON (valid=%s)',
+  async (valid) => {
+    const first = ['```json', String.raw`{"a":"x\'y"}`, '```'].join('\n')
+    const corrected = '{"a":"accepted"}'
+    const fixture = await leafFixture({
+      failure: () => undefined,
+      finalJson: (dispatch) => (dispatch === 1 || !valid ? first : corrected),
+      executor: { outputFormat: 'json' },
+    })
+    await fixture.run(async (scope) => {
+      scope.spawn(fixture.worker(), 'Return the result as JSON.', {
+        key: 'format',
+        budget: { maxIterations: 1, maxTokens: 50 },
+      })
+      const settled = await scope.next()
+      expect(settled?.kind).toBe(valid ? 'done' : 'down')
+      return 'observed'
+    })
+    expect(fixture.creates()).toBe(1)
+    expect(fixture.dispatches).toHaveLength(2)
+    const [work, correction] = fixture.dispatches
+    expect(correction).toMatchObject({
+      environmentId: work!.environmentId,
+      sessionId: work!.sessionId,
+      toolChoice: 'none',
+    })
+    expect(correction!.executionId).not.toBe(work!.executionId)
+    const events = await fixture.leafEvents()
+    const results = events.filter((row) => row.kind === 'execution-result')
+    expect(results).toHaveLength(2)
+    expect(results[0]?.outcome?.errorCode).toBe('RUNTIME_OUTPUT_FORMAT_INVALID')
+    expect(results[1]?.spent.tokens).toMatchObject({ input: 6, output: 4 })
+    if (valid)
+      expect(await fixture.context.blobs.get(results[1]!.outRef)).toEqual({ a: 'accepted' })
+    else expect(results[1]?.outcome?.errorCode).toBe('RUNTIME_OUTPUT_FORMAT_INVALID')
+    const evidence = await Promise.all(
+      events
+        .filter((row) => row.kind === 'execution-evidence')
+        .map((row) => fixture.context.blobs.get(row.outRef)),
+    )
+    expect(evidence.filter((item) => JSON.stringify(item).includes('finalText'))).toHaveLength(2)
+  },
+)
 
 describe('a leaf whose model provider refuses its turn for capacity', () => {
   it('retains a verified native receipt for every exact invocation before reusing or deleting its environment', async () => {

@@ -16,6 +16,7 @@ import { providerExecutionSource } from './provider-execution-source'
 import type { ProviderExecutorOptions } from './provider-executor-admission'
 import type { ProviderExecutorScope } from './provider-executor-state'
 import { ProviderFileOutput } from './provider-file-output'
+import { isFormatCorrection } from './provider-format-correction'
 import {
   providerTurnDefaults,
   providerTurnWithDefaults,
@@ -34,12 +35,20 @@ function invocationTurn(args: StreamProviderExecutorArgs) {
   // `acquireSandbox` exists because a raw `SandboxClient.create` returns before the box is ready;
   // wrapping a second readiness poll around a provider that already honors the contract would hide
   // a provider that does not, and a provider that does not is an upstream defect to report.
-  const defaultTurn = taskToTurnInput(args.task, linked)
-  const turn = providerTurnWithDefaults(
+  const correction = isFormatCorrection(args.task) ? args.task : undefined
+  const original = correction ? correction.originalTask : args.task
+  const defaultTurn = taskToTurnInput(original, linked)
+  const mapped = providerTurnWithDefaults(
     providerTurnDefaults(args.options.promptOptions, `providerAsExecutor(${args.provider.name})`),
-    args.options.taskToTurn?.(args.task, args.profile, defaultTurn) ?? defaultTurn,
+    args.options.taskToTurn?.(original, args.profile, defaultTurn) ?? defaultTurn,
     linked,
   )
+  // Preserve the profile, route and turn defaults that were bound to the work. The
+  // journaled correction supplies the entire new message, including after reattachment.
+  const { parts: _parts, ...withoutParts } = mapped
+  const turn = correction
+    ? { ...withoutParts, prompt: correction.prompt, toolChoice: 'none' as const }
+    : mapped
   if (args.options.defaults?.metadata?.runtimeProviderPlacement === undefined) return turn
   if (turn.model !== undefined && turn.model !== concreteProfileModel(args.profile)) {
     throw new ValidationError('provider placement: taskToTurn cannot replace the profile model')
@@ -135,6 +144,7 @@ export interface StreamProviderExecutorArgs {
 }
 
 export interface ProviderInvocationEnd {
+  readonly formatError?: string
   /** The upstream refused the turn for capacity, and the environment was kept to continue in. */
   readonly unavailable?: {
     readonly signal: string
