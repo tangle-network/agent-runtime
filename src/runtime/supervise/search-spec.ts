@@ -390,7 +390,7 @@ const ownedBy: Readonly<Record<SearchSpecOwnedOption, string>> = Object.freeze({
   analysts: 'inputs.analysts',
   analyzeOnSettle: 'evaluate.analysts',
   stopRule: 'stop.plateau',
-  maxDepth: "select 'advisor'",
+  maxDepth: "workers.count or select 'advisor'",
   inheritSpawnRights: "select 'advisor'",
 })
 
@@ -587,7 +587,8 @@ export function compileSearchSpec(raw: SearchSpec, inputs: SearchSpecInputs): Co
   const axisOptions = {
     continuation,
     execution,
-    ...(spec.workers.count > 0 ? { workerSlots: spec.workers.count } : {}),
+    // A slot count of zero means unbounded to the allocator. Root depth zero forbids child admission.
+    ...(spec.workers.count === 0 ? { maxDepth: 0 } : { workerSlots: spec.workers.count }),
     ...(spec.workers.models === undefined ? {} : { allowedModels: spec.workers.models }),
     ...(spec.comms === 'messages'
       ? { peerMail: { limits: { ...mailLimits, maxSentPerWorker } } }
@@ -675,11 +676,6 @@ export function compileSearchSpec(raw: SearchSpec, inputs: SearchSpecInputs): Co
       `select '${spec.select}' runs the root under Runtime's continuation (context, evaluate and ` +
         `stop), which drives an external harness; profile '${profile.name}' runs on the router ` +
         "brain. Give it a harness such as claude-code or codex, or use select 'code'",
-    )
-  }
-  if (spec.workers.count === 0 && grantsSpawn(profile)) {
-    refuse(
-      `workers.count 0 runs the root alone, but profile '${profile.name}' grants ${SPAWN_GRANT}`,
     )
   }
   if (spec.workers.count > 0 && !grantsSpawn(profile)) {
