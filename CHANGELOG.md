@@ -1,3 +1,11 @@
+## 15.0.8
+
+A graph can turn on extra profile fields with a declared boolean parameter. Use `profileWhen` on agent nodes to request native output schemas on supported seats while preserving the original profile when disabled.
+
+A graph manager can submit a map of named node outputs through a harness that encodes the result as a JSON string. Runtime checks and retains the same decoded object. Text results and caller-supplied checks keep their original inputs.
+
+External workers can return their native result when using product tools such as Knowledge search. They keep the same assignment checks as other leaves. Managers still submit results through coordination.
+
 ## 15.0.7
 
 Count native model requests once when a provider attaches a cumulative usage snapshot to the same frame. Preserve measured cache reads while enforcing live token limits.
