@@ -297,9 +297,16 @@ export async function startRetainedRun(
   assertStableText(identity.executionId, 'retained execution id')
   if (options.turn.previousRun !== undefined) {
     const previous = AgentExactRunControlRefSchema.parse(options.turn.previousRun)
-    if (options.existingEnvironmentId !== previous.environmentId || options.provider.name !== previous.provider ||
-      identity.sessionId !== previous.sessionId || identity.executionId === previous.executionId || contextTransfer !== undefined)
-      throw new Error('retained predecessor must own the same provider, environment and native session before this new turn')
+    if (
+      options.existingEnvironmentId !== previous.environmentId ||
+      options.provider.name !== previous.provider ||
+      identity.sessionId !== previous.sessionId ||
+      identity.executionId === previous.executionId ||
+      contextTransfer !== undefined
+    )
+      throw new Error(
+        'retained predecessor must own the same provider, environment and native session before this new turn',
+      )
   }
   assertRetainedContextTransferIdentity(transferReceipt, identity)
   AgentTurnInputSchema.parse(

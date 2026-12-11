@@ -59,7 +59,8 @@ function acknowledgeTerminal(environment: AgentEnvironment): AgentEnvironment {
           // Lose the first response and submit the same turn to the actual SDK again.
           const retry = await dispatch(input)
           record(join(directory, 'successor-replay.jsonl'), {
-            first: admitted.controlRef, replay: retry.controlRef,
+            first: admitted.controlRef,
+            replay: retry.controlRef,
           })
           return retry
         }

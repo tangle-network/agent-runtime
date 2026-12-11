@@ -350,7 +350,8 @@ async function act(run: NativeRun): Promise<void> {
   }
   if (scenario === 'model-selection') {
     if (state.runs.length === 1) await steeredRunCanSubmit
-    if (state.runs.length === 3) await tool(run, 'submit_result', { result: { answer: 'delivered' } })
+    if (state.runs.length === 3)
+      await tool(run, 'submit_result', { result: { answer: 'delivered' } })
   }
   const name = String(profile.name)
   const spawnChild =
@@ -580,7 +581,9 @@ async function runtime(
     if (scenario.startsWith('dispatch-')) note('required-capture-capabilities', { environmentId })
     return json(response, 200, {
       ...runtimeCapabilities,
-      ...(scenario === 'model-selection' && { dispatch: { ...runtimeCapabilities.dispatch, previousRun: true } }),
+      ...(scenario === 'model-selection' && {
+        dispatch: { ...runtimeCapabilities.dispatch, previousRun: true },
+      }),
       ...(scenario.startsWith('dispatch-')
         ? { nativeSessionCaptureVersion: 2, nativeSessionCaptureHarnesses: ['opencode'] }
         : {}),
@@ -659,10 +662,20 @@ async function runtime(
     note('stream-http-request', { environmentId, executionId, input, bodyDigest: digest(input) })
     const existing = state.runs.find((candidate) => candidate.executionId === executionId)
     if (input.previousRun !== undefined && !existing) {
-      const previous = state.runs.filter((entry) => entry.environmentId === environmentId && entry.sessionId === input.sessionId).at(-1)
-      if (!previous || previous.status !== 'completed' ||
-        canonicalCandidateDigest(previous.runControlRef) !== canonicalCandidateDigest(input.previousRun))
-        return jsonError(response, 409, {message: 'retained predecessor no longer owns this session'})
+      const previous = state.runs
+        .filter(
+          (entry) => entry.environmentId === environmentId && entry.sessionId === input.sessionId,
+        )
+        .at(-1)
+      if (
+        !previous ||
+        previous.status !== 'completed' ||
+        canonicalCandidateDigest(previous.runControlRef) !==
+          canonicalCandidateDigest(input.previousRun)
+      )
+        return jsonError(response, 409, {
+          message: 'retained predecessor no longer owns this session',
+        })
     }
     const prepared = sessions.get(`${environmentId}:${input.sessionId}`)
     const isolated =
@@ -803,9 +816,15 @@ async function runtime(
     if ('modelChange' in instruction) {
       if (scenario !== 'model-selection' || instruction.modelChange.boundary !== 'next_turn')
         throw new Error('unexpected model selection for this service')
-      const acknowledgement = { operationId: instruction.operationId, run: instruction.run,
-        status, modelChange: instruction.modelChange, requestDigest: canonicalCandidateDigest(instruction) } as const
-      if (status === 'queued') staged.set(current.executionId, { request: instruction, acknowledgement })
+      const acknowledgement = {
+        operationId: instruction.operationId,
+        run: instruction.run,
+        status,
+        modelChange: instruction.modelChange,
+        requestDigest: canonicalCandidateDigest(instruction),
+      } as const
+      if (status === 'queued')
+        staged.set(current.executionId, { request: instruction, acknowledgement })
       return json(response, 200, acknowledgement)
     }
     note(status === 'queued' ? 'native-steer' : 'native-steer-not-live', {
@@ -876,9 +895,13 @@ async function runtime(
         status: run.status,
         activeExecutionId: run.executionId,
         latestExecutionId: run.executionId,
-        ...(scenario === 'model-selection' && { modelChange: {
-          run: run.runControlRef, boundary: 'next_turn', selection: staged.get(run.executionId),
-        } }),
+        ...(scenario === 'model-selection' && {
+          modelChange: {
+            run: run.runControlRef,
+            boundary: 'next_turn',
+            selection: staged.get(run.executionId),
+          },
+        }),
         runControlRef: run.runControlRef,
       })
     }

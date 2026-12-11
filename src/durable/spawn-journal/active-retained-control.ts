@@ -37,8 +37,13 @@ export async function readActiveRetainedNodeControl(options: {
   const closed = (candidate: SpawnForestNode) => {
     if (!isTerminalNodeStatus(candidate.status)) return false
     const events = forest.trees.find((entry) => entry.root === candidate.treeRoot)?.events
-    const last = events?.filter((event) => event.id === candidate.id &&
-      (event.kind === 'settled' || event.kind === 'cancelled' || event.kind === 'reopened')).at(-1)
+    const last = events
+      ?.filter(
+        (event) =>
+          event.id === candidate.id &&
+          (event.kind === 'settled' || event.kind === 'cancelled' || event.kind === 'reopened'),
+      )
+      .at(-1)
     return last?.kind !== 'reopened'
   }
   if (matches.length !== 1 || !node || closed(node)) return null
@@ -61,7 +66,10 @@ export async function readActiveRetainedNodeControl(options: {
   let modelSelection: ActiveRetainedNodeControl['modelSelection']
   for (const event of tree.events) {
     if (event.id !== nodeId) {
-      if (seen.has(event.id) && (event.kind === 'reopened' || event.kind === 'settled' || event.kind === 'cancelled'))
+      if (
+        seen.has(event.id) &&
+        (event.kind === 'reopened' || event.kind === 'settled' || event.kind === 'cancelled')
+      )
         controlRef = undefined
       continue
     }

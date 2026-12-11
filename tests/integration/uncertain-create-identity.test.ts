@@ -37,15 +37,15 @@ afterAll(async () => {
 })
 function fixtureProvider(fixture: ProcessFixture, name: string) {
   return createTangleProvider({
-        name,
-        client: new Sandbox({
-          apiKey: 'local-fixture-not-a-secret',
-          baseUrl: fixture.url,
-          platformUrl: fixture.url,
-          trustLocalCliAuth: false,
-          directExec: false,
-        }),
-      })
+    name,
+    client: new Sandbox({
+      apiKey: 'local-fixture-not-a-secret',
+      baseUrl: fixture.url,
+      platformUrl: fixture.url,
+      trustLocalCliAuth: false,
+      directExec: false,
+    }),
+  })
 }
 
 function inputs(events: SpawnEvent[], id = rootId) {
@@ -896,28 +896,46 @@ describe('accepted native recovery and historical identities', () => {
     await withFixture('model-selection', executables, async (fixture) => {
       const journal = new FileSpawnJournal(join(fixture.directory, 'run', 'spawn-journal.jsonl'))
       const target = { journal, runId: rootId, nodeId: rootId }
-      await fixture.wait('first dispatch committed', async () => intents(await fixture.events()).length > 0 &&
-        (await readActiveRetainedNodeControl(target)) !== null)
+      await fixture.wait(
+        'first dispatch committed',
+        async () =>
+          intents(await fixture.events()).length > 0 &&
+          (await readActiveRetainedNodeControl(target)) !== null,
+      )
       const first = await readActiveRetainedNodeControl(target)
       if (!first) throw new Error('root has no current dispatch')
       const run = first.controlRef
       const provider = fixtureProvider(fixture, run.provider)
       const handle = await reconnectRetainedRun({ provider, controlRef: run })
-      expect(await handle?.modelChangeCapability?.(run)).toMatchObject({ run, boundary: 'next_turn' })
-      const request = { operationId: 'select-second-model', run, modelChange: { model: 'fixture-next-model', boundary: 'next_turn' as const } }
+      expect(await handle?.modelChangeCapability?.(run)).toMatchObject({
+        run,
+        boundary: 'next_turn',
+      })
+      const request = {
+        operationId: 'select-second-model',
+        run,
+        modelChange: { model: 'fixture-next-model', boundary: 'next_turn' as const },
+      }
       const acknowledgement = await handle?.changeModel?.(request)
       expect(acknowledgement).toMatchObject({ status: 'queued', modelChange: request.modelChange })
       const owner = await provider.get?.(run.environmentId)
       if (!owner?.dispatch) throw new Error('missing actual retained session dispatch')
-      await expect(owner.dispatch({
-        sessionId: run.sessionId, executionId: 'stale-caller-target', turnId: 'stale-caller-turn',
-        prompt: 'This stale turn cannot run.', model: request.modelChange.model,
-        previousRun: {...run, executionId: 'superseded-source'},
-      })).rejects.toThrow(/predecessor|previousRun|previous run/i)
+      await expect(
+        owner.dispatch({
+          sessionId: run.sessionId,
+          executionId: 'stale-caller-target',
+          turnId: 'stale-caller-turn',
+          prompt: 'This stale turn cannot run.',
+          model: request.modelChange.model,
+          previousRun: { ...run, executionId: 'superseded-source' },
+        }),
+      ).rejects.toThrow(/predecessor|previousRun|previous run/i)
 
       expect((await fixture.state()).runs).toHaveLength(1)
       await fixture.control({ finish: true })
-      await fixture.wait('native third turn submitted', async () => fixture.outcomes().some((row) => row.kind === 'settled'))
+      await fixture.wait('native third turn submitted', async () =>
+        fixture.outcomes().some((row) => row.kind === 'settled'),
+      )
       const state = await fixture.state()
       const posts = requests(state, 'stream-http-request')
       const selected = state.runs.map((native) => {
@@ -928,15 +946,35 @@ describe('accepted native recovery and historical identities', () => {
       expect(readRecords(join(fixture.directory, 'successor-replay.jsonl'))).toEqual([
         { first: state.runs[1]?.runControlRef, replay: state.runs[1]?.runControlRef },
       ])
-      expect(selected.map((input) => input.model)).toEqual([undefined, 'fixture-next-model', 'fixture-next-model'])
-      expect(state.runs.map((native) => native.sessionId)).toEqual([run.sessionId, run.sessionId, run.sessionId])
+      expect(selected.map((input) => input.model)).toEqual([
+        undefined,
+        'fixture-next-model',
+        'fixture-next-model',
+      ])
+      expect(state.runs.map((native) => native.sessionId)).toEqual([
+        run.sessionId,
+        run.sessionId,
+        run.sessionId,
+      ])
       expect(new Set(state.runs.map((native) => native.executionId)).size).toBe(3)
       expect(selected.map((input) => input.previousRun)).toEqual([
-        undefined, state.runs[0]!.runControlRef, state.runs[1]!.runControlRef,
+        undefined,
+        state.runs[0]!.runControlRef,
+        state.runs[1]!.runControlRef,
       ])
-      const inputs = (await journal.loadTree(rootId) ?? []).filter((event) => event.kind === 'execution-input')
-      expect(inputs.map((input) => input.previousRun)).toEqual([undefined, state.runs[0]!.runControlRef, state.runs[1]!.runControlRef])
-      expect(inputs.map((input) => input.modelSelection)).toEqual([undefined, {request, acknowledgement}, {request, acknowledgement}])
+      const inputs = ((await journal.loadTree(rootId)) ?? []).filter(
+        (event) => event.kind === 'execution-input',
+      )
+      expect(inputs.map((input) => input.previousRun)).toEqual([
+        undefined,
+        state.runs[0]!.runControlRef,
+        state.runs[1]!.runControlRef,
+      ])
+      expect(inputs.map((input) => input.modelSelection)).toEqual([
+        undefined,
+        { request, acknowledgement },
+        { request, acknowledgement },
+      ])
       expect(await readActiveRetainedNodeControl(target)).toBeNull()
     })
   }, 120_000)
