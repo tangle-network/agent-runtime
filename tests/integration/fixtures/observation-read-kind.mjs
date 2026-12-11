@@ -16,7 +16,10 @@ const result = SandboxSession.prototype.result
 
 function identifyRequest({ request }) {
   if (origins.has(request.origin) && request.path.includes('/agents/')) {
-    request.addHeader('x-fixture-observation-reader', readingResult.getStore() ? 'result' : 'events')
+    request.addHeader(
+      'x-fixture-observation-reader',
+      readingResult.getStore() ? 'result' : 'events',
+    )
   }
 }
 
