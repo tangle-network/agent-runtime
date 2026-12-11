@@ -80,11 +80,17 @@ export function assertValidSpend(spend: Spend, label: string): void {
     if (turn.usd !== undefined && (!Number.isFinite(turn.usd) || turn.usd < 0)) {
       throw new Error(`${label}.subscriptionTurns has an invalid list price`)
     }
+    // Older providers could attach a cumulative reasoning count to the unpriced remainder
+    // after charging the request's output. Replay its recorded token floor and unknown price.
+    const unpricedRemainder =
+      turn.granularity === 'unsegmented-turn' &&
+      turn.tokens.tokensKnown === false &&
+      turn.usd === undefined
     if (
       turn.reasoningOutputTokens !== undefined &&
       (!Number.isSafeInteger(turn.reasoningOutputTokens) ||
         turn.reasoningOutputTokens < 0 ||
-        turn.reasoningOutputTokens > turn.tokens.output)
+        (!unpricedRemainder && turn.reasoningOutputTokens > turn.tokens.output))
     )
       throw new Error(`${label}.subscriptionTurns reasoning exceeds output or is invalid`)
     assertValidSpend(
