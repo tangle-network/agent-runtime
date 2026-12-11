@@ -14,6 +14,14 @@ export function priceSubscriptionTurn(
   granularity: SubscriptionTurnPrice['granularity'] = 'unsegmented-turn',
 ): SubscriptionTurnPrice {
   const tokens = cloneTokenUsage(usage)
+  // A partial terminal delta can classify output already accounted for by earlier requests.
+  // It cannot assign those reasoning tokens to the unpriced remainder.
+  const unallocatedReasoning =
+    granularity === 'unsegmented-turn' &&
+    tokens.tokensKnown === false &&
+    reasoningOutputTokens !== undefined &&
+    Number.isSafeInteger(reasoningOutputTokens) &&
+    reasoningOutputTokens > tokens.output
   const usd =
     tokens.tokensKnown === false || !hasCompleteCacheBreakdown(tokens)
       ? undefined
@@ -32,7 +40,9 @@ export function priceSubscriptionTurn(
     modelSource,
     catalogRevision: ROUTER_PRICE_SOURCE.commit,
     granularity,
-    ...(reasoningOutputTokens === undefined ? {} : { reasoningOutputTokens }),
+    ...(reasoningOutputTokens === undefined || unallocatedReasoning
+      ? {}
+      : { reasoningOutputTokens }),
     tokens,
     ...(usd === undefined ? {} : { usd }),
   }
