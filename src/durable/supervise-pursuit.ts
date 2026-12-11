@@ -11,6 +11,7 @@ import {
 } from '../runtime/supervise/graph'
 import { graphExecutionOptions } from '../runtime/supervise/graph-backend'
 import { readRootStreamReceipt } from '../runtime/supervise/root-stream'
+import { readRunCancellation, readRunCancelRequest } from '../runtime/supervise/run-cancellation'
 import { supervisorRunDir } from '../runtime/supervise/run-layout'
 import { RunParkedError } from '../runtime/supervise/run-parking'
 import { type SuperviseOptions, supervise } from '../runtime/supervise/supervise'
@@ -103,6 +104,9 @@ export interface SupervisePursuitOptions extends SuperviseOptions {
    * reservation policy the recorded run refuses ("resume budget mismatch") writes nothing.
    */
   readonly reopen?: RunReopen
+  /** Recover this pending file-backed cancellation under the run directory lock. A missing,
+   * different or terminal operation refuses entry before the observer or execution starts. */
+  readonly pendingCancellationId?: string
 }
 
 export interface SupervisedPursuitResult<Result> {
@@ -162,6 +166,17 @@ async function supervisePursuitScoped(
   opts: SupervisePursuitOptions,
 ): Promise<SupervisedPursuitResult<Awaited<ReturnType<typeof supervise>>>> {
   assertPursuitDirectory(opts, 'supervisePursuit')
+  if (
+    opts.pendingCancellationId !== undefined &&
+    (opts.reopen !== undefined ||
+      opts.fork !== undefined ||
+      opts.versions !== undefined ||
+      opts.runContext !== undefined)
+  ) {
+    throw new TypeError(
+      'Pending cancellation replay requires the existing file run and its directory lock',
+    )
+  }
   if (opts.reopen !== undefined) assertRunReopen(opts.reopen, opts)
 
   if (opts.versions !== undefined) {
@@ -180,6 +195,7 @@ async function supervisePursuitScoped(
     versions: _versions,
     observerDelivery: _observerDelivery,
     reopen,
+    pendingCancellationId: _pendingCancellationId,
     ...superviseOptions
   } = opts
 
@@ -309,6 +325,18 @@ async function runDurablePursuit<Result>(
     let delivery: PursuitObserverDeliverer | undefined
     let terminalState: 'done' | 'failed' | 'running' = 'failed'
     try {
+      if ('pendingCancellationId' in opts && opts.pendingCancellationId !== undefined) {
+        const request = readRunCancelRequest(runDir)
+        if (request?.operationId !== opts.pendingCancellationId) {
+          throw new Error(`Run cancellation '${opts.pendingCancellationId}' is not pending`)
+        }
+        const ack = readRunCancellation(runDir, request.operationId)
+        if (ack !== undefined && ack.effect !== 'cancel_requested') {
+          throw new Error(
+            `Run cancellation '${request.operationId}' already has effect '${ack.effect}'`,
+          )
+        }
+      }
       const observer = createFileObserverHooks(observerPath, pursuitId)
       if (opts.reopen !== undefined)
         await reopenSettledRun({
