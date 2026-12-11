@@ -47,7 +47,6 @@ import type {
   ExecutorMaterialization,
   ExecutorProgressEvent,
   ExecutorResult,
-  ProviderModelAttemptEvidence,
   ProviderModelExecutionEvidence,
   Scope,
   Spend,
@@ -145,43 +144,6 @@ function ownerSpendDelta(total: Spend, committed: Spend): Spend {
   }
 }
 
-/** The served-model evidence one provider attempt proves, frozen for the meter. */
-function providerModelEvidence(
-  attempt: ProviderModelAttemptEvidence | undefined,
-): ProviderModelExecutionEvidence {
-  if (attempt === undefined) {
-    return providerAttemptEvidence(undefined)
-  }
-  const observations = Object.freeze([...attempt.observations])
-  const models = Object.freeze([...new Set(observations)])
-  const providerDispatch = attempt.providerDispatch
-  return Object.freeze(
-    attempt.identityConflict === true ||
-      providerDispatch === 'not_started' ||
-      (providerDispatch !== 'not_started' && observations.length === 0)
-      ? {
-          status: 'unknown' as const,
-          attempts: Object.freeze([
-            Object.freeze({
-              observations,
-              ...(attempt.identityConflict === true ? { identityConflict: true } : {}),
-              ...(providerDispatch === 'not_started' ? { providerDispatch } : {}),
-            }),
-          ]),
-          models,
-          reason:
-            attempt.identityConflict === true
-              ? ('provider-model-conflict' as const)
-              : ('provider-model-missing' as const),
-        }
-      : {
-          status: 'known' as const,
-          attempts: Object.freeze([Object.freeze({ observations })]),
-          models,
-        },
-  )
-}
-
 /**
  * One driver attempt's settle-once state: its metering against the manager's scope, its
  * materialization receipt, and its teardown. Every exit of `executeDriverAttempt` reads and
@@ -228,8 +190,12 @@ export class DriverExecutionAttempt {
   }
 
   private nextProviderEvidence(): ProviderModelExecutionEvidence {
-    const evidence = runtimeOwnedExecutorProviderEvidence(this.executor)
-    return providerModelEvidence(evidence?.attempts[this.meteredProviderAttempts++])
+    const evidence = runtimeOwnedExecutorProviderEvidence(
+      this.executor,
+      this.meteredProviderAttempts,
+    )
+    this.meteredProviderAttempts += Math.max(1, evidence?.attempts.length ?? 0)
+    return evidence ?? providerAttemptEvidence(undefined)
   }
 
   // A completed turn found past its budget ends the drive at the turn boundary (`budgetStop`);

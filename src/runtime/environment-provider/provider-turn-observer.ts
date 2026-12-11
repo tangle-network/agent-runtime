@@ -40,8 +40,8 @@ export class ProviderTurnObserver {
   text = ''
   terminal = false
   private readonly seenTraceCalls = new Set<string>()
-  private readonly acceptedChanges = new Map<string, string>()
-  private readonly authorizedModels = new Set<string>()
+  private readonly acceptedChanges = new Map<string, { model: string; digest: string }>()
+  private readonly launchModel?: string
   private declaredModel?: string
 
   constructor(
@@ -50,8 +50,8 @@ export class ProviderTurnObserver {
     private readonly retained: boolean,
     turnModel: string | undefined,
   ) {
-    this.declaredModel = turnModel ?? concreteProfileModel(args.profile)
-    if (this.declaredModel) this.authorizedModels.add(this.declaredModel)
+    this.launchModel = turnModel ?? concreteProfileModel(args.profile)
+    this.declaredModel = this.launchModel
   }
 
   private acceptModelChange(event: AgentEnvironmentEvent): void {
@@ -73,29 +73,31 @@ export class ProviderTurnObserver {
       return
     const prior = this.acceptedChanges.get(request.operationId)
     if (prior !== undefined) {
-      if (prior !== ack.requestDigest)
+      if (prior.digest !== ack.requestDigest)
         throw new Error('provider reused a model change operation for another request')
       return
     }
-    this.acceptedChanges.set(request.operationId, ack.requestDigest)
-    this.authorizedModels.add(request.modelChange.model)
+    this.acceptedChanges.set(request.operationId, {
+      model: request.modelChange.model,
+      digest: ack.requestDigest,
+    })
     this.usage.selectModel(request.modelChange.model)
   }
 
   // A response for an already running call can follow a newer selection. Group observed
   // models in receipt order. Only the native or provider record establishes a boundary.
   private observeModelBoundary = (model: string): void => {
-    if (
-      !this.acceptedChanges.size ||
-      (this.declaredModel && observedModelMatchesDeclared(model, this.declaredModel))
-    )
-      return
-    for (const authorized of this.authorizedModels) {
-      if (!observedModelMatchesDeclared(model, authorized)) continue
-      recordRuntimeOwnedProviderAttemptStart(this.args.scope.executor())
-      this.declaredModel = authorized
-      return
+    if (!this.acceptedChanges.size) return
+    let matching =
+      this.launchModel && observedModelMatchesDeclared(model, this.launchModel)
+        ? this.launchModel
+        : undefined
+    for (const selection of this.acceptedChanges.values()) {
+      if (observedModelMatchesDeclared(model, selection.model)) matching = selection.model
     }
+    if (matching === undefined || matching === this.declaredModel) return
+    recordRuntimeOwnedProviderAttemptStart(this.args.scope.executor(), 'same-native-turn')
+    this.declaredModel = matching
   }
 
   /** The platform's `effectiveBackend` (on `execution.started` and the terminal event) is the
@@ -105,14 +107,13 @@ export class ProviderTurnObserver {
   private recordServedModel(sandboxEvent: SandboxEvent): void {
     const executor = this.args.scope.executor()
     const served = sandboxEventServedBackend(sandboxEvent)
-    if (this.declaredModel !== undefined) {
-      for (const model of sandboxEventProviderModels(sandboxEvent)) {
-        this.observeModelBoundary(model)
-        const verdict = reportedServedModel(model, this.declaredModel)
-        this.usage.recordServedModel(model)
-        if (verdict === 'conflict') recordRuntimeOwnedProviderIdentityConflict(executor)
-        else recordRuntimeOwnedProviderModel(executor, model, { reportedByProvider: true })
-      }
+    for (const model of sandboxEventProviderModels(sandboxEvent)) {
+      this.observeModelBoundary(model)
+      if (this.declaredModel === undefined) continue
+      const verdict = reportedServedModel(model, this.declaredModel)
+      this.usage.recordServedModel(model)
+      if (verdict === 'conflict') recordRuntimeOwnedProviderIdentityConflict(executor)
+      else recordRuntimeOwnedProviderModel(executor, model, { reportedByProvider: true })
     }
     // Sidecar computes effectiveBackend from its resolved launch configuration. A repeated
     // launch echo cannot name which model served a request inside a subsequently changed turn.
