@@ -1,5 +1,9 @@
 ## 15.0.4
 
+Honor structured provider reset times from Bridge so a graph can stop when its deadline arrives before the next eligible turn.
+
+An admitted turn whose provider confirms that the subscription quota is exhausted settles with its original failure and reset time, allowing the supervisor to try its next seat. A credential refusal that leaves the result unknown returns to the existing reconciliation policy. Transient rate limits still retry the same result read.
+
 Treat any harness signal death (`killed by SIG…` / `terminated by SIG…`) like SIGKILL: infra, release the dead execution, and replace once in the same session (#2778).
 
 Open native transcripts for nested scope owners using their journaled parent and recover older self-parent receipts when the journal establishes the same scope and execution attempt.
