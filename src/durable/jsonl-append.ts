@@ -33,9 +33,14 @@ export async function appendCommittedJsonLine(
   record: unknown,
   options: { readonly journalStamp?: boolean } = {},
 ): Promise<string | undefined> {
+  return appendEncodedJsonLines(path, encodeJsonLine(record), options.journalStamp === true)
+}
+
+/** Encode one complete record before admitting it to an append. @internal */
+export function encodeJsonLine(record: unknown): string {
   const encoded = JSON.stringify(record)
   if (encoded === undefined) throw new TypeError('JSONL records must be JSON serializable')
-  return appendEncodedJsonLines(path, encoded, options.journalStamp === true)
+  return encoded
 }
 
 /** Commit newline-separated, individually JSON-encoded records using one fenced write and fsync. @internal */

@@ -18,7 +18,7 @@
 
 import { mkdir } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { appendEncodedJsonLines } from '../../durable/jsonl-append'
+import { appendEncodedJsonLines, encodeJsonLine } from '../../durable/jsonl-append'
 import { readCommittedJsonLines } from '../../durable/jsonl-file'
 import { captureRunWriteContext, currentRunWriteClaim } from '../../durable/run-fence'
 import type {
@@ -134,7 +134,7 @@ export class FileCoordinationLog implements CoordinationLog {
       ...(ownerId !== undefined ? { ownerId } : {}),
       ...record,
     }
-    const line = JSON.stringify(entry)
+    const line = encodeJsonLine(entry)
     return this.writeContext(() => {
       const claim = currentRunWriteClaim()
       let group = this.pending
