@@ -13,7 +13,7 @@ export async function nextNativeModelSelection(
   owned: readonly SpawnEvent[],
   priorInput: Extract<SpawnEvent, { kind: 'execution-input' }> | undefined,
   signal: AbortSignal,
-): Promise<OwnerState['modelSelection']> {
+): Promise<Pick<OwnerState, 'modelSelection' | 'previousRun'> | undefined> {
   const prior = state.priorSession
   if (!prior || state.freshSessions || !priorInput || !state.provider?.get) return undefined
   const attempt = owned.slice(owned.indexOf(priorInput) + 1)
@@ -51,5 +51,6 @@ export async function nextNativeModelSelection(
   const capability = AgentRunModelChangeCapabilitySchema.parse(observed)
   if (!sameAgentRunControlRef(capability.run, run))
     throw new Error('provider returned a model selection for another execution')
-  return capability.selection ?? priorInput.modelSelection
+  const modelSelection = capability.selection ?? priorInput.modelSelection
+  return modelSelection ? { modelSelection, previousRun: run } : undefined
 }

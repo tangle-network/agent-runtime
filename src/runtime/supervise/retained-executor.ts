@@ -1,4 +1,5 @@
 import type {
+  AgentExactRunControlRef,
   AgentProfile,
   AgentRunModelChangeCapability,
   WorkspaceCheckpointRef,
@@ -36,6 +37,7 @@ export const retainedExecutorSeamKey = 'runtime.retainedExecutor'
 export interface RetainedExecutorContext {
   /** Selection sealed in this input before its normal native dispatch. */
   readonly modelSelection?: AgentRunModelChangeCapability['selection']
+  readonly previousRun?: AgentExactRunControlRef
   /** The supervising run’s clock for durable native-stop evidence. */
   readonly now?: () => number
   /** Stable across recovery; distinct for deliberate later invocations of one owner. */

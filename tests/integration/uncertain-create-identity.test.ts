@@ -914,6 +914,9 @@ describe('accepted native recovery and historical identities', () => {
       expect(selected.map((row) => object(row.input).model)).toEqual([undefined, 'fixture-next-model', 'fixture-next-model'])
       expect(state.runs.map((native) => native.sessionId)).toEqual([run.sessionId, run.sessionId, run.sessionId])
       expect(new Set(state.runs.map((native) => native.executionId)).size).toBe(3)
+      expect(selected.map((row) => object(row.input).previousRun)).toEqual([
+        undefined, state.runs[0]!.runControlRef, state.runs[1]!.runControlRef,
+      ])
       const inputs = (await journal.loadTree(rootId) ?? []).filter((event) => event.kind === 'execution-input')
       expect(inputs.map((input) => input.modelSelection)).toEqual([undefined, {request, acknowledgement}, {request, acknowledgement}])
       expect(await readActiveRetainedNodeControl(target)).toBeNull()

@@ -71,9 +71,13 @@ export async function* streamProviderExecutor(
 ): AsyncGenerator<UsageEvent, ProviderInvocationEnd, undefined> {
   const started = Date.now()
   const authoredTurn = invocationTurn(args)
+  if (authoredTurn.previousRun !== undefined)
+    throw new ValidationError('provider task mapping cannot replace the retained predecessor')
   const selection = args.retention?.modelSelection
+  if (selection && !args.retention?.previousRun)
+    throw new ValidationError('a sealed native model selection lacks its immediate predecessor')
   const turn = selection
-    ? { ...authoredTurn, model: selection.request.modelChange.model }
+    ? { ...authoredTurn, model: selection.request.modelChange.model, previousRun: args.retention?.previousRun }
     : authoredTurn
   if (
     [args.profile, args.createProfile].some(

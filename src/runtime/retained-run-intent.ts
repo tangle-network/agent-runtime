@@ -121,6 +121,7 @@ export function retainedTurnMaterial(
     parts: input.parts,
     toolChoice: input.toolChoice,
     model: input.model,
+    previousRun: input.previousRun,
     profileDigest:
       input.profile === undefined ? undefined : canonicalAgentProfileDigest(input.profile),
     timeoutMs: input.timeoutMs,
