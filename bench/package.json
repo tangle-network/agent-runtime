@@ -50,7 +50,7 @@
     "@tangle-network/agent-interface": "catalog:",
     "@tangle-network/agent-knowledge": "catalog:",
     "@tangle-network/agent-runtime": "workspace:^",
-    "@tangle-network/sandbox": "catalog:"
+    "@tangle-network/sandbox": "^1.0.913"
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "catalog:",
