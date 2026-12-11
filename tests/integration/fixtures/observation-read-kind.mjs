@@ -1,0 +1,42 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { channel } from 'node:diagnostics_channel'
+import { SandboxSession } from '@tangle-network/sandbox'
+
+/**
+ * The SDK replays the same exact-execution URL for two independent readers. Name the
+ * real result call on its loopback HTTP request so the fault peer can cut only its
+ * transport. Both readers still run the SDK, HTTP, native worker and retained journal.
+ * Only registered fixture origins receive labels. Concurrent capacity drives share the
+ * SDK observer, and the last drive restores the original method when it closes.
+ */
+const origins = new Set()
+const readingResult = new AsyncLocalStorage()
+const requests = channel('undici:request:create')
+const result = SandboxSession.prototype.result
+
+function identifyRequest({ request }) {
+  if (origins.has(request.origin) && request.path.includes('/agents/')) {
+    request.addHeader(
+      'x-fixture-observation-reader',
+      readingResult.getStore() ? 'result' : 'events',
+    )
+  }
+}
+
+export function identifyObservationReads(baseUrl) {
+  const origin = new URL(baseUrl).origin
+  if (!origins.size) {
+    SandboxSession.prototype.result = function (...args) {
+      return readingResult.run(true, () => result.apply(this, args))
+    }
+    requests.subscribe(identifyRequest)
+  }
+  origins.add(origin)
+  return () => {
+    origins.delete(origin)
+    if (!origins.size) {
+      requests.unsubscribe(identifyRequest)
+      SandboxSession.prototype.result = result
+    }
+  }
+}

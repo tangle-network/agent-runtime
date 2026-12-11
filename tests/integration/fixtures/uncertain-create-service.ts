@@ -583,7 +583,11 @@ async function runtime(
     response.end()
     return
   }
-  const inventory = path === '/snapshots' && request.method === 'GET'
+  const inventory =
+    (path === '/snapshots' && request.method === 'GET') ||
+    (path === '/workspace-operations/lookup' &&
+      request.method === 'POST' &&
+      input.kind === 'checkpoint')
   if (
     inventory ||
     (request.method === 'POST' && ['/files/write', '/process/spawn'].includes(path))
@@ -821,8 +825,7 @@ async function runtime(
     const id = match ? decodeURIComponent(match[1]!) : url.searchParams.get('executionId')
     const key = sessionMatch ? 'sessionId' : 'executionId'
     const run = state.runs.filter((candidate) => candidate[key] === id).at(-1)
-    // Only the independently requested exact result binds a session query.
-    const exactResult = url.searchParams.has('sessionId')
+    const exactResult = request.headers['x-fixture-observation-reader'] === 'result'
     if (!sessionMatch) {
       // The exact result waits for the stream, so the frames reach the run before it settles.
       const held = exactResult && !observationStreamed
@@ -1054,6 +1057,9 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     })
     return json(response, 200, { installed: true, harness: grant.harness, cliAuth: grant.cliAuth })
   }
+  const lookup = url.pathname.match(/^\/v1\/sandboxes\/([^/]+)\/workspace-operations\/lookup$/)
+  if (lookup && request.method === 'POST')
+    return runtime(request, response, url, lookup[1]!, '/workspace-operations/lookup')
   const snapshots = url.pathname.match(/^\/v1\/sandboxes\/([^/]+)\/snapshots$/)
   if (snapshots && request.method === 'GET')
     return runtime(request, response, url, snapshots[1]!, '/snapshots')

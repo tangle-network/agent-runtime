@@ -125,46 +125,55 @@ it('refuses a malformed receipt on the real journal-to-settlement path', async (
   }
 })
 
-it('restores an unpriced partial subscription turn from the retained provider journal', async () => {
-  const bytes = await readFile(join(fixtures, 'partial-subscription.jsonl'))
-  const { root } = JSON.parse(bytes.toString().split('\n', 1)[0])
-  const dir = await mkdtemp(join(tmpdir(), 'subscription-restore-'))
-  try {
-    const path = join(dir, 'spawn-journal.jsonl')
-    await writeFile(path, bytes)
-    const journal = new FileSpawnJournal(path)
-    const events = await journal.loadTree(root)
-    if (!events) throw new Error('Retained journal did not load')
-    const { driverInference: committed } = sumSpendFromEvents(events)
-    const rows = committed.subscriptionTurns ?? []
-    const partial = rows.find((row) => row.reasoningOutputTokens === 102 && row.tokens.output === 0)
-    if (!partial) throw new Error('Missing retained terminal remainder')
-    expect(rows).toHaveLength(7)
-    const limits = { maxUsd: 1, maxTokens: 1_000_000 }
-    const restore = () => createBudgetPool(limits, 0, { committed }).readout()
-    expect(restore()).toMatchObject({ tokensKnown: false, usdKnown: false, usdLeft: 0 })
-    const priced = priceSubscriptionTurn(
-      partial.model,
-      partial.modelSource,
-      partial.tokens,
-      partial.reasoningOutputTokens,
-      partial.granularity,
-    )
-    expect(priced.tokens).toEqual(partial.tokens)
-    expect(priced.reasoningOutputTokens).toBeUndefined()
-    expect(priced.usd).toBeUndefined()
-    expect(await readFile(path)).toEqual(bytes)
+it.each([
+  ['partial-subscription.jsonl', 102, 0, 7],
+  ['unclassified-cache-subscription.jsonl', 430, 82, 21],
+] as const)(
+  'restores unpriced subscription usage from %s',
+  async (fixture, reasoning, output, count) => {
+    const bytes = await readFile(join(fixtures, fixture))
+    const { root } = JSON.parse(bytes.toString().split('\n', 1)[0])
+    const dir = await mkdtemp(join(tmpdir(), 'subscription-restore-'))
+    try {
+      const path = join(dir, 'spawn-journal.jsonl')
+      await writeFile(path, bytes)
+      const journal = new FileSpawnJournal(path)
+      const events = await journal.loadTree(root)
+      if (!events) throw new Error('Retained journal did not load')
+      const { driverInference: committed } = sumSpendFromEvents(events)
+      const rows = committed.subscriptionTurns ?? []
+      const partial = rows.find(
+        (row) => row.reasoningOutputTokens === reasoning && row.tokens.output === output,
+      )
+      if (!partial) throw new Error('Missing retained terminal remainder')
+      expect(rows).toHaveLength(count)
+      const limits = { maxUsd: 1, maxTokens: 1_000_000 }
+      const restore = () => createBudgetPool(limits, 0, { committed }).readout()
+      expect(restore()).toMatchObject({ usdKnown: false, usdLeft: 0 })
+      if (fixture === 'partial-subscription.jsonl') expect(restore().tokensKnown).toBe(false)
+      const priced = priceSubscriptionTurn(
+        partial.model,
+        partial.modelSource,
+        partial.tokens,
+        partial.reasoningOutputTokens,
+        partial.granularity,
+      )
+      expect(priced.tokens).toEqual(partial.tokens)
+      expect(priced.reasoningOutputTokens).toBeUndefined()
+      expect(priced.usd).toBeUndefined()
+      expect(await readFile(path)).toEqual(bytes)
 
-    for (const invalid of [
-      { ...partial, tokens: { ...partial.tokens, tokensKnown: undefined } },
-      { ...partial, usd: 0.01 },
-      { ...partial, granularity: 'request' as const },
-      { ...partial, reasoningOutputTokens: -1 },
-    ]) {
-      const changed = { ...committed, subscriptionTurns: [invalid] }
-      expect(() => createBudgetPool(limits, 0, { committed: changed })).toThrow(/reasoning/)
+      for (const invalid of [
+        { ...partial, tokens: { input: 0, output: partial.tokens.output } },
+        { ...partial, usd: 0.01 },
+        { ...partial, granularity: 'request' as const },
+        { ...partial, reasoningOutputTokens: -1 },
+      ]) {
+        const changed = { ...committed, subscriptionTurns: [invalid] }
+        expect(() => createBudgetPool(limits, 0, { committed: changed })).toThrow(/reasoning/)
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true })
     }
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
-})
+  },
+)

@@ -9,6 +9,7 @@ import { Sandbox } from '@tangle-network/sandbox'
 import { contentAddress } from '../../../src/durable/content-address'
 import { runGraph } from '../../../src/runtime/supervise/graph'
 import { createFencedSqlRunContext } from '../../../src/runtime/supervise/sql-run-context'
+import { identifyObservationReads } from '../../integration/fixtures/observation-read-kind.mjs'
 import { readRecords } from '../../integration/fixtures/uncertain-create-protocol'
 import { ConductorPlanner, conformanceGraph, RUN_ID, WORKER_NODES } from './conformance-graph'
 import { openSideEffectSite, SIDE_EFFECT_TOOL_NAME, sideEffectToolSpec } from './side-effect'
@@ -75,6 +76,7 @@ function graphProvider(): AgentEnvironmentProvider {
   const { url } = JSON.parse(readFileSync(join(shared, 'service-ready.json'), 'utf8')) as {
     url: string
   }
+  process.once('exit', identifyObservationReads(url))
   const base = createTangleProvider({
     client: new Sandbox({
       apiKey: 'local-fixture-not-a-secret',
