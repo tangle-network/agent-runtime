@@ -800,6 +800,12 @@ Median gap between all recorded activity instants, including real zero gaps.
 
 **`Experimental`**
 
+##### ownedTreeRoot?
+
+> `readonly` `optional` **ownedTreeRoot?**: `string`
+
+**`Experimental`**
+
 ##### runtime?
 
 > `readonly` `optional` **runtime?**: `string`
