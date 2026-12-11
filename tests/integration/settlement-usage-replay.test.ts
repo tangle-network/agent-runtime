@@ -127,7 +127,7 @@ it('refuses a malformed receipt on the real journal-to-settlement path', async (
 
 it('restores an unpriced partial subscription turn from the retained provider journal', async () => {
   const bytes = await readFile(join(fixtures, 'partial-subscription.jsonl'))
-  const { root } = JSON.parse(bytes.toString())
+  const { root } = JSON.parse(bytes.toString().split('\n', 1)[0])
   const dir = await mkdtemp(join(tmpdir(), 'subscription-restore-'))
   try {
     const path = join(dir, 'spawn-journal.jsonl')
