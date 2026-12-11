@@ -10,8 +10,8 @@ import {
   agentRunCancellationRequestDigest,
   type InteractionResponseCommand,
   type NativeContextBoundaryProof,
-  sameAgentRunControlRef,
   type StreamEvent,
+  sameAgentRunControlRef,
 } from '@tangle-network/agent-interface'
 import type {
   AgentEnvironment,
