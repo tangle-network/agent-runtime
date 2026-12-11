@@ -81,17 +81,17 @@ export function assertValidSpend(spend: Spend, label: string): void {
     if (turn.usd !== undefined && (!Number.isFinite(turn.usd) || turn.usd < 0)) {
       throw new Error(`${label}.subscriptionTurns has an invalid list price`)
     }
-    // Older providers could attach a cumulative reasoning count to the unpriced remainder
-    // after charging the request's output. Replay its recorded token floor and unknown price.
-    const unpricedRemainder =
-      turn.granularity === 'unsegmented-turn' &&
-      (turn.tokens.tokensKnown === false || !hasCompleteCacheBreakdown(turn.tokens)) &&
-      turn.usd === undefined
+    // A terminal delta can carry a cumulative reasoning observation whether its input/output
+    // subtotal was priced or not. Accept a historical remainder only with a consistent price basis.
+    const hasPriceInputs =
+      turn.tokens.tokensKnown !== false && hasCompleteCacheBreakdown(turn.tokens)
+    const cumulativeRemainder =
+      turn.granularity === 'unsegmented-turn' && hasPriceInputs === (turn.usd !== undefined)
     if (
       turn.reasoningOutputTokens !== undefined &&
       (!Number.isSafeInteger(turn.reasoningOutputTokens) ||
         turn.reasoningOutputTokens < 0 ||
-        (!unpricedRemainder && turn.reasoningOutputTokens > turn.tokens.output))
+        (!cumulativeRemainder && turn.reasoningOutputTokens > turn.tokens.output))
     )
       throw new Error(`${label}.subscriptionTurns reasoning exceeds output or is invalid`)
     assertValidSpend(
