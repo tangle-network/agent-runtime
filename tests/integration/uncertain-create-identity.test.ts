@@ -986,6 +986,42 @@ describe('accepted native recovery and historical identities', () => {
     })
   }, 120_000)
 
+  it('attributes delayed provider replies across overlapping accepted model changes', async () => {
+    await withFixture('overlapping-model-selection', executables, async (fixture) => {
+      const journal = new FileSpawnJournal(join(fixture.directory, 'run', 'spawn-journal.jsonl'))
+      const target = { journal, runId: rootId, nodeId: rootId }
+      await fixture.wait(
+        'retained dispatch committed',
+        async () => !!(await readActiveRetainedNodeControl(target)),
+      )
+      const active = await readActiveRetainedNodeControl(target)
+      if (!active) throw new Error('root has no active dispatch')
+      const run = active.controlRef
+      const handle = await reconnectRetainedRun({
+        provider: fixtureProvider(fixture, run.provider),
+        controlRef: run,
+      })
+      const models = ['fixture-b@revision-b', 'fixture-c@revision-c']
+      for (const model of models) {
+        const receipt = await handle?.changeModel?.({
+          operationId: model,
+          run,
+          modelChange: { model, boundary: 'next_model_request' },
+        })
+        expect(receipt?.status).toBe('queued')
+      }
+      await fixture.control({ finish: true })
+      await fixture.wait('delayed native reports settled', async () =>
+        fixture.outcomes().some((row) => row.kind === 'settled'),
+      )
+      const reports = (await fixture.events()).flatMap((row) =>
+        row.kind === 'metered' ? (row.providerModel?.attempts ?? []) : [],
+      )
+      expect(reports.flatMap((attempt) => attempt.providerReportedModels ?? [])).toEqual(models)
+      expect(reports.some((attempt) => attempt.identityConflict)).toBe(false)
+    })
+  }, 120_000)
+
   it('UC7 accepted native result, descendant accounting and delivered-only finalizer survive process recovery', async () => {
     const recoverSteeredChild = async (fixture: ProcessFixture) => {
       await fixture.wait(

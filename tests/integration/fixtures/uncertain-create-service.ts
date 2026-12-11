@@ -348,6 +348,10 @@ async function act(run: NativeRun): Promise<void> {
     if (scenario === 'json-owner-capture' || scenario.startsWith('trace-owner'))
       await tool(run, 'submit_result', { result: { answer: 'delivered' } })
   }
+  if (scenario === 'overlapping-model-selection') {
+    await steeredRunCanSubmit
+    await tool(run, 'submit_result', { result: { answer: 'delivered' } })
+  }
   if (scenario === 'model-selection') {
     if (state.runs.length === 1) await steeredRunCanSubmit
     if (state.runs.length === 3)
@@ -814,7 +818,11 @@ async function runtime(
     // The Sidecar acknowledges that the exact execution has stopped instead of failing the request.
     const status = current.status === 'running' ? 'queued' : 'not_live'
     if ('modelChange' in instruction) {
-      if (scenario !== 'model-selection' || instruction.modelChange.boundary !== 'next_turn')
+      const live = scenario === 'overlapping-model-selection'
+      if (
+        (!live && scenario !== 'model-selection') ||
+        instruction.modelChange.boundary !== (live ? 'next_model_request' : 'next_turn')
+      )
         throw new Error('unexpected model selection for this service')
       const acknowledgement = {
         operationId: instruction.operationId,
@@ -823,8 +831,16 @@ async function runtime(
         modelChange: instruction.modelChange,
         requestDigest: canonicalCandidateDigest(instruction),
       } as const
-      if (status === 'queued')
-        staged.set(current.executionId, { request: instruction, acknowledgement })
+      if (status === 'queued') {
+        const selection = { request: instruction, acknowledgement }
+        if (live) {
+          ;(current.liveModelControls ??= []).push({
+            type: 'session.model_change',
+            data: { sessionId, executionId: current.executionId, ...selection },
+          })
+          ;(current.reportedModels ??= []).push(instruction.modelChange.model)
+        } else staged.set(current.executionId, selection)
+      }
       return json(response, 200, acknowledgement)
     }
     note(status === 'queued' ? 'native-steer' : 'native-steer-not-live', {
@@ -895,10 +911,10 @@ async function runtime(
         status: run.status,
         activeExecutionId: run.executionId,
         latestExecutionId: run.executionId,
-        ...(scenario === 'model-selection' && {
+        ...((scenario === 'model-selection' || scenario === 'overlapping-model-selection') && {
           modelChange: {
             run: run.runControlRef,
-            boundary: 'next_turn',
+            boundary: scenario === 'model-selection' ? 'next_turn' : 'next_model_request',
             selection: staged.get(run.executionId),
           },
         }),
@@ -1035,7 +1051,8 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     }
     if (typeof control.finish === 'boolean') state.finish = control.finish
     if (
-      (control.finish === true && (scenario === 'trace-owner' || scenario === 'model-selection')) ||
+      (control.finish === true &&
+        ['trace-owner', 'model-selection', 'overlapping-model-selection'].includes(scenario)) ||
       (control.childSteerObserved === true && steerAcceptedChild)
     )
       releaseSteeredRun()

@@ -40,8 +40,8 @@ export class ProviderTurnObserver {
   text = ''
   terminal = false
   private readonly seenTraceCalls = new Set<string>()
-  private readonly acceptedChanges = new Set<string>()
-  private pendingModel?: string
+  private readonly acceptedChanges = new Map<string, string>()
+  private readonly authorizedModels = new Set<string>()
   private declaredModel?: string
 
   constructor(
@@ -51,6 +51,7 @@ export class ProviderTurnObserver {
     turnModel: string | undefined,
   ) {
     this.declaredModel = turnModel ?? concreteProfileModel(args.profile)
+    if (this.declaredModel) this.authorizedModels.add(this.declaredModel)
   }
 
   private acceptModelChange(event: AgentEnvironmentEvent): void {
@@ -67,23 +68,34 @@ export class ProviderTurnObserver {
       throw new Error('provider model change event does not match the retained execution')
     if (
       request.modelChange.boundary !== 'next_model_request' ||
-      (ack.status !== 'queued' && ack.status !== 'replayed') ||
-      this.acceptedChanges.has(request.operationId)
+      (ack.status !== 'queued' && ack.status !== 'replayed')
     )
       return
-    this.acceptedChanges.add(request.operationId)
-    this.pendingModel = request.modelChange.model
-    this.usage.selectModel(this.pendingModel)
+    const prior = this.acceptedChanges.get(request.operationId)
+    if (prior !== undefined) {
+      if (prior !== ack.requestDigest)
+        throw new Error('provider reused a model change operation for another request')
+      return
+    }
+    this.acceptedChanges.set(request.operationId, ack.requestDigest)
+    this.authorizedModels.add(request.modelChange.model)
+    this.usage.selectModel(request.modelChange.model)
   }
 
-  // An accepted control or profile echo cannot establish a provider attempt. Its first
-  // matching native usage or independent served-model record supplies the observation.
+  // A response for an already running call can follow a newer selection. Group observed
+  // models in receipt order. Only the native or provider record establishes a boundary.
   private observeModelBoundary = (model: string): void => {
-    if (!this.pendingModel || !observedModelMatchesDeclared(model, this.pendingModel)) return
-    if (this.declaredModel !== this.pendingModel)
+    if (
+      !this.acceptedChanges.size ||
+      (this.declaredModel && observedModelMatchesDeclared(model, this.declaredModel))
+    )
+      return
+    for (const authorized of this.authorizedModels) {
+      if (!observedModelMatchesDeclared(model, authorized)) continue
       recordRuntimeOwnedProviderAttemptStart(this.args.scope.executor())
-    this.declaredModel = this.pendingModel
-    this.pendingModel = undefined
+      this.declaredModel = authorized
+      return
+    }
   }
 
   /** The platform's `effectiveBackend` (on `execution.started` and the terminal event) is the
