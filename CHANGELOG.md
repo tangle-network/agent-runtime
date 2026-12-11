@@ -1,5 +1,7 @@
 ## 15.0.4
 
+The bundled run viewer shows readable tool activity in the worker list and opens a resizable conversation inspector with a full-screen sheet on phones.
+
 Honor structured provider reset times from Bridge so a graph can stop when its deadline arrives before the next eligible turn.
 
 The existing FileCoordinationLog shares a durable append across concurrent events in a file-backed run. Each caller receives its acknowledgment after its ordered record has been synced under the run generation that accepted it.
