@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -9,6 +9,7 @@ import {
   InMemoryResultBlobStore,
   InMemorySpawnJournal,
 } from '../../src/durable/in-memory-spawn-stores'
+import { acquireRunDirectoryLock } from '../../src/durable/run-lock'
 import type { MakeWorkerAgent } from '../../src/mcp/tools/coordination-contracts'
 import { profileChatClient } from '../../src/runtime/profile-chat-client'
 import { FileCoordinationLog } from '../../src/runtime/supervise/coordination-log'
@@ -179,5 +180,44 @@ it('records handler timing for a coordination tool call in the coordination log'
     await exercise
   } finally {
     await rm(directory, { recursive: true, force: true })
+  }
+})
+
+it('commits concurrent coordination records in order, recovers a torn tail and rejects a stale generation', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'coordination-commit-'))
+  const path = join(dir, 'coordination-log.jsonl')
+  const run = 'concurrent-coordination'
+  const lock = await acquireRunDirectoryLock(dir, run)
+  const log = lock.run(() => new FileCoordinationLog(path))
+  const append = (seq: number, result: unknown) =>
+    log.append(run, { seq, at: seq, priority: 0, event: { type: 'submission', result } }, run)
+  try {
+    await writeFile(path, '{"incomplete":')
+    const total = 1024
+    const record = { value: 'original' }
+    const first = append(0, record)
+    record.value = 'updated after admission'
+    const invalid = expect(append(-1, 1n)).rejects.toThrow()
+    await Promise.all([
+      first,
+      invalid,
+      ...Array.from({ length: total - 1 }, (_, i) => append(i + 1, i + 1)),
+    ])
+    const replay = await new FileCoordinationLog(path).load(run, run)
+    expect(replay.records.map((row) => row.seq)).toEqual(Array.from({ length: total }, (_, i) => i))
+    expect(replay.records[0]?.event).toEqual({ type: 'submission', result: { value: 'original' } })
+    const bytes = await readFile(path)
+    await lock.release()
+    const replacement = await acquireRunDirectoryLock(dir, run)
+    try {
+      const stale = await Promise.allSettled([append(total, 1), append(total + 1, 2)])
+      expect(stale.map((row) => row.status)).toEqual(['rejected', 'rejected'])
+      expect(await readFile(path)).toEqual(bytes)
+    } finally {
+      await replacement.release()
+    }
+  } finally {
+    await lock.release()
+    await rm(dir, { recursive: true, force: true })
   }
 })

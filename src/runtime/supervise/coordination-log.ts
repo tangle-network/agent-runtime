@@ -10,14 +10,17 @@
  * ledger). A receipt followed by an attempt but no outcome proves the process died in the delivery
  * window; that outcome remains unknown and no prior instruction is auto-delivered.
  *
- * JSONL, one fsynced record per event, keyed by `runId` — several runs may share one log file
+ * JSONL, one record per event, fsynced before acknowledgment, keyed by `runId` — several runs may share one log file
  * exactly as they share one spawn-journal file.
  *
  * @experimental
  */
 
-import { appendCommittedJsonLine, readCommittedJsonLines } from '../../durable/jsonl-file'
-import { captureRunWriteContext } from '../../durable/run-fence'
+import { mkdir } from 'node:fs/promises'
+import { dirname } from 'node:path'
+import { appendEncodedJsonLines, encodeJsonLine } from '../../durable/jsonl-append'
+import { readCommittedJsonLines } from '../../durable/jsonl-file'
+import { captureRunWriteContext, currentRunWriteClaim } from '../../durable/run-fence'
 import type {
   AnalystFindingEvent,
   DefinedAnalystRecord,
@@ -105,10 +108,16 @@ function persisted(event: CoordinationEvent): boolean {
   return event.type !== 'settled'
 }
 
-/** FS-backed `CoordinationLog`: append-only JSONL, fsynced per record. */
+/** FS-backed coordination log. Concurrent callers share a commit and wait for its fsync. */
 export class FileCoordinationLog implements CoordinationLog {
   private readonly writeContext = captureRunWriteContext()
   private appendTail: Promise<void> = Promise.resolve()
+  private pending?: {
+    claim: ReturnType<typeof currentRunWriteClaim>
+    lines: string[]
+    characters: number
+    committed: Promise<void>
+  }
 
   constructor(private readonly path: string) {}
 
@@ -118,27 +127,33 @@ export class FileCoordinationLog implements CoordinationLog {
     ownerId?: CoordinationOwnerId,
   ): Promise<void> {
     if (!persisted(record.event)) return
-    const append = this.appendTail.then(() =>
-      this.writeContext(() => this.appendRecord(runId, record, ownerId)),
-    )
-    this.appendTail = append.catch(() => undefined)
-    return append
-  }
-
-  private async appendRecord(
-    runId: string,
-    busRecord: BusRecord<CoordinationEvent>,
-    ownerId?: CoordinationOwnerId,
-  ): Promise<void> {
-    const fs = await import('node:fs/promises')
-    const { dirname } = await import('node:path')
-    await fs.mkdir(dirname(this.path), { recursive: true })
-    const record: CoordinationLogRecord = {
+    // Capture each caller's bytes before grouping so a mutable or unserializable payload cannot
+    // alter another caller's record or poison its commit. JSON escapes embedded newlines.
+    const entry: CoordinationLogRecord = {
       runId,
       ...(ownerId !== undefined ? { ownerId } : {}),
-      ...busRecord,
+      ...record,
     }
-    await appendCommittedJsonLine(this.path, record)
+    const line = encodeJsonLine(entry)
+    return this.writeContext(() => {
+      const claim = currentRunWriteClaim()
+      let group = this.pending
+      // Cap the temporary joined string. An oversized individual record still commits on its own.
+      if (!group || group.claim !== claim || group.characters + line.length > 1024 * 1024) {
+        const lines: string[] = []
+        const committed = this.appendTail.then(async () => {
+          if (this.pending?.lines === lines) this.pending = undefined
+          await mkdir(dirname(this.path), { recursive: true })
+          await appendEncodedJsonLines(this.path, lines.join('\n'))
+        })
+        this.appendTail = committed.catch(() => undefined)
+        group = { claim, lines, characters: 0, committed }
+        this.pending = group
+      }
+      group.lines.push(line)
+      group.characters += line.length + 1
+      return group.committed
+    })
   }
 
   async load(runId: string, ownerId?: CoordinationOwnerId): Promise<PriorCoordination> {
