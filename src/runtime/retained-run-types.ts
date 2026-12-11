@@ -5,6 +5,9 @@ import type {
   AgentInteractiveSessionStart,
   AgentNativeContextContinuationOptions,
   AgentNativeContextContinuationResult,
+  AgentRunModelChangeAcknowledgement,
+  AgentRunModelChangeCapability,
+  AgentRunModelChangeRequest,
   AgentRunSteerAcknowledgement,
   AgentRunSteerRequest,
   AgentSessionStatus,
@@ -97,6 +100,16 @@ export interface RetainedRunHandle {
   readonly retainFileOutput?: AgentEnvironment['retainFileOutput']
   /** Capabilities measured from the exact environment that owns this run. */
   readonly capabilities: AgentEnvironmentCapabilities
+  /** Read the boundary advertised by this specific native execution. Absent evidence is unknown. */
+  modelChangeCapability?(
+    run: AgentExactRunControlRef,
+    options?: { signal?: AbortSignal },
+  ): Promise<AgentRunModelChangeCapability | undefined>
+  /** Request a model on the same provider and seat. The caller pins its exact execution across retries. */
+  changeModel?(
+    request: AgentRunModelChangeRequest,
+    options?: { signal?: AbortSignal },
+  ): Promise<AgentRunModelChangeAcknowledgement>
   steer?(
     input: Omit<AgentRunSteerRequest, 'run'>,
     options?: { signal?: AbortSignal },

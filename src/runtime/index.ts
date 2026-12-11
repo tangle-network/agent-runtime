@@ -371,6 +371,8 @@ export {
   startRetainedRunInEnvironment,
 } from './retained-run-start'
 export type * from './retained-run-types'
+export type { ActiveRetainedNodeControl } from '../durable/spawn-journal/active-retained-control'
+export { readActiveRetainedNodeControl } from '../durable/spawn-journal/active-retained-control'
 // Router requests are an internal transport adapter. Public execution always enters through an
 // exact AgentProfile (`createExecutor` + `streamAgentTurn`); callers may configure only the
 // endpoint/auth transport used by that path.

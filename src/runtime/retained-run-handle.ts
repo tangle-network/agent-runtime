@@ -1,5 +1,10 @@
 import {
   type AgentExactRunControlRef,
+  AgentExactRunControlRefSchema,
+  AgentRunModelChangeAcknowledgementSchema,
+  AgentRunModelChangeCapabilitySchema,
+  AgentRunModelChangeRequestSchema,
+  agentRunModelChangeAcknowledgementMatchesRequest,
   AgentRunSteerAcknowledgementSchema,
   AgentRunSteerRequestSchema,
   AgentTurnResultSchema,
@@ -310,6 +315,45 @@ export function createRetainedRunHandle(
           },
         }
       : {}),
+    async modelChangeCapability(run, options) {
+      const expected = AgentExactRunControlRefSchema.parse(run)
+      options?.signal?.throwIfAborted()
+      control.sync()
+      if (!sameControlCoordinates(expected, control.current)) return undefined
+      const observed = await session.modelChangeCapability?.(expected, options)
+      options?.signal?.throwIfAborted()
+      control.sync()
+      if (observed === undefined || !sameControlCoordinates(expected, control.current)) return undefined
+      const capability = AgentRunModelChangeCapabilitySchema.parse(observed)
+      if (!sameControlCoordinates(expected, capability.run))
+        throw new RetainedRunProviderContractError('provider returned a model capability for another execution', {
+          code: 'RETAINED_MODEL_CAPABILITY_MISMATCH',
+        })
+      return capability
+    },
+    async changeModel(input, options) {
+      const request = AgentRunModelChangeRequestSchema.parse(input)
+      options?.signal?.throwIfAborted()
+      control.sync()
+      const current = sameControlCoordinates(request.run, control.current)
+      if (!current || !session.changeRunModel) {
+        return {
+          operationId: request.operationId,
+          run: request.run,
+          requestDigest: canonicalCandidateDigest(request),
+          status: current ? 'unsupported' : 'not_live',
+          modelChange: { model: request.modelChange.model, boundary: 'unsupported' },
+        }
+      }
+      const ack = AgentRunModelChangeAcknowledgementSchema.parse(
+        await session.changeRunModel(request, options),
+      )
+      if (!agentRunModelChangeAcknowledgementMatchesRequest(request, ack))
+        throw new RetainedRunProviderContractError('provider returned an unrelated model change receipt', {
+          code: 'RETAINED_MODEL_CHANGE_RECEIPT_MISMATCH',
+        })
+      return ack
+    },
     ...(steerRun
       ? ({
           async steer(input, options) {

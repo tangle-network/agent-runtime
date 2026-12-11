@@ -1,11 +1,15 @@
 import { readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createTangleProvider } from '@tangle-network/agent-provider-tangle'
+import { Sandbox } from '@tangle-network/sandbox'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
   cancelRun,
   FileResultBlobStore,
   FileSpawnJournal,
+  readActiveRetainedNodeControl,
   readRunCancellation,
+  reconnectRetainedRun,
   type SpawnEvent,
 } from '../../src/runtime'
 import {
@@ -937,6 +941,37 @@ describe('accepted native recovery and historical identities', () => {
           },
         }),
       ])
+      const journal = new FileSpawnJournal(join(fixture.directory, 'run', 'spawn-journal.jsonl'))
+      const target = { journal, runId: rootId, nodeId: `${rootId}:s0` }
+      const active = await readActiveRetainedNodeControl(target)
+      if (!active?.profileRef) throw new Error('missing admitted worker or authored worker profile')
+      expect(active.controlRef).toEqual(steeredChild.runControlRef)
+      const authored = await new FileResultBlobStore(join(fixture.directory, 'run', 'blobs')).get(
+        active.profileRef,
+      )
+      expect(authored).toMatchObject({ name: 'delivered-leaf' })
+      const provider = createTangleProvider({
+        name: active.controlRef.provider,
+        client: new Sandbox({
+          apiKey: 'local-fixture-not-a-secret',
+          baseUrl: fixture.url,
+          platformUrl: fixture.url,
+          trustLocalCliAuth: false,
+          directExec: false,
+        }),
+      })
+      const handle = await reconnectRetainedRun({ provider, controlRef: active.controlRef })
+      if (!handle?.changeModel || !handle.modelChangeCapability)
+        throw new Error('retained handle omitted native model inspection or control')
+      // A legacy service advertises no boundary. A stale operator ref cannot steer the worker.
+      expect(await handle.modelChangeCapability(active.controlRef)).toBeUndefined()
+      expect(
+        await handle.changeModel({
+          run: { ...active.controlRef, executionId: 'obsolete-native-execution' },
+          operationId: 'stale-selection',
+          modelChange: { model: 'other-native-model', boundary: 'next_model_request' },
+        }),
+      ).toMatchObject({ status: 'not_live', run: { executionId: 'obsolete-native-execution' } })
       await fixture.control({ childSteerObserved: true })
       await fixture.wait(
         'parent native result committed',
@@ -1013,6 +1048,7 @@ describe('accepted native recovery and historical identities', () => {
         finalizers.filter((row) => Array.isArray(row.delivered) && row.delivered.length === 1),
       ).toHaveLength(1)
       expect(executionResults(events, child)).toHaveLength(1)
+      expect(await readActiveRetainedNodeControl(target)).toBeNull()
       const finalState = await fixture.state()
       expect(requests(finalState, 'native-steer')).toEqual(requests(steeringState, 'native-steer'))
       const allDispatches = requests(finalState, 'dispatch')
