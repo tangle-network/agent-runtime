@@ -1,6 +1,7 @@
+import { AgentRunModelChangeRequestSchema, AgentRunModelChangeAcknowledgementSchema, agentRunModelChangeAcknowledgementMatchesRequest, sameAgentRunControlRef } from '@tangle-network/agent-interface'
 import type { AgentEnvironmentEvent } from '@tangle-network/agent-interface/environment-provider'
 import type { SandboxEvent } from '@tangle-network/sandbox'
-import { reportedServedModel } from '../model-identity'
+import { observedModelMatchesDeclared, reportedServedModel } from '../model-identity'
 import {
   sameModelId,
   sandboxEventProviderModels,
@@ -8,6 +9,7 @@ import {
 } from '../sandbox-events'
 import { createSandboxToolPartState, sandboxProgressEvents } from '../sandbox-executor-output'
 import {
+  recordRuntimeOwnedProviderAttemptStart,
   recordRuntimeOwnedProviderIdentityConflict,
   recordRuntimeOwnedProviderModel,
 } from '../supervise/materialization'
@@ -33,13 +35,43 @@ export class ProviderTurnObserver {
   text = ''
   terminal = false
   private readonly seenTraceCalls = new Set<string>()
+  private readonly acceptedChanges = new Set<string>()
+  private pendingModel?: string
+  private declaredModel?: string
 
   constructor(
     private readonly args: StreamProviderExecutorArgs,
     private readonly usage: ProviderUsageAccount,
     private readonly retained: boolean,
-    private readonly turnModel: string | undefined,
-  ) {}
+    turnModel: string | undefined,
+  ) {
+    this.declaredModel = turnModel ?? concreteProfileModel(args.profile)
+  }
+
+  private acceptModelChange(event: AgentEnvironmentEvent): void {
+    const request = AgentRunModelChangeRequestSchema.parse(event.data.request)
+    const ack = AgentRunModelChangeAcknowledgementSchema.parse(event.data.acknowledgement)
+    const run = this.args.scope.state.workspaceControlRef
+    if (!run || !sameAgentRunControlRef(run, request.run) ||
+      event.data.sessionId !== run.sessionId || event.data.executionId !== run.executionId ||
+      !agentRunModelChangeAcknowledgementMatchesRequest(request, ack))
+      throw new Error('provider model change event does not match the retained execution')
+    if (request.modelChange.boundary !== 'next_model_request' ||
+      (ack.status !== 'queued' && ack.status !== 'replayed') || this.acceptedChanges.has(request.operationId)) return
+    this.acceptedChanges.add(request.operationId)
+    this.pendingModel = request.modelChange.model
+    this.usage.selectModel(this.pendingModel)
+  }
+
+  // An accepted control or profile echo cannot establish a provider attempt. Its first
+  // matching native usage or independent served-model record supplies the observation.
+  private observeModelBoundary = (model: string): void => {
+    if (!this.pendingModel || !observedModelMatchesDeclared(model, this.pendingModel)) return
+    if (this.declaredModel !== this.pendingModel)
+      recordRuntimeOwnedProviderAttemptStart(this.args.scope.executor())
+    this.declaredModel = this.pendingModel
+    this.pendingModel = undefined
+  }
 
   /** The platform's `effectiveBackend` (on `execution.started` and the terminal event) is the
    *  attempt's provider evidence; a model other than the declared one is an identity conflict
@@ -47,18 +79,22 @@ export class ProviderTurnObserver {
    *  A matching name without an immutable revision leaves the attempt's snapshot unknown. */
   private recordServedModel(sandboxEvent: SandboxEvent): void {
     const executor = this.args.scope.executor()
-    const declared = this.turnModel ?? concreteProfileModel(this.args.profile)
     const served = sandboxEventServedBackend(sandboxEvent)
-    if (declared !== undefined) {
+    if (this.declaredModel !== undefined) {
       for (const model of sandboxEventProviderModels(sandboxEvent)) {
-        const verdict = reportedServedModel(model, declared)
+        this.observeModelBoundary(model)
+        const verdict = reportedServedModel(model, this.declaredModel)
         this.usage.recordServedModel(model)
         if (verdict === 'conflict') recordRuntimeOwnedProviderIdentityConflict(executor)
         else recordRuntimeOwnedProviderModel(executor, model, { reportedByProvider: true })
       }
     }
-    if (served?.model === undefined) return
-    if (served.source !== 'profile') this.usage.recordServedModel(served.model)
+    if (served?.model === undefined || (this.acceptedChanges.size > 0 && served.source === 'profile')) return
+    if (served.source !== 'profile') {
+      this.observeModelBoundary(served.model)
+      this.usage.recordServedModel(served.model)
+    }
+    const declared = this.declaredModel
     if (declared !== undefined && !sameModelId(served.model, declared, [served.provider])) {
       recordRuntimeOwnedProviderIdentityConflict(executor)
     } else {
@@ -78,6 +114,10 @@ export class ProviderTurnObserver {
       }
       this.args.scope.state.lastEventAt = Date.now()
       this.archive.append(event)
+      if (event.type === 'session.model_change') {
+        this.acceptModelChange(event)
+        continue
+      }
       this.text += textFromEnvironmentEvent(event)
       const sandboxEvent = sandboxEventFromEnvironmentEvent(event)
       this.recordServedModel(sandboxEvent)
@@ -91,7 +131,7 @@ export class ProviderTurnObserver {
       const usageEvent = usageSandboxEvent(event)
       const metered = [
         ...(usageEvent ? this.usage.observe(usageEvent) : []),
-        ...this.usage.observe(sandboxEvent),
+        ...this.usage.observe(sandboxEvent, this.observeModelBoundary),
       ]
       // The consumer may close this generator as soon as it sees the crossing.
       // Send the exact native stop first and retain the receipt even if cancellation fails.

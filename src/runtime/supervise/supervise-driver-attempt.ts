@@ -18,6 +18,7 @@ import { coordinationBindingHost } from './coordination-mcp'
 import { type DriverAttemptIdentity, DriverExecutionAttempt } from './driver-execution-attempt'
 import { executorObservationSeamKey } from './executor-observation'
 import { seatProviderProfile } from './manager-drive-session'
+import { withRootSegment } from './supervise-root-profile'
 import { runtimeOwnedPendingExecutorMaterialization } from './materialization'
 import { assertExecutableAgentProfile } from './model-policy'
 import { retainedExecutorSeamKey } from './retained-executor'
@@ -293,10 +294,13 @@ function admitDriverProfiles(input: DriverAttemptInput): DriverAttemptIdentity {
       'driveHarnessFromBackend: supervisor passed a provider profile that does not match its canonical profile and mounted coordination tools',
     )
   }
+  const selection = input.retainedOwner?.modelSelection
   return {
     registeredProfile: input.registeredProfile,
     canonicalProfile,
-    providerProfile,
+    providerProfile: selection
+      ? withRootSegment(providerProfile, { model: selection.request.modelChange.model, reason: selection.request.operationId })
+      : providerProfile,
     coordinationTools,
     coordinationMcpUrl: input.coordinationMcpUrl,
   }

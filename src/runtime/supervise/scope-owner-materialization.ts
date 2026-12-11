@@ -35,6 +35,7 @@ import {
 import type { ScopeArgs } from './scope-contract'
 import { recordedSeatStages, seatExecutionProfile } from './seat-chain'
 import { detachedSnapshot } from './snapshot'
+import { withRootSegment } from './supervise-root-profile'
 import { assertValidSpend } from './spend-validation'
 import type {
   ExecutionBindingReceipt,
@@ -220,7 +221,7 @@ async function publishOwnerMaterialization(
       effectiveSeatProfile &&
       stage &&
       started?.kind === 'seat-segment' &&
-      started.segmentIndex > lastSegmentIndex &&
+      (latestMaterialization === undefined || events.indexOf(started) > events.indexOf(latestMaterialization)) &&
       started.harness === stage.harness &&
       started.provider === stage.provider &&
       started.model === stage.model &&
@@ -229,7 +230,25 @@ async function publishOwnerMaterialization(
       receipt.model.status === 'known' &&
       receipt.model.id === stage.model
     ) {
-      await appendOwnerSeatMaterialization(state, started.segmentIndex, receipt, binding)
+      await appendOwnerSeatMaterialization(state, Math.max(started.segmentIndex, lastSegmentIndex + 1), receipt, binding)
+      state.onReceipt?.(receipt, binding)
+      state.publishedThisProcess = true
+      return
+    }
+    // This exact successor input may change only the effective model, on its retained seat.
+    const input = [...events].reverse().find((row) => row.id === state.nodeId && row.kind === 'execution-input')
+    const selection = input?.kind === 'execution-input' ? input.modelSelection : undefined
+    if (
+      selection && input && (latestMaterialization === undefined || events.indexOf(input) > events.indexOf(latestMaterialization)) &&
+      committed.model.status === 'known' && receipt.status === 'known' &&
+      receipt.materializer === committed.materializer && receipt.backend === committed.backend &&
+      receipt.authoredProfileDigest === committed.authoredProfileDigest &&
+      receipt.model.status === 'known' && receipt.model.id === selection.request.modelChange.model &&
+      canonicalAgentProfileDigest(withRootSegment(declaration.effectiveProfile, {
+        model: committed.model.id, reason: selection.request.operationId,
+      })) === committed.effectiveProfileDigest
+    ) {
+      await appendOwnerSeatMaterialization(state, lastSegmentIndex + 1, receipt, binding)
       state.onReceipt?.(receipt, binding)
       state.publishedThisProcess = true
       return

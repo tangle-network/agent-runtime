@@ -27,6 +27,7 @@ export interface OwnerState {
   readonly admissions: RetainedRunAdmission[]
   readonly context: RetainedExecutorContext
   readonly args: OwnerRegistration
+  modelSelection?: RetainedExecutorContext['modelSelection']
   inputSequence?: number
   /** No later read returns the committed result; the next prepare starts a new invocation. */
   acceptedConsumed?: boolean

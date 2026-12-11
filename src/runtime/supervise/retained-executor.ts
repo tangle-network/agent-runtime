@@ -1,4 +1,4 @@
-import type { AgentProfile, WorkspaceCheckpointRef } from '@tangle-network/agent-interface'
+import type { AgentProfile, AgentRunModelChangeCapability, WorkspaceCheckpointRef } from '@tangle-network/agent-interface'
 import { contentAddress } from '../../durable/content-address'
 import type { HarnessTranscriptCapture } from '../harness-transcript'
 import type {
@@ -30,6 +30,8 @@ import { UNAVAILABLE_CODES } from './upstream-unavailable'
 export const retainedExecutorSeamKey = 'runtime.retainedExecutor'
 
 export interface RetainedExecutorContext {
+  /** Selection sealed in this input before its normal native dispatch. */
+  readonly modelSelection?: AgentRunModelChangeCapability['selection']
   /** The supervising run’s clock for durable native-stop evidence. */
   readonly now?: () => number
   /** Stable across recovery; distinct for deliberate later invocations of one owner. */

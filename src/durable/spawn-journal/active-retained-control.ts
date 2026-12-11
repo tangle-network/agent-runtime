@@ -18,6 +18,7 @@ export interface ActiveRetainedNodeControl {
   readonly profileRef?: string
   readonly materialization?: ProfileMaterializationReceipt
   readonly seat?: Extract<SpawnEvent, { kind: 'seat-segment' }>
+  readonly modelSelection?: Extract<SpawnEvent, { kind: 'execution-input' }>['modelSelection']
   readonly rootSegment?: RootSegment
 }
 
@@ -50,6 +51,7 @@ export async function readActiveRetainedNodeControl(options: {
   let controlRef: AgentExactRunControlRef | undefined
   let seat: ActiveRetainedNodeControl['seat']
   let rootSegment: RootSegment | undefined
+  let modelSelection: ActiveRetainedNodeControl['modelSelection']
   for (const event of tree.events) {
     if (event.id !== nodeId) continue
     switch (event.kind) {
@@ -57,6 +59,9 @@ export async function readActiveRetainedNodeControl(options: {
         controlRef = event.admission.phase === 'dispatched' ? event.admission.controlRef : undefined
         break
       case 'execution-input':
+        modelSelection = event.modelSelection
+        controlRef = undefined
+        break
       case 'execution-result':
       case 'execution-abandoned':
       case 'settled':
@@ -87,6 +92,7 @@ export async function readActiveRetainedNodeControl(options: {
     controlRef,
     ...(spawn?.kind === 'spawned' && spawn.profileRef && { profileRef: spawn.profileRef }),
     ...(seat && { seat }),
+    ...(modelSelection && { modelSelection }),
     ...(rootSegment && { rootSegment }),
     ...(materialization && { materialization }),
   }

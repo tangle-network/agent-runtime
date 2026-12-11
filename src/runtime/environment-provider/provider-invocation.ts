@@ -70,7 +70,9 @@ export async function* streamProviderExecutor(
   args: StreamProviderExecutorArgs,
 ): AsyncGenerator<UsageEvent, ProviderInvocationEnd, undefined> {
   const started = Date.now()
-  const turn = invocationTurn(args)
+  const authoredTurn = invocationTurn(args)
+  const selection = args.retention?.modelSelection
+  const turn = selection ? { ...authoredTurn, model: selection.request.modelChange.model } : authoredTurn
   if (
     [args.profile, args.createProfile].some(
       (p) => p.model?.metadata?.credentialSource === 'subscription',
