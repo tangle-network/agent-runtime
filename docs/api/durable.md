@@ -4022,6 +4022,13 @@ call's `budget` and is recorded for later resumes. Refused with `fork` or `versi
 directory with no `result.json` ("nothing to reopen; resume it"); a reopen whose budget or
 reservation policy the recorded run refuses ("resume budget mismatch") writes nothing.
 
+##### pendingCancellationId?
+
+> `readonly` `optional` **pendingCancellationId?**: `string`
+
+Recover this pending file-backed cancellation under the run directory lock. A missing,
+different or terminal operation refuses entry before the observer or execution starts.
+
 ##### runContext?
 
 > `readonly` `optional` **runContext?**: [`InMemoryRunContext`](runtime.md#inmemoryruncontext)

@@ -1,3 +1,9 @@
+## 15.0.6
+
+Solo search runs a spawn-capable profile at depth zero. Its root keeps its authored tools and Runtime refuses managed child admission before allocating a worker.
+
+Supervisors can require an exact pending cancellation operation when recovering a stopped run. A stale recovery request refuses execution before admission.
+
 ## 15.0.5
 
 Resume and settle a run whose provider reported earlier reasoning tokens with an unpriced terminal usage remainder. Preserve the measured token floor and unknown price across replay, including multi-request turns with known token totals and incomplete cache attribution.
