@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { AgentExactRunControlRef } from '@tangle-network/agent-interface'
-import type { AgentEnvironment } from '@tangle-network/agent-interface/environment-provider'
+import type { AgentEnvironment, AgentSessionRef } from '@tangle-network/agent-interface/environment-provider'
 import { createTangleProvider } from '@tangle-network/agent-provider-tangle'
 import { createCommandModelCredentialResolver } from '@tangle-network/agent-provider-tangle/node'
 import { Sandbox } from '@tangle-network/sandbox'
@@ -44,7 +44,7 @@ const baseProvider = createTangleProvider({
     timeoutMs: 5000,
   }),
 })
-let retriedSuccessor = false
+let replaySelectedTurn: (() => Promise<AgentSessionRef>) | undefined
 // Returning from yield proves the real consumer processed done before its exact result
 // may close observation. Journal spend can be deferred until that result, so it is not a barrier.
 function acknowledgeTerminal(environment: AgentEnvironment): AgentEnvironment {
@@ -54,16 +54,16 @@ function acknowledgeTerminal(environment: AgentEnvironment): AgentEnvironment {
       ...environment,
       async dispatch(input) {
         const admitted = await dispatch(input)
-        if (input.previousRun && !retriedSuccessor) {
-          retriedSuccessor = true
-          // Lose the first response and submit the same turn to the actual SDK again.
-          const retry = await dispatch(input)
-          record(join(directory, 'successor-replay.jsonl'), {
-            first: admitted.controlRef,
-            replay: retry.controlRef,
-          })
-          return retry
-        }
+        if (!input.previousRun) return admitted
+        // Repeat the first selected turn immediately and after its next successor owns the session.
+        const replayingCurrent = replaySelectedTurn === undefined
+        replaySelectedTurn ??= () => dispatch(input)
+        const replay = await replaySelectedTurn()
+        record(join(directory, 'successor-replay.jsonl'), {
+          current: admitted.controlRef,
+          replay: replay.controlRef,
+        })
+        if (replayingCurrent) return replay
         return admitted
       },
     }

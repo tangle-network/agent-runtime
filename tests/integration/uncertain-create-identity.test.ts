@@ -944,7 +944,8 @@ describe('accepted native recovery and historical identities', () => {
         return object(post.input)
       })
       expect(readRecords(join(fixture.directory, 'successor-replay.jsonl'))).toEqual([
-        { first: state.runs[1]?.runControlRef, replay: state.runs[1]?.runControlRef },
+        { current: state.runs[1]?.runControlRef, replay: state.runs[1]?.runControlRef },
+        { current: state.runs[2]?.runControlRef, replay: state.runs[1]?.runControlRef },
       ])
       expect(selected.map((input) => input.model)).toEqual([
         undefined,
