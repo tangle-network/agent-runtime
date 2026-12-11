@@ -1711,6 +1711,24 @@ Published in `tools/list` when present.
 
 `Promise`\<`unknown`\>
 
+##### advisory?
+
+> `optional` **advisory?**: (`completedTool?`) => `string` \| `undefined`
+
+**`Experimental`**
+
+Host-owned, non-authoritative context hint. Never exposed as a tool schema.
+
+###### Parameters
+
+###### completedTool?
+
+`string`
+
+###### Returns
+
+`string` \| `undefined`
+
 ***
 
 ### McpTransport

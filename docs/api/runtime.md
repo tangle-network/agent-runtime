@@ -883,7 +883,7 @@ unavailable upstream, and the refusal tells the director its result was not judg
 
 ### FileCoordinationLog
 
-FS-backed `CoordinationLog`: append-only JSONL, fsynced per record.
+FS-backed coordination log. Concurrent callers share a commit and wait for its fsync.
 
 #### Implements
 
@@ -31259,6 +31259,26 @@ Published in `tools/list` when present.
 ###### Inherited from
 
 [`McpToolDescriptor`](mcp.md#mcptooldescriptor).[`annotations`](mcp.md#annotations)
+
+##### advisory?
+
+> `optional` **advisory?**: (`completedTool?`) => `string` \| `undefined`
+
+Host-owned, non-authoritative context hint. Never exposed as a tool schema.
+
+###### Parameters
+
+###### completedTool?
+
+`string`
+
+###### Returns
+
+`string` \| `undefined`
+
+###### Inherited from
+
+[`McpToolDescriptor`](mcp.md#mcptooldescriptor).[`advisory`](mcp.md#advisory)
 
 ##### handler
 

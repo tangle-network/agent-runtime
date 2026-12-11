@@ -1,3 +1,25 @@
+## 15.0.4
+
+Honor structured provider reset times from Bridge so a graph can stop when its deadline arrives before the next eligible turn.
+
+The existing FileCoordinationLog shares a durable append across concurrent events in a file-backed run. Each caller receives its acknowledgment after its ordered record has been synced under the run generation that accepted it.
+
+Treat any harness signal death (`killed by SIG…` / `terminated by SIG…`) like SIGKILL: infra, release the dead execution, and replace once in the same session (#2778).
+
+Open native transcripts for nested scope owners using their journaled parent and recover older self-parent receipts when the journal establishes the same scope and execution attempt. Cold recovery verifies stored workspace captures against the node coordinates recorded by the original writer.
+
+Read nested tree ownership from the original spawn record while preserving the public journal event type.
+
+A rate limit during the first retained dispatch leaves the original attempt pending. Observation of an already dispatched execution can still wait and retry its reads.
+
+Pause retained observation on provider rate limits (HTTP 429 / rate-limit codes) inside the capacity window, then re-read the same execution instead of settling RETAINED_RESULT_READ_FAILED (#2787).
+
+An admitted turn whose provider confirms that the subscription quota is exhausted settles with its original failure and reset time, allowing the supervisor to try its next seat. A credential refusal that leaves the result unknown returns to the existing reconciliation policy. Transient rate limits still retry the same result read.
+
+Model prices from the Router catalog at 067aa46538 (committed 2026-12-09): 126 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+
+A product tool resolver can bind an informational advisory to its granted node. Runtime appends it to a successful MCP response or includes it at a local model-turn boundary. Structured tool results retain their original shape.
+
 ## 15.0.3
 
 Local harness runs, Codex execution evidence, worktree commands and command profile trainers now wait up to 10 s, not 1 s, for a SIGKILLed process group to disappear before they fail with `process group … survived SIGKILL`. A killed member stays visible until its reaper collects it, and on a loaded host those runs failed although every process was already dead. On Linux that error now lists each remaining member's pid, state and parent.
