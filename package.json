@@ -172,7 +172,7 @@
     "@tangle-network/agent-provider-tangle": "5.0.28",
     "@tangle-network/sandbox": "1.0.855",
     "sandbox-trace-test": "npm:@tangle-network/sandbox@1.0.575",
-    "@tangle-network/sandbox-ui": "7.0.9",
+    "@tangle-network/sandbox-ui": "11.0.13",
     "@types/node": "catalog:",
     "@types/pg": "^8.23.1",
     "@types/tar-stream": "3.1.5",
