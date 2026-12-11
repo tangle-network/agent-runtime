@@ -7,7 +7,7 @@ import type {
   SpawnEvent,
   SpawnJournal,
 } from '../../runtime/supervise/types'
-import { loadSpawnForest } from './spawn-forest'
+import { loadSpawnForest, type SpawnForestNode } from './spawn-forest'
 
 /** The node's admitted dispatch and its own authorization evidence. A caller resolves profileRef
  * with the run's result blob store and applies its model policy before sending an exact control. */
@@ -34,12 +34,19 @@ export async function readActiveRetainedNodeControl(options: {
   const forest = await loadSpawnForest(journal, runId)
   const matches = forest.nodes.filter((node) => node.id === nodeId)
   const node = matches[0]
-  if (matches.length !== 1 || !node || isTerminalNodeStatus(node.status)) return null
+  const closed = (candidate: SpawnForestNode) => {
+    if (!isTerminalNodeStatus(candidate.status)) return false
+    const events = forest.trees.find((entry) => entry.root === candidate.treeRoot)?.events
+    const last = events?.filter((event) => event.id === candidate.id &&
+      (event.kind === 'settled' || event.kind === 'cancelled' || event.kind === 'reopened')).at(-1)
+    return last?.kind !== 'reopened'
+  }
+  if (matches.length !== 1 || !node || closed(node)) return null
   const owners = new Map(forest.nodes.map((entry) => [entry.id, entry]))
   const seen = new Set([node.id])
   for (let parent = node.parent; parent !== undefined; ) {
     const owner = owners.get(parent)
-    if (!owner || seen.has(parent) || isTerminalNodeStatus(owner.status)) return null
+    if (!owner || seen.has(parent) || closed(owner)) return null
     seen.add(parent)
     parent = owner.parent
   }
@@ -53,7 +60,11 @@ export async function readActiveRetainedNodeControl(options: {
   let rootSegment: RootSegment | undefined
   let modelSelection: ActiveRetainedNodeControl['modelSelection']
   for (const event of tree.events) {
-    if (event.id !== nodeId) continue
+    if (event.id !== nodeId) {
+      if (seen.has(event.id) && (event.kind === 'reopened' || event.kind === 'settled' || event.kind === 'cancelled'))
+        controlRef = undefined
+      continue
+    }
     switch (event.kind) {
       case 'execution-admitted':
         controlRef = event.admission.phase === 'dispatched' ? event.admission.controlRef : undefined

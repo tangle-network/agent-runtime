@@ -43,7 +43,11 @@ export async function nextNativeModelSelection(
   const { session } = exactSession(environment, run)
   const observed = await session.modelChangeCapability?.(run, { signal })
   signal.throwIfAborted()
-  if (!observed) return priorInput.modelSelection
+  if (observed === undefined) {
+    if (priorInput.modelSelection !== undefined)
+      throw new Error('cannot carry a selected model across an unverified native session boundary')
+    return undefined
+  }
   const capability = AgentRunModelChangeCapabilitySchema.parse(observed)
   if (!sameAgentRunControlRef(capability.run, run))
     throw new Error('provider returned a model selection for another execution')
