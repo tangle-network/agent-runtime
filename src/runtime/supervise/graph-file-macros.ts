@@ -1,11 +1,12 @@
 /**
- * The macros of a stored graph file. A file may say three things that are not nodes and edges:
+ * The macros of a stored graph file. A file may say authoring forms that lower to ordinary nodes and edges:
  *
  * - `graphs`: named subgraphs, written once and used by reference;
  * - `call`: a vertex that stands for one named subgraph, inlined where it is called;
- * - `replicas`: a node that stands for N copies of itself, N bound from a parameter.
+ * - `replicas`: a node that stands for N copies of itself, N bound from a parameter;
+ * - `profileWhen`: authored profile fields included only when their condition is true.
  *
- * This module replaces all three with plain nodes and edges before the file's parameters are
+ * This module replaces these forms with plain nodes and edges before the file's parameters are
  * compiled, so everything after it (the schema, the validators, the digest, the run) sees one
  * ordinary graph. The expansion is a pure function of the file and its parameters: the digest
  * covers every node a reference or a replica count produced, and a replay expands the same graph.
@@ -40,7 +41,7 @@ interface Context {
   readonly stack: ReadonlyArray<string>
   /** Where this topology sits in the file, for refusals. */
   readonly where: string
-  readonly bindReplicas: boolean
+  readonly bindParams: boolean
 }
 
 function refuse(message: string): never {
@@ -94,7 +95,7 @@ export function projectAuthoredGraphTopology(
     groups: new Map(),
     stack: [],
     where: 'graph',
-    bindReplicas: false,
+    bindParams: false,
   })
 }
 
@@ -110,7 +111,7 @@ export function expandGraphMacros(
   const { graphs: named, ...root } = declared
   const graphs = graphCatalog(named)
   const groups = new Map<string, string>()
-  const context = { graphs, params, groups, stack: [], where: 'graph', bindReplicas: true }
+  const context = { graphs, params, groups, stack: [], where: 'graph', bindParams: true }
   const graph = expandTopology(root, context)
   // Every named graph is checked as a subgraph once its parameters are bound, used or not, so a
   // mistake in one is found when the file loads and not when an edge first names it.
@@ -152,12 +153,36 @@ function expandNamed(name: string, ctx: Context, where: string): Raw {
   })
 }
 
+/** Select authored fields before compiling their slots so omitted fields cannot leave trigger bindings. */
+function selectProfileFields(node: unknown, ctx: Context): unknown {
+  if (!isRecord(node) || node.profileWhen === undefined) return node
+  const { profileWhen, profile, ...rest } = node
+  if (
+    node.check !== undefined ||
+    node.call !== undefined ||
+    !isRecord(profile) ||
+    !isRecord(profileWhen)
+  )
+    refuse(`node ${node.id} needs an agent profile and a map of profileWhen conditions`)
+  const selected = { ...profile }
+  for (const [field, condition] of Object.entries(profileWhen)) {
+    if (!Object.hasOwn(profile, field)) refuse(`node ${node.id} has no profile field ${field}`)
+    // The policy projection sees every potentially active field. It has no run parameters.
+    if (!ctx.bindParams) continue
+    const enabled = bindGraphParameters(condition, { params: ctx.params })
+    if (typeof enabled !== 'boolean')
+      refuse(`node ${node.id} profileWhen.${field} must be boolean`)
+    if (!enabled) delete selected[field]
+  }
+  return { ...rest, profile: selected }
+}
+
 function expandTopology(topology: Raw, ctx: Context): Raw {
   // A malformed topology is left for the schema, which refuses it with the field named.
   if (!Array.isArray(topology.nodes) || !Array.isArray(topology.edges)) return topology
   // The graph a maps edge runs per item: written inline, or one named subgraph by reference.
   const frame: Frame = {
-    nodes: topology.nodes,
+    nodes: topology.nodes.map((node) => selectProfileFields(node, ctx)),
     edges: topology.edges.map((edge, index) =>
       isRecord(edge) && edge.kind === 'maps' && edge.graph !== undefined
         ? {
@@ -170,7 +195,7 @@ function expandTopology(topology: Raw, ctx: Context): Raw {
     check: topology.check,
     deliverable: topology.deliverable,
   }
-  const plain = expandCalls(ctx.bindReplicas ? expandReplicas(frame, ctx) : frame, ctx)
+  const plain = expandCalls(ctx.bindParams ? expandReplicas(frame, ctx) : frame, ctx)
   return {
     ...topology,
     nodes: plain.nodes,

@@ -187,6 +187,24 @@ it('selects a Bridge seat that can materialize the authored prompt before execut
   expect(compatible.graph.nodes[0]?.profile.harness).toBe('codex')
 })
 
+it('preserves the untyped profile and binds the exact selected native result schema', async () => {
+  const fixture = fileURLToPath(new URL('./fixtures/canonical.graph.yaml', import.meta.url))
+  const authored = parse(await readFile(fixture, 'utf8'))
+  const params = { message: 'accepted', input: { count: 3 } }
+  const load = (source: unknown, supplied: Record<string, unknown> = params) =>
+    loadGraphFile('results.json', { source: JSON.stringify(source), params: supplied })
+  const original = await load(authored)
+  const node = authored.nodes[0]
+  node.profile.outputSchema = { type: 'object', title: '${trigger.title}' }
+  const required = await load(authored)
+  authored.params.typed = { type: 'boolean', default: false }
+  node.profileWhen = { outputSchema: '${params.typed}' }
+  expect((await load(authored)).graph).toEqual(original.graph)
+  expect((await load(authored, { ...params, typed: true })).graph).toEqual(required.graph)
+  node.profileWhen.outputSchema = 'yes'
+  await expect(load(authored)).rejects.toThrow('profileWhen.outputSchema must be boolean')
+})
+
 // This proves loader, registry and routing plumbing with real processes. The CLI consumer owns
 // real Bridge/native-harness qualification; these processes do not emulate the Bridge protocol.
 it('loads one canonical file, persists its data check, and runs and resumes real process stages', async () => {
