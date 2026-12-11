@@ -266,30 +266,27 @@ function gymStandIn(gold: boolean) {
 }
 
 test('EnterpriseOps-Gym: the publisher\'s SQL verifiers pass the gold calls and fail an answer with none', { skip: uv && docker ? false : 'uv and docker are required', timeout: 40 * 60_000 }, async () => {
-  const cacheDir = await mkdtemp(path.join(tmpdir(), 'agent-bench-published-cache-'))
-  try {
-    for (const gold of [true, false]) {
-      const server = gymStandIn(gold)
-      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-      const out = await mkdtemp(path.join(tmpdir(), 'agent-bench-eog-'))
-      try {
-        const result = await runPublished('enterpriseops-gym', 'model:stand-in-model', {
-          taskIds: [EOG_TASK], out, cacheDir, args: ['--domain', 'teams', '--mode', 'oracle', '--concurrency', '1'],
-          env: { AGENT_BENCH_ROUTER_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, TANGLE_API_KEY: 'local-stand-in' },
-        })
-        assert.equal(result.tasks, 1, JSON.stringify(result.taskScores))
-        assert.equal(result.taskScores[0]!.id, EOG_TASK)
-        assert.equal(result.taskScores[0]!.passed, gold, JSON.stringify(result.taskScores[0]))
-        assert.equal(result.measured, 'model-shaped')
-      } finally {
-        server.closeAllConnections()
-        server.close()
-        await rm(out, { recursive: true, force: true })
-      }
+  await Promise.all([true, false].map(async (gold) => {
+    const cacheDir = await mkdtemp(path.join(tmpdir(), 'agent-bench-published-cache-'))
+    const server = gymStandIn(gold)
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const out = await mkdtemp(path.join(tmpdir(), 'agent-bench-eog-'))
+    try {
+      const result = await runPublished('enterpriseops-gym', 'model:stand-in-model', {
+        taskIds: [EOG_TASK], out, cacheDir, args: ['--domain', 'teams', '--mode', 'oracle', '--concurrency', '1'],
+        env: { AGENT_BENCH_ROUTER_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, TANGLE_API_KEY: 'local-stand-in' },
+      })
+      assert.equal(result.tasks, 1, JSON.stringify(result.taskScores))
+      assert.equal(result.taskScores[0]!.id, EOG_TASK)
+      assert.equal(result.taskScores[0]!.passed, gold, JSON.stringify(result.taskScores[0]))
+      assert.equal(result.measured, 'model-shaped')
+    } finally {
+      server.closeAllConnections()
+      server.close()
+      await rm(out, { recursive: true, force: true })
+      await rm(cacheDir, { recursive: true, force: true })
     }
-  } finally {
-    await rm(cacheDir, { recursive: true, force: true })
-  }
+  }))
 })
 
 /** firm-knowledge/tasks/012: one criterion, graded by the judge on the agent's response.md. */
