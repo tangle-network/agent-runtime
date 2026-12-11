@@ -15,6 +15,7 @@ import type { RetainedRunHandle } from '../retained-run-types'
 import { runtimeLimitMs } from '../runtime-limits'
 import { extractTransportEventIdentity } from '../sandbox-transport-events'
 import { linkAbort } from '../supervise/abortable'
+import { isCredentialCapacityRefusal } from '../supervise/credential-refusal'
 import { armDeadlineTimer, armSilenceTimer } from '../supervise/deadline'
 import { causeChain } from '../supervise/error-message'
 import { turnFailureOf } from '../supervise/executor-outcome'
@@ -75,7 +76,7 @@ function exactQuotaRefusal(error: unknown) {
   try {
     const refusal = causeChain(error).find(
       (cause) =>
-        Reflect.get(cause, 'name') === 'TangleCredentialCapacityError' &&
+        isCredentialCapacityRefusal(cause) &&
         Reflect.get(cause, 'code') === 'provider_quota_exhausted',
     )
     if (refusal === undefined) return undefined

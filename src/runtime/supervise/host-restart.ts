@@ -1,4 +1,5 @@
 import { sleep } from '../util'
+import { isCredentialCapacityRefusal } from './credential-refusal'
 import { causeChain } from './error-message'
 import { classifyRetainedPendingCause } from './retained-executor'
 import { cappedDoublingMs, placementRefusal, RATE_LIMIT_SIGNALS } from './upstream-unavailable'
@@ -9,7 +10,9 @@ import { cappedDoublingMs, placementRefusal, RATE_LIMIT_SIGNALS } from './upstre
  * retained turn pauses instead of settling `RETAINED_RESULT_READ_FAILED`.
  */
 export function rateLimitRefusal(error: unknown): object | undefined {
-  return causeChain(error).find((cause) => {
+  const causes = causeChain(error)
+  if (causes.some(isCredentialCapacityRefusal)) return undefined
+  return causes.find((cause) => {
     try {
       const code = Reflect.get(cause, 'code')
       if (typeof code === 'string' && RATE_LIMIT_SIGNALS.has(code.toLowerCase())) return true
