@@ -191,9 +191,12 @@ it.each<Scenario>([
           retainedPendingCause: 'unobservable',
           spent: { tokensKnown: false },
         })
-        expect(object(delivered)).toMatchObject({ kind: 'down', retainedExecution: 'pending' })
+        expect(object(delivered)).toMatchObject({
+          kind: 'down',
+          retainedExecution: 'pending',
+          failure: { code: 'retained-unobservable', providerCode: 'RETAINED_RESULT_READ_FAILED' },
+        })
         const failureText = JSON.stringify(delivered)
-        expect(failureText).toContain('retained provider exact-result read failed')
         expect(failureText).toContain('exact observation temporarily unavailable')
         expect(failureText).not.toContain('stream remained open after its exact result')
         expect(JSON.stringify(events)).not.toContain('provider_quota_exhausted')
