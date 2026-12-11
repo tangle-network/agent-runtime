@@ -2,7 +2,10 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { AgentExactRunControlRef } from '@tangle-network/agent-interface'
-import type { AgentEnvironment, AgentSessionRef } from '@tangle-network/agent-interface/environment-provider'
+import type {
+  AgentEnvironment,
+  AgentSessionRef,
+} from '@tangle-network/agent-interface/environment-provider'
 import { createTangleProvider } from '@tangle-network/agent-provider-tangle'
 import { createCommandModelCredentialResolver } from '@tangle-network/agent-provider-tangle/node'
 import { Sandbox } from '@tangle-network/sandbox'
