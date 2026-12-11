@@ -20,11 +20,12 @@ import { createPrivateCasArtifactPort } from '../../../src/runtime/private-cas'
 import type { ProviderWorkspaceCaptureReceipt } from '../../../src/runtime/provider-workspace-retention'
 import { writeAtomicDurableFile } from '../../../src/runtime/supervise/durable-file'
 import { SeatPauseError } from '../../../src/runtime/supervise/seat-chain'
+import { identifyObservationReads } from './observation-read-kind.mjs'
 import { type Configuration, localUrl, object, record } from './uncertain-create-protocol'
 
 const config = JSON.parse(readFileSync(process.argv[2]!, 'utf8')) as Configuration
 const directory = config.directory
-localUrl(config.url)
+identifyObservationReads(localUrl(config.url))
 const baseProvider = createTangleProvider({
   client: new Sandbox({
     apiKey: 'local-fixture-not-a-secret',

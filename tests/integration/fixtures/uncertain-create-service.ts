@@ -821,8 +821,7 @@ async function runtime(
     const id = match ? decodeURIComponent(match[1]!) : url.searchParams.get('executionId')
     const key = sessionMatch ? 'sessionId' : 'executionId'
     const run = state.runs.filter((candidate) => candidate[key] === id).at(-1)
-    // Only the independently requested exact result binds a session query.
-    const exactResult = url.searchParams.has('sessionId')
+    const exactResult = request.headers['x-fixture-observation-reader'] === 'result'
     if (!sessionMatch) {
       // The exact result waits for the stream, so the frames reach the run before it settles.
       const held = exactResult && !observationStreamed

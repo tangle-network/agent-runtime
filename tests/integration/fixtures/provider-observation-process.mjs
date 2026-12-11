@@ -5,8 +5,10 @@ import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import { createTangleProvider } from '@tangle-network/agent-provider-tangle'
 import { Sandbox } from '@tangle-network/sandbox'
 import { createExecutor, createFileRunContext, createSupervisor } from '../../../dist/kernel.js'
+import { identifyObservationReads } from './observation-read-kind.mjs'
 
 const [directory, url, capacityRetryWindowMs] = process.argv.slice(2)
+identifyObservationReads(url)
 const provider = createTangleProvider({
   client: new Sandbox({
     apiKey: 'offline-not-a-secret',
