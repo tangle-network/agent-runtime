@@ -174,7 +174,10 @@ async function ownerAttemptHasCapture(
       : [attempt.result.outRef]),
     ...attempt.evidence.map((event) => event.outRef),
   ]
-  const identity = owner === undefined ? undefined : ownerCaptureIdentity(attempt, owner)
+  // The retired workspace writer recorded self-parent nodes without the later scope identity.
+  // Compare its sealed receipt against that exact historical layout.
+  const identity =
+    owner === undefined ? undefined : ownerCaptureIdentity(attempt, owner, 'legacy-workspace')
   let verified = false
   let nativeHold: string | undefined
   for (const outRef of receipts) {
@@ -221,15 +224,19 @@ async function ownerAttemptHasCapture(
   return verified ? undefined : UNVERIFIED_SOURCE
 }
 
-function ownerCaptureIdentity(attempt: OwnerAttempt, owner: OwnerRegistration) {
+function ownerCaptureIdentity(
+  attempt: OwnerAttempt,
+  owner: OwnerRegistration,
+  format: 'current' | 'legacy-workspace' = 'current',
+) {
   const intent = attempt.admissions.find((admission) => admission.phase === 'intent')
   const node: ExecutorNodeContext | undefined =
     attempt.binding === undefined
       ? undefined
       : {
           rootId: owner.executionRootId ?? owner.rootId,
-          parentId: owner.parentId ?? owner.nodeId,
-          ...(owner.identity ? { identity: owner.identity } : {}),
+          parentId: format === 'current' ? (owner.parentId ?? owner.nodeId) : owner.nodeId,
+          ...(format === 'current' && owner.identity ? { identity: owner.identity } : {}),
           nodeId: owner.nodeId,
           ...(owner.depth === undefined ? {} : { depth: owner.depth }),
           attemptId: attempt.binding.attemptId,
