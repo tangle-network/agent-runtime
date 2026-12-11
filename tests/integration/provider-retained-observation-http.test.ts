@@ -108,7 +108,8 @@ it.each<Scenario>([
         ...(capacityCase ? { capacityOutage } : {}),
       })
       const context = createFileRunContext(join(fixture.directory, 'run'))
-      const exit = await observeInProcess(fixture, capacityCase ? capacityWindowMs : undefined)
+      const waitsForWindow = capacityCase || scenario === 'json-observation-429'
+      const exit = await observeInProcess(fixture, waitsForWindow ? capacityWindowMs : undefined)
       await writeFile(join(fixture.directory, 'observer-process-exit.json'), JSON.stringify(exit))
       expect(exit, JSON.stringify(exit)).toMatchObject({
         code: 0,
@@ -179,11 +180,11 @@ it.each<Scenario>([
       ).toBe(true)
       const results = events.filter((row) => row.kind === 'execution-result')
       if (scenario === 'json-observation-429') {
-        expect(
-          state.requests.some(
-            (row) => row.kind === 'exact-result-http-error' && row.status === 429,
-          ),
-        ).toBe(true)
+        const refusals = state.requests.filter(
+          (row) => row.kind === 'exact-result-http-error' && row.status === 429,
+        )
+        expect(refusals.length).toBeGreaterThan(1)
+        expect(refusals.every((row) => row.executionId === run.executionId)).toBe(true)
         expect(results).toHaveLength(0)
         const floor = events.find((row) => row.kind === 'reconciled')
         expect(floor).toMatchObject({
