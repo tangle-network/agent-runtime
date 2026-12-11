@@ -19,6 +19,36 @@ const fixture = (t) => {
   return root
 }
 
+test('each release qualifier uses a fresh pnpm store after bootstrap, including during packing', (t) => {
+  const root = fixture(t)
+  const { jobs } = parse(readFileSync(join(scripts, '../.github/workflows/qualify-release.yml'), 'utf8'))
+  const stores = new Set()
+  for (const name of ['verify', 'verify-agent-bench']) {
+    const { steps } = jobs[name]
+    const setup = steps.findIndex(step => step.uses?.startsWith('pnpm/action-setup@'))
+    const isolate = steps.findIndex(step => step.id === 'private-store')
+    const install = steps.findIndex(step => step.run?.includes('pnpm install --frozen-lockfile'))
+    assert.ok(setup >= 0 && setup < isolate && isolate < install, name)
+    assert.equal(steps[setup].env.PNPM_CONFIG_STORE_DIR, '${{ runner.temp }}/pnpm-bootstrap-store')
+    for (const step of steps.slice(isolate + 1)) {
+      assert.equal(step.env?.PNPM_CONFIG_STORE_DIR, undefined, `${name} overrides its store`)
+    }
+    for (const attempt of [1, 2]) {
+      const file = join(root, `${name}-${attempt}.env`)
+      execFileSync('bash', ['-e', '-c', steps[isolate].run], {
+        env: { ...process.env, RUNNER_TEMP: root, GITHUB_ENV: file },
+      })
+      const [, store] = /^PNPM_CONFIG_STORE_DIR=(.+)$/m.exec(readFileSync(file, 'utf8')) ?? []
+      assert.ok(store && dirname(store) === root && existsSync(store) && !stores.has(store), name)
+      stores.add(store)
+      const actual = execFileSync('pnpm', ['store', 'path'], {
+        cwd: join(scripts, '..'), env: { ...process.env, PNPM_CONFIG_STORE_DIR: store }, encoding: 'utf8',
+      }).trim()
+      assert.ok(actual === store || dirname(actual) === store, actual)
+    }
+  }
+})
+
 test('a named Runtime maintenance archive retains its npm tag with unavailable registry metadata', (t) => {
   const root = fixture(t)
   const source = join(root, 'source')
