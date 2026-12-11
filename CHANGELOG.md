@@ -1,3 +1,11 @@
+## 15.0.7
+
+Count native model requests once when a provider attaches a cumulative usage snapshot to the same frame. Preserve measured cache reads while enforcing live token limits.
+
+Recover stopped runs whose terminal subscription receipt refined reasoning across earlier requests. Preserve the recorded output, catalog value and spend-completeness markers.
+
+Model prices from the Router catalog at 627da5338a (committed 2026-12-11): 126 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+
 ## 15.0.6
 
 Solo search runs a spawn-capable profile at depth zero. Its root keeps its authored tools and Runtime refuses managed child admission before allocating a worker.
