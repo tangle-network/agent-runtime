@@ -11,7 +11,7 @@ import { NATIVE_STOP_UNCONFIRMED } from '../retained-native-stop'
 import { bindRuntimeLimits } from '../runtime-limits'
 import { addSpend, unreportedSpend, zeroSpend } from '../util'
 import { runAbortable } from './abortable'
-import { type DeliverableSpec, gateOnDeliverable } from './completion-gate'
+import { type DeliverableSpec, gateFactoryOnDeliverable } from './completion-gate'
 import { isCredentialRefusal } from './credential-refusal'
 import { armAcceptedResultGrace, lastReportedActivityAt } from './deadline'
 import { classifyDriverFailure, DriverAttemptsExhaustedError } from './driver-attempt-evidence'
@@ -64,9 +64,12 @@ interface DriverSpec extends AgentSpec {
   /** Reads whether this manager accepted a direct result through its assignment's completion
    *  check. The check itself runs in the manager, exactly once, before this executor settles. */
   readonly acceptedSubmission?: () => boolean
-  /** A seat-bearing leaf reuses the retained manager lifecycle; its original leaf check
-   * still gates the outer artifact, without granting submit_result to its profile. */
-  readonly leafDeliverable?: DeliverableSpec<unknown>
+  /** Seats and product tools use a driver to host a leaf. Its native verdict and assignment
+   * check still belong to the leaf. Neither implies a manager submission. */
+  readonly leaf?: {
+    readonly deliverable?: DeliverableSpec<unknown>
+    readonly verdict: () => DefaultVerdict | undefined
+  }
   /** The driver returned native evidence without an assignment quality check. */
   readonly unassessedOutput?: () => boolean
   /** Compose the settled output from the driver's result once its subtree has closed: a
@@ -97,7 +100,7 @@ export function driverChild<Out>(
   acceptedSubmission?: () => boolean,
   recoverExecutor?: ExecutorFactory<unknown>,
   unassessedOutput?: () => boolean,
-  leafDeliverable?: DeliverableSpec<unknown>,
+  leaf?: DriverSpec['leaf'],
   finishOutput?: (out: unknown) => Promise<unknown>,
 ): Agent<unknown, Out> {
   const name = profile.name ?? driver.name
@@ -122,7 +125,7 @@ export function driverChild<Out>(
     journal,
     ...(acceptedSubmission ? { acceptedSubmission } : {}),
     ...(unassessedOutput ? { unassessedOutput } : {}),
-    ...(leafDeliverable ? { leafDeliverable } : {}),
+    ...(leaf ? { leaf } : {}),
     ...(finishOutput ? { finishOutput } : {}),
     ...(recoverExecutor ? { recoverExecutor } : {}),
     ...(traceSource ? { traceSource } : {}),
@@ -363,9 +366,12 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
         // accepted submission is already independent evidence, so carry it to this settlement
         // instead of requiring an unrelated nested child or running the check again.
         const acceptedSubmission = spec.acceptedSubmission?.() === true
+        if (spec.leaf && out === undefined) {
+          throw new Error('The worker ended without a native result for its assignment.')
+        }
         const verdict =
           !acceptedSubmission && spec.unassessedOutput?.() === true
-            ? undefined
+            ? spec.leaf?.verdict()
             : deriveDeliveryVerdict(
                 events.filter((event) => event.kind === 'settled'),
                 out,
@@ -500,9 +506,12 @@ export function withDriverExecutor(base: ExecutorRegistry): ExecutorRegistry {
         return {
           succeeded: true as const,
           value: ((_ignored, context) =>
-            isDriverSpec(spec) && spec.leafDeliverable
+            isDriverSpec(spec) && spec.leaf?.deliverable
               ? attestNestedDriverTreeOwner(
-                  gateOnDeliverable(driverExecutorFactory(spec, context), spec.leafDeliverable),
+                  gateFactoryOnDeliverable(driverExecutorFactory, spec.leaf.deliverable)(
+                    spec,
+                    context,
+                  ),
                 )
               : driverExecutorFactory(spec, context)) as ExecutorFactory<Out>,
         }
