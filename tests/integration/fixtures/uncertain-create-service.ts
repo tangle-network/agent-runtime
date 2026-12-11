@@ -2,7 +2,8 @@ import { appendFileSync, readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import {
-  AgentRunSteerRequestSchema,
+  type AgentRunModelChangeCapability,
+  AgentRunSteerControlRequestSchema,
   canonicalCandidateDigest,
 } from '@tangle-network/agent-interface'
 import { writeAtomicDurableFile } from '../../../src/runtime/supervise/durable-file'
@@ -54,6 +55,8 @@ let rootStartup:
   | undefined
 const ledger = join(directory, 'service-ledger.jsonl')
 const stopping = new AbortController()
+const staged = new Map<string, NonNullable<AgentRunModelChangeCapability['selection']>>()
+
 let releaseSteeredRun!: () => void
 const steeredRunCanSubmit = new Promise<void>((resolve) => {
   releaseSteeredRun = resolve
@@ -344,6 +347,10 @@ async function act(run: NativeRun): Promise<void> {
     if (scenario === 'trace-owner') await steeredRunCanSubmit
     if (scenario === 'json-owner-capture' || scenario.startsWith('trace-owner'))
       await tool(run, 'submit_result', { result: { answer: 'delivered' } })
+  }
+  if (scenario === 'model-selection') {
+    if (state.runs.length === 1) await steeredRunCanSubmit
+    if (state.runs.length === 3) await tool(run, 'submit_result', { result: { answer: 'delivered' } })
   }
   const name = String(profile.name)
   const spawnChild =
@@ -774,7 +781,7 @@ async function runtime(
   }
   const steer = path.match(/^\/agents\/sessions\/([^/]+)\/steer$/)
   if (steer && request.method === 'POST') {
-    const instruction = AgentRunSteerRequestSchema.parse(input)
+    const instruction = AgentRunSteerControlRequestSchema.parse(input)
     const sessionId = decodeURIComponent(steer[1]!)
     const current = state.runs.find((run) => run.executionId === instruction.run.executionId)
     if (
@@ -786,6 +793,14 @@ async function runtime(
       return jsonError(response, 409, { message: 'steer does not match the active execution' })
     // The Sidecar acknowledges that the exact execution has stopped instead of failing the request.
     const status = current.status === 'running' ? 'queued' : 'not_live'
+    if ('modelChange' in instruction) {
+      if (scenario !== 'model-selection' || instruction.modelChange.boundary !== 'next_turn')
+        throw new Error('unexpected model selection for this service')
+      const acknowledgement = { operationId: instruction.operationId, run: instruction.run,
+        status, modelChange: instruction.modelChange, requestDigest: canonicalCandidateDigest(instruction) } as const
+      if (status === 'queued') staged.set(current.executionId, { request: instruction, acknowledgement })
+      return json(response, 200, acknowledgement)
+    }
     note(status === 'queued' ? 'native-steer' : 'native-steer-not-live', {
       environmentId,
       sessionId,
@@ -854,6 +869,9 @@ async function runtime(
         status: run.status,
         activeExecutionId: run.executionId,
         latestExecutionId: run.executionId,
+        ...(scenario === 'model-selection' && { modelChange: {
+          run: run.runControlRef, boundary: 'next_turn', selection: staged.get(run.executionId),
+        } }),
         runControlRef: run.runControlRef,
       })
     }
@@ -987,7 +1005,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     }
     if (typeof control.finish === 'boolean') state.finish = control.finish
     if (
-      (control.finish === true && scenario === 'trace-owner') ||
+      (control.finish === true && (scenario === 'trace-owner' || scenario === 'model-selection')) ||
       (control.childSteerObserved === true && steerAcceptedChild)
     )
       releaseSteeredRun()

@@ -46,6 +46,8 @@ export type { AgentCandidateWorkspaceArchiveLimits } from '../candidate-executio
 export { contentAddress } from '../durable/content-address'
 export { InMemoryResultBlobStore, InMemorySpawnJournal } from '../durable/in-memory-spawn-stores'
 export { type RunState, readRunState } from '../durable/run-state'
+export type { ActiveRetainedNodeControl } from '../durable/spawn-journal/active-retained-control'
+export { readActiveRetainedNodeControl } from '../durable/spawn-journal/active-retained-control'
 export { FileSpawnJournal } from '../durable/spawn-journal/journal-store'
 export {
   aggregateProviderModelRosterEvidence,
@@ -371,8 +373,6 @@ export {
   startRetainedRunInEnvironment,
 } from './retained-run-start'
 export type * from './retained-run-types'
-export type { ActiveRetainedNodeControl } from '../durable/spawn-journal/active-retained-control'
-export { readActiveRetainedNodeControl } from '../durable/spawn-journal/active-retained-control'
 // Router requests are an internal transport adapter. Public execution always enters through an
 // exact AgentProfile (`createExecutor` + `streamAgentTurn`); callers may configure only the
 // endpoint/auth transport used by that path.

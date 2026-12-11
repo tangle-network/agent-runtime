@@ -79,7 +79,10 @@ export async function readActiveRetainedNodeControl(options: {
         break
       case 'environment-terminal':
       case 'environment-teardown':
-        if (controlRef?.environmentId === event.environmentId && controlRef.provider === event.provider)
+        if (
+          controlRef?.environmentId === event.environmentId &&
+          controlRef.provider === event.provider
+        )
           controlRef = undefined
         break
     }

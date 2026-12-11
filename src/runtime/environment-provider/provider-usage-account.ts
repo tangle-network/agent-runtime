@@ -98,7 +98,10 @@ export class ProviderUsageAccount {
     this.sawUnknownCostReceipt = true
   }
 
-  *observe(event: SandboxEvent, observeRequestModel?: (model: string) => void): Iterable<UsageEvent> {
+  *observe(
+    event: SandboxEvent,
+    observeRequestModel?: (model: string) => void,
+  ): Iterable<UsageEvent> {
     if (this.streamedTokens === undefined && streamBroke(event))
       this.streamedTokens = cloneTokenUsage(this.tokens)
     if (this.subscription && this.args.profile.harness === 'codex') {
@@ -116,7 +119,8 @@ export class ProviderUsageAccount {
       this.sawTerminalUsage = true
     }
     const request = event.type === 'raw' || event.type === 'llm_call'
-    const requestModel = request && receipt && receipt.model !== this.worker ? receipt.model : undefined
+    const requestModel =
+      request && receipt && receipt.model !== this.worker ? receipt.model : undefined
     if (requestModel !== undefined) observeRequestModel?.(requestModel)
     yield* this.credit(receipt, event, request, requestModel)
   }
@@ -168,9 +172,11 @@ export class ProviderUsageAccount {
     request = false,
     requestModel?: string,
   ): UsageEvent {
-    const observed = requestModel ?? (this.selectedModel === undefined ? this.servedModel : undefined)
+    const observed =
+      requestModel ?? (this.selectedModel === undefined ? this.servedModel : undefined)
     const model =
-      observed ?? this.selectedModel ??
+      observed ??
+      this.selectedModel ??
       this.turnModel ??
       concreteProfileModel(this.args.createProfile) ??
       concreteProfileModel(this.args.profile)
@@ -185,7 +191,8 @@ export class ProviderUsageAccount {
     // A cumulative/unnamed receipt can span the model boundary. Preserve its tokens without
     // assigning the whole turn the selected model's catalog price.
     const { usd: _usd, ...unpriced } = priced
-    const receipt = this.selectedModel !== undefined && requestModel === undefined ? unpriced : priced
+    const receipt =
+      this.selectedModel !== undefined && requestModel === undefined ? unpriced : priced
     recordSubscriptionUsage(`${this.args.executionId}:${this.subscriptionTurns.length}`, receipt)
     this.subscriptionTurns.push(receipt)
     return { kind: 'subscription-turn', receipt }
@@ -292,7 +299,12 @@ export class ProviderUsageAccount {
     return total
   }
 
-  private *credit(receipt: UsageReceipt, event?: SandboxEvent, request = false, requestModel?: string): Iterable<UsageEvent> {
+  private *credit(
+    receipt: UsageReceipt,
+    event?: SandboxEvent,
+    request = false,
+    requestModel?: string,
+  ): Iterable<UsageEvent> {
     if (receipt === undefined) return
     // A receipt naming no model is stamped with the worker's name, which prices nothing.
     if (receipt.model !== this.worker) this.observedModel = receipt.model

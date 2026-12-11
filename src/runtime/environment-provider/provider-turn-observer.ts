@@ -1,4 +1,9 @@
-import { AgentRunModelChangeRequestSchema, AgentRunModelChangeAcknowledgementSchema, agentRunModelChangeAcknowledgementMatchesRequest, sameAgentRunControlRef } from '@tangle-network/agent-interface'
+import {
+  AgentRunModelChangeAcknowledgementSchema,
+  AgentRunModelChangeRequestSchema,
+  agentRunModelChangeAcknowledgementMatchesRequest,
+  sameAgentRunControlRef,
+} from '@tangle-network/agent-interface'
 import type { AgentEnvironmentEvent } from '@tangle-network/agent-interface/environment-provider'
 import type { SandboxEvent } from '@tangle-network/sandbox'
 import { observedModelMatchesDeclared, reportedServedModel } from '../model-identity'
@@ -52,12 +57,20 @@ export class ProviderTurnObserver {
     const request = AgentRunModelChangeRequestSchema.parse(event.data.request)
     const ack = AgentRunModelChangeAcknowledgementSchema.parse(event.data.acknowledgement)
     const run = this.args.scope.state.workspaceControlRef
-    if (!run || !sameAgentRunControlRef(run, request.run) ||
-      event.data.sessionId !== run.sessionId || event.data.executionId !== run.executionId ||
-      !agentRunModelChangeAcknowledgementMatchesRequest(request, ack))
+    if (
+      !run ||
+      !sameAgentRunControlRef(run, request.run) ||
+      event.data.sessionId !== run.sessionId ||
+      event.data.executionId !== run.executionId ||
+      !agentRunModelChangeAcknowledgementMatchesRequest(request, ack)
+    )
       throw new Error('provider model change event does not match the retained execution')
-    if (request.modelChange.boundary !== 'next_model_request' ||
-      (ack.status !== 'queued' && ack.status !== 'replayed') || this.acceptedChanges.has(request.operationId)) return
+    if (
+      request.modelChange.boundary !== 'next_model_request' ||
+      (ack.status !== 'queued' && ack.status !== 'replayed') ||
+      this.acceptedChanges.has(request.operationId)
+    )
+      return
     this.acceptedChanges.add(request.operationId)
     this.pendingModel = request.modelChange.model
     this.usage.selectModel(this.pendingModel)
@@ -89,7 +102,11 @@ export class ProviderTurnObserver {
         else recordRuntimeOwnedProviderModel(executor, model, { reportedByProvider: true })
       }
     }
-    if (served?.model === undefined || (this.acceptedChanges.size > 0 && served.source === 'profile')) return
+    if (
+      served?.model === undefined ||
+      (this.acceptedChanges.size > 0 && served.source === 'profile')
+    )
+      return
     if (served.source !== 'profile') {
       this.observeModelBoundary(served.model)
       this.usage.recordServedModel(served.model)

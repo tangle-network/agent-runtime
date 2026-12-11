@@ -35,6 +35,19 @@ beforeAll(async () => {
 afterAll(async () => {
   if (bundle) await rm(bundle, { recursive: true, force: true })
 })
+function fixtureProvider(fixture: ProcessFixture, name: string) {
+  return createTangleProvider({
+        name,
+        client: new Sandbox({
+          apiKey: 'local-fixture-not-a-secret',
+          baseUrl: fixture.url,
+          platformUrl: fixture.url,
+          trustLocalCliAuth: false,
+          directExec: false,
+        }),
+      })
+}
+
 function inputs(events: SpawnEvent[], id = rootId) {
   return events.filter(
     (event): event is Extract<SpawnEvent, { kind: 'execution-input' }> =>
@@ -879,6 +892,34 @@ describe('accepted native recovery and historical identities', () => {
     )
   }, 120_000)
 
+  it('applies a staged model to ordinary successor turns of the same native session', async () => {
+    await withFixture('model-selection', executables, async (fixture) => {
+      const journal = new FileSpawnJournal(join(fixture.directory, 'run', 'spawn-journal.jsonl'))
+      const target = { journal, runId: rootId, nodeId: rootId }
+      await fixture.wait('first dispatch committed', async () => intents(await fixture.events()).length > 0 &&
+        (await readActiveRetainedNodeControl(target)) !== null)
+      const first = await readActiveRetainedNodeControl(target)
+      if (!first) throw new Error('root has no current dispatch')
+      const run = first.controlRef
+      const handle = await reconnectRetainedRun({ provider: fixtureProvider(fixture, run.provider), controlRef: run })
+      expect(await handle?.modelChangeCapability?.(run)).toMatchObject({ run, boundary: 'next_turn' })
+      const request = { operationId: 'select-second-model', run, modelChange: { model: 'fixture-next-model', boundary: 'next_turn' as const } }
+      const acknowledgement = await handle?.changeModel?.(request)
+      expect(acknowledgement).toMatchObject({ status: 'queued', modelChange: request.modelChange })
+      expect((await fixture.state()).runs).toHaveLength(1)
+      await fixture.control({ finish: true })
+      await fixture.wait('native third turn submitted', async () => fixture.outcomes().some((row) => row.kind === 'settled'))
+      const state = await fixture.state()
+      const selected = requests(state, 'stream-http-request')
+      expect(selected.map((row) => object(row.input).model)).toEqual([undefined, 'fixture-next-model', 'fixture-next-model'])
+      expect(state.runs.map((native) => native.sessionId)).toEqual([run.sessionId, run.sessionId, run.sessionId])
+      expect(new Set(state.runs.map((native) => native.executionId)).size).toBe(3)
+      const inputs = (await journal.loadTree(rootId) ?? []).filter((event) => event.kind === 'execution-input')
+      expect(inputs.map((input) => input.modelSelection)).toEqual([undefined, {request, acknowledgement}, {request, acknowledgement}])
+      expect(await readActiveRetainedNodeControl(target)).toBeNull()
+    })
+  }, 120_000)
+
   it('UC7 accepted native result, descendant accounting and delivered-only finalizer survive process recovery', async () => {
     const recoverSteeredChild = async (fixture: ProcessFixture) => {
       await fixture.wait(
@@ -950,16 +991,7 @@ describe('accepted native recovery and historical identities', () => {
         active.profileRef,
       )
       expect(authored).toMatchObject({ name: 'delivered-leaf' })
-      const provider = createTangleProvider({
-        name: active.controlRef.provider,
-        client: new Sandbox({
-          apiKey: 'local-fixture-not-a-secret',
-          baseUrl: fixture.url,
-          platformUrl: fixture.url,
-          trustLocalCliAuth: false,
-          directExec: false,
-        }),
-      })
+      const provider = fixtureProvider(fixture, active.controlRef.provider)
       const handle = await reconnectRetainedRun({ provider, controlRef: active.controlRef })
       if (!handle?.changeModel || !handle.modelChangeCapability)
         throw new Error('retained handle omitted native model inspection or control')

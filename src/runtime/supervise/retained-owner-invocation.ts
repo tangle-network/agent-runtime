@@ -1,4 +1,3 @@
-import { nextNativeModelSelection } from './retained-owner-model-selection'
 import { contentAddress } from '../../durable/content-address'
 import { ValidationError } from '../../errors'
 import { taskToTurnInput } from '../environment-provider/provider-turn-input'
@@ -25,6 +24,7 @@ import {
   reconcileOwnerWorkspaceBeforeReuse,
   unusableEnvironmentIds,
 } from './retained-owner-evidence'
+import { nextNativeModelSelection } from './retained-owner-model-selection'
 import { type OwnerRegistration, type OwnerState, owners } from './retained-owner-state'
 import { preemptRotationCaptures } from './retained-owner-turn-lifecycle'
 import {

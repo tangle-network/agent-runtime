@@ -18,7 +18,6 @@ import { coordinationBindingHost } from './coordination-mcp'
 import { type DriverAttemptIdentity, DriverExecutionAttempt } from './driver-execution-attempt'
 import { executorObservationSeamKey } from './executor-observation'
 import { seatProviderProfile } from './manager-drive-session'
-import { withRootSegment } from './supervise-root-profile'
 import { runtimeOwnedPendingExecutorMaterialization } from './materialization'
 import { assertExecutableAgentProfile } from './model-policy'
 import { retainedExecutorSeamKey } from './retained-executor'
@@ -51,6 +50,7 @@ import {
   assertBackendProfileMaterialization,
   assertBridgeProfileMaterializes,
 } from './supervise-profile-admission'
+import { withRootSegment } from './supervise-root-profile'
 import {
   CLAUDE_CODE_ONE_HOUR_CACHE,
   COORDINATION_TOKEN_ENV,
@@ -299,7 +299,10 @@ function admitDriverProfiles(input: DriverAttemptInput): DriverAttemptIdentity {
     registeredProfile: input.registeredProfile,
     canonicalProfile,
     providerProfile: selection
-      ? withRootSegment(providerProfile, { model: selection.request.modelChange.model, reason: selection.request.operationId })
+      ? withRootSegment(providerProfile, {
+          model: selection.request.modelChange.model,
+          reason: selection.request.operationId,
+        })
       : providerProfile,
     coordinationTools,
     coordinationMcpUrl: input.coordinationMcpUrl,

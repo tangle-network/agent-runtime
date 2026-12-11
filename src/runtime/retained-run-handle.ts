@@ -4,10 +4,10 @@ import {
   AgentRunModelChangeAcknowledgementSchema,
   AgentRunModelChangeCapabilitySchema,
   AgentRunModelChangeRequestSchema,
-  agentRunModelChangeAcknowledgementMatchesRequest,
   AgentRunSteerAcknowledgementSchema,
   AgentRunSteerRequestSchema,
   AgentTurnResultSchema,
+  agentRunModelChangeAcknowledgementMatchesRequest,
   agentRunSteerAcknowledgementMatchesRequest,
   canonicalCandidateDigest,
   type InteractionAcknowledgement,
@@ -323,12 +323,16 @@ export function createRetainedRunHandle(
       const observed = await session.modelChangeCapability?.(expected, options)
       options?.signal?.throwIfAborted()
       control.sync()
-      if (observed === undefined || !sameControlCoordinates(expected, control.current)) return undefined
+      if (observed === undefined || !sameControlCoordinates(expected, control.current))
+        return undefined
       const capability = AgentRunModelChangeCapabilitySchema.parse(observed)
       if (!sameControlCoordinates(expected, capability.run))
-        throw new RetainedRunProviderContractError('provider returned a model capability for another execution', {
-          code: 'RETAINED_MODEL_CAPABILITY_MISMATCH',
-        })
+        throw new RetainedRunProviderContractError(
+          'provider returned a model capability for another execution',
+          {
+            code: 'RETAINED_MODEL_CAPABILITY_MISMATCH',
+          },
+        )
       return capability
     },
     async changeModel(input, options) {
@@ -349,9 +353,12 @@ export function createRetainedRunHandle(
         await session.changeRunModel(request, options),
       )
       if (!agentRunModelChangeAcknowledgementMatchesRequest(request, ack))
-        throw new RetainedRunProviderContractError('provider returned an unrelated model change receipt', {
-          code: 'RETAINED_MODEL_CHANGE_RECEIPT_MISMATCH',
-        })
+        throw new RetainedRunProviderContractError(
+          'provider returned an unrelated model change receipt',
+          {
+            code: 'RETAINED_MODEL_CHANGE_RECEIPT_MISMATCH',
+          },
+        )
       return ack
     },
     ...(steerRun

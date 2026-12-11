@@ -1,4 +1,7 @@
-import { AgentRunModelChangeCapabilitySchema, sameAgentRunControlRef } from '@tangle-network/agent-interface'
+import {
+  AgentRunModelChangeCapabilitySchema,
+  sameAgentRunControlRef,
+} from '@tangle-network/agent-interface'
 import { exactSession } from '../retained-run-binding'
 import type { OwnerState } from './retained-owner-state'
 import type { SpawnEvent } from './types'
@@ -22,11 +25,19 @@ export async function nextNativeModelSelection(
   const run = dispatch.admission.controlRef
   const tail = attempt.slice(attempt.indexOf(dispatch) + 1)
   if (
-    run.provider !== state.provider.name || run.environmentId !== prior.environmentId ||
-    run.sessionId !== prior.sessionId || run.executionId !== prior.executionId ||
+    run.provider !== state.provider.name ||
+    run.environmentId !== prior.environmentId ||
+    run.sessionId !== prior.sessionId ||
+    run.executionId !== prior.executionId ||
     !tail.some((row) => row.kind === 'execution-result') ||
-    tail.some((row) => row.kind === 'execution-abandoned' || row.kind === 'seat-segment' || row.kind === 'root-segment')
-  ) return undefined
+    tail.some(
+      (row) =>
+        row.kind === 'execution-abandoned' ||
+        row.kind === 'seat-segment' ||
+        row.kind === 'root-segment',
+    )
+  )
+    return undefined
   const environment = await state.provider.get(run.environmentId, { signal })
   if (!environment) return undefined
   const { session } = exactSession(environment, run)

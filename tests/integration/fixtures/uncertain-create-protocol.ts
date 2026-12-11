@@ -2,6 +2,7 @@ import { createHash, createHmac } from 'node:crypto'
 import { closeSync, fsyncSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 
 export type Scenario =
+  | 'model-selection'
   | 'sql-conformance'
   | 'trace-owner'
   | 'trace-owner-cancel'

@@ -1,4 +1,8 @@
-import type { AgentProfile, AgentRunModelChangeCapability, WorkspaceCheckpointRef } from '@tangle-network/agent-interface'
+import type {
+  AgentProfile,
+  AgentRunModelChangeCapability,
+  WorkspaceCheckpointRef,
+} from '@tangle-network/agent-interface'
 import { contentAddress } from '../../durable/content-address'
 import type { HarnessTranscriptCapture } from '../harness-transcript'
 import type {
