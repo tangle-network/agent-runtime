@@ -35,6 +35,8 @@ export interface BudgetLedger {
   readonly resources: Map<string, ResourceBalance>
   freeTokens: number
   reservedTokens: number
+  /** Measured by the active driver but not yet journaled as a completed turn. */
+  pendingOwnerTokens: number
   committedTokens: number
   // Set once the pool records work with an unreported token count, never cleared. Unlike
   // `usdTainted` it does NOT close admission (refusing every
@@ -84,6 +86,7 @@ export function openBudgetLedger(root: Budget, runStartedAtMs: number): BudgetLe
     ),
     freeTokens: root.maxTokens ?? 0,
     reservedTokens: 0,
+    pendingOwnerTokens: 0,
     committedTokens: 0,
     tokensTainted: false,
     cacheBreakdownTainted: false,
@@ -195,7 +198,10 @@ export function ledgerShortfalls(
   }
   if (l.usdCapped && l.usdTainted) short('usd', wantUsd, 0, 0, true)
   const kept = (share = 0, spent: number) => Math.max(0, share - spent)
-  const tokensFree = l.freeTokens - kept(keep?.tokens, chargedTokens(l.ownerSpent.tokens))
+  // The active turn consumes the owner's kept share before it consumes unallocated funds.
+  const tokensFree =
+    l.freeTokens -
+    Math.max(l.pendingOwnerTokens, kept(keep?.tokens, chargedTokens(l.ownerSpent.tokens)))
   const iterationsFree = l.freeIterations - kept(keep?.iterations, l.ownerSpent.iterations)
   if (l.tokensCapped && wantTokens > tokensFree)
     short('tokens', wantTokens, tokensFree, l.reservedTokens)
