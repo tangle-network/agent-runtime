@@ -1,5 +1,7 @@
 ## 15.0.9
 
+Cancelling a manager now waits for descendant teardown and usage accounting within the existing cleanup deadline. Concurrent cancellations no longer lose late journal entries to another acknowledgement.
+
 Supervisor child grants now exclude tokens already measured in the parent's current turn. The parent spends its reserved share first and the journal charges that work once at settlement.
 
 Settle a retained result promptly when its replay repeats an already charged frame and stalls. New usage still extends recovery, and incomplete streams retain their measured lower bounds.
