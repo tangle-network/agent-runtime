@@ -62,9 +62,13 @@ const streamFailure = (message: string) =>
  * does not mark a 404 on a subscription's first request, so that `done` is held like the rest.
  */
 const statusSettledEnd = (event: AgentEnvironmentEvent): boolean =>
-  event.type === 'done' &&
-  event.data.endedWithoutTerminalEvent === true &&
-  event.data.replayUnavailable !== true
+  event.type === 'done' && event.data.endedWithoutTerminalEvent === true
+
+const statusEndFailure = () => ({
+  error: streamFailure(
+    'retained provider stream ended from session status before its terminal frame',
+  ),
+})
 
 function observationFailureText({ error }: { readonly error: unknown }): string {
   const text = error instanceof Error ? error.message : String(error)
@@ -162,7 +166,15 @@ export class RetainedObservation {
         replayExactTail = true
       } else if (this.statusEnd !== undefined) {
         const next = await this.awaitStatusEnd()
-        if (next === 'exact') {
+        if (
+          next === 'exact' &&
+          !replayExactTail &&
+          this.canReplayTail() &&
+          this.canReplayAfter(replayedFrom)
+        ) {
+          // Status confirms the end, but the final usage can still be queued after our last id.
+          replayExactTail = true
+        } else if (next === 'exact') {
           const end = this.statusEnd
           this.statusEnd = undefined
           // A failed exact read stands; a result confirms the end the provider read from status.
@@ -240,6 +252,15 @@ export class RetainedObservation {
 
   private canReplayAfter(replayedFrom?: string): boolean {
     return this.lastReplayPosition !== undefined && this.lastReplayPosition !== replayedFrom
+  }
+
+  private canReplayTail(): boolean {
+    return (
+      !this.sawTerminal &&
+      this.exactResultFailure === undefined &&
+      this.canReplayLastFrame &&
+      this.handle.capabilities.streaming?.replay === true
+    )
   }
 
   private exactOrQuiet(): Promise<boolean> {
@@ -482,6 +503,10 @@ export class RetainedObservation {
       const { executionId } = this.handle.controlRef
       this.position?.onObserved?.({ executionId, replayPosition })
     }
+    if (statusSettledEnd(event) && this.observedFrames > 1 && !this.sawTerminal) {
+      // A status-only end cannot prove the completeness of a streamed prefix.
+      this.failure ??= statusEndFailure()
+    }
     if (isTerminalEnvironmentEvent(event)) this.sawTerminal = true
     this.readExactResult()
     return true
@@ -568,22 +593,16 @@ export class RetainedObservation {
           }
           // Only an advertised replay of an exact, observed cursor can repair a stalled tail.
           // The separately settled result cannot stand in for unseen provider frames.
-          return !this.sawTerminal &&
-            this.exactResultFailure === undefined &&
-            this.canReplayLastFrame &&
-            this.handle.capabilities.streaming?.replay === true
-            ? 'replay-tail'
-            : 'stop'
+          return this.canReplayTail() ? 'replay-tail' : 'stop'
         }
         this.pendingRead = undefined
         if (observed.value.done) return this.sawTerminal ? 'stop' : 'interrupted'
-        if (statusSettledEnd(observed.value.value)) {
+        if (
+          statusSettledEnd(observed.value.value) &&
+          observed.value.value.data.replayUnavailable !== true
+        ) {
           this.statusEnd = observed.value.value
-          this.failure = {
-            error: streamFailure(
-              'retained provider stream ended from session status before its terminal frame',
-            ),
-          }
+          this.failure = statusEndFailure()
           // Status says the execution ended, so its exact result is due while the stream waits.
           this.readExactResult()
           return 'interrupted'
