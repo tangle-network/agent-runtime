@@ -25,6 +25,12 @@
 // here so that either public face resolves the same owner and no client invents a second wrapper.
 export { provisionSupervisor } from '../runtime/supervise/provision-supervisor'
 export {
+  projectTopGraphRoutes,
+  type TopCheckFile,
+  type TopGraphCheck,
+  type TopGraphRoute,
+} from './top-graph'
+export {
   type BudgetStats,
   buildSupervisorView as projectTopSupervisor,
   type Distribution,
@@ -70,4 +76,5 @@ export {
   type TopInspectionSource,
   type TopSnapshotFrame,
   type TopWebOptions,
+  type TopWorkspaceReader,
 } from './top-web'

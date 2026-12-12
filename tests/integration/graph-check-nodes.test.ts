@@ -1,4 +1,5 @@
 // Flow graph check nodes -> real /bin/sh processes in the run's working directory; no model.
+
 import { execFile } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -19,6 +20,7 @@ import {
   createInMemoryRunContext,
 } from '../../src/runtime/supervise/run-context'
 import { validateStoredGraph } from '../../src/runtime/supervise/stored-graph-validation'
+import { projectTopGraphRoutes, serveTopWeb, type TopSnapshotFrame } from '../../src/tui'
 
 const run = promisify(execFile)
 
@@ -212,7 +214,10 @@ check: { node: verify, pointer: /pass, equals: true }
         source: source.replace('paths: [verification.log]', `paths: [${JSON.stringify(path)}]`),
       }),
     ).rejects.toThrow('portable relative files')
-  const checkArtifacts = createPrivateCasArtifactPort(join(directory, 'cas'), 'local-output')
+  const checkArtifacts = createPrivateCasArtifactPort(
+    join(options.runDir, 'artifacts'),
+    'local-output',
+  )
   const result = await runGraph(graphFromStored(loaded.graph), { ...options, checkArtifacts })
   expect(result.result.kind).toBe('winner')
   const file = join(options.runDir, 'command-checks.jsonl')
@@ -248,6 +253,79 @@ check: { node: verify, pointer: /pass, equals: true }
     ),
   )
   expect(logs).toEqual(['attempt=1\n', 'attempt=2\n'])
+  const web = await serveTopWeb({ roots: [options.runDir], workflowTitle: 'Proof & "review" <1>' })
+  onTestFinished(() => web.close())
+  const page = await fetch(web.url).then((res) => res.text())
+  expect(page).toContain('data-workflow-title="Proof &amp; &quot;review&quot; &lt;1&gt;"')
+  const { snapshots } = (await fetch(new URL('api/top', web.url)).then((res) =>
+    res.json(),
+  )) as TopSnapshotFrame
+  const run = snapshots[0]!.supervisors[0]!
+  const attempts = run.workers.filter((worker) => worker.runtime === 'graph-check')
+  expect(run.routes).toEqual([
+    { from: 'entry', to: 'verify', id: attempts[0]!.id, sources: [] },
+    { from: 'verify', to: 'verify', id: attempts[1]!.id, sources: [attempts[0]!.id] },
+  ])
+  expect(run.checks?.map((check) => check.pass)).toEqual([false, true])
+  for (const [index, check] of run.checks!.entries()) {
+    const artifact = check.outputs!.files[0]!
+    expect(artifact.path).toBe('verification.log')
+    expect(artifact.artifact).not.toHaveProperty('locator')
+    const response = await fetch(new URL(`api/top/artifacts/${artifact.artifactId}`, web.url))
+    expect(await response.text()).toEqual(logs[index])
+  }
+  expect((await fetch(new URL(`api/top/artifacts/${'0'.repeat(64)}`, web.url))).status).toBe(404)
+}, 60_000)
+
+it('binds a retry and its concurrent audit to the same failed attempt on replay', async () => {
+  const runId = 'retry-with-audit'
+  const directory = await mkdtemp(join(tmpdir(), 'graph-check-audit-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const cwd = join(directory, 'work')
+  await mkdir(cwd)
+  const runDir = join(directory, 'run')
+  const { graph } = await loadGraphFile(join(directory, 'audit.yaml'), {
+    source: `
+graph: retry-with-audit
+nodes:
+  - id: verify
+    check: { command: 'test -s manifest || { echo recovered > manifest; exit 1; }' }
+  - id: audit
+    check:
+      command: |
+        grep -q '"pass":false' "$GRAPH_EVIDENCE/verify.json"
+  - id: read
+    check: { command: 'grep -q recovered manifest' }
+entry: [verify]
+edges:
+  - { kind: routes, from: verify, to: [verify, audit], when: { pointer: /pass, equals: false }, evidence: [verify], maxTraversals: 1, directive: { surface: delegates/worker-brief, version: 1 } }
+  - { kind: routes, from: verify, to: read, when: { pointer: /pass, equals: true }, directive: { surface: delegates/worker-brief, version: 1 } }
+budget: { maxIterations: 8 }
+check: { node: read, pointer: /pass, equals: true }
+`,
+  })
+  const { result } = await runGraph(graphFromStored(graph), {
+    backend: { backend: 'bridge', bridgeUrl: 'http://127.0.0.1:1', bridgeBearer: '', cwd },
+    runDir,
+    runId,
+    driverRetry: { enabled: false },
+  })
+  expect(result.kind).toBe('winner')
+  const forest = await loadSpawnForest(createFileRunContext(runDir).journal, runId)
+  const routes = projectTopGraphRoutes(forest)
+  const [failed, retry] = routes
+  expect(routes.map(({ to, sources }) => [to, sources])).toEqual([
+    ['verify', []],
+    ['verify', [failed!.id]],
+    ['audit', [failed!.id]],
+    ['read', [retry!.id]],
+  ])
+  // Older runs did not retain source IDs. Recover only from the original fork declaration.
+  const legacy = JSON.parse(
+    JSON.stringify(forest, (key, value) => (key === 'sourceWorkers' ? undefined : value)),
+  )
+  expect(projectTopGraphRoutes(legacy, graph)).toEqual(routes)
+  expect(projectTopGraphRoutes(legacy).find(({ to }) => to === 'audit')?.sources).toEqual([])
 }, 60_000)
 
 it('passes hostile trigger strings as structured input and binds local resume to that exact event', async () => {
@@ -611,5 +689,12 @@ check: { node: verify, pointer: /pass, equals: true }
   ).toEqual([
     ['publish', 0],
     ['verify', 0],
+  ])
+  const context = createFileRunContext(join(directory, 'run'))
+  const forest = await loadSpawnForest(context.journal, 'interrupted-check')
+  const routes = projectTopGraphRoutes(forest)
+  expect(routes.map(({ to, sources }) => [to, sources])).toEqual([
+    ['publish', []],
+    ['verify', [routes[0]!.id]],
   ])
 }, 125_000)

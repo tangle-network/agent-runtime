@@ -15,8 +15,10 @@ import {
 import { readFailureRecord, readSettleRecord } from '../durable/settle-record'
 import { FileSpawnJournal } from '../durable/spawn-journal/journal-store'
 import { spawnJournalRecordEvents } from '../durable/spawn-journal/record-events'
+import { loadSpawnForest } from '../durable/spawn-journal/spawn-forest'
 import { discoverDurableSupervisionRun } from '../durable/supervision-discovery'
 import { FileCoordinationLog } from '../runtime/supervise/coordination-log'
+import type { StoredGraph } from '../runtime/supervise/graph-registry'
 import { nodeStreamFile, ROOT_STREAM_FILE } from '../runtime/supervise/root-stream'
 import {
   legacySupervisorRunsRoot,
@@ -25,6 +27,7 @@ import {
 } from '../runtime/supervise/run-layout'
 import { rootCoordinationOwner } from '../runtime/supervise/supervise-identity'
 import type { Spend, SpendChannel, SupervisedResult } from '../runtime/supervise/types'
+import { projectTopGraphRoutes, topGraphChecks } from './top-graph'
 import { type RecordedEvents, readWorkerEventTails } from './top-transcript'
 import type {
   BudgetStats,
@@ -70,20 +73,23 @@ interface SourceRead<T> {
 
 const emptySpend: SpendStats = { iterations: 0, tokensInput: 0, tokensOutput: 0, usd: 0, ms: 0 }
 
+interface TopRunOptions {
+  runDir: string
+  now?: number
+  format?: 'workflow' | 'journal'
+  /** Exact retained graphs, keyed by the pursuit's execution digest. */
+  graphs?: ReadonlyMap<string, StoredGraph>
+}
+
 /** Read a point-in-time view without writing to the run. Missing or partial sources report
  * bounded diagnostics, and live event readers cache append offsets. `now` controls elapsed time.
  */
 export function loadTopSnapshot(rootDir: string, now?: number): TopSnapshot
+export function loadTopSnapshot(rootDir: string, options: TopRunOptions): Promise<TopSnapshot>
 export function loadTopSnapshot(
   rootDir: string,
-  options: { runDir: string; now?: number; format?: 'workflow' | 'journal' },
-): Promise<TopSnapshot>
-export function loadTopSnapshot(
-  rootDir: string,
-  input: number | { runDir: string; now?: number; format?: 'workflow' | 'journal' } = Date.now(),
+  input: number | TopRunOptions = Date.now(),
 ): TopSnapshot | Promise<TopSnapshot> {
-  if (typeof input !== 'number' && input.format === 'journal')
-    return loadDurableTopSnapshot(rootDir, input.runDir, input.now ?? Date.now(), false)
   if (typeof input !== 'number' && input.format === 'workflow') {
     const root = resolve(rootDir),
       dir = resolve(input.runDir),
@@ -138,8 +144,7 @@ export function loadTopSnapshot(
       )
     }
   }
-  if (typeof input !== 'number')
-    return loadDurableTopSnapshot(rootDir, input.runDir, input.now ?? Date.now())
+  if (typeof input !== 'number') return loadDurableTopSnapshot(rootDir, input)
   const now = input
   const root = resolve(rootDir)
   const supervisors: SupervisorView[] = []
@@ -202,10 +207,9 @@ export function topSnapshot(
 /** Observer-backed and older spawn-only runs share topology; missing accounting stays unknown. */
 async function loadDurableTopSnapshot(
   rootDir: string,
-  runDir: string,
-  now: number,
-  observed = true,
+  { runDir, now = Date.now(), format, graphs }: TopRunOptions,
 ): Promise<TopSnapshot> {
+  const observed = format !== 'journal'
   const root = resolve(rootDir)
   let pursuit: PursuitProjection | undefined
   let observations: readonly ObserverRecord[] = []
@@ -220,6 +224,7 @@ async function loadDurableTopSnapshot(
       observations = await journal.read()
       pursuit = projectPursuit(observations)
     }
+    const graph = pursuit && graphs?.get(pursuit.pursuitId)
     source = 'journal'
     path = '.'
     const discovery = await discoverDurableSupervisionRun(runDir)
@@ -249,6 +254,17 @@ async function loadDurableTopSnapshot(
         if (binding < 0 && existsSync(discovery.spawnJournalPath))
           throw new Error('observer run has no discovered spawn root')
         const events = binding < 0 ? [] : ((await journal.loadTree(id)) ?? [])
+        const forest = events.some(
+          (event) =>
+            (event.kind === 'edge' && event.edge.kind === 'routes') ||
+            (event.kind === 'spawned' && event.ownedTreeRoot),
+        )
+          ? await loadSpawnForest(journal, id)
+          : undefined
+        const timeline =
+          forest?.trees.flatMap(({ events: rows, ownerNodeId }) =>
+            rows.filter((event) => event.kind !== 'spawned' || event.id !== ownerNodeId),
+          ) ?? events
         const spawn = events.find((event) => event.kind === 'spawned' && event.id === id)
         const reopen = events
           .filter(
@@ -331,7 +347,7 @@ async function loadDurableTopSnapshot(
               : { completedAt: new Date(accounting.settledAt).toISOString() }),
           },
           discovery.runDir,
-          events.filter(isSpawnEvent),
+          timeline.filter(isSpawnEvent),
           accounting?.error ? [accounting.error] : [],
           now,
           tails.value,
@@ -351,7 +367,15 @@ async function loadDurableTopSnapshot(
             reason: lastRoute.kind === 'stopped' ? lastRoute.reason : lastRoute.detail,
           })
         else if (outcome && 'reason' in outcome) Object.assign(view, { reason: outcome.reason })
-        return view
+        const routes = forest
+          ? projectTopGraphRoutes(forest, graph?.digest === pursuit?.pursuitId ? graph : undefined)
+          : []
+        const checks = await topGraphChecks(view)
+        return {
+          ...view,
+          ...(routes.length ? { routes } : {}),
+          ...(checks.length ? { checks } : {}),
+        }
       }),
     )
     return topSnapshot(

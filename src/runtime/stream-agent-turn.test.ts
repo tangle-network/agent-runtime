@@ -602,6 +602,17 @@ describe('streamAgentTurn: tool-part preservation (opt-in)', () => {
           type: 'tool',
           callID: 'call-1',
           tool: 'bash',
+          state: { status: 'pending', input: {} },
+        },
+      },
+    },
+    {
+      type: 'message.part.updated',
+      data: {
+        part: {
+          type: 'tool',
+          callID: 'call-1',
+          tool: 'bash',
           state: { status: 'running', input: { cmd: 'ls' } },
         },
       },

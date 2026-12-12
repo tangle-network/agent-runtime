@@ -15,6 +15,7 @@ import type {
   AgentEnvironmentProvider,
 } from '@tangle-network/agent-interface/environment-provider'
 import { expect, it } from 'vitest'
+import { sha256 } from '../../src/content-digest'
 import { createFileRunContext, createSupervisor } from '../../src/runtime'
 import { providerAsExecutor } from '../../src/runtime/environment-provider/provider-executor-admission'
 import {
@@ -317,9 +318,22 @@ process.exitCode = code;
         await mkdir(assets)
         await writeFile(join(assets, 'workspace-viewer.js'), 'export {};')
         await writeFile(join(assets, 'styles.css'), 'body { color: black; }')
+        const content = await readFile(join(directory, 'events.json'), 'utf8')
+        await rm(join(directory, 'events.json'))
+        const entry = {
+          path: 'events.json',
+          byteLength: Buffer.byteLength(content),
+          sha256: `sha256:${sha256(content)}`,
+        }
         const web = await serveTopWeb({
           roots: [join(directory, 'run')],
           assets,
+          readWorkspace: async ({ workerId, filePath }) => {
+            if (workerId !== `${runId}:s0`) return
+            return filePath
+              ? { file: { ...entry, content } }
+              : { files: { scope: 'workspace', complete: true, entries: [entry] } }
+          },
           readSessions: async (artifact) =>
             artifact.files.map((file) => {
               const native = JSON.parse(file.content)
@@ -339,11 +353,15 @@ process.exitCode = code;
         })
         try {
           const agent = `${web.url}api/top/agents/0/${runId}/${encodeURIComponent(`${runId}:s0`)}`
-          const { coverage } = await (await fetch(agent)).json()
+          const { coverage, files } = await (await fetch(agent)).json()
           expect(coverage.status, JSON.stringify(coverage)).not.toBe('missing')
           expect(coverage.code).not.toBe('source-mismatch')
           expect(String(coverage.reason)).not.toMatch(/malformed|execution does not match/)
           expect(await (await fetch(`${agent}/stream`)).text()).toContain('stored native work')
+          expect(files.entries).toEqual([entry])
+          expect(await (await fetch(`${agent}/file?path=events.json`)).json()).toEqual({
+            file: { ...entry, content },
+          })
         } finally {
           await web.close()
         }

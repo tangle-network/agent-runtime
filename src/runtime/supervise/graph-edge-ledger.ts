@@ -129,6 +129,7 @@ export class GraphEdgeLedger {
         kind: entry.kind,
         from: entry.from,
         to: entry.to,
+        ...(entry.sourceWorkers ? { sourceWorkers: entry.sourceWorkers } : {}),
         // An entry row crosses no edge directive.
         ...(entry.directive === '' ? {} : { directive: entry.directive }),
       },

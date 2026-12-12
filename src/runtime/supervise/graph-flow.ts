@@ -860,6 +860,7 @@ export function routeLedgerEntry(
         : 0),
     ...(step.reason !== undefined ? { reason: step.reason } : {}),
     ...(source !== undefined ? { workerId: source } : {}),
+    ...(step.sourceWorkers && step.workerId ? { sourceWorkers: step.sourceWorkers } : {}),
     ...(step.draw === undefined ? {} : { draw: step.draw }),
     ...(gate === undefined
       ? {}

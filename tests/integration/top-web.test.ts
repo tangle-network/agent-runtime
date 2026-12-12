@@ -1,8 +1,9 @@
-import { appendFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { appendFile, cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { agentProfileSchema } from '@tangle-network/agent-interface'
 import { expect, test } from 'vitest'
+import { sha256 } from '../../src/content-digest'
 import { FileSpawnJournal } from '../../src/durable/spawn-journal/journal-store'
 import { FileResultBlobStore } from '../../src/durable/spawn-journal/result-blob-store'
 import { startRetainedRun } from '../../src/runtime/retained-run-start'
@@ -255,6 +256,7 @@ test('closing the viewer right after a terminal record still delivers that settl
       .map((frame) => frame.snapshots[0]?.supervisors[0]?.workers[0]?.status)
   while (!statusOf().includes('running'))
     text += new TextDecoder().decode((await reader.read()).value)
+  const conversation = await fetch(`${web.url}api/top/agents/0/workflow/one/stream`)
   // The caller settles and closes at once: no wait for the watcher or the reconcile tick.
   await appendFile(
     join(run, 'journal.jsonl'),
@@ -264,6 +266,9 @@ test('closing the viewer right after a terminal record still delivers that settl
   for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read())
     text += new TextDecoder().decode(chunk.value)
   expect(statusOf().at(-1)).toBe('done')
+  const transcript = await conversation.text()
+  expect(transcript).toContain('"alive":false')
+  expect(transcript.endsWith('event: end\ndata: {}\n\n')).toBe(true)
   // The stream says it is over, so a client stops instead of reconnecting to a closed server.
   expect(text.endsWith('event: end\ndata: {}\n\n')).toBe(true)
   await rm(root, { recursive: true, force: true })
@@ -309,6 +314,81 @@ test("a run under a runs root opens an agent's input and result when its convers
     await rm(root, { recursive: true, force: true })
   }
 }, 15000)
+
+test('only the selected agent can serve its retained file, and only while it matches inventory', async () => {
+  const runs = await realpath(await mkdtemp(join(tmpdir(), 'retained-reviews-')))
+  const root = join(runs, 'archived-review')
+  await cp(join(__dirname, '..', 'fixtures', 'durable', 'native-graph-poet-critic'), root, {
+    recursive: true,
+    filter: (path) => !path.endsWith('observer.jsonl'),
+  })
+  const runId = '78ecc202-8364-4bdb-be3e-56e2f57c0820'
+  const worker = `${runId}:s1`
+  // Open the captured run before the last worker settles. Its result must arrive
+  // in that same conversation, without a second visit or a workspace lookup.
+  const journal = join(root, 'spawn-journal.jsonl')
+  const lines = (await readFile(journal, 'utf8')).trimEnd().split('\n')
+  const settle = lines.pop()!
+  await writeFile(journal, lines.join('\n') + '\n')
+  const { outRef } = JSON.parse(settle).event
+  let content = await readFile(join(root, 'blobs', `${outRef.replace(':', '-')}.json`), 'utf8')
+  const entry = {
+    path: 'results/critic review.json',
+    byteLength: Buffer.byteLength(content),
+    sha256: `sha256:${sha256(content)}`,
+  }
+  const reads: string[] = []
+  let inventories = 0
+  const web = await serveTopWeb({
+    roots: [runs],
+    readWorkspace: async ({ workerId, filePath, root: selected }) => {
+      expect(selected).toBe(root)
+      if (filePath) reads.push(filePath)
+      else inventories++
+      return {
+        files: { scope: 'workspace', complete: true, entries: workerId === worker ? [entry] : [] },
+        ...(filePath ? { file: { ...entry, content } } : {}),
+      }
+    },
+  })
+  try {
+    const endpoint = `${web.url}api/top/agents/0/${runId}/${encodeURIComponent(worker)}`
+    const url = `${endpoint}/file?path=${encodeURIComponent(entry.path)}`
+    const conversation = await fetch(`${endpoint}/stream`)
+    const reader = conversation.body!.getReader()
+    let transcript = ''
+    while (!transcript.includes('Dawn rain taps the leaves')) {
+      const { done, value } = await reader.read()
+      expect(done).toBe(false)
+      transcript += new TextDecoder().decode(value)
+    }
+    expect(transcript).not.toContain('recorded-result')
+    await appendFile(journal, settle + '\n')
+    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read())
+      transcript += new TextDecoder().decode(chunk.value)
+    expect(transcript.match(/recorded-result/g)).toHaveLength(1)
+    expect(transcript).toContain(outRef)
+    expect(transcript).toContain('A 5–7–5 nature haiku')
+    expect(inventories).toBe(0)
+    expect((await (await fetch(endpoint)).json()).files.entries).toEqual([entry])
+    for (const other of [
+      url.replace(/s1\/file/, 's0/file'),
+      `${url}&path=other`,
+      `${endpoint}/file?path=../observer.jsonl`,
+      `${endpoint}/file?path=unlisted`,
+    ]) {
+      expect((await fetch(other)).status).toBe(404)
+    }
+    expect(reads).toEqual([])
+    expect(await (await fetch(url)).json()).toEqual({ file: { ...entry, content } })
+    expect(reads).toEqual([entry.path])
+    content = content.replace('Dawn', 'Dusk')
+    expect((await fetch(url)).status).toBe(409)
+  } finally {
+    await web.close()
+    await rm(runs, { recursive: true, force: true })
+  }
+})
 
 test('Router canonical records preserve user messages and tool pairs without a native parser', async () => {
   // agent-record liverun-proof-7 on Runtime 2.3.0: three router-tools haiku workers. Their

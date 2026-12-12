@@ -155,7 +155,7 @@ async function spawnNode(
   continuity: ResolvedContinuity,
   traversal: Pick<
     Extract<RouteFlowEvent, { kind: 'traversal' }>,
-    'from' | 'continuity' | 'sourceWorker' | 'draw'
+    'from' | 'continuity' | 'sourceWorker' | 'sourceWorkers' | 'draw'
   >,
   source: string,
 ): Promise<RuntimeSpawnOutcome> {
@@ -427,8 +427,11 @@ async function fireNodes(
     targetTask = { ...(targetTask as object), analysis: outcome.analysis }
   }
   const fork = targets.length > 1
+  // Freeze the inputs before spawning any fork target. A gate decision has no worker.
+  const sourceWorkers = edge.from.flatMap((id) => state.settledWorker.get(id) ?? [])
   const row = {
     ...firedRow(edge, source),
+    ...(sourceWorkers.length === edge.from.length ? { sourceWorkers } : {}),
     ...(drawn === undefined ? {} : { draw: drawn.record }),
   }
   const committed: CommittedStep[] = []

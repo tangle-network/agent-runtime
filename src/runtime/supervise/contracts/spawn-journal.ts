@@ -728,6 +728,8 @@ export type SpawnEvent =
         kind: 'delegates' | 'analyzes' | 'maps' | 'routes' | 'data'
         from: string
         to: string
+        /** Concrete input workers in route order. Older journals carried only the logical name. */
+        sourceWorkers?: readonly NodeId[]
         /** The resolved directive reference (`<surface>/v<n>`), never the directive bytes.
          *  Absent on a `data` edge, which carries a port binding instead. */
         directive?: string

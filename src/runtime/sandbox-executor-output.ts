@@ -23,7 +23,7 @@ import type { ExecutorProgressEvent, ExecutorToolCall } from './supervise/types'
  * Cross-event state for {@link mapSandboxToolEvent}. Sandbox backends emit a
  * tool invocation as MANY `message.part.updated` frames on the same call id
  * (pending → running → completed), so faithful projection needs per-call
- * status memory: one `tool_call` on first sighting, at most one `tool_result`
+ * status memory: one `tool_call` once dispatched or populated, at most one `tool_result`
  * on the terminal transition, nothing on intermediate re-frames. Create one
  * state per turn via {@link createSandboxToolPartState}.
  *
@@ -62,7 +62,7 @@ const TERMINAL_FAILURE = /^(error|errored|failed|failure|cancelled|canceled|time
  *
  * Handled shapes (observed on the opencode / claude-code sandbox backends):
  *   - `message.part.updated` with `part.type === 'tool'` — stateful: a
- *     `tool_call` on the call id's first frame (args from `state.input` or
+ *     `tool_call` after any empty pending frames (args from `state.input` or
  *     `state.metadata.input`), a `tool_result` when the status transitions to
  *     `completed` (result from `state.output` / `metadata.output`) or to a
  *     terminal failure (result is `{ error, status, output? }` — the error
@@ -145,6 +145,16 @@ function projectToolPart(
       ? (toolState.metadata as Record<string, unknown>)
       : {}
   const status = pickString(toolState, ['status']) ?? 'updated'
+  const input = toolState.input ?? metadata.input ?? {}
+  // OpenCode reserves the id before it knows the command. Only an empty
+  // reservation waits. An argumentless running or terminal call is real.
+  if (
+    status === 'pending' &&
+    typeof input === 'object' &&
+    !Array.isArray(input) &&
+    Object.keys(input).length === 0
+  )
+    return []
 
   const previous = state.statusByCall.get(callId)
   const settled =
@@ -157,7 +167,9 @@ function projectToolPart(
       type: 'tool_call',
       toolName,
       toolCallId: callId,
-      args: toolState.input ?? metadata.input ?? {},
+      // A resumed stream can begin with just the result. Preserve the
+      // provider's missingness signal for Runtime's trace and progress readers.
+      args: metadata.argsCaptured === false ? undefined : input,
     })
   }
   state.statusByCall.set(callId, status)
@@ -167,14 +179,16 @@ function projectToolPart(
       type: 'tool_result',
       toolName,
       toolCallId: callId,
-      result: toolState.output ?? metadata.output ?? '',
+      result:
+        metadata.outputCaptured === false ? undefined : (toolState.output ?? metadata.output ?? ''),
     })
   } else if (TERMINAL_FAILURE.test(status)) {
     const message =
       pickString(toolState, ['error', 'message']) ??
       pickString(metadata, ['error', 'message']) ??
       `sandbox tool ended with status ${status}`
-    const output = toolState.output ?? metadata.output
+    const output =
+      metadata.outputCaptured === false ? undefined : (toolState.output ?? metadata.output)
     out.push({
       type: 'tool_result',
       toolName,
