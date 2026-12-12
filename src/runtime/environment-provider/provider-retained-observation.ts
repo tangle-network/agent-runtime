@@ -104,7 +104,7 @@ function exactQuotaRefusal(error: unknown) {
 export class RetainedObservation {
   private failure: { error: unknown } | undefined
   private lastReplayPosition: string | undefined
-  private hasExplicitReplayCursor = false
+  private canReplayLastFrame = false
   private readonly resumedFrom: string | undefined
   private sawTerminal = false
   // A `done` the SDK read from session status, held until the exact result confirms it.
@@ -472,7 +472,10 @@ export class RetainedObservation {
     this.restart.settled()
     this.statusEndSince = undefined
     this.statusEndWaits = 0
-    this.hasExplicitReplayCursor = identity.cursor !== undefined
+    // AgentSession.events accepts a stable id as its exclusive position. A payload-only
+    // identity can deduplicate frames but cannot promise a resumable transport position.
+    this.canReplayLastFrame =
+      identity.cursor !== undefined || (event.id !== undefined && event.id === eventId)
     const replayPosition = identity.cursor ?? eventId
     if (replayPosition !== undefined) {
       this.lastReplayPosition = replayPosition
@@ -567,7 +570,7 @@ export class RetainedObservation {
           // The separately settled result cannot stand in for unseen provider frames.
           return !this.sawTerminal &&
             this.exactResultFailure === undefined &&
-            this.hasExplicitReplayCursor &&
+            this.canReplayLastFrame &&
             this.handle.capabilities.streaming?.replay === true
             ? 'replay-tail'
             : 'stop'
