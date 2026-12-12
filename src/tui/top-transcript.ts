@@ -401,13 +401,14 @@ export function createTopAgentStream(generation: number) {
       const rows = inspection?.rows?.length
         ? [
             ...(shownInput ? [shownInput] : []),
+            ...inspection.rows.filter(
+              (row) => includeContext || row.event.provenance !== 'system-instructions',
+            ),
+            // Reopening a partial transcript must put the result after the same turns as a live stream.
             ...recorded.filter(
               (row) =>
                 inspection.coverage.status !== 'complete' &&
                 row.event.provenance === 'recorded-result',
-            ),
-            ...inspection.rows.filter(
-              (row) => includeContext || row.event.provenance !== 'system-instructions',
             ),
           ]
         : recorded

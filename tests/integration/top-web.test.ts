@@ -427,6 +427,7 @@ test('Router canonical records preserve user messages and tool pairs without a n
     expect(events.find((event) => event.kind === 'tool-call')).toMatchObject({
       toolName: 'submit_result',
     })
+    expect(events.at(-1)?.provenance).toBe('recorded-result')
     expect(String(events.find((event) => event.kind === 'text')?.text)).toContain('READY')
     expect(
       (await (await fetch(`${web.url}api/top/agents/0/${runId}/${worker}`)).json()).coverage.status,
