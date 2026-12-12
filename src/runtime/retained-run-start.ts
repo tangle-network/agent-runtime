@@ -295,12 +295,26 @@ export async function startRetainedRun(
   const identity = { sessionId, executionId }
   assertStableText(identity.sessionId, 'retained session id')
   assertStableText(identity.executionId, 'retained execution id')
+  if (options.turn.previousRun !== undefined) {
+    const previous = AgentExactRunControlRefSchema.parse(options.turn.previousRun)
+    if (
+      options.existingEnvironmentId !== previous.environmentId ||
+      options.provider.name !== previous.provider ||
+      identity.sessionId !== previous.sessionId ||
+      identity.executionId === previous.executionId ||
+      contextTransfer !== undefined
+    )
+      throw new Error(
+        'retained predecessor must own the same provider, environment and native session before this new turn',
+      )
+  }
   assertRetainedContextTransferIdentity(transferReceipt, identity)
   AgentTurnInputSchema.parse(
     freshTurnInput(options.turn, {
       turnId: options.turn.turnId,
       detach: true,
       ...identity,
+      previousRun: options.turn.previousRun,
       contextTransfer,
     }),
   )
@@ -438,6 +452,8 @@ export async function startRetainedRunInEnvironment(
       'accepted context transfer requires startRetainedRun with its exact profile and receipt',
     )
   }
+  if (options.turn.previousRun !== undefined)
+    throw new Error('a fresh retained session cannot continue a previous execution')
   assertStableText(options.environment.id, 'retained environment id')
   assertStableText(options.environment.idempotencyKey, 'environment idempotency key')
   assertStableText(options.turn.turnId, 'turn idempotency key')
@@ -544,6 +560,8 @@ async function dispatchRetainedRun(
   options: DispatchRetainedRunOptions,
 ): Promise<RetainedRunHandle> {
   const { environment, identity } = options
+  if (options.turn.previousRun && environment.capabilities?.retainedControl?.previousRun !== true)
+    throw new Error('this environment cannot fence the retained predecessor before dispatch')
   if (options.turn.toolChoice === 'none' && !options.capabilities.retainedControl?.toolChoiceNone)
     throw new Error(`provider "${options.provider.name}" cannot enforce a tool-free retained turn`)
   assertRequestedInteractionCapabilities(
@@ -600,6 +618,7 @@ async function dispatchRetainedRun(
         turnId: options.turn.turnId,
         detach: true,
         ...identity,
+        previousRun: turn.previousRun,
         ...(options.contextTransfer === undefined
           ? {}
           : { contextTransfer: options.contextTransfer }),

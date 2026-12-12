@@ -18,6 +18,8 @@ export interface SettledUsage {
   }
   /** Observations only; providerModel separately states whether served identity is complete. */
   readonly observedModels: ReadonlyArray<string>
+  /** Native response aliases, independently of provider identity and token completeness. */
+  readonly nativeReportedModels?: ReadonlyArray<string>
 }
 
 /** Use ownership edges to avoid counting parent summaries as additional inference attempts. */
@@ -63,6 +65,9 @@ export function settledUsage(
       : spent.tokens.input > 0 || spent.tokens.output > 0
         ? 'lower-bound'
         : 'unknown'
+  const nativeReportedModels = new Set(
+    providerModel.attempts.flatMap((attempt) => attempt.nativeReportedModels ?? []),
+  )
   return {
     tokens: {
       status,
@@ -76,5 +81,6 @@ export function settledUsage(
       provider: profile?.model?.provider ?? null,
     },
     observedModels: providerModel.models,
+    ...(nativeReportedModels.size > 0 && { nativeReportedModels: [...nativeReportedModels] }),
   }
 }

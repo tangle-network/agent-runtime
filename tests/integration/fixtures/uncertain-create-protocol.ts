@@ -2,6 +2,8 @@ import { createHash, createHmac } from 'node:crypto'
 import { closeSync, fsyncSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 
 export type Scenario =
+  | 'model-selection'
+  | 'overlapping-model-selection'
   | 'sql-conformance'
   | 'trace-owner'
   | 'trace-owner-cancel'
@@ -87,6 +89,8 @@ export interface NativeRun {
   turnId?: string
   actionStarted?: boolean
   terminalReads: number
+  liveModelControls?: { type: string; data: object }[]
+  reportedModels?: string[]
   processResult?: { output: string; exitCode: number; startedAt: number; closedAt: number }
 }
 export interface ServiceState {
@@ -341,6 +345,11 @@ export function terminal(run: NativeRun, scenario: Scenario) {
         runControlRef: run.runControlRef,
       },
     },
+    ...(run.liveModelControls ?? []),
+    ...(run.reportedModels ?? []).map((model) => ({
+      type: 'raw',
+      data: { sessionId: run.sessionId, executionId: run.executionId, provider_models: [model] },
+    })),
     ...(scenario.startsWith('create-')
       ? [
           {

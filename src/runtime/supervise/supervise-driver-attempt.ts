@@ -50,6 +50,7 @@ import {
   assertBackendProfileMaterialization,
   assertBridgeProfileMaterializes,
 } from './supervise-profile-admission'
+import { withRootSegment } from './supervise-root-profile'
 import {
   CLAUDE_CODE_ONE_HOUR_CACHE,
   COORDINATION_TOKEN_ENV,
@@ -293,10 +294,16 @@ function admitDriverProfiles(input: DriverAttemptInput): DriverAttemptIdentity {
       'driveHarnessFromBackend: supervisor passed a provider profile that does not match its canonical profile and mounted coordination tools',
     )
   }
+  const selection = input.retainedOwner?.modelSelection
   return {
     registeredProfile: input.registeredProfile,
     canonicalProfile,
-    providerProfile,
+    providerProfile: selection
+      ? withRootSegment(providerProfile, {
+          model: selection.request.modelChange.model,
+          reason: selection.request.operationId,
+        })
+      : providerProfile,
     coordinationTools,
     coordinationMcpUrl: input.coordinationMcpUrl,
   }

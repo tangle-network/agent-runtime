@@ -61,9 +61,11 @@ interface ProviderEvidenceState {
   readonly attempts: Array<{
     readonly observations: string[]
     providerReportedModels?: string[]
+    nativeReportedModels?: string[]
     identityConflict?: boolean
     providerDispatch?: 'not_started'
     authoritativeModel?: true
+    sameNativeTurn?: true
   }>
   dispatchesNoProvider?: true
 }
@@ -297,9 +299,12 @@ export function runtimeOwnedScopeOwnerRuntime(owner: object): Runtime | undefine
 }
 
 /** Mark one provider inference attempt on a Runtime-owned executor. */
-export function recordRuntimeOwnedProviderAttemptStart<Out>(executor: Executor<Out>): void {
+export function recordRuntimeOwnedProviderAttemptStart<Out>(
+  executor: Executor<Out>,
+  sameNativeTurn?: 'same-native-turn',
+): void {
   const state = ensureProviderEvidenceState(executor)
-  state.attempts.push({ observations: [] })
+  state.attempts.push({ observations: [], ...(sameNativeTurn && { sameNativeTurn: true }) })
 }
 
 /** Mark the current attempt as rejected before provider dispatch.
@@ -326,12 +331,17 @@ export function recordRuntimeOwnedProviderDispatchNotStarted<Out>(executor: Exec
 export function recordRuntimeOwnedProviderModel<Out>(
   executor: Executor<Out>,
   model: string,
-  options?: { reportedByProvider: true },
+  options?: { reportedByProvider: true } | { reportedByNativeHarness: true },
 ): void {
   const state = runtimeOwnedExecutorProviderEvidenceState.get(executor as object)
   const attempt = state?.attempts.at(-1)
   if (attempt === undefined) {
     throw new ValidationError('provider model observation arrived before an attempt started')
+  }
+  if (options && 'reportedByNativeHarness' in options) {
+    attempt.nativeReportedModels ??= []
+    if (attempt.nativeReportedModels.at(-1) !== model) attempt.nativeReportedModels.push(model)
+    return
   }
   if (options?.reportedByProvider) {
     attempt.providerReportedModels ??= []
@@ -344,17 +354,28 @@ export function recordRuntimeOwnedProviderModel<Out>(
 /** Convert process-local provider observations into a frozen, replayable evidence value. */
 export function runtimeOwnedExecutorProviderEvidence<Out>(
   executor: Executor<Out>,
+  turnStartingAt?: number,
 ): ProviderModelExecutionEvidence | undefined {
   const state = runtimeOwnedExecutorProviderEvidenceState.get(executor as object)
   if (state === undefined) return undefined
   if (state.attempts.length === 0) {
-    return state.dispatchesNoProvider === true ? noProviderDispatch : undefined
+    return turnStartingAt === undefined && state.dispatchesNoProvider === true
+      ? noProviderDispatch
+      : undefined
   }
-  const attempts: ReadonlyArray<ProviderModelAttemptEvidence> = snapshotProviderObservations(
-    state.attempts,
-  )
+  // A native model control can admit another model before the same turn's spend is committed.
+  // Keep those observations with their original metering boundary.
+  let observed = state.attempts
+  if (turnStartingAt !== undefined) {
+    if (turnStartingAt >= observed.length) return undefined
+    let end = turnStartingAt + 1
+    while (observed[end]?.sameNativeTurn) end += 1
+    observed = observed.slice(turnStartingAt, end)
+  }
+  const attempts: ReadonlyArray<ProviderModelAttemptEvidence> =
+    snapshotProviderObservations(observed)
   const models = Object.freeze([...new Set(attempts.flatMap((attempt) => attempt.observations))])
-  const missing = state.attempts.some(
+  const missing = observed.some(
     (attempt) =>
       attempt.providerDispatch !== 'not_started' &&
       (attempt.observations.length === 0 ||

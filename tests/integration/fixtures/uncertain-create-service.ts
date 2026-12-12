@@ -2,7 +2,8 @@ import { appendFileSync, readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import {
-  AgentRunSteerRequestSchema,
+  type AgentRunModelChangeCapability,
+  AgentRunSteerControlRequestSchema,
   canonicalCandidateDigest,
 } from '@tangle-network/agent-interface'
 import { writeAtomicDurableFile } from '../../../src/runtime/supervise/durable-file'
@@ -54,6 +55,8 @@ let rootStartup:
   | undefined
 const ledger = join(directory, 'service-ledger.jsonl')
 const stopping = new AbortController()
+const staged = new Map<string, NonNullable<AgentRunModelChangeCapability['selection']>>()
+
 let releaseSteeredRun!: () => void
 const steeredRunCanSubmit = new Promise<void>((resolve) => {
   releaseSteeredRun = resolve
@@ -345,6 +348,15 @@ async function act(run: NativeRun): Promise<void> {
     if (scenario === 'json-owner-capture' || scenario.startsWith('trace-owner'))
       await tool(run, 'submit_result', { result: { answer: 'delivered' } })
   }
+  if (scenario === 'overlapping-model-selection') {
+    await steeredRunCanSubmit
+    await tool(run, 'submit_result', { result: { answer: 'delivered' } })
+  }
+  if (scenario === 'model-selection') {
+    if (state.runs.length === 1) await steeredRunCanSubmit
+    if (state.runs.length === 3)
+      await tool(run, 'submit_result', { result: { answer: 'delivered' } })
+  }
   const name = String(profile.name)
   const spawnChild =
     (name === 'root' && (scenario.startsWith('unsupported-') || scenario === 'accepted')) ||
@@ -573,6 +585,9 @@ async function runtime(
     if (scenario.startsWith('dispatch-')) note('required-capture-capabilities', { environmentId })
     return json(response, 200, {
       ...runtimeCapabilities,
+      ...(scenario === 'model-selection' && {
+        dispatch: { ...runtimeCapabilities.dispatch, previousRun: true },
+      }),
       ...(scenario.startsWith('dispatch-')
         ? { nativeSessionCaptureVersion: 2, nativeSessionCaptureHarnesses: ['opencode'] }
         : {}),
@@ -650,6 +665,22 @@ async function runtime(
     const executionId = request.headers['x-execution-id']
     note('stream-http-request', { environmentId, executionId, input, bodyDigest: digest(input) })
     const existing = state.runs.find((candidate) => candidate.executionId === executionId)
+    if (input.previousRun !== undefined && !existing) {
+      const previous = state.runs
+        .filter(
+          (entry) => entry.environmentId === environmentId && entry.sessionId === input.sessionId,
+        )
+        .at(-1)
+      if (
+        !previous ||
+        previous.status !== 'completed' ||
+        canonicalCandidateDigest(previous.runControlRef) !==
+          canonicalCandidateDigest(input.previousRun)
+      )
+        return jsonError(response, 409, {
+          message: 'retained predecessor no longer owns this session',
+        })
+    }
     const prepared = sessions.get(`${environmentId}:${input.sessionId}`)
     const isolated =
       object(object(input.backend ?? {}).metadata ?? {}).profileSecretIsolation === true
@@ -774,7 +805,7 @@ async function runtime(
   }
   const steer = path.match(/^\/agents\/sessions\/([^/]+)\/steer$/)
   if (steer && request.method === 'POST') {
-    const instruction = AgentRunSteerRequestSchema.parse(input)
+    const instruction = AgentRunSteerControlRequestSchema.parse(input)
     const sessionId = decodeURIComponent(steer[1]!)
     const current = state.runs.find((run) => run.executionId === instruction.run.executionId)
     if (
@@ -786,6 +817,32 @@ async function runtime(
       return jsonError(response, 409, { message: 'steer does not match the active execution' })
     // The Sidecar acknowledges that the exact execution has stopped instead of failing the request.
     const status = current.status === 'running' ? 'queued' : 'not_live'
+    if ('modelChange' in instruction) {
+      const live = scenario === 'overlapping-model-selection'
+      if (
+        (!live && scenario !== 'model-selection') ||
+        instruction.modelChange.boundary !== (live ? 'next_model_request' : 'next_turn')
+      )
+        throw new Error('unexpected model selection for this service')
+      const acknowledgement = {
+        operationId: instruction.operationId,
+        run: instruction.run,
+        status,
+        modelChange: instruction.modelChange,
+        requestDigest: canonicalCandidateDigest(instruction),
+      } as const
+      if (status === 'queued') {
+        const selection = { request: instruction, acknowledgement }
+        if (live) {
+          ;(current.liveModelControls ??= []).push({
+            type: 'session.model_change',
+            data: { sessionId, executionId: current.executionId, ...selection },
+          })
+          ;(current.reportedModels ??= []).push(instruction.modelChange.model)
+        } else staged.set(current.executionId, selection)
+      }
+      return json(response, 200, acknowledgement)
+    }
     note(status === 'queued' ? 'native-steer' : 'native-steer-not-live', {
       environmentId,
       sessionId,
@@ -854,6 +911,13 @@ async function runtime(
         status: run.status,
         activeExecutionId: run.executionId,
         latestExecutionId: run.executionId,
+        ...((scenario === 'model-selection' || scenario === 'overlapping-model-selection') && {
+          modelChange: {
+            run: run.runControlRef,
+            boundary: scenario === 'model-selection' ? 'next_turn' : 'next_model_request',
+            selection: staged.get(run.executionId),
+          },
+        }),
         runControlRef: run.runControlRef,
       })
     }
@@ -987,7 +1051,8 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     }
     if (typeof control.finish === 'boolean') state.finish = control.finish
     if (
-      (control.finish === true && scenario === 'trace-owner') ||
+      (control.finish === true &&
+        ['trace-owner', 'model-selection', 'overlapping-model-selection'].includes(scenario)) ||
       (control.childSteerObserved === true && steerAcceptedChild)
     )
       releaseSteeredRun()

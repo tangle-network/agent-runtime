@@ -412,3 +412,13 @@ Limits by capability:
 | Prime's copy of the ACP session client (agent-container#9491) | `AcpProviderAdapterBase` in `sdk-provider-cli-base` | Prime, ACP | the shared base | provider tests |
 
 Runtime's measured surface went from 2,166 public exports to 2,138: `/durable` from 74 to 62, `/kernel` from 1,059 to 1,048, and the root from 313 to 308. Slices D to I removed 5,157 lines and added 1,595 across #1622, #1623 and agent-container#9491, as GitHub counts them. Line counts for each pull request are recorded on #1585.
+
+## Selecting a model on a retained execution
+
+Read the node's current dispatch with `readActiveRetainedNodeControl({ journal, runId, nodeId })` from `/kernel`. Its `profileRef` identifies the worker's authored profile in the run's blob store. Its seat, root segment and materialization report that node's placement when known. An operator must authorize the requested model for that seat and budget.
+
+Reconnect with `reconnectRetainedRun({ provider, controlRef })`. Inspect the execution with `handle.modelChangeCapability(controlRef)`. An absent observation leaves the boundary unknown. When the service reports `next_model_request`, call `handle.changeModel({ operationId, run: controlRef, modelChange: { model, boundary: 'next_model_request' } })`. Preserve the entire request on retry. The handle and provider both compare the exact invocation. A service receipt acknowledges selection. Native assistant records and provider receipts supply separate evidence of the model used.
+
+When a harness reports `next_turn`, submit the same control with an explicit `boundary: 'next_turn'`. This queues a selection on that exact execution. When the supervisor independently needs another turn of that same native session, it seals the accepted request and receipt in `execution-input.modelSelection` and binds the model and immediate predecessor in its normal turn digest. A replay honors the sealed choice. Subsequent turns of the same seat and session carry that choice until a new selection supersedes it. A run that finishes immediately retains the queued receipt. No additional turn runs.
+
+Direct owners of a completed retained run may choose the model on an explicit `continueNative` request. Its turn digest includes the model and its boundary proof binds the source. An explicit run segment can change the registered root's placement when the operator authorizes it.

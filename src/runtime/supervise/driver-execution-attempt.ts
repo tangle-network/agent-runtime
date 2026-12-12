@@ -37,6 +37,7 @@ import {
   recordScopeOwnerMaterialization,
   scopeOwnerExecutorNodeContext,
 } from './scope'
+import { scopeOwnerMeter } from './scope-capabilities'
 import { detachedSnapshot } from './snapshot'
 import { exhaustedBudgetChannels, unmeteredOwnerCache } from './supervise-budget'
 import type { DriverSessionState } from './supervise-driver-session'
@@ -47,7 +48,6 @@ import type {
   ExecutorMaterialization,
   ExecutorProgressEvent,
   ExecutorResult,
-  ProviderModelAttemptEvidence,
   ProviderModelExecutionEvidence,
   Scope,
   Spend,
@@ -94,6 +94,14 @@ export function harnessTurnFailure(
   return reported === undefined ? undefined : new HarnessTurnFailedError(runtime, reported)
 }
 
+function ownerTokenDelta(total: Spend['tokens'], committed: Spend['tokens']): Spend['tokens'] {
+  return {
+    input: Math.max(0, total.input - committed.input),
+    output: Math.max(0, total.output - committed.output),
+    ...unmeteredOwnerCache(total, committed),
+  }
+}
+
 /** What `total` adds over the spend an owner already committed, channel by channel. */
 function ownerSpendDelta(total: Spend, committed: Spend): Spend {
   return {
@@ -117,11 +125,7 @@ function ownerSpendDelta(total: Spend, committed: Spend): Spend {
           ),
     ),
     iterations: Math.max(0, total.iterations - committed.iterations),
-    tokens: {
-      input: Math.max(0, total.tokens.input - committed.tokens.input),
-      output: Math.max(0, total.tokens.output - committed.tokens.output),
-      ...unmeteredOwnerCache(total.tokens, committed.tokens),
-    },
+    tokens: ownerTokenDelta(total.tokens, committed.tokens),
     usd: Math.max(0, total.usd - committed.usd),
     ...(total.subscriptionTurns
       ? {
@@ -145,43 +149,6 @@ function ownerSpendDelta(total: Spend, committed: Spend): Spend {
   }
 }
 
-/** The served-model evidence one provider attempt proves, frozen for the meter. */
-function providerModelEvidence(
-  attempt: ProviderModelAttemptEvidence | undefined,
-): ProviderModelExecutionEvidence {
-  if (attempt === undefined) {
-    return providerAttemptEvidence(undefined)
-  }
-  const observations = Object.freeze([...attempt.observations])
-  const models = Object.freeze([...new Set(observations)])
-  const providerDispatch = attempt.providerDispatch
-  return Object.freeze(
-    attempt.identityConflict === true ||
-      providerDispatch === 'not_started' ||
-      (providerDispatch !== 'not_started' && observations.length === 0)
-      ? {
-          status: 'unknown' as const,
-          attempts: Object.freeze([
-            Object.freeze({
-              observations,
-              ...(attempt.identityConflict === true ? { identityConflict: true } : {}),
-              ...(providerDispatch === 'not_started' ? { providerDispatch } : {}),
-            }),
-          ]),
-          models,
-          reason:
-            attempt.identityConflict === true
-              ? ('provider-model-conflict' as const)
-              : ('provider-model-missing' as const),
-        }
-      : {
-          status: 'known' as const,
-          attempts: Object.freeze([Object.freeze({ observations })]),
-          models,
-        },
-  )
-}
-
 /**
  * One driver attempt's settle-once state: its metering against the manager's scope, its
  * materialization receipt, and its teardown. Every exit of `executeDriverAttempt` reads and
@@ -201,7 +168,7 @@ export class DriverExecutionAttempt {
   turnFailure: HarnessTurnFailedError | undefined
   terminalArtifact: ExecutorResult<unknown> | undefined
   private materializationPublished = false
-  private pendingUsage: UsageEvent[] = []
+  private pendingUsage = false
   private readonly ownerUsage = newUsageTotals()
   private observedOwnerSpend = zeroSpend()
   private meteredProviderAttempts = 0
@@ -228,8 +195,12 @@ export class DriverExecutionAttempt {
   }
 
   private nextProviderEvidence(): ProviderModelExecutionEvidence {
-    const evidence = runtimeOwnedExecutorProviderEvidence(this.executor)
-    return providerModelEvidence(evidence?.attempts[this.meteredProviderAttempts++])
+    const evidence = runtimeOwnedExecutorProviderEvidence(
+      this.executor,
+      this.meteredProviderAttempts,
+    )
+    this.meteredProviderAttempts += Math.max(1, evidence?.attempts.length ?? 0)
+    return evidence ?? providerAttemptEvidence(undefined)
   }
 
   // A completed turn found past its budget ends the drive at the turn boundary (`budgetStop`);
@@ -237,7 +208,7 @@ export class DriverExecutionAttempt {
   // discarded paid-for turns: the Lab's limits audit counted 28 (26.77 turn-hours), e.g. on
   // queens21-h22-capture-root-2-20261019c.
   async meterPending(forceUnknown = false): Promise<void> {
-    if (this.pendingUsage.length === 0) return
+    if (!this.pendingUsage) return
     const { scope, executor } = this
     // A forceful steer can finish a preflight attempt before the resumed turn produces usage:
     // consume those no-dispatch attempts first so the paid batch keeps its own served identity.
@@ -251,9 +222,7 @@ export class DriverExecutionAttempt {
         telemetry: 'known-zero-before-dispatch',
       })
     }
-    const batch = this.pendingUsage
-    this.pendingUsage = []
-    for (const event of batch) meterUsageEvent(this.ownerUsage, event)
+    this.pendingUsage = false
     const measured = spendFromUsageTotals(this.ownerUsage)
     const charge = ownerSpendDelta(
       measured,
@@ -261,6 +230,8 @@ export class DriverExecutionAttempt {
     )
     // The next additive receipt mutates ownerUsage.tokens, not this already-metered baseline.
     this.observedOwnerSpend = detachedSnapshot(measured, 'metered owner spend')
+    // The pool debit below is synchronous, before the first journal await.
+    scopeOwnerMeter(scope).holdTokens(0)
     await meterRuntimeOwnedProviderAttempt(
       scope,
       forceUnknown ? { ...charge, tokensKnown: false, usdKnown: false } : charge,
@@ -281,14 +252,10 @@ export class DriverExecutionAttempt {
   // 6,200); children's held reservations end the turn at its boundary in `meterPending`, never here.
   private stopAtGrant(event: UsageEvent): void {
     if (this.stops.signal.aborted) return
-    const projected = newUsageTotals(spendFromUsageTotals(this.ownerUsage))
-    for (const event of this.pendingUsage) meterUsageEvent(projected, event)
-    const unmetered = ownerSpendDelta(
-      spendFromUsageTotals(projected),
-      this.retainedOwner ? this.committedOwnerSpend : this.observedOwnerSpend,
-    )
+    const committed = this.retainedOwner ? this.committedOwnerSpend : this.observedOwnerSpend
     const { budget } = this.scope
     if (event.kind === 'subscription-turn' && budget.usdCapped) {
+      const unmetered = ownerSpendDelta(spendFromUsageTotals(this.ownerUsage), committed)
       const spent = budgetUsd(unmetered)
       if (!budgetUsdKnown(unmetered) || spent >= budget.usdLeft) {
         const reason = budgetUsdKnown(unmetered)
@@ -298,8 +265,11 @@ export class DriverExecutionAttempt {
         return
       }
     }
-    const left = budget.tokensLeft + budget.reservedTokens - chargedTokens(unmetered.tokens)
-    if (budget.tokensCapped === false || left > 0) return
+    if (event.kind !== 'tokens' || budget.tokensCapped === false) return
+    const pending = chargedTokens(ownerTokenDelta(this.ownerUsage.tokens, committed.tokens))
+    scopeOwnerMeter(this.scope).holdTokens(pending)
+    const left = budget.tokensLeft + budget.reservedTokens - pending
+    if (left > 0) return
     this.stops.budgetStop.abort(`supervise: budget exhausted (tokens: ${-left} over the cap)`)
   }
 
@@ -461,7 +431,8 @@ export class DriverExecutionAttempt {
         sink.observeProgress(event.progress)
         sink.onModelEvent?.()
       } else {
-        this.pendingUsage.push(event)
+        meterUsageEvent(this.ownerUsage, event)
+        this.pendingUsage = true
         if (event.kind === 'tokens' || event.kind === 'subscription-turn') this.stopAtGrant(event)
       }
     }

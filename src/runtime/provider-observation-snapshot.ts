@@ -8,6 +8,9 @@ export function snapshotProviderObservations(
     attempts.map((attempt) =>
       Object.freeze({
         observations: Object.freeze([...attempt.observations]),
+        ...(attempt.nativeReportedModels && {
+          nativeReportedModels: Object.freeze([...attempt.nativeReportedModels]),
+        }),
         ...(attempt.providerReportedModels && {
           providerReportedModels: Object.freeze([...attempt.providerReportedModels]),
         }),

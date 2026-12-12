@@ -24,6 +24,7 @@ import {
   reconcileOwnerWorkspaceBeforeReuse,
   unusableEnvironmentIds,
 } from './retained-owner-evidence'
+import { nextNativeModelSelection } from './retained-owner-model-selection'
 import { type OwnerRegistration, type OwnerState, owners } from './retained-owner-state'
 import { preemptRotationCaptures } from './retained-owner-turn-lifecycle'
 import {
@@ -64,6 +65,8 @@ export function registerScopeRetainedOwner(scope: Scope<unknown>, args: OwnerReg
           taskRef: taskEvent.taskRef,
           inputSequence: taskEvent.seq,
           leadMessageIds: taskEvent.leadMessageIds,
+          modelSelection: taskEvent.modelSelection,
+          previousRun: taskEvent.previousRun,
         }
       : {}),
     ...(acceptedRef?.kind === 'execution-result' ? { acceptedRef } : {}),
@@ -75,6 +78,12 @@ export function registerScopeRetainedOwner(scope: Scope<unknown>, args: OwnerReg
         if (state.inputSequence === undefined)
           throw new ValidationError('retained owner input was not committed')
         return `${args.nodeId}:input:${state.inputSequence}`
+      },
+      get previousRun() {
+        return state.previousRun
+      },
+      get modelSelection() {
+        return state.modelSelection
       },
       get priorSession() {
         return state.priorSession
@@ -417,6 +426,8 @@ export async function prepareScopeRetainedOwnerTask(
       ...attempt.flatMap((event) => (event.kind === 'execution-admitted' ? [event.admission] : [])),
     )
     state.leadMessageIds = latestInput.leadMessageIds
+    state.modelSelection = latestInput.modelSelection
+    state.previousRun = latestInput.previousRun
     const dispatched = state.admissions.find((admission) => admission.phase === 'dispatched')
     if (dispatched?.phase === 'dispatched')
       await offerSealedManagerInput(state, dispatched.controlRef.executionId)
@@ -592,16 +603,21 @@ export async function prepareScopeRetainedOwnerTask(
   const taskRef = contentAddress(snapshot)
   await args.blobs.put(taskRef, snapshot)
   scope.signal.throwIfAborted()
+  const continuation = await nextNativeModelSelection(state, owned, latestInput, scope.signal)
+  scope.signal.throwIfAborted()
   const inputSequence = state.nextSequence()
   await args.journal.appendEvent(args.rootId, {
     kind: 'execution-input',
     id: args.nodeId,
     taskRef,
+    ...continuation,
     ...(messages.length ? { leadMessageIds: messages.map((message) => message.id) } : {}),
     seq: inputSequence,
     at: new Date(args.now()).toISOString(),
   })
   state.taskRef = taskRef
+  state.modelSelection = continuation?.modelSelection
+  state.previousRun = continuation?.previousRun
   state.leadMessageIds = messages.map((message) => message.id)
   state.inputSequence = inputSequence
   return snapshot

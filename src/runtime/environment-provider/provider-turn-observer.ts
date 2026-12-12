@@ -1,6 +1,13 @@
+import {
+  AgentRunModelChangeAcknowledgementSchema,
+  AgentRunModelChangeRequestSchema,
+  agentRunModelChangeAcknowledgementMatchesRequest,
+  sameAgentRunControlRef,
+} from '@tangle-network/agent-interface'
 import type { AgentEnvironmentEvent } from '@tangle-network/agent-interface/environment-provider'
 import type { SandboxEvent } from '@tangle-network/sandbox'
-import { reportedServedModel } from '../model-identity'
+import { claudeAssistantUsageFrame } from '../harness-usage'
+import { observedModelMatchesDeclared, reportedServedModel } from '../model-identity'
 import {
   sameModelId,
   sandboxEventProviderModels,
@@ -8,6 +15,7 @@ import {
 } from '../sandbox-events'
 import { createSandboxToolPartState, sandboxProgressEvents } from '../sandbox-executor-output'
 import {
+  recordRuntimeOwnedProviderAttemptStart,
   recordRuntimeOwnedProviderIdentityConflict,
   recordRuntimeOwnedProviderModel,
 } from '../supervise/materialization'
@@ -33,13 +41,65 @@ export class ProviderTurnObserver {
   text = ''
   terminal = false
   private readonly seenTraceCalls = new Set<string>()
+  private readonly acceptedChanges = new Map<string, { model: string; digest: string }>()
+  private readonly launchModel?: string
+  private declaredModel?: string
 
   constructor(
     private readonly args: StreamProviderExecutorArgs,
     private readonly usage: ProviderUsageAccount,
     private readonly retained: boolean,
-    private readonly turnModel: string | undefined,
-  ) {}
+    turnModel: string | undefined,
+  ) {
+    this.launchModel = turnModel ?? concreteProfileModel(args.profile)
+    this.declaredModel = this.launchModel
+  }
+
+  private acceptModelChange(event: AgentEnvironmentEvent): void {
+    const request = AgentRunModelChangeRequestSchema.parse(event.data.request)
+    const ack = AgentRunModelChangeAcknowledgementSchema.parse(event.data.acknowledgement)
+    const run = this.args.scope.state.workspaceControlRef
+    if (
+      !run ||
+      !sameAgentRunControlRef(run, request.run) ||
+      event.data.sessionId !== run.sessionId ||
+      event.data.executionId !== run.executionId ||
+      !agentRunModelChangeAcknowledgementMatchesRequest(request, ack)
+    )
+      throw new Error('provider model change event does not match the retained execution')
+    if (
+      request.modelChange.boundary !== 'next_model_request' ||
+      (ack.status !== 'queued' && ack.status !== 'replayed')
+    )
+      return
+    const prior = this.acceptedChanges.get(request.operationId)
+    if (prior !== undefined) {
+      if (prior.digest !== ack.requestDigest)
+        throw new Error('provider reused a model change operation for another request')
+      return
+    }
+    this.acceptedChanges.set(request.operationId, {
+      model: request.modelChange.model,
+      digest: ack.requestDigest,
+    })
+    this.usage.selectModel(request.modelChange.model)
+  }
+
+  // A response for an already running call can follow a newer selection. Group observed
+  // models in receipt order. Only the native or provider record establishes a boundary.
+  private observeModelBoundary = (model: string): void => {
+    if (!this.acceptedChanges.size) return
+    let matching =
+      this.launchModel && observedModelMatchesDeclared(model, this.launchModel)
+        ? this.launchModel
+        : undefined
+    for (const selection of this.acceptedChanges.values()) {
+      if (observedModelMatchesDeclared(model, selection.model)) matching = selection.model
+    }
+    if (matching === undefined || matching === this.declaredModel) return
+    recordRuntimeOwnedProviderAttemptStart(this.args.scope.executor(), 'same-native-turn')
+    this.declaredModel = matching
+  }
 
   /** The platform's `effectiveBackend` (on `execution.started` and the terminal event) is the
    *  attempt's provider evidence; a model other than the declared one is an identity conflict
@@ -47,18 +107,35 @@ export class ProviderTurnObserver {
    *  A matching name without an immutable revision leaves the attempt's snapshot unknown. */
   private recordServedModel(sandboxEvent: SandboxEvent): void {
     const executor = this.args.scope.executor()
-    const declared = this.turnModel ?? concreteProfileModel(this.args.profile)
-    const served = sandboxEventServedBackend(sandboxEvent)
-    if (declared !== undefined) {
-      for (const model of sandboxEventProviderModels(sandboxEvent)) {
-        const verdict = reportedServedModel(model, declared)
-        this.usage.recordServedModel(model)
-        if (verdict === 'conflict') recordRuntimeOwnedProviderIdentityConflict(executor)
-        else recordRuntimeOwnedProviderModel(executor, model, { reportedByProvider: true })
-      }
+    const native =
+      this.args.profile.harness === 'claude-code'
+        ? claudeAssistantUsageFrame(sandboxEvent)
+        : undefined
+    if (
+      typeof native?.message_id === 'string' &&
+      native.message_id.length > 0 &&
+      typeof native.model === 'string' &&
+      native.model.trim().length > 0
+    ) {
+      this.observeModelBoundary(native.model)
+      recordRuntimeOwnedProviderModel(executor, native.model, { reportedByNativeHarness: true })
     }
-    if (served?.model === undefined) return
-    if (served.source !== 'profile') this.usage.recordServedModel(served.model)
+    const served = sandboxEventServedBackend(sandboxEvent)
+    for (const model of sandboxEventProviderModels(sandboxEvent)) {
+      this.observeModelBoundary(model)
+      if (this.declaredModel === undefined) continue
+      const verdict = reportedServedModel(model, this.declaredModel)
+      this.usage.recordServedModel(model)
+      if (verdict === 'conflict') recordRuntimeOwnedProviderIdentityConflict(executor)
+      else recordRuntimeOwnedProviderModel(executor, model, { reportedByProvider: true })
+    }
+    // Sidecar computes effectiveBackend from its resolved launch configuration. A repeated
+    // launch echo cannot name which model served a request inside a subsequently changed turn.
+    if (served?.model === undefined || this.acceptedChanges.size > 0) return
+    if (served.source !== 'profile') {
+      this.usage.recordServedModel(served.model)
+    }
+    const declared = this.declaredModel
     if (declared !== undefined && !sameModelId(served.model, declared, [served.provider])) {
       recordRuntimeOwnedProviderIdentityConflict(executor)
     } else {
@@ -78,6 +155,10 @@ export class ProviderTurnObserver {
       }
       this.args.scope.state.lastEventAt = Date.now()
       this.archive.append(event)
+      if (event.type === 'session.model_change') {
+        this.acceptModelChange(event)
+        continue
+      }
       this.text += textFromEnvironmentEvent(event)
       const sandboxEvent = sandboxEventFromEnvironmentEvent(event)
       this.recordServedModel(sandboxEvent)
@@ -89,7 +170,7 @@ export class ProviderTurnObserver {
         yield { kind: 'progress', progress }
       }
       const metered = sandboxFramesFromEnvironmentEvent(event, sandboxEvent).flatMap((frame) => [
-        ...this.usage.observe(frame),
+        ...this.usage.observe(frame, this.observeModelBoundary),
       ])
       // The consumer may close this generator as soon as it sees the crossing.
       // Send the exact native stop first and retain the receipt even if cancellation fails.

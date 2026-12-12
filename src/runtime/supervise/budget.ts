@@ -450,7 +450,7 @@ export function createBudgetPool(
             ),
           }
         : {}),
-      tokensLeft: ledger.freeTokens,
+      tokensLeft: ledger.freeTokens - ledger.pendingOwnerTokens,
       tokensCapped: ledger.tokensCapped,
       committedTokens: ledger.committedTokens,
       tokensKnown: !ledger.tokensTainted,
@@ -461,7 +461,7 @@ export function createBudgetPool(
       iterationsLeft: ledger.freeIterations,
       iterationsCapped: ledger.iterationsCapped,
       deadlineMs: ledger.absoluteDeadlineMs,
-      reservedTokens: ledger.reservedTokens,
+      reservedTokens: ledger.reservedTokens + ledger.pendingOwnerTokens,
     }
   }
 
@@ -545,6 +545,10 @@ class ReservationLeases {
     if (!hasAllocation(heldAmounts(held, this.ledger))) this.empty.add(ticket.id)
   }
 
+  holdOwnerTokens(tokens: number): void {
+    if (this.ledger.tokensCapped) this.ledger.pendingOwnerTokens = tokens
+  }
+
   remember(ticket: ReservationTicket, keep: ReservationFloor | undefined): void {
     this.tickets.set(ticket.id, ticket)
     this.kept.set(ticket.id, keep && { ...keep })
@@ -582,7 +586,7 @@ class ReservationLeases {
         : {
             maxTokens: keep(
               this.root.maxTokens,
-              l.reservedTokens,
+              l.reservedTokens + l.pendingOwnerTokens,
               l.committedTokens,
               // Unknown tokens are a lower bound, not a pin: settled work holds none of the cap.
               chargedTokens(spent.tokens),

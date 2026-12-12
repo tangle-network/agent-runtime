@@ -8,10 +8,10 @@ import {
   AgentRunCancellationRequestSchema,
   agentRunCancellationAcknowledgementMatchesRequest,
   agentRunCancellationRequestDigest,
-  canonicalCandidateDigest,
   type InteractionResponseCommand,
   type NativeContextBoundaryProof,
   type StreamEvent,
+  sameAgentRunControlRef,
 } from '@tangle-network/agent-interface'
 import type {
   AgentEnvironment,
@@ -43,11 +43,8 @@ export function exactSession(
     throw new Error('provider session did not return its provider-owned run control reference')
   }
   const currentControlRef = AgentExactRunControlRefSchema.parse(session.controlRef)
-  if (!sameControlCoordinates(currentControlRef, controlRef)) {
+  if (!sameAgentRunControlRef(currentControlRef, controlRef)) {
     throw new Error('provider session reconstructed a different retained session')
-  }
-  if (canonicalCandidateDigest(currentControlRef) !== canonicalCandidateDigest(controlRef)) {
-    throw new Error('provider session did not retain the exact run control reference')
   }
   return { session, controlRef: currentControlRef }
 }
@@ -72,12 +69,7 @@ export function retainedSessionReplaced(error: unknown): boolean {
   return false
 }
 
-export function sameControlCoordinates(
-  left: AgentExactRunControlRef,
-  right: AgentExactRunControlRef,
-): boolean {
-  return canonicalCandidateDigest(left) === canonicalCandidateDigest(right)
-}
+export { sameAgentRunControlRef as sameControlCoordinates }
 
 export function freezeControlRef(controlRef: AgentExactRunControlRef): AgentExactRunControlRef {
   return Object.freeze({ ...AgentExactRunControlRefSchema.parse(controlRef) })

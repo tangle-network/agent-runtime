@@ -9,6 +9,7 @@ import {
   scopeRetainedOwnerSettled,
 } from './retained-scope-owner'
 import type { LiveChild } from './scope-contract'
+import type { ScopeOwnerMeter } from './scope-owner-meter'
 import type {
   HeldEnvironment,
   ProviderModelExecutionEvidence,
@@ -19,16 +20,16 @@ import type {
   UnconfirmedTeardown,
 } from './types'
 
-type RuntimeOwnedProviderMeter = (
-  spend: Spend,
-  providerModel: ProviderModelExecutionEvidence | undefined,
-  detail?: Record<string, unknown>,
-  accountingOnly?: boolean,
-  alreadySpent?: boolean,
-) => Promise<void>
-
 /** Runtime-owned provider evidence is written through this private scope capability. */
-export const runtimeOwnedProviderMeters = new WeakMap<object, RuntimeOwnedProviderMeter>()
+export const runtimeOwnedProviderMeters = new WeakMap<object, ScopeOwnerMeter>()
+
+export function scopeOwnerMeter(scope: Scope<unknown>): ScopeOwnerMeter {
+  const meter = runtimeOwnedProviderMeters.get(scope)
+  if (!meter)
+    throw new ValidationError('scope: Runtime-owned provider meter is not bound to this scope')
+  return meter
+}
+
 /** What {@link recordScopeOwnerPause} journals, less the fields the scope supplies. */
 type ScopeOwnerPause = Omit<Extract<SpawnEvent, { kind: 'paused' }>, 'kind' | 'id' | 'seq' | 'at'>
 export const pauseRecorders = new WeakMap<object, (pause: ScopeOwnerPause) => Promise<void>>()
@@ -375,11 +376,8 @@ export function meterRuntimeOwnedProviderAttempt(
   providerModel: ProviderModelExecutionEvidence,
   detail?: Record<string, unknown>,
 ): Promise<void> {
-  const meter = runtimeOwnedProviderMeters.get(scope as object)
-  if (meter === undefined) {
-    throw new ValidationError('scope: Runtime-owned provider meter is not bound to this scope')
-  }
-  return meter(spend, providerModel, detail)
+  // Work already dispatched before abort still needs its durable meter.
+  return scopeOwnerMeter(scope).record(spend, detail, providerModel, false, true)
 }
 
 /**
@@ -444,9 +442,12 @@ export function meterRuntimeOwnedAccounting(
   detail?: Record<string, unknown>,
   options?: { readonly alreadySpent?: boolean },
 ): Promise<void> {
-  const meter = runtimeOwnedProviderMeters.get(scope as object)
-  if (meter === undefined) {
-    throw new ValidationError('scope: Runtime-owned provider meter is not bound to this scope')
-  }
-  return meter(spend, undefined, detail, true, options?.alreadySpent === true)
+  return scopeOwnerMeter(scope).record(
+    spend,
+    detail,
+    undefined,
+    true,
+    true,
+    options?.alreadySpent === true,
+  )
 }

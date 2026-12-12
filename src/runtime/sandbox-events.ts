@@ -476,6 +476,7 @@ function sandboxRequestUsage(
       ...event,
       type: 'usage',
       data: {
+        ...(typeof raw.model === 'string' && raw.model.trim() && { model: raw.model }),
         usageMode: 'delta',
         usage: {
           inputTokens: decoded.input,

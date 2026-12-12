@@ -167,15 +167,21 @@ const decodeCodexTurnUsage: HarnessUsageDecoder = (event) => {
   }
 }
 
-/** Claude's adapter forwards one delta per response snapshot, keyed and deduplicated there. */
-const decodeClaudeAssistantUsage: HarnessUsageDecoder = (event) => {
+/** The native Claude assistant response frame on a live or replayed Sandbox stream. */
+export function claudeAssistantUsageFrame(event: Parameters<HarnessUsageDecoder>[0]) {
   if (String(event.type ?? '') !== 'raw') return undefined
   const envelope = plainRecord(event.data)
   const data =
     envelope?.type === 'raw' && plainRecord(envelope.event) !== undefined
       ? plainRecord(envelope.event)
       : envelope
-  if (data?.type !== 'assistant.usage') return undefined
+  return data?.type === 'assistant.usage' ? data : undefined
+}
+
+/** Claude's adapter forwards one delta per response snapshot, keyed and deduplicated there. */
+const decodeClaudeAssistantUsage: HarnessUsageDecoder = (event) => {
+  const data = claudeAssistantUsageFrame(event)
+  if (!data) return undefined
   if (typeof data.message_id !== 'string' || data.message_id.length === 0) {
     throw new ValidationError('claude assistant.usage: missing response identity')
   }
