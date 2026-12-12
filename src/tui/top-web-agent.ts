@@ -36,12 +36,13 @@ export type TopInspectionSource = (request: {
   readonly signal?: AbortSignal
 }) => Promise<TopInspection>
 
-type Workspace = Pick<TopInspection, 'files' | 'file'>
+/** The retained file inventory or a single verified entry for one worker. */
+export type TopWorkspace = Pick<TopInspection, 'files' | 'file'>
 
 /** Resolve the worker's retained inventory, or one of its entries. Never read a live checkout. */
 export type TopWorkspaceReader = (
   request: Parameters<TopInspectionSource>[0] & { readonly filePath?: string },
-) => Promise<Workspace | undefined>
+) => Promise<TopWorkspace | undefined>
 
 function verifiedText(expected: FileIdentity, actual: FileIdentity & { content: string }) {
   return (
@@ -58,7 +59,7 @@ async function sendRetainedFile(
   response: ServerResponse,
   params: URLSearchParams,
   head: boolean,
-  inspect: (filePath?: string) => Promise<Workspace | undefined>,
+  inspect: (filePath?: string) => Promise<TopWorkspace | undefined>,
 ) {
   const paths = params.getAll('path')
   let path: string
