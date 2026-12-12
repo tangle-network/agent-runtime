@@ -1,7 +1,7 @@
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { isWellFormedUnicode } from '../candidate-execution/exact-object'
 import { safeArchivePath } from '../candidate-execution/workspace-archive'
 import { DEFAULT_WORKSPACE_PATH_BYTES } from '../candidate-execution/workspace-symlinks'
@@ -112,7 +112,15 @@ export async function serveTopAgent({
 }) {
   const [, , , , rootIndex, runId, workerId, action] = path.split('/').map(decodeURIComponent)
   const root = roots[Number(rootIndex)]
-  const run = root && snapshots.get(root)?.supervisors.find((entry) => entry.id === runId)
+  if (!root) {
+    response.writeHead(404).end()
+    return
+  }
+  const selectedRun = () => {
+    const matches = snapshots.get(root)?.supervisors.filter((entry) => entry.id === runId)
+    return matches?.length === 1 ? matches[0] : undefined
+  }
+  const run = selectedRun()
   const safeId = (id: string | undefined) =>
     !!id && /^[a-z0-9_.:-]+$/i.test(id) && id !== '.' && id !== '..'
   if (
@@ -124,20 +132,19 @@ export async function serveTopAgent({
     response.writeHead(404).end()
     return
   }
-  // A runs root keeps each run's journals, blobs and root stream in `<root>/<runId>`.
-  const own =
-    root && existsSync(resolve(root, runId!, 'observer.jsonl')) ? resolve(root, runId!) : undefined
-  const runDir = own ?? root
-  const pursuit = own
-    ? (await loadTopSnapshot(root!, { runDir: own })).pursuit
-    : root
-      ? snapshots.get(root)?.pursuit
-      : undefined
+  // The discovered directory can have a different name from the run, and spawn-only
+  // runs store their blobs there even before the first observer record is written.
+  const runDir = dirname(run.stateDir) === root ? run.stateDir : root
+  const pursuit =
+    runDir !== root && existsSync(join(runDir, 'observer.jsonl'))
+      ? (await loadTopSnapshot(root, { runDir })).pursuit
+      : snapshots.get(root)?.pursuit
   const worker = (): WorkerView | undefined => {
-    const run = root ? snapshots.get(root)?.supervisors.find((run) => run.id === runId) : undefined
-    const node = run && topAgentWorker(run, workerId!)
-    return node && node.id === run?.id && existsSync(resolve(runDir!, 'root-stream.jsonl'))
-      ? { ...node, eventFile: resolve(runDir!, 'root-stream.jsonl') }
+    const current = selectedRun()
+    if (current?.stateDir !== run.stateDir) return
+    const node = topAgentWorker(current, workerId!)
+    return node && node.id === run.id && existsSync(resolve(runDir, 'root-stream.jsonl'))
+      ? { ...node, eventFile: resolve(runDir, 'root-stream.jsonl') }
       : node
   }
 
@@ -160,7 +167,7 @@ export async function serveTopAgent({
         () =>
           source
             ? source({
-                root: runDir!,
+                root: runDir,
                 runId: runId!,
                 workerId: workerId!,
                 ...(filePath ? { filePath } : {}),
@@ -170,7 +177,7 @@ export async function serveTopAgent({
               ? readTopAgentInspection({
                   worker: worker()!,
                   runId: runId!,
-                  blobs: new FileResultBlobStore(join(runDir!, 'blobs')),
+                  blobs: new FileResultBlobStore(join(runDir, 'blobs')),
                   readSessions,
                   signal: linked.signal,
                 })
@@ -229,7 +236,7 @@ export async function serveTopAgent({
   let finalizing = false
   const update = (changedRoots: ReadonlySet<string>) => {
     // Only this agent's own root wakes it (#2355); the close path below forces one final pass naming its root.
-    if (!finalizing && !changedRoots.has(root!)) return
+    if (!finalizing && !changedRoots.has(root)) return
     if (updating || response.destroyed || response.writableEnded) return
     updating = true
     void (async () => {
@@ -269,7 +276,7 @@ export async function serveTopAgent({
     finalizing = true
     transcripts.delete(update)
     // The run may be over for this viewer: one last read so a terminal record appended just before close reaches it.
-    update(new Set([root!]))
+    update(new Set([root]))
   })
-  update(new Set([root!]))
+  update(new Set([root]))
 }

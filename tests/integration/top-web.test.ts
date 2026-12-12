@@ -1,4 +1,4 @@
-import { appendFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { appendFile, cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { agentProfileSchema } from '@tangle-network/agent-interface'
@@ -312,7 +312,12 @@ test("a run under a runs root opens an agent's input and result when its convers
 }, 15000)
 
 test('only the selected agent can serve its retained file, and only while it matches inventory', async () => {
-  const root = join(__dirname, '..', 'fixtures', 'durable', 'native-graph-poet-critic')
+  const runs = await realpath(await mkdtemp(join(tmpdir(), 'retained-reviews-')))
+  const root = join(runs, 'archived-review')
+  await cp(join(__dirname, '..', 'fixtures', 'durable', 'native-graph-poet-critic'), root, {
+    recursive: true,
+    filter: (path) => !path.endsWith('observer.jsonl'),
+  })
   const runId = '78ecc202-8364-4bdb-be3e-56e2f57c0820'
   const worker = `${runId}:s1`
   let content = await readFile(
@@ -330,8 +335,9 @@ test('only the selected agent can serve its retained file, and only while it mat
   }
   const reads: string[] = []
   const web = await serveTopWeb({
-    roots: [root],
-    source: async ({ workerId, filePath }) => {
+    roots: [runs],
+    source: async ({ workerId, filePath, root: selected }) => {
+      expect(selected).toBe(root)
       if (filePath) reads.push(filePath)
       return {
         coverage: { status: 'missing', source: 'Native graph' },
@@ -343,6 +349,7 @@ test('only the selected agent can serve its retained file, and only while it mat
   try {
     const endpoint = `${web.url}api/top/agents/0/${runId}/${encodeURIComponent(worker)}`
     const url = `${endpoint}/file?path=${encodeURIComponent(entry.path)}`
+    expect(await (await fetch(`${endpoint}/stream`)).text()).toContain('Dawn rain taps the leaves')
     expect((await (await fetch(endpoint)).json()).files.entries).toEqual([entry])
     for (const other of [
       url.replace(/s1\/file/, 's0/file'),
@@ -359,6 +366,7 @@ test('only the selected agent can serve its retained file, and only while it mat
     expect((await fetch(url)).status).toBe(409)
   } finally {
     await web.close()
+    await rm(runs, { recursive: true, force: true })
   }
 })
 
