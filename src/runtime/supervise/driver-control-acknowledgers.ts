@@ -93,7 +93,6 @@ function indexDeaths(tail: Tail): boolean {
 }
 
 function descendantsSince(tail: Tail, nodeId: string, sinceIso: string): string[] {
-  indexDeaths(tail)
   const prefix = `${nodeId}:`
   const ids = [...tail.at.keys()].filter(
     (id) => id.startsWith(prefix) && (tail.at.get(id) ?? '') >= sinceIso,
@@ -551,12 +550,13 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
   }
 
   const apply = (request: WorkerCancelRequest): void => {
+    const observedAt = iso()
     const aborted = deps.coord.abortWorker(request.worker, request.reason ?? 'cancel requested')
     const base = {
       operationId: request.operationId,
       worker: request.worker,
       requestedAt: request.at,
-      observedAt: iso(),
+      observedAt,
       ...(request.reason === undefined ? {} : { reason: request.reason }),
     }
     if (aborted !== undefined) {
@@ -674,6 +674,8 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
         if (!tracked.has(request.operationId)) waiting.set(request.operationId, request)
       }
     }
+    // Read once per pass. A second tail read inside one reconciliation would consume
+    // deaths belonging to other operations without waking their regrowth pass.
     const grew = indexDeaths(deaths)
     for (const record of pending) {
       const current = tracked.get(record.operationId)
