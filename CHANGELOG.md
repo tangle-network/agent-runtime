@@ -2,6 +2,8 @@
 
 Supervisor child grants now exclude tokens already measured in the parent's current turn. The parent spends its reserved share first and the journal charges that work once at settlement.
 
+Settle a retained result promptly when its replay repeats an already charged frame and stalls. New usage still extends recovery, and incomplete streams retain their measured lower bounds.
+
 Inspect and select a model on an exact retained execution. The supervisor applies a staged selection on its next ordinary turn in the same native session and preserves that choice across retries. Accounting distinguishes accepted controls from observed model usage.
 
 Recover the remaining frames after a retained result when the provider offers replay by stable event ID. This preserves terminal usage on transports that omit a separate cursor.

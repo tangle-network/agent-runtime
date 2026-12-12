@@ -517,11 +517,11 @@ export class RetainedObservation {
     replayedFrom: string | undefined,
     replayExactTail: boolean,
   ): AsyncGenerator<AgentEnvironmentEvent | RetainedAwaitingResult, DrainOutcome> {
-    // An exact-tail replay is cut only after `retained-tail-replay-silence-seconds` without a frame.
+    // A replay cannot lengthen the observer's silence bound once the result is known.
     const replaySilence = replayExactTail ? new AbortController() : undefined
     const clearReplaySilence = replaySilence
       ? armSilenceTimer(
-          runtimeLimitMs('retained-tail-replay-silence-seconds'),
+          Math.min(this.quietMs, runtimeLimitMs('retained-tail-replay-silence-seconds')),
           () => this.lastObservedAt,
           () =>
             replaySilence.abort(
@@ -549,6 +549,7 @@ export class RetainedObservation {
       return 'interrupted'
     }
     this.pendingRead = undefined
+    let advanced = true
     try {
       while (true) {
         if (this.framesAfterResult >= RETAINED_OBSERVATION_BATCH_EVENTS) {
@@ -565,7 +566,13 @@ export class RetainedObservation {
         }
         let observed: FrameRead
         try {
-          observed = await this.raceNextRead(iterator, subscription.signal, replayExactTail)
+          // 'since' is exclusive. After a duplicate, give buffered successors the ordinary
+          // result-to-frame window. A new frame restores the full replay silence bound.
+          observed = await this.raceNextRead(
+            iterator,
+            subscription.signal,
+            replayExactTail && advanced,
+          )
         } catch (error) {
           if (this.signal.aborted) throw error
           this.failure = { error }
@@ -593,7 +600,7 @@ export class RetainedObservation {
           }
           // Only an advertised replay of an exact, observed cursor can repair a stalled tail.
           // The separately settled result cannot stand in for unseen provider frames.
-          return this.canReplayTail() ? 'replay-tail' : 'stop'
+          return !replayExactTail && this.canReplayTail() ? 'replay-tail' : 'stop'
         }
         this.pendingRead = undefined
         if (observed.value.done) return this.sawTerminal ? 'stop' : 'interrupted'
@@ -607,7 +614,8 @@ export class RetainedObservation {
           this.readExactResult()
           return 'interrupted'
         }
-        if (this.acceptFrame(observed.value.value)) {
+        advanced = this.acceptFrame(observed.value.value)
+        if (advanced) {
           yield observed.value.value
           // Consumer persistence is backpressure, not silence on the provider connection.
           this.lastObservedAt = Date.now()
