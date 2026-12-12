@@ -8,9 +8,9 @@ import type { StoredGraph } from '../runtime/supervise/graph-registry'
 import { readTopFile } from './top-graph'
 import { loadTopSnapshot, type TopSnapshot } from './top-snapshot'
 import type { TopSessionReader } from './top-transcript'
-import { serveTopAgent, type TopInspectionSource } from './top-web-agent'
+import { serveTopAgent, type TopInspectionSource, type TopWorkspaceReader } from './top-web-agent'
 
-export type { TopInspection, TopInspectionSource } from './top-web-agent'
+export type { TopInspection, TopInspectionSource, TopWorkspaceReader } from './top-web-agent'
 
 /** Interval for reconciling missed filesystem notifications in the live viewer. */
 export const TOP_SNAPSHOT_RECONCILE_MS = 500
@@ -35,10 +35,12 @@ export interface TopWebOptions {
   readonly workflowTitle?: string
   readonly host?: string
   readonly port?: number
-  /** Product-owned conversation and retained file reads. Never grants access to the host workspace. */
+  /** Product-owned conversation in place of the ordinary transcript decoder. */
   readonly source?: TopInspectionSource
   /** Canonical native decoding for ordinary Runtime transcript receipts. */
   readonly readSessions?: TopSessionReader
+  /** Selected agent files, independent of the conversation decoder. */
+  readonly readWorkspace?: TopWorkspaceReader
 }
 
 /** Read-only web transport over the same snapshots as the terminal. No execution or writes. */
@@ -214,6 +216,7 @@ export async function serveTopWeb(options: TopWebOptions) {
           transcripts,
           source: options.source,
           readSessions: options.readSessions,
+          readWorkspace: options.readWorkspace,
         })
       } else if (/^\/api\/top\/artifacts\/[a-f0-9]{64}$/.test(path)) {
         const bytes = await readTopFile(

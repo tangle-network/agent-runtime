@@ -30,10 +30,15 @@ export type TopInspectionSource = (request: {
   readonly root: string
   readonly runId: string
   readonly workerId: string
-  /** An entry from this worker's retained inventory. Return its captured bytes in `file`. */
-  readonly filePath?: string
   readonly signal?: AbortSignal
 }) => Promise<TopInspection>
+
+type Workspace = Pick<TopInspection, 'files' | 'file'>
+
+/** Resolve the worker's retained inventory, or one of its entries. Never read a live checkout. */
+export type TopWorkspaceReader = (
+  request: Parameters<TopInspectionSource>[0] & { readonly filePath?: string },
+) => Promise<Workspace | undefined>
 
 function verifiedText(expected: FileIdentity, actual: FileIdentity & { content: string }) {
   return (
@@ -50,7 +55,7 @@ async function sendRetainedFile(
   response: ServerResponse,
   params: URLSearchParams,
   head: boolean,
-  inspect: (filePath?: string) => Promise<TopInspection | undefined>,
+  inspect: (filePath?: string) => Promise<Workspace | undefined>,
 ) {
   const paths = params.getAll('path')
   let path: string
@@ -99,6 +104,7 @@ export async function serveTopAgent({
   transcripts,
   source,
   readSessions,
+  readWorkspace,
 }: {
   request: IncomingMessage
   response: ServerResponse
@@ -109,6 +115,7 @@ export async function serveTopAgent({
   transcripts: Set<(changedRoots: ReadonlySet<string>) => void>
   source?: TopInspectionSource
   readSessions?: TopSessionReader
+  readWorkspace?: TopWorkspaceReader
 }) {
   const [, , , , rootIndex, runId, workerId, action] = path.split('/').map(decodeURIComponent)
   const root = roots[Number(rootIndex)]
@@ -135,10 +142,6 @@ export async function serveTopAgent({
   // The discovered directory can have a different name from the run, and spawn-only
   // runs store their blobs there even before the first observer record is written.
   const runDir = dirname(run.stateDir) === root ? run.stateDir : root
-  const pursuit =
-    runDir !== root && existsSync(join(runDir, 'observer.jsonl'))
-      ? (await loadTopSnapshot(root, { runDir })).pursuit
-      : snapshots.get(root)?.pursuit
   const worker = (): WorkerView | undefined => {
     const current = selectedRun()
     if (current?.stateDir !== run.stateDir) return
@@ -154,7 +157,8 @@ export async function serveTopAgent({
   }
   const controller = new AbortController()
   response.on('close', () => controller.abort())
-  const readSource = async (filePath?: string) => {
+  const selection = { root: runDir, runId: runId!, workerId: workerId! }
+  const read = async <T>(load: (signal: AbortSignal) => Promise<T>) => {
     const deadline = new AbortController()
     const linked = linkAbort(controller.signal, deadline.signal)
     const timer = setTimeout(
@@ -163,45 +167,19 @@ export async function serveTopAgent({
     )
     timer.unref()
     try {
-      const result = await runAbortable(
-        () =>
-          source
-            ? source({
-                root: runDir,
-                runId: runId!,
-                workerId: workerId!,
-                ...(filePath ? { filePath } : {}),
-                signal: linked.signal,
-              })
-            : readSessions
-              ? readTopAgentInspection({
-                  worker: worker()!,
-                  runId: runId!,
-                  blobs: new FileResultBlobStore(join(runDir, 'blobs')),
-                  readSessions,
-                  signal: linked.signal,
-                })
-              : retainedRouterInspection(worker()!, runDir),
-        linked.signal,
-        'Inspection read stopped',
-      )
-      return result?.coverage.status === 'complete' && !result.rows?.length
-        ? {
-            ...result,
-            coverage: {
-              ...result.coverage,
-              status: 'partial' as const,
-              reason: 'No verified native conversation rows were supplied',
-            },
-          }
-        : result
+      return await runAbortable(() => load(linked.signal), linked.signal, 'Inspection read stopped')
     } finally {
       clearTimeout(timer)
       linked.release()
     }
   }
+  const inspect = (filePath?: string) =>
+    read(async (signal) => {
+      if (!worker()) return
+      return readWorkspace?.({ ...selection, ...(filePath ? { filePath } : {}), signal })
+    })
   if (action === 'file') {
-    if (!source) {
+    if (!readWorkspace) {
       response.writeHead(404).end()
       return
     }
@@ -209,19 +187,59 @@ export async function serveTopAgent({
       response,
       new URL(request.url ?? '/', base).searchParams,
       request.method === 'HEAD',
-      readSource,
+      inspect,
     )
   }
+  const readSource = async () => {
+    const result = await read<TopInspection | undefined>((signal) =>
+      source
+        ? source({ ...selection, signal })
+        : readSessions
+          ? readTopAgentInspection({
+              worker: worker()!,
+              runId: runId!,
+              blobs: new FileResultBlobStore(join(runDir, 'blobs')),
+              readSessions,
+              signal,
+            })
+          : retainedRouterInspection(worker()!, runDir),
+    )
+    return result?.coverage.status === 'complete' && !result.rows?.length
+      ? {
+          ...result,
+          coverage: {
+            ...result.coverage,
+            status: 'partial' as const,
+            reason: 'No verified native conversation rows were supplied',
+          },
+        }
+      : result
+  }
+  const pursuit =
+    runDir !== root && existsSync(join(runDir, 'observer.jsonl'))
+      ? (await loadTopSnapshot(root, { runDir })).pursuit
+      : snapshots.get(root)?.pursuit
   let history: ReturnType<typeof transcriptRows> | undefined = await transcriptHistory(
     worker()!,
     runDir,
     pursuit?.nodes.find((node) => node.runId === runId && node.id === workerId),
   )
   if (action !== 'stream') {
-    const inspection = await readSource()
+    const [inspection, workspace] = await Promise.all([
+      readSource(),
+      readWorkspace
+        ? inspect().catch(() => ({
+            files: { scope: 'workspace' as const, complete: false, entries: [] },
+          }))
+        : undefined,
+    ])
     const { file: _, ...metadata } = topAgentMetadata(inspection, history ?? [])
     response.writeHead(200, { 'Content-Type': 'application/json' })
-    response.end(request.method === 'HEAD' ? undefined : JSON.stringify(metadata))
+    response.end(
+      request.method === 'HEAD'
+        ? undefined
+        : JSON.stringify(workspace?.files ? { ...metadata, files: workspace.files } : metadata),
+    )
     return
   }
   response.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' })

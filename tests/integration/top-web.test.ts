@@ -334,13 +334,14 @@ test('only the selected agent can serve its retained file, and only while it mat
     sha256: `sha256:${sha256(content)}`,
   }
   const reads: string[] = []
+  let inventories = 0
   const web = await serveTopWeb({
     roots: [runs],
-    source: async ({ workerId, filePath, root: selected }) => {
+    readWorkspace: async ({ workerId, filePath, root: selected }) => {
       expect(selected).toBe(root)
       if (filePath) reads.push(filePath)
+      else inventories++
       return {
-        coverage: { status: 'missing', source: 'Native graph' },
         files: { scope: 'workspace', complete: true, entries: workerId === worker ? [entry] : [] },
         ...(filePath ? { file: { ...entry, content } } : {}),
       }
@@ -350,6 +351,7 @@ test('only the selected agent can serve its retained file, and only while it mat
     const endpoint = `${web.url}api/top/agents/0/${runId}/${encodeURIComponent(worker)}`
     const url = `${endpoint}/file?path=${encodeURIComponent(entry.path)}`
     expect(await (await fetch(`${endpoint}/stream`)).text()).toContain('Dawn rain taps the leaves')
+    expect(inventories).toBe(0)
     expect((await (await fetch(endpoint)).json()).files.entries).toEqual([entry])
     for (const other of [
       url.replace(/s1\/file/, 's0/file'),

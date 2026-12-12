@@ -76,4 +76,5 @@ export {
   type TopInspectionSource,
   type TopSnapshotFrame,
   type TopWebOptions,
+  type TopWorkspaceReader,
 } from './top-web'
