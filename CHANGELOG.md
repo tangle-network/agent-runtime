@@ -1,3 +1,13 @@
+## 15.0.9
+
+Supervisor child grants now exclude tokens already measured in the parent's current turn. The parent spends its reserved share first and the journal charges that work once at settlement.
+
+Inspect and select a model on an exact retained execution. The supervisor applies a staged selection on its next ordinary turn in the same native session and preserves that choice across retries. Accounting distinguishes accepted controls from observed model usage.
+
+Recover the remaining frames after a retained result when the provider offers replay by stable event ID. This preserves terminal usage on transports that omit a separate cursor.
+
+Model prices from the Router catalog at 991f95b524 (committed 2026-12-11): 126 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+
 ## 15.0.8
 
 A graph can turn on extra profile fields with a declared boolean parameter. Use `profileWhen` on agent nodes to request native output schemas on supported seats while preserving the original profile when disabled.
