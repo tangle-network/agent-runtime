@@ -22,6 +22,7 @@ import {
 } from './materialization'
 import type { ExecutorProgress } from './progress'
 import { RetainedExecutionPendingError, retainedExecutorContext } from './retained-executor'
+import { releaseDestroyMs } from './retained-owner-release'
 import {
   closeScopeAdmission,
   finalizeScopeOwnerMaterialization,
@@ -251,6 +252,21 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
     return childWork
   }
 
+  // An abort can reach the parent before the manager rolls up its children's spend. Join
+  // the same execution on teardown, leaving its result or error to the execution path.
+  type Run = (task: unknown, signal: AbortSignal) => Promise<ExecutorResult<unknown>>
+  let completion: Promise<void> | undefined
+  const track =
+    (run: Run): Run =>
+    (task, signal) => {
+      const work = run(task, signal)
+      completion = work.then(
+        () => undefined,
+        () => undefined,
+      )
+      return work
+    }
+
   const executor: Executor<unknown> = {
     runtime: driverRuntime,
     ...(spec.traceSource ? { traceSource: spec.traceSource } : {}),
@@ -271,7 +287,10 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
       recovering = true
       return executor.execute(task, signal) as Promise<ExecutorResult<unknown>>
     },
-    async execute(task, signal): Promise<ExecutorResult<unknown>> {
+    // A manager drains a whole tree of remote cleanups and durable journal writes.
+    // The scope clips that wait to the child's deadline.
+    teardownTimeoutMs: releaseDestroyMs(),
+    execute: track(async (task, signal) => {
       // The nested tree key namespaces this driver's children inside the ONE shared
       // journal, so its cursor seqs never collide with the parent's per-tree guard.
       const nestedRoot = nestedDriverTreeRoot(seam.journalRoot, seam.nodeId)
@@ -442,7 +461,7 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
         clearAcceptedGrace?.()
         active = undefined
       }
-    },
+    }),
     accounting(): ExecutorAccounting | undefined {
       return accounting
     },
@@ -450,7 +469,11 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
       return meteredSpend
     },
     async teardown(): Promise<{ destroyed: boolean; detail?: string }> {
-      await closeActive('driver executor teardown')
+      try {
+        await closeActive('driver executor teardown')
+      } finally {
+        await completion
+      }
       if (cleanupFailure !== undefined) throw cleanupFailure
       const unconfirmed = unconfirmedDescendants().filter(cleanupFailed)
       return unconfirmed.length > 0
