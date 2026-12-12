@@ -31,6 +31,8 @@ export interface TopWebOptions {
   readonly assets?: string
   /** Recover pre-recording joins only from the run's content-addressed graph. */
   readonly graphs?: ReadonlyMap<string, StoredGraph>
+  /** Use the workflow viewer from the first snapshot, even before a step hands off. */
+  readonly workflowTitle?: string
   readonly host?: string
   readonly port?: number
   /** Product-owned verified conversation reads; no execution or credential access. */
@@ -43,6 +45,12 @@ export interface TopWebOptions {
 export async function serveTopWeb(options: TopWebOptions) {
   if (!options.roots.length) throw new Error('At least one --root is required')
   const roots = [...new Set(await Promise.all(options.roots.map((root) => realpath(root))))]
+  const title = options.workflowTitle
+    ?.replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+  const workflow = title ? ` data-workflow-title="${title}"` : ''
   const require = createRequire(import.meta.url)
   // The build copies sandbox-ui's viewer into dist/viewer. An unbuilt checkout (gates test without building) has no
   // dist, so it falls back to the installed sandbox-ui's own dist: the same bytes (#2368).
@@ -235,7 +243,7 @@ export async function serveTopWeb(options: TopWebOptions) {
       } else if (path === '/') {
         response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
         response.end(
-          '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Live agents</title><link rel="stylesheet" href="/assets/styles.css"></head><body><div id="agent-workspace" data-mode="live" data-api="/api/top" data-theme="dark"></div><script type="module" src="/assets/workspace-viewer.js"></script></body></html>',
+          `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title || 'Live agents'}</title><link rel="stylesheet" href="/assets/styles.css"></head><body><div id="agent-workspace" data-mode="live" data-api="/api/top"${workflow} data-theme="dark"></div><script type="module" src="/assets/workspace-viewer.js"></script></body></html>`,
         )
       } else if (path.startsWith('/assets/')) {
         const file = await realpath(resolve(assets, decodeURIComponent(path.slice(8))))

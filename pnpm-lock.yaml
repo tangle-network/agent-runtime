@@ -294,8 +294,8 @@ importers:
         specifier: 5.10.47
         version: 5.10.47
       '@tangle-network/agent-provider-cli-bridge':
-        specifier: 2.0.28
-        version: 2.0.28(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
+        specifier: 2.0.30
+        version: 2.0.30(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
       '@tangle-network/agent-provider-daytona':
         specifier: 0.8.0
         version: 0.8.0(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)
@@ -309,8 +309,8 @@ importers:
         specifier: 1.0.971
         version: 1.0.971(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(viem@2.56.9(typescript@6.0.3)(zod@4.6.7))
       '@tangle-network/sandbox-ui':
-        specifier: 11.0.13
-        version: 11.0.13(@shikijs/themes@4.5.0)(@tangle-network/agent-interface@5.10.47)(@tangle-network/brand@1.31.14(react@19.3.1))(@tangle-network/ui@11.51.67(@shikijs/themes@4.5.0)(@tangle-network/brand@1.31.14(react@19.3.1))(@types/react@19.3.0)(nanostores@1.5.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(tailwindcss@4.3.3)
+        specifier: 11.0.20
+        version: 11.0.20(@shikijs/themes@4.5.0)(@tangle-network/agent-interface@5.10.47)(@tangle-network/brand@1.31.14(react@19.3.1))(@tangle-network/ui@11.51.67(@shikijs/themes@4.5.0)(@tangle-network/brand@1.31.14(react@19.3.1))(@types/react@19.3.0)(nanostores@1.5.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(tailwindcss@4.3.3)
       '@tangle-network/sdk-provider-codex':
         specifier: 0.4.278
         version: 0.4.278(supports-color@10.2.2)
@@ -2388,8 +2388,8 @@ packages:
     peerDependencies:
       '@tangle-network/agent-interface': ^5.10.11
 
-  '@tangle-network/agent-provider-cli-bridge@2.0.28':
-    resolution: {integrity: sha512-XFtUqvOBI5Mk/ZaV0VBjTFDWalO3RqVojcSrhhphNek8lHCk8InbijBTWH1n85YpxWk9EhUo/qgi6XxFhADKdQ==}
+  '@tangle-network/agent-provider-cli-bridge@2.0.30':
+    resolution: {integrity: sha512-DQ0YryqRaXcM/oV6W1A56Ts3dMOXLpE4uYFYCgbG4RFicCeaa2LkZqdcIYQ4Ot4wKv0olpRZZAZL8alhvb2Afg==}
     engines: {node: '>=22.19.0'}
 
   '@tangle-network/agent-provider-daytona@0.8.0':
@@ -2424,15 +2424,15 @@ packages:
     engines: {node: '>=22.13.0'}
     hasBin: true
 
-  '@tangle-network/sandbox-ui@11.0.13':
-    resolution: {integrity: sha512-48axA1JTHcQa2OpKzEcZOsJpwBunYBACcpJ2okUXLz1nslgNj/Qh17gEv2PQMSV1F7iHHDtaGMJThDokhaDL7w==}
+  '@tangle-network/sandbox-ui@11.0.20':
+    resolution: {integrity: sha512-ncYiNSmymR7e5ATYeaU+IZsWjcSvhJZI7WIGFu6t45Coypqf+CEcUHl9wcq+TYmC7c+w6iCe46P3lEEjaO+BhQ==}
     peerDependencies:
       '@drewstone/agent-record': ^4.0.0
       '@hocuspocus/provider': '>=2.15.0 <5.0.0'
       '@nanostores/react': '>=0.8.4 <2.0.0'
       '@tangle-network/agent-interface': ^1.0.0 || ^2.0.0 || ^3.0.0 || ^5.2.0
       '@tangle-network/brand': ^1.31.14
-      '@tangle-network/charts': ^4.0.23
+      '@tangle-network/charts': ^4.0.38
       '@tangle-network/ui': ^11.51.61
       '@tanstack/react-query': ^5.0.0
       '@tiptap/core': '>=3.20.4 <4.0.0'
@@ -6672,7 +6672,7 @@ snapshots:
     dependencies:
       '@tangle-network/agent-interface': 5.10.47
 
-  '@tangle-network/agent-provider-cli-bridge@2.0.28(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))':
+  '@tangle-network/agent-provider-cli-bridge@2.0.30(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))':
     dependencies:
       '@tangle-network/agent-core': 1.0.3(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
       '@tangle-network/agent-interface': 5.10.47
@@ -6687,7 +6687,7 @@ snapshots:
       '@daytonaio/sdk': 0.227.3(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)
       '@tangle-network/agent-core': 1.0.3(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
       '@tangle-network/agent-interface': 5.10.47
-      '@tangle-network/agent-provider-cli-bridge': 2.0.28(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
+      '@tangle-network/agent-provider-cli-bridge': 2.0.30(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
     transitivePeerDependencies:
       - '@modelcontextprotocol/sdk'
       - bufferutil
@@ -6698,7 +6698,7 @@ snapshots:
   '@tangle-network/agent-provider-e2b@0.7.0(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))':
     dependencies:
       '@tangle-network/agent-interface': 5.10.47
-      '@tangle-network/agent-provider-cli-bridge': 2.0.28(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
+      '@tangle-network/agent-provider-cli-bridge': 2.0.30(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
       e2b: 2.62.2
     transitivePeerDependencies:
       - '@modelcontextprotocol/sdk'
@@ -6727,7 +6727,7 @@ snapshots:
     transitivePeerDependencies:
       - '@modelcontextprotocol/sdk'
 
-  '@tangle-network/sandbox-ui@11.0.13(@shikijs/themes@4.5.0)(@tangle-network/agent-interface@5.10.47)(@tangle-network/brand@1.31.14(react@19.3.1))(@tangle-network/ui@11.51.67(@shikijs/themes@4.5.0)(@tangle-network/brand@1.31.14(react@19.3.1))(@types/react@19.3.0)(nanostores@1.5.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(tailwindcss@4.3.3)':
+  '@tangle-network/sandbox-ui@11.0.20(@shikijs/themes@4.5.0)(@tangle-network/agent-interface@5.10.47)(@tangle-network/brand@1.31.14(react@19.3.1))(@tangle-network/ui@11.51.67(@shikijs/themes@4.5.0)(@tangle-network/brand@1.31.14(react@19.3.1))(@types/react@19.3.0)(nanostores@1.5.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(tailwindcss@4.3.3)':
     dependencies:
       '@lobehub/icons-static-svg': 1.101.0
       '@pierre/diffs': 1.6.2(@shikijs/themes@4.5.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)

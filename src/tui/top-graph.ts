@@ -65,9 +65,7 @@ function outputsOf(run: SupervisorView, value: unknown): TopGraphCheck['outputs'
       artifact: { sha256, byteLength },
       ...(local
         ? {
-            artifactId: createHash('sha256')
-              .update(run.id + ':' + sha256)
-              .digest('hex'),
+            artifactId: createHash('sha256').update(`${run.id}:${sha256}`).digest('hex'),
           }
         : {}),
     }
@@ -79,7 +77,10 @@ function outputsOf(run: SupervisorView, value: unknown): TopGraphCheck['outputs'
   }
   return {
     status:
-      value.status === 'retained' && files.length === value.files.length
+      value.status === 'retained' &&
+      files.length === value.files.length &&
+      Array.isArray(value.missing) &&
+      value.missing.length === 0
         ? 'retained'
         : 'incomplete',
     files,
@@ -118,11 +119,18 @@ export async function topGraphChecks(run: SupervisorView): Promise<TopGraphCheck
 
 // Runtime writes a join's logical sources as a single name. Recover their
 // declared order from the executed graph, never by splitting a worker's label.
-function declaredJoins(graph?: StoredGraph) {
+function declaredBranches(graph?: StoredGraph) {
+  const forks = new Map<string, readonly string[]>()
   const joins = new Map<string, readonly string[]>()
   for (const edge of graph?.edges ?? []) {
-    if (!('kind' in edge) || edge.kind !== 'routes' || typeof edge.from === 'string') continue
-    const name = edge.from.join('+')
+    if (!('kind' in edge) || edge.kind !== 'routes') continue
+    const name = typeof edge.from === 'string' ? edge.from : edge.from.join('+')
+    // Legacy journals identify fork siblings only by their ordered deliveries.
+    if (Array.isArray(edge.to)) {
+      const key = JSON.stringify([name, edge.to[0]])
+      forks.set(key, forks.has(key) ? [] : edge.to)
+    }
+    if (typeof edge.from === 'string') continue
     // A join member can only leave through its one join. A second definition
     // with the same spelling, or a literal node of that name, is ambiguous.
     joins.set(name, joins.has(name) ? [] : edge.from)
@@ -130,21 +138,35 @@ function declaredJoins(graph?: StoredGraph) {
   for (const node of graph?.nodes ?? []) {
     if (joins.has(node.id)) joins.set(node.id, [])
   }
-  return joins
+  return { joins, forks }
+}
+
+interface RouteScope {
+  latest: Map<string, string>
+  delivered: Set<string>
+  entering: boolean
+}
+interface LegacyFork {
+  from: string
+  targets: readonly string[]
+  next: number
+  sources: string[]
 }
 
 /** A route is a delivery to a real worker, independent of who supervised it. */
 export function projectTopGraphRoutes(forest: SpawnForest, graph?: StoredGraph): TopGraphRoute[] {
-  const joins = declaredJoins(graph)
+  const { joins, forks } = declaredBranches(graph)
   const routes = []
   for (const tree of forest.trees) {
     const labels = new Map(tree.view.nodes.map(({ id, label }) => [id, label]))
     // A manager may run another graph in the same journal. Only a delivered
     // worker's own settlement can make it the next source in that graph.
-    const scopes = new Map<string | undefined, { latest: Map<string, string>; entering: boolean }>()
+    const scopes = new Map<string | undefined, RouteScope>()
+    let fork: LegacyFork | undefined
     const settled = new Set<string>()
     for (const event of tree.events) {
       if (event.kind === 'settled') {
+        fork = undefined
         settled.add(event.id)
         continue
       }
@@ -163,30 +185,42 @@ export function projectTopGraphRoutes(forest: SpawnForest, graph?: StoredGraph):
       // Several distinct entry workers may start together. A repeat or a
       // return to entry begins a new invocation, with no prior attempts.
       if (!scope || (entry && (!scope.entering || scope.latest.has(to)))) {
-        scope = { latest: new Map(), entering: true }
+        scope = { latest: new Map(), delivered: new Set(), entering: true }
         scopes.set(owner, scope)
       }
-      const { latest } = scope
+      const { latest, delivered } = scope
       scope.entering = entry
       if (labels.get(id) !== to || id === tree.ownerNodeId) {
+        fork = undefined
         latest.delete(to)
         continue
       }
-      const join = tree.root === forest.root && owner === undefined ? joins.get(from) : undefined
+      const legacy = tree.root === forest.root && owner === undefined && !edge.sourceWorkers
+      const join = legacy ? joins.get(from) : undefined
       const names = entry ? [] : (join ?? [from])
-      // A retry supersedes its predecessor immediately, even if the retry's
-      // own settlement is still missing. Read before replacing for self-loops.
-      const sources = edge.sourceWorkers ?? names.map((name) => latest.get(name))
+      // A fork can retry its own source before dispatching the next sibling.
+      // Both consume the same settled inputs, even after the new attempt starts.
+      const siblings: LegacyFork | undefined =
+        legacy && fork?.from === from && fork.targets[fork.next] === to ? fork : undefined
+      const sources =
+        edge.sourceWorkers ?? siblings?.sources ?? names.map((name) => latest.get(name))
       const verified =
         Array.isArray(sources) &&
-        sources.every((source): source is string => {
-          if (typeof source !== 'string' || !settled.has(source)) return false
-          const label = labels.get(source)
-          return label !== undefined && latest.get(label) === source
-        }) &&
+        sources.every(
+          (source): source is string =>
+            typeof source === 'string' && delivered.has(source) && settled.has(source),
+        ) &&
         sources.map((source) => labels.get(source)).join('+') === from
+      const inputs = verified ? [...sources] : []
+      const targets: readonly string[] | undefined =
+        legacy && verified
+          ? (siblings?.targets ?? forks.get(JSON.stringify([from, to])))
+          : undefined
+      const next: number = (siblings?.next ?? 0) + 1
+      fork = targets && targets.length > next ? { from, targets, next, sources: inputs } : undefined
       latest.set(to, id)
-      routes.push({ id, from, to, sources: verified ? [...sources] : [] })
+      delivered.add(id)
+      routes.push({ id, from, to, sources: inputs })
     }
   }
   return routes
