@@ -7,7 +7,7 @@
 
 # Primitive catalog — the never-stale anti-reinvention inventory
 
-> **GENERATED** from `@tangle-network/agent-runtime@15.0.8` and `@tangle-network/agent-eval@3.0.2` by `scripts/gen-primitive-catalog.mjs`. Do NOT hand-edit — run `pnpm run docs:api`. This is the mechanical companion to the JUDGMENT in `canonical-api.md` (§2 decision table + §1.5 AgentProfile law): that doc says WHICH primitive to reach for and what NOT to build; this catalog proves WHAT exists. Per-symbol signatures + `file:line` live in the per-module pages under `docs/api/`.
+> **GENERATED** from `@tangle-network/agent-runtime@15.0.9` and `@tangle-network/agent-eval@3.0.2` by `scripts/gen-primitive-catalog.mjs`. Do NOT hand-edit — run `pnpm run docs:api`. This is the mechanical companion to the JUDGMENT in `canonical-api.md` (§2 decision table + §1.5 AgentProfile law): that doc says WHICH primitive to reach for and what NOT to build; this catalog proves WHAT exists. Per-symbol signatures + `file:line` live in the per-module pages under `docs/api/`.
 
 ## 1. agent-runtime — own public surface
 
@@ -507,7 +507,7 @@ Import from `@tangle-network/agent-runtime/intelligence` — 167 exports.
 
 ### Execution kernel — recursive atom, supervision, executors, round-synchronous loop
 
-Import from `@tangle-network/agent-runtime/kernel` — 1118 exports.
+Import from `@tangle-network/agent-runtime/kernel` — 1120 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
@@ -695,6 +695,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1118 exports.
 | `providerAsSandboxClient` | function | Expose a neutral provider through the existing Sandbox client port. |
 | `provisionSupervisor` | function | Provision one real provider-backed worker and keep its owning manager alive for controls. |
 | `queueOf` | function | Convenience: a `DispatchUnit` factory over a fixed array of tasks, for the common case where |
+| `readActiveRetainedNodeControl` | function | Read the dispatch currently owned by a node, following only recorded supervision ownership. |
 | `readBoundHarnessSessions` | function | Compatibility entry. The shared reader owns native-family integrity; Runtime |
 | `readCodexRolloutSession` | function | Read one rollout's rows into a session record. |
 | `readDeclaredCheck` | function | Read the check once. `result` is the submitted result, absent for a read of the run's state. |
@@ -869,6 +870,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1118 exports.
 | `SandboxInstance` | class | A sandbox instance with methods for interaction. |
 | `SandboxRunAbortError` | class | Thrown when a turn is aborted/timed-out mid-settle. Carries the events drained |
 | `SqlRunOwnershipError` | class | Refuses a competing or stale SQL run owner before it can publish new work. |
+| `ActiveRetainedNodeControl` | interface | The node's admitted dispatch and its own authorization evidence. A caller resolves profileRef |
 | `ActivityLog` | interface | A bounded newest-last ring of `ActivityNote`s an executor keeps to answer `progress()`. |
 | `ActivityNote` | interface | The most recent activity the executor can name — one tool call, one turn, or a free-form note. |
 | `Agent` | interface | One self-similar atom. A leaf is an `Agent` that never calls `scope.spawn`; a driver |
