@@ -517,11 +517,11 @@ export class RetainedObservation {
     replayedFrom: string | undefined,
     replayExactTail: boolean,
   ): AsyncGenerator<AgentEnvironmentEvent | RetainedAwaitingResult, DrainOutcome> {
-    // An exact-tail replay is cut only after `retained-tail-replay-silence-seconds` without a frame.
+    // A replay cannot lengthen the observer's silence bound once the result is known.
     const replaySilence = replayExactTail ? new AbortController() : undefined
     const clearReplaySilence = replaySilence
       ? armSilenceTimer(
-          runtimeLimitMs('retained-tail-replay-silence-seconds'),
+          Math.min(this.quietMs, runtimeLimitMs('retained-tail-replay-silence-seconds')),
           () => this.lastObservedAt,
           () =>
             replaySilence.abort(
