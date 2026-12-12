@@ -2,11 +2,16 @@ import { once } from 'node:events'
 import { existsSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join, resolve } from 'node:path'
+import { isWellFormedUnicode } from '../candidate-execution/exact-object'
+import { safeArchivePath } from '../candidate-execution/workspace-archive'
+import { DEFAULT_WORKSPACE_PATH_BYTES } from '../candidate-execution/workspace-symlinks'
+import { sha256 } from '../content-digest'
 import { FileResultBlobStore } from '../durable/spawn-journal/result-blob-store'
 import { linkAbort, runAbortable } from '../runtime/supervise/abortable'
 import { loadTopSnapshot, type TopSnapshot, type WorkerView } from './top-snapshot'
 import {
   createTopAgentStream,
+  type FileIdentity,
   readTopAgentInspection,
   retainedRouterInspection,
   type TopInspection,
@@ -25,8 +30,63 @@ export type TopInspectionSource = (request: {
   readonly root: string
   readonly runId: string
   readonly workerId: string
+  /** An entry from this worker's retained inventory. Return its captured bytes in `file`. */
+  readonly filePath?: string
   readonly signal?: AbortSignal
 }) => Promise<TopInspection>
+
+function verifiedText(expected: FileIdentity, actual: FileIdentity & { content: string }) {
+  return (
+    expected.sha256 === actual.sha256 &&
+    expected.byteLength === actual.byteLength &&
+    typeof actual.content === 'string' &&
+    isWellFormedUnicode(actual.content) &&
+    Buffer.byteLength(actual.content) === expected.byteLength &&
+    `sha256:${sha256(actual.content)}` === expected.sha256
+  )
+}
+
+async function sendRetainedFile(
+  response: ServerResponse,
+  params: URLSearchParams,
+  head: boolean,
+  inspect: (filePath?: string) => Promise<TopInspection | undefined>,
+) {
+  const paths = params.getAll('path')
+  let path: string
+  try {
+    path = safeArchivePath(paths.length === 1 ? paths[0] : undefined, DEFAULT_WORKSPACE_PATH_BYTES)
+  } catch {
+    response.writeHead(404).end()
+    return
+  }
+  // Only ask for bytes the same worker advertised. Reject an ambiguous or changed capture.
+  const files = (await inspect())?.files
+  const matches =
+    files?.scope === 'workspace' ? files.entries.filter((entry) => entry.path === path) : []
+  const [entry] = matches
+  if (!entry || matches.length !== 1) {
+    response.writeHead(404).end()
+    return
+  }
+  const file = (await inspect(path))?.file
+  if (
+    !file ||
+    file.path !== path ||
+    !verifiedText(entry, file) ||
+    (entry.before
+      ? !file.before ||
+        !verifiedText(entry.before, file.before) ||
+        entry.before.source.kind !== file.before.source.kind ||
+        entry.before.source.ref !== file.before.source.ref
+      : file.before !== undefined)
+  ) {
+    response.writeHead(409).end()
+    return
+  }
+  response.writeHead(200, { 'Content-Type': 'application/json' })
+  response.end(head ? undefined : JSON.stringify({ file }))
+}
 
 /** Selected reads share the web server's origin, method and lifecycle boundary. */
 export async function serveTopAgent({
@@ -50,7 +110,7 @@ export async function serveTopAgent({
   source?: TopInspectionSource
   readSessions?: TopSessionReader
 }) {
-  const [, , , , rootIndex, runId, workerId] = path.split('/').map(decodeURIComponent)
+  const [, , , , rootIndex, runId, workerId, action] = path.split('/').map(decodeURIComponent)
   const root = roots[Number(rootIndex)]
   const run = root && snapshots.get(root)?.supervisors.find((entry) => entry.id === runId)
   const safeId = (id: string | undefined) =>
@@ -87,7 +147,7 @@ export async function serveTopAgent({
   }
   const controller = new AbortController()
   response.on('close', () => controller.abort())
-  const readSource = async () => {
+  const readSource = async (filePath?: string) => {
     const deadline = new AbortController()
     const linked = linkAbort(controller.signal, deadline.signal)
     const timer = setTimeout(
@@ -103,6 +163,7 @@ export async function serveTopAgent({
                 root: runDir!,
                 runId: runId!,
                 workerId: workerId!,
+                ...(filePath ? { filePath } : {}),
                 signal: linked.signal,
               })
             : readSessions
@@ -132,19 +193,28 @@ export async function serveTopAgent({
       linked.release()
     }
   }
+  if (action === 'file') {
+    if (!source) {
+      response.writeHead(404).end()
+      return
+    }
+    return sendRetainedFile(
+      response,
+      new URL(request.url ?? '/', base).searchParams,
+      request.method === 'HEAD',
+      readSource,
+    )
+  }
   let history: ReturnType<typeof transcriptRows> | undefined = await transcriptHistory(
     worker()!,
     runDir,
     pursuit?.nodes.find((node) => node.runId === runId && node.id === workerId),
   )
-  if (!path.endsWith('/stream')) {
+  if (action !== 'stream') {
     const inspection = await readSource()
+    const { file: _, ...metadata } = topAgentMetadata(inspection, history ?? [])
     response.writeHead(200, { 'Content-Type': 'application/json' })
-    response.end(
-      request.method === 'HEAD'
-        ? undefined
-        : JSON.stringify(topAgentMetadata(inspection, history ?? [])),
-    )
+    response.end(request.method === 'HEAD' ? undefined : JSON.stringify(metadata))
     return
   }
   response.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' })

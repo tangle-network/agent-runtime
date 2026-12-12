@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { agentProfileSchema } from '@tangle-network/agent-interface'
 import { expect, test } from 'vitest'
+import { sha256 } from '../../src/content-digest'
 import { FileSpawnJournal } from '../../src/durable/spawn-journal/journal-store'
 import { FileResultBlobStore } from '../../src/durable/spawn-journal/result-blob-store'
 import { startRetainedRun } from '../../src/runtime/retained-run-start'
@@ -309,6 +310,57 @@ test("a run under a runs root opens an agent's input and result when its convers
     await rm(root, { recursive: true, force: true })
   }
 }, 15000)
+
+test('only the selected agent can serve its retained file, and only while it matches inventory', async () => {
+  const root = join(__dirname, '..', 'fixtures', 'durable', 'native-graph-poet-critic')
+  const runId = '78ecc202-8364-4bdb-be3e-56e2f57c0820'
+  const worker = `${runId}:s1`
+  let content = await readFile(
+    join(
+      root,
+      'blobs',
+      'sha256-a244abcebbc05e80c1daa202ba4051de61bb8e48cca27189a7a0bf46a1ab31e5.json',
+    ),
+    'utf8',
+  )
+  const entry = {
+    path: 'results/critic review.json',
+    byteLength: Buffer.byteLength(content),
+    sha256: `sha256:${sha256(content)}`,
+  }
+  const reads: string[] = []
+  const web = await serveTopWeb({
+    roots: [root],
+    source: async ({ workerId, filePath }) => {
+      if (filePath) reads.push(filePath)
+      return {
+        coverage: { status: 'missing', source: 'Native graph' },
+        files: { scope: 'workspace', complete: true, entries: workerId === worker ? [entry] : [] },
+        ...(filePath ? { file: { ...entry, content } } : {}),
+      }
+    },
+  })
+  try {
+    const endpoint = `${web.url}api/top/agents/0/${runId}/${encodeURIComponent(worker)}`
+    const url = `${endpoint}/file?path=${encodeURIComponent(entry.path)}`
+    expect((await (await fetch(endpoint)).json()).files.entries).toEqual([entry])
+    for (const other of [
+      url.replace(/s1\/file/, 's0/file'),
+      `${url}&path=other`,
+      `${endpoint}/file?path=../observer.jsonl`,
+      `${endpoint}/file?path=unlisted`,
+    ]) {
+      expect((await fetch(other)).status).toBe(404)
+    }
+    expect(reads).toEqual([])
+    expect(await (await fetch(url)).json()).toEqual({ file: { ...entry, content } })
+    expect(reads).toEqual([entry.path])
+    content = content.replace('Dawn', 'Dusk')
+    expect((await fetch(url)).status).toBe(409)
+  } finally {
+    await web.close()
+  }
+})
 
 test('Router canonical records preserve user messages and tool pairs without a native parser', async () => {
   // agent-record liverun-proof-7 on Runtime 2.3.0: three router-tools haiku workers. Their

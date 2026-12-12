@@ -35,7 +35,7 @@ export interface TopWebOptions {
   readonly workflowTitle?: string
   readonly host?: string
   readonly port?: number
-  /** Product-owned verified conversation reads; no execution or credential access. */
+  /** Product-owned conversation and retained file reads. Never grants access to the host workspace. */
   readonly source?: TopInspectionSource
   /** Canonical native decoding for ordinary Runtime transcript receipts. */
   readonly readSessions?: TopSessionReader
@@ -203,7 +203,7 @@ export async function serveTopWeb(options: TopWebOptions) {
           snapshots: [...snapshots.values()],
         })
         response.on('close', () => clients.delete(response))
-      } else if (/^\/api\/top\/agents\/\d+\/[^/]+\/[^/]+(?:\/stream)?$/.test(path)) {
+      } else if (/^\/api\/top\/agents\/\d+\/[^/]+\/[^/]+(?:\/(?:stream|file))?$/.test(path)) {
         await serveTopAgent({
           request,
           response,
