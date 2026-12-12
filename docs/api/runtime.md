@@ -1172,6 +1172,112 @@ readonly [`EdgeTraversal`](#edgetraversal)[]
 
 ***
 
+### ActiveRetainedNodeControl
+
+The node's admitted dispatch and its own authorization evidence. A caller resolves profileRef
+with the run's result blob store and applies its model policy before sending an exact control.
+
+#### Properties
+
+##### treeRoot
+
+> `readonly` **treeRoot**: `string`
+
+##### nodeId
+
+> `readonly` **nodeId**: `string`
+
+##### controlRef
+
+> `readonly` **controlRef**: `AgentExactRunControlRef`
+
+##### profileRef?
+
+> `readonly` `optional` **profileRef?**: `string`
+
+##### materialization?
+
+> `readonly` `optional` **materialization?**: [`ProfileMaterializationReceipt`](#profilematerializationreceipt)
+
+##### seat?
+
+> `readonly` `optional` **seat?**: `object`
+
+###### kind
+
+> **kind**: `"seat-segment"`
+
+A subscription segment boundary. A resumed segment may require an exact workspace.
+The open and close records share a segment index, and never contain credentials.
+
+###### resumeCheckpoint?
+
+> `optional` **resumeCheckpoint?**: `object`
+
+The exact replacement workspace required to start this segment after a seat reset.
+
+###### resumeCheckpoint.sourceEnvironmentId
+
+> **sourceEnvironmentId**: `string`
+
+###### resumeCheckpoint.checkpointId
+
+> **checkpointId**: `string`
+
+###### id
+
+> **id**: `string`
+
+###### segmentIndex
+
+> **segmentIndex**: `number`
+
+###### stageIndex
+
+> **stageIndex**: `number`
+
+###### phase
+
+> **phase**: `"started"` \| `"ended"`
+
+###### seat
+
+> **seat**: `string`
+
+###### harness
+
+> **harness**: `string`
+
+###### provider
+
+> **provider**: `string`
+
+###### model
+
+> **model**: `string`
+
+###### reason?
+
+> `optional` **reason?**: `"completed"` \| `"failed"` \| `"cancelled"` \| `"usage-limit"` \| `"paused"`
+
+###### seq
+
+> **seq**: `number`
+
+###### at
+
+> **at**: `string`
+
+##### modelSelection?
+
+> `readonly` `optional` **modelSelection?**: `object`
+
+##### rootSegment?
+
+> `readonly` `optional` **rootSegment?**: [`RootSegment`](#rootsegment-1)
+
+***
+
 ### ProviderModelRosterAttempt
 
 An empty observation list is unknown served identity unless dispatch was proven not started.
@@ -1207,6 +1313,16 @@ Models explicitly reported as served by the provider stream, independent of setu
 ###### Inherited from
 
 [`ProviderModelAttemptEvidence`](#providermodelattemptevidence).[`providerReportedModels`](#providerreportedmodels-1)
+
+##### nativeReportedModels?
+
+> `readonly` `optional` **nativeReportedModels?**: readonly `string`[]
+
+Models named by native assistant responses. A harness can report a compatibility alias.
+
+###### Inherited from
+
+[`ProviderModelAttemptEvidence`](#providermodelattemptevidence).[`nativeReportedModels`](#nativereportedmodels-1)
 
 ##### identityConflict?
 
@@ -1394,7 +1510,7 @@ Kernel-owned execution evidence. `unknown` is distinct from a known zero/empty p
 
 ###### Inherited from
 
-[`NodeSnapshot`](#nodesnapshot).[`materialization`](#materialization-3)
+[`NodeSnapshot`](#nodesnapshot).[`materialization`](#materialization-4)
 
 ##### executionBindings?
 
@@ -11411,6 +11527,50 @@ Capabilities measured from the exact environment that owns this run.
 
 #### Methods
 
+##### modelChangeCapability()?
+
+> `optional` **modelChangeCapability**(`run`, `options?`): `Promise`\<\{ \} \| `undefined`\>
+
+Read the boundary advertised by this specific native execution. Absent evidence is unknown.
+
+###### Parameters
+
+###### run
+
+`AgentExactRunControlRef`
+
+###### options?
+
+###### signal?
+
+`AbortSignal`
+
+###### Returns
+
+`Promise`\<\{ \} \| `undefined`\>
+
+##### changeModel()?
+
+> `optional` **changeModel**(`request`, `options?`): `Promise`\<\{ \}\>
+
+Request a model on the same provider and seat. The caller pins its exact execution across retries.
+
+###### Parameters
+
+###### request
+
+\{ \}
+
+###### options?
+
+###### signal?
+
+`AbortSignal`
+
+###### Returns
+
+`Promise`\<\{ \}\>
+
 ##### steer()?
 
 > `optional` **steer**(`input`, `options?`): `Promise`\<\{ \}\>
@@ -20426,13 +20586,13 @@ The segment a root enters with this process.
 
 ##### registered
 
-> `readonly` **registered**: [`RootSegment`](#rootsegment)
+> `readonly` **registered**: [`RootSegment`](#rootsegment-1)
 
 What the recorded root profile runs on, without a stack.
 
 ##### current
 
-> `readonly` **current**: [`RootSegment`](#rootsegment)
+> `readonly` **current**: [`RootSegment`](#rootsegment-1)
 
 What the root runs on from this entry.
 
@@ -20941,6 +21101,12 @@ An empty observation list is unknown served identity unless dispatch was proven 
 > `readonly` `optional` **providerReportedModels?**: readonly `string`[]
 
 Models explicitly reported as served by the provider stream, independent of setup metadata.
+
+##### nativeReportedModels?
+
+> `readonly` `optional` **nativeReportedModels?**: readonly `string`[]
+
+Models named by native assistant responses. A harness can report a compatibility alias.
 
 ##### identityConflict?
 
@@ -29211,6 +29377,12 @@ Null when legacy or unfinished work does not establish the number of attempts.
 
 Observations only; providerModel separately states whether served identity is complete.
 
+##### nativeReportedModels?
+
+> `readonly` `optional` **nativeReportedModels?**: readonly `string`[]
+
+Native response aliases, independently of provider identity and token completeness.
+
 ***
 
 ### SqlRunContextOptions
@@ -31107,7 +31279,7 @@ Concrete Scope node that owns this manager's coordination stream.
 
 ###### Inherited from
 
-[`SupervisorNodeContext`](#supervisornodecontext).[`nodeId`](#nodeid-8)
+[`SupervisorNodeContext`](#supervisornodecontext).[`nodeId`](#nodeid-9)
 
 ##### ownerId
 
@@ -37455,7 +37627,7 @@ child nobody joins.
 
 ### SpawnPrior
 
-> **SpawnPrior**\<`Out`\> = \{ `state`: `"completed"`; `settled`: [`Settled`](#settled-4)\<`Out`\> & `object`; \} \| \{ `state`: `"continued"`; `priorId`: [`NodeId`](#nodeid-6); `environmentId`: `string`; \} \| \{ `state`: `"retried"`; `priorId`: [`NodeId`](#nodeid-6); `reason`: `string`; \} \| \{ `state`: `"recovered"`; `priorId`: [`NodeId`](#nodeid-6); \}
+> **SpawnPrior**\<`Out`\> = \{ `state`: `"completed"`; `settled`: [`Settled`](#settled-4)\<`Out`\> & `object`; \} \| \{ `state`: `"continued"`; `priorId`: [`NodeId`](#nodeid-7); `environmentId`: `string`; \} \| \{ `state`: `"retried"`; `priorId`: [`NodeId`](#nodeid-7); `reason`: `string`; \} \| \{ `state`: `"recovered"`; `priorId`: [`NodeId`](#nodeid-7); \}
 
 What a KEYED spawn resolved to when the key had a prior attempt; absent on a fresh or unkeyed
 spawn. `'completed'` spawned NOTHING: the handle is the prior settled node and `settled` its
@@ -37478,7 +37650,7 @@ refused as `'in-doubt'`, keeps its charged reservation, and needs exact recovery
 
 ##### Type Literal
 
-\{ `state`: `"continued"`; `priorId`: [`NodeId`](#nodeid-6); `environmentId`: `string`; \}
+\{ `state`: `"continued"`; `priorId`: [`NodeId`](#nodeid-7); `environmentId`: `string`; \}
 
 A NEW node continues the prior node's held environment and session (`SpawnOpts.continueHeld`).
 
@@ -37486,13 +37658,13 @@ A NEW node continues the prior node's held environment and session (`SpawnOpts.c
 
 ##### Type Literal
 
-\{ `state`: `"retried"`; `priorId`: [`NodeId`](#nodeid-6); `reason`: `string`; \}
+\{ `state`: `"retried"`; `priorId`: [`NodeId`](#nodeid-7); `reason`: `string`; \}
 
 ***
 
 ##### Type Literal
 
-\{ `state`: `"recovered"`; `priorId`: [`NodeId`](#nodeid-6); \}
+\{ `state`: `"recovered"`; `priorId`: [`NodeId`](#nodeid-7); \}
 
 Nothing new ran: the handle is the live child this scope's resume recovered (`priorId`).
 
@@ -37731,13 +37903,13 @@ settles on the ordinary path and the recorded-result path writes no marker.
 
 ### SpawnEvent
 
-> **SpawnEvent** = \{ `kind`: `"spawned"`; `id`: [`NodeId`](#nodeid-6); `attemptId?`: `string`; `parent?`: [`NodeId`](#nodeid-6); `label`: `string`; `key?`: `string`; `assignmentId?`: `string`; `successorOf?`: [`NodeId`](#nodeid-6); `continues?`: \{ `ofWorker`: [`NodeId`](#nodeid-6); `environmentId`: `string`; \}; `budget`: [`Budget`](#budget-11); `runtime`: [`Runtime`](#runtime-7); `recursiveAdmission?`: \{ `policy`: [`RecursiveReservationPolicy`](#recursivereservationpolicy); \}; `ownedTreeRoot?`: [`NodeId`](#nodeid-6); `identity?`: [`NodeExecutionIdentity`](#nodeexecutionidentity); `profileRef?`: `string`; `modelSubstitution?`: [`SpawnModelSubstitution`](#spawnmodelsubstitution); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"admission-queued"`; `id`: [`NodeId`](#nodeid-6); `attemptId`: `string`; `gate`: `"budget"` \| `"slot"` \| `"seat"`; `resumeAt?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"admission-granted"`; `id`: [`NodeId`](#nodeid-6); `attemptId`: `string`; `deadlineArmedAt`: `string`; `deadlineAt?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"execution-input"`; `id`: [`NodeId`](#nodeid-6); `taskRef`: `string`; `leadMessageIds?`: readonly `string`[]; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"execution-admitted"`; `id`: [`NodeId`](#nodeid-6); `admission`: [`RetainedRunAdmission`](#retainedrunadmission); `seq`: `number`; `at`: `string`; \} \| `object` & `Omit`\<[`ExecutorResult`](#executorresult)\<`unknown`\>, `"out"` \| `"teardown"`\> \| \{ `kind`: `"execution-abandoned"`; `id`: [`NodeId`](#nodeid-6); `inputSeq`: `number`; `pendingCause`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `failures`: `number`; `detail`: `string`; `outcome`: `"stopped"` \| `"uncertain"`; `stop?`: \{ `executionId`: `string`; `effect`: [`RetainedRunEffect`](#retainedruneffect); `error?`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"execution-evidence"`; `id`: [`NodeId`](#nodeid-6); `attemptId?`: `string`; `outRef`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `seq`: `number`; `at`: `string`; \} \| [`EvidencePendingEvent`](#evidencependingevent) \| \{ `kind`: `"execution-bound"`; `id`: [`NodeId`](#nodeid-6); `binding`: [`ExecutionBindingReceipt`](#executionbindingreceipt); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"materialized"`; `id`: [`NodeId`](#nodeid-6); `receipt`: [`ProfileMaterializationReceipt`](#profilematerializationreceipt); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"settled"`; `id`: [`NodeId`](#nodeid-6); `status`: `"done"` \| `"down"`; `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `verdict?`: `DefaultVerdict`; `spent`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `reason?`: `string`; `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `retainedExecution?`: `Exclude`\<[`RetainedExecutionState`](#retainedexecutionstate), `"pending"`\>; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `subtree?`: [`SubtreeSummary`](#subtreesummary); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"cancelled"`; `id`: [`NodeId`](#nodeid-6); `reason`: `string`; `source?`: `string`; `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `spent?`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `retainedExecution?`: `Exclude`\<[`RetainedExecutionState`](#retainedexecutionstate), `"pending"`\>; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `subtree?`: [`SubtreeSummary`](#subtreesummary); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"node-inputs-resolved"`; `id`: [`NodeId`](#nodeid-6); `node`: `string`; `instance`: `string`; `inputRef`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"edge-verdict"`; `id`: [`NodeId`](#nodeid-6); `edge`: `string`; `fired`: `boolean`; `sourceStatus`: `"done"` \| `"down"` \| `"invalid"`; `capped?`: `boolean`; `inputRef?`: `string`; `toInstance?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"join-state"`; `id`: [`NodeId`](#nodeid-6); `node`: `string`; `rule`: `"all"` \| `"any"` \| `"any_failed"` \| `"all_done"`; `satisfiedBy`: `ReadonlyArray`\<`string`\>; `consumedPending`: `ReadonlyArray`\<`string`\>; `instance`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"metered"`; `id`: [`NodeId`](#nodeid-6); `spend`: [`Spend`](#spend-1); `accountingOnly?`: `true`; `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"progress"`; `id`: [`NodeId`](#nodeid-6); `spend`: [`Spend`](#spend-1); `awaitingResult?`: \{ `since`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"reconciled"`; `id`: [`NodeId`](#nodeid-6); `spent`: [`Spend`](#spend-1); `reservation?`: [`Budget`](#budget-11); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `settledSeq?`: `number`; `reason?`: `string`; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `cancellation?`: \{ `source`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"teardown-unconfirmed"`; `id`: [`NodeId`](#nodeid-6); `label`: `string`; `runtime`: [`Runtime`](#runtime-7); `status`: [`NodeStatus`](#nodestatus); `environments?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `kept?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `attempts?`: `number`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"teardown-pending"`; `id`: [`NodeId`](#nodeid-6); `label`: `string`; `runtime`: [`Runtime`](#runtime-7); `status`: [`NodeStatus`](#nodestatus); `environments?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `kept?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `attempts?`: `number`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"teardown-confirmed"`; `id`: [`NodeId`](#nodeid-6); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"environment-terminal"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `status`: `"failed"` \| `"expired"`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"environment-teardown"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `destroyed`: `boolean`; `detail?`: `string`; `heldRelease?`: [`HeldRelease`](#heldrelease); `retired?`: `true`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-requested"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `request`: `WorkspaceCheckpointRequest`; `marker?`: [`WorkspaceCheckpointMarker`](#workspacecheckpointmarker); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-refused"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `idempotencyKey`: `string`; `message`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `checkpoint`: `WorkspaceCheckpointRef`; `marker?`: [`WorkspaceCheckpointMarker`](#workspacecheckpointmarker); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-fork-requested"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `idempotencyKey`: `string`; `requestDigest`: `Sha256Digest`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-fork-ready"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-fork-teardown"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `destroyed`: `boolean`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-capture"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `tree`: \{ `digest`: `Sha256Digest`; `manifest`: `AgentCandidateArtifactRef`; `files`: `number`; `bytes`: `number`; `storedBytes`: `number`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-cleanup"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `confirmed`: `boolean`; `capturedDigest?`: `Sha256Digest`; `refused?`: `string`; `refusal?`: \{ `status`: `Exclude`\<`WorkspaceCleanupAcknowledgement`\[`"status"`\], `"deleted"` \| `"already_absent"`\>; `retryable?`: `boolean`; `reason?`: `string`; `providerCode?`: `string`; `httpStatus?`: `number`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-restored"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `sourceEnvironmentId`: `string`; `verified`: `boolean`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-capture-started"`; `id`: [`NodeId`](#nodeid-6); `executionId`: `string`; `environmentId`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-capture"`; `id`: [`NodeId`](#nodeid-6); `executionId`: `string`; `environmentId`: `string`; `ahead`: `number`; `queuedMs`: `number`; `captureMs?`: `number`; `archiveBytes?`: `number`; `outcome`: `"captured"` \| `"failed"`; `error?`: `string`; `stages?`: `Readonly`\<`Record`\<`string`, `number`\>\>; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"edge"`; `id`: [`NodeId`](#nodeid-6); `graph?`: [`NodeId`](#nodeid-6); `edge`: \{ `kind`: `"delegates"` \| `"analyzes"` \| `"maps"` \| `"routes"` \| `"data"`; `from`: `string`; `to`: `string`; `directive?`: `string`; `port?`: `string`; \}; `traversal`: `number`; `outcome`: `"delivered"` \| `"stripped"` \| `"empty"` \| `"unpropagated"` \| `"failed"`; `map?`: \{ `phase`: `"expand"` \| `"item"` \| `"join"`; `index?`: `number`; \}; `gate?`: `object` & (\{ `choice`: `string`; \} \| \{ `stop`: `string`; \}); `draw?`: \{ `seed`: `number`; `firing`: `number`; `index`: `number`; `count`: `number`; \}; `continuity?`: `"fresh"` \| `"resume"` \| `"steer"`; `bytes`: `number`; `reason?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"trace-unpropagated"`; `id`: [`NodeId`](#nodeid-6); `expectedTraceId`: `string`; `backend`: `string`; `reason`: `"no-env-channel"` \| `"no-worker-process"` \| `"caller-omitted"`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"seat-segment"`; `resumeCheckpoint?`: \{ `sourceEnvironmentId`: `string`; `checkpointId`: `string`; \}; `id`: [`NodeId`](#nodeid-6); `segmentIndex`: `number`; `stageIndex`: `number`; `phase`: `"started"` \| `"ended"`; `seat`: `string`; `harness`: `string`; `provider`: `string`; `model`: `string`; `reason?`: `"usage-limit"` \| `"completed"` \| `"failed"` \| `"cancelled"` \| `"paused"`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"seat-materialized"`; `id`: [`NodeId`](#nodeid-6); `segmentIndex`: `number`; `receipt`: [`ProfileMaterializationReceipt`](#profilematerializationreceipt); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"driver-attempt"`; `id`: [`NodeId`](#nodeid-6); `record`: [`DriverAttemptRecord`](#driverattemptrecord); `attemptId?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"seat-paused"`; `id`: [`NodeId`](#nodeid-6); `resumeAt`: `string`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| `object` & [`RunParkingRecord`](durable.md#runparkingrecord) \| \{ `kind`: `"root-segment"`; `id`: [`NodeId`](#nodeid-6); `from?`: [`RootSegment`](#rootsegment); `to`: [`RootSegment`](#rootsegment); `reason`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"root-reentered"`; `id`: [`NodeId`](#nodeid-6); `live`: `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>; `replaced`: `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"reopened"`; `id`: [`NodeId`](#nodeid-6); `operator`: `string`; `reason`: `string`; `operationId`: `string`; `prior`: \{ `kind`: `string`; `reason?`: `string`; `digest`: `string`; `archivedAs`: `string`; \}; `budget?`: [`Budget`](#budget-11); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"paused"`; `id`: [`NodeId`](#nodeid-6); `attempt`: `number`; `signal`: `string`; `cause`: `string`; `attemptMs`: `number`; `pauseMs`: `number`; `madeProgress`: `boolean`; `replacesStop?`: [`DriverAttemptStop`](#driverattemptstop); `streak?`: `number`; `resumeAt?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"barren-pause"`; `id`: [`NodeId`](#nodeid-6); `attempt`: `number`; `streak`: `number`; `pauseMs`: `number`; `resumeAt`: `string`; `lastProgressAt`: `string`; `seq`: `number`; `at`: `string`; \}
+> **SpawnEvent** = \{ `kind`: `"spawned"`; `id`: [`NodeId`](#nodeid-7); `attemptId?`: `string`; `parent?`: [`NodeId`](#nodeid-7); `label`: `string`; `key?`: `string`; `assignmentId?`: `string`; `successorOf?`: [`NodeId`](#nodeid-7); `continues?`: \{ `ofWorker`: [`NodeId`](#nodeid-7); `environmentId`: `string`; \}; `budget`: [`Budget`](#budget-11); `runtime`: [`Runtime`](#runtime-7); `recursiveAdmission?`: \{ `policy`: [`RecursiveReservationPolicy`](#recursivereservationpolicy); \}; `ownedTreeRoot?`: [`NodeId`](#nodeid-7); `identity?`: [`NodeExecutionIdentity`](#nodeexecutionidentity); `profileRef?`: `string`; `modelSubstitution?`: [`SpawnModelSubstitution`](#spawnmodelsubstitution); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"admission-queued"`; `id`: [`NodeId`](#nodeid-7); `attemptId`: `string`; `gate`: `"budget"` \| `"slot"` \| `"seat"`; `resumeAt?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"admission-granted"`; `id`: [`NodeId`](#nodeid-7); `attemptId`: `string`; `deadlineArmedAt`: `string`; `deadlineAt?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"execution-input"`; `id`: [`NodeId`](#nodeid-7); `taskRef`: `string`; `leadMessageIds?`: readonly `string`[]; `modelSelection?`: `AgentRunModelChangeCapability`\[`"selection"`\]; `previousRun?`: `AgentExactRunControlRef`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"execution-admitted"`; `id`: [`NodeId`](#nodeid-7); `admission`: [`RetainedRunAdmission`](#retainedrunadmission); `seq`: `number`; `at`: `string`; \} \| `object` & `Omit`\<[`ExecutorResult`](#executorresult)\<`unknown`\>, `"out"` \| `"teardown"`\> \| \{ `kind`: `"execution-abandoned"`; `id`: [`NodeId`](#nodeid-7); `inputSeq`: `number`; `pendingCause`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `failures`: `number`; `detail`: `string`; `outcome`: `"stopped"` \| `"uncertain"`; `stop?`: \{ `executionId`: `string`; `effect`: [`RetainedRunEffect`](#retainedruneffect); `error?`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"execution-evidence"`; `id`: [`NodeId`](#nodeid-7); `attemptId?`: `string`; `outRef`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `seq`: `number`; `at`: `string`; \} \| [`EvidencePendingEvent`](#evidencependingevent) \| \{ `kind`: `"execution-bound"`; `id`: [`NodeId`](#nodeid-7); `binding`: [`ExecutionBindingReceipt`](#executionbindingreceipt); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"materialized"`; `id`: [`NodeId`](#nodeid-7); `receipt`: [`ProfileMaterializationReceipt`](#profilematerializationreceipt); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"settled"`; `id`: [`NodeId`](#nodeid-7); `status`: `"done"` \| `"down"`; `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `verdict?`: `DefaultVerdict`; `spent`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `reason?`: `string`; `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `retainedExecution?`: `Exclude`\<[`RetainedExecutionState`](#retainedexecutionstate), `"pending"`\>; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `subtree?`: [`SubtreeSummary`](#subtreesummary); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"cancelled"`; `id`: [`NodeId`](#nodeid-7); `reason`: `string`; `source?`: `string`; `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `spent?`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `retainedExecution?`: `Exclude`\<[`RetainedExecutionState`](#retainedexecutionstate), `"pending"`\>; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `subtree?`: [`SubtreeSummary`](#subtreesummary); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"node-inputs-resolved"`; `id`: [`NodeId`](#nodeid-7); `node`: `string`; `instance`: `string`; `inputRef`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"edge-verdict"`; `id`: [`NodeId`](#nodeid-7); `edge`: `string`; `fired`: `boolean`; `sourceStatus`: `"done"` \| `"down"` \| `"invalid"`; `capped?`: `boolean`; `inputRef?`: `string`; `toInstance?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"join-state"`; `id`: [`NodeId`](#nodeid-7); `node`: `string`; `rule`: `"all"` \| `"any"` \| `"any_failed"` \| `"all_done"`; `satisfiedBy`: `ReadonlyArray`\<`string`\>; `consumedPending`: `ReadonlyArray`\<`string`\>; `instance`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"metered"`; `id`: [`NodeId`](#nodeid-7); `spend`: [`Spend`](#spend-1); `accountingOnly?`: `true`; `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"progress"`; `id`: [`NodeId`](#nodeid-7); `spend`: [`Spend`](#spend-1); `awaitingResult?`: \{ `since`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"reconciled"`; `id`: [`NodeId`](#nodeid-7); `spent`: [`Spend`](#spend-1); `reservation?`: [`Budget`](#budget-11); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `settledSeq?`: `number`; `reason?`: `string`; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `cancellation?`: \{ `source`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"teardown-unconfirmed"`; `id`: [`NodeId`](#nodeid-7); `label`: `string`; `runtime`: [`Runtime`](#runtime-7); `status`: [`NodeStatus`](#nodestatus); `environments?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `kept?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `attempts?`: `number`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"teardown-pending"`; `id`: [`NodeId`](#nodeid-7); `label`: `string`; `runtime`: [`Runtime`](#runtime-7); `status`: [`NodeStatus`](#nodestatus); `environments?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `kept?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `attempts?`: `number`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"teardown-confirmed"`; `id`: [`NodeId`](#nodeid-7); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"environment-terminal"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `status`: `"failed"` \| `"expired"`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"environment-teardown"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `destroyed`: `boolean`; `detail?`: `string`; `heldRelease?`: [`HeldRelease`](#heldrelease); `retired?`: `true`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-requested"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `request`: `WorkspaceCheckpointRequest`; `marker?`: [`WorkspaceCheckpointMarker`](#workspacecheckpointmarker); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-refused"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `idempotencyKey`: `string`; `message`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpoint`: `WorkspaceCheckpointRef`; `marker?`: [`WorkspaceCheckpointMarker`](#workspacecheckpointmarker); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-fork-requested"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `idempotencyKey`: `string`; `requestDigest`: `Sha256Digest`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-fork-ready"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-fork-teardown"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `destroyed`: `boolean`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-capture"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `tree`: \{ `digest`: `Sha256Digest`; `manifest`: `AgentCandidateArtifactRef`; `files`: `number`; `bytes`: `number`; `storedBytes`: `number`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-cleanup"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `confirmed`: `boolean`; `capturedDigest?`: `Sha256Digest`; `refused?`: `string`; `refusal?`: \{ `status`: `Exclude`\<`WorkspaceCleanupAcknowledgement`\[`"status"`\], `"deleted"` \| `"already_absent"`\>; `retryable?`: `boolean`; `reason?`: `string`; `providerCode?`: `string`; `httpStatus?`: `number`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-restored"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `sourceEnvironmentId`: `string`; `verified`: `boolean`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-capture-started"`; `id`: [`NodeId`](#nodeid-7); `executionId`: `string`; `environmentId`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-capture"`; `id`: [`NodeId`](#nodeid-7); `executionId`: `string`; `environmentId`: `string`; `ahead`: `number`; `queuedMs`: `number`; `captureMs?`: `number`; `archiveBytes?`: `number`; `outcome`: `"captured"` \| `"failed"`; `error?`: `string`; `stages?`: `Readonly`\<`Record`\<`string`, `number`\>\>; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"edge"`; `id`: [`NodeId`](#nodeid-7); `graph?`: [`NodeId`](#nodeid-7); `edge`: \{ `kind`: `"delegates"` \| `"analyzes"` \| `"maps"` \| `"routes"` \| `"data"`; `from`: `string`; `to`: `string`; `directive?`: `string`; `port?`: `string`; \}; `traversal`: `number`; `outcome`: `"delivered"` \| `"stripped"` \| `"empty"` \| `"unpropagated"` \| `"failed"`; `map?`: \{ `phase`: `"expand"` \| `"item"` \| `"join"`; `index?`: `number`; \}; `gate?`: `object` & (\{ `choice`: `string`; \} \| \{ `stop`: `string`; \}); `draw?`: \{ `seed`: `number`; `firing`: `number`; `index`: `number`; `count`: `number`; \}; `continuity?`: `"fresh"` \| `"resume"` \| `"steer"`; `bytes`: `number`; `reason?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"trace-unpropagated"`; `id`: [`NodeId`](#nodeid-7); `expectedTraceId`: `string`; `backend`: `string`; `reason`: `"no-env-channel"` \| `"no-worker-process"` \| `"caller-omitted"`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"seat-segment"`; `resumeCheckpoint?`: \{ `sourceEnvironmentId`: `string`; `checkpointId`: `string`; \}; `id`: [`NodeId`](#nodeid-7); `segmentIndex`: `number`; `stageIndex`: `number`; `phase`: `"started"` \| `"ended"`; `seat`: `string`; `harness`: `string`; `provider`: `string`; `model`: `string`; `reason?`: `"usage-limit"` \| `"completed"` \| `"failed"` \| `"cancelled"` \| `"paused"`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"seat-materialized"`; `id`: [`NodeId`](#nodeid-7); `segmentIndex`: `number`; `receipt`: [`ProfileMaterializationReceipt`](#profilematerializationreceipt); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"driver-attempt"`; `id`: [`NodeId`](#nodeid-7); `record`: [`DriverAttemptRecord`](#driverattemptrecord); `attemptId?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"seat-paused"`; `id`: [`NodeId`](#nodeid-7); `resumeAt`: `string`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| `object` & [`RunParkingRecord`](durable.md#runparkingrecord) \| \{ `kind`: `"root-segment"`; `id`: [`NodeId`](#nodeid-7); `from?`: [`RootSegment`](#rootsegment-1); `to`: [`RootSegment`](#rootsegment-1); `reason`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"root-reentered"`; `id`: [`NodeId`](#nodeid-7); `live`: `ReadonlyArray`\<[`NodeId`](#nodeid-7)\>; `replaced`: `ReadonlyArray`\<[`NodeId`](#nodeid-7)\>; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"reopened"`; `id`: [`NodeId`](#nodeid-7); `operator`: `string`; `reason`: `string`; `operationId`: `string`; `prior`: \{ `kind`: `string`; `reason?`: `string`; `digest`: `string`; `archivedAs`: `string`; \}; `budget?`: [`Budget`](#budget-11); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"paused"`; `id`: [`NodeId`](#nodeid-7); `attempt`: `number`; `signal`: `string`; `cause`: `string`; `attemptMs`: `number`; `pauseMs`: `number`; `madeProgress`: `boolean`; `replacesStop?`: [`DriverAttemptStop`](#driverattemptstop); `streak?`: `number`; `resumeAt?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"barren-pause"`; `id`: [`NodeId`](#nodeid-7); `attempt`: `number`; `streak`: `number`; `pauseMs`: `number`; `resumeAt`: `string`; `lastProgressAt`: `string`; `seq`: `number`; `at`: `string`; \}
 
 #### Union Members
 
 ##### Type Literal
 
-\{ `kind`: `"spawned"`; `id`: [`NodeId`](#nodeid-6); `attemptId?`: `string`; `parent?`: [`NodeId`](#nodeid-6); `label`: `string`; `key?`: `string`; `assignmentId?`: `string`; `successorOf?`: [`NodeId`](#nodeid-6); `continues?`: \{ `ofWorker`: [`NodeId`](#nodeid-6); `environmentId`: `string`; \}; `budget`: [`Budget`](#budget-11); `runtime`: [`Runtime`](#runtime-7); `recursiveAdmission?`: \{ `policy`: [`RecursiveReservationPolicy`](#recursivereservationpolicy); \}; `ownedTreeRoot?`: [`NodeId`](#nodeid-6); `identity?`: [`NodeExecutionIdentity`](#nodeexecutionidentity); `profileRef?`: `string`; `modelSubstitution?`: [`SpawnModelSubstitution`](#spawnmodelsubstitution); `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"spawned"`; `id`: [`NodeId`](#nodeid-7); `attemptId?`: `string`; `parent?`: [`NodeId`](#nodeid-7); `label`: `string`; `key?`: `string`; `assignmentId?`: `string`; `successorOf?`: [`NodeId`](#nodeid-7); `continues?`: \{ `ofWorker`: [`NodeId`](#nodeid-7); `environmentId`: `string`; \}; `budget`: [`Budget`](#budget-11); `runtime`: [`Runtime`](#runtime-7); `recursiveAdmission?`: \{ `policy`: [`RecursiveReservationPolicy`](#recursivereservationpolicy); \}; `ownedTreeRoot?`: [`NodeId`](#nodeid-7); `identity?`: [`NodeExecutionIdentity`](#nodeexecutionidentity); `profileRef?`: `string`; `modelSubstitution?`: [`SpawnModelSubstitution`](#spawnmodelsubstitution); `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -37745,7 +37917,7 @@ settles on the ordinary path and the recorded-result path writes no marker.
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### attemptId?
 
@@ -37755,7 +37927,7 @@ Kernel attempt identity also identifies grant-clock admission in crash prefixes.
 
 ###### parent?
 
-> `optional` **parent?**: [`NodeId`](#nodeid-6)
+> `optional` **parent?**: [`NodeId`](#nodeid-7)
 
 ###### label
 
@@ -37776,7 +37948,7 @@ Manager-scoped assignment identity used to join unkeyed and keyed work alike.
 
 ###### successorOf?
 
-> `optional` **successorOf?**: [`NodeId`](#nodeid-6)
+> `optional` **successorOf?**: [`NodeId`](#nodeid-7)
 
 The sibling node this spawn revises or replaces (`SpawnOpts.successorOf`).
 
@@ -37788,7 +37960,7 @@ The budget-stopped node whose held environment and session this node continues.
 
 ###### continues.ofWorker
 
-> **ofWorker**: [`NodeId`](#nodeid-6)
+> **ofWorker**: [`NodeId`](#nodeid-7)
 
 ###### continues.environmentId
 
@@ -37815,7 +37987,7 @@ records that set none.
 
 ###### ownedTreeRoot?
 
-> `optional` **ownedTreeRoot?**: [`NodeId`](#nodeid-6)
+> `optional` **ownedTreeRoot?**: [`NodeId`](#nodeid-7)
 
 Exact nested journal tree this node owns. Runtime writes this only after privately
 attesting the executor as a recursive scope owner. Its absence means no tree is followed,
@@ -37854,7 +38026,7 @@ Present when authorization ran this node on another model than its parent author
 
 ##### Type Literal
 
-\{ `kind`: `"admission-queued"`; `id`: [`NodeId`](#nodeid-6); `attemptId`: `string`; `gate`: `"budget"` \| `"slot"` \| `"seat"`; `resumeAt?`: `string`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"admission-queued"`; `id`: [`NodeId`](#nodeid-7); `attemptId`: `string`; `gate`: `"budget"` \| `"slot"` \| `"seat"`; `resumeAt?`: `string`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -37864,7 +38036,7 @@ An admitted node waits on this gate; this is not provider dispatch evidence.
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### attemptId
 
@@ -37890,7 +38062,7 @@ An admitted node waits on this gate; this is not provider dispatch evidence.
 
 ##### Type Literal
 
-\{ `kind`: `"admission-granted"`; `id`: [`NodeId`](#nodeid-6); `attemptId`: `string`; `deadlineArmedAt`: `string`; `deadlineAt?`: `string`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"admission-granted"`; `id`: [`NodeId`](#nodeid-7); `attemptId`: `string`; `deadlineArmedAt`: `string`; `deadlineAt?`: `string`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -37900,7 +38072,7 @@ The original execution grant and its one absolute deadline, preserved on recover
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### attemptId
 
@@ -37926,7 +38098,7 @@ The original execution grant and its one absolute deadline, preserved on recover
 
 ##### Type Literal
 
-\{ `kind`: `"execution-input"`; `id`: [`NodeId`](#nodeid-6); `taskRef`: `string`; `leadMessageIds?`: readonly `string`[]; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"execution-input"`; `id`: [`NodeId`](#nodeid-7); `taskRef`: `string`; `leadMessageIds?`: readonly `string`[]; `modelSelection?`: `AgentRunModelChangeCapability`\[`"selection"`\]; `previousRun?`: `AgentExactRunControlRef`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -37936,7 +38108,7 @@ Exact task bytes durable before admitting a retained invocation.
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### taskRef
 
@@ -37947,6 +38119,18 @@ Exact task bytes durable before admitting a retained invocation.
 > `optional` **leadMessageIds?**: readonly `string`[]
 
 Supervisor operations carried by this exact task. Older input records carry none.
+
+###### modelSelection?
+
+> `optional` **modelSelection?**: `AgentRunModelChangeCapability`\[`"selection"`\]
+
+Exact model selection this native session inherited at an independent turn boundary.
+
+###### previousRun?
+
+> `optional` **previousRun?**: `AgentExactRunControlRef`
+
+Immediate supervised predecessor this turn is authorized to continue.
 
 ###### seq
 
@@ -37960,7 +38144,7 @@ Supervisor operations carried by this exact task. Older input records carry none
 
 ##### Type Literal
 
-\{ `kind`: `"execution-admitted"`; `id`: [`NodeId`](#nodeid-6); `admission`: [`RetainedRunAdmission`](#retainedrunadmission); `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"execution-admitted"`; `id`: [`NodeId`](#nodeid-7); `admission`: [`RetainedRunAdmission`](#retainedrunadmission); `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -37970,7 +38154,7 @@ Credential-free retained-provider admission, committed before the next external 
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### admission
 
@@ -37992,7 +38176,7 @@ Credential-free retained-provider admission, committed before the next external 
 
 ##### Type Literal
 
-\{ `kind`: `"execution-abandoned"`; `id`: [`NodeId`](#nodeid-6); `inputSeq`: `number`; `pendingCause`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `failures`: `number`; `detail`: `string`; `outcome`: `"stopped"` \| `"uncertain"`; `stop?`: \{ `executionId`: `string`; `effect`: [`RetainedRunEffect`](#retainedruneffect); `error?`: `string`; \}; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"execution-abandoned"`; `id`: [`NodeId`](#nodeid-7); `inputSeq`: `number`; `pendingCause`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `failures`: `number`; `detail`: `string`; `outcome`: `"stopped"` \| `"uncertain"`; `stop?`: \{ `executionId`: `string`; `effect`: [`RetainedRunEffect`](#retainedruneffect); `error?`: `string`; \}; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -38008,7 +38192,7 @@ accepted beside its replacement.
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### inputSeq
 
@@ -38073,7 +38257,7 @@ The provider's answer to the stop Runtime requested, when the invocation had dis
 
 ##### Type Literal
 
-\{ `kind`: `"execution-evidence"`; `id`: [`NodeId`](#nodeid-6); `attemptId?`: `string`; `outRef`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"execution-evidence"`; `id`: [`NodeId`](#nodeid-7); `attemptId?`: `string`; `outRef`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -38083,7 +38267,7 @@ Capture output retained independently of terminal outcome, spend, and recovery s
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### attemptId?
 
@@ -38116,7 +38300,7 @@ The exact attempt this evidence belongs to. Identity stays on the row so the cit
 
 ##### Type Literal
 
-\{ `kind`: `"execution-bound"`; `id`: [`NodeId`](#nodeid-6); `binding`: [`ExecutionBindingReceipt`](#executionbindingreceipt); `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"execution-bound"`; `id`: [`NodeId`](#nodeid-7); `binding`: [`ExecutionBindingReceipt`](#executionbindingreceipt); `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -38127,7 +38311,7 @@ only by digest; descriptor fields are safe structural labels, never credential-b
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### binding
 
@@ -38145,7 +38329,7 @@ only by digest; descriptor fields are safe structural labels, never credential-b
 
 ##### Type Literal
 
-\{ `kind`: `"materialized"`; `id`: [`NodeId`](#nodeid-6); `receipt`: [`ProfileMaterializationReceipt`](#profilematerializationreceipt); `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"materialized"`; `id`: [`NodeId`](#nodeid-7); `receipt`: [`ProfileMaterializationReceipt`](#profilematerializationreceipt); `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -38155,7 +38339,7 @@ Trusted runtime transformation from the authorized profile to actual wire bytes.
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### receipt
 
@@ -38173,7 +38357,7 @@ Trusted runtime transformation from the authorized profile to actual wire bytes.
 
 ##### Type Literal
 
-\{ `kind`: `"settled"`; `id`: [`NodeId`](#nodeid-6); `status`: `"done"` \| `"down"`; `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `verdict?`: `DefaultVerdict`; `spent`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `reason?`: `string`; `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `retainedExecution?`: `Exclude`\<[`RetainedExecutionState`](#retainedexecutionstate), `"pending"`\>; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `subtree?`: [`SubtreeSummary`](#subtreesummary); `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"settled"`; `id`: [`NodeId`](#nodeid-7); `status`: `"done"` \| `"down"`; `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `verdict?`: `DefaultVerdict`; `spent`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `reason?`: `string`; `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `retainedExecution?`: `Exclude`\<[`RetainedExecutionState`](#retainedexecutionstate), `"pending"`\>; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `subtree?`: [`SubtreeSummary`](#subtreesummary); `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -38181,7 +38365,7 @@ Trusted runtime transformation from the authorized profile to actual wire bytes.
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### status
 
@@ -38294,7 +38478,7 @@ The bounded account of the team this child led, when it led one.
 
 ##### Type Literal
 
-\{ `kind`: `"cancelled"`; `id`: [`NodeId`](#nodeid-6); `reason`: `string`; `source?`: `string`; `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `spent?`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `retainedExecution?`: `Exclude`\<[`RetainedExecutionState`](#retainedexecutionstate), `"pending"`\>; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `subtree?`: [`SubtreeSummary`](#subtreesummary); `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"cancelled"`; `id`: [`NodeId`](#nodeid-7); `reason`: `string`; `source?`: `string`; `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `spent?`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `retainedExecution?`: `Exclude`\<[`RetainedExecutionState`](#retainedexecutionstate), `"pending"`\>; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `subtree?`: [`SubtreeSummary`](#subtreesummary); `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -38302,7 +38486,7 @@ The bounded account of the team this child led, when it led one.
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### reason
 
@@ -38382,7 +38566,7 @@ The bounded account of the team this child led, when it led one.
 
 ##### Type Literal
 
-\{ `kind`: `"node-inputs-resolved"`; `id`: [`NodeId`](#nodeid-6); `node`: `string`; `instance`: `string`; `inputRef`: `string`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"node-inputs-resolved"`; `id`: [`NodeId`](#nodeid-7); `node`: `string`; `instance`: `string`; `inputRef`: `string`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -38394,7 +38578,7 @@ GRAPH ENGINE fold input: the exact inputs one node instance was given, pinned by
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 The engine instance label (`<node>#<visit>`), which the matching `spawned` also carries.
 
@@ -38422,7 +38606,7 @@ The engine instance label (`<node>#<visit>`), which the matching `spawned` also 
 
 ##### Type Literal
 
-\{ `kind`: `"edge-verdict"`; `id`: [`NodeId`](#nodeid-6); `edge`: `string`; `fired`: `boolean`; `sourceStatus`: `"done"` \| `"down"` \| `"invalid"`; `capped?`: `boolean`; `inputRef?`: `string`; `toInstance?`: `string`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"edge-verdict"`; `id`: [`NodeId`](#nodeid-7); `edge`: `string`; `fired`: `boolean`; `sourceStatus`: `"done"` \| `"down"` \| `"invalid"`; `capped?`: `boolean`; `inputRef?`: `string`; `toInstance?`: `string`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -38435,7 +38619,7 @@ GRAPH ENGINE fold input: what the scheduler DECIDED about one edge on one source
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### edge
 
@@ -38477,7 +38661,7 @@ A consumption the traversal cap refused: the edge stays satisfied, the target ma
 
 ##### Type Literal
 
-\{ `kind`: `"join-state"`; `id`: [`NodeId`](#nodeid-6); `node`: `string`; `rule`: `"all"` \| `"any"` \| `"any_failed"` \| `"all_done"`; `satisfiedBy`: `ReadonlyArray`\<`string`\>; `consumedPending`: `ReadonlyArray`\<`string`\>; `instance`: `string`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"join-state"`; `id`: [`NodeId`](#nodeid-7); `node`: `string`; `rule`: `"all"` \| `"any"` \| `"any_failed"` \| `"all_done"`; `satisfiedBy`: `ReadonlyArray`\<`string`\>; `consumedPending`: `ReadonlyArray`\<`string`\>; `instance`: `string`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -38488,7 +38672,7 @@ GRAPH ENGINE fold input: one join release — which gating edges produced it and
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### node
 
@@ -38524,7 +38708,7 @@ The instance this release entered (`<node>#<visit>`).
 
 ##### Type Literal
 
-\{ `kind`: `"metered"`; `id`: [`NodeId`](#nodeid-6); `spend`: [`Spend`](#spend-1); `accountingOnly?`: `true`; `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"metered"`; `id`: [`NodeId`](#nodeid-7); `spend`: [`Spend`](#spend-1); `accountingOnly?`: `true`; `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -38540,7 +38724,7 @@ A driver's OWN inference spend, journaled separately from spawned-child work —
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### spend
 
@@ -38570,7 +38754,7 @@ Runtime-owned provider attempt evidence for this driver's own inference turn.
 
 ##### Type Literal
 
-\{ `kind`: `"progress"`; `id`: [`NodeId`](#nodeid-6); `spend`: [`Spend`](#spend-1); `awaitingResult?`: \{ `since`: `string`; \}; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"progress"`; `id`: [`NodeId`](#nodeid-7); `spend`: [`Spend`](#spend-1); `awaitingResult?`: \{ `since`: `string`; \}; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -38583,7 +38767,7 @@ without charging the same spend twice.
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### spend
 
@@ -38612,7 +38796,7 @@ Present on the row a worker publishes when it starts waiting on its exact result
 
 ##### Type Literal
 
-\{ `kind`: `"reconciled"`; `id`: [`NodeId`](#nodeid-6); `spent`: [`Spend`](#spend-1); `reservation?`: [`Budget`](#budget-11); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `settledSeq?`: `number`; `reason?`: `string`; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `cancellation?`: \{ `source`: `string`; \}; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"reconciled"`; `id`: [`NodeId`](#nodeid-7); `spent`: [`Spend`](#spend-1); `reservation?`: [`Budget`](#budget-11); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `settledSeq?`: `number`; `reason?`: `string`; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `cancellation?`: \{ `source`: `string`; \}; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -38636,7 +38820,7 @@ A retained child's reservation was reconciled at the child-work floor its execut
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### spent
 
@@ -38737,7 +38921,7 @@ Present iff the child had a `RunCancellationReason` when it settled; decides `se
 
 ##### Type Literal
 
-\{ `kind`: `"teardown-unconfirmed"`; `id`: [`NodeId`](#nodeid-6); `label`: `string`; `runtime`: [`Runtime`](#runtime-7); `status`: [`NodeStatus`](#nodestatus); `environments?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `kept?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `attempts?`: `number`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"teardown-unconfirmed"`; `id`: [`NodeId`](#nodeid-7); `label`: `string`; `runtime`: [`Runtime`](#runtime-7); `status`: [`NodeStatus`](#nodestatus); `environments?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `kept?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `attempts?`: `number`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -38752,7 +38936,7 @@ A settled child whose executor teardown stayed unconfirmed after the settlement 
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### label
 
@@ -38804,7 +38988,7 @@ Why the last attempt did not confirm destruction.
 
 ##### Type Literal
 
-\{ `kind`: `"teardown-pending"`; `id`: [`NodeId`](#nodeid-6); `label`: `string`; `runtime`: [`Runtime`](#runtime-7); `status`: [`NodeStatus`](#nodestatus); `environments?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `kept?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `attempts?`: `number`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"teardown-pending"`; `id`: [`NodeId`](#nodeid-7); `label`: `string`; `runtime`: [`Runtime`](#runtime-7); `status`: [`NodeStatus`](#nodestatus); `environments?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `kept?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `attempts?`: `number`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -38821,7 +39005,7 @@ A settled node whose teardown was unconfirmed when the join barrier opened its
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### label
 
@@ -38871,7 +39055,7 @@ Why the last attempt before the window did not confirm destruction.
 
 ##### Type Literal
 
-\{ `kind`: `"teardown-confirmed"`; `id`: [`NodeId`](#nodeid-6); `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"teardown-confirmed"`; `id`: [`NodeId`](#nodeid-7); `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -38882,7 +39066,7 @@ Informational, outside the cursor namespace; no provider resource identity is in
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### seq
 
@@ -38896,7 +39080,7 @@ Informational, outside the cursor namespace; no provider resource identity is in
 
 ##### Type Literal
 
-\{ `kind`: `"environment-terminal"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `status`: `"failed"` \| `"expired"`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"environment-terminal"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `status`: `"failed"` \| `"expired"`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -38908,7 +39092,7 @@ the source still needs a separate teardown receipt at settlement.
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### provider
 
@@ -38934,7 +39118,7 @@ the source still needs a separate teardown receipt at settlement.
 
 ##### Type Literal
 
-\{ `kind`: `"environment-teardown"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `destroyed`: `boolean`; `detail?`: `string`; `heldRelease?`: [`HeldRelease`](#heldrelease); `retired?`: `true`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"environment-teardown"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `destroyed`: `boolean`; `detail?`: `string`; `heldRelease?`: [`HeldRelease`](#heldrelease); `retired?`: `true`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -38959,7 +39143,7 @@ One provider environment a settled retained-pending child held, released at root
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### provider
 
@@ -39007,7 +39191,7 @@ Runtime stopped continuing in this environment without destroying it, outside an
 
 ##### Type Literal
 
-\{ `kind`: `"workspace-checkpoint-requested"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `request`: `WorkspaceCheckpointRequest`; `marker?`: [`WorkspaceCheckpointMarker`](#workspacecheckpointmarker); `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"workspace-checkpoint-requested"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `request`: `WorkspaceCheckpointRequest`; `marker?`: [`WorkspaceCheckpointMarker`](#workspacecheckpointmarker); `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -39019,7 +39203,7 @@ Informational, like `workspace-checkpoint`.
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### provider
 
@@ -39049,7 +39233,7 @@ Informational, like `workspace-checkpoint`.
 
 ##### Type Literal
 
-\{ `kind`: `"workspace-checkpoint-refused"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `idempotencyKey`: `string`; `message`: `string`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"workspace-checkpoint-refused"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `idempotencyKey`: `string`; `message`: `string`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -39061,7 +39245,7 @@ The provider answered a `workspace-checkpoint-requested` without a checkpoint; `
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### provider
 
@@ -39091,7 +39275,7 @@ The provider answered a `workspace-checkpoint-requested` without a checkpoint; `
 
 ##### Type Literal
 
-\{ `kind`: `"workspace-checkpoint"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `checkpoint`: `WorkspaceCheckpointRef`; `marker?`: [`WorkspaceCheckpointMarker`](#workspacecheckpointmarker); `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"workspace-checkpoint"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpoint`: `WorkspaceCheckpointRef`; `marker?`: [`WorkspaceCheckpointMarker`](#workspacecheckpointmarker); `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -39107,7 +39291,7 @@ A durable checkpoint of a retained owner's workspace, taken while its manager co
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### provider
 
@@ -39139,7 +39323,7 @@ The environment the checkpoint was taken from.
 
 ##### Type Literal
 
-\{ `kind`: `"workspace-checkpoint-fork-requested"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `idempotencyKey`: `string`; `requestDigest`: `Sha256Digest`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"workspace-checkpoint-fork-requested"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `idempotencyKey`: `string`; `requestDigest`: `Sha256Digest`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -39151,7 +39335,7 @@ Runtime is about to ask the provider for a fork of a checkpoint, to read its fil
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### provider
 
@@ -39187,7 +39371,7 @@ The environment the checkpoint was taken from.
 
 ##### Type Literal
 
-\{ `kind`: `"workspace-checkpoint-fork-ready"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"workspace-checkpoint-fork-ready"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -39200,7 +39384,7 @@ The fork a checkpoint's capture reads exists and was reconstructed; the capture 
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### provider
 
@@ -39240,7 +39424,7 @@ The environment the checkpoint was taken from.
 
 ##### Type Literal
 
-\{ `kind`: `"workspace-checkpoint-fork-teardown"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `destroyed`: `boolean`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"workspace-checkpoint-fork-teardown"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `destroyed`: `boolean`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -39252,7 +39436,7 @@ Whether the provider confirmed destroying a checkpoint capture's fork. A fork wi
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### provider
 
@@ -39296,7 +39480,7 @@ The environment the checkpoint was taken from.
 
 ##### Type Literal
 
-\{ `kind`: `"workspace-checkpoint-capture"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `tree`: \{ `digest`: `Sha256Digest`; `manifest`: `AgentCandidateArtifactRef`; `files`: `number`; `bytes`: `number`; `storedBytes`: `number`; \}; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"workspace-checkpoint-capture"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `tree`: \{ `digest`: `Sha256Digest`; `manifest`: `AgentCandidateArtifactRef`; `files`: `number`; `bytes`: `number`; `storedBytes`: `number`; \}; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -39309,7 +39493,7 @@ A checkpoint's files, read from a fork of it, stored in the run's content-addres
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### provider
 
@@ -39376,7 +39560,7 @@ The fork the capture read, by its request key and environment; destroyed once th
 
 ##### Type Literal
 
-\{ `kind`: `"workspace-checkpoint-cleanup"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `confirmed`: `boolean`; `capturedDigest?`: `Sha256Digest`; `refused?`: `string`; `refusal?`: \{ `status`: `Exclude`\<`WorkspaceCleanupAcknowledgement`\[`"status"`\], `"deleted"` \| `"already_absent"`\>; `retryable?`: `boolean`; `reason?`: `string`; `providerCode?`: `string`; `httpStatus?`: `number`; \}; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"workspace-checkpoint-cleanup"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `confirmed`: `boolean`; `capturedDigest?`: `Sha256Digest`; `refused?`: `string`; `refusal?`: \{ `status`: `Exclude`\<`WorkspaceCleanupAcknowledgement`\[`"status"`\], `"deleted"` \| `"already_absent"`\>; `retryable?`: `boolean`; `reason?`: `string`; `providerCode?`: `string`; `httpStatus?`: `number`; \}; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -39389,7 +39573,7 @@ Exact checkpoint cleanup outcome; unconfirmed resources remain pending across re
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### provider
 
@@ -39453,7 +39637,7 @@ Provider-reported disposition, bound to the cleanup request's identity and diges
 
 ##### Type Literal
 
-\{ `kind`: `"workspace-restored"`; `id`: [`NodeId`](#nodeid-6); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `sourceEnvironmentId`: `string`; `verified`: `boolean`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"workspace-restored"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `sourceEnvironmentId`: `string`; `verified`: `boolean`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -39466,7 +39650,7 @@ A new environment of a retained owner was created from a `workspace-checkpoint`,
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### provider
 
@@ -39508,7 +39692,7 @@ The environment the checkpoint was taken from.
 
 ##### Type Literal
 
-\{ `kind`: `"workspace-capture-started"`; `id`: [`NodeId`](#nodeid-6); `executionId`: `string`; `environmentId`: `string`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"workspace-capture-started"`; `id`: [`NodeId`](#nodeid-7); `executionId`: `string`; `environmentId`: `string`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -39520,7 +39704,7 @@ An end-of-turn workspace capture of this node's environment was requested; its
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### executionId
 
@@ -39544,7 +39728,7 @@ The Runtime invocation the capture belongs to.
 
 ##### Type Literal
 
-\{ `kind`: `"workspace-capture"`; `id`: [`NodeId`](#nodeid-6); `executionId`: `string`; `environmentId`: `string`; `ahead`: `number`; `queuedMs`: `number`; `captureMs?`: `number`; `archiveBytes?`: `number`; `outcome`: `"captured"` \| `"failed"`; `error?`: `string`; `stages?`: `Readonly`\<`Record`\<`string`, `number`\>\>; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"workspace-capture"`; `id`: [`NodeId`](#nodeid-7); `executionId`: `string`; `environmentId`: `string`; `ahead`: `number`; `queuedMs`: `number`; `captureMs?`: `number`; `archiveBytes?`: `number`; `outcome`: `"captured"` \| `"failed"`; `error?`: `string`; `stages?`: `Readonly`\<`Record`\<`string`, `number`\>\>; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -39557,7 +39741,7 @@ One end-of-turn workspace capture of this node's environment and where its time 
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### executionId
 
@@ -39617,7 +39801,7 @@ The capture port's own split of `captureMs`, in its names and units (ms, bytes).
 
 ##### Type Literal
 
-\{ `kind`: `"edge"`; `id`: [`NodeId`](#nodeid-6); `graph?`: [`NodeId`](#nodeid-6); `edge`: \{ `kind`: `"delegates"` \| `"analyzes"` \| `"maps"` \| `"routes"` \| `"data"`; `from`: `string`; `to`: `string`; `directive?`: `string`; `port?`: `string`; \}; `traversal`: `number`; `outcome`: `"delivered"` \| `"stripped"` \| `"empty"` \| `"unpropagated"` \| `"failed"`; `map?`: \{ `phase`: `"expand"` \| `"item"` \| `"join"`; `index?`: `number`; \}; `gate?`: `object` & (\{ `choice`: `string`; \} \| \{ `stop`: `string`; \}); `draw?`: \{ `seed`: `number`; `firing`: `number`; `index`: `number`; `count`: `number`; \}; `continuity?`: `"fresh"` \| `"resume"` \| `"steer"`; `bytes`: `number`; `reason?`: `string`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"edge"`; `id`: [`NodeId`](#nodeid-7); `graph?`: [`NodeId`](#nodeid-7); `edge`: \{ `kind`: `"delegates"` \| `"analyzes"` \| `"maps"` \| `"routes"` \| `"data"`; `from`: `string`; `to`: `string`; `directive?`: `string`; `port?`: `string`; \}; `traversal`: `number`; `outcome`: `"delivered"` \| `"stripped"` \| `"empty"` \| `"unpropagated"` \| `"failed"`; `map?`: \{ `phase`: `"expand"` \| `"item"` \| `"join"`; `index?`: `number`; \}; `gate?`: `object` & (\{ `choice`: `string`; \} \| \{ `stop`: `string`; \}); `draw?`: \{ `seed`: `number`; `firing`: `number`; `index`: `number`; `count`: `number`; \}; `continuity?`: `"fresh"` \| `"resume"` \| `"steer"`; `bytes`: `number`; `reason?`: `string`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -39631,13 +39815,13 @@ One GRAPH-EDGE traversal (`runGraph`): what the runtime actually DELIVERED acros
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 The destination node when known (a spawned worker's id), else `graph:<node>`.
 
 ###### graph?
 
-> `optional` **graph?**: [`NodeId`](#nodeid-6)
+> `optional` **graph?**: [`NodeId`](#nodeid-7)
 
 The node that drives this edge's graph, when a manager started the graph with `run_graph`.
  One run journal can then hold several graphs' ledgers; absent for the run's own graph.
@@ -39765,7 +39949,7 @@ Why a non-`delivered` outcome happened, when the runtime knows.
 
 ##### Type Literal
 
-\{ `kind`: `"trace-unpropagated"`; `id`: [`NodeId`](#nodeid-6); `expectedTraceId`: `string`; `backend`: `string`; `reason`: `"no-env-channel"` \| `"no-worker-process"` \| `"caller-omitted"`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"trace-unpropagated"`; `id`: [`NodeId`](#nodeid-7); `expectedTraceId`: `string`; `backend`: `string`; `reason`: `"no-env-channel"` \| `"no-worker-process"` \| `"caller-omitted"`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -39780,7 +39964,7 @@ A spawned worker ran WITHOUT the run's trace context because its backend has no 
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### expectedTraceId
 
@@ -39810,7 +39994,7 @@ The worker-execution backend that has no propagation channel.
 
 ##### Type Literal
 
-\{ `kind`: `"seat-segment"`; `resumeCheckpoint?`: \{ `sourceEnvironmentId`: `string`; `checkpointId`: `string`; \}; `id`: [`NodeId`](#nodeid-6); `segmentIndex`: `number`; `stageIndex`: `number`; `phase`: `"started"` \| `"ended"`; `seat`: `string`; `harness`: `string`; `provider`: `string`; `model`: `string`; `reason?`: `"usage-limit"` \| `"completed"` \| `"failed"` \| `"cancelled"` \| `"paused"`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"seat-segment"`; `resumeCheckpoint?`: \{ `sourceEnvironmentId`: `string`; `checkpointId`: `string`; \}; `id`: [`NodeId`](#nodeid-7); `segmentIndex`: `number`; `stageIndex`: `number`; `phase`: `"started"` \| `"ended"`; `seat`: `string`; `harness`: `string`; `provider`: `string`; `model`: `string`; `reason?`: `"usage-limit"` \| `"completed"` \| `"failed"` \| `"cancelled"` \| `"paused"`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -39835,7 +40019,7 @@ The exact replacement workspace required to start this segment after a seat rese
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### segmentIndex
 
@@ -39881,7 +40065,7 @@ The exact replacement workspace required to start this segment after a seat rese
 
 ##### Type Literal
 
-\{ `kind`: `"seat-materialized"`; `id`: [`NodeId`](#nodeid-6); `segmentIndex`: `number`; `receipt`: [`ProfileMaterializationReceipt`](#profilematerializationreceipt); `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"seat-materialized"`; `id`: [`NodeId`](#nodeid-7); `segmentIndex`: `number`; `receipt`: [`ProfileMaterializationReceipt`](#profilematerializationreceipt); `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -39892,7 +40076,7 @@ Exact materialization for a later, authorized segment of the node: a subscriptio
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### segmentIndex
 
@@ -39914,7 +40098,7 @@ Exact materialization for a later, authorized segment of the node: a subscriptio
 
 ##### Type Literal
 
-\{ `kind`: `"driver-attempt"`; `id`: [`NodeId`](#nodeid-6); `record`: [`DriverAttemptRecord`](#driverattemptrecord); `attemptId?`: `string`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"driver-attempt"`; `id`: [`NodeId`](#nodeid-7); `record`: [`DriverAttemptRecord`](#driverattemptrecord); `attemptId?`: `string`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -39926,7 +40110,7 @@ Errors are redacted and bounded. Informational: replay and cost readers skip it.
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### record
 
@@ -39950,7 +40134,7 @@ Runtime execution attempt identity when the manager uses a deferred executor.
 
 ##### Type Literal
 
-\{ `kind`: `"seat-paused"`; `id`: [`NodeId`](#nodeid-6); `resumeAt`: `string`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"seat-paused"`; `id`: [`NodeId`](#nodeid-7); `resumeAt`: `string`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -39960,7 +40144,7 @@ Every authored seat was unavailable. The agent holds no model turn until this re
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### resumeAt
 
@@ -39988,7 +40172,7 @@ Why no seat can start, when the chain is not simply exhausted.
 
 ##### Type Literal
 
-\{ `kind`: `"root-segment"`; `id`: [`NodeId`](#nodeid-6); `from?`: [`RootSegment`](#rootsegment); `to`: [`RootSegment`](#rootsegment); `reason`: `string`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"root-segment"`; `id`: [`NodeId`](#nodeid-7); `from?`: [`RootSegment`](#rootsegment-1); `to`: [`RootSegment`](#rootsegment-1); `reason`: `string`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -40002,15 +40186,15 @@ The root entered a new segment of its run (`SupervisorOpts.rootSegment`): its mo
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### from?
 
-> `optional` **from?**: [`RootSegment`](#rootsegment)
+> `optional` **from?**: [`RootSegment`](#rootsegment-1)
 
 ###### to
 
-> **to**: [`RootSegment`](#rootsegment)
+> **to**: [`RootSegment`](#rootsegment-1)
 
 ###### reason
 
@@ -40028,7 +40212,7 @@ The root entered a new segment of its run (`SupervisorOpts.rootSegment`): its mo
 
 ##### Type Literal
 
-\{ `kind`: `"root-reentered"`; `id`: [`NodeId`](#nodeid-6); `live`: `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>; `replaced`: `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"root-reentered"`; `id`: [`NodeId`](#nodeid-7); `live`: `ReadonlyArray`\<[`NodeId`](#nodeid-7)\>; `replaced`: `ReadonlyArray`\<[`NodeId`](#nodeid-7)\>; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -40044,15 +40228,15 @@ A supervisor resumed a run that an earlier process drove, typically one that sto
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### live
 
-> **live**: `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>
+> **live**: `ReadonlyArray`\<[`NodeId`](#nodeid-7)\>
 
 ###### replaced
 
-> **replaced**: `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>
+> **replaced**: `ReadonlyArray`\<[`NodeId`](#nodeid-7)\>
 
 ###### seq
 
@@ -40066,7 +40250,7 @@ A supervisor resumed a run that an earlier process drove, typically one that sto
 
 ##### Type Literal
 
-\{ `kind`: `"reopened"`; `id`: [`NodeId`](#nodeid-6); `operator`: `string`; `reason`: `string`; `operationId`: `string`; `prior`: \{ `kind`: `string`; `reason?`: `string`; `digest`: `string`; `archivedAs`: `string`; \}; `budget?`: [`Budget`](#budget-11); `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"reopened"`; `id`: [`NodeId`](#nodeid-7); `operator`: `string`; `reason`: `string`; `operationId`: `string`; `prior`: \{ `kind`: `string`; `reason?`: `string`; `digest`: `string`; `archivedAs`: `string`; \}; `budget?`: [`Budget`](#budget-11); `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -40080,7 +40264,7 @@ An operator reopened this settled run under its own run id (`supervisePursuit`'s
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### operator
 
@@ -40138,7 +40322,7 @@ The archive, relative to the run directory, such as `settles/1.json`.
 
 ##### Type Literal
 
-\{ `kind`: `"paused"`; `id`: [`NodeId`](#nodeid-6); `attempt`: `number`; `signal`: `string`; `cause`: `string`; `attemptMs`: `number`; `pauseMs`: `number`; `madeProgress`: `boolean`; `replacesStop?`: [`DriverAttemptStop`](#driverattemptstop); `streak?`: `number`; `resumeAt?`: `string`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"paused"`; `id`: [`NodeId`](#nodeid-7); `attempt`: `number`; `signal`: `string`; `cause`: `string`; `attemptMs`: `number`; `pauseMs`: `number`; `madeProgress`: `boolean`; `replacesStop?`: [`DriverAttemptStop`](#driverattemptstop); `streak?`: `number`; `resumeAt?`: `string`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -40154,7 +40338,7 @@ A manager's driver paused before re-entering instead of failing or stopping. Eit
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### attempt
 
@@ -40221,7 +40405,7 @@ With `replacesStop`: ISO 8601, when the next drive starts unless a steer or a ca
 
 ##### Type Literal
 
-\{ `kind`: `"barren-pause"`; `id`: [`NodeId`](#nodeid-6); `attempt`: `number`; `streak`: `number`; `pauseMs`: `number`; `resumeAt`: `string`; `lastProgressAt`: `string`; `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"barren-pause"`; `id`: [`NodeId`](#nodeid-7); `attempt`: `number`; `streak`: `number`; `pauseMs`: `number`; `resumeAt`: `string`; `lastProgressAt`: `string`; `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -40235,7 +40419,7 @@ A manager's re-entered drives completed without progress `streak` times in a row
 
 ###### id
 
-> **id**: [`NodeId`](#nodeid-6)
+> **id**: [`NodeId`](#nodeid-7)
 
 ###### attempt
 
@@ -40877,13 +41061,13 @@ Named authored text slots that a graph profile candidate may change.
 
 ### GraphEdge
 
-> **GraphEdge** = \{ `kind`: `"delegates"`; `from`: [`NodeId`](#nodeid-6); `to`: [`NodeId`](#nodeid-6); `directive`: [`PromptHandle`](#prompthandle); `maxTraversals?`: `number`; `continuity?`: [`ContinuityMode`](durable.md#continuitymode); \} \| \{ `kind`: `"analyzes"`; `analyst`: `string`; `over`: `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>; `to`: [`NodeId`](#nodeid-6); `directive`: [`PromptHandle`](#prompthandle); `maxTraversals?`: `number`; \} \| \{ `kind`: `"maps"`; `from`: [`NodeId`](#nodeid-6); `pointer`: `string`; `to?`: [`NodeId`](#nodeid-6); `graph?`: [`GraphTopology`](#graphtopology); `join`: [`NodeId`](#nodeid-6); `directive`: [`PromptHandle`](#prompthandle); `maxItems`: `number`; `concurrency`: `number`; `onItemFailure`: [`MapItemFailurePolicy`](#mapitemfailurepolicy); `itemBudget?`: `Partial`\<[`Budget`](#budget-11)\>; \} \| \{ `kind`: `"routes"`; `from`: [`NodeId`](#nodeid-6) \| `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>; `to`: [`NodeId`](#nodeid-6) \| `ReadonlyArray`\<[`NodeId`](#nodeid-6)\> \| \{ `stop`: `string`; \} \| \{ `finish`: `string`; \}; `directive`: [`PromptHandle`](#prompthandle); `when?`: [`RouteWhen`](#routewhen); `evidence?`: `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>; `maxTraversals?`: `number`; `continuity?`: [`ContinuityMode`](durable.md#continuitymode); `draw?`: [`RouteDraw`](#routedraw); \}
+> **GraphEdge** = \{ `kind`: `"delegates"`; `from`: [`NodeId`](#nodeid-7); `to`: [`NodeId`](#nodeid-7); `directive`: [`PromptHandle`](#prompthandle); `maxTraversals?`: `number`; `continuity?`: [`ContinuityMode`](durable.md#continuitymode); \} \| \{ `kind`: `"analyzes"`; `analyst`: `string`; `over`: `ReadonlyArray`\<[`NodeId`](#nodeid-7)\>; `to`: [`NodeId`](#nodeid-7); `directive`: [`PromptHandle`](#prompthandle); `maxTraversals?`: `number`; \} \| \{ `kind`: `"maps"`; `from`: [`NodeId`](#nodeid-7); `pointer`: `string`; `to?`: [`NodeId`](#nodeid-7); `graph?`: [`GraphTopology`](#graphtopology); `join`: [`NodeId`](#nodeid-7); `directive`: [`PromptHandle`](#prompthandle); `maxItems`: `number`; `concurrency`: `number`; `onItemFailure`: [`MapItemFailurePolicy`](#mapitemfailurepolicy); `itemBudget?`: `Partial`\<[`Budget`](#budget-11)\>; \} \| \{ `kind`: `"routes"`; `from`: [`NodeId`](#nodeid-7) \| `ReadonlyArray`\<[`NodeId`](#nodeid-7)\>; `to`: [`NodeId`](#nodeid-7) \| `ReadonlyArray`\<[`NodeId`](#nodeid-7)\> \| \{ `stop`: `string`; \} \| \{ `finish`: `string`; \}; `directive`: [`PromptHandle`](#prompthandle); `when?`: [`RouteWhen`](#routewhen); `evidence?`: `ReadonlyArray`\<[`NodeId`](#nodeid-7)\>; `maxTraversals?`: `number`; `continuity?`: [`ContinuityMode`](durable.md#continuitymode); `draw?`: [`RouteDraw`](#routedraw); \}
 
 #### Union Members
 
 ##### Type Literal
 
-\{ `kind`: `"delegates"`; `from`: [`NodeId`](#nodeid-6); `to`: [`NodeId`](#nodeid-6); `directive`: [`PromptHandle`](#prompthandle); `maxTraversals?`: `number`; `continuity?`: [`ContinuityMode`](durable.md#continuitymode); \}
+\{ `kind`: `"delegates"`; `from`: [`NodeId`](#nodeid-7); `to`: [`NodeId`](#nodeid-7); `directive`: [`PromptHandle`](#prompthandle); `maxTraversals?`: `number`; `continuity?`: [`ContinuityMode`](durable.md#continuitymode); \}
 
 Work flows down. The delegation directive is DATA → versionable, sweepable, optimizable.
  Each spawn of `to` by `from` — and each mid-run steer from `from` to a live `to` worker —
@@ -40895,11 +41079,11 @@ Work flows down. The delegation directive is DATA → versionable, sweepable, op
 
 ###### from
 
-> `readonly` **from**: [`NodeId`](#nodeid-6)
+> `readonly` **from**: [`NodeId`](#nodeid-7)
 
 ###### to
 
-> `readonly` **to**: [`NodeId`](#nodeid-6)
+> `readonly` **to**: [`NodeId`](#nodeid-7)
 
 ###### directive
 
@@ -40929,7 +41113,7 @@ Default continuity for this edge's SPAWN traversals. `'resume'` makes every spaw
 
 ##### Type Literal
 
-\{ `kind`: `"analyzes"`; `analyst`: `string`; `over`: `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>; `to`: [`NodeId`](#nodeid-6); `directive`: [`PromptHandle`](#prompthandle); `maxTraversals?`: `number`; \}
+\{ `kind`: `"analyzes"`; `analyst`: `string`; `over`: `ReadonlyArray`\<[`NodeId`](#nodeid-7)\>; `to`: [`NodeId`](#nodeid-7); `directive`: [`PromptHandle`](#prompthandle); `maxTraversals?`: `number`; \}
 
 Findings flow anywhere: an analyst over N nodes' settled traces, delivered to ONE node.
  With a LENS analyst the directive wraps the findings for the recipient; with a NODE analyst
@@ -40953,11 +41137,11 @@ The analyst REFERENCE, in one of two forms: a lens id resolved against
 
 ###### over
 
-> `readonly` **over**: `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>
+> `readonly` **over**: `ReadonlyArray`\<[`NodeId`](#nodeid-7)\>
 
 ###### to
 
-> `readonly` **to**: [`NodeId`](#nodeid-6)
+> `readonly` **to**: [`NodeId`](#nodeid-7)
 
 ###### directive
 
@@ -40974,7 +41158,7 @@ Traversals beyond this are ledgered as exhausted (`unpropagated`). In a flow the
 
 ##### Type Literal
 
-\{ `kind`: `"maps"`; `from`: [`NodeId`](#nodeid-6); `pointer`: `string`; `to?`: [`NodeId`](#nodeid-6); `graph?`: [`GraphTopology`](#graphtopology); `join`: [`NodeId`](#nodeid-6); `directive`: [`PromptHandle`](#prompthandle); `maxItems`: `number`; `concurrency`: `number`; `onItemFailure`: [`MapItemFailurePolicy`](#mapitemfailurepolicy); `itemBudget?`: `Partial`\<[`Budget`](#budget-11)\>; \}
+\{ `kind`: `"maps"`; `from`: [`NodeId`](#nodeid-7); `pointer`: `string`; `to?`: [`NodeId`](#nodeid-7); `graph?`: [`GraphTopology`](#graphtopology); `join`: [`NodeId`](#nodeid-7); `directive`: [`PromptHandle`](#prompthandle); `maxItems`: `number`; `concurrency`: `number`; `onItemFailure`: [`MapItemFailurePolicy`](#mapitemfailurepolicy); `itemBudget?`: `Partial`\<[`Budget`](#budget-11)\>; \}
 
 Fan-out over a list that exists only at run time, then one join. When `from` settles `done`,
 the array at `pointer` in its result is expanded: each element becomes the TASK of one item
@@ -41004,7 +41188,7 @@ traversal count is dynamic, so validation and the one-node-one-profile rule are 
 
 ###### from
 
-> `readonly` **from**: [`NodeId`](#nodeid-6)
+> `readonly` **from**: [`NodeId`](#nodeid-7)
 
 The source node: a delegates target, or the join of another maps edge. Each of its `done`
  settles expands the map once.
@@ -41017,7 +41201,7 @@ RFC 6901 JSON pointer into `from`'s settled result (`''` is the whole result).
 
 ###### to?
 
-> `readonly` `optional` **to?**: [`NodeId`](#nodeid-6)
+> `readonly` `optional` **to?**: [`NodeId`](#nodeid-7)
 
 The item node, run once per element with the element as its task. Exactly one of `to`
  and `graph`. Reachable only through this edge: never a delegates target.
@@ -41030,7 +41214,7 @@ A graph run per element as one subtask, through the `run_graph` path.
 
 ###### join
 
-> `readonly` **join**: [`NodeId`](#nodeid-6)
+> `readonly` **join**: [`NodeId`](#nodeid-7)
 
 Receives the ordered results once every item settled. Reachable only through this edge.
 
@@ -41066,7 +41250,7 @@ Each item's budget, merged over the per-worker default as `spawn_worker`'s `budg
 
 ##### Type Literal
 
-\{ `kind`: `"routes"`; `from`: [`NodeId`](#nodeid-6) \| `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>; `to`: [`NodeId`](#nodeid-6) \| `ReadonlyArray`\<[`NodeId`](#nodeid-6)\> \| \{ `stop`: `string`; \} \| \{ `finish`: `string`; \}; `directive`: [`PromptHandle`](#prompthandle); `when?`: [`RouteWhen`](#routewhen); `evidence?`: `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>; `maxTraversals?`: `number`; `continuity?`: [`ContinuityMode`](durable.md#continuitymode); `draw?`: [`RouteDraw`](#routedraw); \}
+\{ `kind`: `"routes"`; `from`: [`NodeId`](#nodeid-7) \| `ReadonlyArray`\<[`NodeId`](#nodeid-7)\>; `to`: [`NodeId`](#nodeid-7) \| `ReadonlyArray`\<[`NodeId`](#nodeid-7)\> \| \{ `stop`: `string`; \} \| \{ `finish`: `string`; \}; `directive`: [`PromptHandle`](#prompthandle); `when?`: [`RouteWhen`](#routewhen); `evidence?`: `ReadonlyArray`\<[`NodeId`](#nodeid-7)\>; `maxTraversals?`: `number`; `continuity?`: [`ContinuityMode`](durable.md#continuitymode); `draw?`: [`RouteDraw`](#routedraw); \}
 
 A route in a flow graph (one with `entry`): Runtime traverses it when `from` settles, so no
 root decides the order, the branch, the repair loop or the stop. On each usable settle of
@@ -41092,11 +41276,11 @@ leaving each of its members. A route into a node that still has a running worker
 
 ###### from
 
-> `readonly` **from**: [`NodeId`](#nodeid-6) \| `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>
+> `readonly` **from**: [`NodeId`](#nodeid-7) \| `ReadonlyArray`\<[`NodeId`](#nodeid-7)\>
 
 ###### to
 
-> `readonly` **to**: [`NodeId`](#nodeid-6) \| `ReadonlyArray`\<[`NodeId`](#nodeid-6)\> \| \{ `stop`: `string`; \} \| \{ `finish`: `string`; \}
+> `readonly` **to**: [`NodeId`](#nodeid-7) \| `ReadonlyArray`\<[`NodeId`](#nodeid-7)\> \| \{ `stop`: `string`; \} \| \{ `finish`: `string`; \}
 
 ###### directive
 
@@ -41111,7 +41295,7 @@ Absent on the default edge and on every join. A match reads `from` unless it nam
 
 ###### evidence?
 
-> `readonly` `optional` **evidence?**: `ReadonlyArray`\<[`NodeId`](#nodeid-6)\>
+> `readonly` `optional` **evidence?**: `ReadonlyArray`\<[`NodeId`](#nodeid-7)\>
 
 Nodes whose latest usable result rides the target's task.
 
@@ -42069,6 +42253,38 @@ Stable content address shared by result and trace artifacts.
 #### Returns
 
 `string`
+
+***
+
+### readActiveRetainedNodeControl()
+
+> **readActiveRetainedNodeControl**(`options`): `Promise`\<[`ActiveRetainedNodeControl`](#activeretainednodecontrol) \| `null`\>
+
+**`Stable`**
+
+Read the dispatch currently owned by a node, following only recorded supervision ownership.
+Reconnect using the returned reference and pin that same reference on a mutation or retry.
+This journal observation cannot attest provider liveness or the model served.
+
+#### Parameters
+
+##### options
+
+###### journal
+
+[`SpawnJournal`](#spawnjournal)
+
+###### runId
+
+`string`
+
+###### nodeId
+
+`string`
+
+#### Returns
+
+`Promise`\<[`ActiveRetainedNodeControl`](#activeretainednodecontrol) \| `null`\>
 
 ***
 
