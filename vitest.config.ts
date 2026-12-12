@@ -39,7 +39,6 @@ const serial = [
   'tests/profile-training.test.ts',
   'tests/integration/top-web.test.ts',
   'tests/runtime/retained-capture-resume.test.ts',
-  'tests/kernel/retained-checkpoint-capture.test.ts',
   'tests/kernel/run-registry-persistence.test.ts',
   'tests/integration/child-admission-grant.test.ts',
   'tests/integration/deadline-wake-process.test.ts',
@@ -51,7 +50,15 @@ const serial = [
   'tests/integration/seat-pause-*.test.ts',
   'tests/integration/retained-silence.test.ts',
   'tests/integration/provider-trace-root.integration.test.ts',
-  'tests/integration/candidate-execution-claim.test.ts',
+  // These seats and deadlines start their clocks before the on-disk supervisor is ready.
+  // Filesystem contention can spend the reset window before the first refusal is recorded.
+  'tests/integration/codex-usage-limit-pause.test.ts',
+  'tests/integration/repeated-driver-refusals.test.ts',
+  'tests/kernel/leaf-unavailable-pause.test.ts',
+  'tests/kernel/accepted-result-settles.test.ts',
+  // The lease race starts real processes and the paired matrix fsyncs every result.
+  'tests/candidate-execution-claim.test.ts',
+  'tests/improvement-cycle.test.ts',
   'tests/integration/provider-graph-json.test.ts',
   'tests/integration/custom-driver-seats.test.ts',
   'tests/integration/profile-config-preallocation.test.ts',
