@@ -73,7 +73,8 @@ interface SourceRead<T> {
 
 const emptySpend: SpendStats = { iterations: 0, tokensInput: 0, tokensOutput: 0, usd: 0, ms: 0 }
 
-interface TopRunOptions {
+/** Select a durable run and the retained graph definitions used to inspect it. */
+export interface TopRunOptions {
   runDir: string
   now?: number
   format?: 'workflow' | 'journal'

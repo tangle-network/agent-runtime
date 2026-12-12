@@ -15,7 +15,12 @@ import {
   type TopWorkspaceReader,
 } from './top-web-agent'
 
-export type { TopInspection, TopInspectionSource, TopWorkspaceReader } from './top-web-agent'
+export type {
+  TopInspection,
+  TopInspectionSource,
+  TopWorkspace,
+  TopWorkspaceReader,
+} from './top-web-agent'
 
 /** Interval for reconciling missed filesystem notifications in the live viewer. */
 export const TOP_SNAPSHOT_RECONCILE_MS = 500

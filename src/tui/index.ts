@@ -41,6 +41,7 @@ export {
   type SupervisorTotals,
   type SupervisorView,
   type TopJournalEvent,
+  type TopRunOptions,
   type TopSnapshot,
   type TopSnapshotCompleteness,
   type TopSnapshotDiagnostic,
@@ -76,5 +77,6 @@ export {
   type TopInspectionSource,
   type TopSnapshotFrame,
   type TopWebOptions,
+  type TopWorkspace,
   type TopWorkspaceReader,
 } from './top-web'
