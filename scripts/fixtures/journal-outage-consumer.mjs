@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFile, spawn } from 'node:child_process'
+import { execFile, fork, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import { createServer, request as proxyRequest } from 'node:http'
@@ -61,6 +61,11 @@ const capabilities = {
 }
 
 if (mode === 'controller') {
+  // The integration owns the hang bound. Losing its fixture must stop this controller,
+  // but a slow sync during recovery must not preempt the journal's original deadline.
+  if (!process.connected) process.exit(1)
+  process.once('disconnect', () => process.exit(1))
+  process.channel.unref()
   const phase = fault.split(':')[0]
   const faultPoint = fault.split(':')[1]
   const rootOwner = fault.split(':')[2] === 'root'
@@ -395,17 +400,10 @@ if (mode === 'controller') {
   const url = `http://127.0.0.1:${server.address().port}`
   const phase = (name) =>
     new Promise((accept, reject) => {
-      const child = spawn(
-        process.execPath,
-        [
-          ...process.execArgv,
-          fileURLToPath(import.meta.url),
-          'controller',
-          root,
-          url,
-          `${name}:${faultPoint}:${rootOwner ? 'root' : 'child'}`,
-        ],
-        { stdio: ['ignore', 'pipe', 'pipe'], env: process.env },
+      const child = fork(
+        fileURLToPath(import.meta.url),
+        ['controller', root, url, `${name}:${faultPoint}:${rootOwner ? 'root' : 'child'}`],
+        { silent: true },
       )
       controllerPid = child.pid
       controllerPhase = name
@@ -417,9 +415,7 @@ if (mode === 'controller') {
       child.stderr.on('data', (bytes) => {
         stderr += bytes
       })
-      const timeout = setTimeout(() => child.kill('SIGKILL'), 20000)
       child.once('close', (code, signal) => {
-        clearTimeout(timeout)
         void (async () => {
           await fs.writeFile(join(root, `${name}.log`), stdout + '\n' + stderr)
           if (code !== 0) throw new Error(`controller ${name}: ${code}/${signal} ${stderr}`)
