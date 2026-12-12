@@ -10,7 +10,7 @@ Inspect and select a model on an exact retained execution. The supervisor applie
 
 Recover the remaining frames after a retained result when the provider offers replay by stable event ID. This preserves terminal usage on transports that omit a separate cursor.
 
-Model prices from the Router catalog at 991f95b524 (committed 2026-12-11): 126 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+Model prices from the Router catalog at 0b459b2821 (committed 2026-12-12): 126 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
 
 ## 15.0.8
 

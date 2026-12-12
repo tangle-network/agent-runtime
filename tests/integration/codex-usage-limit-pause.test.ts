@@ -25,17 +25,20 @@ const UNCHANGED_FAILURE =
 
 /** A driver whose first `refusals` drives fail with `error` (and `resetAt`, when typed); every later
  *  drive is served. `turns()` counts every model turn, refused or served. */
-function refusingDriver(refusals: number, error: string, resetAt?: string) {
+function refusingDriver(refusals: number, error: string, resetAfterMs?: number) {
   let turns = 0
   let served = 0
   const startedAt: number[] = []
   const driveHarness: DriveHarness = async (driver) => {
     turns += 1
-    startedAt.push(Date.now())
+    const now = Date.now()
+    startedAt.push(now)
     if (turns <= refusals)
       throw new HarnessTurnFailedError('tangle-sandbox', {
         error,
-        ...(resetAt === undefined ? {} : { resetAt }),
+        ...(resetAfterMs === undefined
+          ? {}
+          : { resetAt: new Date(now + resetAfterMs).toISOString() }),
       })
     served += 1
     await driver.scope.meter({ ...zeroSpend(), tokens: { input: 5, output: 1 } })
@@ -52,14 +55,14 @@ async function run(
     readonly runtimeLimits?: RuntimeLimits
     readonly deadlineMs?: number
     readonly maxCauseFailures?: number
-    readonly resetAt?: string
+    readonly resetAfterMs?: number
   } = {},
 ) {
   const directory = await mkdtemp(join(tmpdir(), `${name}-`))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const runDir = join(directory, 'run')
   const context = createFileRunContext(runDir)
-  const driver = refusingDriver(refusals, error, options.resetAt)
+  const driver = refusingDriver(refusals, error, options.resetAfterMs)
   const { driveHarness, served } = driver
   const attempts: DriverAttemptRecord[] = []
   const result = await supervise(
@@ -131,19 +134,19 @@ it('a Codex usage limit with the typographic apostrophe stops after one model tu
 /** A typed reset is authoritative: the node waits it out without a model turn, then the seat
  *  serves. An authored `maxCauseFailures: 1` does not count the refusal. */
 it('a Codex usage limit with a typed reset waits for it, then the seat serves', async () => {
-  const resetAtMs = Date.now() + 1_500
-  const resetAt = new Date(resetAtMs).toISOString()
+  const resetAfterMs = 1_500
   const { result, failed, driver } = await run('codex-usage-reset', 1, CODEX_USAGE_LIMIT, {
     deadlineMs: 120_000,
     maxCauseFailures: 1,
-    resetAt,
+    resetAfterMs,
   })
+  const resetAtMs = driver.startedAt[0]! + resetAfterMs
   expect(result.kind, JSON.stringify(result)).toBe('winner')
   expect(failed).toHaveLength(1)
   expect(failed[0]).toMatchObject({
     classification: 'unavailable',
     unavailableSignal: 'subscription-usage-limit',
-    resumeAt: resetAt,
+    resumeAt: new Date(resetAtMs).toISOString(),
   })
   expect(failed[0]?.stop).toBeUndefined()
   expect(driver.turns()).toBe(2)
