@@ -60,8 +60,8 @@ async function leafFixture(options: {
   readonly failure: (dispatch: number) => string | undefined
   readonly finalJson?: (dispatch: number) => string
   readonly failureCode?: string
-  /** A dated reset on the refusal's error event, as a legacy outcome carries it. */
-  readonly failureResetAt?: string
+  /** Start the reset window when the provider emits the refusal, after setup. */
+  readonly failureResetAfterMs?: number
   /** A typed failure on the refusal's error event, as a canonical producer sends it. */
   readonly failureTyped?: Record<string, unknown>
   readonly profile?: AgentProfile
@@ -121,9 +121,11 @@ async function leafFixture(options: {
                 data: {
                   error: failure,
                   code: options.failureCode,
-                  ...(options.failureResetAt === undefined
+                  ...(options.failureResetAfterMs === undefined
                     ? {}
-                    : { resetAt: options.failureResetAt }),
+                    : {
+                        resetAt: new Date(Date.now() + options.failureResetAfterMs).toISOString(),
+                      }),
                   ...(options.failureTyped === undefined ? {} : { failure: options.failureTyped }),
                   executionId: session.controlRef?.executionId,
                   sessionId: session.id,
@@ -809,11 +811,10 @@ describe('a leaf whose model provider refuses its turn for capacity', () => {
 
   // The control: the same typed seat quota, dated. The leaf waits for the reset and continues.
   it('waits out a dated typed seat quota and continues in the same session', async () => {
-    const resetAtMs = Date.now() + 400
     const fixture = await leafFixture({
       failure: (dispatch) => (dispatch === 1 ? 'Usage window exhausted' : undefined),
       failureCode: 'provider_quota_exhausted',
-      failureResetAt: new Date(resetAtMs).toISOString(),
+      failureResetAfterMs: 400,
     })
     const result = await fixture.run(async (scope) => {
       scope.spawn(fixture.worker(), 'task', {
