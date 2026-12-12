@@ -1,4 +1,5 @@
 import {
+  type AgentExactRunControlRef,
   AgentExactRunControlRefSchema,
   type ContextTransferRequest,
   canonicalAgentProfileDigest,
@@ -21,6 +22,7 @@ export function freshTurnInput(
     readonly detach: true
     readonly sessionId?: string
     readonly executionId?: string
+    readonly previousRun?: AgentExactRunControlRef
     readonly contextTransfer?: ContextTransferRequest
   },
 ): AgentTurnInput {
@@ -39,6 +41,7 @@ export function freshTurnInput(
     detach: runtime.detach,
     ...(runtime.sessionId === undefined ? {} : { sessionId: runtime.sessionId }),
     ...(runtime.executionId === undefined ? {} : { executionId: runtime.executionId }),
+    ...(runtime.previousRun === undefined ? {} : { previousRun: runtime.previousRun }),
     ...(runtime.contextTransfer === undefined ? {} : { contextTransfer: runtime.contextTransfer }),
   }
   return fresh

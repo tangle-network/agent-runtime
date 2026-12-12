@@ -1,11 +1,15 @@
 import { readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createTangleProvider } from '@tangle-network/agent-provider-tangle'
+import { Sandbox } from '@tangle-network/sandbox'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
   cancelRun,
   FileResultBlobStore,
   FileSpawnJournal,
+  readActiveRetainedNodeControl,
   readRunCancellation,
+  reconnectRetainedRun,
   type SpawnEvent,
 } from '../../src/runtime'
 import {
@@ -31,6 +35,19 @@ beforeAll(async () => {
 afterAll(async () => {
   if (bundle) await rm(bundle, { recursive: true, force: true })
 })
+function fixtureProvider(fixture: ProcessFixture, name: string) {
+  return createTangleProvider({
+    name,
+    client: new Sandbox({
+      apiKey: 'local-fixture-not-a-secret',
+      baseUrl: fixture.url,
+      platformUrl: fixture.url,
+      trustLocalCliAuth: false,
+      directExec: false,
+    }),
+  })
+}
+
 function inputs(events: SpawnEvent[], id = rootId) {
   return events.filter(
     (event): event is Extract<SpawnEvent, { kind: 'execution-input' }> =>
@@ -875,6 +892,136 @@ describe('accepted native recovery and historical identities', () => {
     )
   }, 120_000)
 
+  it('applies a staged model to ordinary successor turns of the same native session', async () => {
+    await withFixture('model-selection', executables, async (fixture) => {
+      const journal = new FileSpawnJournal(join(fixture.directory, 'run', 'spawn-journal.jsonl'))
+      const target = { journal, runId: rootId, nodeId: rootId }
+      await fixture.wait(
+        'first dispatch committed',
+        async () =>
+          intents(await fixture.events()).length > 0 &&
+          (await readActiveRetainedNodeControl(target)) !== null,
+      )
+      const first = await readActiveRetainedNodeControl(target)
+      if (!first) throw new Error('root has no current dispatch')
+      const run = first.controlRef
+      const provider = fixtureProvider(fixture, run.provider)
+      const handle = await reconnectRetainedRun({ provider, controlRef: run })
+      expect(await handle?.modelChangeCapability?.(run)).toMatchObject({
+        run,
+        boundary: 'next_turn',
+      })
+      const request = {
+        operationId: 'select-second-model',
+        run,
+        modelChange: { model: 'fixture-next-model', boundary: 'next_turn' as const },
+      }
+      const acknowledgement = await handle?.changeModel?.(request)
+      expect(acknowledgement).toMatchObject({ status: 'queued', modelChange: request.modelChange })
+      const owner = await provider.get?.(run.environmentId)
+      if (!owner?.dispatch) throw new Error('missing actual retained session dispatch')
+      await expect(
+        owner.dispatch({
+          sessionId: run.sessionId,
+          executionId: 'stale-caller-target',
+          turnId: 'stale-caller-turn',
+          prompt: 'This stale turn cannot run.',
+          model: request.modelChange.model,
+          previousRun: { ...run, executionId: 'superseded-source' },
+        }),
+      ).rejects.toThrow(/predecessor|previousRun|previous run/i)
+
+      expect((await fixture.state()).runs).toHaveLength(1)
+      await fixture.control({ finish: true })
+      await fixture.wait('native third turn submitted', async () =>
+        fixture.outcomes().some((row) => row.kind === 'settled'),
+      )
+      const state = await fixture.state()
+      const posts = requests(state, 'stream-http-request')
+      const selected = state.runs.map((native) => {
+        const post = posts.find((row) => row.executionId === native.executionId)
+        if (!post) throw new Error('admitted execution lacks a native dispatch')
+        return object(post.input)
+      })
+      expect(readRecords(join(fixture.directory, 'successor-replay.jsonl'))).toEqual([
+        { current: state.runs[1]?.runControlRef, replay: state.runs[1]?.runControlRef },
+        { current: state.runs[2]?.runControlRef, replay: state.runs[1]?.runControlRef },
+      ])
+      expect(state.runs.map((native) => object(native.backend.model ?? {}).model)).toEqual([
+        undefined,
+        'fixture-next-model',
+        'fixture-next-model',
+      ])
+      const profiles = state.runs.map((native) => object(object(native.backend.profile).model))
+      expect(profiles.map((model) => model.default)).toEqual([
+        'fixture-model',
+        'fixture-next-model',
+        'fixture-next-model',
+      ])
+      expect(state.runs.map((native) => native.sessionId)).toEqual([
+        run.sessionId,
+        run.sessionId,
+        run.sessionId,
+      ])
+      expect(new Set(state.runs.map((native) => native.executionId)).size).toBe(3)
+      expect(selected.map((input) => input.previousRun)).toEqual([
+        undefined,
+        state.runs[0]!.runControlRef,
+        state.runs[1]!.runControlRef,
+      ])
+      const inputs = ((await journal.loadTree(rootId)) ?? []).filter(
+        (event) => event.kind === 'execution-input',
+      )
+      expect(inputs.map((input) => input.previousRun)).toEqual([
+        undefined,
+        state.runs[0]!.runControlRef,
+        state.runs[1]!.runControlRef,
+      ])
+      expect(inputs.map((input) => input.modelSelection)).toEqual([
+        undefined,
+        { request, acknowledgement },
+        { request, acknowledgement },
+      ])
+      expect(await readActiveRetainedNodeControl(target)).toBeNull()
+    })
+  }, 120_000)
+
+  it('attributes delayed provider replies across overlapping accepted model changes', async () => {
+    await withFixture('overlapping-model-selection', executables, async (fixture) => {
+      const journal = new FileSpawnJournal(join(fixture.directory, 'run', 'spawn-journal.jsonl'))
+      const target = { journal, runId: rootId, nodeId: rootId }
+      await fixture.wait(
+        'retained dispatch committed',
+        async () => !!(await readActiveRetainedNodeControl(target)),
+      )
+      const active = await readActiveRetainedNodeControl(target)
+      if (!active) throw new Error('root has no active dispatch')
+      const run = active.controlRef
+      const handle = await reconnectRetainedRun({
+        provider: fixtureProvider(fixture, run.provider),
+        controlRef: run,
+      })
+      const models = ['fixture-b@revision-b', 'fixture-c@revision-c']
+      for (const model of models) {
+        const receipt = await handle?.changeModel?.({
+          operationId: model,
+          run,
+          modelChange: { model, boundary: 'next_model_request' },
+        })
+        expect(receipt?.status).toBe('queued')
+      }
+      await fixture.control({ finish: true })
+      await fixture.wait('delayed native reports settled', async () =>
+        fixture.outcomes().some((row) => row.kind === 'settled'),
+      )
+      const reports = (await fixture.events()).flatMap((row) =>
+        row.kind === 'metered' ? (row.providerModel?.attempts ?? []) : [],
+      )
+      expect(reports.flatMap((attempt) => attempt.providerReportedModels ?? [])).toEqual(models)
+      expect(reports.some((attempt) => attempt.identityConflict)).toBe(false)
+    })
+  }, 120_000)
+
   it('UC7 accepted native result, descendant accounting and delivered-only finalizer survive process recovery', async () => {
     const recoverSteeredChild = async (fixture: ProcessFixture) => {
       await fixture.wait(
@@ -937,6 +1084,28 @@ describe('accepted native recovery and historical identities', () => {
           },
         }),
       ])
+      const journal = new FileSpawnJournal(join(fixture.directory, 'run', 'spawn-journal.jsonl'))
+      const target = { journal, runId: rootId, nodeId: `${rootId}:s0` }
+      const active = await readActiveRetainedNodeControl(target)
+      if (!active?.profileRef) throw new Error('missing admitted worker or authored worker profile')
+      expect(active.controlRef).toEqual(steeredChild.runControlRef)
+      const authored = await new FileResultBlobStore(join(fixture.directory, 'run', 'blobs')).get(
+        active.profileRef,
+      )
+      expect(authored).toMatchObject({ name: 'delivered-leaf' })
+      const provider = fixtureProvider(fixture, active.controlRef.provider)
+      const handle = await reconnectRetainedRun({ provider, controlRef: active.controlRef })
+      if (!handle?.changeModel || !handle.modelChangeCapability)
+        throw new Error('retained handle omitted native model inspection or control')
+      // A legacy service advertises no boundary. A stale operator ref cannot steer the worker.
+      expect(await handle.modelChangeCapability(active.controlRef)).toBeUndefined()
+      expect(
+        await handle.changeModel({
+          run: { ...active.controlRef, executionId: 'obsolete-native-execution' },
+          operationId: 'stale-selection',
+          modelChange: { model: 'other-native-model', boundary: 'next_model_request' },
+        }),
+      ).toMatchObject({ status: 'not_live', run: { executionId: 'obsolete-native-execution' } })
       await fixture.control({ childSteerObserved: true })
       await fixture.wait(
         'parent native result committed',
@@ -1013,6 +1182,7 @@ describe('accepted native recovery and historical identities', () => {
         finalizers.filter((row) => Array.isArray(row.delivered) && row.delivered.length === 1),
       ).toHaveLength(1)
       expect(executionResults(events, child)).toHaveLength(1)
+      expect(await readActiveRetainedNodeControl(target)).toBeNull()
       const finalState = await fixture.state()
       expect(requests(finalState, 'native-steer')).toEqual(requests(steeringState, 'native-steer'))
       const allDispatches = requests(finalState, 'dispatch')

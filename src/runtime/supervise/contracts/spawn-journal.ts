@@ -1,6 +1,8 @@
 import type { DefaultVerdict } from '@tangle-network/agent-eval'
 import type {
   AgentCandidateArtifactRef,
+  AgentExactRunControlRef,
+  AgentRunModelChangeCapability,
   Sha256Digest,
   WorkspaceCheckpointRef,
   WorkspaceCheckpointRequest,
@@ -119,6 +121,10 @@ export type SpawnEvent =
       taskRef: string
       /** Supervisor operations carried by this exact task. Older input records carry none. */
       leadMessageIds?: readonly string[]
+      /** Exact model selection this native session inherited at an independent turn boundary. */
+      modelSelection?: AgentRunModelChangeCapability['selection']
+      /** Immediate supervised predecessor this turn is authorized to continue. */
+      previousRun?: AgentExactRunControlRef
       /** @internal Whether this owner must preserve an unreceipted provider workspace on resume. */
       workspaceRetention?: boolean
       seq: number
