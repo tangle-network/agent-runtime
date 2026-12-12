@@ -1,4 +1,5 @@
 // Flow graph check nodes -> real /bin/sh processes in the run's working directory; no model.
+
 import { execFile } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -19,6 +20,7 @@ import {
   createInMemoryRunContext,
 } from '../../src/runtime/supervise/run-context'
 import { validateStoredGraph } from '../../src/runtime/supervise/stored-graph-validation'
+import { serveTopWeb, type TopSnapshotFrame } from '../../src/tui'
 
 const run = promisify(execFile)
 
@@ -212,7 +214,10 @@ check: { node: verify, pointer: /pass, equals: true }
         source: source.replace('paths: [verification.log]', `paths: [${JSON.stringify(path)}]`),
       }),
     ).rejects.toThrow('portable relative files')
-  const checkArtifacts = createPrivateCasArtifactPort(join(directory, 'cas'), 'local-output')
+  const checkArtifacts = createPrivateCasArtifactPort(
+    join(options.runDir, 'artifacts'),
+    'local-output',
+  )
   const result = await runGraph(graphFromStored(loaded.graph), { ...options, checkArtifacts })
   expect(result.result.kind).toBe('winner')
   const file = join(options.runDir, 'command-checks.jsonl')
@@ -248,6 +253,26 @@ check: { node: verify, pointer: /pass, equals: true }
     ),
   )
   expect(logs).toEqual(['attempt=1\n', 'attempt=2\n'])
+  const web = await serveTopWeb({ roots: [options.runDir] })
+  onTestFinished(() => web.close())
+  const { snapshots } = (await fetch(new URL('api/top', web.url)).then((res) =>
+    res.json(),
+  )) as TopSnapshotFrame
+  const run = snapshots[0]!.supervisors[0]!
+  const attempts = run.workers.filter((worker) => worker.runtime === 'graph-check')
+  expect(run.routes).toEqual([
+    { from: 'entry', to: 'verify', id: attempts[0]!.id, sources: [] },
+    { from: 'verify', to: 'verify', id: attempts[1]!.id, sources: [attempts[0]!.id] },
+  ])
+  expect(run.checks?.map((check) => check.pass)).toEqual([false, true])
+  for (const [index, check] of run.checks!.entries()) {
+    const artifact = check.outputs!.files[0]!
+    expect(artifact.path).toBe('verification.log')
+    expect(artifact.artifact).not.toHaveProperty('locator')
+    const response = await fetch(new URL('api/top/artifacts/' + artifact.artifactId, web.url))
+    expect(await response.text()).toEqual(logs[index])
+  }
+  expect((await fetch(new URL('api/top/artifacts/' + '0'.repeat(64), web.url))).status).toBe(404)
 }, 60_000)
 
 it('passes hostile trigger strings as structured input and binds local resume to that exact event', async () => {

@@ -4,6 +4,8 @@ import { readFile, realpath, stat } from 'node:fs/promises'
 import { createServer, type ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
 import { dirname, extname, resolve, sep } from 'node:path'
+import type { StoredGraph } from '../runtime/supervise/graph-registry'
+import { readTopFile } from './top-graph'
 import { loadTopSnapshot, type TopSnapshot } from './top-snapshot'
 import type { TopSessionReader } from './top-transcript'
 import { serveTopAgent, type TopInspectionSource } from './top-web-agent'
@@ -27,6 +29,8 @@ export interface TopWebOptions {
   readonly roots: readonly string[]
   /** Defaults to the packaged Sandbox UI browser assets. */
   readonly assets?: string
+  /** Recover pre-recording joins only from the run's content-addressed graph. */
+  readonly graphs?: ReadonlyMap<string, StoredGraph>
   readonly host?: string
   readonly port?: number
   /** Product-owned verified conversation reads; no execution or credential access. */
@@ -86,12 +90,12 @@ export async function serveTopWeb(options: TopWebOptions) {
         if (!marked.has(root) && snapshots.has(root) && lastStamps.get(root) === stamp) continue
         lastStamps.set(root, stamp)
         const snapshot = marker?.endsWith('observer.jsonl')
-          ? await loadTopSnapshot(root, { runDir: root })
+          ? await loadTopSnapshot(root, { runDir: root, graphs: options.graphs })
           : marker?.endsWith('spawn-journal.jsonl')
             ? await loadTopSnapshot(root, { runDir: root, format: 'journal' })
             : marker?.endsWith('journal.jsonl')
               ? await loadTopSnapshot(root, { runDir: root, format: 'workflow' })
-              : await loadRunsRoot(root)
+              : await loadRunsRoot(root, options.graphs)
         const digest = createHash('sha256')
           .update(
             JSON.stringify(snapshot, (key, value) =>
@@ -203,6 +207,21 @@ export async function serveTopWeb(options: TopWebOptions) {
           source: options.source,
           readSessions: options.readSessions,
         })
+      } else if (/^\/api\/top\/artifacts\/[a-f0-9]{64}$/.test(path)) {
+        const bytes = await readTopFile(
+          snapshots.values(),
+          path.slice('/api/top/artifacts/'.length),
+        ).catch(() => undefined)
+        if (!bytes) {
+          response.writeHead(404).end()
+          return
+        }
+        response.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': bytes.byteLength,
+          'Content-Disposition': 'attachment',
+        })
+        response.end(request.method === 'HEAD' ? undefined : bytes)
       } else if (path === '/api/top') {
         response.writeHead(200, { 'Content-Type': 'application/json' })
         response.end(
@@ -302,7 +321,7 @@ export async function runTopWeb(argv: readonly string[]) {
 }
 
 /** A journal root holds one `<runId>/observer.jsonl` per retained run beside any workspace runs. */
-async function loadRunsRoot(root: string): Promise<TopSnapshot> {
+async function loadRunsRoot(root: string, graphs: TopWebOptions['graphs']): Promise<TopSnapshot> {
   const workspace = loadTopSnapshot(root)
   // A run writes its spawn journal at begin and its observer journal after turn one; either makes it a card.
   const has = (runId: string, file: string) => existsSync(resolve(root, runId, file))
@@ -318,6 +337,7 @@ async function loadRunsRoot(root: string): Promise<TopSnapshot> {
     runIds.map((runId) =>
       loadTopSnapshot(root, {
         runDir: resolve(root, runId),
+        graphs,
         ...(has(runId, 'observer.jsonl') ? {} : { format: 'journal' as const }),
       }),
     ),

@@ -1,0 +1,193 @@
+import { createHash } from 'node:crypto'
+import { join } from 'node:path'
+import { isRecord } from '@tangle-network/agent-core'
+import { agentCandidateArtifactRefSchema } from '@tangle-network/agent-interface'
+import { FileResultBlobStore } from '../durable/spawn-journal/result-blob-store'
+import type { SpawnForest } from '../durable/spawn-journal/spawn-forest'
+import { defaultRedactor } from '../redact'
+import { createPrivateCasArtifactPort } from '../runtime/private-cas'
+import type { StoredGraph } from '../runtime/supervise/graph-registry'
+import type { SupervisorView, TopSnapshot } from './top-types'
+
+export interface TopGraphRoute {
+  id: string
+  from: string
+  to: string
+  sources: string[]
+}
+
+export interface TopCheckFile {
+  readonly path: string
+  readonly artifact: { readonly sha256: string; readonly byteLength: number }
+  readonly artifactId?: string
+}
+
+export interface TopGraphCheck {
+  nodeId: string
+  status: string
+  reason?: string
+  pass?: boolean
+  exitCode?: number | null
+  json?: unknown
+  tail?: string
+  truncated?: boolean
+  outputs?: { files: TopCheckFile[]; status: string; missing: unknown[] }
+}
+
+// Keep the read capability private, scoped to the exact evidence of a current supervisor.
+// Neither paths supplied over HTTP nor arbitrary hashes can address objects in the store.
+const openFile = new WeakMap<TopCheckFile, () => Promise<Uint8Array>>()
+
+export async function readTopFile(snapshots: Iterable<TopSnapshot>, id: string) {
+  for (const snapshot of snapshots) {
+    for (const run of snapshot.supervisors) {
+      for (const check of run.checks ?? []) {
+        const file = check.outputs?.files.find((item) => item.artifactId === id)
+        if (file) return openFile.get(file)?.()
+      }
+    }
+  }
+}
+
+function outputsOf(run: SupervisorView, value: unknown): TopGraphCheck['outputs'] {
+  if (!isRecord(value) || !Array.isArray(value.files)) return
+  const files: TopCheckFile[] = []
+  for (const entry of value.files) {
+    if (!isRecord(entry) || typeof entry.path !== 'string') continue
+    const parsed = agentCandidateArtifactRefSchema.safeParse(entry.artifact)
+    if (!parsed.success) continue
+    const ref = parsed.data
+    const { locator, sha256, byteLength } = ref
+    const local =
+      locator.kind === 'private-cas' && locator.namespace === run.id && locator.digest === sha256
+    const file = {
+      path: String(defaultRedactor(entry.path)),
+      artifact: { sha256, byteLength },
+      ...(local
+        ? {
+            artifactId: createHash('sha256')
+              .update(run.id + ':' + sha256)
+              .digest('hex'),
+          }
+        : {}),
+    }
+    if (local)
+      openFile.set(file, () =>
+        createPrivateCasArtifactPort(join(run.stateDir, 'artifacts'), run.id).read(ref),
+      )
+    files.push(file)
+  }
+  return {
+    status:
+      value.status === 'retained' && files.length === value.files.length
+        ? 'retained'
+        : 'incomplete',
+    files,
+    missing: Array.isArray(value.missing) ? value.missing.map((item) => defaultRedactor(item)) : [],
+  }
+}
+
+/** Only committed check outputs are shown here. Agent messages retain their own selective reader. */
+export async function topGraphChecks(run: SupervisorView): Promise<TopGraphCheck[]> {
+  const store = new FileResultBlobStore(join(run.stateDir, 'blobs'))
+  const result: TopGraphCheck[] = []
+  for (const worker of run.workers) {
+    if (worker.runtime !== 'graph-check' || !worker.outRef) continue
+    const identity = { nodeId: worker.id, status: worker.status }
+    const value = await store.get(worker.outRef).catch(() => undefined)
+    if (!isRecord(value) || typeof value.pass !== 'boolean') {
+      result.push({
+        ...identity,
+        reason: 'The recorded output is missing or could not be verified.',
+      })
+      continue
+    }
+    const output = typeof value.output === 'string' ? String(defaultRedactor(value.output)) : ''
+    result.push({
+      ...identity,
+      pass: value.pass,
+      exitCode: typeof value.exitCode === 'number' ? value.exitCode : null,
+      ...(value.json === undefined ? {} : { json: defaultRedactor(value.json) }),
+      tail: output.slice(-8192),
+      truncated: output.length > 8192,
+      ...(value.outputs === undefined ? {} : { outputs: outputsOf(run, value.outputs) }),
+    })
+  }
+  return result
+}
+
+// Runtime writes a join's logical sources as a single name. Recover their
+// declared order from the executed graph, never by splitting a worker's label.
+function declaredJoins(graph?: StoredGraph) {
+  const joins = new Map<string, readonly string[]>()
+  for (const edge of graph?.edges ?? []) {
+    if (!('kind' in edge) || edge.kind !== 'routes' || typeof edge.from === 'string') continue
+    const name = edge.from.join('+')
+    // A join member can only leave through its one join. A second definition
+    // with the same spelling, or a literal node of that name, is ambiguous.
+    joins.set(name, joins.has(name) ? [] : edge.from)
+  }
+  for (const node of graph?.nodes ?? []) {
+    if (joins.has(node.id)) joins.set(node.id, [])
+  }
+  return joins
+}
+
+/** A route is a delivery to a real worker, independent of who supervised it. */
+export function projectTopGraphRoutes(forest: SpawnForest, graph?: StoredGraph): TopGraphRoute[] {
+  const joins = declaredJoins(graph)
+  const routes = []
+  for (const tree of forest.trees) {
+    const labels = new Map(tree.view.nodes.map(({ id, label }) => [id, label]))
+    // A manager may run another graph in the same journal. Only a delivered
+    // worker's own settlement can make it the next source in that graph.
+    const scopes = new Map<string | undefined, { latest: Map<string, string>; entering: boolean }>()
+    const settled = new Set<string>()
+    for (const event of tree.events) {
+      if (event.kind === 'settled') {
+        settled.add(event.id)
+        continue
+      }
+      if (
+        event.kind !== 'edge' ||
+        (event.edge.kind !== 'routes' &&
+          !(event.edge.kind === 'analyzes' && event.edge.sourceWorkers)) ||
+        event.outcome !== 'delivered' ||
+        event.gate
+      )
+        continue
+      const { id, graph: owner, edge } = event
+      const { from, to } = edge
+      const entry = from === 'entry'
+      let scope = scopes.get(owner)
+      // Several distinct entry workers may start together. A repeat or a
+      // return to entry begins a new invocation, with no prior attempts.
+      if (!scope || (entry && (!scope.entering || scope.latest.has(to)))) {
+        scope = { latest: new Map(), entering: true }
+        scopes.set(owner, scope)
+      }
+      const { latest } = scope
+      scope.entering = entry
+      if (labels.get(id) !== to || id === tree.ownerNodeId) {
+        latest.delete(to)
+        continue
+      }
+      const join = tree.root === forest.root && owner === undefined ? joins.get(from) : undefined
+      const names = entry ? [] : (join ?? [from])
+      // A retry supersedes its predecessor immediately, even if the retry's
+      // own settlement is still missing. Read before replacing for self-loops.
+      const sources = edge.sourceWorkers ?? names.map((name) => latest.get(name))
+      const verified =
+        Array.isArray(sources) &&
+        sources.every((source): source is string => {
+          if (typeof source !== 'string' || !settled.has(source)) return false
+          const label = labels.get(source)
+          return label !== undefined && latest.get(label) === source
+        }) &&
+        sources.map((source) => labels.get(source)).join('+') === from
+      latest.set(to, id)
+      routes.push({ id, from, to, sources: verified ? [...sources] : [] })
+    }
+  }
+  return routes
+}

@@ -338,6 +338,8 @@ export interface EdgeTraversal {
   /** Bytes of directive + payload that actually crossed the edge. */
   readonly bytes: number
   readonly reason?: string
+  /** Settled attempts that fired this route, in the order declared by the graph. */
+  readonly sourceWorkers?: readonly string[]
   /** The concrete worker node id, once known. A maps expansion names the source worker. */
   readonly workerId?: string
   /** Present on maps rows: the expansion of the source's list, one item by its index, or the

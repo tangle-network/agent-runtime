@@ -75,6 +75,10 @@ interface SupervisorBase {
 }
 
 export interface SupervisorView extends SupervisorBase {
+  /** Delivered graph routes are separate from the workers' supervision hierarchy. */
+  readonly routes?: import('./top-graph').TopGraphRoute[]
+  /** Verified local check results and user-declared files. */
+  readonly checks?: import('./top-graph').TopGraphCheck[]
   readonly stateDir: string
   readonly outcome?:
     | { readonly kind: 'winner' }

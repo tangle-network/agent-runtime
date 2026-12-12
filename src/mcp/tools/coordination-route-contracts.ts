@@ -218,6 +218,8 @@ export type RouteFlowEvent =
       readonly workerId?: string
       /** The settled worker whose result fired the edge. Absent on an entry. */
       readonly sourceWorker?: string
+      /** Concrete input attempts in declared order, including every member of a join. */
+      readonly sourceWorkers?: readonly string[]
       /** A gate decision: who decided and what. `replayed` decisions are already journaled. */
       readonly gate?: GateDecisionRecord & { readonly replayed?: boolean }
       /** The seeded choice this traversal made: the edge's seed, the index drawn and the list's

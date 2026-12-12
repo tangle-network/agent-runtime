@@ -28,6 +28,7 @@ import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import { bindGraphCommand } from '../../src/runtime/supervise/stored-graph-check'
 import { storedGraphCheck } from '../../src/runtime/supervise/stored-route-check'
 import type { AgentSpec, ExecutorResult } from '../../src/runtime/supervise/types'
+import { loadTopSnapshot } from '../../src/tui/top-snapshot'
 import { openPostgres, POSTGRES_URL } from '../helpers/durability/postgres-adapter'
 import { openSql } from '../helpers/durability/sql-adapter'
 
@@ -167,6 +168,10 @@ async function runsEachNodeOnce(open: (directory: string) => Promise<DerivationS
       makeLeafAgent: scripted(steps),
     })
     expect(result.result.kind, JSON.stringify([result.stopped, result.ledger])).toBe('winner')
+    const snapshot = await loadTopSnapshot(directory, { runDir, format: 'journal' })
+    const routes = snapshot.supervisors[0]!.routes ?? []
+    const inputs = ['left', 'right'].map((name) => routes.find((row) => row.to === name)!.id)
+    expect(routes.find((row) => row.to === 'merge')?.sources).toEqual(inputs)
     const context = createFileRunContext(runDir)
     const derivations: Array<{ hit: boolean; published?: unknown }> = []
     for (const event of (await context.journal.loadTree(runId)) ?? []) {
