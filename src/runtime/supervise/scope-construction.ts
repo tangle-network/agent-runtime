@@ -149,13 +149,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
   liveTeamReaders.set(scope as Scope<unknown>, () =>
     readLiveTeam(children.values(), meter.ownerTurns, meter.ownerLastTurnAt),
   )
-  runtimeOwnedProviderMeters.set(
-    scope as Scope<unknown>,
-    async (spend, providerModel, detail, accountingOnly, alreadySpent) =>
-      // A provider attempt already started before abort can finish without a usage receipt.
-      // Its unknown-cost marker still belongs in the durable journal after the scope aborts.
-      meter.record(spend, detail, providerModel, accountingOnly, true, alreadySpent),
-  )
+  runtimeOwnedProviderMeters.set(scope, meter)
   bindOwnerJournalRecorders(scope as Scope<unknown>, args, now)
   bindScopeOwnerMaterialization(scope, args, now)
   if (args.resumeFrom?.recoveries?.length) {

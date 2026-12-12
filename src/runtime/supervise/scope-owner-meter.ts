@@ -1,6 +1,6 @@
 import { ValidationError } from '../../errors'
 import { notifyRuntimeHookEvent } from '../../runtime-hooks'
-import { refreshBudgetLease } from './budget'
+import { budgetLeases, refreshBudgetLease } from './budget'
 import { withBudgetResources } from './resources'
 import type { ScopeArgs } from './scope-contract'
 import { detachedSnapshot } from './snapshot'
@@ -18,6 +18,10 @@ export class ScopeOwnerMeter {
     private readonly now: () => number,
     private readonly attemptId: () => string | undefined,
   ) {}
+
+  holdTokens(tokens: number): void {
+    budgetLeases.get(this.args.pool)?.holdOwnerTokens(tokens)
+  }
 
   async record(
     spend: Spend,
