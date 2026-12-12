@@ -8,7 +8,12 @@ import type { StoredGraph } from '../runtime/supervise/graph-registry'
 import { readTopFile } from './top-graph'
 import { loadTopSnapshot, type TopSnapshot } from './top-snapshot'
 import type { TopSessionReader } from './top-transcript'
-import { serveTopAgent, type TopInspectionSource, type TopWorkspaceReader } from './top-web-agent'
+import {
+  serveTopAgent,
+  type TopInspectionSource,
+  type TopTranscriptUpdate,
+  type TopWorkspaceReader,
+} from './top-web-agent'
 
 export type { TopInspection, TopInspectionSource, TopWorkspaceReader } from './top-web-agent'
 
@@ -68,7 +73,7 @@ export async function serveTopWeb(options: TopWebOptions) {
   const host = options.host ?? '127.0.0.1'
   const clients = new Set<ServerResponse>()
   // Each agent stream registers with its root, so a read wakes only the streams of the roots it changed (#2355).
-  const transcripts = new Set<(changedRoots: ReadonlySet<string>) => void>()
+  const transcripts = new Set<TopTranscriptUpdate>()
   const snapshots = new Map<string, TopSnapshot>()
   const digests = new Map<string, string>()
   const touched = new Set<string>()
@@ -128,7 +133,8 @@ export async function serveTopWeb(options: TopWebOptions) {
         }
         for (const client of clients) send(client, frame)
       }
-      for (const update of transcripts) update(new Set([...changed.map((s) => s.root), ...marked]))
+      const changedRoots = new Set([...changed.map((s) => s.root), ...marked])
+      for (const update of transcripts) void update(changedRoots)
     } catch (error) {
       for (const root of marked) touched.add(root)
       throw error
@@ -277,11 +283,15 @@ export async function serveTopWeb(options: TopWebOptions) {
       for (const watcher of watchers) watcher.close()
       // On close, finish a read in flight and read once more, so a record appended at settle reaches clients.
       await inFlight.catch(() => undefined)
+      // A nested run can finish before the parent's watch event arrives.
+      for (const root of roots) touched.add(root)
       await refresh().catch(() => undefined)
       closed = true
       if (scheduled) clearTimeout(scheduled)
       // The run is over for this viewer: say so, so a client stops instead of reconnecting.
       for (const client of clients) client.end('event: end\ndata: {}\n\n')
+      const allRoots = new Set(roots)
+      await Promise.all([...transcripts].map((update) => update(allRoots, true)))
       transcripts.clear()
       server.closeAllConnections()
       await new Promise<void>((done, reject) =>

@@ -256,6 +256,7 @@ test('closing the viewer right after a terminal record still delivers that settl
       .map((frame) => frame.snapshots[0]?.supervisors[0]?.workers[0]?.status)
   while (!statusOf().includes('running'))
     text += new TextDecoder().decode((await reader.read()).value)
+  const conversation = await fetch(`${web.url}api/top/agents/0/workflow/one/stream`)
   // The caller settles and closes at once: no wait for the watcher or the reconcile tick.
   await appendFile(
     join(run, 'journal.jsonl'),
@@ -265,6 +266,9 @@ test('closing the viewer right after a terminal record still delivers that settl
   for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read())
     text += new TextDecoder().decode(chunk.value)
   expect(statusOf().at(-1)).toBe('done')
+  const transcript = await conversation.text()
+  expect(transcript).toContain('"alive":false')
+  expect(transcript.endsWith('event: end\ndata: {}\n\n')).toBe(true)
   // The stream says it is over, so a client stops instead of reconnecting to a closed server.
   expect(text.endsWith('event: end\ndata: {}\n\n')).toBe(true)
   await rm(root, { recursive: true, force: true })
@@ -320,14 +324,14 @@ test('only the selected agent can serve its retained file, and only while it mat
   })
   const runId = '78ecc202-8364-4bdb-be3e-56e2f57c0820'
   const worker = `${runId}:s1`
-  let content = await readFile(
-    join(
-      root,
-      'blobs',
-      'sha256-a244abcebbc05e80c1daa202ba4051de61bb8e48cca27189a7a0bf46a1ab31e5.json',
-    ),
-    'utf8',
-  )
+  // Open the captured run before the last worker settles. Its result must arrive
+  // in that same conversation, without a second visit or a workspace lookup.
+  const journal = join(root, 'spawn-journal.jsonl')
+  const lines = (await readFile(journal, 'utf8')).trimEnd().split('\n')
+  const settle = lines.pop()!
+  await writeFile(journal, lines.join('\n') + '\n')
+  const { outRef } = JSON.parse(settle).event
+  let content = await readFile(join(root, 'blobs', `${outRef.replace(':', '-')}.json`), 'utf8')
   const entry = {
     path: 'results/critic review.json',
     byteLength: Buffer.byteLength(content),
@@ -350,7 +354,21 @@ test('only the selected agent can serve its retained file, and only while it mat
   try {
     const endpoint = `${web.url}api/top/agents/0/${runId}/${encodeURIComponent(worker)}`
     const url = `${endpoint}/file?path=${encodeURIComponent(entry.path)}`
-    expect(await (await fetch(`${endpoint}/stream`)).text()).toContain('Dawn rain taps the leaves')
+    const conversation = await fetch(`${endpoint}/stream`)
+    const reader = conversation.body!.getReader()
+    let transcript = ''
+    while (!transcript.includes('Dawn rain taps the leaves')) {
+      const { done, value } = await reader.read()
+      expect(done).toBe(false)
+      transcript += new TextDecoder().decode(value)
+    }
+    expect(transcript).not.toContain('recorded-result')
+    await appendFile(journal, settle + '\n')
+    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read())
+      transcript += new TextDecoder().decode(chunk.value)
+    expect(transcript.match(/recorded-result/g)).toHaveLength(1)
+    expect(transcript).toContain(outRef)
+    expect(transcript).toContain('A 5–7–5 nature haiku')
     expect(inventories).toBe(0)
     expect((await (await fetch(endpoint)).json()).files.entries).toEqual([entry])
     for (const other of [

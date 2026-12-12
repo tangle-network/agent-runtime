@@ -7,7 +7,7 @@ import { safeArchivePath } from '../candidate-execution/workspace-archive'
 import { DEFAULT_WORKSPACE_PATH_BYTES } from '../candidate-execution/workspace-symlinks'
 import { sha256 } from '../content-digest'
 import { FileResultBlobStore } from '../durable/spawn-journal/result-blob-store'
-import { linkAbort, runAbortable } from '../runtime/supervise/abortable'
+import { deadlineSignal, linkAbort, runAbortable } from '../runtime/supervise/abortable'
 import { loadTopSnapshot, type TopSnapshot, type WorkerView } from './top-snapshot'
 import {
   createTopAgentStream,
@@ -19,13 +19,16 @@ import {
   topAgentMetadata,
   topAgentWorker,
   transcriptHistory,
-  type transcriptRows,
   transcriptTail,
 } from './top-transcript'
 
 export type { TopInspection } from './top-transcript'
 
 const SOURCE_READ_TIMEOUT_MS = 30_000
+export type TopTranscriptUpdate = (
+  changedRoots: ReadonlySet<string>,
+  closing?: boolean,
+) => Promise<void> | undefined
 export type TopInspectionSource = (request: {
   readonly root: string
   readonly runId: string
@@ -112,7 +115,7 @@ export async function serveTopAgent({
   base: string
   roots: readonly string[]
   snapshots: ReadonlyMap<string, TopSnapshot>
-  transcripts: Set<(changedRoots: ReadonlySet<string>) => void>
+  transcripts: Set<TopTranscriptUpdate>
   source?: TopInspectionSource
   readSessions?: TopSessionReader
   readWorkspace?: TopWorkspaceReader
@@ -215,18 +218,21 @@ export async function serveTopAgent({
         }
       : result
   }
-  const pursuit =
-    runDir !== root && existsSync(join(runDir, 'observer.jsonl'))
-      ? (await loadTopSnapshot(root, { runDir })).pursuit
-      : snapshots.get(root)?.pursuit
-  let history: ReturnType<typeof transcriptRows> | undefined = await transcriptHistory(
-    worker()!,
-    runDir,
-    pursuit?.nodes.find((node) => node.runId === runId && node.id === workerId),
-  )
+  const readHistory = async (node: WorkerView) => {
+    const pursuit =
+      runDir !== root && existsSync(join(runDir, 'observer.jsonl'))
+        ? (await loadTopSnapshot(root, { runDir })).pursuit
+        : snapshots.get(root)?.pursuit
+    return transcriptHistory(
+      node,
+      runDir,
+      pursuit?.nodes.find((agent) => agent.runId === runId && agent.id === workerId),
+    )
+  }
   if (action !== 'stream') {
-    const [inspection, workspace] = await Promise.all([
+    const [inspection, history, workspace] = await Promise.all([
       readSource(),
+      readHistory(worker()!),
       readWorkspace
         ? inspect().catch(() => ({
             files: { scope: 'workspace' as const, complete: false, entries: [] },
@@ -250,51 +256,53 @@ export async function serveTopAgent({
   }
   const stream = createTopAgentStream(Date.now())
   response.write(`event: reset\ndata: ${JSON.stringify(stream.reset)}\n\n`)
-  let updating = false
-  let finalizing = false
-  const update = (changedRoots: ReadonlySet<string>) => {
-    // Only this agent's own root wakes it (#2355); the close path below forces one final pass naming its root.
-    if (!finalizing && !changedRoots.has(root)) return
-    if (updating || response.destroyed || response.writableEnded) return
-    updating = true
-    void (async () => {
-      const node = worker()
-      if (!node || response.writableLength > 1024 * 1024) {
-        response.destroy()
-        return
-      }
-      const inspection = await readSource()
-      const recorded = history ?? transcriptTail(node)
-      history = undefined
-      const alive = node.status === 'running'
-      const frames = stream.frame({
-        recorded,
-        inspection,
-        alive,
-        includeContext: new URL(request.url ?? '/', base).searchParams.get('context') === '1',
+  let first = true
+  let closing = false
+  let queued = false
+  let delivered = Promise.resolve()
+  // Coalesce notifications that arrive during a read into one more pass. A settle can
+  // append the result blob after the first history read, even while the source is busy.
+  const deliver = async () => {
+    queued = false
+    if (response.destroyed || response.writableEnded) return
+    const node = worker()
+    if (!node || response.writableLength > 1024 * 1024) {
+      response.destroy()
+      return
+    }
+    const alive = node.status === 'running'
+    const [inspection, recorded] = await Promise.all([
+      readSource(),
+      first || !alive ? readHistory(node) : transcriptTail(node),
+    ])
+    first = false
+    const frames = stream.frame({
+      recorded,
+      inspection,
+      alive,
+      includeContext: new URL(request.url ?? '/', base).searchParams.get('context') === '1',
+    })
+    for (const frame of frames) {
+      if (!response.write(`event: ${frame.event}\ndata: ${JSON.stringify(frame.data)}\n\n`))
+        await once(response, 'drain', {
+          signal: deadlineSignal(controller.signal, SOURCE_READ_TIMEOUT_MS),
+        })
+    }
+    if (!alive || (closing && !queued)) response.end('event: end\ndata: {}\n\n')
+  }
+  const update: TopTranscriptUpdate = (changedRoots, final = false) => {
+    if (!changedRoots.has(root)) return
+    closing ||= final
+    if (!queued) {
+      queued = true
+      delivered = delivered.then(deliver).catch(() => {
+        if (!response.destroyed && !response.writableEnded)
+          response.end('event: unavailable\ndata: {}\n\n')
       })
-      for (const frame of frames) {
-        if (!response.write(`event: ${frame.event}\ndata: ${JSON.stringify(frame.data)}\n\n`))
-          await once(response, 'drain', { signal: controller.signal })
-      }
-      if (!alive) {
-        response.write('event: end\ndata: {}\n\n')
-        response.end()
-      }
-    })()
-      .catch(() => {
-        if (!response.destroyed) response.end('event: unavailable\ndata: {}\n\n')
-      })
-      .finally(() => {
-        updating = false
-      })
+    }
+    return delivered
   }
   transcripts.add(update)
-  response.on('close', () => {
-    finalizing = true
-    transcripts.delete(update)
-    // The run may be over for this viewer: one last read so a terminal record appended just before close reaches it.
-    update(new Set([root]))
-  })
-  update(new Set([root]))
+  response.on('close', () => transcripts.delete(update))
+  void update(new Set([root]))
 }
