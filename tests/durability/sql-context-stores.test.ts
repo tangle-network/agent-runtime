@@ -2,6 +2,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { contentAddress } from '../../src/durable/content-address'
+import { openSqlRunStore } from '../../src/durable/sql-run-store'
 import type { CoordinationEvent } from '../../src/mcp/tools/coordination-events'
 import { runGraph } from '../../src/runtime/supervise/graph'
 import { createFencedSqlRunContext } from '../../src/runtime/supervise/sql-run-context'
@@ -20,6 +22,37 @@ afterEach(async () => {
 })
 
 describe('SQL context store invariants', () => {
+  it('keeps restored JSON private and rejects a valid SQL chain with a false result address', async () => {
+    const db = await database()
+    try {
+      const run = await createFencedSqlRunContext(db.adapter, 'restore')
+      const output = { files: [import.meta.url], verified: true }
+      const ref = contentAddress(output)
+      const producer = await run.acquire()
+      try {
+        await producer.context.blobs.put(ref, output)
+      } finally {
+        await producer.release()
+      }
+      const snapshot = await run.readSnapshot!()
+      const first = await snapshot.blobs.get(ref)
+      expect(first).toEqual(output)
+      if (typeof first === 'object' && first) Reflect.set(first, 'verified', false)
+      expect(await snapshot.blobs.get(ref)).toEqual(output)
+      const writer = await (await openSqlRunStore(db.adapter, 'restore')).acquire()
+      try {
+        await writer.append({ kind: 'blobs', ref, value: { ...output, verified: false } })
+      } finally {
+        await writer.release()
+      }
+      await expect(run.readSnapshot!()).rejects.toThrow(/content hash/)
+      await expect(run.acquire()).rejects.toThrow(/content hash/)
+      expect(await snapshot.blobs.get(ref)).toEqual(output)
+    } finally {
+      db.database.close()
+    }
+  })
+
   it('rejects an invalid atomic group without exposing its valid prefix, and aborts its owner', async () => {
     const db = await database()
     try {

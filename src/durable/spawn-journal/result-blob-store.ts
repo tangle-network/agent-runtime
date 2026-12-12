@@ -81,7 +81,7 @@ export function encodeResultBlob(
 }
 
 /** @internal shared with the SQL-backed store. */
-function assertContentAddress(outRef: string, artifact: unknown): void {
+export function assertContentAddress(outRef: string, artifact: unknown): void {
   const expected = contentAddress(artifact)
   if (outRef !== expected) {
     throw new Error(

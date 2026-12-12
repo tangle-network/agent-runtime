@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import type { SqlAdapter } from './sql-adapter'
 
 /** @internal The SQL run context owns the payload schema; this store owns publication. */
@@ -330,6 +331,16 @@ export async function openSqlRunStore<Payload>(
   }
 }
 
+/** Give lease renewals and unrelated requests a turn during long, otherwise synchronous replays. */
+export function replaySlice() {
+  let deadline = performance.now() + 8
+  return async () => {
+    if (performance.now() < deadline) return
+    await nextTurn()
+    deadline = performance.now() + 8
+  }
+}
+
 async function load<Payload>(
   db: Pick<SqlAdapter, 'query'>,
   records: string,
@@ -343,10 +354,12 @@ async function load<Payload>(
     `SELECT id, parent, revision, payload FROM ${records} WHERE run_id = ? AND revision <= ?`,
     [runId, head.revision],
   )
+  const checkpoint = replaySlice()
   const byId = new Map(rows.map((row) => [row.id, row]))
   const history: Payload[] = []
   let id = head.head
   for (let revision = head.revision; revision > 0; revision -= 1) {
+    await checkpoint()
     const row = byId.get(id)
     if (
       !row ||
@@ -365,7 +378,7 @@ async function load<Payload>(
 }
 
 function recordId(parent: string, revision: number, payload: string): string {
-  return createHash('sha256').update(`${revision}\0${parent}\0${payload}`).digest('hex')
+  return createHash('sha256').update(`${revision}\0${parent}\0`).update(payload).digest('hex')
 }
 
 function wait(ms: number, signal?: AbortSignal): Promise<void> {
