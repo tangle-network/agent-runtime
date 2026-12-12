@@ -1140,7 +1140,7 @@ One CLI override for every agent node, at any depth (a maps item graph's nodes i
 
 ###### Inherited from
 
-[`LoadGraphFileOptions`](runtime.md#loadgraphfileoptions).[`seat`](runtime.md#seat-1)
+[`LoadGraphFileOptions`](runtime.md#loadgraphfileoptions).[`seat`](runtime.md#seat-2)
 
 ##### nodeSeats?
 
