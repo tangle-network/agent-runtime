@@ -156,7 +156,7 @@ interface LegacyFork {
 /** A route is a delivery to a real worker, independent of who supervised it. */
 export function projectTopGraphRoutes(forest: SpawnForest, graph?: StoredGraph): TopGraphRoute[] {
   const { joins, forks } = declaredBranches(graph)
-  const routes = []
+  const routes = new Map<string, TopGraphRoute>()
   for (const tree of forest.trees) {
     const labels = new Map(tree.view.nodes.map(({ id, label }) => [id, label]))
     // A manager may run another graph in the same journal. Only a delivered
@@ -220,8 +220,12 @@ export function projectTopGraphRoutes(forest: SpawnForest, graph?: StoredGraph):
       fork = targets && targets.length > next ? { from, targets, next, sources: inputs } : undefined
       latest.set(to, id)
       delivered.add(id)
-      routes.push({ id, from, to, sources: inputs })
+      // Recovery walks the same committed workers again before starting new
+      // work. Rebuild its source scope, but display each actual attempt once.
+      const prior = routes.get(id)
+      if (!prior || (verified && !prior.sources.length && prior.from === from && prior.to === to))
+        routes.set(id, { id, from, to, sources: inputs })
     }
   }
-  return routes
+  return [...routes.values()]
 }

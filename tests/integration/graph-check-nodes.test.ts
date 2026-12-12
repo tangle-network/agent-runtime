@@ -690,4 +690,11 @@ check: { node: verify, pointer: /pass, equals: true }
     ['publish', 0],
     ['verify', 0],
   ])
+  const context = createFileRunContext(join(directory, 'run'))
+  const forest = await loadSpawnForest(context.journal, 'interrupted-check')
+  const routes = projectTopGraphRoutes(forest)
+  expect(routes.map(({ to, sources }) => [to, sources])).toEqual([
+    ['publish', []],
+    ['verify', [routes[0]!.id]],
+  ])
 }, 125_000)
