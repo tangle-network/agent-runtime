@@ -66,23 +66,28 @@ export class FileResultBlobStore implements ResultBlobStore {
   }
 }
 
-/** @internal shared with the SQL-backed store. */
 export function encodeResultBlob(outRef: string, artifact: unknown) {
   return encodeDetachedResultBlob(outRef, detachedCopy(artifact, 'result blob'))
 }
 
-/** The SQL writer already captured its private copy before queueing the record. */
+/** Check both the private input and the value that will survive durable serialization. */
 export async function encodeDetachedResultBlob(outRef: string, detached: unknown) {
-  await assertContentAddress(outRef, detached)
   const slice = replaySlice()
-  const text = JSON.stringify(detached)
-  if (text === undefined) throw new Error('result blob must contain JSON')
+  const text = await encodeResultBlobText(outRef, detached)
   await slice()
   const snapshot: unknown = JSON.parse(text)
   await slice()
   // Both stores retain exactly the JSON value whose address survives durable serialization.
   await assertContentAddress(outRef, snapshot)
   return { snapshot, text }
+}
+
+/** Verify the private input before JSON can omit or transform any of its fields. */
+export async function encodeResultBlobText(outRef: string, detached: unknown): Promise<string> {
+  await assertContentAddress(outRef, detached)
+  const text = JSON.stringify(detached)
+  if (text === undefined) throw new Error('result blob must contain JSON')
+  return text
 }
 
 /** @internal shared with the SQL-backed store. */

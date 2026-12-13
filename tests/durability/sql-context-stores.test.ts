@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { contentAddress } from '../../src/durable/content-address'
 import { openSqlRunStore } from '../../src/durable/sql-run-store'
 import type { CoordinationEvent } from '../../src/mcp/tools/coordination-events'
@@ -38,13 +39,16 @@ describe('SQL context store invariants', () => {
         const writing = producer.context.blobs.put(ref, supplied)
         supplied.events[0]!.fields.z.length = 0
         await writing
+        const read = (await producer.context.blobs.get(ref)) as typeof output
+        read.events[0]!.fields.z.push(1)
+        expect(await producer.context.blobs.get(ref)).toEqual(output)
       } finally {
         await producer.release()
       }
       const snapshot = await run.readSnapshot!()
-      const first = await snapshot.blobs.get(ref)
+      const first = (await snapshot.blobs.get(ref)) as typeof output
       expect(first).toEqual(output)
-      if (typeof first === 'object' && first) Reflect.set(first, 'verified', false)
+      first.events[0]!.fields.z.reverse()
       expect(await snapshot.blobs.get(ref)).toEqual(output)
       const writer = await (await openSqlRunStore(db.adapter, 'restore')).acquire()
       try {
@@ -60,19 +64,105 @@ describe('SQL context store invariants', () => {
     }
   })
 
-  it('refuses a value whose address changes on the JSON round trip before committing', async () => {
+  it('captures fields once and preserves the SQL envelope bytes and chain digest', async () => {
     const db = await database()
     try {
-      const run = await createFencedSqlRunContext(db.adapter, 'lossy')
+      const run = await createFencedSqlRunContext(db.adapter, 'serialization')
       const producer = await run.acquire()
-      const artifact = { events: [{ at: new Date(0) }] }
-      const ref = contentAddress(artifact)
       try {
-        await expect(producer.context.blobs.put(ref, artifact)).rejects.toThrow(/content hash/)
+        const fields = JSON.parse('{"z":"π","__proto__":{"nested":[1]},"a":false}')
+        fields.omitted = undefined
+        fields.numbers = [NaN, -0]
+        const events = [{ seq: 0, fields }, { seq: 1, fields }]
+        const value = { events }
+        const ref = contentAddress(value)
+        const payload = JSON.stringify({ kind: 'blobs', ref, value })
+        let reads = 0
+        class Recording {
+          toJSON() {
+            throw new Error('caller serialization hook was invoked')
+          }
+        }
+        const supplied = Object.defineProperty(new Recording(), 'events', {
+          enumerable: true,
+          get() {
+            reads++
+            // Exercise a capture that used its time slice without a host-speed threshold.
+            vi.advanceTimersByTime(100)
+            return events
+          },
+        })
+        vi.useFakeTimers({ toFake: ['performance'] })
+        let writing: Promise<void>
+        try {
+          writing = producer.context.blobs.put(ref, supplied)
+        } finally {
+          vi.useRealTimers()
+        }
+        fields.__proto__.nested.push(2)
+        events.length = 0
+        await writing
+        expect(reads).toBe(1)
+        const id = createHash('sha256').update('1\0\0').update(payload).digest('hex')
+        const row = db.database
+          .prepare('SELECT id, parent, revision, payload FROM agent_run_records')
+          .get()
+        expect(row).toEqual({ id, parent: '', revision: 1, payload })
+        const cut = await run.readSnapshot!()
+        expect(cut.head).toBe(id)
+        const first = (await cut.blobs.get(ref)) as typeof value
+        expect(Object.hasOwn(first.events[0]!.fields, '__proto__')).toBe(true)
+        expect(Object.getPrototypeOf(first.events[0]!.fields)).toBe(Object.prototype)
+        first.events[0]!.fields.__proto__.nested.pop()
+        const second = await cut.blobs.get(ref)
+        expect(JSON.stringify({ kind: 'blobs', ref, value: second })).toBe(payload)
       } finally {
         await producer.release()
       }
-      expect((await run.readSnapshot!()).revision).toBe(0)
+    } finally {
+      db.database.close()
+    }
+  })
+
+  it.each(['input', 'serialized'])(
+    'refuses a lossy round trip even when the address matches the %s',
+    async (side) => {
+      const db = await database()
+      try {
+        const run = await createFencedSqlRunContext(db.adapter, 'lossy')
+        const producer = await run.acquire()
+        const artifact = { events: [{ at: new Date(0) }] }
+        const ref = contentAddress(
+          side === 'input' ? artifact : JSON.parse(JSON.stringify(artifact)),
+        )
+        try {
+          await expect(producer.context.blobs.put(ref, artifact)).rejects.toThrow(/content hash/)
+          expect(producer.signal.aborted).toBe(true)
+        } finally {
+          await producer.release()
+        }
+        expect((await run.readSnapshot!()).revision).toBe(0)
+      } finally {
+        db.database.close()
+      }
+    },
+  )
+
+  it('refuses uncloneable input at admission and leaves the lease usable', async () => {
+    const db = await database()
+    try {
+      const run = await createFencedSqlRunContext(db.adapter, 'admission')
+      const lease = await run.acquire()
+      try {
+        const ref = contentAddress({})
+        for (const value of [new Proxy({}, {}), { toJSON: () => ({}) }]) {
+          expect(() => lease.context.blobs.put(ref, value)).toThrow(/structured-cloneable/)
+        }
+        await lease.context.blobs.put(ref, {})
+        expect((await run.readSnapshot!()).revision).toBe(1)
+      } finally {
+        await lease.release()
+      }
     } finally {
       db.database.close()
     }

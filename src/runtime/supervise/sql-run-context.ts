@@ -1,10 +1,8 @@
 import { InMemorySpawnJournal } from '../../durable/in-memory-spawn-stores'
 import { replaySlice } from '../../durable/replay-slice'
-import {
-  assertContentAddress,
-  encodeDetachedResultBlob,
-} from '../../durable/spawn-journal/result-blob-store'
+import { assertContentAddress } from '../../durable/spawn-journal/result-blob-store'
 import type { SqlAdapter } from '../../durable/sql-adapter'
+import { captureSqlBlob, copyParsedSqlBlob, type SqlBlobEntry } from '../../durable/sql-result-blob'
 import {
   openSqlRunStore,
   SqlRunOwnershipError,
@@ -19,7 +17,7 @@ import {
   type RunContext,
   type RunContextLease,
 } from './run-context'
-import { detachedCopy, detachedSnapshot } from './snapshot'
+import { detachedSnapshot } from './snapshot'
 import type { SpawnEvent } from './types'
 
 export { SqlRunOwnershipError } from '../../durable/sql-run-store'
@@ -48,7 +46,7 @@ export interface FencedSqlRunContext extends RunContext {
 type Entry =
   | { kind: 'begin'; root: string; at: string }
   | { kind: 'events'; root: string; events: SpawnEvent[] }
-  | { kind: 'blobs'; ref: string; value: unknown }
+  | SqlBlobEntry
   | {
       kind: 'coordination'
       runId: string
@@ -139,17 +137,13 @@ export async function createFencedSqlRunContext(
           check()
           return operation()
         }
-        const commit = (entry: Entry): Promise<void> => {
-          if (!accepting) return unowned()
-          // Reuse the in-memory stores' validation and snapshots. Their projection is not
-          // observable while a publication is pending; a failed publication poisons this lease.
-          const captured =
-            entry.kind === 'blobs'
-              ? detachedCopy(entry, 'SQL run record')
-              : detachedSnapshot(entry, 'SQL run record')
-          const write = tail.then(async () => {
+        const publish = async (record: Entry) => {
+          if (await view.apply(record)) await lease.append(record)
+        }
+        const enqueue = (operation: () => Promise<void>) => {
+          const write = tail.then(() => {
             check()
-            if (await view.apply(captured)) await lease.append(captured)
+            return operation()
           })
           tail = write.catch((error) => {
             hasFailed = true
@@ -157,6 +151,15 @@ export async function createFencedSqlRunContext(
             failureController.abort(error)
           })
           return write
+        }
+        const commit = (entry: Entry): Promise<void> => {
+          if (!accepting) return unowned()
+          if (entry.kind === 'blobs') {
+            const captured = captureSqlBlob(entry)
+            return enqueue(async () => publish(await captured.decode())).finally(captured.close)
+          }
+          const captured = detachedSnapshot(entry, 'SQL run record')
+          return enqueue(() => publish(captured))
         }
         const bound: RunContext = {
           durability: 'sql',
@@ -208,7 +211,7 @@ async function projection(entries: readonly Entry[]) {
   const journal = new InMemorySpawnJournal()
   const values = new Map<string, unknown>()
   const blobs = {
-    get: async (ref: string) => structuredClone(values.get(ref)),
+    get: (ref: string) => copyParsedSqlBlob(values.get(ref)),
   }
   const beginnings = new Map<string, string>()
   const coordination: CoordinationRecord[] = []
@@ -224,9 +227,11 @@ async function projection(entries: readonly Entry[]) {
         for (const event of entry.events) await journal.appendEvent(entry.root, event)
         return entry.events.length > 0
       case 'blobs': {
-        const { snapshot } = await encodeDetachedResultBlob(entry.ref, entry.value)
+        // New writes have passed their pre-serialization check. Check the parsed
+        // value, including duplicate puts, before the lease can publish the record.
+        await assertContentAddress(entry.ref, entry.value)
         if (values.has(entry.ref)) return false
-        values.set(entry.ref, snapshot)
+        values.set(entry.ref, entry.value)
         return true
       }
       case 'coordination':

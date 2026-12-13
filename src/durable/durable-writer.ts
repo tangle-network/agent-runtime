@@ -11,7 +11,7 @@
  *   did, for callers whose contract is synchronous.
  * - `durableCallAsync` resolves with the writer's answer and leaves the event loop free.
  * - On the writer thread both run the operation inline, so a fenced helper may call another.
- * - Operations run in the order they were sent, sync and async alike.
+ * - File operations run in the order they were sent, sync and async alike.
  * - A call that blocks its thread fails when the writer finishes no operation for the stall window
  *   (`durableWriterStallMs`): a blocked thread cannot see the writer exit any other way. An
  *   awaited call records each such window as a process warning (`DURABLE_WRITER_STALL_WARNING`)
@@ -26,7 +26,13 @@
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
-import { isMainThread, MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_threads'
+import {
+  isMainThread,
+  MessageChannel,
+  type MessagePort,
+  receiveMessageOnPort,
+  Worker,
+} from 'node:worker_threads'
 import { RUNTIME_LIMIT_DEFAULTS, runtimeLimitMs } from '../runtime/runtime-limits'
 import {
   currentRunWriteClaim,
@@ -321,8 +327,17 @@ export function durableCall<T>(operation: DurableOperation): T {
   }
 }
 
+/** A pure preparation can consume its private port locally if dispatch fails before transfer. */
+interface PreparationTransfer<T> {
+  port: MessagePort
+  ifUnsent: () => Promise<T>
+}
+
 /** Perform `operation` on the writer without blocking this thread. */
-export function durableCallAsync<T>(operation: DurableOperation): Promise<T> {
+export function durableCallAsync<T>(
+  operation: DurableOperation,
+  transfer?: PreparationTransfer<T>,
+): Promise<T> {
   if (onDurableWriterThread()) {
     try {
       return Promise.resolve(runInline!(operation) as T)
@@ -334,7 +349,7 @@ export function durableCallAsync<T>(operation: DurableOperation): Promise<T> {
   try {
     state = current()
   } catch (error) {
-    return Promise.reject(error)
+    return transfer ? transfer.ifUnsent() : Promise.reject(error)
   }
   const sent = request(operation, false)
   const stallMs = durableWriterStallMs()
@@ -359,7 +374,15 @@ export function durableCallAsync<T>(operation: DurableOperation): Promise<T> {
     const timer = watch(Atomics.load(state.signal, FINISHED))
     state.pending.set(sent.id, { resolve: resolve as (value: unknown) => void, reject, timer })
     state.worker.ref()
-    state.worker.postMessage(sent)
+    try {
+      state.worker.postMessage(sent, transfer && [transfer.port])
+    } catch (error) {
+      clearTimeout(timer)
+      state.pending.delete(sent.id)
+      if (state.pending.size === 0) state.worker.unref()
+      if (transfer) resolve(transfer.ifUnsent())
+      else reject(error)
+    }
   })
 }
 

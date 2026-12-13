@@ -1,8 +1,8 @@
 /**
- * The durable writer thread's entry (durable-writer.ts): it runs each named operation it receives,
- * in the order received, under the claim the caller held, with the same synchronous fence and
- * fsync the caller's thread used to run. A synchronous caller is answered on its own port and woken
- * through the shared signal; an asynchronous one through the thread's message port.
+ * The durable writer runs file operations in receive order under the caller's synchronous fence.
+ * SQL blob preparation may yield between hash slices. Publication belongs to the SQL lease.
+ * A synchronous caller receives its reply on a private port and wakes through the shared signal.
+ * An asynchronous caller receives its reply through the thread's message port.
  *
  * @internal
  */
@@ -33,7 +33,7 @@ import { runWithWriteClaim } from './run-fence'
 import { acquireRunLockFenced, releaseRunLockFenced } from './run-lock'
 import { makeRunDirectoryFenced, reopenSettleFenced } from './run-reopen'
 
-// Every operation a caller may send by name. Each takes its own fence; none takes a callback.
+// File operations take their own fence. Only the SQL codec receives a transferred message port.
 const OPERATIONS: Readonly<Record<string, (...args: never[]) => unknown>> = {
   acquireRunLock: acquireRunLockFenced,
   appendCommittedLine,
@@ -46,6 +46,8 @@ const OPERATIONS: Readonly<Record<string, (...args: never[]) => unknown>> = {
   publishExclusiveDurableFile: publishExclusiveFenced,
   releaseRunLock: releaseRunLockFenced,
   reopenSettle: reopenSettleFenced,
+  serializeSqlBlob: async (port: MessagePort) =>
+    (await import('./sql-result-blob')).serializeSqlBlob(port),
   syncStreamFile: syncStreamFileFenced,
   writeAtomicDurableFile: writeAtomicFenced,
   writeStreamLines: writeStreamLinesFenced,
@@ -75,13 +77,14 @@ becomeDurableWriter(perform)
 
 const { syncReplies, signal } = workerData as { syncReplies: MessagePort; signal: Int32Array }
 
-parentPort!.on('message', (request: DurableWriterRequest) => {
+parentPort!.on('message', async (request: DurableWriterRequest) => {
   let reply: DurableWriterReply
   try {
-    const value =
+    const result =
       request.claim === undefined
         ? perform(request)
         : runWithWriteClaim(request.claim, () => perform(request))
+    const value = result instanceof Promise ? await result : result
     reply = { id: request.id, ok: true, value }
   } catch (error) {
     const failure = error instanceof Error ? error : new Error(String(error))
