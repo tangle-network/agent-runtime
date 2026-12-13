@@ -36,10 +36,10 @@ export class SqlRunOwnershipError extends Error {
 }
 
 /** @internal An immutable ownership capability. Never rebound to a later generation. */
-export interface SqlRunLease<Payload> {
+export interface SqlRunLease<Payload, Input = Payload> {
   readonly signal: AbortSignal
   readonly records: readonly Payload[]
-  append(payload: Payload): Promise<void>
+  append(payload: Input): Promise<void>
   release(): Promise<void>
 }
 
@@ -167,7 +167,7 @@ export async function openSqlRunStoreWithEncoder<Payload, Input>(
       return (await readSnapshot()).records
     },
     readSnapshot,
-    async acquire(signal?: AbortSignal) {
+    async acquire(signal?: AbortSignal): Promise<SqlRunLease<Payload, Input>> {
       signal?.throwIfAborted()
       const observed = await readHead()
       if (observed.owner !== '') await wait(leaseMs, signal)
@@ -229,7 +229,7 @@ export async function openSqlRunStoreWithEncoder<Payload, Input>(
       }, heartbeatMs)
       timer.unref()
 
-      const lease = {
+      const lease: SqlRunLease<Payload, Input> = {
         signal: controller.signal,
         get records() {
           // The first reader takes the private, already verified decode. The durable
