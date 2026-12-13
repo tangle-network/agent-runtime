@@ -66,6 +66,7 @@ export async function captureAgentCodeCandidateWorkspace(
     source.surface.candidateTree,
     {},
     workspaceLimits(options.limits),
+    { signal: options.artifactPersistence?.signal },
   )
   return captureAgentCandidateWorkspaceFiles(files, options)
 }

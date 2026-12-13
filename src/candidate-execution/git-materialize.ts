@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -17,8 +18,13 @@ import type {
   AgentCandidateExecutorTaskOutcomeCapture,
   AgentCandidateRepositoryPort,
 } from './types'
-import { captureAgentCandidateWorkspaceFiles, workspaceLimits } from './workspace-archive'
-import { assertWorkspaceSymlinks } from './workspace-symlinks'
+import {
+  type AgentCandidateWorkspaceArchiveLimits,
+  assertGitObjectId,
+  captureAgentCandidateWorkspaceFiles,
+  workspaceLimits,
+} from './workspace-archive'
+import { assertWorkspaceSymlinks, DEFAULT_WORKSPACE_PATH_BYTES } from './workspace-symlinks'
 
 interface GitResult {
   stdout: Buffer
@@ -399,25 +405,20 @@ async function assertSafeTree(
   ).stdout
   const entries = parseTreeEntries(listing)
   if (entries.length === 0) throw new Error('candidate Git tree cannot be empty')
-  const files: Array<{ path: string; mode: number; bytes: Uint8Array }> = entries.map((entry) => ({
-    path: entry.path,
-    mode: workspaceGitFileMode(entry),
-    bytes: Buffer.alloc(0),
-  }))
-  for (const [index, entry] of entries.entries()) {
-    const file = files[index]!
-    if (file.mode === candidateWorkspaceSymlinkMode) {
-      file.bytes = (
-        await runCandidateGit(
-          repositoryRoot,
-          ['cat-file', 'blob', entry.object],
-          undefined,
-          environment,
-        )
-      ).stdout
-    }
+  const files: Array<{ path: string; mode: number; bytes: Uint8Array }> = []
+  const links: GitBlobEntry[] = []
+  for (const entry of entries) {
+    const mode = workspaceGitFileMode(entry)
+    if (mode === candidateWorkspaceSymlinkMode) links.push({ ...entry, mode })
+    else files.push({ path: entry.path, mode, bytes: Buffer.alloc(0) })
   }
-  assertWorkspaceSymlinks(files)
+  const targets = await readCandidateGitBlobs(
+    repositoryRoot,
+    links,
+    environment,
+    workspaceLimits(undefined),
+  )
+  assertWorkspaceSymlinks(files.concat(targets))
 }
 
 /** Read the exact regular files and contained symbolic links of one signed Git tree. */
@@ -437,44 +438,136 @@ export async function readCandidateGitTreeFiles(
       options,
     )
   ).stdout
-  const files: Array<{ path: string; mode: number; bytes: Uint8Array }> = []
   const entries = parseTreeEntries(listing)
   if (limits && entries.length > limits.maxFiles) {
     throw new Error('candidate Git tree exceeds maxFiles')
   }
-  let totalBytes = 0
-  for (const entry of entries) {
-    const mode = workspaceGitFileMode(entry)
-    if (entry.size === undefined) {
-      throw new Error(`candidate Git tree is missing blob size: ${entry.path}`)
-    }
-    if (limits && entry.size > limits.maxFileBytes) {
-      throw new Error(`candidate Git tree file exceeds maxFileBytes: ${entry.path}`)
-    }
-    totalBytes += entry.size
-    if (limits && totalBytes > limits.maxTotalFileBytes) {
-      throw new Error('candidate Git tree exceeds maxTotalFileBytes')
-    }
-    const bytes = (
-      await runCandidateGit(
-        repositoryRoot,
-        ['cat-file', 'blob', entry.object],
-        undefined,
-        environment,
-        options,
-      )
-    ).stdout
-    if (bytes.byteLength !== entry.size) {
-      throw new Error(`candidate Git blob size changed: ${entry.path}`)
-    }
-    files.push({
-      path: entry.path,
-      mode,
-      bytes: Uint8Array.from(bytes),
-    })
-  }
+  const blobs = entries.map((entry) => ({ ...entry, mode: workspaceGitFileMode(entry) }))
+  const files = await readSizedGitBlobs(repositoryRoot, blobs, environment, limits, options)
   assertWorkspaceSymlinks(files)
   return files.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0))
+}
+
+interface GitBlobEntry {
+  object: string
+  path: string
+  mode: number
+  size?: number
+}
+
+function gitBlobRequest(entries: readonly GitBlobEntry[]): Buffer {
+  const lines = entries.map(({ object }) => {
+    assertGitObjectId(object, 'blob')
+    return `${object}\n`
+  })
+  return Buffer.from(lines.join(''))
+}
+
+/** Inspect every object before reading content, including staged blobs absent from the worktree. */
+export async function readCandidateGitBlobs(
+  root: string,
+  entries: readonly GitBlobEntry[],
+  environment: Record<string, string>,
+  limits: AgentCandidateWorkspaceArchiveLimits,
+  signal?: AbortSignal,
+): Promise<Array<{ path: string; mode: number; bytes: Uint8Array }>> {
+  signal?.throwIfAborted()
+  if (!entries.length) return []
+  // One line holds at most a SHA-256 id, " blob ", a safe integer size, and LF.
+  const { stdout } = await runCandidateGit(
+    root,
+    ['cat-file', '--batch-check', '--buffer'],
+    gitBlobRequest(entries),
+    environment,
+    { maxOutputBytes: Math.min(limits.maxArchiveBytes, entries.length * 87), signal },
+  )
+  const sizes = stdout.toString('utf8').split('\n')
+  if (sizes.pop() !== '' || sizes.length !== entries.length) {
+    throw new Error('candidate Git blob metadata is incomplete')
+  }
+  const blobs = entries.map((entry, index) => {
+    const match = /^([a-f0-9]{40}|[a-f0-9]{64}) blob (0|[1-9]\d*)$/u.exec(sizes[index]!)
+    if (!match || match[1] !== entry.object) {
+      throw new Error('candidate Git blob metadata is invalid')
+    }
+    return { ...entry, size: Number(match[2]) }
+  })
+  return readSizedGitBlobs(root, blobs, environment, limits, { signal })
+}
+
+/** Keep each buffered response small unless one admitted blob needs more. */
+async function readSizedGitBlobs(
+  root: string,
+  entries: readonly GitBlobEntry[],
+  environment: Record<string, string>,
+  limits: { maxFileBytes: number; maxTotalFileBytes: number } | undefined,
+  options: { maxOutputBytes?: number; signal?: AbortSignal } = {},
+): Promise<Array<{ path: string; mode: number; bytes: Uint8Array }>> {
+  options.signal?.throwIfAborted()
+  let total = 0
+  const blobs = entries.map(({ object, path, mode, size }) => {
+    if (size === undefined || !Number.isSafeInteger(size) || size < 0) {
+      throw new Error(`candidate Git blob size is invalid: ${path}`)
+    }
+    if (limits && size > limits.maxFileBytes) {
+      throw new Error(`candidate Git file exceeds maxFileBytes: ${path}`)
+    }
+    if (limits && size > limits.maxTotalFileBytes - total) {
+      throw new Error('candidate Git files exceed maxTotalFileBytes')
+    }
+    if (options.maxOutputBytes !== undefined && size > options.maxOutputBytes) {
+      throw new Error('candidate Git command exceeds maxOutputBytes')
+    }
+    if (mode === candidateWorkspaceSymlinkMode && size > DEFAULT_WORKSPACE_PATH_BYTES) {
+      throw new Error(`workspace symlink target exceeds the path bound: ${path}`)
+    }
+    total += size
+    const header = Buffer.from(`${object} blob ${size}\n`)
+    return { object, path, mode, size, header }
+  })
+
+  const files: Array<{ path: string; mode: number; bytes: Uint8Array }> = []
+  const batchBytes = Math.min(4 * 1024 * 1024, options.maxOutputBytes ?? Infinity)
+  let start = 0
+  while (start < blobs.length) {
+    let end = start
+    let responseBytes = 0
+    while (end < blobs.length && end - start < 1024) {
+      const { header, size } = blobs[end]!
+      const frameBytes = header.length + size + 1
+      if (end > start && responseBytes + frameBytes > batchBytes) break
+      responseBytes += frameBytes
+      end++
+    }
+    const batch = blobs.slice(start, end)
+    const { stdout } = await runCandidateGit(
+      root,
+      ['cat-file', '--batch', '--buffer'],
+      gitBlobRequest(batch),
+      environment,
+      { maxOutputBytes: responseBytes, signal: options.signal },
+    )
+    options.signal?.throwIfAborted()
+    let offset = 0
+    for (const { object, path, mode, size, header } of batch) {
+      const data = offset + header.length
+      const next = data + size
+      if (!stdout.subarray(offset, data).equals(header) || stdout[next] !== 0x0a) {
+        throw new Error(`invalid Git batch response for ${path}`)
+      }
+      const bytes = stdout.subarray(data, next)
+      const id = createHash(object.length === 40 ? 'sha1' : 'sha256')
+        .update(`blob ${size}\0`)
+        .update(bytes)
+        .digest('hex')
+      if (id !== object) throw new Error(`candidate Git blob identity mismatch: ${path}`)
+      files.push({ path, mode, bytes: Uint8Array.from(bytes) })
+      offset = next + 1
+    }
+    if (offset !== stdout.length) throw new Error('unexpected trailing Git batch data')
+    start = end
+  }
+  return files
 }
 
 function workspaceGitFileMode(entry: { type: string; mode: string; path: string }): number {
@@ -499,15 +592,17 @@ function parseTreeEntries(bytes: Uint8Array): Array<{
   if (!Buffer.from(decoded, 'utf8').equals(raw)) {
     throw new Error('candidate Git tree contains a non-UTF-8 path')
   }
-  const rows = decoded.split('\0').filter(Boolean)
+  const rows = decoded.split('\0')
+  if (rows.pop() !== '') throw new Error('unterminated Git tree listing')
   return rows.map((row) => {
     const tab = row.indexOf('\t')
     const header = row.slice(0, tab).split(' ').filter(Boolean)
     const path = row.slice(tab + 1)
     const [mode, type, object, sizeText] = header
-    if (tab < 1 || !mode || !type || !object || !path) {
+    if (tab < 1 || header.length > 4 || !mode || !type || !object || !path) {
       throw new Error('malformed Git tree entry')
     }
+    assertGitObjectId(object, 'tree entry')
     const size = sizeText && /^\d+$/.test(sizeText) ? Number(sizeText) : undefined
     if (size !== undefined && !Number.isSafeInteger(size)) {
       throw new Error('candidate Git tree entry size exceeds the safe integer range')
