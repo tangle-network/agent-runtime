@@ -103,6 +103,7 @@ export function createToolProgressObserver(observation: ExecutorObservation) {
       endedAt: at,
       durationKnown: startedAt !== undefined,
       status: event.status,
+      ...(event.exitCode === undefined ? {} : { exitCode: event.exitCode }),
       ...(event.error ? { error: event.error } : {}),
     })
   }

@@ -263,6 +263,8 @@ function observationSpan(t: RunTrace, event: RuntimeHookEvent): OtelSpan {
     if (tool) attrs[ATTR.toolName] = tool
     const call = str(p.toolCallId)
     if (call) attrs['tool.call_id'] = call
+    if (typeof p.exitCode === 'number' && Number.isSafeInteger(p.exitCode))
+      attrs['tangle.tool.exit_code'] = p.exitCode
     if (typeof p.durationKnown === 'boolean') attrs['tangle.tool.duration_known'] = p.durationKnown
   } else {
     attrs[ATTR.spanKind] = 'CHAIN'

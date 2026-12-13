@@ -366,6 +366,8 @@ export type RuntimeStreamEvent =
       toolName: string
       toolCallId?: string
       result?: unknown
+      status?: 'ok' | 'error'
+      exitCode?: number
       timestamp?: string
     }
   | {

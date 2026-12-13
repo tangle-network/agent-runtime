@@ -37,6 +37,7 @@ export function rootStreamToolSpans(
   const spans: ToolSpan[] = []
   // Open calls by attempt and call id, or by tool name for a harness that sends no call id.
   const open = new Map<string, ToolSpan>()
+  const keyOf = (attempt: number, name: string, id?: string) => JSON.stringify([attempt, name, id])
   let prose: { span: ToolSpan; text: string; kind: string; attempt: number } | undefined
   const at = (record: RootStreamRecord) => {
     const ms = Date.parse(record.at)
@@ -90,26 +91,30 @@ export function rootStreamToolSpans(
         span.attributes = { ...span.attributes, toolCallId: event.toolCallId }
       }
       spans.push(span)
-      open.set(`${record.attempt}\u0000${event.toolCallId ?? `name:${event.toolName}`}`, span)
+      open.set(keyOf(record.attempt, event.toolName, event.toolCallId), span)
       continue
     }
     if (event.kind === 'tool_result') {
-      const key = `${record.attempt}\u0000${event.toolCallId ?? `name:${event.toolName}`}`
+      const key = keyOf(record.attempt, event.toolName, event.toolCallId)
       const call = open.get(key)
-      if (call !== undefined) {
-        open.delete(key)
-        call.result = event.result
-        call.endedAt = at(record)
-        continue
-      }
+      const endedAt = at(record)
+      open.delete(key)
       // A result whose call the stream never recorded keeps its own span.
-      spans.push({
+      const span: ToolSpan = call ?? {
         ...base(record, event.toolName),
         args: undefined,
         argsCaptured: false,
-        result: event.result,
-        endedAt: at(record),
-      })
+        endedAt,
+      }
+      if (!call && event.toolCallId !== undefined) {
+        span.attributes = { ...span.attributes, toolCallId: event.toolCallId }
+      }
+      span.result = event.result
+      span.endedAt = endedAt
+      if (event.status !== undefined) span.status = event.status
+      if (event.exitCode !== undefined)
+        span.attributes = { ...span.attributes, exitCode: event.exitCode }
+      if (!call) spans.push(span)
     }
     // Interaction requests and native child-task updates are not tool evidence; the child's own
     // trace is the worker's, which this store reads separately.

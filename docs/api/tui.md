@@ -320,6 +320,14 @@ Workers and supervisors expose optional epoch `lastActivityAt` and full-stream
 
 > `optional` **result?**: `unknown`
 
+###### status?
+
+> `optional` **status?**: `"error"` \| `"ok"`
+
+###### exitCode?
+
+> `optional` **exitCode?**: `number`
+
 ***
 
 ### TopAgentRowsFrame

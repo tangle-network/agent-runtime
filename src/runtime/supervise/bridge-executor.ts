@@ -51,7 +51,7 @@ import {
   profileModelExecutionSettings,
 } from './model-policy'
 import { type ActivityLog, createActivityLog, type ExecutorProgress } from './progress'
-import { createPushTraceSource, type ToolStepInput, type TraceSource } from './trace-source'
+import { createToolTraceRecorder, type TraceSource } from './trace-source'
 import type {
   Executor,
   ExecutorCancellation,
@@ -185,7 +185,7 @@ export const bridgeExecutor: ExecutorFactory<unknown> = (spec, ctx) => {
   }
   // One push source per SPAWN, not per turn: a steered worker's turn 4 tool calls belong to the
   // same trace as its turn 0 calls, and `collect()` must still answer after the stream drains.
-  const trace = createPushTraceSource({ runId: sessionId })
+  const trace = createToolTraceRecorder({ runId: sessionId })
 
   // Interface's AgentExecutionPreparationReceipt cannot be reused here yet: it is a pre-compute
   // contract requiring an execution-bound workspace lease, source/prepared workspace digests,
@@ -276,9 +276,7 @@ export const bridgeExecutor: ExecutorFactory<unknown> = (spec, ctx) => {
         controller,
         activeRuns,
         observation,
-        record: (step: ToolStepInput) => {
-          trace.record(step)
-        },
+        openTraceTurn: trace.openTurn,
         onProviderAttemptStart: () => recordRuntimeOwnedProviderAttemptStart(executor),
         onProviderDispatchNotStarted: () => recordRuntimeOwnedProviderDispatchNotStarted(executor),
         onProviderModel: (model) => recordRuntimeOwnedProviderModel(executor, model),
