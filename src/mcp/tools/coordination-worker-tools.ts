@@ -523,15 +523,13 @@ function cancelWorkerTool({ opts, spawn, workers }: WorkerToolsCtx): McpToolDesc
       const workerId = str(a.workerId, 'workerId')
       const why = a.reason === undefined ? 'cancelled by its manager' : str(a.reason, 'reason')
       // Exact ids only: a label or profile name could name a sibling the manager did not mean.
-      const own = opts.scope.view.nodes.some(
-        (node) => node.id === workerId && isLiveNodeStatus(node.status),
-      )
-      const cancelled = own ? spawn.abortWorker(workerId, why) : undefined
+      const { nodes, root } = opts.scope.view
+      const worker = nodes.find((node) => node.id === workerId)
+      const cancelled =
+        worker && isLiveNodeStatus(worker.status) ? spawn.abortWorker(workerId, why) : undefined
       if (
         cancelled === undefined &&
-        opts.scope.view.nodes.some(
-          (node) => node.id === workerId && node.parent === opts.scope.view.root,
-        ) &&
+        worker?.parent === root &&
         (await opts.scope.releaseHeld?.(workerId, 'cancel-worker')) === true
       ) {
         return {
