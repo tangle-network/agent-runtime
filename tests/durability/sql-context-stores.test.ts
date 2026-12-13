@@ -73,7 +73,10 @@ describe('SQL context store invariants', () => {
         const fields = JSON.parse('{"z":"π","__proto__":{"nested":[1]},"a":false}')
         fields.omitted = undefined
         fields.numbers = [NaN, -0]
-        const events = [{ seq: 0, fields }, { seq: 1, fields }]
+        const events = [
+          { seq: 0, fields },
+          { seq: 1, fields },
+        ]
         const value = { events }
         const ref = contentAddress(value)
         const payload = JSON.stringify({ kind: 'blobs', ref, value })
