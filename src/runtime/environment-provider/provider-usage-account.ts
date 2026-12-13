@@ -31,6 +31,7 @@ export class ProviderUsageAccount {
   private readonly subscription: boolean
   private readonly subscriptionTurns: ReturnType<typeof priceSubscriptionTurn>[] = []
   private sawTerminalUsage = false
+  private reportedEmptyTail = false
   private finalized = false
   private stopRequested = false
 
@@ -333,6 +334,16 @@ export class ProviderUsageAccount {
     if (this.subscription) {
       // The shared ledger has already removed replay and differenced terminal totals.
       if (input > 0 || output > 0 || receipt.tokensKnown === false) {
+        // Result (or error) and done can both report the same unmeasured tail.
+        // Keep the ledger's unknown flag above, but value that tail only once.
+        const emptyTail =
+          !request &&
+          input === 0 &&
+          output === 0 &&
+          event !== undefined &&
+          canonicalSandboxUsageMode(event) === 'cumulative'
+        if (emptyTail && this.reportedEmptyTail) return
+        this.reportedEmptyTail = emptyTail
         yield this.creditSubscription(
           {
             input,
