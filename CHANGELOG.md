@@ -1,3 +1,17 @@
+## 15.0.10
+
+Local workflow inspection follows recorded step handoffs. Select a step to inspect its result, review a patch or download the retained files for that exact attempt. If a worker finishes while you are watching, its recorded result arrives in the same conversation. For OpenCode calls, the live stream now waits for the command when the first update only reserves the call ID.
+
+Import `TopRunOptions` and `TopWorkspace` from `@tangle-network/agent-runtime/tui` when implementing a workflow viewer.
+
+Opening a completed worker with a partial conversation shows the result after its messages and tool calls, in the same order as watching it finish live.
+
+Pass an optional `graphs` map to `loadTopSnapshot` to inspect recorded routes using their original graph definitions.
+
+SQL run inspection and recovery now yield between batches and verify stored results without cloning and serializing every blob again.
+
+Read a worker’s result summary and open or copy the full JSON without scrolling through duplicate output. On phones, return to the file list from a preview, even after a read fails. Compare and download files without losing sight of their names.
+
 ## 15.0.9
 
 Cancelling a manager now waits for descendant teardown and usage accounting within the existing cleanup deadline. Concurrent cancellations no longer lose late journal entries to another acknowledgement.
