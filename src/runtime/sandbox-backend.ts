@@ -8,43 +8,13 @@
  * @experimental
  */
 
-import type { AgentProfile, HarnessType } from '@tangle-network/agent-interface'
-import type { CreateSandboxOptions } from '@tangle-network/sandbox'
+import type { AgentProfile } from '@tangle-network/agent-interface'
+import { ALL_BACKEND_TYPES, type CreateSandboxOptions } from '@tangle-network/sandbox'
 import { assertSandboxProfileCompatibility } from './sandbox-profile-compat'
 import { assertExecutableAgentProfile, concreteProfileModel } from './supervise/model-policy'
 
 type BackendType = NonNullable<CreateSandboxOptions['backend']>['type']
 type BackendOverride = NonNullable<CreateSandboxOptions['backend']>
-
-/**
- * Harnesses the sandbox accepts as a `backend.type`. `gemini` is a
- * `HarnessType` with no sandbox backend, so it is absent here and a profile
- * declaring it cannot run through this path.
- *
- * The double `satisfies` pins both directions: an entry the sandbox drops stops
- * compiling, and an entry that is not a harness stops compiling.
- */
-const harnessBackends = [
-  'claude-code',
-  'nanoclaw',
-  'codex',
-  'opencode',
-  'kimi-code',
-  'pi',
-  'prime',
-  'hermes',
-  'openclaw',
-  'amp',
-  'factory-droids',
-  'acp',
-  'cli-base',
-] as const satisfies readonly HarnessType[] satisfies readonly BackendType[]
-
-function harnessAsBackendType(harness: HarnessType): BackendType | undefined {
-  return (harnessBackends as readonly string[]).includes(harness)
-    ? (harness as BackendType)
-    : undefined
-}
 
 /**
  * Resolve the backend `type` from the exact profile's declared `harness`.
@@ -58,14 +28,14 @@ function resolveBackendType(
   override: Partial<BackendOverride> | undefined,
 ): BackendType {
   const declared = profile.harness
-  const selected = declared === undefined ? undefined : harnessAsBackendType(declared)
+  const selected = ALL_BACKEND_TYPES.find((backend) => backend === declared)
   if (selected === undefined) {
     throw new Error(
       `buildBackendOptions: profile declares harness ${JSON.stringify(declared)}, which the sandbox has no backend for. ` +
-        `Runnable harnesses: ${harnessBackends.join(', ')}.`,
+        `Runnable harnesses: ${ALL_BACKEND_TYPES.join(', ')}.`,
     )
   }
-  if (override?.type && selected && override.type !== selected) {
+  if (override?.type !== undefined && override.type !== selected) {
     throw new Error(
       `buildBackendOptions: backend override ${JSON.stringify(override.type)} conflicts with AgentProfile backend ${JSON.stringify(selected)}`,
     )
