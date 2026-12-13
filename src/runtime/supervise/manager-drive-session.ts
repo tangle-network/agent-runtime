@@ -316,11 +316,12 @@ export class ManagerDriveSession {
     now: () => number,
   ): Promise<ActiveSeat> {
     const events = (await seatSelection.journal.loadTree(seatJournalRoot)) ?? []
+    const root = scope.view.root
     const paused = [...events]
       .reverse()
       .find(
         (event) =>
-          event.id === scope.view.root &&
+          event.id === root &&
           (event.kind === 'seat-paused' ||
             (event.kind === 'seat-segment' && event.phase === 'started')),
       )
@@ -333,7 +334,7 @@ export class ManagerDriveSession {
         const seat = await seatChain.next(usageLimit && !afterRecheck, afterRecheck)
         await resumeAdmission?.()
         this.activeSeat = seat
-        if (afterRecheck) await seatSelection.onPause(scope.view.root, '', 'resumed')
+        if (afterRecheck) await seatSelection.onPause(root, '', 'resumed')
         return seat
       } catch (error) {
         if (!(error instanceof SeatPauseError)) throw error
@@ -346,13 +347,13 @@ export class ManagerDriveSession {
           pausedUntil = error.resumeAt
           await seatSelection.journal.appendEvent(seatJournalRoot, {
             kind: 'seat-paused',
-            id: scope.view.root,
+            id: root,
             resumeAt: error.resumeAt,
             ...(error.detail === undefined ? {} : { detail: error.detail }),
             seq: Date.parse(error.resumeAt),
             at: new Date(now()).toISOString(),
           })
-          await seatSelection.onPause(scope.view.root, error.resumeAt, 'paused')
+          await seatSelection.onPause(root, error.resumeAt, 'paused')
         }
         // A paused manager has no seat to act with: nothing before the reset rechecks the chain. An
         // aborted scope returns every wait at once, and re-selecting then wrote one pause of

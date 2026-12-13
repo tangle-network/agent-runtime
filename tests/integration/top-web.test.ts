@@ -444,40 +444,52 @@ test('Router canonical records preserve user messages and tool pairs without a n
     if (materialized.kind !== 'materialized' || bound.kind !== 'execution-bound')
       throw new Error('Recorded worker lacks its materialization or attempt binding')
     const attemptId = `${bound.binding.attemptId}:reopened`
-    await journal.appendEvent(runId, {
-      kind: 'spawned',
-      id: `${runId}:s2`,
-      parent: runId,
-      label: 'haiku-c',
-      runtime: 'driver',
-      budget: { maxIterations: 10, maxTokens: 100000 },
-      seq: 100000,
-      at: new Date().toISOString(),
-    })
-    // The kernel reuses the immutable node receipt and publishes only the new binding.
-    await appendExactMaterializationEvent(journal, runId, materialized)
-    await appendExactMaterializationEvent(journal, runId, {
-      ...bound,
-      binding: { ...bound.binding, attemptId },
-    })
     const selected = async () => {
       const frame = (await (await fetch(`${web.url}api/top`)).json()) as TopSnapshotFrame
       return frame.snapshots[0]!.supervisors[0]!.workers.find(
         (entry) => entry.id === `${runId}:s2`,
       )!
     }
-    await expect.poll(async () => (await selected()).status).toBe('running')
+    const settled = await selected()
+    expect(settled.status).toBe('done')
+    const spawn = prior.find((event) => event.kind === 'spawned' && event.id === settled.id)
+    if (spawn?.kind !== 'spawned') throw new Error('Recorded worker lacks its grant')
+    await expect(
+      journal.appendEvent(runId, { ...spawn, budget: { ...spawn.budget, maxTokens: 1 } }),
+    ).rejects.toThrow(/duplicate spawn/)
+    if (!spawn.ownedTreeRoot) throw new Error('Recorded driver lacks its owned tree')
+    // A crash can leave the owned copy one write behind the parent on the next attempt.
+    await appendExactMaterializationEvent(journal, spawn.ownedTreeRoot, materialized)
+    await appendExactMaterializationEvent(journal, spawn.ownedTreeRoot, bound)
+    const reboundAt = new Date().toISOString()
+    // The kernel reuses the immutable node receipt and publishes only the new binding.
+    await appendExactMaterializationEvent(journal, runId, materialized)
+    await appendExactMaterializationEvent(journal, runId, {
+      ...bound,
+      at: reboundAt,
+      binding: { ...bound.binding, attemptId },
+    })
     await expect
       .poll(async () => (await selected()).executionBindings?.at(-1)?.attemptId)
       .toBe(attemptId)
-    expect((await selected()).materialization).toEqual(materialized.receipt)
+    const rebound = await selected()
+    expect(rebound.status).toBe('running')
+    expect(rebound.startedAt).toBe(reboundAt)
+    expect(rebound.materialization).toEqual(materialized.receipt)
+    expect(rebound.budget).toEqual(settled.budget)
+    expect(rebound.spend).toEqual(settled.spend)
+    expect(rebound.ownedTreeRoot).toBe(spawn.ownedTreeRoot)
+    expect(rebound.executionBindings?.map((entry) => entry.attemptId)).toEqual([
+      bound.binding.attemptId,
+      attemptId,
+    ])
     expect(
       (await journal.loadTree(runId))!.filter(
         (event) => event.kind === 'materialized' && event.id === `${runId}:s2`,
       ),
     ).toHaveLength(1)
     for (const key of ['endedAt', 'outRef', 'harnessTranscript', 'transcript'])
-      expect(await selected()).not.toHaveProperty(key)
+      expect(rebound).not.toHaveProperty(key)
     expect(
       (await (await fetch(`${web.url}api/top/agents/0/${runId}/${worker}`)).json()).coverage.status,
     ).toBe('missing')

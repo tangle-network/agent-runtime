@@ -265,9 +265,24 @@ async function loadDurableTopSnapshot(
         )
           ? await loadSpawnForest(journal, id)
           : undefined
+        // A driver writes its receipts to the parent first, then to its owned tree.
+        // Folding a stale copy after the parent would make a retry select the old seat.
+        const parentReceipts = new Set(
+          forest?.nodes.filter((node) => node.materialization).map((node) => node.id),
+        )
         const timeline =
           forest?.trees.flatMap(({ events: rows, ownerNodeId }) =>
-            rows.filter((event) => event.kind !== 'spawned' || event.id !== ownerNodeId),
+            rows.filter((event) => {
+              if (event.id !== ownerNodeId) return true
+              if (event.kind === 'spawned') return false
+              if (
+                event.kind === 'materialized' ||
+                event.kind === 'seat-materialized' ||
+                event.kind === 'execution-bound'
+              )
+                return !parentReceipts.has(event.id)
+              return true
+            }),
           ) ?? events
         const spawn = events.find((event) => event.kind === 'spawned' && event.id === id)
         const reopen = events
@@ -500,10 +515,17 @@ export function buildSupervisorView(
       continue
     }
     const worker = ensureWorker(workers, event.id)
-    if (event.kind === 'spawned') {
+    // A later attempt reuses the node and its grant. The new binding can arrive without
+    // another spawn. A delayed first binding alone does not reopen a settled worker.
+    const rebound =
+      event.kind === 'execution-bound' &&
+      worker.status !== 'running' &&
+      worker.executionBindings?.length &&
+      event.binding?.attemptId &&
+      !worker.executionBindings.some((binding) => binding.attemptId === event.binding.attemptId)
+    if (event.kind === 'spawned' || rebound) {
       for (const key of [
         'endedAt',
-        'ownedTreeRoot',
         'outRef',
         'harnessTranscript',
         'transcript',
@@ -512,14 +534,18 @@ export function buildSupervisorView(
         'verdict',
       ] as const)
         delete worker[key]
+      worker.status = 'running'
+      if (event.at) worker.startedAt = event.at
+      else delete worker.startedAt
+    }
+    if (event.kind === 'spawned') {
+      delete worker.ownedTreeRoot
       worker.label = event.label ?? worker.label
       if (event.identity) worker.identity = event.identity
       if (event.parent) worker.parent = event.parent
       if ('ownedTreeRoot' in event && typeof event.ownedTreeRoot === 'string')
         worker.ownedTreeRoot = event.ownedTreeRoot
       if (event.runtime) worker.runtime = event.runtime
-      worker.status = 'running'
-      if (event.at) worker.startedAt = event.at
       const budget = parseBudget(event.budget)
       if (budget) worker.budget = budget
     } else if (event.kind === 'materialized' || event.kind === 'seat-materialized') {
