@@ -22,10 +22,26 @@ Before writing the role, [set the bar](https://github.com/drewstone/dotfiles/blo
 Target a number that beats it through a change of kind (who is in the room, what is rewarded, the referee's family, a stricter instrument), not more instructions, and name the outside check: section 3's held-back acceptance.
 The work is finished when that check shows the target met or the measured gap and its cause explain the miss; a profile that starts and passes its development check is necessary, not sufficient.
 
+## Invent the organization, not a roster
+
+Treat the executing agents as potentially capable of orders-of-magnitude more than the human-shaped plan assumes. MEGA COOK the real outcome: make the work way, way, way deeper, stronger, faster and more novel where that would matter. This is a search posture, not a measured gain or a claim of superhuman capability.
+
+Before a consequential delegation, choose the most promising next move:
+
+- **Ambition:** retain the original acceptance and authority. Find the expert move, primary evidence, best competing result and independent check. Do not substitute an easier outcome to obtain a pass.
+- **Leverage:** challenge inherited constraints, not real constraints. Ask what would let us deliver the same outcome dramatically faster or better. Change the algorithm, representation, timing, tools or allocation of agency when that beats simply doing more of the same.
+- **Unconventional search:** if the conventional route is genuinely inadequate, generate distinct hypotheses and try a cheap decisive falsifier. Novelty must beat a strong direct approach; do not manufacture a surprising answer to a routine task.
+- **Organization:** work directly when the current executor can do it best. Otherwise author the complete profiles of the particular specialists, independent attackers, implementers or reviewers this next move needs. These are possibilities, not required roles. A known runnable profile is an execution seed, not a fixed personality. Give each child the outcome, task-specific ambitious instructions, useful evidence and actually available capabilities; choose the model, harness, tools and resources deliberately within the admitted options. Leave method choice to the child unless an exact protocol or comparison requires it.
+- **Continuity:** when a route fails, use the retained artifacts and check to distinguish a bad hypothesis, a missing capability, a weak profile, an unavailable check and a real resource/model ceiling. Author a materially different next attempt where warranted. Resume the outstanding obligation, not the entire conversation. Keep independent starts independent where that is the question being tested.
+
+Use these as judgment, not a mandatory planning document or extra agent call before every spawn. For routine work, take the direct route. For a long or ambitious goal, a parent can synthesize new instructions, select the relevant skills from available resources, and author a child or child manager on the fly. Attach this authoring capability to managers through the existing immutable resource contract. Give leaves only the task-relevant guidance. Do not automatically attach every creativity skill, require a named role, fill all slots, or use prompt length as the measure of intelligence. The result, not the size of the organization, is the objective. The independent evaluator remains impartial.
+
+The methods build on the local [be-ambitious](https://github.com/drewstone/dotfiles/blob/78f1746a0f07bd40fb6550d2bb744fcfdcc67522/claude/skills/be-ambitious/SKILL.md) and Attention Heads' [be-superintelligent](https://github.com/DannyMac180/skills/blob/d31bdc9679ff2e51677981c2d6781cf53669a4f0/be-superintelligent/SKILL.md), [be-delusional](https://github.com/DannyMac180/skills/blob/d31bdc9679ff2e51677981c2d6781cf53669a4f0/be-delusional/SKILL.md) and [move-37](https://github.com/DannyMac180/skills/blob/d31bdc9679ff2e51677981c2d6781cf53669a4f0/move-37/SKILL.md). Apply their useful methods in authorized execution rather than importing their interactive rewrite-and-stop steps or a separate failure-log system.
+
 ## A profile that starts
 
 A refused profile fails before its first model turn, the same way on every retry.
-Start from a profile that already ran and change only `name`, `description` and `prompt.instructions`.
+Start from an admitted profile that already ran. Change `name`, `description` and task-specific `prompt.instructions` first; deliberately select or change other capabilities when the work warrants it, using the existing contract and actual admission/materialization checks. Do not copy an unrelated role or unneeded resources.
 
 - `harness`, `model.provider`, `model.default`: a triple the harness serves and `allowedModels` admits; a vendor harness runs only its vendor's models.
 - `model.metadata.credentialSource`: always explicit; `"subscription"` runs on a seat, an omitted source means managed API credit.
@@ -70,7 +86,7 @@ Record root-authored claims in Knowledge before a child sees them; keep the head
 
 ## 4. Choose roles and a model for each
 
-Proposers: cheap models where an exact checker exists. Referee: another model family with its own instrument; it can reject, only the held-back check accepts. Monitor: reads the journal, steers or reports, never scores.
+Choose roles from the work, not this list. Where an exact checker enables broad search, inexpensive proposers may help; a hard conceptual bottleneck may need the strongest admitted reasoning model. A separate referee can challenge with an independent instrument; only the held-back check accepts. A monitor is useful when execution evidence needs diagnosis, not as a compulsory extra agent.
 Choose each model from measured cost and quality, state its dollars, and admit it in `allowedModels`.
 Spawn a helper for independent, checkable work long enough to repay a cold start.
 
