@@ -443,34 +443,42 @@ test('Router canonical records preserve user messages and tool pairs without a n
     )!
     if (materialized.kind !== 'materialized' || bound.kind !== 'execution-bound')
       throw new Error('Recorded worker lacks its materialization or attempt binding')
-    const attemptId = `${bound.binding.attemptId}:reopened`
-    await journal.appendEvent(runId, {
-      kind: 'spawned',
-      id: `${runId}:s2`,
-      parent: runId,
-      label: 'haiku-c',
-      runtime: 'driver',
-      budget: { maxIterations: 10, maxTokens: 100000 },
-      seq: 100000,
-      at: new Date().toISOString(),
-    })
-    // The kernel reuses the immutable node receipt and publishes only the new binding.
-    await appendExactMaterializationEvent(journal, runId, materialized)
-    await appendExactMaterializationEvent(journal, runId, {
-      ...bound,
-      binding: { ...bound.binding, attemptId },
-    })
     const selected = async () => {
       const frame = (await (await fetch(`${web.url}api/top`)).json()) as TopSnapshotFrame
       return frame.snapshots[0]!.supervisors[0]!.workers.find(
         (entry) => entry.id === `${runId}:s2`,
       )!
     }
+    const spawned = prior.find((event) => event.kind === 'spawned' && event.id === bound.id)
+    if (spawned?.kind !== 'spawned' || !spawned.ownedTreeRoot)
+      throw new Error('Recorded worker lacks its owned tree')
+    await expect(journal.appendEvent(runId, spawned)).rejects.toThrow('duplicate spawn')
+    // Owner receipts also appear in the child journal. A mirror is not another attempt.
+    await appendExactMaterializationEvent(journal, spawned.ownedTreeRoot, materialized)
+    await appendExactMaterializationEvent(journal, spawned.ownedTreeRoot, bound)
+    const original = await selected()
+    expect(original.status).toBe('done')
+    expect(original.executionBindings).toEqual([bound.binding])
+    const attemptId = `${bound.binding.attemptId}:reopened`
+    await appendExactMaterializationEvent(journal, runId, materialized)
+    await appendExactMaterializationEvent(journal, runId, {
+      ...bound,
+      at: new Date().toISOString(),
+      binding: { ...bound.binding, attemptId },
+    })
     await expect.poll(async () => (await selected()).status).toBe('running')
     await expect
       .poll(async () => (await selected()).executionBindings?.at(-1)?.attemptId)
       .toBe(attemptId)
-    expect((await selected()).materialization).toEqual(materialized.receipt)
+    const active = await selected()
+    expect(active.executionBindings?.map((entry) => entry.attemptId)).toEqual([
+      bound.binding.attemptId,
+      attemptId,
+    ])
+    expect(active.startedAt).toBe(original.startedAt)
+    expect(active.ownedTreeRoot).toBe(spawned.ownedTreeRoot)
+    expect(active.spend).toEqual(original.spend)
+    expect(active.materialization).toEqual(materialized.receipt)
     expect(
       (await journal.loadTree(runId))!.filter(
         (event) => event.kind === 'materialized' && event.id === `${runId}:s2`,

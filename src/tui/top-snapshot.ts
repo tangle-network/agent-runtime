@@ -265,9 +265,24 @@ async function loadDurableTopSnapshot(
         )
           ? await loadSpawnForest(journal, id)
           : undefined
+        // A driver mirrors its receipts into its owned tree. The parent orders them against
+        // settlement. Replaying the copies afterward would revive already finished workers.
+        const parentReceipts = new Set(
+          forest?.nodes.filter((node) => node.materialization).map((node) => node.id),
+        )
         const timeline =
           forest?.trees.flatMap(({ events: rows, ownerNodeId }) =>
-            rows.filter((event) => event.kind !== 'spawned' || event.id !== ownerNodeId),
+            rows.filter((event) => {
+              if (event.id !== ownerNodeId) return true
+              if (event.kind === 'spawned') return false
+              if (
+                event.kind === 'materialized' ||
+                event.kind === 'seat-materialized' ||
+                event.kind === 'execution-bound'
+              )
+                return !parentReceipts.has(event.id)
+              return true
+            }),
           ) ?? events
         const spawn = events.find((event) => event.kind === 'spawned' && event.id === id)
         const reopen = events
@@ -500,10 +515,17 @@ export function buildSupervisorView(
       continue
     }
     const worker = ensureWorker(workers, event.id)
-    if (event.kind === 'spawned') {
+    // Recovery binds a fresh attempt on the original node. Keep its identity, clock,
+    // spend and prior bindings, but never present the previous result as the new one.
+    if (
+      event.kind === 'spawned' ||
+      (event.kind === 'execution-bound' &&
+        worker.status !== 'running' &&
+        worker.executionBindings?.length)
+    ) {
+      worker.status = 'running'
       for (const key of [
         'endedAt',
-        'ownedTreeRoot',
         'outRef',
         'harnessTranscript',
         'transcript',
@@ -512,13 +534,15 @@ export function buildSupervisorView(
         'verdict',
       ] as const)
         delete worker[key]
+    }
+    if (event.kind === 'spawned') {
+      delete worker.ownedTreeRoot
       worker.label = event.label ?? worker.label
       if (event.identity) worker.identity = event.identity
       if (event.parent) worker.parent = event.parent
       if ('ownedTreeRoot' in event && typeof event.ownedTreeRoot === 'string')
         worker.ownedTreeRoot = event.ownedTreeRoot
       if (event.runtime) worker.runtime = event.runtime
-      worker.status = 'running'
       if (event.at) worker.startedAt = event.at
       const budget = parseBudget(event.budget)
       if (budget) worker.budget = budget
