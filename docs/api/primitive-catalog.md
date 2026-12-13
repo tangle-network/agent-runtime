@@ -7,7 +7,7 @@
 
 # Primitive catalog — the never-stale anti-reinvention inventory
 
-> **GENERATED** from `@tangle-network/agent-runtime@15.0.9` and `@tangle-network/agent-eval@3.0.2` by `scripts/gen-primitive-catalog.mjs`. Do NOT hand-edit — run `pnpm run docs:api`. This is the mechanical companion to the JUDGMENT in `canonical-api.md` (§2 decision table + §1.5 AgentProfile law): that doc says WHICH primitive to reach for and what NOT to build; this catalog proves WHAT exists. Per-symbol signatures + `file:line` live in the per-module pages under `docs/api/`.
+> **GENERATED** from `@tangle-network/agent-runtime@15.0.10` and `@tangle-network/agent-eval@3.0.2` by `scripts/gen-primitive-catalog.mjs`. Do NOT hand-edit — run `pnpm run docs:api`. This is the mechanical companion to the JUDGMENT in `canonical-api.md` (§2 decision table + §1.5 AgentProfile law): that doc says WHICH primitive to reach for and what NOT to build; this catalog proves WHAT exists. Per-symbol signatures + `file:line` live in the per-module pages under `docs/api/`.
 
 ## 1. agent-runtime — own public surface
 
@@ -1686,7 +1686,7 @@ Import from `@tangle-network/agent-runtime/mcp` — 115 exports.
 
 ### Supervisor TUI — live terminal view over the on-disk run layout
 
-Import from `@tangle-network/agent-runtime/tui` — 42 exports.
+Import from `@tangle-network/agent-runtime/tui` — 49 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
@@ -1694,6 +1694,7 @@ Import from `@tangle-network/agent-runtime/tui` — 42 exports.
 | `harnessSessionRows` | function | One ordered projection for every strict native reader, with explicit unrenderable evidence. |
 | `isTopJournalEvent` | function | Validate supported journal lifecycle and accounting event shapes. |
 | `loadTopSnapshot` | function | Read a point-in-time view without writing to the run. Missing or partial sources report |
+| `projectTopGraphRoutes` | function | A route is a delivery to a real worker, independent of who supervised it. |
 | `projectTopSnapshot` | function | Combine supervisor projections and source diagnostics into one snapshot. |
 | `projectTopSupervisor` | function | Project committed lifecycle and spend evidence into one supervisor view. |
 | `provisionSupervisor` | function | Provision one real provider-backed worker and keep its owning manager alive for controls. |
@@ -1708,8 +1709,11 @@ Import from `@tangle-network/agent-runtime/tui` — 42 exports.
 | `TopSnapshotDiagnostic` | interface | One skipped or partially read snapshot source. `path` is relative to the run directory and |
 | `TopSnapshotFrame` | interface | A reconnect always receives current truth; deltas replace changed roots atomically. |
 | `TopAgentStreamFrame` | type | Both HTTP transports share conversation selection, stable identity, sequence and batching. |
+| `TopRunOptions` | type | Options accepted by the durable-run overload of {@link loadTopSnapshot}. |
+| `TopWorkspace` | type | The retained file inventory or a single verified entry for one worker. |
+| `TopWorkspaceReader` | type | Resolve the worker's retained inventory, or one of its entries. Never read a live checkout. |
 
-**Undocumented supporting types** (add a TSDoc line at the declaration to earn a table row): `Distribution`, `RecordedEvents`, `SpendStats`, `SupervisorTotals`, `SupervisorView`, `TopAgentRowsFrame`, `TopInspection`, `TopSnapshot`, `TopSupervisorState`, `TopTranscriptRow`, `TopWebOptions`, `WorkerView`, `BaselineAuthority`, `BudgetStats`, `FileIdentity`, `HarnessRowsGap`, `HarnessSessionRow`, `TopAgentMetadata`, `TopInspectionSource`, `TopJournalEvent`, `TopSessionReader`, `TopSnapshotCompleteness`, `TopSnapshotDiagnosticReason`, `TopSnapshotDiagnosticSource`.
+**Undocumented supporting types** (add a TSDoc line at the declaration to earn a table row): `Distribution`, `RecordedEvents`, `SpendStats`, `SupervisorTotals`, `SupervisorView`, `TopAgentRowsFrame`, `TopCheckFile`, `TopGraphCheck`, `TopGraphRoute`, `TopInspection`, `TopSnapshot`, `TopSupervisorState`, `TopTranscriptRow`, `TopWebOptions`, `WorkerView`, `BaselineAuthority`, `BudgetStats`, `FileIdentity`, `HarnessRowsGap`, `HarnessSessionRow`, `TopAgentMetadata`, `TopInspectionSource`, `TopJournalEvent`, `TopSessionReader`, `TopSnapshotCompleteness`, `TopSnapshotDiagnosticReason`, `TopSnapshotDiagnosticSource`.
 
 ### Bounded task admission and native promise settlement
 

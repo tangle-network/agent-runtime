@@ -28,6 +28,146 @@ Workers and supervisors expose optional epoch `lastActivityAt` and full-stream
 
 ## Interfaces
 
+### TopGraphRoute
+
+**`Experimental`**
+
+#### Properties
+
+##### id
+
+> **id**: `string`
+
+**`Experimental`**
+
+##### from
+
+> **from**: `string`
+
+**`Experimental`**
+
+##### to
+
+> **to**: `string`
+
+**`Experimental`**
+
+##### sources
+
+> **sources**: `string`[]
+
+**`Experimental`**
+
+***
+
+### TopCheckFile
+
+**`Experimental`**
+
+#### Properties
+
+##### path
+
+> `readonly` **path**: `string`
+
+**`Experimental`**
+
+##### artifact
+
+> `readonly` **artifact**: `object`
+
+**`Experimental`**
+
+###### sha256
+
+> `readonly` **sha256**: `string`
+
+###### byteLength
+
+> `readonly` **byteLength**: `number`
+
+##### artifactId?
+
+> `readonly` `optional` **artifactId?**: `string`
+
+**`Experimental`**
+
+***
+
+### TopGraphCheck
+
+**`Experimental`**
+
+#### Properties
+
+##### nodeId
+
+> **nodeId**: `string`
+
+**`Experimental`**
+
+##### status
+
+> **status**: `string`
+
+**`Experimental`**
+
+##### reason?
+
+> `optional` **reason?**: `string`
+
+**`Experimental`**
+
+##### pass?
+
+> `optional` **pass?**: `boolean`
+
+**`Experimental`**
+
+##### exitCode?
+
+> `optional` **exitCode?**: `number` \| `null`
+
+**`Experimental`**
+
+##### json?
+
+> `optional` **json?**: `unknown`
+
+**`Experimental`**
+
+##### tail?
+
+> `optional` **tail?**: `string`
+
+**`Experimental`**
+
+##### truncated?
+
+> `optional` **truncated?**: `boolean`
+
+**`Experimental`**
+
+##### outputs?
+
+> `optional` **outputs?**: `object`
+
+**`Experimental`**
+
+###### files
+
+> **files**: [`TopCheckFile`](#topcheckfile)[]
+
+###### status
+
+> **status**: `string`
+
+###### missing
+
+> **missing**: `unknown`[]
+
+***
+
 ### TopInspection
 
 **`Experimental`**
@@ -628,6 +768,22 @@ never carries file contents, so a diagnostic is safe to show or log without leak
 ###### Inherited from
 
 `SupervisorBase.maxDepth`
+
+##### routes?
+
+> `readonly` `optional` **routes?**: [`TopGraphRoute`](#topgraphroute)[]
+
+**`Experimental`**
+
+Delivered graph routes are separate from the workers' supervision hierarchy.
+
+##### checks?
+
+> `readonly` `optional` **checks?**: [`TopGraphCheck`](#topgraphcheck)[]
+
+**`Experimental`**
+
+Verified local check results and user-declared files.
 
 ##### stateDir
 
@@ -1432,6 +1588,22 @@ A reconnect always receives current truth; deltas replace changed roots atomical
 
 Defaults to the packaged Sandbox UI browser assets.
 
+##### graphs?
+
+> `readonly` `optional` **graphs?**: `ReadonlyMap`\<`string`, [`StoredGraph`](runtime.md#storedgraph)\>
+
+**`Experimental`**
+
+Recover pre-recording joins only from the run's content-addressed graph.
+
+##### workflowTitle?
+
+> `readonly` `optional` **workflowTitle?**: `string`
+
+**`Experimental`**
+
+Use the workflow viewer from the first snapshot, even before a step hands off.
+
 ##### host?
 
 > `readonly` `optional` **host?**: `string`
@@ -1450,7 +1622,7 @@ Defaults to the packaged Sandbox UI browser assets.
 
 **`Experimental`**
 
-Product-owned verified conversation reads; no execution or credential access.
+Product-owned conversation in place of the ordinary transcript decoder.
 
 ##### readSessions?
 
@@ -1460,7 +1632,25 @@ Product-owned verified conversation reads; no execution or credential access.
 
 Canonical native decoding for ordinary Runtime transcript receipts.
 
+##### readWorkspace?
+
+> `readonly` `optional` **readWorkspace?**: [`TopWorkspaceReader`](#topworkspacereader)
+
+**`Experimental`**
+
+Selected agent files, independent of the conversation decoder.
+
 ## Type Aliases
+
+### TopRunOptions
+
+> **TopRunOptions** = `Parameters`\<*typeof* [`loadTopSnapshot`](#loadtopsnapshot)\>\[`1`\]
+
+**`Experimental`**
+
+Options accepted by the durable-run overload of [loadTopSnapshot](#loadtopsnapshot).
+
+***
 
 ### BaselineAuthority
 
@@ -1672,6 +1862,36 @@ Both HTTP transports share conversation selection, stable identity, sequence and
 
 `Promise`\<[`TopInspection`](#topinspection)\>
 
+***
+
+### TopWorkspace
+
+> **TopWorkspace** = `Pick`\<[`TopInspection`](#topinspection), `"files"` \| `"file"`\>
+
+**`Experimental`**
+
+The retained file inventory or a single verified entry for one worker.
+
+***
+
+### TopWorkspaceReader
+
+> **TopWorkspaceReader** = (`request`) => `Promise`\<[`TopWorkspace`](#topworkspace) \| `undefined`\>
+
+**`Experimental`**
+
+Resolve the worker's retained inventory, or one of its entries. Never read a live checkout.
+
+#### Parameters
+
+##### request
+
+`Parameters`\<[`TopInspectionSource`](#topinspectionsource)\>\[`0`\] & `object`
+
+#### Returns
+
+`Promise`\<[`TopWorkspace`](#topworkspace) \| `undefined`\>
+
 ## Variables
 
 ### TOP\_SNAPSHOT\_RECONCILE\_MS
@@ -1683,6 +1903,30 @@ Both HTTP transports share conversation selection, stable identity, sequence and
 Interval for reconciling missed filesystem notifications in the live viewer.
 
 ## Functions
+
+### projectTopGraphRoutes()
+
+> **projectTopGraphRoutes**(`forest`, `graph?`): [`TopGraphRoute`](#topgraphroute)[]
+
+**`Experimental`**
+
+A route is a delivery to a real worker, independent of who supervised it.
+
+#### Parameters
+
+##### forest
+
+[`SpawnForest`](runtime.md#spawnforest)
+
+##### graph?
+
+[`StoredGraph`](runtime.md#storedgraph)
+
+#### Returns
+
+[`TopGraphRoute`](#topgraphroute)[]
+
+***
 
 ### loadTopSnapshot()
 
@@ -1737,6 +1981,12 @@ bounded diagnostics, and live event readers cache append offsets. `now` controls
 ###### format?
 
 `"journal"` \| `"workflow"`
+
+###### graphs?
+
+`ReadonlyMap`\<`string`, [`StoredGraph`](runtime.md#storedgraph)\>
+
+Exact retained graphs, keyed by the pursuit's execution digest.
 
 ##### Returns
 
