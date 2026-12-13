@@ -1,4 +1,5 @@
 import { contentAddress } from '../../durable/content-address'
+import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 import type { ContextHandoffVerdict } from './context-overflow'
 import { errMessage } from './error-message'
 import { executorFailureReason } from './executor-outcome'
@@ -28,9 +29,7 @@ export async function verifyScopeContextHandoff(
   if (state?.provider === undefined)
     return { refused: 'the node has no retained provider environment for a new conversation' }
   const { args } = state
-  const owned = ((await args.journal.loadTree(args.rootId)) ?? []).filter(
-    (event) => event.id === args.nodeId,
-  )
+  const owned = await loadNodeEvents(args.journal, args.rootId, args.nodeId)
   const latestInput = [...owned].reverse().find((event) => event.kind === 'execution-input')
   if (latestInput === undefined) return { refused: 'no input of the overflowed turn was committed' }
   const turn = owned.slice(owned.indexOf(latestInput))

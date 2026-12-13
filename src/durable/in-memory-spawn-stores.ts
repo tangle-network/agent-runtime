@@ -40,10 +40,12 @@ export class InMemorySpawnJournal implements SpawnJournal {
     { begunAt: string; events: SpawnEvent[]; index: SpawnEventIndex }
   >()
 
-  async loadTree(root: NodeId): Promise<SpawnEvent[] | undefined> {
+  async loadTree(root: NodeId, forNode?: NodeId): Promise<SpawnEvent[] | undefined> {
     const tree = this.trees.get(root)
     if (!tree) return undefined
-    return structuredClone(tree.events)
+    return structuredClone(
+      forNode === undefined ? tree.events : tree.events.filter((event) => event.id === forNode),
+    )
   }
 
   async beginTree(root: NodeId, at: string): Promise<void> {

@@ -14,12 +14,18 @@ import { promisify } from 'node:util'
 import { durableCallAsync, routesToDurableWriter } from './durable-writer'
 import { fenceRunWrite } from './run-fence'
 
+interface CommittedRange {
+  stamp: string
+  start: number
+  end: number
+}
+
 /** Append one JSONL record under the caller's existing single-writer discipline.
  * The caller creates the parent directory. Recover only an uncommitted tail and handle short
  * writes under one generation fence; fsync after the fence, off the event loop (#2362), and
  * resolve only once the bytes are durable. A claimed append made on the main thread runs on the
  * durable writer (durable-writer.ts). With `journalStamp`, the append also proves, inside the
- * fence, that the file it wrote is still the one at `path`, and resolves with that file's stamp.
+ * fence, that the file it wrote is still the one at `path`, and returns the committed record's byte range and file stamp.
  * @internal
  */
 export function appendCommittedJsonLine(path: string, record: unknown): Promise<undefined>
@@ -27,12 +33,12 @@ export function appendCommittedJsonLine(
   path: string,
   record: unknown,
   options: { readonly journalStamp: true },
-): Promise<string>
+): Promise<CommittedRange>
 export async function appendCommittedJsonLine(
   path: string,
   record: unknown,
   options: { readonly journalStamp?: boolean } = {},
-): Promise<string | undefined> {
+): Promise<CommittedRange | undefined> {
   return appendEncodedJsonLines(path, encodeJsonLine(record), options.journalStamp === true)
 }
 
@@ -48,13 +54,13 @@ export async function appendEncodedJsonLines(
   path: string,
   encoded: string,
   stamp = false,
-): Promise<string | undefined> {
+): Promise<CommittedRange | undefined> {
   if (routesToDurableWriter())
     return durableCallAsync({ name: 'appendCommittedLine', args: [path, encoded, stamp] })
   const written = writeCommittedLine(path, encoded, stamp)
   try {
     await promisify(fsync)(written.fd)
-    return written.stamp
+    return written.range
   } finally {
     closeSync(written.fd)
   }
@@ -65,11 +71,11 @@ export function appendCommittedLine(
   path: string,
   encoded: string,
   journalStamp: boolean,
-): string | undefined {
+): CommittedRange | undefined {
   const written = writeCommittedLine(path, encoded, journalStamp)
   try {
     fsyncSync(written.fd)
-    return written.stamp
+    return written.range
   } finally {
     closeSync(written.fd)
   }
@@ -80,11 +86,12 @@ function writeCommittedLine(
   path: string,
   encoded: string,
   journalStamp: boolean,
-): { fd: number; stamp?: string } {
+): { fd: number; range?: CommittedRange } {
   let fd: number | undefined
   try {
     return fenceRunWrite(() => {
-      const bytes = Buffer.from(`${prepareJsonlTail(path) ? '\n' : ''}${encoded}\n`)
+      const separator = prepareJsonlTail(path) ? '\n' : ''
+      const bytes = Buffer.from(`${separator}${encoded}\n`)
       fd = openSync(path, 'a')
       let offset = 0
       while (offset < bytes.length) {
@@ -94,11 +101,13 @@ function writeCommittedLine(
         offset += written
       }
       if (!journalStamp) return { fd }
-      const stamp = journalFileStamp(fstatSync(fd, { bigint: true }))
+      const info = fstatSync(fd, { bigint: true })
+      const stamp = journalFileStamp(info)
       if (journalFileStamp(statSync(path, { bigint: true })) !== stamp) {
         throw new Error('spawn journal changed while acknowledging its append')
       }
-      return { fd, stamp }
+      const end = Number(info.size)
+      return { fd, range: { stamp, start: end - bytes.length + separator.length, end } }
     })
   } catch (error) {
     if (fd !== undefined) closeSync(fd)

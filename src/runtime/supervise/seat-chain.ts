@@ -1,4 +1,5 @@
 import { type AgentProfile, agentProfileSeatSchema } from '@tangle-network/agent-interface'
+import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 import { ValidationError } from '../../errors'
 import { causeChain, errorHttpStatus, errorProperty } from './error-message'
 import { unusableEnvironmentIds } from './retained-owner-evidence'
@@ -189,19 +190,18 @@ export class SeatChain {
   async next(afterUsageLimit = false, afterRecheck = false): Promise<ActiveSeat> {
     const stages = this.stages
     if (!stages) throw new ValidationError('SeatChain requires an admitted seat plan')
-    const allEvents = (await this.journal.loadTree(this.rootId)) ?? []
+    const allEvents = await loadNodeEvents(this.journal, this.rootId, this.nodeId)
     const events = allEvents.filter(
       (event): event is Extract<SpawnEvent, { kind: 'seat-segment' }> =>
-        event.kind === 'seat-segment' && event.id === this.nodeId,
+        event.kind === 'seat-segment',
     )
     // Destroyed, terminal or retired: the provider cannot continue a native session there.
-    const unusable = unusableEnvironmentIds(allEvents.filter((event) => event.id === this.nodeId))
+    const unusable = unusableEnvironmentIds(allEvents)
     let admittedEnvironmentId: string | undefined
     const resets = new Map<string, number>()
     let segmentSeat: string | undefined
     let currentRefusalReset: number | undefined
     for (const event of allEvents) {
-      if (event.id !== this.nodeId) continue
       if (event.kind === 'seat-segment' && event.phase === 'started') {
         segmentSeat = stageSeatKey(event)
         currentRefusalReset = undefined
@@ -393,9 +393,9 @@ export class SeatChain {
   }
 
   async close(reason: 'completed' | 'failed' | 'cancelled' | 'paused'): Promise<void> {
-    const events = ((await this.journal.loadTree(this.rootId)) ?? []).filter(
+    const events = (await loadNodeEvents(this.journal, this.rootId, this.nodeId)).filter(
       (event): event is Extract<SpawnEvent, { kind: 'seat-segment' }> =>
-        event.kind === 'seat-segment' && event.id === this.nodeId,
+        event.kind === 'seat-segment',
     )
     await this.reconcile(events)
     const last = events.filter((event) => event.phase === 'started').at(-1)

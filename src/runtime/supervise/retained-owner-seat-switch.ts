@@ -1,3 +1,4 @@
+import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 import { ValidationError } from '../../errors'
 import { runAbortable } from './abortable'
 import { checkpointOwnerWorkspace } from './retained-owner-checkpoint-rotation'
@@ -77,9 +78,7 @@ async function checkpointOwner(scope: Scope<unknown>, state: OwnerState): Promis
   await reconcileOwnerWorkspaceBeforeReuse(state, scope.signal)
   await state.checkpointing
   await checkpointOwnerWorkspace(scope, state)
-  return ((await state.args.journal.loadTree(state.args.rootId)) ?? []).filter(
-    (event) => event.id === state.args.nodeId,
-  )
+  return loadNodeEvents(state.args.journal, state.args.rootId, state.args.nodeId)
 }
 
 /** Retire a checkpointed environment whose capture is complete, and commit the teardown so

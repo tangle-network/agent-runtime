@@ -4,6 +4,7 @@ import {
   workspaceCleanupAcknowledgementMatches,
   workspaceCleanupRequestDigest,
 } from '@tangle-network/agent-interface'
+import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 import { deadlineSignal, runAbortable } from './abortable'
 import { errMessage, errorText } from './error-message'
 import { type CheckpointEvent, checkpointHandle } from './retained-owner-checkpoint-requests'
@@ -216,9 +217,7 @@ export async function settleCaptureForks(
 ): Promise<string[]> {
   const { args } = state
   const providerName = state.provider?.name
-  const events = ((await args.journal.loadTree(args.rootId)) ?? []).filter(
-    (event) => event.id === args.nodeId,
-  )
+  const events = await loadNodeEvents(args.journal, args.rootId, args.nodeId)
   const named = (key: string): string | undefined => {
     for (const event of events) {
       if (

@@ -5,6 +5,7 @@ import {
   type Sha256Digest,
 } from '@tangle-network/agent-interface'
 import { contentAddress } from '../../durable/content-address'
+import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 import { ValidationError } from '../../errors'
 import type { RuntimeHooks } from '../../runtime-hooks'
 import { providerEnvironmentMaterializer } from '../environment-provider/provider-materialization'
@@ -458,8 +459,7 @@ export async function recordScopeOwnerHarnessTranscript(
 /** Reuse a committed owner invocation without inventing another provider attempt. @internal */
 export async function restoreScopeOwnerAcceptedExecution(scope: Scope<unknown>): Promise<void> {
   const state = ownerMaterializationState(scope)
-  const events = (await state.journal.loadTree(state.retainedRoot)) ?? []
-  const owned = events.filter((event) => event.id === state.nodeId)
+  const owned = await loadNodeEvents(state.journal, state.retainedRoot, state.nodeId)
   const latestInput = [...owned].reverse().find((event) => event.kind === 'execution-input')
   const latestResult = [...owned].reverse().find((event) => event.kind === 'execution-result')
   const inputIndex = latestInput === undefined ? -1 : owned.indexOf(latestInput)
@@ -688,14 +688,12 @@ export async function appendExactMaterializationEvent(
   root: NodeId,
   event: Extract<SpawnEvent, { kind: 'materialized' | 'seat-materialized' | 'execution-bound' }>,
 ): Promise<void> {
-  const prior = (await journal.loadTree(root))?.find(
-    (item) =>
-      item.id === event.id &&
-      (event.kind === 'materialized'
-        ? item.kind === 'materialized'
-        : event.kind === 'seat-materialized'
-          ? item.kind === 'seat-materialized' && item.segmentIndex === event.segmentIndex
-          : item.kind === 'execution-bound' && item.binding.attemptId === event.binding.attemptId),
+  const prior = (await loadNodeEvents(journal, root, event.id)).find((item) =>
+    event.kind === 'materialized'
+      ? item.kind === 'materialized'
+      : event.kind === 'seat-materialized'
+        ? item.kind === 'seat-materialized' && item.segmentIndex === event.segmentIndex
+        : item.kind === 'execution-bound' && item.binding.attemptId === event.binding.attemptId,
   )
   if (
     prior?.kind === 'materialized' ||

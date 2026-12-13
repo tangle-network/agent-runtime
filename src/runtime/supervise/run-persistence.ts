@@ -34,7 +34,7 @@ export function guardRunPersistence(
   }
   return {
     journal: {
-      loadTree: (root) => operation(() => journal.loadTree(root)),
+      loadTree: (root, forNode) => operation(() => journal.loadTree(root, forNode)),
       beginTree: (root, at) => operation(() => journal.beginTree(root, at)),
       appendEvent: (root, event) => operation(() => journal.appendEvent(root, event)),
       ...(journal.appendEvents === undefined

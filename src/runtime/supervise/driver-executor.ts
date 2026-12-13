@@ -1,3 +1,4 @@
+import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 /** A spawned driver mounts a nested Scope over its conserved allocation. Completed drivers
  * join admitted descendants before refunding; cancellation aborts them through the same scope.
  * Journal, identity, replay and accounting remain owned by the ordinary Scope paths. */
@@ -294,17 +295,13 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
       // The nested tree key namespaces this driver's children inside the ONE shared
       // journal, so its cursor seqs never collide with the parent's per-tree guard.
       const nestedRoot = nestedDriverTreeRoot(seam.journalRoot, seam.nodeId)
-      const parentEvents = await journal.loadTree(seam.journalRoot)
-      const parentSpawn = parentEvents?.find(
-        (event) => event.kind === 'spawned' && event.id === seam.nodeId,
-      )
+      const parentEvents = await loadNodeEvents(journal, seam.journalRoot, seam.nodeId)
+      const parentSpawn = parentEvents.find((event) => event.kind === 'spawned')
       if (parentSpawn?.kind !== 'spawned' || parentSpawn.ownedTreeRoot !== nestedRoot) {
         throw new ValidationError('driverExecutor: nested tree has no exact owning parent spawn')
       }
       const ownedSpawn = ownedTreeRootSpawn(parentSpawn)
-      previouslyMetered = recovering
-        ? sumMetered((parentEvents ?? []).filter((event) => event.id === seam.nodeId))
-        : zeroSpend()
+      previouslyMetered = recovering ? sumMetered(parentEvents) : zeroSpend()
       await journal.beginTree(nestedRoot, new Date(0).toISOString())
       let prior = (await journal.loadTree(nestedRoot)) ?? []
       if (prior.length === 0) {
