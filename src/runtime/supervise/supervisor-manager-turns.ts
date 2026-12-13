@@ -602,8 +602,9 @@ async function wakeManager(
     loop.deadlineWarned,
     loop.startedAt,
   )
-  config.live.waitingOn = scope.view.nodes.filter(
-    (node) => node.id !== scope.view.root && isLiveNodeStatus(node.status),
+  const { nodes, root } = scope.view
+  config.live.waitingOn = nodes.filter(
+    (node) => node.id !== root && isLiveNodeStatus(node.status),
   ).length
   try {
     const wake = await session.controls.awaitWake({
