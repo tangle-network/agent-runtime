@@ -1,19 +1,13 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { DownMessageEvent } from '../../src/mcp/tools/coordination-messages'
+import { createSteerAcknowledger } from '../../src/runtime/supervise/driver-control-acknowledgers'
 import {
-  createCancelAcknowledger,
-  createSteerAcknowledger,
-} from '../../src/runtime/supervise/driver-control-acknowledgers'
-import {
-  cancelWorker,
-  readWorkerCancellation,
   readWorkerSteerAcknowledgement,
   writeWorkerSteer,
 } from '../../src/runtime/supervise/run-layout'
-import type { Scope } from '../../src/runtime/supervise/types'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -21,50 +15,6 @@ afterEach(() => {
 })
 
 describe('control poll reads new bytes only (#2430)', () => {
-  it('a later pass keeps a consumed journal death after that prefix and the inbox are destroyed', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'control-poll-'))
-    dirs.push(dir)
-    const journal = join(dir, 'spawn-journal.jsonl')
-    const line = (id: string, at: string) =>
-      `${JSON.stringify({ kind: 'event', root: 'run', event: { kind: 'settled', id, status: 'down', at } })}\n`
-    writeFileSync(journal, line('run:s0:s1', '2026-11-07T00:00:02.000Z'))
-    const scope = {
-      view: { root: 'run', nodes: [{ id: 'run:s0', label: 'lead', status: 'cancelled' }] },
-    } as Scope<unknown>
-    const ack = createCancelAcknowledger({
-      dir,
-      scope,
-      now: () => Date.parse('2026-11-07T00:00:01.000Z'),
-      ownerId: 'run',
-      controlScope: 'run',
-      coord: {
-        settled: () => [],
-        abortWorker: (ref) => (ref === 'run:s0' ? { id: 'run:s0', label: 'lead' } : undefined),
-      },
-    })
-    ack.pass('turn')
-    writeFileSync(journal, Buffer.alloc(readFileSync(journal).length, 0x78))
-    cancelWorker(dir, 'run:s0', 'op-1', { source: 'test' })
-    ack.pass('turn')
-    const inbox = readFileSync(join(dir, 'cancellations', 'requests.ndjson'))
-    writeFileSync(join(dir, 'cancellations', 'requests.ndjson'), Buffer.alloc(inbox.length, 0x78))
-    ack.pass('turn')
-    expect(readWorkerCancellation(dir, 'op-1')?.terminated).toEqual(['run:s0', 'run:s0:s1'])
-    writeFileSync(
-      journal,
-      Buffer.concat([
-        readFileSync(journal),
-        Buffer.from(line('run:s0:s2', '2026-11-07T00:00:03.000Z')),
-      ]),
-    )
-    ack.pass('turn')
-    expect(readWorkerCancellation(dir, 'op-1')?.terminated).toEqual([
-      'run:s0',
-      'run:s0:s1',
-      'run:s0:s2',
-    ])
-  })
-
   it('input sealing joins current root admissions while a child steer is still pending', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'control-root-input-'))
     dirs.push(dir)

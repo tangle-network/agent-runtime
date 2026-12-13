@@ -6,7 +6,17 @@ Workspace capture refuses, before persisting any artifact, an archive whose enco
 
 Journal adapters can use an optional `{ forNode }` read hint. The file and memory classes keep their one-argument `loadTree(root)` API, including when used as callbacks.
 
+A new execution binding for a previously settled worker clears the prior attempt’s completion time, result and transcript from the live inspector. The node keeps its original grant, materialization and spend.
+
+Keep every model reported by the provider in the run journal when it disagrees with the requested model. The conflict still prevents confirming the model.
+
 Give other requests and lease renewals time to run while saving and reopening large execution recordings. SQL now detaches each submitted blob once and still checks its address before and after serialization.
+
+Count a repeated empty cumulative subscription tail once when a provider reports incomplete usage on both its result or error and its final event. The token floor and unknown status are preserved.
+
+Managers count live workers from one tree snapshot per wake. Seat recovery and worker cancellation also reuse the same snapshot within each lookup.
+
+Idle worker controls check their request inboxes without replaying the spawn journal. Cancellation tracking still reads the full committed history on first use and follows late descendant settlements.
 
 Starting and settling many workers reads only their own records from an indexed file journal. SQL and in-memory runs can also avoid copying unrelated workers' events. Existing journal implementations need no change. Journals refuse a second spawn for the same node in one tree so replay cannot overwrite its grant.
 
