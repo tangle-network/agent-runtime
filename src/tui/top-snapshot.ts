@@ -73,20 +73,23 @@ interface SourceRead<T> {
 
 const emptySpend: SpendStats = { iterations: 0, tokensInput: 0, tokensOutput: 0, usd: 0, ms: 0 }
 
-/** Select a durable run and the retained graph definitions used to inspect it. */
-export interface TopRunOptions {
-  runDir: string
-  now?: number
-  format?: 'workflow' | 'journal'
-  /** Exact retained graphs, keyed by the pursuit's execution digest. */
-  graphs?: ReadonlyMap<string, StoredGraph>
-}
+/** Options accepted by the durable-run overload of {@link loadTopSnapshot}. */
+export type TopRunOptions = Parameters<typeof loadTopSnapshot>[1]
 
 /** Read a point-in-time view without writing to the run. Missing or partial sources report
  * bounded diagnostics, and live event readers cache append offsets. `now` controls elapsed time.
  */
 export function loadTopSnapshot(rootDir: string, now?: number): TopSnapshot
-export function loadTopSnapshot(rootDir: string, options: TopRunOptions): Promise<TopSnapshot>
+export function loadTopSnapshot(
+  rootDir: string,
+  options: {
+    runDir: string
+    now?: number
+    format?: 'workflow' | 'journal'
+    /** Exact retained graphs, keyed by the pursuit's execution digest. */
+    graphs?: ReadonlyMap<string, StoredGraph>
+  },
+): Promise<TopSnapshot>
 export function loadTopSnapshot(
   rootDir: string,
   input: number | TopRunOptions = Date.now(),
