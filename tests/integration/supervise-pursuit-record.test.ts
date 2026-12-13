@@ -616,7 +616,7 @@ describe('supervisePursuit root stream', () => {
     { kind: 'reasoning_delta', text: 'the root thinks' },
     { kind: 'text_delta', text: 'the root says' },
     { kind: 'tool_call', toolName: 'read', toolCallId: 'call-1', args: { path: 'notes.md' } },
-    { kind: 'tool_result', toolName: 'read', toolCallId: 'call-1', result: 'notes' },
+    { kind: 'tool_result', toolName: 'read', toolCallId: 'call-1', status: 'ok', result: 'notes' },
   ]
 
   beforeEach(async () => {
@@ -803,6 +803,7 @@ describe('supervisePursuit root stream', () => {
     expect(sources.result).toBe(await readFile(executed.settlePath, 'utf8'))
     // The same directory read back as tool spans: the root's text, reasoning and tool call, one trace.
     const spans = await durableRunToolSpans(runDir)
+    expect(spans.find((span) => span.toolName === 'read')?.status).toBe('ok')
     expect(spans.map((span) => [span.runId, span.toolName, span.result])).toEqual([
       ['root-stream-settle', 'assistant_reasoning', 'the root thinks'],
       ['root-stream-settle', 'assistant_text', 'the root says'],
