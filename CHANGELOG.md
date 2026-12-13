@@ -1,3 +1,15 @@
+## 15.0.12
+
+Workspace capture and restoration read staged files and signed Git trees in bounded batches, reducing Git process launches on large repositories.
+
+Workspace capture refuses, before persisting any artifact, an archive whose encoded bytes plus decoded entry bytes exceed `maxArchiveBytes` and reports the required byte limit, so a reference can no longer be published that its own restore rejects. Restoring a staged index reuses blobs the bundled Git objects already provide and writes only staged bytes Git does not know, so a clean workspace restores without one Git process per file.
+
+Journal adapters can use an optional `{ forNode }` read hint. The file and memory classes keep their one-argument `loadTree(root)` API, including when used as callbacks.
+
+Give other requests and lease renewals time to run while saving and reopening large execution recordings. SQL now detaches each submitted blob once and still checks its address before and after serialization.
+
+Starting and settling many workers reads only their own records from an indexed file journal. SQL and in-memory runs can also avoid copying unrelated workers' events. Existing journal implementations need no change. Journals refuse a second spawn for the same node in one tree so replay cannot overwrite its grant.
+
 ## 15.0.11
 
 Teach profile-authoring and the default delegation supervisor to generate ambitious task-specific researchers and teams on demand, retain the original acceptance, and adapt from real failures rather than prescribing a fixed roster.
