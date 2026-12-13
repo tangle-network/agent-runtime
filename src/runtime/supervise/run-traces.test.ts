@@ -56,7 +56,10 @@ describe("a manager's run as trace spans", () => {
       status: 'ok',
       attributes: { attempt: 1, seq: 5, toolCallId: 'c1', exitCode: 0 },
     })
-    expect(spans.find((span) => span.spanId === 's7')).toMatchObject({ argsCaptured: false })
+    expect(spans.find((span) => span.spanId === 's7')).toMatchObject({
+      argsCaptured: false,
+      attributes: { toolCallId: 'c0' },
+    })
   })
 
   it('reads the root stream and every settled worker as one store, one trace per agent', async () => {

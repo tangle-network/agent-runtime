@@ -37,6 +37,7 @@ export function rootStreamToolSpans(
   const spans: ToolSpan[] = []
   // Open calls by attempt and call id, or by tool name for a harness that sends no call id.
   const open = new Map<string, ToolSpan>()
+  const keyOf = (attempt: number, name: string, id?: string) => JSON.stringify([attempt, name, id])
   let prose: { span: ToolSpan; text: string; kind: string; attempt: number } | undefined
   const at = (record: RootStreamRecord) => {
     const ms = Date.parse(record.at)
@@ -90,11 +91,11 @@ export function rootStreamToolSpans(
         span.attributes = { ...span.attributes, toolCallId: event.toolCallId }
       }
       spans.push(span)
-      open.set(`${record.attempt}\u0000${event.toolCallId ?? `name:${event.toolName}`}`, span)
+      open.set(keyOf(record.attempt, event.toolName, event.toolCallId), span)
       continue
     }
     if (event.kind === 'tool_result') {
-      const key = `${record.attempt}\u0000${event.toolCallId ?? `name:${event.toolName}`}`
+      const key = keyOf(record.attempt, event.toolName, event.toolCallId)
       const call = open.get(key)
       const endedAt = at(record)
       open.delete(key)
@@ -104,6 +105,9 @@ export function rootStreamToolSpans(
         args: undefined,
         argsCaptured: false,
         endedAt,
+      }
+      if (!call && event.toolCallId !== undefined) {
+        span.attributes = { ...span.attributes, toolCallId: event.toolCallId }
       }
       span.result = event.result
       span.endedAt = endedAt

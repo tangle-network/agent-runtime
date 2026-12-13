@@ -249,20 +249,33 @@ export function createToolTraceRecorder(opts: { runId?: string; now?: () => numb
   function openTurn() {
     // Reused IDs across turns are common. Two outstanding calls sharing an ID are ambiguous.
     const pending = new Map<string, number | null>()
+    const settled = new Set<string>()
     return {
       call(input: ToolStepInput) {
         const id = input.callId
-        if (id !== undefined) pending.set(id, pending.has(id) ? null : spans.length)
+        if (id !== undefined) {
+          settled.delete(id)
+          pending.set(id, pending.has(id) ? null : spans.length)
+        }
         record(input)
       },
       result(outcome: Omit<ToolStepInput, 'args'>) {
         const id = outcome.callId
-        if (id === undefined) return
-        const index = pending.get(id)
-        if (index == null) return
+        if (id !== undefined && settled.has(id)) return
+        const index = id === undefined ? undefined : pending.get(id)
+        if (index === null) return
+        if (id === undefined || index === undefined) {
+          // A replay can start after dispatch. Preserve its result without notifying
+          // live call detectors or inventing arguments for the missed call.
+          if (id !== undefined) settled.add(id)
+          const input = { ...outcome, args: undefined, argsCaptured: false }
+          spans.push(toToolSpan(input, runId, spans.length, now()))
+          return
+        }
         const call = spans[index]!
         if (call.toolName !== outcome.toolName) return
         pending.delete(id)
+        settled.add(id)
         // Replace just the stored copy. A detector already saw this call once. Arrival
         // times of two frames do not establish how long the command actually ran.
         const result = toToolSpan({ ...outcome, args: call.args }, runId, index, call.startedAt)
