@@ -27730,6 +27730,13 @@ ISO timestamp of the original request.
 
 ISO timestamp of the runtime's most recent observation of this operation.
 
+##### abortIssuedAt?
+
+> `readonly` `optional` **abortIssuedAt?**: `string`
+
+The runtime's original abort time, retained on confirmation for late descendant evidence.
+Older confirmations without this timestamp keep their previously proven set.
+
 ##### workerId?
 
 > `readonly` `optional` **workerId?**: `string`
