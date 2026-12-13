@@ -23838,10 +23838,10 @@ documentation from `SuperviseOptions`, which is the one owner of both.
 
 > `readonly` `optional` **backend?**: [`ExecutorConfig`](#executorconfig)
 
-WHERE worker nodes run — the executor backend. Provide this OR `makeLeafAgent`. Forwarded to
- `supervise()`, which derives every authorized leaf from it. A node that declares
- `agent_runtime_coordination_spawn_worker` becomes a nested supervisor instead, whose own
- leaves are derived the same way.
+The backend drives managed flow nodes and supplies the default worker executor.
+ A custom `makeLeafAgent` overrides leaf execution only. The backend still receives
+ the graph JSON contract for managed nodes, including workers with coordination tools
+ or execution seats. Supply at least one of `backend` and `makeLeafAgent`.
 
 ##### driverBackend?
 
