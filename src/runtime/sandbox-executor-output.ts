@@ -174,11 +174,17 @@ function projectToolPart(
   }
   state.statusByCall.set(callId, status)
 
+  const exit =
+    typeof metadata.exitCode === 'number' && Number.isSafeInteger(metadata.exitCode)
+      ? { exitCode: metadata.exitCode }
+      : {}
   if (status === 'completed') {
     out.push({
       type: 'tool_result',
       toolName,
       toolCallId: callId,
+      status: 'ok',
+      ...exit,
       result:
         metadata.outputCaptured === false ? undefined : (toolState.output ?? metadata.output ?? ''),
     })
@@ -193,6 +199,8 @@ function projectToolPart(
       type: 'tool_result',
       toolName,
       toolCallId: callId,
+      status: 'error',
+      ...exit,
       result: { error: message, status, ...(output !== undefined ? { output } : {}) },
     })
   }
@@ -256,6 +264,7 @@ function projectCodexItem(
       state: {
         status,
         input,
+        ...(itemType === 'command_execution' ? { metadata: { exitCode: item.exit_code } } : {}),
         ...(output === undefined || output === null ? {} : { output }),
         ...(status === 'failed' ? { error: error ?? `${itemType} failed` } : {}),
       },
@@ -369,6 +378,8 @@ export function sandboxProgressEvents(
           toolName: projected.toolName,
           ...(projected.toolCallId === undefined ? {} : { toolCallId: projected.toolCallId }),
           ...(projected.result === undefined ? {} : { result: projected.result }),
+          ...(projected.status === undefined ? {} : { status: projected.status }),
+          ...(projected.exitCode === undefined ? {} : { exitCode: projected.exitCode }),
         } as const),
   )
   if (tools.length > 0) return tools

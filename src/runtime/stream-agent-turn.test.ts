@@ -636,7 +636,12 @@ describe('streamAgentTurn: tool-part preservation (opt-in)', () => {
           type: 'tool',
           callID: 'call-1',
           tool: 'bash',
-          state: { status: 'completed', input: { cmd: 'ls' }, output: 'file.txt' },
+          state: {
+            status: 'completed',
+            input: { cmd: 'ls' },
+            output: 'file.txt',
+            metadata: { exitCode: 0 },
+          },
         },
       },
     },
@@ -671,7 +676,13 @@ describe('streamAgentTurn: tool-part preservation (opt-in)', () => {
     expect(call).toMatchObject({ toolName: 'bash', toolCallId: 'call-1', args: { cmd: 'ls' } })
     const result = turn.events[2]
     if (result?.type !== 'tool_result') throw new Error('expected tool_result')
-    expect(result).toMatchObject({ toolName: 'bash', toolCallId: 'call-1', result: 'file.txt' })
+    expect(result).toMatchObject({
+      toolName: 'bash',
+      toolCallId: 'call-1',
+      result: 'file.txt',
+      status: 'ok',
+      exitCode: 0,
+    })
     // The projection is additive: text/usage folding is unchanged.
     expect(turn.finalText).toBe('listed')
     expect(turn.usage).toEqual({ input: 5, output: 2, usdKnown: false })
@@ -717,6 +728,8 @@ describe('streamAgentTurn: tool-part preservation (opt-in)', () => {
     const result = turn.events[2]
     if (result?.type !== 'tool_result') throw new Error('expected tool_result')
     expect(result.result).toEqual({ error: 'connection refused', status: 'failed' })
+    expect(result.status).toBe('error')
+    expect(result).not.toHaveProperty('exitCode')
   })
 
   it('bare tool.* event types project statelessly', async () => {

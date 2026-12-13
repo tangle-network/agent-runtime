@@ -96,20 +96,20 @@ export function rootStreamToolSpans(
     if (event.kind === 'tool_result') {
       const key = `${record.attempt}\u0000${event.toolCallId ?? `name:${event.toolName}`}`
       const call = open.get(key)
-      if (call !== undefined) {
-        open.delete(key)
-        call.result = event.result
-        call.endedAt = at(record)
-        continue
-      }
+      const endedAt = at(record)
+      open.delete(key)
       // A result whose call the stream never recorded keeps its own span.
-      spans.push({
+      const span: ToolSpan = call ?? {
         ...base(record, event.toolName),
         args: undefined,
         argsCaptured: false,
-        result: event.result,
-        endedAt: at(record),
-      })
+        endedAt,
+      }
+      span.result = event.result
+      span.endedAt = endedAt
+      if (event.exitCode !== undefined)
+        span.attributes = { ...span.attributes, exitCode: event.exitCode }
+      if (!call) spans.push(span)
     }
     // Interaction requests and native child-task updates are not tool evidence; the child's own
     // trace is the worker's, which this store reads separately.

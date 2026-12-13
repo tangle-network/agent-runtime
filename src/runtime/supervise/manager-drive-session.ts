@@ -148,7 +148,7 @@ export class ManagerDriveSession {
     if (event.kind === 'tool_call') {
       driveActivity.push({ at, kind: 'tool', label: event.toolName })
     } else if (event.kind === 'tool_result') {
-      driveActivity.push({ at, kind: 'tool', label: event.toolName, status: 'ok' })
+      driveActivity.push({ at, kind: 'tool', label: event.toolName, status: event.status ?? 'ok' })
     } else if (event.kind === 'text_delta' || event.kind === 'reasoning_delta') {
       const last = driveActivity.last()
       // One note per stretch of model output, refreshed every 30 s, so deltas cannot flood the ring.

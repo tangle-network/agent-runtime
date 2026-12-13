@@ -67,6 +67,8 @@ export interface TopTranscriptRow {
     toolName?: string
     args?: unknown
     result?: unknown
+    status?: 'ok' | 'error'
+    exitCode?: number
   }
 }
 export type TopSessionReader = (
@@ -768,7 +770,12 @@ export interface HarnessRowsSession {
     readonly endedAt?: string | null
     readonly input?: unknown
     readonly inputText?: string | null
-    readonly result?: { readonly output?: unknown; readonly text?: string | null } | null
+    readonly result?: {
+      readonly output?: unknown
+      readonly text?: string | null
+      readonly isError?: boolean
+      readonly exitCode?: number
+    } | null
   }[]
 }
 export type HarnessRowsGap = {
@@ -840,6 +847,10 @@ export function harnessSessionRows(sessions: readonly HarnessRowsSession[]) {
               kind: 'tool-result',
               toolCallId,
               result: call.result?.output ?? call.result?.text,
+              ...(call.result?.isError === undefined
+                ? {}
+                : { status: call.result.isError ? 'error' : 'ok' }),
+              ...(call.result?.exitCode === undefined ? {} : { exitCode: call.result.exitCode }),
               actor,
               ...(actor ? { source: `Native actor ${actor}` } : {}),
             }

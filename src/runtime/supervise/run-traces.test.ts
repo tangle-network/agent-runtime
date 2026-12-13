@@ -19,7 +19,7 @@ const stream: RootStreamRecord[] = [
   line(3, { kind: 'text_delta', text: 'I will write ' }),
   line(4, { kind: 'text_delta', text: 'primes.txt.' }),
   line(5, { kind: 'tool_call', toolName: 'bash', toolCallId: 'c1', args: { command: 'seq 2 9' } }),
-  line(6, { kind: 'tool_result', toolName: 'bash', toolCallId: 'c1', result: '2\n3' }),
+  line(6, { kind: 'tool_result', toolName: 'bash', toolCallId: 'c1', result: '2\n3', exitCode: 0 }),
   line(7, { kind: 'tool_result', toolName: 'read', toolCallId: 'c0', result: 'orphan' }),
   line(8, { kind: 'text_delta', text: 'Done.' }),
   { seq: 9, at: at(9), attempt: 1, dropped: { kind: 'text_delta', reason: 'not JSON' } },
@@ -46,7 +46,7 @@ describe("a manager's run as trace spans", () => {
       args: { command: 'seq 2 9' },
       startedAt: Date.parse(at(5)),
       endedAt: Date.parse(at(6)),
-      attributes: { attempt: 1, seq: 5, toolCallId: 'c1' },
+      attributes: { attempt: 1, seq: 5, toolCallId: 'c1', exitCode: 0 },
     })
     expect(spans.find((span) => span.spanId === 's7')).toMatchObject({ argsCaptured: false })
   })

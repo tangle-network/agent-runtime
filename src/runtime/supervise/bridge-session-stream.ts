@@ -547,6 +547,7 @@ function* chunkProgress(
           ? { error: { type: 'bridge-tool-error', message: result.error ?? 'tool failed' } }
           : {}),
         ...(result.id === undefined ? {} : { toolCallId: result.id }),
+        ...(result.exitCode === undefined ? {} : { exitCode: result.exitCode }),
         result: result.status === 'completed' ? result.output : { error: result.error },
       },
     }

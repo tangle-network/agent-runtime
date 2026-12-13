@@ -161,6 +161,7 @@ export interface BridgeToolResult {
   readonly id?: string
   readonly name: string
   readonly status: 'completed' | 'error'
+  readonly exitCode?: number
   /** The tool's output on completion, as the harness rendered it for the model. */
   readonly output?: string
   /** The harness's error text when `status` is `error`. */
@@ -689,6 +690,9 @@ function decodeBridgeToolResults(raw: unknown): BridgeToolResult[] {
       ...(id === undefined ? {} : { id }),
       name,
       status,
+      ...(typeof record.exit_code === 'number' && Number.isSafeInteger(record.exit_code)
+        ? { exitCode: record.exit_code }
+        : {}),
       ...(typeof record.output === 'string' ? { output: record.output } : {}),
       ...(typeof record.error === 'string' ? { error: record.error } : {}),
     })
