@@ -1,5 +1,8 @@
 import { InMemorySpawnJournal } from '../../durable/in-memory-spawn-stores'
-import { assertContentAddress, encodeResultBlob } from '../../durable/spawn-journal/result-blob-store'
+import {
+  assertContentAddress,
+  encodeResultBlob,
+} from '../../durable/spawn-journal/result-blob-store'
 import type { SqlAdapter } from '../../durable/sql-adapter'
 import {
   openSqlRunStore,

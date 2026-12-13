@@ -30,9 +30,20 @@ describe('SQL publication and fencing', () => {
       const lease = await store.acquire()
       await lease.append({ step: 1 })
       await lease.release()
-      const resumed = await openSqlRunStore(db.adapter, 'run', policy)
+      const resumed = await openSqlRunStore<{ step: number }>(db.adapter, 'run', policy)
       expect(await resumed.read()).toEqual([{ step: 1 }])
       expect(resumed.namespace).toBe(store.namespace)
+      const next = await resumed.acquire()
+      try {
+        const [first] = next.records
+        if (!first) throw new Error('Missing committed step')
+        first.step = 99
+        expect(next.records).toEqual([{ step: 1 }])
+        await next.append({ step: 2 })
+        expect(next.records).toEqual([{ step: 1 }, { step: 2 }])
+      } finally {
+        await next.release()
+      }
     } finally {
       db.database.close()
     }

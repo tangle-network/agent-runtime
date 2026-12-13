@@ -22,7 +22,7 @@ afterEach(async () => {
 })
 
 describe('SQL context store invariants', () => {
-  it('keeps restored JSON private and rejects a valid SQL chain with a false result address', async () => {
+  it('keeps restored JSON private and rejects a false result address', async () => {
     const db = await database()
     try {
       const run = await createFencedSqlRunContext(db.adapter, 'restore')
