@@ -1,5 +1,6 @@
 import { closeSync, openSync, readSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { journalFileStamp } from '../../durable/jsonl-append'
 import { spawnJournalRecordEvents } from '../../durable/spawn-journal/record-events'
 import type { SettledWorker } from '../../mcp/tools/coordination-contracts'
 import type { LeadMessage } from '../../mcp/tools/coordination-events'
@@ -33,6 +34,17 @@ import {
 import type { Scope } from './types'
 
 const SPAWN_JOURNAL_FILE = 'spawn-journal.jsonl'
+
+// Most turns have no control inbox. Poll without throwing for an absent path,
+// and notice replacements even when the request file has the same byte count.
+function controlStamp(path: string): string {
+  try {
+    const stat = statSync(path, { bigint: true, throwIfNoEntry: false })
+    return stat ? journalFileStamp(stat) : 'missing'
+  } catch {
+    return 'missing'
+  }
+}
 
 interface Tail {
   file: string
@@ -270,13 +282,7 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
   let steerStamp = ''
   let steerIdle = false
   const steerChanged = (phase: 'turn' | 'boundary' | 'final'): boolean => {
-    let stamp = 'missing'
-    try {
-      const st = statSync(workerSteerRequestsDir(deps.dir), { bigint: true })
-      stamp = `${st.dev}:${st.ino}:${st.mtimeNs}:${st.size}`
-    } catch {
-      stamp = 'missing'
-    }
+    const stamp = controlStamp(workerSteerRequestsDir(deps.dir))
     const changed = stamp !== steerStamp
     if (changed && phase !== 'boundary') steerStamp = stamp
     return changed
@@ -512,7 +518,7 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
   const waiting = new Map<string, WorkerCancelRequest>()
   const reconciling = new Map<string, WorkerCancellation>()
   const regrowing = new Set<string>()
-  let inboxBytes: number | null | undefined
+  let inboxStamp: string | undefined
   const deaths: Tail = {
     file: join(deps.dir, SPAWN_JOURNAL_FILE),
     offset: 0,
@@ -638,15 +644,9 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
   }
 
   const ingest = (): void => {
-    const file = workerCancelRequestsFile(deps.dir)
-    let size: number | null
-    try {
-      size = statSync(file).size
-    } catch {
-      size = null
-    }
-    if (size === inboxBytes) return
-    inboxBytes = size
+    const stamp = controlStamp(workerCancelRequestsFile(deps.dir))
+    if (stamp === inboxStamp) return
+    inboxStamp = stamp
     for (const request of readWorkerCancelRequests(deps.dir)) {
       if (
         !owned(request.worker) ||
@@ -674,6 +674,9 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
         if (!tracked.has(request.operationId)) waiting.set(request.operationId, request)
       }
     }
+    // Only a pending abort or a cancelled subtree can use descendant deaths.
+    // A first cancellation reads the full prefix, including deaths before recovery.
+    if (reconciling.size === 0 && regrowing.size === 0) return
     // Read once per pass. A second tail read inside one reconciliation would consume
     // deaths belonging to other operations without waking their regrowth pass.
     const grew = indexDeaths(deaths)
