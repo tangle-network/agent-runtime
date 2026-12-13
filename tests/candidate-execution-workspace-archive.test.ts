@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   linkSync,
   mkdirSync,
@@ -30,6 +31,7 @@ import {
   captureAgentCandidateWorkspace,
   captureAgentCandidateWorkspaceFiles,
   createAgentCandidateWorkspacePort,
+  readCandidateGitTreeFiles,
 } from '../src/candidate-execution'
 import { embeddedCandidateArtifact, sha256Bytes } from '../src/candidate-execution/digest'
 import { runCandidateGit } from '../src/candidate-execution/git-materialize'
@@ -230,8 +232,12 @@ describe('candidate workspace archive', () => {
     writeFileSync(join(source, 'README.md'), 'staged change\n')
     git(source, ['add', 'README.md'])
     writeFileSync(join(source, 'README.md'), 'later working change\n')
-    writeFileSync(join(source, 'bin', 'run'), Buffer.from([255, 128, 0, 10]))
-    git(source, ['add', 'bin/run'])
+    const binary = Buffer.from([10, 255, 128, 0, 10, 10])
+    writeFileSync(join(source, 'bin', 'run'), binary)
+    writeFileSync(join(source, 'duplicate.bin'), binary)
+    writeFileSync(join(source, 'empty'), '')
+    git(source, ['add', 'bin/run', 'duplicate.bin', 'empty'])
+    const stagedTree = git(source, ['write-tree'])
     unlinkSync(join(source, 'bin', 'run'))
     writeFileSync(join(source, 'untracked.bin'), Buffer.from([255, 0, 128, 1]))
     const beforeStatus = git(source, ['status', '--porcelain=v1', '--untracked-files=all'])
@@ -249,6 +255,9 @@ describe('candidate workspace archive', () => {
       destination,
     })
     expect(readFileSync(join(destination, 'README.md'), 'utf8')).toBe('later working change\n')
+    expect(git(destination, ['write-tree'])).toBe(stagedTree)
+    expect(readFileSync(join(destination, 'duplicate.bin'))).toEqual(binary)
+    expect(readFileSync(join(destination, 'empty'))).toEqual(Buffer.alloc(0))
     expect(git(destination, ['show', ':README.md'])).toBe(beforeIndex)
     expect(execFileSync('git', ['show', ':bin/run'], { cwd: destination })).toEqual(
       beforeBinaryIndex,
@@ -345,6 +354,9 @@ describe('candidate workspace archive', () => {
         repositoryContents: 'working-tree',
       }),
     ).rejects.toThrow('invalid symlink target')
+    await expect(readCandidateGitTreeFiles(source, git(source, ['write-tree']))).rejects.toThrow(
+      'invalid symlink target',
+    )
   })
 
   it.each(['sha1', 'sha256'] as const)(
@@ -392,6 +404,44 @@ describe('candidate workspace archive', () => {
       ])
     },
   )
+
+  it('reads a signed tree with a large blob exactly at the file and output limits', async () => {
+    const source = repository()
+    const binary = Buffer.alloc(5 * 1024 * 1024, 0xff)
+    writeFileSync(join(source, 'large.bin'), binary)
+    git(source, ['add', 'large.bin'])
+    const tree = git(source, ['write-tree'])
+    const files = await readCandidateGitTreeFiles(
+      source,
+      tree,
+      {},
+      { maxFiles: 4, maxFileBytes: binary.length, maxTotalFileBytes: binary.length + 128 },
+      { maxOutputBytes: binary.length },
+    )
+    expect(files.map(({ path }) => path)).toEqual([
+      '.gitignore',
+      'README.md',
+      'bin/run',
+      'large.bin',
+    ])
+    expect(binary.equals(files[3]!.bytes)).toBe(true)
+  })
+
+  it('rejects a same-size Git blob stored under the wrong object id', async () => {
+    const source = repository()
+    const object = git(source, ['rev-parse', 'HEAD:README.md'])
+    const other = execFileSync('git', ['hash-object', '-w', '--stdin'], {
+      cwd: source,
+      input: 'different\n',
+      encoding: 'utf8',
+    }).trim()
+    const looseObject = (id: string) => join(source, '.git', 'objects', id.slice(0, 2), id.slice(2))
+    unlinkSync(looseObject(object))
+    copyFileSync(looseObject(other), looseObject(object))
+    await expect(readCandidateGitTreeFiles(source, 'HEAD')).rejects.toThrow(
+      /blob identity mismatch|git cat-file failed/,
+    )
+  })
 
   it('captures and materializes through a symlinked path prefix', async () => {
     // macOS hands out every temp path under /var, a symlink to /private/var, so a caller there

@@ -27,6 +27,7 @@ import {
 import { canonicalCandidateBytes, sha256Bytes } from './digest'
 import {
   assertNoGitIndirection,
+  readCandidateGitBlobs,
   readCandidateGitTreeFiles,
   runCandidateGit,
 } from './git-materialize'
@@ -85,7 +86,12 @@ export async function captureAgentCandidateWorkspace(
     throw new Error('candidate repositoryContents requires includeRepository')
   }
   const captured = options.includeRepository
-    ? await captureRepository(root, limits, options.repositoryContents === 'working-tree')
+    ? await captureRepository(
+        root,
+        limits,
+        options.repositoryContents === 'working-tree',
+        options.artifactPersistence?.signal,
+      )
     : await captureMaterializedWorkspace(root, {
         limits: {
           maxFiles: limits.maxFiles,
@@ -155,6 +161,7 @@ async function captureRepository(
   requestedRoot: string,
   limits: AgentCandidateWorkspaceArchiveLimits,
   workingTree: boolean,
+  signal?: AbortSignal,
 ): Promise<{
   files: Array<{ path: string; mode: number; bytes: Uint8Array }>
   repository: WorkspaceArchiveRepository
@@ -199,8 +206,9 @@ async function captureRepository(
   if (headCommit.length !== headTree.length) {
     throw new Error('candidate repository HEAD and tree use different object formats')
   }
-  const working = workingTree ? await captureRepositoryWorkingTree(root, limits) : undefined
-  const files = working?.files ?? (await readCandidateGitTreeFiles(root, headTree, {}, limits))
+  const working = workingTree ? await captureRepositoryWorkingTree(root, limits, signal) : undefined
+  const files =
+    working?.files ?? (await readCandidateGitTreeFiles(root, headTree, {}, limits, { signal }))
   assertWorkspaceFilesWithinLimits(files, limits)
   const reachableBytesText = (
     await runCandidateGit(root, ['rev-list', '--disk-usage', '--objects', 'HEAD'])
@@ -224,7 +232,7 @@ async function captureRepository(
       throw new Error('candidate repository bundle exceeds maxRepositoryBundleBytes')
     }
     if (working) {
-      const after = await readRepositoryWorkingState(root, limits)
+      const after = await readRepositoryWorkingState(root, limits, signal)
       if (
         after.paths !== working.state.paths ||
         after.index !== working.state.index ||
@@ -295,6 +303,7 @@ async function repositoryShallowCommits(
 async function readRepositoryWorkingState(
   root: string,
   limits: AgentCandidateWorkspaceArchiveLimits,
+  signal?: AbortSignal,
 ): Promise<{
   paths: string
   index: string
@@ -309,78 +318,37 @@ async function readRepositoryWorkingState(
     (
       await runCandidateGit(root, ['ls-files', '--stage', '-z'], undefined, env, {
         maxOutputBytes: listingLimit,
+        signal,
       })
     ).stdout,
   )
-  const entries = index
-    .split('\0')
-    .filter(Boolean)
-    .map((entry) => {
-      const match = /^(100644|100755|120000) ([a-f0-9]{40}|[a-f0-9]{64}) 0\t(.+)$/u.exec(entry)
-      if (!match)
-        throw new Error(
-          'candidate working-tree capture requires a resolved Git index without submodules',
-        )
-      const [, mode, object, path] = match
-      if (!object || !path) throw new Error('candidate Git index is invalid')
-      return {
-        path: safeArchivePath(path, limits.maxPathBytes),
-        mode: mode === '120000' ? candidateWorkspaceSymlinkMode : mode === '100755' ? 0o755 : 0o644,
-        object,
-      }
-    })
+  const rows = index.split('\0')
+  if (rows.pop() !== '') throw new Error('unterminated Git index listing')
+  const entries = rows.map((entry) => {
+    const match = /^(100644|100755|120000) ([a-f0-9]{40}|[a-f0-9]{64}) 0\t(.+)$/u.exec(entry)
+    if (!match)
+      throw new Error(
+        'candidate working-tree capture requires a resolved Git index without submodules',
+      )
+    const [, mode, object, path] = match
+    if (!object || !path) throw new Error('candidate Git index is invalid')
+    return {
+      path: safeArchivePath(path, limits.maxPathBytes),
+      mode: mode === '120000' ? candidateWorkspaceSymlinkMode : mode === '100755' ? 0o755 : 0o644,
+      object,
+    }
+  })
   if (entries.length > limits.maxFiles) throw new Error('candidate Git index exceeds maxFiles')
   const debugIndex = (
     await runCandidateGit(root, ['ls-files', '--debug', '-z'], undefined, env, {
       maxOutputBytes: listingLimit,
+      signal,
     })
   ).stdout.toString('utf8')
   if ([...debugIndex.matchAll(/\tflags: ([a-f0-9]+)\n/gu)].some((match) => match[1] !== '0')) {
     throw new Error('candidate working-tree capture does not support special Git index flags')
   }
-  // Inspect every staged blob's size before reading any blob. A deleted or shortened working file
-  // must not conceal an oversized staged version, including highly compressible binary content.
-  const sizes = entries.length
-    ? (
-        await runCandidateGit(
-          root,
-          ['cat-file', '--batch-check'],
-          Buffer.from(`${entries.map((entry) => entry.object).join('\n')}\n`),
-          env,
-          { maxOutputBytes: listingLimit },
-        )
-      ).stdout
-        .toString('utf8')
-        .trimEnd()
-        .split('\n')
-    : []
-  if (sizes.length !== entries.length)
-    throw new Error('candidate Git index blob metadata is incomplete')
-  let totalBytes = 0
-  const byteLengths = entries.map((entry, index) => {
-    const match = /^([a-f0-9]{40}|[a-f0-9]{64}) blob (\d+)$/u.exec(sizes[index] ?? '')
-    const size = Number(match?.[2])
-    if (!match || match[1] !== entry.object || !Number.isSafeInteger(size) || size < 0) {
-      throw new Error('candidate Git index blob metadata is invalid')
-    }
-    if (size > limits.maxFileBytes)
-      throw new Error(`candidate Git index file exceeds maxFileBytes: ${entry.path}`)
-    if (size > limits.maxTotalFileBytes - totalBytes)
-      throw new Error('candidate Git index exceeds maxTotalFileBytes')
-    totalBytes += size
-    return size
-  })
-  const files: Array<{ path: string; mode: number; bytes: Uint8Array }> = []
-  for (const [index, entry] of entries.entries()) {
-    const bytes = (
-      await runCandidateGit(root, ['cat-file', 'blob', entry.object], undefined, env, {
-        maxOutputBytes: limits.maxFileBytes,
-      })
-    ).stdout
-    if (bytes.byteLength !== byteLengths[index])
-      throw new Error('candidate Git index blob size changed')
-    files.push({ path: entry.path, mode: entry.mode, bytes: Uint8Array.from(bytes) })
-  }
+  const files = await readCandidateGitBlobs(root, entries, env, limits, signal)
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
   assertWorkspaceFilesWithinLimits(files, limits)
   const defaultExcludes = join(
@@ -404,7 +372,7 @@ async function readRepositoryWorkingState(
           ],
           undefined,
           {},
-          { maxOutputBytes: limits.maxPathBytes, readUserExclusions: true },
+          { maxOutputBytes: limits.maxPathBytes, readUserExclusions: true, signal },
         )
       ).stdout,
     )
@@ -424,7 +392,7 @@ async function readRepositoryWorkingState(
         ],
         undefined,
         env,
-        { maxOutputBytes: listingLimit },
+        { maxOutputBytes: listingLimit, signal },
       )
     ).stdout,
   )
@@ -435,8 +403,9 @@ async function readRepositoryWorkingState(
 async function captureRepositoryWorkingTree(
   root: string,
   limits: AgentCandidateWorkspaceArchiveLimits,
+  signal?: AbortSignal,
 ) {
-  const state = await readRepositoryWorkingState(root, limits)
+  const state = await readRepositoryWorkingState(root, limits, signal)
   const selectedPaths = await existingRepositoryPaths(root, state.paths, limits)
   const captured = await captureMaterializedWorkspace(root, {
     ignoredProtectedRootEntries: ['.git'],
@@ -549,7 +518,7 @@ async function materializeRepository(
     options: { maxOutputBytes?: number } = {},
   ) => {
     signal?.throwIfAborted()
-    const result = await runCandidateGit(destination, args, bytes, {}, options)
+    const result = await runCandidateGit(destination, args, bytes, {}, { ...options, signal })
     signal?.throwIfAborted()
     return result
   }
@@ -618,7 +587,9 @@ async function materializeRepository(
       if (entries.length)
         await git(['update-index', '-z', '--index-info'], Buffer.from(entries.join('')))
       const indexTree = (await git(['write-tree'])).stdout.toString('utf8').trim()
-      const observed = await readCandidateGitTreeFiles(destination, indexTree, {}, limits)
+      const observed = await readCandidateGitTreeFiles(destination, indexTree, {}, limits, {
+        signal,
+      })
       signal?.throwIfAborted()
       if (
         !Buffer.from(canonicalCandidateBytes(candidateWorkspaceManifest(observed))).equals(
