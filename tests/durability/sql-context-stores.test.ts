@@ -26,11 +26,18 @@ describe('SQL context store invariants', () => {
     const db = await database()
     try {
       const run = await createFencedSqlRunContext(db.adapter, 'restore')
-      const output = { files: [import.meta.url], verified: true }
+      const output = {
+        files: [import.meta.url],
+        verified: true,
+        events: [{ text: 'π', fields: { z: [3, 2], a: null } }],
+      }
       const ref = contentAddress(output)
       const producer = await run.acquire()
       try {
-        await producer.context.blobs.put(ref, output)
+        const supplied = structuredClone(output)
+        const writing = producer.context.blobs.put(ref, supplied)
+        supplied.events[0]!.fields.z.length = 0
+        await writing
       } finally {
         await producer.release()
       }
@@ -48,6 +55,24 @@ describe('SQL context store invariants', () => {
       await expect(run.readSnapshot!()).rejects.toThrow(/content hash/)
       await expect(run.acquire()).rejects.toThrow(/content hash/)
       expect(await snapshot.blobs.get(ref)).toEqual(output)
+    } finally {
+      db.database.close()
+    }
+  })
+
+  it('refuses a value whose address changes on the JSON round trip before committing', async () => {
+    const db = await database()
+    try {
+      const run = await createFencedSqlRunContext(db.adapter, 'lossy')
+      const producer = await run.acquire()
+      const artifact = { events: [{ at: new Date(0) }] }
+      const ref = contentAddress(artifact)
+      try {
+        await expect(producer.context.blobs.put(ref, artifact)).rejects.toThrow(/content hash/)
+      } finally {
+        await producer.release()
+      }
+      expect((await run.readSnapshot!()).revision).toBe(0)
     } finally {
       db.database.close()
     }

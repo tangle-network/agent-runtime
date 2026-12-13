@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { setImmediate as nextTurn } from 'node:timers/promises'
+import { replaySlice } from './replay-slice'
 import type { SqlAdapter } from './sql-adapter'
 
 /** @internal The SQL run context owns the payload schema; this store owns publication. */
@@ -236,6 +236,7 @@ export async function openSqlRunStore<Payload>(
                 new SqlRunOwnershipError(`SQL run '${runId}' lease is released`),
             )
           // Detach BEFORE queueing. Caller mutation cannot change a promised record.
+          const checkpoint = replaySlice()
           let encoded: string
           try {
             encoded = JSON.stringify(payload)
@@ -244,9 +245,12 @@ export async function openSqlRunStore<Payload>(
             return Promise.reject(error)
           }
           const write = tail.then(async () => {
+            await checkpoint()
             controller.signal.throwIfAborted()
             const nextRevision = revision + 1
             const id = recordId(head, nextRevision, encoded)
+            await checkpoint()
+            controller.signal.throwIfAborted()
             try {
               await db.exec(
                 `INSERT INTO ${records} (run_id, id, parent, revision, payload) VALUES (?, ?, ?, ?, ?)
@@ -338,16 +342,6 @@ export async function openSqlRunStore<Payload>(
   }
 }
 
-/** Give lease renewals and unrelated requests a turn during long, otherwise synchronous replays. */
-export function replaySlice() {
-  let deadline = performance.now() + 8
-  return async () => {
-    if (performance.now() < deadline) return
-    await nextTurn()
-    deadline = performance.now() + 8
-  }
-}
-
 async function load<Payload>(
   db: Pick<SqlAdapter, 'query'>,
   records: string,
@@ -358,11 +352,11 @@ async function load<Payload>(
   if (head.revision === 0) return []
   // The head was committed AFTER every node it reaches. This reads a consistent immutable
   // cut without a multi-statement read transaction, even if another process appends now.
+  const checkpoint = replaySlice()
   const rows = await db.query<RecordRow>(
     `SELECT id, parent, revision, payload FROM ${records} WHERE run_id = ? AND revision <= ?`,
     [runId, head.revision],
   )
-  const checkpoint = replaySlice()
   const byId = new Map(rows.map((row) => [row.id, row]))
   const history: Payload[] = []
   let id = head.head
@@ -378,6 +372,7 @@ async function load<Payload>(
         `SQL run '${runId}' has a missing or corrupt committed record at revision ${revision}`,
       )
     }
+    await checkpoint()
     history.push(JSON.parse(row.payload) as Payload)
     if (encodedHistory) encodedHistory[revision - 1] = row.payload
     id = row.parent

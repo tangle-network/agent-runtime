@@ -16,7 +16,7 @@ export class InMemoryResultBlobStore implements ResultBlobStore {
   private readonly blobs = new Map<string, unknown>()
 
   async put(outRef: string, artifact: unknown): Promise<void> {
-    const { snapshot } = encodeResultBlob(outRef, artifact)
+    const { snapshot } = await encodeResultBlob(outRef, artifact)
     this.blobs.set(outRef, snapshot)
   }
 
