@@ -184,7 +184,7 @@ function samePendingRootSteer(deps: SteerAcknowledgerDeps, message: LeadMessage)
 
 /** Unknown ack lands before delivery. A crash can lose the steer; a restart must not deliver it twice. */
 export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
-  pass(phase: 'turn' | 'boundary' | 'final'): Promise<void>
+  pass(phase: 'turn' | 'boundary' | 'final'): Promise<void> | undefined
   flushRootSteers(): Promise<void>
   pendingRootSteer(message: LeadMessage): boolean
   confirmRootSteerInput(operationId: string, executionId: string): Promise<void>
@@ -279,10 +279,11 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
   // Delivery claims still on their way to disk, and whether the final pass has begun.
   const claiming = new Set<Promise<boolean>>()
   let finalizing = false
+  const requestsDir = workerSteerRequestsDir(deps.dir)
   let steerStamp = ''
   let steerIdle = false
   const steerChanged = (phase: 'turn' | 'boundary' | 'final'): boolean => {
-    const stamp = controlStamp(workerSteerRequestsDir(deps.dir))
+    const stamp = controlStamp(requestsDir)
     const changed = stamp !== steerStamp
     if (changed && phase !== 'boundary') steerStamp = stamp
     return changed
@@ -424,7 +425,20 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
     if (phase === 'turn') steerIdle = true
   }
   return {
-    pass: runPass,
+    pass(phase) {
+      // A native manager may poll thousands of times between requests. Pending deliveries
+      // and failed writes still go through the full acknowledgement path on an unchanged inbox.
+      if (
+        phase === 'turn' &&
+        steerIdle &&
+        !answerFailure &&
+        !answering.size &&
+        !awaiting.size &&
+        controlStamp(requestsDir) === steerStamp
+      )
+        return
+      return runPass(phase)
+    },
     pendingRootSteer: (message) => samePendingRootSteer(deps, message),
     // Re-read the durable request set: a worker poll may already have advanced its directory
     // stamp while that worker's instruction is still being recorded.
@@ -518,6 +532,7 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
   const waiting = new Map<string, WorkerCancelRequest>()
   const reconciling = new Map<string, WorkerCancellation>()
   const regrowing = new Set<string>()
+  const requestsFile = workerCancelRequestsFile(deps.dir)
   let inboxStamp: string | undefined
   const deaths: Tail = {
     file: join(deps.dir, SPAWN_JOURNAL_FILE),
@@ -644,7 +659,7 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
   }
 
   const ingest = (): void => {
-    const stamp = controlStamp(workerCancelRequestsFile(deps.dir))
+    const stamp = controlStamp(requestsFile)
     if (stamp === inboxStamp) return
     inboxStamp = stamp
     for (const request of readWorkerCancelRequests(deps.dir)) {
@@ -666,6 +681,7 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
   const pass = (phase: 'turn' | 'boundary' | 'final'): void => {
     if (phase === 'turn') passRun()
     ingest()
+    if (!waiting.size && !reconciling.size && !regrowing.size) return
     const pending = [...reconciling.values()]
     if (phase === 'turn') {
       for (const request of [...waiting.values()]) {

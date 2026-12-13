@@ -63,13 +63,12 @@ export function observeWorkerControls(options: {
       // Cancellation stays available while an earlier steer awaits durable event capture.
       cancellations?.pass('turn')
       if (steers === undefined || steering) return
+      const delivery = steers.pass('turn')
+      if (!delivery) return
       steering = true
-      inFlight = steers
-        .pass('turn')
-        .catch(fail)
-        .finally(() => {
-          steering = false
-        })
+      inFlight = delivery.catch(fail).finally(() => {
+        steering = false
+      })
     } catch (error) {
       fail(error)
     }
