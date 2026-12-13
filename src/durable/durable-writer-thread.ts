@@ -1,6 +1,5 @@
 /**
  * The durable writer runs file operations in receive order under the caller's synchronous fence.
- * SQL blob preparation may yield between hash slices. Publication belongs to the SQL lease.
  * A synchronous caller receives its reply on a private port and wakes through the shared signal.
  * An asynchronous caller receives its reply through the thread's message port.
  *
@@ -33,7 +32,7 @@ import { runWithWriteClaim } from './run-fence'
 import { acquireRunLockFenced, releaseRunLockFenced } from './run-lock'
 import { makeRunDirectoryFenced, reopenSettleFenced } from './run-reopen'
 
-// File operations take their own fence. Only the SQL codec receives a transferred message port.
+// File operations take their own fence.
 const OPERATIONS: Readonly<Record<string, (...args: never[]) => unknown>> = {
   acquireRunLock: acquireRunLockFenced,
   appendCommittedLine,
@@ -46,8 +45,6 @@ const OPERATIONS: Readonly<Record<string, (...args: never[]) => unknown>> = {
   publishExclusiveDurableFile: publishExclusiveFenced,
   releaseRunLock: releaseRunLockFenced,
   reopenSettle: reopenSettleFenced,
-  serializeSqlBlob: async (port: MessagePort) =>
-    (await import('./sql-result-blob')).serializeSqlBlob(port),
   syncStreamFile: syncStreamFileFenced,
   writeAtomicDurableFile: writeAtomicFenced,
   writeStreamLines: writeStreamLinesFenced,
@@ -77,14 +74,13 @@ becomeDurableWriter(perform)
 
 const { syncReplies, signal } = workerData as { syncReplies: MessagePort; signal: Int32Array }
 
-parentPort!.on('message', async (request: DurableWriterRequest) => {
+parentPort!.on('message', (request: DurableWriterRequest) => {
   let reply: DurableWriterReply
   try {
-    const result =
+    const value =
       request.claim === undefined
         ? perform(request)
         : runWithWriteClaim(request.claim, () => perform(request))
-    const value = result instanceof Promise ? await result : result
     reply = { id: request.id, ok: true, value }
   } catch (error) {
     const failure = error instanceof Error ? error : new Error(String(error))

@@ -73,6 +73,16 @@ export async function openSqlRunStore<Payload>(
   }>
   acquire(signal?: AbortSignal): Promise<SqlRunLease<Payload>>
 }> {
+  return openSqlRunStoreWithEncoder<Payload, Payload>(db, runId, options, JSON.stringify)
+}
+
+/** The context can pass the exact JSON it already validated through the same fenced append. */
+export async function openSqlRunStoreWithEncoder<Payload, Input>(
+  db: SqlAdapter,
+  runId: string,
+  options: SqlRunStoreOptions,
+  encode: (input: Input) => string | undefined,
+) {
   const prefix = options.tablePrefix ?? 'agent_run'
   const leaseMs = options.leaseMs ?? 30_000
   const heartbeatMs = options.heartbeatMs ?? Math.floor(leaseMs / 3)
@@ -157,7 +167,7 @@ export async function openSqlRunStore<Payload>(
       return (await readSnapshot()).records
     },
     readSnapshot,
-    async acquire(signal) {
+    async acquire(signal?: AbortSignal) {
       signal?.throwIfAborted()
       const observed = await readHead()
       if (observed.owner !== '') await wait(leaseMs, signal)
@@ -219,7 +229,7 @@ export async function openSqlRunStore<Payload>(
       }, heartbeatMs)
       timer.unref()
 
-      const lease: SqlRunLease<Payload> = {
+      const lease = {
         signal: controller.signal,
         get records() {
           // The first reader takes the private, already verified decode. The durable
@@ -229,7 +239,7 @@ export async function openSqlRunStore<Payload>(
           initial = undefined
           return snapshot
         },
-        append(payload) {
+        append(payload: Input) {
           if (!accepting)
             return Promise.reject(
               controller.signal.reason ??
@@ -239,8 +249,9 @@ export async function openSqlRunStore<Payload>(
           const checkpoint = replaySlice()
           let encoded: string
           try {
-            encoded = JSON.stringify(payload)
-            if (encoded === undefined) throw new Error('SQL run records must be JSON serializable')
+            const text = encode(payload)
+            if (text === undefined) throw new Error('SQL run records must be JSON serializable')
+            encoded = text
           } catch (error) {
             return Promise.reject(error)
           }
@@ -248,7 +259,7 @@ export async function openSqlRunStore<Payload>(
             await checkpoint()
             controller.signal.throwIfAborted()
             const nextRevision = revision + 1
-            const id = recordId(head, nextRevision, encoded)
+            const id = await recordId(head, nextRevision, encoded)
             await checkpoint()
             controller.signal.throwIfAborted()
             try {
@@ -366,7 +377,7 @@ async function load<Payload>(
     if (
       !row ||
       Number(row.revision) !== revision ||
-      recordId(row.parent, revision, row.payload) !== id
+      (await recordId(row.parent, revision, row.payload)) !== id
     ) {
       throw new Error(
         `SQL run '${runId}' has a missing or corrupt committed record at revision ${revision}`,
@@ -381,8 +392,20 @@ async function load<Payload>(
   return history.reverse()
 }
 
-function recordId(parent: string, revision: number, payload: string): string {
-  return createHash('sha256').update(`${revision}\0${parent}\0`).update(payload).digest('hex')
+async function recordId(parent: string, revision: number, payload: string): Promise<string> {
+  const hash = createHash('sha256').update(`${revision}\0${parent}\0`)
+  const slice = replaySlice()
+  for (let start = 0; start < payload.length; ) {
+    let end = Math.min(start + 256 * 1024, payload.length)
+    // Hash the same UTF-8 bytes even when a surrogate pair straddles the split.
+    const last = payload.charCodeAt(end - 1)
+    if (end < payload.length && last >= 0xd800 && last <= 0xdbff) end--
+    hash.update(payload.slice(start, end))
+    start = end
+    const pending = slice()
+    if (pending) await pending
+  }
+  return hash.digest('hex')
 }
 
 function wait(ms: number, signal?: AbortSignal): Promise<void> {

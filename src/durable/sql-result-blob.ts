@@ -1,81 +1,63 @@
-import { MessageChannel, type MessagePort, receiveMessageOnPort } from 'node:worker_threads'
-import { ValidationError } from '../errors'
-import { durableCallAsync } from './durable-writer'
+import { types } from 'node:util'
+import { detachedCopy } from '../runtime/supervise/snapshot'
 import { replaySlice } from './replay-slice'
-import { encodeResultBlobText } from './spawn-journal/result-blob-store'
 
 export type SqlBlobEntry = { kind: 'blobs'; ref: string; value: unknown }
-type EncodedSqlBlob = { ref: string; text: string }
 
-/** postMessage captures with native structured-clone semantics before the write can queue.
- * Keep the receiver private. Transferring it lets the writer decode a large graph on its thread. */
-export function captureSqlBlob(entry: SqlBlobEntry) {
-  const { port1, port2 } = new MessageChannel()
-  const slice = replaySlice()
-  try {
-    port1.postMessage(entry)
-  } catch (cause) {
-    port1.close()
-    port2.close()
-    throw new ValidationError('SQL run record: input must be structured-cloneable', { cause })
+/** Native capture observes getters once and recognizes proxies, host objects and clone
+ * restrictions independently of their prototype. Shared typed-array bytes need a private
+ * copy as well: structured clone intentionally leaves their backing memory shared. */
+export function captureSqlBlob(entry: SqlBlobEntry): SqlBlobEntry {
+  const captured = detachedCopy(entry, 'SQL run record')
+  const visited = new WeakSet<object>()
+  function detachShared(value: unknown): unknown {
+    if (value === null || typeof value !== 'object') return value
+    if (types.isTypedArray(value)) {
+      return types.isSharedArrayBuffer(value.buffer) ? value.slice() : value
+    }
+    if (visited.has(value)) return value
+    visited.add(value)
+    // Only own enumerable fields contribute to the captured blob. Getters have already
+    // become data properties, including an own __proto__ if the caller supplied one.
+    const fields = value as Record<string, unknown>
+    for (const key of Object.keys(fields)) {
+      const child = fields[key]
+      if (child !== null && typeof child === 'object') fields[key] = detachShared(child)
+    }
+    return value
   }
-  const yielded = slice()
-  return {
-    close() {
-      port1.close()
-      port2.close()
-    },
-    async decode(): Promise<SqlBlobEntry> {
-      // Small captures stay local. After a capture that used the slice, let the service
-      // handle timers before asking the durable writer for the verified JSON text.
-      let encoded: EncodedSqlBlob
-      if (yielded) {
-        await yielded
-        encoded = await durableCallAsync<EncodedSqlBlob>(
-          { name: 'serializeSqlBlob', args: [port2] },
-          { port: port2, ifUnsent: () => serializeSqlBlob(port2) },
-        )
-      } else {
-        encoded = await serializeSqlBlob(port2)
-      }
-      return { kind: 'blobs', ref: encoded.ref, value: JSON.parse(encoded.text) }
-    },
-  }
+  captured.value = detachShared(captured.value)
+  return captured
 }
 
-/** Receives only the private, already captured message. SQL publication stays on its lease. */
-export async function serializeSqlBlob(port: MessagePort): Promise<EncodedSqlBlob> {
-  try {
-    const message = receiveMessageOnPort(port)
-    if (!message) throw new Error('Missing captured SQL blob')
-    const { ref, value } = message.message as SqlBlobEntry
-    return { ref, text: await encodeResultBlobText(ref, value) }
-  } finally {
-    port.close()
-  }
-}
-
-/** Both replay and publication have parsed this private tree from JSON. Spread creates
- * own data properties (including __proto__) and shares immutable strings. Replace every
- * nested container before exposing the copy, yielding during wide records and arrays. */
-export async function copyParsedSqlBlob(value: unknown): Promise<unknown> {
-  if (value === null || typeof value !== 'object') return value
-  const pending: object[] = []
-  const shallowCopy = (source: object) => {
-    const copy = Array.isArray(source) ? source.slice() : { ...source }
-    pending.push(copy)
-    return copy
-  }
+/** Reads copy verified JSON. Only containers marked by content verification need slices.
+ * Object spread defines prototype-named fields as ordinary own properties. */
+export async function copyParsedSqlBlob(value: unknown, large: WeakSet<object>): Promise<unknown> {
   const slice = replaySlice()
-  const root = shallowCopy(value)
-  while (pending.length) {
-    const copy = pending.pop() as Record<string, unknown>
+  function copySmall(item: unknown): unknown {
+    if (item === null || typeof item !== 'object') return item
+    if (Array.isArray(item)) return item.map(copySmall)
+    const copy: Record<string, unknown> = { ...item }
     for (const key of Object.keys(copy)) {
       const child = copy[key]
-      if (child !== null && typeof child === 'object') copy[key] = shallowCopy(child)
-      const yielded = slice()
-      if (yielded) await yielded
+      if (child !== null && typeof child === 'object') copy[key] = copySmall(child)
     }
+    return copy
   }
-  return root
+  async function copyLarge(item: unknown): Promise<unknown> {
+    if (item === null || typeof item !== 'object' || !large.has(item)) return copySmall(item)
+    const array = Array.isArray(item)
+    const copy = (array ? item.slice() : { ...item }) as Record<string, unknown>
+    const keys = array ? undefined : Object.keys(copy)
+    const length = array ? item.length : keys!.length
+    for (let index = 0; index < length; index++) {
+      const key = keys?.[index] ?? index
+      const pending = slice()
+      if (pending) await pending
+      const child = copy[key]
+      copy[key] = large.has(child as object) ? await copyLarge(child) : copySmall(child)
+    }
+    return copy
+  }
+  return copyLarge(value)
 }

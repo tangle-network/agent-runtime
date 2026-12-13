@@ -26,13 +26,7 @@
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
-import {
-  isMainThread,
-  MessageChannel,
-  type MessagePort,
-  receiveMessageOnPort,
-  Worker,
-} from 'node:worker_threads'
+import { isMainThread, MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_threads'
 import { RUNTIME_LIMIT_DEFAULTS, runtimeLimitMs } from '../runtime/runtime-limits'
 import {
   currentRunWriteClaim,
@@ -327,17 +321,8 @@ export function durableCall<T>(operation: DurableOperation): T {
   }
 }
 
-/** A pure preparation can consume its private port locally if dispatch fails before transfer. */
-interface PreparationTransfer<T> {
-  port: MessagePort
-  ifUnsent: () => Promise<T>
-}
-
 /** Perform `operation` on the writer without blocking this thread. */
-export function durableCallAsync<T>(
-  operation: DurableOperation,
-  transfer?: PreparationTransfer<T>,
-): Promise<T> {
+export function durableCallAsync<T>(operation: DurableOperation): Promise<T> {
   if (onDurableWriterThread()) {
     try {
       return Promise.resolve(runInline!(operation) as T)
@@ -349,7 +334,7 @@ export function durableCallAsync<T>(
   try {
     state = current()
   } catch (error) {
-    return transfer ? transfer.ifUnsent() : Promise.reject(error)
+    return Promise.reject(error)
   }
   const sent = request(operation, false)
   const stallMs = durableWriterStallMs()
@@ -375,13 +360,12 @@ export function durableCallAsync<T>(
     state.pending.set(sent.id, { resolve: resolve as (value: unknown) => void, reject, timer })
     state.worker.ref()
     try {
-      state.worker.postMessage(sent, transfer && [transfer.port])
+      state.worker.postMessage(sent)
     } catch (error) {
       clearTimeout(timer)
       state.pending.delete(sent.id)
       if (state.pending.size === 0) state.worker.unref()
-      if (transfer) resolve(transfer.ifUnsent())
-      else reject(error)
+      reject(error)
     }
   })
 }

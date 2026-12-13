@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { markAsUncloneable } from 'node:worker_threads'
+import { afterEach, describe, expect, it } from 'vitest'
 import { contentAddress } from '../../src/durable/content-address'
 import { openSqlRunStore } from '../../src/durable/sql-run-store'
 import type { CoordinationEvent } from '../../src/mcp/tools/coordination-events'
@@ -90,18 +91,10 @@ describe('SQL context store invariants', () => {
           enumerable: true,
           get() {
             reads++
-            // Exercise a capture that used its time slice without a host-speed threshold.
-            vi.advanceTimersByTime(100)
             return events
           },
         })
-        vi.useFakeTimers({ toFake: ['performance'] })
-        let writing: Promise<void>
-        try {
-          writing = producer.context.blobs.put(ref, supplied)
-        } finally {
-          vi.useRealTimers()
-        }
+        const writing = producer.context.blobs.put(ref, supplied)
         fields.__proto__.nested.push(2)
         events.length = 0
         await writing
@@ -122,6 +115,96 @@ describe('SQL context store invariants', () => {
       } finally {
         await producer.release()
       }
+    } finally {
+      db.database.close()
+    }
+  })
+
+  it('publishes nested arrays and wide objects once, with native JSON bytes and isolated reads', async () => {
+    const db = await database()
+    try {
+      const run = await createFencedSqlRunContext(db.adapter, 'parts')
+      const lease = await run.acquire()
+      try {
+        const block = Array.from({ length: 1200 }, (_, i) => ({ text: '記録'.repeat(40), i }))
+        const value = {
+          blocks: [block, block],
+          fields: Object.fromEntries(block.map((row) => [`field-${row.i}`, row])),
+          ['__proto__']: block,
+          omitted: undefined,
+        }
+        const ref = contentAddress(value)
+        const payload = JSON.stringify({ kind: 'blobs', ref, value })
+        const first = lease.context.blobs.put(ref, value)
+        const second = lease.context.blobs.put(ref, value)
+        block[0]!.text = ''
+        await Promise.all([first, second])
+        expect(db.database.prepare('SELECT payload FROM agent_run_records').all()).toEqual([
+          { payload },
+        ])
+        const output = (await lease.context.blobs.get(ref)) as typeof value
+        output.blocks[0]![0]!.text = 'edited'
+        expect(output.blocks[1]![0]!.text).toBe('記録'.repeat(40))
+        expect(Object.getPrototypeOf(output)).toBe(Object.prototype)
+        expect(Object.hasOwn(output, '__proto__')).toBe(true)
+        expect(JSON.stringify(await lease.context.blobs.get(ref))).toBe(
+          JSON.stringify(JSON.parse(payload).value),
+        )
+      } finally {
+        await lease.release()
+      }
+    } finally {
+      db.database.close()
+    }
+  })
+
+  it('captures an aliased getter once before yielding and preserves its effects on later fields', async () => {
+    const db = await database()
+    try {
+      const run = await createFencedSqlRunContext(db.adapter, 'accessors')
+      const lease = await run.acquire()
+      try {
+        let reads = 0
+        const later = { index: 0 }
+        const shared = {
+          get index() {
+            later.index = ++reads
+            return reads
+          },
+        }
+        const expected = [{ index: 1 }, { index: 1 }, { index: 1 }]
+        const ref = contentAddress(expected)
+        const put = lease.context.blobs.put(ref, [shared, shared, later])
+        expect(reads).toBe(1)
+        later.index = 9
+        await put
+        expect(await lease.context.blobs.get(ref)).toEqual(expected)
+      } finally {
+        await lease.release()
+      }
+    } finally {
+      db.database.close()
+    }
+  })
+
+  it('refuses sparse input whose holes acquire nulls during serialization', async () => {
+    const db = await database()
+    try {
+      const run = await createFencedSqlRunContext(db.adapter, 'holes')
+      const lease = await run.acquire()
+      try {
+        const sparse = new Array<number>(3)
+        sparse[0] = 1
+        sparse[2] = 3
+        const digest = createHash('sha256').update('[1,,3]').digest('hex')
+        expect(contentAddress(sparse)).toBe(`sha256:${digest}`)
+        await expect(lease.context.blobs.put(contentAddress(sparse), sparse)).rejects.toThrow(
+          /content hash/,
+        )
+      } finally {
+        await lease.release()
+      }
+      expect((await run.readSnapshot!()).revision).toBe(0)
     } finally {
       db.database.close()
     }
@@ -158,10 +241,23 @@ describe('SQL context store invariants', () => {
       const lease = await run.acquire()
       try {
         const ref = contentAddress({})
-        for (const value of [new Proxy({}, {}), { toJSON: () => ({}) }]) {
+        const opaque = { ignored: true }
+        markAsUncloneable(opaque)
+        const proxy = new Proxy(
+          {},
+          {
+            ownKeys() {
+              throw new Error('proxy trap invoked')
+            },
+          },
+        )
+        for (const value of [proxy, { toJSON: () => ({}) }, { opaque }]) {
           expect(() => lease.context.blobs.put(ref, value)).toThrow(/structured-cloneable/)
         }
-        await lease.context.blobs.put(ref, {})
+        const exotic = Object.setPrototypeOf(new Map(), Object.prototype)
+        exotic.ignored = true
+        await lease.context.blobs.put(ref, exotic)
+        expect(await lease.context.blobs.get(ref)).toEqual({})
         expect((await run.readSnapshot!()).revision).toBe(1)
       } finally {
         await lease.release()

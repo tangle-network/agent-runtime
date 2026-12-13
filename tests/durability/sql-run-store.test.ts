@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -44,6 +45,36 @@ describe('SQL publication and fencing', () => {
       } finally {
         await next.release()
       }
+    } finally {
+      db.database.close()
+    }
+  })
+
+  it('hashes the exact UTF-8 record bytes across incremental hash updates', async () => {
+    const db = openSql(await databasePath())
+    try {
+      const store = await openSqlRunStore<string>(db.adapter, 'unicode')
+      const lease = await store.acquire()
+      try {
+        // JSON adds the leading quote. Place both halves of a pair on the hash boundary.
+        for (const offset of [-1, 0, 1]) {
+          await lease.append(`${'x'.repeat(256 * 1024 - 2 + offset)}😀`)
+        }
+      } finally {
+        await lease.release()
+      }
+      let parent = ''
+      const rows = db.database.prepare('SELECT * FROM agent_run_records ORDER BY revision').all()
+      for (const row of rows) {
+        const expected = createHash('sha256')
+          .update(`${row.revision}\0${parent}\0`)
+          .update(String(row.payload))
+          .digest('hex')
+        expect(row.parent).toBe(parent)
+        expect(row.id).toBe(expected)
+        parent = expected
+      }
+      expect(await store.read()).toHaveLength(3)
     } finally {
       db.database.close()
     }

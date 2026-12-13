@@ -1,10 +1,10 @@
 import { InMemorySpawnJournal } from '../../durable/in-memory-spawn-stores'
 import { replaySlice } from '../../durable/replay-slice'
-import { assertContentAddress } from '../../durable/spawn-journal/result-blob-store'
+import { assertContentAddress, encodeDetachedResultBlob } from '../../durable/result-blob-codec'
 import type { SqlAdapter } from '../../durable/sql-adapter'
 import { captureSqlBlob, copyParsedSqlBlob, type SqlBlobEntry } from '../../durable/sql-result-blob'
 import {
-  openSqlRunStore,
+  openSqlRunStoreWithEncoder,
   SqlRunOwnershipError,
   type SqlRunStoreOptions,
 } from '../../durable/sql-run-store'
@@ -71,13 +71,12 @@ export async function createFencedSqlRunContext(
   runId: string,
   options: SqlRunContextOptions = {},
 ): Promise<FencedSqlRunContext> {
-  const store = await openSqlRunStore<Entry>(db, runId, options)
+  const store = await openSqlRunStoreWithEncoder<Entry, string>(db, runId, options, (text) => text)
   const { executors } = createInMemoryRunContext({
     withDriver: options.withDriver ?? true,
   })
   const cold = async () => {
-    const cut = await store.readSnapshot?.()
-    if (!cut) throw new Error('SQL run store does not support read snapshots')
+    const cut = await store.readSnapshot()
     const view = await projection(cut.records)
     return Object.freeze({
       runId,
@@ -137,9 +136,6 @@ export async function createFencedSqlRunContext(
           check()
           return operation()
         }
-        const publish = async (record: Entry) => {
-          if (await view.apply(record)) await lease.append(record)
-        }
         const enqueue = (operation: () => Promise<void>) => {
           const write = tail.then(() => {
             check()
@@ -156,10 +152,12 @@ export async function createFencedSqlRunContext(
           if (!accepting) return unowned()
           if (entry.kind === 'blobs') {
             const captured = captureSqlBlob(entry)
-            return enqueue(async () => publish(await captured.decode())).finally(captured.close)
+            return enqueue(() => view.put(captured, lease.append))
           }
           const captured = detachedSnapshot(entry, 'SQL run record')
-          return enqueue(() => publish(captured))
+          return enqueue(async () => {
+            if (await view.apply(captured)) await lease.append(JSON.stringify(captured))
+          })
         }
         const bound: RunContext = {
           durability: 'sql',
@@ -210,8 +208,9 @@ export async function createFencedSqlRunContext(
 async function projection(entries: readonly Entry[]) {
   const journal = new InMemorySpawnJournal()
   const values = new Map<string, unknown>()
+  const large = new WeakSet<object>()
   const blobs = {
-    get: (ref: string) => copyParsedSqlBlob(values.get(ref)),
+    get: (ref: string) => copyParsedSqlBlob(values.get(ref), large),
   }
   const beginnings = new Map<string, string>()
   const coordination: CoordinationRecord[] = []
@@ -227,10 +226,8 @@ async function projection(entries: readonly Entry[]) {
         for (const event of entry.events) await journal.appendEvent(entry.root, event)
         return entry.events.length > 0
       case 'blobs': {
-        // New writes have passed their pre-serialization check. Check the parsed
-        // value, including duplicate puts, before the lease can publish the record.
-        await assertContentAddress(entry.ref, entry.value)
-        if (values.has(entry.ref)) return false
+        if (entry.value === undefined) throw new Error('result blob must contain JSON')
+        await assertContentAddress(entry.ref, entry.value, large)
         values.set(entry.ref, entry.value)
         return true
       }
@@ -248,15 +245,17 @@ async function projection(entries: readonly Entry[]) {
   const checkpoint = replaySlice()
   for (const entry of entries) {
     await checkpoint()
-    if (entry.kind === 'blobs') {
-      if (entry.value === undefined) throw new Error('result blob must contain JSON')
-      await assertContentAddress(entry.ref, entry.value)
-      values.set(entry.ref, entry.value)
-    } else await apply(entry)
+    await apply(entry)
   }
   return {
     journal,
     blobs,
+    async put({ ref, value }: SqlBlobEntry, append: (text: string) => Promise<void>) {
+      const { snapshot, text } = await encodeDetachedResultBlob(ref, value, large)
+      if (values.has(ref)) return
+      await append(`{"kind":"blobs","ref":${JSON.stringify(ref)},"value":${text}}`)
+      values.set(ref, snapshot)
+    },
     apply,
     loadCoordination(id: string, ownerId?: CoordinationOwnerId) {
       return foldCoordinationRecords(
