@@ -947,9 +947,9 @@ export type SpawnEvent =
  * recovery; `appendEvent` runs only AFTER the event is observed-committed (never speculative).
  */
 export interface SpawnJournal {
-  /** When only one node matters, pass its id. Stores may omit unrelated events.
+  /** When only one node matters, pass its id as a read hint. Stores may omit unrelated events.
    * Consumers still select that node so existing whole-tree stores remain valid. */
-  loadTree(root: NodeId, forNode?: NodeId): Promise<SpawnEvent[] | undefined>
+  loadTree(root: NodeId, hint?: { forNode: NodeId }): Promise<SpawnEvent[] | undefined>
   beginTree(root: NodeId, at: string): Promise<void>
   appendEvent(root: NodeId, ev: SpawnEvent): Promise<void>
   /** Publish all events together or none; SQL contexts use this for initialization records. */

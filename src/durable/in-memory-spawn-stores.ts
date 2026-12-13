@@ -40,7 +40,13 @@ export class InMemorySpawnJournal implements SpawnJournal {
     { begunAt: string; events: SpawnEvent[]; index: SpawnEventIndex }
   >()
 
-  async loadTree(root: NodeId, forNode?: NodeId): Promise<SpawnEvent[] | undefined> {
+  // The concrete API reads a complete tree. Only the journal adapter supplies a read hint.
+  loadTree(root: NodeId): Promise<SpawnEvent[] | undefined>
+  async loadTree(
+    root: NodeId,
+    hint: { forNode: NodeId } | undefined = undefined,
+  ): Promise<SpawnEvent[] | undefined> {
+    const forNode = hint?.forNode
     const tree = this.trees.get(root)
     if (!tree) return undefined
     return structuredClone(

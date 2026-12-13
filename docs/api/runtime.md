@@ -109,18 +109,14 @@ the corruption guards a durable replay rests on:
 
 ##### loadTree()
 
-> **loadTree**(`root`, `forNode?`): `Promise`\<[`SpawnEvent`](#spawnevent)[] \| `undefined`\>
+> **loadTree**(`root`): `Promise`\<[`SpawnEvent`](#spawnevent)[] \| `undefined`\>
 
-When only one node matters, pass its id. Stores may omit unrelated events.
+When only one node matters, pass its id as a read hint. Stores may omit unrelated events.
 Consumers still select that node so existing whole-tree stores remain valid.
 
 ###### Parameters
 
 ###### root
-
-`string`
-
-###### forNode?
 
 `string`
 
@@ -212,18 +208,14 @@ writes never loses an acknowledged event.
 
 ##### loadTree()
 
-> **loadTree**(`root`, `forNode?`): `Promise`\<[`SpawnEvent`](#spawnevent)[] \| `undefined`\>
+> **loadTree**(`root`): `Promise`\<[`SpawnEvent`](#spawnevent)[] \| `undefined`\>
 
-When only one node matters, pass its id. Stores may omit unrelated events.
+When only one node matters, pass its id as a read hint. Stores may omit unrelated events.
 Consumers still select that node so existing whole-tree stores remain valid.
 
 ###### Parameters
 
 ###### root
-
-`string`
-
-###### forNode?
 
 `string`
 
@@ -20380,9 +20372,9 @@ recovery; `appendEvent` runs only AFTER the event is observed-committed (never s
 
 ##### loadTree()
 
-> **loadTree**(`root`, `forNode?`): `Promise`\<[`SpawnEvent`](#spawnevent)[] \| `undefined`\>
+> **loadTree**(`root`, `hint?`): `Promise`\<[`SpawnEvent`](#spawnevent)[] \| `undefined`\>
 
-When only one node matters, pass its id. Stores may omit unrelated events.
+When only one node matters, pass its id as a read hint. Stores may omit unrelated events.
 Consumers still select that node so existing whole-tree stores remain valid.
 
 ###### Parameters
@@ -20391,7 +20383,9 @@ Consumers still select that node so existing whole-tree stores remain valid.
 
 `string`
 
-###### forNode?
+###### hint?
+
+###### forNode
 
 `string`
 
