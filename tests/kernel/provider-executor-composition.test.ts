@@ -463,6 +463,28 @@ describe('provider evidence on the spawn journal', () => {
     expect(settled.spent.tokens).toMatchObject({ input: 2939, output: 149 })
     expect(settled.spent.tokensKnown).not.toBe(false)
     expect(settled.providerModel).toMatchObject({ status: 'known', models: ['gpt-6.1-sol'] })
+    expect(settled.providerModel?.attempts[0]?.providerReportedModels).toBeUndefined()
+  })
+
+  it('keeps a reported reroute even when the provider later reports the requested model', async () => {
+    const model = 'gpt-6.1-sol'
+    const reroute = 'claude-sonnet-4-6-20260309'
+    const events = servedEvents({ provider: 'openai', model, source: 'profile' })
+    events.splice(1, 0, { type: 'raw', data: { provider_models: [reroute, model] } })
+    const { settled } = await settledLeaf(events)
+    expect(settled.spent.tokens).toMatchObject({ input: 2939, output: 149 })
+    expect(settled.providerModel).toMatchObject({
+      status: 'unknown',
+      reason: 'provider-model-conflict',
+      models: [model, reroute],
+      attempts: [
+        {
+          observations: [model, reroute, model],
+          providerReportedModels: [reroute, model],
+          identityConflict: true,
+        },
+      ],
+    })
   })
 
   it('journals a conflict when the platform served a model other than the declared one', async () => {
