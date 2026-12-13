@@ -495,6 +495,43 @@ export async function readCandidateGitBlobs(
   return readSizedGitBlobs(root, blobs, environment, limits, { signal })
 }
 
+/** The blob id Git itself computes for exact content in this object format. */
+export function gitBlobId(bytes: Uint8Array, objectFormat: 'sha1' | 'sha256'): string {
+  return createHash(objectFormat).update(`blob ${bytes.byteLength}\0`).update(bytes).digest('hex')
+}
+
+/**
+ * Report which of these object ids the repository's object store already holds as blobs, so
+ * restoration can reuse bundled objects instead of rewriting every staged entry. One bounded
+ * cat-file batch answers all ids; absent ids and ids naming another object type stay out.
+ */
+export async function findStoredGitBlobs(
+  repositoryRoot: string,
+  objects: readonly string[],
+  environment: Record<string, string> = {},
+  options: { signal?: AbortSignal } = {},
+): Promise<Set<string>> {
+  if (!objects.length) return new Set()
+  // One line holds at most a SHA-256 id, " blob ", a safe integer size, and LF.
+  const { stdout } = await runCandidateGit(
+    repositoryRoot,
+    ['cat-file', '--batch-check', '--buffer'],
+    gitBlobRequest(objects),
+    environment,
+    { maxOutputBytes: objects.length * 87, signal: options.signal },
+  )
+  const lines = stdout.toString('utf8').split('\n')
+  if (lines.pop() !== '' || lines.length !== objects.length) {
+    throw new Error('candidate Git blob metadata is incomplete')
+  }
+  const stored = new Set<string>()
+  for (const line of lines) {
+    const match = /^([a-f0-9]{40}|[a-f0-9]{64}) blob (?:0|[1-9]\d*)$/u.exec(line)
+    if (match) stored.add(match[1]!)
+  }
+  return stored
+}
+
 /** Keep each buffered response small unless one admitted blob needs more. */
 async function readSizedGitBlobs(
   root: string,

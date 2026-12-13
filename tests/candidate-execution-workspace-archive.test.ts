@@ -37,6 +37,10 @@ import { embeddedCandidateArtifact, sha256Bytes } from '../src/candidate-executi
 import { runCandidateGit } from '../src/candidate-execution/git-materialize'
 import { verifyAgentCandidateWorkspaceArchive } from '../src/candidate-execution/workspace-archive'
 
+// Restoration must reuse bundled Git objects instead of spawning one hashing process per staged
+// file. The spy only counts: every call still runs the real git binary.
+vi.mock('node:child_process', { spy: true })
+
 const roots: string[] = []
 
 afterEach(() => {
@@ -279,6 +283,38 @@ describe('candidate workspace archive', () => {
       destination: restarted,
     })
     expect(git(restarted, ['status', '--porcelain=v1', '--untracked-files=all'])).toBe(beforeStatus)
+  })
+
+  it('restores a staged index from bundled blobs without hashing every staged file', async () => {
+    const source = repository()
+    // The staged README blob is not reachable from HEAD, so the bundle cannot carry it and one
+    // write is expected; every unchanged staged file is already bundled and must be reused.
+    writeFileSync(join(source, 'README.md'), 'staged change\n')
+    git(source, ['add', 'README.md'])
+    const stagedStatus = git(source, ['status', '--porcelain=v1', '--untracked-files=all'])
+    const stagedIndex = git(source, ['show', ':README.md'])
+    const captured = await captureAgentCandidateWorkspace(source, {
+      includeRepository: true,
+      repositoryContents: 'working-tree',
+    })
+    const { spawn } = await import('node:child_process')
+    // `spawn` is overloaded, so the recorded calls are pinned to the shape runCandidateGit uses.
+    type SpawnCalls = Array<[command: string, args: readonly string[], options: unknown]>
+    const calls = vi.mocked(spawn).mock.calls as unknown as SpawnCalls
+    const before = calls.length
+    const destination = join(temporaryRoot('working-tree-bundled-blobs-'), 'restored')
+    await createAgentCandidateWorkspacePort().materialize({
+      role: 'task',
+      snapshot: captured.snapshot,
+      archive: captured.archive,
+      destination,
+    })
+    expect(calls.slice(before).filter((call) => call[1].includes('hash-object'))).toHaveLength(1)
+    expect(git(destination, ['show', ':README.md'])).toBe(stagedIndex)
+    expect(git(destination, ['status', '--porcelain=v1', '--untracked-files=all'])).toBe(
+      stagedStatus,
+    )
+    expect(readFileSync(join(destination, 'README.md'), 'utf8')).toBe('staged change\n')
   })
 
   it('refuses an occupied destination and corrupted staged bytes before changing files', async () => {
@@ -731,6 +767,29 @@ describe('candidate workspace archive', () => {
         destination,
       }),
     ).rejects.toThrow('exceeds maxArchiveBytes while decoding')
+  })
+
+  it('rejects a capture whose archive plus entries exceed maxArchiveBytes', async () => {
+    const files = [
+      { path: 'payload', mode: 0o644, bytes: Buffer.alloc(2_048, 5) },
+      { path: 'small', mode: 0o644, bytes: Buffer.from('tiny') },
+    ]
+    const accepted = await captureAgentCandidateWorkspaceFiles(files)
+    const combined =
+      accepted.archive.byteLength + files.reduce((total, file) => total + file.bytes.byteLength, 0)
+    await expect(
+      captureAgentCandidateWorkspaceFiles(files, { limits: { maxArchiveBytes: combined - 1 } }),
+    ).rejects.toThrow(`requires maxArchiveBytes >= ${combined}`)
+    const exact = await captureAgentCandidateWorkspaceFiles(files, {
+      limits: { maxArchiveBytes: combined },
+    })
+    expect(exact.archive.byteLength).toBe(accepted.archive.byteLength)
+    await verifyAgentCandidateWorkspaceArchive({
+      role: 'candidate',
+      snapshot: exact.snapshot,
+      archive: exact.archive,
+      limits: { maxArchiveBytes: combined },
+    })
   })
 
   it('rejects unsafe, linked, and noncanonical tar entries', async () => {

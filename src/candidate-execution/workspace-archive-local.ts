@@ -27,6 +27,8 @@ import {
 import { canonicalCandidateBytes, sha256Bytes } from './digest'
 import {
   assertNoGitIndirection,
+  findStoredGitBlobs,
+  gitBlobId,
   readCandidateGitBlobs,
   readCandidateGitTreeFiles,
   runCandidateGit,
@@ -524,6 +526,7 @@ async function materializeRepository(
   }
   const temporary = await mkdtemp(join(tmpdir(), 'agent-candidate-workspace-bundle-'))
   const bundlePath = join(temporary, `${randomUUID()}.bundle`)
+  const objectFormat = repository.headCommit.length === 64 ? 'sha256' : 'sha1'
   try {
     signal?.throwIfAborted()
     await writeFile(bundlePath, repository.bundle.bytes, { flag: 'wx', mode: 0o600, signal })
@@ -531,7 +534,7 @@ async function materializeRepository(
       'init',
       '--quiet',
       '--initial-branch=candidate',
-      `--object-format=${repository.headCommit.length === 64 ? 'sha256' : 'sha1'}`,
+      `--object-format=${objectFormat}`,
     ])
     await git(['bundle', 'verify', bundlePath])
     await git(['bundle', 'unbundle', bundlePath])
@@ -567,15 +570,32 @@ async function materializeRepository(
     if (repository.workingTree) {
       // All staged content has passed archive limits and manifest verification before Git sees it.
       // Rebuilding an index from explicit blobs avoids binary-patch expansion and diff configuration.
+      // Blobs bundled with HEAD already sit in the restored store, so a clean index reuses each
+      // staged blob by its id and only staged bytes Git does not know spawn one hash-object
+      // process. The final read-back below still verifies every restored entry through Git.
       await git(['read-tree', '--empty'])
+      const staged = repository.workingTree.files.map((file) => ({
+        file,
+        object: gitBlobId(file.bytes, objectFormat),
+      }))
+      const stored = await findStoredGitBlobs(
+        destination,
+        [...new Set(staged.map(({ object }) => object))],
+        {},
+        { signal },
+      )
       const entries: string[] = []
-      for (const file of repository.workingTree.files) {
-        const object = (
-          await git(['hash-object', '-w', '--stdin'], file.bytes, { maxOutputBytes: 256 })
-        ).stdout
-          .toString('utf8')
-          .trim()
-        assertGitObjectId(object, 'staged blob')
+      for (const { file, object } of staged) {
+        if (!stored.has(object)) {
+          const written = (
+            await git(['hash-object', '-w', '--stdin'], file.bytes, { maxOutputBytes: 256 })
+          ).stdout
+            .toString('utf8')
+            .trim()
+          if (written !== object) {
+            throw new Error('candidate repository staged blob identity does not match Git')
+          }
+        }
         const mode =
           file.mode === candidateWorkspaceSymlinkMode
             ? '120000'
