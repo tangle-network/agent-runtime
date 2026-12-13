@@ -30,7 +30,7 @@ export async function loadNodeEvents(
   root: NodeId,
   id: NodeId,
 ): Promise<SpawnEvent[]> {
-  const events = await journal.loadTree(root, id)
+  const events = await journal.loadTree(root, { forNode: id })
   return events?.filter((event) => event.id === id) ?? []
 }
 
@@ -88,7 +88,13 @@ export class FileSpawnJournal implements SpawnJournal {
 
   constructor(private readonly path: string) {}
 
-  async loadTree(root: NodeId, forNode?: NodeId): Promise<SpawnEvent[] | undefined> {
+  // The concrete API reads a complete tree. Only the journal adapter supplies a read hint.
+  loadTree(root: NodeId): Promise<SpawnEvent[] | undefined>
+  async loadTree(
+    root: NodeId,
+    hint: { forNode: NodeId } | undefined = undefined,
+  ): Promise<SpawnEvent[] | undefined> {
+    const forNode = hint?.forNode
     const fs = await import('node:fs/promises')
     let handle: FileHandle
     try {
@@ -106,7 +112,7 @@ export class FileSpawnJournal implements SpawnJournal {
         // The first reader after a restart also rebuilds the offsets for the other
         // trees. Do not displace an index that a concurrent writer has advanced.
         const observed = current?.stamp
-        const { trees, complete } = await this.replay({
+        const { trees, complete } = await replay(this.path, {
           handle,
           end: Number(stat.size),
           root,
@@ -199,59 +205,12 @@ export class FileSpawnJournal implements SpawnJournal {
     })
   }
 
-  private async replay(read?: {
-    handle: FileHandle
-    end: number
-    root: NodeId
-    forNode: NodeId | undefined
-    events: SpawnEvent[]
-  }) {
-    const trees = new Map<NodeId, IndexedTree>()
-    let complete = true
-    let start = 0
-    let end = 0
-    for await (const record of readCommittedJsonLines<SpawnJournalRecord>(this.path, {
-      ...(read && { handle: read.handle, end: read.end }),
-      onCommit(offset) {
-        start = end
-        end = offset
-      },
-    })) {
-      const selected = read?.root === record.root
-      if (!complete && !selected) continue
-      if (record.kind === 'begin') {
-        if (!trees.has(record.root)) trees.set(record.root, new IndexedTree(record.root, record.at))
-        continue
-      }
-      try {
-        const tree = trees.get(record.root)
-        if (!tree)
-          throw new Error(
-            `spawn journal corrupted: event for tree '${record.root}' precedes its begin record`,
-          )
-        const events = spawnJournalRecordEvents(record)
-        for (const event of events) {
-          tree.index.assert(event)
-          tree.index.add(event)
-          if (read && selected && (read.forNode === undefined || read.forNode === event.id))
-            read.events.push(event)
-        }
-        tree.record(events, { start, end })
-      } catch (error) {
-        // Reads validate their requested tree. A damaged sibling must never
-        // authorize a write or populate the shared index.
-        if (!read || selected) throw error
-        complete = false
-      }
-    }
-    return { trees, complete }
-  }
-
   private async validationIndex() {
     const stamp = await this.fileStamp()
     if (this.appendIndex && this.appendIndex.stamp === stamp) return this.appendIndex
     this.appendIndex = undefined
-    const trees = stamp === undefined ? new Map<NodeId, IndexedTree>() : (await this.replay()).trees
+    const trees =
+      stamp === undefined ? new Map<NodeId, IndexedTree>() : (await replay(this.path)).trees
     if ((await this.fileStamp()) !== stamp) {
       throw new Error('spawn journal changed while rebuilding its append index')
     }
@@ -286,6 +245,57 @@ export class FileSpawnJournal implements SpawnJournal {
       throw error
     }
   }
+}
+
+async function replay(
+  path: string,
+  read?: {
+    handle: FileHandle
+    end: number
+    root: NodeId
+    forNode: NodeId | undefined
+    events: SpawnEvent[]
+  },
+) {
+  const trees = new Map<NodeId, IndexedTree>()
+  let complete = true
+  let start = 0
+  let end = 0
+  for await (const record of readCommittedJsonLines<SpawnJournalRecord>(path, {
+    ...(read && { handle: read.handle, end: read.end }),
+    onCommit(offset) {
+      start = end
+      end = offset
+    },
+  })) {
+    const selected = read?.root === record.root
+    if (!complete && !selected) continue
+    if (record.kind === 'begin') {
+      if (!trees.has(record.root)) trees.set(record.root, new IndexedTree(record.root, record.at))
+      continue
+    }
+    try {
+      const tree = trees.get(record.root)
+      if (!tree)
+        throw new Error(
+          `spawn journal corrupted: event for tree '${record.root}' precedes its begin record`,
+        )
+      const events = spawnJournalRecordEvents(record)
+      for (const event of events) {
+        tree.index.assert(event)
+        tree.index.add(event)
+        if (read && selected && (read.forNode === undefined || read.forNode === event.id))
+          read.events.push(event)
+      }
+      tree.record(events, { start, end })
+    } catch (error) {
+      // Reads validate their requested tree. A damaged sibling must never
+      // authorize a write or populate the shared index.
+      if (!read || selected) throw error
+      complete = false
+    }
+  }
+  return { trees, complete }
 }
 
 type SpawnJournalRecord =
