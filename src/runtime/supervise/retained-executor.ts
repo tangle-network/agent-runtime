@@ -4,7 +4,7 @@ import type {
   AgentRunModelChangeCapability,
   WorkspaceCheckpointRef,
 } from '@tangle-network/agent-interface'
-import { contentAddress } from '../../durable/content-address'
+import { contentAddressInSlices } from '../../durable/content-address'
 import type { HarnessTranscriptCapture } from '../harness-transcript'
 import type {
   RetainedRunAdmission,
@@ -14,7 +14,7 @@ import type {
 import { isCredentialRefusal } from './credential-refusal'
 import type { DriverAttemptRecord } from './driver-attempt-evidence'
 import { causeChain, errorProperty, leavesBoxStanding } from './error-message'
-import { detachedSnapshot } from './snapshot'
+import { evidenceSnapshot } from './snapshot'
 import { type TraceRootWriter, traceRootWriter } from './trace-root'
 import type {
   AgentSpec,
@@ -112,8 +112,8 @@ export function executorEvidenceWriter(args: {
 }): (out: unknown) => Promise<void> {
   const traceRoots = args.traceRoots ?? traceRootWriter(args.blobs, args.nodeId)
   return async (out) => {
-    const snapshot = detachedSnapshot(out, 'executor evidence')
-    const outRef = contentAddress(snapshot)
+    const snapshot = await evidenceSnapshot(out)
+    const outRef = await contentAddressInSlices(snapshot)
     await args.blobs.put(outRef, snapshot)
     const traceRoot = await traceRoots.writeEvidence(outRef, snapshot)
     await args.journal.appendEvent(args.rootId, {

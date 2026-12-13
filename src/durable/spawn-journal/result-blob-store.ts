@@ -2,10 +2,11 @@ import {
   assertNoSymlinkDescendant,
   publishExclusiveDurableFileAsync,
 } from '../../runtime/supervise/durable-file'
-import { detachedSnapshot } from '../../runtime/supervise/snapshot'
+import { detachedCopy } from '../../runtime/supervise/snapshot'
 import type { ResultBlobStore } from '../../runtime/supervise/types'
-import { contentAddress } from '../content-address'
+import { contentAddressInSlices } from '../content-address'
 import { isNoEntError } from '../jsonl-file'
+import { replaySlice } from '../replay-slice'
 import { captureRunWriteContext } from '../run-fence'
 
 /**
@@ -22,7 +23,7 @@ export class FileResultBlobStore implements ResultBlobStore {
 
   async put(outRef: string, artifact: unknown): Promise<void> {
     return this.writeContext(async () => {
-      const { text } = encodeResultBlob(outRef, artifact)
+      const { text } = await encodeResultBlob(outRef, artifact)
       const filePath = this.blobPath(outRef)
       assertNoSymlinkDescendant(this.dir, filePath, 'result blob')
       const fs = await import('node:fs/promises')
@@ -30,7 +31,7 @@ export class FileResultBlobStore implements ResultBlobStore {
       assertNoSymlinkDescendant(this.dir, filePath, 'result blob')
       if (!(await publishExclusiveDurableFileAsync(filePath, text, { mode: 0o600 }))) {
         const existing = await this.get(outRef)
-        assertContentAddress(outRef, existing)
+        await assertContentAddress(outRef, existing)
       }
     })
   }
@@ -54,7 +55,7 @@ export class FileResultBlobStore implements ResultBlobStore {
       throw err
     }
     const artifact: unknown = JSON.parse(text)
-    assertContentAddress(outRef, artifact)
+    await assertContentAddress(outRef, artifact)
     return artifact
   }
 
@@ -66,23 +67,27 @@ export class FileResultBlobStore implements ResultBlobStore {
 }
 
 /** @internal shared with the SQL-backed store. */
-export function encodeResultBlob(
-  outRef: string,
-  artifact: unknown,
-): { snapshot: unknown; text: string } {
-  const detached = detachedSnapshot(artifact, 'result blob')
-  assertContentAddress(outRef, detached)
+export function encodeResultBlob(outRef: string, artifact: unknown) {
+  return encodeDetachedResultBlob(outRef, detachedCopy(artifact, 'result blob'))
+}
+
+/** The SQL writer already captured its private copy before queueing the record. */
+export async function encodeDetachedResultBlob(outRef: string, detached: unknown) {
+  await assertContentAddress(outRef, detached)
+  const slice = replaySlice()
   const text = JSON.stringify(detached)
   if (text === undefined) throw new Error('result blob must contain JSON')
+  await slice()
   const snapshot: unknown = JSON.parse(text)
+  await slice()
   // Both stores retain exactly the JSON value whose address survives durable serialization.
-  assertContentAddress(outRef, snapshot)
+  await assertContentAddress(outRef, snapshot)
   return { snapshot, text }
 }
 
 /** @internal shared with the SQL-backed store. */
-export function assertContentAddress(outRef: string, artifact: unknown): void {
-  const expected = contentAddress(artifact)
+export async function assertContentAddress(outRef: string, artifact: unknown): Promise<void> {
+  const expected = await contentAddressInSlices(artifact)
   if (outRef !== expected) {
     throw new Error(
       `blob outRef '${outRef}' does not match the artifact content hash '${expected}'; ` +

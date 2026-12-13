@@ -30,7 +30,8 @@ import {
   merkleSalt,
 } from '@tangle-network/agent-eval/ledger-core'
 import type { SandboxEvent } from '@tangle-network/sandbox'
-import { contentAddress } from '../../durable/content-address'
+import { contentAddressInSlices } from '../../durable/content-address'
+import { replaySlice } from '../../durable/replay-slice'
 import { createSandboxToolPartState, mapSandboxToolEvent } from '../sandbox-executor-output'
 
 import type { ExecutorResult, ResultBlobStore, TraceRootReceipt } from './types'
@@ -103,7 +104,7 @@ export function traceRootWriter(blobs: ResultBlobStore, nodeId: string): TraceRo
       // The content address and the store's own encoding each walk the whole artifact (9.2 MB for
       // the largest turn); each takes its own turn of the event loop.
       await nextTurn()
-      const ref = contentAddress(artifact)
+      const ref = await contentAddressInSlices(artifact)
       await nextTurn()
       await blobs.put(ref, artifact)
       rooted.add(digest)
@@ -133,28 +134,11 @@ function archivedEvents(out: unknown): readonly unknown[] | undefined {
   return Array.isArray(events) ? events : undefined
 }
 
-/** The longest stretch of hashing between yields to the event loop. Hashing runs about 40 µs per
- *  event, and the largest archived turn holds 65,276 events: unbroken, that blocked the process
- *  for 2.7 s while sibling turns, coordination calls and heartbeats waited. A slice is measured
- *  in time, not events, because one event can be megabytes. */
-const SLICE_MS = 10
-
-/** Yields to the event loop once a slice has run `SLICE_MS`; `undefined` while it has not. */
-function slicer(): () => Promise<void> | undefined {
-  let started = performance.now()
-  return () => {
-    if (performance.now() - started < SLICE_MS) return undefined
-    return nextTurn().then(() => {
-      started = performance.now()
-    })
-  }
-}
-
 /** The identity of an event array as stored: the digest of each event's stored JSON, in order.
  *  Two arrays with one digest have the same leaves' content. */
 async function eventsDigest(events: readonly unknown[]): Promise<string> {
   const hash = createHash('sha256')
-  const slice = slicer()
+  const slice = replaySlice()
   for (const event of events) {
     const yielded = slice()
     if (yielded !== undefined) await yielded
@@ -174,7 +158,7 @@ async function traceRootArtifact(
   const identity = createHash('sha256')
   const tools = createSandboxToolPartState()
   const toolCalls = new Map<string, number>()
-  const slice = slicer()
+  const slice = replaySlice()
   for (const event of archived) {
     const yielded = slice()
     if (yielded !== undefined) await yielded

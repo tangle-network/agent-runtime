@@ -1,12 +1,12 @@
 import { InMemorySpawnJournal } from '../../durable/in-memory-spawn-stores'
+import { replaySlice } from '../../durable/replay-slice'
 import {
   assertContentAddress,
-  encodeResultBlob,
+  encodeDetachedResultBlob,
 } from '../../durable/spawn-journal/result-blob-store'
 import type { SqlAdapter } from '../../durable/sql-adapter'
 import {
   openSqlRunStore,
-  replaySlice,
   SqlRunOwnershipError,
   type SqlRunStoreOptions,
 } from '../../durable/sql-run-store'
@@ -19,7 +19,7 @@ import {
   type RunContext,
   type RunContextLease,
 } from './run-context'
-import { detachedSnapshot } from './snapshot'
+import { detachedCopy, detachedSnapshot } from './snapshot'
 import type { SpawnEvent } from './types'
 
 export { SqlRunOwnershipError } from '../../durable/sql-run-store'
@@ -143,7 +143,10 @@ export async function createFencedSqlRunContext(
           if (!accepting) return unowned()
           // Reuse the in-memory stores' validation and snapshots. Their projection is not
           // observable while a publication is pending; a failed publication poisons this lease.
-          const captured = detachedSnapshot(entry, 'SQL run record')
+          const captured =
+            entry.kind === 'blobs'
+              ? detachedCopy(entry, 'SQL run record')
+              : detachedSnapshot(entry, 'SQL run record')
           const write = tail.then(async () => {
             check()
             if (await view.apply(captured)) await lease.append(captured)
@@ -221,7 +224,7 @@ async function projection(entries: readonly Entry[]) {
         for (const event of entry.events) await journal.appendEvent(entry.root, event)
         return entry.events.length > 0
       case 'blobs': {
-        const { snapshot } = encodeResultBlob(entry.ref, entry.value)
+        const { snapshot } = await encodeDetachedResultBlob(entry.ref, entry.value)
         if (values.has(entry.ref)) return false
         values.set(entry.ref, snapshot)
         return true
@@ -242,7 +245,7 @@ async function projection(entries: readonly Entry[]) {
     await checkpoint()
     if (entry.kind === 'blobs') {
       if (entry.value === undefined) throw new Error('result blob must contain JSON')
-      assertContentAddress(entry.ref, entry.value)
+      await assertContentAddress(entry.ref, entry.value)
       values.set(entry.ref, entry.value)
     } else await apply(entry)
   }

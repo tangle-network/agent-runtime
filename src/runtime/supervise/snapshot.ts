@@ -1,16 +1,40 @@
+import { replaySlice } from '../../durable/replay-slice'
 import { ValidationError } from '../../errors'
 
 /** Deeply detach and freeze untrusted data at a runtime decision boundary. The clone prevents the
  * caller from mutating it later; the freeze prevents downstream code from mutating the snapshot.
  * Strings are immutable, so the snapshot shares the caller's strings instead of copying them. */
 export function detachedSnapshot<T>(value: T, context: string): T {
-  let clone: T
+  return deepFreeze(shareSourceStrings(value, detachedCopy(value, context)))
+}
+
+/** Capture private data before queueing, even when validation will yield. */
+export function detachedCopy<T>(value: T, context: string): T {
   try {
-    clone = structuredClone(value)
+    return structuredClone(value)
   } catch (error) {
     throw new ValidationError(`${context}: input must be structured-cloneable`, { cause: error })
   }
-  return deepFreeze(shareSourceStrings(value, clone))
+}
+
+/** Large executor outputs need a frozen snapshot before passing them to an external store. */
+export async function evidenceSnapshot(value: unknown): Promise<unknown> {
+  const slice = replaySlice()
+  const copy = detachedCopy(value, 'executor evidence')
+  if (!copy || typeof copy !== 'object') return copy
+  await slice()
+  const seen = new Set<object>()
+  for (const child of Object.values(copy)) {
+    const pending = slice()
+    if (pending) await pending
+    if (!Array.isArray(child)) continue
+    for (const event of child) {
+      deepFreeze(event, seen)
+      const yielded = slice()
+      if (yielded) await yielded
+    }
+  }
+  return deepFreeze(copy, seen)
 }
 
 /** Detach a value from its caller and freeze it, without the `ValidationError` framing
