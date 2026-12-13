@@ -49,7 +49,9 @@ for (const run of runs) {
         const controller = new AbortController()
         try {
           await runDriverWithRetry({
-            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(1500)]),
+            // The fourth recorded attempt aborts the replay. A wall timer can
+            // instead cancel a slow journal append before the terminal attempt.
+            signal: controller.signal,
             budget: () => ({
               tokensLeft: 100,
               tokensKnown: true,

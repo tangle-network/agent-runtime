@@ -234,11 +234,6 @@ async function cancelRun(
       name: 'root',
       async act(task, scope) {
         await admitBox(scope, fixture.provider, rootBox, task)
-        if (rootCaptureMs !== undefined) {
-          const handOver = scopeRetainedOwnerContext(scope)?.onEndOfTurnWork
-          if (handOver === undefined) throw new Error('the owner takes no end-of-turn work')
-          handOver(new Promise<void>((resolve) => setTimeout(resolve, rootCaptureMs)))
-        }
         for (const [box, beforeCancel] of managers) {
           const manager = driverChild(
             testAgentProfile(`${box}-manager`),
@@ -265,7 +260,14 @@ async function cancelRun(
         }, 5)
         await asked
         clearInterval(poll)
+        // Hand off the final capture at cancellation. Manager setup and the poll
+        // above must not spend any of the capture interval under test.
         cancelledAt = Date.now()
+        if (rootCaptureMs !== undefined) {
+          const handOver = scopeRetainedOwnerContext(scope)?.onEndOfTurnWork
+          if (handOver === undefined) throw new Error('the owner takes no end-of-turn work')
+          handOver(new Promise<void>((resolve) => setTimeout(resolve, rootCaptureMs)))
+        }
         controller.abort(new RunCancellationReason('operator', 'stop the finished run'))
         return await aborted(scope.signal)
       },
