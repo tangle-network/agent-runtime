@@ -1,5 +1,9 @@
 ## 15.0.11
 
+Teach profile-authoring and the default delegation supervisor to generate ambitious task-specific researchers and teams on demand, retain the original acceptance, and adapt from real failures rather than prescribing a fixed roster.
+
+Graph nodes that use coordination tools or execution seats keep their JSON results when the host also supplies a custom leaf executor. Downstream checks receive the graph value instead of the chat transcript.
+
 Runtime uses the installed Sandbox SDK’s backend registry when creating workers and planners. Profiles can select Grok, Cursor, Nanocode and Exo when the SDK supports them. A conflicting backend override still fails before creation.
 
 ## 15.0.10
