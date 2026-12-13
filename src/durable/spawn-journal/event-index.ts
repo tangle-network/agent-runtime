@@ -59,6 +59,12 @@ function assertTraceRoot(event: SpawnEvent, root: NodeId): void {
   }
 }
 
+// A retry is an attempt on the original node. Overwriting the creation record
+// would let accounting and replay disagree on its identity and budget.
+export function assertNewSpawn(id: NodeId, alreadySpawned: boolean): void {
+  if (alreadySpawned) throw new Error(`spawn journal corrupted: duplicate spawn for node '${id}'`)
+}
+
 /** One validation implementation for memory, durable append, and cold replay. */
 /** @internal shared with the SQL-backed store. */
 export class SpawnEventIndex {
@@ -69,6 +75,7 @@ export class SpawnEventIndex {
 
   assert(event: SpawnEvent): void {
     const node = this.nodes.get(event.id)
+    if (event.kind === 'spawned') assertNewSpawn(event.id, node?.spawned === true)
     this.assertRetained(node, event)
     assertTraceRoot(event, this.root)
     if (event.kind === 'reconciled' && event.reservation) {

@@ -1,7 +1,7 @@
 import { settlementFailureCause } from '../../runtime/failure-cause'
 import type { NodeId, NodeSnapshot, SpawnEvent, TreeView } from '../../runtime/supervise/types'
 import { addSpend, cloneSpend, zeroSpend } from '../../runtime/util'
-import { insideCursorNamespace } from './event-index'
+import { assertNewSpawn, insideCursorNamespace } from './event-index'
 import {
   budgetViolationOf,
   copyProviderModelEvidence,
@@ -26,6 +26,7 @@ export function materializeTreeView(events: SpawnEvent[]): TreeView {
     .sort((a, b) => a.seq - b.seq)
   const settlements = events.filter((ev) => insideCursorNamespace(ev)).sort((a, b) => a.seq - b.seq)
   for (const ev of spawns) {
+    assertNewSpawn(ev.id, nodes.has(ev.id))
     if (ev.parent === undefined && root === undefined) root = ev.id
     nodes.set(ev.id, {
       id: ev.id,

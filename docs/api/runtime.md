@@ -109,11 +109,18 @@ the corruption guards a durable replay rests on:
 
 ##### loadTree()
 
-> **loadTree**(`root`): `Promise`\<[`SpawnEvent`](#spawnevent)[] \| `undefined`\>
+> **loadTree**(`root`, `forNode?`): `Promise`\<[`SpawnEvent`](#spawnevent)[] \| `undefined`\>
+
+When only one node matters, pass its id. Stores may omit unrelated events.
+Consumers still select that node so existing whole-tree stores remain valid.
 
 ###### Parameters
 
 ###### root
+
+`string`
+
+###### forNode?
 
 `string`
 
@@ -176,9 +183,9 @@ the corruption guards a durable replay rests on:
 **`Stable`**
 
 JSONL on disk. One line per record: the first record is `begin`, subsequent records
-are `event` or atomic `events` envelopes. `loadTree` replays the whole file,
-filtering by `root`, and applies the same begin-precedes-events + unique-seq
-corruption guards as the in-memory impl. Each append fsyncs so a crash between
+are `event` or atomic `events` envelopes. `loadTree` replays the requested
+records of the validated file prefix. Cold and changed files get the same
+corruption checks as the in-memory store. Each append fsyncs so a crash between
 writes never loses an acknowledged event.
 
 #### Implements
@@ -205,11 +212,18 @@ writes never loses an acknowledged event.
 
 ##### loadTree()
 
-> **loadTree**(`root`): `Promise`\<[`SpawnEvent`](#spawnevent)[] \| `undefined`\>
+> **loadTree**(`root`, `forNode?`): `Promise`\<[`SpawnEvent`](#spawnevent)[] \| `undefined`\>
+
+When only one node matters, pass its id. Stores may omit unrelated events.
+Consumers still select that node so existing whole-tree stores remain valid.
 
 ###### Parameters
 
 ###### root
+
+`string`
+
+###### forNode?
 
 `string`
 
@@ -20366,11 +20380,18 @@ recovery; `appendEvent` runs only AFTER the event is observed-committed (never s
 
 ##### loadTree()
 
-> **loadTree**(`root`): `Promise`\<[`SpawnEvent`](#spawnevent)[] \| `undefined`\>
+> **loadTree**(`root`, `forNode?`): `Promise`\<[`SpawnEvent`](#spawnevent)[] \| `undefined`\>
+
+When only one node matters, pass its id. Stores may omit unrelated events.
+Consumers still select that node so existing whole-tree stores remain valid.
 
 ###### Parameters
 
 ###### root
+
+`string`
+
+###### forNode?
 
 `string`
 

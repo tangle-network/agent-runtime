@@ -10,7 +10,7 @@ import type {
   SpawnJournal,
 } from '../../runtime/supervise/types'
 import { cloneSpend } from '../../runtime/util'
-import { outsideCursorNamespace } from './event-index'
+import { assertNewSpawn, outsideCursorNamespace } from './event-index'
 import {
   budgetViolationOf,
   copyProviderModelEvidence,
@@ -49,12 +49,11 @@ export async function replaySpawnTree(
     NonNullable<NodeSnapshot['executionBindings']>[number][]
   >()
   for (const ev of ordered) {
-    if (ev.kind === 'spawned') labels.set(ev.id, ev.label)
-    if (ev.kind === 'spawned' && ev.assignmentId !== undefined) {
-      assignmentIds.set(ev.id, ev.assignmentId)
-    }
-    if (ev.kind === 'spawned' && ev.identity !== undefined) {
-      identities.set(ev.id, copyFrozenIdentity(ev.identity))
+    if (ev.kind === 'spawned') {
+      assertNewSpawn(ev.id, labels.has(ev.id))
+      labels.set(ev.id, ev.label)
+      if (ev.assignmentId !== undefined) assignmentIds.set(ev.id, ev.assignmentId)
+      if (ev.identity !== undefined) identities.set(ev.id, copyFrozenIdentity(ev.identity))
     }
     if (ev.kind === 'materialized') materializations.set(ev.id, ev.receipt)
     if (ev.kind === 'execution-bound') {

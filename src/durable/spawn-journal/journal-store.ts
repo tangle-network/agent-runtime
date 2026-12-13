@@ -1,3 +1,4 @@
+import type { FileHandle } from 'node:fs/promises'
 import { detachedSnapshot } from '../../runtime/supervise/snapshot'
 import type { NodeId, SpawnEvent, SpawnJournal } from '../../runtime/supervise/types'
 import { journalFileStamp } from '../jsonl-append'
@@ -21,10 +22,60 @@ export async function appendSpawnEvents(
 }
 
 /**
+ * Keep node selection exact on stores that predate indexed reads.
+ * @internal
+ */
+export async function loadNodeEvents(
+  journal: Pick<SpawnJournal, 'loadTree'>,
+  root: NodeId,
+  id: NodeId,
+): Promise<SpawnEvent[]> {
+  const events = await journal.loadTree(root, id)
+  return events?.filter((event) => event.id === id) ?? []
+}
+
+interface RecordRange {
+  start: number
+  end: number
+}
+
+/** The append validator already visits each envelope once. Keep its byte boundaries,
+ * never its payload. A grouped envelope has one span even if a node occurs twice. */
+class IndexedTree {
+  readonly index: SpawnEventIndex
+  private readonly ranges = new Map<NodeId | undefined, RecordRange[]>()
+
+  constructor(
+    root: NodeId,
+    readonly begunAt: string,
+  ) {
+    this.index = new SpawnEventIndex(root)
+  }
+
+  record(events: readonly SpawnEvent[], { start, end }: RecordRange): void {
+    const range = { start, end }
+    for (const id of new Set([undefined, ...events.map((event) => event.id)])) {
+      const list = this.ranges.get(id)
+      if (!list) this.ranges.set(id, [range])
+      else {
+        const last = list[list.length - 1]!
+        // Replace, never extend a range already handed to a prefix reader.
+        if (last.end === start) list[list.length - 1] = { start: last.start, end }
+        else list.push(range)
+      }
+    }
+  }
+
+  records(forNode?: NodeId): RecordRange[] {
+    return this.ranges.get(forNode)?.slice() ?? []
+  }
+}
+
+/**
  * JSONL on disk. One line per record: the first record is `begin`, subsequent records
- * are `event` or atomic `events` envelopes. `loadTree` replays the whole file,
- * filtering by `root`, and applies the same begin-precedes-events + unique-seq
- * corruption guards as the in-memory impl. Each append fsyncs so a crash between
+ * are `event` or atomic `events` envelopes. `loadTree` replays the requested
+ * records of the validated file prefix. Cold and changed files get the same
+ * corruption checks as the in-memory store. Each append fsyncs so a crash between
  * writes never loses an acknowledged event.
  *
  * @stable
@@ -33,36 +84,57 @@ export class FileSpawnJournal implements SpawnJournal {
   private readonly writeContext = captureRunWriteContext()
   private appendTail: Promise<void> = Promise.resolve()
   // Rebuildable validation state, not another journal or a copy of event payloads.
-  private appendIndex:
-    | { stamp: string | undefined; trees: Map<NodeId, { begunAt: string; index: SpawnEventIndex }> }
-    | undefined
+  private appendIndex: { stamp: string | undefined; trees: Map<NodeId, IndexedTree> } | undefined
 
   constructor(private readonly path: string) {}
 
-  async loadTree(root: NodeId): Promise<SpawnEvent[] | undefined> {
-    let begun = false
-    const events: SpawnEvent[] = []
-    const index = new SpawnEventIndex(root)
-    for await (const record of readCommittedJsonLines<SpawnJournalRecord>(this.path, {
-      allowMissing: true,
-    })) {
-      if (record.root !== root) continue
-      if (record.kind === 'begin') {
-        begun = true
-      } else {
-        if (!begun) {
-          throw new Error(
-            `spawn journal corrupted: event for tree '${root}' precedes its begin record`,
-          )
-        }
-        for (const event of spawnJournalRecordEvents(record)) {
-          index.assert(event)
-          index.add(event)
-          events.push(event)
+  async loadTree(root: NodeId, forNode?: NodeId): Promise<SpawnEvent[] | undefined> {
+    const fs = await import('node:fs/promises')
+    let handle: FileHandle
+    try {
+      handle = await fs.open(this.path, 'r')
+    } catch (error) {
+      if (isNoEntError(error)) return undefined
+      throw error
+    }
+    try {
+      const stat = await handle.stat({ bigint: true })
+      const stamp = journalFileStamp(stat)
+      const current = this.appendIndex
+      const events: SpawnEvent[] = []
+      if (current?.stamp !== stamp) {
+        // The first reader after a restart also rebuilds the offsets for the other
+        // trees. Do not displace an index that a concurrent writer has advanced.
+        const observed = current?.stamp
+        const { trees, complete } = await this.replay({
+          handle,
+          end: Number(stat.size),
+          root,
+          forNode,
+          events,
+        })
+        if (complete && current === this.appendIndex && current?.stamp === observed)
+          this.appendIndex = { stamp, trees }
+        return trees.has(root) ? events : undefined
+      }
+      const tree = current.trees.get(root)
+      if (!tree) return undefined
+      for (const { start, end } of tree.records(forNode)) {
+        for await (const record of readCommittedJsonLines<SpawnJournalRecord>(this.path, {
+          handle,
+          start,
+          end,
+        })) {
+          if (record.root !== root) throw new Error('spawn journal changed during indexed read')
+          for (const event of spawnJournalRecordEvents(record)) {
+            if (forNode === undefined || event.id === forNode) events.push(event)
+          }
         }
       }
+      return events
+    } finally {
+      await handle.close()
     }
-    return begun ? events : undefined
   }
 
   async beginTree(root: NodeId, at: string): Promise<void> {
@@ -77,8 +149,8 @@ export class FileSpawnJournal implements SpawnJournal {
         }
         return
       }
-      state.stamp = await this.writeRecord({ kind: 'begin', root, at })
-      state.trees.set(root, { begunAt: at, index: new SpawnEventIndex(root) })
+      state.stamp = (await this.writeRecord({ kind: 'begin', root, at })).stamp
+      state.trees.set(root, new IndexedTree(root, at))
     })
   }
 
@@ -91,7 +163,9 @@ export class FileSpawnJournal implements SpawnJournal {
         throw new Error(`appendEvent called for unknown spawn tree '${root}'; call beginTree first`)
       }
       tree.index.assert(event)
-      state.stamp = await this.writeRecord({ kind: 'event', root, event })
+      const committed = await this.writeRecord({ kind: 'event', root, event })
+      state.stamp = committed.stamp
+      tree.record([event], committed)
       // An unacknowledged append cannot advance validation state. A failed write invalidates
       // the index, so recovery reads the actual committed bytes before admitting another event.
       tree.index.add(event)
@@ -115,7 +189,9 @@ export class FileSpawnJournal implements SpawnJournal {
           tree.index.assert(event)
           tree.index.add(event)
         }
-        state.stamp = await this.writeRecord({ kind: 'events', root, events: captured })
+        const committed = await this.writeRecord({ kind: 'events', root, events: captured })
+        state.stamp = committed.stamp
+        tree.record(captured, committed)
       } catch (error) {
         this.appendIndex = undefined
         throw error
@@ -123,31 +199,59 @@ export class FileSpawnJournal implements SpawnJournal {
     })
   }
 
+  private async replay(read?: {
+    handle: FileHandle
+    end: number
+    root: NodeId
+    forNode: NodeId | undefined
+    events: SpawnEvent[]
+  }) {
+    const trees = new Map<NodeId, IndexedTree>()
+    let complete = true
+    let start = 0
+    let end = 0
+    for await (const record of readCommittedJsonLines<SpawnJournalRecord>(this.path, {
+      ...(read && { handle: read.handle, end: read.end }),
+      onCommit(offset) {
+        start = end
+        end = offset
+      },
+    })) {
+      const selected = read?.root === record.root
+      if (!complete && !selected) continue
+      if (record.kind === 'begin') {
+        if (!trees.has(record.root)) trees.set(record.root, new IndexedTree(record.root, record.at))
+        continue
+      }
+      try {
+        const tree = trees.get(record.root)
+        if (!tree)
+          throw new Error(
+            `spawn journal corrupted: event for tree '${record.root}' precedes its begin record`,
+          )
+        const events = spawnJournalRecordEvents(record)
+        for (const event of events) {
+          tree.index.assert(event)
+          tree.index.add(event)
+          if (read && selected && (read.forNode === undefined || read.forNode === event.id))
+            read.events.push(event)
+        }
+        tree.record(events, { start, end })
+      } catch (error) {
+        // Reads validate their requested tree. A damaged sibling must never
+        // authorize a write or populate the shared index.
+        if (!read || selected) throw error
+        complete = false
+      }
+    }
+    return { trees, complete }
+  }
+
   private async validationIndex() {
     const stamp = await this.fileStamp()
     if (this.appendIndex && this.appendIndex.stamp === stamp) return this.appendIndex
     this.appendIndex = undefined
-    const trees = new Map<NodeId, { begunAt: string; index: SpawnEventIndex }>()
-    if (stamp !== undefined) {
-      for await (const record of readCommittedJsonLines<SpawnJournalRecord>(this.path)) {
-        if (record.kind === 'begin') {
-          if (!trees.has(record.root)) {
-            trees.set(record.root, { begunAt: record.at, index: new SpawnEventIndex(record.root) })
-          }
-        } else {
-          const tree = trees.get(record.root)
-          if (!tree) {
-            throw new Error(
-              `spawn journal corrupted: event for tree '${record.root}' precedes its begin record`,
-            )
-          }
-          for (const event of spawnJournalRecordEvents(record)) {
-            tree.index.assert(event)
-            tree.index.add(event)
-          }
-        }
-      }
-    }
+    const trees = stamp === undefined ? new Map<NodeId, IndexedTree>() : (await this.replay()).trees
     if ((await this.fileStamp()) !== stamp) {
       throw new Error('spawn journal changed while rebuilding its append index')
     }
@@ -171,7 +275,7 @@ export class FileSpawnJournal implements SpawnJournal {
     return append
   }
 
-  private async writeRecord(record: SpawnJournalRecord): Promise<string> {
+  private async writeRecord(record: SpawnJournalRecord) {
     const fs = await import('node:fs/promises')
     const { dirname } = await import('node:path')
     try {

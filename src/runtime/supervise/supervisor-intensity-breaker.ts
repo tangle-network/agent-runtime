@@ -62,7 +62,7 @@ export function wrapJournalForBreaker(
     }
   }
   return {
-    loadTree: (root) => journal.loadTree(root),
+    loadTree: (root, forNode) => journal.loadTree(root, forNode),
     beginTree: (root, at) => journal.beginTree(root, at),
     ...(journal.appendEvents === undefined
       ? {}

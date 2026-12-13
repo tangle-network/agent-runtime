@@ -1,4 +1,5 @@
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
+import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 import { ValidationError } from '../../errors'
 import { environmentLookupDeadline } from '../retained-interactive-lifecycle'
 import type { RetainedRunEnvironmentAdmission } from '../retained-run-types'
@@ -61,9 +62,7 @@ export async function scopeRetainedOwnerRestorePoint(scope: Scope<unknown>): Pro
 > {
   const state = owners.get(scope)
   if (state === undefined || !(await restoreCapable(state.provider))) return undefined
-  const owned = ((await state.args.journal.loadTree(state.args.rootId)) ?? []).filter(
-    (event) => event.id === state.args.nodeId,
-  )
+  const owned = await loadNodeEvents(state.args.journal, state.args.rootId, state.args.nodeId)
   const latest = restoreBefore(owned, -1)
   return latest === undefined
     ? undefined
@@ -145,9 +144,7 @@ export async function reconcileScopeRetainedOwnerEnvironment(
   const state = owners.get(scope)
   if (!state?.provider) return { state: 'none' }
   const { provider, args } = state
-  const owned = ((await args.journal.loadTree(args.rootId)) ?? []).filter(
-    (event) => event.id === args.nodeId,
-  )
+  const owned = await loadNodeEvents(args.journal, args.rootId, args.nodeId)
   const continued = continuedEnvironment(owned)
   if (continued === undefined) return { state: 'none' }
   const environmentId = continued.admission.environmentId
@@ -165,9 +162,7 @@ export async function reconcileScopeRetainedOwnerEnvironment(
   }
   const lost = async (): Promise<RetainedOwnerEnvironmentState> => {
     if (seatReset) {
-      const entries = ((await args.journal.loadTree(args.rootId)) ?? []).filter(
-        (event) => event.id === args.nodeId,
-      )
+      const entries = await loadNodeEvents(args.journal, args.rootId, args.nodeId)
       const point = restoreBefore(entries, -1)
       if (
         !point ||

@@ -1,4 +1,5 @@
 import { contentAddress } from '../../durable/content-address'
+import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 import { addSpend, chargedTokens, unreportedSpend, zeroSpend } from '../util'
 import { runAbortable } from './abortable'
 import { budgetLeases, budgetLeaseUpdates, createBudgetPool, refreshBudgetLease } from './budget'
@@ -109,9 +110,7 @@ export function makeNestedScopeSeam(
         const nested = (await args.journal.loadTree(nestedRoot)) ?? []
         const totals = sumMeasuredSpendFromEvents(nested, childNodeId)
         const childWork = withBudgetResources(totals.childWork, childBudget, true)
-        const parent = ((await args.journal.loadTree(args.root)) ?? []).filter(
-          (event) => event.id === childNodeId,
-        )
+        const parent = await loadNodeEvents(args.journal, args.root, childNodeId)
         const reported = parent.reduce(
           (sum, event) => (event.kind === 'metered' ? addSpend(sum, event.spend) : sum),
           zeroSpend(),
@@ -215,10 +214,9 @@ export function makeNestedScopeSeam(
     scopeSeatAccountingUpdates.set(scope, synchronize)
     admission.prepareAccounting = synchronize
     const transition = async (gate?: 'seat' | 'budget' | 'slot', resumeAt?: string) => {
-      const events = ((await args.journal.loadTree(args.root)) ?? []).filter(
+      const events = (await loadNodeEvents(args.journal, args.root, childNodeId)).filter(
         (event): event is Extract<SpawnEvent, { kind: 'admission-queued' | 'admission-granted' }> =>
-          event.id === childNodeId &&
-          (event.kind === 'admission-queued' || event.kind === 'admission-granted'),
+          event.kind === 'admission-queued' || event.kind === 'admission-granted',
       )
       const seq = events.reduce((max, event) => Math.max(max, event.seq + 1), 0)
       const prior = events.find((event) => event.kind === 'admission-granted')

@@ -1,3 +1,4 @@
+import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 import { ValidationError } from '../../errors'
 import { notifyRuntimeHookEvent } from '../../runtime-hooks'
 import { checkInIdleMs } from './deadline'
@@ -197,13 +198,13 @@ function reservationOwnerFloor(
 /** Journal the owner's driver attempts, pauses and barren pauses, each in its own monotonic `seq` namespace. */
 function bindOwnerJournalRecorders(scope: Scope<unknown>, args: ScopeArgs, now: () => number) {
   driverHistoryReaders.set(scope, async () =>
-    driverRetryHistory((await args.journal.loadTree(args.root)) ?? [], args.parentId),
+    driverRetryHistory(await loadNodeEvents(args.journal, args.root, args.parentId), args.parentId),
   )
   let driverAttemptSeq: number | undefined
   driverAttemptRecorders.set(scope, async (record) => {
     if (driverAttemptSeq === undefined) {
-      const events = (await args.journal.loadTree(args.root)) ?? []
-      const prior = events.filter((e) => e.kind === 'driver-attempt' && e.id === args.parentId)
+      const events = await loadNodeEvents(args.journal, args.root, args.parentId)
+      const prior = events.filter((e) => e.kind === 'driver-attempt')
       driverAttemptSeq = prior.reduce((next, event) => Math.max(next, event.seq + 1), 0)
     }
     const attemptId = ownerMaterializationStates.get(scope)?.attemptId
@@ -257,10 +258,8 @@ function bindOwnerJournalRecorders(scope: Scope<unknown>, args: ScopeArgs, now: 
   let barrenPauseSeq: number | undefined
   barrenPauseRecorders.set(scope, async (pause) => {
     if (barrenPauseSeq === undefined) {
-      const events = (await args.journal.loadTree(args.root)) ?? []
-      barrenPauseSeq = events.filter(
-        (event) => event.kind === 'barren-pause' && event.id === args.parentId,
-      ).length
+      const events = await loadNodeEvents(args.journal, args.root, args.parentId)
+      barrenPauseSeq = events.filter((event) => event.kind === 'barren-pause').length
     }
     await args.journal.appendEvent(args.root, {
       kind: 'barren-pause',

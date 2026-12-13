@@ -1,4 +1,5 @@
 import { contentAddress } from '../../durable/content-address'
+import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 import { ValidationError } from '../../errors'
 import { taskToTurnInput } from '../environment-provider/provider-turn-input'
 import { environmentLookupDeadline } from '../retained-interactive-lifecycle'
@@ -296,9 +297,7 @@ export async function abandonScopeRetainedOwnerInvocation(
   const state = owners.get(scope)
   if (state === undefined || state.inputSequence === undefined) return false
   const { args } = state
-  const owned = ((await args.journal.loadTree(args.rootId)) ?? []).filter(
-    (event) => event.id === args.nodeId,
-  )
+  const owned = await loadNodeEvents(args.journal, args.rootId, args.nodeId)
   const latestInput = [...owned].reverse().find((event) => event.kind === 'execution-input')
   if (latestInput?.kind !== 'execution-input' || latestInput.seq !== state.inputSequence)
     return false
@@ -413,8 +412,7 @@ export async function prepareScopeRetainedOwnerTask(
   const { args } = state
   state.freshSessions = session === 'fresh'
   scope.signal.throwIfAborted()
-  const journal = (await args.journal.loadTree(args.rootId)) ?? []
-  const owned = journal.filter((event) => event.id === args.nodeId)
+  const owned = await loadNodeEvents(args.journal, args.rootId, args.nodeId)
   const latestInput = [...owned].reverse().find((event) => event.kind === 'execution-input')
   if (latestInput?.kind === 'execution-input') {
     const attempt = owned.slice(owned.indexOf(latestInput))
@@ -649,9 +647,7 @@ export async function scopeRetainedOwnerResult(
 export async function scopeRetainedOwnerPriorSpend(scope: Scope<unknown>) {
   const state = owners.get(scope)
   if (!state) return zeroSpend()
-  const events = ((await state.args.journal.loadTree(state.args.rootId)) ?? []).filter(
-    (event) => event.id === state.args.nodeId,
-  )
+  const events = await loadNodeEvents(state.args.journal, state.args.rootId, state.args.nodeId)
   const input = [...events].reverse().find((event) => event.kind === 'execution-input')
   if (!input) return zeroSpend()
   return events

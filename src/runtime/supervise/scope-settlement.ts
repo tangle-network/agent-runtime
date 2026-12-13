@@ -1,4 +1,5 @@
 import { contentAddress } from '../../durable/content-address'
+import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 import { notifyRuntimeHookEvent } from '../../runtime-hooks'
 import { settlementFailureCause } from '../failure-cause'
 import { budgetLeases, refreshBudgetLease } from './budget'
@@ -103,12 +104,9 @@ async function nextPerNodeSeq(
   kind: 'metered' | 'reconciled' | 'environment-teardown' | 'teardown-confirmed',
   id: NodeId,
 ): Promise<number> {
-  const prior = (await journal.loadTree(root)) ?? []
+  const prior = await loadNodeEvents(journal, root, id)
   return (
-    prior.reduce(
-      (max, event) => (event.kind === kind && event.id === id ? Math.max(max, event.seq) : max),
-      -1,
-    ) + 1
+    prior.reduce((max, event) => (event.kind === kind ? Math.max(max, event.seq) : max), -1) + 1
   )
 }
 

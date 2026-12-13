@@ -87,7 +87,7 @@ export async function createFencedSqlRunContext(
       head: cut.head,
       revision: cut.revision,
       journal: Object.freeze({
-        loadTree: (root: string) => view.journal.loadTree(root),
+        loadTree: (root: string, forNode?: string) => view.journal.loadTree(root, forNode),
       }),
       blobs: Object.freeze({ get: (ref: string) => view.blobs.get(ref) }),
       coordinationLog: Object.freeze({
@@ -107,7 +107,7 @@ export async function createFencedSqlRunContext(
     executors,
     readSnapshot: cold,
     journal: {
-      loadTree: async (root) => (await cold()).journal.loadTree(root),
+      loadTree: async (root, forNode) => (await cold()).journal.loadTree(root, forNode),
       beginTree: unowned,
       appendEvent: unowned,
       appendEvents: unowned,
@@ -165,7 +165,7 @@ export async function createFencedSqlRunContext(
           resume: true,
           executors,
           journal: {
-            loadTree: (root) => read(() => view.journal.loadTree(root)),
+            loadTree: (root, forNode) => read(() => view.journal.loadTree(root, forNode)),
             beginTree: (root, at) => commit({ kind: 'begin', root, at }),
             appendEvent: (root, event) => commit({ kind: 'events', root, events: [event] }),
             appendEvents: (root, events) => commit({ kind: 'events', root, events: [...events] }),
