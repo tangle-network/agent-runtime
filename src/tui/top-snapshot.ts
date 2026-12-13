@@ -265,9 +265,24 @@ async function loadDurableTopSnapshot(
         )
           ? await loadSpawnForest(journal, id)
           : undefined
+        // A driver writes its receipts to the parent first, then to its owned tree.
+        // Folding a stale copy after the parent would make a retry select the old seat.
+        const parentReceipts = new Set(
+          forest?.nodes.filter((node) => node.materialization).map((node) => node.id),
+        )
         const timeline =
           forest?.trees.flatMap(({ events: rows, ownerNodeId }) =>
-            rows.filter((event) => event.kind !== 'spawned' || event.id !== ownerNodeId),
+            rows.filter((event) => {
+              if (event.id !== ownerNodeId) return true
+              if (event.kind === 'spawned') return false
+              if (
+                event.kind === 'materialized' ||
+                event.kind === 'seat-materialized' ||
+                event.kind === 'execution-bound'
+              )
+                return !parentReceipts.has(event.id)
+              return true
+            }),
           ) ?? events
         const spawn = events.find((event) => event.kind === 'spawned' && event.id === id)
         const reopen = events

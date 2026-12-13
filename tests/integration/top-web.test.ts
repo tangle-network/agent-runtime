@@ -457,6 +457,10 @@ test('Router canonical records preserve user messages and tool pairs without a n
     await expect(
       journal.appendEvent(runId, { ...spawn, budget: { ...spawn.budget, maxTokens: 1 } }),
     ).rejects.toThrow(/duplicate spawn/)
+    if (!spawn.ownedTreeRoot) throw new Error('Recorded driver lacks its owned tree')
+    // A crash can leave the owned copy one write behind the parent on the next attempt.
+    await appendExactMaterializationEvent(journal, spawn.ownedTreeRoot, materialized)
+    await appendExactMaterializationEvent(journal, spawn.ownedTreeRoot, bound)
     const reboundAt = new Date().toISOString()
     // The kernel reuses the immutable node receipt and publishes only the new binding.
     await appendExactMaterializationEvent(journal, runId, materialized)
@@ -474,6 +478,11 @@ test('Router canonical records preserve user messages and tool pairs without a n
     expect(rebound.materialization).toEqual(materialized.receipt)
     expect(rebound.budget).toEqual(settled.budget)
     expect(rebound.spend).toEqual(settled.spend)
+    expect(rebound.ownedTreeRoot).toBe(spawn.ownedTreeRoot)
+    expect(rebound.executionBindings?.map((entry) => entry.attemptId)).toEqual([
+      bound.binding.attemptId,
+      attemptId,
+    ])
     expect(
       (await journal.loadTree(runId))!.filter(
         (event) => event.kind === 'materialized' && event.id === `${runId}:s2`,
