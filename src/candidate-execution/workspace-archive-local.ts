@@ -590,6 +590,7 @@ async function materializeRepository(
           if (written !== object) {
             throw new Error('candidate repository staged blob identity does not match Git')
           }
+          stored.add(object)
         }
         const mode =
           file.mode === candidateWorkspaceSymlinkMode

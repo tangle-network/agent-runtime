@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process'
+import { ChildProcess, execFileSync } from 'node:child_process'
+import { channel } from 'node:diagnostics_channel'
 import {
   chmodSync,
   copyFileSync,
@@ -36,10 +37,6 @@ import {
 import { embeddedCandidateArtifact, sha256Bytes } from '../src/candidate-execution/digest'
 import { runCandidateGit } from '../src/candidate-execution/git-materialize'
 import { verifyAgentCandidateWorkspaceArchive } from '../src/candidate-execution/workspace-archive'
-
-// Restoration must reuse bundled Git objects instead of spawning one hashing process per staged
-// file. The spy only counts: every call still runs the real git binary.
-vi.mock('node:child_process', { spy: true })
 
 const roots: string[] = []
 
@@ -297,19 +294,26 @@ describe('candidate workspace archive', () => {
       includeRepository: true,
       repositoryContents: 'working-tree',
     })
-    const { spawn } = await import('node:child_process')
-    // `spawn` is overloaded, so the recorded calls are pinned to the shape runCandidateGit uses.
-    type SpawnCalls = Array<[command: string, args: readonly string[], options: unknown]>
-    const calls = vi.mocked(spawn).mock.calls as unknown as SpawnCalls
-    const before = calls.length
     const destination = join(temporaryRoot('working-tree-bundled-blobs-'), 'restored')
-    await createAgentCandidateWorkspacePort().materialize({
-      role: 'task',
-      snapshot: captured.snapshot,
-      archive: captured.archive,
-      destination,
-    })
-    expect(calls.slice(before).filter((call) => call[1].includes('hash-object'))).toHaveLength(1)
+    const processes: ChildProcess[] = []
+    const created = channel('child_process')
+    const observe = (event: unknown) => {
+      if (!event || typeof event !== 'object' || !('process' in event)) return
+      if (event.process instanceof ChildProcess) processes.push(event.process)
+    }
+    created.subscribe(observe)
+    try {
+      await createAgentCandidateWorkspacePort().materialize({
+        role: 'task',
+        snapshot: captured.snapshot,
+        archive: captured.archive,
+        destination,
+      })
+    } finally {
+      created.unsubscribe(observe)
+    }
+    const writes = processes.filter((child) => child.spawnargs.includes('hash-object'))
+    expect(writes).toHaveLength(1)
     expect(git(destination, ['show', ':README.md'])).toBe(stagedIndex)
     expect(git(destination, ['status', '--porcelain=v1', '--untracked-files=all'])).toBe(
       stagedStatus,

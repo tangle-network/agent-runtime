@@ -455,8 +455,8 @@ interface GitBlobEntry {
   size?: number
 }
 
-function gitBlobRequest(entries: readonly GitBlobEntry[]): Buffer {
-  const lines = entries.map(({ object }) => {
+function gitBlobRequest(objects: readonly string[]): Buffer {
+  const lines = objects.map((object) => {
     assertGitObjectId(object, 'blob')
     return `${object}\n`
   })
@@ -477,7 +477,7 @@ export async function readCandidateGitBlobs(
   const { stdout } = await runCandidateGit(
     root,
     ['cat-file', '--batch-check', '--buffer'],
-    gitBlobRequest(entries),
+    gitBlobRequest(entries.map(({ object }) => object)),
     environment,
     { maxOutputBytes: Math.min(limits.maxArchiveBytes, entries.length * 87), signal },
   )
@@ -525,9 +525,12 @@ export async function findStoredGitBlobs(
     throw new Error('candidate Git blob metadata is incomplete')
   }
   const stored = new Set<string>()
-  for (const line of lines) {
+  for (const [index, line] of lines.entries()) {
+    const expected = objects[index]!
+    if (line === `${expected} missing`) continue
     const match = /^([a-f0-9]{40}|[a-f0-9]{64}) blob (?:0|[1-9]\d*)$/u.exec(line)
-    if (match) stored.add(match[1]!)
+    if (!match || match[1] !== expected) throw new Error('candidate Git blob metadata is invalid')
+    stored.add(expected)
   }
   return stored
 }
@@ -580,7 +583,7 @@ async function readSizedGitBlobs(
     const { stdout } = await runCandidateGit(
       root,
       ['cat-file', '--batch', '--buffer'],
-      gitBlobRequest(batch),
+      gitBlobRequest(batch.map(({ object }) => object)),
       environment,
       { maxOutputBytes: responseBytes, signal: options.signal },
     )
