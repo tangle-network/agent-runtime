@@ -196,9 +196,19 @@ async function encodeWorkspaceArchive(
   const archive = pack()
   const output = collectStream(archive, maxArchiveBytes, 'candidate workspace archive')
   try {
-    await writeWorkspaceArchiveEntries(archive, files, repository)
+    const entryBytes = await writeWorkspaceArchiveEntries(archive, files, repository)
     archive.finalize()
-    return await output
+    const encoded = await output
+    // The decoder retains the archive and every decoded entry together, so an accepted capture
+    // must fit that same combined budget or it would publish a reference its own restore refuses.
+    // The canonical entry writer above already passed over each entry exactly once.
+    const requiredBytes = encoded.byteLength + entryBytes
+    if (requiredBytes > maxArchiveBytes) {
+      throw new Error(
+        `candidate workspace capture requires maxArchiveBytes >= ${requiredBytes} for the encoded archive plus decoded entries`,
+      )
+    }
+    return encoded
   } catch (error) {
     archive.destroy(error instanceof Error ? error : new Error(String(error)))
     await output.catch(() => undefined)
@@ -234,17 +244,18 @@ async function writeWorkspaceArchiveEntries(
   archive: Pack,
   files: ReadonlyArray<{ path: string; mode: number; bytes: Uint8Array }>,
   repository: WorkspaceArchiveRepository | undefined,
-): Promise<void> {
+): Promise<number> {
+  let entryBytes = 0
   for (const file of files) {
     const link = file.mode === candidateWorkspaceSymlinkMode
-    await writeTarEntry(
+    entryBytes += await writeTarEntry(
       archive,
       `${link ? workspaceLinkPrefix : workspaceEntryPrefix}${file.path}`,
       link ? 0o600 : file.mode,
       file.bytes,
     )
   }
-  if (!repository) return
+  if (!repository) return entryBytes
   const indexManifest = repository.workingTree
     ? canonicalCandidateBytes(candidateWorkspaceManifest(repository.workingTree.files))
     : undefined
@@ -270,13 +281,13 @@ async function writeWorkspaceArchiveEntries(
         }
       : {}),
   } satisfies WorkspaceArchiveRepositoryMetadata)
-  await writeTarEntry(archive, repositoryMetadataEntry, 0o600, metadata)
-  await writeTarEntry(archive, repositoryBundleEntry, 0o600, repository.bundle.bytes)
+  entryBytes += await writeTarEntry(archive, repositoryMetadataEntry, 0o600, metadata)
+  entryBytes += await writeTarEntry(archive, repositoryBundleEntry, 0o600, repository.bundle.bytes)
   if (repository.workingTree && indexManifest) {
-    await writeTarEntry(archive, repositoryIndexEntry, 0o600, indexManifest)
+    entryBytes += await writeTarEntry(archive, repositoryIndexEntry, 0o600, indexManifest)
     for (const file of repository.workingTree.files) {
       const link = file.mode === candidateWorkspaceSymlinkMode
-      await writeTarEntry(
+      entryBytes += await writeTarEntry(
         archive,
         `${link ? repositoryIndexLinkPrefix : repositoryIndexPrefix}${file.path}`,
         link ? 0o600 : file.mode,
@@ -284,6 +295,7 @@ async function writeWorkspaceArchiveEntries(
       )
     }
   }
+  return entryBytes
 }
 
 async function parseWorkspaceArchive(
@@ -594,7 +606,7 @@ async function writeTarEntry(
   name: string,
   mode: number,
   bytes: Uint8Array,
-): Promise<void> {
+): Promise<number> {
   await new Promise<void>((resolveEntry, rejectEntry) => {
     archive.entry(
       workspaceTarHeader(name, mode, bytes.byteLength),
@@ -602,6 +614,7 @@ async function writeTarEntry(
       (error) => (error ? rejectEntry(error) : resolveEntry()),
     )
   })
+  return bytes.byteLength
 }
 
 type TarEntry = TarExtract extends AsyncIterable<infer Entry> ? Entry : never
