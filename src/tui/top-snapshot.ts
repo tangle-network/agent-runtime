@@ -500,10 +500,17 @@ export function buildSupervisorView(
       continue
     }
     const worker = ensureWorker(workers, event.id)
-    if (event.kind === 'spawned') {
+    // A later attempt reuses the node and its grant. The new binding can arrive without
+    // another spawn. A delayed first binding alone does not reopen a settled worker.
+    const rebound =
+      event.kind === 'execution-bound' &&
+      worker.status !== 'running' &&
+      worker.executionBindings?.length &&
+      event.binding?.attemptId &&
+      !worker.executionBindings.some((binding) => binding.attemptId === event.binding.attemptId)
+    if (event.kind === 'spawned' || rebound) {
       for (const key of [
         'endedAt',
-        'ownedTreeRoot',
         'outRef',
         'harnessTranscript',
         'transcript',
@@ -512,14 +519,18 @@ export function buildSupervisorView(
         'verdict',
       ] as const)
         delete worker[key]
+      worker.status = 'running'
+      if (event.at) worker.startedAt = event.at
+      else delete worker.startedAt
+    }
+    if (event.kind === 'spawned') {
+      delete worker.ownedTreeRoot
       worker.label = event.label ?? worker.label
       if (event.identity) worker.identity = event.identity
       if (event.parent) worker.parent = event.parent
       if ('ownedTreeRoot' in event && typeof event.ownedTreeRoot === 'string')
         worker.ownedTreeRoot = event.ownedTreeRoot
       if (event.runtime) worker.runtime = event.runtime
-      worker.status = 'running'
-      if (event.at) worker.startedAt = event.at
       const budget = parseBudget(event.budget)
       if (budget) worker.budget = budget
     } else if (event.kind === 'materialized' || event.kind === 'seat-materialized') {
