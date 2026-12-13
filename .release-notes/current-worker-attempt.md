@@ -1,3 +1,3 @@
 type: patch
 ---
-The run viewer keeps a worker’s history and spend when a new attempt starts. Results from the previous attempt stay out of the active conversation, and a nested driver’s copy of the same attempt no longer appears twice.
+The run viewer counts a nested driver’s mirrored receipts once. An older copy in the driver’s journal no longer hides the current attempt or the latest seat.

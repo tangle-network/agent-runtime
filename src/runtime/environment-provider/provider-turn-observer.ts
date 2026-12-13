@@ -127,7 +127,7 @@ export class ProviderTurnObserver {
       const verdict = reportedServedModel(model, this.declaredModel)
       this.usage.recordServedModel(model)
       if (verdict === 'conflict') recordRuntimeOwnedProviderIdentityConflict(executor)
-      else recordRuntimeOwnedProviderModel(executor, model, { reportedByProvider: true })
+      recordRuntimeOwnedProviderModel(executor, model, { reportedByProvider: true })
     }
     // Sidecar computes effectiveBackend from its resolved launch configuration. A repeated
     // launch echo cannot name which model served a request inside a subsequently changed turn.
