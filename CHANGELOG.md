@@ -1,3 +1,7 @@
+## 15.0.11
+
+Runtime uses the installed Sandbox SDK’s backend registry when creating workers and planners. Profiles can select Grok, Cursor, Nanocode and Exo when the SDK supports them. A conflicting backend override still fails before creation.
+
 ## 15.0.10
 
 Local workflow inspection follows recorded step handoffs. Select a step to inspect its result, review a patch or download the retained files for that exact attempt. If a worker finishes while you are watching, its recorded result arrives in the same conversation. For OpenCode calls, the live stream now waits for the command when the first update only reserves the call ID.
