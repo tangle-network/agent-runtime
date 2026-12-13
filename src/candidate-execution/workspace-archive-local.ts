@@ -530,12 +530,7 @@ async function materializeRepository(
   try {
     signal?.throwIfAborted()
     await writeFile(bundlePath, repository.bundle.bytes, { flag: 'wx', mode: 0o600, signal })
-    await git([
-      'init',
-      '--quiet',
-      '--initial-branch=candidate',
-      `--object-format=${objectFormat}`,
-    ])
+    await git(['init', '--quiet', '--initial-branch=candidate', `--object-format=${objectFormat}`])
     await git(['bundle', 'verify', bundlePath])
     await git(['bundle', 'unbundle', bundlePath])
     const shallowCommits = repository.bundle.shallowCommits
