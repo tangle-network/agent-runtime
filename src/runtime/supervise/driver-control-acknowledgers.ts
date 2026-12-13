@@ -527,7 +527,6 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
 } {
   const tracked = new Map<string, WorkerCancellation>()
   let runTracked: RunCancellation | undefined
-  const abortIssuedAt = new Map<string, string>()
   const iso = () => new Date(deps.now()).toISOString()
   const waiting = new Map<string, WorkerCancelRequest>()
   const reconciling = new Map<string, WorkerCancellation>()
@@ -543,7 +542,10 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
   const watch = (record: WorkerCancellation): void => {
     if (record.effect === 'cancel_requested') reconciling.set(record.operationId, record)
     else reconciling.delete(record.operationId)
-    if (record.effect === 'cancelled' && abortIssuedAt.has(record.operationId))
+    // Older terminal records only retain the last observation. Never substitute the
+    // client's request clock for an unknown abort time.
+    const at = record.abortIssuedAt
+    if (record.effect === 'cancelled' && typeof at === 'string' && new Date(at).toJSON() === at)
       regrowing.add(record.operationId)
     else regrowing.delete(record.operationId)
   }
@@ -581,7 +583,6 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
       ...(request.reason === undefined ? {} : { reason: request.reason }),
     }
     if (aborted !== undefined) {
-      abortIssuedAt.set(request.operationId, base.observedAt)
       write({
         ...base,
         effect: 'cancel_requested',
@@ -610,7 +611,7 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
 
   /** Grows only: the worker, the record's ids, and subtree deaths at or after the abort. */
   const provenTerminated = (record: WorkerCancellation, workerId: string): string[] => {
-    const since = abortIssuedAt.get(record.operationId) ?? record.observedAt
+    const since = record.abortIssuedAt ?? record.observedAt
     const ids = new Set<string>([
       ...record.terminated,
       workerId,
@@ -628,6 +629,7 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
       write({
         ...record,
         effect: 'cancelled',
+        abortIssuedAt: record.observedAt,
         observedAt: iso(),
         terminated: provenTerminated(record, workerId),
         detail: `worker '${workerId}' reached a terminal down state on the settle path`,
@@ -645,7 +647,7 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
 
   const regrow = (record: WorkerCancellation): void => {
     const workerId = record.workerId
-    if (workerId === undefined || !abortIssuedAt.has(record.operationId)) return
+    if (workerId === undefined) return
     const terminated = provenTerminated(record, workerId)
     if (terminated.length > record.terminated.length) {
       write({ ...record, observedAt: iso(), terminated })

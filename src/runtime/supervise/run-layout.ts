@@ -152,6 +152,9 @@ export interface WorkerCancellation {
   readonly requestedAt: string
   /** ISO timestamp of the runtime's most recent observation of this operation. */
   readonly observedAt: string
+  /** The runtime's original abort time, retained on confirmation for late descendant evidence.
+   * Older confirmations without this timestamp keep their previously proven set. */
+  readonly abortIssuedAt?: string
   /** The node id the acknowledger resolved `worker` to, once resolved. */
   readonly workerId?: string
   /** The caller's reason, carried verbatim from the request. */
