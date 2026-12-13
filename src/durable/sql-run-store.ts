@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import type { SqlAdapter } from './sql-adapter'
 
 /** @internal The SQL run context owns the payload schema; this store owns publication. */
@@ -187,7 +188,8 @@ export async function openSqlRunStore<Payload>(
       let progressAt = performance.now()
       let head = observed.head
       let revision = observed.revision
-      let history: Payload[] = []
+      const encodedHistory: string[] = []
+      let initial: Payload[] | undefined
       const lose = (error: unknown) => {
         accepting = false
         clearInterval(timer)
@@ -220,7 +222,12 @@ export async function openSqlRunStore<Payload>(
       const lease: SqlRunLease<Payload> = {
         signal: controller.signal,
         get records() {
-          return JSON.parse(JSON.stringify(history)) as Payload[]
+          // The first reader takes the private, already verified decode. The durable
+          // strings remain authoritative even if a caller edits its copy.
+          if (!initial) return encodedHistory.map((item) => JSON.parse(item) as Payload)
+          const snapshot = initial
+          initial = undefined
+          return snapshot
         },
         append(payload) {
           if (!accepting)
@@ -291,7 +298,8 @@ export async function openSqlRunStore<Payload>(
             controller.signal.throwIfAborted()
             head = id
             revision = nextRevision
-            history.push(JSON.parse(encoded) as Payload)
+            encodedHistory.push(encoded)
+            initial = undefined
             progressAt = performance.now()
           })
           tail = write.catch(lose)
@@ -318,7 +326,7 @@ export async function openSqlRunStore<Payload>(
         },
       }
       try {
-        history = await load<Payload>(db, records, runId, observed)
+        initial = await load<Payload>(db, records, runId, observed, encodedHistory)
         signal?.throwIfAborted()
         controller.signal.throwIfAborted()
         return lease
@@ -330,11 +338,22 @@ export async function openSqlRunStore<Payload>(
   }
 }
 
+/** Give lease renewals and unrelated requests a turn during long, otherwise synchronous replays. */
+export function replaySlice() {
+  let deadline = performance.now() + 8
+  return async () => {
+    if (performance.now() < deadline) return
+    await nextTurn()
+    deadline = performance.now() + 8
+  }
+}
+
 async function load<Payload>(
   db: Pick<SqlAdapter, 'query'>,
   records: string,
   runId: string,
   head: Head,
+  encodedHistory?: string[],
 ): Promise<Payload[]> {
   if (head.revision === 0) return []
   // The head was committed AFTER every node it reaches. This reads a consistent immutable
@@ -343,10 +362,12 @@ async function load<Payload>(
     `SELECT id, parent, revision, payload FROM ${records} WHERE run_id = ? AND revision <= ?`,
     [runId, head.revision],
   )
+  const checkpoint = replaySlice()
   const byId = new Map(rows.map((row) => [row.id, row]))
   const history: Payload[] = []
   let id = head.head
   for (let revision = head.revision; revision > 0; revision -= 1) {
+    await checkpoint()
     const row = byId.get(id)
     if (
       !row ||
@@ -358,6 +379,7 @@ async function load<Payload>(
       )
     }
     history.push(JSON.parse(row.payload) as Payload)
+    if (encodedHistory) encodedHistory[revision - 1] = row.payload
     id = row.parent
   }
   if (id !== '') throw new Error(`SQL run '${runId}' has an invalid history origin`)
@@ -365,7 +387,7 @@ async function load<Payload>(
 }
 
 function recordId(parent: string, revision: number, payload: string): string {
-  return createHash('sha256').update(`${revision}\0${parent}\0${payload}`).digest('hex')
+  return createHash('sha256').update(`${revision}\0${parent}\0`).update(payload).digest('hex')
 }
 
 function wait(ms: number, signal?: AbortSignal): Promise<void> {

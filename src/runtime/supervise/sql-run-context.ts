@@ -1,7 +1,12 @@
-import { InMemoryResultBlobStore, InMemorySpawnJournal } from '../../durable/in-memory-spawn-stores'
+import { InMemorySpawnJournal } from '../../durable/in-memory-spawn-stores'
+import {
+  assertContentAddress,
+  encodeResultBlob,
+} from '../../durable/spawn-journal/result-blob-store'
 import type { SqlAdapter } from '../../durable/sql-adapter'
 import {
   openSqlRunStore,
+  replaySlice,
   SqlRunOwnershipError,
   type SqlRunStoreOptions,
 } from '../../durable/sql-run-store'
@@ -198,7 +203,10 @@ export async function createFencedSqlRunContext(
 /** Reuse the existing journal's uniqueness/sequence rules and blob hash validation verbatim. */
 async function projection(entries: readonly Entry[]) {
   const journal = new InMemorySpawnJournal()
-  const blobs = new InMemoryResultBlobStore()
+  const values = new Map<string, unknown>()
+  const blobs = {
+    get: async (ref: string) => structuredClone(values.get(ref)),
+  }
   const beginnings = new Map<string, string>()
   const coordination: CoordinationRecord[] = []
   const apply = async (entry: Entry): Promise<boolean> => {
@@ -213,9 +221,10 @@ async function projection(entries: readonly Entry[]) {
         for (const event of entry.events) await journal.appendEvent(entry.root, event)
         return entry.events.length > 0
       case 'blobs': {
-        const existing = await blobs.get(entry.ref)
-        await blobs.put(entry.ref, entry.value)
-        return existing === undefined
+        const { snapshot } = encodeResultBlob(entry.ref, entry.value)
+        if (values.has(entry.ref)) return false
+        values.set(entry.ref, snapshot)
+        return true
       }
       case 'coordination':
         if (entry.record.event.type === 'settled') return false
@@ -225,7 +234,18 @@ async function projection(entries: readonly Entry[]) {
         throw new Error('Unknown SQL run record kind')
     }
   }
-  for (const entry of entries) await apply(entry)
+  // The SQL reader already verified every link and parsed private JSON values.
+  // Check their content addresses once. Only new writes need detachment and a
+  // serialization round trip. A reader always receives its own copy above.
+  const checkpoint = replaySlice()
+  for (const entry of entries) {
+    await checkpoint()
+    if (entry.kind === 'blobs') {
+      if (entry.value === undefined) throw new Error('result blob must contain JSON')
+      assertContentAddress(entry.ref, entry.value)
+      values.set(entry.ref, entry.value)
+    } else await apply(entry)
+  }
   return {
     journal,
     blobs,
