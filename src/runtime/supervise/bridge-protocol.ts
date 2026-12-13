@@ -624,24 +624,8 @@ function bridgeInferenceMoney(value: unknown, field: string): number {
  * cli-bridge emits (`{index, id, type:'function', function:{name, arguments}}`) is exactly the one
  * that decoder owns, so there is no second mapping to drift.
  *
- * FIDELITY, stated once: this wire carries the model's DECISION to call a tool. cli-bridge's
- * backends surface the call the moment the harness announces it and NEVER report the call
- * finishing, so no outcome, result, or duration exists to read. Each step is therefore marked
- * `statusCaptured: false` and carries no `startedAt`/`endedAt` — its span is an instant with no
- * status. Synthesising an end time would inject a fabricated 0ms latency, and defaulting to 'ok'
- * would count an unobserved call as a success; both would silently corrupt any downstream latency
- * or error-rate analysis. An honest lower-fidelity span beats a fabricated one. A harness whose
- * native protocol reports tool completion could carry true durations; this wire does not.
- *
- * cli-bridge emits each call complete in ONE delta (`{id, name, arguments}` together), so no
- * cross-delta argument-fragment assembly is needed; a frame that carries argument bytes without a
- * name decodes to nothing rather than to a nameless call.
- *
- * Since cli-bridge#227 a harness that knows the outcome reports it SEPARATELY as
- * `delta.tool_results` (decoded below into `BridgeStreamChunk.toolResults`); the executor surfaces
- * that as `tool_result` progress and an activity note with a status. The call step itself stays
- * an instant without status, because the two arrive as distinct facts and joining them into one
- * span is a trace-source concern this decoder does not own.
+ * A call is a decision with no outcome or duration. The bridge sends each complete call in
+ * one delta. If it later reports a result, the turn recorder can pair it by ID and name.
  */
 function decodeBridgeToolCalls(raw: unknown): ToolStepInput[] {
   if (!Array.isArray(raw)) return []

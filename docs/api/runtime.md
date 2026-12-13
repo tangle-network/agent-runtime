@@ -32445,6 +32445,10 @@ False when the call was observed but its original arguments were unavailable.
 
 > `readonly` `optional` **status?**: `"error"` \| `"ok"`
 
+##### exitCode?
+
+> `readonly` `optional` **exitCode?**: `number`
+
 ##### statusCaptured?
 
 > `readonly` `optional` **statusCaptured?**: `boolean`

@@ -28,6 +28,7 @@ export interface ToolStepInput {
   /** False when the call was observed but its original arguments were unavailable. */
   readonly argsCaptured?: boolean
   readonly status?: 'ok' | 'error'
+  readonly exitCode?: number
   /**
    * False when the source observed the call being MADE but never observed it finishing — so no
    * outcome is knowable, not even by default. Some wires (cli-bridge's OpenAI-shaped `tool_calls`
@@ -73,7 +74,14 @@ export function toToolSpan(input: ToolStepInput, runId: string, seq: number, at:
     args: input.args,
     ...(input.argsCaptured === false ? { argsCaptured: false } : {}),
     ...(status === undefined ? {} : { status }),
-    ...(input.callId === undefined ? {} : { attributes: { toolCallId: input.callId } }),
+    ...(input.callId === undefined && input.exitCode === undefined
+      ? {}
+      : {
+          attributes: {
+            ...(input.callId === undefined ? {} : { toolCallId: input.callId }),
+            ...(input.exitCode === undefined ? {} : { exitCode: input.exitCode }),
+          },
+        }),
     ...(input.error !== undefined ? { error: input.error } : {}),
     startedAt,
     endedAt,
@@ -108,12 +116,14 @@ const decodeOpencodePart: ToolPartDecoder = (raw) => {
   const argsCaptured = state.metadata?.argsCaptured !== false
   const result = state.metadata?.outputCaptured === false ? undefined : state.output
   const failure = state.status === 'completed' ? undefined : state.error
+  const exitCode = state.metadata?.exitCode
   return {
     toolName: part.tool as string,
     args: argsCaptured ? defaultRedactor(state.input ?? {}) : undefined,
     ...(argsCaptured ? {} : { argsCaptured: false }),
     // ToolStateError carries 'error' OR 'failed' — the reverse-engineered decoder missed 'failed'.
     status: state.status === 'completed' ? 'ok' : 'error',
+    ...(typeof exitCode === 'number' && Number.isSafeInteger(exitCode) ? { exitCode } : {}),
     ...(str(part.callID) ? { callId: part.callID as string } : {}),
     ...(result === undefined ? {} : { result: defaultRedactor(result) }),
     ...(typeof failure === 'string' ? { error: String(defaultRedactor(failure)) } : {}),
@@ -141,9 +151,7 @@ const decodeAnthropicPart: ToolPartDecoder = (p) => {
 /** OpenAI-compatible (router / kimi's top-level form / glm): `{ type:'function'|'tool_call', id,
  *  function:{ name, arguments:<JSON string> } }`. CONFIRMED against the cli-bridge (kimi.ts surfaces
  *  kimi's top-level `tool_calls:[{type:'function', id, function:{name,arguments}}]` exactly this way).
- *  NOTE: codex does NOT emit structured tool calls (the bridge's codex.ts never yields `tool_calls` —
- *  it runs shell internally and surfaces only text), so per-tool detection is unavailable for codex
- *  from any path — a harness property, not a decoder gap. */
+ */
 export const decodeOpenAiPart: ToolPartDecoder = (p) => {
   const type = str(p.type)?.toLowerCase()
   const fn = obj(p.function)
@@ -209,31 +217,60 @@ export function createPushTraceSource(opts: { runId?: string; now?: () => number
   source: TraceSource
   record: (input: ToolStepInput) => ToolSpan
 } {
+  const { record, source } = createToolTraceRecorder(opts)
+  return { record, source }
+}
+
+/** @internal Bridge can report a result separately, sometimes in a later frame of the turn. */
+export function createToolTraceRecorder(opts: { runId?: string; now?: () => number }) {
   const runId = opts.runId ?? `push-${runSeq++}`
   const now = opts.now ?? Date.now
   const spans: ToolSpan[] = []
   const subs = new Set<(span: ToolSpan) => void>()
-  return {
-    record(input) {
-      const span = toToolSpan(input, runId, spans.length, now())
-      spans.push(span)
-      for (const fn of subs) {
-        try {
-          fn(span)
-        } catch {
-          // a throwing subscriber (e.g. a detector onSignal) must never break the producer loop
-        }
-      }
-      return span
+  const source: TraceSource = {
+    onSpan(handler) {
+      subs.add(handler)
+      return () => subs.delete(handler)
     },
-    source: {
-      onSpan(handler) {
-        subs.add(handler)
-        return () => subs.delete(handler)
-      },
-      collect: () => Promise.resolve([...spans]),
-    },
+    collect: () => Promise.resolve([...spans]),
   }
+  function record(input: ToolStepInput) {
+    const span = toToolSpan(input, runId, spans.length, now())
+    spans.push(span)
+    for (const fn of subs) {
+      try {
+        fn(span)
+      } catch {
+        // A throwing detector must never break the producer loop.
+      }
+    }
+    return span
+  }
+  function openTurn() {
+    // Reused IDs across turns are common. Two outstanding calls sharing an ID are ambiguous.
+    const pending = new Map<string, number | null>()
+    return {
+      call(input: ToolStepInput) {
+        const id = input.callId
+        if (id !== undefined) pending.set(id, pending.has(id) ? null : spans.length)
+        record(input)
+      },
+      result(outcome: Omit<ToolStepInput, 'args'>) {
+        const id = outcome.callId
+        if (id === undefined) return
+        const index = pending.get(id)
+        if (index == null) return
+        const call = spans[index]!
+        if (call.toolName !== outcome.toolName) return
+        pending.delete(id)
+        // Replace just the stored copy. A detector already saw this call once. Arrival
+        // times of two frames do not establish how long the command actually ran.
+        const result = toToolSpan({ ...outcome, args: call.args }, runId, index, call.startedAt)
+        spans[index] = { ...call, ...result }
+      },
+    }
+  }
+  return { record, source, openTurn }
 }
 
 /** A source backed by harness message PARTS (sandbox session, cli-bridge). `collect` reads the full

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { AgentProfile, AgentProfileMcpServer } from '@tangle-network/agent-interface'
 import { BackendTransportError, ValidationError } from '../../errors'
 import { subscriptionPricingRefusal } from '../../pricing/router-prices'
+import { defaultRedactor } from '../../redact'
 import { mergeObservedModelIdentity, reportedServedModel } from '../model-identity'
 import { linkAbort, runAbortable } from './abortable'
 import {
@@ -29,7 +30,7 @@ import type { Inbox, InboxLease } from './inbox'
 import { describeToolArgs } from './progress'
 import { recordSubscriptionUsage } from './subscription-usage'
 import { taskToPrompt } from './task-prompt'
-import type { ToolStepInput } from './trace-source'
+import type { createToolTraceRecorder } from './trace-source'
 import type { ExecutorResult, UsageEvent } from './types'
 
 interface StreamBridgeArgs {
@@ -54,7 +55,7 @@ interface StreamBridgeArgs {
   activeRuns: Map<string, ActiveBridgeRun>
   /** The live read-model `progress()` answers from; the turn loop is its only writer. */
   observation: BridgeObservation
-  record: (step: ToolStepInput) => void
+  openTraceTurn: ReturnType<typeof createToolTraceRecorder>['openTurn']
   onProviderAttemptStart: () => void
   onProviderDispatchNotStarted: () => void
   onProviderModel: (model: string) => void
@@ -295,6 +296,7 @@ async function* streamBridgeTurn(
     terminal: false,
   }
   args.activeRuns.set(activeRun.id, activeRun)
+  const trace = args.openTraceTurn()
   // A streamed frame is the bridge's word that the harness took this prompt into its session.
   const accept = (): void => {
     for (const message of turnLease.messages) turnLease.commit(activeRun.id, message.id)
@@ -348,7 +350,7 @@ async function* streamBridgeTurn(
       accept()
       signals.noteChunk(chunk)
       observeChunkIdentity(chunk, ledger, args)
-      yield* chunkProgress(chunk, ledger, args)
+      yield* chunkProgress(chunk, ledger, args, trace)
       if (args.profile.model?.metadata?.credentialSource === 'subscription') {
         for (const event of ledger.creditSubscriptionStream(chunk, seam.providerModel)) {
           if (event.kind === 'subscription-turn') {
@@ -488,6 +490,7 @@ function* chunkProgress(
   chunk: BridgeStreamChunk,
   ledger: BridgeSessionLedger,
   args: StreamBridgeArgs,
+  trace: ReturnType<StreamBridgeArgs['openTraceTurn']>,
 ): Generator<UsageEvent> {
   const { observation } = args
   if (chunk.finalOutput) {
@@ -516,7 +519,7 @@ function* chunkProgress(
       // No `status`: the wire reports the DECISION to call, never the finish.
       ...(describeToolArgs(step.args) ? { detail: describeToolArgs(step.args) } : {}),
     })
-    args.record(step)
+    trace.call(step)
     // Published after the mirrors update, so `progress()` readers see the same call.
     yield {
       kind: 'progress',
@@ -529,7 +532,14 @@ function* chunkProgress(
     }
   }
   for (const result of chunk.toolResults ?? []) {
-    // A finished call is a second fact, with its own note, carrying the status the decision lacked.
+    trace.result({
+      toolName: result.name,
+      status: result.status === 'completed' ? 'ok' : 'error',
+      ...(result.id === undefined ? {} : { callId: result.id }),
+      ...(result.exitCode === undefined ? {} : { exitCode: result.exitCode }),
+      ...(result.output === undefined ? {} : { result: defaultRedactor(result.output) }),
+      ...(result.error === undefined ? {} : { error: String(defaultRedactor(result.error)) }),
+    })
     observation.activity.push({
       at: Date.now(),
       kind: 'tool',

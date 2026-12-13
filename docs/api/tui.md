@@ -322,7 +322,7 @@ Workers and supervisors expose optional epoch `lastActivityAt` and full-stream
 
 ###### status?
 
-> `optional` **status?**: `"ok"` \| `"error"`
+> `optional` **status?**: `"error"` \| `"ok"`
 
 ###### exitCode?
 

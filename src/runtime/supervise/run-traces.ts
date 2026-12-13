@@ -107,6 +107,7 @@ export function rootStreamToolSpans(
       }
       span.result = event.result
       span.endedAt = endedAt
+      if (event.status !== undefined) span.status = event.status
       if (event.exitCode !== undefined)
         span.attributes = { ...span.attributes, exitCode: event.exitCode }
       if (!call) spans.push(span)
