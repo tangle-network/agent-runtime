@@ -157,3 +157,35 @@ it('reports a failed exact read after the provider ends the stream from status',
   expect(message).toContain('retained provider exact-result read failed')
   expect(message).toContain('exact observation temporarily unavailable')
 })
+
+it('names what changed when the provider replays an event id with different content', async () => {
+  // frontier-schur-puncture2-native-20261211a died on "provider replay changed retained event
+  // 16208" after 3.8 h, and nothing in its record said which part of the frame had changed.
+  let resubscribed!: () => void
+  const replayed = new Promise<void>((resolve) => {
+    resubscribed = resolve
+  })
+  const { error } = await observe(
+    'replay-changed-event',
+    async function* (subscription) {
+      if (subscription === 1) {
+        yield { id: 'frame-0', type: 'message', data: { content: 'first text' } }
+        yield statusSettled
+        return
+      }
+      resubscribed()
+      yield { id: 'frame-0', type: 'message', data: { content: 'other text' } }
+    },
+    async (read) => {
+      await Promise.race([replayed, delay(5_000)])
+      await delay(1_000)
+      return read()
+    },
+  )
+  const chain = (value: unknown): string =>
+    value instanceof Error ? `${value.message} | ${chain(value.cause)}` : ''
+  expect(error).toBeInstanceOf(Error)
+  expect(chain(error)).toContain(
+    'provider replay changed retained event frame-0 (message): data changed; type, usage, normalized unchanged',
+  )
+})
