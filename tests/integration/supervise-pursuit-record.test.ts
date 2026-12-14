@@ -616,7 +616,13 @@ describe('supervisePursuit root stream', () => {
     { kind: 'reasoning_delta', text: 'the root thinks' },
     { kind: 'text_delta', text: 'the root says' },
     { kind: 'tool_call', toolName: 'read', toolCallId: 'call-1', args: { path: 'notes.md' } },
-    { kind: 'tool_result', toolName: 'read', toolCallId: 'call-1', result: 'notes' },
+    {
+      kind: 'tool_result',
+      toolName: 'read',
+      toolCallId: 'call-1',
+      result: 'notes',
+      status: 'ok',
+    },
   ]
 
   beforeEach(async () => {
