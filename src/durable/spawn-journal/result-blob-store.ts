@@ -4,9 +4,8 @@ import {
 } from '../../runtime/supervise/durable-file'
 import { detachedCopy } from '../../runtime/supervise/snapshot'
 import type { ResultBlobStore } from '../../runtime/supervise/types'
-import { contentAddressInSlices } from '../content-address'
 import { isNoEntError } from '../jsonl-file'
-import { replaySlice } from '../replay-slice'
+import { assertContentAddress, encodeDetachedResultBlob } from '../result-blob-codec'
 import { captureRunWriteContext } from '../run-fence'
 
 /**
@@ -66,32 +65,6 @@ export class FileResultBlobStore implements ResultBlobStore {
   }
 }
 
-/** @internal shared with the SQL-backed store. */
 export function encodeResultBlob(outRef: string, artifact: unknown) {
   return encodeDetachedResultBlob(outRef, detachedCopy(artifact, 'result blob'))
-}
-
-/** The SQL writer already captured its private copy before queueing the record. */
-export async function encodeDetachedResultBlob(outRef: string, detached: unknown) {
-  await assertContentAddress(outRef, detached)
-  const slice = replaySlice()
-  const text = JSON.stringify(detached)
-  if (text === undefined) throw new Error('result blob must contain JSON')
-  await slice()
-  const snapshot: unknown = JSON.parse(text)
-  await slice()
-  // Both stores retain exactly the JSON value whose address survives durable serialization.
-  await assertContentAddress(outRef, snapshot)
-  return { snapshot, text }
-}
-
-/** @internal shared with the SQL-backed store. */
-export async function assertContentAddress(outRef: string, artifact: unknown): Promise<void> {
-  const expected = await contentAddressInSlices(artifact)
-  if (outRef !== expected) {
-    throw new Error(
-      `blob outRef '${outRef}' does not match the artifact content hash '${expected}'; ` +
-        'a content-addressed store refuses a mismatched ref (breaks the replay invariant)',
-    )
-  }
 }

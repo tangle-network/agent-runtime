@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { markAsUncloneable } from 'node:worker_threads'
 import { afterEach, describe, expect, it } from 'vitest'
 import { contentAddress } from '../../src/durable/content-address'
 import { openSqlRunStore } from '../../src/durable/sql-run-store'
@@ -38,13 +40,16 @@ describe('SQL context store invariants', () => {
         const writing = producer.context.blobs.put(ref, supplied)
         supplied.events[0]!.fields.z.length = 0
         await writing
+        const read = (await producer.context.blobs.get(ref)) as typeof output
+        read.events[0]!.fields.z.push(1)
+        expect(await producer.context.blobs.get(ref)).toEqual(output)
       } finally {
         await producer.release()
       }
       const snapshot = await run.readSnapshot!()
-      const first = await snapshot.blobs.get(ref)
+      const first = (await snapshot.blobs.get(ref)) as typeof output
       expect(first).toEqual(output)
-      if (typeof first === 'object' && first) Reflect.set(first, 'verified', false)
+      first.events[0]!.fields.z.reverse()
       expect(await snapshot.blobs.get(ref)).toEqual(output)
       const writer = await (await openSqlRunStore(db.adapter, 'restore')).acquire()
       try {
@@ -60,17 +65,224 @@ describe('SQL context store invariants', () => {
     }
   })
 
-  it('refuses a value whose address changes on the JSON round trip before committing', async () => {
+  it('captures fields once and preserves the SQL envelope bytes and chain digest', async () => {
     const db = await database()
     try {
-      const run = await createFencedSqlRunContext(db.adapter, 'lossy')
+      const run = await createFencedSqlRunContext(db.adapter, 'serialization')
       const producer = await run.acquire()
-      const artifact = { events: [{ at: new Date(0) }] }
-      const ref = contentAddress(artifact)
       try {
-        await expect(producer.context.blobs.put(ref, artifact)).rejects.toThrow(/content hash/)
+        const fields = JSON.parse('{"z":"π","__proto__":{"nested":[1]},"a":false}')
+        fields.omitted = undefined
+        fields.numbers = [NaN, -0]
+        const events = [
+          { seq: 0, fields },
+          { seq: 1, fields },
+        ]
+        const value = { events }
+        const ref = contentAddress(value)
+        const payload = JSON.stringify({ kind: 'blobs', ref, value })
+        let reads = 0
+        class Recording {
+          toJSON() {
+            throw new Error('caller serialization hook was invoked')
+          }
+        }
+        const supplied = Object.defineProperty(new Recording(), 'events', {
+          enumerable: true,
+          get() {
+            reads++
+            return events
+          },
+        })
+        const writing = producer.context.blobs.put(ref, supplied)
+        fields.__proto__.nested.push(2)
+        events.length = 0
+        await writing
+        expect(reads).toBe(1)
+        const id = createHash('sha256').update('1\0\0').update(payload).digest('hex')
+        const row = db.database
+          .prepare('SELECT id, parent, revision, payload FROM agent_run_records')
+          .get()
+        expect(row).toEqual({ id, parent: '', revision: 1, payload })
+        const cut = await run.readSnapshot!()
+        expect(cut.head).toBe(id)
+        const first = (await cut.blobs.get(ref)) as typeof value
+        expect(Object.hasOwn(first.events[0]!.fields, '__proto__')).toBe(true)
+        expect(Object.getPrototypeOf(first.events[0]!.fields)).toBe(Object.prototype)
+        first.events[0]!.fields.__proto__.nested.pop()
+        const second = await cut.blobs.get(ref)
+        expect(JSON.stringify({ kind: 'blobs', ref, value: second })).toBe(payload)
       } finally {
         await producer.release()
+      }
+    } finally {
+      db.database.close()
+    }
+  })
+
+  it('publishes nested arrays and wide objects once, with native JSON bytes and isolated reads', async () => {
+    const db = await database()
+    try {
+      const run = await createFencedSqlRunContext(db.adapter, 'parts')
+      const lease = await run.acquire()
+      try {
+        const block = Array.from({ length: 1200 }, (_, i) => ({ text: '記録'.repeat(40), i }))
+        const value = {
+          blocks: [block, block],
+          fields: Object.fromEntries(block.map((row) => [`field-${row.i}`, row])),
+          ['__proto__']: block,
+          omitted: undefined,
+        }
+        const ref = contentAddress(value)
+        const payload = JSON.stringify({ kind: 'blobs', ref, value })
+        const first = lease.context.blobs.put(ref, value)
+        const second = lease.context.blobs.put(ref, value)
+        block[0]!.text = ''
+        await Promise.all([first, second])
+        expect(db.database.prepare('SELECT payload FROM agent_run_records').all()).toEqual([
+          { payload },
+        ])
+        const output = (await lease.context.blobs.get(ref)) as typeof value
+        output.blocks[0]![0]!.text = 'edited'
+        expect(output.blocks[1]![0]!.text).toBe('記録'.repeat(40))
+        expect(Object.getPrototypeOf(output)).toBe(Object.prototype)
+        expect(Object.hasOwn(output, '__proto__')).toBe(true)
+        expect(JSON.stringify(await lease.context.blobs.get(ref))).toBe(
+          JSON.stringify(JSON.parse(payload).value),
+        )
+      } finally {
+        await lease.release()
+      }
+    } finally {
+      db.database.close()
+    }
+  })
+
+  it('captures an aliased getter once before yielding and preserves its effects on later fields', async () => {
+    const db = await database()
+    try {
+      const run = await createFencedSqlRunContext(db.adapter, 'accessors')
+      const lease = await run.acquire()
+      try {
+        let reads = 0
+        const later = { index: 0 }
+        const shared = {
+          get index() {
+            later.index = ++reads
+            return reads
+          },
+        }
+        const expected = [{ index: 1 }, { index: 1 }, { index: 1 }]
+        const ref = contentAddress(expected)
+        const put = lease.context.blobs.put(ref, [shared, shared, later])
+        expect(reads).toBe(1)
+        later.index = 9
+        await put
+        expect(await lease.context.blobs.get(ref)).toEqual(expected)
+      } finally {
+        await lease.release()
+      }
+    } finally {
+      db.database.close()
+    }
+  })
+
+  it('refuses sparse input whose holes acquire nulls during serialization', async () => {
+    const db = await database()
+    try {
+      const run = await createFencedSqlRunContext(db.adapter, 'holes')
+      const lease = await run.acquire()
+      try {
+        const sparse = new Array<number>(3)
+        sparse[0] = 1
+        sparse[2] = 3
+        const digest = createHash('sha256').update('[1,,3]').digest('hex')
+        expect(contentAddress(sparse)).toBe(`sha256:${digest}`)
+        await expect(lease.context.blobs.put(contentAddress(sparse), sparse)).rejects.toThrow(
+          /content hash/,
+        )
+      } finally {
+        await lease.release()
+      }
+      expect((await run.readSnapshot!()).revision).toBe(0)
+    } finally {
+      db.database.close()
+    }
+  })
+
+  it.each(['input', 'serialized'])(
+    'refuses a lossy round trip even when the address matches the %s',
+    async (side) => {
+      const db = await database()
+      try {
+        const run = await createFencedSqlRunContext(db.adapter, 'lossy')
+        const producer = await run.acquire()
+        const artifact = { events: [{ at: new Date(0) }] }
+        const ref = contentAddress(
+          side === 'input' ? artifact : JSON.parse(JSON.stringify(artifact)),
+        )
+        try {
+          await expect(producer.context.blobs.put(ref, artifact)).rejects.toThrow(/content hash/)
+          expect(producer.signal.aborted).toBe(true)
+        } finally {
+          await producer.release()
+        }
+        expect((await run.readSnapshot!()).revision).toBe(0)
+      } finally {
+        db.database.close()
+      }
+    },
+  )
+
+  it('refuses uncloneable input at admission and leaves the lease usable', async () => {
+    const db = await database()
+    try {
+      const run = await createFencedSqlRunContext(db.adapter, 'admission')
+      const lease = await run.acquire()
+      try {
+        const ref = contentAddress({})
+        const opaque = { ignored: true }
+        markAsUncloneable(opaque)
+        const proxy = new Proxy(
+          {},
+          {
+            ownKeys() {
+              throw new Error('proxy trap invoked')
+            },
+          },
+        )
+        for (const value of [proxy, { toJSON: () => ({}) }, { opaque }]) {
+          expect(() => lease.context.blobs.put(ref, value)).toThrow(/structured-cloneable/)
+        }
+        const exotic = Object.setPrototypeOf(new Map(), Object.prototype)
+        exotic.ignored = true
+        await lease.context.blobs.put(ref, exotic)
+        expect(await lease.context.blobs.get(ref)).toEqual({})
+        expect((await run.readSnapshot!()).revision).toBe(1)
+      } finally {
+        await lease.release()
+      }
+    } finally {
+      db.database.close()
+    }
+  })
+
+  it('refuses a view of shared memory before publishing it', async () => {
+    const db = await database()
+    try {
+      const run = await createFencedSqlRunContext(db.adapter, 'shared-memory')
+      const lease = await run.acquire()
+      try {
+        // A structured clone keeps a SharedArrayBuffer shared, so the caller could still change it.
+        const bytes = new Uint8Array(new SharedArrayBuffer(4))
+        bytes.set([1, 2, 3, 4])
+        const value = { events: [{ bytes }] }
+        const writing = lease.context.blobs.put(contentAddress(value), value)
+        bytes[0] = 9
+        await expect(writing).rejects.toThrow(/SharedArrayBuffer/)
+        expect(lease.signal.aborted).toBe(true)
+      } finally {
+        await lease.release()
       }
       expect((await run.readSnapshot!()).revision).toBe(0)
     } finally {
