@@ -45,6 +45,53 @@ export const DEADLINE_CHECK_IN_MESSAGE =
   'what remains. Your lead decides whether to continue you or hand the work on. You keep running ' +
   'while you make progress.'
 
+const HAND_IN_STEPS =
+  'Finish the step you are on and start nothing new. Record every result you have not recorded ' +
+  'yet, then hand in: call submit_result with what you have now (without that tool, end your ' +
+  'turn with your report). If the work is not done, mark it incomplete and name what remains.'
+
+/**
+ * Tokens left in a worker's grant at which it is told to hand in: a tenth of the grant, or the
+ * smaller of 20,000 tokens and a quarter of it when that is more. At the grant its turn is
+ * cancelled mid-stream, and what it has not submitted never reaches its lead: all 15 workers of
+ * e63-csv-repair-jev-20261212b were cut at their grant and handed nothing in.
+ */
+export function handInTokensAt(grantTokens: number): number {
+  if (!Number.isFinite(grantTokens) || grantTokens <= 0) return 0
+  return Math.max(Math.round(grantTokens * 0.1), Math.min(20_000, Math.round(grantTokens * 0.25)))
+}
+
+/** What a worker near its token grant is told. */
+export function budgetHandInMessage(tokensLeft: number, grantTokens: number): string {
+  return (
+    `Check-in: your token budget is nearly spent (${Math.max(0, Math.round(tokensLeft))} of ` +
+    `${Math.round(grantTokens)} tokens left). ${HAND_IN_STEPS} At the budget your turn is cut off, ` +
+    'and anything you have not handed in is lost.'
+  )
+}
+
+/**
+ * How long before its time box ends a child is told to hand in: a quarter of the time left when
+ * the box is armed, at most 15 minutes. The check-in at the box itself comes too late when the
+ * child's deadline is its root's, or when the child is paused and cannot be told then.
+ */
+export function deadlineHandInLeadMs(remainingMs: number): number {
+  if (!Number.isFinite(remainingMs) || remainingMs <= 0) return 0
+  return Math.min(15 * 60_000, Math.floor(remainingMs / 4))
+}
+
+/** What a child is told when its time box is about to end. */
+export function deadlineHandInMessage(msLeft: number): string {
+  const minutes = Math.round(msLeft / 60_000)
+  const when =
+    minutes < 1 ? 'in under a minute' : `in about ${minutes} minute${minutes === 1 ? '' : 's'}`
+  return (
+    `Check-in: your time box ends ${when}. ` +
+    `${HAND_IN_STEPS} When the time box ends you may be stopped, and anything you have not ` +
+    'handed in is lost.'
+  )
+}
+
 /** The idle bound a check-in policy sets, or undefined when time boxes are hard kills. */
 export function checkInIdleMs(policy: DeadlineCheckIn | undefined): number | undefined {
   if (policy === false) return undefined
