@@ -51,6 +51,7 @@ import type {
   Agent,
   RootHandle,
   RootStreamReceipt,
+  SpawnEvent,
   SupervisedResult,
   SupervisorOpts,
 } from './types'
@@ -251,7 +252,13 @@ async function startSupervisedRun(run: SupervisedRun) {
   if (ctx.durability === 'sql') await assertSqlRunProvider(options)
   await verifyProfilePromotions(setup.profileTable)
   // Replay recorded coordination evidence; instructions still require explicit delivery.
-  const priorCoordination = log ? await log.load(runId, rootOwnerId) : undefined
+  const priorCoordination = log
+    ? currentGeneration(
+        await log.load(runId, rootOwnerId),
+        await setup.journal.loadTree(runId),
+        runId,
+      )
+    : undefined
   const runDir = options.runDir === undefined ? undefined : resolve(options.runDir)
   const agent = rootSupervisorAgent(run, priorCoordination, runDir)
   const recorder = rootSpanRecorder(setup)
@@ -291,6 +298,32 @@ async function startSupervisedRun(run: SupervisedRun) {
   } catch (error) {
     await recorder.finish({ error })
     throw error
+  }
+}
+
+/**
+ * The root's recorded coordination as its current generation reads it. A manager restores its
+ * accepted `submission` so that a crash between acceptance and the driver's return does not drive
+ * it again. A reopen settled that result and asks the root for more, so a submission recorded
+ * before the latest reopen is history. Restored, it ended the reopened root at once with no turn:
+ * sample-compression-vc2-20261214b, reopened on 2026-12-14 after settling `winner`, died
+ * "resumed scope owner did not re-attest its prior materialization before execution".
+ */
+function currentGeneration(
+  prior: PriorCoordination,
+  events: readonly SpawnEvent[] | undefined,
+  runId: string,
+): PriorCoordination {
+  const reopened = [...(events ?? [])]
+    .reverse()
+    .find((event) => event.kind === 'reopened' && event.id === runId)
+  if (reopened?.kind !== 'reopened') return prior
+  const from = Date.parse(reopened.at)
+  return {
+    ...prior,
+    records: prior.records.filter(
+      (record) => record.event.type !== 'submission' || record.at > from,
+    ),
   }
 }
 
