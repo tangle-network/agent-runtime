@@ -200,8 +200,12 @@ describe("a worker's clock during a provider pause", () => {
     expect(paused).toMatchObject({ deadlineAt: expect.any(String) })
     const movedTo = Date.parse((paused as { deadlineAt: string }).deadlineAt)
     // The granted deadline is 1 s after the grant; the pause moved it by about its 1 s box again.
-    const granted = tree.find((event) => event.kind === 'admission-granted' && event.id !== 'pause-moves-deadline')
-    const spawned = tree.find((event) => event.kind === 'spawned' && event.id !== 'pause-moves-deadline')
+    const granted = tree.find(
+      (event) => event.kind === 'admission-granted' && event.id !== 'pause-moves-deadline',
+    )
+    const spawned = tree.find(
+      (event) => event.kind === 'spawned' && event.id !== 'pause-moves-deadline',
+    )
     const grantedDeadline =
       granted !== undefined && 'deadlineAt' in granted && typeof granted.deadlineAt === 'string'
         ? Date.parse(granted.deadlineAt)
