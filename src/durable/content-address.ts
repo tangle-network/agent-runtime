@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { types } from 'node:util'
 import { replaySlice } from './replay-slice'
 
 /** Stable content address shared by result and trace artifacts. */
@@ -8,15 +9,24 @@ export function contentAddress(artifact: unknown): string {
   return `sha256:${hash.digest('hex')}`
 }
 
-/** Same bytes as contentAddress. The caller owns a private snapshot across yields.
- * A serializer can reuse the traversal's boundaries to round-trip large containers in pieces. */
+/** Options for a sliced traversal of a private snapshot. */
+export interface CanonicalTraversal {
+  /** Receives each container whose canonical text spans a hash chunk, so a serializer can
+   * round-trip large containers in pieces. */
+  readonly large?: WeakSet<object>
+  /** Refuse views of a SharedArrayBuffer. A structured clone keeps their memory shared, so
+   * their bytes can change after the snapshot was taken. */
+  readonly refuseSharedMemory?: boolean
+}
+
+/** Same bytes as contentAddress. The caller owns a private snapshot across yields. */
 export async function contentAddressInSlices(
   artifact: unknown,
-  large?: WeakSet<object>,
+  traversal: CanonicalTraversal = {},
 ): Promise<string> {
   const hash = createHash('sha256')
   const slice = replaySlice()
-  for (const text of canonicalChunks(artifact, large)) {
+  for (const text of canonicalChunks(artifact, traversal)) {
     hash.update(text)
     const pending = slice()
     if (pending) await pending
@@ -27,7 +37,10 @@ export async function contentAddressInSlices(
 const CHUNK_LENGTH = 64 * 1024
 
 /** Emit complete JSON tokens so UTF-8 encoding never splits a surrogate pair. */
-function* canonicalChunks(value: unknown, large?: WeakSet<object>): Generator<string> {
+function* canonicalChunks(
+  value: unknown,
+  { large, refuseSharedMemory }: CanonicalTraversal = {},
+): Generator<string> {
   let text = ''
   let emitted = 0
   const quotedKeys = new Map<string, string>()
@@ -45,6 +58,9 @@ function* canonicalChunks(value: unknown, large?: WeakSet<object>): Generator<st
     text = ''
   }
   function* container(item: object): Generator<string> {
+    if (refuseSharedMemory && ArrayBuffer.isView(item) && types.isSharedArrayBuffer(item.buffer)) {
+      throw new Error('result blob must not contain a view of a SharedArrayBuffer')
+    }
     const start = emitted + text.length
     if (Array.isArray(item)) {
       text += '['

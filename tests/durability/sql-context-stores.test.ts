@@ -267,6 +267,29 @@ describe('SQL context store invariants', () => {
     }
   })
 
+  it('refuses a view of shared memory before publishing it', async () => {
+    const db = await database()
+    try {
+      const run = await createFencedSqlRunContext(db.adapter, 'shared-memory')
+      const lease = await run.acquire()
+      try {
+        // A structured clone keeps a SharedArrayBuffer shared, so the caller could still change it.
+        const bytes = new Uint8Array(new SharedArrayBuffer(4))
+        bytes.set([1, 2, 3, 4])
+        const value = { events: [{ bytes }] }
+        const writing = lease.context.blobs.put(contentAddress(value), value)
+        bytes[0] = 9
+        await expect(writing).rejects.toThrow(/SharedArrayBuffer/)
+        expect(lease.signal.aborted).toBe(true)
+      } finally {
+        await lease.release()
+      }
+      expect((await run.readSnapshot!()).revision).toBe(0)
+    } finally {
+      db.database.close()
+    }
+  })
+
   it('rejects an invalid atomic group without exposing its valid prefix, and aborts its owner', async () => {
     const db = await database()
     try {

@@ -2,7 +2,7 @@ import { InMemorySpawnJournal } from '../../durable/in-memory-spawn-stores'
 import { replaySlice } from '../../durable/replay-slice'
 import { assertContentAddress, encodeDetachedResultBlob } from '../../durable/result-blob-codec'
 import type { SqlAdapter } from '../../durable/sql-adapter'
-import { captureSqlBlob, copyParsedSqlBlob, type SqlBlobEntry } from '../../durable/sql-result-blob'
+import { copyParsedSqlBlob, type SqlBlobEntry } from '../../durable/sql-result-blob'
 import {
   openSqlRunStoreWithEncoder,
   SqlRunOwnershipError,
@@ -17,7 +17,7 @@ import {
   type RunContext,
   type RunContextLease,
 } from './run-context'
-import { detachedSnapshot } from './snapshot'
+import { detachedCopy, detachedSnapshot } from './snapshot'
 import type { SpawnEvent } from './types'
 
 export { SqlRunOwnershipError } from '../../durable/sql-run-store'
@@ -151,7 +151,8 @@ export async function createFencedSqlRunContext(
         const commit = (entry: Entry): Promise<void> => {
           if (!accepting) return unowned()
           if (entry.kind === 'blobs') {
-            const captured = captureSqlBlob(entry)
+            // Admission takes only the private copy. The writer checks the rest in slices.
+            const captured = detachedCopy(entry, 'SQL run record')
             return enqueue(() => view.put(captured, lease.append))
           }
           const captured = detachedSnapshot(entry, 'SQL run record')
@@ -227,7 +228,7 @@ async function projection(entries: readonly Entry[]) {
         return entry.events.length > 0
       case 'blobs': {
         if (entry.value === undefined) throw new Error('result blob must contain JSON')
-        await assertContentAddress(entry.ref, entry.value, large)
+        await assertContentAddress(entry.ref, entry.value, { large })
         values.set(entry.ref, entry.value)
         return true
       }
@@ -251,7 +252,10 @@ async function projection(entries: readonly Entry[]) {
     journal,
     blobs,
     async put({ ref, value }: SqlBlobEntry, append: (text: string) => Promise<void>) {
-      const { snapshot, text } = await encodeDetachedResultBlob(ref, value, large)
+      const { snapshot, text } = await encodeDetachedResultBlob(ref, value, {
+        largeSnapshots: large,
+        refuseSharedMemory: true,
+      })
       if (values.has(ref)) return
       await append(`{"kind":"blobs","ref":${JSON.stringify(ref)},"value":${text}}`)
       values.set(ref, snapshot)

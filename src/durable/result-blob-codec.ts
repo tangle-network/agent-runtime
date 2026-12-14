@@ -1,17 +1,18 @@
-import { contentAddressInSlices } from './content-address'
+import { type CanonicalTraversal, contentAddressInSlices } from './content-address'
 import { replaySlice } from './replay-slice'
 
-/** Check both the private input and the value that will survive durable serialization. */
+/** Check both the private input and the value that will survive durable serialization.
+ * `largeSnapshots` receives the large containers of the returned snapshot. */
 export async function encodeDetachedResultBlob(
   outRef: string,
   detached: unknown,
-  largeSnapshots?: WeakSet<object>,
+  { largeSnapshots, refuseSharedMemory }: EncodeOptions = {},
 ) {
   const large = new WeakSet<object>()
-  await assertContentAddress(outRef, detached, large)
+  await assertContentAddress(outRef, detached, { large, refuseSharedMemory })
   const slice = replaySlice()
   const result = await roundTrip(detached)
-  await assertContentAddress(outRef, result.snapshot, largeSnapshots)
+  await assertContentAddress(outRef, result.snapshot, { large: largeSnapshots })
   return result
 
   // Only split containers that exceeded a hash chunk. Let native JSON handle leaf
@@ -55,6 +56,11 @@ export async function encodeDetachedResultBlob(
   }
 }
 
+interface EncodeOptions {
+  readonly largeSnapshots?: WeakSet<object>
+  readonly refuseSharedMemory?: boolean
+}
+
 function nativeRoundTrip(value: unknown): { text: string; snapshot: unknown } {
   const text = JSON.stringify(value)
   if (text === undefined) throw new Error('result blob must contain JSON')
@@ -65,9 +71,9 @@ function nativeRoundTrip(value: unknown): { text: string; snapshot: unknown } {
 export async function assertContentAddress(
   outRef: string,
   artifact: unknown,
-  large?: WeakSet<object>,
+  traversal?: CanonicalTraversal,
 ): Promise<void> {
-  const expected = await contentAddressInSlices(artifact, large)
+  const expected = await contentAddressInSlices(artifact, traversal)
   if (outRef !== expected) {
     throw new Error(
       `blob outRef '${outRef}' does not match the artifact content hash '${expected}'; ` +
