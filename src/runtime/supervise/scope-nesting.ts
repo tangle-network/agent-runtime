@@ -6,7 +6,11 @@ import { budgetLeases, budgetLeaseUpdates, createBudgetPool, refreshBudgetLease 
 import { prepareScopeResume, sumMeasuredSpendFromEvents } from './recover-executors'
 import { withBudgetResources } from './resources'
 import { scopeOwnerLiabilities } from './retained-owner-state'
-import { scopeSeatAccountingUpdates, seatAdmissionPauses } from './scope-capabilities'
+import {
+  deadlineExtensions,
+  scopeSeatAccountingUpdates,
+  seatAdmissionPauses,
+} from './scope-capabilities'
 import { createScope } from './scope-construction'
 import type {
   ChildAdmission,
@@ -85,6 +89,7 @@ export function makeNestedScopeSeam(
         : { ownerMaterialization: deferredOwner.ownerMaterialization }),
     })
     bindSeatAdmission(scope, pool, nestedRoot)
+    bindDeadlineExtension(scope, pool, admission, args, admission.grantedAtMs ?? mountedAtMs)
     return scope
   }
 
@@ -292,4 +297,43 @@ export function makeNestedScopeSeam(
       return mountScope(nestedRoot, signal, restored)
     },
   }
+}
+
+/**
+ * A provider pause stops a nested manager's clock: each pause moves its deadline later, up to its
+ * parent's deadline and at most its granted span past its granted deadline.
+ * frontier-schur-growth-director-20261213a s3 was stopped by its deadline after 2,842 s paused on
+ * HTTP 429, with its work unfinished.
+ */
+function bindDeadlineExtension(
+  scope: Scope<unknown>,
+  pool: ReturnType<typeof createBudgetPool>,
+  admission: ChildAdmission,
+  parent: Pick<ScopeArgs, 'pool' | 'rootDeadlineAtMs'>,
+  grantedAtMs: number,
+): void {
+  const grantedDeadline = admission.deadlineAtMs
+  if (grantedDeadline === undefined) return
+  const span = Math.max(0, grantedDeadline - grantedAtMs)
+  const ceilingAtMs = (): number => {
+    const parentDeadline = parent.pool.readout().deadlineMs
+    const root = parent.rootDeadlineAtMs ?? 0
+    return Math.min(
+      grantedDeadline + span,
+      parentDeadline > 0 ? parentDeadline : Number.POSITIVE_INFINITY,
+      root > 0 ? root : Number.POSITIVE_INFINITY,
+    )
+  }
+  deadlineExtensions.set(scope, {
+    ceilingAtMs,
+    extend: (byMs) => {
+      const current = admission.deadlineAtMs ?? grantedDeadline
+      const next = Math.min(current + Math.max(0, byMs), ceilingAtMs())
+      if (!(next > current)) return current
+      admission.deadlineAtMs = next
+      pool.extendDeadline(next)
+      admission.rearmDeadline?.(next)
+      return next
+    },
+  })
 }

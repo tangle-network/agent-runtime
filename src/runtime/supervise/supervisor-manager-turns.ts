@@ -38,6 +38,7 @@ import {
   recordScopeOwnerDriverAttempt,
   recordScopeOwnerPause,
 } from './scope'
+import { scopeDeadlineExtension } from './scope-capabilities'
 import { authoredSeatStages } from './seat-chain'
 import type { SupervisorAgentDeps } from './supervisor-agent-contracts'
 import type { SupervisorProfile } from './supervisor-agent-profile'
@@ -194,6 +195,7 @@ export async function driveManagerTurns(inputs: ManagerTurnInputs): Promise<unkn
       sleep: (ms, signal) => sleepScopeWait(scope, ms, signal, 'paused-root'),
       ...rootStopPause(config, session),
       nested: (config.nodeContextSeed?.depth ?? 0) > 0,
+      deadlineExtension: scopeDeadlineExtension(scope),
       seatChain:
         config.driveHarness.hasSeatPlan?.(config.profile) ??
         (config.driveHarness.seatChain === true &&

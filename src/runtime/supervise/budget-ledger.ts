@@ -31,7 +31,7 @@ export interface BudgetLedger {
   readonly tokensCapped: boolean
   readonly iterationsCapped: boolean
   readonly usdCapped: boolean
-  readonly absoluteDeadlineMs: number
+  absoluteDeadlineMs: number
   readonly resources: Map<string, ResourceBalance>
   freeTokens: number
   reservedTokens: number

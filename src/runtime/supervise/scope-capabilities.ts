@@ -30,6 +30,23 @@ export function scopeOwnerMeter(scope: Scope<unknown>): ScopeOwnerMeter {
   return meter
 }
 
+/**
+ * A nested manager's deadline, which its provider pauses move later: a pause is not working time.
+ * The ceiling is its parent's deadline, and at most its granted span past its granted deadline.
+ */
+export interface ScopeDeadlineExtension {
+  /** The latest instant pauses may move this scope's deadline to. */
+  readonly ceilingAtMs: () => number
+  /** Move the deadline later by `byMs`, up to the ceiling; returns the deadline now in force. */
+  readonly extend: (byMs: number) => number
+}
+export const deadlineExtensions = new WeakMap<object, ScopeDeadlineExtension>()
+
+/** @internal The deadline extension of a nested scope with a deadline; none for a root. */
+export function scopeDeadlineExtension(scope: Scope<unknown>): ScopeDeadlineExtension | undefined {
+  return deadlineExtensions.get(scope as object)
+}
+
 /** What {@link recordScopeOwnerPause} journals, less the fields the scope supplies. */
 type ScopeOwnerPause = Omit<Extract<SpawnEvent, { kind: 'paused' }>, 'kind' | 'id' | 'seq' | 'at'>
 export const pauseRecorders = new WeakMap<object, (pause: ScopeOwnerPause) => Promise<void>>()

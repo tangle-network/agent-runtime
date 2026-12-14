@@ -127,3 +127,72 @@ describe("a manager's own time box", () => {
     })
   })
 })
+
+describe("a worker's clock during a provider pause", () => {
+  it('moves its deadline by the pause, so a reset inside its box lets it finish', async () => {
+    // frontier-schur-growth-director-20261213a s3 was stopped by its deadline after 2,842 s paused
+    // on HTTP 429: the pause counted against its box as if it had been working.
+    const director = testAgentProfile('director', {
+      tools: runtimeToolDeclarations('submit_result'),
+    })
+    const outcomes: Record<string, string> = {}
+    let directorDrives = 0
+    let directorFinished!: () => void
+    const directorDone = new Promise<void>((resolve) => {
+      directorFinished = resolve
+    })
+    let rootDrives = 0
+    const journal = new InMemorySpawnJournal()
+    const drive: DriveHarness = async ({ profile, coordinationMcpUrl, coordinationMcpHeaders }) => {
+      const call = (name: string, args: Record<string, unknown>) =>
+        callTool(coordinationMcpUrl, coordinationMcpHeaders, name, args)
+      if (profile.name === 'root') {
+        if (rootDrives++ > 0) return
+        outcomes.spawn = await call('spawn_worker', {
+          profile: director,
+          task: 'write the section',
+          budget: { deadlineMs: 1_000 },
+        })
+        // A director stopped by its deadline never runs again; the root stops waiting after 4 s.
+        await Promise.race([directorDone, new Promise((resolve) => setTimeout(resolve, 4_000))])
+        return
+      }
+      directorDrives += 1
+      if (directorDrives === 1) {
+        // The provider's limit resets 1.2 s from now, past the director's 1 s box.
+        throw Object.assign(new Error('HTTP 429: rate limit reached'), {
+          status: 429,
+          resetAt: Date.now() + 1_200,
+        })
+      }
+      outcomes.submit = await call('submit_result', { result: { saved: 'all sections' } })
+      directorFinished()
+    }
+
+    await superviseForTest(
+      testAgentProfile('root', { tools: runtimeToolDeclarations('spawn_worker') }),
+      'research',
+      {
+        budget: { maxTokens: 20_000, maxIterations: 20 },
+        perWorker: { maxTokens: 1000, maxIterations: 4 },
+        makeLeafAgent: () => ({ name: 'unused', act: async () => undefined }),
+        resolveDriveHarness: () => drive,
+        coordination: { authentication: true },
+        driverRetry: { maxAttempts: 3, initialBackoffMs: 0, maxBackoffMs: 0 },
+        wake: { debounceMs: 0 },
+        journal,
+        runId: 'pause-moves-deadline',
+        deliverable: { check: () => true },
+        continuation: testContinuation({ deadline: 1 }),
+      },
+    )
+
+    // The pause moved the director's deadline to 2 s (its box again past its granted deadline).
+    expect(outcomes).toEqual({ spawn: 'ok', submit: 'ok' })
+    expect(directorDrives).toBe(2)
+    const settled = ((await journal.loadTree('pause-moves-deadline')) ?? []).filter(
+      (event) => event.kind === 'settled' && event.id !== 'pause-moves-deadline',
+    )
+    expect(settled).toMatchObject([{ status: 'done' }])
+  }, 20_000)
+})

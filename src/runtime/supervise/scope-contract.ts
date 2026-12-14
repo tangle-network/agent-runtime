@@ -171,6 +171,8 @@ export interface ChildAdmission {
   reservation?: Budget
   grantedAtMs?: number
   deadlineAtMs?: number
+  /** Re-arm the parent's deadline timer (and its hand-in) at a later `deadlineAtMs`. */
+  rearmDeadline?: (deadlineAtMs: number) => void
 }
 
 export interface LiveChild {
