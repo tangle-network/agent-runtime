@@ -1,7 +1,12 @@
 import { ValidationError } from '../../errors'
 import { notifyRuntimeHookEvent } from '../../runtime-hooks'
 import { RunCancellationReason } from './abortable'
-import { CHILD_DEADLINE_REASON, checkInIdleMs, DEADLINE_CHECK_IN_MESSAGE } from './deadline'
+import {
+  CHILD_DEADLINE_REASON,
+  checkInIdleMs,
+  DEADLINE_CHECK_IN_MESSAGE,
+  deadlineHandInMessage,
+} from './deadline'
 import { isTerminalNodeStatus } from './node-status'
 import {
   DEFAULT_STALL_AFTER_MS,
@@ -68,6 +73,15 @@ export class ScopeWorkers {
     )
     if (typeof watch.unref === 'function') watch.unref()
     return () => clearInterval(watch)
+  }
+
+  /**
+   * Before a child's time box ends, tell it to hand in what it has. Off with check-ins
+   * (`deadlineCheckIn: false`); a child that cannot be told now (paused, settled) is not retried.
+   */
+  readonly handInBeforeTimeBox = (nodeId: NodeId, msLeft: number): boolean => {
+    if (this.args.deadlineCheckIn === false) return false
+    return this.send(nodeId, { steer: deadlineHandInMessage(msLeft), interrupt: false })
   }
 
   private steerSequence = 0

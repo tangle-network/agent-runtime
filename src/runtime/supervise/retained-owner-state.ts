@@ -184,6 +184,11 @@ export function scopeRetainedOwnerContext(
   return owners.get(scope)?.context
 }
 
+/** The depth this scope's manager runs at (the run's root is 0), when its owner was registered. */
+export function scopeRetainedOwnerDepth(scope: Scope<unknown>): number | undefined {
+  return owners.get(scope)?.args.depth
+}
+
 /** The journal tree that owns this manager turn, including nested driver children. */
 export function scopeRetainedOwnerJournalRoot(scope: Scope<unknown>): NodeId | undefined {
   return owners.get(scope)?.args.rootId

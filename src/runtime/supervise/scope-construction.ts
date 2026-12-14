@@ -74,6 +74,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
     now,
     isAdmissionClosed: () => admissionClosed,
     checkInAtTimeBox: workers.checkInAtTimeBox,
+    handInBeforeTimeBox: workers.handInBeforeTimeBox,
     releaseHeld,
     publishSettlement: (child, settlement): Promise<unknown> => cursor.publish(child, settlement),
   })

@@ -14,7 +14,12 @@ import {
   unmeteredSpend,
   zeroSpend,
 } from '../util'
-import { successfulShutdownGrace, teardownExecutor } from './deadline'
+import {
+  budgetHandInMessage,
+  handInTokensAt,
+  successfulShutdownGrace,
+  teardownExecutor,
+} from './deadline'
 import { HarnessTurnFailedError } from './driver-attempt-evidence'
 import { errMessage } from './error-message'
 import { executorFailure } from './executor-outcome'
@@ -29,6 +34,7 @@ import {
 import { providerEnvironmentCreateProfile } from './provider-visible-profile'
 import { addResourceSpend, resourceTelemetry, withBudgetResources } from './resources'
 import { refusedBeforeItRan } from './retained-executor'
+import { scopeRetainedOwnerDepth } from './retained-owner-state'
 import type { scopeRetainedOwnerContext } from './retained-scope-owner'
 import {
   meterRuntimeOwnedAccounting,
@@ -173,6 +179,9 @@ export class DriverExecutionAttempt {
   private observedOwnerSpend = zeroSpend()
   private meteredProviderAttempts = 0
   private readonly deadlineAtMs: number | undefined
+  /** A worker (a manager below the run's root) is told to hand in before its grant cuts it. */
+  private readonly worker: boolean
+  private handInDelivered = false
 
   constructor(
     private readonly scope: Scope<unknown>,
@@ -184,6 +193,7 @@ export class DriverExecutionAttempt {
     private readonly now: () => number,
   ) {
     this.deadlineAtMs = scope.budget.deadlineMs || undefined
+    this.worker = (scopeRetainedOwnerDepth(scope) ?? 0) > 0
   }
 
   /** Keep the first failure; a later one never replaces its diagnostic. */
@@ -269,8 +279,26 @@ export class DriverExecutionAttempt {
     const pending = chargedTokens(ownerTokenDelta(this.ownerUsage.tokens, committed.tokens))
     scopeOwnerMeter(this.scope).holdTokens(pending)
     const left = budget.tokensLeft + budget.reservedTokens - pending
-    if (left > 0) return
+    if (left > 0) {
+      this.handInBeforeGrant(
+        left,
+        (budget.committedTokens ?? 0) + budget.tokensLeft + budget.reservedTokens,
+      )
+      return
+    }
     this.stops.budgetStop.abort(`supervise: budget exhausted (tokens: ${-left} over the cap)`)
+  }
+
+  // Once per attempt, a worker whose grant is nearly spent is told to hand in through its live
+  // session, the same inbox its lead's steers use. The cut at the grant stays: this gives the
+  // worker the rest of its grant to submit what it has instead of losing it mid-stream.
+  private handInBeforeGrant(left: number, grant: number): void {
+    if (this.handInDelivered || !this.worker || left > handInTokensAt(grant)) return
+    const deliver = this.executor.deliver
+    if (deliver === undefined) return
+    this.handInDelivered =
+      deliver.call(this.executor, { steer: budgetHandInMessage(left, grant), interrupt: false }) !==
+      false
   }
 
   private async publishMaterialization(

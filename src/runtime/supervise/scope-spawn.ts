@@ -9,7 +9,12 @@ import {
   type ReservationShortfall,
   type ReservationTicket,
 } from './budget'
-import { armDeadlineTimer, boundedChildDeadlineAt, CHILD_DEADLINE_REASON } from './deadline'
+import {
+  armDeadlineTimer,
+  boundedChildDeadlineAt,
+  CHILD_DEADLINE_REASON,
+  deadlineHandInLeadMs,
+} from './deadline'
 import { executableAgentSpecSnapshot } from './executable-spec'
 import { newExecutionAttemptId } from './materialization'
 import { withBudgetResources } from './resources'
@@ -66,6 +71,7 @@ interface ScopeSpawnerDeps {
   now: () => number
   isAdmissionClosed: () => boolean
   checkInAtTimeBox: (id: NodeId, controller: AbortController) => (() => void) | undefined
+  handInBeforeTimeBox: (id: NodeId, msLeft: number) => boolean
   releaseHeld: (child: LiveChild, reason: HeldRelease) => Promise<boolean>
   publishSettlement: (child: LiveChild, settlement: PreSeqSettled) => Promise<unknown>
 }
@@ -618,11 +624,22 @@ class ScopeSpawner<Out> {
     const rootDeadline = args.rootDeadlineAtMs ?? args.pool.readout().deadlineMs
     const timeBox = !(rootDeadline > 0 && deadlineAtMs >= rootDeadline)
     let clearCheckIn: (() => void) | undefined
-    const clear = armDeadlineTimer(Math.max(0, deadlineAtMs - now()), () => {
+    const remainingMs = Math.max(0, deadlineAtMs - now())
+    // Whether the box ends in a check-in or a stop, the child is told to hand in first, while it
+    // can still submit: at the box the stop can land before a check-in is read.
+    const leadMs = deadlineHandInLeadMs(remainingMs)
+    const clearHandIn =
+      leadMs > 0
+        ? armDeadlineTimer(remainingMs - leadMs, () => {
+            this.deps.handInBeforeTimeBox(child.id, Math.max(0, deadlineAtMs - now()))
+          })
+        : undefined
+    const clear = armDeadlineTimer(remainingMs, () => {
       clearCheckIn = timeBox ? this.deps.checkInAtTimeBox(child.id, controller) : undefined
       if (clearCheckIn === undefined) controller.abort(CHILD_DEADLINE_REASON)
     })
     cleanup.clearChildDeadline = () => {
+      clearHandIn?.()
       clear()
       clearCheckIn?.()
     }

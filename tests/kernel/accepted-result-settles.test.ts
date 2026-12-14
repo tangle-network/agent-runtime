@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import type {
   AgentEnvironment,
   AgentEnvironmentEvent,
@@ -72,6 +73,9 @@ interface TreeOptions {
   readonly rootCalls?: { readonly count: number; readonly input: number; readonly output: number }
   /** No `perWorker`, one slot: a child spawned without a budget reserves the whole pool. */
   readonly childTakesPool?: boolean
+  /** The burning director's session takes steers. After the first, it stops calling its model,
+   *  submits the answer and ends its turn, as a worker told to hand in does. */
+  readonly directorHandsIn?: boolean
 }
 
 /** Gap between a burning director's model calls, long enough for a stop to land between two. */
@@ -104,6 +108,8 @@ async function acceptedTree(runId: string, options: TreeOptions = {}) {
   const wrappers = new Map<string, (environment: AgentEnvironment) => AgentEnvironment>()
   let callsServed = 0
   let rootCallsServed = 0
+  // What the director's session was told mid-turn, rendered as its harness reads it.
+  const steers: string[] = []
   const provider: AgentEnvironmentProvider = {
     ...base,
     capabilities: async () => ({
@@ -186,6 +192,21 @@ async function acceptedTree(runId: string, options: TreeOptions = {}) {
           const rootCalls = rootCallsEnd && options.rootCalls
           return {
             ...session,
+            ...(role === 'director' && options.directorHandsIn
+              ? {
+                  steerRun: async (
+                    request: Parameters<NonNullable<typeof session.steerRun>>[0],
+                  ) => {
+                    steers.push(request.message)
+                    return {
+                      operationId: request.operationId,
+                      run: request.run,
+                      requestDigest: canonicalCandidateDigest(request),
+                      status: 'queued' as const,
+                    }
+                  },
+                }
+              : {}),
             async *events(eventOptions): AsyncIterable<AgentEnvironmentEvent> {
               yield* session.events!(eventOptions)
               for (let index = 0; index < (rootCalls?.count ?? 0); index += 1) {
@@ -210,6 +231,12 @@ async function acceptedTree(runId: string, options: TreeOptions = {}) {
                 for (let index = 0; index < calls.count; index += 1) {
                   await new Promise((resolve) => setTimeout(resolve, CALL_GAP_MS))
                   if ((await session.status()) === 'cancelled') break
+                  if (steers.length > 0) {
+                    expect(await call('submit_result', { result: ACCEPTED })).toMatchObject({
+                      accepted: true,
+                    })
+                    break
+                  }
                   callsServed += 1
                   // One model call's receipt, shaped as Runtime reads opencode's step-finish.
                   yield {
@@ -344,6 +371,7 @@ async function acceptedTree(runId: string, options: TreeOptions = {}) {
     deadlineAt: startedAt + deadlineMs,
     callsServed: () => callsServed,
     rootCallsServed: () => rootCallsServed,
+    steers: () => [...steers],
   }
 }
 
@@ -486,6 +514,46 @@ describe('a worker token grant', () => {
     expect(
       tree.moments.filter((moment) => moment.role === 'director' && moment.what === 'dispatched'),
     ).toHaveLength(1)
+  }, 40_000)
+})
+
+describe('a worker told to hand in', () => {
+  it('hands in near its token grant, before the grant cuts its turn', async () => {
+    // e63-csv-repair-jev-20261212b: all 15 workers were cut at their grant mid-turn and handed in
+    // nothing; their leads got `down` with no output.
+    const tree = await acceptedTree('grant-hand-in', {
+      directorCalls: { count: 30, input: 30, output: 10 },
+      directorHandsIn: true,
+    })
+    const result = await tree.settling
+    // perWorker.maxTokens is 100 and a call charges 40: the second call leaves 20, under the
+    // hand-in point of 25, and the third would have reached the grant.
+    expect(tree.steers()).toEqual([
+      expect.stringContaining('your token budget is nearly spent (20 of 100 tokens left)'),
+    ])
+    expect(tree.callsServed()).toBe(2)
+    const { id } = await tree.directorTree()
+    const settled = ofKind(await tree.rootEvents(), 'settled').find((event) => event.id === id)
+    expect(settled).toMatchObject({ status: 'done' })
+    expect(result).toMatchObject({ kind: 'winner', out: ACCEPTED })
+  }, 40_000)
+
+  it('hands in before a deadline it shares with its root, which ends in a stop, not a check-in', async () => {
+    // A child with no deadline of its own inherits its root's; at that deadline it is stopped
+    // outright, with no check-in, so a hand-in can only come before it.
+    const deadlineMs = 8_000
+    const tree = await acceptedTree('deadline-hand-in', {
+      deadlineMs,
+      directorCalls: { count: 40, input: 1, output: 0 },
+      directorHandsIn: true,
+    })
+    const result = await tree.settling
+    expect(tree.steers()).toEqual([expect.stringContaining('your time box ends in under a minute')])
+    const { id } = await tree.directorTree()
+    const settled = ofKind(await tree.rootEvents(), 'settled').find((event) => event.id === id)
+    expect(settled).toMatchObject({ status: 'done' })
+    expect(result).toMatchObject({ kind: 'winner', out: ACCEPTED })
+    expect(Date.now()).toBeLessThan(tree.deadlineAt)
   }, 40_000)
 })
 
