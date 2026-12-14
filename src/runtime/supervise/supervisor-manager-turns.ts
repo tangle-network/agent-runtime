@@ -670,6 +670,7 @@ async function recordManagerAttempt(
       attemptMs: record.durationMs,
       pauseMs: record.retryInMs,
       madeProgress: record.madeProgress,
+      ...(record.deadlineAt === undefined ? {} : { deadlineAt: record.deadlineAt }),
     })
   }
   await loop.config.deps.onDriverAttempt?.(record)

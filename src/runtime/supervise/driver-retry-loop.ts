@@ -719,12 +719,17 @@ export class DriverRetryLoop {
         : declaredResetWaitMs(resetAt, deadlineMs, pausedAt)
     const exitCode = undispatchedCredentialExit(error)
     const resumeAt = resetAt ?? (exitCode === undefined ? undefined : pausedAt + pause)
+    // The pause is not working time: the deadline moves later by it before the wait begins, so
+    // the parent's timer does not fire while the child cannot act. The record carries the moved
+    // deadline: sample-compression-vc2-20261214d s3 paused 8.7 min and no record showed its clock.
+    const deadlineAt = run.deadlineExtension?.extend(pause)
     await this.emit({
       ...this.failureRecord(failure),
       unavailableSignal,
       ...(exitCode === undefined ? {} : { exitCode }),
       retryInMs: pause,
       ...(resumeAt === undefined ? {} : { resumeAt: new Date(resumeAt).toISOString() }),
+      ...(deadlineAt === undefined ? {} : { deadlineAt: new Date(deadlineAt).toISOString() }),
     })
     // Re-enter with the ORIGINAL task, as a failure retry does.
     this.reentry = { reason: 'upstream-unavailable', signal: unavailableSignal, pause: this.pauses }
@@ -732,9 +737,6 @@ export class DriverRetryLoop {
     if (rotatingSeat) {
       this.rotatedFrom = unavailableResumeAt(reportedResetAt(error, pausedAt), pausedAt)
     }
-    // The pause is not working time: the deadline moves later by it before the wait begins, so
-    // the parent's timer does not fire while the child cannot act.
-    run.deadlineExtension?.extend(pause)
     await limits.sleep(pause, run.signal)
     // Waiting for capacity is not transient outage time: a streak begun before it keeps its age
     // (terraform-dc-tokens-20261006d's root waited out 16 minutes of capacity refusals).

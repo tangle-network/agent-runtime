@@ -111,6 +111,9 @@ export interface DriverAttemptRecord {
    *  `provider_quota_exhausted` or `http-429`, or `credential-unavailable` when the provider's
    *  command failed before any dispatch. */
   readonly unavailableSignal?: string
+  /** For an `unavailable` attempt of a nested manager with a deadline: ISO 8601, its deadline once
+   *  this pause moved it later (unchanged when it already stood at its ceiling). */
+  readonly deadlineAt?: string
   /** For a `credential-unavailable` pause: the exit code of the command that failed. */
   readonly exitCode?: number
   /** For an `unavailable` attempt whose refusal named its reset time, a

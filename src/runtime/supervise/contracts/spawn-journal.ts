@@ -910,6 +910,9 @@ export type SpawnEvent =
       pauseMs: number
       /** Whether the refused attempt still moved the run toward its deliverable. */
       madeProgress: boolean
+      /** For a nested manager with a deadline: ISO 8601, its deadline once this pause moved it
+       *  later, since a pause is not working time (unchanged when it already stood at its ceiling). */
+      deadlineAt?: string
       /** The stop an opted-in root paused on instead of ending the run. */
       replacesStop?: DriverAttemptStop
       /** With `replacesStop`: stop-pauses in a row since an attempt last made progress, 1-based. */
