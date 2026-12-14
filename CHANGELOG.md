@@ -1,3 +1,13 @@
+## 15.0.14
+
+A retained run that the provider replays with a changed event now names the event type and which parts changed (type, data, usage or normalized) in its RETAINED_EVENT_DUPLICATE_CHANGED refusal.
+
+A reopened run whose root won drives its root again. The reopen no longer restores the earlier generation's accepted `submit_result` as the new generation's terminal fact, which ended the reopened root with no turn and the error "resumed scope owner did not re-attest its prior materialization before execution". A submission accepted after the reopen is still restored after a crash.
+
+Model prices from the Router catalog at 41421af2b2 (committed 2026-12-14): 126 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+
+SQL recording writes serialize large containers in pieces and publish the verified JSON bytes directly. Reads return private copies and share immutable strings. A SQL result blob that contains a view of a SharedArrayBuffer is refused, because its bytes can still change after the write is admitted.
+
 ## 15.0.13
 
 Keep reported command exit codes in live progress, saved conversations and traces. Show failed tool calls as failed in manager activity.
