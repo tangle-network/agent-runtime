@@ -36,11 +36,20 @@ export class SqlRunOwnershipError extends Error {
 }
 
 /** @internal An immutable ownership capability. Never rebound to a later generation. */
-export interface SqlRunLease<Payload, Input = Payload> {
+export interface SqlRunLease<Payload> {
   readonly signal: AbortSignal
   readonly records: readonly Payload[]
-  append(payload: Input): Promise<void>
+  append(payload: Payload): Promise<void>
   release(): Promise<void>
+}
+
+/**
+ * @internal The same capability when appends pass through an encoder: they take its input.
+ * A type of its own, so the published `SqlRunLease` keeps its 15.0.13 shape: a second type
+ * parameter on it made release admission read `openSqlRunStore` as a major change.
+ */
+export interface SqlRunEncodedLease<Payload, Input> extends Omit<SqlRunLease<Payload>, 'append'> {
+  append(payload: Input): Promise<void>
 }
 
 /**
@@ -167,7 +176,7 @@ export async function openSqlRunStoreWithEncoder<Payload, Input>(
       return (await readSnapshot()).records
     },
     readSnapshot,
-    async acquire(signal?: AbortSignal): Promise<SqlRunLease<Payload, Input>> {
+    async acquire(signal?: AbortSignal): Promise<SqlRunEncodedLease<Payload, Input>> {
       signal?.throwIfAborted()
       const observed = await readHead()
       if (observed.owner !== '') await wait(leaseMs, signal)
@@ -229,7 +238,7 @@ export async function openSqlRunStoreWithEncoder<Payload, Input>(
       }, heartbeatMs)
       timer.unref()
 
-      const lease: SqlRunLease<Payload, Input> = {
+      const lease: SqlRunEncodedLease<Payload, Input> = {
         signal: controller.signal,
         get records() {
           // The first reader takes the private, already verified decode. The durable
