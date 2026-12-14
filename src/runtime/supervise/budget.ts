@@ -208,8 +208,6 @@ export interface BudgetPool {
   spendFrom(events: AsyncIterable<UsageEvent> | UsageEvent[]): Promise<Spend>
   /** The current readout, reflecting all outstanding reservations. */
   readout(): BudgetReadout
-  /** Move a set deadline later, to `atMs`. An earlier instant, or a pool with no deadline, is unchanged. */
-  extendDeadline(atMs: number): void
   /** Debit observed owner work; overspend may leave free capacity negative. Unknown
    * resources are recorded before throwing; partial observations defer completeness.
    * Unknown capped dollars are refused unless `alreadySpent` requires recording them
@@ -490,16 +488,24 @@ export function createBudgetPool(
     reconcile,
     spendFrom: foldUsage,
     readout,
-    extendDeadline: (atMs) => {
-      if (ledger.absoluteDeadlineMs > 0 && atMs > ledger.absoluteDeadlineMs)
-        ledger.absoluteDeadlineMs = atMs
-    },
     observe,
     assertNoOpenTickets,
     openReservations,
   }
   budgetLeases.set(pool, leases)
+  deadlineExtenders.set(pool, (atMs) => {
+    if (ledger.absoluteDeadlineMs > 0 && atMs > ledger.absoluteDeadlineMs)
+      ledger.absoluteDeadlineMs = atMs
+  })
   return pool
+}
+
+// Kept off the exported `BudgetPool` interface: only a nested scope's pause moves its deadline.
+const deadlineExtenders = new WeakMap<BudgetPool, (atMs: number) => void>()
+
+/** @internal Move a pool's set deadline later, to `atMs`; an earlier instant or no deadline is unchanged. */
+export function extendPoolDeadline(pool: BudgetPool, atMs: number): void {
+  deadlineExtenders.get(pool)?.(atMs)
 }
 
 interface WaitingReservation {
