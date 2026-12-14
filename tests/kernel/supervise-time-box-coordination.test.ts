@@ -194,20 +194,24 @@ describe("a worker's clock during a provider pause", () => {
       (event) => event.kind === 'settled' && event.id !== 'pause-moves-deadline',
     )
     expect(settled).toMatchObject([{ status: 'done' }])
-    // The journal shows the move: the director's pause row carries its deadline past the granted one.
+    // The journal shows the move: the director's pause row, in the tree it owns, carries its
+    // deadline past the granted one.
     const tree = (await journal.loadTree('pause-moves-deadline')) ?? []
-    const paused = tree.find((event) => event.kind === 'paused')
+    const spawned = tree.find(
+      (event) => event.kind === 'spawned' && event.id !== 'pause-moves-deadline',
+    )
+    const owned = spawned?.kind === 'spawned' ? spawned.ownedTreeRoot : undefined
+    expect(owned).toEqual(expect.any(String))
+    const nested = (await journal.loadTree(owned as string)) ?? []
+    const paused = nested.find((event) => event.kind === 'paused')
     expect(paused).toMatchObject({ deadlineAt: expect.any(String) })
     const movedTo = Date.parse((paused as { deadlineAt: string }).deadlineAt)
     // The granted deadline is 1 s after the grant; the pause moved it by about its 1 s box again.
     const granted = tree.find(
       (event) => event.kind === 'admission-granted' && event.id !== 'pause-moves-deadline',
     )
-    const spawned = tree.find(
-      (event) => event.kind === 'spawned' && event.id !== 'pause-moves-deadline',
-    )
     const grantedDeadline =
-      granted !== undefined && 'deadlineAt' in granted && typeof granted.deadlineAt === 'string'
+      granted?.kind === 'admission-granted' && typeof granted.deadlineAt === 'string'
         ? Date.parse(granted.deadlineAt)
         : Date.parse((spawned as { at: string }).at) + 1_000
     expect(movedTo - grantedDeadline).toBeGreaterThan(500)
