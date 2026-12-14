@@ -2,7 +2,13 @@ import { contentAddress } from '../../durable/content-address'
 import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 import { addSpend, chargedTokens, unreportedSpend, zeroSpend } from '../util'
 import { runAbortable } from './abortable'
-import { budgetLeases, budgetLeaseUpdates, createBudgetPool, refreshBudgetLease } from './budget'
+import {
+  budgetLeases,
+  budgetLeaseUpdates,
+  createBudgetPool,
+  extendPoolDeadline,
+  refreshBudgetLease,
+} from './budget'
 import { prepareScopeResume, sumMeasuredSpendFromEvents } from './recover-executors'
 import { withBudgetResources } from './resources'
 import { scopeOwnerLiabilities } from './retained-owner-state'
@@ -331,7 +337,7 @@ function bindDeadlineExtension(
       const next = Math.min(current + Math.max(0, byMs), ceilingAtMs())
       if (!(next > current)) return current
       admission.deadlineAtMs = next
-      pool.extendDeadline(next)
+      extendPoolDeadline(pool, next)
       admission.rearmDeadline?.(next)
       return next
     },

@@ -1,3 +1,19 @@
+## 15.0.13
+
+Keep reported command exit codes in live progress, saved conversations and traces. Show failed tool calls as failed in manager activity.
+
+The run viewer counts a nested driver’s mirrored receipts once. An older copy in the driver’s journal no longer hides the current attempt or the latest seat.
+
+Idle worker controls check the same durable inboxes without scheduling empty acknowledgement work on every native timer. Pending deliveries, cancellation, input sealing and final passes retain their existing checks.
+
+A recovered manager can add late descendant terminations to a cancellation receipt. Confirmations retain the original runtime abort time so that a prior failure cannot be counted as part of the cancellation.
+
+The local workflow viewer now bundles Sandbox UI 11.0.30, so the CLI serves the same file and transcript controls as the shared viewer.
+
+Pause a worker's clock while its provider is paused: each provider pause moves a nested manager's deadline later by the pause, up to its parent's deadline and its own time box again. A worker that waited out a rate limit is no longer stopped by its deadline for the time it could not work.
+
+Tell a worker to hand in before it stops: near its token grant, and ahead of its time box, including a deadline it shares with its root. A worker cut at its grant or deadline used to end with nothing handed in.
+
 ## 15.0.12
 
 Workspace capture and restoration read staged files and signed Git trees in bounded batches, reducing Git process launches on large repositories.

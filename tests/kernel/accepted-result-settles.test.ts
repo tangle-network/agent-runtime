@@ -541,7 +541,8 @@ describe('a worker told to hand in', () => {
   it('hands in before a deadline it shares with its root, which ends in a stop, not a check-in', async () => {
     // A child with no deadline of its own inherits its root's; at that deadline it is stopped
     // outright, with no check-in, so a hand-in can only come before it.
-    const deadlineMs = 8_000
+    // Wide enough that a loaded host still lets the root accept after the hand-in (about 5 s).
+    const deadlineMs = 20_000
     const tree = await acceptedTree('deadline-hand-in', {
       deadlineMs,
       directorCalls: { count: 40, input: 1, output: 0 },
