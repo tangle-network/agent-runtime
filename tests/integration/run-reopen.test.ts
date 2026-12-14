@@ -259,6 +259,40 @@ describe('supervisePursuit reopen', () => {
     expect(readdirSync(join(run.runDir, 'settles')).sort()).toEqual(['1.json', '2.json'])
   }, 30_000)
 
+  it('drives the root again when it reopens a run its root won, instead of returning the accepted result', async () => {
+    // sample-compression-vc2-20261214b settled `winner` on its root's accepted submit_result. Its
+    // reopen restored that submission as the new generation's terminal fact, so the root returned
+    // it at once without a turn and the run died "resumed scope owner did not re-attest its prior
+    // materialization before execution" (2026-12-14).
+    const run = await harness('reopen-winner')
+    run.mode = 'submit'
+    const won = await run.run()
+    expect(won.result.kind).toBe('winner')
+
+    run.mode = 'wait-for-cancel'
+    const pending = run.run({
+      reopen: { operator: 'op-b', reason: 'continue the winner', operationId: 'reopen-winner-1' },
+    })
+    const first = await Promise.race([
+      run.waiting.then(() => 'the reopened root drove a turn'),
+      pending.then((settled) => `the reopened run settled first: ${settled.result.kind}`),
+    ])
+    expect(first).toBe('the reopened root drove a turn')
+    cancelRun(run.runDir, 'stop-winner', { operator: 'op-c', reason: 'stop after the reopen' })
+    const reopened = await pending
+    expect(reopened.result).toMatchObject({
+      kind: 'no-winner',
+      reason: 'cancelled',
+      operator: 'op-c',
+    })
+    expect(reopenedRows(await run.events())).toEqual([
+      expect.objectContaining({
+        operationId: 'reopen-winner-1',
+        prior: expect.objectContaining({ kind: 'winner' }),
+      }),
+    ])
+  }, 30_000)
+
   it('refuses a changed budget without reopen.budget, and finishes an interrupted reopen once', async () => {
     const run = await harness('reopen-interrupted')
     run.mode = 'submit'
