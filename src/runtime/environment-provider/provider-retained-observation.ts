@@ -105,6 +105,25 @@ function exactQuotaRefusal(error: unknown) {
   }
 }
 
+const REPLAY_PARTS = ['type', 'data', 'usage', 'normalized'] as const
+const REPLAY_PART_HEX = 16
+
+/** One event's replay identity: a 16-hex digest of each part, 64 characters as one sha256 was. */
+function replayDigest(event: AgentEnvironmentEvent): string {
+  return [event.type, event.data, event.usage ?? null, event.normalized ?? null]
+    .map((part) => sha256(JSON.stringify(part) ?? 'undefined').slice(0, REPLAY_PART_HEX))
+    .join('')
+}
+
+/** Which parts of a replayed event differ from the frame first observed under its id. */
+function changedReplayParts(prior: string, digest: string): string {
+  const at = (value: string, index: number) =>
+    value.slice(index * REPLAY_PART_HEX, (index + 1) * REPLAY_PART_HEX)
+  const changed = REPLAY_PARTS.filter((_, index) => at(prior, index) !== at(digest, index))
+  const same = REPLAY_PARTS.filter((part) => !changed.includes(part))
+  return `${changed.join(', ')} changed${same.length > 0 ? `; ${same.join(', ')} unchanged` : ''}`
+}
+
 export class RetainedObservation {
   private failure: { error: unknown } | undefined
   private lastReplayPosition: string | undefined
@@ -472,15 +491,16 @@ export class RetainedObservation {
       // A replay re-sends the frame the provider built from the same buffered record, so equal
       // frames have equal JSON text; a native hash of that text keeps the per-frame cost of this
       // check far below a canonical walk, which a coordinator taking hundreds of MB a minute cannot
-      // afford on its one event loop.
-      const digest = sha256(
-        JSON.stringify([event.type, event.data, event.usage ?? null, event.normalized ?? null]),
-      )
+      // afford on its one event loop. Each part is hashed apart, in the same 64 characters per
+      // event, so a changed replay names what changed: a frame's data from the provider's buffer,
+      // or usage and normalization from its mapping (frontier-schur-puncture2-native-20261211a died
+      // on event 16208 with no record of which).
+      const digest = replayDigest(event)
       const prior = this.seenEvents.get(eventId)
       if (prior !== undefined) {
         if (prior !== digest) {
           throw new RetainedRunProviderContractError(
-            `provider replay changed retained event ${eventId}`,
+            `provider replay changed retained event ${eventId} (${event.type}): ${changedReplayParts(prior, digest)}`,
             { code: 'RETAINED_EVENT_DUPLICATE_CHANGED' },
           )
         }
