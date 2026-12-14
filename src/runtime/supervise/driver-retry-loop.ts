@@ -685,8 +685,9 @@ export class DriverRetryLoop {
       const byBudget = budgetStop(run.budget(), limits.now())
       if (byBudget) return byBudget
       // A reset after the deadline is a refusal now, so the parent acts instead of a child that
-      // holds its slot for days (zro-w4a16-hopper-20261104b s4 paused toward 2026-11-10).
-      const deadline = run.budget().deadlineMs
+      // holds its slot for days (zro-w4a16-hopper-20261104b s4 paused toward 2026-11-10). A nested
+      // manager's pause moves its deadline, so its reset is judged against how far it can move.
+      const deadline = run.deadlineExtension?.ceilingAtMs() ?? run.budget().deadlineMs
       return !rotatingSeat &&
         deadline > 0 &&
         (reportedResetAt(error, limits.now()) ?? 0) >= deadline
@@ -710,7 +711,7 @@ export class DriverRetryLoop {
     const resetAt = rotatingSeat
       ? undefined
       : unavailableResumeAt(reportedResetAt(error, limits.now()), pausedAt)
-    const deadlineMs = run.budget().deadlineMs
+    const deadlineMs = run.deadlineExtension?.ceilingAtMs() ?? run.budget().deadlineMs
     const pause = rotatingSeat
       ? 0
       : resetAt === undefined
@@ -731,6 +732,9 @@ export class DriverRetryLoop {
     if (rotatingSeat) {
       this.rotatedFrom = unavailableResumeAt(reportedResetAt(error, pausedAt), pausedAt)
     }
+    // The pause is not working time: the deadline moves later by it before the wait begins, so
+    // the parent's timer does not fire while the child cannot act.
+    run.deadlineExtension?.extend(pause)
     await limits.sleep(pause, run.signal)
     // Waiting for capacity is not transient outage time: a streak begun before it keeps its age
     // (terraform-dc-tokens-20261006d's root waited out 16 minutes of capacity refusals).

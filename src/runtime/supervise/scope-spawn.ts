@@ -620,6 +620,7 @@ class ScopeSpawner<Out> {
   ): void {
     cleanup.clearChildDeadline?.()
     if (deadlineAtMs === undefined) return
+    child.admission.rearmDeadline = (later) => this.armDeadline(child, controller, cleanup, later)
     const { args, now } = this.deps
     const rootDeadline = args.rootDeadlineAtMs ?? args.pool.readout().deadlineMs
     const timeBox = !(rootDeadline > 0 && deadlineAtMs >= rootDeadline)

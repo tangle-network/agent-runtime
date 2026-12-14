@@ -34,6 +34,7 @@ import type { DriverRetryHistory } from './driver-retry-history'
 import { DriverRetryLoop, driverRetryLimits } from './driver-retry-loop'
 import type { RetainedExecutionPendingError } from './retained-executor'
 import { RunParkedError } from './run-parking'
+import type { ScopeDeadlineExtension } from './scope-capabilities'
 import type { Scope } from './types'
 import type { UnavailablePausePolicy } from './upstream-unavailable'
 
@@ -228,6 +229,8 @@ export interface DriverRetryRun {
   readonly stopPause?: DriverStopPause
   /** A nested manager: a same-failure streak ends it inside the outage window too. */
   readonly nested?: boolean
+  /** A nested manager's deadline, which its provider pauses move later. */
+  readonly deadlineExtension?: ScopeDeadlineExtension | undefined
   /** The drive's existing seat chain owns rotation and its exhausted-chain wait. */
   readonly seatChain?: boolean
   readonly policy?: DriverRetryPolicy
