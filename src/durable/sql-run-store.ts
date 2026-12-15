@@ -376,33 +376,59 @@ async function load<Payload>(
   // The head was committed AFTER every node it reaches. This reads a consistent immutable
   // cut without a multi-statement read transaction, even if another process appends now.
   const checkpoint = replaySlice()
-  const rows = await db.query<RecordRow>(
-    `SELECT id, parent, revision, payload FROM ${records} WHERE run_id = ? AND revision <= ?`,
-    [runId, head.revision],
+  // A record past RECORD_PIECE_CHARS (a result value earlier Runtimes stored inline) comes
+  // back without its payload and is read below in bounded pieces: node:sqlite and other
+  // synchronous drivers would otherwise materialize the whole record in one turn.
+  const rows = await db.query<Omit<RecordRow, 'payload'> & { payload: string | null; chars: number }>(
+    `SELECT id, parent, revision, length(payload) AS chars,
+            CASE WHEN length(payload) > ? THEN NULL ELSE payload END AS payload
+       FROM ${records} WHERE run_id = ? AND revision <= ?`,
+    [RECORD_PIECE_CHARS, runId, head.revision],
   )
   const byId = new Map(rows.map((row) => [row.id, row]))
+  const payloadOf = async (row: { id: string; payload: string | null; chars: number }) => {
+    if (row.payload !== null) return row.payload
+    let payload = ''
+    // SQLite counts and cuts TEXT in characters, so no piece splits a surrogate pair.
+    for (let start = 1; start <= Number(row.chars); start += RECORD_PIECE_CHARS) {
+      await checkpoint()
+      const [piece] = await db.query<{ piece: string | null }>(
+        `SELECT substr(payload, ?, ?) AS piece FROM ${records} WHERE run_id = ? AND id = ?`,
+        [start, RECORD_PIECE_CHARS, runId, row.id],
+      )
+      if (typeof piece?.piece !== 'string') return undefined
+      payload += piece.piece
+    }
+    return payload
+  }
   const history: Payload[] = []
   let id = head.head
   for (let revision = head.revision; revision > 0; revision -= 1) {
     await checkpoint()
     const row = byId.get(id)
+    const payload = row && (await payloadOf(row))
     if (
       !row ||
+      payload === undefined ||
       Number(row.revision) !== revision ||
-      (await recordId(row.parent, revision, row.payload)) !== id
+      (await recordId(row.parent, revision, payload)) !== id
     ) {
       throw new Error(
         `SQL run '${runId}' has a missing or corrupt committed record at revision ${revision}`,
       )
     }
     await checkpoint()
-    history.push(decode(row.payload))
-    if (encodedHistory) encodedHistory[revision - 1] = row.payload
+    history.push(decode(payload))
+    if (encodedHistory) encodedHistory[revision - 1] = payload
     id = row.parent
   }
   if (id !== '') throw new Error(`SQL run '${runId}' has an invalid history origin`)
   return history.reverse()
 }
+
+/** The largest record payload read in one statement: 32 Ki characters stay under V8's
+ * 128 KiB large-object size even as two-byte text. */
+const RECORD_PIECE_CHARS = 32 * 1024
 
 async function recordId(parent: string, revision: number, payload: string): Promise<string> {
   const hash = createHash('sha256').update(`${revision}\0${parent}\0`)
