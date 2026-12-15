@@ -754,26 +754,27 @@ describe('an opted-in root pauses where it used to stop', () => {
           driveHarness: async ({ scope }) => {
             const child = scope.spawn(worker, 'finish', {
               key: 'last',
+              label: 'last worker',
               budget: { ...cap(24_000), maxIterations: 10 },
             })
             if (!child.ok) throw new Error('expected child admission')
             await awaitAbortable(started.promise, scope.signal)
             const amount = 1_173_293 + 32_583
-            try {
-              await scope.meter({
-                iterations: 1,
-                tokens: { input: channel === 'tokens' ? amount : 0, output: 0 },
-                ...(channel === 'resource' && {
-                  resources: { compute: { unit: 'units', amount, known: true } },
-                }),
-                usd: 0,
-                ms: 1,
-              })
-            } finally {
-              const b = scope.budget
-              const resource = b.resources?.compute
-              beforeRefund = resource ? resource.remaining : b.tokensLeft
-            }
+            const charge = scope.meter({
+              iterations: 1,
+              tokens: { input: channel === 'tokens' ? amount : 0, output: 0 },
+              ...(channel === 'resource' && {
+                resources: { compute: { unit: 'units', amount, known: true } },
+              }),
+              usd: 0,
+              ms: 1,
+            })
+            // An owner overdraw reports the named resource fault after recording the debit.
+            if (channel === 'resource')
+              await expect(charge).rejects.toThrow('resource compute: exceeded root limit')
+            else await charge
+            const b = scope.budget
+            beforeRefund = b.resources?.compute?.remaining ?? b.tokensLeft
           },
           driverRetry: { pauseRootStops: true, initialBackoffMs: 1, maxBackoffMs: 1 },
           deliverable: { describe: 'The word done.', check: (out: unknown) => out === 'done' },
@@ -783,8 +784,8 @@ describe('an opted-in root pauses where it used to stop', () => {
       const events = (await journal.loadTree(runId)) ?? []
       expect(beforeRefund).toBe(-29_876)
       expect(events.filter((event) => event.kind === 'paused')).toEqual([])
-      expect(events.filter((event) => event.kind === 'driver-attempt' && event.id === runId))
-        .toMatchObject([{ record: { stop: 'budget-exhausted' } }])
+      const attempts = events.filter((e) => e.kind === 'driver-attempt' && e.id === runId)
+      expect(attempts).toMatchObject([{ record: { stop: 'budget-exhausted' } }])
       expect(result).not.toMatchObject({ reason: 'cancelled' })
       expect(result.continuation).toMatchObject({ stopPauses: 0 })
     },
