@@ -26,7 +26,7 @@ import { isTerminalEnvironmentEvent } from './provider-event-projection'
 
 const RETAINED_AWAITING_RESULT_AFTER_MS = 8 * 60_000
 
-// Bound post-result work; later reconciliation resumes after the last position read.
+// Yield every batch and bound frames outside the exact result's recorded prefix.
 const RETAINED_OBSERVATION_BATCH_EVENTS = 1_024
 
 // The result and terminal frame may arrive on separate connections. The window opens when both
@@ -162,7 +162,9 @@ export class RetainedObservation {
   private exactResultSettled = false
   private exactResultSettledAt = 0
   private observedFrames = 0
-  private framesAfterResult = 0
+  private lastSequence = -1
+  private recordedThrough = -1
+  private unconfirmedFrames = 0
   // One reaction on the run-long exact result; a reaction per read kept every drained event alive.
   private readonly exactWakers = new Set<() => void>()
   private readonly seenEvents = new Map<string, string>()
@@ -430,9 +432,35 @@ export class RetainedObservation {
         for (const wake of [...this.exactWakers]) wake()
         if (retry) this.readExactResult(true)
       }
-      void this.exactResult.then(() => settle(), settle)
+      void this.exactResult.then((result) => {
+        this.recordedThrough = this.terminalSequence(result)
+        settle()
+      }, settle)
     }
     return this.exactResult
+  }
+
+  // The result reader can reach the end of a retained execution before its independent
+  // event subscription. Only a positioned terminal from that same run proves a finite backlog.
+  private terminalSequence(result: AgentTurnResult): number {
+    const terminal = result.events?.at(-1)
+    const { runId, executionId } = this.handle.controlRef
+    if (
+      !terminal ||
+      !isTerminalEnvironmentEvent(terminal) ||
+      !executionId ||
+      terminal.data.executionId !== executionId ||
+      terminal.data.runId !== runId
+    )
+      return -1
+    try {
+      assertEventBinding(terminal, this.handle.controlRef)
+      const { cursor, eventId, sequence } = extractTransportEventIdentity(terminal)
+      if (cursor !== undefined || eventId !== undefined) return sequence ?? -1
+    } catch {
+      // An invalid optional position gives no extra reads. Stream frames still validate below.
+    }
+    return -1
   }
 
   private onExactResult(waker: () => void): () => void {
@@ -513,7 +541,6 @@ export class RetainedObservation {
   private acceptFrame(event: AgentEnvironmentEvent): boolean {
     this.assertBinding(event)
     this.observedFrames += 1
-    if (this.exactResultSettled) this.framesAfterResult += 1
     const identity = extractTransportEventIdentity(event)
     const eventId = identity.eventId ?? identity.cursor
     if (eventId !== undefined) {
@@ -533,10 +560,22 @@ export class RetainedObservation {
             { code: 'RETAINED_EVENT_DUPLICATE_CHANGED' },
           )
         }
+        if (this.exactResultSettled) this.unconfirmedFrames += 1
         return false
       }
       this.seenEvents.set(eventId, digest)
     }
+    const { sequence } = identity
+    if (
+      eventId !== undefined &&
+      sequence !== undefined &&
+      sequence > this.lastSequence &&
+      event.data.executionId === this.handle.controlRef.executionId &&
+      event.data.runId === this.handle.controlRef.runId
+    ) {
+      this.lastSequence = sequence
+      if (this.exactResultSettled && sequence > this.recordedThrough) this.unconfirmedFrames += 1
+    } else if (this.exactResultSettled) this.unconfirmedFrames += 1
     // A replayed frame is not progress: a provider repeating one cursor must not hold a finished turn open.
     this.lastObservedAt = Date.now()
     this.restart.settled()
@@ -601,10 +640,10 @@ export class RetainedObservation {
     let advanced = true
     try {
       while (true) {
-        if (this.framesAfterResult >= RETAINED_OBSERVATION_BATCH_EVENTS) {
+        if (this.unconfirmedFrames >= RETAINED_OBSERVATION_BATCH_EVENTS) {
           this.failure ??= this.exactResultFailure ?? {
             error: streamFailure(
-              `retained provider stream sent ${RETAINED_OBSERVATION_BATCH_EVENTS} frames after its exact result; the rest were not read`,
+              `retained provider stream sent ${RETAINED_OBSERVATION_BATCH_EVENTS} frames outside the recorded progress of its exact result; the rest were not read`,
             ),
           }
           return 'stop'
