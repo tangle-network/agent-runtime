@@ -288,6 +288,16 @@ export function captureReusableExecutorConfig(
   context: string,
 ): ExecutorConfig {
   const captured = snapshotExecutorConfig(config)
+  if (
+    captured.backend === 'provider' &&
+    (captured.defaults?.providerOptions?.modelSendBudget !== undefined ||
+      captured.placements?.some(
+        ({ create }) => create.providerOptions?.modelSendBudget !== undefined,
+      ))
+  )
+    throw new ValidationError(
+      `${context}: a fixed model send authorization cannot be reused across environments`,
+    )
   const fixedIdentity =
     captured.backend === 'bridge' && captured.sessionId !== undefined
       ? 'sessionId'

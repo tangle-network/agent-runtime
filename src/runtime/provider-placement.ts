@@ -9,6 +9,7 @@ import type {
   ProviderExecutorOptions,
   ProviderPromptOptions,
 } from './environment-provider/provider-executor-admission'
+import { modelSendBudgetDigest } from './retained-run-intent'
 import { concreteProfileModel } from './supervise/model-policy'
 import { detachedSnapshot } from './supervise/snapshot'
 import type { ExecutorNodeContext } from './supervise/types'
@@ -170,9 +171,16 @@ function declaredPlacement<T extends ProviderExecutorOptions>(
       )
     }
   }
+  const sharedBudget = modelSendBudgetDigest(common)
+  const placedBudget = modelSendBudgetDigest(placement.create)
+  if (sharedBudget !== undefined && placedBudget !== undefined && sharedBudget !== placedBudget)
+    throw new ValidationError('provider placements: placement changed the model send authorization')
   const effectiveCreate = {
     ...common,
     ...placement.create,
+    ...(sharedBudget === undefined && placedBudget === undefined
+      ? {}
+      : { providerOptions: { ...common.providerOptions, ...placement.create.providerOptions } }),
     ...(common.env === undefined && placement.create.env === undefined
       ? {}
       : { env: { ...common.env, ...placement.create.env } }),

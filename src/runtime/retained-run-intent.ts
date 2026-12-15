@@ -43,15 +43,14 @@ export function requireModelSendBudgetSupport(
 export async function verifyModelSendBudget(
   expected: string | undefined,
   environment: AgentEnvironment,
-  preserve = false,
+  options: { reattach?: boolean; preserve?: boolean } = {},
 ) {
-  if (
-    expected === undefined ||
-    ('modelSendBudgetDigest' in environment && environment.modelSendBudgetDigest === expected)
-  )
-    return
+  if (options.reattach && expected === undefined) return
+  const actual =
+    'modelSendBudgetDigest' in environment ? environment.modelSendBudgetDigest : undefined
+  if (actual === expected) return
   const error = new Error('The environment did not prove the requested model send authorization')
-  if (!preserve && environment.creation === 'created') {
+  if (!options.reattach && !options.preserve && environment.creation === 'created') {
     try {
       await environment.destroy?.()
     } catch (cleanupError) {

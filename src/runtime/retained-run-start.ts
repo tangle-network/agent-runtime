@@ -391,13 +391,10 @@ export async function startRetainedRun(
   } else {
     environment = await createRetainedEnvironment(options, attachmentSignal)
   }
-  await verifyModelSendBudget(
-    expectedBudget,
-    environment,
-    options.preserveEnvironment ||
-      transferReceipt !== undefined ||
-      options.existingEnvironmentId !== undefined,
-  )
+  await verifyModelSendBudget(expectedBudget, environment, {
+    preserve: options.preserveEnvironment === true,
+    reattach: transferReceipt !== undefined || options.existingEnvironmentId !== undefined,
+  })
   let capabilities: AgentEnvironmentCapabilities
   let teardownFailure =
     'retained run environment published invalid capabilities and could not be destroyed'
