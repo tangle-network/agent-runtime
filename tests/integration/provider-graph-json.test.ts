@@ -36,6 +36,8 @@ afterAll(async () => {
 
 it.each<Scenario>([
   'json-output',
+  'json-final-text',
+  'json-final-text-tool-only',
   'json-fenced',
   'json-fence-then-text',
   // Two layouts recorded graph turns ended with; then text after a trailing object, and an object
@@ -116,6 +118,7 @@ it.each<Scenario>([
       const result = object(graph.result)
       const success = [
         'json-output',
+        'json-final-text',
         'json-fenced',
         'json-prose-then-object',
         'json-object-then-fence',
@@ -264,7 +267,9 @@ it.each<Scenario>([
         )
         const answers = await Promise.all(results.map((row) => blobs.get(row.outRef)))
         expect(answers).toContainEqual(
-          expect.objectContaining({ merge_sha: '27a9d985a054cab5287e4f1b9d35687e4295f5ca' }),
+          scenario === 'json-final-text'
+            ? { content: '[[ ## answer ## ]]\n{"approved":false}\n[[ ## completed ## ]]' }
+            : expect.objectContaining({ merge_sha: '27a9d985a054cab5287e4f1b9d35687e4295f5ca' }),
         )
         expect(answers).toContainEqual(expect.objectContaining({ approved: true }))
       } else if (scenario === 'json-no-terminal') {

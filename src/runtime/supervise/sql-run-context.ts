@@ -57,6 +57,47 @@ export interface FencedSqlRunContext extends RunContext {
   acquire(signal?: AbortSignal): Promise<RunContextLease>
 }
 
+// Only a completed readSnapshot can register a reader. The map keeps the
+// verified JSON private and releases it with the reader.
+type SnapshotValue = { readonly value: unknown; readonly private: boolean }
+const snapshotReaders = new WeakMap<
+  object,
+  { resolve: (ref: string) => Promise<SnapshotValue | undefined>; large: WeakSet<object> }
+>()
+
+/**
+ * Copy selected fields from a verified SQL snapshot.
+ *
+ * Pass the exact `blobs` returned by `readSnapshot()`. A missing ref returns
+ * undefined. An array, scalar or null returns null. The result has a null
+ * prototype and includes only requested own fields. Explicit nulls stay present.
+ * @experimental
+ */
+export async function getSqlSnapshotBlobFields(
+  blobs: Readonly<Pick<RunContext['blobs'], 'get'>>,
+  ref: string,
+  names: readonly string[],
+): Promise<Record<string, unknown> | null | undefined> {
+  const reader = snapshotReaders.get(blobs)
+  if (!reader) throw new TypeError('Expected the blob reader from a verified SQL snapshot')
+  const resolved = await reader.resolve(ref)
+  if (resolved === undefined) return undefined
+  const { value } = resolved
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+  const fields: Record<string, unknown> = Object.create(null)
+  const checkpoint = replaySlice()
+  for (const name of new Set(names)) {
+    if (typeof name !== 'string') throw new TypeError('Expected a field name')
+    const pending = checkpoint()
+    if (pending) await pending
+    if (Object.hasOwn(value, name)) {
+      const field = Reflect.get(value, name)
+      fields[name] = resolved.private ? field : await copyParsedSqlBlob(field, reader.large)
+    }
+  }
+  return fields
+}
+
 type Entry =
   | { kind: 'begin'; root: string; at: string }
   | { kind: 'events'; root: string; events: SpawnEvent[] }
@@ -110,7 +151,7 @@ export async function createFencedSqlRunContext(
       journal: Object.freeze({
         loadTree: (root: string, hint?: { forNode: string }) => view.journal.loadTree(root, hint),
       }),
-      blobs: Object.freeze({ get: (ref: string) => view.blobs.get(ref) }),
+      blobs: view.snapshotBlobs(),
       coordinationLog: Object.freeze({
         load: async (id: string, owner?: CoordinationOwnerId) =>
           structuredClone(await view.loadCoordination(id, owner)),
@@ -238,19 +279,25 @@ async function projection(entries: readonly Entry[], chunks: SqlBlobChunks) {
   const large = new WeakSet<object>()
   // Refs whose deferred or stored text this view has already matched to its content address.
   const verified = new Set<string>()
+  /** The verified value: the shared inline one, or a private parse of large text. Every
+   * large read parses its own copy, so nothing large stays resident. */
+  const resolve = async (ref: string): Promise<SnapshotValue | undefined> => {
+    const held = values.get(ref)
+    if (held === undefined) return undefined
+    if ('inline' in held) return { value: held.inline, private: false }
+    const text = 'stored' in held ? await chunks.read(held.stored) : held.deferred
+    const value = await parseJsonInSlices(text)
+    if (!verified.has(ref)) {
+      await assertContentAddress(ref, value)
+      verified.add(ref)
+    }
+    return { value, private: true }
+  }
   const blobs = {
     async get(ref: string) {
-      const held = values.get(ref)
-      if (held === undefined) return undefined
-      if ('inline' in held) return copyParsedSqlBlob(held.inline, large)
-      // Every read parses its own private copy, so nothing large stays resident.
-      const text = 'stored' in held ? await chunks.read(held.stored) : held.deferred
-      const value = await parseJsonInSlices(text)
-      if (!verified.has(ref)) {
-        await assertContentAddress(ref, value)
-        verified.add(ref)
-      }
-      return value
+      const resolved = await resolve(ref)
+      if (resolved === undefined) return undefined
+      return resolved.private ? resolved.value : copyParsedSqlBlob(resolved.value, large)
     },
   }
   const beginnings = new Map<string, string>()
@@ -302,6 +349,11 @@ async function projection(entries: readonly Entry[], chunks: SqlBlobChunks) {
   return {
     journal,
     blobs,
+    snapshotBlobs() {
+      const reader = Object.freeze({ get: blobs.get })
+      snapshotReaders.set(reader, { resolve, large })
+      return reader
+    },
     async put(
       { ref, value }: SqlBlobEntry,
       append: (text: string) => Promise<void>,

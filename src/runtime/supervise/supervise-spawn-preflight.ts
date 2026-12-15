@@ -72,7 +72,10 @@ export function providerSpawnPreflight(
     if (graphSubtaskOf(profile)?.entry !== undefined) return undefined
     // Judge what create receives. Seats and coordination grants are Runtime's and never reach the
     // provider; judging them refused every worker the Lab's own example profile describes.
-    const result = await validate(providerVisibleProfile(profile))
+    // Runtime extracts the final message from the retained event stream. The
+    // provider receives no text projection, even when it validates before create.
+    const { outputText: _outputText, ...provisioned } = providerVisibleProfile(profile)
+    const result = await validate(provisioned)
     const errors = result.issues.filter((issue) => issue.level === 'error')
     if (result.ok && errors.length === 0) return undefined
     const named = errors.map(
