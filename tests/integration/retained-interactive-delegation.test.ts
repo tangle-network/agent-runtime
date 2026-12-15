@@ -5,7 +5,86 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
 import { FileObserverJournal } from '../../src/durable/observer-journal'
-import { interactiveControlServer, ref } from '../helpers/interactive-control-network'
+import { reconnectRetainedInteractiveRun } from '../../src/runtime/retained-interactive'
+import { createInbox, type InboxReceipt } from '../../src/runtime/supervise/inbox'
+import { submitInteractivePrompts } from '../../src/runtime/supervise/interactive-prompts'
+import {
+  interactiveControlServer,
+  networkInteractiveControlProvider,
+  ref,
+} from '../helpers/interactive-control-network'
+
+it('reconciles worker steers with distinct terminal submissions after reconnect', async () => {
+  const journalRoot = await mkdtemp(join(tmpdir(), 'runtime-terminal-inbox-'))
+  const server = await interactiveControlServer()
+  try {
+    const provider = networkInteractiveControlProvider(server.endpoint)
+    const receipts: InboxReceipt[] = []
+    const submit = async (messages: string[][]) => {
+      const handle = await reconnectRetainedInteractiveRun({ provider, ref, journalRoot })
+      if (!handle) throw new Error('missing interactive process')
+      const inbox = createInbox()
+      for (const [messageId, steer] of messages) {
+        inbox.deliver({
+          messageId,
+          steer,
+          interrupt: true,
+          receipt: (value: InboxReceipt) => receipts.push(value),
+        })
+      }
+      await submitInteractivePrompts({
+        handle,
+        inbox,
+        holderId: () => 'worker',
+        signal: AbortSignal.timeout(10_000),
+      })
+      inbox.failPending('session closed')
+    }
+
+    await submit([
+      ['first', 'continue'],
+      ['second', 'continue'],
+    ])
+    await submit([
+      ['first', 'continue'],
+      ['second', 'changed input'],
+      ['third', 'finish'],
+    ])
+    const ids = [...server.prompts.keys()]
+    expect([...server.prompts.values()].map(({ prompt }) => prompt)).toEqual([
+      expect.stringContaining('continue'),
+      expect.stringContaining('continue'),
+      expect.stringContaining('finish'),
+    ])
+    const queued = (messageId: string, attemptId: string | undefined) => ({
+      status: 'queued',
+      messageId,
+      attemptId,
+      interrupted: false,
+    })
+    expect(receipts).toEqual([
+      queued('first', ids[0]),
+      queued('second', ids[1]),
+      queued('first', ids[0]),
+      expect.objectContaining({
+        status: 'failed',
+        messageId: 'second',
+        cause: 'unconfirmed',
+        reason: expect.stringContaining('conflict'),
+      }),
+      queued('third', ids[2]),
+    ])
+    const path = join(journalRoot, ref.run.sessionId, 'observer.jsonl')
+    const records = await new FileObserverJournal(path, ref.run.sessionId).read()
+    const turns = records
+      .filter((record) => record.event?.target === 'agent.turn')
+      .map((record) => record.event?.payload?.operationId)
+    expect(turns).toEqual(ids)
+  } finally {
+    await server.close()
+    await rm(journalRoot, { recursive: true, force: true })
+  }
+})
 
 async function client(endpoint: string, journalRoot: string) {
   const child = fork(new URL('../helpers/interactive-control-child.ts', import.meta.url), [], {
