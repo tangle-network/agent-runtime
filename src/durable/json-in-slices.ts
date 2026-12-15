@@ -41,9 +41,7 @@ export async function parseJsonInSlices(text: string): Promise<unknown> {
 
   const fail = (): never => {
     throw new SyntaxError(
-      at < length
-        ? `Unexpected token in JSON at position ${at}`
-        : 'Unexpected end of JSON input',
+      at < length ? `Unexpected token in JSON at position ${at}` : 'Unexpected end of JSON input',
     )
   }
   const space = () => {
