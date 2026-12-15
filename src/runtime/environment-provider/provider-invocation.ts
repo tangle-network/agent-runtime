@@ -84,6 +84,7 @@ export async function* streamProviderExecutor(
       }
     : authoredTurn
   if (
+    args.node?.maxUsd !== undefined &&
     [args.profile, args.createProfile].some(
       (p) => p.model?.metadata?.credentialSource === 'subscription',
     )

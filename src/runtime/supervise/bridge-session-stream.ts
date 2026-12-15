@@ -190,7 +190,10 @@ async function preflightBridgeTurn(
       ? signals.controller.signal
       : AbortSignal.any([signals.controller.signal, args.stopSignal])
   try {
-    if (args.profile.model?.metadata?.credentialSource === 'subscription') {
+    if (
+      args.maxUsd !== undefined &&
+      args.profile.model?.metadata?.credentialSource === 'subscription'
+    ) {
       const refusal = subscriptionPricingRefusal(seam.providerModel)
       if (refusal) throw new ValidationError(refusal)
     }
