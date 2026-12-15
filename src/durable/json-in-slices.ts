@@ -1,7 +1,9 @@
 import { replaySlice } from './replay-slice'
 
-/** Characters of one string escaped or parsed in a single native call. */
-const STRING_PIECE = 256 * 1024
+/** Characters of one string escaped or parsed in a single native call. At most 64 KiB even as
+ * two-byte text, under V8's 128 KiB large-object threshold, so each temporary dies young
+ * instead of waiting for a major GC (see READ_PIECE_CHARS in sql-blob-chunks.ts). */
+const STRING_PIECE = 32 * 1024
 /** Values parsed between two looks at the shared time budget. */
 const VALUES_PER_CHECK = 256
 

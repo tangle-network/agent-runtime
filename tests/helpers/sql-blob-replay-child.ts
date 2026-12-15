@@ -106,6 +106,9 @@ console.log(
     loopDelayP99Ms: Number((histogram.percentile(99) / 1e6).toFixed(1)),
     loopDelayMaxMs: Number((histogram.max / 1e6).toFixed(1)),
     gcPauseMaxMs: Math.round(Math.max(0, ...pauses.map((pause) => pause.ms))),
+    // perf_hooks constants.NODE_PERFORMANCE_GC_MAJOR: mark-sweep-compact, the pause that holds the loop.
+    majorGcs: pauses.filter((pause) => pause.kind === 4).length,
+    majorGcMs: Math.round(pauses.filter((pause) => pause.kind === 4).reduce((sum, p) => sum + p.ms, 0)),
     slowestGc: pauses.sort((a, b) => b.ms - a.ms).slice(0, 3).map(round),
     slowestTurns: turns.sort((a, b) => b.ms - a.ms).slice(0, 6).map(round),
     openMs: Math.round(openMs),

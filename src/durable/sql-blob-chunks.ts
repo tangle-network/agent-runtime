@@ -12,6 +12,21 @@ export const SQL_BLOB_CHUNK_CHARS = 128 * 1024
 export const SQL_BLOB_CHUNK_MAX_BYTES = SQL_BLOB_CHUNK_CHARS * 3
 /** Rows fetched by one SELECT while reading a blob back. */
 const CHUNKS_PER_READ = 8
+/**
+ * Characters of one string handed to JavaScript while reading a chunk back. V8 allocates a
+ * string over 128 KiB in its large-object space, which only a major GC reclaims. A 16 MiB
+ * blob read as whole 128 Ki chunks made 60-80 MB of such garbage per read, and the major GCs
+ * it forced held the event loop 90-200 ms (15 Dec). 32 Ki characters is at most 64 KiB even
+ * as two-byte text, so each piece dies young. SQL `substr` counts characters, so a piece
+ * never splits a surrogate pair, and the pieces join to the chunk exactly.
+ */
+const READ_PIECE_CHARS = 32 * 1024
+const READ_PIECES = Math.ceil(SQL_BLOB_CHUNK_CHARS / READ_PIECE_CHARS)
+const READ_COLUMNS = Array.from({ length: READ_PIECES }, (_, index) =>
+  index === READ_PIECES - 1
+    ? `substr(data, ${index * READ_PIECE_CHARS + 1}) AS p${index}`
+    : `substr(data, ${index * READ_PIECE_CHARS + 1}, ${READ_PIECE_CHARS}) AS p${index}`,
+).join(', ')
 
 /** The run record's reference to blob text stored out of line. */
 export interface SqlStoredBlob {
@@ -94,8 +109,8 @@ export function sqlBlobChunks(db: SqlAdapter, table: string, runId: string) {
       const parts: string[] = []
       let length = 0
       while (length < stored.length) {
-        const rows = await db.query<{ char_start: number; data: string }>(
-          `SELECT char_start, data FROM ${table} WHERE run_id = ? AND digest = ? AND char_start >= ?
+        const rows = await db.query<Record<string, unknown> & { char_start: number }>(
+          `SELECT char_start, ${READ_COLUMNS} FROM ${table} WHERE run_id = ? AND digest = ? AND char_start >= ?
            ORDER BY char_start LIMIT ${CHUNKS_PER_READ}`,
           [runId, stored.digest, length],
         )
@@ -103,10 +118,16 @@ export function sqlBlobChunks(db: SqlAdapter, table: string, runId: string) {
         for (const row of rows) {
           const start = Number(row.char_start)
           if (start !== length) break
-          if (typeof row.data !== 'string' || row.data.length === 0) break
-          hash.update(row.data)
-          parts.push(row.data)
-          length += row.data.length
+          let chars = 0
+          for (let index = 0; index < READ_PIECES; index++) {
+            const piece = row[`p${index}`]
+            if (typeof piece !== 'string' || piece.length === 0) break
+            hash.update(piece)
+            parts.push(piece)
+            chars += piece.length
+          }
+          if (chars === 0) break
+          length += chars
           const pending = slice()
           if (pending) await pending
         }
