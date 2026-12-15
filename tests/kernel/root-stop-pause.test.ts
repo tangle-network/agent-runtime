@@ -705,9 +705,13 @@ describe('an opted-in root pauses where it used to stop', () => {
 
   // Retained usage before the last worker settled. Even if that worker returned all
   // 24,000 tokens, the other two actors had already spent 5,876 over the entire cap.
-  it.each(['tokens', 'resource'] as const)(
-    'settles an overdrawn %s pool while a real child still owns a reservation',
-    async (channel) => {
+  it.each([
+    ['tokens', 'interrupted'],
+    ['tokens', 'returned'],
+    ['resource', 'returned'],
+  ] as const)(
+    'settles an overdrawn %s pool with a live child after the drive %s',
+    async (channel, outcome) => {
       const dir = await runDirectory()
       const runId = `unrecoverable-${channel}`
       const started = Promise.withResolvers<void>()
@@ -775,6 +779,8 @@ describe('an opted-in root pauses where it used to stop', () => {
             else await charge
             const b = scope.budget
             beforeRefund = b.resources?.compute?.remaining ?? b.tokensLeft
+            if (outcome === 'interrupted')
+              throw new BackendTransportError('bridge', 'execution cancelled', { status: 503 })
           },
           driverRetry: { pauseRootStops: true, initialBackoffMs: 1, maxBackoffMs: 1 },
           deliverable: { describe: 'The word done.', check: (out: unknown) => out === 'done' },
@@ -785,7 +791,11 @@ describe('an opted-in root pauses where it used to stop', () => {
       expect(beforeRefund).toBe(-29_876)
       expect(events.filter((event) => event.kind === 'paused')).toEqual([])
       const attempts = events.filter((e) => e.kind === 'driver-attempt' && e.id === runId)
-      expect(attempts).toMatchObject([{ record: { stop: 'budget-exhausted' } }])
+      const record =
+        outcome === 'interrupted'
+          ? { stop: 'budget-exhausted' }
+          : { stop: 'completed', repromptRefusedBy: 'budget-exhausted' }
+      expect(attempts).toMatchObject([{ record }])
       expect(result).not.toMatchObject({ reason: 'cancelled' })
       expect(result.continuation).toMatchObject({ stopPauses: 0 })
     },

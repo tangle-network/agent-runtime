@@ -1066,8 +1066,10 @@ export class DriverRetryLoop {
       return { reentered: false, progress: beforeWait }
     }
     const stop = budgetStop(run.budget(), this.limits.now())
-    // A deadline ends the wait; an opted-in root pauses on a spent pool, where a steer reaches it.
-    if (stop === 'deadline' || (stop !== undefined && this.pausesStop(stop)))
+    // A spent pool goes straight to the opted-in root's continuation decision. It can
+    // pause for a refund or finish. Falling through to a worker wake would wait until
+    // the deadline when no refund could ever pay for another turn.
+    if (stop === 'deadline' || (stop !== undefined && run.stopPause !== undefined))
       return { reentered: false, progress: beforeWait }
     const woken = await wait.wake(attempt + 1)
     const afterWait = run.progress()
