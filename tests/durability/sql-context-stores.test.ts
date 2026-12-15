@@ -475,9 +475,13 @@ describe('SQL context store invariants', () => {
       db.database.exec(
         "UPDATE agent_run_blobs SET data = substr(data, 1, length(data) - 1) || 'x' WHERE char_start = (SELECT MAX(char_start) FROM agent_run_blobs)",
       )
-      await expect((await run.readSnapshot!()).blobs.get(ref)).rejects.toThrow(/corrupt stored blob/)
+      await expect((await run.readSnapshot!()).blobs.get(ref)).rejects.toThrow(
+        /corrupt stored blob/,
+      )
       db.database.exec('DELETE FROM agent_run_blobs WHERE char_start > 0')
-      await expect((await run.readSnapshot!()).blobs.get(ref)).rejects.toThrow(/missing stored blob/)
+      await expect((await run.readSnapshot!()).blobs.get(ref)).rejects.toThrow(
+        /missing stored blob/,
+      )
     } finally {
       db.database.close()
     }
