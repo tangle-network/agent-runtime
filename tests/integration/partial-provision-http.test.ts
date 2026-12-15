@@ -41,14 +41,13 @@ const FILES = ['inputs/commission.md', 'inputs/sources/handoff.md'].map((path) =
  * `deleteFails`, every delete times out 504 and the box stands, so its key replays it.
  */
 async function partialProvisionPeer(
-  options: { deleteFails?: boolean; hideRetirement?: boolean; interruptDispatch?: boolean } = {},
+  options: { deleteFails?: boolean; hideRetirement?: boolean } = {},
 ) {
   const requests: string[] = []
   const creates: string[] = []
   // How Sandbox answered each create, in order.
   const outcomes: Array<'created' | 'idempotent_replay' | 'refused'> = []
   const deletes: string[] = []
-  const executions: string[] = []
   const boxes = new Map<string, { key: string; metadata: unknown; deleted: boolean }>()
   const spent = new Set<string>()
   let url = ''
@@ -110,21 +109,6 @@ async function partialProvisionPeer(
         nativeSessionCaptureVersion: 2,
         nativeSessionCaptureHarnesses: ['opencode'],
       })
-    if (options.interruptDispatch && request.method === 'POST') {
-      if (runtime === '/agents/sessions') {
-        const input: { sessionId: string } = JSON.parse(text)
-        return json(200, { id: input.sessionId, status: 'running' })
-      }
-      if (runtime === '/agents/run/stream') {
-        executions.push(String(request.headers['x-execution-id'] ?? ''))
-        return json(502, {
-          error: {
-            code: 'PROFILE_FILES_MATERIALIZE_INTERRUPTED',
-            message: `Sandbox ${id} is RUNNING but INCOMPLETELY PROVISIONED`,
-          },
-        })
-      }
-    }
     if (runtime === '/agents/profile-bundle/claim')
       return json(404, { error: { code: 'NOT_FOUND', message: 'Not found' } })
     // Every other in-box call is the profile's file delivery: it never answers in time.
@@ -165,7 +149,7 @@ async function partialProvisionPeer(
   })
   // The boxes that were never deleted.
   const standing = () => [...boxes].flatMap(([id, box]) => (box.deleted ? [] : [id]))
-  return { provider, requests, creates, outcomes, deletes, standing, executions }
+  return { provider, requests, creates, outcomes, deletes, standing }
 }
 
 /** The SDK's partial provision, found in a cause chain. */
@@ -197,7 +181,6 @@ async function driveRetainedTurn(
   provider: AgentEnvironmentProvider,
   directory: string,
   maxAttempts: number,
-  files = FILES,
 ) {
   const records: DriverAttemptRecord[] = []
   let failure: unknown
@@ -208,7 +191,7 @@ async function driveRetainedTurn(
           provider,
           environment: {
             idempotencyKey: 'partial-provision',
-            profile: testAgentProfile('worker', files.length ? { resources: { files } } : {}),
+            profile: testAgentProfile('worker', { resources: { files: FILES } }),
           },
           turn: { turnId: 'partial-turn', prompt: 'Read local evidence.' },
           materializationTimeoutMs: 30_000,
@@ -279,28 +262,6 @@ it('a partial provision whose delete failed replays its box under the same key',
   // The failure still hands the caller that box.
   expect(partialProvision(failure)).toMatchObject({ status: 502 })
   expect(handedBack(failure)).toBe('sandbox-1')
-}, 120_000)
-
-it('a partial provision at dispatch replays the original box and turn', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'partial-provision-dispatch-'))
-  onTestFinished(() => rm(directory, { recursive: true, force: true }))
-  const peer = await partialProvisionPeer({ interruptDispatch: true })
-  const { records, failure } = await driveRetainedTurn(peer.provider, directory, 2, [])
-
-  // The driver only sees the HTTP refusal after handing the turn to the provider.
-  // Preserve its recovery point, including on the first (fresh) allocation.
-  expect(peer.creates).toEqual(['partial-provision', 'partial-provision'])
-  expect(peer.outcomes).toEqual(['created', 'idempotent_replay'])
-  expect(peer.deletes).toEqual([])
-  expect(peer.standing()).toEqual(['sandbox-1'])
-  expect(peer.executions.length).toBeGreaterThanOrEqual(2)
-  expect(new Set(peer.executions).size).toBe(1)
-  expect(peer.executions[0]).toBeTruthy()
-  expect(records).toMatchObject([
-    { attempt: 1, classification: 'transient' },
-    { attempt: 2, classification: 'transient' },
-  ])
-  expect(partialProvision(failure)).toMatchObject({ status: 502 })
 }, 120_000)
 
 /** A root that spawns one worker whose profile mounts {@link FILES} on `peer`'s Sandbox. */

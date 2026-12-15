@@ -580,10 +580,9 @@ async function runtime(
   path: string,
 ): Promise<void> {
   const input = request.method === 'POST' ? await body(request) : {}
+  const refusesDispatch = scenario === 'dispatch-refused' || scenario === 'dispatch-partial'
   if (path === '/backend') {
-    const selected =
-      !scenario.startsWith('dispatch-') ||
-      (scenario === 'dispatch-refused' && state.runs.length > 0)
+    const selected = !scenario.startsWith('dispatch-') || (refusesDispatch && state.runs.length > 0)
     if (scenario.startsWith('dispatch-'))
       note('backend-status', { environmentId, status: selected ? 200 : 404 })
     return json(
@@ -719,8 +718,15 @@ async function runtime(
       ref.sessionId !== input.sessionId
     )
       throw new Error('SDK dispatch identity mismatch')
-    if (scenario === 'dispatch-refused' && !state.finish) {
+    if (refusesDispatch && !state.finish) {
       if (existing) throw new Error('predispatch refusal cannot hide an admitted execution')
+      if (scenario === 'dispatch-partial') {
+        note('dispatch-refused', { environmentId, executionId, input, status: 502 })
+        return json(response, 502, {
+          code: 'PROFILE_FILES_MATERIALIZE_INTERRUPTED',
+          message: 'Sandbox box-1 is RUNNING but INCOMPLETELY PROVISIONED',
+        })
+      }
       note('dispatch-refused', { environmentId, executionId, input, status: 503 })
       return json(response, 503, {
         status: 'error',

@@ -210,9 +210,10 @@ it.each([false, true])(
   },
 )
 
-it.each(['dispatch-refused', 'dispatch-lost-reply'] as const)(
+it.each(['dispatch-refused', 'dispatch-partial', 'dispatch-lost-reply'] as const)(
   'required native capture %s preserves the original box and dispatch identity after restart',
   async (scenario) => {
+    const refused = scenario !== 'dispatch-lost-reply'
     await withFixture(scenario, executables, async (fixture) => {
       await fixture.wait('first failed dispatch reached the actual attempt callback', async () =>
         (await fixture.state()).requests.some(
@@ -232,8 +233,13 @@ it.each(['dispatch-refused', 'dispatch-lost-reply'] as const)(
       expect(readRecords(join(fixture.directory, 'attempts.jsonl'))).toEqual([
         expect.objectContaining({ attempt: 1, error: expect.any(String) }),
       ])
-      if (scenario === 'dispatch-refused')
-        expect(requests(firstState, 'dispatch-refused')).toHaveLength(firstPosts.length)
+      if (refused) {
+        expect(requests(firstState, 'dispatch-refused').map((row) => row.status)).toEqual(
+          firstPosts.map(() => (scenario === 'dispatch-partial' ? 502 : 503)),
+        )
+      } else {
+        expect(requests(firstState, 'dispatch-reply-lost')).toHaveLength(1)
+      }
       const wire = firstPosts[0]!
       const requested = object(object(wire.input).runControlRef)
       expect(requested).toMatchObject({
@@ -241,7 +247,7 @@ it.each(['dispatch-refused', 'dispatch-lost-reply'] as const)(
         sessionId: original.intents[0]!.sessionId,
         executionId: original.intents[0]!.executionId,
       })
-      expect(firstState.runs).toHaveLength(scenario === 'dispatch-refused' ? 0 : 1)
+      expect(firstState.runs).toHaveLength(refused ? 0 : 1)
       expect(firstState.requests.some((row) => row.kind === 'required-capture-capabilities')).toBe(
         true,
       )
@@ -252,13 +258,6 @@ it.each(['dispatch-refused', 'dispatch-lost-reply'] as const)(
         ),
       ).toBe(true)
       expect(requests(firstState, 'delete')).toHaveLength(0)
-      expect(
-        firstState.requests.some(
-          (row) =>
-            row.kind ===
-            (scenario === 'dispatch-refused' ? 'dispatch-refused' : 'dispatch-reply-lost'),
-        ),
-      ).toBe(true)
       await fixture.killCoordinator()
       await fixture.control({ finish: true })
       await fixture.resume()
@@ -282,7 +281,7 @@ it.each(['dispatch-refused', 'dispatch-lost-reply'] as const)(
       const dispatched = after.filter(
         (event) => event.kind === 'execution-admitted' && event.admission.phase === 'dispatched',
       )
-      if (scenario === 'dispatch-refused') expect(dispatched).toHaveLength(1)
+      if (refused) expect(dispatched).toHaveLength(1)
       else {
         // An existing running session may dedupe without an exact receipt. Keep UNKNOWN;
         // executionId alone never authorizes an admission, abandonment or another turn.
@@ -308,14 +307,12 @@ it.each(['dispatch-refused', 'dispatch-lost-reply'] as const)(
         status: 'running',
       })
       expect(requests(state, 'dispatch')).toHaveLength(1)
-      expect(requests(state, 'execution-started-sent')).toHaveLength(
-        scenario === 'dispatch-refused' ? 1 : 0,
-      )
+      expect(requests(state, 'execution-started-sent')).toHaveLength(refused ? 1 : 0)
       expect(state.provisions[0]!.key).toBe(original.intents[0]!.idempotencyKey)
       expect(requests(state, 'delete')).toHaveLength(0)
       expect(requests(state, 'native-result-ready')).toHaveLength(0)
       const posts = requests(state, 'stream-http-request')
-      if (scenario === 'dispatch-refused') expect(posts).toHaveLength(firstPosts.length + 1)
+      if (refused) expect(posts).toHaveLength(firstPosts.length + 1)
       else {
         expect(posts.length).toBeGreaterThanOrEqual(1)
         expect(posts.length).toBeLessThanOrEqual(2)
