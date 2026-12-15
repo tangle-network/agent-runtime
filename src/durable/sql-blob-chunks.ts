@@ -81,6 +81,9 @@ export function sqlBlobChunks(db: SqlAdapter, table: string, runId: string) {
            ON CONFLICT (run_id, digest, char_start) DO UPDATE SET data = excluded.data`,
           [runId, digest, start, chunk],
         )
+        // A synchronous driver behind an async adapter never yields on its own.
+        const pending = slice()
+        if (pending) await pending
       }
       return { digest, length: text.length }
     },

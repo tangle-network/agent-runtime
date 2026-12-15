@@ -83,8 +83,12 @@ export async function parseJsonInSlices(text: string): Promise<unknown> {
     for (let from = start + 1; from < end; ) {
       let cut = Math.min(from + STRING_PIECE, end)
       if (cut < end) {
-        const backslash = text.lastIndexOf('\\', cut - 1)
-        if (backslash >= from && backslash >= cut - 6) {
+        // Look only at the six characters an escape crossing the cut can occupy; a search of
+        // the whole prefix would rescan the string for every piece.
+        let backslash = cut - 1
+        const floor = Math.max(from, cut - 6)
+        while (backslash >= floor && text.charCodeAt(backslash) !== 0x5c) backslash--
+        if (backslash >= floor) {
           let run = backslash
           while (run > from && text.charCodeAt(run - 1) === 0x5c) run--
           // A run preceded by another character starts an escape. A run that starts at `from`
