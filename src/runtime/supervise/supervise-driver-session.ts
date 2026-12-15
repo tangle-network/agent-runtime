@@ -39,6 +39,8 @@ export function driveHarnessFromBackend(
   maxTurns?: number,
   rootStream?: RootStreamSink,
   seatSelection?: ManagerSeatSelection,
+  /** The settlement may keep this manager's environment for a later process to continue. */
+  environmentOutlivesDrive = false,
 ): DriveHarness {
   if (maxTurns !== undefined && maxTurns < 0) {
     throw new ValidationError(
@@ -151,9 +153,15 @@ export function driveHarnessFromBackend(
       state.lastExecutor?.harnessTranscriptSettled?.() ?? Promise.resolve()
   }
   drive.closeSeatSegment = async (reason) => {
+    // A kept environment's proxy grant is pinned to this stored secret's id, and Sandbox drops a
+    // grant whose source was deleted or created again. Deleting it here left a reopen in the kept
+    // box with no coordination credential, so the next process updates it in place instead.
+    const keep = environmentOutlivesDrive && reason !== 'paused'
     const results = await Promise.allSettled([
       manager.closeSeatSegment(reason),
-      ...[...(state.coordinationSecrets?.values() ?? [])].map((secret) => secret.release()),
+      ...[...(state.coordinationSecrets?.values() ?? [])].map((secret) =>
+        keep ? secret.stop() : secret.release(),
+      ),
     ])
     const failures = results.flatMap((result) =>
       result.status === 'rejected' ? [result.reason] : [],
