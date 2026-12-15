@@ -252,12 +252,8 @@ function retainedOwnerSeam(
       ...(record === undefined
         ? {}
         : {
-            onHarnessTranscript: async (
-              task: unknown,
-              capture: HarnessTranscriptCapture,
-              result: ExecutorResult<unknown> | undefined,
-            ) => {
-              await record(task, capture, result)
+            onHarnessTranscript: async (...args: Parameters<NonNullable<typeof record>>) => {
+              await record(...args)
               onRecorded()
             },
           }),

@@ -38,6 +38,7 @@ import { recordedSeatStages, seatExecutionProfile } from './seat-chain'
 import { detachedSnapshot } from './snapshot'
 import { assertValidSpend } from './spend-validation'
 import { withRootSegment } from './supervise-root-profile'
+import type { TraceSource } from './trace-source'
 import type {
   ExecutionBindingReceipt,
   ExecutorExecutionBinding,
@@ -429,6 +430,7 @@ export async function recordScopeOwnerHarnessTranscript(
   task: unknown,
   capture: HarnessTranscriptCapture,
   result?: ExecutorResult<unknown>,
+  trace?: TraceSource,
 ): Promise<void> {
   const state = ownerMaterializationState(scope)
   const node = scopeOwnerExecutorNodeContext(scope)
@@ -446,6 +448,7 @@ export async function recordScopeOwnerHarnessTranscript(
       task: input,
       ...(outRef === undefined ? {} : { outRef }),
       harnessTranscript,
+      trace,
       journal: state.journal,
       roots: [state.root, state.retainedRoot],
       blobs: state.blobs,
