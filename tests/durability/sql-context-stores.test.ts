@@ -8,7 +8,10 @@ import { contentAddress } from '../../src/durable/content-address'
 import { openSqlRunStore } from '../../src/durable/sql-run-store'
 import type { CoordinationEvent } from '../../src/mcp/tools/coordination-events'
 import { runGraph } from '../../src/runtime/supervise/graph'
-import { createFencedSqlRunContext } from '../../src/runtime/supervise/sql-run-context'
+import {
+  createFencedSqlRunContext,
+  getSqlSnapshotBlobFields,
+} from '../../src/runtime/supervise/sql-run-context'
 import type { SpawnEvent } from '../../src/runtime/supervise/types'
 import { conformanceGraph } from '../helpers/durability/conformance-graph'
 import { openSql } from '../helpers/durability/sql-adapter'
@@ -59,7 +62,54 @@ describe('SQL context store invariants', () => {
       }
       await expect(run.readSnapshot!()).rejects.toThrow(/content hash/)
       await expect(run.acquire()).rejects.toThrow(/content hash/)
+      expect(await getSqlSnapshotBlobFields(snapshot.blobs, ref, ['events'])).toEqual({
+        events: output.events,
+      })
       expect(await snapshot.blobs.get(ref)).toEqual(output)
+    } finally {
+      db.database.close()
+    }
+  })
+
+  it('reads detached fields only from the exact verified snapshot reader', async () => {
+    const db = await database()
+    try {
+      const run = await createFencedSqlRunContext(db.adapter, 'fields')
+      const reserved = '__proto__'
+      const nested = [{ constructor: [1] }]
+      const output = { [reserved]: nested, toString: null, other: 'skip' }
+      const ref = contentAddress(output)
+      const lease = await run.acquire()
+      try {
+        await lease.context.blobs.put(ref, output)
+        await lease.context.blobs.put(contentAddress(null), null)
+        await lease.context.blobs.put(contentAddress([]), [])
+        await expect(getSqlSnapshotBlobFields(lease.context.blobs, ref, [])).rejects.toThrow(
+          /verified SQL/,
+        )
+      } finally {
+        await lease.release()
+      }
+      const { blobs } = await run.readSnapshot!()
+      for (const other of [run.blobs, Object.freeze({ ...blobs })]) {
+        await expect(getSqlSnapshotBlobFields(other, ref, [])).rejects.toThrow(/verified SQL/)
+      }
+      const names = ['__proto__', 'toString', 'constructor', 'absent', '__proto__']
+      const fields = await getSqlSnapshotBlobFields(blobs, ref, names)
+      expect(Object.getPrototypeOf(fields!)).toBe(null)
+      expect(Object.keys(fields!)).toEqual(['__proto__', 'toString'])
+      expect(fields!.toString).toBeNull()
+      const selected = fields![reserved] as typeof nested
+      selected[0]!.constructor.push(2)
+      expect(await getSqlSnapshotBlobFields(blobs, ref, ['__proto__'])).toEqual({
+        [reserved]: nested,
+      })
+      expect(await blobs.get(ref)).toEqual(output)
+      expect(await getSqlSnapshotBlobFields(blobs, ref, ['missing'])).toEqual({})
+      expect(await getSqlSnapshotBlobFields(blobs, contentAddress(0), names)).toBeUndefined()
+      for (const value of [null, []]) {
+        expect(await getSqlSnapshotBlobFields(blobs, contentAddress(value), names)).toBeNull()
+      }
     } finally {
       db.database.close()
     }

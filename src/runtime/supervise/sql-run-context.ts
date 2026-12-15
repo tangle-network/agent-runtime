@@ -43,6 +43,44 @@ export interface FencedSqlRunContext extends RunContext {
   acquire(signal?: AbortSignal): Promise<RunContextLease>
 }
 
+// Only a completed readSnapshot can register a reader. The map keeps the
+// verified JSON private and releases it with the reader.
+const snapshotReaders = new WeakMap<
+  object,
+  { values: ReadonlyMap<string, unknown>; large: WeakSet<object> }
+>()
+
+/**
+ * Copy selected fields from a verified SQL snapshot.
+ *
+ * Pass the exact `blobs` returned by `readSnapshot()`. A missing ref returns
+ * undefined. An array, scalar or null returns null. The result has a null
+ * prototype and includes only requested own fields. Explicit nulls stay present.
+ * @experimental
+ */
+export async function getSqlSnapshotBlobFields(
+  blobs: Readonly<Pick<RunContext['blobs'], 'get'>>,
+  ref: string,
+  names: readonly string[],
+): Promise<Record<string, unknown> | null | undefined> {
+  const reader = snapshotReaders.get(blobs)
+  if (!reader) throw new TypeError('Expected the blob reader from a verified SQL snapshot')
+  const value = reader.values.get(ref)
+  if (value === undefined) return undefined
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+  const fields: Record<string, unknown> = Object.create(null)
+  const checkpoint = replaySlice()
+  for (const name of new Set(names)) {
+    if (typeof name !== 'string') throw new TypeError('Expected a field name')
+    const pending = checkpoint()
+    if (pending) await pending
+    if (Object.hasOwn(value, name)) {
+      fields[name] = await copyParsedSqlBlob(Reflect.get(value, name), reader.large)
+    }
+  }
+  return fields
+}
+
 type Entry =
   | { kind: 'begin'; root: string; at: string }
   | { kind: 'events'; root: string; events: SpawnEvent[] }
@@ -86,7 +124,7 @@ export async function createFencedSqlRunContext(
       journal: Object.freeze({
         loadTree: (root: string, hint?: { forNode: string }) => view.journal.loadTree(root, hint),
       }),
-      blobs: Object.freeze({ get: (ref: string) => view.blobs.get(ref) }),
+      blobs: view.snapshotBlobs(),
       coordinationLog: Object.freeze({
         load: async (id: string, owner?: CoordinationOwnerId) =>
           structuredClone(await view.loadCoordination(id, owner)),
@@ -251,6 +289,11 @@ async function projection(entries: readonly Entry[]) {
   return {
     journal,
     blobs,
+    snapshotBlobs() {
+      const reader = Object.freeze({ get: blobs.get })
+      snapshotReaders.set(reader, { values, large })
+      return reader
+    },
     async put({ ref, value }: SqlBlobEntry, append: (text: string) => Promise<void>) {
       const { snapshot, text } = await encodeDetachedResultBlob(ref, value, {
         largeSnapshots: large,
