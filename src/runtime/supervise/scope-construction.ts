@@ -139,6 +139,9 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
   }
   scopeNodeReaders.set(scope, {
     root: args.parentId,
+    get childCount() {
+      return children.size
+    },
     read(id) {
       const child = children.get(id)
       return child === undefined ? undefined : nodeSnapshot(args.parentId, child)

@@ -204,6 +204,7 @@ export const scopeNodeReaders = new WeakMap<
   {
     readonly root: NodeId
     readonly read: (id: NodeId) => NodeSnapshot | undefined
+    readonly childCount: number
   }
 >()
 

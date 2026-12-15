@@ -60,20 +60,15 @@ async function settledWithoutDrain({ state, settlements }: WaitingEnv): Promise<
 }
 
 function hasOpenWork(env: WaitingEnv, options?: { readonly includeSettled?: boolean }): boolean {
-  const { running, unqueued, queued } = env.workers.openWork()
-  const includeSettled = options?.includeSettled !== false
-  const queuedWork = includeSettled
-    ? queued.length > 0
-    : queued.some((record) => record.event.type !== 'settled')
-  const pending = includeSettled
-    ? env.bus.pending(wakeEventKinds) > 0
-    : env.bus
-        .queued([...wakeEventKinds, 'question'])
-        .some((record) => record.event.type !== 'settled')
+  if (env.workers.hasPendingWorker()) return true
+  // wakeEventKinds includes all result kinds counted by openWork.
+  const pending =
+    options?.includeSettled !== false
+      ? env.bus.pending(wakeEventKinds) > 0
+      : env.bus
+          .queued([...wakeEventKinds, 'question'])
+          .some((record) => record.event.type !== 'settled')
   return (
-    running.length > 0 ||
-    unqueued.length > 0 ||
-    queuedWork ||
     pending ||
     env.openReceiptCount() > 0 ||
     env.leadPublishing() > 0 ||
@@ -205,10 +200,9 @@ async function waitForWakeCondition(
         !input.signal.aborted &&
         Date.now() < wakeAt
       ) {
-        const { running, unqueued } = workers.openWork()
         // Both executing and completed-but-unread children still need cursor delivery.
         const drained =
-          !cursorIdle && (running.length > 0 || unqueued.length > 0)
+          !cursorIdle && workers.hasPendingWorker()
             ? ensureDrain(env)
             : new Promise<boolean>(() => undefined)
         const done = await Promise.race([

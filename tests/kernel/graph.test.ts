@@ -11,6 +11,7 @@ import type { ToolSpan } from '@tangle-network/agent-eval'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { describe, expect, it, vi } from 'vitest'
 import { InMemorySpawnJournal } from '../../src/durable/in-memory-spawn-stores'
+import { FileSpawnJournal } from '../../src/durable/spawn-journal/journal-store'
 import type {
   MakeWorkerAgent,
   WorkerSpawnContext,
@@ -199,7 +200,8 @@ describe('run_graph — a director runs an agent graph as ONE subtask of its own
     tools: runtimeToolDeclarations('run_graph', 'spawn_worker'),
   })
 
-  it('admits and settles map items without a full tree snapshot per item', async () => {
+  it.each(['memory', 'file'])('avoids per-item map snapshots on %s', async (store) => {
+    const dir = store === 'file' ? await mkdtemp(join(tmpdir(), 'map-observation-')) : undefined
     const items = Array.from({ length: 64 }, (_, index) => index)
     const contexts: Array<WorkerSpawnContext | undefined> = []
     const snapshots = vi.spyOn(observation, 'makeTreeView')
@@ -229,6 +231,9 @@ describe('run_graph — a director runs an agent graph as ONE subtask of its own
       }
       await superviseForTest(director, 'review', {
         runId: 'map-observation',
+        journal: dir
+          ? new FileSpawnJournal(join(dir, 'journal.jsonl'))
+          : new InMemorySpawnJournal(),
         budget: { maxIterations: 250, maxTokens: 200_000 },
         makeLeafAgent: leafSeam([], { list: { output: () => ({ items }) } }, contexts),
         brain: scriptedDriverBrain([
@@ -248,6 +253,7 @@ describe('run_graph — a director runs an agent graph as ONE subtask of its own
       expect(snapshots.mock.calls.length).toBeLessThan(items.length)
     } finally {
       snapshots.mockRestore()
+      if (dir) await rm(dir, { recursive: true, force: true })
     }
   })
 
