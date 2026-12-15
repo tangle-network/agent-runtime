@@ -85,6 +85,7 @@ const captureProof = {
 }
 let origin = ''
 const holds = new Set<ServerResponse>()
+const subscriptionClosed = Promise.withResolvers<void>()
 const pendingGrandchildCreates = new Map<ServerResponse, string>()
 const nativeActions = new Map<string, Promise<void>>()
 const sessions = new Map<
@@ -162,7 +163,8 @@ function sse(
   response: ServerResponse,
   frames: Array<{ type: string; data: object }> | Buffer,
 ): void {
-  response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
+  if (!response.headersSent)
+    response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
   if (Buffer.isBuffer(frames)) response.end(frames)
   else {
     writeFrames(response, frames)
@@ -907,6 +909,7 @@ async function runtime(
       // Leave the socket open until the SDK's own request timer expires. An HTTP
       // error response would exercise the client's status retry path instead.
       note('subscription-timeout', { environmentId, executionId: run.executionId })
+      response.once('close', () => subscriptionClosed.resolve())
       holds.add(response)
       response.once('close', () => holds.delete(response))
       return
@@ -941,6 +944,12 @@ async function runtime(
     }
     if (run.environmentId !== environmentId) throw new Error('SDK event target mismatch')
     if (exactResult && scenario.startsWith('json-observation-')) {
+      if (scenario === 'json-observation-long-stream-retry-success') {
+        // The retained worker stays alive through the client's opening timeout.
+        response.writeHead(200, { 'content-type': 'text/event-stream' })
+        response.flushHeaders()
+        await subscriptionClosed.promise
+      }
       durableBytes(join(directory, `${nativeEventFile(run.executionId)}.exact`), 'ready')
       note('exact-result-handshake', { executionId: run.executionId, sessionId: run.sessionId })
       if (
