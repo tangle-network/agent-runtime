@@ -208,6 +208,20 @@ function flushAccepted(run: NativeRun): void {
     environmentId: run.environmentId,
   })
 }
+function rootReadUnavailable(run: NativeRun, response: ServerResponse): boolean {
+  if (!rootReadOutage || runProfile(run).name !== 'root') return false
+  note('root-read-timeout', {
+    environmentId: run.environmentId,
+    executionId: run.executionId,
+    status: 504,
+  })
+  jsonError(response, 504, {
+    code: 'TIMEOUT',
+    message: 'Request timed out after 30000ms',
+    retryable: true,
+  })
+  return true
+}
 async function replay(
   run: NativeRun,
   response: ServerResponse,
@@ -727,6 +741,8 @@ async function runtime(
         sessionId: existing.sessionId,
         requestDigest: existing.runControlRef.requestDigest,
       })
+      // A duplicate POST reads the existing execution, just like a status or event read.
+      if (rootReadUnavailable(existing, response)) return
       // Dispatch admits the original execution before Runtime opens result/observation reads.
       // Waiting for result consumption here would make idempotent replay wait on itself.
       if (scenario === 'sql-conformance') sse(response, terminal(existing, scenario).slice(0, 1))
@@ -914,18 +930,7 @@ async function runtime(
       response.once('close', () => holds.delete(response))
       return
     }
-    if (rootReadOutage && runProfile(run).name === 'root') {
-      note('root-read-timeout', {
-        environmentId,
-        executionId: run.executionId,
-        status: 504,
-      })
-      return jsonError(response, 504, {
-        code: 'TIMEOUT',
-        message: 'Request timed out after 30000ms',
-        retryable: true,
-      })
-    }
+    if (rootReadUnavailable(run, response)) return
     if (sessionMatch) {
       return json(response, 200, {
         id: run.sessionId,

@@ -144,46 +144,71 @@ async function assertOneIdentity(fixture: ProcessFixture, expected?: unknown): P
   return identity
 }
 
-it('keeps the exact newly created environment when a detached dispatch loses its reply', async () => {
-  await withFixture(
-    'dispatch-lost-reply',
-    executables,
-    async (fixture) => {
-      const admissions = join(fixture.directory, 'direct-admissions.jsonl')
-      const provider = fixtureProvider(fixture, 'tangle-sandbox')
-      await expect(
-        startRetainedRun({
+it.each([false, true])(
+  'a lost reply retains one detached execution with a replay outage of %s',
+  async (rootReadOutage) => {
+    await withFixture(
+      'dispatch-lost-reply',
+      executables,
+      async (fixture) => {
+        const admissions = join(fixture.directory, 'direct-admissions.jsonl')
+        const provider = fixtureProvider(fixture, 'tangle-sandbox')
+        const start = startRetainedRun({
           provider,
           environment: {
             idempotencyKey: 'lost-dispatch',
             profile: {
-              name: 'worker',
+              name: 'root',
               harness: 'opencode',
               model: { provider: 'offline', default: 'offline-test-model' },
             },
           },
           turn: { turnId: 'turn', prompt: 'Read the retained record.' },
           onAdmission: async (row) => record(admissions, row),
-        }),
-      ).rejects.toThrow()
-      const state = await fixture.state()
-      expect(requests(state, 'dispatch-reply-lost')).toHaveLength(1)
-      expect(requests(state, 'delete')).toHaveLength(0)
-      expect(state.runs).toHaveLength(1)
-      const { environmentId, sessionId, executionId } = state.runs[0]!
-      const rows = readRecords(admissions)
-      expect(rows.map((row) => row.phase)).toEqual(['intent', 'environment'])
-      expect(rows[1]).toMatchObject({ environmentId, sessionId, executionId })
-      const restored = await fixtureProvider(fixture, provider.name).get?.(environmentId)
-      expect(restored?.id).toBe(environmentId)
-      expect(await restored?.session?.(sessionId).status()).toBe('running')
-      const after = await fixture.state()
-      expect(requests(after, 'session-status').at(-1)).toMatchObject({ environmentId, executionId })
-      expect(requests(after, 'dispatch')).toHaveLength(1)
-    },
-    { coordinator: false },
-  )
-})
+        })
+        // The SDK retries the same POST. Only a lost replay leaves admission uncertain.
+        if (rootReadOutage) await expect(start).rejects.toThrow()
+        const control = rootReadOutage ? undefined : (await start).controlRef
+        const state = await fixture.state()
+        expect(requests(state, 'dispatch-reply-lost')).toHaveLength(1)
+        const posts = requests(state, 'stream-http-request')
+        expect(posts.length).toBeGreaterThan(1)
+        expect(new Set(posts.map((post) => post.bodyDigest)).size).toBe(1)
+        expect(requests(state, 'stream-replay')).toHaveLength(posts.length - 1)
+        expect(state.runs).toHaveLength(1)
+        const { environmentId, sessionId, executionId, runControlRef } = state.runs[0]!
+        const rows = readRecords(admissions)
+        expect(rows[0]).toMatchObject({ phase: 'intent', sessionId, executionId })
+        expect(rows[1]).toMatchObject({
+          phase: 'environment',
+          environmentId,
+          sessionId,
+          executionId,
+        })
+        if (rootReadOutage) {
+          expect(requests(state, 'root-read-timeout').length).toBeGreaterThan(0)
+          expect(rows).toHaveLength(2)
+          await fixture.control({ rootReadOutage: false })
+        } else {
+          expect(rows).toHaveLength(3)
+          expect(rows[2]).toMatchObject({ phase: 'dispatched', controlRef: runControlRef })
+          expect(control).toEqual(runControlRef)
+        }
+        const restored = await fixtureProvider(fixture, provider.name).get?.(environmentId)
+        expect(restored?.id).toBe(environmentId)
+        expect(await restored?.session?.(sessionId).status()).toBe('running')
+        const after = await fixture.state()
+        expect(requests(after, 'session-status').at(-1)).toMatchObject({
+          environmentId,
+          executionId,
+        })
+        expect(requests(after, 'dispatch')).toHaveLength(1)
+        expect(requests(after, 'delete')).toHaveLength(0)
+      },
+      { coordinator: false, ...(rootReadOutage && { rootReadOutage }) },
+    )
+  },
+)
 
 it.each(['dispatch-refused', 'dispatch-lost-reply'] as const)(
   'required native capture %s preserves the original box and dispatch identity after restart',
