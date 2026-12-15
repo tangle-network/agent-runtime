@@ -100,15 +100,12 @@ function abortStop(signal: AbortSignal): 'deadline' | 'aborted' {
   return isDeadlineAbortReason(signal.reason) ? 'deadline' : 'aborted'
 }
 
-/** A spent channel that nothing can refill. A live run regains budget only from a settling child's
- *  refund, so a spent token or known resource channel with nothing reserved stays spent until a
- *  cancel or the deadline; pausing on it only holds the root for an operator. */
+/** A reservation can return at most its face value. When even a full refund
+ *  leaves no room, waiting for settlement cannot buy another drive. */
 function budgetCannotRefill(budget: DriverBudgetReadout): boolean {
-  if (budget.tokensCapped !== false && budget.tokensLeft <= 0 && budget.reservedTokens <= 0)
-    return true
-  return Object.values(budget.resources ?? {}).some(
-    (r) => r.known && r.remaining <= 0 && r.reserved <= 0,
-  )
+  if (budget.tokensCapped !== false && budget.tokensLeft + budget.reservedTokens <= 0) return true
+  const resources = Object.values(budget.resources ?? {})
+  return resources.some((r) => !r.known || r.remaining + r.reserved <= 0)
 }
 
 /** The cause an admission or continuation refusal carries: it has no failure of its own. */
