@@ -72,34 +72,6 @@ export function createJournalReader({
   // Prior-process rows first, then this process's bus. `row` indexes THIS concatenation, so the
   // cursor is stable across a restart even though the bus `seq` space restarts with it.
   const priorJournal = opts.priorJournal ?? []
-  const journalRows = (): ReadonlyArray<
-    JournalEntry & { readonly record: BusRecord<CoordinationEvent> }
-  > => {
-    const rows: Array<JournalEntry & { readonly record: BusRecord<CoordinationEvent> }> = []
-    let row = 0
-    for (const record of priorJournal) {
-      rows.push({
-        row: row++,
-        seq: record.seq,
-        at: record.at,
-        priority: record.priority,
-        prior: true,
-        event: undefined,
-        record,
-      })
-    }
-    for (const record of bus.history()) {
-      rows.push({
-        row: row++,
-        seq: record.seq,
-        at: record.at,
-        priority: record.priority,
-        event: undefined,
-        record,
-      })
-    }
-    return rows
-  }
   const readJournal = (raw: unknown, trackOwnRead = true): JournalPage => {
     const a = raw === undefined ? {} : obj(raw)
     const sinceRow =
@@ -123,10 +95,9 @@ export function createJournalReader({
       JOURNAL_READ_BOUNDS.maxMaxBytes,
     )
     const kinds = journalKinds(a.kinds)
-    const matching = journalRows().filter(
-      (candidate) =>
-        candidate.row >= sinceRow && (!kinds || kinds.has(candidate.record.event.type)),
-    )
+    const live = bus.history()
+    const priorRows = priorJournal.length
+    const end = priorRows + live.length
 
     const entries: JournalEntry[] = []
     // Seeded with the array's own two brackets, and each later row adds its separating comma, so
@@ -134,17 +105,30 @@ export function createJournalReader({
     // that ignores the envelope and overshoots the budget by a few bytes on a full page.
     const envelopeBytes = 2
     let usedBytes = envelopeBytes
-    let index = 0
+    let matches = 0
     // A bound APPLIED, which is not the same as "records were left over": an oversize row is
     // consumed and still elided, so a caller keying completeness off `truncated` must see it.
     let bounded = false
-    for (; index < matching.length; index++) {
-      if (entries.length >= limit) {
+    // Visit only the suffix. A filtered page owes an exact count of later matches,
+    // but only entries we can deliver need stamps, redaction and serialization.
+    for (let index = sinceRow; index < end; index++) {
+      const prior = index < priorRows
+      const record = prior ? priorJournal[index]! : live[index - priorRows]!
+      if (kinds && !kinds.has(record.event.type)) continue
+      matches++
+      if (bounded || entries.length >= limit) {
         bounded = true
+        if (kinds) continue
+        matches += end - index - 1
         break
       }
-      const candidate = matching[index] as (typeof matching)[number]
-      const { record, event: _placeholder, ...stamp } = candidate
+      const stamp = {
+        row: index,
+        seq: record.seq,
+        at: record.at,
+        priority: record.priority,
+        ...(prior && { prior: true as const }),
+      }
       const row: JournalEntry = { ...stamp, event: redactedRow(record) }
       // Measured on the ASSEMBLED row, because the stamp is part of what the caller receives; the
       // event alone under-counts by ~50 bytes a row and a full page then overshoots the budget.
@@ -153,7 +137,7 @@ export function createJournalReader({
         bounded = true
         // A row that cannot fit ANY budget would stall the cursor forever, so the first row of a
         // page is always emitted — as a marker when it is too big to render.
-        if (entries.length > 0) break
+        if (entries.length > 0) continue
         const marker: JournalEntry = {
           ...stamp,
           event: { type: record.event.type },
@@ -162,15 +146,14 @@ export function createJournalReader({
         entries.push(marker)
         usedBytes += Buffer.byteLength(safeJsonText(marker), 'utf8')
         // The marker is only ever the FIRST row of a page, so it never adds a separator.
-        index++
-        break
+        continue
       }
       entries.push(row)
       usedBytes += bytes
       // A redaction marker carries no text: the steer stays queued for a read or wake that shows it.
       const shown =
         (row.event as { redactionFailed?: string } | null)?.redactionFailed === undefined
-      if (trackOwnRead && !candidate.prior && record.event.type === 'lead-message' && shown)
+      if (trackOwnRead && !prior && record.event.type === 'lead-message' && shown)
         readSteer(record.seq)
     }
     const last = entries[entries.length - 1]
@@ -179,10 +162,10 @@ export function createJournalReader({
     return {
       entries,
       nextRow,
-      remaining: matching.length - index,
+      remaining: matches - entries.length,
       truncated: bounded,
       bounds: { sinceRow, limit, maxBytes, usedBytes },
-      priorRows: priorJournal.length,
+      priorRows,
     }
   }
 
