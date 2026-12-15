@@ -74,6 +74,7 @@ import {
   type BoundaryAttempt,
   boundaryAttempt,
   boundaryAttemptLine,
+  markBoxStanding,
 } from './supervise/error-message'
 import { detachedSnapshot } from './supervise/snapshot'
 import { freshTurnInput } from './turn-input'
@@ -570,27 +571,31 @@ async function dispatchRetainedRun(
     executionId: identity.executionId,
   })
 
-  const cleanup = { preserve: options.preserveEnvironment }
-  let reference: AgentSessionRef
+  let input: ReturnType<typeof freshTurnInput>
   try {
     options.signal?.throwIfAborted()
     options.turn.signal?.throwIfAborted()
     const turn = options.create
       ? retainedTurnForDispatch(options.turn, options.create)
       : options.turn
-    reference = await environment.dispatch!(
-      freshTurnInput(turn, {
-        turnId: options.turn.turnId,
-        detach: true,
-        ...identity,
-        previousRun: turn.previousRun,
-        ...(options.contextTransfer === undefined
-          ? {}
-          : { contextTransfer: options.contextTransfer }),
-      }),
-    )
+    input = freshTurnInput(turn, {
+      turnId: options.turn.turnId,
+      detach: true,
+      ...identity,
+      previousRun: turn.previousRun,
+      ...(options.contextTransfer === undefined ? {} : { contextTransfer: options.contextTransfer }),
+    })
   } catch (error) {
-    return rejectUnusedEnvironment(environment, error, cleanup)
+    return rejectUnusedEnvironment(environment, error, { preserve: options.preserveEnvironment })
+  }
+
+  // The provider may have accepted the work before its reply failed. The environment
+  // admission is now the recovery point even when this call originally created the box.
+  let reference: AgentSessionRef
+  try {
+    reference = await environment.dispatch!(input)
+  } catch (error) {
+    throw markBoxStanding(error)
   }
   // Every post-dispatch binding failure is triageable: the durable
   // environment admission names the requested coordinates, and the error
@@ -630,7 +635,7 @@ async function dispatchRetainedRun(
       },
       { cause: error },
     )
-    return rejectUnusedEnvironment(environment, bindingError, cleanup)
+    throw markBoxStanding(bindingError)
   }
   await admitDurably(options.onAdmission, {
     phase: 'dispatched',

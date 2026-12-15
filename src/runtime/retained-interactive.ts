@@ -143,6 +143,7 @@ export async function startRetainedInteractiveRun(
   const cleanup = { destroy: destroyInteractiveEnvironment }
   await verifyModelSendBudget(expectedBudget, environment, cleanup)
   let capabilities: AgentEnvironmentCapabilities
+  let request: AgentInteractiveSessionStart
   try {
     assertExactEnvironment(startOptions.provider.name, environment)
     startOptions.signal?.throwIfAborted()
@@ -152,17 +153,10 @@ export async function startRetainedInteractiveRun(
       environment,
     )
     assertInteractiveMethods(startOptions.provider.name, environment)
+    request = interactiveRequest(startOptions, environment, profile, requestedProfileDigest, identity)
   } catch (error) {
     return rejectUnusedEnvironment(environment, error, cleanup)
   }
-
-  const request = interactiveRequest(
-    startOptions,
-    environment,
-    profile,
-    requestedProfileDigest,
-    identity,
-  )
   await admitDurably(onAdmission, {
     phase: 'interactive_environment',
     provider: startOptions.provider.name,
@@ -172,6 +166,7 @@ export async function startRetainedInteractiveRun(
     request,
   })
 
+  // A lost start reply can hide a live process. Keep its durable request for exact recovery.
   const ref = exactStartedRef(
     request,
     await startInteractiveProcess(
