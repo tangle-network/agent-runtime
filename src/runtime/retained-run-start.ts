@@ -403,11 +403,6 @@ export async function startRetainedRun(
       (capabilities.workspace.retainFileOutput !== true || !environment.retainFileOutput)
     )
       throw new Error('this environment cannot publish the declared retained file output')
-    assertRequestedInteractionCapabilities(
-      options.provider.name,
-      options.turn.interactions,
-      capabilities,
-    )
     if (!environment.dispatch || !environment.session) {
       throw new Error(
         `provider "${options.provider.name}" does not expose detached session control`,
@@ -485,11 +480,6 @@ export async function startRetainedRunInEnvironment(
     providerCapabilities,
     environment,
   )
-  assertRequestedInteractionCapabilities(
-    options.provider.name,
-    options.turn.interactions,
-    capabilities,
-  )
   if (!environment.dispatch || !environment.session) {
     throw new Error(`provider "${options.provider.name}" does not expose detached session control`)
   }
@@ -551,15 +541,21 @@ async function dispatchRetainedRun(
   options: DispatchRetainedRunOptions,
 ): Promise<RetainedRunHandle> {
   const { environment, identity } = options
-  if (options.turn.previousRun && environment.capabilities?.retainedControl?.previousRun !== true)
-    throw new Error('this environment cannot fence the retained predecessor before dispatch')
-  if (options.turn.toolChoice === 'none' && !options.capabilities.retainedControl?.toolChoiceNone)
-    throw new Error(`provider "${options.provider.name}" cannot enforce a tool-free retained turn`)
-  assertRequestedInteractionCapabilities(
-    options.provider.name,
-    options.turn.interactions,
-    options.capabilities,
-  )
+  try {
+    if (options.turn.previousRun && environment.capabilities?.retainedControl?.previousRun !== true)
+      throw new Error('this environment cannot fence the retained predecessor before dispatch')
+    if (options.turn.toolChoice === 'none' && !options.capabilities.retainedControl?.toolChoiceNone)
+      throw new Error(
+        `provider "${options.provider.name}" cannot enforce a tool-free retained turn`,
+      )
+    assertRequestedInteractionCapabilities(
+      options.provider.name,
+      options.turn.interactions,
+      options.capabilities,
+    )
+  } catch (error) {
+    return rejectUnusedEnvironment(environment, error, { preserve: options.preserveEnvironment })
+  }
   // The environment admission fires only for a dispatch-capable environment.
   await admitDurably(options.onAdmission, {
     phase: 'environment',
