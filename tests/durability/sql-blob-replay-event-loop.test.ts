@@ -207,4 +207,33 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
       reader.database.close()
     }
   }, 300_000)
+
+  // A bounded turn must not cost throughput: a legacy record read in pieces that each rescan the
+  // value from its start replayed 16 MiB in 9.9 s, against 0.65 s for one read (15 Dec). Replay
+  // grows about linearly with the record, so 16 MiB may take at most twice 16 times the 1 MiB wall.
+  it('replays a legacy inline record in time linear in its size', async () => {
+    const wall = async (mib: number) => {
+      const path = await databasePath()
+      const db = openSql(path)
+      const value = transcript(0, mib)
+      const ref = contentAddress(value)
+      try {
+        const writer = await (await openSqlRunStore(db.adapter, 'legacy', TEST_LEASE)).acquire()
+        try {
+          await writer.append({ kind: 'blobs', ref, value })
+        } finally {
+          await writer.release()
+        }
+      } finally {
+        db.database.close()
+      }
+      const measured = await replay(path, 'legacy', [ref])
+      expect(measured.values).toEqual([{ chars: mib * 1024 * 1024 }])
+      return measured.replayWallMs
+    }
+    const small = await wall(1)
+    const large = await wall(16)
+    console.log(JSON.stringify({ case: 'sql-blob-legacy-linear', wallMs: { 1: small, 16: large } }))
+    expect(large).toBeLessThanOrEqual(2 * 16 * Math.max(small, 1))
+  }, 300_000)
 })
