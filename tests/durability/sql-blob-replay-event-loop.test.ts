@@ -1,12 +1,12 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { monitorEventLoopDelay, PerformanceObserver } from 'node:perf_hooks'
 import { afterEach, describe, expect, it } from 'vitest'
 import { contentAddress } from '../../src/durable/content-address'
 import { openSqlRunStore } from '../../src/durable/sql-run-store'
 import { createFencedSqlRunContext } from '../../src/runtime/supervise/sql-run-context'
 import { openSql, TEST_LEASE } from '../helpers/durability/sql-adapter'
+import { runFixtureProcess } from '../helpers/fixture-process'
 
 /*
  * ops-board #11545: a Platform worker reclaimed a graph run whose history held whole harness
@@ -59,66 +59,28 @@ function transcript(index: number, mib: number) {
   return { schemaVersion: 1, harness: 'claude-code', files, events, skipped: [] }
 }
 
-/** Names the step running now, so the slowest turns can be attributed. */
-let phase = 'idle'
+const child = new URL('../helpers/sql-blob-replay-child.ts', import.meta.url).pathname
 
-/** The event-loop delay the work causes, read with Node's own monitor at 1 ms resolution,
- * with the longest turns by step and the garbage-collection pauses inside the window. */
-async function measured<T>(work: () => Promise<T>) {
-  const histogram = monitorEventLoopDelay({ resolution: 1 })
-  const turns: { phase: string; ms: number }[] = []
-  const pauses: number[] = []
-  const gc = new PerformanceObserver((list) => {
-    for (const entry of list.getEntries()) pauses.push(entry.duration)
-  })
-  gc.observe({ entryTypes: ['gc'] })
-  let last = performance.now()
-  const ticker = setInterval(() => {
-    const now = performance.now()
-    if (now - last > 25) turns.push({ phase, ms: Math.round(now - last) })
-    last = now
-  }, 2)
-  histogram.enable()
-  const started = performance.now()
-  try {
-    const result = await work()
-    return {
-      result,
-      wallMs: performance.now() - started,
-      p99Ms: histogram.percentile(99) / 1e6,
-      maxMs: histogram.max / 1e6,
-      slowestTurns: turns.sort((a, b) => b.ms - a.ms).slice(0, 6),
-      gcPauseMaxMs: Math.round(Math.max(0, ...pauses)),
-    }
-  } finally {
-    histogram.disable()
-    clearInterval(ticker)
-    gc.disconnect()
-    phase = 'idle'
-  }
+interface Replay {
+  replayWallMs: number
+  loopDelayP99Ms: number
+  loopDelayMaxMs: number
+  gcPauseMaxMs: number
+  values: unknown[]
 }
 
-/** A replay reads each settled node's output back, as replaySpawnTree does through blobs.get. */
-async function replay(path: string, runId: string, refs: readonly string[], sizes: number[]) {
-  const db = openSql(path)
-  try {
-    return await measured(async () => {
-      phase = 'acquire'
-      const run = await createFencedSqlRunContext(db.adapter, runId, TEST_LEASE)
-      const lease = await run.acquire()
-      try {
-        for (const [index, ref] of refs.entries()) {
-          phase = `get ${index}`
-          const value = (await lease.context.blobs.get(ref)) as ReturnType<typeof transcript>
-          sizes.push(value.files.reduce((sum, file) => sum + file.content.length, 0))
-        }
-      } finally {
-        await lease.release()
-      }
-    })
-  } finally {
-    db.database.close()
-  }
+/**
+ * Reclaim and replay the run in a fresh process, as the restarted Platform worker did: it
+ * acquires the run (load and projection) and reads each settled node's output back through
+ * blobs.get, as replaySpawnTree does, while Node's own monitor samples its event loop.
+ */
+async function replay(path: string, runId: string, refs: readonly string[]) {
+  const { exitCode, stdout, stderr } = await runFixtureProcess({
+    args: ['--import', 'tsx', child, path, runId, ...refs],
+    cwd: process.cwd(),
+  })
+  if (exitCode !== 0) throw new Error(`replay child exited ${exitCode}: ${stderr}`)
+  return JSON.parse(stdout.trim().split('\n').at(-1)!) as Replay
 }
 
 describe('SQL run blob replay keeps the event loop responsive', () => {
@@ -152,31 +114,22 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
     } finally {
       writer.database.close()
     }
-    const sizes: number[] = []
-    const { wallMs, p99Ms, maxMs, slowestTurns, gcPauseMaxMs } = await replay(
-      path,
-      'replay',
-      refs,
-      sizes,
-    )
+    const measured = await replay(path, 'replay', refs)
+    const { values, ...numbers } = measured
     console.log(
       JSON.stringify({
         case: 'sql-blob-replay',
         blobs: BLOBS,
         mib: MIB,
-        replayWallMs: Math.round(wallMs),
-        loopDelayP99Ms: Number(p99Ms.toFixed(1)),
-        loopDelayMaxMs: Number(maxMs.toFixed(1)),
         largestStatementBytes: statementBytes,
         largestRecordChars: recordChars,
-        gcPauseMaxMs,
-        slowestTurns,
+        ...numbers,
       }),
     )
-    expect(sizes).toEqual(refs.map(() => MIB * 1024 * 1024))
+    expect(values).toEqual(refs.map(() => ({ chars: MIB * 1024 * 1024 })))
     expect(statementBytes).toBeLessThanOrEqual(STATEMENT_LIMIT_BYTES)
-    expect(p99Ms).toBeLessThan(P99_LIMIT_MS)
-    expect(maxMs).toBeLessThan(MAX_LIMIT_MS)
+    expect(measured.loopDelayP99Ms).toBeLessThan(P99_LIMIT_MS)
+    expect(measured.loopDelayMaxMs).toBeLessThan(MAX_LIMIT_MS)
   }, 900_000)
 
   it('loads and replays inline blob rows written before out-of-line storage', async () => {
@@ -197,33 +150,24 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
     } finally {
       db.database.close()
     }
+    const measured = await replay(path, 'legacy', refs)
+    const { values, ...numbers } = measured
+    console.log(JSON.stringify({ case: 'sql-blob-legacy-inline', mib: MIB, ...numbers }))
+    expect(values).toEqual([{ chars: MIB * 1024 * 1024 }, small])
+    expect(measured.loopDelayP99Ms).toBeLessThan(P99_LIMIT_MS)
+    expect(measured.loopDelayMaxMs).toBeLessThan(MAX_LIMIT_MS)
+    // The deferred value is the exact value written, through a lease and through a snapshot.
     const reader = openSql(path)
     try {
-      const { wallMs, p99Ms, maxMs, result } = await measured(async () => {
-        const run = await createFencedSqlRunContext(reader.adapter, 'legacy', TEST_LEASE)
-        const lease = await run.acquire()
-        try {
-          return [await lease.context.blobs.get(refs[0]!), await lease.context.blobs.get(refs[1]!)]
-        } finally {
-          await lease.release()
-        }
-      })
-      console.log(
-        JSON.stringify({
-          case: 'sql-blob-legacy-inline',
-          mib: MIB,
-          replayWallMs: Math.round(wallMs),
-          loopDelayP99Ms: Number(p99Ms.toFixed(1)),
-          loopDelayMaxMs: Number(maxMs.toFixed(1)),
-        }),
-      )
-      expect(result[0]).toEqual(large)
-      expect(result[1]).toEqual(small)
-      const inspection = await createFencedSqlRunContext(reader.adapter, 'legacy', TEST_LEASE)
-      const snapshot = await inspection.readSnapshot!()
+      const run = await createFencedSqlRunContext(reader.adapter, 'legacy', TEST_LEASE)
+      const lease = await run.acquire()
+      try {
+        expect(await lease.context.blobs.get(refs[0]!)).toEqual(large)
+      } finally {
+        await lease.release()
+      }
+      const snapshot = await run.readSnapshot!()
       expect(await snapshot.blobs.get(refs[1]!)).toEqual(small)
-      expect(p99Ms).toBeLessThan(P99_LIMIT_MS)
-      expect(maxMs).toBeLessThan(MAX_LIMIT_MS)
     } finally {
       reader.database.close()
     }
