@@ -8,7 +8,7 @@
 import { monitorEventLoopDelay, PerformanceObserver } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createFencedSqlRunContext } from '../../src/runtime/supervise/sql-run-context'
-import { openSql, TEST_LEASE } from './durability/sql-adapter'
+import { openSqlOffLoop, TEST_LEASE } from './durability/sql-adapter'
 
 const [path, runId, ...refs] = process.argv.slice(2)
 if (!path || !runId) throw new Error('usage: sql-blob-replay-child.ts <database> <runId> <ref>...')
@@ -35,7 +35,8 @@ histogram.enable()
 await delay(5)
 
 const opening = performance.now()
-const db = openSql(path)
+// SQLite runs on a worker, as in Platform, so the loop measures Runtime's own turns.
+const db = openSqlOffLoop(path)
 const openMs = performance.now() - opening
 // Each SQL call that held the loop past 10 ms, by phase and statement verb: node:sqlite runs
 // on the loop, so this names the synchronous driver time inside a slow turn.
@@ -72,7 +73,7 @@ try {
 } finally {
   phase = 'close'
   const closing = performance.now()
-  db.database.close()
+  await db.close()
   closeMs = performance.now() - closing
   phase = 'settle'
 }
