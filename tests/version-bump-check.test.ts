@@ -898,6 +898,11 @@ describe('a shape change is classified from the declarations it was built from',
     ['a callable interface argument', callable],
     ['an item in readonly T[]', (member: string) => report('readonly Answer[]', member)],
     ['an item in ReadonlyArray<T>', (member: string) => report('ReadonlyArray<Answer>', member)],
+    // BudgetReadout (15.0.17): an alias of the global Readonly over a property literal.
+    [
+      'a Readonly<{...}> alias',
+      (member: string) => `export type StartOptions = Readonly<{\n  cwd: string;\n${member}}>;\n`,
+    ],
     ['each variant of an untagged union', (member: string) => variants(member)],
   ])(
     'asks a patch for an added optional member of %s and a major for an added required one',
