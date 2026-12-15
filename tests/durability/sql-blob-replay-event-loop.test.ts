@@ -134,10 +134,17 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
   }, 900_000)
 
   it('writes a large blob through a synchronous driver without one long turn', async () => {
-    // node:sqlite answers inside the awaited call, so only the writer's own slices yield.
-    const db = openSql(await databasePath())
+    // A synchronous driver answers inside the awaited call, so only the writer's own slices
+    // yield. Each chunk INSERT here also holds the thread for 3 ms, as a slow disk would.
+    const db = openSql(await databasePath(), (when, sql) => {
+      if (when !== 'after' || !sql.includes('INSERT INTO agent_run_blobs')) return
+      const until = performance.now() + 3
+      let spins = 0
+      while (performance.now() < until) spins++
+      return spins > 0 ? undefined : undefined
+    })
     try {
-      const value = transcript(0, 2 * MIB)
+      const value = transcript(0, MIB)
       const ref = contentAddress(value)
       const run = await createFencedSqlRunContext(db.adapter, 'write', TEST_LEASE)
       const lease = await run.acquire()
@@ -150,7 +157,7 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
         await lease.release()
       }
       const maxMs = histogram.max / 1e6
-      console.log(JSON.stringify({ case: 'sql-blob-write', mib: 2 * MIB, loopDelayMaxMs: maxMs }))
+      console.log(JSON.stringify({ case: 'sql-blob-write', mib: MIB, loopDelayMaxMs: maxMs }))
       expect(maxMs).toBeLessThan(MAX_LIMIT_MS)
     } finally {
       db.database.close()

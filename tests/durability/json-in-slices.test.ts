@@ -57,13 +57,13 @@ describe('parseJsonInSlices', () => {
   })
 
   it('parses a long unescaped string in linear time', async () => {
-    // Searching the whole prefix for a backslash at every piece made this quadratic: 25 s at
-    // 128 MiB. Linear work takes well under a second here.
-    const text = JSON.stringify({ content: 'x'.repeat(64 * 1024 * 1024) })
+    // Searching the whole prefix for a backslash at every piece made this quadratic: 12 s or
+    // more at 128 MiB. Linear work takes about a second.
+    const text = JSON.stringify({ content: 'x'.repeat(128 * 1024 * 1024) })
     const started = performance.now()
     const value = (await parseJsonInSlices(text)) as { content: string }
-    expect(value.content.length).toBe(64 * 1024 * 1024)
-    expect(performance.now() - started).toBeLessThan(3_000)
+    expect(value.content.length).toBe(128 * 1024 * 1024)
+    expect(performance.now() - started).toBeLessThan(5_000)
   }, 60_000)
 
   it('rejects what JSON.parse rejects', async () => {
