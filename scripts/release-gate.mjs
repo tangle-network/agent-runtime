@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 const repository = 'tangle-network/agent-runtime'
 const repoUrl = `https://github.com/${repository}.git`
 const context = 'gate/release-check'
-const gateId = 'beelink[12]-[a-f0-9]{32}'
+const gateId = '(?:beelink[12]|sandbox)-[a-f0-9]{32}'
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim()
 const description = (tree, gate) => `release-check-v1 tree=${tree} gate=${gate}`
 
@@ -37,17 +37,26 @@ export function releaseReceipt(rows, gated) {
     row.mode === 'install' && row.class === 'normal' && row.command === 'pnpm run release:check')
     .sort((a, b) => String(b.at).localeCompare(String(a.at)))
   const receipt = applicable[0]
-  if (!receipt || receipt.exit !== 0 || receipt.timed_out !== false || receipt.watchdog !== false ||
-    !['detached', 'branch'].includes(receipt.checkout) || typeof receipt.at !== 'string' ||
+  if (!receipt || receipt.exit !== 0 || !ranToEnd(receipt) || typeof receipt.at !== 'string' ||
     !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(receipt.at) ||
     !Number.isFinite(Date.parse(receipt.at)) ||
     applicable.some((row) => row.at === receipt.at && row.gate_id !== receipt.gate_id) ||
-    !/^beelink[12]$/.test(receipt.host ?? '') ||
+    !/^(?:beelink[12]|sandbox)$/.test(receipt.host ?? '') ||
     !new RegExp(`^${receipt.host}-[a-f0-9]{32}$`).test(receipt.gate_id ?? '')) throw new Error('no successful normal/install release:check receipt for the gated commit')
   if (receipt.tested_sha !== gated || !['exact', 'on_base', 'contains_base'].includes(receipt.merge)) {
     throw new Error('release:check tested a different commit; qualify the exact release revision after it is on main')
   }
   return receipt
+}
+
+/** A Beelink receipt says its command neither timed out nor met the watchdog, and how it checked the head out. A Sandbox
+ *  receipt has none of those fields: a run that timed out or was lost ends with exit "NO RESULT", and its verdict is "pass"
+ *  only when every file it selected passed and none was deferred (beelink_gate_sandbox.py writes both). */
+function ranToEnd(receipt) {
+  if (receipt.host === 'sandbox')
+    return receipt.placement === 'sandbox' && receipt.verdict === 'pass' && Array.isArray(receipt.deferred) &&
+      receipt.deferred.length === 0 && receipt.timed_out !== true && receipt.watchdog !== true
+  return receipt.timed_out === false && receipt.watchdog === false && ['detached', 'branch'].includes(receipt.checkout)
 }
 
 export async function hasReleaseGate() {
