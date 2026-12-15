@@ -43,7 +43,7 @@ type FrameRead =
   | { kind: 'event'; value: IteratorResult<AgentEnvironmentEvent> }
   | { kind: 'exact-result' }
   | { kind: 'quiet' }
-type DrainOutcome = 'stop' | 'interrupted' | 'replay-tail'
+type DrainOutcome = 'stop' | 'interrupted' | 'replay-tail' | 'opening-timeout'
 type ObservedPosition = Pick<
   RetainedExecutorContext,
   'observed' | 'onObserved' | 'deadlineMs' | 'onEvidence'
@@ -63,6 +63,24 @@ const streamFailure = (message: string) =>
  */
 const statusSettledEnd = (event: AgentEnvironmentEvent): boolean =>
   event.type === 'done' && event.data.endedWithoutTerminalEvent === true
+
+// The SDK can report a timed-out request followed by a failed end even while the exact
+// execution is running. A recorded error or usage sample still belongs to the worker.
+function openingReadTimeout(event: AgentEnvironmentEvent): boolean {
+  if (
+    event.type !== 'error' ||
+    event.data.code !== 'TIMEOUT' ||
+    event.data.name !== 'TimeoutError' ||
+    event.data.status !== 504 ||
+    typeof event.data.timeoutMs !== 'number' ||
+    event.usage !== undefined ||
+    event.normalized !== undefined ||
+    event.data.usage !== undefined
+  )
+    return false
+  const { eventId, cursor, sequence } = extractTransportEventIdentity(event)
+  return eventId === undefined && cursor === undefined && sequence === undefined
+}
 
 const statusEndFailure = () => ({
   error: streamFailure(
@@ -132,8 +150,8 @@ export class RetainedObservation {
   private sawTerminal = false
   // A `done` the SDK read from session status, held until the exact result confirms it.
   private statusEnd: AgentEnvironmentEvent | undefined
-  private statusEndSince: number | undefined
-  private statusEndWaits = 0
+  private replayWaitSince: number | undefined
+  private replayWaits = 0
   private readonly capacityWindowMs: number
   private lastObservedAt = 0
   // The awaiting mark starts the next bounded liveness check, never a native deadline.
@@ -183,8 +201,15 @@ export class RetainedObservation {
       firstFailure ??= this.failure
       if (outcome === 'replay-tail') {
         replayExactTail = true
+      } else if (outcome === 'opening-timeout') {
+        // This read never reached a worker frame. Reopen only that execution, from the
+        // same position. A settled result allows one final silence-bounded attempt.
+        if (replayExactTail || this.signal.aborted) break
+        const next = await this.awaitReplay()
+        if (next === 'spent' || this.exactResultFailure) break
+        replayExactTail = next === 'exact'
       } else if (this.statusEnd !== undefined) {
-        const next = await this.awaitStatusEnd()
+        const next = await this.awaitReplay()
         if (
           next === 'exact' &&
           !replayExactTail &&
@@ -237,15 +262,15 @@ export class RetainedObservation {
     yield await this.resultFrame()
   }
 
-  /** Wait for the exact result, or until the stream a provider ended from status is read again. */
-  private awaitStatusEnd(): Promise<'exact' | 'replay' | 'spent'> {
+  /** Wait for the exact result or the next bounded read of this execution. */
+  private awaitReplay(): Promise<'exact' | 'replay' | 'spent'> {
     const now = Date.now()
-    this.statusEndSince ??= now
+    this.replayWaitSince ??= now
     // A run deadline only shortens the window: past it the quiet-interval probe takes over.
     const deadlineMs = this.position?.deadlineMs ?? 0
-    const windowEnd = this.statusEndSince + this.capacityWindowMs
+    const windowEnd = this.replayWaitSince + this.capacityWindowMs
     const end = deadlineMs > 0 ? Math.min(deadlineMs, windowEnd) : windowEnd
-    const waitMs = Math.min(cappedDoublingMs(++this.statusEndWaits, 1_000, 30_000), end - now)
+    const waitMs = Math.min(cappedDoublingMs(++this.replayWaits, 1_000, 30_000), end - now)
     let release = () => {}
     return new Promise<'exact' | 'replay' | 'spent'>((resolve) => {
       // The wait is the observation's own work, so its timer keeps the process alive.
@@ -473,9 +498,7 @@ export class RetainedObservation {
     }
   }
 
-  private acceptFrame(event: AgentEnvironmentEvent): boolean {
-    this.observedFrames += 1
-    if (this.exactResultSettled) this.framesAfterResult += 1
+  private assertBinding(event: AgentEnvironmentEvent): void {
     // Another execution's event is never evidence: the PROVIDER's contract broke (#1204).
     try {
       assertEventBinding(event, this.handle.controlRef)
@@ -485,6 +508,12 @@ export class RetainedObservation {
         { code: 'RETAINED_EVENT_BINDING_INVALID', cause: error },
       )
     }
+  }
+
+  private acceptFrame(event: AgentEnvironmentEvent): boolean {
+    this.assertBinding(event)
+    this.observedFrames += 1
+    if (this.exactResultSettled) this.framesAfterResult += 1
     const identity = extractTransportEventIdentity(event)
     const eventId = identity.eventId ?? identity.cursor
     if (eventId !== undefined) {
@@ -511,8 +540,8 @@ export class RetainedObservation {
     // A replayed frame is not progress: a provider repeating one cursor must not hold a finished turn open.
     this.lastObservedAt = Date.now()
     this.restart.settled()
-    this.statusEndSince = undefined
-    this.statusEndWaits = 0
+    this.replayWaitSince = undefined
+    this.replayWaits = 0
     // AgentSession.events accepts a stable id as its exclusive position. A payload-only
     // identity can deduplicate frames but cannot promise a resumable transport position.
     this.canReplayLastFrame =
@@ -624,6 +653,17 @@ export class RetainedObservation {
         }
         this.pendingRead = undefined
         if (observed.value.done) return this.sawTerminal ? 'stop' : 'interrupted'
+        if (
+          this.observedFrames === 0 &&
+          this.handle.capabilities.streaming?.replay === true &&
+          openingReadTimeout(observed.value.value)
+        ) {
+          this.assertBinding(observed.value.value)
+          this.failure = {
+            error: streamFailure('retained event subscription timed out before its first frame'),
+          }
+          return 'opening-timeout'
+        }
         if (
           statusSettledEnd(observed.value.value) &&
           observed.value.value.data.replayUnavailable !== true

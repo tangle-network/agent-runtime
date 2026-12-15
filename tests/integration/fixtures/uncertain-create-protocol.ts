@@ -11,6 +11,7 @@ export type Scenario =
   | `trace-tree-${number}`
   | 'json-observation-429'
   | 'json-observation-long-success'
+  | 'json-observation-long-stream-retry-success'
   | 'json-observation-long-result-retry-success'
   | `json-observation-long-auth-${401 | 403 | 500}-success`
   | 'json-observation-long-host-full-success'
