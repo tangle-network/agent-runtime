@@ -32,7 +32,26 @@ const ticker = setInterval(() => {
 const histogram = monitorEventLoopDelay({ resolution: 1 })
 histogram.enable()
 
+const opening = performance.now()
 const db = openSql(path)
+const openMs = performance.now() - opening
+// Each SQL call that held the loop past 10 ms, by phase and statement verb: node:sqlite runs
+// on the loop, so this names the synchronous driver time inside a slow turn.
+const slowSql: { phase: string; sql: string; ms: number }[] = []
+const timed =
+  <A extends unknown[], R>(call: (...args: A) => Promise<R>) =>
+  async (...args: A): Promise<R> => {
+    const at = performance.now()
+    try {
+      return await call(...args)
+    } finally {
+      const ms = Math.round(performance.now() - at)
+      if (ms > 10) slowSql.push({ phase, sql: String(args[0]).trim().split(/\s+/, 3).join(' '), ms })
+    }
+  }
+db.adapter.query = timed(db.adapter.query.bind(db.adapter)) as typeof db.adapter.query
+db.adapter.exec = timed(db.adapter.exec.bind(db.adapter))
+let closeMs = 0
 const started = performance.now()
 const values: unknown[] = []
 try {
@@ -49,7 +68,11 @@ try {
     await lease.release()
   }
 } finally {
+  phase = 'close'
+  const closing = performance.now()
   db.database.close()
+  closeMs = performance.now() - closing
+  phase = 'settle'
 }
 const wallMs = performance.now() - started
 // The monitor records a stall only when its timer next runs, so let it run once.
@@ -65,6 +88,9 @@ console.log(
     gcPauseMaxMs: Math.max(0, ...pauses.map((pause) => pause.ms)),
     slowestGc: pauses.sort((a, b) => b.ms - a.ms).slice(0, 3),
     slowestTurns: turns.sort((a, b) => b.ms - a.ms).slice(0, 6),
+    openMs: Math.round(openMs),
+    closeMs: Math.round(closeMs),
+    slowSql: slowSql.sort((a, b) => b.ms - a.ms).slice(0, 6),
     values,
   }),
 )
