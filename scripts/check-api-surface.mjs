@@ -880,7 +880,10 @@ const partsOfOrigin = (origin, ctx, visiting = new Set(), mutable = false) => {
     const type = unwrap(node.typeAnnotation)
     // Readonly keeps the keys and optionality of a record. Keep the wrapper in the comparison
     // too, so removing it or replacing it with a local utility still changes the contract.
-    const record = type.type === 'TSTypeReference' && type.typeName.type === 'Identifier' &&
+    // A private alias in an intersection must stay opaque. A nested wrapper would hide
+    // its keys from the intersection's check for overlapping fields.
+    const record = visiting.size === 0 && type.type === 'TSTypeReference' &&
+      type.typeName.type === 'Identifier' &&
       type.typeName.name === 'Readonly' && type.typeArguments?.params.length === 1 &&
       resolveBinding(module.file, 'Readonly', ctx) === null && unwrap(type.typeArguments.params[0])
     parts = record?.type === 'TSTypeLiteral' && record.members.every((m) => m.type === 'TSPropertySignature' && !m.computed)
