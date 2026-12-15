@@ -41,8 +41,9 @@ export function parseSqlStoredBlob(value: unknown): SqlStoredBlob {
  * Content-addressed blob text in `<prefix>_blobs`, one bounded INSERT per chunk.
  *
  * Rows are keyed by run, text digest and the chunk's starting offset, so a retried or concurrent
- * write of the same text is idempotent, and a reader follows any chain of rows that tiles the
- * text even if writers ever chunked it differently. Rows are staging until a run record that names
+ * write of the same text is idempotent. A write replaces the row at each of its offsets, so the
+ * last completed write leaves a whole chain even over rows another chunk size left behind, and a
+ * reader follows the chain by offset. Rows are staging until a run record that names
  * the digest is published through the fenced head; a stale owner can add rows but never make them
  * reachable.
  */
@@ -77,7 +78,7 @@ export function sqlBlobChunks(db: SqlAdapter, table: string, runId: string) {
         signal?.throwIfAborted()
         await db.exec(
           `INSERT INTO ${table} (run_id, digest, char_start, data) VALUES (?, ?, ?, ?)
-           ON CONFLICT (run_id, digest, char_start) DO NOTHING`,
+           ON CONFLICT (run_id, digest, char_start) DO UPDATE SET data = excluded.data`,
           [runId, digest, start, chunk],
         )
       }

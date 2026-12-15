@@ -47,7 +47,8 @@ export class DeferredSqlBlobText {
   constructor(readonly text: string) {}
 }
 
-// The exact envelope both inline writers produced: the context's own put and JSON.stringify of
+// A record with fields after `value` does not match the slice below; it fails when read. No
+// writer produced one. The exact envelope both inline writers produced: the context's own put and JSON.stringify of
 // `{ kind, ref, value }`. Content addresses are always `sha256:` and 64 hex digits.
 const INLINE_ENVELOPE = /^\{"kind":"blobs","ref":"(sha256:[0-9a-f]{64})","value":/
 

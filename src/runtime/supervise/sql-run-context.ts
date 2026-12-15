@@ -267,7 +267,8 @@ async function projection(entries: readonly Entry[], chunks: SqlBlobChunks) {
         for (const event of entry.events) await journal.appendEvent(entry.root, event)
         return entry.events.length > 0
       case 'blobs': {
-        if (typeof entry.ref !== 'string') throw new Error('result blob must name its ref')
+        if (typeof entry.ref !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(entry.ref))
+          throw new Error('result blob must name a content address')
         if ('stored' in entry && entry.stored !== undefined) {
           values.set(entry.ref, { stored: parseSqlStoredBlob(entry.stored) })
           return true

@@ -78,8 +78,11 @@ export async function parseJsonInSlices(text: string): Promise<unknown> {
         if (backslash >= from && backslash >= cut - 6) {
           let run = backslash
           while (run > from && text.charCodeAt(run - 1) === 0x5c) run--
-          // A run that starts at `from` began at an escape boundary, and so does this one.
-          cut = run > from ? run : end
+          // A run preceded by another character starts an escape. A run that starts at `from`
+          // does too, so its escapes pair from there: cut after its last whole pair.
+          const length = backslash - run + 1
+          cut = run > from ? run : from + (length % 2 === 0 ? length : length - 1)
+          if (cut === from) cut = end
         }
       }
       parsed += JSON.parse(`"${text.slice(from, cut)}"`) as string

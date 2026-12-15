@@ -42,8 +42,16 @@ export async function encodeDetachedResultBlob(
         else snapshot[key] = part.snapshot
         i++
       } else {
+        // Bound one native round trip by count and by string text; a non-large container's
+        // canonical text is under one hash chunk.
         const start = i++
-        while (i < length && i - start < 128 && !separate(fields[keys?.[i] ?? i])) i++
+        let chars = typeof child === 'string' ? child.length : 0
+        while (i < length && i - start < 128 && chars < LONG_STRING) {
+          const next = fields[keys?.[i] ?? i]
+          if (separate(next)) break
+          if (typeof next === 'string') chars += next.length
+          i++
+        }
         const group = keys
           ? Object.fromEntries(keys.slice(start, i).map((k) => [k, fields[k]]))
           : (value as unknown[]).slice(start, i)
