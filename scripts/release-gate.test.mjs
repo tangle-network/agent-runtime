@@ -29,3 +29,34 @@ test('a receipt that tested the head merged with a newer main proves nothing abo
   const merged = { ...receipt, merge: 'merged', tested_sha: 'f'.repeat(40) }
   assert.throws(() => releaseReceipt([merged], receipt.sha), /tested a different commit/)
 })
+
+// A real Sandbox receipt (the quiet-box replay run on 8bcd8553, 15 Dec), trimmed to the fields the rule reads. Its
+// command was a single test file, so each case states the release command; every other field is the run's own. A Sandbox
+// row has no timed_out, watchdog or checkout field: a run that timed out or was lost has exit "NO RESULT", and its
+// verdict says whether every selected file passed.
+const sandbox = () => ({ ...row('release-receipt-sandbox.json'), command: 'pnpm run release:check' })
+
+test('a passing Sandbox receipt that tested the head exactly proves that head', () => {
+  const receipt = sandbox()
+  assert.equal(receipt.host, 'sandbox')
+  assert.equal(releaseReceipt([receipt], receipt.sha).gate_id, receipt.gate_id)
+})
+
+test('a Sandbox receipt that did not pass proves nothing', () => {
+  const receipt = sandbox()
+  for (const failed of [{ exit: 1 }, { exit: 'NO RESULT' }, { verdict: 'deferred' }, { deferred: ['tests/a.test.ts'] },
+    { timed_out: true }, { watchdog: true }, { placement: 'beelink1' }, { gate_id: 'beelink1-' + 'a'.repeat(32) },
+    { mode: 'no-install' }, { class: 'heavy' }, { command: 'pnpm test' }])
+    assert.throws(() => releaseReceipt([{ ...receipt, ...failed }], receipt.sha), /no successful/, JSON.stringify(failed))
+})
+
+test('a Sandbox receipt that tested another commit proves nothing about the head', () => {
+  const receipt = sandbox()
+  assert.throws(() => releaseReceipt([{ ...receipt, tested_sha: 'f'.repeat(40) }], receipt.sha), /tested a different commit/)
+  assert.throws(() => releaseReceipt([{ ...receipt, merge: 'merged' }], receipt.sha), /tested a different commit/)
+})
+
+test('a host other than the two Beelinks and the Sandbox proves nothing', () => {
+  const receipt = { ...sandbox(), host: 'drew-gtr-pro', gate_id: 'drew-gtr-pro-' + 'a'.repeat(32) }
+  assert.throws(() => releaseReceipt([receipt], receipt.sha), /no successful/)
+})

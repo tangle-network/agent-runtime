@@ -1,0 +1,18 @@
+{
+ "repo": "github.com/tangle-network/agent-runtime",
+ "sha": "8bcd8553754f008c7898c45676b6cb2a16d6a2c9",
+ "tested_sha": "8bcd8553754f008c7898c45676b6cb2a16d6a2c9",
+ "merge": "exact",
+ "base_sha": null,
+ "source": "fetch",
+ "mode": "install",
+ "class": "normal",
+ "command": "bash -c pnpm\\ exec\\ vitest\\ run\\ tests/durability/sql-blob-replay-event-loop.test.ts\\;\\ cat\\ /proc/pressure/cpu\\;\\ nproc",
+ "exit": 0,
+ "verdict": "pass",
+ "deferred": [],
+ "placement": "sandbox",
+ "host": "sandbox",
+ "gate_id": "sandbox-37f89d04b634f0c9857f90dada494ba5",
+ "at": "2026-12-15T16:15:00Z"
+}
