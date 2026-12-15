@@ -384,33 +384,37 @@ describe('retained provider observation', () => {
   it('drains ready retained evidence and terminal tails before accepting an exact result', async () => {
     let acceptedResults = 0
     const admissions: RetainedRunAdmission[] = []
-    const executionId = 'ready-retained-evidence'
-    const binding = { executionId, runId: 'retained-workspace-run' }
-    const terminal = {
+    const position = (sequence: number) => {
+      const admission = admissions.find((entry) => entry.phase === 'dispatched')
+      if (!admission) throw new Error('Expected a retained dispatch before reading its events')
+      const { executionId, runId } = admission.controlRef
+      return { executionId, runId, sequence }
+    }
+    const terminal = () => ({
       id: 'done',
       type: 'done',
-      data: { ...binding, sequence: 2_049, finalText: 'finished' },
-    }
+      data: { ...position(2_049), finalText: 'finished' },
+    })
     const provider = pendingRetainedProvider({
       events: async function* () {
         for (let index = 0; index < 2_068; index += 1) {
           // Multiple async iterator layers must not turn ready evidence into lost observation.
           await Promise.resolve()
           await Promise.resolve()
-          if (index === 2_048) yield terminal
+          if (index === 2_048) yield terminal()
           const sequence = index < 2_048 ? index + 1 : index + 2
           yield {
             id: `usage-${index}`,
             type: 'usage',
-            data: { ...binding, sequence, usageMode: 'delta' },
+            data: { ...position(sequence), usageMode: 'delta' },
             usage: { inputTokens: 1, outputTokens: 1 },
           }
         }
       },
-      result: async () => ({ text: 'finished', success: true, events: [terminal] }),
+      result: async () => ({ text: 'finished', success: true, events: [terminal()] }),
     })
     const retention: RetainedExecutorContext = {
-      executionId,
+      executionId: 'ready-retained-evidence',
       admissions,
       onAdmission: async (admission) => {
         admissions.push(admission)
