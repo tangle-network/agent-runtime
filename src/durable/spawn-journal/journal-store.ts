@@ -2,7 +2,13 @@ import type { FileHandle } from 'node:fs/promises'
 import { detachedSnapshot } from '../../runtime/supervise/snapshot'
 import type { NodeId, SpawnEvent, SpawnJournal } from '../../runtime/supervise/types'
 import { journalFileStamp } from '../jsonl-append'
-import { appendCommittedJsonLine, isNoEntError, readCommittedJsonLines } from '../jsonl-file'
+import {
+  appendCommittedJsonLine,
+  isNoEntError,
+  type JsonlRange,
+  JsonlRanges,
+  readCommittedJsonLines,
+} from '../jsonl-file'
 import { captureRunWriteContext } from '../run-fence'
 import { SpawnEventIndex } from './event-index'
 import { spawnJournalRecordEvents } from './record-events'
@@ -34,16 +40,11 @@ export async function loadNodeEvents(
   return events?.filter((event) => event.id === id) ?? []
 }
 
-interface RecordRange {
-  start: number
-  end: number
-}
-
 /** The append validator already visits each envelope once. Keep its byte boundaries,
  * never its payload. A grouped envelope has one span even if a node occurs twice. */
 class IndexedTree {
   readonly index: SpawnEventIndex
-  private readonly ranges = new Map<NodeId | undefined, RecordRange[]>()
+  readonly ranges = new JsonlRanges<NodeId | undefined>()
 
   constructor(
     root: NodeId,
@@ -52,22 +53,10 @@ class IndexedTree {
     this.index = new SpawnEventIndex(root)
   }
 
-  record(events: readonly SpawnEvent[], { start, end }: RecordRange): void {
-    const range = { start, end }
+  record(events: readonly SpawnEvent[], range: JsonlRange): void {
     for (const id of new Set([undefined, ...events.map((event) => event.id)])) {
-      const list = this.ranges.get(id)
-      if (!list) this.ranges.set(id, [range])
-      else {
-        const last = list[list.length - 1]!
-        // Replace, never extend a range already handed to a prefix reader.
-        if (last.end === start) list[list.length - 1] = { start: last.start, end }
-        else list.push(range)
-      }
+      this.ranges.add(id, range)
     }
-  }
-
-  records(forNode?: NodeId): RecordRange[] {
-    return this.ranges.get(forNode)?.slice() ?? []
   }
 }
 
@@ -113,7 +102,7 @@ export class FileSpawnJournal implements SpawnJournal {
         const current = this.appendIndex
         const observed = current?.stamp
         const ranges =
-          current?.stamp === stamp ? current.trees.get(root)?.records(forNode) : undefined
+          current?.stamp === stamp ? current.trees.get(root)?.ranges.snapshot(forNode) : undefined
         return { handle, stamp, current, observed, end: Number(stat.size), ranges }
       } catch (error) {
         await handle.close()
