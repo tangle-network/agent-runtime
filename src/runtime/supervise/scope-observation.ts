@@ -197,8 +197,18 @@ export function summarizeTeam(children: Iterable<LiveChild>): SubtreeSummary | u
   })
 }
 
-export function makeTreeView(root: NodeId, children: Map<NodeId, LiveChild>): TreeView {
-  const nodes: NodeSnapshot[] = [...children.values()].map((c) => ({
+/** Runtime already owns an index of children. A lookup must return the same snapshot as
+ * the public tree view without materializing the manager's entire history for each settle. */
+export const scopeNodeReaders = new WeakMap<
+  object,
+  {
+    readonly root: NodeId
+    readonly read: (id: NodeId) => NodeSnapshot | undefined
+  }
+>()
+
+export function nodeSnapshot(root: NodeId, c: LiveChild): NodeSnapshot {
+  return {
     id: c.id,
     parent: root,
     label: c.label,
@@ -226,7 +236,11 @@ export function makeTreeView(root: NodeId, children: Map<NodeId, LiveChild>): Tr
     ...(c.budgetViolation ? { budgetViolation: c.budgetViolation } : {}),
     ...(c.retainedExecution ? { retainedExecution: c.retainedExecution } : {}),
     ...(c.retainedPendingCause ? { retainedPendingCause: c.retainedPendingCause } : {}),
-  }))
+  }
+}
+
+export function makeTreeView(root: NodeId, children: Map<NodeId, LiveChild>): TreeView {
+  const nodes = [...children.values()].map((child) => nodeSnapshot(root, child))
   return {
     root,
     nodes,
