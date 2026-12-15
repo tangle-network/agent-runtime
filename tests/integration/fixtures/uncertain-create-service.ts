@@ -903,8 +903,16 @@ async function runtime(
       eventMatch &&
       !exactResult &&
       !state.requests.some((row) => row.kind === 'subscription-timeout')
-    if (subscriptionOutage || (rootReadOutage && runProfile(run).name === 'root')) {
-      note(subscriptionOutage ? 'subscription-timeout' : 'root-read-timeout', {
+    if (subscriptionOutage) {
+      // Leave the socket open until the SDK's own request timer expires. An HTTP
+      // error response would exercise the client's status retry path instead.
+      note('subscription-timeout', { environmentId, executionId: run.executionId })
+      holds.add(response)
+      response.once('close', () => holds.delete(response))
+      return
+    }
+    if (rootReadOutage && runProfile(run).name === 'root') {
+      note('root-read-timeout', {
         environmentId,
         executionId: run.executionId,
         status: 504,
