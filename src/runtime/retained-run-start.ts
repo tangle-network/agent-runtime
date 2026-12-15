@@ -15,7 +15,6 @@ import type {
   AgentEnvironmentProvider,
   AgentSession,
   AgentSessionRef,
-  AgentTurnInput,
 } from '@tangle-network/agent-interface/environment-provider'
 import { withJsonlFileLock } from '../durable/jsonl-file'
 import { FileObserverJournal } from '../durable/observer-journal'
@@ -47,7 +46,9 @@ import {
 } from './retained-run-binding'
 import { createRetainedRunHandle } from './retained-run-handle'
 import {
+  matchesRetainedIntent,
   modelSendBudgetDigest,
+  preBudgetCreateMaterial,
   requireModelSendBudgetSupport,
   retainedCreateMaterial,
   retainedEnvironmentMetadata,
@@ -325,15 +326,10 @@ export async function startRetainedRun(
     throw new Error(`provider "${options.provider.name}" cannot reconstruct an environment by id`)
   }
   const expectedBudget = modelSendBudgetDigest(options.environment)
-  const intent = retainedRunIntent(options, identity, contextTransfer)
   if (options.intent === undefined) {
-    await admitDurably(onAdmission, intent)
+    await admitDurably(onAdmission, retainedRunIntent(options, identity, contextTransfer))
   } else {
-    assertExactRetainedRunIntent(options.intent, intent, () =>
-      retainedRunIntent(options, identity, contextTransfer, {
-        providerOptions: options.turn.providerOptions,
-      }),
-    )
+    assertExactRetainedRunIntent(options.intent, options, identity, contextTransfer)
   }
   const providerCapabilities = await assertRetainedCapabilities(options.provider)
   requireModelSendBudgetSupport(expectedBudget, providerCapabilities)
@@ -925,21 +921,14 @@ export function assertRetainedRunReplayMaterial(
   assertStableText(identity.executionId, 'retained execution id')
   const options = { ...replay, provider }
   const contextTransfer = retainedContextTransfer(replay.turn.contextTransfer)
-  assertExactRetainedRunIntent(
-    admission,
-    retainedRunIntent(options, identity, contextTransfer),
-    () =>
-      retainedRunIntent(options, identity, contextTransfer, {
-        providerOptions: replay.turn.providerOptions,
-      }),
-  )
+  assertExactRetainedRunIntent(admission, options, identity, contextTransfer)
 }
 
 function retainedRunIntent(
   options: RetainedRunStartMaterial & { readonly provider: AgentEnvironmentProvider },
   identity: { readonly sessionId: string; readonly executionId: string },
   contextTransfer: ContextTransferRequest | undefined,
-  turnFields?: Pick<AgentTurnInput, 'providerOptions'>,
+  version: 'current' | 'pre-budget' | 'v1' = 'current',
 ): RetainedRunIntentAdmission {
   const receipt = retainedContextTransferReceipt(options, options.provider.name, contextTransfer)
   assertRetainedContextTransferIdentity(receipt, identity)
@@ -961,8 +950,11 @@ function retainedRunIntent(
       ? {}
       : { outputFilePolicyDigest: canonicalCandidateDigest(options.outputFile) }),
   }
+  const create = version === 'current' ? retainedCreateMaterial : preBudgetCreateMaterial
+  const turnFields =
+    version === 'v1' ? { providerOptions: options.turn.providerOptions } : undefined
   const requestDigest = canonicalCandidateDigest({
-    kind: turnFields === undefined ? 'retained-run-intent.v2' : 'retained-run-intent.v1',
+    kind: version === 'v1' ? 'retained-run-intent.v1' : 'retained-run-intent.v2',
     ...material,
     ...(options.outputFile === undefined ? {} : { outputFile: options.outputFile }),
     ...(options.existingEnvironmentId === undefined
@@ -976,7 +968,7 @@ function retainedRunIntent(
             status: 'accepted',
           }),
         }),
-    create: retainedCreateMaterial(options.environment),
+    create: create(options.environment),
     turn: retainedTurnMaterial(options.turn, contextTransfer, turnFields),
   })
   return {
@@ -1003,13 +995,20 @@ function retainedContextTransfer(
 
 function assertExactRetainedRunIntent(
   received: RetainedRunIntentAdmission,
-  expected: RetainedRunIntentAdmission,
-  legacyExpected?: () => RetainedRunIntentAdmission,
+  options: RetainedRunStartMaterial & { readonly provider: AgentEnvironmentProvider },
+  identity: { readonly sessionId: string; readonly executionId: string },
+  contextTransfer: ContextTransferRequest | undefined,
 ): void {
-  const receivedDigest = canonicalCandidateDigest(parseRetainedRunIntent(received, expected))
-  if (receivedDigest === canonicalCandidateDigest(expected)) return
-  if (legacyExpected && receivedDigest === canonicalCandidateDigest(legacyExpected())) return
-  throw new Error('retained run intent conflicts with replay material')
+  const expected = retainedRunIntent(options, identity, contextTransfer)
+  if (
+    !matchesRetainedIntent(
+      parseRetainedRunIntent(received, expected),
+      expected,
+      () => retainedRunIntent(options, identity, contextTransfer, 'pre-budget'),
+      () => retainedRunIntent(options, identity, contextTransfer, 'v1'),
+    )
+  )
+    throw new Error('retained run intent conflicts with replay material')
 }
 
 function parseRetainedRunIntent(

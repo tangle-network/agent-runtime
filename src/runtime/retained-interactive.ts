@@ -37,7 +37,9 @@ import type {
 import { assertStableText, awaitAbortable } from './retained-run-binding'
 import {
   legacyRetainedCreateMaterial,
+  matchesRetainedIntent,
   modelSendBudgetDigest,
+  preBudgetCreateMaterial,
   requireModelSendBudgetSupport,
   retainedCreateMaterial,
   retainedEnvironmentMetadata,
@@ -106,13 +108,15 @@ export async function startRetainedInteractiveRun(
     // This is the only admission that can be written before provider.create.
     // A replay supplies the same record and therefore skips a duplicate write.
     await admitDurably(onAdmission, intent)
-  } else {
-    assertExactInteractiveIntent(startOptions.intent, intent, () =>
-      // A record persisted by the previous version digested the pre-interface5
-      // create projection; the exact legacy projection is accepted so an
-      // upgrade never strands an in-flight interactive run.
-      interactiveIntent(startOptions, profile, identity, legacyRetainedCreateMaterial),
+  } else if (
+    !matchesRetainedIntent(
+      parseInteractiveIntent(startOptions.intent),
+      intent,
+      () => interactiveIntent(startOptions, profile, identity, preBudgetCreateMaterial),
+      () => interactiveIntent(startOptions, profile, identity, legacyRetainedCreateMaterial),
     )
+  ) {
+    throw new Error('interactive intent conflicts with replay material')
   }
   const providerCapabilities = AgentEnvironmentCapabilitiesSchema.parse(
     await awaitAbortable(
@@ -389,22 +393,6 @@ function sanitizedStartMaterial(
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
     ...(options.cols === undefined ? {} : { cols: options.cols }),
     ...(options.rows === undefined ? {} : { rows: options.rows }),
-  }
-}
-
-function assertExactInteractiveIntent(
-  received: RetainedInteractiveIntentAdmission,
-  expected: RetainedInteractiveIntentAdmission,
-  legacyExpected?: () => RetainedInteractiveIntentAdmission,
-): void {
-  const stableReceived = parseInteractiveIntent(received)
-  if (canonicalCandidateDigest(stableReceived) !== canonicalCandidateDigest(expected)) {
-    if (
-      legacyExpected === undefined ||
-      canonicalCandidateDigest(stableReceived) !== canonicalCandidateDigest(legacyExpected())
-    ) {
-      throw new Error('interactive intent conflicts with replay material')
-    }
   }
 }
 

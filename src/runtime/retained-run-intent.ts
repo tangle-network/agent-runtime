@@ -25,7 +25,10 @@ function recordNames(value: object | undefined): string[] | undefined {
 export function modelSendBudgetDigest(
   input: Pick<CreateAgentEnvironmentInput, 'providerOptions'> | undefined,
 ): string | undefined {
-  const request = input?.providerOptions?.modelSendBudget
+  const options = input?.providerOptions
+  const request = options?.modelSendBudget
+  if (options && Object.hasOwn(options, 'modelSendBudget') && request === undefined)
+    throw new Error('The named model send authorization is missing its terms')
   return request === undefined ? undefined : canonicalCandidateDigest(request)
 }
 
@@ -68,7 +71,7 @@ export function legacyRetainedCreateMaterial(
   environment: CreateAgentEnvironmentInput,
 ): Record<string, unknown> {
   const { snapshot: _snapshot, ...workspace } = environment.workspace ?? {}
-  return retainedCreateMaterial({
+  return preBudgetCreateMaterial({
     ...environment,
     requestedId: undefined,
     egress: undefined,
@@ -78,6 +81,15 @@ export function legacyRetainedCreateMaterial(
 }
 
 export function retainedCreateMaterial(
+  environment: CreateAgentEnvironmentInput,
+): Record<string, unknown> {
+  const create = preBudgetCreateMaterial(environment)
+  const digest = modelSendBudgetDigest(environment)
+  return digest === undefined ? create : { ...create, modelSendBudgetDigest: digest }
+}
+
+/** Old admissions recorded provider option names, never authorization to dispatch. */
+export function preBudgetCreateMaterial(
   environment: CreateAgentEnvironmentInput,
 ): Record<string, unknown> {
   const { workspace, resources } = environment
@@ -104,8 +116,13 @@ export function retainedCreateMaterial(
     proxySecrets: environment.proxySecrets,
     metadataKeys: recordNames(environment.metadata),
     providerOptionNames: recordNames(environment.providerOptions),
-    modelSendBudgetDigest: modelSendBudgetDigest(environment),
   })
+}
+
+export function matchesRetainedIntent<T>(received: T, expected: T, ...previous: (() => T)[]) {
+  const digest = canonicalCandidateDigest(received)
+  if (digest === canonicalCandidateDigest(expected)) return true
+  return previous.some((project) => digest === canonicalCandidateDigest(project()))
 }
 
 /** Add the retained ownership marker without attaching turn identity. */
