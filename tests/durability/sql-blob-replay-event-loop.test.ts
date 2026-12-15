@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { afterEach, describe, expect, it } from 'vitest'
 import { contentAddress } from '../../src/durable/content-address'
 import { openSqlRunStore } from '../../src/durable/sql-run-store'
@@ -131,6 +132,30 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
     expect(measured.loopDelayP99Ms).toBeLessThan(P99_LIMIT_MS)
     expect(measured.loopDelayMaxMs).toBeLessThan(MAX_LIMIT_MS)
   }, 900_000)
+
+  it('writes a large blob through a synchronous driver without one long turn', async () => {
+    // node:sqlite answers inside the awaited call, so only the writer's own slices yield.
+    const db = openSql(await databasePath())
+    try {
+      const value = transcript(0, 2 * MIB)
+      const ref = contentAddress(value)
+      const run = await createFencedSqlRunContext(db.adapter, 'write', TEST_LEASE)
+      const lease = await run.acquire()
+      const histogram = monitorEventLoopDelay({ resolution: 1 })
+      try {
+        histogram.enable()
+        await lease.context.blobs.put(ref, value)
+      } finally {
+        histogram.disable()
+        await lease.release()
+      }
+      const maxMs = histogram.max / 1e6
+      console.log(JSON.stringify({ case: 'sql-blob-write', mib: 2 * MIB, loopDelayMaxMs: maxMs }))
+      expect(maxMs).toBeLessThan(MAX_LIMIT_MS)
+    } finally {
+      db.database.close()
+    }
+  }, 300_000)
 
   it('loads and replays inline blob rows written before out-of-line storage', async () => {
     const path = await databasePath()
