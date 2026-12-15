@@ -31,6 +31,8 @@ const ticker = setInterval(() => {
 }, 2)
 const histogram = monitorEventLoopDelay({ resolution: 1 })
 histogram.enable()
+// Give the monitor a baseline before even the first synchronous driver call.
+await delay(5)
 
 const db = openSql(path)
 const started = performance.now()

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { replaySlice } from './replay-slice'
 import type { SqlAdapter } from './sql-adapter'
+import { SQL_BLOB_CHUNK_CHARS } from './sql-blob-chunks'
 
 /** @internal The SQL run context owns the payload schema; this store owns publication. */
 export interface SqlRunStoreOptions {
@@ -24,7 +25,7 @@ interface RecordRow {
   id: string
   parent: string
   revision: number
-  payload: string
+  payload: string | null
 }
 
 /** Refuses a competing or stale SQL run owner before it can publish new work. */
@@ -376,9 +377,13 @@ async function load<Payload>(
   // The head was committed AFTER every node it reaches. This reads a consistent immutable
   // cut without a multi-statement read transaction, even if another process appends now.
   const checkpoint = replaySlice()
+  // Keep the common case to one query. An old run may have hundreds of MiB of inline
+  // transcripts, including unpublished branches. Transfer a large value only when we
+  // reach its committed link, once. Slicing TEXT at successive offsets rescans its prefix.
   const rows = await db.query<RecordRow>(
-    `SELECT id, parent, revision, payload FROM ${records} WHERE run_id = ? AND revision <= ?`,
-    [runId, head.revision],
+    `SELECT id, parent, revision, CASE WHEN length(payload) <= ? THEN payload END AS payload
+       FROM ${records} WHERE run_id = ? AND revision <= ?`,
+    [SQL_BLOB_CHUNK_CHARS, runId, head.revision],
   )
   const byId = new Map(rows.map((row) => [row.id, row]))
   const history: Payload[] = []
@@ -386,18 +391,28 @@ async function load<Payload>(
   for (let revision = head.revision; revision > 0; revision -= 1) {
     await checkpoint()
     const row = byId.get(id)
+    let payload = row?.payload
+    if (payload === null) {
+      const [record] = await db.query<{ payload: string }>(
+        `SELECT payload FROM ${records} WHERE run_id = ? AND id = ?`,
+        [runId, id],
+      )
+      payload = record?.payload
+      await checkpoint()
+    }
     if (
       !row ||
+      typeof payload !== 'string' ||
       Number(row.revision) !== revision ||
-      (await recordId(row.parent, revision, row.payload)) !== id
+      (await recordId(row.parent, revision, payload)) !== id
     ) {
       throw new Error(
         `SQL run '${runId}' has a missing or corrupt committed record at revision ${revision}`,
       )
     }
     await checkpoint()
-    history.push(decode(row.payload))
-    if (encodedHistory) encodedHistory[revision - 1] = row.payload
+    history.push(decode(payload))
+    if (encodedHistory) encodedHistory[revision - 1] = payload
     id = row.parent
   }
   if (id !== '') throw new Error(`SQL run '${runId}' has an invalid history origin`)
