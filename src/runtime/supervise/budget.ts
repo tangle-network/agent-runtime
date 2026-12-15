@@ -348,7 +348,8 @@ export function createBudgetPool(
     | { ok: false; reason: ReservationRejection; shortfalls?: readonly ReservationShortfall[] } {
     assertValidBudget(b, 'reservation budget')
     assertResourceDeclarations(ledger, b)
-    if (leases.blocked || ledgerRemainingTokens(ledger.parent?.ledger) <= 0) return { ok: false, reason: 'budget-exhausted' }
+    if (leases.blocked || ledgerRemainingTokens(ledger.parent?.ledger) <= 0)
+      return { ok: false, reason: 'budget-exhausted' }
     const wantUsd = b.maxUsd ?? 0
     const keep = options.keep
     // Report all current shortfalls in one refusal.

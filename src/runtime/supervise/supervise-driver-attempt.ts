@@ -198,7 +198,9 @@ export async function executeDriverAttempt(input: DriverAttemptInput): Promise<v
 
 function assertTokenAllowance(scope: DriverAttemptInput['scope']): void {
   if (scopeOwnerMeter(scope).remainingTokens() <= 0)
-    throw new ValidationError('driveHarnessFromBackend: supervisor budget exhausted (tokens: none left)')
+    throw new ValidationError(
+      'driveHarnessFromBackend: supervisor budget exhausted (tokens: none left)',
+    )
 }
 
 /** A driver with no child in flight starts no turn once a supervisor budget channel is spent. */

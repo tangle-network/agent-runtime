@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import { expect, it } from 'vitest'
 import { createSupervisor } from '../../src/runtime'
 import { driverChild } from '../../src/runtime/supervise/driver-executor'
@@ -29,10 +30,19 @@ it('stops a nested team at measured spend and reconciles late usage exactly once
         async act(_task, lead) {
           const unwatch = watch(lead, 0)
           const capture = () => {
-            const { tokensLeft, reservedTokens, committedTokens, tokensKnown, cacheBreakdownKnown } =
-              lead.budget
+            const {
+              tokensLeft,
+              reservedTokens,
+              committedTokens,
+              tokensKnown,
+              cacheBreakdownKnown,
+            } = lead.budget
             snapshots.push([
-              tokensLeft, reservedTokens, committedTokens, tokensKnown, cacheBreakdownKnown,
+              tokensLeft,
+              reservedTokens,
+              committedTokens,
+              tokensKnown,
+              cacheBreakdownKnown,
               ...stops.map((stop) => stop.signal.aborted),
             ])
           }
@@ -41,11 +51,19 @@ it('stops a nested team at measured spend and reconciles late usage exactly once
             try {
               capture()
               await record(lead, {
-                input: 36670135, freshInput: 981233, cacheRead: 35688902, cacheWrite: 0, output: 192060,
+                input: 36670135,
+                freshInput: 981233,
+                cacheRead: 35688902,
+                cacheWrite: 0,
+                output: 192060,
               })
               capture()
               await record(manager, {
-                input: 174542, freshInput: 29788, cacheRead: 144754, cacheWrite: 0, output: 2795,
+                input: 174542,
+                freshInput: 29788,
+                cacheRead: 144754,
+                cacheWrite: 0,
+                output: 2795,
               })
               capture()
               await record(worker, { input: 22075426, cacheRead: 21808316, output: 123390 })
@@ -58,9 +76,14 @@ it('stops a nested team at measured spend and reconciles late usage exactly once
           const descend = async (_: unknown, manager: Scope<unknown>) => {
             const release = watch(manager, 1)
             try {
-              const worker = driverChild(testAgentProfile('worker'), {
-                name: 'worker', act: (_, scope) => explore(manager, scope),
-              }, context.journal)
+              const worker = driverChild(
+                testAgentProfile('worker'),
+                {
+                  name: 'worker',
+                  act: (_, scope) => explore(manager, scope),
+                },
+                context.journal,
+              )
               const child = manager.spawn(worker, null, { budget: { maxTokens: 24000 } })
               if (!child.ok) throw new Error(child.reason)
               await manager.next()
@@ -71,9 +94,14 @@ it('stops a nested team at measured spend and reconciles late usage exactly once
             }
           }
           try {
-            const manager = driverChild(testAgentProfile('manager'), {
-              name: 'manager', act: descend,
-            }, context.journal)
+            const manager = driverChild(
+              testAgentProfile('manager'),
+              {
+                name: 'manager',
+                act: descend,
+              },
+              context.journal,
+            )
             const child = lead.spawn(manager, null, { budget: { maxTokens: 48000 } })
             if (!child.ok) throw new Error(child.reason)
             await lead.next()
@@ -84,8 +112,18 @@ it('stops a nested team at measured spend and reconciles late usage exactly once
           }
         },
       },
-      null,
-      { ...context, runId: 'team', budget: { maxTokens: 1200000 }, workerSlots: 2, maxDepth: 3 },
+      'team replay',
+      {
+        ...context,
+        runId: 'team',
+        rootIdentity: {
+          profileDigest: canonicalCandidateDigest({ name: 'lead' }),
+          taskDigest: canonicalCandidateDigest('team replay'),
+        },
+        budget: { maxTokens: 1200000 },
+        workerSlots: 2,
+        maxDepth: 3,
+      },
     )
     // The free balance goes negative before actual exhaustion. Only the next measured
     // charge crosses the shared cap. A local stop alone would leave two drivers running.

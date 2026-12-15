@@ -13,7 +13,12 @@ import {
   hasCompleteCacheBreakdown,
   zeroTokenUsage,
 } from '../util'
-import type { BudgetPoolRestore, ReservationFloor, ReservationShortfall, ReservationTicket } from './budget'
+import type {
+  BudgetPoolRestore,
+  ReservationFloor,
+  ReservationShortfall,
+  ReservationTicket,
+} from './budget'
 import { withBudgetResources } from './resources'
 import { assertValidBudget, assertValidSpend } from './spend-validation'
 import type { Budget, BudgetOverspend, Spend } from './types'
@@ -102,7 +107,9 @@ export function ledgerTokenReadout(l: BudgetLedger) {
     committedTokens: l.committedTokens + pending + l.activeCharge,
     tokensKnown: !l.tokensTainted && !l.activeUnknown && l.ownerTurn?.tokensKnown !== false,
     cacheBreakdownKnown:
-      !l.cacheBreakdownTainted && !l.activeUnclassified && l.ownerTurn?.cacheBreakdownKnown !== false,
+      !l.cacheBreakdownTainted &&
+      !l.activeUnclassified &&
+      l.ownerTurn?.cacheBreakdownKnown !== false,
   }
 }
 
@@ -307,7 +314,10 @@ export function ledgerShortfalls(
   const tokensFree =
     l.freeTokens -
     (l.activeCharge - l.activeFunded) -
-    Math.max(l.ownerTurn?.committedTokens ?? 0, kept(keep?.tokens, chargedTokens(l.ownerSpent.tokens)))
+    Math.max(
+      l.ownerTurn?.committedTokens ?? 0,
+      kept(keep?.tokens, chargedTokens(l.ownerSpent.tokens)),
+    )
   const iterationsFree = l.freeIterations - kept(keep?.iterations, l.ownerSpent.iterations)
   if (l.tokensCapped && wantTokens > tokensFree)
     short('tokens', wantTokens, tokensFree, l.reservedTokens - l.activeFunded)
