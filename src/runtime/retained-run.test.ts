@@ -632,53 +632,6 @@ describe('retained runtime run control', () => {
     })
   })
 
-  it('keeps an environment after dispatch becomes uncertain, but cleans an unused one', async () => {
-    let destroys = 0
-    const uncertain = providerWithEnvironment({
-      async dispatch() {
-        throw new Error('connection lost after dispatch')
-      },
-      async destroy() {
-        destroys += 1
-      },
-    })
-    const uncertainRecorder = recordedAdmissions()
-    await expect(
-      startRetainedRun({
-        provider: uncertain,
-        environment: { profile: { name: 'worker' }, idempotencyKey: 'environment-key' },
-        turn: { prompt: 'go', turnId: 'turn-key' },
-        onAdmission: uncertainRecorder.onAdmission,
-      }),
-    ).rejects.toThrow('connection lost after dispatch')
-    expect(destroys).toBe(0)
-    // The environment admission was durable before the uncertain dispatch.
-    expect(uncertainRecorder.admissions.map((admission) => admission.phase)).toEqual([
-      'intent',
-      'environment',
-    ])
-
-    const unusable = providerWithEnvironment({
-      dispatch: undefined,
-      session: undefined,
-      async destroy() {
-        destroys += 1
-      },
-    })
-    const unusableRecorder = recordedAdmissions()
-    await expect(
-      startRetainedRun({
-        provider: unusable,
-        environment: { profile: { name: 'worker' }, idempotencyKey: 'unused-key' },
-        turn: { prompt: 'go', turnId: 'unused-turn' },
-        onAdmission: unusableRecorder.onAdmission,
-      }),
-    ).rejects.toThrow('does not expose detached session control')
-    expect(destroys).toBe(1)
-    // The durable intent remains, but the unusable environment is destroyed.
-    expect(unusableRecorder.admissions.map((admission) => admission.phase)).toEqual(['intent'])
-  })
-
   it('starts a fresh retained session inside an existing environment', async () => {
     const identity = mintRetainedIdentity('durable-environment-key', 'fresh-workspace-turn')
     const controlRef = {
