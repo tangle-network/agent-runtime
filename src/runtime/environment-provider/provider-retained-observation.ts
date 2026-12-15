@@ -432,13 +432,10 @@ export class RetainedObservation {
         for (const wake of [...this.exactWakers]) wake()
         if (retry) this.readExactResult(true)
       }
-      void this.exactResult.then(
-        (result) => {
-          this.recordedThrough = this.terminalSequence(result)
-          settle()
-        },
-        settle,
-      )
+      void this.exactResult.then((result) => {
+        this.recordedThrough = this.terminalSequence(result)
+        settle()
+      }, settle)
     }
     return this.exactResult
   }
