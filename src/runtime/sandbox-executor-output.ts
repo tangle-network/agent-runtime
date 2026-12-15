@@ -95,8 +95,8 @@ export function mapSandboxToolEvent(
     if (String(part.type ?? '') !== 'tool') return []
     return projectToolPart(part, state, typeof event.id === 'string' ? event.id : undefined)
   }
-  // Codex reports a tool only as an `item.*` event inside a `raw` event, never as a tool part.
-  // 83 of 83 archived codex turns held 3,320 tool items and projected none.
+  // Older Codex streams retain native items. The same state deduplicates
+  // normalized tool parts and raw echoes that share a call id.
   if (type === 'raw') return projectCodexItem(data, state)
   // `tool-heartbeat` and `tool-slow` report that a call is STILL RUNNING. They carry the call's
   // `partId`, not a call id, so projecting them as calls recorded a new `tool_call` every 5 s of
@@ -225,6 +225,7 @@ const CODEX_ITEM_OUTCOME_FIELDS: ReadonlySet<string> = new Set([
   'type',
   'status',
   'result',
+  'results',
   'error',
   'aggregated_output',
   'exit_code',
@@ -239,35 +240,55 @@ function projectCodexItem(
   data: Record<string, unknown>,
   state: SandboxToolPartState,
 ): (RuntimeStreamEvent & { type: 'tool_call' | 'tool_result' })[] {
-  if (data.backend !== 'codex' || !data.event || typeof data.event !== 'object') return []
-  const inner = data.event as Record<string, unknown>
+  // Early exec records put the item envelope directly in data. Newer
+  // bridges wrap it in data.event. Respect explicit backend attribution.
+  if (data.backend != null && data.backend !== 'codex') return []
+  const raw = data.event ?? data
+  if (typeof raw !== 'object') return []
+  const inner = raw as Record<string, unknown>
   const phase = inner.type
   if (phase !== 'item.started' && phase !== 'item.updated' && phase !== 'item.completed') return []
   if (!inner.item || typeof inner.item !== 'object') return []
   const item = inner.item as Record<string, unknown>
   const itemType = pickString(item, ['type'])
-  if (itemType === undefined || !CODEX_TOOL_ITEMS.has(itemType)) return []
+  const id = pickString(item, ['id'])
+  if (!id || !itemType || !CODEX_TOOL_ITEMS.has(itemType)) return []
+  const action = item.action as Record<string, unknown> | undefined
+  // A pending search reserves the id before Codex supplies its query.
+  // Emit the pair together on completion if no populated start arrives.
+  if (
+    itemType === 'web_search' &&
+    phase !== 'item.completed' &&
+    !item.query &&
+    (action?.type ?? 'other') === 'other'
+  )
+    return []
+  const mcp = itemType === 'mcp_tool_call' ? (item.result as Record<string, unknown>) : undefined
+  const exitCode = itemType === 'command_execution' ? item.exit_code : undefined
   const error =
     item.error && typeof item.error === 'object'
-      ? (pickString(item.error as Record<string, unknown>, ['message']) ?? `${itemType} failed`)
-      : undefined
+      ? pickString(item.error as Record<string, unknown>, ['message'])
+      : pickString(item, ['error'])
   const failed =
     item.status === 'failed' ||
-    error !== undefined ||
-    (itemType === 'command_execution' && typeof item.exit_code === 'number' && item.exit_code !== 0)
+    item.status === 'declined' ||
+    item.error != null ||
+    mcp?.isError === true ||
+    mcp?.is_error === true ||
+    (Number.isSafeInteger(exitCode) && exitCode !== 0)
   const status = phase !== 'item.completed' ? 'running' : failed ? 'failed' : 'completed'
   const input = Object.fromEntries(
     Object.entries(item).filter(([key]) => !CODEX_ITEM_OUTCOME_FIELDS.has(key)),
   )
-  const output = item.result ?? item.aggregated_output ?? item.changes
+  const output = item.result ?? item.aggregated_output ?? item.changes ?? item.results
   return projectToolPart(
     {
-      ...(typeof item.id === 'string' ? { callID: item.id } : {}),
+      callID: id,
       tool: codexToolName(itemType, item),
       state: {
         status,
         input,
-        ...(itemType === 'command_execution' ? { metadata: { exitCode: item.exit_code } } : {}),
+        ...(exitCode === undefined ? {} : { metadata: { exitCode } }),
         ...(output === undefined || output === null ? {} : { output }),
         ...(status === 'failed' ? { error: error ?? `${itemType} failed` } : {}),
       },
