@@ -6,6 +6,7 @@
  */
 
 import { monitorEventLoopDelay, PerformanceObserver } from 'node:perf_hooks'
+import { setTimeout as delay } from 'node:timers/promises'
 import { createFencedSqlRunContext } from '../../src/runtime/supervise/sql-run-context'
 import { openSql, TEST_LEASE } from './durability/sql-adapter'
 
@@ -51,6 +52,8 @@ try {
   db.database.close()
 }
 const wallMs = performance.now() - started
+// The monitor records a stall only when its timer next runs, so let it run once.
+await delay(20)
 histogram.disable()
 clearInterval(ticker)
 gc.disconnect()

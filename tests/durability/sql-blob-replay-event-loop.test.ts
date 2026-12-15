@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { monitorEventLoopDelay } from 'node:perf_hooks'
+import { setTimeout as delay } from 'node:timers/promises'
 import { afterEach, describe, expect, it } from 'vitest'
 import { contentAddress } from '../../src/durable/content-address'
 import { openSqlRunStore } from '../../src/durable/sql-run-store'
@@ -152,6 +153,8 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
       try {
         histogram.enable()
         await lease.context.blobs.put(ref, value)
+        // The monitor records a stall only when its timer next runs, so let it run once.
+        await delay(20)
       } finally {
         histogram.disable()
         await lease.release()
