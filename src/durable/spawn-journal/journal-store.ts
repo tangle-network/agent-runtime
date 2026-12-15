@@ -95,26 +95,40 @@ export class FileSpawnJournal implements SpawnJournal {
     hint: { forNode: NodeId } | undefined = undefined,
   ): Promise<SpawnEvent[] | undefined> {
     const forNode = hint?.forNode
-    const fs = await import('node:fs/promises')
-    let handle: FileHandle
-    try {
-      handle = await fs.open(this.path, 'r')
-    } catch (error) {
-      if (isNoEntError(error)) return undefined
-      throw error
-    }
-    try {
-      const stat = await handle.stat({ bigint: true })
-      const stamp = journalFileStamp(stat)
-      const current = this.appendIndex
-      const events: SpawnEvent[] = []
-      if (current?.stamp !== stamp) {
-        // The first reader after a restart also rebuilds the offsets for the other
-        // trees. Do not displace an index that a concurrent writer has advanced.
+    // A local writer may have written a complete line but still be syncing it. Take the
+    // descriptor, stamp and immutable range snapshot between writes, then release the
+    // queue before reading any bytes. A cold or externally changed file still replays.
+    const prefix = await this.serializeAppend(async () => {
+      const fs = await import('node:fs/promises')
+      let handle: FileHandle
+      try {
+        handle = await fs.open(this.path, 'r')
+      } catch (error) {
+        if (isNoEntError(error)) return undefined
+        throw error
+      }
+      try {
+        const stat = await handle.stat({ bigint: true })
+        const stamp = journalFileStamp(stat)
+        const current = this.appendIndex
         const observed = current?.stamp
+        const ranges =
+          current?.stamp === stamp ? current.trees.get(root)?.records(forNode) : undefined
+        return { handle, stamp, current, observed, end: Number(stat.size), ranges }
+      } catch (error) {
+        await handle.close()
+        throw error
+      }
+    }, 'prefix')
+    if (prefix === undefined) return undefined
+    const { handle, stamp, current, observed, end, ranges } = prefix
+    try {
+      const events: SpawnEvent[] = []
+      if (observed !== stamp) {
+        // Do not displace an index that a concurrent writer has advanced.
         const { trees, complete } = await replay(this.path, {
           handle,
-          end: Number(stat.size),
+          end,
           root,
           forNode,
           events,
@@ -123,9 +137,8 @@ export class FileSpawnJournal implements SpawnJournal {
           this.appendIndex = { stamp, trees }
         return trees.has(root) ? events : undefined
       }
-      const tree = current.trees.get(root)
-      if (!tree) return undefined
-      for (const { start, end } of tree.records(forNode)) {
+      if (!ranges) return undefined
+      for (const { start, end } of ranges) {
         for await (const record of readCommittedJsonLines<SpawnJournalRecord>(this.path, {
           handle,
           start,
@@ -228,10 +241,19 @@ export class FileSpawnJournal implements SpawnJournal {
     }
   }
 
-  private async serializeAppend(operation: () => Promise<void>): Promise<void> {
-    const append = this.appendTail.then(() => this.writeContext(operation))
-    this.appendTail = append.catch(() => undefined)
-    return append
+  private serializeAppend<T>(
+    operation: () => Promise<T>,
+    kind: 'write' | 'prefix' = 'write',
+  ): Promise<T> {
+    // Reads participate in ordering without capturing or changing a run's write claim.
+    const result = this.appendTail.then(() =>
+      kind === 'write' ? this.writeContext(operation) : operation(),
+    )
+    this.appendTail = result.then(
+      () => undefined,
+      () => undefined,
+    )
+    return result
   }
 
   private async writeRecord(record: SpawnJournalRecord) {

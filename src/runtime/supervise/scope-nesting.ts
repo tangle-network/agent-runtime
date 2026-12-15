@@ -107,6 +107,7 @@ export function makeNestedScopeSeam(
     const ownerLease = budgetLeases.get(args.pool)!
     const nestedLease = budgetLeases.get(pool)!
     if (!ownerLease || !nestedLease) return
+    ownerLease.attach(admission.ticket, nestedLease)
     let activated = admission.reservation !== undefined
     let parked = false
     let queuedResumeAt: string | undefined

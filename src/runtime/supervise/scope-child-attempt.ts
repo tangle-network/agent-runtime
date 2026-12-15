@@ -61,6 +61,10 @@ export class ChildExecutionAttempt<C> {
     private readonly startedAt: number | undefined,
   ) {}
 
+  observeTokens(spend: Spend): void {
+    budgetLeases.get(this.pool)?.stream(this.ticket, spend)
+  }
+
   async retainOutput(
     result: ExecutorResult<C>,
     measured: Spend = result.spent,
@@ -71,6 +75,7 @@ export class ChildExecutionAttempt<C> {
     try {
       assertReportedSpend(result.spent, `scope.spawn ${live.id}`)
       live.spent = this.executor.accounting?.()?.reported ?? measured
+      this.observeTokens(live.spent)
       this.terminalTelemetryCaptured = true
       live.executorDone = true
     } catch (error) {

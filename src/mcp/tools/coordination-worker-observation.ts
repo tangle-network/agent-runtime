@@ -3,6 +3,7 @@ import { watchTrace } from '../../runtime/supervise/detector-monitor'
 import type { EventBus } from '../../runtime/supervise/event-bus'
 import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
 import type { WorkerProgress } from '../../runtime/supervise/progress'
+import { scopeNodeReaders } from '../../runtime/supervise/scope-observation'
 import { canonicalFindingEvent } from './coordination-analysts'
 import type { CoordinationToolsOptions, SettledWorker } from './coordination-contracts'
 import { eventWorker } from './coordination-event-projection'
@@ -83,6 +84,15 @@ export function createWorkerObservation({
     // call is not work it commissioned, so it never refuses a submission.
     const queued = bus.queued(['settled', 'finding', 'lead-message', 'map'])
     return { running, unqueued, queued }
+  }
+  // Each child has a unique id. If there are more children than receipts, at least
+  // one is running or undelivered. The converse is unsafe (e.g. replayed settlements),
+  // so fall back to the full check when counts are inconclusive or a scope is custom.
+  const hasPendingWorker = (): boolean => {
+    const count = scopeNodeReaders.get(opts.scope)?.childCount
+    if (count !== undefined && count > ledger.length + flushedAnalystRuns.size) return true
+    const { running, unqueued } = openWork()
+    return running.length > 0 || unqueued.length > 0
   }
   const openWorkRefusal = (verb: 'submit_result' | 'stop'): Record<string, unknown> | undefined => {
     if (deadlineNoticeDelivered()) return undefined
@@ -209,6 +219,7 @@ export function createWorkerObservation({
     projectNodeEvidence,
     liveSnapshot,
     openWork,
+    hasPendingWorker,
     openWorkRefusal,
     freeWorkerSlots,
     readProgress,

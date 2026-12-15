@@ -13,7 +13,12 @@ import {
   hasCompleteCacheBreakdown,
   zeroTokenUsage,
 } from '../util'
-import type { BudgetPoolRestore, ReservationFloor, ReservationShortfall } from './budget'
+import type {
+  BudgetPoolRestore,
+  ReservationFloor,
+  ReservationShortfall,
+  ReservationTicket,
+} from './budget'
 import { withBudgetResources } from './resources'
 import { assertValidBudget, assertValidSpend } from './spend-validation'
 import type { Budget, BudgetOverspend, Spend } from './types'
@@ -36,7 +41,13 @@ export interface BudgetLedger {
   freeTokens: number
   reservedTokens: number
   /** Measured by the active driver but not yet journaled as a completed turn. */
-  pendingOwnerTokens: number
+  ownerTurn?: TokenMeasurement
+  activeCharge: number
+  activeFunded: number
+  activeUnknown: number
+  activeUnclassified: number
+  parent?: { ledger: BudgetLedger; refresh: () => void }
+  readonly drivers: Set<AbortController>
   committedTokens: number
   // Set once the pool records work with an unreported token count, never cleared. Unlike
   // `usdTainted` it does NOT close admission (refusing every
@@ -63,6 +74,118 @@ export interface BudgetLedger {
   ownerSpent: Spend
 }
 
+// An unsettled receipt consumes its ticket first. Only the excess can reduce
+// unallocated backing. It must disappear as the same spend is committed or rebased.
+interface TokenMeasurement {
+  committedTokens: number
+  tokensKnown: boolean
+  cacheBreakdownKnown: boolean
+}
+
+export interface TrackedTicket {
+  ticket: ReservationTicket
+  keep?: ReservationFloor
+  child?: BudgetLedger
+  stream?: TokenMeasurement
+  applied?: TokenMeasurement
+  funded?: number
+}
+
+export function measuredTokens(tokens: Spend['tokens'], known = true): TokenMeasurement {
+  return {
+    committedTokens: chargedTokens(tokens),
+    tokensKnown: known && tokens.tokensKnown !== false,
+    cacheBreakdownKnown: hasCompleteCacheBreakdown(tokens),
+  }
+}
+
+export function ledgerTokenReadout(l: BudgetLedger) {
+  const pending = l.ownerTurn?.committedTokens ?? 0
+  return {
+    tokensLeft: l.freeTokens - (l.tokensCapped ? pending + l.activeCharge - l.activeFunded : 0),
+    reservedTokens: l.reservedTokens - l.activeFunded,
+    committedTokens: l.committedTokens + pending + l.activeCharge,
+    tokensKnown: !l.tokensTainted && !l.activeUnknown && l.ownerTurn?.tokensKnown !== false,
+    cacheBreakdownKnown:
+      !l.cacheBreakdownTainted &&
+      !l.activeUnclassified &&
+      l.ownerTurn?.cacheBreakdownKnown !== false,
+  }
+}
+
+// Public backing survives a pause or remount at face value until reconciliation.
+// Keep its measured portion visible so callers can distinguish spent and refundable
+// tokens while free + reserved + committed still equals the original grant.
+export function ledgerPublicTokens(l: BudgetLedger) {
+  const balance = ledgerTokenReadout(l)
+  const pendingTokens = balance.committedTokens - l.committedTokens
+  if (!pendingTokens) return balance
+  return {
+    ...balance,
+    committedTokens: l.committedTokens,
+    reservedTokens: l.tokensCapped ? balance.reservedTokens + pendingTokens : 0,
+    pendingTokens,
+  }
+}
+
+// Replace the previous contribution in O(1) even with thousands of siblings. A
+// mounted scope owns its entire subtree; its executor stream is a second view.
+export function ledgerProjectTicket(
+  l: BudgetLedger,
+  tracked: TrackedTicket,
+  held: number,
+  settled: number,
+): void {
+  const previous = tracked.applied
+  const usage = tracked.child ? ledgerTokenReadout(tracked.child) : tracked.stream
+  const charge = Math.max(0, (usage?.committedTokens ?? 0) - settled)
+  const funded = Math.min(held, charge)
+  l.activeCharge += charge - (previous?.committedTokens ?? 0)
+  l.activeFunded += funded - (tracked.funded ?? 0)
+  l.activeUnknown += Number(usage?.tokensKnown === false) - Number(previous?.tokensKnown === false)
+  l.activeUnclassified +=
+    Number(usage?.cacheBreakdownKnown === false) - Number(previous?.cacheBreakdownKnown === false)
+  tracked.applied = usage && { ...usage, committedTokens: charge }
+  tracked.funded = funded
+}
+
+// A grant may be shared by multiple live drivers. Only measured usage exhausts it,
+// never another driver's idle reservation. Observe the very receipt that crosses it,
+// even if the other drivers never send another usage event.
+export function ledgerTokensChanged(l: BudgetLedger): void {
+  l.parent?.refresh()
+  if (!l.tokensCapped || !l.drivers.size) return
+  const { tokensLeft, reservedTokens } = ledgerTokenReadout(l)
+  const left = tokensLeft + reservedTokens
+  if (left <= 0) {
+    for (const stop of l.drivers)
+      stop.abort(`supervise: budget exhausted (tokens: ${-left} over the cap)`)
+  }
+}
+
+export function ledgerRemainingTokens(l: BudgetLedger | undefined): number {
+  let left = Infinity
+  for (let pool = l; pool; pool = pool.parent?.ledger) {
+    if (!pool.tokensCapped) continue
+    const balance = ledgerTokenReadout(pool)
+    left = Math.min(left, balance.tokensLeft + balance.reservedTokens)
+  }
+  return left
+}
+
+export function ledgerGuardDriver(l: BudgetLedger, stop: AbortController): () => void {
+  const pools: BudgetLedger[] = []
+  for (let pool: BudgetLedger | undefined = l; pool; pool = pool.parent?.ledger) {
+    if (pool.tokensCapped) {
+      pool.drivers.add(stop)
+      pools.push(pool)
+    }
+  }
+  return () => {
+    for (const pool of pools) pool.drivers.delete(stop)
+  }
+}
+
 export interface ResourceSettlement {
   fault?: string
   overspent: BudgetOverspend[]
@@ -86,7 +209,11 @@ export function openBudgetLedger(root: Budget, runStartedAtMs: number): BudgetLe
     ),
     freeTokens: root.maxTokens ?? 0,
     reservedTokens: 0,
-    pendingOwnerTokens: 0,
+    activeCharge: 0,
+    activeFunded: 0,
+    activeUnknown: 0,
+    activeUnclassified: 0,
+    drivers: new Set(),
     committedTokens: 0,
     tokensTainted: false,
     cacheBreakdownTainted: false,
@@ -201,10 +328,14 @@ export function ledgerShortfalls(
   // The active turn consumes the owner's kept share before it consumes unallocated funds.
   const tokensFree =
     l.freeTokens -
-    Math.max(l.pendingOwnerTokens, kept(keep?.tokens, chargedTokens(l.ownerSpent.tokens)))
+    (l.activeCharge - l.activeFunded) -
+    Math.max(
+      l.ownerTurn?.committedTokens ?? 0,
+      kept(keep?.tokens, chargedTokens(l.ownerSpent.tokens)),
+    )
   const iterationsFree = l.freeIterations - kept(keep?.iterations, l.ownerSpent.iterations)
   if (l.tokensCapped && wantTokens > tokensFree)
-    short('tokens', wantTokens, tokensFree, l.reservedTokens)
+    short('tokens', wantTokens, tokensFree, l.reservedTokens - l.activeFunded)
   if (l.iterationsCapped && wantIterations > iterationsFree)
     short('iterations', wantIterations, iterationsFree, l.reservedIterations)
   const usdFree = l.freeUsd - kept(keep?.usd, l.ownerSpent.usd)

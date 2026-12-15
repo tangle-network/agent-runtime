@@ -37,7 +37,12 @@ export class InMemoryResultBlobStore implements ResultBlobStore {
 export class InMemorySpawnJournal implements SpawnJournal {
   private readonly trees = new Map<
     NodeId,
-    { begunAt: string; events: SpawnEvent[]; index: SpawnEventIndex }
+    {
+      begunAt: string
+      events: SpawnEvent[]
+      index: SpawnEventIndex
+      byNode: Map<NodeId, SpawnEvent[]>
+    }
   >()
 
   // The concrete API reads a complete tree. Only the journal adapter supplies a read hint.
@@ -49,9 +54,7 @@ export class InMemorySpawnJournal implements SpawnJournal {
     const forNode = hint?.forNode
     const tree = this.trees.get(root)
     if (!tree) return undefined
-    return structuredClone(
-      forNode === undefined ? tree.events : tree.events.filter((event) => event.id === forNode),
-    )
+    return structuredClone(forNode === undefined ? tree.events : (tree.byNode.get(forNode) ?? []))
   }
 
   async beginTree(root: NodeId, at: string): Promise<void> {
@@ -64,7 +67,12 @@ export class InMemorySpawnJournal implements SpawnJournal {
       }
       return
     }
-    this.trees.set(root, { begunAt: at, events: [], index: new SpawnEventIndex(root) })
+    this.trees.set(root, {
+      begunAt: at,
+      events: [],
+      index: new SpawnEventIndex(root),
+      byNode: new Map(),
+    })
   }
 
   async appendEvent(root: NodeId, ev: SpawnEvent): Promise<void> {
@@ -76,5 +84,9 @@ export class InMemorySpawnJournal implements SpawnJournal {
     tree.index.assert(event)
     tree.events.push(event)
     tree.index.add(event)
+    // Share the retained event. A worker's history read must not scan unrelated siblings.
+    const history = tree.byNode.get(event.id)
+    if (history) history.push(event)
+    else tree.byNode.set(event.id, [event])
   }
 }

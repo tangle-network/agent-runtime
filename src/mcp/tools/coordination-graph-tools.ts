@@ -1,8 +1,62 @@
+import { isRecord } from '@tangle-network/agent-core'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
 import type { McpToolDescriptor } from '../server'
 import { spawnBudgetArg } from './coordination-budget'
 import type { CoordinationToolsOptions, SpawnAdmission } from './coordination-contracts'
 import { obj, str } from './coordination-input'
+import {
+  hostDirectoryReader,
+  type ResolvedSpawnResourcePath,
+  resolveSpawnResourcePaths,
+  type SpawnResourceRead,
+  type SpawnResourceReader,
+} from './spawn-resource-paths'
+
+/** Pin each source path once per authored graph, before validation and identity capture. A map's
+ * item graph belongs to this same author, even when an item later runs on a different machine. */
+async function resolveGraphInputs(raw: unknown, opts: CoordinationToolsOptions) {
+  const source =
+    opts.spawnResourceReader ??
+    (opts.spawnResourceRoot === undefined ? undefined : hostDirectoryReader(opts.spawnResourceRoot))
+  const reads = new Map<string, SpawnResourceRead>()
+  const reader: SpawnResourceReader | undefined = source && {
+    describe: source.describe,
+    async read(path) {
+      const bytes = reads.get(path) ?? (await source.read(path))
+      reads.set(path, bytes)
+      return bytes
+    },
+  }
+  const resolved: ResolvedSpawnResourcePath[] = []
+  // Only visit profile slots. Preserve unknown fields and leave malformed graphs to graphs.prepare.
+  async function visit(
+    graph: unknown,
+    at: string,
+  ): Promise<{ graph: unknown } | { error: string }> {
+    if (!isRecord(graph) || !Array.isArray(graph.nodes) || !Array.isArray(graph.edges))
+      return { graph }
+    const nodes = [...graph.nodes]
+    const edges = [...graph.edges]
+    for (const [i, node] of nodes.entries()) {
+      if (!isRecord(node)) continue
+      const prefix = `${at}.nodes[${i}].profile.resources.`
+      const result = await resolveSpawnResourcePaths(node.profile, reader)
+      if (!result.ok) return { error: `${prefix}${result.at}: ${result.reason}` }
+      if (result.resolved.length === 0) continue
+      nodes[i] = { ...node, profile: result.profile }
+      for (const item of result.resolved) resolved.push({ ...item, at: prefix + item.at })
+    }
+    for (const [i, edge] of edges.entries()) {
+      if (!isRecord(edge) || edge.kind !== 'maps' || edge.graph === undefined) continue
+      const child = await visit(edge.graph, `${at}.edges[${i}].graph`)
+      if ('error' in child) return child
+      edges[i] = { ...edge, graph: child.graph }
+    }
+    return { graph: { ...graph, nodes, edges } }
+  }
+  return { ...(await visit(raw, 'graph')), resolved }
+}
+
 export function mountGraphsTools({
   opts,
   tools,
@@ -41,6 +95,9 @@ export function mountGraphsTools({
               "({ kind: 'analyzes', analyst, over, to, directive }) names an analyst node. With " +
               "entry ([{ node, task }]) it is a flow graph of routes edges ({ kind: 'routes', from, " +
               'to, directive, when? }), where Runtime starts the entries and decides every spawn. ' +
+              'In node profile.resources use { kind: "inline", name, path } as in spawn_worker. ' +
+              'Runtime reads each path from your workspace once, including in maps item graphs, ' +
+              'and returns node-specific SHA-256 receipts. ' +
               'Set perWorker to reserve a default share of the granted subtask budget for each child.',
             additionalProperties: true,
           },
@@ -82,9 +139,13 @@ export function mountGraphsTools({
           return { error: 'invalid-graph' as const, reason: 'graphDigest must be a string' }
         }
         const key = a.key === undefined ? undefined : str(a.key, 'key')
-        const prepared = await graphs.prepare(
-          typeof a.graphDigest === 'string' ? { graphDigest: a.graphDigest } : { graph: a.graph },
-        )
+        const inputs =
+          typeof a.graphDigest === 'string'
+            ? { graphDigest: a.graphDigest, resolved: [] }
+            : await resolveGraphInputs(a.graph, opts)
+        if ('error' in inputs) return { error: 'invalid-graph' as const, reason: inputs.error }
+        const { resolved, ...request } = inputs
+        const prepared = await graphs.prepare(request)
         if (!prepared.ok) return { error: 'invalid-graph' as const, reason: prepared.reason }
         const profile = detachedFrozen(prepared.profile)
         return admitSpawn({
@@ -95,7 +156,7 @@ export function mountGraphsTools({
           // A graph root starts fresh: its continuity is its nodes' edges, inside the graph.
           continuity: { continuity: 'fresh' },
           successorOf: undefined,
-          resourcesFromPath: [],
+          resourcesFromPath: resolved,
           defaultLabel: `graph:${prepared.root}`,
           accepted: { graph: { root: prepared.root, nodes: prepared.nodes } },
         })

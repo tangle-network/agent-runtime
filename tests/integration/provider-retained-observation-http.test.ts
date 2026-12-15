@@ -93,6 +93,7 @@ async function observeInProcess(fixture: ProcessFixture, windowMs?: number) {
 it.each<Scenario>([
   'json-observation-429',
   'json-observation-long-success',
+  'json-observation-long-stream-retry-success',
   'json-observation-long-result-retry-success',
   'json-observation-long-capacity-success',
   'json-observation-long-failed',
@@ -148,6 +149,14 @@ it.each<Scenario>([
         }
         expect(events.filter((row) => row.kind === 'driver-attempt' && row.record.error)).toEqual(
           [],
+        )
+      }
+      if (scenario === 'json-observation-long-stream-retry-success') {
+        const subscriptions = state.requests.filter((r) => r.kind === 'events' && !r.exactResult)
+        expect(state.requests.filter((r) => r.kind === 'subscription-timeout')).toHaveLength(1)
+        expect(subscriptions.length).toBeGreaterThan(1)
+        expect(new Set(subscriptions.map((r) => r.executionId))).toEqual(
+          new Set([state.runs[0]!.executionId]),
         )
       }
       expect(state.failures).toEqual([])

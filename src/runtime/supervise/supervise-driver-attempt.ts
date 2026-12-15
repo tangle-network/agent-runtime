@@ -36,6 +36,7 @@ import {
   createExecutor,
 } from './runtime'
 import { scopeOwnerExecutorNodeContext } from './scope'
+import { scopeOwnerMeter } from './scope-capabilities'
 import {
   holdScopeOwnerTranscript,
   recordScopeOwnerHarnessTranscript,
@@ -159,6 +160,7 @@ export async function executeDriverAttempt(input: DriverAttemptInput): Promise<v
     state.boundBackend.backend === 'bridge' || state.boundBackend.backend === 'provider'
       ? holdScopeOwnerTranscript(scope)
       : () => {}
+  const unguard = scopeOwnerMeter(scope).guardDriver(budgetStop)
   try {
     await attempt.admit(pending)
     attempt.started = true
@@ -166,6 +168,7 @@ export async function executeDriverAttempt(input: DriverAttemptInput): Promise<v
       throw new ValidationError('retained owner executor does not support recovery')
     }
     await input.rootStream?.beginAttempt()
+    assertTokenAllowance(scope)
     const run = retainedOwner?.admissions.length
       ? executor.recover!(input.originalTask, scope.signal)
       : executor.execute(input.originalTask, scope.signal)
@@ -183,6 +186,7 @@ export async function executeDriverAttempt(input: DriverAttemptInput): Promise<v
       input.keepTranscript(executor.harnessTranscript?.())
     } finally {
       if (state.activeExecutor === executor) state.activeExecutor = undefined
+      unguard?.()
       endDrive()
       releaseTranscriptHold()
     }
@@ -192,8 +196,16 @@ export async function executeDriverAttempt(input: DriverAttemptInput): Promise<v
   if (attempt.turnFailure !== undefined) throw attempt.turnFailure
 }
 
+function assertTokenAllowance(scope: DriverAttemptInput['scope']): void {
+  if (scopeOwnerMeter(scope).remainingTokens() <= 0)
+    throw new ValidationError(
+      'driveHarnessFromBackend: supervisor budget exhausted (tokens: none left)',
+    )
+}
+
 /** A driver with no child in flight starts no turn once a supervisor budget channel is spent. */
 function assertDriverBudget({ scope, now }: DriverAttemptInput): void {
+  assertTokenAllowance(scope)
   if (scope.view.inFlight > 0) return
   const spent =
     exhaustedBudgetChannels(scope.budget, now()) ??
@@ -252,12 +264,8 @@ function retainedOwnerSeam(
       ...(record === undefined
         ? {}
         : {
-            onHarnessTranscript: async (
-              task: unknown,
-              capture: HarnessTranscriptCapture,
-              result: ExecutorResult<unknown> | undefined,
-            ) => {
-              await record(task, capture, result)
+            onHarnessTranscript: async (...args: Parameters<NonNullable<typeof record>>) => {
+              await record(...args)
               onRecorded()
             },
           }),

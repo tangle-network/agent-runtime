@@ -20,6 +20,11 @@ import {
   serveCoordinationMcp,
   serveCoordinationMcpForManager,
 } from '../../src/runtime/supervise/coordination-mcp'
+import {
+  parseGraphSubtaskTopology,
+  prepareGraphSubtask,
+} from '../../src/runtime/supervise/graph-topology'
+import { kernelPromptRegistry } from '../../src/runtime/supervise/prompt-registry'
 import { createExecutorRegistry } from '../../src/runtime/supervise/runtime'
 import { createSupervisor } from '../../src/runtime/supervise/supervisor'
 import type {
@@ -336,7 +341,7 @@ describe('coordination MCP over a live Scope — the real keystone (HTTP → MCP
     expect(ran).toBe(gated)
   })
 
-  it('answers a spawn whose workspace reads outlast the fence with a receipt, then wakes the manager with its worker', async () => {
+  it.each(['spawn_worker', 'run_graph'])('%s fences slow workspace reads', async (name) => {
     // magnetar-rust-sandbox-20261031b: each spawn read its profile's files out of the manager's
     // sandbox before admitting the worker; five outlasted the 90 s transport deadline (one by
     // 3 min 44 s), so the managers read 504s while the spawns went on and their workers started.
@@ -352,7 +357,15 @@ describe('coordination MCP over a live Scope — the real keystone (HTTP → MCP
           blobs,
           makeWorkerAgent: () => deliveringLeaf('w', { answer: 42 }),
           perWorker: { maxIterations: 4, maxTokens: 1000 },
-          toolNames: ['spawn_worker'],
+          toolNames: [name],
+          graphs: {
+            prepare: async ({ graph }) => ({
+              ok: true,
+              ...prepareGraphSubtask(parseGraphSubtaskTopology(graph), {
+                registry: kernelPromptRegistry(),
+              }),
+            }),
+          },
           // 400 ms request timeout ⇒ a 200 ms fence.
           requestTimeoutMs: 400,
           spawnResourceReader: environmentReader({
@@ -365,12 +378,26 @@ describe('coordination MCP over a live Scope — the real keystone (HTTP → MCP
         })
         const resource = { kind: 'inline', name: 'brief', path: 'brief.md' }
         const profile = { resources: { files: [{ path: 'brief.md', resource }] } }
-        const spawn = (args: unknown) =>
-          jsonRpc(mcp.url, 'tools/call', { name: 'spawn_worker', arguments: args })
+        const args =
+          name === 'spawn_worker'
+            ? { profile, task: 'go' }
+            : {
+                deliverable: 'go',
+                graph: {
+                  nodes: ['a', 'b'].map((id) => ({
+                    id,
+                    profile: { ...testAgentProfile(id), ...profile },
+                  })),
+                  entry: ['a', 'b'].map((node) => ({ node, task: 'review' })),
+                  edges: [],
+                },
+              }
+        const spawn = (input: unknown) => jsonRpc(mcp.url, 'tools/call', { name, arguments: input })
         try {
-          const first = receiptOf(await spawn({ profile, task: 'go' }))
+          const first = receiptOf(await spawn(args))
           // The manager's retry, its keys in another order, joins the spawn still reading.
-          expect(receiptOf(await spawn({ task: 'go', profile })).receipt).toBe(first.receipt)
+          const retry = Object.fromEntries(Object.entries(args).reverse())
+          expect(receiptOf(await spawn(retry)).receipt).toBe(first.receipt)
           brief.resolve('# brief\n')
           while (!JSON.stringify(wakes).includes('"status":"done"')) {
             wakes.push(...((await controls.awaitWake(wakeInput()))?.events ?? []))
@@ -379,9 +406,19 @@ describe('coordination MCP over a live Scope — the real keystone (HTTP → MCP
             expect.objectContaining({
               type: 'tool-outcome',
               receipt: first.receipt,
-              tool: 'spawn_worker',
+              tool: name,
               ok: true,
-              value: expect.objectContaining({ workerId: 'slow-spawn:s0' }),
+              value: expect.objectContaining({
+                workerId: 'slow-spawn:s0',
+                resourcesFromPath:
+                  name === 'spawn_worker'
+                    ? [expect.objectContaining({ at: 'files[0].resource' })]
+                    : [0, 1].map((i) =>
+                        expect.objectContaining({
+                          at: `graph.nodes[${i}].profile.resources.files[0].resource`,
+                        }),
+                      ),
+              }),
             }),
           )
           return 'spawned once'
