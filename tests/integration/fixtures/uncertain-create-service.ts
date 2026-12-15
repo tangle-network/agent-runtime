@@ -897,8 +897,18 @@ async function runtime(
     })
     if (!run)
       return jsonError(response, 404, { message: sessionMatch ? 'no session' : 'no execution' })
-    if (rootReadOutage && runProfile(run).name === 'root') {
-      note('root-read-timeout', { environmentId, executionId: run.executionId, status: 504 })
+    // The exact invocation is already running. Fail only its first event subscription.
+    const subscriptionOutage =
+      scenario === 'json-observation-long-stream-retry-success' &&
+      eventMatch &&
+      !exactResult &&
+      !state.requests.some((row) => row.kind === 'subscription-timeout')
+    if (subscriptionOutage || (rootReadOutage && runProfile(run).name === 'root')) {
+      note(subscriptionOutage ? 'subscription-timeout' : 'root-read-timeout', {
+        environmentId,
+        executionId: run.executionId,
+        status: 504,
+      })
       return jsonError(response, 504, {
         code: 'TIMEOUT',
         message: 'Request timed out after 30000ms',
