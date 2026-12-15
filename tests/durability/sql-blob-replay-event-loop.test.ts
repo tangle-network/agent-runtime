@@ -167,6 +167,61 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
     }
   }, 300_000)
 
+  it('reclaims an old run without transferring all inline transcripts together', async () => {
+    const path = await databasePath()
+    const db = openSql(path)
+    const runId = 'old-history'
+    const refs: string[] = []
+    try {
+      const writer = await (await openSqlRunStore(db.adapter, runId, TEST_LEASE)).acquire()
+      try {
+        for (let index = 0; index < 3; index++) {
+          const value = transcript(index, 1)
+          const ref = contentAddress(value)
+          refs.push(ref)
+          await writer.append({ kind: 'blobs', ref, value })
+        }
+      } finally {
+        await writer.release()
+      }
+      // A lost head race can leave a large record at the same revision. Never transfer it.
+      db.database
+        .prepare(
+          'INSERT INTO agent_run_records SELECT run_id, ?, parent, revision, payload FROM agent_run_records WHERE revision = 1',
+        )
+        .run('orphan')
+    } finally {
+      db.database.close()
+    }
+    const reader = openSql(path)
+    try {
+      const transfers: number[] = []
+      const query = reader.adapter.query.bind(reader.adapter)
+      reader.adapter.query = async <Row>(sql: string, params?: readonly unknown[]) => {
+        const rows = await query<Row>(sql, params)
+        const large = rows.filter((row) =>
+          Object.values(row as Record<string, unknown>).some(
+            (field) => typeof field === 'string' && field.length > 1024 * 1024,
+          ),
+        )
+        if (large.length) transfers.push(large.length)
+        return rows
+      }
+      const run = await createFencedSqlRunContext(reader.adapter, runId, TEST_LEASE)
+      const lease = await run.acquire()
+      try {
+        for (const [index, ref] of refs.entries()) {
+          expect(await lease.context.blobs.get(ref)).toEqual(transcript(index, 1))
+        }
+        expect(transfers).toEqual([1, 1, 1])
+      } finally {
+        await lease.release()
+      }
+    } finally {
+      reader.database.close()
+    }
+  })
+
   it('loads and replays inline blob rows written before out-of-line storage', async () => {
     const path = await databasePath()
     const db = openSql(path)
