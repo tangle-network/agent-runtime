@@ -37,8 +37,11 @@ import type {
 import { assertStableText, awaitAbortable } from './retained-run-binding'
 import {
   legacyRetainedCreateMaterial,
+  modelSendBudgetDigest,
+  requireModelSendBudgetSupport,
   retainedCreateMaterial,
   retainedEnvironmentMetadata,
+  verifyModelSendBudget,
 } from './retained-run-intent'
 import {
   admitDurably,
@@ -97,6 +100,7 @@ export async function startRetainedInteractiveRun(
     identity.sessionId,
     startOptions.onAdmission,
   )
+  const expectedBudget = modelSendBudgetDigest(startOptions.environment)
   const intent = interactiveIntent(startOptions, profile, identity)
   if (startOptions.intent === undefined) {
     // This is the only admission that can be written before provider.create.
@@ -117,6 +121,7 @@ export async function startRetainedInteractiveRun(
     ),
   )
   assertInteractiveCapabilities(startOptions.provider.name, providerCapabilities)
+  requireModelSendBudgetSupport(expectedBudget, providerCapabilities)
 
   const environment = await createInteractiveEnvironment(
     () =>
@@ -131,6 +136,7 @@ export async function startRetainedInteractiveRun(
       }),
     startOptions.signal,
   )
+  await verifyModelSendBudget(expectedBudget, environment)
   let capabilities: AgentEnvironmentCapabilities
   try {
     assertExactEnvironment(startOptions.provider.name, environment)

@@ -47,10 +47,13 @@ import {
 } from './retained-run-binding'
 import { createRetainedRunHandle } from './retained-run-handle'
 import {
+  modelSendBudgetDigest,
+  requireModelSendBudgetSupport,
   retainedCreateMaterial,
   retainedEnvironmentMetadata,
   retainedTurnForDispatch,
   retainedTurnMaterial,
+  verifyModelSendBudget,
 } from './retained-run-intent'
 import type {
   ReconnectRetainedRunOptions,
@@ -321,6 +324,7 @@ export async function startRetainedRun(
   if (!options.provider.get) {
     throw new Error(`provider "${options.provider.name}" cannot reconstruct an environment by id`)
   }
+  const expectedBudget = modelSendBudgetDigest(options.environment)
   const intent = retainedRunIntent(options, identity, contextTransfer)
   if (options.intent === undefined) {
     await admitDurably(onAdmission, intent)
@@ -332,6 +336,7 @@ export async function startRetainedRun(
     )
   }
   const providerCapabilities = await assertRetainedCapabilities(options.provider)
+  requireModelSendBudgetSupport(expectedBudget, providerCapabilities)
   if (options.outputFile !== undefined) {
     AgentFileOutputPolicySchema.parse(options.outputFile)
     if (
@@ -386,6 +391,13 @@ export async function startRetainedRun(
   } else {
     environment = await createRetainedEnvironment(options, attachmentSignal)
   }
+  await verifyModelSendBudget(
+    expectedBudget,
+    environment,
+    options.preserveEnvironment ||
+      transferReceipt !== undefined ||
+      options.existingEnvironmentId !== undefined,
+  )
   let capabilities: AgentEnvironmentCapabilities
   let teardownFailure =
     'retained run environment published invalid capabilities and could not be destroyed'

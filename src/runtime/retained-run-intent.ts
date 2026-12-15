@@ -5,6 +5,8 @@ import {
   canonicalCandidateDigest,
 } from '@tangle-network/agent-interface'
 import type {
+  AgentEnvironment,
+  AgentEnvironmentCapabilities,
   AgentTurnInput,
   CreateAgentEnvironmentInput,
 } from '@tangle-network/agent-interface/environment-provider'
@@ -17,6 +19,49 @@ function definedMaterial(fields: Record<string, unknown>): Record<string, unknow
 
 function recordNames(value: object | undefined): string[] | undefined {
   return value === undefined ? undefined : Object.keys(value).sort()
+}
+
+/** The provider owns the terms and active ledger. Runtime binds the exact create request. */
+export function modelSendBudgetDigest(
+  input: Pick<CreateAgentEnvironmentInput, 'providerOptions'> | undefined,
+): string | undefined {
+  const request = input?.providerOptions?.modelSendBudget
+  return request === undefined ? undefined : canonicalCandidateDigest(request)
+}
+
+export function requireModelSendBudgetSupport(
+  expected: string | undefined,
+  capabilities: AgentEnvironmentCapabilities | undefined,
+) {
+  if (expected === undefined) return
+  const create = capabilities?.create
+  if (!create || !('modelSendBudget' in create) || create.modelSendBudget !== true)
+    throw new Error('The provider cannot verify a model send authorization')
+}
+
+/** A lookup or idempotent replay never gives us ownership of another box. */
+export async function verifyModelSendBudget(
+  expected: string | undefined,
+  environment: AgentEnvironment,
+  preserve = false,
+) {
+  if (
+    expected === undefined ||
+    ('modelSendBudgetDigest' in environment && environment.modelSendBudgetDigest === expected)
+  )
+    return
+  const error = new Error('The environment did not prove the requested model send authorization')
+  if (!preserve && environment.creation === 'created') {
+    try {
+      await environment.destroy?.()
+    } catch (cleanupError) {
+      throw new AggregateError(
+        [error, cleanupError],
+        'Model send authorization verification and cleanup both failed',
+      )
+    }
+  }
+  throw error
 }
 
 /** Replay-only projection of the create identity persisted before Interface 5. */
@@ -60,6 +105,7 @@ export function retainedCreateMaterial(
     proxySecrets: environment.proxySecrets,
     metadataKeys: recordNames(environment.metadata),
     providerOptionNames: recordNames(environment.providerOptions),
+    modelSendBudgetDigest: modelSendBudgetDigest(environment),
   })
 }
 

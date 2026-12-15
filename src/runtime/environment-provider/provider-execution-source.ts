@@ -8,6 +8,11 @@ import { recordValue } from '../../record-value'
 import { environmentLookupDeadline } from '../retained-interactive-lifecycle'
 import { exactSession, retainedSessionReplaced } from '../retained-run-binding'
 import {
+  modelSendBudgetDigest,
+  requireModelSendBudgetSupport,
+  verifyModelSendBudget,
+} from '../retained-run-intent'
+import {
   assertRetainedRunReplayMaterial,
   mintRetainedIdentity,
   RetainedMaterializationTimeoutError,
@@ -325,7 +330,12 @@ export async function providerExecutionSource(
   )
   AgentTurnInputSchema.parse(selectedTurn)
   const needsMcp = hasRuntimeMcpAttachments(args.options.defaults)
-  const capabilities = args.retention || needsMcp ? await args.provider.capabilities() : undefined
+  const expectedBudget = modelSendBudgetDigest(args.options.defaults)
+  const capabilities =
+    args.retention || needsMcp || expectedBudget !== undefined
+      ? await args.provider.capabilities()
+      : undefined
+  requireModelSendBudgetSupport(expectedBudget, capabilities)
   if (selectedTurn.toolChoice === 'none' && (!args.retention || !capabilities?.retainedControl))
     throw new Error('the provider cannot enforce a tool-free retained turn')
   if (
@@ -362,5 +372,6 @@ export async function providerExecutionSource(
     profile: args.createProfile,
     signal,
   })
+  await verifyModelSendBudget(expectedBudget, environment)
   return { environment, events: environment.stream(selectedTurn), retained: false }
 }
