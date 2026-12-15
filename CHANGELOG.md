@@ -1,5 +1,7 @@
 ## 15.0.16
 
+Model prices from the Router catalog at 6c267de267 (committed 2026-12-14): 127 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+
 A subscription turn on a model the Router catalog does not price now runs when its node has no dollar ceiling (`maxUsd`); its receipt records the tokens with no dollar value. A node with a dollar ceiling still refuses the turn before it takes the seat, because the ceiling counts each turn's catalog value.
 
 ## 15.0.15
