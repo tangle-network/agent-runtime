@@ -383,8 +383,8 @@ export class DriverBrainTurns {
         ? undefined
         : setInterval(() => {
             void (async () => {
-              await steerAcknowledger?.pass('turn')
-              acknowledger?.pass('turn')
+              await steerAcknowledger?.pass('poll')
+              acknowledger?.pass('poll')
             })().catch(() => undefined)
           }, WAITING_CONTROL_POLL_MS)
     controlClock?.unref?.()

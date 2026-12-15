@@ -35,12 +35,26 @@ import type { Scope } from './types'
 
 const SPAWN_JOURNAL_FILE = 'spawn-journal.jsonl'
 
+type ControlPass = 'poll' | 'turn' | 'boundary' | 'final'
+
+// Nested managers watch the same two paths. Only sibling timer callbacks may
+// share a stamp until the next check phase. An explicit turn, delivery retry
+// or boundary always sees the file as it is now. No requests are shared.
+const pollStamps = new Map<string, string>()
+
 // Most turns have no control inbox. Poll without throwing for an absent path,
 // and notice replacements even when the request file has the same byte count.
-function controlStamp(path: string): string {
+function controlStamp(path: string, poll = false): string {
+  const prior = poll ? pollStamps.get(path) : undefined
+  if (prior !== undefined) return prior
   try {
     const stat = statSync(path, { bigint: true, throwIfNoEntry: false })
-    return stat ? journalFileStamp(stat) : 'missing'
+    const stamp = stat ? journalFileStamp(stat) : 'missing'
+    if (poll) {
+      if (!pollStamps.size) setImmediate(() => pollStamps.clear()).unref()
+      pollStamps.set(path, stamp)
+    }
+    return stamp
   } catch {
     return 'missing'
   }
@@ -184,7 +198,7 @@ function samePendingRootSteer(deps: SteerAcknowledgerDeps, message: LeadMessage)
 
 /** Unknown ack lands before delivery. A crash can lose the steer; a restart must not deliver it twice. */
 export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
-  pass(phase: 'turn' | 'boundary' | 'final'): Promise<void> | undefined
+  pass(phase: ControlPass): Promise<void> | undefined
   flushRootSteers(): Promise<void>
   pendingRootSteer(message: LeadMessage): boolean
   confirmRootSteerInput(operationId: string, executionId: string): Promise<void>
@@ -425,7 +439,8 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
     if (phase === 'turn') steerIdle = true
   }
   return {
-    pass(phase) {
+    pass(visit) {
+      const phase = visit === 'poll' ? 'turn' : visit
       // A native manager may poll thousands of times between requests. Pending deliveries
       // and failed writes still go through the full acknowledgement path on an unchanged inbox.
       if (
@@ -434,7 +449,7 @@ export function createSteerAcknowledger(deps: SteerAcknowledgerDeps): {
         !answerFailure &&
         !answering.size &&
         !awaiting.size &&
-        controlStamp(requestsDir) === steerStamp
+        controlStamp(requestsDir, visit === 'poll') === steerStamp
       )
         return
       return runPass(phase)
@@ -522,7 +537,7 @@ function steerAcknowledgementDetail(outcome: Pick<DownMessageEvent, 'outcome'>):
 }
 
 export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
-  pass(phase: 'turn' | 'boundary' | 'final'): void
+  pass(phase: ControlPass): void
   finish(): void
 } {
   const tracked = new Map<string, WorkerCancellation>()
@@ -660,8 +675,8 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
     runTracked = applyRunCancellation(deps.dir, deps.abortRun, iso)
   }
 
-  const ingest = (): void => {
-    const stamp = controlStamp(requestsFile)
+  const ingest = (poll: boolean): void => {
+    const stamp = controlStamp(requestsFile, poll)
     if (stamp === inboxStamp) return
     inboxStamp = stamp
     for (const request of readWorkerCancelRequests(deps.dir)) {
@@ -680,9 +695,10 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
     }
   }
 
-  const pass = (phase: 'turn' | 'boundary' | 'final'): void => {
+  const pass = (visit: ControlPass): void => {
+    const phase = visit === 'poll' ? 'turn' : visit
     if (phase === 'turn') passRun()
-    ingest()
+    ingest(visit === 'poll' && !waiting.size && !reconciling.size && !regrowing.size)
     if (!waiting.size && !reconciling.size && !regrowing.size) return
     const pending = [...reconciling.values()]
     if (phase === 'turn') {
