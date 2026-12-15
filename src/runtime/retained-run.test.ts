@@ -2351,6 +2351,101 @@ describe('retained runtime run control', () => {
     }
   })
 
+  it('keeps the provider refusal on a native continuation it never admitted', async () => {
+    // The agent continued on its own after its last turn, so the provider's transcript moved past
+    // the stored boundary and it refuses the continuation. The caller must see that refusal, not a
+    // bare "not admitted", so it never resends an operation the provider already refused.
+    const initialControlRef: AgentExactRunControlRef = {
+      runId: 'continuation-refused-run',
+      provider: 'test-provider',
+      environmentId: 'environment-1',
+      sessionId: 'continuation-refused-session',
+      executionId: 'continuation-refused-execution',
+      requestDigest: retainedRequestDigest,
+    }
+    const continuationTurn = { prompt: 'continue after the agent moved on' }
+    const expectedBoundary = {
+      ...initialControlRef,
+      boundary: { kind: 'revision' as const, revision: 'claude:session:stored-boundary' },
+      observedAt: '2026-12-15T01:20:00.000Z',
+    }
+    const actualBoundary = {
+      ...expectedBoundary,
+      boundary: { kind: 'revision' as const, revision: 'claude:session:self-started-turn' },
+      observedAt: '2026-12-15T01:25:10.000Z',
+    }
+    const continuationMaterial = {
+      operationId: 'continuation-refused-operation',
+      run: initialControlRef,
+      expectedBoundary,
+      turnDigest: nativeContextContinuationTurnDigest(continuationTurn),
+    }
+    const request = NativeContextContinuationRequestSchema.parse({
+      ...continuationMaterial,
+      requestDigest: nativeContextContinuationRequestDigest(continuationMaterial),
+    })
+    const refusal: AgentNativeContextContinuationResult = {
+      acknowledgement: {
+        operationId: request.operationId,
+        requestDigest: request.requestDigest,
+        status: 'boundary_mismatch',
+        historyMessagesSent: 0,
+        actualBoundary,
+        message: 'native continuation expected a different context boundary',
+      },
+    }
+    const session: AgentSession = {
+      id: initialControlRef.sessionId,
+      controlRef: initialControlRef,
+      status: async () => 'running',
+      async *events() {
+        yield* []
+      },
+      result: async () => ({ text: 'unused', success: false }),
+      prompt: async () => ({ text: 'unused', success: false }),
+      cancel: async () => {},
+      async continueNative() {
+        return refusal
+      },
+    }
+    const provider = providerWithEnvironment({})
+    const capabilities: AgentEnvironmentCapabilities = {
+      ...(await provider.capabilities()),
+      nativeContinuation: { atomicBoundary: true, requestIdempotency: true, admissionControl: true },
+    }
+    const environment: AgentEnvironment = {
+      id: initialControlRef.environmentId,
+      provider: initialControlRef.provider,
+      status: async () => 'running',
+      async *stream() {
+        yield* []
+      },
+    }
+    const run = createRetainedRunHandle(
+      environment,
+      session,
+      initialControlRef,
+      capabilities,
+      undefined,
+    )
+
+    const pendingContinuation = run.beginNativeContinuation(request, continuationTurn)
+    await expect(pendingContinuation.admission).rejects.toMatchObject({
+      name: 'RetainedRunProviderContractError',
+      code: 'RETAINED_NATIVE_CONTINUATION_NOT_ADMITTED',
+      message: expect.stringContaining('boundary_mismatch'),
+      acknowledgement: {
+        status: 'boundary_mismatch',
+        actualBoundary,
+        message: 'native continuation expected a different context boundary',
+      },
+    })
+    await expect(pendingContinuation.result).resolves.toMatchObject({
+      acknowledgement: { status: 'boundary_mismatch' },
+    })
+    expect(run.controlRef).toEqual(initialControlRef)
+  })
+
   it('reconstructs admission from a replayed terminal continuation without a callback', async () => {
     const initialControlRef: AgentExactRunControlRef = {
       runId: 'continuation-replay-run',
