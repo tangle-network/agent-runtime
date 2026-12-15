@@ -40,9 +40,9 @@ describe('parseJsonInSlices', () => {
 
   it('splits long strings only at escape boundaries', async () => {
     // Escapes of every length land on and around each piece boundary.
-    for (const escape of ['\\n', '\\\\', '\\"', '\\u00e9', '\\ud83d\\ude00']) {
+    for (const sequence of ['\\n', '\\\\', '\\"', '\\u00e9', '\\ud83d\\ude00']) {
       for (let shift = 0; shift < 8; shift++) {
-        const body = `${'x'.repeat(PIECE - shift)}${escape.repeat(PIECE / 4)}`
+        const body = `${'x'.repeat(PIECE - shift)}${sequence.repeat(PIECE / 4)}`
         await same(`["${body}"]`)
       }
     }

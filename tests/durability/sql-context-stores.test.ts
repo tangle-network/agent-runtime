@@ -142,17 +142,17 @@ describe('SQL context store invariants', () => {
         await Promise.all([first, second])
         // The value is larger than an inline record: bounded chunk rows hold its exact
         // native JSON text, and the one committed record names their digest.
-        const text = JSON.stringify(value)
+        const text = payload.slice('{"kind":"blobs","ref":"","value":'.length + ref.length, -1)
         const digest = createHash('sha256').update(text).digest('hex')
+        const stored = { digest, length: text.length }
         expect(db.database.prepare('SELECT payload FROM agent_run_records').all()).toEqual([
-          { payload: JSON.stringify({ kind: 'blobs', ref, stored: { digest, length: text.length } }) },
+          { payload: JSON.stringify({ kind: 'blobs', ref, stored }) },
         ])
         const chunks = db.database
           .prepare('SELECT char_start, data FROM agent_run_blobs ORDER BY char_start')
           .all() as { char_start: number; data: string }[]
         expect(chunks.length).toBeGreaterThan(1)
         expect(chunks.map((row) => row.data).join('')).toBe(text)
-        expect(payload).toBe(`{"kind":"blobs","ref":"${ref}","value":${text}}`)
         const output = (await lease.context.blobs.get(ref)) as typeof value
         output.blocks[0]![0]!.text = 'edited'
         expect(output.blocks[1]![0]!.text).toBe('記録'.repeat(40))

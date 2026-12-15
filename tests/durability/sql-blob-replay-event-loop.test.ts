@@ -189,9 +189,8 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
       )
       expect(result[0]).toEqual(large)
       expect(result[1]).toEqual(small)
-      const snapshot = await (
-        await createFencedSqlRunContext(reader.adapter, 'legacy', TEST_LEASE)
-      ).readSnapshot!()
+      const inspection = await createFencedSqlRunContext(reader.adapter, 'legacy', TEST_LEASE)
+      const snapshot = await inspection.readSnapshot!()
       expect(await snapshot.blobs.get(refs[1]!)).toEqual(small)
       expect(p99Ms).toBeLessThan(P99_LIMIT_MS)
       expect(maxMs).toBeLessThan(MAX_LIMIT_MS)

@@ -1,8 +1,8 @@
 import { InMemorySpawnJournal } from '../../durable/in-memory-spawn-stores'
+import { parseJsonInSlices } from '../../durable/json-in-slices'
 import { replaySlice } from '../../durable/replay-slice'
 import { assertContentAddress, encodeDetachedResultBlob } from '../../durable/result-blob-codec'
 import type { SqlAdapter } from '../../durable/sql-adapter'
-import { parseJsonInSlices } from '../../durable/json-in-slices'
 import {
   parseSqlStoredBlob,
   type SqlBlobChunks,
