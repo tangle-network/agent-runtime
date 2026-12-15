@@ -2,6 +2,7 @@ import { isRecord } from '@tangle-network/agent-core'
 import {
   type AgentExactRunControlRef,
   AgentExactRunControlRefSchema,
+  type AgentNativeContextContinuationResult,
   type AgentRunCancellationAcknowledgement,
   AgentRunCancellationAcknowledgementSchema,
   type AgentRunCancellationRequest,
@@ -177,11 +178,27 @@ interface ExactCancelOptions {
 
 export class RetainedRunProviderContractError extends Error {
   readonly code: string
+  /**
+   * The provider's own answer when it refused a native continuation: its status (for example
+   * `boundary_mismatch`), message and actual boundary. A refused operation is final for its
+   * operation id; resending it returns the same refusal.
+   */
+  readonly acknowledgement?: AgentNativeContextContinuationResult['acknowledgement']
 
-  constructor(message: string, options: { readonly code?: string; readonly cause?: unknown } = {}) {
+  constructor(
+    message: string,
+    options: {
+      readonly code?: string
+      readonly cause?: unknown
+      readonly acknowledgement?: AgentNativeContextContinuationResult['acknowledgement']
+    } = {},
+  ) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause })
     this.name = 'RetainedRunProviderContractError'
     this.code = options.code ?? 'RETAINED_RUN_PROVIDER_CONTRACT_ERROR'
+    if (options.acknowledgement !== undefined) {
+      this.acknowledgement = structuredClone(options.acknowledgement)
+    }
   }
 }
 
