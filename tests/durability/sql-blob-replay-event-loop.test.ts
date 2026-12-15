@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { monitorEventLoopDelay } from 'node:perf_hooks'
+import { monitorEventLoopDelay, PerformanceObserver } from 'node:perf_hooks'
 import { afterEach, describe, expect, it } from 'vitest'
 import { contentAddress } from '../../src/durable/content-address'
 import { openSqlRunStore } from '../../src/durable/sql-run-store'
@@ -59,9 +59,25 @@ function transcript(index: number, mib: number) {
   return { schemaVersion: 1, harness: 'claude-code', files, events, skipped: [] }
 }
 
-/** The event-loop delay the work causes, read with Node's own monitor at 1 ms resolution. */
+/** Names the step running now, so the slowest turns can be attributed. */
+let phase = 'idle'
+
+/** The event-loop delay the work causes, read with Node's own monitor at 1 ms resolution,
+ * with the longest turns by step and the garbage-collection pauses inside the window. */
 async function measured<T>(work: () => Promise<T>) {
   const histogram = monitorEventLoopDelay({ resolution: 1 })
+  const turns: { phase: string; ms: number }[] = []
+  const pauses: number[] = []
+  const gc = new PerformanceObserver((list) => {
+    for (const entry of list.getEntries()) pauses.push(entry.duration)
+  })
+  gc.observe({ entryTypes: ['gc'] })
+  let last = performance.now()
+  const ticker = setInterval(() => {
+    const now = performance.now()
+    if (now - last > 25) turns.push({ phase, ms: Math.round(now - last) })
+    last = now
+  }, 2)
   histogram.enable()
   const started = performance.now()
   try {
@@ -71,9 +87,14 @@ async function measured<T>(work: () => Promise<T>) {
       wallMs: performance.now() - started,
       p99Ms: histogram.percentile(99) / 1e6,
       maxMs: histogram.max / 1e6,
+      slowestTurns: turns.sort((a, b) => b.ms - a.ms).slice(0, 6),
+      gcPauseMaxMs: Math.round(Math.max(0, ...pauses)),
     }
   } finally {
     histogram.disable()
+    clearInterval(ticker)
+    gc.disconnect()
+    phase = 'idle'
   }
 }
 
@@ -82,10 +103,12 @@ async function replay(path: string, runId: string, refs: readonly string[], size
   const db = openSql(path)
   try {
     return await measured(async () => {
+      phase = 'acquire'
       const run = await createFencedSqlRunContext(db.adapter, runId, TEST_LEASE)
       const lease = await run.acquire()
       try {
-        for (const ref of refs) {
+        for (const [index, ref] of refs.entries()) {
+          phase = `get ${index}`
           const value = (await lease.context.blobs.get(ref)) as ReturnType<typeof transcript>
           sizes.push(value.files.reduce((sum, file) => sum + file.content.length, 0))
         }
@@ -130,7 +153,12 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
       writer.database.close()
     }
     const sizes: number[] = []
-    const { wallMs, p99Ms, maxMs } = await replay(path, 'replay', refs, sizes)
+    const { wallMs, p99Ms, maxMs, slowestTurns, gcPauseMaxMs } = await replay(
+      path,
+      'replay',
+      refs,
+      sizes,
+    )
     console.log(
       JSON.stringify({
         case: 'sql-blob-replay',
@@ -141,6 +169,8 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
         loopDelayMaxMs: Number(maxMs.toFixed(1)),
         largestStatementBytes: statementBytes,
         largestRecordChars: recordChars,
+        gcPauseMaxMs,
+        slowestTurns,
       }),
     )
     expect(sizes).toEqual(refs.map(() => MIB * 1024 * 1024))

@@ -50,9 +50,12 @@ export async function parseJsonInSlices(text: string): Promise<unknown> {
       if (code !== 0x20 && code !== 0x0a && code !== 0x0d && code !== 0x09) return
     }
   }
-  /** Index of the quote that closes the string opened at `at`. */
-  const closing = () => {
-    for (let from = at + 1; ; ) {
+  /** The index of the quote that closes a string, searching from `from` past at most `budget`
+   * escaped quotes; `-1 - from` to resume when the budget runs out. A transcript line escapes a
+   * quote every few characters, so a long string's scan shares the time budget too. */
+  const closing = (resume: number, budget: number): number => {
+    let from = resume
+    for (let seen = 0; seen < budget; seen++) {
       const quote = text.indexOf('"', from)
       if (quote < 0) {
         at = length
@@ -63,9 +66,15 @@ export async function parseJsonInSlices(text: string): Promise<unknown> {
       if (backslashes % 2 === 0) return quote
       from = quote + 1
     }
+    return -1 - from
   }
   const string = async (): Promise<string> => {
-    const end = closing()
+    let end = closing(at + 1, 1024)
+    while (end < 0) {
+      const pending = slice()
+      if (pending) await pending
+      end = closing(-1 - end, 1024)
+    }
     const start = at
     at = end + 1
     if (end - start <= STRING_PIECE) return JSON.parse(text.slice(start, end + 1)) as string
