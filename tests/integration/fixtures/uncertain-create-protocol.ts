@@ -22,6 +22,8 @@ export type Scenario =
   | 'json-malformed-incomplete'
   | 'json-owner-capture'
   | 'json-output'
+  | 'json-final-text'
+  | 'json-final-text-tool-only'
   | 'json-fenced'
   | 'json-fence-then-text'
   | 'json-prose-then-object'
@@ -260,7 +262,7 @@ export function terminal(run: NativeRun, scenario: Scenario) {
       type: 'message.part.updated',
       data: { part: { id: 'final-answer', type: 'text', text: processResult.output } },
     }
-    const tools = scenario === 'json-tool-only' || scenario === 'json-ambiguous'
+    const tools = scenario.endsWith('-tool-only') || scenario === 'json-ambiguous'
     const success = processResult.exitCode === 0
     return [
       {

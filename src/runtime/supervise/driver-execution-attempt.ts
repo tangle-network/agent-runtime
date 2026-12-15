@@ -420,7 +420,8 @@ export class DriverExecutionAttempt {
         'driveHarnessFromBackend: executor materialization changed the provider-visible AgentProfile',
       )
     }
-    if (!environment || providerProfile.outputSchema === undefined) return
+    if (!environment || (!providerProfile.outputText && providerProfile.outputSchema === undefined))
+      return
     const { authoredProfile, plan } = declaration
     if (
       authoredProfile === undefined ||
@@ -432,11 +433,14 @@ export class DriverExecutionAttempt {
       plan.kind !== 'agent-environment' ||
       !('outputFormat' in plan) ||
       plan.outputFormat !== 'json' ||
-      !('outputSchemaDigest' in plan) ||
-      plan.outputSchemaDigest !== canonicalCandidateDigest(providerProfile.outputSchema)
+      (providerProfile.outputText
+        ? !('outputText' in plan) || plan.outputText !== true || 'outputSchemaDigest' in plan
+        : !('outputSchemaDigest' in plan) ||
+          plan.outputSchemaDigest !== canonicalCandidateDigest(providerProfile.outputSchema) ||
+          'outputText' in plan)
     ) {
       throw new ValidationError(
-        'driveHarnessFromBackend: executor materialization changed the authored structured output policy',
+        'driveHarnessFromBackend: executor materialization changed the authored output policy',
       )
     }
   }
