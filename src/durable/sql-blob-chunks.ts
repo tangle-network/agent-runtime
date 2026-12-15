@@ -16,11 +16,12 @@ const CHUNKS_PER_READ = 8
  * Characters of one string handed to JavaScript while reading a chunk back. V8 allocates a
  * string over 128 KiB in its large-object space, which only a major GC reclaims. A 16 MiB
  * blob read as whole 128 Ki chunks made 60-80 MB of such garbage per read, and the major GCs
- * it forced held the event loop 90-200 ms (15 Dec). 32 Ki characters is at most 64 KiB even
- * as two-byte text, so each piece dies young. SQL `substr` counts characters, so a piece
- * never splits a surrogate pair, and the pieces join to the chunk exactly.
+ * it forced held the event loop 90-200 ms (15 Dec). SQL `substr` counts characters, so a piece
+ * never splits a surrogate pair and the pieces join to the chunk exactly, but an astral
+ * character is two UTF-16 code units: 16 Ki characters is at most 32 Ki code units, 64 KiB,
+ * so each piece dies young whatever the text.
  */
-const READ_PIECE_CHARS = 32 * 1024
+const READ_PIECE_CHARS = 16 * 1024
 const READ_PIECES = Math.ceil(SQL_BLOB_CHUNK_CHARS / READ_PIECE_CHARS)
 const READ_COLUMNS = Array.from({ length: READ_PIECES }, (_, index) =>
   index === READ_PIECES - 1
