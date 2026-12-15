@@ -14,20 +14,29 @@ const [path, runId, ...refs] = process.argv.slice(2)
 if (!path || !runId) throw new Error('usage: sql-blob-replay-child.ts <database> <runId> <ref>...')
 
 let phase = 'acquire'
-const turns: { phase: string; ms: number }[] = []
-const pauses: { kind: number; ms: number }[] = []
+// A slow turn splits into GC (overlapping pauses), this thread's own CPU, and the rest: time the
+// thread was runnable but not scheduled, which is host CPU pressure, not Runtime work.
+const turns: { phase: string; at: number; ms: number; cpuMs: number; gcMs?: number }[] = []
+const pauses: { kind: number; at: number; ms: number }[] = []
+const threadCpu = () => {
+  const usage = (process as { threadCpuUsage?: () => NodeJS.CpuUsage }).threadCpuUsage?.() ?? process.cpuUsage()
+  return (usage.user + usage.system) / 1000
+}
 const gc = new PerformanceObserver((list) => {
   for (const entry of list.getEntries()) {
     const { kind } = (entry.detail ?? {}) as { kind?: number }
-    pauses.push({ kind: kind ?? -1, ms: Math.round(entry.duration) })
+    pauses.push({ kind: kind ?? -1, at: entry.startTime, ms: entry.duration })
   }
 })
 gc.observe({ entryTypes: ['gc'] })
 let last = performance.now()
+let lastCpu = threadCpu()
 const ticker = setInterval(() => {
   const now = performance.now()
-  if (now - last > 25) turns.push({ phase, ms: Math.round(now - last) })
+  const cpu = threadCpu()
+  if (now - last > 25) turns.push({ phase, at: last, ms: now - last, cpuMs: cpu - lastCpu })
   last = now
+  lastCpu = cpu
 }, 2)
 const histogram = monitorEventLoopDelay({ resolution: 1 })
 histogram.enable()
@@ -83,14 +92,22 @@ await delay(20)
 histogram.disable()
 clearInterval(ticker)
 gc.disconnect()
+for (const turn of turns) {
+  turn.gcMs = pauses.reduce(
+    (sum, p) => sum + Math.max(0, Math.min(p.at + p.ms, turn.at + turn.ms) - Math.max(p.at, turn.at)),
+    0,
+  )
+}
+const round = <T extends Record<string, unknown>>(row: T) =>
+  Object.fromEntries(Object.entries(row).map(([k, v]) => [k, k === 'at' ? undefined : typeof v === 'number' ? Math.round(v) : v]))
 console.log(
   JSON.stringify({
     replayWallMs: Math.round(wallMs),
     loopDelayP99Ms: Number((histogram.percentile(99) / 1e6).toFixed(1)),
     loopDelayMaxMs: Number((histogram.max / 1e6).toFixed(1)),
-    gcPauseMaxMs: Math.max(0, ...pauses.map((pause) => pause.ms)),
-    slowestGc: pauses.sort((a, b) => b.ms - a.ms).slice(0, 3),
-    slowestTurns: turns.sort((a, b) => b.ms - a.ms).slice(0, 6),
+    gcPauseMaxMs: Math.round(Math.max(0, ...pauses.map((pause) => pause.ms))),
+    slowestGc: pauses.sort((a, b) => b.ms - a.ms).slice(0, 3).map(round),
+    slowestTurns: turns.sort((a, b) => b.ms - a.ms).slice(0, 6).map(round),
     openMs: Math.round(openMs),
     closeMs: Math.round(closeMs),
     slowSql: slowSql.sort((a, b) => b.ms - a.ms).slice(0, 6),
