@@ -1,8 +1,10 @@
 import { fork } from 'node:child_process'
-import { once } from 'node:events'
-import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { getEventListeners, once } from 'node:events'
+import { existsSync } from 'node:fs'
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { tryAcquireAtomicFileLock } from '@tangle-network/agent-eval/ledger-core'
 import { expect, it, onTestFinished } from 'vitest'
 import { FileObserverJournal } from '../../src/durable/observer-journal'
 import { reconnectRetainedInteractiveRun } from '../../src/runtime/retained-interactive'
@@ -118,6 +120,64 @@ it('reconciles worker steers with distinct terminal submissions after reconnect'
     await rm(journalRoot, { recursive: true, force: true })
   }
 })
+
+it('settles a prompt during shutdown even when the observer still holds its receipt', async () => {
+  const journalRoot = await mkdtemp(join(tmpdir(), 'runtime-terminal-shutdown-'))
+  const server = await interactiveControlServer()
+  const controller = new AbortController()
+  try {
+    const provider = networkInteractiveControlProvider(server.endpoint)
+    const handle = await reconnectRetainedInteractiveRun({ provider, ref, journalRoot })
+    if (!handle) throw new Error('missing interactive process')
+    const inbox = createInbox()
+    const receipts: InboxReceipt[] = []
+    for (const messageId of ['submitted', 'unsent']) {
+      inbox.deliver({
+        messageId,
+        steer: 'continue',
+        receipt: (r: InboxReceipt) => receipts.push(r),
+      })
+    }
+
+    // File creation precedes lock acquisition, but follows the HTTP acknowledgement and
+    // the subprocess echo. Keep the writer there until the inbox settles, without sleeps.
+    const dir = join(journalRoot, ref.run.sessionId)
+    await mkdir(dir, { recursive: true })
+    const path = join(dir, 'observer.jsonl')
+    expect(existsSync(path)).toBe(false)
+    const held = tryAcquireAtomicFileLock({ lockPath: `${path}.lock` })
+    if (!held.acquired) throw new Error('could not hold observer lock')
+    try {
+      const { signal } = controller
+      const pending = submitInteractivePrompts({ handle, inbox, holderId: () => 'worker', signal })
+      await expect.poll(() => existsSync(path), { timeout: 10_000 }).toBe(true)
+      expect(server.prompts.size).toBe(1)
+      expect(receipts).toEqual([])
+      controller.abort()
+      await pending
+      inbox.failPending('session closed')
+      expect(getEventListeners(signal, 'abort')).toHaveLength(0)
+      expect(receipts).toEqual([
+        expect.objectContaining({ messageId: 'submitted', status: 'failed', cause: 'unconfirmed' }),
+        expect.objectContaining({ messageId: 'unsent', status: 'failed', cause: 'closed' }),
+      ])
+    } finally {
+      held.lock.release()
+    }
+    const journal = new FileObserverJournal(path, ref.run.sessionId)
+    await expect
+      .poll(async () => (await journal.read()).map((r) => r.event?.payload?.operationId), {
+        timeout: 10_000,
+      })
+      .toEqual([...server.prompts.keys()])
+    expect(server.calls.filter((method) => method === 'prompt')).toHaveLength(1)
+    expect(receipts).toHaveLength(2)
+  } finally {
+    controller.abort()
+    await server.close()
+    await rm(journalRoot, { recursive: true, force: true })
+  }
+}, 30_000)
 
 async function client(endpoint: string, journalRoot: string) {
   const child = fork(new URL('../helpers/interactive-control-child.ts', import.meta.url), [], {

@@ -6,6 +6,7 @@ import {
 } from '@tangle-network/agent-interface'
 import { claimRetainedInteractiveControl } from '../retained-interactive-control'
 import type { RetainedInteractiveRunHandle } from '../retained-interactive-types'
+import { runAbortable } from './abortable'
 import { type createInbox, renderPeerBlock } from './inbox'
 
 /** Submit individual terminal prompts in arrival order. A terminal can acknowledge typing
@@ -17,6 +18,10 @@ export async function submitInteractivePrompts(input: {
   signal: AbortSignal
 }): Promise<void> {
   const { handle, inbox, signal } = input
+  // A provider may ignore cancellation or still be journaling an acknowledgement.
+  // Observe its eventual settlement without holding the worker open for it.
+  const submit = <T>(act: () => Promise<T>) =>
+    runAbortable(act, signal, 'interactive prompt submission stopped')
   let control: AgentInteractiveSessionControlClaim | undefined
   while (!signal.aborted) {
     const delivery = inbox.takePrompt()
@@ -43,20 +48,18 @@ export async function submitInteractivePrompts(input: {
           : { messageId: wireId }
       const digest = canonicalCandidateDigest({ ref, ...identity })
       const operationId = `interactive-prompt-${digest.slice('sha256:'.length)}`
-      control ??= await claimRetainedInteractiveControl({
-        handle,
-        holderId: input.holderId(undefined),
-        signal,
-      })
+      control ??= await submit(() =>
+        claimRetainedInteractiveControl({ handle, holderId: input.holderId(undefined), signal }),
+      )
       const material = { operationId, ref, control, prompt }
       const command: AgentInteractiveSessionPromptCommand = {
         ...material,
         requestDigest: agentInteractiveSessionPromptRequestDigest(material),
       }
-      signal.throwIfAborted()
-      let ack = await handle.sendPrompt(command, { signal })
+      const send = () => handle.sendPrompt(command, { signal })
+      let ack = await submit(send)
       if (ack.status === 'unknown' && ack.retryable && !signal.aborted) {
-        ack = await handle.sendPrompt(command, { signal })
+        ack = await submit(send)
       }
       if (ack.status === 'accepted' || ack.status === 'replayed') {
         delivery.queued(operationId)
