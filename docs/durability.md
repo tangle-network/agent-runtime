@@ -295,6 +295,12 @@ A notify retry repeats only the POST, under the same `Idempotency-Key`. It never
 
 Use `runDir` for a file-backed run, or `runContext: await createFencedSqlRunContext(...)` for shared SQL. `runDir` is shorthand for `createFileRunContext(runDir)`.
 
+The SQL context keeps three tables under its `tablePrefix`: `<prefix>_heads`, `<prefix>_records` and `<prefix>_blobs`.
+A result blob whose JSON text exceeds 64 Ki characters is written to `<prefix>_blobs` as rows of at most 128 Ki UTF-16 code units (384 KiB of UTF-8), one INSERT each, keyed by run, text sha256 and starting offset; its run record holds only `{ ref, stored: { digest, length } }`.
+Load and projection never parse a blob that size: a read fetches its rows, checks the digest, parses the text in time slices and checks the content address.
+Inline blob records written before this layout still load; one larger than 64 Ki characters is kept as text and parsed the same way when read.
+A deployment that creates its own tables instead of running Runtime's `CREATE TABLE IF NOT EXISTS` must add `<prefix>_blobs (run_id TEXT, digest TEXT, char_start INTEGER, data TEXT, PRIMARY KEY (run_id, digest, char_start))` and delete its rows with the run.
+
 Passing `journal`, `blobs` and `resume` directly is an advanced test seam, not a second recommended path. No consumer outside Runtime uses it.
 
 ## Flow graph resume

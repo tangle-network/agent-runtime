@@ -2,7 +2,21 @@ import { InMemorySpawnJournal } from '../../durable/in-memory-spawn-stores'
 import { replaySlice } from '../../durable/replay-slice'
 import { assertContentAddress, encodeDetachedResultBlob } from '../../durable/result-blob-codec'
 import type { SqlAdapter } from '../../durable/sql-adapter'
-import { copyParsedSqlBlob, type SqlBlobEntry } from '../../durable/sql-result-blob'
+import { parseJsonInSlices } from '../../durable/json-in-slices'
+import {
+  parseSqlStoredBlob,
+  type SqlBlobChunks,
+  type SqlStoredBlob,
+  sqlBlobChunks,
+} from '../../durable/sql-blob-chunks'
+import {
+  copyParsedSqlBlob,
+  DeferredSqlBlobText,
+  decodeSqlRunRecord,
+  SQL_INLINE_BLOB_CHARS,
+  type SqlBlobEntry,
+  type SqlStoredBlobEntry,
+} from '../../durable/sql-result-blob'
 import {
   openSqlRunStoreWithEncoder,
   SqlRunOwnershipError,
@@ -47,6 +61,7 @@ type Entry =
   | { kind: 'begin'; root: string; at: string }
   | { kind: 'events'; root: string; events: SpawnEvent[] }
   | SqlBlobEntry
+  | SqlStoredBlobEntry
   | {
       kind: 'coordination'
       runId: string
@@ -71,13 +86,22 @@ export async function createFencedSqlRunContext(
   runId: string,
   options: SqlRunContextOptions = {},
 ): Promise<FencedSqlRunContext> {
-  const store = await openSqlRunStoreWithEncoder<Entry, string>(db, runId, options, (text) => text)
+  const store = await openSqlRunStoreWithEncoder<Entry, string>(
+    db,
+    runId,
+    options,
+    (text) => text,
+    decodeSqlRunRecord,
+  )
+  // The store validated the prefix. Large blob text lives beside the records, out of line.
+  const chunks = sqlBlobChunks(db, `${options.tablePrefix ?? 'agent_run'}_blobs`, runId)
+  await chunks.ensure()
   const { executors } = createInMemoryRunContext({
     withDriver: options.withDriver ?? true,
   })
   const cold = async () => {
     const cut = await store.readSnapshot()
-    const view = await projection(cut.records)
+    const view = await projection(cut.records, chunks)
     return Object.freeze({
       runId,
       namespace: cut.namespace,
@@ -122,7 +146,7 @@ export async function createFencedSqlRunContext(
       try {
         const failureController = new AbortController()
         const leaseSignal = AbortSignal.any([lease.signal, failureController.signal])
-        const view = await projection(lease.records)
+        const view = await projection(lease.records, chunks)
         let tail: Promise<void> = Promise.resolve()
         let accepting = true
         let failed: unknown
@@ -148,12 +172,12 @@ export async function createFencedSqlRunContext(
           })
           return write
         }
-        const commit = (entry: Entry): Promise<void> => {
+        const commit = (entry: Exclude<Entry, SqlStoredBlobEntry>): Promise<void> => {
           if (!accepting) return unowned()
           if (entry.kind === 'blobs') {
             // Admission takes only the private copy. The writer checks the rest in slices.
             const captured = detachedCopy(entry, 'SQL run record')
-            return enqueue(() => view.put(captured, lease.append))
+            return enqueue(() => view.put(captured, lease.append, leaseSignal))
           }
           const captured = detachedSnapshot(entry, 'SQL run record')
           return enqueue(async () => {
@@ -205,13 +229,29 @@ export async function createFencedSqlRunContext(
   return Object.freeze(context)
 }
 
-/** Reuse the existing journal's uniqueness/sequence rules and blob hash validation verbatim. */
-async function projection(entries: readonly Entry[]) {
+/** Reuse the existing journal's uniqueness/sequence rules and blob hash validation verbatim.
+ * Large blobs stay unparsed here: a read fetches, verifies and parses one in slices. */
+async function projection(entries: readonly Entry[], chunks: SqlBlobChunks) {
   const journal: RunContext['journal'] = new InMemorySpawnJournal()
-  const values = new Map<string, unknown>()
+  type Held = { inline: unknown } | { deferred: string } | { stored: SqlStoredBlob }
+  const values = new Map<string, Held>()
   const large = new WeakSet<object>()
+  // Refs whose deferred or stored text this view has already matched to its content address.
+  const verified = new Set<string>()
   const blobs = {
-    get: (ref: string) => copyParsedSqlBlob(values.get(ref), large),
+    async get(ref: string) {
+      const held = values.get(ref)
+      if (held === undefined) return undefined
+      if ('inline' in held) return copyParsedSqlBlob(held.inline, large)
+      // Every read parses its own private copy, so nothing large stays resident.
+      const text = 'stored' in held ? await chunks.read(held.stored) : held.deferred
+      const value = await parseJsonInSlices(text)
+      if (!verified.has(ref)) {
+        await assertContentAddress(ref, value)
+        verified.add(ref)
+      }
+      return value
+    },
   }
   const beginnings = new Map<string, string>()
   const coordination: CoordinationRecord[] = []
@@ -227,9 +267,19 @@ async function projection(entries: readonly Entry[]) {
         for (const event of entry.events) await journal.appendEvent(entry.root, event)
         return entry.events.length > 0
       case 'blobs': {
-        if (entry.value === undefined) throw new Error('result blob must contain JSON')
-        await assertContentAddress(entry.ref, entry.value, { large })
-        values.set(entry.ref, entry.value)
+        if (typeof entry.ref !== 'string') throw new Error('result blob must name its ref')
+        if ('stored' in entry && entry.stored !== undefined) {
+          values.set(entry.ref, { stored: parseSqlStoredBlob(entry.stored) })
+          return true
+        }
+        const { value } = entry as SqlBlobEntry
+        if (value instanceof DeferredSqlBlobText) {
+          values.set(entry.ref, { deferred: value.text })
+          return true
+        }
+        if (value === undefined) throw new Error('result blob must contain JSON')
+        await assertContentAddress(entry.ref, value, { large })
+        values.set(entry.ref, { inline: value })
         return true
       }
       case 'coordination':
@@ -240,9 +290,9 @@ async function projection(entries: readonly Entry[]) {
         throw new Error('Unknown SQL run record kind')
     }
   }
-  // The SQL reader already verified every link and parsed private JSON values.
-  // Check their content addresses once. Only new writes need detachment and a
-  // serialization round trip. A reader always receives its own copy above.
+  // The SQL reader already verified every link and parsed the small private JSON values.
+  // Check their content addresses once; deferred and stored blobs are checked when read.
+  // Only new writes need detachment and a serialization round trip.
   const checkpoint = replaySlice()
   for (const entry of entries) {
     await checkpoint()
@@ -251,14 +301,26 @@ async function projection(entries: readonly Entry[]) {
   return {
     journal,
     blobs,
-    async put({ ref, value }: SqlBlobEntry, append: (text: string) => Promise<void>) {
+    async put(
+      { ref, value }: SqlBlobEntry,
+      append: (text: string) => Promise<void>,
+      signal?: AbortSignal,
+    ) {
       const { snapshot, text } = await encodeDetachedResultBlob(ref, value, {
         largeSnapshots: large,
         refuseSharedMemory: true,
       })
       if (values.has(ref)) return
-      await append(`{"kind":"blobs","ref":${JSON.stringify(ref)},"value":${text}}`)
-      values.set(ref, snapshot)
+      if (text.length <= SQL_INLINE_BLOB_CHARS) {
+        await append(`{"kind":"blobs","ref":${JSON.stringify(ref)},"value":${text}}`)
+        values.set(ref, { inline: snapshot })
+        return
+      }
+      // Bounded staging rows first; the small record that names them publishes them.
+      const stored = await chunks.write(text, signal)
+      await append(JSON.stringify({ kind: 'blobs', ref, stored }))
+      values.set(ref, { stored })
+      verified.add(ref)
     },
     apply,
     loadCoordination(id: string, ownerId?: CoordinationOwnerId) {
