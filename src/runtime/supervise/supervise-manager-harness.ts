@@ -84,6 +84,8 @@ export function managerHarnessResolver(
                   )
                 },
               },
+          options.retainedAtSettlement === 'keep' ||
+            (options.retainRestorePoint === true && context.depth === 0),
         )
       : undefined
   }
