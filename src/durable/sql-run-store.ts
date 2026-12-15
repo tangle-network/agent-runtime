@@ -379,7 +379,9 @@ async function load<Payload>(
   // A record past RECORD_PIECE_CHARS (a result value earlier Runtimes stored inline) comes
   // back without its payload and is read below in bounded pieces: node:sqlite and other
   // synchronous drivers would otherwise materialize the whole record in one turn.
-  const rows = await db.query<Omit<RecordRow, 'payload'> & { payload: string | null; chars: number }>(
+  const rows = await db.query<
+    Omit<RecordRow, 'payload'> & { payload: string | null; chars: number }
+  >(
     `SELECT id, parent, revision, length(payload) AS chars,
             CASE WHEN length(payload) > ? THEN NULL ELSE payload END AS payload
        FROM ${records} WHERE run_id = ? AND revision <= ?`,

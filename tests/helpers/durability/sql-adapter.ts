@@ -87,7 +87,10 @@ parentPort.on('message', ({ id, kind, sql, params }) => {
  */
 export function openSqlOffLoop(path: string) {
   const worker = new Worker(WORKER_SOURCE, { eval: true, workerData: { path } })
-  const pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>()
+  const pending = new Map<
+    number,
+    { resolve: (value: unknown) => void; reject: (error: Error) => void }
+  >()
   let next = 0
   type Reply = {
     id: number

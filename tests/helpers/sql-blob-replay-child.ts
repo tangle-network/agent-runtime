@@ -47,7 +47,8 @@ const timed =
       return await call(...args)
     } finally {
       const ms = Math.round(performance.now() - at)
-      if (ms > 10) slowSql.push({ phase, sql: String(args[0]).trim().split(/\s+/, 3).join(' '), ms })
+      if (ms > 10)
+        slowSql.push({ phase, sql: String(args[0]).trim().split(/\s+/, 3).join(' '), ms })
     }
   }
 db.adapter.query = timed(db.adapter.query.bind(db.adapter)) as typeof db.adapter.query
