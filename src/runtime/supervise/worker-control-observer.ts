@@ -57,13 +57,13 @@ export function observeWorkerControls(options: {
     stop()
     onError(error)
   }
-  const poll = (): void => {
+  const poll = (visit: 'poll' | 'turn'): void => {
     if (!active) return
     try {
       // Cancellation stays available while an earlier steer awaits durable event capture.
-      cancellations?.pass('turn')
+      cancellations?.pass(visit)
       if (steers === undefined || steering) return
-      const delivery = steers.pass('turn')
+      const delivery = steers.pass(visit)
       if (!delivery) return
       steering = true
       inFlight = delivery.catch(fail).finally(() => {
@@ -76,9 +76,9 @@ export function observeWorkerControls(options: {
   signal.addEventListener('abort', stop, { once: true })
   if (signal.aborted) stop()
   else {
-    timer = setInterval(poll, 100)
+    timer = setInterval(poll, 100, 'poll' as const)
     timer.unref()
-    poll()
+    poll('turn')
   }
 
   const finish = async (): Promise<void> => {
