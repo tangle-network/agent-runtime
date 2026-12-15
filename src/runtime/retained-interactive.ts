@@ -153,7 +153,13 @@ export async function startRetainedInteractiveRun(
       environment,
     )
     assertInteractiveMethods(startOptions.provider.name, environment)
-    request = interactiveRequest(startOptions, environment, profile, requestedProfileDigest, identity)
+    request = interactiveRequest(
+      startOptions,
+      environment,
+      profile,
+      requestedProfileDigest,
+      identity,
+    )
   } catch (error) {
     return rejectUnusedEnvironment(environment, error, cleanup)
   }

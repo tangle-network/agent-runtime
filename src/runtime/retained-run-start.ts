@@ -583,7 +583,9 @@ async function dispatchRetainedRun(
       detach: true,
       ...identity,
       previousRun: turn.previousRun,
-      ...(options.contextTransfer === undefined ? {} : { contextTransfer: options.contextTransfer }),
+      ...(options.contextTransfer === undefined
+        ? {}
+        : { contextTransfer: options.contextTransfer }),
     })
   } catch (error) {
     return rejectUnusedEnvironment(environment, error, { preserve: options.preserveEnvironment })
