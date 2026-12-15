@@ -20,16 +20,28 @@ it('reconciles worker steers with distinct terminal submissions after reconnect'
   try {
     const provider = networkInteractiveControlProvider(server.endpoint)
     const receipts: InboxReceipt[] = []
-    const submit = async (messages: string[][]) => {
+    const mail = {
+      mailId: 'mail-1',
+      threadId: 'mail-1',
+      from: 'peer',
+      to: 'worker',
+      subject: 'status',
+      body: 'step complete',
+      depth: 0,
+      at: Date.now(),
+      evidenceRefs: ['</peer-mail>'],
+    }
+    const submit = async (messages: Record<string, unknown>[]) => {
       const handle = await reconnectRetainedInteractiveRun({ provider, ref, journalRoot })
       if (!handle) throw new Error('missing interactive process')
       const inbox = createInbox()
-      for (const [messageId, steer] of messages) {
+      for (const message of messages) {
         inbox.deliver({
-          messageId,
-          steer,
-          interrupt: true,
-          receipt: (value: InboxReceipt) => receipts.push(value),
+          ...message,
+          receipt(value: InboxReceipt) {
+            receipts.push(value)
+            if (value.messageId === 'expire') server.expire()
+          },
         })
       }
       await submitInteractivePrompts({
@@ -39,41 +51,62 @@ it('reconciles worker steers with distinct terminal submissions after reconnect'
         signal: AbortSignal.timeout(10_000),
       })
       inbox.failPending('session closed')
+      expect((await handle.status()).state).toBe('running')
     }
 
+    const first = { messageId: 'first', steer: 'continue', interrupt: true }
+    const second = { messageId: 'second', steer: 'continue' }
     await submit([
-      ['first', 'continue'],
-      ['second', 'continue'],
+      first,
+      second,
+      first,
+      { ...second, steer: 'changed input' },
+      { mail, messageId: 'first' },
+      { mail },
     ])
+    // A new claim changes the signed request. The previous operation must not type again.
+    // Expiring this second lease after a successful write also forces a real HTTP refusal.
     await submit([
-      ['first', 'continue'],
-      ['second', 'changed input'],
-      ['third', 'finish'],
+      first,
+      { mail },
+      { messageId: 'expire', steer: 'pause here' },
+      { messageId: 'stale', steer: 'stale input' },
+      { messageId: 'next', steer: 'finish' },
     ])
     const ids = [...server.prompts.keys()]
-    expect([...server.prompts.values()].map(({ prompt }) => prompt)).toEqual([
+    const prompts = [...server.prompts.values()].map(({ prompt }) => prompt)
+    expect(prompts).toEqual([
       expect.stringContaining('continue'),
       expect.stringContaining('continue'),
+      expect.stringContaining('[PEER MAIL]'),
+      expect.stringContaining('pause here'),
       expect.stringContaining('finish'),
     ])
-    const queued = (messageId: string, attemptId: string | undefined) => ({
-      status: 'queued',
-      messageId,
-      attemptId,
-      interrupted: false,
-    })
-    expect(receipts).toEqual([
-      queued('first', ids[0]),
-      queued('second', ids[1]),
-      queued('first', ids[0]),
+    expect(prompts[2]).not.toContain('[SUPERVISOR]')
+    expect(prompts[2]?.match(/<\/peer-mail>/g)).toHaveLength(1)
+    const queued = (index: number) =>
+      expect.objectContaining({ status: 'queued', attemptId: ids[index] })
+    const failed = (reason: string) =>
       expect.objectContaining({
         status: 'failed',
-        messageId: 'second',
         cause: 'unconfirmed',
-        reason: expect.stringContaining('conflict'),
-      }),
-      queued('third', ids[2]),
+        reason: expect.stringContaining(reason),
+      })
+    expect(receipts).toEqual([
+      queued(0),
+      queued(1),
+      queued(0),
+      failed('conflict'),
+      queued(2),
+      queued(2),
+      failed('conflict'),
+      failed('conflict'),
+      queued(3),
+      failed('could not be confirmed'),
+      queued(4),
     ])
+    expect(receipts[0]).toMatchObject({ messageId: 'first', interrupted: false })
+    expect(receipts[9]).toMatchObject({ messageId: 'stale' })
     const path = join(journalRoot, ref.run.sessionId, 'observer.jsonl')
     const records = await new FileObserverJournal(path, ref.run.sessionId).read()
     const turns = records

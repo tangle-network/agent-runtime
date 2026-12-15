@@ -97,7 +97,6 @@ interface InteractiveRun {
   teardownComplete: boolean
   teardownPromise: Promise<{ destroyed: boolean }> | undefined
   flushChain: Promise<void>
-  controlError: Error | undefined
 }
 
 type PlannedDeclaration = ReturnType<typeof plannedDeclarationOf>
@@ -167,7 +166,6 @@ export function interactiveExecutor(
     teardownComplete: false,
     teardownPromise: undefined,
     flushChain: Promise.resolve(),
-    controlError: undefined,
   }
   run.executor = interactiveSurface(run)
   attestRuntimeOwnedPendingExecutor(run.executor, input.runtime, run.planned, {
@@ -196,7 +194,7 @@ function interactiveSurface(run: InteractiveRun): Executor<InteractiveWorkerResu
       return failPendingAfter(run.inbox, runInteractive(run, signal))
     },
     deliver(message: unknown): boolean {
-      if (run.promptController.signal.aborted || run.controlError !== undefined) return false
+      if (run.promptController.signal.aborted) return false
       const accepted = run.inbox.deliver(message)
       if (accepted) flushInbox(run)
       return accepted
@@ -390,8 +388,6 @@ async function* runInteractive(
       }
       status = await current.status({ signal: run.activeLink?.signal })
       if (status.state !== 'running') run.promptController.abort()
-      await run.flushChain
-      if (run.controlError !== undefined) throw run.controlError
       if (status.state !== 'running') break
       await sleep(input.pollIntervalMs ?? 100, run.activeLink?.signal)
     }
@@ -436,21 +432,14 @@ async function* runInteractive(
 function flushInbox(run: InteractiveRun): void {
   const handle = run.handle
   if (!handle) return
-  run.flushChain = run.flushChain.then(async () => {
-    if (run.controlError) return
-    try {
-      await submitInteractivePrompts({
-        handle,
-        inbox: run.inbox,
-        holderId: run.input.holderId,
-        signal: run.promptController.signal,
-      })
-    } catch (error) {
-      if (!run.promptController.signal.aborted) {
-        run.controlError = error instanceof Error ? error : new Error(String(error))
-      }
-    }
-  })
+  run.flushChain = run.flushChain.then(() =>
+    submitInteractivePrompts({
+      handle,
+      inbox: run.inbox,
+      holderId: run.input.holderId,
+      signal: run.promptController.signal,
+    }),
+  )
 }
 
 async function stopInteractive(
