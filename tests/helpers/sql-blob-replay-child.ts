@@ -19,7 +19,8 @@ let phase = 'acquire'
 const turns: { phase: string; at: number; ms: number; cpuMs: number; gcMs?: number }[] = []
 const pauses: { kind: number; at: number; ms: number }[] = []
 const threadCpu = () => {
-  const usage = (process as { threadCpuUsage?: () => NodeJS.CpuUsage }).threadCpuUsage?.() ?? process.cpuUsage()
+  const usage =
+    (process as { threadCpuUsage?: () => NodeJS.CpuUsage }).threadCpuUsage?.() ?? process.cpuUsage()
   return (usage.user + usage.system) / 1000
 }
 const gc = new PerformanceObserver((list) => {
@@ -94,12 +95,18 @@ clearInterval(ticker)
 gc.disconnect()
 for (const turn of turns) {
   turn.gcMs = pauses.reduce(
-    (sum, p) => sum + Math.max(0, Math.min(p.at + p.ms, turn.at + turn.ms) - Math.max(p.at, turn.at)),
+    (sum, p) =>
+      sum + Math.max(0, Math.min(p.at + p.ms, turn.at + turn.ms) - Math.max(p.at, turn.at)),
     0,
   )
 }
 const round = <T extends Record<string, unknown>>(row: T) =>
-  Object.fromEntries(Object.entries(row).map(([k, v]) => [k, k === 'at' ? undefined : typeof v === 'number' ? Math.round(v) : v]))
+  Object.fromEntries(
+    Object.entries(row).map(([k, v]) => [
+      k,
+      k === 'at' ? undefined : typeof v === 'number' ? Math.round(v) : v,
+    ]),
+  )
 console.log(
   JSON.stringify({
     replayWallMs: Math.round(wallMs),
@@ -108,9 +115,17 @@ console.log(
     gcPauseMaxMs: Math.round(Math.max(0, ...pauses.map((pause) => pause.ms))),
     // perf_hooks constants.NODE_PERFORMANCE_GC_MAJOR: mark-sweep-compact, the pause that holds the loop.
     majorGcs: pauses.filter((pause) => pause.kind === 4).length,
-    majorGcMs: Math.round(pauses.filter((pause) => pause.kind === 4).reduce((sum, p) => sum + p.ms, 0)),
-    slowestGc: pauses.sort((a, b) => b.ms - a.ms).slice(0, 3).map(round),
-    slowestTurns: turns.sort((a, b) => b.ms - a.ms).slice(0, 6).map(round),
+    majorGcMs: Math.round(
+      pauses.filter((pause) => pause.kind === 4).reduce((sum, p) => sum + p.ms, 0),
+    ),
+    slowestGc: pauses
+      .sort((a, b) => b.ms - a.ms)
+      .slice(0, 3)
+      .map(round),
+    slowestTurns: turns
+      .sort((a, b) => b.ms - a.ms)
+      .slice(0, 6)
+      .map(round),
     openMs: Math.round(openMs),
     closeMs: Math.round(closeMs),
     slowSql: slowSql.sort((a, b) => b.ms - a.ms).slice(0, 6),
