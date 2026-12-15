@@ -77,15 +77,10 @@ export function composeReentryTask(input: ReentryTaskInput): string {
     '',
     '## What to do now',
     '',
-    'Continue the run from this state.',
+    'Continue from the state above. Independent work can proceed in parallel.',
     ...(continuity.workspace === 'kept' || continuity.workspace === 'restored'
       ? [
-          'Read the files you already wrote before you repeat any step of the task. A step whose file is there is done, and its content stands.',
-        ]
-      : []),
-    ...(input.tools?.includes('observe_agent') === true
-      ? [
-          'Read the output of every settled worker with observe_agent before you spawn anything new.',
+          'Check relevant files before repeating work. Reuse verified results and check for partial writes.',
         ]
       : []),
     'Do not spawn a replacement for a worker that is running or has settled.',
@@ -203,7 +198,7 @@ function stateLines(
         )
         .join('; ')}.` +
         (tools?.includes('observe_agent') === true
-          ? ' Read an output with observe_agent and the worker id.'
+          ? ' Use observe_agent with a worker id when you need its output.'
           : ''),
     )
   } else if (full) {
