@@ -1,0 +1,83 @@
+/**
+ * harvey-lab-run.sh retries the publisher's harness once when it fails before its first model call, and never after.
+ * The publisher's agent loop opens transcript.jsonl just before its first model call, so a failed harness that left no
+ * transcript never reached the model. A stand-in `uv` on the script's own PATH prefix (.agent-bench/bin in the checkout)
+ * plays the harness and the judge: the harness fails as the 15.0.16 release check saw it (podman's 30 s container start
+ * timed out) or after its transcript opened (a model-stage failure), and the judge passes a task with a written answer.
+ */
+import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import { PUBLISHED_BENCHMARKS } from './published'
+
+const run = promisify(execFile)
+const script = fileURLToPath(new URL('../scripts/harvey-lab-run.sh', import.meta.url))
+const TASK = 'firm-knowledge/tasks/012'
+const START_TIMEOUT = "subprocess.TimeoutExpired: Command '['podman', 'run', '-d', '--rm']' timed out after 30 seconds"
+
+// $1=run $2=python; the harness is `-m lab_core.harness.run`, the judge a script path. Each call appends to ./calls.
+const standInUv = `#!/bin/sh
+mode=$(cat mode)
+run='' prev=''
+for arg in "$@"; do [ "$prev" = --run-id ] && run=$arg; prev=$arg; done
+if [ "$3" = -m ]; then
+  echo harness >> calls
+  mkdir -p "results/$run/output"
+  if [ "$mode" = start-timeout ] && [ "$(grep -c harness calls)" = 1 ]; then
+    echo 'Traceback (most recent call last):' >&2
+    echo "${START_TIMEOUT}" >&2
+    exit 1
+  fi
+  : > "results/$run/transcript.jsonl"
+  [ "$mode" = model-failure ] && { echo 'openai.APIConnectionError: Connection error.' >&2; exit 1; }
+  echo 'The firm has not done a financing with a springing lien.' > "results/$run/output/response.md"
+  exit 0
+fi
+echo judge >> calls
+if [ -e "results/$run/output/response.md" ]; then pass=true passed=1; else pass=false passed=0; fi
+printf '{"all_pass":%s,"n_passed":%s,"n_criteria":1,"criteria_results":[]}\\n' "$pass" "$passed" > "results/$run/scores.json"
+`
+
+async function harveyRun(mode: 'start-timeout' | 'model-failure') {
+  const checkout = await mkdtemp(path.join(tmpdir(), 'harvey-lab-run-'))
+  const out = path.join(checkout, 'result')
+  await mkdir(path.join(checkout, '.agent-bench', 'bin'), { recursive: true })
+  await writeFile(path.join(checkout, '.agent-bench', 'bin', 'uv'), standInUv)
+  await chmod(path.join(checkout, '.agent-bench', 'bin', 'uv'), 0o755)
+  await writeFile(path.join(checkout, '.agent-bench', 'sandbox-image'), 'agent-bench/lab-sandbox:test\n')
+  await writeFile(path.join(checkout, 'mode'), mode)
+  const { stderr } = await run('sh', [script, out, 'http://127.0.0.1:9/v1', 'stand-in-model', 'HARVEY_TEST_KEY', '1', TASK,
+    'bridge/stand-in-judge'], { cwd: checkout, env: { ...process.env, HARVEY_TEST_KEY: 'test' } })
+  const calls = (await readFile(path.join(checkout, 'calls'), 'utf8')).trim().split('\n')
+  const retries = await readFile(path.join(out, 'harness-retries.tsv'), 'utf8').catch(() => null)
+  const [score] = await PUBLISHED_BENCHMARKS['harvey-lab']!.parse(out)
+  await rm(checkout, { recursive: true, force: true })
+  return { calls, retries, score: score!, stderr }
+}
+
+test('a harness whose container never started runs once more, and the result records why', async () => {
+  const { calls, retries, score, stderr } = await harveyRun('start-timeout')
+  assert.deepEqual(calls, ['harness', 'harness', 'judge'])
+  const [row, ...rest] = retries!.trim().split('\n')
+  assert.deepEqual(rest, [])
+  assert.deepEqual(row!.split('\t').slice(1), [TASK, START_TIMEOUT])
+  assert.match(stderr, /failed before its first model call on firm-knowledge\/tasks\/012; retrying once/)
+  assert.equal(score.passed, true)
+  assert.equal(score.raw?.harnessRetries, 1)
+  assert.match(score.notes!, /retried once after it failed before its first model call: subprocess\.TimeoutExpired/)
+})
+
+test('a harness that failed after its first model call is graded as it stands, not retried', async () => {
+  const { calls, retries, score, stderr } = await harveyRun('model-failure')
+  assert.deepEqual(calls, ['harness', 'judge'])
+  assert.equal(retries, null)
+  assert.match(stderr, /the harness failed on firm-knowledge\/tasks\/012/)
+  assert.doesNotMatch(stderr, /retrying once/)
+  assert.equal(score.passed, false)
+  assert.equal(score.raw?.harnessRetries, undefined)
+})

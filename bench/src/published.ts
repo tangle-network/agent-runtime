@@ -286,7 +286,16 @@ export const PUBLISHED_BENCHMARKS: Readonly<Record<string, PublishedBenchmark>> 
     ],
     parse: async (resultPath) => {
       const runs = (await readFile(path.join(resultPath, 'tasks.tsv'), 'utf8')).trim().split('\n').map((line) => line.split('\t') as [string, string])
+      // harvey-lab-run.sh retries a harness once when it failed before its first model call, and records why.
+      const retries = new Map((await readFile(path.join(resultPath, 'harness-retries.tsv'), 'utf8').catch(() => '')).split('\n')
+        .filter(Boolean).map((line) => { const [run, , ...reason] = line.split('\t'); return [run!, reason.join(' ')] as const }))
       return Promise.all(runs.map(async ([run, task]) => {
+        const retry = retries.get(run)
+        const recorded = (score: PublishedTaskScore): PublishedTaskScore => retry === undefined ? score : {
+          ...score,
+          notes: `${score.notes}; the harness was retried once after it failed before its first model call: ${retry}`,
+          raw: { ...score.raw, harnessRetries: 1 },
+        }
         const read = (file: string) => readFile(path.join(resultPath, run, file), 'utf8').then((text) => JSON.parse(text) as Record<string, unknown>, () => null)
         const metrics = await read('metrics.json')
         const input = nonnegativeCounter(metrics?.input_tokens)
@@ -301,17 +310,17 @@ export const PUBLISHED_BENCHMARKS: Readonly<Record<string, PublishedBenchmark>> 
           }),
         }
         const dual = await read('scores_dual.json')
-        if (dual) return { id: task, passed: dual.all_pass === true, score: Number(dual.dual_all_pass_rate), notes: `dual-judge criterion pass ${String(dual.dual_criterion_pass)}`, ...telemetry }
+        if (dual) return recorded({ id: task, passed: dual.all_pass === true, score: Number(dual.dual_all_pass_rate), notes: `dual-judge criterion pass ${String(dual.dual_criterion_pass)}`, ...telemetry })
         const single = await read('scores.json')
         if (single) {
           const criteria = Array.isArray(single.criteria_results) ? single.criteria_results as Array<{ id?: unknown; verdict?: unknown }> : []
-          return { id: task, passed: single.all_pass === true, score: single.all_pass === true ? 1 : 0,
+          return recorded({ id: task, passed: single.all_pass === true, score: single.all_pass === true ? 1 : 0,
             notes: `${String(single.n_passed)} of ${String(single.n_criteria)} criteria passed${single.n_grading_errors ? `; ${String(single.n_grading_errors)} grading errors` : ''}`,
             ...telemetry,
             raw: { ...raw, criteria_passed: Number(single.n_passed) || 0, criteria_total: Number(single.n_criteria) || 0,
-              ...Object.fromEntries(criteria.filter((c) => typeof c.id === 'string').map((c) => [`crit.${String(c.id)}`, c.verdict === 'pass' ? 1 : 0])) } }
+              ...Object.fromEntries(criteria.filter((c) => typeof c.id === 'string').map((c) => [`crit.${String(c.id)}`, c.verdict === 'pass' ? 1 : 0])) } })
         }
-        return { id: task, passed: false, score: 0, notes: 'no scores: the harness or the grader failed (see the runner log)', ...telemetry }
+        return recorded({ id: task, passed: false, score: 0, notes: 'no scores: the harness or the grader failed (see the runner log)', ...telemetry })
       }))
     },
   },
