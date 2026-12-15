@@ -531,46 +531,50 @@ describe('supervisorAgent — the brain is resolved from profile.harness (backen
     // The census fault #813 reports: a lead can only coordinate one model turn per verb, so it
     // never composes. `context.verbs` gives a product tool the SAME handlers the MCP verbs use —
     // so a spawn made in code is authorized, capped, journaled, and bussed identically.
-    const authorized: string[] = []
-    const refusals: string[] = []
-    let composeResult: unknown
-
-    const resolveSupervisorTools: ResolveSupervisorTools = async () => [
-      {
-        name: 'compose_children',
-        description: 'Spawn two children in code and wait in code for the first settlement',
-        inputSchema: { type: 'object', properties: {} },
-        handler: async (_raw, context) => {
-          const first = await context.verbs.spawnAgent({
-            profile: testAgentProfile('composed-a'),
-            task: 'go',
-            label: 'composed-a',
-          })
-          // The second spawn crosses the same worker-slot queue the MCP verb crosses.
-          const second = await context.verbs.spawnAgent({
-            profile: testAgentProfile('composed-b'),
-            task: 'go',
-            label: 'composed-b',
-          })
-          const workerIds = [first, second].map(
-            (spawned) => (spawned as { workerId: string }).workerId,
-          )
-          const settled = await context.verbs.awaitSettlement({ workerIds })
-          return { first, second, settled }
+    for (const arm of ['router', 'external'] as const) {
+      const authorized: string[] = []
+      const admissions: unknown[] = []
+      let composeResult: unknown
+      const pair = Promise.withResolvers<void>()
+      const last = Promise.withResolvers<void>()
+      const resolveSupervisorTools: ResolveSupervisorTools = async () => [
+        {
+          name: 'compose_children',
+          description: 'Queue two children, await both settlements, then start one more',
+          inputSchema: { type: 'object', properties: {} },
+          handler: async (_raw, context) => {
+            const start = async (label: string) => {
+              const result = await context.verbs.spawnAgent({
+                profile: testAgentProfile(label),
+                task: 'go',
+                label,
+              })
+              admissions.push(result)
+              return (result as { workerId: string }).workerId
+            }
+            try {
+              const first = await start('composed-a')
+              const second = await start('composed-b')
+              pair.resolve()
+              // Await one at a time. The verb wakes on the first matching result.
+              await context.verbs.awaitSettlement({ workerIds: [first] })
+              await context.verbs.awaitSettlement({ workerIds: [second] })
+              await start('composed-c')
+              return { admissions }
+            } finally {
+              pair.resolve()
+              last.resolve()
+            }
+          },
         },
-      },
-    ]
-
-    const runArm = async (
-      arm: 'router' | 'external',
-    ): Promise<{ journal: InMemorySpawnJournal; result: unknown }> => {
-      authorized.length = 0
-      refusals.length = 0
+      ]
       const blobs = new InMemoryResultBlobStore()
       const journal = new InMemorySpawnJournal()
       const makeWorkerAgent: MakeWorkerAgent = (profile) => {
-        authorized.push(profile.name ?? 'unnamed')
-        return deliveringLeaf(profile.name ?? 'composed', { answer: profile.name })
+        const name = profile.name ?? 'unnamed'
+        authorized.push(name)
+        const gate = name === 'composed-c' ? last : pair
+        return gatedLeaf(name, { answer: name }, gate.promise)
       }
       const deps = {
         blobs,
@@ -579,28 +583,10 @@ describe('supervisorAgent — the brain is resolved from profile.harness (backen
         nodeContext: { runId: 'sup', runNamespace: 'verbs-ns', ownerId: 'owner-root', depth: 0 },
         resolveSupervisorTools,
       }
-      if (arm === 'router') {
-        const brain = scriptedDriverBrain([
-          { toolCalls: [{ name: 'compose_children', arguments: {} }] },
-          { content: 'done' },
-        ])
-        await runSupervisor(
-          supervisorAgentForTest(
-            testAgentProfile('router-manager', {
-              harness: 'cli-base',
-              tools: runtimeToolDeclarations('compose_children', 'spawn_worker'),
-            }),
-            {
-              ...deps,
-              brain,
-            },
-          ),
-          blobs,
-          journal,
-          1,
-        )
-        return { journal, result: composeResult }
-      }
+      const brain = scriptedDriverBrain([
+        { toolCalls: [{ name: 'compose_children', arguments: {} }] },
+        { content: 'done' },
+      ])
       let turns = 0
       const driveHarness: DriveHarness = async ({ coordinationMcpUrl }) => {
         // The woken turn has nothing left to compose.
@@ -613,29 +599,22 @@ describe('supervisorAgent — the brain is resolved from profile.harness (backen
       }
       await runSupervisor(
         supervisorAgentForTest(
-          testAgentProfile('external-manager', {
-            harness: 'opencode',
+          testAgentProfile(`${arm}-manager`, {
+            harness: arm === 'router' ? 'cli-base' : 'opencode',
             tools: runtimeToolDeclarations('compose_children', 'spawn_worker'),
           }),
-          {
-            ...deps,
-            driveHarness,
-          },
+          arm === 'router' ? { ...deps, brain } : { ...deps, driveHarness },
         ),
         blobs,
         journal,
         1,
       )
-      return { journal, result: composeResult }
-    }
-
-    for (const arm of ['router', 'external'] as const) {
-      composeResult = undefined
-      const { journal } = await runArm(arm)
-      // authorizeSpawn (makeWorkerAgent) observed the composed spawn on this arm.
-      expect(authorized).toContain('composed-a')
-      // The second spawn met a full slot bound and was queued, not refused.
-      expect(authorized).toContain('composed-b')
+      expect(authorized).toEqual(['composed-a', 'composed-b', 'composed-c'])
+      expect(admissions).toMatchObject([
+        { live: 1, queued: 0, freeSlots: 0 },
+        { status: 'queued', live: 2, queued: 1, freeSlots: 0 },
+        { live: 1, queued: 0, freeSlots: 0 },
+      ])
       if (arm === 'external') {
         expect(JSON.stringify(composeResult)).toMatch(/\\?"status\\?":\\?"queued/u)
       }

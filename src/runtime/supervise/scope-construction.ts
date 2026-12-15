@@ -62,6 +62,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
   const children = new Map<NodeId, LiveChild>()
   let admissionClosed = false
   const workerSlots = args.workerSlots ?? createWorkerSlots()
+  const available = () => freeSlots(workerSlots.working, workerSlots.max)
   const slotGroup = openSlotGroup(workerSlots, args.slotOwner)
   const ownerFloor = reservationOwnerFloor(args)
   const now = args.now ?? Date.now
@@ -72,7 +73,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
     () => ownerMaterializationStates.get(scope)?.attemptId,
   )
   const { releaseHeld, heldReleases } = createHeldChildRelease(args, now)
-  const { spawn, recordKeyedSettlement } = createScopeSpawner<Out>({
+  const { spawn, recordKeyedSettlement, counts } = createScopeSpawner<Out>({
     args,
     children,
     slotGroup,
@@ -127,7 +128,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
       return {
         working: workerSlots.working,
         queued: workerSlots.queued,
-        freeSlots: freeSlots(workerSlots.working, workerSlots.max),
+        freeSlots: available(),
         // Settled nodes whose teardown was never acknowledged, each scope naming its OWN children.
         unconfirmed: Object.freeze(
           [...children.values()]
@@ -138,6 +139,10 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
     },
   }
   scopeNodeReaders.set(scope, {
+    counts,
+    get freeSlots() {
+      return available()
+    },
     root: args.parentId,
     get childCount() {
       return children.size
