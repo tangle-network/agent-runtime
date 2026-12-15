@@ -920,7 +920,15 @@ describe('retained provider observation', () => {
           seams: { [retainedExecutorSeamKey]: retention },
           ...(maxUsd === undefined
             ? {}
-            : { node: { maxUsd, rootId: 'run', parentId: 'run', nodeId: 'worker', attemptId: 'attempt-1' } }),
+            : {
+                node: {
+                  maxUsd,
+                  rootId: 'run',
+                  parentId: 'run',
+                  nodeId: 'worker',
+                  attemptId: 'attempt-1',
+                },
+              }),
         },
       )
       try {
