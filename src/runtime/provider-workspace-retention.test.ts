@@ -872,4 +872,83 @@ describe('retained provider observation', () => {
     expect(billed.usdEstimated).toBe(priced)
     expect(billed.usd).toBe(priced)
   })
+
+  // disco's calibration-lower-bound-20261215a pressed gpt-6.3-astra on a Codex seat, which the Router catalog
+  // does not price; frontier-schur-puncture-native-20261211a died after placement on the same refusal.
+  it('runs a subscription turn the catalog cannot price unless a dollar ceiling must count it', async () => {
+    const model = 'subscription-only-test-model'
+    expect(priceTokens({ model, inputTokens: 1000, outputTokens: 100 })).toBeUndefined()
+    const run = async (maxUsd?: number) => {
+      let dispatched = 0
+      const provider = pendingRetainedProvider({
+        onDispatch: () => {
+          dispatched += 1
+        },
+        events: async function* () {
+          yield {
+            id: 'usage-1',
+            type: 'usage',
+            data: { usageMode: 'delta' },
+            usage: { inputTokens: 1000, outputTokens: 100 },
+          }
+          yield { id: 'done-1', type: 'done', data: { finalText: 'finished' } }
+        },
+        result: async () => ({ text: 'finished', success: true }),
+      })
+      const retention: RetainedExecutorContext = {
+        executionId: maxUsd === undefined ? 'unpriced-seat' : 'unpriced-capped-seat',
+        admissions: [],
+        onAdmission: async () => {},
+        onResult: async () => {},
+      }
+      const signal = new AbortController().signal
+      const executor = providerAsExecutor(provider)(
+        {
+          profile: {
+            name: 'unpriced-seat',
+            harness: 'opencode',
+            model: {
+              provider: 'openai',
+              default: model,
+              metadata: { credentialSource: 'subscription' as const },
+            },
+          },
+          harness: null,
+        },
+        {
+          signal,
+          seams: { [retainedExecutorSeamKey]: retention },
+          ...(maxUsd === undefined
+            ? {}
+            : {
+                node: {
+                  maxUsd,
+                  rootId: 'run',
+                  parentId: 'run',
+                  nodeId: 'worker',
+                  attemptId: 'attempt-1',
+                },
+              }),
+        },
+      )
+      try {
+        for await (const _event of executor.execute('task', signal) as AsyncIterable<UsageEvent>) {
+        }
+      } catch (error) {
+        return { dispatched, error: String((error as Error)?.message ?? error) }
+      }
+      return { dispatched, spent: executor.resultArtifact().spent }
+    }
+    const seat = await run()
+    expect(seat.error).toBeUndefined()
+    expect(seat.dispatched).toBe(1)
+    expect(seat.spent?.usd).toBe(0)
+    expect(seat.spent?.subscriptionTurns).toMatchObject([
+      { model, tokens: { input: 1000, output: 100 } },
+    ])
+    expect(seat.spent?.subscriptionTurns?.[0]?.usd).toBeUndefined()
+    const capped = await run(5)
+    expect(capped.error).toContain(`subscription model "${model}" has no Router catalog price`)
+    expect(capped.dispatched).toBe(0)
+  })
 })
