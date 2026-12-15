@@ -629,6 +629,7 @@ const heritageOf = (parent, file, ctx) => {
  *   `&<digest>` an opaque intersection member or `Pick` projection
  *   `@0` `@1`    a signature of a function value         `<>` type parameters
  *   `Promise<>`  the value of a `Promise`; `~readonly-array` the element of a readonly array
+ *   `~readonly` the fields of a Readonly object literal
  *   `~form`     completely accounted declaration kind; private heritage is flattened
  *   `~call` an interface's call signature; `~<digest>` any other member (index, construct, accessor)
  *
@@ -876,7 +877,15 @@ const partsOfOrigin = (origin, ctx, visiting = new Set(), mutable = false) => {
     })
     memberParts(own, parts)
   } else if (node.type === 'TSTypeAliasDeclaration') {
-    parts = typeParts(unwrap(node.typeAnnotation))
+    const type = unwrap(node.typeAnnotation)
+    // Readonly keeps the keys and optionality of a record. Keep the wrapper in the comparison
+    // too, so removing it or replacing it with a local utility still changes the contract.
+    const record = type.type === 'TSTypeReference' && type.typeName.type === 'Identifier' &&
+      type.typeName.name === 'Readonly' && type.typeArguments?.params.length === 1 &&
+      resolveBinding(module.file, 'Readonly', ctx) === null && unwrap(type.typeArguments.params[0])
+    parts = record?.type === 'TSTypeLiteral' && record.members.every((m) => m.type === 'TSPropertySignature' && !m.computed)
+      ? { '~readonly': typePart(record) }
+      : typeParts(type)
   } else if (node.type === 'VariableDeclaration' && node.declarations.length === 1) {
     // A function-typed binding is called like a declared function; its kind still matters.
     if (node.declarations[0].init || node.declarations[0].definite || node.declarations[0].id.optional) return null
