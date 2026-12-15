@@ -58,6 +58,15 @@ export function createProviderExecutor(
       'providerAsExecutor: capacityRetryWindowMs must be a non-negative number',
     )
   options = { ...options, ...providerOutputOptions(profile, options) }
+  if (profile.outputText) {
+    if (
+      profile.outputSchema !== undefined ||
+      options.outputFile !== undefined ||
+      options.defaults?.providerOptions?.outputSchema !== undefined
+    )
+      throw new ValidationError('profile outputText conflicts with another provider output policy')
+    options = { ...options, outputFormat: 'json' }
+  }
   if (profile.outputSchema !== undefined) {
     if (
       options.outputFile !== undefined ||

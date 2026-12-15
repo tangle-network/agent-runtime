@@ -32,7 +32,12 @@ export function providerVisibleProfile(profile: AgentProfile): AgentProfile {
 
 /** Profiles sent to AgentEnvironmentProvider.create carry output policy as separate options. */
 export function providerEnvironmentCreateProfile(profile: AgentProfile): AgentProfile {
-  const { outputFile: _outputFile, outputSchema: _outputSchema, ...createProfile } = profile
+  const {
+    outputFile: _outputFile,
+    outputSchema: _outputSchema,
+    outputText: _outputText,
+    ...createProfile
+  } = profile
   return createProfile
 }
 

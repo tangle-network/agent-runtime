@@ -439,7 +439,7 @@ function finalJsonValue(text: string | undefined): string {
  *  read is refused, not left pending: no later read completes an ended turn's stream. */
 export function jsonResultFromEvents(
   events: AgentEnvironmentEvent[],
-  authored?: { schema: AgentOutputSchema; run: AgentExactRunControlRef | undefined },
+  authored?: 'text' | { schema: AgentOutputSchema; run: AgentExactRunControlRef | undefined },
   toolFree = false,
 ): Pick<ExecutorResult<unknown>, 'out' | 'outcome'> {
   if (events.some((event) => event.type === 'result' && event.data.eventStreamComplete === false))
@@ -447,7 +447,7 @@ export function jsonResultFromEvents(
       kind: 'infra',
       code: 'native-observation-incomplete',
     })
-  if (authored !== undefined) {
+  if (authored !== undefined && authored !== 'text') {
     const receipts = events.flatMap(({ normalized, data }) => {
       if (normalized?.type !== 'raw') return []
       const native = recordValue(normalized.event)
@@ -479,6 +479,15 @@ export function jsonResultFromEvents(
   const text =
     collectAgentFinalMessageText(projected) ??
     (projected.some(isToolBearingEvent) ? undefined : collectAgentResponseText(projected))
+  // Only the final message belongs to the caller's protocol. Earlier messages,
+  // reasoning and tool results remain in the retained turn evidence.
+  if (authored === 'text')
+    return text?.trim()
+      ? { out: { content: text } }
+      : refusedJson('missing final assistant message', {
+          kind: 'work',
+          code: 'missing-final-text',
+        })
   try {
     return {
       out: JSON.parse(finalJsonValue(text), (_key, value) => {

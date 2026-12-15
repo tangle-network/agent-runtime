@@ -277,6 +277,8 @@ try {
                     id,
                     profile: {
                       name: id,
+                      ...(config.scenario.startsWith('json-final-text') &&
+                        id === 'fetch-pr' && { outputText: true }),
                       harness: 'opencode',
                       model: { provider: 'openai', default: 'fixture-model' },
                     },
@@ -295,8 +297,11 @@ try {
                     all: [
                       {
                         node: 'fetch-pr',
-                        pointer: '/merge_sha',
-                        equals: '27a9d985a054cab5287e4f1b9d35687e4295f5ca',
+                        pointer: config.scenario === 'json-final-text' ? '/content' : '/merge_sha',
+                        equals:
+                          config.scenario === 'json-final-text'
+                            ? '[[ ## answer ## ]]\n{"approved":false}\n[[ ## completed ## ]]'
+                            : '27a9d985a054cab5287e4f1b9d35687e4295f5ca',
                       },
                       { node: 'review-pr', pointer: '/approved', equals: true },
                     ],
