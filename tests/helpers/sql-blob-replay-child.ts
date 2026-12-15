@@ -38,8 +38,7 @@ const opening = performance.now()
 // SQLite runs on a worker, as in Platform, so the loop measures Runtime's own turns.
 const db = openSqlOffLoop(path)
 const openMs = performance.now() - opening
-// Each SQL call that held the loop past 10 ms, by phase and statement verb: node:sqlite runs
-// on the loop, so this names the synchronous driver time inside a slow turn.
+// Each SQL round trip past 10 ms, by phase and statement verb, to name a slow driver call.
 const slowSql: { phase: string; sql: string; ms: number }[] = []
 const timed =
   <A extends unknown[], R>(call: (...args: A) => Promise<R>) =>
@@ -49,7 +48,8 @@ const timed =
       return await call(...args)
     } finally {
       const ms = Math.round(performance.now() - at)
-      if (ms > 10) slowSql.push({ phase, sql: String(args[0]).trim().split(/\s+/, 3).join(' '), ms })
+      if (ms > 10)
+        slowSql.push({ phase, sql: String(args[0]).trim().split(/\s+/, 3).join(' '), ms })
     }
   }
 db.adapter.query = timed(db.adapter.query.bind(db.adapter)) as typeof db.adapter.query
