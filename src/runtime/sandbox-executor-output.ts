@@ -13,6 +13,7 @@ import {
   type SandboxServedBackend,
   sandboxEventServedBackend,
 } from './sandbox-events'
+import { assistantPart, partIncrement, sandboxPart } from './sandbox-part-text'
 import {
   CANONICAL_STREAM_EVENT_TYPES,
   canonicalStreamEventFromSandboxEvent,
@@ -33,6 +34,8 @@ export interface SandboxToolPartState {
   /** Last seen status per tool call id. A terminal status is sticky — later
    *  frames on a settled call project to nothing. */
   statusByCall: Map<string, string>
+  /** Text snapshots observed on this turn, scoped to their native parts. */
+  textByPart?: Map<string, string>
   /** Sequence for synthesized call ids when an event carries none. */
   seq: number
 }
@@ -44,7 +47,7 @@ export interface SandboxToolPartState {
  * @experimental
  */
 export function createSandboxToolPartState(): SandboxToolPartState {
-  return { statusByCall: new Map(), seq: 0 }
+  return { statusByCall: new Map(), textByPart: new Map(), seq: 0 }
 }
 
 /** Statuses that settle one tool call as a failure. A failed tool call stays a tool result:
@@ -90,9 +93,8 @@ export function mapSandboxToolEvent(
       : ({} as Record<string, unknown>)
 
   if (type === 'message.part.updated') {
-    const part =
-      data.part && typeof data.part === 'object' ? (data.part as Record<string, unknown>) : {}
-    if (String(part.type ?? '') !== 'tool') return []
+    const part = sandboxPart(data)
+    if (part?.type !== 'tool') return []
     return projectToolPart(part, state, typeof event.id === 'string' ? event.id : undefined)
   }
   // Older Codex streams retain native items. The same state deduplicates
@@ -335,12 +337,13 @@ function pickString(data: Record<string, unknown>, keys: string[]): string | und
  * {@link mapSandboxToolEvent} alongside when a consumer needs them.
  *
  * The opencode backend emits incremental text as
- * `{ type: 'message.part.updated', data: { part: { type, text }, delta } }`;
- * `delta` is the increment, `part.text` the running accumulation.
+ * `{ type: 'message.part.updated', data: { part: { type, text }, delta } }`.
+ * Pass the same `textByPart` map for one turn to recover intervening text from
+ * sparse snapshots. Delta-only frames, including repeated words, always append.
  */
 export function mapSandboxEvent(
   event: SandboxEvent,
-  opts: { agentRunName?: string } = {},
+  opts: { agentRunName?: string; textByPart?: Map<string, string> } = {},
 ): RuntimeStreamEvent | undefined {
   if (!event || typeof event !== 'object') return undefined
   const type = String(event.type ?? '')
@@ -350,15 +353,15 @@ export function mapSandboxEvent(
       : ({} as Record<string, unknown>)
 
   if (type === 'message.part.updated') {
-    const part =
-      data.part && typeof data.part === 'object' ? (data.part as Record<string, unknown>) : {}
-    const partType = String(part.type ?? '')
-    const delta = typeof data.delta === 'string' ? data.delta : undefined
-    const text = delta ?? (typeof part.text === 'string' ? part.text : undefined)
-    if (text === undefined) return undefined
-    if (partType === 'text') return { type: 'text_delta', text }
-    if (partType === 'reasoning' || partType === 'thinking')
-      return { type: 'reasoning_delta', text }
+    const part = sandboxPart(data)
+    if (part?.type === 'text' && assistantPart(data, part)) {
+      const text = partIncrement(data, part, opts.textByPart)
+      return text === undefined ? undefined : { type: 'text_delta', text }
+    }
+    if (data.part && (part?.type === 'reasoning' || part?.type === 'thinking')) {
+      const text = typeof data.delta === 'string' ? data.delta : part.text
+      if (typeof text === 'string') return { type: 'reasoning_delta', text }
+    }
     return undefined
   }
 
@@ -407,7 +410,8 @@ export function sandboxProgressEvents(
         } as const),
   )
   if (tools.length > 0) return tools
-  const mapped = mapSandboxEvent(event)
+  state.textByPart ??= new Map()
+  const mapped = mapSandboxEvent(event, { textByPart: state.textByPart })
   if (mapped?.type === 'text_delta') return [{ kind: 'text_delta', text: mapped.text }]
   if (mapped?.type === 'reasoning_delta') return [{ kind: 'reasoning_delta', text: mapped.text }]
   return []

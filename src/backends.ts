@@ -7,6 +7,12 @@
  * @stable
  */
 
+import {
+  assistantPart,
+  partIncrement,
+  partSnapshotText,
+  sandboxPart,
+} from './runtime/sandbox-part-text'
 import { providerMessageText } from './runtime/turn-input'
 import { newRuntimeSession, nowIso, touchSession } from './sessions'
 import type {
@@ -60,8 +66,13 @@ export function createSandboxPromptBackend<
         input.messages?.at(-1)?.content ??
         providerMessageText(input.providerOptions) ??
         context.task.intent
+      const textByPart = new Map<string, string>()
+      let emitted = ''
       for await (const event of options.streamPrompt(box, message, context)) {
-        const mapped = options.mapEvent?.(event, context) ?? mapCommonBackendEvent(event, context)
+        const mapped =
+          options.mapEvent?.(event, context) ??
+          mapCommonBackendEvent(event, context, textByPart, emitted)
+        if (mapped?.type === 'text_delta') emitted += mapped.text
         if (mapped) yield mapped
       }
     },
@@ -95,6 +106,8 @@ export function normalizeBackendStreamEvent(
 function mapCommonBackendEvent(
   event: unknown,
   context: AgentBackendContext,
+  textByPart: Map<string, string>,
+  emitted: string,
 ): RuntimeStreamEvent | undefined {
   if (!event || typeof event !== 'object') return undefined
   const record = event as Record<string, unknown>
@@ -104,15 +117,16 @@ function mapCommonBackendEvent(
       ? (record.data as Record<string, unknown>)
       : record
   if (type === 'message.part.updated' || type === 'text_delta' || type === 'delta') {
-    const part = data.part as Record<string, unknown> | undefined
-    const partText =
-      part !== undefined &&
-      typeof part === 'object' &&
-      (part.type === 'text' || part.type === undefined)
-        ? stringValue(part.text)
-        : undefined
+    const part = sandboxPart(data)
+    if (part && !assistantPart(data, part)) return undefined
+    // Normalized events can mirror the running snapshot onto data.text. A different
+    // explicit flat value still takes precedence for caller-owned transports.
+    const flat = stringValue(data.text)
+    const flatText = flat ?? stringValue(data.delta) ?? stringValue(record.text)
     const text =
-      stringValue(data.text) ?? stringValue(data.delta) ?? stringValue(record.text) ?? partText
+      part && (!flat || flat === partSnapshotText(part))
+        ? partIncrement(data, part, textByPart)
+        : flatText
     return text
       ? {
           type: 'text_delta',
@@ -195,7 +209,9 @@ function mapCommonBackendEvent(
     }
   }
   if (type === 'result' || type === 'final') {
-    const text = stringValue(data.finalText) ?? stringValue(data.text) ?? stringValue(record.text)
+    const final = stringValue(data.finalText) ?? stringValue(data.text) ?? stringValue(record.text)
+    if (!final || emitted.endsWith(final)) return undefined
+    const text = final.startsWith(emitted) ? final.slice(emitted.length) : final
     return text
       ? {
           type: 'text_delta',

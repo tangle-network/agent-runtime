@@ -22,6 +22,7 @@ import { type AgentProfile, agentProfileSchema } from '@tangle-network/agent-int
 import type { SandboxEvent } from '@tangle-network/sandbox'
 import { ConfigError } from '../errors'
 import { type CoderTask, coderTaskToPrompt } from '../profiles/coder'
+import { assistantPart, partIncrement, sandboxPart } from '../runtime/sandbox-part-text'
 import { assertExecutableAgentProfile } from '../runtime/supervise/model-policy'
 import { type CoderCheckConstraints, runCoderChecks } from '../runtime/supervise/patch-checks'
 import type { AgentRunSpec, Driver, OutputAdapter, Validator } from '../runtime/types'
@@ -223,14 +224,14 @@ function pickString(value: unknown): string | undefined {
  */
 function collectAssistantText(events: SandboxEvent[]): string {
   const chunks: string[] = []
+  const textByPart = new Map<string, string>()
   for (const event of events) {
     if (!event) continue
     const data = isRecord(event.data) ? event.data : {}
     if (String(event.type ?? '') === 'message.part.updated') {
-      const part = isRecord(data.part) ? data.part : {}
-      const partType = String(part.type ?? '')
-      if (partType !== 'text' && partType !== '') continue
-      const text = pickString(data.delta) ?? pickString(part.text)
+      const part = sandboxPart(data) ?? {}
+      if (!assistantPart(data, part)) continue
+      const text = partIncrement(data, part, textByPart)
       if (text) chunks.push(text)
       continue
     }

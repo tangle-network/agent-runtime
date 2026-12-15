@@ -22,6 +22,7 @@ import type { SandboxEvent } from '@tangle-network/sandbox'
 import { recordValue as plainRecord } from '../record-value'
 import type { RuntimeStreamEvent } from '../types'
 import { decodeHarnessUsage, type HarnessUsage } from './harness-usage'
+import { partSnapshotText, partTextKey, sandboxPart } from './sandbox-part-text'
 import type { LoopTokenUsage } from './types'
 import { addTokenUsage, cloneTokenUsage, promptCacheTokenClasses, zeroTokenUsage } from './util'
 
@@ -1055,29 +1056,25 @@ export function createSandboxTurnEventCollector() {
 
 function partSnapshot(event: SandboxEvent): { key: string; text: string } | undefined {
   if (event?.type !== 'message.part.updated') return undefined
-  const data = asRecord(event.data)
-  const part = asRecord(data?.part) ?? asRecord(asRecord(data?.properties)?.part)
-  if (!part || typeof part.id !== 'string') return undefined
+  const part = sandboxPart(plainRecord(event.data) ?? {})
+  if (!part) return undefined
   if (part.type !== 'text' && part.type !== 'reasoning' && part.type !== 'thinking')
     return undefined
-  const text =
-    typeof part.text === 'string'
-      ? part.text
-      : typeof part.content === 'string'
-        ? part.content
-        : undefined
-  return text === undefined ? undefined : { key: `${part.type}:${part.id}`, text }
+  const key = partTextKey(part)
+  const text = partSnapshotText(part)
+  return key === undefined || text === undefined ? undefined : { key, text }
 }
 
 function withoutDelta(event: SandboxEvent): SandboxEvent {
-  const data = asRecord(event.data)
-  if (!data || !('delta' in data)) return event
+  const data = plainRecord(event.data)
+  if (!data) return event
+  const properties = plainRecord(data.properties)
+  if (properties && 'delta' in properties) {
+    const { delta: _inner, ...fields } = properties
+    const { delta: _outer, ...rest } = data
+    return { ...event, data: { ...rest, properties: fields } }
+  }
+  if (!('delta' in data)) return event
   const { delta: _delta, ...rest } = data
   return { ...event, data: rest }
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === 'object'
-    ? (value as Record<string, unknown>)
-    : undefined
 }
