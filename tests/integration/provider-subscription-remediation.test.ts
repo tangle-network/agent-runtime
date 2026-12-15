@@ -30,10 +30,24 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup()
 })
 
-function refusingProvider(stateFile: string, remediation: boolean): AgentEnvironmentProvider {
+function refusingProvider(
+  stateFile: string,
+  remediation: boolean,
+  admission: boolean,
+): AgentEnvironmentProvider {
   const base = durableRetainedProvider(stateFile)
   const wrap = (environment: AgentEnvironment): AgentEnvironment => ({
     ...environment,
+    ...(admission && {
+      async dispatch() {
+        throw Object.assign(new Error(MESSAGE), {
+          errorCode: 'subscription_required',
+          status: 403,
+          providerDispatch: 'not_started',
+          remediation: REMEDIATION,
+        })
+      },
+    }),
     session(id, options) {
       const session = environment.session!(id, options)
       return {
@@ -75,12 +89,14 @@ function refusingProvider(stateFile: string, remediation: boolean): AgentEnviron
 }
 
 it.each([
-  { name: 'keeps the structured remedy', remediation: true },
-  { name: 'never reads a remedy from the message text', remediation: false },
-])('a provider subscription refusal $name on the settled child', async ({ remediation }) => {
+  { name: 'keeps the structured remedy', remediation: true, admission: false },
+  { name: 'never reads a remedy from the message text', remediation: false, admission: false },
+  { name: 'keeps the pre-dispatch HTTP refusal', remediation: true, admission: true },
+])('a provider subscription refusal $name on the settled child', async (scenario) => {
+  const { remediation, admission } = scenario
   const directory = await mkdtemp(join(tmpdir(), 'provider-subscription-remediation-'))
   cleanups.push(() => rm(directory, { recursive: true, force: true }))
-  const provider = refusingProvider(join(directory, 'provider.json'), remediation)
+  const provider = refusingProvider(join(directory, 'provider.json'), remediation, admission)
   const worker: Agent<unknown, unknown> = Object.assign(
     { name: 'native-worker', act: async () => 'unused' },
     {
