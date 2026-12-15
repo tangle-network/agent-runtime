@@ -2768,8 +2768,8 @@ Bus `seq` of each acknowledged event, in this process's sequence space. Empty fo
  completion check after they were delivered. `queued`: the native execution admitted an
  instruction for a future model step. `offered`: the manager HTTP response carried the
  instruction as supplemental content. `consumed`: the recipient's provider accepted a
- model input carrying the steer or answer `messageId`. `failed`: the recipient stopped without
- reading it, for `reason`.
+ model input carrying the steer or answer `messageId`. `failed`: the recipient stopped
+ before reading it or delivery could not be confirmed, for `reason`.
 
 ##### attempt?
 
@@ -2799,7 +2799,7 @@ A requested interrupt was delivered through a route that could only return text.
 
 > `readonly` `optional` **reason?**: `string`
 
-`failed`: why the recipient never read the message.
+`failed`: why delivery failed or remained unconfirmed.
 
 ***
 
@@ -9452,7 +9452,7 @@ readonly `AnalystFinding`[]
 
 ###### budget
 
-`Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
+`Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `pendingTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
 
 ###### Returns
 
@@ -13471,6 +13471,14 @@ state per turn via [createSandboxToolPartState](#createsandboxtoolpartstate).
 
 Last seen status per tool call id. A terminal status is sticky — later
  frames on a settled call project to nothing.
+
+##### textByPart?
+
+> `optional` **textByPart?**: `Map`\<`string`, `string`\>
+
+**`Experimental`**
+
+Text snapshots observed on this turn, scoped to their native parts.
 
 ##### seq
 
@@ -18100,7 +18108,7 @@ False: a box ran and `boxMinutes`, if present, is a floor.
 
 ##### boxMinutesProvenance?
 
-> `optional` **boxMinutesProvenance?**: `"observed"` \| `"estimated"` \| `"uncaptured"`
+> `optional` **boxMinutesProvenance?**: `"estimated"` \| `"observed"` \| `"uncaptured"`
 
 `observed` is the platform's number. `estimated` is derived and not reserved against.
  `uncaptured` means a box ran and comes without `boxMinutes`.
@@ -18367,7 +18375,7 @@ Local ownership does not provide distributed fencing.
 
 ##### budget
 
-> `readonly` **budget**: `Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
+> `readonly` **budget**: `Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `pendingTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
 
 Conserved-pool readouts (post-reservation).
 
@@ -18869,7 +18877,7 @@ Default impl returns false for every settlement (flat — never widens).
 
 ###### budget
 
-`Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
+`Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `pendingTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
 
 ###### Returns
 
@@ -22819,7 +22827,7 @@ What a finalizer gets to decide with. `delivered` is the ONLY output material; `
 
 ##### budget
 
-> `readonly` **budget**: `Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
+> `readonly` **budget**: `Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `pendingTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
 
 ***
 
@@ -24349,7 +24357,8 @@ driver failure ends the run. Applies to the root manager and every recursive man
 repeated failure, unresolved pending work and spent budget. Each journals one `paused` row
 (`replacesStop`, `streak`, `resumeAt`) and waits 5 minutes, doubling to 60. Terminal refusals,
 completion, cancellation and declared deadlines still end the run. A root steer ends any pause;
-a pool still spent pauses again. Nested managers keep their stops and settle `down` for their
+a pool awaiting a refund can pause again. A token or resource deficit that even a full refund
+cannot clear ends the drive. Nested managers keep their stops and settle `down` for their
 parent. Refused with `driverRetry.enabled: false`. Default off.
 
 ###### Inherited from
@@ -30387,7 +30396,8 @@ driver failure ends the run. Applies to the root manager and every recursive man
 repeated failure, unresolved pending work and spent budget. Each journals one `paused` row
 (`replacesStop`, `streak`, `resumeAt`) and waits 5 minutes, doubling to 60. Terminal refusals,
 completion, cancellation and declared deadlines still end the run. A root steer ends any pause;
-a pool still spent pauses again. Nested managers keep their stops and settle `down` for their
+a pool awaiting a refund can pause again. A token or resource deficit that even a full refund
+cannot clear ends the drive. Nested managers keep their stops and settle `down` for their
 parent. Refused with `driverRetry.enabled: false`. Default off.
 
 ##### onDriverAttempt?
@@ -36942,7 +36952,7 @@ Where in the spawn lifecycle a reservation was last seen. `admitted` is the wind
 
 ### BudgetReadout
 
-> **BudgetReadout** = `Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
+> **BudgetReadout** = `Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `pendingTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
 
 `Scope.budget`: absolute deadline (0 when absent), current backing and committed cost.
 An uncapped USD channel reads 0; `usdCapped` distinguishes it from exhaustion.
@@ -45574,8 +45584,9 @@ Tool parts are deliberately NOT mapped here (unchanged default) — compose
 [mapSandboxToolEvent](#mapsandboxtoolevent) alongside when a consumer needs them.
 
 The opencode backend emits incremental text as
-`{ type: 'message.part.updated', data: { part: { type, text }, delta } }`;
-`delta` is the increment, `part.text` the running accumulation.
+`{ type: 'message.part.updated', data: { part: { type, text }, delta } }`.
+Pass the same `textByPart` map for one turn to recover intervening text from
+sparse snapshots. Delta-only frames, including repeated words, always append.
 
 #### Parameters
 
@@ -45588,6 +45599,10 @@ The opencode backend emits incremental text as
 ###### agentRunName?
 
 `string`
+
+###### textByPart?
+
+`Map`\<`string`, `string`\>
 
 #### Returns
 

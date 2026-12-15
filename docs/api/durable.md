@@ -2346,7 +2346,7 @@ nothing measured it — a missing measurement is never a zero.
 
 ##### provenance
 
-> `readonly` **provenance**: `"observed"` \| `"estimated"` \| `"uncaptured"`
+> `readonly` **provenance**: `"estimated"` \| `"observed"` \| `"uncaptured"`
 
 `observed` = the platform billed the minutes; `estimated` = Runtime derived them from the box
  lifetime it watched; `uncaptured` = a box ran and nothing measured it.
@@ -4546,7 +4546,8 @@ driver failure ends the run. Applies to the root manager and every recursive man
 repeated failure, unresolved pending work and spent budget. Each journals one `paused` row
 (`replacesStop`, `streak`, `resumeAt`) and waits 5 minutes, doubling to 60. Terminal refusals,
 completion, cancellation and declared deadlines still end the run. A root steer ends any pause;
-a pool still spent pauses again. Nested managers keep their stops and settle `down` for their
+a pool awaiting a refund can pause again. A token or resource deficit that even a full refund
+cannot clear ends the drive. Nested managers keep their stops and settle `down` for their
 parent. Refused with `driverRetry.enabled: false`. Default off.
 
 ###### Inherited from
@@ -5932,7 +5933,8 @@ driver failure ends the run. Applies to the root manager and every recursive man
 repeated failure, unresolved pending work and spent budget. Each journals one `paused` row
 (`replacesStop`, `streak`, `resumeAt`) and waits 5 minutes, doubling to 60. Terminal refusals,
 completion, cancellation and declared deadlines still end the run. A root steer ends any pause;
-a pool still spent pauses again. Nested managers keep their stops and settle `down` for their
+a pool awaiting a refund can pause again. A token or resource deficit that even a full refund
+cannot clear ends the drive. Nested managers keep their stops and settle `down` for their
 parent. Refused with `driverRetry.enabled: false`. Default off.
 
 ###### Inherited from
