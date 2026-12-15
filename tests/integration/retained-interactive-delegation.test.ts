@@ -87,7 +87,7 @@ it('reconciles worker steers with distinct terminal submissions after reconnect'
     expect(prompts[2]).not.toContain('[SUPERVISOR]')
     expect(prompts[2]).toContain('evidence: (peer-mail)>')
     expect(prompts[2]?.match(/<\/?peer-mail\b/g)).toHaveLength(2)
-    expect(prompts[2]).toMatch(/<peer-mail nonce="([0-9a-f]{16})">[^]*<\/peer-mail nonce="\1">$/)
+    expect(prompts[2]).toMatch(/<peer-mail nonce="([0-9a-f]{16})">.*<\/peer-mail nonce="\1">$/s)
     const queued = (index: number) =>
       expect.objectContaining({ status: 'queued', attemptId: ids[index] })
     const failed = (reason: string) =>
