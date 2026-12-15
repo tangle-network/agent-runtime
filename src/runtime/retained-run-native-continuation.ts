@@ -279,19 +279,21 @@ export function beginNativeContinuation(
   void result.then(
     (outcome) => {
       if (admission.settled) return
-      const accepted =
-        outcome.acknowledgement.status === 'accepted' ||
-        outcome.acknowledgement.status === 'replayed'
+      const { acknowledgement } = outcome
+      if (acknowledgement.status === 'accepted' || acknowledgement.status === 'replayed') {
+        admission.fail(missingContinuationAdmission())
+        return
+      }
+      // Keep the provider's answer: a refusal such as `boundary_mismatch` is final for this
+      // operation, and only its status tells the caller not to resend it.
+      const answer =
+        acknowledgement.message === undefined
+          ? acknowledgement.status
+          : `${acknowledgement.status} (${acknowledgement.message})`
       admission.fail(
         new RetainedRunProviderContractError(
-          accepted
-            ? 'provider accepted a native continuation without an admission reference'
-            : 'native continuation ended without durable admission',
-          {
-            code: accepted
-              ? 'RETAINED_NATIVE_CONTINUATION_ADMISSION_MISSING'
-              : 'RETAINED_NATIVE_CONTINUATION_NOT_ADMITTED',
-          },
+          `native continuation ended without durable admission: the provider answered ${answer}`,
+          { code: 'RETAINED_NATIVE_CONTINUATION_NOT_ADMITTED', acknowledgement },
         ),
       )
     },
