@@ -174,16 +174,19 @@ function projectToolPart(
   }
   state.statusByCall.set(callId, status)
 
-  const exit =
-    typeof metadata.exitCode === 'number' && Number.isSafeInteger(metadata.exitCode)
-      ? { exitCode: metadata.exitCode }
-      : {}
+  // OpenCode settles the bash part even if the process failed. Its recorded
+  // exit is null on timeout or abort. An absent field provides no evidence.
+  // https://github.com/anomalyco/opencode/blob/v1.19.6/packages/opencode/src/tool/shell.ts#L505-L551
+  const native = toolName === 'bash' ? metadata.exit : undefined
+  const code = native === undefined ? metadata.exitCode : native
+  const exit = typeof code === 'number' && Number.isSafeInteger(code) ? { exitCode: code } : {}
   if (status === 'completed') {
+    const failed = native === null || (exit.exitCode !== undefined && exit.exitCode !== 0)
     out.push({
       type: 'tool_result',
       toolName,
       toolCallId: callId,
-      status: 'ok',
+      status: failed ? 'error' : 'ok',
       ...exit,
       result:
         metadata.outputCaptured === false ? undefined : (toolState.output ?? metadata.output ?? ''),
