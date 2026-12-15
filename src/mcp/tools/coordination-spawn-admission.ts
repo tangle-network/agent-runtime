@@ -4,6 +4,7 @@ import { ValidationError } from '../../errors'
 import type { Budget, Handle, Scope, Settled } from '../../runtime'
 import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
 import type { PeerMailbox } from '../../runtime/supervise/peer-mail'
+import { scopeNodeReaders } from '../../runtime/supervise/scope-observation'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
 import { emptyPreflightCounts, spawnRefusalReason } from './coordination-budget'
 import { fitDefaultBudget, mergeBudget } from './coordination-budget-override'
@@ -74,9 +75,12 @@ export function createSpawnAdmission(deps: AdmissionDeps) {
   }
 }
 
-const nodeForWorker = ({ opts }: AdmissionState, id: string) =>
-  opts.scope.view.nodes.find((node) => node.id === id) ??
-  opts.scope.resume?.view.nodes.find((node) => node.id === id)
+function nodeForWorker({ opts }: AdmissionState, id: string) {
+  const { scope } = opts
+  const reader = scopeNodeReaders.get(scope)
+  const current = reader ? reader.read(id) : scope.view.nodes.find((node) => node.id === id)
+  return current ?? scope.resume?.view.nodes.find((node) => node.id === id)
+}
 
 // The names an analyst route may know a worker by. A named profile is the worker's route identity. The label is the driver's free text and
 // defaults to the profile name, or 'worker' for an unnamed profile, so matching it for a named
@@ -273,7 +277,12 @@ async function admitSpawn(state: AdmissionState, input: SpawnAdmission): Promise
   if (res.ok && res.prior?.state === 'completed') {
     return Promise.resolve(committedSpawnReport(state, res.prior.settled))
   }
-  if (res.ok) recordSpawnedWorker(state, res.handle, profile.name, assignmentId)
+  if (res.ok) {
+    recordSpawnedWorker(state, res.handle, profile.name, assignmentId)
+    // Runtime routes and maps consume only the handle of a started spawn. Constructing a
+    // manager-facing capacity report here traverses every previous sibling for every item.
+    if (input.map || input.route) return { workerId: res.handle.id }
+  }
   return Promise.resolve(
     res.ok ? startedSpawnReport(state, input, res, assignmentId) : refusedSpawnReport(state, res),
   )
@@ -294,7 +303,7 @@ function spawnWith(
   const { key, continuity, successorOf } = input
   const context: WorkerSpawnContext = Object.freeze({
     assignmentId,
-    parentNodeId: opts.scope.view.root,
+    parentNodeId: scopeNodeReaders.get(opts.scope)?.root ?? opts.scope.view.root,
     budget,
     task,
     label,

@@ -9,12 +9,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ToolSpan } from '@tangle-network/agent-eval'
 import type { AgentProfile } from '@tangle-network/agent-interface'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { InMemorySpawnJournal } from '../../src/durable/in-memory-spawn-stores'
 import type {
   MakeWorkerAgent,
   WorkerSpawnContext,
 } from '../../src/mcp/tools/coordination-contracts'
+import * as observation from '../../src/runtime/supervise/scope-observation'
 import type { DriveHarness } from '../../src/runtime/supervise/supervisor-agent'
 import { createPushTraceSource } from '../../src/runtime/supervise/trace-source'
 import type { Agent, AgentSpec, Executor, ExecutorResult } from '../../src/runtime/supervise/types'
@@ -196,6 +197,58 @@ describe('run_graph — a director runs an agent graph as ONE subtask of its own
   const director = testAgentProfile('director', {
     harness: 'cli-base',
     tools: runtimeToolDeclarations('run_graph', 'spawn_worker'),
+  })
+
+  it('admits and settles map items without a full tree snapshot per item', async () => {
+    const items = Array.from({ length: 64 }, (_, index) => index)
+    const contexts: Array<WorkerSpawnContext | undefined> = []
+    const snapshots = vi.spyOn(observation, 'makeTreeView')
+    try {
+      const graph = {
+        nodes: ['list', 'review', 'join'].map((id) => ({ id, profile: testAgentProfile(id) })),
+        entry: [{ node: 'list', task: 'enumerate' }],
+        edges: [
+          {
+            kind: 'maps',
+            from: 'list',
+            pointer: '/items',
+            to: 'review',
+            join: 'join',
+            directive: 'delegates/worker-brief/v1',
+            maxItems: items.length,
+            concurrency: 8,
+            onItemFailure: 'all-or-refuse',
+          },
+        ],
+        perWorker: { maxIterations: 2, maxTokens: 1000 },
+      }
+      const args = {
+        graph,
+        deliverable: 'review all items',
+        budget: { maxIterations: 200, maxTokens: 100_000 },
+      }
+      await superviseForTest(director, 'review', {
+        runId: 'map-observation',
+        budget: { maxIterations: 250, maxTokens: 200_000 },
+        makeLeafAgent: leafSeam([], { list: { output: () => ({ items }) } }, contexts),
+        brain: scriptedDriverBrain([
+          { toolCalls: [{ name: 'run_graph', arguments: args }] },
+          { content: 'waiting' },
+          { content: 'done' },
+        ]),
+      })
+      expect(contexts).toHaveLength(items.length + 2)
+      expect(contexts.at(-1)?.task).toMatchObject({
+        failures: [],
+        results: items.map((index) => ({ index, item: index })),
+      })
+      expect(new Set(contexts.map((c) => c?.parentNodeId))).toEqual(new Set(['map-observation:s0']))
+      // Introspection at startup and join is fine. Per-item full projections make the map quadratic.
+      expect(snapshots.mock.calls.length).toBeGreaterThan(0)
+      expect(snapshots.mock.calls.length).toBeLessThan(items.length)
+    } finally {
+      snapshots.mockRestore()
+    }
   })
 
   it('pins selected workspace inputs on graph nodes before admission, including map items', async () => {

@@ -92,6 +92,22 @@ describe('retained spawn journal integrity', () => {
         ? new InMemorySpawnJournal()
         : new FileSpawnJournal(join(await directory(), 'journal.jsonl'))
 
+    it(`${kind}: reads only the selected node in append order and detaches each read`, async () => {
+      const store = await journal()
+      await prepare(store)
+      const sibling = { ...spawned, id: 'other' }
+      await store.appendEvent('root', sibling)
+      await store.appendEvent('root', input)
+      await expect(store.appendEvent('root', spawned)).rejects.toThrow('duplicate spawn')
+      const history = await store.loadTree('root', { forNode: 'worker' })
+      expect(history).toEqual([spawned, input])
+      history?.splice(0, 1)
+      expect(await store.loadTree('root', { forNode: 'worker' })).toEqual([spawned, input])
+      expect(await store.loadTree('root', { forNode: 'other' })).toEqual([sibling])
+      expect(await store.loadTree('root', { forNode: 'absent' })).toEqual([])
+      expect(await store.loadTree('root')).toEqual([spawned, sibling, input])
+    })
+
     it(`${kind}: preserves legacy settlements without retained records`, async () => {
       const store = await journal()
       await prepare(store)

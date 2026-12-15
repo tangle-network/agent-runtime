@@ -26,7 +26,14 @@ import {
 } from './scope-capabilities'
 import type { LiveChild, ScopeArgs } from './scope-contract'
 import { assertRecursiveReservationPolicy } from './scope-identity'
-import { makeTreeView, readLiveTeam, reenteredWorkers, summarizeTeam } from './scope-observation'
+import {
+  makeTreeView,
+  nodeSnapshot,
+  readLiveTeam,
+  reenteredWorkers,
+  scopeNodeReaders,
+  summarizeTeam,
+} from './scope-observation'
 import {
   bindScopeOwnerMaterialization,
   ownerMaterializationStates,
@@ -130,6 +137,13 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
       }
     },
   }
+  scopeNodeReaders.set(scope, {
+    root: args.parentId,
+    read(id) {
+      const child = children.get(id)
+      return child === undefined ? undefined : nodeSnapshot(args.parentId, child)
+    },
+  })
   childDrains.set(scope, async () => {
     await Promise.allSettled([...children.values()].map((child) => child.settled))
     await Promise.allSettled([...cursor.writes])
