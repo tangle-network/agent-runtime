@@ -134,7 +134,9 @@ export class ProviderTurnSettlement {
         ? jsonResultFromEvents(
             result.events,
             args.profile.outputSchema === undefined
-              ? undefined
+              ? args.profile.outputText
+                ? 'text'
+                : undefined
               : {
                   schema: args.profile.outputSchema,
                   run: args.scope.state.retained?.controlRef,

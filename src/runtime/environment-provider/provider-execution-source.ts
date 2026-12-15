@@ -326,7 +326,9 @@ export async function providerExecutionSource(
 }> {
   const selectedTurn = nativeCredentialTurnProfile(
     turn,
-    args.options.outputFile !== undefined ? args.createProfile : args.profile,
+    args.options.outputFile !== undefined || args.profile.outputText
+      ? args.createProfile
+      : args.profile,
   )
   AgentTurnInputSchema.parse(selectedTurn)
   const needsMcp = hasRuntimeMcpAttachments(args.options.defaults)
@@ -336,6 +338,8 @@ export async function providerExecutionSource(
       ? await args.provider.capabilities()
       : undefined
   requireModelSendBudgetSupport(expectedBudget, capabilities)
+  if (args.profile.outputText && (!args.retention || !capabilities?.retainedControl))
+    throw new Error('outputText requires exact retained provider support')
   if (selectedTurn.toolChoice === 'none' && (!args.retention || !capabilities?.retainedControl))
     throw new Error('the provider cannot enforce a tool-free retained turn')
   if (
