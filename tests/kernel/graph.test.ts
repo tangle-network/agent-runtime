@@ -3,6 +3,10 @@
  * The brain and leaf executor are offline fixtures; this is not hosted model or harness proof.
  */
 
+import { createHash } from 'node:crypto'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { ToolSpan } from '@tangle-network/agent-eval'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { describe, expect, it } from 'vitest'
@@ -192,6 +196,107 @@ describe('run_graph — a director runs an agent graph as ONE subtask of its own
   const director = testAgentProfile('director', {
     harness: 'cli-base',
     tools: runtimeToolDeclarations('run_graph', 'spawn_worker'),
+  })
+
+  it('pins selected workspace inputs on graph nodes before admission, including map items', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'graph-inputs-'))
+    const payload = 'an input only the reviewers need'
+    const received: AgentProfile[] = []
+    const seen: Array<ReadonlyArray<Record<string, unknown>>> = []
+    const journal = new InMemorySpawnJournal()
+    const node = (id: string, path?: string) => ({
+      id,
+      profile: {
+        ...testAgentProfile(id),
+        ...(path
+          ? {
+              resources: {
+                files: [{ path: 'input', resource: { kind: 'inline', name: 'source', path } }],
+              },
+            }
+          : {}),
+      },
+    })
+    const call = (path: string) => ({
+      name: 'run_graph',
+      arguments: {
+        deliverable: 'check the input',
+        budget: { maxIterations: 60, maxTokens: 100_000 },
+        graph: {
+          nodes: [node('list'), node('join')],
+          entry: [{ node: 'list', task: 'choose reviewers' }],
+          edges: [
+            {
+              kind: 'maps',
+              from: 'list',
+              pointer: '/items',
+              join: 'join',
+              directive: 'delegates/worker-brief/v1',
+              maxItems: 2,
+              concurrency: 1,
+              onItemFailure: 'all-or-refuse',
+              itemBudget: { maxIterations: 10, maxTokens: 20_000 },
+              graph: {
+                nodes: [node('review', path)],
+                entry: [{ node: 'review', task: { item: true } }],
+                edges: [],
+                perWorker: { maxIterations: 2, maxTokens: 1000 },
+              },
+            },
+          ],
+          perWorker: { maxIterations: 2, maxTokens: 1000 },
+        },
+      },
+    })
+    try {
+      await writeFile(join(cwd, 'source.txt'), payload)
+      await superviseForTest(director, 'review', {
+        runId: 'graph-inputs',
+        journal,
+        budget: { maxIterations: 100, maxTokens: 200_000 },
+        driverBackend: {
+          backend: 'bridge',
+          bridgeUrl: 'http://127.0.0.1',
+          bridgeBearer: 'unused',
+          cwd,
+        },
+        makeLeafAgent: leafSeam(received, { list: { output: () => ({ items: [1, 2] }) } }),
+        brain: scriptedDriverBrain(
+          [
+            { toolCalls: [call('missing.txt')] },
+            { toolCalls: [call('source.txt')] },
+            { content: 'waiting' },
+            { content: 'done' },
+          ],
+          seen,
+        ),
+      })
+    } finally {
+      await rm(cwd, { recursive: true, force: true })
+    }
+    const replies = seen
+      .at(-1)
+      ?.filter((message) => message.role === 'tool')
+      .map((message) => JSON.parse(String(message.content)))
+    const at = 'graph.edges[0].graph.nodes[0].profile.resources.files[0].resource'
+    expect(replies?.[0]).toMatchObject({
+      error: 'invalid-graph',
+      reason: expect.stringContaining(at),
+    })
+    expect(replies?.[1]).toMatchObject({
+      workerId: 'graph-inputs:s0',
+      resourcesFromPath: [
+        { at, path: 'source.txt', sha256: createHash('sha256').update(payload).digest('hex') },
+      ],
+    })
+    expect(received.map((p) => p.name)).toEqual(['list', 'review', 'review', 'join'])
+    for (const profile of received) {
+      expect(profile.resources?.files?.[0]?.resource).toEqual(
+        profile.name === 'review'
+          ? { kind: 'inline', name: 'source', content: payload }
+          : undefined,
+      )
+    }
   })
 
   it('a harness-run graph lead with spawn rights starts and settles on its own submission', async () => {
