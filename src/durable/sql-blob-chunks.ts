@@ -88,7 +88,7 @@ export function sqlBlobChunks(db: SqlAdapter, table: string, runId: string) {
       return { digest, length: text.length }
     },
     /** The exact stored text, checked against its committed digest and length. */
-    async read(stored: SqlStoredBlob): Promise<string> {
+    async read(stored: SqlStoredBlob): Promise<readonly string[]> {
       const slice = replaySlice()
       const hash = createHash('sha256')
       const parts: string[] = []
@@ -117,7 +117,7 @@ export function sqlBlobChunks(db: SqlAdapter, table: string, runId: string) {
       if (hash.digest('hex') !== stored.digest) {
         throw new Error(`SQL run '${runId}' has a corrupt stored blob ${stored.digest}`)
       }
-      return parts.join('')
+      return parts
     },
   }
 }

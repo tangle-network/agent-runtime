@@ -26,105 +26,107 @@ export function* stringifyStringPieces(value: string): Generator<string> {
   yield '"'
 }
 
-/**
- * `JSON.parse(text)` without one long synchronous turn. Structure is walked here; each string
- * and number goes through the native parser, a long string in bounded pieces. The work shares
- * one replay time budget and yields when it runs out, so a document of any size holds the event
- * loop for at most about one slice plus one piece. Objects get own data properties exactly as
- * `JSON.parse` defines them, `__proto__` included.
- */
-export async function parseJsonInSlices(text: string): Promise<unknown> {
+/** Stream bounded pieces without joining a transcript. In a valid document a
+ * backslash belongs to a string. Carry only an unfinished escape to the next
+ * piece, including when a SQL boundary cuts a long run of escaped backslashes. */
+function* pieces(source: string | readonly string[]): Generator<string> {
+  let carry = ''
+  for (const part of typeof source === 'string' ? [source] : source) {
+    for (let i = 0; i < part.length; i += STRING_PIECE) {
+      const text = carry + part.slice(i, i + STRING_PIECE)
+      let cut = text.length
+      let slash = cut - 1
+      while (slash >= Math.max(0, cut - 5) && text.charCodeAt(slash) !== 0x5c) slash--
+      if (
+        slash >= 0 &&
+        text.charCodeAt(slash) === 0x5c &&
+        (slash === cut - 1 || (text[slash + 1] === 'u' && slash + 6 > cut))
+      ) {
+        let start = slash
+        while (start > 0 && text.charCodeAt(start - 1) === 0x5c) start--
+        if ((slash - start) % 2 === 0) cut = slash
+      }
+      carry = text.slice(cut)
+      if (cut) yield text.slice(0, cut)
+    }
+  }
+  if (carry) yield carry
+}
+
+/** Parse a verified sequence of SQL chunks or a legacy inline document.
+ * Explicit frames keep the stack independent of depth. Strings and primitives
+ * use native JSON semantics. No chunk boundary implies a token boundary. */
+export async function parseJsonInSlices(source: string | readonly string[]): Promise<unknown> {
   const slice = replaySlice()
-  const length = text.length
+  const input = pieces(source)
+  let text = ''
+  let offset = 0
   let at = 0
   let values = 0
 
+  const advance = () => {
+    offset += text.length
+    at = 0
+    const next = input.next()
+    text = next.done ? '' : next.value
+  }
   const fail = (): never => {
     throw new SyntaxError(
-      at < length ? `Unexpected token in JSON at position ${at}` : 'Unexpected end of JSON input',
+      at < text.length
+        ? `Unexpected token in JSON at position ${offset + at}`
+        : 'Unexpected end of JSON input',
     )
   }
   const space = () => {
-    for (; at < length; at++) {
+    for (;;) {
+      if (at === text.length) {
+        advance()
+        if (!text.length) return
+      }
       const code = text.charCodeAt(at)
       if (code !== 0x20 && code !== 0x0a && code !== 0x0d && code !== 0x09) return
+      at++
     }
-  }
-  /** The index of the quote that closes a string, searching from `from` past at most `budget`
-   * escaped quotes; `-1 - from` to resume when the budget runs out. A transcript line escapes a
-   * quote every few characters, so a long string's scan shares the time budget too. */
-  const closing = (resume: number, budget: number): number => {
-    let from = resume
-    for (let seen = 0; seen < budget; seen++) {
-      const quote = text.indexOf('"', from)
-      if (quote < 0) {
-        at = length
-        fail()
-      }
-      let backslashes = 0
-      while (text.charCodeAt(quote - 1 - backslashes) === 0x5c) backslashes++
-      if (backslashes % 2 === 0) return quote
-      from = quote + 1
-    }
-    return -1 - from
   }
   const string = async (): Promise<string> => {
-    let end = closing(at + 1, 1024)
-    while (end < 0) {
-      const pending = slice()
-      if (pending) await pending
-      end = closing(-1 - end, 1024)
-    }
-    const start = at
-    at = end + 1
-    if (end - start <= STRING_PIECE) return JSON.parse(text.slice(start, end + 1)) as string
-    // Cut only before an escape or where none can span the cut; escapes are at most 6 long.
+    let start = at++
     let parsed = ''
-    for (let from = start + 1; from < end; ) {
-      let cut = Math.min(from + STRING_PIECE, end)
-      if (cut < end) {
-        // Look only at the six characters an escape crossing the cut can occupy; a search of
-        // the whole prefix would rescan the string for every piece.
-        let backslash = cut - 1
-        const floor = Math.max(from, cut - 6)
-        while (backslash >= floor && text.charCodeAt(backslash) !== 0x5c) backslash--
-        if (backslash >= floor) {
-          let run = backslash
-          while (run > from && text.charCodeAt(run - 1) === 0x5c) run--
-          // A run preceded by another character starts an escape. A run that starts at `from`
-          // does too, so its escapes pair from there: cut after its last whole pair.
-          const length = backslash - run + 1
-          cut = run > from ? run : from + (length % 2 === 0 ? length : length - 1)
-          if (cut === from) cut = end
-        }
+    let first = true
+    for (;;) {
+      const quote = text.indexOf('"', at)
+      if (quote >= 0) {
+        let before = quote - 1
+        while (text.charCodeAt(before) === 0x5c) before--
+        at = quote + 1
+        if ((quote - before) % 2 === 0) continue
+        if (first) return JSON.parse(text.slice(start, at)) as string
+        return parsed + (JSON.parse(`"${text.slice(start, at)}`) as string)
       }
-      parsed += JSON.parse(`"${text.slice(from, cut)}"`) as string
-      from = cut
+      const piece = `${text.slice(start)}"`
+      parsed += JSON.parse(first ? piece : `"${piece}`) as string
+      first = false
+      advance()
+      if (!text.length) fail()
+      start = 0
       const pending = slice()
       if (pending) await pending
     }
-    return parsed
   }
-  const NUMBER = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y
+
+  const delimiter = /[^a-zA-Z0-9.+-]/g
   const primitive = (): unknown => {
-    const code = text.charCodeAt(at)
-    if (code === 0x74 && text.startsWith('true', at)) {
-      at += 4
-      return true
+    let token = ''
+    for (;;) {
+      delimiter.lastIndex = at
+      const end = delimiter.exec(text)?.index ?? text.length
+      token += text.slice(at, end)
+      at = end
+      if (end !== text.length) break
+      advance()
+      if (!text.length) break
     }
-    if (code === 0x66 && text.startsWith('false', at)) {
-      at += 5
-      return false
-    }
-    if (code === 0x6e && text.startsWith('null', at)) {
-      at += 4
-      return null
-    }
-    NUMBER.lastIndex = at
-    const match = NUMBER.exec(text)
-    if (!match) return fail()
-    at += match[0].length
-    return Number(match[0])
+    if (!token) fail()
+    return JSON.parse(token)
   }
   const key = async (): Promise<string> => {
     space()
@@ -188,7 +190,7 @@ export async function parseJsonInSlices(text: string): Promise<unknown> {
       const frame = stack.at(-1)
       if (!frame) {
         space()
-        if (at !== length) fail()
+        if (at !== text.length) fail()
         return value
       }
       if (frame.array) frame.array.push(value)
