@@ -4,12 +4,10 @@
  */
 
 import {
-  type AgentInteractiveSessionPromptCommand,
   type AgentInteractiveSessionStatus,
   type AgentInteractiveSessionStopAcknowledgement,
   type AgentInteractiveSessionStopCommand,
   type AgentProfile,
-  agentInteractiveSessionPromptRequestDigest,
   agentInteractiveSessionStopRequestDigest,
   canonicalCandidateDigest,
 } from '@tangle-network/agent-interface'
@@ -29,6 +27,7 @@ import { sleep } from '../util'
 import { linkAbort, signalAbortError } from './abortable'
 import { createInbox, failPendingAfter } from './inbox'
 import type { InteractiveAdmissionWriter } from './interactive-admission'
+import { submitInteractivePrompts } from './interactive-prompts'
 import type {
   InteractiveWorkerEnvironment,
   InteractiveWorkerOptions,
@@ -80,6 +79,7 @@ interface InteractiveRun {
   readonly input: InteractiveExecutorInput
   readonly attemptId: string
   readonly localController: AbortController
+  readonly promptController: AbortController
   readonly inbox: ReturnType<typeof createInbox>
   readonly planned: PlannedDeclaration
   readonly stopOperations: Map<string, Promise<ExecutorCancellation>>
@@ -97,7 +97,6 @@ interface InteractiveRun {
   teardownComplete: boolean
   teardownPromise: Promise<{ destroyed: boolean }> | undefined
   flushChain: Promise<void>
-  controlError: unknown
 }
 
 type PlannedDeclaration = ReturnType<typeof plannedDeclarationOf>
@@ -149,6 +148,7 @@ export function interactiveExecutor(
     input,
     attemptId,
     localController: new AbortController(),
+    promptController: new AbortController(),
     inbox: createInbox(),
     planned: plannedDeclarationOf(input),
     stopOperations: new Map(),
@@ -166,7 +166,6 @@ export function interactiveExecutor(
     teardownComplete: false,
     teardownPromise: undefined,
     flushChain: Promise.resolve(),
-    controlError: undefined,
   }
   run.executor = interactiveSurface(run)
   attestRuntimeOwnedPendingExecutor(run.executor, input.runtime, run.planned, {
@@ -195,9 +194,9 @@ function interactiveSurface(run: InteractiveRun): Executor<InteractiveWorkerResu
       return failPendingAfter(run.inbox, runInteractive(run, signal))
     },
     deliver(message: unknown): boolean {
-      if (run.teardownComplete || run.teardownPromise !== undefined) return false
+      if (run.promptController.signal.aborted) return false
       const accepted = run.inbox.deliver(message)
-      if (accepted) void flushInbox(run)
+      if (accepted) flushInbox(run)
       return accepted
     },
     interactive(): WorkerInteractiveSession {
@@ -301,6 +300,11 @@ async function startInteractive(
   const { input } = run
   try {
     run.activeLink = linkAbort(signal, run.localController.signal)
+    run.activeLink.signal.addEventListener('abort', () => run.promptController.abort(), {
+      once: true,
+      signal: run.promptController.signal,
+    })
+    if (run.activeLink.signal.aborted) run.promptController.abort()
     const initialPrompt = initialPromptFor(input, task)
     const interactiveIdempotencyKey = input.interactiveKey(task)
     const started = await startRetainedInteractiveRun({
@@ -348,9 +352,10 @@ async function startInteractive(
     )
     run.handle = started
     run.resolveReady({ status: 'available', handle: started })
-    void flushInbox(run)
+    flushInbox(run)
     return started
   } catch (error) {
+    run.promptController.abort()
     run.resolveReady({ status: 'unavailable', reason: unavailableReason(error) })
     run.activeLink?.release()
     throw error
@@ -382,8 +387,7 @@ async function* runInteractive(
         )
       }
       status = await current.status({ signal: run.activeLink?.signal })
-      await run.flushChain
-      if (run.controlError !== undefined) throw controlErrorValue(run.controlError)
+      if (status.state !== 'running') run.promptController.abort()
       if (status.state !== 'running') break
       await sleep(input.pollIntervalMs ?? 100, run.activeLink?.signal)
     }
@@ -417,45 +421,25 @@ async function* runInteractive(
       spent,
     }
   } finally {
+    // Settle an in-flight prompt before failPendingAfter closes the unsent queue. A prompt
+    // already on the wire cannot safely be rerouted as an undelivered message.
+    run.promptController.abort()
+    await run.flushChain
     run.activeLink?.release()
   }
 }
 
-async function flushInbox(run: InteractiveRun): Promise<void> {
-  run.flushChain = run.flushChain.then(async () => {
-    const handle = run.handle
-    if (!handle) return
-    const lease = run.inbox.take()
-    try {
-      const messages = lease.messages
-      if (messages.length === 0) return
-      const prompt = run.inbox.fold(messages)
-      const operationId = `interactive-prompt-${canonicalCandidateDigest({
-        ref: handle.ref,
-        prompt,
-      }).slice('sha256:'.length)}`
-      const control = await claimRetainedInteractiveControl({
-        handle,
-        holderId: run.input.holderId(undefined),
-      })
-      const material = {
-        operationId,
-        ref: handle.ref,
-        control,
-        prompt,
-      }
-      const command: AgentInteractiveSessionPromptCommand = {
-        ...material,
-        requestDigest: agentInteractiveSessionPromptRequestDigest(material),
-      }
-      await handle.sendPrompt(command)
-      for (const message of messages) lease.commit(operationId, message.id)
-    } catch (error) {
-      lease.release()
-      run.controlError ??= error
-    }
-  })
-  await run.flushChain
+function flushInbox(run: InteractiveRun): void {
+  const handle = run.handle
+  if (!handle) return
+  run.flushChain = run.flushChain.then(() =>
+    submitInteractivePrompts({
+      handle,
+      inbox: run.inbox,
+      holderId: run.input.holderId,
+      signal: run.promptController.signal,
+    }),
+  )
 }
 
 async function stopInteractive(
@@ -505,7 +489,10 @@ async function stopInteractive(
 }
 
 async function teardownInteractive(run: InteractiveRun): Promise<{ destroyed: boolean }> {
+  run.promptController.abort()
   run.localController.abort('interactive worker teardown')
+  await run.flushChain
+  run.inbox.failPending('the interactive worker stopped before the prompt was submitted')
   run.activeLink?.release()
   await run.startPromise?.catch(() => undefined)
   if (run.handle) {
@@ -595,10 +582,6 @@ function cancellationFromAcknowledgement(
       providerEffect: acknowledgement.effect,
     },
   }
-}
-
-function controlErrorValue(error: unknown): Error {
-  return error instanceof Error ? error : new Error(String(error))
 }
 
 async function safeStatus(

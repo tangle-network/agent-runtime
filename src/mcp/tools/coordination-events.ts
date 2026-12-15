@@ -93,8 +93,8 @@ export interface EventAcknowledgement {
    *  completion check after they were delivered. `queued`: the native execution admitted an
    *  instruction for a future model step. `offered`: the manager HTTP response carried the
    *  instruction as supplemental content. `consumed`: the recipient's provider accepted a
-   *  model input carrying the steer or answer `messageId`. `failed`: the recipient stopped without
-   *  reading it, for `reason`. */
+   *  model input carrying the steer or answer `messageId`. `failed`: the recipient stopped
+   *  before reading it or delivery could not be confirmed, for `reason`. */
   readonly by:
     | 'manager'
     | 'turn-completed'
@@ -111,7 +111,7 @@ export interface EventAcknowledgement {
   readonly attemptId?: string
   /** A requested interrupt was delivered through a route that could only return text. */
   readonly interrupted?: false
-  /** `failed`: why the recipient never read the message. */
+  /** `failed`: why delivery failed or remained unconfirmed. */
   readonly reason?: string
 }
 
