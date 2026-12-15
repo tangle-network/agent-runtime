@@ -113,6 +113,21 @@ export function ledgerTokenReadout(l: BudgetLedger) {
   }
 }
 
+// Public backing survives a pause or remount at face value until reconciliation.
+// Keep its measured portion visible so callers can distinguish spent and refundable
+// tokens while free + reserved + committed still equals the original grant.
+export function ledgerPublicTokens(l: BudgetLedger) {
+  const balance = ledgerTokenReadout(l)
+  const pendingTokens = balance.committedTokens - l.committedTokens
+  if (!pendingTokens) return balance
+  return {
+    ...balance,
+    committedTokens: l.committedTokens,
+    reservedTokens: l.tokensCapped ? balance.reservedTokens + pendingTokens : 0,
+    pendingTokens,
+  }
+}
+
 // Replace the previous contribution in O(1) even with thousands of siblings. A
 // mounted scope owns its entire subtree; its executor stream is a second view.
 export function ledgerProjectTicket(

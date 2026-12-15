@@ -21,6 +21,7 @@ import {
   teardownExecutor,
 } from './deadline'
 import { HarnessTurnFailedError } from './driver-attempt-evidence'
+import { unspentTokens } from './driver-budget-guards'
 import { errMessage } from './error-message'
 import { executorFailure } from './executor-outcome'
 import {
@@ -278,9 +279,7 @@ export class DriverExecutionAttempt {
     const pending = ownerTokenDelta(this.ownerUsage.tokens, committed.tokens)
     const left =
       scopeOwnerMeter(this.scope).holdTokens(pending, this.ownerUsage.tokensKnown) ??
-      (budget.tokensCapped === false
-        ? Infinity
-        : budget.tokensLeft + budget.reservedTokens - chargedTokens(pending))
+      (budget.tokensCapped === false ? Infinity : unspentTokens(budget) - chargedTokens(pending))
     if (left > 0) {
       this.handInBeforeGrant(
         left,

@@ -192,9 +192,13 @@ export async function driveManagerTurns(inputs: ManagerTurnInputs): Promise<unkn
       budget: () => {
         const budget = scope.budget
         // Exhaustion higher in the tree cannot be repaired by a local refund.
-        return scopeOwnerMeter(scope).remainingTokens() <= 0
-          ? { ...budget, tokensCapped: true, tokensLeft: 0, reservedTokens: 0 }
-          : budget
+        const available = scopeOwnerMeter(scope).remainingTokens()
+        if (available > 0) return budget
+        return {
+          ...budget,
+          tokensCapped: true,
+          tokensLeft: available - budget.reservedTokens + (budget.pendingTokens ?? 0),
+        }
       },
       signal: scope.signal,
       stopSignal: session.state.stopController.signal,

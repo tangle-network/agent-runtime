@@ -24,6 +24,7 @@ import {
   ledgerClassifyOverspend,
   ledgerGuardDriver,
   ledgerObserve,
+  ledgerPublicTokens,
   ledgerProjectTicket,
   ledgerRemainingTokens,
   ledgerRestore,
@@ -113,8 +114,10 @@ export type BudgetReadout = Readonly<{
   tokensLeft: number
   /** Explicit false means uncapped; older readouts without this flag were capped. */
   tokensCapped?: boolean
-  /** Measured token charge across the live subtree, including conservative unknown-work debits on restore. */
+  /** Settled token charge, including conservative unknown-work debits on restore. */
   committedTokens?: number
+  /** Measured but unsettled charge. Under a cap it is already inside reservedTokens. */
+  pendingTokens?: number
   /** False means observed token counts are a lower bound and remaining capacity is a ceiling. */
   tokensKnown: boolean
   /** False means reported tokens lacked a cache split and were charged in full.
@@ -460,7 +463,7 @@ export function createBudgetPool(
             ),
           }
         : {}),
-      ...ledgerTokenReadout(ledger),
+      ...ledgerPublicTokens(ledger),
       tokensCapped: ledger.tokensCapped,
       usdLeft: ledger.usdCapped ? (ledger.usdTainted ? 0 : ledger.freeUsd) : 0,
       usdCapped: ledger.usdCapped,

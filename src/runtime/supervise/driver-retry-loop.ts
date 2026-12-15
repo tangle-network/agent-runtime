@@ -21,7 +21,7 @@ import {
   undispatchedCredentialExit,
   upstreamUnavailableSignal,
 } from './driver-attempt-evidence'
-import { budgetAdmissionStop as budgetStop } from './driver-budget-guards'
+import { budgetAdmissionStop as budgetStop, unspentTokens } from './driver-budget-guards'
 import type {
   DriverBarrenPause,
   DriverBudgetReadout,
@@ -103,7 +103,7 @@ function abortStop(signal: AbortSignal): 'deadline' | 'aborted' {
 /** A reservation can return at most its face value. When even a full refund
  *  leaves no room, waiting for settlement cannot buy another drive. */
 function budgetCannotRefill(budget: DriverBudgetReadout): boolean {
-  if (budget.tokensCapped !== false && budget.tokensLeft + budget.reservedTokens <= 0) return true
+  if (budget.tokensCapped !== false && unspentTokens(budget) <= 0) return true
   const resources = Object.values(budget.resources ?? {})
   return resources.some((r) => !r.known || r.remaining + r.reserved <= 0)
 }

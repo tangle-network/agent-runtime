@@ -33,14 +33,15 @@ it('stops a nested team at measured spend and reconciles late usage exactly once
             const {
               tokensLeft,
               reservedTokens,
-              committedTokens,
+              committedTokens = 0,
+              pendingTokens = 0,
               tokensKnown,
               cacheBreakdownKnown,
             } = lead.budget
             snapshots.push([
               tokensLeft,
               reservedTokens,
-              committedTokens,
+              committedTokens + pendingTokens,
               tokensKnown,
               cacheBreakdownKnown,
               ...stops.map((stop) => stop.signal.aborted),
@@ -127,14 +128,14 @@ it('stops a nested team at measured spend and reconciles late usage exactly once
     )
     // The free balance goes negative before actual exhaustion. Only the next measured
     // charge crosses the shared cap. A local stop alone would leave two drivers running.
-    const final = [-396376, 0, 1596376, false, false, true, true, true]
+    const late = [-396376, 423083, 1596376, false, false, true, true, true]
     expect(snapshots).toEqual([
       [1152000, 48000, 0, true, true, false, false, false],
       [-21293, 48000, 1173293, false, true, false, false, false],
-      [-21293, 15417, 1205876, false, true, true, true, true],
-      final,
-      final,
-      final,
+      [-21293, 48000, 1205876, false, true, true, true, true],
+      late,
+      late,
+      [-396376, 0, 1596376, false, false, true, true, true],
     ])
     expect(chargedTokens(result.spentTotal.tokens)).toBe(1596376)
     expect(result.spentTotal.tokensKnown).toBe(false)
