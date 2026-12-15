@@ -184,7 +184,7 @@ export function createChildRetention({
       now,
       traceRoots,
     }),
-    onHarnessTranscript: async (task, capture, result) => {
+    onHarnessTranscript: async (task, capture, result, trace) => {
       // A settled invocation has already committed its result; a failed one may have none.
       // Capture remains legal after abort and finishes before a continuation journals its input.
       const harnessTranscript = await persistHarnessTranscript(capture, args.blobs)
@@ -193,6 +193,7 @@ export function createChildRetention({
         task,
         ...(result?.out === undefined ? {} : { outRef: contentAddress(result.out) }),
         harnessTranscript,
+        trace,
         journal: args.journal,
         roots: [args.root],
         blobs: args.blobs,

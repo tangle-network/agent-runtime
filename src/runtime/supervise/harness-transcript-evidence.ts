@@ -2,6 +2,8 @@ import { contentAddress } from '../../durable/content-address'
 import type { HarnessTranscriptEvidence } from '../harness-transcript'
 import { executorEvidenceWriter } from './retained-executor'
 import { detachedSnapshot } from './snapshot'
+import { captureWorkerTraceEvidence } from './trace-evidence'
+import type { TraceSource } from './trace-source'
 import type { ExecutorNodeContext, ResultBlobStore, SpawnJournal } from './types'
 
 /**
@@ -14,6 +16,7 @@ export async function recordHarnessTranscriptEvidence(args: {
   readonly task: unknown
   readonly outRef?: string
   readonly harnessTranscript: HarnessTranscriptEvidence
+  readonly trace?: TraceSource
   readonly journal: SpawnJournal
   readonly roots: readonly string[]
   readonly blobs: ResultBlobStore
@@ -23,6 +26,12 @@ export async function recordHarnessTranscriptEvidence(args: {
   const taskRef = contentAddress(task)
   await args.blobs.put(taskRef, task)
   const { attemptId, ...node } = args.node
+  // A provider may finish a turn before the worker settles. A lost coordinator must not
+  // erase those calls. Both journals cite the same snapshot, even when native capture failed.
+  const attemptTrace =
+    args.trace && attemptId
+      ? await captureWorkerTraceEvidence(() => args.trace, args.blobs, true)
+      : undefined
   const evidence = {
     kind: 'harness-transcript',
     schemaVersion: 1,
@@ -38,6 +47,7 @@ export async function recordHarnessTranscriptEvidence(args: {
       rootId,
       nodeId: args.node.nodeId,
       attemptId,
+      attemptTrace,
       nextSequence: () => 0,
       now: args.now,
     })(evidence)

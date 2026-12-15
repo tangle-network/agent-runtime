@@ -159,9 +159,9 @@ export function registerScopeRetainedOwner(scope: Scope<unknown>, args: OwnerReg
       }),
       // Only a deferred runtime-owned owner has a kernel-minted attempt to bind its capture to.
       // An owner registered without one keeps its turn rather than failing on the missing channel.
-      onHarnessTranscript: async (task, capture, result) => {
+      onHarnessTranscript: async (task, capture, result, trace) => {
         if (!ownerMaterializationStates.has(scope)) return
-        await recordScopeOwnerHarnessTranscript(scope, task, capture, result)
+        await recordScopeOwnerHarnessTranscript(scope, task, capture, result, trace)
       },
       onEndOfTurnWork: (work) => {
         // The rotation yields when the turn ends, not when its capture starts.

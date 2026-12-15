@@ -187,6 +187,8 @@ export type SpawnEvent =
       attemptId?: string
       outRef: string
       traceRoot?: TraceRootReceipt
+      /** Tool spans observed by this attempt at capture time. Never a terminal result. */
+      attemptTrace?: WorkerTraceEvidence
       seq: number
       at: string
     }

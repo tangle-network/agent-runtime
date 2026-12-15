@@ -16,6 +16,7 @@ import type { DriverAttemptRecord } from './driver-attempt-evidence'
 import { causeChain, errorProperty, leavesBoxStanding } from './error-message'
 import { evidenceSnapshot } from './snapshot'
 import { type TraceRootWriter, traceRootWriter } from './trace-root'
+import type { TraceSource } from './trace-source'
 import type {
   AgentSpec,
   ExecutorContext,
@@ -27,6 +28,7 @@ import type {
   SpawnEvent,
   SpawnJournal,
   Spend,
+  WorkerTraceEvidence,
   WorkspaceCheckpointMarker,
 } from './types'
 import { UNAVAILABLE_CODES } from './upstream-unavailable'
@@ -75,6 +77,7 @@ export interface RetainedExecutorContext {
     task: unknown,
     capture: HarnessTranscriptCapture,
     result: ExecutorResult<unknown> | undefined,
+    trace?: TraceSource,
   ) => Promise<void>
   /** Start this node's next invocation in its last one's environment and session, once that one
    *  committed its result: the scope journals `task` as the next `execution-input` and answers the
@@ -105,6 +108,7 @@ export function executorEvidenceWriter(args: {
   nodeId: string
   /** The exact attempt the evidence belongs to, recorded on the row rather than in the blob. */
   attemptId?: string
+  attemptTrace?: WorkerTraceEvidence
   nextSequence: () => number
   now: () => number
   /** The node's trace-root writer: evidence whose events its result already rooted gets none. */
@@ -120,6 +124,7 @@ export function executorEvidenceWriter(args: {
       kind: 'execution-evidence',
       id: args.nodeId,
       ...(args.attemptId === undefined ? {} : { attemptId: args.attemptId }),
+      ...(args.attemptTrace === undefined ? {} : { attemptTrace: args.attemptTrace }),
       outRef,
       ...(traceRoot === undefined ? {} : { traceRoot }),
       seq: args.nextSequence(),
