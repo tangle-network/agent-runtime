@@ -1,5 +1,10 @@
 import type { Budget, Scope } from './types'
 
+/** Spending already measured inside a reservation cannot return at settlement. */
+export function unspentTokens(budget: Scope<unknown>['budget']): number {
+  return budget.tokensLeft + budget.reservedTokens - (budget.pendingTokens ?? 0)
+}
+
 /** Whether the current pool or deadline prevents an additional invocation. */
 export function budgetAdmissionStop(
   budget: Scope<unknown>['budget'],

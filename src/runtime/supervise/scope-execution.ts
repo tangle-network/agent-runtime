@@ -135,18 +135,20 @@ interface ExecutionEvidence {
 /** Publish the running total. Do not abort the fold: usage often arrives last, and overspend is reconciled.
  *  Progress rows publish once a second; awaiting-result rows always publish. */
 async function foldExecutorStream<C>(
-  { live, childAbort, now }: ChildExecutionAttempt<C>,
+  attempt: ChildExecutionAttempt<C>,
   stream: AsyncIterable<UsageEvent>,
   journal: SpawnJournal,
   journalRoot: NodeId,
   nextProgressSeq: () => number,
   priorSpent: Spend | undefined,
 ): Promise<Spend> {
+  const { live, childAbort, now } = attempt
   let publishedAt = Number.NEGATIVE_INFINITY
   return await foldStream(
     stream,
     async (running, event) => {
       live.spent = running
+      if (event.kind === 'tokens') attempt.observeTokens(running)
       live.lastActivityAt = now()
       const mark = event.kind === 'progress' ? event.progress : undefined
       if (mark?.kind !== 'awaiting-result' && live.lastActivityAt - publishedAt < 1_000) return
