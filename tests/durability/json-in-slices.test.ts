@@ -66,6 +66,14 @@ describe('parseJsonInSlices', () => {
     expect(performance.now() - started).toBeLessThan(5_000)
   }, 60_000)
 
+  it('escapes a long string in pieces under the large-object threshold', () => {
+    const value = `${'a'.repeat(300_000)}"${'記'.repeat(300_000)}`
+    const pieces = [...stringifyStringPieces(value)]
+    expect(pieces.join('')).toBe(JSON.stringify(value))
+    // 32 Ki code units at most 64 KiB, plus an escaped quote: under V8's 128 KiB large objects.
+    expect(Math.max(...pieces.map((piece) => piece.length))).toBeLessThanOrEqual(32 * 1024 + 1)
+  })
+
   it('rejects what JSON.parse rejects', async () => {
     for (const text of [
       '',

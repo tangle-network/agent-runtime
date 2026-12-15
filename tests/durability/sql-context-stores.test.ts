@@ -471,7 +471,23 @@ describe('SQL context store invariants', () => {
       }
       expect(largest).toBeGreaterThan(0)
       expect(largest).toBeLessThanOrEqual(SQL_BLOB_CHUNK_MAX_BYTES)
+      // Reading back hands JavaScript no string over 32 Ki characters: V8 puts a string over
+      // 128 KiB in large-object space, which only a major GC frees, and on 15 Dec those major
+      // GCs held a 30 x 16 MiB replay's loop 200-340 ms under CPU pressure.
+      let longestRead = 0
+      const query = db.adapter.query.bind(db.adapter)
+      db.adapter.query = async <Row>(sql: string, params?: readonly unknown[]) => {
+        const rows = await query<Row>(sql, params)
+        if (sql.includes('agent_run_blobs'))
+          for (const row of rows)
+            for (const field of Object.values(row as Record<string, unknown>))
+              if (typeof field === 'string') longestRead = Math.max(longestRead, field.length)
+        return rows
+      }
       expect(await (await run.readSnapshot!()).blobs.get(ref)).toEqual(value)
+      expect(longestRead).toBeGreaterThan(0)
+      expect(longestRead).toBeLessThanOrEqual(32 * 1024)
+      db.adapter.query = query
       db.database.exec(
         "UPDATE agent_run_blobs SET data = substr(data, 1, length(data) - 1) || 'x' WHERE char_start = (SELECT MAX(char_start) FROM agent_run_blobs)",
       )
