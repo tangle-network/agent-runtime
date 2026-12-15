@@ -154,7 +154,10 @@ function disposeInteractiveEnvironment(
   abortReason: unknown,
 ): void {
   void environment
-    .then(destroyInteractiveEnvironment, () => undefined)
+    .then(
+      (value) => (value.creation === 'created' ? destroyInteractiveEnvironment(value) : undefined),
+      () => undefined,
+    )
     .catch((cleanupError: unknown) => {
       const reason = abortReason instanceof Error ? abortReason : new Error(String(abortReason))
       const failure = new AggregateError(

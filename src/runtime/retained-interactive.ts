@@ -39,7 +39,7 @@ import {
   legacyRetainedCreateMaterial,
   matchesRetainedIntent,
   modelSendBudgetDigest,
-  preBudgetCreateMaterial,
+  rejectUnusedEnvironment,
   requireModelSendBudgetSupport,
   retainedCreateMaterial,
   retainedEnvironmentMetadata,
@@ -112,7 +112,7 @@ export async function startRetainedInteractiveRun(
     !matchesRetainedIntent(
       parseInteractiveIntent(startOptions.intent),
       intent,
-      () => interactiveIntent(startOptions, profile, identity, preBudgetCreateMaterial),
+      expectedBudget,
       () => interactiveIntent(startOptions, profile, identity, legacyRetainedCreateMaterial),
     )
   ) {
@@ -140,7 +140,8 @@ export async function startRetainedInteractiveRun(
       }),
     startOptions.signal,
   )
-  await verifyModelSendBudget(expectedBudget, environment)
+  const cleanup = { destroy: destroyInteractiveEnvironment }
+  await verifyModelSendBudget(expectedBudget, environment, cleanup)
   let capabilities: AgentEnvironmentCapabilities
   try {
     assertExactEnvironment(startOptions.provider.name, environment)
@@ -152,8 +153,7 @@ export async function startRetainedInteractiveRun(
     )
     assertInteractiveMethods(startOptions.provider.name, environment)
   } catch (error) {
-    await destroyUnusedEnvironment(environment, error)
-    throw error
+    return rejectUnusedEnvironment(environment, error, cleanup)
   }
 
   const request = interactiveRequest(
@@ -543,19 +543,5 @@ function assertInteractiveCapabilities(
 function assertInteractiveMethods(providerName: string, environment: AgentEnvironment): void {
   if (!environment.startInteractive || !environment.interactive) {
     throw new Error(`provider "${providerName}" exposes incomplete interactive agent controls`)
-  }
-}
-
-async function destroyUnusedEnvironment(
-  environment: AgentEnvironment,
-  cause: unknown,
-): Promise<void> {
-  try {
-    await destroyInteractiveEnvironment(environment)
-  } catch (cleanupError) {
-    throw new AggregateError(
-      [cause, cleanupError],
-      'interactive environment was invalid and could not be destroyed',
-    )
   }
 }

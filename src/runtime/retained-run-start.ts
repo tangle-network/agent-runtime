@@ -48,7 +48,7 @@ import { createRetainedRunHandle } from './retained-run-handle'
 import {
   matchesRetainedIntent,
   modelSendBudgetDigest,
-  preBudgetCreateMaterial,
+  rejectUnusedEnvironment,
   requireModelSendBudgetSupport,
   retainedCreateMaterial,
   retainedEnvironmentMetadata,
@@ -74,7 +74,6 @@ import {
   type BoundaryAttempt,
   boundaryAttempt,
   boundaryAttemptLine,
-  markBoxStanding,
 } from './supervise/error-message'
 import { detachedSnapshot } from './supervise/snapshot'
 import { freshTurnInput } from './turn-input'
@@ -387,13 +386,10 @@ export async function startRetainedRun(
   } else {
     environment = await createRetainedEnvironment(options, attachmentSignal)
   }
-  await verifyModelSendBudget(expectedBudget, environment, {
-    preserve: options.preserveEnvironment === true,
-    reattach: transferReceipt !== undefined || options.existingEnvironmentId !== undefined,
-  })
+  const reattach = transferReceipt !== undefined || options.existingEnvironmentId !== undefined
+  const preserve = options.preserveEnvironment === true || reattach
+  await verifyModelSendBudget(expectedBudget, environment, { preserve, reattach })
   let capabilities: AgentEnvironmentCapabilities
-  let teardownFailure =
-    'retained run environment published invalid capabilities and could not be destroyed'
   try {
     capabilities = retainedCapabilitiesForEnvironment(
       options.provider.name,
@@ -412,20 +408,12 @@ export async function startRetainedRun(
       capabilities,
     )
     if (!environment.dispatch || !environment.session) {
-      teardownFailure =
-        'retained run could not start and its unused environment could not be destroyed'
       throw new Error(
         `provider "${options.provider.name}" does not expose detached session control`,
       )
     }
   } catch (error) {
-    if (transferReceipt !== undefined || options.existingEnvironmentId !== undefined) throw error
-    try {
-      await environment.destroy?.()
-    } catch (cleanupError) {
-      throw new AggregateError([error, cleanupError], teardownFailure)
-    }
-    throw error
+    return rejectUnusedEnvironment(environment, error, { preserve })
   }
 
   return dispatchRetainedRun({
@@ -441,10 +429,7 @@ export async function startRetainedRun(
     onAdmission,
     capabilities,
     now: options.now,
-    preserveEnvironment:
-      options.preserveEnvironment === true ||
-      transferReceipt !== undefined ||
-      options.existingEnvironmentId !== undefined,
+    preserveEnvironment: preserve,
   })
 }
 
@@ -585,36 +570,11 @@ async function dispatchRetainedRun(
     executionId: identity.executionId,
   })
 
-  // Dispatch failure leaks a paid environment when THIS call provisioned it, and deletes another
-  // caller's workspace when it did not. The provider's creation receipt is what separates the two:
-  // only `created` is destroyed, and `replayed` or an absent receipt is kept, because an
-  // environment whose creation cannot be proven may be held by someone else. A kept environment,
-  // or one whose destroy failed, still stands, so its create key still replays it: the error says
-  // so (`markBoxStanding`), and the driver does not read the key as spent.
-  const destroyIfCreated = async (cause: unknown): Promise<never> => {
-    if (
-      options.preserveEnvironment ||
-      environment.creation !== 'created' ||
-      environment.destroy === undefined
-    )
-      throw markBoxStanding(cause)
-    try {
-      await environment.destroy?.()
-    } catch (cleanupError) {
-      throw markBoxStanding(
-        new AggregateError(
-          [cause, cleanupError],
-          'retained run dispatch failed and the environment it created could not be destroyed',
-        ),
-      )
-    }
-    throw cause
-  }
-
-  options.signal?.throwIfAborted()
-  options.turn.signal?.throwIfAborted()
+  const cleanup = { preserve: options.preserveEnvironment }
   let reference: AgentSessionRef
   try {
+    options.signal?.throwIfAborted()
+    options.turn.signal?.throwIfAborted()
     const turn = options.create
       ? retainedTurnForDispatch(options.turn, options.create)
       : options.turn
@@ -630,8 +590,7 @@ async function dispatchRetainedRun(
       }),
     )
   } catch (error) {
-    await destroyIfCreated(error)
-    throw error
+    return rejectUnusedEnvironment(environment, error, cleanup)
   }
   // Every post-dispatch binding failure is triageable: the durable
   // environment admission names the requested coordinates, and the error
@@ -671,8 +630,7 @@ async function dispatchRetainedRun(
       },
       { cause: error },
     )
-    await destroyIfCreated(bindingError)
-    throw bindingError
+    return rejectUnusedEnvironment(environment, bindingError, cleanup)
   }
   await admitDurably(options.onAdmission, {
     phase: 'dispatched',
@@ -928,7 +886,7 @@ function retainedRunIntent(
   options: RetainedRunStartMaterial & { readonly provider: AgentEnvironmentProvider },
   identity: { readonly sessionId: string; readonly executionId: string },
   contextTransfer: ContextTransferRequest | undefined,
-  version: 'current' | 'pre-budget' | 'v1' = 'current',
+  version: 'current' | 'v1' = 'current',
 ): RetainedRunIntentAdmission {
   const receipt = retainedContextTransferReceipt(options, options.provider.name, contextTransfer)
   assertRetainedContextTransferIdentity(receipt, identity)
@@ -950,7 +908,6 @@ function retainedRunIntent(
       ? {}
       : { outputFilePolicyDigest: canonicalCandidateDigest(options.outputFile) }),
   }
-  const create = version === 'current' ? retainedCreateMaterial : preBudgetCreateMaterial
   const turnFields =
     version === 'v1' ? { providerOptions: options.turn.providerOptions } : undefined
   const requestDigest = canonicalCandidateDigest({
@@ -968,7 +925,7 @@ function retainedRunIntent(
             status: 'accepted',
           }),
         }),
-    create: create(options.environment),
+    create: retainedCreateMaterial(options.environment),
     turn: retainedTurnMaterial(options.turn, contextTransfer, turnFields),
   })
   return {
@@ -1004,7 +961,7 @@ function assertExactRetainedRunIntent(
     !matchesRetainedIntent(
       parseRetainedRunIntent(received, expected),
       expected,
-      () => retainedRunIntent(options, identity, contextTransfer, 'pre-budget'),
+      modelSendBudgetDigest(options.environment),
       () => retainedRunIntent(options, identity, contextTransfer, 'v1'),
     )
   )

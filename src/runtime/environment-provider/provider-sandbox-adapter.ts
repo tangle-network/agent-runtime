@@ -38,6 +38,7 @@ import type {
 import { sameControlCoordinates } from '../retained-run-binding'
 import {
   modelSendBudgetDigest,
+  rejectUnusedEnvironment,
   requireModelSendBudgetSupport,
   verifyModelSendBudget,
 } from '../retained-run-intent'
@@ -144,9 +145,9 @@ export function providerAsSandboxClient(
       const environment = await provider.create(mapped as CreateAgentEnvironmentInput)
       await verifyModelSendBudget(expectedBudget, environment)
       if (options.requireSession && !environment.session) {
-        await environment.destroy?.()
-        throw new ValidationError(
-          `providerAsSandboxClient(${provider.name}): session() is required`,
+        return rejectUnusedEnvironment(
+          environment,
+          new ValidationError(`providerAsSandboxClient(${provider.name}): session() is required`),
         )
       }
       return environmentAsSandboxInstance(environment, {
