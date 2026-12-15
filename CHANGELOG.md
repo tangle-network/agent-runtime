@@ -1,3 +1,11 @@
+## 15.0.16
+
+A native continuation the provider refused now fails with the provider's answer: the `RETAINED_NATIVE_CONTINUATION_NOT_ADMITTED` error carries the refusal's `acknowledgement` (status such as `boundary_mismatch`, message and actual boundary) and names the status in its message, so a caller can tell a refused operation, which resending only repeats, from a transport failure.
+
+Model prices from the Router catalog at 6c267de267 (committed 2026-12-14): 127 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+
+A subscription turn on a model the Router catalog does not price now runs when its node has no dollar ceiling (`maxUsd`); its receipt records the tokens with no dollar value. A node with a dollar ceiling still refuses the turn before it takes the seat, because the ceiling counts each turn's catalog value.
+
 ## 15.0.15
 
 A paused worker's journal row now carries the deadline its pause moved it to (`paused.deadlineAt`, and `deadlineAt` on the unavailable driver attempt), so a run's records show the worker's clock stopping while its provider is paused.
