@@ -2411,7 +2411,11 @@ describe('retained runtime run control', () => {
     const provider = providerWithEnvironment({})
     const capabilities: AgentEnvironmentCapabilities = {
       ...(await provider.capabilities()),
-      nativeContinuation: { atomicBoundary: true, requestIdempotency: true, admissionControl: true },
+      nativeContinuation: {
+        atomicBoundary: true,
+        requestIdempotency: true,
+        admissionControl: true,
+      },
     }
     const environment: AgentEnvironment = {
       id: initialControlRef.environmentId,
