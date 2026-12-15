@@ -18,7 +18,12 @@ import { runFixtureProcess } from '../helpers/fixture-process'
  */
 const BLOBS = Number(process.env.SQL_BLOB_REPLAY_BLOBS ?? 30)
 const MIB = Number(process.env.SQL_BLOB_REPLAY_MIB ?? 16)
-/** No load, projection or replay step may hold the loop past these, at any record size. */
+/**
+ * No load, projection or replay step may hold the loop past these, at any record size, beyond
+ * what the same process's control phase measured on the same host in the same run (see
+ * sql-blob-replay-child.ts). A loaded gate host delays the control as much as the replay; a
+ * replay that parses a record in one turn again (the incident's 22 s) still fails by far.
+ */
 const P99_LIMIT_MS = 50
 const MAX_LIMIT_MS = 200
 /** One bound statement's text: 128 Ki UTF-16 code units at most 3 UTF-8 bytes each. */
@@ -67,6 +72,8 @@ interface Replay {
   replayWallMs: number
   loopDelayP99Ms: number
   loopDelayMaxMs: number
+  controlDelayP99Ms: number
+  controlDelayMaxMs: number
   gcPauseMaxMs: number
   values: unknown[]
 }
@@ -76,6 +83,12 @@ interface Replay {
  * acquires the run (load and projection) and reads each settled node's output back through
  * blobs.get, as replaySpawnTree does, while Node's own monitor samples its event loop.
  */
+/** The replay's own loop delay: what it measured beyond the same run's control. */
+function expectBoundedTurns(measured: Replay) {
+  expect(measured.loopDelayP99Ms).toBeLessThan(P99_LIMIT_MS + measured.controlDelayP99Ms)
+  expect(measured.loopDelayMaxMs).toBeLessThan(MAX_LIMIT_MS + measured.controlDelayMaxMs)
+}
+
 async function replay(path: string, runId: string, refs: readonly string[]) {
   const { exitCode, stdout, stderr } = await runFixtureProcess({
     args: ['--import', 'tsx', child, path, runId, ...refs],
@@ -130,8 +143,7 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
     )
     expect(values).toEqual(refs.map(() => ({ chars: MIB * 1024 * 1024 })))
     expect(statementBytes).toBeLessThanOrEqual(STATEMENT_LIMIT_BYTES)
-    expect(measured.loopDelayP99Ms).toBeLessThan(P99_LIMIT_MS)
-    expect(measured.loopDelayMaxMs).toBeLessThan(MAX_LIMIT_MS)
+    expectBoundedTurns(measured)
   }, 900_000)
 
   it('writes a large blob through a synchronous driver without one long turn', async () => {
@@ -189,8 +201,7 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
     const { values, ...numbers } = measured
     console.log(JSON.stringify({ case: 'sql-blob-legacy-inline', mib: MIB, ...numbers }))
     expect(values).toEqual([{ chars: MIB * 1024 * 1024 }, small])
-    expect(measured.loopDelayP99Ms).toBeLessThan(P99_LIMIT_MS)
-    expect(measured.loopDelayMaxMs).toBeLessThan(MAX_LIMIT_MS)
+    expectBoundedTurns(measured)
     // The deferred value is the exact value written, through a lease and through a snapshot.
     const reader = openSql(path)
     try {

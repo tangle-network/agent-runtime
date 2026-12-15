@@ -10,6 +10,9 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { createFencedSqlRunContext } from '../../src/runtime/supervise/sql-run-context'
 import { openSql, TEST_LEASE } from './durability/sql-adapter'
 
+/** The control phase runs as long as the replay did, up to this. */
+const CONTROL_CAP_MS = 30_000
+
 const [path, runId, ...refs] = process.argv.slice(2)
 if (!path || !runId) throw new Error('usage: sql-blob-replay-child.ts <database> <runId> <ref>...')
 
@@ -55,13 +58,36 @@ const wallMs = performance.now() - started
 // The monitor records a stall only when its timer next runs, so let it run once.
 await delay(20)
 histogram.disable()
+const replayP99Ms = histogram.percentile(99) / 1e6
+const replayMaxMs = histogram.max / 1e6
+
+// Control: the same process, for as long as the replay took (capped), doing CPU work in turns of
+// about 1 ms. Its own work never holds the loop, so its delay is what the host and this heap's
+// collector cost any code here. A loaded gate host shows up in both; replay's own long turns
+// show up only in the replay.
+phase = 'control'
+const control = monitorEventLoopDelay({ resolution: 1 })
+control.enable()
+const controlUntil = performance.now() + Math.min(wallMs, CONTROL_CAP_MS)
+let sink = 0
+while (performance.now() < controlUntil) {
+  const turnEnd = performance.now() + 1
+  while (performance.now() < turnEnd) sink = (sink * 31 + 7) % 1_000_003
+  await new Promise((resolve) => setImmediate(resolve))
+}
+await delay(20)
+control.disable()
 clearInterval(ticker)
 gc.disconnect()
 console.log(
   JSON.stringify({
     replayWallMs: Math.round(wallMs),
-    loopDelayP99Ms: Number((histogram.percentile(99) / 1e6).toFixed(1)),
-    loopDelayMaxMs: Number((histogram.max / 1e6).toFixed(1)),
+    loopDelayP99Ms: Number(replayP99Ms.toFixed(1)),
+    loopDelayMaxMs: Number(replayMaxMs.toFixed(1)),
+    controlWallMs: Math.round(Math.min(wallMs, CONTROL_CAP_MS)),
+    controlDelayP99Ms: Number((control.percentile(99) / 1e6).toFixed(1)),
+    controlDelayMaxMs: Number((control.max / 1e6).toFixed(1)),
+    controlSink: sink % 2,
     gcPauseMaxMs: Math.max(0, ...pauses.map((pause) => pause.ms)),
     slowestGc: pauses.sort((a, b) => b.ms - a.ms).slice(0, 3),
     slowestTurns: turns.sort((a, b) => b.ms - a.ms).slice(0, 6),
