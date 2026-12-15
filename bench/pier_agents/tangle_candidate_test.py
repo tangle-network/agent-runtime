@@ -883,7 +883,10 @@ class TangleCandidateAgentTest(unittest.TestCase):
             self.assertEqual(shlex.split(candidate_command)[4], "0.010")
             self.assertEqual(context.metadata["termination"]["kind"], "timeout")
             self.assertEqual(context.metadata["termination"]["timeoutMs"], 10)
-            self.assertLess(context.metadata["observedElapsedMs"], 250)
+            # A loaded gate host stretches process start and teardown past a
+            # few hundred ms (302 ms at beelink2 PSI ~65%); the bound only has to
+            # show the 10 ms limit, not the 30 s sleep, ended the run.
+            self.assertLess(context.metadata["observedElapsedMs"], 5_000)
             self.assertLess(wall_elapsed, 30)  # the timeout ended its 30 s sleep
 
     def test_profile_cleanup_does_not_follow_candidate_links(self):

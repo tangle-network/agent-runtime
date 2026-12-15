@@ -1,0 +1,125 @@
+import { createHash } from 'node:crypto'
+import { replaySlice } from './replay-slice'
+import type { SqlAdapter } from './sql-adapter'
+
+/**
+ * UTF-16 code units in one stored chunk. A code unit encodes to at most 3 UTF-8 bytes (a
+ * surrogate pair, which is never split, takes 4 bytes for 2 units), so one INSERT binds at most
+ * `SQL_BLOB_CHUNK_MAX_BYTES` of blob text.
+ */
+export const SQL_BLOB_CHUNK_CHARS = 128 * 1024
+/** The byte cap on one blob statement's text parameter. */
+export const SQL_BLOB_CHUNK_MAX_BYTES = SQL_BLOB_CHUNK_CHARS * 3
+/** Rows fetched by one SELECT while reading a blob back. */
+const CHUNKS_PER_READ = 8
+
+/** The run record's reference to blob text stored out of line. */
+export interface SqlStoredBlob {
+  /** sha256 hex of the text's UTF-8 bytes. */
+  readonly digest: string
+  /** The text's length in UTF-16 code units. */
+  readonly length: number
+}
+
+/** Validate a reference read from a committed record before it addresses any SQL. */
+export function parseSqlStoredBlob(value: unknown): SqlStoredBlob {
+  const stored = value as Partial<SqlStoredBlob> | null
+  if (
+    stored === null ||
+    typeof stored !== 'object' ||
+    typeof stored.digest !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(stored.digest) ||
+    !Number.isSafeInteger(stored.length) ||
+    stored.length! < 1
+  ) {
+    throw new Error('SQL run blob reference is invalid')
+  }
+  return { digest: stored.digest, length: stored.length! }
+}
+
+/**
+ * Content-addressed blob text in `<prefix>_blobs`, one bounded INSERT per chunk.
+ *
+ * Rows are keyed by run, text digest and the chunk's starting offset, so a retried or concurrent
+ * write of the same text is idempotent. A write replaces the row at each of its offsets, so the
+ * last completed write leaves a whole chain even over rows another chunk size left behind, and a
+ * reader follows the chain by offset. Rows are staging until a run record that names
+ * the digest is published through the fenced head; a stale owner can add rows but never make them
+ * reachable.
+ */
+export function sqlBlobChunks(db: SqlAdapter, table: string, runId: string) {
+  return {
+    async ensure() {
+      await db.exec(`CREATE TABLE IF NOT EXISTS ${table} (
+        run_id TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        char_start INTEGER NOT NULL,
+        data TEXT NOT NULL,
+        PRIMARY KEY (run_id, digest, char_start)
+      )`)
+    },
+    async write(text: string, signal?: AbortSignal): Promise<SqlStoredBlob> {
+      const slice = replaySlice()
+      const chunks: [number, string][] = []
+      const hash = createHash('sha256')
+      for (let start = 0; start < text.length; ) {
+        let end = Math.min(start + SQL_BLOB_CHUNK_CHARS, text.length)
+        const last = text.charCodeAt(end - 1)
+        if (end < text.length && last >= 0xd800 && last <= 0xdbff) end--
+        const chunk = text.slice(start, end)
+        hash.update(chunk)
+        chunks.push([start, chunk])
+        start = end
+        const pending = slice()
+        if (pending) await pending
+      }
+      const digest = hash.digest('hex')
+      for (const [start, chunk] of chunks) {
+        signal?.throwIfAborted()
+        await db.exec(
+          `INSERT INTO ${table} (run_id, digest, char_start, data) VALUES (?, ?, ?, ?)
+           ON CONFLICT (run_id, digest, char_start) DO UPDATE SET data = excluded.data`,
+          [runId, digest, start, chunk],
+        )
+        // A synchronous driver behind an async adapter never yields on its own.
+        const pending = slice()
+        if (pending) await pending
+      }
+      return { digest, length: text.length }
+    },
+    /** The exact stored text, checked against its committed digest and length. */
+    async read(stored: SqlStoredBlob): Promise<string> {
+      const slice = replaySlice()
+      const hash = createHash('sha256')
+      const parts: string[] = []
+      let length = 0
+      while (length < stored.length) {
+        const rows = await db.query<{ char_start: number; data: string }>(
+          `SELECT char_start, data FROM ${table} WHERE run_id = ? AND digest = ? AND char_start >= ?
+           ORDER BY char_start LIMIT ${CHUNKS_PER_READ}`,
+          [runId, stored.digest, length],
+        )
+        const before = length
+        for (const row of rows) {
+          const start = Number(row.char_start)
+          if (start !== length) break
+          if (typeof row.data !== 'string' || row.data.length === 0) break
+          hash.update(row.data)
+          parts.push(row.data)
+          length += row.data.length
+          const pending = slice()
+          if (pending) await pending
+        }
+        if (length === before || length > stored.length) {
+          throw new Error(`SQL run '${runId}' is missing stored blob text for ${stored.digest}`)
+        }
+      }
+      if (hash.digest('hex') !== stored.digest) {
+        throw new Error(`SQL run '${runId}' has a corrupt stored blob ${stored.digest}`)
+      }
+      return parts.join('')
+    },
+  }
+}
+
+export type SqlBlobChunks = ReturnType<typeof sqlBlobChunks>

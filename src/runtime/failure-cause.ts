@@ -285,6 +285,18 @@ export function runtimeFailureCause(
       // A retained execution names why it has no accepted result as a value; a provider contract
       // error is classified the way the retained settlement classifies it.
       if (link instanceof RetainedExecutionPendingError) {
+        // Admission is terminal for accounting. The provider also identifies which
+        // credential to fix, even when the refusal came before the event stream.
+        const rejected = link.cause
+        if (
+          link.pendingCause === 'request-rejected' &&
+          link.phase === 'admission' &&
+          rejected instanceof Error &&
+          read(rejected, 'errorCode') === 'subscription_required' &&
+          read(rejected, 'status') === 403 &&
+          read(rejected, 'providerDispatch') === 'not_started'
+        )
+          return failure({ code: 'credential-refused', owner: 'caller' })
         // A named platform refusal before dispatch, or a box the platform could not finish
         // provisioning: nothing ran, and the platform must act.
         if (
@@ -357,7 +369,15 @@ export function settlementFailureCause(down: {
     const retained = retainedFailures[down.retainedPendingCause]
     // The failure classified where the executor threw agrees with the retained cause: keep its
     // typed facts (owner, provider code, status, retry-after). Otherwise the retained cause rules.
-    if (down.failure !== undefined && down.failure.code === retained.code)
+    if (
+      down.failure !== undefined &&
+      (down.failure.code === retained.code ||
+        (down.retainedPendingCause === 'request-rejected' &&
+          down.failure.code === 'credential-refused' &&
+          down.failure.owner === 'caller' &&
+          down.failure.providerCode === 'subscription_required' &&
+          down.failure.providerStatus === 403))
+    )
       return { ...down.failure, cause }
     return {
       ...retained,

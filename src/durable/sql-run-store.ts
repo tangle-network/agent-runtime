@@ -85,12 +85,14 @@ export async function openSqlRunStore<Payload>(
   return openSqlRunStoreWithEncoder<Payload, Payload>(db, runId, options, JSON.stringify)
 }
 
-/** The context can pass the exact JSON it already validated through the same fenced append. */
+/** The context can pass the exact JSON it already validated through the same fenced append,
+ * and can defer parsing a committed record it reads (`decode`, default `JSON.parse`). */
 export async function openSqlRunStoreWithEncoder<Payload, Input>(
   db: SqlAdapter,
   runId: string,
   options: SqlRunStoreOptions,
   encode: (input: Input) => string | undefined,
+  decode: (text: string) => Payload = (text) => JSON.parse(text) as Payload,
 ) {
   const prefix = options.tablePrefix ?? 'agent_run'
   const leaseMs = options.leaseMs ?? 30_000
@@ -163,7 +165,7 @@ export async function openSqlRunStoreWithEncoder<Payload, Input>(
       namespace: head.namespace,
       head: head.head,
       revision: head.revision,
-      records: await load<Payload>(db, records, runId, head),
+      records: await load<Payload>(db, records, runId, head, decode),
     })
   }
 
@@ -243,7 +245,7 @@ export async function openSqlRunStoreWithEncoder<Payload, Input>(
         get records() {
           // The first reader takes the private, already verified decode. The durable
           // strings remain authoritative even if a caller edits its copy.
-          if (!initial) return encodedHistory.map((item) => JSON.parse(item) as Payload)
+          if (!initial) return encodedHistory.map((item) => decode(item))
           const snapshot = initial
           initial = undefined
           return snapshot
@@ -350,7 +352,7 @@ export async function openSqlRunStoreWithEncoder<Payload, Input>(
         },
       }
       try {
-        initial = await load<Payload>(db, records, runId, observed, encodedHistory)
+        initial = await load<Payload>(db, records, runId, observed, decode, encodedHistory)
         signal?.throwIfAborted()
         controller.signal.throwIfAborted()
         return lease
@@ -367,6 +369,7 @@ async function load<Payload>(
   records: string,
   runId: string,
   head: Head,
+  decode: (text: string) => Payload,
   encodedHistory?: string[],
 ): Promise<Payload[]> {
   if (head.revision === 0) return []
@@ -393,7 +396,7 @@ async function load<Payload>(
       )
     }
     await checkpoint()
-    history.push(JSON.parse(row.payload) as Payload)
+    history.push(decode(row.payload))
     if (encodedHistory) encodedHistory[revision - 1] = row.payload
     id = row.parent
   }

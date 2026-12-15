@@ -1,14 +1,18 @@
 import { createHash } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { markAsUncloneable } from 'node:worker_threads'
 import { afterEach, describe, expect, it } from 'vitest'
 import { contentAddress } from '../../src/durable/content-address'
+import { SQL_BLOB_CHUNK_CHARS, SQL_BLOB_CHUNK_MAX_BYTES } from '../../src/durable/sql-blob-chunks'
 import { openSqlRunStore } from '../../src/durable/sql-run-store'
 import type { CoordinationEvent } from '../../src/mcp/tools/coordination-events'
 import { runGraph } from '../../src/runtime/supervise/graph'
-import { createFencedSqlRunContext } from '../../src/runtime/supervise/sql-run-context'
+import {
+  createFencedSqlRunContext,
+  getSqlSnapshotBlobFields,
+} from '../../src/runtime/supervise/sql-run-context'
 import type { SpawnEvent } from '../../src/runtime/supervise/types'
 import { conformanceGraph } from '../helpers/durability/conformance-graph'
 import { openSql } from '../helpers/durability/sql-adapter'
@@ -59,7 +63,54 @@ describe('SQL context store invariants', () => {
       }
       await expect(run.readSnapshot!()).rejects.toThrow(/content hash/)
       await expect(run.acquire()).rejects.toThrow(/content hash/)
+      expect(await getSqlSnapshotBlobFields(snapshot.blobs, ref, ['events'])).toEqual({
+        events: output.events,
+      })
       expect(await snapshot.blobs.get(ref)).toEqual(output)
+    } finally {
+      db.database.close()
+    }
+  })
+
+  it('reads detached fields only from the exact verified snapshot reader', async () => {
+    const db = await database()
+    try {
+      const run = await createFencedSqlRunContext(db.adapter, 'fields')
+      const reserved = '__proto__'
+      const nested = [{ constructor: [1] }]
+      const output = { [reserved]: nested, toString: null, other: 'skip' }
+      const ref = contentAddress(output)
+      const lease = await run.acquire()
+      try {
+        await lease.context.blobs.put(ref, output)
+        await lease.context.blobs.put(contentAddress(null), null)
+        await lease.context.blobs.put(contentAddress([]), [])
+        await expect(getSqlSnapshotBlobFields(lease.context.blobs, ref, [])).rejects.toThrow(
+          /verified SQL/,
+        )
+      } finally {
+        await lease.release()
+      }
+      const { blobs } = await run.readSnapshot!()
+      for (const other of [run.blobs, Object.freeze({ ...blobs })]) {
+        await expect(getSqlSnapshotBlobFields(other, ref, [])).rejects.toThrow(/verified SQL/)
+      }
+      const names = ['__proto__', 'toString', 'constructor', 'absent', '__proto__']
+      const fields = await getSqlSnapshotBlobFields(blobs, ref, names)
+      expect(Object.getPrototypeOf(fields!)).toBe(null)
+      expect(Object.keys(fields!)).toEqual(['__proto__', 'toString'])
+      expect(fields!.toString).toBeNull()
+      const selected = fields![reserved] as typeof nested
+      selected[0]!.constructor.push(2)
+      expect(await getSqlSnapshotBlobFields(blobs, ref, ['__proto__'])).toEqual({
+        [reserved]: nested,
+      })
+      expect(await blobs.get(ref)).toEqual(output)
+      expect(await getSqlSnapshotBlobFields(blobs, ref, ['missing'])).toEqual({})
+      expect(await getSqlSnapshotBlobFields(blobs, contentAddress(0), names)).toBeUndefined()
+      for (const value of [null, []]) {
+        expect(await getSqlSnapshotBlobFields(blobs, contentAddress(value), names)).toBeNull()
+      }
     } finally {
       db.database.close()
     }
@@ -139,9 +190,19 @@ describe('SQL context store invariants', () => {
         const second = lease.context.blobs.put(ref, value)
         block[0]!.text = ''
         await Promise.all([first, second])
+        // The value is larger than an inline record: bounded chunk rows hold its exact
+        // native JSON text, and the one committed record names their digest.
+        const text = payload.slice('{"kind":"blobs","ref":"","value":'.length + ref.length, -1)
+        const digest = createHash('sha256').update(text).digest('hex')
+        const stored = { digest, length: text.length }
         expect(db.database.prepare('SELECT payload FROM agent_run_records').all()).toEqual([
-          { payload },
+          { payload: JSON.stringify({ kind: 'blobs', ref, stored }) },
         ])
+        const chunks = db.database
+          .prepare('SELECT char_start, data FROM agent_run_blobs ORDER BY char_start')
+          .all() as { char_start: number; data: string }[]
+        expect(chunks.length).toBeGreaterThan(1)
+        expect(chunks.map((row) => row.data).join('')).toBe(text)
         const output = (await lease.context.blobs.get(ref)) as typeof value
         output.blocks[0]![0]!.text = 'edited'
         expect(output.blocks[1]![0]!.text).toBe('記録'.repeat(40))
@@ -381,6 +442,69 @@ describe('SQL context store invariants', () => {
       ])
       expect((await second.coordinationLog!.load('r', 'nested-owner')).records).toHaveLength(1)
       expect((await second.coordinationLog!.load('another-run')).records).toEqual([])
+    } finally {
+      db.database.close()
+    }
+  })
+
+  it('stores large blobs in bounded chunks and refuses missing or altered chunk text', async () => {
+    const path = join(await mkdtemp(join(tmpdir(), 'sql-context-stores-')), 'run.sqlite')
+    paths.push(dirname(path))
+    let largest = 0
+    const db = openSql(path, (when, sql, params) => {
+      if (when === 'before' && sql.includes('INSERT INTO agent_run_blobs'))
+        largest = Math.max(largest, Buffer.byteLength(String(params[3])))
+    })
+    try {
+      // A surrogate pair straddles the first chunk boundary of a naive split.
+      const prefix = '{"files":[{"path":"session.jsonl","content":"'
+      const content = `${'a'.repeat(SQL_BLOB_CHUNK_CHARS - 1 - prefix.length)}😀${'記'.repeat(SQL_BLOB_CHUNK_CHARS * 2)}`
+      const value = { files: [{ path: 'session.jsonl', content }] }
+      expect(JSON.stringify(value).charCodeAt(SQL_BLOB_CHUNK_CHARS - 1)).toBe(0xd83d)
+      const ref = contentAddress(value)
+      const run = await createFencedSqlRunContext(db.adapter, 'chunks')
+      const lease = await run.acquire()
+      try {
+        await lease.context.blobs.put(ref, value)
+      } finally {
+        await lease.release()
+      }
+      expect(largest).toBeGreaterThan(0)
+      expect(largest).toBeLessThanOrEqual(SQL_BLOB_CHUNK_MAX_BYTES)
+      expect(await (await run.readSnapshot!()).blobs.get(ref)).toEqual(value)
+      db.database.exec(
+        "UPDATE agent_run_blobs SET data = substr(data, 1, length(data) - 1) || 'x' WHERE char_start = (SELECT MAX(char_start) FROM agent_run_blobs)",
+      )
+      await expect((await run.readSnapshot!()).blobs.get(ref)).rejects.toThrow(
+        /corrupt stored blob/,
+      )
+      db.database.exec('DELETE FROM agent_run_blobs WHERE char_start > 0')
+      await expect((await run.readSnapshot!()).blobs.get(ref)).rejects.toThrow(
+        /missing stored blob/,
+      )
+    } finally {
+      db.database.close()
+    }
+  })
+
+  it('defers a large inline record and still refuses its false result address on read', async () => {
+    const db = await database()
+    try {
+      const value = { content: 'transcript line\n'.repeat(8192) }
+      const ref = contentAddress({ ...value, content: '' })
+      const writer = await (await openSqlRunStore(db.adapter, 'false-large')).acquire()
+      try {
+        await writer.append({ kind: 'blobs', ref, value })
+      } finally {
+        await writer.release()
+      }
+      const run = await createFencedSqlRunContext(db.adapter, 'false-large')
+      const lease = await run.acquire()
+      try {
+        await expect(lease.context.blobs.get(ref)).rejects.toThrow(/content hash/)
+      } finally {
+        await lease.release()
+      }
     } finally {
       db.database.close()
     }

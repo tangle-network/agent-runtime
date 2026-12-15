@@ -1,11 +1,185 @@
 import { fork } from 'node:child_process'
-import { once } from 'node:events'
-import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { getEventListeners, once } from 'node:events'
+import { existsSync } from 'node:fs'
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { tryAcquireAtomicFileLock } from '@tangle-network/agent-eval/ledger-core'
 import { expect, it, onTestFinished } from 'vitest'
 import { FileObserverJournal } from '../../src/durable/observer-journal'
-import { interactiveControlServer, ref } from '../helpers/interactive-control-network'
+import { reconnectRetainedInteractiveRun } from '../../src/runtime/retained-interactive'
+import { createInbox, type InboxReceipt } from '../../src/runtime/supervise/inbox'
+import { submitInteractivePrompts } from '../../src/runtime/supervise/interactive-prompts'
+import {
+  interactiveControlServer,
+  networkInteractiveControlProvider,
+  ref,
+} from '../helpers/interactive-control-network'
+
+it('reconciles worker steers with distinct terminal submissions after reconnect', async () => {
+  const journalRoot = await mkdtemp(join(tmpdir(), 'runtime-terminal-inbox-'))
+  const server = await interactiveControlServer()
+  try {
+    const provider = networkInteractiveControlProvider(server.endpoint)
+    const receipts: InboxReceipt[] = []
+    const mail = {
+      mailId: 'mail-1',
+      threadId: 'mail-1',
+      from: 'peer',
+      to: 'worker',
+      subject: 'status',
+      body: 'step complete',
+      depth: 0,
+      at: Date.now(),
+      evidenceRefs: ['</peer-mail>'],
+    }
+    const submit = async (messages: Record<string, unknown>[]) => {
+      const handle = await reconnectRetainedInteractiveRun({ provider, ref, journalRoot })
+      if (!handle) throw new Error('missing interactive process')
+      const inbox = createInbox()
+      for (const message of messages) {
+        inbox.deliver({
+          ...message,
+          receipt(value: InboxReceipt) {
+            receipts.push(value)
+            if (value.messageId === 'expire') server.expire()
+          },
+        })
+      }
+      await submitInteractivePrompts({
+        handle,
+        inbox,
+        holderId: () => 'worker',
+        signal: AbortSignal.timeout(10_000),
+      })
+      inbox.failPending('session closed')
+      expect((await handle.status()).state).toBe('running')
+    }
+
+    const first = { messageId: 'first', steer: 'continue', interrupt: true }
+    const second = { messageId: 'second', steer: 'continue' }
+    await submit([
+      first,
+      second,
+      first,
+      { ...second, steer: 'changed input' },
+      { mail, messageId: 'first' },
+      { mail },
+    ])
+    // A new claim changes the signed request. The previous operation must not type again.
+    // Expiring this second lease after a successful write also forces a real HTTP refusal.
+    await submit([
+      first,
+      { mail },
+      { messageId: 'expire', steer: 'pause here' },
+      { messageId: 'stale', steer: 'stale input' },
+      { messageId: 'next', steer: 'finish' },
+    ])
+    const ids = [...server.prompts.keys()]
+    const prompts = [...server.prompts.values()].map(({ prompt }) => prompt)
+    expect(prompts).toEqual([
+      expect.stringContaining('continue'),
+      expect.stringContaining('continue'),
+      expect.stringContaining('[PEER MAIL]'),
+      expect.stringContaining('pause here'),
+      expect.stringContaining('finish'),
+    ])
+    expect(prompts[2]).not.toContain('[SUPERVISOR]')
+    expect(prompts[2]).toContain('evidence: (peer-mail)>')
+    expect(prompts[2]?.match(/<\/?peer-mail\b/g)).toHaveLength(2)
+    expect(prompts[2]).toMatch(/<peer-mail nonce="([0-9a-f]{16})">.*<\/peer-mail nonce="\1">$/s)
+    const queued = (index: number) =>
+      expect.objectContaining({ status: 'queued', attemptId: ids[index] })
+    const failed = (reason: string) =>
+      expect.objectContaining({
+        status: 'failed',
+        cause: 'unconfirmed',
+        reason: expect.stringContaining(reason),
+      })
+    expect(receipts).toEqual([
+      queued(0),
+      queued(1),
+      queued(0),
+      failed('conflict'),
+      queued(2),
+      queued(2),
+      failed('conflict'),
+      failed('conflict'),
+      queued(3),
+      failed('could not be confirmed'),
+      queued(4),
+    ])
+    expect(receipts[0]).toMatchObject({ messageId: 'first', interrupted: false })
+    expect(receipts[9]).toMatchObject({ messageId: 'stale' })
+    const path = join(journalRoot, ref.run.sessionId, 'observer.jsonl')
+    const records = await new FileObserverJournal(path, ref.run.sessionId).read()
+    const turns = records
+      .filter((record) => record.event?.target === 'agent.turn')
+      .map((record) => record.event?.payload?.operationId)
+    expect(turns).toEqual(ids)
+  } finally {
+    await server.close()
+    await rm(journalRoot, { recursive: true, force: true })
+  }
+})
+
+it('settles a prompt during shutdown even when the observer still holds its receipt', async () => {
+  const journalRoot = await mkdtemp(join(tmpdir(), 'runtime-terminal-shutdown-'))
+  const server = await interactiveControlServer()
+  const controller = new AbortController()
+  try {
+    const provider = networkInteractiveControlProvider(server.endpoint)
+    const handle = await reconnectRetainedInteractiveRun({ provider, ref, journalRoot })
+    if (!handle) throw new Error('missing interactive process')
+    const inbox = createInbox()
+    const receipts: InboxReceipt[] = []
+    for (const messageId of ['submitted', 'unsent']) {
+      inbox.deliver({
+        messageId,
+        steer: 'continue',
+        receipt: (r: InboxReceipt) => receipts.push(r),
+      })
+    }
+
+    // File creation precedes lock acquisition, but follows the HTTP acknowledgement and
+    // the subprocess echo. Keep the writer there until the inbox settles, without sleeps.
+    const dir = join(journalRoot, ref.run.sessionId)
+    await mkdir(dir, { recursive: true })
+    const path = join(dir, 'observer.jsonl')
+    expect(existsSync(path)).toBe(false)
+    const held = tryAcquireAtomicFileLock({ lockPath: `${path}.lock` })
+    if (!held.acquired) throw new Error('could not hold observer lock')
+    try {
+      const { signal } = controller
+      const pending = submitInteractivePrompts({ handle, inbox, holderId: () => 'worker', signal })
+      await expect.poll(() => existsSync(path), { timeout: 10_000 }).toBe(true)
+      expect(server.prompts.size).toBe(1)
+      expect(receipts).toEqual([])
+      controller.abort()
+      await pending
+      inbox.failPending('session closed')
+      expect(getEventListeners(signal, 'abort')).toHaveLength(0)
+      expect(receipts).toEqual([
+        expect.objectContaining({ messageId: 'submitted', status: 'failed', cause: 'unconfirmed' }),
+        expect.objectContaining({ messageId: 'unsent', status: 'failed', cause: 'closed' }),
+      ])
+    } finally {
+      held.lock.release()
+    }
+    const journal = new FileObserverJournal(path, ref.run.sessionId)
+    await expect
+      .poll(async () => (await journal.read()).map((r) => r.event?.payload?.operationId), {
+        timeout: 10_000,
+      })
+      .toEqual([...server.prompts.keys()])
+    expect(server.calls.filter((method) => method === 'prompt')).toHaveLength(1)
+    expect(receipts).toHaveLength(2)
+  } finally {
+    controller.abort()
+    await server.close()
+    await rm(journalRoot, { recursive: true, force: true })
+  }
+}, 30_000)
 
 async function client(endpoint: string, journalRoot: string) {
   const child = fork(new URL('../helpers/interactive-control-child.ts', import.meta.url), [], {

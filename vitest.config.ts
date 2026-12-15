@@ -27,6 +27,8 @@ const placementWindows = [
 const serial = [
   // The archive qualification writes about 9 GiB when it cannot use tmpfs. Other tests fsync.
   'tests/candidate-workspace-streaming-memory.test.ts',
+  // Measures event-loop delay while replaying about 500 MB of run blobs; contention skews it.
+  'tests/durability/sql-blob-replay-event-loop.test.ts',
   // A real lock holder must run before the writer's stall timer expires.
   'tests/durability/durable-writer-progress.test.ts',
   // Two derive processes contend for one key under a 2 s lease; a starved holder misses its

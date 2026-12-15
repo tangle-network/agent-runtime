@@ -429,10 +429,10 @@ describe('an accepted submit_result settles its node', () => {
 
   it('settles a director done with its output when its deadline falls while the accepted turn ends', async () => {
     // The director's accepted submission must land before its deadline even on a loaded runner,
-    // and its turn must end well after the deadline.
+    // and its turn must end well after the deadline. A 5 s deadline lost that race at load 64.
     const tree = await acceptedTree('accepted-deadline', {
-      perWorkerDeadlineMs: 5_000,
-      directorTurnEndsAfterMs: 10_000,
+      perWorkerDeadlineMs: 20_000,
+      directorTurnEndsAfterMs: 30_000,
     })
     const result = await tree.settling
     const settled = ofKind(await tree.rootEvents(), 'settled').find(
@@ -442,13 +442,13 @@ describe('an accepted submit_result settles its node', () => {
     expect(await tree.blobs.get(settled!.outRef!)).toEqual(ACCEPTED)
     // The deadline fell before the accepted turn ended, and the node waited for it.
     const dispatched = momentOf(tree.moments, 'dispatched', 'director')
-    expect(Date.parse(settled!.at)).toBeGreaterThan(dispatched + 9_500)
+    expect(Date.parse(settled!.at)).toBeGreaterThan(dispatched + 29_500)
     expect(result).toMatchObject({ kind: 'winner', out: ACCEPTED })
     const { events: nested } = await tree.directorTree()
     const metered = ofKind(nested, 'metered')
     expect(metered.reduce((sum, event) => sum + event.spend.tokens.input, 0)).toBe(3)
     expect(metered.some((event) => event.spend.tokensKnown === false)).toBe(false)
-  }, 40_000)
+  }, 90_000)
 
   it("destroys the root's environment when the run settles, never between its turns", async () => {
     const tree = await acceptedTree('root-released')

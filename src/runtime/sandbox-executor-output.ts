@@ -13,6 +13,7 @@ import {
   type SandboxServedBackend,
   sandboxEventServedBackend,
 } from './sandbox-events'
+import { assistantPart, partIncrement, sandboxPart } from './sandbox-part-text'
 import {
   CANONICAL_STREAM_EVENT_TYPES,
   canonicalStreamEventFromSandboxEvent,
@@ -33,6 +34,8 @@ export interface SandboxToolPartState {
   /** Last seen status per tool call id. A terminal status is sticky — later
    *  frames on a settled call project to nothing. */
   statusByCall: Map<string, string>
+  /** Text snapshots observed on this turn, scoped to their native parts. */
+  textByPart?: Map<string, string>
   /** Sequence for synthesized call ids when an event carries none. */
   seq: number
 }
@@ -44,7 +47,7 @@ export interface SandboxToolPartState {
  * @experimental
  */
 export function createSandboxToolPartState(): SandboxToolPartState {
-  return { statusByCall: new Map(), seq: 0 }
+  return { statusByCall: new Map(), textByPart: new Map(), seq: 0 }
 }
 
 /** Statuses that settle one tool call as a failure. A failed tool call stays a tool result:
@@ -90,13 +93,12 @@ export function mapSandboxToolEvent(
       : ({} as Record<string, unknown>)
 
   if (type === 'message.part.updated') {
-    const part =
-      data.part && typeof data.part === 'object' ? (data.part as Record<string, unknown>) : {}
-    if (String(part.type ?? '') !== 'tool') return []
+    const part = sandboxPart(data)
+    if (part?.type !== 'tool') return []
     return projectToolPart(part, state, typeof event.id === 'string' ? event.id : undefined)
   }
-  // Codex reports a tool only as an `item.*` event inside a `raw` event, never as a tool part.
-  // 83 of 83 archived codex turns held 3,320 tool items and projected none.
+  // Older Codex streams retain native items. The same state deduplicates
+  // normalized tool parts and raw echoes that share a call id.
   if (type === 'raw') return projectCodexItem(data, state)
   // `tool-heartbeat` and `tool-slow` report that a call is STILL RUNNING. They carry the call's
   // `partId`, not a call id, so projecting them as calls recorded a new `tool_call` every 5 s of
@@ -174,16 +176,19 @@ function projectToolPart(
   }
   state.statusByCall.set(callId, status)
 
-  const exit =
-    typeof metadata.exitCode === 'number' && Number.isSafeInteger(metadata.exitCode)
-      ? { exitCode: metadata.exitCode }
-      : {}
+  // OpenCode settles the bash part even if the process failed. Its recorded
+  // exit is null on timeout or abort. An absent field provides no evidence.
+  // https://github.com/anomalyco/opencode/blob/v1.19.6/packages/opencode/src/tool/shell.ts#L505-L551
+  const native = toolName === 'bash' ? metadata.exit : undefined
+  const code = native === undefined ? metadata.exitCode : native
+  const exit = typeof code === 'number' && Number.isSafeInteger(code) ? { exitCode: code } : {}
   if (status === 'completed') {
+    const failed = native === null || (exit.exitCode !== undefined && exit.exitCode !== 0)
     out.push({
       type: 'tool_result',
       toolName,
       toolCallId: callId,
-      status: 'ok',
+      status: failed ? 'error' : 'ok',
       ...exit,
       result:
         metadata.outputCaptured === false ? undefined : (toolState.output ?? metadata.output ?? ''),
@@ -222,6 +227,7 @@ const CODEX_ITEM_OUTCOME_FIELDS: ReadonlySet<string> = new Set([
   'type',
   'status',
   'result',
+  'results',
   'error',
   'aggregated_output',
   'exit_code',
@@ -236,35 +242,55 @@ function projectCodexItem(
   data: Record<string, unknown>,
   state: SandboxToolPartState,
 ): (RuntimeStreamEvent & { type: 'tool_call' | 'tool_result' })[] {
-  if (data.backend !== 'codex' || !data.event || typeof data.event !== 'object') return []
-  const inner = data.event as Record<string, unknown>
+  // Early exec records put the item envelope directly in data. Newer
+  // bridges wrap it in data.event. Respect explicit backend attribution.
+  if (data.backend != null && data.backend !== 'codex') return []
+  const raw = data.event ?? data
+  if (typeof raw !== 'object') return []
+  const inner = raw as Record<string, unknown>
   const phase = inner.type
   if (phase !== 'item.started' && phase !== 'item.updated' && phase !== 'item.completed') return []
   if (!inner.item || typeof inner.item !== 'object') return []
   const item = inner.item as Record<string, unknown>
   const itemType = pickString(item, ['type'])
-  if (itemType === undefined || !CODEX_TOOL_ITEMS.has(itemType)) return []
+  const id = pickString(item, ['id'])
+  if (!id || !itemType || !CODEX_TOOL_ITEMS.has(itemType)) return []
+  const action = item.action as Record<string, unknown> | undefined
+  // A pending search reserves the id before Codex supplies its query.
+  // Emit the pair together on completion if no populated start arrives.
+  if (
+    itemType === 'web_search' &&
+    phase !== 'item.completed' &&
+    !item.query &&
+    (action?.type ?? 'other') === 'other'
+  )
+    return []
+  const mcp = itemType === 'mcp_tool_call' ? (item.result as Record<string, unknown>) : undefined
+  const exitCode = itemType === 'command_execution' ? item.exit_code : undefined
   const error =
     item.error && typeof item.error === 'object'
-      ? (pickString(item.error as Record<string, unknown>, ['message']) ?? `${itemType} failed`)
-      : undefined
+      ? pickString(item.error as Record<string, unknown>, ['message'])
+      : pickString(item, ['error'])
   const failed =
     item.status === 'failed' ||
-    error !== undefined ||
-    (itemType === 'command_execution' && typeof item.exit_code === 'number' && item.exit_code !== 0)
+    item.status === 'declined' ||
+    item.error != null ||
+    mcp?.isError === true ||
+    mcp?.is_error === true ||
+    (Number.isSafeInteger(exitCode) && exitCode !== 0)
   const status = phase !== 'item.completed' ? 'running' : failed ? 'failed' : 'completed'
   const input = Object.fromEntries(
     Object.entries(item).filter(([key]) => !CODEX_ITEM_OUTCOME_FIELDS.has(key)),
   )
-  const output = item.result ?? item.aggregated_output ?? item.changes
+  const output = item.result ?? item.aggregated_output ?? item.changes ?? item.results
   return projectToolPart(
     {
-      ...(typeof item.id === 'string' ? { callID: item.id } : {}),
+      callID: id,
       tool: codexToolName(itemType, item),
       state: {
         status,
         input,
-        ...(itemType === 'command_execution' ? { metadata: { exitCode: item.exit_code } } : {}),
+        ...(exitCode === undefined ? {} : { metadata: { exitCode } }),
         ...(output === undefined || output === null ? {} : { output }),
         ...(status === 'failed' ? { error: error ?? `${itemType} failed` } : {}),
       },
@@ -311,12 +337,13 @@ function pickString(data: Record<string, unknown>, keys: string[]): string | und
  * {@link mapSandboxToolEvent} alongside when a consumer needs them.
  *
  * The opencode backend emits incremental text as
- * `{ type: 'message.part.updated', data: { part: { type, text }, delta } }`;
- * `delta` is the increment, `part.text` the running accumulation.
+ * `{ type: 'message.part.updated', data: { part: { type, text }, delta } }`.
+ * Pass the same `textByPart` map for one turn to recover intervening text from
+ * sparse snapshots. Delta-only frames, including repeated words, always append.
  */
 export function mapSandboxEvent(
   event: SandboxEvent,
-  opts: { agentRunName?: string } = {},
+  opts: { agentRunName?: string; textByPart?: Map<string, string> } = {},
 ): RuntimeStreamEvent | undefined {
   if (!event || typeof event !== 'object') return undefined
   const type = String(event.type ?? '')
@@ -326,15 +353,15 @@ export function mapSandboxEvent(
       : ({} as Record<string, unknown>)
 
   if (type === 'message.part.updated') {
-    const part =
-      data.part && typeof data.part === 'object' ? (data.part as Record<string, unknown>) : {}
-    const partType = String(part.type ?? '')
-    const delta = typeof data.delta === 'string' ? data.delta : undefined
-    const text = delta ?? (typeof part.text === 'string' ? part.text : undefined)
-    if (text === undefined) return undefined
-    if (partType === 'text') return { type: 'text_delta', text }
-    if (partType === 'reasoning' || partType === 'thinking')
-      return { type: 'reasoning_delta', text }
+    const part = sandboxPart(data)
+    if (part?.type === 'text' && assistantPart(data, part)) {
+      const text = partIncrement(data, part, opts.textByPart)
+      return text === undefined ? undefined : { type: 'text_delta', text }
+    }
+    if (data.part && (part?.type === 'reasoning' || part?.type === 'thinking')) {
+      const text = typeof data.delta === 'string' ? data.delta : part.text
+      if (typeof text === 'string') return { type: 'reasoning_delta', text }
+    }
     return undefined
   }
 
@@ -383,7 +410,8 @@ export function sandboxProgressEvents(
         } as const),
   )
   if (tools.length > 0) return tools
-  const mapped = mapSandboxEvent(event)
+  state.textByPart ??= new Map()
+  const mapped = mapSandboxEvent(event, { textByPart: state.textByPart })
   if (mapped?.type === 'text_delta') return [{ kind: 'text_delta', text: mapped.text }]
   if (mapped?.type === 'reasoning_delta') return [{ kind: 'reasoning_delta', text: mapped.text }]
   return []

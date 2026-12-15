@@ -1,4 +1,5 @@
 import { type CanonicalTraversal, contentAddressInSlices } from './content-address'
+import { stringifyStringPieces } from './json-in-slices'
 import { replaySlice } from './replay-slice'
 
 /** Check both the private input and the value that will survive durable serialization.
@@ -26,20 +27,31 @@ export async function encodeDetachedResultBlob(
     const length = array ? value.length : keys!.length
     const snapshot: Record<string, unknown> | unknown[] = array ? [] : Object.create(null)
     const parts: string[] = []
+    const separate = (item: unknown) =>
+      (item !== null && typeof item === 'object' && large.has(item)) ||
+      (typeof item === 'string' && item.length > LONG_STRING)
     for (let i = 0; i < length; ) {
       const pending = slice()
       if (pending) await pending
       const key = keys?.[i] ?? i
       const child = fields[key]
-      if (child !== null && typeof child === 'object' && large.has(child)) {
-        const part = await roundTrip(child)
+      if (separate(child)) {
+        const part = typeof child === 'string' ? await longString(child) : await roundTrip(child)
         parts.push(array ? part.text : `${JSON.stringify(key)}:${part.text}`)
         if (Array.isArray(snapshot)) snapshot.push(part.snapshot)
         else snapshot[key] = part.snapshot
         i++
       } else {
+        // Bound one native round trip by count and by string text; a non-large container's
+        // canonical text is under one hash chunk.
         const start = i++
-        while (i < length && i - start < 128 && !large.has(fields[keys?.[i] ?? i] as object)) i++
+        let chars = typeof child === 'string' ? child.length : 0
+        while (i < length && i - start < 128 && chars < LONG_STRING) {
+          const next = fields[keys?.[i] ?? i]
+          if (separate(next)) break
+          if (typeof next === 'string') chars += next.length
+          i++
+        }
         const group = keys
           ? Object.fromEntries(keys.slice(start, i).map((k) => [k, fields[k]]))
           : (value as unknown[]).slice(start, i)
@@ -54,7 +66,21 @@ export async function encodeDetachedResultBlob(
     const inner = parts.join(',')
     return { text: array ? `[${inner}]` : `{${inner}}`, snapshot }
   }
+
+  // A string is immutable and survives JSON unchanged, so only its text needs building.
+  async function longString(value: string): Promise<{ text: string; snapshot: string }> {
+    let text = ''
+    for (const piece of stringifyStringPieces(value)) {
+      text += piece
+      const pending = slice()
+      if (pending) await pending
+    }
+    return { text, snapshot: value }
+  }
 }
+
+/** Strings longer than this are escaped in pieces rather than in one native call. */
+const LONG_STRING = 64 * 1024
 
 interface EncodeOptions {
   readonly largeSnapshots?: WeakSet<object>
