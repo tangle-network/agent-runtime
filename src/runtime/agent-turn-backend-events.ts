@@ -173,7 +173,7 @@ export async function* driveBoxTurn(
     ...promptOptionsFromAgentTurnInput(input),
     signal,
   })
-  const toolParts = cfg.preserveToolParts ? createSandboxToolPartState() : undefined
+  const parts = createSandboxToolPartState()
   const outcomeTracker = createAgentRunOutcomeTracker()
   const usageLedger = createSandboxUsageLedger(cfg.harness)
   try {
@@ -198,12 +198,12 @@ export async function* driveBoxTurn(
         continue
       }
 
-      if (toolParts) {
-        for (const toolEvent of mapSandboxToolEvent(event, toolParts)) {
+      if (cfg.preserveToolParts) {
+        for (const toolEvent of mapSandboxToolEvent(event, parts)) {
           yield toolEvent
         }
       }
-      const mapped = mapSandboxEvent(event, { agentRunName })
+      const mapped = mapSandboxEvent(event, { agentRunName, textByPart: parts.textByPart })
       if (mapped) {
         // `mapSandboxEvent` stamps `agentRunName` as the model label when the
         // event carried none — a run label, not a reported model. Exclude it from
