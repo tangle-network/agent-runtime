@@ -772,15 +772,6 @@ const partsOfOrigin = (origin, ctx, visiting = new Set(), mutable = false) => {
         if (type.typeName.type === 'Identifier' && type.typeName.name === 'ReadonlyArray' &&
           type.typeArguments?.params.length === 1 && resolveBinding(module.file, 'ReadonlyArray', ctx) === null)
           return { '~readonly-array': typePart(type.typeArguments.params[0]) }
-        // The global `Readonly<{...}>` over a property literal is that literal with every property
-        // readonly, so its members compare one by one like the literal's.
-        if (type.typeName.type === 'Identifier' && type.typeName.name === 'Readonly' &&
-          type.typeArguments?.params.length === 1 && resolveBinding(module.file, 'Readonly', ctx) === null) {
-          const literal = unwrap(type.typeArguments.params[0])
-          return literal?.type === 'TSTypeLiteral' && literal.members.every((member) => member.type === 'TSPropertySignature')
-            ? memberParts(literal.members.map((member) => ({ ...member, readonly: true })), {})
-            : null
-        }
         if (isPick(type)) return { [`&${digest(type)}`]: 1 }
         return type.typeArguments ? null : localParts(type.typeName)
       case 'TSMappedType': {
