@@ -241,7 +241,7 @@ export class DriverExecutionAttempt {
     // The next additive receipt mutates ownerUsage.tokens, not this already-metered baseline.
     this.observedOwnerSpend = detachedSnapshot(measured, 'metered owner spend')
     // The pool debit below is synchronous, before the first journal await.
-    scopeOwnerMeter(scope).holdTokens(0)
+    scopeOwnerMeter(scope).holdTokens()
     await meterRuntimeOwnedProviderAttempt(
       scope,
       forceUnknown ? { ...charge, tokensKnown: false, usdKnown: false } : charge,
@@ -258,8 +258,7 @@ export class DriverExecutionAttempt {
     this.stops.budgetStop.abort(`supervise: budget exhausted (${spent})`)
   }
 
-  // Charged tokens (input − cacheRead + output) per receipt cut a turn at its grant (s4:s8: 328,290 of
-  // 6,200); children's held reservations end the turn at its boundary in `meterPending`, never here.
+  // A measured receipt spends the local and ancestor grants. Idle backing remains refundable.
   private stopAtGrant(event: UsageEvent): void {
     if (this.stops.signal.aborted) return
     const committed = this.retainedOwner ? this.committedOwnerSpend : this.observedOwnerSpend
@@ -275,10 +274,13 @@ export class DriverExecutionAttempt {
         return
       }
     }
-    if (event.kind !== 'tokens' || budget.tokensCapped === false) return
-    const pending = chargedTokens(ownerTokenDelta(this.ownerUsage.tokens, committed.tokens))
-    scopeOwnerMeter(this.scope).holdTokens(pending)
-    const left = budget.tokensLeft + budget.reservedTokens - pending
+    if (event.kind !== 'tokens') return
+    const pending = ownerTokenDelta(this.ownerUsage.tokens, committed.tokens)
+    const left =
+      scopeOwnerMeter(this.scope).holdTokens(pending, this.ownerUsage.tokensKnown) ??
+      (budget.tokensCapped === false
+        ? Infinity
+        : budget.tokensLeft + budget.reservedTokens - chargedTokens(pending))
     if (left > 0) {
       this.handInBeforeGrant(
         left,

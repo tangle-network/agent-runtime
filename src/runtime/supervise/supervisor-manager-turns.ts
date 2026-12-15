@@ -38,7 +38,7 @@ import {
   recordScopeOwnerDriverAttempt,
   recordScopeOwnerPause,
 } from './scope'
-import { scopeDeadlineExtension } from './scope-capabilities'
+import { scopeDeadlineExtension, scopeOwnerMeter } from './scope-capabilities'
 import { authoredSeatStages } from './seat-chain'
 import type { SupervisorAgentDeps } from './supervisor-agent-contracts'
 import type { SupervisorProfile } from './supervisor-agent-profile'
@@ -189,7 +189,13 @@ export async function driveManagerTurns(inputs: ManagerTurnInputs): Promise<unkn
         }
       },
       progress: () => readManagerProgress(loop),
-      budget: () => scope.budget,
+      budget: () => {
+        const budget = scope.budget
+        // Exhaustion higher in the tree cannot be repaired by a local refund.
+        return scopeOwnerMeter(scope).remainingTokens() <= 0
+          ? { ...budget, tokensCapped: true, tokensLeft: 0, reservedTokens: 0 }
+          : budget
+      },
       signal: scope.signal,
       stopSignal: session.state.stopController.signal,
       sleep: (ms, signal) => sleepScopeWait(scope, ms, signal, 'paused-root'),

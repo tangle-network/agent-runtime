@@ -22,13 +22,20 @@ import { budgetUsd, budgetUsdKnown, chargedTokens, unreportedSpend, zeroSpend } 
 import {
   type BudgetLedger,
   ledgerClassifyOverspend,
+  ledgerGuardDriver,
   ledgerObserve,
+  ledgerProjectTicket,
+  ledgerRemainingTokens,
   ledgerRestore,
   ledgerSettle,
   ledgerShortfalls,
   ledgerTake,
+  ledgerTokenReadout,
+  ledgerTokensChanged,
   ledgerValidateUnits,
+  measuredTokens,
   openBudgetLedger,
+  type TrackedTicket,
 } from './budget-ledger'
 import { withBudgetResources } from './resources'
 import { assertValidBudget, assertValidSpend } from './spend-validation'
@@ -106,7 +113,7 @@ export type BudgetReadout = Readonly<{
   tokensLeft: number
   /** Explicit false means uncapped; older readouts without this flag were capped. */
   tokensCapped?: boolean
-  /** Committed token charge, including conservative unknown-work debits on restore. */
+  /** Measured token charge across the live subtree, including conservative unknown-work debits on restore. */
   committedTokens?: number
   /** False means observed token counts are a lower bound and remaining capacity is a ceiling. */
   tokensKnown: boolean
@@ -341,7 +348,7 @@ export function createBudgetPool(
     | { ok: false; reason: ReservationRejection; shortfalls?: readonly ReservationShortfall[] } {
     assertValidBudget(b, 'reservation budget')
     assertResourceDeclarations(ledger, b)
-    if (leases.blocked) return { ok: false, reason: 'budget-exhausted' }
+    if (leases.blocked || ledgerRemainingTokens(ledger.parent?.ledger) <= 0) return { ok: false, reason: 'budget-exhausted' }
     const wantUsd = b.maxUsd ?? 0
     const keep = options.keep
     // Report all current shortfalls in one refusal.
@@ -410,6 +417,7 @@ export function createBudgetPool(
     fault ??= resourceSettlement.fault
     // The refund may cover waiting tickets, and a settlement that leaves nothing held ends the
     // wait of any ticket that cannot fit.
+    ledgerTokensChanged(ledger)
     grantWaiting()
     // Frozen: the same record reaches the journal, the settlement, and every observer.
     const violation =
@@ -437,6 +445,7 @@ export function createBudgetPool(
       )
     }
     const settlement = ledgerObserve(ledger, spend, unknownUnderCap, !options.partial)
+    ledgerTokensChanged(ledger)
     const violation = settlement.fault ?? settlement.rootExceeded
     if (violation) throw new ValidationError(`budget pool: ${violation}`)
   }
@@ -450,18 +459,14 @@ export function createBudgetPool(
             ),
           }
         : {}),
-      tokensLeft: ledger.freeTokens - ledger.pendingOwnerTokens,
+      ...ledgerTokenReadout(ledger),
       tokensCapped: ledger.tokensCapped,
-      committedTokens: ledger.committedTokens,
-      tokensKnown: !ledger.tokensTainted,
-      cacheBreakdownKnown: !ledger.cacheBreakdownTainted,
       usdLeft: ledger.usdCapped ? (ledger.usdTainted ? 0 : ledger.freeUsd) : 0,
       usdCapped: ledger.usdCapped,
       usdKnown: ledger.usdMeasured && !ledger.usdTainted,
       iterationsLeft: ledger.freeIterations,
       iterationsCapped: ledger.iterationsCapped,
       deadlineMs: ledger.absoluteDeadlineMs,
-      reservedTokens: ledger.reservedTokens + ledger.pendingOwnerTokens,
     }
   }
 
@@ -531,8 +536,7 @@ interface RebasedReservation {
 class ReservationLeases {
   blocked = false
   private readonly rebased = new Map<number, RebasedReservation>()
-  private readonly kept = new Map<number, ReservationFloor | undefined>()
-  private readonly tickets = new Map<number, ReservationTicket>()
+  private readonly tickets = new Map<number, TrackedTicket>()
   readonly seeds: Map<string, { spent: Spend; held: Budget; closed?: true }>
   constructor(
     private readonly ledger: BudgetLedger,
@@ -557,17 +561,53 @@ class ReservationLeases {
     if (!hasAllocation(heldAmounts(held, this.ledger))) this.empty.add(ticket.id)
   }
 
-  holdOwnerTokens(tokens: number): void {
-    if (this.ledger.tokensCapped) this.ledger.pendingOwnerTokens = tokens
+  holdOwnerTokens(tokens?: Spend['tokens'], known?: boolean): number {
+    this.ledger.ownerTurn = tokens && measuredTokens(tokens, known)
+    ledgerTokensChanged(this.ledger)
+    return this.remainingTokens()
+  }
+
+  remainingTokens(): number {
+    return ledgerRemainingTokens(this.ledger)
+  }
+
+  guardDriver(stop: AbortController): () => void {
+    return ledgerGuardDriver(this.ledger, stop)
+  }
+
+  attach(ticket: ReservationTicket, child: ReservationLeases): void {
+    const tracked = this.tickets.get(ticket.id)
+    if (!tracked) return
+    if (tracked.child) tracked.child.parent = undefined
+    tracked.child = child.ledger
+    child.ledger.parent = { ledger: this.ledger, refresh: () => this.refresh(ticket) }
+    this.refresh(ticket)
+  }
+
+  stream(ticket: ReservationTicket, spend: Spend): void {
+    const tracked = this.tickets.get(ticket.id)
+    if (!tracked || tracked.child) return
+    tracked.stream = measuredTokens(spend.tokens, spend.tokensKnown)
+    this.refresh(ticket)
+  }
+
+  private refresh(ticket: ReservationTicket): void {
+    const tracked = this.tickets.get(ticket.id)
+    if (tracked) {
+      const state = this.rebased.get(ticket.id)
+      const held = state ? heldAmounts(state.held, this.ledger).tokens : ticket.reserved.tokens
+      const settled = state ? chargedTokens(state.spent.tokens) : 0
+      ledgerProjectTicket(this.ledger, tracked, held, settled)
+    }
+    ledgerTokensChanged(this.ledger)
   }
 
   remember(ticket: ReservationTicket, keep: ReservationFloor | undefined): void {
-    this.tickets.set(ticket.id, ticket)
-    this.kept.set(ticket.id, keep && { ...keep })
+    this.tickets.set(ticket.id, { ticket, keep: keep && { ...keep } })
   }
 
   hasRefundSource(except?: number): boolean {
-    for (const [id, ticket] of this.tickets) {
+    for (const [id, { ticket }] of this.tickets) {
       if (id === except || !this.open.has(id) || this.empty.has(id)) continue
       const state = this.rebased.get(id)
       if (hasAllocation(state ? heldAmounts(state.held, this.ledger) : ticket.reserved)) return true
@@ -579,6 +619,7 @@ class ReservationLeases {
 
   liabilities(spent: Spend): Budget {
     const l = this.ledger
+    const balance = ledgerTokenReadout(l)
     const keep = (
       cap: number | undefined,
       reserved: number,
@@ -598,8 +639,8 @@ class ReservationLeases {
         : {
             maxTokens: keep(
               this.root.maxTokens,
-              l.reservedTokens + l.pendingOwnerTokens,
-              l.committedTokens,
+              balance.reservedTokens,
+              balance.committedTokens,
               // Unknown tokens are a lower bound, not a pin: settled work holds none of the cap.
               chargedTokens(spent.tokens),
             ),
@@ -675,6 +716,7 @@ class ReservationLeases {
     this.rebased.set(ticket.id, state)
     if (hasAllocation(heldAmounts(next, this.ledger))) this.empty.delete(ticket.id)
     else this.empty.add(ticket.id)
+    this.refresh(ticket)
     this.pump()
   }
 
@@ -699,9 +741,10 @@ class ReservationLeases {
     const acquired = () => {
       state.paused = false
       state.held = maximumBudget(remainingBudget(state.ceiling, state.spent), state.held)
+      this.refresh(ticket)
     }
     const budget = refresh()
-    const keep = this.kept.get(ticket.id)
+    const keep = this.tickets.get(ticket.id)?.keep
     const shortfalls = ledgerShortfalls(this.ledger, budget, keep).filter(
       (entry) => entry.closedByUnknownSpend || entry.requested > 0,
     )
@@ -753,13 +796,20 @@ class ReservationLeases {
     )
     state.held = state.liabilities = next
     if (!hasAllocation(heldAmounts(next, this.ledger))) this.rebased.delete(ticket.id)
+    this.refresh(ticket)
     this.pump()
   }
 
   settle(ticket: ReservationTicket, spent: Spend): { held: HeldBudget; charge: Spend } | undefined {
     const state = this.rebased.get(ticket.id)
-    this.kept.delete(ticket.id)
-    this.tickets.delete(ticket.id)
+    const tracked = this.tickets.get(ticket.id)
+    if (tracked) {
+      if (tracked.child) tracked.child.parent = undefined
+      tracked.child = undefined
+      tracked.stream = undefined
+      ledgerProjectTicket(this.ledger, tracked, 0, 0)
+      this.tickets.delete(ticket.id)
+    }
     if (!state) return undefined
     const charge = unreportedSpend(spent, state.spent)
     const held = differenceBudget(state.held, state.liabilities)
