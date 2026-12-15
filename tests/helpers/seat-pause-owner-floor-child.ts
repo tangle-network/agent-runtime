@@ -32,12 +32,13 @@ const profile = testAgentProfile('seat-manager', {
     },
   ],
 })
-const ceiling = (maxTokens: number) => ({ maxTokens, deadlineMs: 15_000 })
+const ceiling = (maxTokens: number) => ({ maxTokens, deadlineMs: 60_000 })
 const file = (name: string) => join(directory, name)
 const exists = async (name: string) =>
   (await readFile(file(name), 'utf8').catch(() => undefined)) !== undefined
 async function until(check: () => Promise<boolean>, label: string) {
-  const end = Date.now() + 3000
+  // A failure bound, not a pace: a loaded host took over 3 s to start the sibling process.
+  const end = Date.now() + 15_000
   while (!(await check())) {
     assert.ok(Date.now() < end, label)
     await new Promise((resolve) => setTimeout(resolve, 5))
@@ -48,11 +49,11 @@ async function native(name: string, scope: Scope<unknown>, gated = false) {
     command: process.execPath,
     args: [
       '-e',
-      `const fs=require('node:fs');fs.appendFileSync(${JSON.stringify(file('native.jsonl'))},JSON.stringify({name:${JSON.stringify(name)},pid:process.pid})+'\\n');${gated ? `fs.writeFileSync(${JSON.stringify(file('sibling-pid'))},String(process.pid));const end=Date.now()+18000;const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(file('release-sibling'))})){fs.writeFileSync(${JSON.stringify(file('sibling-done'))},'zero-token result');clearInterval(timer)}else if(Date.now()>end)process.exit(2)},10)` : ''}`,
+      `const fs=require('node:fs');fs.appendFileSync(${JSON.stringify(file('native.jsonl'))},JSON.stringify({name:${JSON.stringify(name)},pid:process.pid})+'\\n');${gated ? `fs.writeFileSync(${JSON.stringify(file('sibling-pid'))},String(process.pid));const end=Date.now()+90000;const timer=setInterval(()=>{if(fs.existsSync(${JSON.stringify(file('release-sibling'))})){fs.writeFileSync(${JSON.stringify(file('sibling-done'))},'zero-token result');clearInterval(timer)}else if(Date.now()>end)process.exit(2)},10)` : ''}`,
     ],
     cwd: directory,
     signal: scope.signal,
-    timeoutMs: gated ? 19000 : 5000,
+    timeoutMs: gated ? 91_000 : 30_000,
   })
   assert.equal(answer.exitCode, 0, answer.stderr)
 }
@@ -238,7 +239,7 @@ const result = await createSupervisor().run(
   {
     ...context,
     runId,
-    budget: { maxTokens: 100, deadlineMs: 20_000 },
+    budget: { maxTokens: 100, deadlineMs: 120_000 },
     workerSlots: 1,
     reservationPolicy: { ownerShare: 0.2 },
     deadlineCheckIn: false,

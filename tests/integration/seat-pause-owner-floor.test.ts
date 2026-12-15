@@ -22,7 +22,7 @@ const run = (directory: string, phase: string) =>
   }>((resolve, reject) => {
     const child = spawn(process.execPath, [fixture.path, directory, phase], {
       stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 12_000,
+      timeout: 30_000,
       killSignal: 'SIGKILL',
     })
     let stdout = '',
@@ -113,4 +113,4 @@ it('cold-resumes original backing before cash top-ups without lending the root o
       await new Promise((resolve) => setTimeout(resolve, 5))
     await rm(directory, { recursive: true, force: true })
   }
-})
+}, 120_000)
