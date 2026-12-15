@@ -1,10 +1,11 @@
 import { appendFile, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SpawnEvent } from '../../runtime/supervise/types'
 import type { RuntimeHookEvent } from '../../runtime-hooks'
 import { composeRuntimeHooks } from '../../runtime-hooks'
+import * as jsonl from '../jsonl-file'
 import { FileObserverJournal } from '../observer-journal'
 import { FileSpawnJournal } from '../spawn-journal/journal-store'
 
@@ -61,10 +62,14 @@ describe('long-lived spawn journal', () => {
     const path = await file()
     const journal = new FileSpawnJournal(path)
     await journal.beginTree('aaaa', at)
+    const reader = new FileSpawnJournal(path)
+    expect(await reader.loadTree('aaaa')).toEqual([])
     const text = await readFile(path, 'utf8')
     await writeFile(`${path}.new`, text.replace('aaaa', 'bbbb'))
     expect((await stat(path)).size).toBe((await stat(`${path}.new`)).size)
     await rename(`${path}.new`, path)
+    expect(await reader.loadTree('aaaa')).toBeUndefined()
+    expect(await reader.loadTree('bbbb')).toEqual([])
     await expect(journal.appendEvent('aaaa', progress(0))).rejects.toThrow('unknown spawn tree')
     await journal.appendEvent('bbbb', progress(0))
     expect(await journal.loadTree('bbbb')).toHaveLength(1)
@@ -112,7 +117,37 @@ describe('long-lived spawn journal', () => {
     const journal = new FileSpawnJournal(path)
     await journal.beginTree('root', at)
     await appendFile(path, '{bad}\n')
+    await expect(journal.loadTree('root')).rejects.toThrow('malformed JSONL')
     await expect(journal.appendEvent('root', progress(0))).rejects.toThrow('malformed JSONL')
+  })
+
+  it('takes an indexed prefix between local writes without holding up the next append', async () => {
+    const path = await file()
+    const journal = new FileSpawnJournal(path)
+    await journal.beginTree('root', at)
+    const read = jsonl.readCommittedJsonLines
+    const reads = vi.spyOn(jsonl, 'readCommittedJsonLines')
+    try {
+      // Make progress on the next write a prerequisite for consuming the prefix.
+      // Holding the queue through replay would deadlock here.
+      reads.mockImplementationOnce(async function* (path, options) {
+        await journal.appendEvent('root', cancelled(2))
+        yield* read(path, options)
+      })
+      const first = journal.appendEvent('root', cancelled(1))
+      const prefix = journal.loadTree('root')
+      await first
+      expect(await prefix).toEqual([cancelled(1)])
+      expect(reads).toHaveBeenCalledTimes(1)
+      expect(reads.mock.calls[0]?.[1]?.start).toBeGreaterThan(0)
+      expect(await journal.loadTree('root')).toEqual([cancelled(1), cancelled(2)])
+      expect(await new FileSpawnJournal(path).loadTree('root')).toEqual([
+        cancelled(1),
+        cancelled(2),
+      ])
+    } finally {
+      reads.mockRestore()
+    }
   })
 
   it('serializes validation with append and accepts only one duplicate cursor', async () => {

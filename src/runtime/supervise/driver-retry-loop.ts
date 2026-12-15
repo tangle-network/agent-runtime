@@ -100,15 +100,12 @@ function abortStop(signal: AbortSignal): 'deadline' | 'aborted' {
   return isDeadlineAbortReason(signal.reason) ? 'deadline' : 'aborted'
 }
 
-/** A spent channel that nothing can refill. A live run regains budget only from a settling child's
- *  refund, so a spent token or known resource channel with nothing reserved stays spent until a
- *  cancel or the deadline; pausing on it only holds the root for an operator. */
+/** A reservation can return at most its face value. When even a full refund
+ *  leaves no room, waiting for settlement cannot buy another drive. */
 function budgetCannotRefill(budget: DriverBudgetReadout): boolean {
-  if (budget.tokensCapped !== false && budget.tokensLeft <= 0 && budget.reservedTokens <= 0)
-    return true
-  return Object.values(budget.resources ?? {}).some(
-    (r) => r.known && r.remaining <= 0 && r.reserved <= 0,
-  )
+  if (budget.tokensCapped !== false && budget.tokensLeft + budget.reservedTokens <= 0) return true
+  const resources = Object.values(budget.resources ?? {})
+  return resources.some((r) => !r.known || r.remaining + r.reserved <= 0)
 }
 
 /** The cause an admission or continuation refusal carries: it has no failure of its own. */
@@ -1069,8 +1066,10 @@ export class DriverRetryLoop {
       return { reentered: false, progress: beforeWait }
     }
     const stop = budgetStop(run.budget(), this.limits.now())
-    // A deadline ends the wait; an opted-in root pauses on a spent pool, where a steer reaches it.
-    if (stop === 'deadline' || (stop !== undefined && this.pausesStop(stop)))
+    // A spent pool goes straight to the opted-in root's continuation decision. It can
+    // pause for a refund or finish. Falling through to a worker wake would wait until
+    // the deadline when no refund could ever pay for another turn.
+    if (stop === 'deadline' || (stop !== undefined && run.stopPause !== undefined))
       return { reentered: false, progress: beforeWait }
     const woken = await wait.wake(attempt + 1)
     const afterWait = run.progress()

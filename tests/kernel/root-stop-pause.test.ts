@@ -18,6 +18,7 @@ import {
   type DriverAttemptRecord,
   HarnessTurnFailedError,
 } from '../../src/runtime/supervise/driver-attempt-evidence'
+import { driverChild } from '../../src/runtime/supervise/driver-executor'
 import { cancelRun, runCancelRequestFile } from '../../src/runtime/supervise/run-cancellation'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import {
@@ -701,6 +702,105 @@ describe('an opted-in root pauses where it used to stop', () => {
     expect(result).toMatchObject({ kind: 'no-winner', reason: 'driver-failed' })
     expect(result.continuation).toMatchObject({ attempts: 1, ended: 'deadline', stopPauses: 0 })
   }, 30_000)
+
+  // Retained usage before the last worker settled. Even if that worker returned all
+  // 24,000 tokens, the other two actors had already spent 5,876 over the entire cap.
+  it.each([
+    ['tokens', 'interrupted'],
+    ['tokens', 'returned'],
+    ['resource', 'returned'],
+  ] as const)(
+    'settles an overdrawn %s pool with a live child after the drive %s',
+    async (channel, outcome) => {
+      const dir = await runDirectory()
+      const runId = `unrecoverable-${channel}`
+      const started = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      class LedgerJournal extends FileSpawnJournal {
+        override async appendEvent(root: string, event: SpawnEvent): Promise<void> {
+          await super.appendEvent(root, event)
+          if (event.kind === 'driver-attempt' && event.id === runId) release.resolve()
+          if (event.kind === 'paused')
+            cancelRun(dir, 'unexpected-pause', { operator: 'test', reason: 'refund cannot pay' })
+        }
+      }
+      const journal = new LedgerJournal(join(dir, 'spawn-journal.jsonl'))
+      const worker = driverChild(
+        testAgentProfile('last-worker'),
+        {
+          name: 'last-worker',
+          async act(task, scope) {
+            started.resolve()
+            await awaitAbortable(release.promise, scope.signal)
+            return task
+          },
+        },
+        journal,
+      )
+      const cap = (limit: number) =>
+        channel === 'tokens'
+          ? { maxTokens: limit }
+          : { resources: { compute: { unit: 'units', limit } } }
+      let beforeRefund: number | undefined
+      const result = (await supervise(
+        testAgentProfile('spent-root', {
+          harness: 'codex',
+          tools: runtimeToolDeclarations('spawn_worker'),
+        }),
+        'Deliver the word done.',
+        {
+          runDir: dir,
+          runId,
+          journal,
+          budget: { ...cap(1_200_000), maxIterations: 100, deadlineMs: 30_000 },
+          perWorker: { ...cap(24_000), maxIterations: 10 },
+          makeWorkerAgent: noWorkers,
+          driveHarness: async ({ scope }) => {
+            const child = scope.spawn(worker, 'finish', {
+              key: 'last',
+              label: 'last worker',
+              budget: { ...cap(24_000), maxIterations: 10 },
+            })
+            if (!child.ok) throw new Error('expected child admission')
+            await awaitAbortable(started.promise, scope.signal)
+            const amount = 1_173_293 + 32_583
+            const charge = scope.meter({
+              iterations: 1,
+              tokens: { input: channel === 'tokens' ? amount : 0, output: 0 },
+              ...(channel === 'resource' && {
+                resources: { compute: { unit: 'units', amount, known: true } },
+              }),
+              usd: 0,
+              ms: 1,
+            })
+            // An owner overdraw reports the named resource fault after recording the debit.
+            if (channel === 'resource')
+              await expect(charge).rejects.toThrow('resource compute: exceeded root limit')
+            else await charge
+            const b = scope.budget
+            beforeRefund = b.resources?.compute?.remaining ?? b.tokensLeft
+            if (outcome === 'interrupted')
+              throw new BackendTransportError('bridge', 'execution cancelled', { status: 503 })
+          },
+          driverRetry: { pauseRootStops: true, initialBackoffMs: 1, maxBackoffMs: 1 },
+          deliverable: { describe: 'The word done.', check: (out: unknown) => out === 'done' },
+          continuation: openContinuation(),
+        },
+      ).finally(() => release.resolve())) as SupervisedResult<unknown>
+      const events = (await journal.loadTree(runId)) ?? []
+      expect(beforeRefund).toBe(-29_876)
+      expect(events.filter((event) => event.kind === 'paused')).toEqual([])
+      const attempts = events.filter((e) => e.kind === 'driver-attempt' && e.id === runId)
+      const record =
+        outcome === 'interrupted'
+          ? { stop: 'budget-exhausted' }
+          : { stop: 'completed', repromptRefusedBy: 'budget-exhausted' }
+      expect(attempts).toMatchObject([{ record }])
+      expect(result).not.toMatchObject({ reason: 'cancelled' })
+      expect(result.continuation).toMatchObject({ stopPauses: 0 })
+    },
+    45_000,
+  )
 
   // Discovery circuit-method-transfer-gi-20261120a: a root with no workers spent its 60,000-token
   // pool, paused 5 then 10 minutes on a budget nothing could refund, and settled only on a cancel.
