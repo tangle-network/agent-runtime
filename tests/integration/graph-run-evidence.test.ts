@@ -292,7 +292,9 @@ describe('setGraphStrings', () => {
 `
     expect(readGraphStrings(source)).toEqual({ example: 'Find a failing call.', preferred: 'Add' })
     const next = setGraphStrings(source, { example: hostile })
-    expect(next).toBe(source.replace('>-\n            Find a failing call.', JSON.stringify(hostile)))
+    expect(next).toBe(
+      source.replace('>-\n            Find a failing call.', JSON.stringify(hostile)),
+    )
     expect(readGraphStrings(next)).toEqual({ example: hostile, preferred: 'Add' })
     for (const id of ['related', 'copied', 'multiple'])
       expect(() => setGraphStrings(source, { [id]: hostile })).toThrow(/unshared/)
