@@ -22,7 +22,8 @@ export class FileResultBlobStore implements ResultBlobStore {
 
   async put(outRef: string, artifact: unknown): Promise<void> {
     return this.writeContext(async () => {
-      const { text } = await encodeResultBlob(outRef, artifact)
+      const { parts } = await encodeResultBlob(outRef, artifact)
+      const text = parts.join('')
       const filePath = this.blobPath(outRef)
       assertNoSymlinkDescendant(this.dir, filePath, 'result blob')
       const fs = await import('node:fs/promises')

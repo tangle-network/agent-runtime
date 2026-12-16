@@ -74,21 +74,32 @@ export function sqlBlobChunks(db: SqlAdapter, table: string, runId: string) {
         PRIMARY KEY (run_id, digest, char_start)
       )`)
     },
-    async write(text: string, signal?: AbortSignal): Promise<SqlStoredBlob> {
+    async write(parts: readonly string[], signal?: AbortSignal): Promise<SqlStoredBlob> {
       const slice = replaySlice()
       const chunks: [number, string][] = []
       const hash = createHash('sha256')
-      for (let start = 0; start < text.length; ) {
-        let end = Math.min(start + SQL_BLOB_CHUNK_CHARS, text.length)
-        const last = text.charCodeAt(end - 1)
-        if (end < text.length && last >= 0xd800 && last <= 0xdbff) end--
-        const chunk = text.slice(start, end)
+      let length = 0
+      const add = (chunk: string) => {
         hash.update(chunk)
-        chunks.push([start, chunk])
-        start = end
-        const pending = slice()
-        if (pending) await pending
+        chunks.push([length, chunk])
+        length += chunk.length
       }
+      // The encoder never divides a surrogate pair. Keep the same property
+      // when coalescing pieces into full SQL rows.
+      let text = ''
+      for (const part of parts) {
+        text += part
+        while (text.length >= SQL_BLOB_CHUNK_CHARS) {
+          let end = SQL_BLOB_CHUNK_CHARS
+          const last = text.charCodeAt(end - 1)
+          if (last >= 0xd800 && last <= 0xdbff) end--
+          add(text.slice(0, end))
+          text = text.slice(end)
+          const pending = slice()
+          if (pending) await pending
+        }
+      }
+      if (text) add(text)
       const digest = hash.digest('hex')
       for (const [start, chunk] of chunks) {
         signal?.throwIfAborted()
@@ -101,7 +112,7 @@ export function sqlBlobChunks(db: SqlAdapter, table: string, runId: string) {
         const pending = slice()
         if (pending) await pending
       }
-      return { digest, length: text.length }
+      return { digest, length }
     },
     /** The exact stored text, checked against its committed digest and length. */
     async read(stored: SqlStoredBlob): Promise<readonly string[]> {
