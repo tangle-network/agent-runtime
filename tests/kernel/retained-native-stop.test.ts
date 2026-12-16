@@ -27,6 +27,7 @@ import {
 } from '../../src/runtime/supervise/retained-scope-owner'
 import { cancelRun } from '../../src/runtime/supervise/run-cancellation'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
+import { observeSubscriptionUsage } from '../../src/runtime/supervise/subscription-usage'
 import { supervise } from '../../src/runtime/supervise/supervise'
 import { createSupervisor } from '../../src/runtime/supervise/supervisor'
 import type { Agent, SpawnEvent, UsageEvent } from '../../src/runtime/supervise/types'
@@ -72,6 +73,8 @@ function running(child: ChildProcess): boolean {
   return child.exitCode === null && child.signalCode === null
 }
 
+const lateCases = ['full', 'prefix', 'mismatch', 'held', 'missing', 'invalid', 'observer'] as const
+
 /** A real detached process group survives observation loss; only exact provider stop ends it. */
 function liveProcessProvider(
   stateFile: string,
@@ -81,7 +84,7 @@ function liveProcessProvider(
      *  `stopped`. */
     readonly asynchronousStopMs?: number
     /** The provider closes this receipt only once the native process has exited. */
-    readonly lateUsage?: 'full' | 'prefix' | 'mismatch'
+    readonly lateUsage?: (typeof lateCases)[number]
     readonly stopUnavailable?: boolean
     readonly unavailableDuringRestart?: boolean
     readonly restart?: 'before-acceptance' | 'after-acceptance'
@@ -144,7 +147,7 @@ function liveProcessProvider(
             data: { sequence: 0, occurredAt: new Date().toISOString() },
             normalized: { type: 'status', status: 'started' },
           }
-          if (options.lateUsage === 'prefix') {
+          if (options.lateUsage === 'prefix' || options.lateUsage === 'observer') {
             yield {
               id: 'event-1',
               type: 'usage',
@@ -152,20 +155,39 @@ function liveProcessProvider(
               usage: { inputTokens: 4, outputTokens: 1 },
               usageMode: 'delta',
             }
+          } else if (options.lateUsage === 'held') {
+            yield {
+              id: 'event-1',
+              type: 'raw',
+              data: {
+                sequence: 1,
+                occurredAt: new Date().toISOString(),
+                type: 'turn.completed',
+                usage: {
+                  input_tokens: 12,
+                  cached_input_tokens: 3,
+                  output_tokens: 6,
+                  reasoning_output_tokens: 0,
+                },
+              },
+            }
           }
           await exited(harness())
         },
         result: async () => {
           await exited(harness())
           const result = await session.result()
-          if (options.lateUsage) {
-            return {
-              ...result,
-              ...(options.lateUsage === 'mismatch' ? { sessionId: 'another-session' } : {}),
-              usage: { inputTokens: 12, outputTokens: 6, cacheReadInputTokens: 3 },
-            }
+          const report = options.lateUsage
+          if (!report || report === 'held' || report === 'missing')
+            return { ...result, success: false, error: 'native process stopped' }
+          return {
+            ...result,
+            ...(report === 'mismatch' ? { sessionId: 'another-session' } : {}),
+            usage:
+              report === 'invalid'
+                ? { inputTokens: -1, outputTokens: -1 }
+                : { inputTokens: 12, outputTokens: 6, cacheReadInputTokens: 3 },
           }
-          return { ...result, success: false, error: 'native process stopped' }
         },
         status: async (statusOptions) => {
           if (cancelRequests.length && options.stopUnavailable) return 'unknown'
@@ -668,7 +690,7 @@ it.each([false, true])(
 )
 
 describe('a deadline that ends a retained turn', () => {
-  it.each(['full', 'prefix', 'mismatch'] as const)(
+  it.each(lateCases)(
     'keeps only bound usage after stopping the physical process (%s)',
     async (lateUsage) => {
       const directory = await scratch('native-stop-deadline-')
@@ -677,39 +699,51 @@ describe('a deadline that ends a retained turn', () => {
         asynchronousStopMs: lateUsage === 'prefix' ? 1_500 : undefined,
         lateUsage,
       })
-      const profile = testAgentProfile('leaf', {
-        model: {
-          provider: 'offline',
-          default: 'offline-test-model',
-          metadata: { credentialSource: 'subscription' },
-        },
-      })
+      const profile =
+        lateUsage === 'held'
+          ? testAgentProfile('leaf', { harness: 'codex' })
+          : testAgentProfile('leaf', {
+              model: {
+                provider: 'offline',
+                default: 'offline-test-model',
+                metadata: { credentialSource: 'subscription' },
+              },
+            })
       // The deadline arms at admission, before the provider creates and dispatches the process,
       // so it has to outlast that setup for the turn it ends to hold a running process. A fixed
       // 1.5 s lost that race on a loaded gate host (11-20, load 24); ten times this host's own
       // setup keeps the deadline after the process is running, inside the hang bound.
       const deadlineMs = Math.min(HANG_BOUND_MS, Math.max(1_500, 10 * (await nativeSetupMs())))
-      const result = await createSupervisor<string, string>().run(
-        {
-          name: 'root',
-          act: async (_task, scope) => {
-            scope.spawn(retainedLeaf(live.provider, undefined, profile), 'child task', {
-              key: 'work',
-              budget: { maxIterations: 1, maxTokens: 100, deadlineMs },
-            })
-            await live.observed()
-            expect([...live.processes.values()].some(running)).toBe(true)
-            expect(await scope.next()).toMatchObject({
-              kind: 'down',
-              reason: 'child deadline exceeded',
-            })
-            expect([...live.processes.values()].some(running)).toBe(false)
-            return 'root done'
+      const dispatch = () =>
+        createSupervisor<string, string>().run(
+          {
+            name: 'root',
+            act: async (_task, scope) => {
+              scope.spawn(retainedLeaf(live.provider, undefined, profile), 'child task', {
+                key: 'work',
+                budget: { maxIterations: 1, maxTokens: 100, deadlineMs },
+              })
+              await live.observed()
+              expect([...live.processes.values()].some(running)).toBe(true)
+              expect(await scope.next()).toMatchObject({
+                kind: 'down',
+                reason: 'child deadline exceeded',
+              })
+              expect([...live.processes.values()].some(running)).toBe(false)
+              return 'root done'
+            },
           },
-        },
-        'root-task',
-        childRunContext(runDir),
-      )
+          'root-task',
+          childRunContext(runDir),
+        )
+      let observed = 0
+      const result =
+        lateUsage === 'observer'
+          ? await observeSubscriptionUsage(() => {
+              if (++observed === 2) throw new Error('subscription observer unavailable')
+            }, dispatch)
+          : await dispatch()
+      expect(observed).toBe(lateUsage === 'observer' ? 2 : 0)
       expect(result.kind, JSON.stringify(result)).toBe('winner')
       expect(live.stoppedAt.size).toBe(1)
       const stoppedAt = [...live.stoppedAt.values()][0]!
@@ -728,14 +762,21 @@ describe('a deadline that ends a retained turn', () => {
       expect(spent.tokensKnown).toBe(false)
       expect(spent.usdKnown).toBe(false)
       expect(spent.usd).toBe(0)
-      if (lateUsage === 'mismatch') {
-        expect(spent.tokens).toMatchObject({ input: 0, output: 0 })
-      } else {
+      if (lateUsage === 'full' || lateUsage === 'prefix') {
         expect(spent.tokens).toMatchObject({ input: 12, output: 6, cacheRead: 3 })
         const turns = spent.subscriptionTurns ?? []
         expect(turns.reduce((sum, turn) => sum + turn.tokens.input + turn.tokens.output, 0)).toBe(
           18,
         )
+      } else if (lateUsage === 'observer') {
+        // Pricing the late delta failed. Keep the stream's prefix and the original deadline.
+        expect(spent.tokens).toMatchObject({ input: 4, output: 1 })
+        expect(spent.subscriptionTurns).toHaveLength(1)
+      } else {
+        expect(spent.subscriptionTurns ?? []).toHaveLength(0)
+        if (lateUsage === 'held')
+          expect(spent.tokens).toMatchObject({ input: 12, output: 6, cacheRead: 3 })
+        else expect(spent.tokens).toMatchObject({ input: 0, output: 0 })
       }
       expect(live.destroys()).toBe(1)
       expect(

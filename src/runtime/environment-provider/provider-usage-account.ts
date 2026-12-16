@@ -128,10 +128,14 @@ export class ProviderUsageAccount {
     yield* this.credit(receipt, event, request, requestModel)
   }
 
+  private settleLedger(): Iterable<UsageEvent> {
+    this.finalized = true
+    return this.credit(this.ledger.settleTurn(this.worker))
+  }
+
   *settleTurn(capacityRefused = false): Iterable<UsageEvent> {
     if (this.finalized) return
-    this.finalized = true
-    yield* this.credit(this.ledger.settleTurn(this.worker))
+    yield* this.settleLedger()
     if (
       this.subscription &&
       this.args.profile.harness === 'codex' &&
@@ -235,9 +239,10 @@ export class ProviderUsageAccount {
       })
       Array.from(this.observe(frame))
     }
-    if (!this.madeProgress) return undefined
-    Array.from(this.settleTurn())
-    return this.spend(started)
+    // The ledger may hold the only positive receipt (a native turn.completed) until
+    // settlement. Close it without synthesizing a turn when nothing was observed.
+    if (!this.finalized) Array.from(this.settleLedger())
+    return this.madeProgress ? this.spend(started) : undefined
   }
 
   /** The execution's spend: this invocation's, plus its earlier invocations' for a continuation. */

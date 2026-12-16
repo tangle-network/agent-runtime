@@ -325,7 +325,13 @@ async function settleRetainedPending<C>(
     const refused = accounting === undefined && refusedBeforeItRan(err)
     const floor = refused ? (spend: Spend) => spend : unknownSpendFloor
     if (!refused && !accounting && attempt.childAbort.signal.aborted) {
-      const measured = live.readPendingSpend?.()
+      let measured: Spend | undefined
+      try {
+        measured = live.readPendingSpend?.()
+      } catch {
+        // A failed receipt or price lookup must not replace the interruption or skip
+        // reconciliation. The already metered prefix remains the only proven floor.
+      }
       // A receipt accounts for the work. It cannot complete the interrupted iteration.
       if (measured) live.spent = { ...live.spent, ...measured, iterations: live.spent.iterations }
     }
