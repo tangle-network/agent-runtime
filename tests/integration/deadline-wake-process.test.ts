@@ -24,7 +24,13 @@ it.skipIf(process.platform === 'win32').for(['wait', 'submit', 'debounce'] as co
           const deadlineMs = mode === 'debounce' ? 15_000 : 6_000
           const warningMs = 1_500
           // Freeze the epoch clock while real processes, MCP and teardown use native timers.
-          vi.setSystemTime(new Date())
+          const startedAt = Date.now()
+          const clock = vi.spyOn(Date, 'now').mockReturnValue(startedAt)
+          // Once the manager submits or reaches its cutoff, cleanup needs elapsed time again.
+          const resumeAt = (at: number) => {
+            const resumedAt = performance.now()
+            clock.mockImplementation(() => at + Math.floor(performance.now() - resumedAt))
+          }
           let run: ReturnType<typeof supervisePursuit> | undefined
           try {
             run = supervisePursuit(
@@ -110,9 +116,9 @@ it.skipIf(process.platform === 'win32').for(['wait', 'submit', 'debounce'] as co
                         process.kill(-workers[1]!.readyValue!.leader, 'SIGTERM')
                         await expect.poll(() => scope.view.inFlight).toBe(1)
                         // The queued settlement must ride the debounce capped at the warning.
-                        vi.setSystemTime(warningAt - 1)
+                        clock.mockReturnValue(warningAt - 1)
                       } else {
-                        vi.setSystemTime(warningAt)
+                        clock.mockReturnValue(warningAt)
                       }
                       return
                     }
@@ -135,12 +141,14 @@ it.skipIf(process.platform === 'win32').for(['wait', 'submit', 'debounce'] as co
                     expect(scope.signal.aborted).toBe(false)
                     if (mode === 'wait') {
                       const expired = once(scope.signal, 'abort')
-                      vi.setSystemTime(scope.budget.deadlineMs)
+                      resumeAt(scope.budget.deadlineMs)
                       await expired
-                    } else
+                    } else {
                       expect(
                         await call('submit_result', { result: { answer: 'best-so-far' } }),
                       ).toMatchObject({ accepted: true })
+                      resumeAt(Date.now())
+                    }
                   } finally {
                     await connection.close()
                   }
@@ -169,7 +177,7 @@ it.skipIf(process.platform === 'win32').for(['wait', 'submit', 'debounce'] as co
               })
             }
           } finally {
-            vi.useRealTimers()
+            clock.mockRestore()
             abort.abort(new Error('deadline process proof cleanup'))
             await run?.catch(() => undefined)
           }
