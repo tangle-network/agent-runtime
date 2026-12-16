@@ -626,9 +626,14 @@ class ScopeSpawner<Out> {
     const timeBox = !(rootDeadline > 0 && deadlineAtMs >= rootDeadline)
     let clearCheckIn: (() => void) | undefined
     const remainingMs = Math.max(0, deadlineAtMs - now())
-    // Whether the box ends in a check-in or a stop, the child is told to hand in first, while it
-    // can still submit: at the box the stop can land before a check-in is read.
-    const leadMs = deadlineHandInLeadMs(remainingMs)
+    // A tool-free leaf hands in by finishing its answer. A reminder on a retained
+    // session can queue a second response and corrupt the first JSON value.
+    const { permissions, tools } = child.spec.profile
+    const answerOnly =
+      permissions?.['*'] === 'deny' &&
+      Object.values(permissions).every((rule) => rule === 'deny') &&
+      !Object.values(tools ?? {}).some(Boolean)
+    const leadMs = answerOnly ? 0 : deadlineHandInLeadMs(remainingMs)
     const clearHandIn =
       leadMs > 0
         ? armDeadlineTimer(remainingMs - leadMs, () => {
