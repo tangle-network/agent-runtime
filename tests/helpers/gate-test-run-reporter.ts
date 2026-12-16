@@ -5,14 +5,16 @@ import { TIMING_CEILING_ERROR, type TimingCeiling } from './timing-ceiling'
  * Prints one machine-readable line after each vitest run, which beelink-gate reads
  * (dotfiles-private claude/tools/beelink_gate_timing.py):
  *
- *   gate: test-run {"runner":"vitest","reason":"failed","failed":1,"timing_failed":1,"errors":0,
+ *   gate: test-run {"runner":"vitest","gate_run":"<BEELINK_GATE_RUN>","reason":"failed","failed":1,"timing_failed":1,"errors":0,
  *                   "timing":[{"test":"<file> > <suite> > <case>","name":"...","measured_ms":358.2,"ceiling_ms":200}]}
  *
  * `failed` counts failed test cases; `timing_failed` those whose every error is a
  * `TimingCeilingError` (timing-ceiling.ts); `errors` the failures no case owns (a file that did
  * not load, a suite hook, an unhandled error). The gate ends a red as inconclusive only when
  * every failure is a timing ceiling and its host was under CPU pressure; it never reads an
- * assertion's wording, so a ceiling counts only through `expectWithinCeiling`.
+ * assertion's wording, so a ceiling counts only through `expectWithinCeiling`. `gate_run` is the
+ * gate step's BEELINK_GATE_RUN (null outside a gate): the gate counts only lines carrying its own,
+ * so a nested gate's or a captured child run's line never speaks for it.
  */
 export default class GateTestRunReporter implements Reporter {
   onTestRunEnd(
@@ -36,7 +38,15 @@ export default class GateTestRunReporter implements Reporter {
         for (const ceiling of ceilings) if (ceiling) timing.push({ test: name, ...ceiling })
       }
     }
-    const run = { runner: 'vitest', reason, failed, timing_failed: timingFailed, errors, timing }
+    const run = {
+      runner: 'vitest',
+      gate_run: process.env.BEELINK_GATE_RUN ?? null,
+      reason,
+      failed,
+      timing_failed: timingFailed,
+      errors,
+      timing,
+    }
     process.stdout.write(`gate: test-run ${JSON.stringify(run)}\n`)
   }
 }

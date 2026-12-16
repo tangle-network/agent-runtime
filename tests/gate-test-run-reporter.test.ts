@@ -21,7 +21,7 @@ function gateRun(cases: string) {
     ['node_modules/vitest/vitest.mjs', 'run', '--config', config],
     {
       cwd: root,
-      env: { ...env, GATE_CASES: cases, NO_COLOR: '1' },
+      env: { ...env, GATE_CASES: cases, NO_COLOR: '1', BEELINK_GATE_RUN: '4242.1797390000.1234' },
       encoding: 'utf8',
       timeout: 120_000,
     },
@@ -37,6 +37,7 @@ describe('gate test-run reporter', () => {
     expect(status).toBe(1)
     expect(run).toEqual({
       runner: 'vitest',
+      gate_run: '4242.1797390000.1234',
       reason: 'failed',
       failed: 1,
       timing_failed: 1,
