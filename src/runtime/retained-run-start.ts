@@ -537,6 +537,20 @@ interface DispatchRetainedRunOptions {
   readonly now?: () => number
 }
 
+// A fresh get() can read the same run without owning the dispatcher's local resources.
+// Only a handle returned by dispatch carries that instance. Reconnects keep their own lookup.
+const dispatchers = new WeakMap<RetainedRunHandle, AgentEnvironment>()
+
+export function releaseTarget(
+  handle: RetainedRunHandle | undefined,
+  observed: AgentEnvironment,
+): AgentEnvironment {
+  const owner = handle && dispatchers.get(handle)
+  return owner?.destroy && owner.provider === observed.provider && owner.id === observed.id
+    ? owner
+    : observed
+}
+
 async function dispatchRetainedRun(
   options: DispatchRetainedRunOptions,
 ): Promise<RetainedRunHandle> {
@@ -641,13 +655,15 @@ async function dispatchRetainedRun(
     idempotencyKey: options.environmentIdempotencyKey,
     turnId: options.turn.turnId,
   })
-  return createRetainedRunHandle(
+  const handle = createRetainedRunHandle(
     environment,
     exact.session,
     exact.controlRef,
     options.capabilities,
     options.now,
   )
+  dispatchers.set(handle, environment)
+  return handle
 }
 
 /** Await the durability hook. A rejection keeps the environment and throws the admission error, not a provider error. */
