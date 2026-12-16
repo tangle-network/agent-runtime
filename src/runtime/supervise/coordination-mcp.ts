@@ -413,6 +413,9 @@ export async function serveCoordinationMcpForManager(
   const server = createCoordinationListener(ctx, { coord, mcp, servedTools, background })
   server.requestTimeout = requestTimeoutMs
   server.headersTimeout = requestTimeoutMs
+  // Preserve the advertised reuse window. Allow one response fence for buffered
+  // requests to reach the parser before an idle socket is retired.
+  server.keepAliveTimeoutBuffer = Math.max(server.keepAliveTimeoutBuffer, responseFenceMs)
 
   const port = await new Promise<number>((resolve, reject) => {
     server.once('error', reject)
