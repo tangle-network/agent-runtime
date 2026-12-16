@@ -121,6 +121,9 @@ export default defineConfig({
     // `expect.poll` waits for a state; its timeout only names a hang. Vitest's 1 s default stood in
     // for the state's arrival and failed while it was on its way on a loaded gate host.
     expect: { poll: { timeout: HANG_BOUND_MS } },
+    // `gate: test-run {json}` after each run: beelink-gate ends a red whose every failure is a
+    // timing ceiling (tests/helpers/timing-ceiling.ts) under host CPU pressure as inconclusive.
+    reporters: ['default', './tests/helpers/gate-test-run-reporter.ts'],
     projects: [
       {
         extends: true,

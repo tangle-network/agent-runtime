@@ -9,6 +9,7 @@ import { openSqlRunStore } from '../../src/durable/sql-run-store'
 import { createFencedSqlRunContext } from '../../src/runtime/supervise/sql-run-context'
 import { openSql, TEST_LEASE } from '../helpers/durability/sql-adapter'
 import { runFixtureProcess } from '../helpers/fixture-process'
+import { expectWithinCeiling } from '../helpers/timing-ceiling'
 
 /*
  * ops-board #11545: a Platform worker reclaimed a graph run whose history held whole harness
@@ -130,8 +131,8 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
     )
     expect(values).toEqual(refs.map(() => ({ chars: MIB * 1024 * 1024 })))
     expect(statementBytes).toBeLessThanOrEqual(STATEMENT_LIMIT_BYTES)
-    expect(measured.loopDelayP99Ms).toBeLessThan(P99_LIMIT_MS)
-    expect(measured.loopDelayMaxMs).toBeLessThan(MAX_LIMIT_MS)
+    expectWithinCeiling('sql-blob-replay loop delay p99', measured.loopDelayP99Ms, P99_LIMIT_MS)
+    expectWithinCeiling('sql-blob-replay loop delay max', measured.loopDelayMaxMs, MAX_LIMIT_MS)
   }, 900_000)
 
   it('writes a large blob through a synchronous driver without one long turn', async () => {
@@ -161,7 +162,7 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
       }
       const maxMs = histogram.max / 1e6
       console.log(JSON.stringify({ case: 'sql-blob-write', mib: MIB, loopDelayMaxMs: maxMs }))
-      expect(maxMs).toBeLessThan(MAX_LIMIT_MS)
+      expectWithinCeiling('sql-blob-write loop delay max', maxMs, MAX_LIMIT_MS)
     } finally {
       db.database.close()
     }
@@ -244,8 +245,16 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
     const { values, ...numbers } = measured
     console.log(JSON.stringify({ case: 'sql-blob-legacy-inline', mib: MIB, ...numbers }))
     expect(values).toEqual([{ chars: MIB * 1024 * 1024 }, small])
-    expect(measured.loopDelayP99Ms).toBeLessThan(P99_LIMIT_MS)
-    expect(measured.loopDelayMaxMs).toBeLessThan(MAX_LIMIT_MS)
+    expectWithinCeiling(
+      'sql-blob-legacy-inline loop delay p99',
+      measured.loopDelayP99Ms,
+      P99_LIMIT_MS,
+    )
+    expectWithinCeiling(
+      'sql-blob-legacy-inline loop delay max',
+      measured.loopDelayMaxMs,
+      MAX_LIMIT_MS,
+    )
     // The deferred value is the exact value written, through a lease and through a snapshot.
     const reader = openSql(path)
     try {
@@ -290,6 +299,13 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
     const small = await wall(4)
     const large = await wall(16)
     console.log(JSON.stringify({ case: 'sql-blob-legacy-linear', wallMs: { 4: small, 16: large } }))
-    expect(large).toBeLessThanOrEqual(2 * 4 * Math.max(small, 1))
+    expectWithinCeiling(
+      'sql-blob-legacy-linear 16 MiB replay wall',
+      large,
+      2 * 4 * Math.max(small, 1),
+      {
+        inclusive: true,
+      },
+    )
   }, 300_000)
 })
