@@ -73,6 +73,7 @@ interface ScopeSpawnerDeps {
   checkInAtTimeBox: (id: NodeId, controller: AbortController) => (() => void) | undefined
   handInBeforeTimeBox: (id: NodeId, msLeft: number) => boolean
   releaseHeld: (child: LiveChild, reason: HeldRelease) => Promise<boolean>
+  watchSettlement: (child: LiveChild) => void
   publishSettlement: (child: LiveChild, settlement: PreSeqSettled) => Promise<unknown>
 }
 
@@ -530,9 +531,8 @@ class ScopeSpawner<Out> {
         await this.deps.publishSettlement(live, resolution)
         return resolution
       })
-    // Persistence may fail before a cursor starts awaiting this child.
-    void settled.catch(() => undefined)
     ;(live as { settled: Promise<PreSeqSettled> }).settled = settled
+    this.deps.watchSettlement(live)
   }
 
   /** Free what a start armed: its worker slot, its deadline watch, and its abort cascade. */

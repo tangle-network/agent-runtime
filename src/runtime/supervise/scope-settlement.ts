@@ -25,13 +25,6 @@ import type {
   Spend,
 } from './types'
 
-/** Await whichever pending child settles first, returning the child (its `resolved` is set
- *  by the time this resolves because `runChild`'s `.then` sets it before the promise
- *  resolves downstream). */
-export async function raceFirstSettled(pending: LiveChild[]): Promise<LiveChild> {
-  return Promise.race(pending.map((c) => c.settled.then(() => c)))
-}
-
 /** Rehomed inference has its own per-child sequence, independent of terminal cursors. */
 async function appendSettlementMetering(
   journal: SpawnJournal,
