@@ -289,7 +289,9 @@ function observeAgentTool(ctx: WorkerToolsCtx): McpToolDescriptor {
       properties: {
         events: {
           type: 'boolean',
-          description: 'Read bounded live output for an owned descendant.',
+          description:
+            'False skips live events on a worker read. True reads live events for an owned ' +
+            'descendant. Omitting this flag or supplying an eventCursor keeps the event page.',
         },
         tree: {
           type: 'boolean',
@@ -436,10 +438,13 @@ async function observeAgentHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<u
   const pending = node.settlementPending
   return {
     ...workers.projectNodeEvidence(node),
-    events: opts.scope.observeEvents?.(node.id, eventCursor) ?? {
-      status: 'unavailable',
-      reason: 'not-captured',
-    },
+    events:
+      args.events === false && eventCursor === undefined
+        ? { status: 'omitted' }
+        : (opts.scope.observeEvents?.(node.id, eventCursor) ?? {
+            status: 'unavailable',
+            reason: 'not-captured',
+          }),
     outRef: node.outRef ?? null,
     ...(await readWorkerOutput(node.outRef, outputRead)),
     progress: progress ?? null,
