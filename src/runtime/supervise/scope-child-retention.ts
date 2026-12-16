@@ -129,6 +129,7 @@ export function createChildRetention({
         'accepted retained child result',
       )
       readLive().recoveryPending = false
+      readLive().readPendingSpend = undefined
     })
   const onPause: NonNullable<RetainedExecutorContext['onPause']> = (pause) =>
     retainedWrite(async () => {
@@ -175,6 +176,9 @@ export function createChildRetention({
     ...(markRecoveryReady && continuing === undefined ? { onReady: markRecoveryReady } : {}),
     onAdmission,
     onResult,
+    onPendingSpend: (read) => {
+      readLive().readPendingSpend = read
+    },
     onEvidence: executorEvidenceWriter({
       journal: args.journal,
       blobs: args.blobs,

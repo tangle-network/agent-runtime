@@ -258,7 +258,10 @@ export class ProviderTurnSettlement {
       }
     }
     // A limit or transport stop may omit the terminal aggregate: credit completed native receipts.
-    yield* this.usage.settleTurn(turnFailureOf(error)?.kind === 'capacity')
+    // A cancelled child has stopped consuming this stream. Keep its ledger open through
+    // the existing stop and teardown so a late cumulative receipt still sees the prefix.
+    if (!(this.retained && this.args.signal.aborted && this.args.retention?.onPendingSpend))
+      yield* this.usage.settleTurn(turnFailureOf(error)?.kind === 'capacity')
     this.failure =
       this.retained && !retainedSessionReplaced(error)
         ? new RetainedExecutionPendingError(error)
