@@ -1,3 +1,69 @@
+## 15.0.17
+
+Provider executions can carry a per-environment model send budget through creation and replay. Runtime requires proof of the same authorization before dispatching a turn. Supervisory usage limits remain separate. A missing or inconsistent dispatch reply leaves the original environment available for recovery.
+
+When Bridge refuses a retained turn before dispatch, keep its subscription error and sign-in guidance in the graph result and replay.
+
+Runtime now recovers tool actions from both generations of Codex exec recordings. It keeps the actual search query when a start arrives empty and marks declined calls and explicit tool failures in progress events.
+
+A provider manager whose settlement keeps its environment (`retainRestorePoint` for the root, or `retainedAtSettlement: 'keep'`) now keeps its stored coordination secret too, so a reopen in the kept environment renews that secret in place and its harness still reaches its coordinator. Runtime used to delete the secret when the manager's drive ended. Sandbox drops a box's proxy grant whose secret was deleted or created again, so the coordinator refused every call from the reopened box.
+
+Large maps avoid rebuilding the full worker history between settlements. File-backed spawn journals capture a consistent read prefix between local appends and release the write queue before replay.
+
+A retained provider profile with `outputText: true` delivers its final assistant message in `content`. This preserves multiline text, fences and embedded JSON after tool use. Empty answers, incomplete streams and failed native turns remain failures.
+
+Use inline workspace paths in authored `run_graph` node profiles, including nested map items. Runtime pins each path once per call, returns SHA-256 receipts for each mount, and joins retries while reads are in flight.
+
+Large maps and routed flows now look up individual workers directly and skip unused per-item capacity reports. The in-memory spawn journal reads each worker's history without scanning its siblings.
+
+Interactive workers keep separately named steers distinct even when the text matches. Receipts now report terminal acceptance as queued and flag unconfirmed delivery when a prompt conflicts or its outcome is unknown.
+Shutdown can settle an in-flight submission even when the provider has not returned its acknowledgement.
+
+Reading a coordination journal now skips rows before the cursor and builds only the requested page. The cursor and count of remaining matches still span restarts.
+
+Supervised drivers now share live usage across nested grants. Measured worker tokens consume their reservation as they arrive and stop active drivers at the team limit. Settlement replaces the in-flight charge. Executors that report only at completion can still exceed their grant before Runtime receives a measurement.
+
+After a restart, managers can continue independent work without first fetching every settled worker’s output. Recovery instructions also distinguish partial files from verified results.
+
+`observe_agent` now skips live event history when a worker read explicitly sets `events: false` without a cursor. The response marks events as omitted and keeps progress, output and settlement evidence. Default and cursor reads are unchanged.
+
+Runtime now reports failed and interrupted OpenCode shell commands even when the tool part finished normally. Streams and traces keep the recorded exit code and output. Older records without an exit keep the tool's reported outcome.
+
+Graph prompt readers and editors can select one inline instruction on a node that keeps the native system prompt. They leave shared YAML and lists of multiple instructions alone.
+
+Nested supervisors share a single pass over an unchanged coordination log. They reopen only their own records in commit order. A changed file is read afresh.
+
+Use `getSqlSnapshotBlobFields` from the kernel to inspect a few fields in a verified SQL snapshot without copying the rest of the result.
+
+SQL replay parses verified chunks directly, avoiding a second full-size allocation for the serialized transcript. Legacy inline records use the same reader.
+
+Retained provider turns now save their tool calls with the attempt's transcript receipt. A coordinator restart or expired workflow can leave a worker without a final result while its recorded calls remain available for inspection.
+
+Release a settled worker through the environment that dispatched it. A later status read can see the same run without owning the native session that occupies its slot.
+
+Retained workers can resume recording progress and usage when the initial event request times out. Runtime reopens the stream for the same execution on providers that advertise replay.
+
+Retained agents now keep the final answer and usage when their recorded result arrives thousands of events ahead of the live reader. Unpositioned and repeating streams still have a bounded drain.
+
+Model prices from the Router catalog at 132699442c (committed 2026-12-15): 127 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+
+The local workflow viewer keeps your zoom when you open a file and return to the graph. Long prompts, tool output and saved files fit on narrow screens.
+
+Managers polling the same control inbox in one timer cycle share a file metadata check. Turn boundaries, delivery retries and shutdown still read the current state.
+
+Live assistant output recovers the full text between sampled Sandbox frames and skips repeated snapshots. Repeated incremental words still appear as written.
+
+Reading a large SQL run blob with long unescaped strings takes linear time, and writing one through a synchronous SQL driver yields between chunk inserts.
+
+SQL blob writes capture input at admission and yield before decoding a large copy. The writer packs JSON directly into bounded rows, preserving stored bytes and existing record references.
+
+`createFencedSqlRunContext` stores result blobs over 64 Ki characters out of line in `<prefix>_blobs`, one bounded INSERT per 128 Ki-character chunk, and parses them only when read, in time slices. Loading and replaying a run with large transcripts no longer holds the event loop for hundreds of milliseconds per record. Existing inline blob records still load. A deployment that creates Runtime's tables itself must add `<prefix>_blobs (run_id TEXT, digest TEXT, char_start INTEGER, data TEXT, PRIMARY KEY (run_id, digest, char_start))`.
+A Runtime before this release cannot read a run that holds an out-of-line blob record, so roll a deployment back only to a release that has this change.
+
+Workers that deny every tool can finish a single answer without an early deadline reminder queuing another response. The deadline still applies.
+
+Roots with `driverRetry.pauseRootStops` now settle when no reservation refund can restore a positive token or named resource balance. A named resource with unknown usage also ends the wait.
+
 ## 15.0.16
 
 A native continuation the provider refused now fails with the provider's answer: the `RETAINED_NATIVE_CONTINUATION_NOT_ADMITTED` error carries the refusal's `acknowledgement` (status such as `boundary_mismatch`, message and actual boundary) and names the status in its message, so a caller can tell a refused operation, which resending only repeats, from a transport failure.
