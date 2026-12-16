@@ -1,12 +1,55 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type { CoordinationTools } from '../../mcp/tools/coordination-contracts'
 import type { LeadMessage } from '../../mcp/tools/coordination-events'
 import {
   createCancelAcknowledger,
   createSteerAcknowledger,
+  pollControlStamp,
   type RootSteer,
 } from './driver-control-acknowledgers'
 import type { WorkerSteerAcknowledgement } from './run-layout'
 import type { Scope } from './types'
+
+type Poll = () => boolean
+
+// Managers share only the wakeup. Every delivery, claim and retry runs in the owning
+// manager's context. A new subscriber always gets a pass even on an unchanged inbox.
+const polls = new Map<
+  string,
+  { all: Set<Poll>; busy: Set<Poll>; timer: ReturnType<typeof setInterval> }
+>()
+
+function subscribe(dir: string | undefined, steerDir: string | undefined, poll: Poll): () => void {
+  const key = JSON.stringify([dir, steerDir])
+  let group = polls.get(key)
+  if (!group) {
+    const all = new Set<Poll>()
+    const busy = new Set<Poll>()
+    let previous: string | undefined
+    const timer = setInterval(() => {
+      const stamp = pollControlStamp(dir, steerDir)
+      const due = stamp === previous ? busy : all
+      previous = stamp
+      for (const check of due) {
+        if (check() && all.has(check)) busy.add(check)
+        else busy.delete(check)
+      }
+    }, 100)
+    timer.unref()
+    group = { all, busy, timer }
+    polls.set(key, group)
+  }
+  const check = AsyncLocalStorage.bind(poll)
+  group.all.add(check)
+  group.busy.add(check)
+  return () => {
+    group.busy.delete(check)
+    if (group.all.delete(check) && !group.all.size) {
+      clearInterval(group.timer)
+      polls.delete(key)
+    }
+  }
+}
 
 /** Observe durable worker controls while the native harness owns the manager's turn loop. */
 export function observeWorkerControls(options: {
@@ -41,7 +84,7 @@ export function observeWorkerControls(options: {
         })
   const cancellations = dir === undefined ? undefined : createCancelAcknowledger({ ...deps, dir })
   let active = true
-  let timer: ReturnType<typeof setInterval> | undefined
+  let unsubscribe: (() => void) | undefined
   let steering = false
   let inFlight = Promise.resolve()
   let failure: { error: unknown } | undefined
@@ -49,7 +92,7 @@ export function observeWorkerControls(options: {
 
   const stop = (): void => {
     active = false
-    clearInterval(timer)
+    unsubscribe?.()
     signal.removeEventListener('abort', stop)
   }
   const fail = (error: unknown): void => {
@@ -76,8 +119,14 @@ export function observeWorkerControls(options: {
   signal.addEventListener('abort', stop, { once: true })
   if (signal.aborted) stop()
   else {
-    timer = setInterval(poll, 100, 'poll' as const)
-    timer.unref()
+    if (dir !== undefined || steerDir !== undefined) {
+      unsubscribe = subscribe(dir, steerDir, () => {
+        poll('poll')
+        // The run inbox can have queued root input. A subtree can be waiting for capture,
+        // settlement or a late descendant death even if no new request is written.
+        return controlScope === 'run' || steering || cancellations?.pending() === true
+      })
+    }
     poll('turn')
   }
 
