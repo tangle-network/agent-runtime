@@ -70,6 +70,8 @@ export interface RetainedExecutorContext {
   readonly observed?: RetainedObservedPosition
   readonly onObserved?: (observed: RetainedObservedPosition) => void
   readonly onResult: (result: ExecutorResult<unknown>) => Promise<void>
+  /** Register this invocation's synchronous usage read for an interrupted child. */
+  readonly onPendingSpend?: (read: () => Spend | undefined) => void
   /** Retain failure evidence without accepting a result or changing recovery state. */
   readonly onEvidence?: (out: unknown) => Promise<void>
   /** Persist an invocation's capture before its provider environment can be destroyed or reused. */

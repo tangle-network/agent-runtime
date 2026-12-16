@@ -1,3 +1,4 @@
+import type { TokenUsage } from '@tangle-network/agent-interface'
 import type { SandboxEvent } from '@tangle-network/sandbox'
 import { recordValue } from '../../record-value'
 import { decodeHarnessUsage } from '../harness-usage'
@@ -19,6 +20,7 @@ import {
   promptCacheTokenClasses,
   zeroTokenUsage,
 } from '../util'
+import { sandboxEventFromEnvironmentEvent } from './provider-event-projection'
 import type { StreamProviderExecutorArgs } from './provider-invocation'
 
 type UsageLedger = ReturnType<typeof createSandboxUsageLedger>
@@ -126,10 +128,14 @@ export class ProviderUsageAccount {
     yield* this.credit(receipt, event, request, requestModel)
   }
 
+  private settleLedger(): Iterable<UsageEvent> {
+    this.finalized = true
+    return this.credit(this.ledger.settleTurn(this.worker))
+  }
+
   *settleTurn(capacityRefused = false): Iterable<UsageEvent> {
     if (this.finalized) return
-    this.finalized = true
-    yield* this.credit(this.ledger.settleTurn(this.worker))
+    yield* this.settleLedger()
     if (
       this.subscription &&
       this.args.profile.harness === 'codex' &&
@@ -220,6 +226,23 @@ export class ProviderUsageAccount {
       ...(estimated === undefined ? {} : { usdEstimated: estimate }),
       provenance: estimated === undefined ? 'uncaptured' : 'catalog-estimate',
     }
+  }
+
+  /** Keep a bound receipt already in hand when cleanup ends. The same ledger subtracts
+   *  the streamed prefix from cumulative usage. No reader waits for a result. */
+  interruptedSpend(started: number, usage: TokenUsage | undefined): Spend | undefined {
+    if (!this.finalized && usage !== undefined) {
+      const frame = sandboxEventFromEnvironmentEvent({
+        type: 'result',
+        data: { usageMode: 'cumulative' },
+        usage,
+      })
+      Array.from(this.observe(frame))
+    }
+    // The ledger may hold the only positive receipt (a native turn.completed) until
+    // settlement. Close it without synthesizing a turn when nothing was observed.
+    if (!this.finalized) Array.from(this.settleLedger())
+    return this.madeProgress ? this.spend(started) : undefined
   }
 
   /** The execution's spend: this invocation's, plus its earlier invocations' for a continuation. */

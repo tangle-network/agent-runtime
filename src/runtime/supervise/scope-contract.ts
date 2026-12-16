@@ -211,6 +211,7 @@ export interface LiveChild {
   /** The environment admission of this child's current invocation: what a continuation reuses. */
   readEnvironmentAdmission?: () => RetainedRunEnvironmentAdmission | undefined
   acceptedResult?: ExecutorResult<unknown>
+  readPendingSpend?: () => Spend | undefined
   recoveryPending?: boolean
   outRef?: string
   /** The trace root of each output this process stored for the node, by `outRef`. */
