@@ -45,7 +45,7 @@ Retained workers can resume recording progress and usage when the initial event 
 
 Retained agents now keep the final answer and usage when their recorded result arrives thousands of events ahead of the live reader. Unpositioned and repeating streams still have a bounded drain.
 
-Model prices from the Router catalog at 132699442c (committed 2026-12-15): 127 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+Model prices from the Router catalog at abb46b6ca3 (committed 2026-12-16): 127 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
 
 The local workflow viewer keeps your zoom when you open a file and return to the graph. Long prompts, tool output and saved files fit on narrow screens.
 

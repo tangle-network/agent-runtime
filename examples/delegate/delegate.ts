@@ -12,21 +12,19 @@
  * and the deliverable is a DISK-TRUTH oracle: the run settles `winner` only when the file actually
  * exists with the right content, read off disk, never the worker judging itself.
  *
- * Run:  TANGLE_API_KEY=<router key>  pnpm tsx examples/delegate/delegate.ts
+ * Set TANGLE_API_KEY in the environment before running pnpm tsx examples/delegate/delegate.ts.
  */
 import { existsSync, readFileSync } from 'node:fs'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { delegate, supervisorInstructions } from '@tangle-network/agent-runtime/kernel'
-import { fileDeliverable, makeWriteFileBackend, scratchTarget } from './shared'
+import { delegateModels, fileDeliverable, makeWriteFileBackend, scratchTarget } from './shared'
 
 async function main(): Promise<void> {
   const routerBaseUrl = process.env.TANGLE_ROUTER_URL ?? 'https://router.tangle.tools/v1'
   const routerKey = process.env.TANGLE_API_KEY
   if (!routerKey) throw new Error('set TANGLE_API_KEY (your Tangle router key)')
-  // Two roles: the WORKER does the filesystem task (a cheap model is fine); the supervisor BRAIN
-  // must reliably tool-call spawn_worker and end its turn to wait, so it defaults to a stronger delegator model.
-  const model = process.env.MODEL ?? process.env.WORKER_MODEL ?? 'deepseek/deepseek-v4.1-flash'
-  const brainModel = process.env.MODEL ?? process.env.BRAIN_MODEL ?? model
+  // Use one model for both roles unless the caller selects a separate supervisor.
+  const { model, brainModel } = delegateModels()
 
   const { workDir, target, targetAbs } = scratchTarget()
   const backend = makeWriteFileBackend({ workDir, routerBaseUrl, routerKey })
