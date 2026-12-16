@@ -10,9 +10,9 @@ import { physicalState, withInPlaceProcess } from '../helpers/in-place-process-f
 import { within } from '../helpers/observable-state'
 import { runtimeToolDeclarations, testAgentProfile } from '../kernel/test-agent-profile'
 
-it.skipIf(process.platform === 'win32').each(['wait', 'submit', 'debounce'] as const)(
+it.skipIf(process.platform === 'win32').for(['wait', 'submit', 'debounce'] as const)(
   'delivers one deadline notice over MCP with admitted live processes (%s)',
-  async (mode) => {
+  async (mode, { signal }) => {
     await withInPlaceProcess(
       'waiting',
       async (blocking) => {
@@ -36,7 +36,7 @@ it.skipIf(process.platform === 'win32').each(['wait', 'submit', 'debounce'] as c
                 pursuitId: 'deadline-proof',
                 runId: 'deadline-proof',
                 runDir: blocking.directory,
-                signal: abort.signal,
+                signal: AbortSignal.any([signal, abort.signal]),
                 onCoordinationEvent: (_context, _eventId, { event }) => {
                   if (event.type === 'settled') settledWorkers.add(event.worker.id)
                 },
@@ -147,7 +147,7 @@ it.skipIf(process.platform === 'win32').each(['wait', 'submit', 'debounce'] as c
                 },
               },
             )
-            const { result } = await within(run)
+            const { result } = await run
             expect(tasks, JSON.stringify(result)).toHaveLength(2)
             if (mode === 'wait')
               expect(result).toMatchObject({ kind: 'no-winner', reason: 'deadline' })
