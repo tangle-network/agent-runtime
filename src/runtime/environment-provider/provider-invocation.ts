@@ -104,11 +104,14 @@ export async function* streamProviderExecutor(
   args.scope.state.fileOutput =
     args.options.outputFile !== undefined ? new ProviderFileOutput(args) : undefined
   const usage = new ProviderUsageAccount(args, turn.model)
-  const observer = new ProviderTurnObserver(args, usage, source.retained, turn.model)
+  const retained = source.retained
+  if (retained)
+    args.retention?.onPendingSpend?.(() => usage.interruptedSpend(started, retained.exactUsage))
+  const observer = new ProviderTurnObserver(args, usage, retained !== undefined, turn.model)
   const settlement = new ProviderTurnSettlement(
     args,
     environment,
-    source.retained,
+    retained !== undefined,
     observer,
     usage,
     started,

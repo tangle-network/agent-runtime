@@ -1,3 +1,4 @@
+import type { TokenUsage } from '@tangle-network/agent-interface'
 import type { SandboxEvent } from '@tangle-network/sandbox'
 import { recordValue } from '../../record-value'
 import { decodeHarnessUsage } from '../harness-usage'
@@ -19,6 +20,7 @@ import {
   promptCacheTokenClasses,
   zeroTokenUsage,
 } from '../util'
+import { sandboxEventFromEnvironmentEvent } from './provider-event-projection'
 import type { StreamProviderExecutorArgs } from './provider-invocation'
 
 type UsageLedger = ReturnType<typeof createSandboxUsageLedger>
@@ -220,6 +222,22 @@ export class ProviderUsageAccount {
       ...(estimated === undefined ? {} : { usdEstimated: estimate }),
       provenance: estimated === undefined ? 'uncaptured' : 'catalog-estimate',
     }
+  }
+
+  /** Keep a bound receipt already in hand when cleanup ends. The same ledger subtracts
+   *  the streamed prefix from cumulative usage. No reader waits for a result. */
+  interruptedSpend(started: number, usage: TokenUsage | undefined): Spend | undefined {
+    if (!this.finalized && usage !== undefined) {
+      const frame = sandboxEventFromEnvironmentEvent({
+        type: 'result',
+        data: { usageMode: 'cumulative' },
+        usage,
+      })
+      Array.from(this.observe(frame))
+    }
+    if (!this.madeProgress) return undefined
+    Array.from(this.settleTurn())
+    return this.spend(started)
   }
 
   /** The execution's spend: this invocation's, plus its earlier invocations' for a continuation. */

@@ -157,6 +157,8 @@ export class RetainedObservation {
   // The awaiting mark starts the next bounded liveness check, never a native deadline.
   private silenceHandledAt: number | undefined
   private exactResult: Promise<AgentTurnResult> | undefined
+  /** Usage from the bound result read, even if cancellation won the observation race. */
+  exactUsage: AgentTurnResult['usage']
   // A final result-read failure survives the stream failure reset between replay attempts.
   private exactResultFailure: { error: unknown } | undefined
   private exactResultSettled = false
@@ -405,7 +407,13 @@ export class RetainedObservation {
           'exact-result',
           this.handle.controlRef.executionId,
           this.position?.onEvidence,
-          () => this.handle.result(),
+          async () => {
+            // The handle validates the result's session, run and execution. Keep only its
+            // counters for teardown. The answer still has to win the abort race below.
+            const result = await this.handle.result()
+            this.exactUsage = result.usage
+            return result
+          },
         )
       this.exactResult = awaitAbortable(Promise.resolve().then(read), this.signal)
       const settle = (...failed: [error?: unknown]) => {

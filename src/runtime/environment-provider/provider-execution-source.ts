@@ -282,14 +282,14 @@ async function retainedExecution(
         })
       }
       const session = exactSession(environment, handle.controlRef).session
-      const events = new RetainedObservation(
+      const retained = new RetainedObservation(
         handle,
         signal,
         retention,
         undefined,
         capacityRetryWindowMs,
-      ).observe(session)
-      return { environment, events, retained: true }
+      )
+      return { environment, events: retained.observe(session), retained }
     } catch (thrown) {
       const refused = causeChain(thrown).find((cause) => cause instanceof SeatCheckpointProofError)
       if (refused) {
@@ -322,7 +322,7 @@ export async function providerExecutionSource(
 ): Promise<{
   environment: AgentEnvironment
   events: AsyncIterable<AgentEnvironmentEvent | RetainedAwaitingResult>
-  retained: boolean
+  retained?: RetainedObservation
 }> {
   const selectedTurn = nativeCredentialTurnProfile(
     turn,
@@ -377,5 +377,5 @@ export async function providerExecutionSource(
     signal,
   })
   await verifyModelSendBudget(expectedBudget, environment)
-  return { environment, events: environment.stream(selectedTurn), retained: false }
+  return { environment, events: environment.stream(selectedTurn) }
 }

@@ -121,6 +121,7 @@ export async function runChild<C>(
   } catch (cause) {
     return await settleThrown(attempt, cause, executionEvidence, closeRetainedWrites)
   } finally {
+    live.readPendingSpend = undefined
     await live.events.settle().catch(() => undefined)
     await closeRetainedWrites()
   }
@@ -323,6 +324,11 @@ async function settleRetainedPending<C>(
     // Refused at admission, nothing ran: the observed spend is the whole spend.
     const refused = accounting === undefined && refusedBeforeItRan(err)
     const floor = refused ? (spend: Spend) => spend : unknownSpendFloor
+    if (!refused && !accounting && attempt.childAbort.signal.aborted) {
+      const measured = live.readPendingSpend?.()
+      // A receipt accounts for the work. It cannot complete the interrupted iteration.
+      if (measured) live.spent = { ...live.spent, ...measured, iterations: live.spent.iterations }
+    }
     live.spent = {
       ...floor(withBudgetResources(accounting?.reported ?? live.spent, opts.budget, refused)),
       ms,

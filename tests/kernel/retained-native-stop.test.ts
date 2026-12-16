@@ -80,6 +80,8 @@ function liveProcessProvider(
      *  asynchronous provider does. Its status reads `running` until the process exits, then
      *  `stopped`. */
     readonly asynchronousStopMs?: number
+    /** The provider closes this receipt only once the native process has exited. */
+    readonly lateUsage?: 'full' | 'prefix' | 'mismatch'
     readonly stopUnavailable?: boolean
     readonly unavailableDuringRestart?: boolean
     readonly restart?: 'before-acceptance' | 'after-acceptance'
@@ -142,11 +144,28 @@ function liveProcessProvider(
             data: { sequence: 0, occurredAt: new Date().toISOString() },
             normalized: { type: 'status', status: 'started' },
           }
+          if (options.lateUsage === 'prefix') {
+            yield {
+              id: 'event-1',
+              type: 'usage',
+              data: { sequence: 1, occurredAt: new Date().toISOString() },
+              usage: { inputTokens: 4, outputTokens: 1 },
+              usageMode: 'delta',
+            }
+          }
           await exited(harness())
         },
         result: async () => {
           await exited(harness())
-          return { ...(await session.result()), success: false, error: 'native process stopped' }
+          const result = await session.result()
+          if (options.lateUsage) {
+            return {
+              ...result,
+              ...(options.lateUsage === 'mismatch' ? { sessionId: 'another-session' } : {}),
+              usage: { inputTokens: 12, outputTokens: 6, cacheReadInputTokens: 3 },
+            }
+          }
+          return { ...result, success: false, error: 'native process stopped' }
         },
         status: async (statusOptions) => {
           if (cancelRequests.length && options.stopUnavailable) return 'unknown'
@@ -235,8 +254,8 @@ function ofKind<K extends SpawnEvent['kind']>(
 function retainedLeaf(
   provider: AgentEnvironmentProvider,
   factory = providerAsExecutor(provider),
+  profile = testAgentProfile('leaf'),
 ): Agent<unknown, string> {
-  const profile = testAgentProfile('leaf')
   return Object.assign(
     { name: 'leaf', act: async () => 'unused' },
     {
@@ -649,12 +668,22 @@ it.each([false, true])(
 )
 
 describe('a deadline that ends a retained turn', () => {
-  it.each([undefined, 1_500])(
-    'records settlement only after the physical process stops (async stop: %s)',
-    async (asynchronousStopMs) => {
+  it.each(['full', 'prefix', 'mismatch'] as const)(
+    'keeps only bound usage after stopping the physical process (%s)',
+    async (lateUsage) => {
       const directory = await scratch('native-stop-deadline-')
       const runDir = join(directory, 'run')
-      const live = liveProcessProvider(join(directory, 'provider.json'), { asynchronousStopMs })
+      const live = liveProcessProvider(join(directory, 'provider.json'), {
+        asynchronousStopMs: lateUsage === 'prefix' ? 1_500 : undefined,
+        lateUsage,
+      })
+      const profile = testAgentProfile('leaf', {
+        model: {
+          provider: 'offline',
+          default: 'offline-test-model',
+          metadata: { credentialSource: 'subscription' },
+        },
+      })
       // The deadline arms at admission, before the provider creates and dispatches the process,
       // so it has to outlast that setup for the turn it ends to hold a running process. A fixed
       // 1.5 s lost that race on a loaded gate host (11-20, load 24); ten times this host's own
@@ -664,7 +693,7 @@ describe('a deadline that ends a retained turn', () => {
         {
           name: 'root',
           act: async (_task, scope) => {
-            scope.spawn(retainedLeaf(live.provider), 'child task', {
+            scope.spawn(retainedLeaf(live.provider, undefined, profile), 'child task', {
               key: 'work',
               budget: { maxIterations: 1, maxTokens: 100, deadlineMs },
             })
@@ -692,6 +721,22 @@ describe('a deadline that ends a retained turn', () => {
       expect(settlements.length).toBeGreaterThan(0)
       for (const event of settlements)
         expect(Date.parse(event.at)).toBeGreaterThanOrEqual(stoppedAt)
+      // The exact result arrives after the deadline. Its usage is a lower bound, never a
+      // second charge for the streamed prefix or permission to commit the late answer.
+      expect(ofKind(events, 'execution-result').some((row) => row.id === 'root:s0')).toBe(false)
+      const spent = result.spentTotal
+      expect(spent.tokensKnown).toBe(false)
+      expect(spent.usdKnown).toBe(false)
+      expect(spent.usd).toBe(0)
+      if (lateUsage === 'mismatch') {
+        expect(spent.tokens).toMatchObject({ input: 0, output: 0 })
+      } else {
+        expect(spent.tokens).toMatchObject({ input: 12, output: 6, cacheRead: 3 })
+        const turns = spent.subscriptionTurns ?? []
+        expect(turns.reduce((sum, turn) => sum + turn.tokens.input + turn.tokens.output, 0)).toBe(
+          18,
+        )
+      }
       expect(live.destroys()).toBe(1)
       expect(
         ofKind(events, 'execution-input').every((event) => event.workspaceRetention !== true),
