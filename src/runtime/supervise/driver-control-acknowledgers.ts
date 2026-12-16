@@ -60,6 +60,13 @@ function controlStamp(path: string, poll = false): string {
   }
 }
 
+/** One stamp per path pair, independent of the managers that may read the requests. */
+export function pollControlStamp(dir?: string, steerDir?: string): string {
+  const cancel = dir === undefined ? '' : controlStamp(workerCancelRequestsFile(dir), true)
+  const steer = steerDir === undefined ? '' : controlStamp(workerSteerRequestsDir(steerDir), true)
+  return `${cancel}/${steer}`
+}
+
 interface Tail {
   file: string
   offset: number
@@ -538,6 +545,7 @@ function steerAcknowledgementDetail(outcome: Pick<DownMessageEvent, 'outcome'>):
 
 export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
   pass(phase: ControlPass): void
+  pending(): boolean
   finish(): void
 } {
   const tracked = new Map<string, WorkerCancellation>()
@@ -695,11 +703,12 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
     }
   }
 
+  const hasPending = (): boolean => waiting.size + reconciling.size + regrowing.size > 0
   const pass = (visit: ControlPass): void => {
     const phase = visit === 'poll' ? 'turn' : visit
     if (phase === 'turn') passRun()
-    ingest(visit === 'poll' && !waiting.size && !reconciling.size && !regrowing.size)
-    if (!waiting.size && !reconciling.size && !regrowing.size) return
+    ingest(visit === 'poll' && !hasPending())
+    if (!hasPending()) return
     const pending = [...reconciling.values()]
     if (phase === 'turn') {
       for (const request of [...waiting.values()]) {
@@ -727,6 +736,7 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
 
   return {
     pass,
+    pending: hasPending,
     finish(): void {
       const runRequest =
         deps.controlScope === 'run' && deps.abortRun !== undefined
