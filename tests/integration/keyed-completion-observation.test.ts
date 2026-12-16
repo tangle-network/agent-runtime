@@ -134,7 +134,7 @@ it('delivers a same-process keyed completion once after observing its durable re
         if (!spawned.ok) throw new Error(`spawn refused: ${spawned.reason}`)
         const workerId = spawned.handle.id
         await expect.poll(() => terminalCount(workerId)).toBe(1)
-        const observe = async () =>
+        const observe = async (options: { events?: boolean; eventCursor?: unknown } = {}) =>
           JSON.parse(
             (
               await jsonRpc(
@@ -142,7 +142,7 @@ it('delivers a same-process keyed completion once after observing its durable re
                 'tools/call',
                 {
                   name: 'observe_agent',
-                  arguments: { workerId },
+                  arguments: { workerId, ...options },
                 },
                 mcp.headers,
               )
@@ -159,11 +159,24 @@ it('delivers a same-process keyed completion once after observing its durable re
         await publication
         scope.signal.throwIfAborted()
         expect(mcp.settled()).toEqual([])
-        expect(await observe()).toMatchObject({
+        const standard = await observe()
+        expect(standard).toMatchObject({
+          status: 'done',
+          output: 'checked result',
+          settlementPending: { kind: 'done' },
+          events: { status: 'available' },
+        })
+        const compact = await observe({ events: false })
+        expect(compact.events).toEqual({ status: 'omitted' })
+        expect(compact).toMatchObject({
           status: 'done',
           output: 'checked result',
           settlementPending: { kind: 'done' },
         })
+        expect((await observe({ events: true })).events).toEqual(standard.events)
+        const { cursor } = standard.events as { cursor: unknown }
+        const resumed = await observe({ events: false, eventCursor: cursor })
+        expect(resumed.events).toMatchObject({ status: 'available', cursor, entries: [] })
         for (let wake = 0; wake < 3 && mcp.settled().length < 3; wake++) {
           await controls.awaitWake(wakeInput())
         }
