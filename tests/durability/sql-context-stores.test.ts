@@ -295,6 +295,39 @@ describe('SQL context store invariants', () => {
     },
   )
 
+  it('reopens queued blob writes in order across a rejected admission and immediate release', async () => {
+    const db = await database()
+    try {
+      const run = await createFencedSqlRunContext(db.adapter, 'queued')
+      const lease = await run.acquire()
+      const text = `${'z'.repeat(SQL_BLOB_CHUNK_CHARS - 2)}😀\n`.repeat(3)
+      const source = { files: [{ content: text }] }
+      const before = contentAddress(source)
+      const plain = contentAddress(text)
+      const first = lease.context.blobs.put(before, source)
+      const rejected = { invalid: true }
+      markAsUncloneable(rejected)
+      expect(() => lease.context.blobs.put(before, rejected)).toThrow(/structured-cloneable/)
+      const second = lease.context.blobs.put(plain, text)
+      source.files[0]!.content = 'changed'
+      const after = contentAddress(source)
+      const third = lease.context.blobs.put(after, source)
+      source.files.length = 0
+      await Promise.all([first, second, third, lease.release()])
+      const reopened = await createFencedSqlRunContext(db.adapter, 'queued')
+      const snapshot = await reopened.readSnapshot!()
+      expect(await snapshot.blobs.get(before)).toEqual({ files: [{ content: text }] })
+      expect(await snapshot.blobs.get(plain)).toBe(text)
+      expect(await snapshot.blobs.get(after)).toEqual({ files: [{ content: 'changed' }] })
+      const rows = db.database
+        .prepare('SELECT payload FROM agent_run_records ORDER BY revision')
+        .all() as { payload: string }[]
+      expect(rows.map(({ payload }) => JSON.parse(payload).ref)).toEqual([before, plain, after])
+    } finally {
+      db.database.close()
+    }
+  })
+
   it('refuses uncloneable input at admission and leaves the lease usable', async () => {
     const db = await database()
     try {

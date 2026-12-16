@@ -1,3 +1,4 @@
+import { MessageChannel, receiveMessageOnPort } from 'node:worker_threads'
 import { InMemorySpawnJournal } from '../../durable/in-memory-spawn-stores'
 import { parseJsonInSlices } from '../../durable/json-in-slices'
 import { replaySlice } from '../../durable/replay-slice'
@@ -22,6 +23,7 @@ import {
   SqlRunOwnershipError,
   type SqlRunStoreOptions,
 } from '../../durable/sql-run-store'
+import { ValidationError } from '../../errors'
 import type { CoordinationEvent } from '../../mcp/tools/coordination-events'
 import { type CoordinationOwnerId, foldCoordinationRecords } from './coordination-log'
 import type { BusRecord } from './event-bus'
@@ -31,7 +33,7 @@ import {
   type RunContext,
   type RunContextLease,
 } from './run-context'
-import { detachedCopy, detachedSnapshot } from './snapshot'
+import { detachedSnapshot } from './snapshot'
 import type { SpawnEvent } from './types'
 
 export { SqlRunOwnershipError } from '../../durable/sql-run-store'
@@ -189,6 +191,7 @@ export async function createFencedSqlRunContext(
         const leaseSignal = AbortSignal.any([lease.signal, failureController.signal])
         const view = await projection(lease.records, chunks)
         let tail: Promise<void> = Promise.resolve()
+        let copies: MessageChannel | undefined
         let accepting = true
         let failed: unknown
         let hasFailed = false
@@ -216,9 +219,26 @@ export async function createFencedSqlRunContext(
         const commit = (entry: Exclude<Entry, SqlStoredBlobEntry>): Promise<void> => {
           if (!accepting) return unowned()
           if (entry.kind === 'blobs') {
-            // Admission takes only the private copy. The writer checks the rest in slices.
-            const captured = detachedCopy(entry, 'SQL run record')
-            return enqueue(() => view.put(captured, lease.append, leaseSignal))
+            // Split the two halves of structuredClone. The send captures mutable input
+            // synchronously. The single writer receives in the same order, on a fresh
+            // turn if capture used the slice. A refused send queues no data or write.
+            const { port1, port2 } = (copies ??= new MessageChannel())
+            const slice = replaySlice()
+            try {
+              port1.postMessage(entry)
+            } catch (cause) {
+              throw new ValidationError('SQL run record: input must be structured-cloneable', {
+                cause,
+              })
+            }
+            return enqueue(async () => {
+              const pending = slice()
+              if (pending) await pending
+              const captured = receiveMessageOnPort(port2)!.message as SqlBlobEntry
+              const ready = slice()
+              if (ready) await ready
+              return view.put(captured, lease.append, leaseSignal)
+            })
           }
           const captured = detachedSnapshot(entry, 'SQL run record')
           return enqueue(async () => {
@@ -258,6 +278,8 @@ export async function createFencedSqlRunContext(
           async release() {
             accepting = false
             await tail
+            copies?.port1.close()
+            copies?.port2.close()
             await lease.release()
           },
         }
@@ -359,18 +381,19 @@ async function projection(entries: readonly Entry[], chunks: SqlBlobChunks) {
       append: (text: string) => Promise<void>,
       signal?: AbortSignal,
     ) {
-      const { snapshot, text } = await encodeDetachedResultBlob(ref, value, {
+      const { snapshot, parts } = await encodeDetachedResultBlob(ref, value, {
         largeSnapshots: large,
         refuseSharedMemory: true,
       })
       if (values.has(ref)) return
-      if (text.length <= SQL_INLINE_BLOB_CHARS) {
+      if (parts.reduce((n, part) => n + part.length, 0) <= SQL_INLINE_BLOB_CHARS) {
+        const text = parts.join('')
         await append(`{"kind":"blobs","ref":${JSON.stringify(ref)},"value":${text}}`)
         values.set(ref, { inline: snapshot })
         return
       }
       // Bounded staging rows first; the small record that names them publishes them.
-      const stored = await chunks.write(text, signal)
+      const stored = await chunks.write(parts, signal)
       await append(JSON.stringify({ kind: 'blobs', ref, stored }))
       values.set(ref, { stored })
       verified.add(ref)

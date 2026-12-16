@@ -12,21 +12,41 @@ export async function encodeDetachedResultBlob(
   const large = new WeakSet<object>()
   await assertContentAddress(outRef, detached, { large, refuseSharedMemory })
   const slice = replaySlice()
-  const result = await roundTrip(detached)
-  await assertContentAddress(outRef, result.snapshot, { large: largeSnapshots })
-  return result
+  // Retain each piece once, even for deeply nested transcripts. Only a consumer
+  // that needs one string should pay to flatten the whole document.
+  const parts: string[] = []
+  const snapshot = await roundTrip(detached)
+  await assertContentAddress(outRef, snapshot, { large: largeSnapshots })
+  return { parts, snapshot }
 
   // Only split containers that exceeded a hash chunk. Let native JSON handle leaf
   // values, omission, escaping and number formatting on both sides of each round trip.
-  async function roundTrip(value: unknown): Promise<{ text: string; snapshot: unknown }> {
-    if (!value || typeof value !== 'object' || !large.has(value)) return nativeRoundTrip(value)
+  async function roundTrip(value: unknown): Promise<unknown> {
+    if (typeof value === 'string' && value.length > LONG_STRING) {
+      for (const piece of stringifyStringPieces(value)) {
+        parts.push(piece)
+        const pending = slice()
+        if (pending) await pending
+      }
+      return value
+    }
     const array = Array.isArray(value)
-    if (!array && Object.getPrototypeOf(value) !== Object.prototype) return nativeRoundTrip(value)
+    if (
+      !value ||
+      typeof value !== 'object' ||
+      !large.has(value) ||
+      (!array && Object.getPrototypeOf(value) !== Object.prototype)
+    ) {
+      const { text, snapshot } = nativeRoundTrip(value)
+      parts.push(text)
+      return snapshot
+    }
     const fields = value as Record<string, unknown>
     const keys = array ? undefined : Object.keys(fields)
     const length = array ? value.length : keys!.length
     const snapshot: Record<string, unknown> | unknown[] = array ? [] : Object.create(null)
-    const parts: string[] = []
+    parts.push(array ? '[' : '{')
+    const first = parts.length
     const separate = (item: unknown) =>
       (item !== null && typeof item === 'object' && large.has(item)) ||
       (typeof item === 'string' && item.length > LONG_STRING)
@@ -36,10 +56,11 @@ export async function encodeDetachedResultBlob(
       const key = keys?.[i] ?? i
       const child = fields[key]
       if (separate(child)) {
-        const part = typeof child === 'string' ? await longString(child) : await roundTrip(child)
-        parts.push(array ? part.text : `${JSON.stringify(key)}:${part.text}`)
-        if (Array.isArray(snapshot)) snapshot.push(part.snapshot)
-        else snapshot[key] = part.snapshot
+        if (parts.length > first) parts.push(',')
+        if (!array) parts.push(JSON.stringify(key), ':')
+        const item = await roundTrip(child)
+        if (Array.isArray(snapshot)) snapshot.push(item)
+        else snapshot[key] = item
         i++
       } else {
         // Bound one native round trip by count and by string text; a non-large container's
@@ -57,25 +78,17 @@ export async function encodeDetachedResultBlob(
           : (value as unknown[]).slice(start, i)
         const part = nativeRoundTrip(group)
         const inner = part.text.slice(1, -1)
-        if (inner) parts.push(inner)
+        if (inner) {
+          if (parts.length > first) parts.push(',')
+          parts.push(inner)
+        }
         if (Array.isArray(snapshot)) snapshot.push(...(part.snapshot as unknown[]))
         else Object.assign(snapshot, part.snapshot)
       }
     }
     if (!array) Object.setPrototypeOf(snapshot, Object.prototype)
-    const inner = parts.join(',')
-    return { text: array ? `[${inner}]` : `{${inner}}`, snapshot }
-  }
-
-  // A string is immutable and survives JSON unchanged, so only its text needs building.
-  async function longString(value: string): Promise<{ text: string; snapshot: string }> {
-    let text = ''
-    for (const piece of stringifyStringPieces(value)) {
-      text += piece
-      const pending = slice()
-      if (pending) await pending
-    }
-    return { text, snapshot: value }
+    parts.push(array ? ']' : '}')
+    return snapshot
   }
 }
 
