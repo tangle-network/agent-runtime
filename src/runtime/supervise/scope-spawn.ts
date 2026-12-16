@@ -14,7 +14,6 @@ import {
   boundedChildDeadlineAt,
   CHILD_DEADLINE_REASON,
   deadlineHandInLeadMs,
-  finishesWithoutTools,
 } from './deadline'
 import { executableAgentSpecSnapshot } from './executable-spec'
 import { newExecutionAttemptId } from './materialization'
@@ -627,7 +626,14 @@ class ScopeSpawner<Out> {
     const timeBox = !(rootDeadline > 0 && deadlineAtMs >= rootDeadline)
     let clearCheckIn: (() => void) | undefined
     const remainingMs = Math.max(0, deadlineAtMs - now())
-    const leadMs = finishesWithoutTools(child.spec.profile) ? 0 : deadlineHandInLeadMs(remainingMs)
+    // A tool-free leaf hands in by finishing its answer. A reminder on a retained
+    // session can queue a second response and corrupt the first JSON value.
+    const { permissions, tools } = child.spec.profile
+    const answerOnly =
+      permissions?.['*'] === 'deny' &&
+      Object.values(permissions).every((rule) => rule === 'deny') &&
+      !Object.values(tools ?? {}).some(Boolean)
+    const leadMs = answerOnly ? 0 : deadlineHandInLeadMs(remainingMs)
     const clearHandIn =
       leadMs > 0
         ? armDeadlineTimer(remainingMs - leadMs, () => {

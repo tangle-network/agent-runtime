@@ -16,7 +16,6 @@ import {
 } from '../util'
 import {
   budgetHandInMessage,
-  finishesWithoutTools,
   handInTokensAt,
   successfulShutdownGrace,
   teardownExecutor,
@@ -296,7 +295,6 @@ export class DriverExecutionAttempt {
   // worker the rest of its grant to submit what it has instead of losing it mid-stream.
   private handInBeforeGrant(left: number, grant: number): void {
     if (this.handInDelivered || !this.worker || left > handInTokensAt(grant)) return
-    if (finishesWithoutTools(this.identity.canonicalProfile)) return
     const deliver = this.executor.deliver
     if (deliver === undefined) return
     this.handInDelivered =

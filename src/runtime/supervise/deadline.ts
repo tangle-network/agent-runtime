@@ -1,4 +1,3 @@
-import type { AgentProfile } from '@tangle-network/agent-interface'
 import { ValidationError } from '../../errors'
 import { RUNTIME_LIMIT_DEFAULTS, runtimeLimitMs } from '../runtime-limits'
 import type { Executor } from './types'
@@ -50,16 +49,6 @@ const HAND_IN_STEPS =
   'Finish the step you are on and start nothing new. Record every result you have not recorded ' +
   'yet, then hand in: call submit_result with what you have now (without that tool, end your ' +
   'turn with your report). If the work is not done, mark it incomplete and name what remains.'
-
-/** A worker explicitly denied every tool hands in by finishing its answer. An early
- * prompt on a retained session can queue another response and corrupt that answer. */
-export function finishesWithoutTools({ permissions, tools }: AgentProfile): boolean {
-  return (
-    permissions?.['*'] === 'deny' &&
-    Object.values(permissions).every((rule) => rule === 'deny') &&
-    !Object.values(tools ?? {}).some(Boolean)
-  )
-}
 
 /**
  * Tokens left in a worker's grant at which it is told to hand in: a tenth of the grant, or the
