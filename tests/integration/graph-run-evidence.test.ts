@@ -272,6 +272,34 @@ describe('setGraphStrings', () => {
     expect(readGraphStrings(one)).toEqual({ ...before, literal: hostile })
   })
 
+  it('changes one portable instruction in place and leaves shared and ambiguous lists alone', () => {
+    const source = `nodes:
+  - id: example
+    profile:
+      permissions: { "*": deny }
+      prompt:
+        instructions:
+          - >-
+            Find a failing call.
+  - id: related
+    profile: { prompt: { instructions: &other [Unrelated] } }
+  - id: copied
+    profile: { prompt: { instructions: *other } }
+  - id: multiple
+    profile: { prompt: { instructions: [One, Two] } }
+  - id: preferred
+    profile: { prompt: { appendSystemPrompt: Add, instructions: [Keep] } }
+`
+    expect(readGraphStrings(source)).toEqual({ example: 'Find a failing call.', preferred: 'Add' })
+    const next = setGraphStrings(source, { example: hostile })
+    expect(next).toBe(
+      source.replace('>-\n            Find a failing call.', JSON.stringify(hostile)),
+    )
+    expect(readGraphStrings(next)).toEqual({ example: hostile, preferred: 'Add' })
+    for (const id of ['related', 'copied', 'multiple'])
+      expect(() => setGraphStrings(source, { [id]: hostile })).toThrow(/unshared/)
+  })
+
   it('refuses an anchored or aliased prompt and a node with no prompt', () => {
     expect(() => setGraphStrings(GRAPH, { anchor: 'x' })).toThrow(/unshared/)
     expect(() => setGraphStrings(GRAPH, { alias: 'x' })).toThrow(/unshared/)
