@@ -400,7 +400,6 @@ const GRAPH_OWNED_SUPERVISE_OPTIONS = [
   'budget',
   'deliverable',
   'makeWorkerAgent',
-  'onCoordinationEvent',
   'analyzeOnSettle',
   'mapOnSettle',
   // A flow graph's entries and routes edges; its runtime-owned root runs them.
@@ -423,6 +422,7 @@ const GRAPH_OWNED_SUPERVISE_OPTIONS = [
  *  caller's leaf override slotted under the graph's pinning, `analysts` supplies lens bindings,
  *  and `journal`/`blobs`/`runId` get graph defaults. */
 const GRAPH_TRANSFORMED_SUPERVISE_OPTIONS = [
+  'onCoordinationEvent',
   'hooks',
   'authorizeMessage',
   'authorizeSpawn',
@@ -660,6 +660,8 @@ export interface RunGraphOptions extends Pick<SuperviseOptions, GraphInheritedSu
    *  graph's own spawn-binding hook on the SAME event stream — the graph never swallows the
    *  seam supervise() exposes. */
   readonly hooks?: RuntimeHooks
+  /** Commit each product coordination record before graph routing and flow observation. */
+  readonly onCoordinationEvent?: NonNullable<SuperviseOptions['onCoordinationEvent']>
   /** The analyst lens registry `analyzes` edges resolve against. ENVIRONMENT — needed only for
    *  lens analysts; an analyzes edge naming a graph NODE as its analyst needs no registry. */
   readonly analysts?: AnalystRegistry
@@ -957,6 +959,18 @@ export function superviseAgentGraph(
 
   // Every configuration fault above throws SYNCHRONOUSLY (matching `supervise()`'s own
   // contract); only the run itself is asynchronous.
+  const onCoordinationEvent: NonNullable<SuperviseOptions['onCoordinationEvent']> = async (
+    context,
+    id,
+    record,
+  ) => {
+    await opts.onCoordinationEvent?.(context, id, record)
+    // Nested routes belong to their own graph. The product observes every depth.
+    if (record.event.type === 'route' && context.depth !== 0) return
+    overlay.onCoordinationEvent(record.event)
+    flow?.observe(record.event)
+  }
+
   const start = async (): Promise<GraphResult> => {
     const superviseOptions = {
       // The backend also drives seat-bearing flow nodes, which use the managed driver lifecycle.
@@ -979,17 +993,7 @@ export function superviseAgentGraph(
       blobs,
       runId,
       hooks,
-      onCoordinationEvent: async (
-        context: { readonly depth: number },
-        _eventId: unknown,
-        record: { readonly event: Parameters<typeof overlay.onCoordinationEvent>[0] },
-      ) => {
-        // A route event belongs to the flow of the manager that published it: a flow inside a
-        // maps item or a run_graph subtask ledgers and concludes its own.
-        if (record.event.type === 'route' && context.depth !== 0) return
-        overlay.onCoordinationEvent(record.event)
-        flow?.observe(record.event)
-      },
+      onCoordinationEvent,
       // Lens routes resolve against the registry; agent routes carry their own analyst profile,
       // so a graph whose only analysts are nodes needs no registry at all.
       ...(overlay.routes.length > 0 ? { analyzeOnSettle: overlay.routes } : {}),
