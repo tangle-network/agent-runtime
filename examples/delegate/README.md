@@ -1,74 +1,37 @@
-# Say what you want in one sentence; get a result checked against reality
+# Check the file a worker writes
 
-Hand `delegate()` a plain-English instruction and a pass/fail check. A supervisor model reads the
-instruction, decides what kind of worker the job needs, builds that worker with exactly the tools it
-should have, and runs it — then settles the run **only when your check passes against the real world**,
-never on the worker's say-so.
+An agent says it finished. Can your app use the result? In this example a supervisor asks a worker to write `hello` to `out.txt`. The worker can reply `DONE`, but the [completion check](./shared.ts) reads the file itself. A missing file or a different word fails the check.
 
-```ts
-const result = await delegate(
-  'Create a file named out.txt containing exactly the word hello …',
-  {
-    backend,                                          // where the worker runs + which tools it gets
-    router: { routerBaseUrl, routerKey, model },      // the model that powers the supervisor
-    deliverable: fileDeliverable(targetAbs, target),  // the pass/fail check, read off disk
-    budget: { maxIterations: 40, maxTokens: 200_000, maxUsd: 0.5 },
-  },
-)
-```
+## Try the local example first
 
-## Why it matters
-
-Most "AI agent" wiring makes you pick the worker, write its role, list its tools, then trust whatever
-it reports back. `delegate()` inverts that: you supply the **intent** and a **check**, and it authors
-the worker for you. The check is ground truth — in this example the run is only a `winner` when
-`out.txt` actually exists and contains `hello`, read straight off the filesystem. A confident "I did
-it!" from a worker that wrote nothing still **fails** the run. And `budget` is a hard ceiling on
-iterations, tokens, and dollars, so a stuck run can't drain your key; `result.spentTotal` reports what
-it cost whether it won or gave up.
-
-## The three inputs
-
-- **`backend`** — where the worker runs and what it can touch. Here the worker gets exactly ONE tool: a
-  `write_file` confined to a scratch directory it cannot escape. Nothing else.
-- **`deliverable`** — the completion check, `{ check: () => …, describe: '…' }`. It reads disk, so the
-  result is trustworthy instead of self-reported. Always pass one.
-- **`budget`** — the hard ceiling above.
-
-## Run it — needs a Tangle router key
-
-There is no offline mode; `delegate.ts` exits immediately without a key, because a real model both
-supervises the run and powers the worker.
+From the repository root, install the dependencies, build the package and run the [scripted example](../quickstart/minimal.ts).
 
 ```bash
-TANGLE_API_KEY=<your Tangle router key> pnpm tsx examples/delegate/delegate.ts
+pnpm install --frozen-lockfile
+pnpm build
+pnpm tsx examples/quickstart/minimal.ts
 ```
 
-You'll watch the supervisor author a worker, the worker call `write_file` once, and the disk check pass:
+Look for `decision: done` after one iteration. The worker returns a fixed release note in memory. This checks your setup without a Router key or a model charge.
 
+## Delegate the file to a model
+
+This step uses **paid model calls**. The [example](./delegate.ts) uses the Router for both the supervisor and the worker. Check the [default model and current rates](https://router.tangle.tools/deepseek/deepseek-v4.1-flash?utm_source=gh-runtime-delegate&utm_medium=referral&utm_campaign=first-request) and your [credit balance](https://id.tangle.tools/app/billing) first.
+
+Create a [Router key](https://id.tangle.tools/app/keys) and set `TANGLE_API_KEY` in the process environment using your secret manager. Run this from the same checkout.
+
+```bash
+pnpm tsx examples/delegate/delegate.ts
 ```
-=== delegate() ===
-brain / worker : deepseek-v4-flash / deepseek-v4-flash
-result.kind    : winner
-file           : "hello" @ /tmp/delegate-xxxx/out.txt
-spentTotal     : {"iterations":…,"tokens":{"input":…,"output":…},"usd":…,"ms":…}
-worker out     : "DONE"
-```
 
-Optional env: `WORKER_MODEL` sets the worker's model, `BRAIN_MODEL` the supervisor's, `MODEL` sets both
-(all default to `deepseek-v4-flash`); `TANGLE_ROUTER_URL` overrides the router endpoint
-(`https://router.tangle.tools/v1`).
+The example gives the worker a `write_file` tool and a fresh temporary directory. It sets a [run budget](./delegate.ts) of 40 iterations, 200,000 tokens and $0.50. The runtime checks this budget as the job runs. The actual charge depends on the model calls.
 
-## Files
+- **`result.kind`** tells you whether the run found a `winner`. For `no-winner`, read the printed reason before retrying. Model calls can still cost money.
+- **`file`** shows the contents and the exact path to inspect. The check trims surrounding whitespace and compares the rest to `hello`, case sensitive.
+- **`spentTotal`** shows the run's recorded usage, including work that did not produce a winner. See how to check [a Router charge](https://router.tangle.tools/docs/quickstart#make-your-first-request).
 
-| file | what it is |
-|---|---|
-| `delegate.ts` | the intent, the options, and the run |
-| `shared.ts` | the confined `write_file` tool, the disk-truth check, the scratch dir, and the worker backend |
+## Use the same check in your app
 
-## Honest scope
+For an invoice export, give the worker a destination file and a list of invoices. Have your code parse the CSV, check every invoice ID against the input, and reconcile the total before releasing the file. Put those tests in `deliverable.check`. Keep the worker's reply for the log.
 
-The task here — write one file — is deliberately trivial; the point is the **pattern**: intent in,
-worker authored for you, result verified against reality. The truth-check itself is a plain filesystem
-read that needs no key, and the whole loop is guarded end-to-end by `tests/delegate-example.test.ts`
-(a paid live test when `TANGLE_API_KEY` is set, skipped for $0 otherwise).
+To change the models, set `WORKER_MODEL` and, optionally, `BRAIN_MODEL` for the supervisor. The supervisor uses the worker's model by default. `MODEL` overrides both settings. See [the shared defaults](./shared.ts) and [the test](../../tests/delegate-example.test.ts). The live test also makes paid calls if `TANGLE_API_KEY` is set.

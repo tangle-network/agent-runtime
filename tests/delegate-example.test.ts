@@ -11,13 +11,17 @@
 import { existsSync, readFileSync } from 'node:fs'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { describe, expect, it } from 'vitest'
-import { fileDeliverable, makeWriteFileBackend, scratchTarget } from '../examples/delegate/shared'
+import {
+  delegateModels,
+  fileDeliverable,
+  makeWriteFileBackend,
+  scratchTarget,
+} from '../examples/delegate/shared'
 import { delegate, supervisorInstructions } from '../src/runtime/index'
 
 const routerKey = process.env.TANGLE_API_KEY
 const routerBaseUrl = process.env.TANGLE_ROUTER_URL ?? 'https://router.tangle.tools/v1'
-const model = process.env.MODEL ?? process.env.WORKER_MODEL ?? 'deepseek-v4-flash'
-const brainModel = process.env.MODEL ?? process.env.BRAIN_MODEL ?? model
+const { model, brainModel } = delegateModels()
 
 describe('delegate example', () => {
   it('fails loud without a supervisor brain or router (offline)', async () => {
