@@ -1,12 +1,18 @@
-import { ValidationError } from '../../errors'
 import type { LiveChild, PreSeqSettled, ScopeArgs } from './scope-contract'
-import { finalizeSettlement, raceFirstSettled } from './scope-settlement'
+import { finalizeSettlement } from './scope-settlement'
 import type { NodeId, Settled } from './types'
 
 /** Commit completed children eagerly; deliver their acknowledged results exactly once. */
 export class ScopeSettlementCursor<Out> {
   readonly writes = new Set<Promise<Settled<Out>>>()
-  private readonly publications = new Map<NodeId, { seq: number; result: Promise<Settled<Out>> }>()
+  private readonly publications = new Map<
+    NodeId,
+    { child: LiveChild; result: Promise<Settled<Out>> }
+  >()
+  private readonly ordered = this.publications.values()
+  private readonly readers: Array<() => void> = []
+  private failed?: { error: unknown }
+  private consumed = 0
   private cursorSeq: number
 
   constructor(
@@ -18,37 +24,54 @@ export class ScopeSettlementCursor<Out> {
     this.cursorSeq = args.resumeFrom ? args.resumeFrom.maxCursorSeq + 1 : 0
   }
 
-  readonly next = async (): Promise<Settled<Out> | null> => {
-    for (;;) {
-      const pending = [...this.children.values()].filter((c) => !c.delivered)
-      if (pending.length === 0) {
-        await Promise.all([...this.writes])
-        return null
-      }
-      const chosen = this.firstPublished(pending)
-      if (!chosen) {
-        await raceFirstSettled(pending)
-        continue
-      }
-      chosen.delivered = true
-      return await this.published(chosen)
-    }
+  readonly next = () => this.advance(true)
+  readonly nextResolved = () => this.advance(false)
+
+  // One subscription per spawn. Racing every remaining child for every read
+  // strands a quadratic number of listeners behind slow workers.
+  watch(child: LiveChild): void {
+    void child.settled.then(this.notify, (error: unknown) => {
+      // A published failure already travels on its ordered result. A failure
+      // before publication has no result slot, so keep it for future readers.
+      if (!this.publications.has(child.id)) this.failed ??= { error }
+      this.notify()
+    })
   }
 
-  readonly nextResolved = async (): Promise<Settled<Out> | null> => {
-    for (;;) {
-      const candidates = [...this.children.values()].filter((c) => !c.delivered)
-      const pick = this.firstPublished(candidates) ?? candidates.find((c) => c.executorDone)
-      if (!pick) {
-        await Promise.all([...this.writes])
-        return null
+  private readonly notify = (): void => {
+    for (const resume of this.readers) resume()
+    this.readers.length = 0
+  }
+
+  private async advance(wait: boolean): Promise<Settled<Out> | null> {
+    // Publications are append-only in cursor sequence order. Advancing an empty
+    // iterator would end it permanently, even if more workers publish later.
+    while (this.consumed === this.publications.size) {
+      if (this.failed) throw this.failed.error
+      if (this.consumed === this.children.size) break
+      if (!wait) {
+        const done = this.completedChild()
+        if (!done) break
+        await done.settled
+      } else {
+        await new Promise<void>((resume) => {
+          this.readers.push(resume)
+        })
       }
-      if (!this.publications.has(pick.id)) {
-        await pick.settled
-        continue
-      }
-      pick.delivered = true
-      return await this.published(pick)
+    }
+    if (this.consumed === this.publications.size) {
+      await Promise.all(this.writes)
+      return null
+    }
+    const { child, result } = this.ordered.next().value!
+    this.consumed++
+    child.delivered = true
+    return result
+  }
+
+  private completedChild(): LiveChild | undefined {
+    for (const child of this.children.values()) {
+      if (child.executorDone && !child.delivered) return child
     }
   }
 
@@ -62,24 +85,12 @@ export class ScopeSettlementCursor<Out> {
         return delivered
       },
     )
-    this.publications.set(child.id, { seq, result: pending })
+    this.publications.set(child.id, { child, result: pending })
     this.writes.add(pending)
     void pending.then(
       () => this.writes.delete(pending),
       () => this.writes.delete(pending),
     )
     return pending
-  }
-
-  private firstPublished(children: LiveChild[]): LiveChild | undefined {
-    return children
-      .filter((child) => this.publications.has(child.id))
-      .sort((a, b) => this.publications.get(a.id)!.seq - this.publications.get(b.id)!.seq)[0]
-  }
-
-  private published(child: LiveChild): Promise<Settled<Out>> {
-    const publication = this.publications.get(child.id)
-    if (!publication) throw new ValidationError(`scope: child '${child.id}' has no publication`)
-    return publication.result
   }
 }

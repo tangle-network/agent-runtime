@@ -83,6 +83,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
     checkInAtTimeBox: workers.checkInAtTimeBox,
     handInBeforeTimeBox: workers.handInBeforeTimeBox,
     releaseHeld,
+    watchSettlement: (child): void => cursor.watch(child),
     publishSettlement: (child, settlement): Promise<unknown> => cursor.publish(child, settlement),
   })
   const cursor = new ScopeSettlementCursor<Out>(args, children, now, recordKeyedSettlement)
