@@ -2,7 +2,7 @@ import { execFile, execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -129,6 +129,25 @@ describe('release version check', () => {
       "names this tree; @tangle-network/agent-runtime@9.9.9 is this release's own",
     )
     expect(npm.requests).toEqual([])
+  })
+
+  it("accepts this release's own tag from a checkout whose .git is read-only", async () => {
+    // A release check after tagging runs in a gate whose .git steps cannot write.
+    const { work } = await releaseClone()
+    git(work, 'tag', '-a', 'v9.9.9', '-m', 'v9.9.9')
+    git(work, 'push', '--quiet', 'origin', 'v9.9.9')
+    git(work, 'tag', '-d', 'v9.9.9')
+    await chmod(join(work, '.git'), 0o555)
+    cleanups.push(() => chmod(join(work, '.git'), 0o755))
+    const npm = await registry(answer(200))
+
+    const result = await check(work, npm.base)
+
+    expect(result.stderr).not.toContain('could not read')
+    expect(result.code).toBe(0)
+    expect(result.stdout).toContain(
+      "names this tree; @tangle-network/agent-runtime@9.9.9 is this release's own",
+    )
   })
 
   it('admits an untagged version only on a definite registry 404', async () => {
