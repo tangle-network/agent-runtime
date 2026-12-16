@@ -37,8 +37,13 @@ import type {
 import { assertStableText, awaitAbortable } from './retained-run-binding'
 import {
   legacyRetainedCreateMaterial,
+  matchesRetainedIntent,
+  modelSendBudgetDigest,
+  rejectUnusedEnvironment,
+  requireModelSendBudgetSupport,
   retainedCreateMaterial,
   retainedEnvironmentMetadata,
+  verifyModelSendBudget,
 } from './retained-run-intent'
 import {
   admitDurably,
@@ -97,18 +102,21 @@ export async function startRetainedInteractiveRun(
     identity.sessionId,
     startOptions.onAdmission,
   )
+  const expectedBudget = modelSendBudgetDigest(startOptions.environment)
   const intent = interactiveIntent(startOptions, profile, identity)
   if (startOptions.intent === undefined) {
     // This is the only admission that can be written before provider.create.
     // A replay supplies the same record and therefore skips a duplicate write.
     await admitDurably(onAdmission, intent)
-  } else {
-    assertExactInteractiveIntent(startOptions.intent, intent, () =>
-      // A record persisted by the previous version digested the pre-interface5
-      // create projection; the exact legacy projection is accepted so an
-      // upgrade never strands an in-flight interactive run.
-      interactiveIntent(startOptions, profile, identity, legacyRetainedCreateMaterial),
+  } else if (
+    !matchesRetainedIntent(
+      parseInteractiveIntent(startOptions.intent),
+      intent,
+      expectedBudget,
+      () => interactiveIntent(startOptions, profile, identity, legacyRetainedCreateMaterial),
     )
+  ) {
+    throw new Error('interactive intent conflicts with replay material')
   }
   const providerCapabilities = AgentEnvironmentCapabilitiesSchema.parse(
     await awaitAbortable(
@@ -117,6 +125,7 @@ export async function startRetainedInteractiveRun(
     ),
   )
   assertInteractiveCapabilities(startOptions.provider.name, providerCapabilities)
+  requireModelSendBudgetSupport(expectedBudget, providerCapabilities)
 
   const environment = await createInteractiveEnvironment(
     () =>
@@ -131,7 +140,10 @@ export async function startRetainedInteractiveRun(
       }),
     startOptions.signal,
   )
+  const cleanup = { destroy: destroyInteractiveEnvironment }
+  await verifyModelSendBudget(expectedBudget, environment, cleanup)
   let capabilities: AgentEnvironmentCapabilities
+  let request: AgentInteractiveSessionStart
   try {
     assertExactEnvironment(startOptions.provider.name, environment)
     startOptions.signal?.throwIfAborted()
@@ -141,18 +153,16 @@ export async function startRetainedInteractiveRun(
       environment,
     )
     assertInteractiveMethods(startOptions.provider.name, environment)
+    request = interactiveRequest(
+      startOptions,
+      environment,
+      profile,
+      requestedProfileDigest,
+      identity,
+    )
   } catch (error) {
-    await destroyUnusedEnvironment(environment, error)
-    throw error
+    return rejectUnusedEnvironment(environment, error, cleanup)
   }
-
-  const request = interactiveRequest(
-    startOptions,
-    environment,
-    profile,
-    requestedProfileDigest,
-    identity,
-  )
   await admitDurably(onAdmission, {
     phase: 'interactive_environment',
     provider: startOptions.provider.name,
@@ -162,6 +172,7 @@ export async function startRetainedInteractiveRun(
     request,
   })
 
+  // A lost start reply can hide a live process. Keep its durable request for exact recovery.
   const ref = exactStartedRef(
     request,
     await startInteractiveProcess(
@@ -386,22 +397,6 @@ function sanitizedStartMaterial(
   }
 }
 
-function assertExactInteractiveIntent(
-  received: RetainedInteractiveIntentAdmission,
-  expected: RetainedInteractiveIntentAdmission,
-  legacyExpected?: () => RetainedInteractiveIntentAdmission,
-): void {
-  const stableReceived = parseInteractiveIntent(received)
-  if (canonicalCandidateDigest(stableReceived) !== canonicalCandidateDigest(expected)) {
-    if (
-      legacyExpected === undefined ||
-      canonicalCandidateDigest(stableReceived) !== canonicalCandidateDigest(legacyExpected())
-    ) {
-      throw new Error('interactive intent conflicts with replay material')
-    }
-  }
-}
-
 function parseInteractiveIntent(value: unknown): RetainedInteractiveIntentAdmission {
   const stable = detachedSnapshot(value, 'interactive intent')
   if (stable === null || typeof stable !== 'object' || Array.isArray(stable)) {
@@ -549,19 +544,5 @@ function assertInteractiveCapabilities(
 function assertInteractiveMethods(providerName: string, environment: AgentEnvironment): void {
   if (!environment.startInteractive || !environment.interactive) {
     throw new Error(`provider "${providerName}" exposes incomplete interactive agent controls`)
-  }
-}
-
-async function destroyUnusedEnvironment(
-  environment: AgentEnvironment,
-  cause: unknown,
-): Promise<void> {
-  try {
-    await destroyInteractiveEnvironment(environment)
-  } catch (cleanupError) {
-    throw new AggregateError(
-      [cause, cleanupError],
-      'interactive environment was invalid and could not be destroyed',
-    )
   }
 }

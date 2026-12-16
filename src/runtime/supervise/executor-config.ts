@@ -288,6 +288,16 @@ export function captureReusableExecutorConfig(
   context: string,
 ): ExecutorConfig {
   const captured = snapshotExecutorConfig(config)
+  if (
+    captured.backend === 'provider' &&
+    (captured.defaults?.providerOptions?.modelSendBudget !== undefined ||
+      captured.placements?.some(
+        ({ create }) => create.providerOptions?.modelSendBudget !== undefined,
+      ))
+  )
+    throw new ValidationError(
+      `${context}: a fixed model send authorization cannot be reused across environments`,
+    )
   const fixedIdentity =
     captured.backend === 'bridge' && captured.sessionId !== undefined
       ? 'sessionId'
@@ -476,6 +486,10 @@ export function createExecutor(config: ExecutorConfig): ExecutorFactory<unknown>
         }
         const shared = providerSeam.shared
         if (shared !== undefined && shared.refusal(spec.profile) === undefined) {
+          if (providerSeam.defaults?.providerOptions?.modelSendBudget !== undefined)
+            throw new ValidationError(
+              'A shared environment must receive its model send budget at box creation',
+            )
           // The shared box owns the box-level create options, so the dedicated provider's
           // defaults (its resources, egress and secrets) do not apply to a shared worker.
           const {

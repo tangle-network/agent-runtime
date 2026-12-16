@@ -11,6 +11,7 @@ import {
   readRunCancellation,
   reconnectRetainedRun,
   type SpawnEvent,
+  startRetainedRun,
 } from '../../src/runtime'
 import {
   type Executables,
@@ -143,9 +144,76 @@ async function assertOneIdentity(fixture: ProcessFixture, expected?: unknown): P
   return identity
 }
 
-it.each(['dispatch-refused', 'dispatch-lost-reply'] as const)(
+it.each([false, true])(
+  'a lost reply retains one detached execution with a replay outage of %s',
+  async (rootReadOutage) => {
+    await withFixture(
+      'dispatch-lost-reply',
+      executables,
+      async (fixture) => {
+        const admissions = join(fixture.directory, 'direct-admissions.jsonl')
+        const provider = fixtureProvider(fixture, 'tangle-sandbox')
+        const start = startRetainedRun({
+          provider,
+          environment: {
+            idempotencyKey: 'lost-dispatch',
+            profile: {
+              name: 'root',
+              harness: 'opencode',
+              model: { provider: 'offline', default: 'offline-test-model' },
+            },
+          },
+          turn: { turnId: 'turn', prompt: 'Read the retained record.' },
+          onAdmission: async (row) => record(admissions, row),
+        })
+        // The SDK retries the same POST. Only a lost replay leaves admission uncertain.
+        if (rootReadOutage) await expect(start).rejects.toThrow()
+        const control = rootReadOutage ? undefined : (await start).controlRef
+        const state = await fixture.state()
+        expect(requests(state, 'dispatch-reply-lost')).toHaveLength(1)
+        const posts = requests(state, 'stream-http-request')
+        expect(posts.length).toBeGreaterThan(1)
+        expect(new Set(posts.map((post) => post.bodyDigest)).size).toBe(1)
+        expect(requests(state, 'stream-replay')).toHaveLength(posts.length - 1)
+        expect(state.runs).toHaveLength(1)
+        const { environmentId, sessionId, executionId, runControlRef } = state.runs[0]!
+        const rows = readRecords(admissions)
+        expect(rows[0]).toMatchObject({ phase: 'intent', sessionId, executionId })
+        expect(rows[1]).toMatchObject({
+          phase: 'environment',
+          environmentId,
+          sessionId,
+          executionId,
+        })
+        if (rootReadOutage) {
+          expect(requests(state, 'root-read-timeout').length).toBeGreaterThan(0)
+          expect(rows).toHaveLength(2)
+          await fixture.control({ rootReadOutage: false })
+        } else {
+          expect(rows).toHaveLength(3)
+          expect(rows[2]).toMatchObject({ phase: 'dispatched', controlRef: runControlRef })
+          expect(control).toEqual(runControlRef)
+        }
+        const restored = await fixtureProvider(fixture, provider.name).get?.(environmentId)
+        expect(restored?.id).toBe(environmentId)
+        expect(await restored?.session?.(sessionId).status()).toBe('running')
+        const after = await fixture.state()
+        expect(requests(after, 'session-status').at(-1)).toMatchObject({
+          environmentId,
+          executionId,
+        })
+        expect(requests(after, 'dispatch')).toHaveLength(1)
+        expect(requests(after, 'delete')).toHaveLength(0)
+      },
+      { coordinator: false, ...(rootReadOutage && { rootReadOutage }) },
+    )
+  },
+)
+
+it.each(['dispatch-refused', 'dispatch-partial', 'dispatch-lost-reply'] as const)(
   'required native capture %s preserves the original box and dispatch identity after restart',
   async (scenario) => {
+    const refused = scenario !== 'dispatch-lost-reply'
     await withFixture(scenario, executables, async (fixture) => {
       await fixture.wait('first failed dispatch reached the actual attempt callback', async () =>
         (await fixture.state()).requests.some(
@@ -165,8 +233,13 @@ it.each(['dispatch-refused', 'dispatch-lost-reply'] as const)(
       expect(readRecords(join(fixture.directory, 'attempts.jsonl'))).toEqual([
         expect.objectContaining({ attempt: 1, error: expect.any(String) }),
       ])
-      if (scenario === 'dispatch-refused')
-        expect(requests(firstState, 'dispatch-refused')).toHaveLength(firstPosts.length)
+      if (refused) {
+        expect(requests(firstState, 'dispatch-refused').map((row) => row.status)).toEqual(
+          firstPosts.map(() => (scenario === 'dispatch-partial' ? 502 : 503)),
+        )
+      } else {
+        expect(requests(firstState, 'dispatch-reply-lost')).toHaveLength(1)
+      }
       const wire = firstPosts[0]!
       const requested = object(object(wire.input).runControlRef)
       expect(requested).toMatchObject({
@@ -174,7 +247,7 @@ it.each(['dispatch-refused', 'dispatch-lost-reply'] as const)(
         sessionId: original.intents[0]!.sessionId,
         executionId: original.intents[0]!.executionId,
       })
-      expect(firstState.runs).toHaveLength(scenario === 'dispatch-refused' ? 0 : 1)
+      expect(firstState.runs).toHaveLength(refused ? 0 : 1)
       expect(firstState.requests.some((row) => row.kind === 'required-capture-capabilities')).toBe(
         true,
       )
@@ -185,13 +258,6 @@ it.each(['dispatch-refused', 'dispatch-lost-reply'] as const)(
         ),
       ).toBe(true)
       expect(requests(firstState, 'delete')).toHaveLength(0)
-      expect(
-        firstState.requests.some(
-          (row) =>
-            row.kind ===
-            (scenario === 'dispatch-refused' ? 'dispatch-refused' : 'dispatch-reply-lost'),
-        ),
-      ).toBe(true)
       await fixture.killCoordinator()
       await fixture.control({ finish: true })
       await fixture.resume()
@@ -215,7 +281,7 @@ it.each(['dispatch-refused', 'dispatch-lost-reply'] as const)(
       const dispatched = after.filter(
         (event) => event.kind === 'execution-admitted' && event.admission.phase === 'dispatched',
       )
-      if (scenario === 'dispatch-refused') expect(dispatched).toHaveLength(1)
+      if (refused) expect(dispatched).toHaveLength(1)
       else {
         // An existing running session may dedupe without an exact receipt. Keep UNKNOWN;
         // executionId alone never authorizes an admission, abandonment or another turn.
@@ -241,14 +307,12 @@ it.each(['dispatch-refused', 'dispatch-lost-reply'] as const)(
         status: 'running',
       })
       expect(requests(state, 'dispatch')).toHaveLength(1)
-      expect(requests(state, 'execution-started-sent')).toHaveLength(
-        scenario === 'dispatch-refused' ? 1 : 0,
-      )
+      expect(requests(state, 'execution-started-sent')).toHaveLength(refused ? 1 : 0)
       expect(state.provisions[0]!.key).toBe(original.intents[0]!.idempotencyKey)
       expect(requests(state, 'delete')).toHaveLength(0)
       expect(requests(state, 'native-result-ready')).toHaveLength(0)
       const posts = requests(state, 'stream-http-request')
-      if (scenario === 'dispatch-refused') expect(posts).toHaveLength(firstPosts.length + 1)
+      if (refused) expect(posts).toHaveLength(firstPosts.length + 1)
       else {
         expect(posts.length).toBeGreaterThanOrEqual(1)
         expect(posts.length).toBeLessThanOrEqual(2)

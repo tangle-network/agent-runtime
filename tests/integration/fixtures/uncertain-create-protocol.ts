@@ -40,6 +40,7 @@ export type Scenario =
   | 'json-ambiguous'
   | 'json-native-failed'
   | 'dispatch-refused'
+  | 'dispatch-partial'
   | 'dispatch-lost-reply'
   | 'terminal-ceiling'
   | 'create-408'

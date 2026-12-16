@@ -5,10 +5,13 @@ import {
   canonicalCandidateDigest,
 } from '@tangle-network/agent-interface'
 import type {
+  AgentEnvironment,
+  AgentEnvironmentCapabilities,
   AgentTurnInput,
   CreateAgentEnvironmentInput,
 } from '@tangle-network/agent-interface/environment-provider'
 import { recordValue } from '../record-value'
+import { markBoxStanding } from './supervise/error-message'
 import { promptOptionsFromAgentTurnInput } from './turn-input'
 
 function definedMaterial(fields: Record<string, unknown>): Record<string, unknown> {
@@ -17,6 +20,68 @@ function definedMaterial(fields: Record<string, unknown>): Record<string, unknow
 
 function recordNames(value: object | undefined): string[] | undefined {
   return value === undefined ? undefined : Object.keys(value).sort()
+}
+
+/** The provider owns the terms and active ledger. Runtime binds the exact create request. */
+export function modelSendBudgetDigest(
+  input: Pick<CreateAgentEnvironmentInput, 'providerOptions'> | undefined,
+): string | undefined {
+  const options = input?.providerOptions
+  const request = options?.modelSendBudget
+  if (options && Object.hasOwn(options, 'modelSendBudget') && request === undefined)
+    throw new Error('The named model send authorization is missing its terms')
+  return request === undefined ? undefined : canonicalCandidateDigest(request)
+}
+
+export function requireModelSendBudgetSupport(
+  expected: string | undefined,
+  capabilities: AgentEnvironmentCapabilities | undefined,
+) {
+  if (expected === undefined) return
+  const create = capabilities?.create
+  if (!create || !('modelSendBudget' in create) || create.modelSendBudget !== true)
+    throw new Error('The provider cannot verify a model send authorization')
+}
+
+type CleanupOptions = {
+  preserve?: boolean
+  destroy?: (environment: AgentEnvironment) => Promise<void>
+}
+
+/** A lookup, a replay or an uncertain create never transfers ownership. Keep the key
+ * replayable whenever its box still stands, including after failed cleanup. */
+export async function rejectUnusedEnvironment(
+  environment: AgentEnvironment,
+  cause: unknown,
+  options: CleanupOptions = {},
+): Promise<never> {
+  if (options.preserve || environment.creation !== 'created' || !environment.destroy)
+    throw markBoxStanding(cause)
+  try {
+    if (options.destroy) await options.destroy(environment)
+    else await environment.destroy()
+  } catch (cleanupError) {
+    throw markBoxStanding(
+      new AggregateError([cause, cleanupError], 'Environment setup and cleanup both failed'),
+    )
+  }
+  throw cause
+}
+
+export async function verifyModelSendBudget(
+  expected: string | undefined,
+  environment: AgentEnvironment,
+  options: CleanupOptions & { reattach?: boolean } = {},
+) {
+  if (options.reattach && expected === undefined) return
+  const actual =
+    'modelSendBudgetDigest' in environment ? environment.modelSendBudgetDigest : undefined
+  if (actual === expected) return
+  return rejectUnusedEnvironment(
+    environment,
+    new Error('The environment did not prove the requested model send authorization'),
+    { ...options, preserve: options.preserve || options.reattach },
+  )
 }
 
 /** Replay-only projection of the create identity persisted before Interface 5. */
@@ -60,7 +125,20 @@ export function retainedCreateMaterial(
     proxySecrets: environment.proxySecrets,
     metadataKeys: recordNames(environment.metadata),
     providerOptionNames: recordNames(environment.providerOptions),
+    modelSendBudgetDigest: modelSendBudgetDigest(environment),
   })
+}
+
+export function matchesRetainedIntent<T>(
+  received: T,
+  expected: T,
+  expectedBudget: string | undefined,
+  legacy: () => T,
+) {
+  const digest = canonicalCandidateDigest(received)
+  if (digest === canonicalCandidateDigest(expected)) return true
+  // A name-only option commitment cannot prove the terms of a later request.
+  return expectedBudget === undefined && digest === canonicalCandidateDigest(legacy())
 }
 
 /** Add the retained ownership marker without attaching turn identity. */
