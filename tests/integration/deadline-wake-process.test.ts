@@ -82,7 +82,11 @@ it.skipIf(process.platform === 'win32').for(['wait', 'submit', 'debounce'] as co
                   task,
                   scope,
                 }) => {
-                  const connection = await connectHttpMcp({ url, protectedHeaders })
+                  const connection = await connectHttpMcp({
+                    url,
+                    protectedHeaders,
+                    headers: { connection: 'close' },
+                  })
                   const call = async (name: string, args: Record<string, unknown>) =>
                     JSON.parse(await connection.callTool(name, args))
                   try {
