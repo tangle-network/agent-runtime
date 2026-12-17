@@ -45,6 +45,8 @@ const serial = [
   'tests/profile-training.test.ts',
   'tests/integration/top-web.test.ts',
   'tests/integration/deadline-wake-process.test.ts',
+  // Recovery must keep the original child deadline across two controllers and a real disk fault.
+  'tests/integration/supervise-journal-outage.test.ts',
   // The lease race starts real processes and the paired matrix fsyncs every result.
   'tests/candidate-execution-claim.test.ts',
 ]
