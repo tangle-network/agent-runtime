@@ -63,6 +63,8 @@ export interface RetainedExecutorContext {
    *  turn ended over its budget or past its deadline. */
   readonly holdOnSettle?: (spent: Spend) => boolean
   readonly admissions: readonly RetainedRunAdmission[]
+  /** Recovery only. A committed execution identity must survive an interrupted settlement. */
+  readonly priorMaterialization?: ProfileMaterializationReceipt
   readonly onReady?: () => void | Promise<void>
   readonly onAdmission: RetainedRunAdmissionHook
   /** How far an owner's retained execution's event stream was read, and the hook that moves it;

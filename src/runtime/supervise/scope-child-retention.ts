@@ -160,6 +160,14 @@ export function createChildRetention({
       | undefined,
   ): RetainedExecutorContext => ({
     now,
+    ...(recovery?.priorMaterialization && continuing === undefined
+      ? {
+          priorMaterialization: detachedSnapshot(
+            recovery.priorMaterialization,
+            'prior materialization',
+          ),
+        }
+      : {}),
     ...(continuing === undefined
       ? {}
       : {
