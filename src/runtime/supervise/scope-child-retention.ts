@@ -166,6 +166,8 @@ export function createChildRetention({
             recovery.priorMaterialization,
             'prior materialization',
           ),
+          readPriorBindings: () =>
+            detachedSnapshot(readLive().executionBindings, 'prior execution bindings'),
         }
       : {}),
     ...(continuing === undefined

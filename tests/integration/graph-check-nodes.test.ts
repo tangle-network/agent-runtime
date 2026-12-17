@@ -811,7 +811,7 @@ check: { node: verify, pointer: /pass, equals: true }
   ])
 }, 125_000)
 
-it('resumes a committed command binding after a driver kill and refuses a changed receipt', async () => {
+async function interruptibleCheck() {
   const directory = await mkdtemp(join(tmpdir(), 'committed-graph-check-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const cwd = join(directory, 'work')
@@ -844,6 +844,11 @@ check: { node: publish, pointer: /pass, equals: true }
     )
   const runDir = join(directory, 'run')
   const file = join(runDir, 'command-checks.jsonl')
+  return { cwd, file, runDir, runner }
+}
+
+it('resumes a committed command binding after a driver kill and refuses a changed receipt', async () => {
+  const { cwd, file, runDir, runner } = await interruptibleCheck()
   for (const corrupt of [false, true]) {
     await expect(runner('after-binding')).rejects.toMatchObject({ signal: 'SIGKILL' })
     const original = await readFile(file, 'utf8')
@@ -881,3 +886,28 @@ check: { node: publish, pointer: /pass, equals: true }
     }
   }
 }, 245_000)
+
+it('keeps a committed check binding when the first attempt reported no profile', async () => {
+  const { cwd, file, runDir, runner } = await interruptibleCheck()
+  // Fail staging before the first command, leaving the node's immutable profile unknown.
+  await mkdir(runDir)
+  const staging = join(runDir, 'graph-evidence')
+  await writeFile(staging, 'blocked')
+  await expect(runner('after-failure')).rejects.toMatchObject({ signal: 'SIGKILL' })
+  await rm(staging)
+  await expect(runner('resume-after-binding')).rejects.toMatchObject({ signal: 'SIGKILL' })
+  const receipt = JSON.parse(await readFile(file, 'utf8'))
+  const events = (await createFileRunContext(runDir).journal.loadTree('interrupted-check'))!.filter(
+    (event) => event.id === receipt.nodeId,
+  )
+  expect(events.filter((event) => event.kind === 'materialized')).toMatchObject([
+    { receipt: { status: 'unknown' } },
+  ])
+  expect(events.at(-1)).toMatchObject({
+    kind: 'execution-bound',
+    binding: { status: 'known', descriptor: { receiptDigest: contentAddress(receipt) } },
+  })
+  await rm(file)
+  await expect(runner('resume')).rejects.toThrow(/committed check receipt is missing or changed/)
+  expect(await readFile(join(cwd, 'publishes'), 'utf8')).toBe('publish\n')
+}, 185_000)

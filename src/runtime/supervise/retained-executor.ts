@@ -19,6 +19,7 @@ import { type TraceRootWriter, traceRootWriter } from './trace-root'
 import type { TraceSource } from './trace-source'
 import type {
   AgentSpec,
+  ExecutionBindingReceipt,
   ExecutorContext,
   ExecutorFactory,
   ExecutorResult,
@@ -65,6 +66,8 @@ export interface RetainedExecutorContext {
   readonly admissions: readonly RetainedRunAdmission[]
   /** Recovery only. A committed execution identity must survive an interrupted settlement. */
   readonly priorMaterialization?: ProfileMaterializationReceipt
+  /** Read after mount. Later attempts can have known bindings on an initially unknown node. */
+  readonly readPriorBindings?: () => readonly ExecutionBindingReceipt[]
   readonly onReady?: () => void | Promise<void>
   readonly onAdmission: RetainedRunAdmissionHook
   /** How far an owner's retained execution's event stream was read, and the hook that moves it;

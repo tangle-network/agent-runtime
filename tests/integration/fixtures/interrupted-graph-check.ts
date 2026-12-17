@@ -18,15 +18,16 @@ if (phase === 'start') await writeFile(join(directory, 'work', 'first-pid'), Str
 const { graph } = await loadGraphFile(join(directory, 'checks.yaml'))
 const runDir = join(directory, 'run')
 const { journal } = createFileRunContext(runDir)
-if (phase === 'after-binding') {
+if (phase === 'after-binding' || phase === 'resume-after-binding' || phase === 'after-failure') {
   // Crash only after the real file journal acknowledges the child binding.
   const append = journal.appendEvent.bind(journal)
   journal.appendEvent = async (root, event) => {
     await append(root, event)
     if (
       event.kind === 'execution-bound' &&
-      event.binding.status === 'known' &&
-      event.binding.descriptor.kind === 'graph-check'
+      (event.binding.status === 'known'
+        ? event.binding.descriptor.kind === 'graph-check'
+        : phase === 'after-failure' && event.binding.reason === 'executor-failed-before-receipt')
     )
       process.kill(process.pid, 'SIGKILL')
   }
@@ -37,6 +38,6 @@ const { result } = await runGraph(graphFromStored(graph), {
   runDir,
   journal,
   runId: 'interrupted-check',
-  resume: phase === 'resume',
+  resume: phase === 'resume' || phase === 'resume-after-binding',
 })
 if (result.kind !== 'winner') throw new Error(JSON.stringify(result))

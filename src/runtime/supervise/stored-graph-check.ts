@@ -911,14 +911,23 @@ export function bindGraphCheckNodes(
         const prior = file
           ? await replayCheckReceipt(file, binding, checkDigest, taskDigest)
           : await replayContextReceipt(context!, runId!, binding, checkDigest, taskDigest)
-        // Once a receipt is committed, a missing or changed row is a storage fault. Never
-        // redispatch a command whose earlier effects have already been acknowledged.
-        if (
-          committed?.status === 'known' &&
-          (!prior ||
-            committed.execution.kind !== 'graph-check-receipt' ||
-            committed.execution.id !== contentAddress(prior))
-        )
+        // A later attempt can commit a receipt without replacing the node's unknown profile.
+        // Its binding has the same authority to prevent a second command.
+        const digest = prior && contentAddress(prior)
+        const changed =
+          committed?.status === 'known'
+            ? committed.execution.kind !== 'graph-check-receipt' ||
+              committed.execution.id !== digest
+            : retained
+                ?.readPriorBindings?.()
+                .some(
+                  (entry) =>
+                    entry.status === 'known' &&
+                    (!prior ||
+                      entry.descriptor.kind !== 'graph-check' ||
+                      entry.descriptor.receiptDigest !== digest),
+                )
+        if (changed)
           throw new ValidationError('runGraph: committed check receipt is missing or changed')
         if (prior) return settle(prior, 0, 'replay')
         const started = Date.now()
