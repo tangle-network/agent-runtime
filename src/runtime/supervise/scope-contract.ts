@@ -231,7 +231,7 @@ export interface LiveChild {
   /** Mirrors the journal's statement about a retained execution so `makeTreeView` reports it. */
   retainedExecution?: RetainedExecutionState
   retainedPendingCause?: RetainedPendingCause
-  /** Resolves with the terminal settlement WITHOUT a `seq` — `next()` stamps the seq. */
+  /** Resolves after publication with the original settlement. The cursor assigns its sequence. */
   readonly settled: Promise<PreSeqSettled>
   /** Synchronous mirror of `settled`'s value once it has resolved (else `undefined`). */
   resolved?: PreSeqSettled
