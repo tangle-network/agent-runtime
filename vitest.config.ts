@@ -45,6 +45,8 @@ const serial = [
   'tests/profile-training.test.ts',
   'tests/integration/top-web.test.ts',
   'tests/integration/deadline-wake-process.test.ts',
+  // The restart case must renew its lease in the original 15-second run.
+  'tests/integration/runtime-secret-bindings.test.ts',
   // Recovery must keep the original child deadline across two controllers and a real disk fault.
   'tests/integration/supervise-journal-outage.test.ts',
   // The lease race starts real processes and the paired matrix fsyncs every result.
