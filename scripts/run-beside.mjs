@@ -1,56 +1,50 @@
 #!/usr/bin/env node
-// Run a long, mostly waiting lane beside a main command: `node scripts/run-beside.mjs '<lane>' <main...>`.
-// The lane's lines are prefixed with `[lane]`. When either side fails, the other is stopped and its
-// status is the result; otherwise the result waits for both. release:check uses it so the
-// full-window placement proofs (minutes of real outage time, little CPU) overlap the rest of the
-// suite instead of setting its length.
+// Placement waits beside the whole run. Only a successful main command may start the
+// remaining commands, each in a separate process so Vitest cannot share a worker pool.
 import { spawn } from 'node:child_process'
-import { createInterface } from 'node:readline'
 
-const [lane, ...main] = process.argv.slice(2)
-if (!lane || main.length === 0) {
-  console.error("usage: node scripts/run-beside.mjs '<lane command>' <main command...>")
+const [lane, main, ...after] = process.argv.slice(2)
+if (!lane || !main || after.some((command) => !command)) {
+  console.error("usage: node scripts/run-beside.mjs '<lane>' '<main>' ['<after main>' ...]")
   process.exit(2)
 }
 
-const start = (command, args, prefix) => {
-  const child = spawn(command, args, {
-    detached: true,
-    shell: args.length === 0,
-    stdio: prefix ? ['ignore', 'pipe', 'pipe'] : 'inherit',
-  })
-  if (prefix)
-    for (const stream of [child.stdout, child.stderr])
-      createInterface({ input: stream }).on('line', (line) => console.log(`${prefix} ${line}`))
-  const done = new Promise((settle) =>
-    child.on('close', (code, signal) => settle(code ?? (signal ? 128 : 1))),
-  )
-  return { child, done }
+const running = new Set()
+let failure = 0
+function stop(code) {
+  if (failure) return
+  failure = code
+  for (const child of running) {
+    if (!child.pid) continue
+    try {
+      process.kill(-child.pid, 'SIGTERM')
+    } catch (error) {
+      if (error.code !== 'ESRCH') console.error(error)
+    }
+  }
 }
-const stop = ({ child }) => {
-  try {
-    process.kill(-child.pid, 'SIGTERM')
-  } catch {}
+for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => stop(130))
+
+function run(command) {
+  return new Promise((resolve) => {
+    if (failure) return resolve()
+    // The release script supplies plain, space-separated arguments. Never evaluate a shell.
+    const [file, ...args] = command.split(' ')
+    const child = spawn(file, args, { detached: true, stdio: 'inherit' })
+    running.add(child)
+    console.log(`run-beside: start ${command}`)
+    child.once('error', (error) => {
+      console.error(error)
+      stop(1)
+    })
+    child.once('close', (code, signal) => {
+      running.delete(child)
+      console.log(`run-beside: exit ${code ?? signal} ${command}`)
+      if (code !== 0) stop(code ?? 128)
+      resolve()
+    })
+  })
 }
 
-const sides = { lane: start(lane, [], '[lane]'), main: start(main[0], main.slice(1)) }
-for (const signal of ['SIGINT', 'SIGTERM'])
-  process.on(signal, () => {
-    stop(sides.lane)
-    stop(sides.main)
-    process.exit(130)
-  })
-
-const first = await Promise.race(
-  Object.entries(sides).map(([name, side]) => side.done.then((code) => ({ name, code }))),
-)
-const other = first.name === 'lane' ? 'main' : 'lane'
-if (first.code !== 0) {
-  console.error(`run-beside: ${first.name} exited ${first.code}; stopping ${other}`)
-  stop(sides[other])
-  await sides[other].done
-  process.exit(first.code)
-}
-const code = await sides[other].done
-if (code !== 0) console.error(`run-beside: ${other} exited ${code}`)
-process.exit(code)
+await Promise.all([run(lane), run(main).then(() => Promise.all(after.map(run)))])
+process.exitCode = failure
