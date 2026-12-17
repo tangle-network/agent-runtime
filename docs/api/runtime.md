@@ -23919,6 +23919,30 @@ Caller-side runtime hooks (telemetry, policy, product extensions). Composed AFTE
  graph's own spawn-binding hook on the SAME event stream — the graph never swallows the
  seam supervise() exposes.
 
+##### onCoordinationEvent?
+
+> `readonly` `optional` **onCoordinationEvent?**: (`context`, `eventId`, `record`) => `void` \| `Promise`\<`void`\>
+
+Commit each product coordination record before graph routing and flow observation.
+
+###### Parameters
+
+###### context
+
+[`SupervisorNodeContext`](#supervisornodecontext)
+
+###### eventId
+
+`` `sha256:${string}` ``
+
+###### record
+
+[`BusRecord`](#busrecord)\<[`CoordinationEvent`](#coordinationevent)\>
+
+###### Returns
+
+`void` \| `Promise`\<`void`\>
+
 ##### analysts?
 
 > `readonly` `optional` **analysts?**: [`AnalystRegistry`](#analystregistry)
