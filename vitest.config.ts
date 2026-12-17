@@ -45,6 +45,8 @@ const serial = [
   'tests/profile-training.test.ts',
   'tests/integration/top-web.test.ts',
   'tests/integration/deadline-wake-process.test.ts',
+  // The root must accept its child's hand-in before their shared 20-second deadline.
+  'tests/kernel/accepted-result-settles.test.ts',
   // The restart case must renew its lease in the original 15-second run.
   'tests/integration/runtime-secret-bindings.test.ts',
   // Recovery must keep the original child deadline across two controllers and a real disk fault.
@@ -71,7 +73,6 @@ const serialA = [
 // Filesystem contention can spend the reset window before the first refusal is recorded.
 const serialB = [
   'tests/integration/repeated-driver-refusals.test.ts', // 216
-  'tests/kernel/accepted-result-settles.test.ts', // 79
   'tests/integration/supervise-parking.test.ts', // 48
   'tests/integration/retained-interactive-delegation.test.ts',
   'tests/improvement-cycle.test.ts',
