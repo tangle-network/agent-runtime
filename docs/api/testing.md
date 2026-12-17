@@ -774,6 +774,34 @@ Caller-side runtime hooks (telemetry, policy, product extensions). Composed AFTE
 
 [`RunGraphOptions`](runtime.md#rungraphoptions).[`hooks`](runtime.md#hooks-6)
 
+##### onCoordinationEvent?
+
+> `readonly` `optional` **onCoordinationEvent?**: (`context`, `eventId`, `record`) => `void` \| `Promise`\<`void`\>
+
+Commit each product coordination record before graph routing and flow observation.
+
+###### Parameters
+
+###### context
+
+[`SupervisorNodeContext`](runtime.md#supervisornodecontext)
+
+###### eventId
+
+`` `sha256:${string}` ``
+
+###### record
+
+[`BusRecord`](runtime.md#busrecord)\<[`CoordinationEvent`](runtime.md#coordinationevent)\>
+
+###### Returns
+
+`void` \| `Promise`\<`void`\>
+
+###### Inherited from
+
+[`RunGraphOptions`](runtime.md#rungraphoptions).[`onCoordinationEvent`](runtime.md#oncoordinationevent)
+
 ##### analysts?
 
 > `readonly` `optional` **analysts?**: [`AnalystRegistry`](runtime.md#analystregistry)
@@ -2648,7 +2676,7 @@ lost acknowledgement and durable restart; the record is not pull-visible until t
 
 ###### Inherited from
 
-[`SuperviseOptions`](runtime.md#superviseoptions).[`onCoordinationEvent`](runtime.md#oncoordinationevent)
+[`SuperviseOptions`](runtime.md#superviseoptions).[`onCoordinationEvent`](runtime.md#oncoordinationevent-1)
 
 ##### extraTools?
 

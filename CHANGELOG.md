@@ -1,3 +1,25 @@
+## 15.0.18
+
+Reduce connection resets when a coordination client reuses an idle HTTP socket after an event loop stall. The listener allows extra time for queued bytes without retrying a tool call or extending its execution deadline.
+
+Report live, queued and available worker slots on each spawn without rebuilding the full history of the manager's children.
+
+Trace graph checks through success, failure and recovery. Each attempt links to its command receipt, and replaying a receipt adds no extra tool call.
+
+Graph runs now accept the same `onCoordinationEvent` callback as ordinary supervision. Runtime waits for the caller to commit each record before applying the graph's own routing.
+
+When a graph resumes after multiple interruptions, a check with an initially unknown profile now stops if its committed receipt is missing or changed. An intact receipt still replays without running the command again.
+
+Release checks run independent integration tests side by side once the timing and memory checks finish. A failure in any group still stops the release.
+
+When a retained worker times out, keep usage reported during cleanup as a lower bound without accepting the late answer.
+
+Model prices from the Router catalog at 9d2d20c8f4 (committed 2026-12-16): 127 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+
+Managers drain child results in publication order without rescanning the whole team or attaching another listener to every unfinished worker on every read. Waiting readers can resume after an empty batch, and each result still waits for its journal acknowledgement.
+
+Nested managers watching the same inbox share a timer. Idle managers wake when requests change. Pending cancellation and steering keep their regular checks.
+
 ## 15.0.17
 
 Provider executions can carry a per-environment model send budget through creation and replay. Runtime requires proof of the same authorization before dispatching a turn. Supervisory usage limits remain separate. A missing or inconsistent dispatch reply leaves the original environment available for recovery.
