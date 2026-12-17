@@ -27,10 +27,11 @@ export function createWorkerObservation({
 }) {
   // This manager's own children that have not settled, and those of them still waiting for a
   // worker slot. The slot allocator is shared by the whole tree, so its reading is read live.
+  const reader = scopeNodeReaders.get(opts.scope)
   const liveWorkerCount = (): number =>
-    opts.scope.view.nodes.filter((n) => isLiveNodeStatus(n.status)).length
+    reader?.counts.live ?? opts.scope.view.nodes.filter((n) => isLiveNodeStatus(n.status)).length
   const queuedWorkerCount = (): number =>
-    opts.scope.view.nodes.filter((n) => n.status === 'queued').length
+    reader?.counts.queued ?? opts.scope.view.nodes.filter((n) => n.status === 'queued').length
 
   // A snapshot of every still-in-flight worker — the liveness signal a wake
   // returns when its wait elapses, so the supervisor can tell "worker still running, keep waiting"
@@ -89,7 +90,7 @@ export function createWorkerObservation({
   // one is running or undelivered. The converse is unsafe (e.g. replayed settlements),
   // so fall back to the full check when counts are inconclusive or a scope is custom.
   const hasPendingWorker = (): boolean => {
-    const count = scopeNodeReaders.get(opts.scope)?.childCount
+    const count = reader?.childCount
     if (count !== undefined && count > ledger.length + flushedAnalystRuns.size) return true
     const { running, unqueued } = openWork()
     return running.length > 0 || unqueued.length > 0
@@ -136,8 +137,10 @@ export function createWorkerObservation({
   // conserved pool is then the only fence, so there is no finite slot count). A spawn past the
   // bound is queued rather than refused; this reading tells the driver whether a new worker starts
   // at once or waits behind the queue. Policy (whether to spawn) stays with the driver.
-  const freeWorkerSlots = (): number | null =>
-    (opts.scope as Partial<Scope<unknown>>).workerCapacity?.freeSlots ?? null
+  const freeWorkerSlots = (): number | null => {
+    if (reader) return reader.freeSlots
+    return (opts.scope as Partial<Scope<unknown>>).workerCapacity?.freeSlots ?? null
+  }
 
   // The LIVE read of one worker. Guarded because `createCoordinationTools` is bound to a `Scope`
   // it did not construct — an older or hand-rolled scope may not implement `progress` at all, and

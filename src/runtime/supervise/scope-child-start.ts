@@ -26,6 +26,7 @@ import {
   writeWorkerInteractiveAdmission,
 } from './interactive-admission'
 import { authoredAgentIdentity } from './materialization'
+import { isLiveNodeStatus } from './node-status'
 import { type RetainedChildRecovery, retainedExecutorSeamKey } from './retained-executor'
 import { nestedTeardownScopes } from './scope-capabilities'
 import type { createChildRetention } from './scope-child-retention'
@@ -220,6 +221,7 @@ export function liveChildRecord<C>(
   executor: Executor<C>,
   start: {
     readonly granted: boolean
+    readonly counts: { live: number; queued: number }
     readonly controller: AbortController
     readonly ownedTreeRoot: NodeId | undefined
     readonly traceRoots: TraceRootWriter
@@ -233,6 +235,8 @@ export function liveChildRecord<C>(
   const askTeardown = singleFlightTeardown(executor, () => {
     live.teardownAttempts += 1
   })
+  const { counts } = start
+  let status: LiveChild['status'] = start.granted ? 'acquiring' : 'queued'
   const live: LiveChild = {
     admission: child.admission,
     events: new WorkerEvents(
@@ -254,7 +258,17 @@ export function liveChildRecord<C>(
     ),
     id,
     executionTask: child.task,
-    status: start.granted ? 'acquiring' : 'queued',
+    // A nested manager can yield a slot and queue again. Count every transition,
+    // including cancellation before admission and failure before execution.
+    get status() {
+      return status
+    },
+    set status(next) {
+      if (next === status) return
+      counts.live += Number(isLiveNodeStatus(next)) - Number(isLiveNodeStatus(status))
+      counts.queued += Number(next === 'queued') - Number(status === 'queued')
+      status = next
+    },
     runtime: executor.runtime,
     ...(ownedTreeRoot === undefined ? {} : { ownedTreeRoot }),
     // Only an executor with a transcript port has a capture to bind to its attempt; a leaf with

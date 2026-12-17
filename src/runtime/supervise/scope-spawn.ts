@@ -117,11 +117,16 @@ interface StartCleanup {
 /** Own child admission, keyed identity and executor startup. */
 export function createScopeSpawner<Out>(deps: ScopeSpawnerDeps) {
   const spawner = new ScopeSpawner<Out>(deps)
-  return { spawn: spawner.spawn, recordKeyedSettlement: spawner.keys.recordSettlement }
+  return {
+    spawn: spawner.spawn,
+    recordKeyedSettlement: spawner.keys.recordSettlement,
+    counts: spawner.counts,
+  }
 }
 
 class ScopeSpawner<Out> {
   readonly keys: ScopeKeyRegistry<Out>
+  readonly counts = { live: 0, queued: 0 }
   private spawnOrdinal: number
   private progressSeq = 0
 
@@ -387,6 +392,7 @@ class ScopeSpawner<Out> {
     const handle = childHandle<C>(child, children, controller)
     const live = liveChildRecord(args, child, executor, {
       granted: permit.granted,
+      counts: this.counts,
       controller,
       ownedTreeRoot,
       traceRoots,
@@ -399,6 +405,8 @@ class ScopeSpawner<Out> {
       live.status = status
     }
     children.set(id, live)
+    this.counts.live++
+    if (live.status === 'queued') this.counts.queued++
     if (opts.key !== undefined) {
       this.keys.markLive(opts.key, id, child.identity as NodeExecutionIdentity, recovery && handle)
     }
