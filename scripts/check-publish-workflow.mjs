@@ -206,13 +206,13 @@ assertEqual(scripts.test, 'pnpm run build && pnpm run typecheck && pnpm run lint
 // release:check runs `pnpm run test`'s steps itself so that the full-window placement proofs, which
 // load dist/, start after its last build and run as a lane beside the rest of the vitest run.
 const releaseSteps = scripts['release:check'].split(' && ')
-const suiteStep = "node scripts/run-beside.mjs 'pnpm run test:placement-windows' vitest run --project parallel --project 'serial*'"
+const suiteStep = "node scripts/run-beside.mjs 'pnpm run test:placement-windows' 'vitest run --project parallel --project serial' 'vitest run --project serial-a' 'vitest run --project serial-b' 'vitest run --project serial-c'"
 const suite = releaseSteps.indexOf(suiteStep)
 if (suite === -1) throw new Error(`release:check must run its suite as ${suiteStep}`)
 assertEqual(
   releaseSteps.slice(suite - 3, suite).join(' && '),
   'pnpm run build && pnpm run typecheck && pnpm run lint',
-  'release:check runs pnpm run test with its vitest run split into two lanes',
+  'release:check builds, type checks and lints before running the suite',
 )
 assertEqual(
   scripts['test:placement-windows'],
@@ -227,7 +227,7 @@ const vitestProjects = [
 assertEqual(
   vitestProjects.toSorted().join(','),
   'parallel,placement-windows,serial,serial-a,serial-b,serial-c',
-  'vitest projects the two release lanes run between them',
+  'all Vitest projects selected by release:check',
 )
 const releaseCheck = scripts['release:check']
 const releaseCheckCommands = [

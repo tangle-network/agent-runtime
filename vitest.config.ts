@@ -25,12 +25,9 @@ const placementWindows = [
 // Heavy-but-robust resume/kill suites (durability/*, runtime/supervisor-*) stay in the pool — they
 // tolerate process-death timing and serializing them would lengthen the serial wall past baseline.
 //
-// Those files spend most of their wall on real waits, so running them one at a time left the host
-// idle for about 25 minutes of release:check. Files whose assertion is a latency, lease or memory
-// measurement keep the host to themselves (`serial`); the rest run in `serial-a`, `serial-b` and
-// `serial-c`, three single-file queues of about equal wall that share the drained host with each
-// other and with the placement lane. Put a new file in `serial` only when contention changes its
-// verdict, and otherwise in the queue with the least wall.
+// Keep the latency, lease and memory measurements together. Once they finish,
+// release:check starts the other three queues in separate Vitest processes.
+// Within one process, projects with the same groupOrder share one worker limit.
 const serial = [
   // The archive qualification writes about 9 GiB when it cannot use tmpfs. Other tests fsync.
   'tests/candidate-workspace-streaming-memory.test.ts',
@@ -101,7 +98,7 @@ const serialC = [
 ]
 const serialQueues = [...serialA, ...serialB, ...serialC]
 
-// One file at a time, after the pool. Queues with the same `groupOrder` run beside each other.
+// The default test command runs all projects in one process and keeps the serial limit.
 const serialQueue = (
   name: string,
   include: string[],
