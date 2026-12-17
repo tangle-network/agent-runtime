@@ -36,13 +36,18 @@ import type { CompletionCheckContext } from './completion-gate'
 import { runtimeCheckFactory } from './flow-brain'
 import type { AgentGraph, GraphTopology, RunGraphOptions } from './graph'
 import { holdsCheckNode, parseGraphSubtaskTopology } from './graph-topology'
-import { attestRuntimeOwnedNoProviderDispatch } from './materialization'
+import {
+  attestRuntimeOwnedNoProviderDispatch,
+  attestRuntimeOwnedPendingExecutor,
+  finalizeRuntimeOwnedPendingExecutor,
+} from './materialization'
 import {
   prepareRetainedExecutor,
   registerRetainedExecutorPreparation,
   retainedExecutorContext,
 } from './retained-executor'
-import type { AgentSpec, ExecutorFactory, ExecutorResult } from './types'
+import { createPushTraceSource } from './trace-source'
+import type { AgentSpec, Executor, ExecutorFactory, ExecutorResult } from './types'
 
 /** An environment-owned check command, run outside the agent's conversation. */
 export interface GraphCommandCheck {
@@ -146,6 +151,15 @@ interface CommandCheckReceipt {
   readonly outputTruncated: boolean
   readonly nativeValid: boolean
   readonly valid: boolean
+  /** Optional on historical receipts. Covers the staged input and full redacted check transcript. */
+  readonly observation?: {
+    readonly startedAt: number
+    readonly endedAt: number
+    readonly inputDigest: string | null
+    readonly transcriptDigest: string
+    readonly grantedMemoryMB?: number
+    readonly transport: string
+  }
   /** Check nodes only: the parsed last stdout line. */
   readonly json?: Record<string, unknown>
   readonly outputs?: IsolatedCheckOutputEvidence
@@ -327,8 +341,7 @@ export function bindGraphCommand(
   const checkLeaf = async (out: unknown, context: CompletionCheckContext): Promise<boolean> => {
     const node = context.node
     const nodeName = context.profile.name
-    if (!node || !node.nodeId || !node.attemptId || !nodeName || !nodeNames.has(nodeName))
-      return false
+    if (!node?.nodeId || !node.attemptId || !nodeName || !nodeNames.has(nodeName)) return false
     // Always execute for a fresh leaf. A prior success, even for identical output, never skips
     // this check. gateFactoryOnDeliverable deduplicates only one invocation's exact artifact.
     const outputDigest = contentAddress(out)
@@ -484,9 +497,7 @@ async function runLocalCheck(
       ),
     ),
   )
-  const inputDigest = retention
-    ? canonicalCandidateDigest(await scanMaterializedWorkspaceManifest(evidence))
-    : undefined
+  const inputDigest = canonicalCandidateDigest(await scanMaterializedWorkspaceManifest(evidence))
   const timeoutMs = check.timeoutMs ?? CHECK_TIMEOUT_MS
   const command: Parameters<typeof runSettledCommand>[0] = {
     command: '/bin/sh',
@@ -518,7 +529,7 @@ async function runLocalCheck(
   const captured = captureOptions
     ? await retainIsolatedCheckOutputs(
         captureOptions,
-        inputDigest!,
+        inputDigest,
         async (path, maxBytes, signal) => {
           const before = snapshot ? undefined : prior.get(path)
           if (before) {
@@ -540,6 +551,7 @@ async function runLocalCheck(
       : captured
   return {
     exitCode: result.timedOut ? null : result.exitCode,
+    inputDigest,
     stdout: result.stdout,
     output: result.stdout + result.stderr + timedOut,
     ...(outputs && { outputs }),
@@ -547,6 +559,8 @@ async function runLocalCheck(
 }
 
 interface CheckExecution {
+  grantedMemoryMB?: number
+  inputDigest?: string
   exitCode: number | null
   stdout: string
   output: string
@@ -598,8 +612,10 @@ async function runBoxCheck(
       sandboxId: result.box.sandboxId,
       inputDigest: result.box.inputDigest,
     }
+    const granted = result.box?.memoryMB
     if (result.succeeded)
       return {
+        ...(granted === undefined ? {} : { grantedMemoryMB: granted }),
         exitCode: 0,
         stdout: result.value.stdout,
         output: result.value.stdout + result.value.stderr,
@@ -617,6 +633,7 @@ async function runBoxCheck(
         nativeValid,
         ...(result.outputs && { outputs: result.outputs }),
         ...(nativeValid && box && { box }),
+        ...(granted === undefined ? {} : { grantedMemoryMB: granted }),
       }
     throw new Error(
       redact(`runGraph: check node ${node} box ${result.reason}: ${result.diagnostic}`, secrets),
@@ -678,13 +695,12 @@ async function replayContextReceipt(
   runId: string,
   binding: string,
   checkDigest: string,
-): Promise<GraphCheckOutput | undefined> {
+): Promise<CommandCheckReceipt | undefined> {
   for (const event of (await context.journal.loadTree(runId)) ?? []) {
     if (event.kind !== 'execution-evidence') continue
     const row = ((await context.blobs.get(event.outRef)) as { graphCheckReceipt?: unknown })
       ?.graphCheckReceipt
-    if (isReceipt(row) && row.binding === binding && row.checkDigest === checkDigest)
-      return checkOutput(row)
+    if (isReceipt(row) && row.binding === binding && row.checkDigest === checkDigest) return row
   }
   return undefined
 }
@@ -694,13 +710,12 @@ async function replayCheckReceipt(
   file: string,
   binding: string,
   checkDigest: string,
-): Promise<GraphCheckOutput | undefined> {
+): Promise<CommandCheckReceipt | undefined> {
   return withJsonlFileLock(file, async (canonicalPath) => {
     for await (const row of readCommittedJsonLines<unknown>(canonicalPath, {
       allowMissing: true,
     })) {
-      if (isReceipt(row) && row.binding === binding && row.checkDigest === checkDigest)
-        return checkOutput(row)
+      if (isReceipt(row) && row.binding === binding && row.checkDigest === checkDigest) return row
     }
     return undefined
   })
@@ -797,11 +812,9 @@ export function bindGraphCheckNodes(
     judges: 'assignment' | 'task',
     ...[profile, spawn]: Parameters<MakeWorkerAgent>
   ) => {
-    const checkDigest = contentAddress({
-      ...check,
-      timeoutMs: check.timeoutMs ?? CHECK_TIMEOUT_MS,
-      at: local?.cwd ?? 'box',
-    })
+    const command = { ...check, timeoutMs: check.timeoutMs ?? CHECK_TIMEOUT_MS }
+    const checkDigest = contentAddress({ ...command, at: local?.cwd ?? 'box' })
+    const transport = local ? (checkProcess ? 'check-process' : 'local') : 'sandbox'
     // The spawn's assignment is stable across a resume, so a settled traversal replays its receipt.
     // A maps item that failed runs again on a resume under the same assignments, so a check inside
     // an item graph is bound to the task it judges as well: the same task replays its receipt, and
@@ -815,9 +828,45 @@ export function bindGraphCheckNodes(
         ...(options.trigger === undefined ? {} : { trigger: options.trigger }),
         ...(judges === 'task' ? { task: contentAddress(task) } : {}),
       })
-    const executorFactory: ExecutorFactory<unknown> = (_spec, context_) => {
+    const executorFactory: ExecutorFactory<unknown> = (spec, context_) => {
+      const node = context_.node
+      if (!node?.nodeId || !node.attemptId || !spawn)
+        throw new ValidationError(`runGraph: check node ${id} ran outside a supervised node`)
+      const { nodeId, attemptId } = node
+      const trace = createPushTraceSource({ runId: attemptId })
+      const declaration = {
+        effectiveProfile: spec.profile,
+        backend: 'graph-check',
+        model: { status: 'unknown' as const, reason: 'check nodes run without a model' },
+        execution: { kind: 'graph-check-attempt', id: attemptId },
+        materializer: 'graph-check',
+        plan: { commandDigest: contentAddress(command), transport },
+      }
       let artifact: ExecutorResult<unknown> | undefined
-      const settle = (out: GraphCheckOutput, ms: number): ExecutorResult<unknown> => {
+      const settle = (row: CommandCheckReceipt, ms: number, disposition: 'executed' | 'replay') => {
+        const receiptDigest = contentAddress(row)
+        // Replaying an earlier settle binds the new attempt to the original row. It is not a
+        // second invocation and must never emit a second tool call.
+        // Only a grant confirmed by the sandbox on this attempt is an applied limit.
+        const observation = disposition === 'executed' ? row.observation : undefined
+        const acknowledged =
+          observation?.grantedMemoryMB === undefined
+            ? declaration
+            : {
+                ...declaration,
+                resources: {
+                  status: 'known' as const,
+                  memoryMb: observation.grantedMemoryMB,
+                  origin: 'reported' as const,
+                  observedAt: new Date(observation.endedAt).toISOString(),
+                },
+              }
+        finalizeRuntimeOwnedPendingExecutor(executor, acknowledged, {
+          attemptId,
+          binding: { nodeId, checkDigest, disposition, receiptDigest },
+          descriptor: { kind: 'graph-check', disposition, checkDigest, receiptDigest },
+        })
+        const out = checkOutput(row)
         artifact = {
           out,
           outRef: contentAddress(out),
@@ -834,41 +883,40 @@ export function bindGraphCheckNodes(
         return artifact
       }
       const execute = async (task: unknown, signal: AbortSignal) => {
-        const node = context_.node
-        if (!node?.nodeId || !node.attemptId || !spawn)
-          throw new ValidationError(`runGraph: check node ${id} ran outside a supervised node`)
         const binding = bindingOf(task)
-        const attempt = { binding, checkDigest, nodeId: node.nodeId, attemptId: node.attemptId }
+        const attempt = { binding, checkDigest, nodeId, attemptId }
         const prior = file
           ? await replayCheckReceipt(file, binding, checkDigest)
           : await replayContextReceipt(context!, runId!, binding, checkDigest)
-        if (prior) return settle(prior, 0)
+        if (prior) return settle(prior, 0, 'replay')
         const started = Date.now()
-        const staged = runDir ? undefined : await mkdtemp(join(tmpdir(), 'graph-check-'))
-        const evidence = join(
-          runDir ?? (staged as string),
-          'graph-evidence',
-          contentAddress(attempt).slice('sha256:'.length, 'sha256:'.length + 24),
-        )
-        const box = placement as GraphCheckPlacement
-        const localEnv = checkProcess ? (checkProcess.env ?? {}) : process.env
-        const secrets = await readSecrets(
-          local ? check.secrets?.filter((name) => localEnv[name]) : check.secrets,
-          local
-            ? localEnv
-            : typeof box.env === 'function'
-              ? await box.env({ node: id, secrets: check.secrets ?? [], signal })
-              : (box.env ?? {}),
-          id,
-        )
-        const retention = check.outputs && {
-          ...check.outputs,
-          executionId: binding,
-          artifacts: options.checkArtifacts!,
-          redact: (bytes: Uint8Array) => redactBytes(bytes, secrets, check.outputs!.maxFileBytes),
-        }
         let ran: Awaited<ReturnType<typeof runLocalCheck>>
+        let staged: string | undefined
+        let secrets: Record<string, string>
         try {
+          const box = placement as GraphCheckPlacement
+          const localEnv = checkProcess ? (checkProcess.env ?? {}) : process.env
+          secrets = await readSecrets(
+            local ? check.secrets?.filter((name) => localEnv[name]) : check.secrets,
+            local
+              ? localEnv
+              : typeof box.env === 'function'
+                ? await box.env({ node: id, secrets: check.secrets ?? [], signal })
+                : (box.env ?? {}),
+            id,
+          )
+          const retention = check.outputs && {
+            ...check.outputs,
+            executionId: binding,
+            artifacts: options.checkArtifacts!,
+            redact: (bytes: Uint8Array) => redactBytes(bytes, secrets, check.outputs!.maxFileBytes),
+          }
+          staged = runDir ? undefined : await mkdtemp(join(tmpdir(), 'graph-check-'))
+          const evidence = join(
+            runDir ?? (staged as string),
+            'graph-evidence',
+            contentAddress(attempt).slice('sha256:'.length, 'sha256:'.length + 24),
+          )
           await writeEvidence(evidence, task, options.trigger)
           ran = local
             ? await runLocalCheck(
@@ -889,14 +937,35 @@ export function bindGraphCheckNodes(
                 secrets,
                 retention,
               )
+        } catch (error) {
+          trace.record({
+            toolName: 'graph-check',
+            callId: attemptId,
+            startedAt: started,
+            endedAt: Date.now(),
+            args: { checkDigest, binding, transport },
+            status: 'error',
+            error: 'check failed before receipt',
+          })
+          throw error
         } finally {
           if (staged) await rm(staged, { recursive: true, force: true })
         }
-        const { output, truncated } = tail(redact(ran.output, secrets))
+        const transcript = redact(ran.output, secrets)
+        const { output, truncated } = tail(transcript)
+        const observation = {
+          transport,
+          startedAt: started,
+          endedAt: Date.now(),
+          inputDigest: ran.inputDigest ?? ran.box?.inputDigest ?? null,
+          transcriptDigest: contentAddress(transcript),
+          ...(ran.grantedMemoryMB === undefined ? {} : { grantedMemoryMB: ran.grantedMemoryMB }),
+        }
         const json = lastJsonObject(redact(ran.stdout, secrets))
         const receipt: Omit<CommandCheckReceipt, 'key'> = {
           version: 1,
           ...attempt,
+          observation,
           nodeName: id,
           outputDigest: contentAddress(task),
           exitCode: ran.exitCode,
@@ -909,16 +978,29 @@ export function bindGraphCheckNodes(
           ...(ran.outputs === undefined ? {} : { outputs: ran.outputs }),
           ...(ran.box === undefined ? {} : { box: ran.box }),
         }
+        const row = { ...receipt, key: receiptKey(receipt) }
+        trace.record({
+          toolName: 'graph-check',
+          callId: attemptId,
+          startedAt: started,
+          endedAt: observation.endedAt,
+          args: { checkDigest, binding, transport, inputDigest: observation.inputDigest },
+          status: receipt.valid ? 'ok' : 'error',
+          ...(ran.exitCode === null ? {} : { exitCode: ran.exitCode }),
+          result: {
+            receiptDigest: contentAddress(row),
+            transcriptDigest: observation.transcriptDigest,
+            outputTruncated: truncated,
+          },
+        })
         // Without an evidence channel the settle itself is still journaled and replayed.
         if (file) await appendReceipt(file, workspace, receipt)
-        else
-          await retainedExecutorContext(context_)?.onEvidence?.({
-            graphCheckReceipt: { ...receipt, key: receiptKey(receipt) },
-          })
-        return settle(checkOutput(receipt), Date.now() - started)
+        else await retainedExecutorContext(context_)?.onEvidence?.({ graphCheckReceipt: row })
+        return settle(row, Date.now() - started, 'executed')
       }
-      return attestRuntimeOwnedNoProviderDispatch({
+      const executor: Executor<unknown> = attestRuntimeOwnedNoProviderDispatch({
         runtime: 'graph-check',
+        traceSource: () => trace.source,
         execute,
         // A recovered check replays its receipt, or runs the idempotent command again.
         recover: execute,
@@ -929,6 +1011,11 @@ export function bindGraphCheckNodes(
           if (!artifact) throw new ValidationError(`runGraph: check node ${id} has not settled`)
           return artifact
         },
+      })
+      return attestRuntimeOwnedPendingExecutor(executor, 'graph-check', declaration, {
+        attemptId,
+        binding: { nodeId, checkDigest },
+        descriptor: { kind: 'graph-check', transport },
       })
     }
     const spec = {
