@@ -206,7 +206,7 @@ assertEqual(scripts.test, 'pnpm run build && pnpm run typecheck && pnpm run lint
 // release:check runs `pnpm run test`'s steps itself so that the full-window placement proofs, which
 // load dist/, start after its last build and run as a lane beside the rest of the vitest run.
 const releaseSteps = scripts['release:check'].split(' && ')
-const suiteStep = "node scripts/run-beside.mjs 'pnpm run test:placement-windows' vitest run --project parallel --project serial"
+const suiteStep = "node scripts/run-beside.mjs 'pnpm run test:placement-windows' vitest run --project parallel --project 'serial*'"
 const suite = releaseSteps.indexOf(suiteStep)
 if (suite === -1) throw new Error(`release:check must run its suite as ${suiteStep}`)
 assertEqual(
@@ -219,12 +219,14 @@ assertEqual(
   'RUNTIME_FULL_PLACEMENT_WINDOWS=1 vitest run --project placement-windows',
   'full placement windows lane',
 )
+const vitestConfig = readFileSync(resolve(repoRoot, 'vitest.config.ts'), 'utf8')
 const vitestProjects = [
-  ...readFileSync(resolve(repoRoot, 'vitest.config.ts'), 'utf8').matchAll(/test: \{\s*name: '([^']+)'/gu),
+  ...vitestConfig.matchAll(/test: \{\s*name: '([^']+)'/gu),
+  ...vitestConfig.matchAll(/serialQueue\('([^']+)'/gu),
 ].map((match) => match[1])
 assertEqual(
   vitestProjects.toSorted().join(','),
-  'parallel,placement-windows,serial',
+  'parallel,placement-windows,serial,serial-a,serial-b,serial-c',
   'vitest projects the two release lanes run between them',
 )
 const releaseCheck = scripts['release:check']
