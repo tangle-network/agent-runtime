@@ -137,6 +137,17 @@ const checkBoxSchema = z
   .object({ sandboxId: z.string().min(1), inputDigest: sha256DigestSchema })
   .strict()
 
+const checkObservationSchema = z
+  .object({
+    startedAt: z.number().int().nonnegative(),
+    endedAt: z.number().int().nonnegative().max(8_640_000_000_000_000),
+    inputDigest: sha256DigestSchema.nullable(),
+    transcriptDigest: sha256DigestSchema,
+    grantedMemoryMB: z.number().int().positive().optional(),
+    transport: z.enum(['local', 'check-process', 'sandbox']),
+  })
+  .strict()
+
 interface CommandCheckReceipt {
   readonly version: 1
   readonly key: string
@@ -152,14 +163,7 @@ interface CommandCheckReceipt {
   readonly nativeValid: boolean
   readonly valid: boolean
   /** Optional on historical receipts. Covers the staged input and full redacted check transcript. */
-  readonly observation?: {
-    readonly startedAt: number
-    readonly endedAt: number
-    readonly inputDigest: string | null
-    readonly transcriptDigest: string
-    readonly grantedMemoryMB?: number
-    readonly transport: string
-  }
+  readonly observation?: z.infer<typeof checkObservationSchema>
   /** Check nodes only: the parsed last stdout line. */
   readonly json?: Record<string, unknown>
   readonly outputs?: IsolatedCheckOutputEvidence
@@ -695,12 +699,19 @@ async function replayContextReceipt(
   runId: string,
   binding: string,
   checkDigest: string,
+  taskDigest: string,
 ): Promise<CommandCheckReceipt | undefined> {
   for (const event of (await context.journal.loadTree(runId)) ?? []) {
     if (event.kind !== 'execution-evidence') continue
     const row = ((await context.blobs.get(event.outRef)) as { graphCheckReceipt?: unknown })
       ?.graphCheckReceipt
-    if (isReceipt(row) && row.binding === binding && row.checkDigest === checkDigest) return row
+    if (
+      isReceipt(row) &&
+      row.binding === binding &&
+      row.checkDigest === checkDigest &&
+      row.outputDigest === taskDigest
+    )
+      return row
   }
   return undefined
 }
@@ -710,12 +721,19 @@ async function replayCheckReceipt(
   file: string,
   binding: string,
   checkDigest: string,
+  taskDigest: string,
 ): Promise<CommandCheckReceipt | undefined> {
   return withJsonlFileLock(file, async (canonicalPath) => {
     for await (const row of readCommittedJsonLines<unknown>(canonicalPath, {
       allowMissing: true,
     })) {
-      if (isReceipt(row) && row.binding === binding && row.checkDigest === checkDigest) return row
+      if (
+        isReceipt(row) &&
+        row.binding === binding &&
+        row.checkDigest === checkDigest &&
+        row.outputDigest === taskDigest
+      )
+        return row
     }
     return undefined
   })
@@ -833,6 +851,8 @@ export function bindGraphCheckNodes(
       if (!node?.nodeId || !node.attemptId || !spawn)
         throw new ValidationError(`runGraph: check node ${id} ran outside a supervised node`)
       const { nodeId, attemptId } = node
+      const retained = retainedExecutorContext(context_)
+      const committed = retained?.priorMaterialization
       const trace = createPushTraceSource({ runId: attemptId })
       const declaration = {
         effectiveProfile: spec.profile,
@@ -845,22 +865,24 @@ export function bindGraphCheckNodes(
       let artifact: ExecutorResult<unknown> | undefined
       const settle = (row: CommandCheckReceipt, ms: number, disposition: 'executed' | 'replay') => {
         const receiptDigest = contentAddress(row)
-        // Replaying an earlier settle binds the new attempt to the original row. It is not a
-        // second invocation and must never emit a second tool call.
-        // Only a grant confirmed by the sandbox on this attempt is an applied limit.
-        const observation = disposition === 'executed' ? row.observation : undefined
-        const acknowledged =
-          observation?.grantedMemoryMB === undefined
-            ? declaration
+        // The command receipt identifies the original execution. A replay acquires its own
+        // attempt binding but never another command, grant or tool call.
+        const observation = checkObservationSchema.optional().parse(row.observation)
+        const acknowledged = {
+          ...declaration,
+          execution: { kind: 'graph-check-receipt', id: receiptDigest },
+          plan: { ...declaration.plan, transport: observation?.transport ?? 'unreported' },
+          ...(observation?.grantedMemoryMB === undefined
+            ? {}
             : {
-                ...declaration,
                 resources: {
                   status: 'known' as const,
                   memoryMb: observation.grantedMemoryMB,
                   origin: 'reported' as const,
                   observedAt: new Date(observation.endedAt).toISOString(),
                 },
-              }
+              }),
+        }
         finalizeRuntimeOwnedPendingExecutor(executor, acknowledged, {
           attemptId,
           binding: { nodeId, checkDigest, disposition, receiptDigest },
@@ -885,9 +907,19 @@ export function bindGraphCheckNodes(
       const execute = async (task: unknown, signal: AbortSignal) => {
         const binding = bindingOf(task)
         const attempt = { binding, checkDigest, nodeId, attemptId }
+        const taskDigest = contentAddress(task)
         const prior = file
-          ? await replayCheckReceipt(file, binding, checkDigest)
-          : await replayContextReceipt(context!, runId!, binding, checkDigest)
+          ? await replayCheckReceipt(file, binding, checkDigest, taskDigest)
+          : await replayContextReceipt(context!, runId!, binding, checkDigest, taskDigest)
+        // Once a receipt is committed, a missing or changed row is a storage fault. Never
+        // redispatch a command whose earlier effects have already been acknowledged.
+        if (
+          committed?.status === 'known' &&
+          (!prior ||
+            committed.execution.kind !== 'graph-check-receipt' ||
+            committed.execution.id !== contentAddress(prior))
+        )
+          throw new ValidationError('runGraph: committed check receipt is missing or changed')
         if (prior) return settle(prior, 0, 'replay')
         const started = Date.now()
         let ran: Awaited<ReturnType<typeof runLocalCheck>>
@@ -953,21 +985,21 @@ export function bindGraphCheckNodes(
         }
         const transcript = redact(ran.output, secrets)
         const { output, truncated } = tail(transcript)
-        const observation = {
+        const observation = checkObservationSchema.parse({
           transport,
           startedAt: started,
           endedAt: Date.now(),
-          inputDigest: ran.inputDigest ?? ran.box?.inputDigest ?? null,
+          inputDigest: ran.inputDigest ?? ran.box?.inputDigest ?? ran.outputs?.inputDigest ?? null,
           transcriptDigest: contentAddress(transcript),
           ...(ran.grantedMemoryMB === undefined ? {} : { grantedMemoryMB: ran.grantedMemoryMB }),
-        }
+        })
         const json = lastJsonObject(redact(ran.stdout, secrets))
         const receipt: Omit<CommandCheckReceipt, 'key'> = {
           version: 1,
           ...attempt,
           observation,
           nodeName: id,
-          outputDigest: contentAddress(task),
+          outputDigest: taskDigest,
           exitCode: ran.exitCode,
           output,
           outputTruncated: truncated,
@@ -995,7 +1027,7 @@ export function bindGraphCheckNodes(
         })
         // Without an evidence channel the settle itself is still journaled and replayed.
         if (file) await appendReceipt(file, workspace, receipt)
-        else await retainedExecutorContext(context_)?.onEvidence?.({ graphCheckReceipt: row })
+        else await retained?.onEvidence?.({ graphCheckReceipt: row })
         return settle(row, Date.now() - started, 'executed')
       }
       const executor: Executor<unknown> = attestRuntimeOwnedNoProviderDispatch({

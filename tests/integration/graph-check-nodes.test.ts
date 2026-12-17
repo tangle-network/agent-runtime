@@ -128,7 +128,7 @@ it('runs check nodes, loops on /pass=false, and hands evidence to a downstream c
       expect(check.materialization).toMatchObject({
         status: 'known',
         backend: 'graph-check',
-        execution: { kind: 'graph-check-attempt', id: attemptId },
+        execution: { kind: 'graph-check-receipt', id: receiptDigest },
         model: { status: 'unknown' },
         resources: { status: 'unknown' },
       })
@@ -426,6 +426,20 @@ check: { node: intake, pointer: /pass, equals: true }
   expect(node!.trace).toEqual({ status: 'unavailable', reason: 'no-tool-spans-captured' })
   expect(await readFile(join(restored, file), 'utf8')).toBe(original)
   expect(await readFile(join(cwd, 'count'), 'utf8')).toBe('ran\n')
+  const changed = join(directory, 'different-task')
+  await mkdir(changed)
+  await writeFile(join(changed, file), original)
+  const next = await loadGraphFile(join(directory, 'trigger.yaml'), {
+    source: source.replace('hello: world', 'hello: again'),
+  })
+  expect(
+    (await runGraph(graphFromStored(next.graph), { ...options, runDir: changed })).result.kind,
+  ).toBe('winner')
+  expect(JSON.parse(await readFile(join(cwd, 'received.json'), 'utf8'))).toEqual({
+    task: { hello: 'again' },
+    trigger,
+  })
+  expect(await readFile(join(cwd, 'count'), 'utf8')).toBe('ran\nran\n')
 }, 60_000)
 
 /** Run one box check node against a Sandbox HTTP peer. The peer runs the box's `find` for real over
@@ -435,7 +449,12 @@ check: { node: intake, pointer: /pass, equals: true }
 async function boxCheck(
   runtimeField: string,
   tear = false,
-  capture?: { exit: number; missing?: boolean; trigger?: Record<string, unknown> },
+  capture?: {
+    exit: number
+    missing?: boolean
+    refuseDelete?: boolean
+    trigger?: Record<string, unknown>
+  },
 ) {
   const directory = await mkdtemp(join(tmpdir(), 'graph-check-runtime-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
@@ -474,6 +493,7 @@ async function boxCheck(
     }
     if (path === self) {
       if (method === 'DELETE') {
+        if (capture?.refuseDelete) return { status: 409, body: { error: 'box still busy' } }
         await rm(root, { recursive: true, force: true })
         return { outcome: 'destroyed' }
       }
@@ -686,6 +706,26 @@ it('retains complete redacted check logs in run evidence after cloud cleanup on 
   }
 }, 60_000)
 
+it('keeps the verified input when a successful check cannot release its sandbox', async () => {
+  const result = await boxCheck('', true, { exit: 0, refuseDelete: true })
+  expect(result.requests).toContain('DELETE /v1/sandboxes/sandbox-check-box')
+  const receipt = result.evidence
+    .map(
+      (e) =>
+        (e as { graphCheckReceipt?: { outputs: IsolatedCheckOutputEvidence } }).graphCheckReceipt,
+    )
+    .find(Boolean)!
+  expect(receipt).toMatchObject({
+    exitCode: 0,
+    valid: false,
+    nativeValid: false,
+    outputs: { status: 'retained' },
+    observation: { transport: 'sandbox', inputDigest: receipt.outputs.inputDigest },
+  })
+  expect(receipt.outputs.inputDigest).toMatch(/^sha256:[a-f0-9]{64}$/)
+  expect(result.said).toContain('"kind":"no-winner"')
+}, 60_000)
+
 it('records incomplete retention as a failed check and keeps private recovery custody out of routed output', async () => {
   const result = await boxCheck('', true, { exit: 0, missing: true })
   const receipt = result.evidence
@@ -770,3 +810,74 @@ check: { node: verify, pointer: /pass, equals: true }
     ['verify', [routes[0]!.id]],
   ])
 }, 125_000)
+
+it('resumes a committed command binding after a driver kill and refuses a changed receipt', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'committed-graph-check-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const cwd = join(directory, 'work')
+  await mkdir(cwd)
+  await writeFile(
+    join(directory, 'checks.yaml'),
+    `
+graph: interrupted-check
+workspace: cwd
+nodes:
+  - id: publish
+    check: { command: 'echo publish >> publishes' }
+entry: [publish]
+edges: []
+budget: { maxIterations: 2 }
+check: { node: publish, pointer: /pass, equals: true }
+`,
+  )
+  const runner = (phase: string) =>
+    run(
+      process.execPath,
+      [
+        '--import',
+        'tsx',
+        'tests/integration/fixtures/interrupted-graph-check.ts',
+        directory,
+        phase,
+      ],
+      { timeout: 60_000 },
+    )
+  const runDir = join(directory, 'run')
+  const file = join(runDir, 'command-checks.jsonl')
+  for (const corrupt of [false, true]) {
+    await expect(runner('after-binding')).rejects.toMatchObject({ signal: 'SIGKILL' })
+    const original = await readFile(file, 'utf8')
+    const receipt = JSON.parse(original)
+    const events = async () =>
+      (await createFileRunContext(runDir).journal.loadTree('interrupted-check'))!.filter(
+        (e) => e.id === receipt.nodeId,
+      )
+    const before = await events()
+    expect(before.at(-1)?.kind).toBe('execution-bound')
+    expect(before.filter((e) => e.kind === 'materialized')).toHaveLength(1)
+    if (corrupt) {
+      await writeFile(file, JSON.stringify({ ...receipt, output: 'changed' }) + '\n')
+      await expect(runner('resume')).rejects.toThrow(
+        /committed check receipt is missing or changed/,
+      )
+      expect(await readFile(join(cwd, 'publishes'), 'utf8')).toBe('publish\npublish\n')
+    } else {
+      await runner('resume')
+      const after = await events()
+      const bindings = after.filter((e) => e.kind === 'execution-bound').map((e) => e.binding)
+      expect(after.filter((e) => e.kind === 'materialized')).toEqual(
+        before.filter((e) => e.kind === 'materialized'),
+      )
+      expect(bindings).toMatchObject(
+        ['executed', 'replay'].map((disposition) => ({
+          status: 'known',
+          descriptor: { disposition, receiptDigest: contentAddress(receipt) },
+        })),
+      )
+      expect(bindings[0]!.attemptId).not.toBe(bindings[1]!.attemptId)
+      expect(await readFile(file, 'utf8')).toBe(original)
+      expect(await readFile(join(cwd, 'publishes'), 'utf8')).toBe('publish\n')
+      await rm(runDir, { recursive: true })
+    }
+  }
+}, 245_000)
