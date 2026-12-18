@@ -141,7 +141,8 @@ export const HARNESS_INVOCATIONS: Record<LocalHarness, HarnessInvocationSpec> = 
     buildArgs: (taskPrompt) => ['--print', taskPrompt],
     // pi resolves a bare `provider/id` against every provider's catalog, so `zai/glm-4.6` can land on
     // vercel-ai-gateway (measured on pi 1.6.1); `--provider` selects the provider exactly.
-    modelArgs: (model, provider) => (provider ? ['--provider', provider, '--model', model] : ['--model', model]),
+    modelArgs: (model, provider) =>
+      provider ? ['--provider', provider, '--model', model] : ['--model', model],
     reasoningArgs: (level) => ['--thinking', level],
     // `--approve` trusts project-local files for this run, which is what an unattended
     // run in a throwaway worktree needs. It grants no OS-level escape: unlike a full
