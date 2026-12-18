@@ -302,7 +302,9 @@ function harnessProfileModel(harness: LocalHarness, profile: AgentProfile): stri
   if (!model) return undefined
   const provider = profile.model?.provider?.trim()
   if (!provider) return model
-  if (harness === 'opencode') return qualifyModelId(provider, model)
+  // opencode and pi both select the provider from a `provider/id` model (pi's `--model` takes that
+  // pattern, see the row above), so any provider the profile names renders through the model id.
+  if (harness === 'opencode' || harness === 'pi') return qualifyModelId(provider, model)
   // kimi's `-m` resolves an alias against the user's OWN kimi config, whose providers the
   // operator defines (`kimi provider …`); there is no single native provider to enforce, and
   // the CLI refuses an unknown alias itself. The qualified id passes through whole.
