@@ -5,7 +5,7 @@ import {
   type ReasoningEffort,
 } from '@tangle-network/agent-interface'
 import { qualifyModelId } from '@tangle-network/agent-profile-materialize'
-import { concreteProfileModel } from '../runtime/supervise/model-policy'
+import { concreteProfileModel, profileProviderModel } from '../runtime/supervise/model-policy'
 import { CODEX_REPRODUCIBLE_ARGS } from './codex-execution-policy'
 
 /**
@@ -53,8 +53,9 @@ interface HarnessInvocationSpec {
   buildArgs: (taskPrompt: string) => string[]
   /** Canonical prompt argument replaced with `-` when this CLI accepts stdin. */
   stdinPromptArgIndex?: number
-  /** Map a resolved model to the harness's model-selector flag. */
-  modelArgs: (model: string) => string[]
+  /** Map a resolved model, and the provider a harness takes as its own flag, to the harness's
+   *  model-selector argv. */
+  modelArgs: (model: string, provider?: string) => string[]
   /** Argv for the native reasoning-effort token agent-interface's `nativeReasoningControl`
    *  returns. Absent when the installed CLI exposes no effort control: a requested effort is
    *  then refused rather than silently dropped. */
@@ -138,8 +139,10 @@ export const HARNESS_INVOCATIONS: Record<LocalHarness, HarnessInvocationSpec> = 
     command: 'pi',
     // `--print` IS the non-interactive mode: process the prompt and exit.
     buildArgs: (taskPrompt) => ['--print', taskPrompt],
-    // pi takes a pattern that accepts `provider/id`, so a routed id passes through whole.
-    modelArgs: (model) => ['--model', model],
+    // pi resolves a bare `provider/id` against every provider's catalog, so `zai/glm-4.6` can land on
+    // vercel-ai-gateway (measured on pi 1.6.1); `--provider` selects the provider exactly.
+    modelArgs: (model, provider) =>
+      provider ? ['--provider', provider, '--model', model] : ['--model', model],
     reasoningArgs: (level) => ['--thinking', level],
     // `--approve` trusts project-local files for this run, which is what an unattended
     // run in a throwaway worktree needs. It grants no OS-level escape: unlike a full
@@ -283,9 +286,10 @@ export function harnessInvocation(
 
   const args = buildHarnessArgs(harness, composedPrompt, options)
 
-  const model = harnessProfileModel(harness, profile)
-  if (model) {
-    args.push(...invocation.modelArgs(model))
+  const selected = harnessProfileModel(harness, profile)
+  const model = selected?.model
+  if (selected) {
+    args.push(...invocation.modelArgs(selected.model, selected.provider))
   }
 
   const reasoningEffort = profile.model?.reasoningEffort
@@ -297,17 +301,22 @@ export function harnessInvocation(
 }
 
 /** Render the exact profile provider/model through the selected native harness. */
-function harnessProfileModel(harness: LocalHarness, profile: AgentProfile): string | undefined {
+function harnessProfileModel(
+  harness: LocalHarness,
+  profile: AgentProfile,
+): { model: string; provider?: string } | undefined {
   const model = concreteProfileModel(profile)
   if (!model) return undefined
   const provider = profile.model?.provider?.trim()
-  if (!provider) return model
-  if (harness === 'opencode') return qualifyModelId(provider, model)
+  if (!provider) return { model }
+  if (harness === 'opencode') return { model: qualifyModelId(provider, model) }
+  // pi takes any provider as its own `--provider` flag, with the id unqualified.
+  if (harness === 'pi') return { model: profileProviderModel(profile) ?? model, provider }
   // kimi's `-m` resolves an alias against the user's OWN kimi config, whose providers the
   // operator defines (`kimi provider …`); there is no single native provider to enforce, and
   // the CLI refuses an unknown alias itself. The qualified id passes through whole.
   if (harness === 'kimi-code') {
-    return model
+    return { model }
   }
   const nativeProvider = harness === 'codex' ? 'openai' : 'anthropic'
   if (provider !== nativeProvider) {
@@ -315,5 +324,5 @@ function harnessProfileModel(harness: LocalHarness, profile: AgentProfile): stri
       `harnessInvocation: ${harness} cannot materialize model provider ${JSON.stringify(provider)}; expected ${nativeProvider}`,
     )
   }
-  return model
+  return { model }
 }
