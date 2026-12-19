@@ -207,7 +207,7 @@
     "@tangle-network/agent-knowledge": "^23.0.9",
     "@tangle-network/agent-profile-materialize": "^1.1.64",
     "@tangle-network/agent-trace-contract": "catalog:",
-    "@tangle-network/harness-sessions": "^1.0.13",
+    "@tangle-network/harness-sessions": "^1.0.32",
     "tar-stream": "3.2.2",
     "yaml": "2.9.1",
     "zod": "catalog:"
