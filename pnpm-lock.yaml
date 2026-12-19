@@ -263,8 +263,8 @@ importers:
         specifier: 'catalog:'
         version: 2.2.2
       '@tangle-network/cli-agent-registry':
-        specifier: ^0.15.589
-        version: 0.15.589
+        specifier: ^0.15.591
+        version: 0.15.591
       '@tangle-network/harness-sessions':
         specifier: ^1.0.32
         version: 1.0.32(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
@@ -2433,8 +2433,8 @@ packages:
   '@tangle-network/cli-agent-registry@0.15.343':
     resolution: {integrity: sha512-5/KkEJMcd71U44Po1qGwj36FVmrG6R0FOl9VDR9oKxw7fHEWAd4CmdkfzBvQzYICmE2nE4NQfruMKrFbenx8Nw==}
 
-  '@tangle-network/cli-agent-registry@0.15.589':
-    resolution: {integrity: sha512-nBmiqmXUkvw8VZUihqvt90FJumt5uiUX91xY5554AUlR8UZx+568CnGkB/DiIHJE6eoAc5N7o4vLzPSIVoDjTw==}
+  '@tangle-network/cli-agent-registry@0.15.591':
+    resolution: {integrity: sha512-05hJvn2lq8TH0RBbrjiHoS934lxGasFrlp4kXcfyU9etl0Gej6nTEl7WzACBPXWFjBJlkZc89CvrwLosEmjB6A==}
 
   '@tangle-network/harness-sessions@1.0.32':
     resolution: {integrity: sha512-3O48+CVCUdbLVnZwN2RPF8bvZOzrDZLYOuVLO2suQIact/LwPRdgnpU5Yr27uXsKbhVjdyoPxL9bx3dz8KWL0w==}
@@ -6708,7 +6708,7 @@ snapshots:
       '@tangle-network/agent-core': 1.0.3(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))
       '@tangle-network/agent-interface': 5.10.52
       '@tangle-network/agent-profile-materialize': 1.1.571(@tangle-network/agent-interface@5.10.52)
-      '@tangle-network/cli-agent-registry': 0.15.589
+      '@tangle-network/cli-agent-registry': 0.15.591
       undici: 8.12.3
     transitivePeerDependencies:
       - '@modelcontextprotocol/sdk'
@@ -6751,7 +6751,7 @@ snapshots:
       jose: 6.2.15
       zod: 4.6.7
 
-  '@tangle-network/cli-agent-registry@0.15.589':
+  '@tangle-network/cli-agent-registry@0.15.591':
     dependencies:
       '@tangle-network/agent-interface': 5.10.56
       jose: 6.2.15
