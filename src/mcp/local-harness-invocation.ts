@@ -1,24 +1,30 @@
+import { type AgentProfile, nativeReasoningControl } from '@tangle-network/agent-interface'
 import {
-  type AgentProfile,
-  type HarnessType,
-  nativeReasoningControl,
-  type ReasoningEffort,
-} from '@tangle-network/agent-interface'
-import { qualifyModelId } from '@tangle-network/agent-profile-materialize'
+  HARNESS_CONFIG_ROWS,
+  type HarnessId as MaterializerHarnessId,
+  qualifyModelId,
+} from '@tangle-network/agent-profile-materialize'
+import {
+  type AgentHarnessId,
+  type ControlSlot,
+  HARNESS_ROWS,
+  type HarnessRow,
+  type WireLaunch,
+} from '@tangle-network/cli-agent-registry/harness-contracts'
+import {
+  type ControlRequest,
+  resolveControls,
+} from '@tangle-network/cli-agent-registry/harness-contracts/controls'
 import { concreteProfileModel, profileProviderModel } from '../runtime/supervise/model-policy'
 import { CODEX_REPRODUCIBLE_ARGS } from './codex-execution-policy'
 
 /**
- * Local coding harness available inside the sandbox — a narrowing of the shared `HarnessType`
- * vocabulary, NOT a private spelling of it. The harness id is `claude-code`; `claude` is the
- * EXECUTABLE name and lives only in the `command` field below. Keeping one vocabulary is what
- * lets a `LocalHarness` be handed straight to the profile materializer and the capability table
- * with no translation step.
+ * A harness the local path can launch: a registry row whose profile also lowers through the shared
+ * materializer. `LOCAL_HARNESSES` narrows it at runtime to the rows that declare a plain one-shot
+ * launch this path can fill. The id is the shared `HarnessType` vocabulary; the executable comes
+ * from the row's `names.binary`.
  */
-export type LocalHarness = Extract<
-  HarnessType,
-  'claude-code' | 'codex' | 'kimi-code' | 'opencode' | 'pi'
->
+export type LocalHarness = Extract<AgentHarnessId, MaterializerHarnessId>
 
 /** Result of mapping an `AgentProfile` + task prompt onto a harness invocation. */
 interface HarnessInvocation {
@@ -30,194 +36,150 @@ interface HarnessInvocation {
 
 interface HarnessInvocationOptions {
   /** Let an unattended process edit its isolated candidate worktree without stopping on an
-   *  interactive approval gate. A property of the WORKSPACE, not of any one CLI: each harness
-   *  contributes its own `permissionBypassArgs`, and a harness with no approval gate on its
-   *  non-interactive path contributes nothing.
+   *  interactive approval gate: the row's `permissionMode.bypass` on the exec wire. A harness with
+   *  no approval gate on its one-shot path declares an empty recipe there.
    *
-   *  This never surrenders an OS sandbox. A harness that offers one flag for "skip approvals" and
-   *  another for "skip approvals AND sandbox" must contribute the former: the sandbox is what keeps
-   *  the blast radius equal to the worktree, and without it a prompt-injected worker reaches
-   *  `~/.ssh`, `~/.aws`, and any secrets on the box. */
+   *  The bypass recipe never surrenders an OS sandbox: the sandbox is what keeps the blast radius
+   *  equal to the worktree, and without it a prompt-injected worker reaches `~/.ssh`, `~/.aws`, and
+   *  any secrets on the box. */
   dangerouslySkipPermissions?: boolean
   /** With `dangerouslySkipPermissions`: the caller owns the workspace and the machine, so the
-   *  harness gets full access, OS sandbox included (each row's `fullAccessArgs`). Only the
-   *  in-place leaf sets it; a worktree candidate keeps its sandbox. */
+   *  harness gets full access, OS sandbox included (the row's `permissionMode.fullAccess`, else its
+   *  bypass). Only the in-place leaf sets it; a worktree candidate keeps its sandbox. */
   fullAccess?: boolean
   /** Run Codex with benchmark-safe process controls and JSONL usage output.
    *  Valid only for the Codex harness. */
   codexReproducible?: boolean
 }
 
-interface HarnessInvocationSpec {
+/** The launch facts `runLocalHarness` reads for one harness. */
+interface LocalLaunch {
   command: string
+  /** The row's plain one-shot argv with `{prompt}` filled and `{workspace}` as the process cwd. */
   buildArgs: (taskPrompt: string) => string[]
-  /** Canonical prompt argument replaced with `-` when this CLI accepts stdin. */
+  /** Prompt argument replaced with `-` when this CLI takes the prompt on stdin. */
   stdinPromptArgIndex?: number
-  /** Map a resolved model, and the provider a harness takes as its own flag, to the harness's
-   *  model-selector argv. */
-  modelArgs: (model: string, provider?: string) => string[]
-  /** Argv for the native reasoning-effort token agent-interface's `nativeReasoningControl`
-   *  returns. Absent when the installed CLI exposes no effort control: a requested effort is
-   *  then refused rather than silently dropped. */
-  reasoningArgs?: (nativeLevel: string) => string[]
-  /**
-   * Argv that lets an unattended run edit its workspace without stopping on an interactive
-   * approval gate. Absent when the harness has no such gate on its non-interactive path.
-   */
-  permissionBypassArgs?: () => string[]
-  /** Argv for a run whose caller owns the workspace AND the machine it runs on, when that is
-   *  more than `permissionBypassArgs` grants. Absent means `permissionBypassArgs` already is
-   *  full access for this harness (Claude Code's skip-permissions has no OS sandbox to drop). */
-  fullAccessArgs?: () => string[]
-  /**
-   * Capability claim: a profile's MCP servers reach this harness through the shared
-   * materializer's plan on this path — the plan's files and flags must name a configuration
-   * surface the installed CLI actually reads. Absent = a profile carrying an enabled MCP
-   * server is REFUSED at admission, before any workspace state, because spawning with config
-   * the harness never loads would run the agent without its granted tools while nothing
-   * reports the loss.
-   */
-  profileMcp?: true
 }
 
-/**
- * Per-harness prompt invocation and model, effort, permission and input capabilities.
- * `harnessInvocation` composes these with the authored profile before execution.
- *
- * Every per-harness difference is a FIELD on this row, never a test on the harness name at a
- * call site: adding harness N+1 is one entry here, and a caller asking for a capability the
- * row does not declare is refused up front instead of silently losing the request.
- */
-export const HARNESS_INVOCATIONS: Record<LocalHarness, HarnessInvocationSpec> = {
-  'claude-code': {
-    command: 'claude',
-    // `-p` IS headless/print mode; the old `--headless` flag was removed from the CLI.
-    // Permission bypass is an explicit per-run opt-in below, never the public default.
-    buildArgs: (taskPrompt) => ['-p', taskPrompt],
-    // `--model` is the ONLY spelling the CLI accepts. Claude Code 2.1.239 exits 1 with
-    // `error: unknown option '-m'`; `--help` lists `--model <model>` and no short alias.
-    // The long form is also accepted by codex and opencode, so it is the safe spelling.
-    modelArgs: (model) => ['--model', model],
-    reasoningArgs: (level) => ['--effort', level],
-    permissionBypassArgs: () => ['--dangerously-skip-permissions'],
-    // `.tangle/claude-mcp.json` + `--mcp-config/--strict-mcp-config`, real claude flags.
-    profileMcp: true,
-  },
-  codex: {
-    command: 'codex',
-    buildArgs: (taskPrompt) => ['exec', taskPrompt],
-    stdinPromptArgIndex: 1,
-    modelArgs: (model) => ['-m', model],
-    reasoningArgs: (level) => ['-c', `model_reasoning_effort="${level}"`],
-    // Non-interactive editing WITHOUT surrendering the OS sandbox. `codex exec` has no approval
-    // gate to stall on (`-a/--ask-for-approval` exists only on the top-level `codex`), so
-    // `--dangerously-bypass-approvals-and-sandbox` buys nothing on the approvals axis and pays the
-    // entire sandbox for it — writes would escape the worktree to ~/.ssh, ~/.aws, and secrets.
-    // The sandbox is what MAKES the blast radius the worktree. Same form as CODEX_REPRODUCIBLE_ARGS.
-    permissionBypassArgs: () => ['--sandbox', 'workspace-write', '-c', 'approval_policy="never"'],
-    // workspace-write keeps every `.git` read-only and has no network (codex-cli 0.163.0, measured
-    // 2026-10-19: `git commit` exit 128 even with `--add-dir <git dir>`, and `curl` exit 6), so an
-    // in-place caller that commits and pushes its own tree needs the sandbox off, as Claude has.
-    fullAccessArgs: () => ['--dangerously-bypass-approvals-and-sandbox'],
-    // `-c mcp_servers={...}` inline TOML overrides — codex's own config channel.
-    profileMcp: true,
-  },
-  opencode: {
-    command: 'opencode',
-    buildArgs: (taskPrompt) => ['run', taskPrompt],
-    modelArgs: (model) => ['-m', model],
-    reasoningArgs: (level) => ['--variant', level],
-    // `opencode run` DOES gate permissions: without this it denies writes outside the
-    // working directory and phrases the refusal as "The user rejected permission", which
-    // reads as an agent that gave up rather than a harness that was never granted rights.
-    // Measured: three unattended worktree runs produced empty patches for exactly this.
-    permissionBypassArgs: () => ['--auto'],
-    // The materializer's generated `opencode.json` `mcp` block, which opencode auto-loads.
-    profileMcp: true,
-  },
-  pi: {
-    command: 'pi',
-    // `--print` IS the non-interactive mode: process the prompt and exit.
-    buildArgs: (taskPrompt) => ['--print', taskPrompt],
-    // pi resolves a bare `provider/id` against every provider's catalog, so `zai/glm-4.6` can land on
-    // vercel-ai-gateway (measured on pi 1.6.1); `--provider` selects the provider exactly.
-    modelArgs: (model, provider) =>
-      provider ? ['--provider', provider, '--model', model] : ['--model', model],
-    reasoningArgs: (level) => ['--thinking', level],
-    // `--approve` trusts project-local files for this run, which is what an unattended
-    // run in a throwaway worktree needs. It grants no OS-level escape: unlike a full
-    // sandbox bypass, the blast radius stays the working directory.
-    permissionBypassArgs: () => ['--approve'],
-    // The materializer writes `.pi/mcp.json` for the `pi-mcp-adapter` extension and declares
-    // that prerequisite on the plan's `requires`. This path does not enforce `requires`, so
-    // the claim covers the config surface, not the extension's presence.
-    profileMcp: true,
-  },
-  'kimi-code': {
-    command: 'kimi',
-    // `-p` IS headless prompt mode (verified `kimi --help`, kimi-code 2.2.0): run one prompt
-    // non-interactively and print the response. It CANNOT combine with `-y`/`--auto`, and a
-    // headless run auto-approves its tool calls, so there is no interactive approval gate on
-    // this path and the row contributes no permissionBypassArgs.
-    buildArgs: (taskPrompt) => ['-p', taskPrompt],
-    // `-m, --model <model>` takes an alias from the user's OWN kimi config (`models[modelId]`,
-    // kimi-code 2.3.0 resolveModelForReady); an unknown alias fails at the CLI with
-    // `model.not_found`, so any qualified id passes through whole below.
-    modelArgs: (model) => ['-m', model],
-    // NO reasoningArgs: kimi-code 2.x exposes no effort flag. `--thinking`/`--no-thinking`
-    // are legacy kimi-cli spellings — 2.2.0 exits 1 with `unknown option` on both — so a
-    // requested effort is refused rather than silently dropped.
-    // profileMcp: agent-profile-materialize >= 0.27.2 (the declared range floor) lowers kimi
-    // MCP to `<cwd>/.kimi-code/mcp.json` — the surface kimi-code 2.x auto-loads (2.3.0
-    // dist/main.mjs: `project: join(input.cwd, ".kimi-code", "mcp.json")`), live-probed on
-    // 2.2.0. Materializers < 0.27.2 targeted `.kimi/mcp.json` + a `--mcp-config-file` plan
-    // flag no published kimi-code accepts, so the range floor keeps the claim honest.
-    profileMcp: true,
-  },
+/** The placeholders the local path fills: the prompt, and the workspace, which is the process's
+ *  own cwd (`runLocalHarness` spawns in it). A launch naming any other one is not local. */
+const PLACEHOLDER = /\{[A-Za-z]+\}/gu
+const LOCAL_PLACEHOLDERS: ReadonlySet<string> = new Set(['{prompt}', '{workspace}'])
+
+function execWire(row: HarnessRow): Extract<WireLaunch, { kind: 'exec' }> | undefined {
+  return row.wires.find(
+    (wire): wire is Extract<WireLaunch, { kind: 'exec' }> => wire.kind === 'exec',
+  )
 }
 
-/** Every local harness, in table order — the one list `AGENT_RUNTIME_LOCAL_HARNESSES` and any
- *  other harness enumeration reads, so adding a row above is the only edit a new harness needs. */
+function localLaunch(row: HarnessRow): LocalLaunch | undefined {
+  const exec = execWire(row)
+  if (exec === undefined || exec.plain === null) return undefined
+  const argv = exec.plain ?? exec.args
+  const slots = argv.flatMap((arg) => arg.match(PLACEHOLDER) ?? [])
+  if (!slots.includes('{prompt}') || slots.some((slot) => !LOCAL_PLACEHOLDERS.has(slot))) {
+    return undefined
+  }
+  const promptIndex = argv.indexOf('{prompt}')
+  // `-` among the exec wire's own operands is the CLI's stdin prompt marker.
+  const stdin = exec.prompt === 'stdin' && exec.args.includes('-') && promptIndex >= 0
+  return {
+    command: row.names.binary,
+    // One pass per argument, so prompt text is never read as a placeholder.
+    buildArgs: (taskPrompt) =>
+      argv.map((arg) =>
+        arg.replace(PLACEHOLDER, (slot) => (slot === '{prompt}' ? taskPrompt : '.')),
+      ),
+    ...(stdin ? { stdinPromptArgIndex: promptIndex } : {}),
+  }
+}
+
+function isLocalHarness(id: string): id is LocalHarness {
+  return Object.hasOwn(HARNESS_CONFIG_ROWS, id) && Object.hasOwn(HARNESS_ROWS, id)
+}
+
+/** Each local harness's launch, read from its registry row. */
+export const HARNESS_INVOCATIONS: Partial<Record<LocalHarness, LocalLaunch>> = Object.fromEntries(
+  Object.values(HARNESS_ROWS).flatMap((row: HarnessRow) => {
+    const launch = isLocalHarness(row.names.id) ? localLaunch(row) : undefined
+    return launch ? [[row.names.id, launch]] : []
+  }),
+)
+
+/** Every local harness, in registry order: the one list `AGENT_RUNTIME_LOCAL_HARNESSES` and any
+ *  other harness enumeration reads. A row with a plain exec launch is a local harness. */
 export const LOCAL_HARNESSES = Object.keys(HARNESS_INVOCATIONS) as ReadonlyArray<LocalHarness>
 
-/**
- * Whether the harness's native control can express this reasoning effort. Admission checks read
- * this so a profile the invocation would later refuse is rejected BEFORE any workspace state is
- * created, against the same table that emits the argv. Every harness with a native control
- * expresses every rung through agent-interface's `nativeReasoningControl`.
- */
-export function harnessSupportsReasoningEffort(
-  harness: LocalHarness,
-  _reasoningEffort: ReasoningEffort,
-): boolean {
-  return HARNESS_INVOCATIONS[harness].reasoningArgs !== undefined
+function rowFor(harness: LocalHarness): HarnessRow {
+  const row = (HARNESS_ROWS as Record<string, HarnessRow>)[harness]
+  if (!row || !HARNESS_INVOCATIONS[harness]) {
+    throw new Error(`harnessInvocation: unknown harness ${String(harness)}`)
+  }
+  return row
+}
+
+function execRecipe(slot: ControlSlot): { via: string } | undefined {
+  return 'via' in slot ? slot : slot.exec
 }
 
 /**
- * Whether a profile's MCP servers reach this harness on the local-harness path — the row's
- * `profileMcp` claim that the shared materializer's plan names a config surface the installed
- * CLI reads. Admission checks read this so a profile the spawn would silently disarm is
- * rejected BEFORE any workspace state is created, against the same table that emits the argv.
+ * The argv one request adds on the exec wire, read through `resolveControls`. The local path passes
+ * argv only, so a control the row carries by env, file or hook on this wire is refused here, with
+ * the resolver's own refusals.
+ */
+function execControlArgs(
+  harness: LocalHarness,
+  request: ControlRequest,
+): { args: string[]; refused: string[] } {
+  const row = rowFor(harness)
+  const refused: string[] = []
+  const asked: [string, ControlSlot][] = []
+  if (request.model !== undefined) asked.push(['model', row.controls.model])
+  if (request.effort !== undefined) asked.push(['effort', row.controls.effort])
+  const mode = request.permissionMode
+  if (mode === 'bypass' || mode === 'fullAccess') {
+    const { permissionMode } = row.controls
+    asked.push([`permissionMode.${mode}`, permissionMode[mode] ?? permissionMode.bypass])
+  }
+  for (const [name, slot] of asked) {
+    const via = execRecipe(slot)?.via
+    if (via === 'hook') refused.push(`${name} (a hook the local path does not run)`)
+  }
+  const resolved = resolveControls(row, 'exec', request)
+  for (const refusal of resolved.refused) refused.push(`${refusal.control} (${refusal.detail})`)
+  for (const name of Object.keys(resolved.launch.env)) {
+    refused.push(`${name} (an environment control the local path does not pass)`)
+  }
+  if (resolved.launch.files.length > 0) {
+    refused.push('a file control the local path does not write')
+  }
+  return { args: resolved.launch.args, refused }
+}
+
+function execArgsOrThrow(harness: LocalHarness, request: ControlRequest): string[] {
+  const { args, refused } = execControlArgs(harness, request)
+  if (refused.length > 0) {
+    throw new Error(`harnessInvocation: ${harness} cannot express ${refused.join(', ')}`)
+  }
+  return args
+}
+
+/**
+ * Whether the harness's exec wire can express this reasoning effort. Admission checks read this so
+ * a profile the invocation would later refuse is rejected BEFORE any workspace state is created,
+ * against the same row that emits the argv.
+ */
+export function harnessSupportsReasoningEffort(harness: LocalHarness, reasoningEffort: string): boolean {
+  return execControlArgs(harness, { effort: reasoningEffort }).refused.length === 0
+}
+
+/**
+ * Whether a profile's MCP servers reach this harness on the local-harness path: the materializer's
+ * config row for the harness names an MCP surface rather than a refusal. Admission checks read this
+ * so a profile the spawn would silently disarm is rejected BEFORE any workspace state is created.
  */
 export function harnessMaterializesProfileMcp(harness: LocalHarness): boolean {
-  return HARNESS_INVOCATIONS[harness].profileMcp === true
-}
-
-/** The argv for a profile effort; `null` from agent-interface means the CLI takes no flag
- *  for that rung (opencode `none`). */
-function harnessReasoningArgs(
-  harness: LocalHarness,
-  reasoningEffort: ReasoningEffort,
-  model: string | undefined,
-): string[] {
-  const reasoningArgs = HARNESS_INVOCATIONS[harness].reasoningArgs
-  if (reasoningArgs === undefined) {
-    throw new Error(
-      `harnessInvocation: ${harness} cannot express reasoning effort ${String(reasoningEffort)}`,
-    )
-  }
-  const level = nativeReasoningControl(harness, reasoningEffort, model)
-  return level === null ? [] : reasoningArgs(level)
+  return !('refused' in HARNESS_CONFIG_ROWS[harness].mcp)
 }
 
 export function buildHarnessArgs(
@@ -225,20 +187,19 @@ export function buildHarnessArgs(
   taskPrompt: string,
   options: HarnessInvocationOptions = {},
 ): string[] {
-  const invocation = HARNESS_INVOCATIONS[harness]
-  const args = invocation.buildArgs(taskPrompt)
+  rowFor(harness)
+  const args = HARNESS_INVOCATIONS[harness]!.buildArgs(taskPrompt)
   // Reproducible mode pins `approval_policy="never"` inside its own controlled config, which is
   // the same non-interactive guarantee with the sandbox left INTACT. Emitting a blanket bypass
   // flag on top would tear that sandbox down and break the exact-argv reproducibility contract,
   // so the reproducible arg set owns approvals whenever it is active.
   if (options.dangerouslySkipPermissions && !options.codexReproducible) {
-    const bypass = options.fullAccess
-      ? (invocation.fullAccessArgs ?? invocation.permissionBypassArgs)
-      : invocation.permissionBypassArgs
-    args.push(...(bypass?.() ?? []))
+    args.push(
+      ...execArgsOrThrow(harness, { permissionMode: options.fullAccess ? 'fullAccess' : 'bypass' }),
+    )
   }
   if (options.codexReproducible) {
-    // KEPT harness-name test: same reason as `runLocalHarness` below — `codexReproducible` is a
+    // KEPT harness-name test: same reason as `runLocalHarness` — `codexReproducible` is a
     // codex-SPECIFIC public option, so this asserts caller self-consistency and throws loudly.
     if (harness !== 'codex') {
       throw new Error('harnessInvocation: codexReproducible requires the Codex harness')
@@ -255,10 +216,7 @@ export function harnessInvocation(
   taskPrompt: string,
   options: HarnessInvocationOptions = {},
 ): HarnessInvocation {
-  const invocation = HARNESS_INVOCATIONS[harness]
-  if (!invocation) {
-    throw new Error(`harnessInvocation: unknown harness ${String(harness)}`)
-  }
+  const row = rowFor(harness)
 
   if (options.codexReproducible) {
     const model = harnessProfileModel(harness, profile)
@@ -287,20 +245,29 @@ export function harnessInvocation(
   const args = buildHarnessArgs(harness, composedPrompt, options)
 
   const selected = harnessProfileModel(harness, profile)
-  const model = selected?.model
   if (selected) {
-    args.push(...invocation.modelArgs(selected.model, selected.provider))
+    // pi takes the provider as its own flag; the row's model recipe carries the id.
+    if (selected.provider) args.push('--provider', selected.provider)
+    args.push(...execArgsOrThrow(harness, { model: selected.model }))
   }
 
   const reasoningEffort = profile.model?.reasoningEffort
   if (reasoningEffort !== undefined) {
-    args.push(...harnessReasoningArgs(harness, reasoningEffort, model))
+    // Refused before the level is mapped, so a harness with no effort control refuses every rung.
+    execArgsOrThrow(harness, { effort: String(reasoningEffort) })
+    // `null` from agent-interface means the CLI takes no flag for that rung (opencode `none`).
+    const level = nativeReasoningControl(harness, reasoningEffort, selected?.model)
+    if (level !== null) args.push(...execArgsOrThrow(harness, { effort: level }))
   }
 
-  return { command: invocation.command, args, prompt: composedPrompt }
+  return { command: row.names.binary, args, prompt: composedPrompt }
 }
 
-/** Render the exact profile provider/model through the selected native harness. */
+/**
+ * Render the exact profile provider/model through the selected native harness. The row's model
+ * control takes one id; how a profile's provider reaches that id is this path's rule, since a
+ * control request carries no provider.
+ */
 function harnessProfileModel(
   harness: LocalHarness,
   profile: AgentProfile,
@@ -312,17 +279,15 @@ function harnessProfileModel(
   if (harness === 'opencode') return { model: qualifyModelId(provider, model) }
   // pi takes any provider as its own `--provider` flag, with the id unqualified.
   if (harness === 'pi') return { model: profileProviderModel(profile) ?? model, provider }
-  // kimi's `-m` resolves an alias against the user's OWN kimi config, whose providers the
-  // operator defines (`kimi provider …`); there is no single native provider to enforce, and
-  // the CLI refuses an unknown alias itself. The qualified id passes through whole.
-  if (harness === 'kimi-code') {
-    return { model }
-  }
-  const nativeProvider = harness === 'codex' ? 'openai' : 'anthropic'
-  if (provider !== nativeProvider) {
+  // codex and claude-code each speak one vendor's API; any other provider cannot reach them.
+  const nativeProvider =
+    harness === 'codex' ? 'openai' : harness === 'claude-code' ? 'anthropic' : undefined
+  if (nativeProvider !== undefined && provider !== nativeProvider) {
     throw new Error(
       `harnessInvocation: ${harness} cannot materialize model provider ${JSON.stringify(provider)}; expected ${nativeProvider}`,
     )
   }
+  // Every other harness resolves the id itself (kimi against the operator's own kimi config) and
+  // refuses an unknown one at the CLI, so the id passes through whole.
   return { model }
 }

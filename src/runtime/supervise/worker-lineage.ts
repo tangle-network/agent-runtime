@@ -31,6 +31,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
 import { join } from 'node:path'
+import { HARNESS_ROWS, type HarnessRow } from '@tangle-network/cli-agent-registry/harness-contracts'
 import { appendRunLines } from './durable-file'
 
 /** Inherited from the supervisor process to every worker unchanged. */
@@ -48,16 +49,17 @@ const OTEL_KEYS: Record<string, string> = {
   TANGLE_HOST: 'host.name',
 }
 
-/** Harness names the lineage contract accepts, from a backend type or a CLI binary name. */
-const HARNESS_ALIASES: Record<string, string> = {
-  claude: 'claude-code',
-  'claude-code': 'claude-code',
-  codex: 'codex',
-  opencode: 'opencode',
-  pi: 'pi',
-  kimi: 'kimi',
-  'kimi-code': 'kimi',
-}
+/**
+ * Harness names the lineage contract accepts, keyed by backend id, CLI binary name and alias, read
+ * from the registry rows. A row's first alias is its lineage value (kimi-code is `kimi`); a row
+ * without one is named by its id.
+ */
+const HARNESS_ALIASES: Record<string, string> = Object.fromEntries(
+  Object.values(HARNESS_ROWS).flatMap((row: HarnessRow) => {
+    const value = row.names.aliases[0] ?? row.names.id
+    return [row.names.id, row.names.binary, ...row.names.aliases].map((key) => [key, value])
+  }),
+)
 
 interface WorkerLineageOptions {
   /** Backend type (`claude-code`, `codex`, …) or the CLI binary path the worker runs. */
