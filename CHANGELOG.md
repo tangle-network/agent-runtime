@@ -1,3 +1,17 @@
+## 16.0.0
+
+Runtime reads harness token usage through `decodeUsage` and `USAGE_ROWS` from `@tangle-network/harness-sessions` (now `^1.0.32`): `decodeHarnessUsage`, `parseCodexUsageRecord`, the opencode `step_finish` projection and the shared-box opencode step receipt all decode with the same rows the Sandbox, cli-bridge and agent-eval use. Codex and Claude reports keep `input` and `output` required; an unreported cache or reasoning counter is now absent instead of a refused receipt, and a Claude `assistant.usage` delta frame that omits an unchanged counter reads as no change. Harness transcript capture takes its roots from each harness's harness-sessions store declaration, so it now covers every harness with a text store (Kimi Code, Factory, Grok, nanocode, Prime, Exo and the XDG and archived Claude and Codex roots) instead of four. Tool-part decoders are keyed by wire shape (opencode part, Anthropic `tool_use`, OpenAI tool call) and each harness names the shapes it emits.
+
+Local harness commands are now built from the `@tangle-network/cli-agent-registry` harness rows (`^0.15.591`) instead of Runtime's own five-row table. `LOCAL_HARNESSES` is every registry row with a plain one-shot exec launch that the profile materializer also lowers: claude-code, codex, opencode, pi, kimi-code, grok, factory-droids, amp, hermes, openclaw and nanocode. So harnesses such as `grok` and `factory-droids` run locally. Model, effort and permission flags come from each row's exec-wire controls through `resolveControls`. A control the local path cannot pass (a hook, an environment variable or a file) is refused at admission. Profile MCP admission reads the materializer's config row (`@tangle-network/agent-profile-materialize` `^1.1.571`). The native sub-agent tool lists and the worker-lineage aliases are read from the rows. The argv for the old five harnesses, including reproducible Codex, is unchanged.
+
+Breaking (`@tangle-network/agent-runtime/mcp`):
+- `LocalHarness` widens from the five ids `claude-code | codex | kimi-code | opencode | pi` to every local registry row's id. Code that switches exhaustively on it, or assigns it to a narrower union, no longer compiles. Migrate by matching on the string id with a default branch, or by testing membership with `LOCAL_HARNESSES.includes(id)`.
+- `collidesWithHarnessNativeTool` returns `ReadonlyArray<AgentHarnessId>` (the registry's harness ids) instead of `ReadonlyArray<'codex' | 'claude-code' | 'opencode'>`. Treat each entry as a harness id string. Which harnesses publish a sourced list is now each row's `events.subagentTools`.
+
+A pi harness invocation now passes a profile's provider as `--provider <provider> --model <id>` instead of throwing for every provider but anthropic.
+
+Model prices from the Router catalog at ea55396749 (committed 2026-12-18): 127 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+
 ## 15.0.18
 
 Reduce connection resets when a coordination client reuses an idle HTTP socket after an event loop stall. The listener allows extra time for queued bytes without retrying a tool call or extending its execution deadline.

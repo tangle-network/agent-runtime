@@ -4912,13 +4912,12 @@ reviewer-only strategy this path keeps that the generic selector does not expres
 
 ### LocalHarness
 
-> **LocalHarness** = `Extract`\<`HarnessType`, `"claude-code"` \| `"codex"` \| `"kimi-code"` \| `"opencode"` \| `"pi"`\>
+> **LocalHarness** = `Extract`\<`AgentHarnessId`, `MaterializerHarnessId`\>
 
-Local coding harness available inside the sandbox — a narrowing of the shared `HarnessType`
-vocabulary, NOT a private spelling of it. The harness id is `claude-code`; `claude` is the
-EXECUTABLE name and lives only in the `command` field below. Keeping one vocabulary is what
-lets a `LocalHarness` be handed straight to the profile materializer and the capability table
-with no translation step.
+A harness the local path can launch: a registry row whose profile also lowers through the shared
+materializer. `LOCAL_HARNESSES` narrows it at runtime to the rows that declare a plain one-shot
+launch this path can fill. The id is the shared `HarnessType` vocabulary; the executable comes
+from the row's `names.binary`.
 
 ***
 
@@ -5018,8 +5017,8 @@ The MCP wire carries it as JSON either way.
 
 > `const` **LOCAL\_HARNESSES**: readonly [`LocalHarness`](#localharness)[]
 
-Every local harness, in table order — the one list `AGENT_RUNTIME_LOCAL_HARNESSES` and any
- other harness enumeration reads, so adding a row above is the only edit a new harness needs.
+Every local harness, in registry order: the one list `AGENT_RUNTIME_LOCAL_HARNESSES` and any
+ other harness enumeration reads. A row with a plain exec launch is a local harness.
 
 ## Functions
 
@@ -5171,7 +5170,7 @@ readonly `string`[] \| `undefined`
 
 ### collidesWithHarnessNativeTool()
 
-> **collidesWithHarnessNativeTool**(`name`): readonly (`"opencode"` \| `"claude-code"` \| `"codex"`)[]
+> **collidesWithHarnessNativeTool**(`name`): readonly `AgentHarnessId`[]
 
 The sourced harnesses that publish `name` natively — empty when the name is clear of all of them.
 
@@ -5186,7 +5185,7 @@ harness's exact casing, so `task` and `Task` are one collision, not two distinct
 
 #### Returns
 
-readonly (`"opencode"` \| `"claude-code"` \| `"codex"`)[]
+readonly `AgentHarnessId`[]
 
 ***
 

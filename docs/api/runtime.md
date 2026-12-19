@@ -43522,16 +43522,15 @@ Local native bytes enter the same artifact/settlement path as every other transc
 
 > **decodeHarnessUsage**(`event`, `harness?`): [`HarnessUsage`](#harnessusage) \| `undefined`
 
-Decode a sandbox event with one harness's adapter, or `undefined` when the event carries no
+Decode a sandbox event with one harness's usage row, or `undefined` when the event carries no
 harness-native usage.
 
-A NAMED harness reads with that harness's adapter only, and a named harness with no adapter
-reports nothing. It never falls through to another harness's adapter: a different harness's
-`turn.completed` decoded as codex would either drop the counters codex does not name or fail on
-a field codex requires, and both answers would be about the wrong harness. The composite over
-every registered adapter runs only when the caller cannot name the harness.
+A NAMED harness reads with that harness's row only, and a named harness with no row reports
+nothing. It never falls through to another harness's row: a different harness's
+`turn.completed` decoded as codex would answer about the wrong harness. The composite over
+every registered row runs only when the caller cannot name the harness.
 
-Throws `ValidationError` when an adapter recognizes the event as its harness's usage carrier and
+Throws `ValidationError` when a row recognizes the event as its harness's usage carrier and
 cannot read the numbers.
 
 #### Parameters
