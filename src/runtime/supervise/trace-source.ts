@@ -168,32 +168,34 @@ export const decodeOpenAiPart: ToolPartDecoder = (p) => {
   }
 }
 
-/** kimi-code streams BOTH shapes on one session — an Anthropic `tool_use` content block AND a
- *  top-level OpenAI `tool_calls` entry (cli-bridge `kimi.ts` surfaces each from a different part of
- *  the wire). A decoder that reads only one of them drops half of a kimi worker's tool calls, and
- *  drops them silently: the trace simply reports fewer calls. */
-const decodeKimiPart: ToolPartDecoder = (p) => decodeAnthropicPart(p) ?? decodeOpenAiPart(p)
-
-/** The harness → decoder registry. Add a harness by adding one entry.
- *
- *  Keyed by `HarnessType`, the vocabulary the `harness` argument is actually drawn from, so a key
- *  no caller can produce does not compile. `codex` is registered although the bridge's `codex.ts`
- *  never yields `tool_calls`; the entry states which family it would belong to. */
-const toolPartDecoders: Partial<Record<HarnessType, ToolPartDecoder>> = {
-  opencode: decodeOpencodePart,
-  'claude-code': decodeAnthropicPart,
-  codex: decodeOpenAiPart,
-  'kimi-code': decodeKimiPart,
+/** The tool-call wire shapes, one decoder each. A harness is not a shape: kimi-code streams two. */
+type ToolWireShape = 'opencode-part' | 'anthropic-tool-use' | 'openai-tool-call'
+const toolShapeDecoders: Readonly<Record<ToolWireShape, ToolPartDecoder>> = {
+  'opencode-part': decodeOpencodePart,
+  'anthropic-tool-use': decodeAnthropicPart,
+  'openai-tool-call': decodeOpenAiPart,
 }
 
-/** Decode a part with a specific harness's adapter when known, else try every registered adapter
- *  (the composite — robust to mixed/unknown streams). Never throws. */
+/** The shapes each harness emits, one Map get per part. kimi-code streams BOTH an Anthropic
+ *  `tool_use` content block AND a top-level OpenAI `tool_calls` entry (cli-bridge `kimi.ts`
+ *  surfaces each from a different part of the wire); reading one drops half its calls silently.
+ *  `codex` is registered although the bridge's `codex.ts` never yields `tool_calls`; the entry
+ *  states which shape it would emit. */
+const harnessToolShapes = new Map<HarnessType, readonly ToolPartDecoder[]>([
+  ['opencode', [toolShapeDecoders['opencode-part']]],
+  ['claude-code', [toolShapeDecoders['anthropic-tool-use']]],
+  ['codex', [toolShapeDecoders['openai-tool-call']]],
+  ['kimi-code', [toolShapeDecoders['anthropic-tool-use'], toolShapeDecoders['openai-tool-call']]],
+])
+const allToolShapes = Object.values(toolShapeDecoders)
+
+/** Decode a part with a named harness's shapes, else with every shape (the composite, for an
+ *  unknown or mixed stream). Never throws. */
 export function decodeToolPart(part: unknown, harness?: HarnessType): ToolStepInput | undefined {
   const p = obj(part)
   if (!p) return undefined
-  const specific = harness ? toolPartDecoders[harness] : undefined
-  if (specific) return specific(p)
-  for (const decode of new Set(Object.values(toolPartDecoders))) {
+  const shapes = (harness ? harnessToolShapes.get(harness) : undefined) ?? allToolShapes
+  for (const decode of shapes) {
     const step = decode(p)
     if (step) return step
   }

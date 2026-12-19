@@ -14,6 +14,12 @@ import type {
 } from '@tangle-network/agent-interface/environment-provider'
 import { harnessSystemPromptIntents } from '@tangle-network/agent-interface/harness-capabilities'
 import { materializeProfile } from '@tangle-network/agent-profile-materialize'
+import {
+  type HarnessUsage as DecodedUsage,
+  decodeUsage,
+  USAGE_ROWS,
+  usageState,
+} from '@tangle-network/harness-sessions'
 import type { CreateSandboxOptions, Process, PromptOptions } from '@tangle-network/sandbox'
 import { ValidationError } from '../errors'
 import { harnessInvocation } from '../mcp/local-harness-invocation'
@@ -856,42 +862,38 @@ function stepReceipt(
   part: Record<string, unknown>,
   model: string,
 ): AgentEnvironmentEvent | undefined {
-  const tokens = part.tokens as Record<string, unknown> | undefined
-  if (tokens === undefined || tokens === null || typeof tokens !== 'object') return undefined
-  const count = (value: unknown): number | undefined =>
-    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
-  const cache = (tokens.cache ?? {}) as Record<string, unknown>
-  const input = count(tokens.input)
-  const output = count(tokens.output)
-  const reasoning = count(tokens.reasoning) ?? 0
-  const cacheRead = count(cache.read) ?? 0
-  const cacheWrite = count(cache.write) ?? 0
-  const known = input !== undefined && output !== undefined
+  if (part.tokens === undefined || part.tokens === null || typeof part.tokens !== 'object') {
+    return undefined
+  }
+  // One step is one call, so a fresh state. The opencode row already counts cached prompt tokens
+  // inside the prompt total and reasoning inside the output, as Runtime does.
+  let usage: DecodedUsage | null
+  try {
+    usage = decodeUsage(USAGE_ROWS['opencode-store'], part, usageState()).usage
+  } catch {
+    usage = null
+  }
+  const id = typeof part.id === 'string' ? { id: part.id } : {}
+  if (usage === null || usage.input === null || usage.output === null) {
+    return {
+      type: 'llm_call',
+      ...id,
+      usageMode: 'delta',
+      data: { usageMode: 'delta', model, tokensKnown: false, costKnown: false },
+    }
+  }
+  const reasoning = usage.reasoning !== null && usage.reasoning > 0 ? { reasoningTokens: usage.reasoning } : {}
   return {
     type: 'llm_call',
-    ...(typeof part.id === 'string' ? { id: part.id } : {}),
+    ...id,
     usageMode: 'delta',
-    ...(known
-      ? {
-          usage: {
-            inputTokens: input + cacheRead + cacheWrite,
-            outputTokens: output + reasoning,
-            ...(reasoning > 0 ? { reasoningTokens: reasoning } : {}),
-          },
-        }
-      : {}),
+    usage: { inputTokens: usage.input, outputTokens: usage.output, ...reasoning },
     data: {
       usageMode: 'delta',
       model,
-      ...(known
-        ? {
-            // Runtime counts cached prompt tokens inside the prompt total; opencode reports
-            // them apart, and reports reasoning apart from the visible output.
-            tokensIn: input + cacheRead + cacheWrite,
-            tokensOut: output + reasoning,
-            ...(reasoning > 0 ? { reasoningTokens: reasoning } : {}),
-          }
-        : { tokensKnown: false }),
+      tokensIn: usage.input,
+      tokensOut: usage.output,
+      ...reasoning,
       costKnown: false,
     },
   }
