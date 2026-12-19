@@ -5,7 +5,7 @@ description: Set the bar before build, research or improvement work: best known 
 
 # Be ambitious
 
-Portable snapshot of the [canonical skill](https://github.com/drewstone/dotfiles/blob/78f1746a0f07bd40fb6550d2bb744fcfdcc67522/claude/skills/be-ambitious/SKILL.md); that owner keeps the method, and recording uses the consumer's existing task journal.
+Recording uses the consumer's existing task journal.
 
 Excellent work starts from the best result anyone has published or shipped and aims past it; ordinary work starts from the request and stops when its checks pass.
 Every skill that produces work opens by setting the bar here. The task is the text after the invocation, else the latest request.

@@ -18,6 +18,12 @@
  */
 
 import type { HarnessType, TokenUsage } from '@tangle-network/agent-interface'
+import {
+  type HarnessUsage as DecodedUsage,
+  decodeUsage,
+  USAGE_ROWS,
+  usageState,
+} from '@tangle-network/harness-sessions'
 import type { SandboxEvent } from '@tangle-network/sandbox'
 import { recordValue as plainRecord } from '../record-value'
 import type { RuntimeStreamEvent } from '../types'
@@ -491,17 +497,15 @@ function sandboxRequestUsage(
   if (raw.type !== 'step_finish' || (harness && harness !== 'opencode')) return undefined
   const part = plainRecord(raw.part)
   if (typeof part?.id === 'string') event = { ...event, id: `opencode:step_finish:${part.id}` }
-  const tokens = plainRecord(part?.tokens)
-  if (!tokens) return undefined
-  const cache = plainRecord(tokens.cache)
-  const { input, output, reasoning } = tokens
-  const read = cache?.read
-  const write = cache?.write
-  if (
-    ![input, output, reasoning, read, write].every(
-      (v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0,
-    )
-  ) {
+  if (!plainRecord(part?.tokens)) return undefined
+  // One step is one call: a fresh state, so the receipt id above stays the only dedup.
+  let usage: DecodedUsage | null
+  try {
+    usage = decodeUsage(USAGE_ROWS['opencode-json'], raw, usageState()).usage
+  } catch {
+    usage = null
+  }
+  if (usage === null || usage.input === null || usage.output === null) {
     return { ...event, type: 'usage', data: { usageMode: 'delta', tokensKnown: false } }
   }
   return {
@@ -510,11 +514,11 @@ function sandboxRequestUsage(
     data: {
       usageMode: 'delta',
       usage: {
-        inputTokens: Number(input) + Number(read) + Number(write),
-        outputTokens: Number(output) + Number(reasoning),
-        reasoningTokens: reasoning,
-        cacheReadInputTokens: read,
-        cacheCreationInputTokens: write,
+        inputTokens: usage.input,
+        outputTokens: usage.output,
+        ...(usage.reasoning === null ? {} : { reasoningTokens: usage.reasoning }),
+        ...(usage.cacheRead === null ? {} : { cacheReadInputTokens: usage.cacheRead }),
+        ...(usage.cacheWrite === null ? {} : { cacheCreationInputTokens: usage.cacheWrite }),
       },
     },
   }

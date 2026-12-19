@@ -9,7 +9,7 @@ An excellent graph beats the best known result for its task, from a single agent
 
 ## Set the bar
 
-Before choosing roles, [set the bar](https://github.com/drewstone/dotfiles/blob/main/claude/skills/be-ambitious/SKILL.md#set-the-bar): the best known result for this task class with its source (the strongest design in [Factory's catalog](https://github.com/tangle-network/factory/blob/main/README.md), the registry's best run for this task digest, or a published multi-agent workflow for the same task) beside our number, the current graph's or single agent's accepted-result rate and cost per accepted result.
+Before choosing roles, [set the bar](../be-ambitious/SKILL.md#set-the-bar): the best known result for this task class with its source (the strongest design in [Factory's catalog](https://github.com/tangle-network/factory/blob/main/README.md), the registry's best run for this task digest, or a published multi-agent workflow for the same task) beside our number, the current graph's or single agent's accepted-result rate and cost per accepted result.
 Target a number that beats it through a change of topology (independent proposers with a referee, a verifier route, a bounded repair loop), not more retries, and name the outside check: the deliverable's completion check on a real task, which the graph's agents cannot edit.
 The graph is finished when that check shows the target met or the measured gap and its cause explain the miss; loader and topology admission are necessary, not sufficient.
 

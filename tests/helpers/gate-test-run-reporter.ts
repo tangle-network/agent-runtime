@@ -2,8 +2,7 @@ import type { Reporter, SerializedError, TestModule, TestRunEndReason } from 'vi
 import { TIMING_CEILING_ERROR, type TimingCeiling } from './timing-ceiling'
 
 /**
- * Prints one machine-readable line after each vitest run, which beelink-gate reads
- * (dotfiles-private claude/tools/beelink_gate_timing.py):
+ * Prints one machine-readable line after each vitest run, which the merge gate's timing reader parses:
  *
  *   gate: test-run {"runner":"vitest","gate_run":"<BEELINK_GATE_RUN>","reason":"failed","failed":1,"timing_failed":1,"errors":0,
  *                   "timing":[{"test":"<file> > <suite> > <case>","name":"...","measured_ms":358.2,"ceiling_ms":200}]}

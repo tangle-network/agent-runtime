@@ -9,7 +9,7 @@ An excellent integration runs the product's agent through one maintained path in
 
 ## Set the bar
 
-Before choosing an entrypoint, [set the bar](https://github.com/drewstone/dotfiles/blob/main/claude/skills/be-ambitious/SKILL.md#set-the-bar): the best known result for the product's task class with its source (a public benchmark row, a rival product's measured number, a published method) beside our number, the product's task success, cost per accepted result and latency on its real path.
+Before choosing an entrypoint, [set the bar](../be-ambitious/SKILL.md#set-the-bar): the best known result for the product's task class with its source (a public benchmark row, a rival product's measured number, a published method) beside our number, the product's task success, cost per accepted result and latency on its real path.
 Target a number that beats it through a change of composition (one turn becoming a graph or supervision, an independent checker, measured improvement of prompts, skills, code or knowledge), not more effort on the current one, and name the outside check: Eval cases hidden from the work, run through the product's own agent definition and execution path.
 The integration is finished when that check shows the target met on the real backend or the measured gap and its cause explain the miss; passing repository checks is necessary, not sufficient.
 
