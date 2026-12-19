@@ -116,7 +116,11 @@ function required(value: number | null, field: string, label: string): number {
  * Throws `ValidationError` on any violation.
  */
 export function parseCodexUsageRecord(usage: unknown, label: string): CodexUsageRecord {
-  const decoded = decodeWith(USAGE_ROWS['codex-exec-jsonl'], { type: 'turn.completed', usage }, label)
+  const decoded = decodeWith(
+    USAGE_ROWS['codex-exec-jsonl'],
+    { type: 'turn.completed', usage },
+    label,
+  )
   if (decoded === null) {
     throw new ValidationError(`${label}: usage must be an object, received undefined`)
   }

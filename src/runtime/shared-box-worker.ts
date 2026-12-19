@@ -882,7 +882,8 @@ function stepReceipt(
       data: { usageMode: 'delta', model, tokensKnown: false, costKnown: false },
     }
   }
-  const reasoning = usage.reasoning !== null && usage.reasoning > 0 ? { reasoningTokens: usage.reasoning } : {}
+  const reasoning =
+    usage.reasoning !== null && usage.reasoning > 0 ? { reasoningTokens: usage.reasoning } : {}
   return {
     type: 'llm_call',
     ...id,
