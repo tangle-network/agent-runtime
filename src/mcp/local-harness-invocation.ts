@@ -169,7 +169,10 @@ function execArgsOrThrow(harness: LocalHarness, request: ControlRequest): string
  * a profile the invocation would later refuse is rejected BEFORE any workspace state is created,
  * against the same row that emits the argv.
  */
-export function harnessSupportsReasoningEffort(harness: LocalHarness, reasoningEffort: string): boolean {
+export function harnessSupportsReasoningEffort(
+  harness: LocalHarness,
+  reasoningEffort: string,
+): boolean {
   return execControlArgs(harness, { effort: reasoningEffort }).refused.length === 0
 }
 
@@ -254,7 +257,11 @@ export function harnessInvocation(
   const reasoningEffort = profile.model?.reasoningEffort
   if (reasoningEffort !== undefined) {
     // Refused before the level is mapped, so a harness with no effort control refuses every rung.
-    execArgsOrThrow(harness, { effort: String(reasoningEffort) })
+    if (!harnessSupportsReasoningEffort(harness, String(reasoningEffort))) {
+      throw new Error(
+        `harnessInvocation: ${harness} cannot express reasoning effort ${String(reasoningEffort)}`,
+      )
+    }
     // `null` from agent-interface means the CLI takes no flag for that rung (opencode `none`).
     const level = nativeReasoningControl(harness, reasoningEffort, selected?.model)
     if (level !== null) args.push(...execArgsOrThrow(harness, { effort: level }))
