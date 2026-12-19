@@ -9,6 +9,7 @@ import {
   canonicalCandidateDigest,
   sha256Bytes,
 } from '@tangle-network/agent-interface'
+import { materializeProfile } from '@tangle-network/agent-profile-materialize'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   InMemoryResultBlobStore,
@@ -2012,20 +2013,19 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
     ])
   })
 
-  it('refuses an opencode child that replaces the system prompt before spawn, naming dimension and reason', async () => {
+  it('spawns an opencode child that replaces the system prompt, as the primary agent opencode.json selects', async () => {
     const requests: BridgeRequest[] = []
     server = createBridgeServer(async (req, res) => {
       const body = await readJson(req)
       requests.push(body)
-      respondWithBridgeStream(res, body, successStream('never reached'))
+      respondWithBridgeStream(res, body, successStream('WORK=42'))
     })
     await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve))
     const { port } = server.address() as AddressInfo
     const events: SpawnEvent[] = []
     const journal = recordingJournal(events)
-    const toolResults: string[] = []
     let turn = 0
-    const result = await supervise(
+    await supervise(
       routerTestProfile('root', 'Delegate the work.', ['spawn_worker']),
       'Delegate the work.',
       {
@@ -2037,8 +2037,8 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
         budget: { maxIterations: 8, maxTokens: 8_000 },
         perWorker: { maxIterations: 2, maxTokens: 1_000 },
         journal,
-        runId: 'opencode-prompt-refusal',
-        brain: async (messages) => {
+        runId: 'opencode-prompt-primary-agent',
+        brain: async () => {
           turn += 1
           if (turn === 1) {
             return {
@@ -2060,26 +2060,24 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
               ],
             }
           }
-          for (const message of messages) {
-            if (typeof message.content === 'string') toolResults.push(message.content)
-          }
           return { content: 'done', toolCalls: [] }
         },
       },
     )
 
-    expect(result.kind).toBe('no-winner')
-    // The verdict is a pure function of the child profile plus the harness, so it lands before the
-    // spawn is journaled and before the bridge is asked to run anything.
-    expect(events.filter((event) => event.kind === 'spawned' && event.key === 'oc-worker')).toEqual(
-      [],
-    )
-    expect(requests).toEqual([])
-    const refusal = toolResults.find((text) => text.includes('cannot materialize the profile'))
-    expect(refusal).toBeDefined()
-    expect(refusal).toContain('opencode')
-    expect(refusal).toContain('systemPrompt')
-    expect(refusal).toContain('agent.<name>.prompt')
+    // agent-profile-materialize writes the replaced prompt as a primary agent and selects it with
+    // opencode.json `default_agent`, which the bridge applies, so the child spawns and runs.
+    expect(
+      events.filter((event) => event.kind === 'spawned' && event.key === 'oc-worker'),
+    ).toHaveLength(1)
+    expect(requests.map((request) => request.agent_profile.name)).toEqual(['oc-worker'])
+    const plan = materializeProfile(requests[0]!.agent_profile, 'opencode')
+    expect(plan.unsupported.filter((entry) => entry.dimension === 'systemPrompt')).toEqual([])
+    const config = plan.files.find((file) => file.relPath === 'opencode.json')
+    const primary = JSON.parse(config?.content ?? '{}').default_agent as string
+    expect(primary).toMatch(/^tangle-profile-/u)
+    const agentFile = plan.files.find((file) => file.relPath === `.opencode/agents/${primary}.md`)
+    expect(agentFile?.content).toContain('You are the worker. Ignore your own prompt.')
   })
 
   it('admits the same replaced system prompt on a harness that has the control', async () => {
