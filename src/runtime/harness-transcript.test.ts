@@ -8,6 +8,7 @@ import { contentAddress } from '../durable/content-address'
 import { InMemoryResultBlobStore } from '../durable/in-memory-spawn-stores'
 import {
   captureHarnessTranscript,
+  HARNESS_TRANSCRIPT_READ_LIMITS,
   harnessTranscriptArtifact,
   persistHarnessTranscript,
 } from './harness-transcript'
@@ -256,6 +257,73 @@ describe('captureHarnessTranscript bounds and absences', () => {
     expect(capture.artifact.skipped).toEqual([
       { path: '/root/.codex/sessions/8.jsonl', reason: 'total-byte-budget-exhausted' },
     ])
+  })
+})
+
+describe('enumeration omissions are reported, never folded into no-transcript', () => {
+  // One byte over the shared per-file bound (harness-sessions' family budget).
+  const oversized = HARNESS_TRANSCRIPT_READ_LIMITS.maxFileBytes + 1
+  // A box whose `find -printf` answers `size<TAB>path` per file, as a real one does.
+  const boxWith = (listing: [number, string][], reads: string[]) => ({
+    exec: async () => ({
+      stdout: listing.map(([size, path]) => `${size}\t${path}`).join('\n'),
+      exitCode: 0,
+    }),
+    read: async (path: string) => {
+      reads.push(path)
+      return '{}'
+    },
+  })
+
+  it('lists an oversized file as skipped without ever reading it', async () => {
+    const reads: string[] = []
+    const capture = await captureHarnessTranscript(
+      boxWith(
+        [
+          [2, '/root/.codex/sessions/small.jsonl'],
+          [oversized, '/root/.codex/sessions/huge.jsonl'],
+        ],
+        reads,
+      ),
+      'codex',
+    )
+    expect(capture.status).toBe('captured')
+    if (capture.status !== 'captured') return
+    expect(reads).toEqual(['/root/.codex/sessions/small.jsonl'])
+    expect(capture.skippedCount).toBe(1)
+    expect(capture.artifact.skipped).toEqual([
+      { path: '/root/.codex/sessions/huge.jsonl', reason: 'file-exceeds-byte-bound' },
+    ])
+  })
+
+  it('names a listing that overflowed the file bound instead of reading as complete', async () => {
+    const reads: string[] = []
+    const all = Array.from(
+      { length: 1001 },
+      (_, i) => [2, `/root/.codex/sessions/${i}.jsonl`] as [number, string],
+    )
+    const capture = await captureHarnessTranscript(boxWith(all, reads), 'codex')
+    expect(capture.status).toBe('captured')
+    if (capture.status !== 'captured') return
+    expect(capture.fileCount).toBe(1000)
+    expect(capture.artifact.skipped).toEqual([
+      {
+        path: '.codex/sessions .codex/archived_sessions .codex/history.jsonl',
+        reason: 'enumeration-truncated-at-1000',
+      },
+    ])
+  })
+
+  it('reports a transcript made only of files it could not carry', async () => {
+    const capture = await captureHarnessTranscript(
+      boxWith([[oversized, '/root/.codex/sessions/huge.jsonl']], []),
+      'codex',
+    )
+    expect(capture).toEqual({
+      status: 'unavailable',
+      reason: 'nothing-carried',
+      skipped: [{ path: '/root/.codex/sessions/huge.jsonl', reason: 'file-exceeds-byte-bound' }],
+    })
   })
 })
 
