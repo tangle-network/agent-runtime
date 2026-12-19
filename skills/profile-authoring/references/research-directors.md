@@ -16,7 +16,7 @@ Put standing responsibility in the profile and the current question in the assig
 
 Resolve installed skill symlinks to their owning source before pinning a capability.
 Use the maintained discovery surfaces: `skills <topic>` for installed skills,
-`drewstone/dotfiles` under `claude/skills` for public skills, the authorized
+this package's `skills/` for public skills, the authorized
 `tangle-network/skills-internal` marketplace for private skills, and each package's
 current skill or API catalog. Runtime owns this profile-authoring skill.
 A catalog entry names a candidate; read its complete instructions and requirements

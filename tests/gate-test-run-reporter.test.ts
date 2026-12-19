@@ -3,8 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 /*
- * The gate reporter's line through a real vitest run: beelink-gate (dotfiles-private
- * beelink_gate_timing.py) ends a red as inconclusive only when this line says every failed case
+ * The gate reporter's line through a real vitest run: the merge gate's timing reader ends a red as inconclusive only when this line says every failed case
  * failed only a timing ceiling, and its host was under CPU pressure. agent-runtime #3202 (15 Dec)
  * went red on a 358 ms turn against a 200 ms ceiling at host CPU some avg60 37.7.
  */

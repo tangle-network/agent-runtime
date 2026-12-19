@@ -37,7 +37,7 @@ The law: *an agent IS its AgentProfile; you change behavior by authoring the pro
 - [x] Whole headless e2e delivers (`atom-mcp-e2e`).
 - [x] Standard `skills/supervise/SKILL.md`.
 
-### Phase 1 — substrate: AgentProfile materialization (adc + bridge)  *(Drew's "materialize the entire profile")*
+### Phase 1 — substrate: AgentProfile materialization (adc + bridge)
 - [ ] Materialize `resources.skills` as real `SKILL.md` files in the harness skill dir (opencode `~/.config/opencode/skill/` + project `.opencode/skill/`; verify the exact dir per harness) — loaded natively, NOT a prompt note.
 - [ ] Materialize tools, model, system prompt, mcp (mcp already works — `type:'http'`).
 - [ ] One `materializeAgentProfile(profile, dir)` per harness; remove the bench script's cwd-writes.
