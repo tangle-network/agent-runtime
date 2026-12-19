@@ -8,6 +8,7 @@ import { contentAddress } from '../durable/content-address'
 import { InMemoryResultBlobStore } from '../durable/in-memory-spawn-stores'
 import {
   captureHarnessTranscript,
+  HARNESS_TRANSCRIPT_READ_LIMITS,
   harnessTranscriptArtifact,
   persistHarnessTranscript,
 } from './harness-transcript'
@@ -260,6 +261,8 @@ describe('captureHarnessTranscript bounds and absences', () => {
 })
 
 describe('enumeration omissions are reported, never folded into no-transcript', () => {
+  // One byte over the shared per-file bound (harness-sessions' family budget).
+  const oversized = HARNESS_TRANSCRIPT_READ_LIMITS.maxFileBytes + 1
   // A box whose `find -printf` answers `size<TAB>path` per file, as a real one does.
   const boxWith = (listing: [number, string][], reads: string[]) => ({
     exec: async () => ({
@@ -278,7 +281,7 @@ describe('enumeration omissions are reported, never folded into no-transcript', 
       boxWith(
         [
           [2, '/root/.codex/sessions/small.jsonl'],
-          [3 * 1024 * 1024, '/root/.codex/sessions/huge.jsonl'],
+          [oversized, '/root/.codex/sessions/huge.jsonl'],
         ],
         reads,
       ),
@@ -304,13 +307,16 @@ describe('enumeration omissions are reported, never folded into no-transcript', 
     if (capture.status !== 'captured') return
     expect(capture.fileCount).toBe(1000)
     expect(capture.artifact.skipped).toEqual([
-      { path: '.codex/sessions .codex/history.jsonl', reason: 'enumeration-truncated-at-1000' },
+      {
+        path: '.codex/sessions .codex/archived_sessions .codex/history.jsonl',
+        reason: 'enumeration-truncated-at-1000',
+      },
     ])
   })
 
   it('reports a transcript made only of files it could not carry', async () => {
     const capture = await captureHarnessTranscript(
-      boxWith([[3 * 1024 * 1024, '/root/.codex/sessions/huge.jsonl']], []),
+      boxWith([[oversized, '/root/.codex/sessions/huge.jsonl']], []),
       'codex',
     )
     expect(capture).toEqual({
