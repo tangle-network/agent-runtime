@@ -736,9 +736,8 @@ function assertSupportedWorktreeProfile(profile: AgentProfile, harness: LocalHar
     unsupportedAxes.push('model.reasoningEffort')
   }
   // Same row-keyed capability check for MCP: the materializer lowers `profile.mcp` onto each
-  // harness's native config, but only when the row claims that lowering reaches a surface the
-  // installed CLI reads (kimi-code's does not — see its HARNESS_INVOCATIONS entry). A disabled
-  // server carries nothing, so only enabled entries trip the refusal.
+  // harness's native config only where its config row names an MCP surface rather than a
+  // refusal. A disabled server carries nothing, so only enabled entries trip the refusal.
   if (hasEnabledProfileMcpServer(profile) && !harnessMaterializesProfileMcp(harness)) {
     unsupportedAxes.push('mcp')
   }

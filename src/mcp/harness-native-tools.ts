@@ -20,52 +20,39 @@
  * the runtime's own MCP builders produce, and `tests/kernel/skill-tool-names.test.ts` reads it
  * against the shipped skills, which are the prompt text that carries a bare name to a model.
  *
- * Every entry names where its list comes from, because a harness renames its own tools and a list
- * with no source cannot be re-checked. A harness absent from the registry has no sourced list —
- * {@link harnessNativeToolNames} reports `undefined` for it rather than an empty list, so "we have
- * not looked" never reads as "it publishes nothing".
+ * The lists live on the registry rows (`events.subagentTools`), each with its source. A row with no
+ * sourced list says `null` — {@link harnessNativeToolNames} reports `undefined` for it rather than an
+ * empty list, so "we have not looked" never reads as "it publishes nothing".
  *
  * @module
  */
 import type { HarnessType } from '@tangle-network/agent-interface'
+import {
+  type AgentHarnessId,
+  HARNESS_ROWS,
+  type HarnessRow,
+} from '@tangle-network/cli-agent-registry/harness-contracts'
 
 /**
- * Sourced native sub-agent tool names, keyed by the same `HarnessType` vocabulary the rest of the
- * runtime draws harness names from, so a harness the interface renames is a compile error here.
+ * Sourced native sub-agent tool names, read from each registry row's `events.subagentTools`. A row
+ * whose list is `null` has none sourced, which is a different fact from an empty list.
  */
-const harnessNativeTools = {
-  // codex CLI 0.150.1: the `multi_agents_v2` collab family, read out of the shipped binary.
-  codex: [
-    'spawn_agent',
-    'send_input',
-    'resume_agent',
-    'close_agent',
-    'list_agents',
-    'wait_agent',
-    'send_message',
-    'interrupt_agent',
-    'followup_task',
-  ],
-  // claude-code: the sub-agent family agent-eval's rollout reader keys on — `DEFAULT_SPAWN_TOOLS`
-  // (`Task` is the older name for `Agent`), `DEFAULT_STEER_TOOLS`, `DEFAULT_CANCEL_TOOLS`.
-  'claude-code': ['Agent', 'Task', 'SendMessage', 'TaskStop', 'KillAgent'],
-  // opencode: one native sub-agent spawner, `task`.
-  opencode: ['task'],
-} as const satisfies Partial<Record<HarnessType, ReadonlyArray<string>>>
+const harnessNativeTools: Partial<Record<AgentHarnessId, ReadonlyArray<string>>> =
+  Object.fromEntries(
+    Object.values(HARNESS_ROWS).flatMap((row: HarnessRow) =>
+      row.events.subagentTools === null ? [] : [[row.names.id, row.events.subagentTools]],
+    ),
+  )
 
-/** A harness with a sourced native tool list. */
-type SourcedHarness = keyof typeof harnessNativeTools
-
-/** The harnesses this registry has a sourced list for. */
-const sourcedHarnesses = Object.keys(harnessNativeTools) as ReadonlyArray<SourcedHarness>
+/** The harnesses with a sourced native tool list. */
+const sourcedHarnesses = Object.keys(harnessNativeTools) as ReadonlyArray<AgentHarnessId>
 
 /**
  * The tool names `harness` publishes natively, or `undefined` when no list has been sourced for it.
  * The two are different facts and a caller must not read one as the other.
  */
 export function harnessNativeToolNames(harness: HarnessType): ReadonlyArray<string> | undefined {
-  const names = (harnessNativeTools as Partial<Record<HarnessType, ReadonlyArray<string>>>)[harness]
-  return names
+  return (harnessNativeTools as Partial<Record<string, ReadonlyArray<string>>>)[harness]
 }
 
 /**
@@ -74,9 +61,9 @@ export function harnessNativeToolNames(harness: HarnessType): ReadonlyArray<stri
  * The comparison folds case. A model resolving a bare word out of a prompt does not hold the
  * harness's exact casing, so `task` and `Task` are one collision, not two distinct names.
  */
-export function collidesWithHarnessNativeTool(name: string): ReadonlyArray<SourcedHarness> {
+export function collidesWithHarnessNativeTool(name: string): ReadonlyArray<AgentHarnessId> {
   const wanted = name.toLowerCase()
   return sourcedHarnesses.filter((harness) =>
-    harnessNativeTools[harness].some((native: string) => native.toLowerCase() === wanted),
+    (harnessNativeTools[harness] ?? []).some((native) => native.toLowerCase() === wanted),
   )
 }

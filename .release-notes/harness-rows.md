@@ -1,0 +1,3 @@
+type: patch
+---
+Local harness commands are now built from the `@tangle-network/cli-agent-registry` harness rows instead of Runtime's own five-row table. `LOCAL_HARNESSES` is every registry row with a plain one-shot exec launch that the profile materializer also lowers, so harnesses such as `grok` and `factory-droids` run locally. Model, effort and permission flags come from each row's exec-wire controls through `resolveControls`; a control the local path cannot pass (a hook, an environment variable or a file) is refused at admission. Profile MCP admission reads the materializer's config row. The native sub-agent tool lists and the worker-lineage aliases are read from the rows. The argv for the old five harnesses, including reproducible Codex, is unchanged.
