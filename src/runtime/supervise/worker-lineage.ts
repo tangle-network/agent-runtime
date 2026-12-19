@@ -32,6 +32,7 @@ import { existsSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
 import { join } from 'node:path'
 import { HARNESS_ROWS, type HarnessRow } from '@tangle-network/cli-agent-registry/harness-contracts'
+import { LOCAL_HARNESSES } from '../../mcp/local-harness-invocation'
 import { appendRunLines } from './durable-file'
 
 /** Inherited from the supervisor process to every worker unchanged. */
@@ -50,14 +51,18 @@ const OTEL_KEYS: Record<string, string> = {
 }
 
 /**
- * Harness names the lineage contract accepts, keyed by backend id, CLI binary name and alias, read
- * from the registry rows. A row's first alias is its lineage value (kimi-code is `kimi`); a row
- * without one is named by its id.
+ * Harness names the lineage contract accepts, keyed by backend id, alias and, for a harness this
+ * process can launch on its own (`LOCAL_HARNESSES`), its CLI binary name, read from the registry
+ * rows. A row whose launch needs its own project (nanoclaw runs `tsx`) names no binary here. A
+ * row's first alias is its lineage value (kimi-code is `kimi`); a row without one is named by its id.
  */
 const HARNESS_ALIASES: Record<string, string> = Object.fromEntries(
   Object.values(HARNESS_ROWS).flatMap((row: HarnessRow) => {
     const value = row.names.aliases[0] ?? row.names.id
-    return [row.names.id, row.names.binary, ...row.names.aliases].map((key) => [key, value])
+    const binary = (LOCAL_HARNESSES as readonly string[]).includes(row.names.id)
+      ? [row.names.binary]
+      : []
+    return [row.names.id, ...binary, ...row.names.aliases].map((key) => [key, value])
   }),
 )
 
