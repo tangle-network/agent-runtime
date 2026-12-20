@@ -102,7 +102,9 @@ describe('delegate example', () => {
             reply(res, body.model, { name: 'spawn_worker', args: { profile, task } })
           } else {
             if (supervisorTurns === 2) {
-              const receipt = body.messages.find((message) => message.tool_call_id === 'spawn_worker')
+              const receipt = body.messages.find(
+                (message) => message.tool_call_id === 'spawn_worker',
+              )
               expect(receipt?.role).toBe('tool')
               expect(JSON.parse(String(receipt?.content))).toMatchObject({
                 workerId: expect.any(String),
