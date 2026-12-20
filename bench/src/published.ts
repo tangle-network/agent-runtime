@@ -57,13 +57,12 @@ export interface AppProfile {
 
 /**
  * Agent apps a benchmark can target, each by the executable AgentProfile it serves in production: the projection its own
- * sandbox sends a harness (gtm-agent toExecutableAgentProfile, legal-agent slimSandboxProfile). `AGENT_BENCH_APPS`, a JSON
+ * sandbox sends a harness (gtm-agent toExecutableAgentProfile). `AGENT_BENCH_APPS`, a JSON
  * object of app name to profile URL or absolute file path, adds an app or points one at another source: a staging deployment,
  * a profile exported from a checkout, or a candidate profile an optimizer is scoring.
  */
 export const AGENT_APPS: Readonly<Record<string, { profileUrl: string }>> = {
   'gtm-agent': { profileUrl: 'https://gtm.tangle.tools/api/tools/profile?definition=executable' },
-  'legal-agent': { profileUrl: 'https://legal.tangle.tools/api/tools/profile?definition=executable' },
 }
 
 function agentApps(env: NodeJS.ProcessEnv): Record<string, { profileUrl: string }> {
