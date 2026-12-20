@@ -7816,11 +7816,11 @@ The Router catalog file and commit these prices were copied from.
 
 ##### commit
 
-> `readonly` **commit**: `"9d2d20c8f411664129f1f0f93585d3753034705a"` = `"9d2d20c8f411664129f1f0f93585d3753034705a"`
+> `readonly` **commit**: `"ea5539674968c83b312aef35b3393b4a1c3e0dd4"` = `"ea5539674968c83b312aef35b3393b4a1c3e0dd4"`
 
 ##### committedAt
 
-> `readonly` **committedAt**: `"2026-12-16T22:46:50-08:00"` = `"2026-12-16T22:46:50-08:00"`
+> `readonly` **committedAt**: `"2026-12-18T07:04:41-08:00"` = `"2026-12-18T07:04:41-08:00"`
 
 ***
 

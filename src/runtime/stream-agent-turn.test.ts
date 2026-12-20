@@ -1143,7 +1143,12 @@ describe('streamAgentTurn: executor backend', () => {
 
     expect(turn.status).toBe('completed')
     expect(turn.finalText).toBe('cloud answer')
-    expect(turn.sandboxOutcome).toEqual({ success: true, status: 'success' })
+    // Sandbox 1.0.1135 projects the run's token usage onto the outcome.
+    expect(turn.sandboxOutcome).toEqual({
+      success: true,
+      status: 'success',
+      usage: { inputTokens: 9, outputTokens: 3 },
+    })
     expect(turn.events).toContainEqual(
       expect.objectContaining({
         type: 'tool_call',

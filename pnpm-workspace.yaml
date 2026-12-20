@@ -32,6 +32,7 @@ minimumReleaseAgeIgnoreMissingTime: false
 # Miniflare pins older HTTP/image dependencies in both stable and beta tools.
 # Patch each affected major without moving Miniflare across its release channel.
 overrides:
+  '@tangle-network/agent-interface': 5.10.55
   'hono@<4.13.16': 4.13.16
   '@hono/node-server@>=2 <2.1.6': 2.1.6
   'glob@>=13.0.5 <14.0.6': 14.0.6
@@ -60,10 +61,10 @@ catalog:
   '@arethetypeswrong/cli': 0.18.5
   '@modelcontextprotocol/sdk': 1.32.2
   '@types/node': 26.6.6
-  '@tangle-network/agent-interface': ^5.10.52
+  '@tangle-network/agent-interface': ^5.10.55
   '@tangle-network/agent-knowledge': ^23.0.9
   '@tangle-network/agent-trace-contract': ^2.2.2
-  '@tangle-network/sandbox': ^1.0.971
+  '@tangle-network/sandbox': ^1.0.1135
   publint: 0.3.25
   tsdown: 0.23.5
   tsx: 4.23.15
