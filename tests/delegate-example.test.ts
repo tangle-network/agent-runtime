@@ -78,7 +78,8 @@ describe('delegate example', () => {
         default: workerModel,
         metadata: { stream: true, maxTurns: 4 },
       },
-      tools: { write_file: true },
+      // A leaf must decline its parent's right to spawn further workers.
+      tools: { write_file: true, agent_runtime_coordination_spawn_worker: false },
       prompt: { systemPrompt: task },
     })
     let supervisorTurns = 0
@@ -100,6 +101,14 @@ describe('delegate example', () => {
             expect(body.tools.map((tool) => tool.function.name)).toContain('spawn_worker')
             reply(res, body.model, { name: 'spawn_worker', args: { profile, task } })
           } else {
+            if (supervisorTurns === 2) {
+              const receipt = body.messages.find((message) => message.tool_call_id === 'spawn_worker')
+              expect(receipt?.role).toBe('tool')
+              expect(JSON.parse(String(receipt?.content))).toMatchObject({
+                workerId: expect.any(String),
+                assignmentId: expect.any(String),
+              })
+            }
             reply(res, body.model, 'Waiting for the file check.')
           }
           return
