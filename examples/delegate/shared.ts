@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import type { DeliverableSpec, ExecutorConfig } from '@tangle-network/agent-runtime/kernel'
 
-/** Use the same Router models in the example and its optional live test. */
+/** Only the interactive example reads the caller's model preferences. */
 export function delegateModels(): { model: string; brainModel: string } {
   const model = process.env.MODEL ?? process.env.WORKER_MODEL ?? 'deepseek/deepseek-v4.1-flash'
   const brainModel = process.env.MODEL ?? process.env.BRAIN_MODEL ?? model
