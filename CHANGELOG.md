@@ -10,7 +10,7 @@ Breaking (`@tangle-network/agent-runtime/mcp`):
 
 A pi harness invocation now passes a profile's provider as `--provider <provider> --model <id>` instead of throwing for every provider but anthropic.
 
-Model prices from the Router catalog at ea55396749 (committed 2026-12-18): 127 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+Model prices from the Router catalog at 1ba5954219 (committed 2026-12-19): 127 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
 
 ## 15.0.18
 
