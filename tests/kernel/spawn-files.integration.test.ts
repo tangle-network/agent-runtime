@@ -16,9 +16,10 @@ import {
   type SpawnResourceEnvironment,
 } from '../../src/mcp/tools/spawn-resource-paths'
 import { serveCoordinationMcpForManager } from '../../src/runtime/supervise/coordination-mcp'
+import { createExecutorRegistry } from '../../src/runtime/supervise/runtime'
 import { createSupervisor } from '../../src/runtime/supervise/supervisor'
 import type { Agent, AgentSpec, Executor, UsageEvent } from '../../src/runtime/supervise/types'
-import { jsonRpc } from '../helpers/coordination-http'
+import { jsonRpc, wakeInput } from '../helpers/coordination-http'
 import { testAgentProfile } from './test-agent-profile'
 
 const sh = promisify(execFile)
@@ -101,7 +102,7 @@ function worker(profile: AgentProfile): Agent<unknown, unknown> {
     },
     teardown: () => Promise.resolve({ destroyed: true }),
     resultArtifact: () => ({
-      outRef: 'w',
+      outRef: `w:${sha(Buffer.from(JSON.stringify(digests)))}`,
       out: digests,
       verdict: { valid: true, score: 1 },
       spent: { iterations: 1, tokens: { input: 0, output: 0 }, usd: 0, ms: 0 },
@@ -135,7 +136,7 @@ async function launch(
   const root: Agent<unknown, unknown> = {
     name: 'lead',
     async act(_task, scope) {
-      const { handle } = await serveCoordinationMcpForManager({
+      const { handle, controls } = await serveCoordinationMcpForManager({
         scope,
         blobs,
         makeWorkerAgent: worker,
@@ -154,22 +155,30 @@ async function launch(
             return JSON.parse(response.result.content[0].text)
           }),
         )
+        const started = reports.filter((report) => report.workerId !== undefined).length
+        while (outputs.length < started)
+          for (const event of (await controls.awaitWake(wakeInput()))?.events ?? []) {
+            const { status, outRef } = event as unknown as { status?: string; outRef?: string }
+            if (status === undefined) continue
+            expect(event).toMatchObject({ status: 'done', outRef: expect.any(String) })
+            outputs.push(await blobs.get(outRef ?? ''))
+          }
       } finally {
         await handle.close()
-      }
-      for (let settled = await scope.next(); settled !== null; settled = await scope.next()) {
-        expect(settled.kind).toBe('done')
-        if (settled.kind === 'done') outputs.push(settled.out)
       }
       return 'done'
     },
   }
-  await createSupervisor<unknown, unknown>().run(root, 'hand files to workers', {
+  const result = await createSupervisor<unknown, unknown>().run(root, 'hand files to workers', {
     budget: { maxIterations: 100, maxTokens: 100_000 },
     runId: 'spawn-files',
     journal: new InMemorySpawnJournal(),
     blobs,
+    executors: createExecutorRegistry(),
   })
+  // A throw inside the lead is the run's failure, never a rejected promise.
+  expect(result).toMatchObject({ kind: 'winner' })
+  expect(reports).toHaveLength(launches.length)
   return { reports, outputs }
 }
 

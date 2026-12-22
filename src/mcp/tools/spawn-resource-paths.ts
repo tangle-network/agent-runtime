@@ -450,7 +450,9 @@ export async function resolveSpawnResourcePaths(
     const bytes =
       (await reader?.read(path)) ??
       refuse(
-        'this manager has no workspace root the coordination server may read (no host directory and no environment with read), so a resource by path cannot be resolved; pass content, or a github resource',
+        'this manager has no workspace root the coordination server may read (no host directory and ' +
+          'no environment with read), so a resource by path cannot be resolved; pass content, or a ' +
+          'github resource',
       )
     if (!bytes.ok) issues.push({ at, reason: bytes.reason })
     return bytes
@@ -489,7 +491,9 @@ export async function resolveSpawnResourcePaths(
     next[list] = out
   }
   if (Array.isArray(resources.files)) {
-    const taken = new Set(resources.files.map((mount) => (isRecord(mount) ? mount.path : undefined)))
+    const taken = new Set(
+      resources.files.map((mount) => (isRecord(mount) ? mount.path : undefined)),
+    )
     const out: unknown[] = []
     for (const [index, mount] of resources.files.entries()) {
       const ref = isRecord(mount) ? pathInlineRef(mount.resource) : undefined
