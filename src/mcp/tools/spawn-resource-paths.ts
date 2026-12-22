@@ -167,7 +167,7 @@ export function environmentReader(environment: SpawnResourceEnvironment): SpawnR
         return refuse('path contains a line break. Rename the file and pass the new path')
       if (namesControlTree(requested)) return controlTree(requested)
       const located = await locate(environment, requested)
-      if ('unknown' in located) return readAsWritten(environment, requested, located.unknown)
+      if ('unlocated' in located) return readAsWritten(environment, requested, located.unlocated)
       const { root, files, other } = located
       const inRoot = files.filter((file) => file.path.startsWith(`${root}/`))
       if (inRoot.length > 1)
@@ -207,19 +207,28 @@ const controlTree = (requested: string) =>
   )
 
 /** Where the environment says `requested` is, or why it cannot say. */
-async function locate(environment: SpawnResourceEnvironment, requested: string) {
-  if (environment.exec === undefined) return { unknown: 'it runs no commands' }
+type Located =
+  | { readonly unlocated: string }
+  | {
+      readonly root: string
+      readonly files: ReadonlyArray<{ readonly path: string; readonly size?: number }>
+      /** The path names something that is not a regular file. */
+      readonly other: boolean
+    }
+
+async function locate(environment: SpawnResourceEnvironment, requested: string): Promise<Located> {
+  if (environment.exec === undefined) return { unlocated: 'it runs no commands' }
   let result: ExecResult
   try {
     result = await environment.exec(command(LOCATE, requested), EXEC)
   } catch (error) {
-    return { unknown: describe(error) }
+    return { unlocated: describe(error) }
   }
   const lines = result.stdout.split('\n')
   const root = lines.find((line) => line.startsWith('root /'))?.slice('root '.length)
-  if (root === undefined) return { unknown: result.stderr.trim() || `exit ${result.exitCode}` }
+  if (root === undefined) return { unlocated: result.stderr.trim() || `exit ${result.exitCode}` }
   // Every path is inside `/`, so an environment that runs there has not named a workspace.
-  if (root === '/') return { unknown: 'it runs commands in /' }
+  if (root === '/') return { unlocated: 'it runs commands in /' }
   const files = new Map<string, { readonly path: string; readonly size?: number }>()
   for (const line of lines) {
     const [, size, path] = /^file (\d*) (\/.*)$/u.exec(line) ?? []
@@ -268,11 +277,11 @@ async function readLocated(
 async function readAsWritten(
   environment: SpawnResourceEnvironment,
   requested: string,
-  unknown: string,
+  unlocated: string,
 ): Promise<SpawnResourceRead> {
   if (isAbsolute(requested) || /^~|(?:^|[\\/])\.\.(?:[\\/]|$)/u.test(requested))
     return refuse(
-      `path ${requested}: environment ${environment.id} did not say where its workspace is (${unknown}). ` +
+      `path ${requested}: environment ${environment.id} did not say where its workspace is (${unlocated}). ` +
         'Call again, or pass the path relative to the workspace root without ~ or ..',
     )
   try {
