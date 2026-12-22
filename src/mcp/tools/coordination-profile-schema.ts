@@ -123,10 +123,12 @@ const spawnProfileFields: readonly PublishedProfileField[] = [
       'Brief form: `{ files?, tools?, skills?, agents? }`, each an array whose entries are ' +
       '`{ kind: "inline", name, content }`, `{ kind: "inline", name, path }`, or ' +
       '`{ kind: "github", repository?, path, ref? }` ' +
-      '(`files` entries wrap that as `{ path, resource, executable? }`). An inline `path` is ' +
-      'relative to YOUR workspace and is read by the runtime, so use it for any file over a few ' +
-      'hundred bytes: content you retype in this call arrives truncated and altered, a path ' +
-      'arrives byte-exact and the result reports its sha256. A child typically gets ' +
+      '(`files` entries wrap that as `{ path, resource, executable? }`). An inline `path` names a ' +
+      'file in YOUR workspace, absolute or relative to its root, and is read by the runtime, so ' +
+      'use it for any file over a few hundred bytes: content you retype in this call arrives ' +
+      'truncated and altered, a path arrives byte-exact and the result reports its sha256. Mount ' +
+      'an archive or other binary under `files` the same way: the child receives it as ' +
+      '`<path>.b64` with the command that restores it. A child typically gets ' +
       '`files` for seed inputs and `skills` for a procedure it must follow; the canonical ' +
       'AgentProfile schema carries the full form and governs validation.',
     brief: {

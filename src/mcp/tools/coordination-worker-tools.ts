@@ -156,7 +156,7 @@ async function resolveSpawnedProfile({ opts, profileTable }: WorkerToolsCtx, raw
     }
   }
   const tableEntry = typeof rawProfile === 'string' ? profileTable?.get(rawProfile) : undefined
-  // A resource named by path is read here, under the manager's workspace root, so the
+  // A resource named by path is read here, inside the manager's workspace, so the
   // canonical schema validates the inline resource its bytes make and the journal records
   // exactly what the child received. A table entry carries its own bytes.
   const resourcePaths: ResolveSpawnResourcePathsResult =
@@ -167,10 +167,15 @@ async function resolveSpawnedProfile({ opts, profileTable }: WorkerToolsCtx, raw
         )
       : { ok: true as const, profile: tableEntry.profile, resolved: [] }
   if (!resourcePaths.ok) {
+    const issues = (resourcePaths.issues ?? [resourcePaths]).map(({ at, reason }) => ({
+      path: `resources.${at}`,
+      message: reason,
+    }))
     return {
-      refusal: invalidProfile(`resources.${resourcePaths.at}: ${resourcePaths.reason}`, [
-        { path: `resources.${resourcePaths.at}`, message: resourcePaths.reason },
-      ]),
+      refusal: invalidProfile(
+        issues.map((issue) => `${issue.path}: ${issue.message}`).join('; '),
+        issues,
+      ),
     }
   }
   const parsedProfile = agentProfileSchema.safeParse(resourcePaths.profile)

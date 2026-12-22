@@ -41,7 +41,12 @@ async function resolveGraphInputs(raw: unknown, opts: CoordinationToolsOptions) 
       if (!isRecord(node)) continue
       const prefix = `${at}.nodes[${i}].profile.resources.`
       const result = await resolveSpawnResourcePaths(node.profile, reader)
-      if (!result.ok) return { error: `${prefix}${result.at}: ${result.reason}` }
+      if (!result.ok)
+        return {
+          error: (result.issues ?? [result])
+            .map((issue) => `${prefix}${issue.at}: ${issue.reason}`)
+            .join('; '),
+        }
       if (result.resolved.length === 0) continue
       nodes[i] = { ...node, profile: result.profile }
       for (const item of result.resolved) resolved.push({ ...item, at: prefix + item.at })
