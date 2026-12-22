@@ -146,10 +146,14 @@ async function launch(
       })
       try {
         reports = await Promise.all(
-          launches.map(async (resources) => {
+          launches.map(async (resources, index) => {
             const response = await jsonRpc(handle.url, 'tools/call', {
               name: 'spawn_worker',
-              arguments: { profile: { ...testAgentProfile('worker'), resources }, task: 'build' },
+              // Its own task: a manager's identical call is a retry and joins the first one.
+              arguments: {
+                profile: { ...testAgentProfile('worker'), resources },
+                task: `build ${index}`,
+              },
             })
             expect(response.error).toBeUndefined()
             return JSON.parse(response.result.content[0].text)
