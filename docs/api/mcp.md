@@ -3870,7 +3870,7 @@ Injectable subscription store. The default is in-memory; durable owners may supp
 
 ### SpawnResourceBytes
 
-One successful read: the bytes as a string plus the identity the journal records.
+One successful read: what the child receives, plus the identity the journal records.
 
 #### Properties
 
@@ -3878,21 +3878,36 @@ One successful read: the bytes as a string plus the identity the journal records
 
 > `readonly` **content**: `string`
 
+The file's text, or its base64 when `encoding` says so.
+
 ##### byteLength
 
 > `readonly` **byteLength**: `number`
 
+Size and digest of the file itself, whatever `content` holds.
+
 ##### sha256
 
 > `readonly` **sha256**: `string`
+
+##### encoding?
+
+> `readonly` `optional` **encoding?**: `"base64"`
+
+Set when the file is not UTF-8 text.
+
+##### readFrom?
+
+> `readonly` `optional` **readFrom?**: `string`
+
+The absolute path the bytes came from, when the reader knows it.
 
 ***
 
 ### SpawnResourceReader
 
 Where a by-path resource's bytes come from. `describe` names the source in a refusal so a
-manager reading "path X does not exist under the workspace root" and "path X: sandbox read
-failed" can tell which filesystem was consulted.
+manager can tell which filesystem was consulted.
 
 #### Properties
 
@@ -3915,6 +3930,54 @@ failed" can tell which filesystem was consulted.
 ###### Returns
 
 `Promise`\<[`SpawnResourceRead`](#spawnresourceread)\>
+
+***
+
+### SpawnResourceEnvironment
+
+The part of an execution environment a by-path resource needs.
+
+#### Properties
+
+##### id
+
+> `readonly` **id**: `string`
+
+#### Methods
+
+##### read()
+
+> **read**(`path`): `Promise`\<`string`\>
+
+###### Parameters
+
+###### path
+
+`string`
+
+###### Returns
+
+`Promise`\<`string`\>
+
+##### exec()?
+
+> `optional` **exec**(`command`, `options?`): `Promise`\<`ExecResult`\>
+
+Runs in the manager's workspace. Without it only text by a root-relative path is readable.
+
+###### Parameters
+
+###### command
+
+`string`
+
+###### options?
+
+`ExecRequest`
+
+###### Returns
+
+`Promise`\<`ExecResult`\>
 
 ***
 
@@ -3941,6 +4004,34 @@ The path as the manager wrote it.
 ##### sha256
 
 > `readonly` **sha256**: `string`
+
+##### readFrom?
+
+> `readonly` `optional` **readFrom?**: `string`
+
+The absolute path the bytes came from, when the reader knows it.
+
+##### mountedAs?
+
+> `readonly` `optional` **mountedAs?**: `string`
+
+Where the child finds a binary file: base64 text it was told how to restore.
+
+***
+
+### SpawnResourcePathIssue
+
+One resource that could not be read, and the call that would work.
+
+#### Properties
+
+##### at
+
+> `readonly` **at**: `string`
+
+##### reason
+
+> `readonly` **reason**: `string`
 
 ***
 
@@ -4981,7 +5072,37 @@ The synchronous result the `delegate` tool returns to the calling agent: the del
 
 ### ResolveSpawnResourcePathsResult
 
-> **ResolveSpawnResourcePathsResult** = \{ `ok`: `true`; `profile`: `unknown`; `resolved`: readonly [`ResolvedSpawnResourcePath`](#resolvedspawnresourcepath)[]; \} \| \{ `ok`: `false`; `at`: `string`; `reason`: `string`; \}
+> **ResolveSpawnResourcePathsResult** = \{ `ok`: `true`; `profile`: `unknown`; `resolved`: readonly [`ResolvedSpawnResourcePath`](#resolvedspawnresourcepath)[]; \} \| \{ `ok`: `false`; `at`: `string`; `reason`: `string`; `issues?`: readonly [`SpawnResourcePathIssue`](#spawnresourcepathissue)[]; \}
+
+#### Union Members
+
+##### Type Literal
+
+\{ `ok`: `true`; `profile`: `unknown`; `resolved`: readonly [`ResolvedSpawnResourcePath`](#resolvedspawnresourcepath)[]; \}
+
+***
+
+##### Type Literal
+
+\{ `ok`: `false`; `at`: `string`; `reason`: `string`; `issues?`: readonly [`SpawnResourcePathIssue`](#spawnresourcepathissue)[]; \}
+
+###### ok
+
+> `readonly` **ok**: `false`
+
+###### at
+
+> `readonly` **at**: `string`
+
+###### reason
+
+> `readonly` **reason**: `string`
+
+###### issues?
+
+> `readonly` `optional` **issues?**: readonly [`SpawnResourcePathIssue`](#spawnresourcepathissue)[]
+
+Every resource refused by this call, the one above first, so one retry can fix them all.
 
 ***
 
@@ -5318,30 +5439,22 @@ delivered output with its conserved cost.
 
 > **environmentReader**(`environment`): [`SpawnResourceReader`](#spawnresourcereader-1)
 
-The environment reader: a manager running inside a provider environment whose `read()` serves
-its own workspace. Containment of relative paths is the provider's property, not this
-function's: the tangle sidecar enforces it in `resolveWorkspacePath`
-(apps/sidecar/src/lib/workspace.ts:98-155, agent-dev-container) — relative paths stay inside
-the sandbox workspace, absolute paths only through an allowlist, `.sidecar/` refused at any
-depth because that tree holds the guest's orchestrator token. If that enforcement widened,
-this reader would serve files from outside the workspace; the absolute, `..`, and `.sidecar`
-refusals below are belt-and-braces so it stays correct for every path shape they can name
-(#1284).
+The environment reader: a manager running inside a provider environment.
 
-`read()` returns a string, so an environment cannot hand back bytes that are not UTF-8; the
-provider has already decoded. The size bound is checked on what arrives.
+The environment says where the workspace is: `exec` runs there, so its own `pwd` is the root and
+its own `realpath` settles symlinks and `..` before anything is read. A provider's `read()` may
+resolve a relative path from another directory, so the located absolute path is what it is given.
+`read()` returns a string. Bytes it cannot carry are encoded by the environment into a file of
+its workspace, read as text, and removed.
+
+A path naming `.sidecar` is refused whatever the provider allows: on a tangle sandbox that tree
+holds the guest's control token (#1284).
 
 #### Parameters
 
 ##### environment
 
-###### id
-
-`string`
-
-###### read
-
-(`path`) => `Promise`\<`string`\>
+[`SpawnResourceEnvironment`](#spawnresourceenvironment)
 
 #### Returns
 

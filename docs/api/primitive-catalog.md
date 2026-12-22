@@ -1622,7 +1622,7 @@ Import from `@tangle-network/agent-runtime/testing` — 24 exports.
 
 ### MCP servers — delegate / coordination / detached-session
 
-Import from `@tangle-network/agent-runtime/mcp` — 115 exports.
+Import from `@tangle-network/agent-runtime/mcp` — 117 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
@@ -1638,7 +1638,7 @@ Import from `@tangle-network/agent-runtime/mcp` — 115 exports.
 | `createSiblingSandboxExecutor` | function | Wrap a raw sandbox SDK client so the kernel emits |
 | `createStdioToolServer` | function | Build the generic stdio JSON-RPC tool server. |
 | `detachedSessionDelegate` | function | Build the sandbox-session coder delegate. It drives `runAgentRounds` against the project's |
-| `environmentReader` | function | The environment reader: a manager running inside a provider environment whose `read()` serves |
+| `environmentReader` | function | The environment reader: a manager running inside a provider environment. |
 | `harnessNativeToolNames` | function | The tool names `harness` publishes natively, or `undefined` when no list has been sourced for it. |
 | `readTraceContextFromEnv` | function | Read trace context from a process environment (defaults to `process.env`). |
 | `resolveSpawnResourcePaths` | function | Replace every `{ kind: 'inline', name, path }` under `profile.resources` with the inline |
@@ -1669,7 +1669,9 @@ Import from `@tangle-network/agent-runtime/mcp` — 115 exports.
 | `McpToolDescriptor` | interface | A callable MCP tool exposed by either stdio server. |
 | `McpTransport` | interface | Stdio-shaped transport used by the shared JSON-RPC server implementation. |
 | `ResearchOutputShape` | interface | Provider-neutral research output carried over the MCP boundary. The MCP |
-| `SpawnResourceBytes` | interface | One successful read: the bytes as a string plus the identity the journal records. |
+| `SpawnResourceBytes` | interface | One successful read: what the child receives, plus the identity the journal records. |
+| `SpawnResourceEnvironment` | interface | The part of an execution environment a by-path resource needs. |
+| `SpawnResourcePathIssue` | interface | One resource that could not be read, and the call that would work. |
 | `SpawnResourceReader` | interface | Where a by-path resource's bytes come from. `describe` names the source in a refusal so a |
 | `UiAuditorDelegationOutput` | interface | Wire-shape of a completed UI-audit delegation. The `findings` array |
 | `WorkerSpawnContext` | interface | Immutable task, allocation, identity attribution, and semantic key supplied while a manager's |
