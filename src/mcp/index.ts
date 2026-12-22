@@ -100,6 +100,8 @@ export {
   type ResolveSpawnResourcePathsResult,
   resolveSpawnResourcePaths,
   type SpawnResourceBytes,
+  type SpawnResourceEnvironment,
+  type SpawnResourcePathIssue,
   type SpawnResourceRead,
   type SpawnResourceReader,
 } from './tools/spawn-resource-paths'

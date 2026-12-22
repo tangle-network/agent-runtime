@@ -8,7 +8,7 @@ In a Discovery play, start from `inputs/profile-examples/<family>.json`.
 - Discovery triples: `opencode` + `zai-coding-plan` + `glm-5.3`; `claude-code` + `anthropic` + `claude-opus-5-5`; `codex` + `openai` + `gpt-6.1-sol`.
 - A subscription-only run refuses a spawn with no `credentialSource` before spend.
 - `prompt.systemPrompt` replaces the harness's own guidance (17,730 characters on Codex), and Discovery refuses one under 4,000 characters.
-- A file by path: `{"path": "<mount>", "resource": {"kind": "inline", "name": "<name>", "path": "<file in your workspace>"}}`; Runtime reads the bytes (UTF-8, at most 4 MiB). A manager that retyped a file into `content` delivered 5 wrong characters in 24,008.
+- A file by path: `{"path": "<mount>", "resource": {"kind": "inline", "name": "<name>", "path": "<file in your workspace, absolute or relative to its root>"}}`; Runtime reads the bytes (at most 4 MiB, or 3 MiB for a binary, which the child restores from `<mount>.b64` by the command in its instructions). A manager that retyped a file into `content` delivered 5 wrong characters in 24,008.
 - A manager carries this skill as `"skills": [{"kind": "inline", "name": "profile-authoring", "path": "<SKILL.md in your workspace>"}]`.
 - A mounted skill or listed tool proves only availability.
 

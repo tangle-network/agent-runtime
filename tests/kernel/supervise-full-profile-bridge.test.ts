@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -827,6 +827,7 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
               path: 'root-skill.md',
               byteLength: Buffer.byteLength(skill),
               sha256: sha256Bytes(Buffer.from(skill)).replace('sha256:', ''),
+              readFrom: await realpath(join(directory, 'root-skill.md')),
             },
           ],
         }),
@@ -837,6 +838,7 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
               path: 'child-skill.md',
               byteLength: Buffer.byteLength(skill),
               sha256: sha256Bytes(Buffer.from(skill)).replace('sha256:', ''),
+              readFrom: await realpath(join(directory, 'child-skill.md')),
             },
           ],
         }),

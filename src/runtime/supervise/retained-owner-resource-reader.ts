@@ -57,7 +57,8 @@ export function scopeRetainedOwnerResourceReader(
         }
       }
       const read = environment.read.bind(environment)
-      return environmentReader({ id: environment.id, read }).read(path)
+      const exec = environment.exec?.bind(environment)
+      return environmentReader({ id: environment.id, read, ...(exec ? { exec } : {}) }).read(path)
     },
   }
 }
