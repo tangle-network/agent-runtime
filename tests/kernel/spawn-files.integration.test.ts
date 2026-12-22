@@ -1,6 +1,15 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -109,10 +118,7 @@ function worker(profile: AgentProfile): Agent<unknown, unknown> {
     }),
   }
   const spec: AgentSpec = { profile: testAgentProfile('worker'), harness: null, executor }
-  return { name: 'worker', act: async () => digests, executorSpec: spec } as Agent<
-    unknown,
-    unknown
-  >
+  return { name: 'worker', act: async () => digests, executorSpec: spec } as Agent<unknown, unknown>
 }
 
 type Launch = Record<string, string>
@@ -239,10 +245,7 @@ describe.each(Object.entries(sources))('spawn_worker reads files from %s', (_nam
     await mkdir(join(home, 'other', 'spec'), { recursive: true })
     await writeFile(join(home, 'other', 'spec', 'SPEC.md'), 'another spec')
     await writeFile(join(project, 'big.txt'), Buffer.alloc(SPAWN_RESOURCE_PATH_MAX_BYTES + 1, 0x61))
-    await writeFile(
-      join(project, 'big.bin'),
-      Buffer.alloc(SPAWN_RESOURCE_PATH_MAX_BYTES - 1, 0xff),
-    )
+    await writeFile(join(project, 'big.bin'), Buffer.alloc(SPAWN_RESOURCE_PATH_MAX_BYTES - 1, 0xff))
     const cases: Array<[unknown, string[]]> = [
       [files({ f: '/etc/hosts' }), ['outside your workspace', `Copy the file into ${home}`]],
       [files({ f: '../secret' }), ['outside your workspace', `Copy the file into ${home}`]],
