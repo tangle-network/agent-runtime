@@ -1,15 +1,12 @@
 /**
- * THE canonical agentic tool-loop. One inference turn → run any requested tools → fold the
- * results back as `tool` messages → repeat, until the model answers without a tool call or the
- * turn budget is hit. One turn = one inference call (the equal-compute unit vs random@k).
- *
- * The inference is an INJECTABLE seam (`ToolLoopChat`): a router model, a sandboxed CLI
- * harness, or a scripted mock all satisfy it — so the loop is backend-agnostic. The metered /
- * steerable concerns the call sites add (a driver's conserved-pool + deadline bound; an inline
- * executor's inbox flush + abort) attach via optional `hooks`; the skeleton stays one copy.
+ * The manager's entry to the one tool loop (`../tool-loop-core`): a `ToolLoopChat` brain answers
+ * each turn whole, reports its usage, and may be steered between turns. One turn is one inference
+ * call. The brain is an injectable seam: a router model, a sandboxed CLI harness, or a script.
  */
 
 import { ValidationError } from '../errors'
+import type { ToolLoopCall, ToolLoopMessage } from '../tool-loop'
+import { estimateTokens, replaceHistory, toolLoop } from '../tool-loop-core'
 import {
   type CodeModeStore,
   type CodeModeToolContext,
@@ -114,28 +111,9 @@ export type ToolLoopCompactionOptions = Omit<ToolLoopCompaction, 'distill'> & {
   readonly distill?: ToolLoopCompaction['distill']
 }
 
-/** ≈ chars/4 over content + any tool-call arguments — a cheap, provider-agnostic size proxy. The
- *  exact constant does not matter: it only has to track GROWTH so the threshold trips as history
- *  accumulates, which a uniform chars/4 does. */
-function estimateConversationTokens(messages: ReadonlyArray<ToolLoopMessageRecord>): number {
-  let chars = 0
-  for (const m of messages) {
-    const content = (m as { content?: unknown }).content
-    chars += typeof content === 'string' ? content.length : safeJsonLength(content)
-    const calls = (m as { tool_calls?: Array<{ function?: { arguments?: string } }> }).tool_calls
-    if (calls) for (const c of calls) chars += c.function?.arguments?.length ?? 0
-  }
-  return Math.ceil(chars / 4)
-}
-
-function safeJsonLength(value: unknown): number {
-  if (value === undefined || value === null) return 0
-  try {
-    return JSON.stringify(value)?.length ?? 0
-  } catch {
-    return String(value).length
-  }
-}
+/** A brain's records are the loop's messages, typed loosely for transports that add fields. */
+const asLoopMessages = (messages: ReadonlyArray<ToolLoopMessageRecord>) =>
+  messages as unknown as ToolLoopMessage[]
 
 /** Distill the conversation's accumulated middle into one note and splice it in, IF the estimated
  *  size exceeds the threshold. Returns true when a compaction fired. The preserved head keeps the
@@ -153,14 +131,11 @@ async function maybeCompact(
   const head = c.preserveHead !== undefined && c.preserveHead > 0 ? c.preserveHead : 2
   // Nothing meaningful to collapse yet (only head + at most one trailing message).
   if (messages.length <= head + 1) return false
-  const estimate = c.estimateTokens ?? estimateConversationTokens
+  const estimate = c.estimateTokens ?? ((all) => estimateTokens(asLoopMessages(all)))
   const before = estimate(messages)
   if (before <= c.thresholdTokens) return false
   const digest = await c.distill([...messages])
-  messages.splice(head, messages.length - head, {
-    role: 'user',
-    content: `[earlier work compacted to save context — progress so far]\n${digest}`,
-  })
+  replaceHistory(asLoopMessages(messages), head, messages.length, digest)
   c.onCompact?.({ turn, beforeTokens: before, afterTokens: estimate(messages) })
   return true
 }
@@ -184,22 +159,6 @@ interface RouterToolLoopResult {
   messages: ToolLoopMessageRecord[]
 }
 
-/** Resolve one tool-loop turn limit. Zero removes only the turn-count cap; abort, time, and
- * resource budgets remain available to callers. */
-function resolveToolLoopMaxTurns(
-  value: number | undefined,
-  fallback: number,
-  context = 'tool loop',
-): number {
-  const resolved = value ?? fallback
-  if (!Number.isSafeInteger(resolved) || resolved < 0) {
-    throw new ValidationError(
-      `${context}: maxTurns must be a nonnegative safe integer (0 means unbounded)`,
-    )
-  }
-  return resolved
-}
-
 export async function runBrainLoop(opts: {
   chat: ToolLoopChat
   tools: ReadonlyArray<ToolSpec>
@@ -219,7 +178,13 @@ export async function runBrainLoop(opts: {
    *  free). Off by default — when unset the conversation accumulates exactly as before. */
   compaction?: ToolLoopCompaction
 }): Promise<RouterToolLoopResult> {
-  const maxTurns = resolveToolLoopMaxTurns(opts.maxTurns, 4, 'runBrainLoop')
+  // Zero removes only the turn-count cap; abort, time and resource budgets still apply.
+  const maxTurns = opts.maxTurns ?? 4
+  if (!Number.isSafeInteger(maxTurns) || maxTurns < 0) {
+    throw new ValidationError(
+      'runBrainLoop: maxTurns must be a nonnegative safe integer (0 means unbounded)',
+    )
+  }
   const messages: ToolLoopMessageRecord[] = [...opts.initialMessages]
   let toolCalls = 0
   let lastText = ''
@@ -291,116 +256,103 @@ export async function runBrainLoop(opts: {
         }
       : {}
 
-  for (let turn = 1; maxTurns === 0 || turn <= maxTurns; turn += 1) {
-    if (signal.aborted || opts.hooks?.stopBefore?.(turn)) break
-    await opts.hooks?.beforeTurn?.(turn, messages)
-    // Preparation may run a classifier or await a steer while authority changes.
-    if (signal.aborted || opts.hooks?.stopBefore?.(turn)) break
-    // Close the chapter BEFORE the inference turn that would otherwise re-bill the whole transcript:
-    // distill the accumulated middle to a compact note so this and every later turn pay O(working-set),
-    // not O(total-history). A clean boundary — the prior turn's tool replies are already folded in.
-    if (opts.compaction) {
-      await maybeCompact(messages, opts.compaction, turn)
-      if (signal.aborted || opts.hooks?.stopBefore?.(turn)) break
-    }
-    const r = await opts.chat(messages, modelTools)
-    completedTurns = turn
-    if (r.usage) {
-      usage.input += r.usage.input
-      usage.output += r.usage.output
-      opts.hooks?.onUsage?.(r.usage)
-    } else tokensKnown = false
-    if (r.content) lastText = r.content
-    if (r.toolCalls.length === 0) {
-      // The stopping reply is part of the conversation (the contract on `messages`: seed +
-      // every assistant/tool turn). Without this push, a shot that answers WITHOUT tools
-      // returns a transcript missing its own answer — depth continuation criticizes a
-      // solution the model can't see, and candidate extraction (structural-rollout's
-      // fenced-code fallback) reads an empty conversation on non-tool-calling models.
-      if (r.content) messages.push({ role: 'assistant', content: r.content })
-      // Only when another turn may follow: a wait whose wake no turn could read is wasted.
-      const next =
-        maxTurns === 0 || turn < maxTurns ? await opts.hooks?.afterFinal?.(turn) : undefined
-      if (next !== undefined) {
-        messages.push({ role: 'user', content: next })
-        continue
-      }
-      return {
-        final: lastText,
-        turns: turn,
-        toolCalls,
-        toolTrace,
-        usage,
-        ...(tokensKnown ? {} : { tokensKnown: false }),
-        messages,
-        ...retainedCodeMode(),
-      }
-    }
-
-    // Record the assistant turn verbatim (content + the tool_calls it requested), then run each
-    // call and fold the result back as a `tool` message.
-    messages.push({
-      role: 'assistant',
-      content: r.content ?? '',
-      tool_calls: r.toolCalls.map((tc) => ({
-        ...tc.providerFields,
-        id: tc.id,
-        type: 'function',
-        function: { name: tc.name, arguments: tc.arguments },
-      })),
-    })
-    const images: Array<{ type: 'image_url'; image_url: { url: string } }> = []
-    for (const tc of r.toolCalls) {
-      toolCalls += 1
-      let args: Record<string, unknown> = {}
-      try {
-        args = JSON.parse(tc.arguments) as Record<string, unknown>
-      } catch {
-        // Malformed args from the model are a real outcome, not an infra fault — feed the error
-        // back so it can correct, rather than throwing the whole loop.
-        messages.push({
-          role: 'tool',
-          tool_call_id: tc.id,
-          content: `error: arguments were not valid JSON: ${tc.arguments.slice(0, 200)}`,
-        })
-        continue
-      }
-      signal.throwIfAborted()
-      let result: unknown
-      let dispatchSucceeded = true
-      if (codeMode) {
-        // Model-authored tool names are a real outcome too (a hallucinated or renamed tool):
-        // feed the error back, never fail the loop. Mirrors the supervise executor.
-        const tool = codeByName.get(tc.name)
-        if (!tool) {
-          dispatchSucceeded = false
-          result = `error: code mode: ${tc.name} is not in the model-visible tool set`
-        } else {
-          try {
-            result = await tool.execute(args, { signal, callId: tc.id, parentCallId: tc.id })
-          } catch (error) {
-            dispatchSucceeded = false
-            result = `error: ${error instanceof Error ? error.message : String(error)}`
-          }
-        }
-      } else {
-        result = await opts.execute(tc.name, args, { signal, callId: tc.id, parentCallId: tc.id })
-      }
-      const projected =
-        dispatchSucceeded && codeMode && tc.name === 'codemode'
-          ? codeModeModelOutput(result)
-          : undefined
-      if (projected) images.push(...projected.images)
-      const out = projected?.text ?? toolResultText(result)
-      messages.push({ role: 'tool', tool_call_id: tc.id, content: out })
-      toolTrace.push({ name: tc.name, args: tc.arguments, result: out })
-    }
-    if (images.length)
-      messages.push({
-        role: 'user',
-        content: [{ type: 'text', text: 'Images emitted by codemode:' }, ...images],
-      })
+  let reply: Awaited<ReturnType<ToolLoopChat>> | undefined
+  const stopped = (turn: number) => signal.aborted || opts.hooks?.stopBefore?.(turn) === true
+  // Images a code-mode program emitted follow all of that turn's tool results.
+  const images: Array<{ type: 'image_url'; image_url: { url: string } }> = []
+  const flushImages = () => {
+    if (images.length === 0) return
+    const parts = [{ type: 'text', text: 'Images emitted by codemode:' }, ...images.splice(0)]
+    messages.push({ role: 'user', content: parts })
   }
+
+  const dispatch = async (tc: ToolLoopToolCall): Promise<string> => {
+    let args: Record<string, unknown>
+    try {
+      args = JSON.parse(tc.arguments) as Record<string, unknown>
+    } catch {
+      // Malformed args from the model are a real outcome, not an infra fault: feed the error
+      // back so it can correct, rather than throwing the whole loop.
+      return `error: arguments were not valid JSON: ${tc.arguments.slice(0, 200)}`
+    }
+    signal.throwIfAborted()
+    const context = { signal, callId: tc.id, parentCallId: tc.id }
+    let out: string
+    if (codeMode) {
+      try {
+        // A hallucinated or renamed tool is the model's to correct too, never a failed loop.
+        const tool = codeByName.get(tc.name)
+        if (!tool) throw new Error(`code mode: ${tc.name} is not in the model-visible tool set`)
+        const result = await tool.execute(args, context)
+        const projected = tc.name === 'codemode' ? codeModeModelOutput(result) : undefined
+        if (projected) images.push(...projected.images)
+        out = projected?.text ?? toolResultText(result)
+      } catch (error) {
+        out = `error: ${error instanceof Error ? error.message : String(error)}`
+      }
+    } else out = toolResultText(await opts.execute(tc.name, args, context))
+    toolTrace.push({ name: tc.name, args: tc.arguments, result: out })
+    return out
+  }
+
+  const steps = toolLoop<{ call: BrainCall }>({
+    messages: asLoopMessages(messages),
+    maxToolTurns: Number.POSITIVE_INFINITY,
+    async *streamTurn(sent) {
+      reply = await opts.chat(sent as unknown as ToolLoopMessageRecord[], modelTools)
+      completedTurns += 1
+      if (reply.usage) {
+        usage.input += reply.usage.input
+        usage.output += reply.usage.output
+        opts.hooks?.onUsage?.(reply.usage)
+      } else tokensKnown = false
+      if (reply.content) lastText = reply.content
+      toolCalls += reply.toolCalls.length
+      for (const made of reply.toolCalls) {
+        yield { call: { toolCallId: made.id, toolName: made.name, args: {}, made } }
+      }
+    },
+    extractText: () => '',
+    extractToolCall: (event) => event.call,
+    isExecutableTool: () => true,
+    executeToolCall: async (call) => ({
+      ok: true,
+      result: await dispatch((call as BrainCall).made),
+    }),
+    renderResult: (_label, outcome) => (outcome.ok ? String(outcome.result) : outcome.message),
+    brain: {
+      async prepareTurn(turn) {
+        flushImages()
+        if ((maxTurns !== 0 && turn > maxTurns) || stopped(turn)) return false
+        await opts.hooks?.beforeTurn?.(turn, messages)
+        // Preparation may run a classifier or await a steer while authority changes.
+        if (stopped(turn)) return false
+        // Shorten before the turn that would otherwise re-bill the whole transcript, at a clean
+        // boundary: the prior turn's tool replies are already folded in.
+        if (!opts.compaction) return true
+        await maybeCompact(messages, opts.compaction, turn)
+        return !stopped(turn)
+      },
+      async afterFinal(turn) {
+        // The stopping reply is part of the conversation: a caller that continues from `messages`
+        // or reads a solution out of it needs the answer there.
+        if (reply?.content) messages.push({ role: 'assistant', content: reply.content })
+        // Only when another turn may follow: a wait whose wake no turn could read is wasted.
+        return maxTurns === 0 || turn < maxTurns ? opts.hooks?.afterFinal?.(turn) : undefined
+      },
+      assistantMessage: () => ({
+        role: 'assistant',
+        content: reply?.content ?? '',
+        tool_calls: reply?.toolCalls.map((tc) => ({
+          ...tc.providerFields,
+          id: tc.id,
+          type: 'function',
+          function: { name: tc.name, arguments: tc.arguments },
+        })),
+      }),
+    },
+  })
+  while (!(await steps.next()).done);
   return {
     final: lastText,
     turns: completedTurns,
@@ -411,4 +363,9 @@ export async function runBrainLoop(opts: {
     messages,
     ...retainedCodeMode(),
   }
+}
+
+/** A loop call that keeps the model's own call, raw arguments included. */
+interface BrainCall extends ToolLoopCall {
+  made: ToolLoopToolCall
 }
