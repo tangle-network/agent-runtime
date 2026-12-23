@@ -15,6 +15,8 @@ export const downMessageRefusalReasons: Readonly<Record<DownMessageDeliveryOutco
       'no worker of this manager has that id — check observe_agent for the live ids',
     'already-settled':
       'that worker already settled, so nothing can reach it — spawn a fresh worker for the follow-up work',
+    'not-started':
+      'that worker is live but its inbox is not open at this moment, so it cannot receive a message right now — try again shortly, and read the worker first',
     'runtime-has-no-inbox':
       'that worker runs on an executor with no inbox, so it can never receive a message — re-spawn it on a steerable executor if it must be corrected mid-run',
     'scope-stopped': 'this manager’s scope has stopped, so no further message may be sent from it',
@@ -46,6 +48,7 @@ export type DownMessageDeliveryOutcome =
   | 'delivered'
   | 'unknown-worker'
   | 'already-settled'
+  | 'not-started'
   | 'runtime-has-no-inbox'
   | 'scope-stopped'
   | 'runtime-error'
