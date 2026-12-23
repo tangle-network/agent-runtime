@@ -184,6 +184,7 @@ function nestedSettlementPolicy(child: ManagedChild): Partial<SupervisorAgentDep
     ...(mapOnSettle ? { mapOnSettle } : {}),
     ...(continuity ? { continuityByProfile: continuity } : {}),
     ...(env.setup.spawnPreflight ? { preflightSpawn: env.setup.spawnPreflight } : {}),
+    spawnCeilings: env.setup.spawnCeilings,
     ...(resolveSpawnProfile ? { resolveSpawnProfile } : {}),
     ...(compose ? { composeSpawnProfile: compose } : {}),
   }

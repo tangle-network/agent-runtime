@@ -258,6 +258,7 @@ function routerSupervisorAgent(arm: RouterSupervisorBuild): Agent<unknown, unkno
       ...(deps.wake !== undefined ? { wake: deps.wake } : {}),
       ...(deps.continuityByProfile ? { continuityByProfile: deps.continuityByProfile } : {}),
       ...(deps.preflightSpawn ? { preflightSpawn: deps.preflightSpawn } : {}),
+      ...(deps.spawnCeilings ? { spawnCeilings: deps.spawnCeilings } : {}),
       ...(deps.resolveSpawnProfile ? { resolveSpawnProfile: deps.resolveSpawnProfile } : {}),
       ...(deps.composeSpawnProfile ? { composeSpawnProfile: deps.composeSpawnProfile } : {}),
       ...(deps.profiles ? { profiles: deps.profiles } : {}),

@@ -101,6 +101,16 @@ export interface SettledWorker {
 /** The machine a worker asks for: the canonical create-time resource request. */
 export type ResourceRequest = NonNullable<CreateAgentEnvironmentInput['resources']>
 
+/** What a run admits for a launch, as `CoordinationToolsOptions.spawnCeilings` carries it. */
+export interface SpawnCeilings {
+  /** The run's `maxDepth`. A manager at scope depth `d` starts workers at depth `d + 1`, and a
+   *  worker can start workers of its own only while `d + 1 < maxDepth`. */
+  readonly maxDepth?: number
+  /** The largest machine the spawn pre-flight admits for `spawn_worker`'s `resources`; `{}` admits
+   *  none. Absent when no pre-flight judges the argument. */
+  readonly maxWorkerResources?: ResourceRequest
+}
+
 /** Immutable task, allocation, identity attribution, and semantic key supplied while a manager's
  * complete worker profile is prepared for one spawn. */
 export interface WorkerSpawnContext {
@@ -350,6 +360,12 @@ export interface CoordinationToolsOptions {
    * pre-flight that fails open would hand back exactly the silent admission it exists to stop.
    */
   readonly preflightSpawn?: SpawnPreflight
+  /**
+   * What this run admits for a launch, when the caller knows it, so `spawn_worker` offers only
+   * arguments that can succeed and reports truthfully whether a new worker can lead. Omit = the
+   * tool publishes every argument and judges lead rights by the worker's grants alone.
+   */
+  readonly spawnCeilings?: SpawnCeilings
   /**
    * OPT-IN pre-journal PROFILE resolution: maps the profile a driver authored to the profile that
    * will actually run — both the spawn and `preflightSpawn`'s gate see the resolved profile. A
@@ -648,6 +664,9 @@ export interface SpawnAdmission {
   readonly defaultLabel: string
   /** Fields a started spawn adds to its response. */
   readonly accepted?: Readonly<Record<string, unknown>>
+  /** The profile the manager wrote, before composition. Present for `spawn_worker`, whose started
+   *  response then says whether the worker can lead and, when it cannot, why. */
+  readonly authored?: AgentProfile
   /** Set when a map route, never a tool call, started this spawn. */
   readonly map?: MapSpawnMarker
   /** Set when a flow's entry or routes edge, never a tool call, started this spawn. */

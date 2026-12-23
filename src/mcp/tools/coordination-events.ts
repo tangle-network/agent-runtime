@@ -61,7 +61,9 @@ export type CoordinationEvent =
   | { readonly type: 'tool-outcome'; readonly outcome: ToolOutcomeEvent }
   /** Server timing of one coordination tool call. Record-only: it never wakes the manager.
    *  `receivedAt` is the server clock when the handler started, `elapsedMs` is that handler's
-   *  duration, and `responseBytes` is the UTF-8 size of its JSON result or error message. */
+   *  duration, and `responseBytes` is the UTF-8 size of its JSON result or error message. `ok` is
+   *  false for a call that threw and for one the tool refused; a refusal also carries `refused`,
+   *  the `error` code its result returned (`invalid-profile`, `budget-exhausted`, …). */
   | {
       readonly type: 'tool-timing'
       readonly call: {
@@ -70,6 +72,7 @@ export type CoordinationEvent =
         readonly elapsedMs: number
         readonly responseBytes: number
         readonly ok: boolean
+        readonly refused?: string
       }
     }
   /** This manager's lead (its parent manager, or the operator for a root) sent it a steer or an

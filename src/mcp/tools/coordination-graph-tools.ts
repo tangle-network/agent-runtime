@@ -114,7 +114,7 @@ export function mountGraphsTools({
             type: 'string',
             description: "What the graph must deliver. It becomes the root node's task.",
           },
-          budget: spawnBudgetArg,
+          budget: spawnBudgetArg(opts),
           label: { type: 'string', description: 'Optional trace label.' },
           key: {
             type: 'string',

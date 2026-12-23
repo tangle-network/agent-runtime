@@ -4,6 +4,8 @@ import { homedir } from 'node:os'
 import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { isRecord } from '@tangle-network/agent-core'
 import type { ExecRequest, ExecResult } from '@tangle-network/agent-interface'
+import { causeChain } from '../../runtime/supervise/error-message'
+import { UNAVAILABLE_STATUSES } from '../../runtime/supervise/upstream-unavailable'
 
 /**
  * Inline resources a manager hands a child by path. `{ kind: 'inline', name, path }` is read by the
@@ -41,7 +43,19 @@ export interface SpawnResourceBytes {
 
 export type SpawnResourceRead =
   | ({ readonly ok: true } & SpawnResourceBytes)
-  | { readonly ok: false; readonly reason: string }
+  | {
+      readonly ok: false
+      readonly reason: string
+      /** Set when the environment could not answer for now, so the same call can succeed later. */
+      readonly temporary?: TemporaryReadFailure
+    }
+
+/** A read the environment could not serve for now: its host agent restarting, its sidecar busy, or
+ *  its service at capacity. Nothing was judged about the file. */
+export interface TemporaryReadFailure {
+  /** The wait the environment asked for, when it named one. */
+  readonly retryAfterMs?: number
+}
 
 /**
  * Where a by-path resource's bytes come from. `describe` names the source in a refusal so a
@@ -261,9 +275,7 @@ async function readLocated(
     const bytes = Buffer.from(await environment.read(copy), 'base64')
     return bytes.length === size ? deliver(requested, bytes, path) : changed(requested)
   } catch (error) {
-    return refuse(
-      `path ${requested}: ${describe(error)} (read from environment ${environment.id}). Call again`,
-    )
+    return readFailure(requested, error, environment.id, 'Call again')
   } finally {
     if (copy !== undefined)
       await environment.exec?.(`rm -f ${shellQuote(copy)}`, EXEC).catch(() => undefined)
@@ -287,11 +299,53 @@ async function readAsWritten(
   try {
     return deliver(requested, Buffer.from(await environment.read(requested), 'utf8'))
   } catch (error) {
-    return refuse(
-      `path ${requested}: ${describe(error)} (read from environment ${environment.id}). ` +
-        'Pass a path relative to the workspace root; run base64 on a binary file and pass the encoded file',
+    return readFailure(
+      requested,
+      error,
+      environment.id,
+      'Pass a path relative to the workspace root; run base64 on a binary file and pass the encoded file',
     )
   }
+}
+
+/** Codes Sandbox answers while a box is briefly unable to serve a request it will serve later. */
+const TEMPORARY_READ_CODES: ReadonlySet<string> = new Set(['HOST_AGENT_RESTARTING', 'SIDECAR_BUSY'])
+
+/** The temporary unavailability in `error`'s cause chain, or `undefined` for any other failure. */
+export function temporaryReadFailure(error: unknown): TemporaryReadFailure | undefined {
+  for (const cause of causeChain(error)) {
+    try {
+      const code = Reflect.get(cause, 'code')
+      const status = Reflect.get(cause, 'status') ?? Reflect.get(cause, 'statusCode')
+      if (
+        (typeof code === 'string' && TEMPORARY_READ_CODES.has(code)) ||
+        (typeof status === 'number' && UNAVAILABLE_STATUSES.has(status))
+      ) {
+        const wait = Reflect.get(cause, 'retryAfterMs')
+        return typeof wait === 'number' && Number.isFinite(wait) && wait > 0
+          ? { retryAfterMs: wait }
+          : {}
+      }
+    } catch {
+      // A cause that cannot be read is not evidence of anything.
+    }
+  }
+  return undefined
+}
+
+/** A failed environment read: temporary when the environment said it will answer later, otherwise
+ *  a refusal with what to change. */
+function readFailure(
+  requested: string,
+  error: unknown,
+  environmentId: string,
+  advice: string,
+): SpawnResourceRead {
+  const temporary = temporaryReadFailure(error)
+  const said = `path ${requested}: ${describe(error)} (read from environment ${environmentId})`
+  return temporary === undefined
+    ? refuse(`${said}. ${advice}`)
+    : { ok: false, reason: said, temporary }
 }
 
 export interface ResolvedSpawnResourcePath {
@@ -311,6 +365,8 @@ export interface ResolvedSpawnResourcePath {
 export interface SpawnResourcePathIssue {
   readonly at: string
   readonly reason: string
+  /** Set when the read failed only because the environment could not answer for now. */
+  readonly temporary?: TemporaryReadFailure
 }
 
 export type ResolveSpawnResourcePathsResult =
@@ -456,14 +512,20 @@ export async function resolveSpawnResourcePaths(
   const read = async (at: string, path: string): Promise<SpawnResourceRead> => {
     // Keep "no workspace root": consumers' failure catalogs and director prompts match that phrase,
     // and a reworded refusal would silently stop being recognised downstream.
-    const bytes =
+    const bytes: SpawnResourceRead =
       (await reader?.read(path)) ??
       refuse(
         'this manager has no workspace root the coordination server may read (no host directory and ' +
           'no environment with read), so a resource by path cannot be resolved; pass content, or a ' +
           'github resource',
       )
-    if (!bytes.ok) issues.push({ at, reason: bytes.reason })
+    if (!bytes.ok) {
+      issues.push({
+        at,
+        reason: bytes.reason,
+        ...(bytes.temporary === undefined ? {} : { temporary: bytes.temporary }),
+      })
+    }
     return bytes
   }
   const receipt = (at: string, path: string, bytes: SpawnResourceBytes, mountedAs?: string) =>

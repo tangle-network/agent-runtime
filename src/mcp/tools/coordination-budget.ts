@@ -1,6 +1,6 @@
 import type { BudgetViolation, SpawnRejection } from '../../runtime'
 import type { ReservationShortfall } from '../../runtime/supervise/budget'
-import type { SpawnRefusalCause } from './coordination-contracts'
+import type { CoordinationToolsOptions, SpawnRefusalCause } from './coordination-contracts'
 
 /** Each channel spent beyond its budget, as spent of budget: `tokens 235,857 of 42,000` or
  *  `deadline 3,857 s of 2,400 s`. */
@@ -25,29 +25,40 @@ export function emptyPreflightCounts(): Record<SpawnRefusalCause, number> {
   return { 'model-route': 0, 'bridge-full': 0, 'unmountable-tool': 0, 'unprovisionable-profile': 0 }
 }
 
-/** The optional per-spawn budget `spawn_worker` and `run_graph` take. */
-export const spawnBudgetArg = {
-  type: 'object',
-  description:
-    'Optional per-spawn budget that merges over the per-worker default (per field). ' +
-    'Only set the ceilings this sub-task needs raised; the conserved pool still fences.',
-  properties: {
-    maxIterations: { type: 'number', minimum: 0 },
-    maxTokens: { type: 'number', minimum: 0 },
-    maxUsd: { type: 'number', minimum: 0 },
-    deadlineMs: { type: 'number', minimum: 0 },
-    resources: {
-      type: 'object',
-      additionalProperties: {
+/**
+ * The optional per-spawn budget `spawn_worker` and `run_graph` take. A run whose budget declares
+ * no `maxUsd` admits no child budget that names one, at any amount (`usd-unbudgeted`), so the
+ * argument is not offered there. A scope whose readout does not say (a test double) counts as
+ * capped, so every field stays offered.
+ */
+export function spawnBudgetArg(opts: CoordinationToolsOptions) {
+  const usdCapped =
+    (opts.scope.budget as { readonly usdCapped?: boolean } | undefined)?.usdCapped !== false
+  return {
+    type: 'object',
+    description:
+      'Optional per-spawn budget that merges over the per-worker default (per field). ' +
+      'Only set the ceilings this sub-task needs raised; the conserved pool still fences, and a ' +
+      'spawn is admitted only when what it asks fits in what is free now.' +
+      (usdCapped ? '' : ' This run has no dollar limit, so a budget takes no maxUsd.'),
+    properties: {
+      maxIterations: { type: 'number', minimum: 0 },
+      maxTokens: { type: 'number', minimum: 0 },
+      ...(usdCapped ? { maxUsd: { type: 'number', minimum: 0 } } : {}),
+      deadlineMs: { type: 'number', minimum: 0 },
+      resources: {
         type: 'object',
-        properties: {
-          unit: { type: 'string', minLength: 1 },
-          limit: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+        additionalProperties: {
+          type: 'object',
+          properties: {
+            unit: { type: 'string', minLength: 1 },
+            limit: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+          },
+          required: ['unit', 'limit'],
         },
-        required: ['unit', 'limit'],
       },
     },
-  },
+  }
 }
 
 function budgetField(channel: ReservationShortfall['channel']): string {
@@ -56,30 +67,41 @@ function budgetField(channel: ReservationShortfall['channel']): string {
     : BUDGET_FIELD[channel as 'tokens' | 'iterations' | 'usd']
 }
 
-/** One clause per short channel. Iterations can be requested at exactly `free`: a driver's own
+/**
+ * The most a new spawn can reserve on a short channel: what the pool has free now. A fresh spawn
+ * never waits for budget (only for a worker slot), so what running workers hold does not count
+ * until each settles and returns its unspent share. This is the one sum the refusal states and the
+ * default slice is lowered to.
+ */
+export function spawnRoom(shortfall: ReservationShortfall): number {
+  return Math.max(0, shortfall.free)
+}
+
+/** One clause per short channel. Iterations can be requested at exactly the room: a driver's own
  *  turns charge none. Tokens and dollars cannot: the driver's next turn is metered from the same
  *  pool before its retry reaches admission, so the clause says to leave room. */
 function shortfallClause(shortfall: ReservationShortfall): string {
-  const { channel, requested, free } = shortfall
+  const { channel, requested } = shortfall
   const field = budgetField(channel)
   if (shortfall.closedByUnknownSpend === true) {
     return `${channel} is closed: work with unmeasured ${channel} usage ran under the run's enforced limit, so this run admits no further spawn at any budget`
   }
   const asked = `this spawn asked for budget.${field} ${requested}`
   const held = shortfall.held ?? 0
-  const most = free + held
-  if (most === 0) {
-    return `${channel} has nothing free and none held by your running workers (${asked})`
-  }
-  // A spawn of at most free + held is admitted and waits for the running workers to return it.
-  const room =
+  const room = spawnRoom(shortfall)
+  const returning =
     held > 0
-      ? `${free} free now and ${held} held by your running workers, which a spawn waits for`
-      : `${free} free${channel === 'iterations' || channel.startsWith('resource:') ? '' : ' right now'}`
-  if (channel === 'iterations' || channel.startsWith('resource:')) {
-    return `${channel} has ${room} (${asked}); budget.${field} at most ${most} fits`
+      ? `; ${held} more is reserved by your workers and returns to the pool only as each settles`
+      : ''
+  if (room === 0) {
+    return held > 0
+      ? `${channel} has nothing free now (${asked})${returning}, so wait for a settlement before spawning`
+      : `${channel} has nothing free and none reserved by your workers (${asked})`
   }
-  return `${channel} has ${room} (${asked}); your own turns draw ${channel} from this same pool before a retry is admitted, so ask for well under ${most}`
+  if (channel === 'iterations' || channel.startsWith('resource:')) {
+    return `${channel} has ${room} free (${asked}); budget.${field} at most ${room} fits now${returning}`
+  }
+  return `${channel} has ${room} free now (${asked}); your own turns draw ${channel} from this same pool before a retry is admitted, so ask for well under ${room}${returning}`
 }
 
 /**
