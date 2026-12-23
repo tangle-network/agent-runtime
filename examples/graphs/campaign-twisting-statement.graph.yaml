@@ -26,7 +26,7 @@ nodes:
     budget: { maxTokens: "${params.frontierTokens}" }
     profile:
       harness: claude-code
-      model: { provider: anthropic, default: claude-opus-5-5 }
+      model: { provider: anthropic, default: claude-opus-5-6 }
       prompt:
         systemPrompt: >-
           You are a number theorist stating a lemma. From Yang (1997) on period identities of twisted Hecke characters
@@ -38,7 +38,7 @@ nodes:
     budget: { maxTokens: "${params.frontierTokens}" }
     profile:
       harness: codex
-      model: { provider: openai, default: gpt-6.2-astra }
+      model: { provider: openai, default: gpt-6.3-astra }
       prompt:
         systemPrompt: >-
           You are a number theorist stating a lemma. From the Brandt module of Q(i) with optimal embeddings and the
@@ -51,7 +51,7 @@ nodes:
     budget: { maxTokens: "${params.frontierTokens}" }
     profile:
       harness: claude-code
-      model: { provider: anthropic, default: claude-opus-5-5 }
+      model: { provider: anthropic, default: claude-opus-5-6 }
       prompt:
         systemPrompt: >-
           Read the two candidate statements and their sources. Write one canonical Lean statement that the evidence
@@ -137,7 +137,7 @@ nodes:
     budget: { maxTokens: "${params.frontierTokens}" }
     profile:
       harness: codex
-      model: { provider: openai, default: gpt-6.2-astra }
+      model: { provider: openai, default: gpt-6.3-astra }
       prompt:
         systemPrompt: >-
           No statement could be written. Prove the obstruction: a theorem, in Lean, that the twisting statement cannot

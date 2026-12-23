@@ -49,7 +49,7 @@ To make the strategies actually separate, point it at a live model so attempts c
 TANGLE_API_KEY=sk-tan-... pnpm tsx examples/strategy-suite/strategy-suite.ts
 ```
 
-`WORKER_MODEL` (default `gpt-4o-mini`) and `ROUTER_BASE` are optional overrides.
+`WORKER_MODEL` (default `deepseek/deepseek-v4.1-flash`) and `ROUTER_BASE` are optional overrides.
 
 ## Files
 
