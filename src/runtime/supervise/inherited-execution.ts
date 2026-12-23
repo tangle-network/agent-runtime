@@ -27,11 +27,8 @@ const text = (value: unknown): string | undefined =>
   typeof value === 'string' && value.trim().length > 0 ? value : undefined
 
 function parentStage(parent: AgentProfile): ParentStage {
-  const seats = (parent as AgentProfile & { seats?: unknown }).seats
-  const first =
-    Array.isArray(seats) && typeof seats[0] === 'object' && seats[0] !== null
-      ? (seats[0] as Record<string, unknown>)
-      : {}
+  const first: Partial<Record<'harness' | 'provider' | 'model' | 'reasoningEffort', unknown>> =
+    parent.seats?.[0] ?? {}
   const harness = text(parent.harness) ?? text(first.harness)
   const provider = text(parent.model?.provider) ?? text(first.provider)
   const model = concreteModelId(text(parent.model?.default) ?? text(first.model))
@@ -104,7 +101,7 @@ export function inheritOmittedExecution(
   options: { readonly harness: boolean } = { harness: true },
 ): { readonly profile: AgentProfile; readonly inherited: InheritedExecution } {
   if (
-    (child as AgentProfile & { seats?: unknown }).seats !== undefined ||
+    child.seats !== undefined ||
     Object.entries(child).every(([key, value]) => key === 'name' || value === undefined) ||
     executionDisagreement(parent, child).length > 0
   ) {

@@ -298,7 +298,12 @@ const PROMPT_FIELDS: ReadonlySet<string> = new Set([
   'appendSystemPrompt',
   'systemPrompt',
 ])
-const MODEL_FIELDS: ReadonlySet<string> = new Set(['default', 'provider', 'reasoningEffort', 'small'])
+const MODEL_FIELDS: ReadonlySet<string> = new Set([
+  'default',
+  'provider',
+  'reasoningEffort',
+  'small',
+])
 const PROFILE_FIELDS: ReadonlySet<string> = new Set([
   'harness',
   'model',
@@ -342,7 +347,12 @@ export function misplacedProfileField(
     return `prompt.${key} belongs at profile.${key}`
   if (at.length === 1 && at[0] === 'resources' && MACHINE_FIELDS.has(key))
     return `resources.${key} is a machine size: pass it in spawn_worker's own resources argument ({ cpu, memoryMb, diskMb, gpu }) beside profile`
-  if (at.length === 3 && at[0] === 'resources' && at[1] === 'files' && FILE_RESOURCE_FIELDS.has(key))
+  if (
+    at.length === 3 &&
+    at[0] === 'resources' &&
+    at[1] === 'files' &&
+    FILE_RESOURCE_FIELDS.has(key)
+  )
     return `each resources.files entry is { path, resource }: path is where the child sees the file, and resource is { kind: "inline", name, path } naming a file in your workspace (or { kind: "inline", name, content }); move ${key} into resource`
   if (at.length === 4 && at[0] === 'resources' && at[1] === 'files' && at[3] === 'resource')
     return key === 'path'

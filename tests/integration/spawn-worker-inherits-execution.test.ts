@@ -1,6 +1,8 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { AgentProfile } from '@tangle-network/agent-interface'
+import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
 import { expect, it } from 'vitest'
 import { supervise } from '../../src/runtime/supervise/supervise'
 import type { DriveHarness } from '../../src/runtime/supervise/types'
@@ -22,33 +24,29 @@ async function callTool(url: string, name: string, args: unknown) {
   return JSON.parse(body.result?.content?.[0]?.text ?? '{}') as Record<string, unknown>
 }
 
-/** Every profile the provider was asked to run, by profile name, from its durable state file. */
-async function dispatchedProfiles(stateFile: string): Promise<Record<string, any>> {
-  const state = JSON.parse(await readFile(stateFile, 'utf8')) as {
-    environments: Record<
-      string,
-      { sessions: Record<string, { dispatches: Array<{ profile?: { name?: string } }> }> }
-    >
-  }
-  const out: Record<string, any> = {}
-  for (const environment of Object.values(state.environments))
-    for (const session of Object.values(environment.sessions))
-      for (const dispatch of session.dispatches)
-        if (dispatch.profile?.name !== undefined) out[dispatch.profile.name] = dispatch.profile
-  return out
-}
-
 // December's leads lost most model, seat and credential launches to fields the engine already
 // knew: their own harness, provider, model and effort. Through the real tool server, a lead that
 // leaves them out gets a worker on its own stage and a reply that says what was copied and
 // whether the worker can lead; a lead that names another stage gets exactly what it named.
 it('fills what a lead left out from its own stage, says what it copied and whether the worker can lead', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'spawn-inherits-'))
-  const stateFile = join(dir, 'provider.json')
-  const provider = durableRetainedProvider(stateFile)
+  // Every profile the provider is asked to create a worker for.
+  const created: AgentProfile[] = []
+  const base = durableRetainedProvider(join(dir, 'provider.json'))
+  const provider: AgentEnvironmentProvider = {
+    ...base,
+    create: async (input) => {
+      if (typeof input.profile === 'object') created.push(input.profile as AgentProfile)
+      return base.create(input)
+    },
+  }
   const replies: Record<string, Record<string, unknown>> = {}
-  const instructions = { instructions: ['Do the task and report what you found.'] }
-  let dispatched: Record<string, any> = {}
+  const prompt = (role: string) => ({ instructions: [`You are the ${role} worker.`] })
+  /** The profile a worker was created with, found by its own instruction. */
+  const ran = (role: string): any =>
+    created.find((profile) =>
+      profile.prompt?.instructions?.some((line) => String(line).includes(`the ${role} worker`)),
+    )
   try {
     await supervise(
       testAgentProfile('root', {
@@ -66,12 +64,12 @@ it('fills what a lead left out from its own stage, says what it copied and wheth
           if (replies.bare !== undefined) return void (await callTool(url, 'stop', {}))
           // Names nothing about execution.
           replies.bare = await callTool(url, 'spawn_worker', {
-            profile: { name: 'bare', prompt: instructions },
+            profile: { name: 'bare', prompt: prompt('bare') },
             task: 'check',
           })
           // Changes only effort on the lead's own model.
           replies.lower = await callTool(url, 'spawn_worker', {
-            profile: { name: 'lower', prompt: instructions, model: { reasoningEffort: 'low' } },
+            profile: { name: 'lower', prompt: prompt('lower'), model: { reasoningEffort: 'low' } },
             task: 'sweep',
           })
           // Names another harness and model: nothing is copied into it.
@@ -79,7 +77,7 @@ it('fills what a lead left out from its own stage, says what it copied and wheth
             profile: {
               name: 'other',
               harness: 'opencode',
-              prompt: instructions,
+              prompt: prompt('other'),
               model: { provider: 'offline', default: 'offline-other-model' },
             },
             task: 'compare',
@@ -87,7 +85,6 @@ it('fills what a lead left out from its own stage, says what it copied and wheth
         }) as DriveHarness,
       },
     )
-    dispatched = await dispatchedProfiles(stateFile)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -106,24 +103,29 @@ it('fills what a lead left out from its own stage, says what it copied and wheth
   expect(String(replies.bare?.leadNote)).toMatch(/launch rights/)
   expect(replies.lower).toMatchObject({
     workerId: expect.any(String),
-    inherited: { harness: 'codex', 'model.provider': 'offline', 'model.default': 'offline-test-model' },
+    inherited: {
+      harness: 'codex',
+      'model.provider': 'offline',
+      'model.default': 'offline-test-model',
+    },
   })
   expect(replies.lower?.inherited).not.toHaveProperty(['model.reasoningEffort'])
   expect(replies.other).toHaveProperty('workerId')
   expect(replies.other).not.toHaveProperty('inherited')
 
-  // Each worker ran on exactly what its reply reported.
-  expect(dispatched.bare, JSON.stringify(Object.keys(dispatched))).toMatchObject({
+  // Each worker was created on exactly what its reply reported.
+  expect(created, JSON.stringify(created.map((profile) => profile.name))).toHaveLength(3)
+  expect(ran('bare')).toMatchObject({
     harness: 'codex',
     model: { provider: 'offline', default: 'offline-test-model', reasoningEffort: 'high' },
   })
-  expect(dispatched.lower).toMatchObject({
+  expect(ran('lower')).toMatchObject({
     harness: 'codex',
     model: { provider: 'offline', default: 'offline-test-model', reasoningEffort: 'low' },
   })
-  expect(dispatched.other).toMatchObject({
+  expect(ran('other')).toMatchObject({
     harness: 'opencode',
     model: { provider: 'offline', default: 'offline-other-model' },
   })
-  expect(dispatched.other?.model).not.toHaveProperty('reasoningEffort')
+  expect(ran('other')?.model).not.toHaveProperty('reasoningEffort')
 })

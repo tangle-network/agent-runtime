@@ -78,7 +78,6 @@ import {
   workerResourceCeiling,
 } from './supervise-spawn-preflight'
 import { assertSqlRunOptions } from './supervise-sql-admission'
-import { DEFAULT_MAX_DEPTH } from './supervisor-run'
 import { workerTraceUnpropagatedDeclaration } from './supervise-worker-backend'
 import {
   assertCoordinationBinding,
@@ -87,6 +86,7 @@ import {
   type SupervisorNodeContext,
   type SupervisorProfile,
 } from './supervisor-agent'
+import { DEFAULT_MAX_DEPTH } from './supervisor-run'
 
 /** Canonical root identity is needed for control operations before executable admission. */
 export function prepareSuperviseIdentity(

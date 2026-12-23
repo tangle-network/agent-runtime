@@ -25,18 +25,15 @@ export function emptyPreflightCounts(): Record<SpawnRefusalCause, number> {
   return { 'model-route': 0, 'bridge-full': 0, 'unmountable-tool': 0, 'unprovisionable-profile': 0 }
 }
 
-/** Whether this manager's pool caps dollars. A scope whose readout does not say (a test double)
- *  counts as capped, so every budget field stays offered. */
-export function usdCapped(opts: CoordinationToolsOptions): boolean {
-  return (opts.scope.budget as { readonly usdCapped?: boolean } | undefined)?.usdCapped !== false
-}
-
 /**
  * The optional per-spawn budget `spawn_worker` and `run_graph` take. A run whose budget declares
  * no `maxUsd` admits no child budget that names one, at any amount (`usd-unbudgeted`), so the
- * argument is not offered there.
+ * argument is not offered there. A scope whose readout does not say (a test double) counts as
+ * capped, so every field stays offered.
  */
-export function spawnBudgetArg(usdCapped: boolean) {
+export function spawnBudgetArg(opts: CoordinationToolsOptions) {
+  const usdCapped =
+    (opts.scope.budget as { readonly usdCapped?: boolean } | undefined)?.usdCapped !== false
   return {
     type: 'object',
     description:

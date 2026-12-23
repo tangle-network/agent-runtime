@@ -512,7 +512,7 @@ export async function resolveSpawnResourcePaths(
   const read = async (at: string, path: string): Promise<SpawnResourceRead> => {
     // Keep "no workspace root": consumers' failure catalogs and director prompts match that phrase,
     // and a reworded refusal would silently stop being recognised downstream.
-    const bytes =
+    const bytes: SpawnResourceRead =
       (await reader?.read(path)) ??
       refuse(
         'this manager has no workspace root the coordination server may read (no host directory and ' +

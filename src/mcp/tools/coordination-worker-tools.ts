@@ -1,10 +1,10 @@
 import { agentProfileSchema } from '@tangle-network/agent-interface'
-import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
 import { inheritedExecutionFields } from '../../runtime/supervise/inherited-execution'
+import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
 import { runtimeGraphMetadataKey } from '../../runtime/supervise/provider-visible-profile'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
 import type { McpToolDescriptor } from '../server'
-import { spawnBudgetArg, usdCapped } from './coordination-budget'
+import { spawnBudgetArg } from './coordination-budget'
 import type {
   CoordinationTools,
   CoordinationToolsOptions,
@@ -129,7 +129,7 @@ function spawnWorkerTool(ctx: WorkerToolsCtx): McpToolDescriptor {
             'Refused for an id you did not spawn (`error: "successor-unknown"`). ' +
             'Put what the successor needs from its predecessor in `task`.',
         },
-        budget: spawnBudgetArg(usdCapped(ctx.opts)),
+        budget: spawnBudgetArg(ctx.opts),
         ...machineArg(ctx.opts.spawnCeilings?.maxWorkerResources),
       },
       required: ['profile', 'task'],
@@ -212,12 +212,11 @@ async function resolveSpawnedProfile({ opts, profileTable }: WorkerToolsCtx, raw
         issue.temporary?.retryAfterMs === undefined ? [] : [issue.temporary.retryAfterMs],
       )
       const retryAfterMs = Math.max(TEMPORARY_RETRY_MS, ...waits)
+      const detail = issues.map((issue) => `${issue.path}: ${issue.message}`).join('; ')
       return {
         refusal: {
           error: 'workspace-unavailable' as const,
-          reason: `your workspace could not be read just now (${issues
-            .map((issue) => `${issue.path}: ${issue.message}`)
-            .join('; ')}). This is temporary and nothing is wrong with the profile: call spawn_worker again unchanged in about ${Math.ceil(retryAfterMs / 1000)} s`,
+          reason: `your workspace could not be read just now (${detail}). This is temporary and nothing is wrong with the profile: call spawn_worker again unchanged in about ${Math.ceil(retryAfterMs / 1000)} s`,
           retryAfterMs,
           issues,
         },

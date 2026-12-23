@@ -241,7 +241,11 @@ describe('spawn_worker refusals name what to change', () => {
     const short = { channel: 'tokens' as const, requested: 2_000_000, free: 482_037, held: 500_000 }
     const scope = {
       ...mockScope(),
-      spawn: () => ({ ok: false as const, reason: 'budget-exhausted' as const, shortfalls: [short] }),
+      spawn: () => ({
+        ok: false as const,
+        reason: 'budget-exhausted' as const,
+        shortfalls: [short],
+      }),
     } as unknown as Scope<unknown>
     const mcp = await serve({ scope })
     try {
@@ -253,7 +257,9 @@ describe('spawn_worker refusals name what to change', () => {
       expect(refused.error).toBe('budget-exhausted')
       const reason = expectReason(refused, /tokens has 482037 free now/)
       expect(reason).toMatch(/ask for well under 482037/)
-      expect(reason).toMatch(/500000 more is reserved by your workers and returns to the pool only as each settles/)
+      expect(reason).toMatch(
+        /500000 more is reserved by your workers and returns to the pool only as each settles/,
+      )
       // free + held is no sum a spawn can get: a fresh spawn never waits for a refund.
       expect(reason).not.toMatch(/982037/)
     } finally {
@@ -277,7 +283,12 @@ describe('spawn_worker refusals name what to change', () => {
         profile: {
           ...executable,
           resources: {
-            files: [{ path: 'brief.md', resource: { kind: 'inline', name: 'brief.md', path: 'brief.md' } }],
+            files: [
+              {
+                path: 'brief.md',
+                resource: { kind: 'inline', name: 'brief.md', path: 'brief.md' },
+              },
+            ],
           },
         },
         task: 'go',
