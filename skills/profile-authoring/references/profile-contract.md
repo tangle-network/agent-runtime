@@ -16,7 +16,7 @@ In a Discovery play, start from `inputs/profile-examples/<family>.json`.
 
 A harness's own tools are on by default, its subagents included. `tools` adds and removes; it is not the whole list, so a tool you leave out stays on.
 Our tools come beside them, through MCP, `agent_runtime_coordination_*` keys or the Tangle CLI. None of them needs a native tool gone.
-Switch a native tool off only when the measurement or the check breaks with it on: write `false`, and the reason in `metadata.toolsOff`, for example `{"task": "The solo arm measures one agent working alone."}`. Discovery refuses a `false` that has no reason.
+Switch a native tool off only when the measurement or the check breaks with it on: write `false`, and the reason in `metadata.toolsOff`, for example `{"task": "The solo arm measures one agent working alone."}`. Discovery refuses a play whose root has a `false` with no reason.
 
 From agent-container's `agent-profile-materialize` package (`control-maps` and `execution-controls`); matching ignores case and all but letters, digits and `_`.
 
