@@ -15,6 +15,7 @@ import {
 import type { createSpawnAdmission } from './coordination-spawn-admission'
 import { idArg } from './coordination-worker-argument'
 import type { createWorkerObservation } from './coordination-worker-observation'
+import { admissionWaitReport } from './coordination-worker-observation'
 import {
   type ResolveSpawnResourcePathsResult,
   resolveSpawnResourcePaths,
@@ -48,6 +49,9 @@ function spawnWorkerTool(ctx: WorkerToolsCtx): McpToolDescriptor {
       'it merges over the per-worker default; the conserved pool is still the hard fence. Each worker ' +
       'reserves only the channels capped by the pool. workerSlots sets concurrency. A funded ' +
       'worker waits with `status: "queued"` when every slot is busy and starts when one frees. ' +
+      'A worker held at admission carries `gate` (`slot`, `budget` or `seat`) and, for a model ' +
+      "seat, the `resumeAt` that seat reopens; when that falls after the worker's own deadline the " +
+      'result says `willRunInThisRun: false`, so cancel_worker it or do the work yourself. ' +
       'A new worker whose budget cannot fit is refused immediately. Wait for settlements or ' +
       'request a smaller allocation before trying again. End your turn to be woken with results. ' +
       'Pass a `key` naming the assignment to make it run-once ACROSS restarts: a key that ' +
@@ -279,7 +283,10 @@ function observeAgentTool(ctx: WorkerToolsCtx): McpToolDescriptor {
       'steers it has not yet read (`pendingMessages`). For a worker that leads its own team, ' +
       '`progress.team` counts the agents below it (working, queued, done, down) and its idle ' +
       'clock reads the newest activity anywhere in that team, so a lead whose workers are busy ' +
-      'is not stalled. A queued worker waits for a worker slot and is never stalled. ' +
+      'is not stalled. A queued worker says WHY it waits: `gate` (`slot`, `budget` or `seat`) and, ' +
+      "for a model seat, `resumeAt`. When `resumeAt` falls after the worker's own deadline it " +
+      'reports `willRunInThisRun: false` — it will not act in this run, so cancel_worker it or do ' +
+      'the work yourself. ' +
       'A completed worker reports its terminal status and output before your next wake. ' +
       '`settlementPending` means its event has not yet been delivered. The output is ' +
       'what the worker submitted, often a plain string, else its provider ' +
@@ -369,6 +376,7 @@ function observeTree({ opts, redactJournalEvent }: WorkerToolsCtx) {
         parent: node.parent,
         label: node.label,
         status: node.status,
+        ...admissionWaitReport(node),
         ...(node.failure === undefined ? {} : { failure: node.failure }),
         runtime: node.runtime,
         spawnedAt: node.spawnedAt,
@@ -394,6 +402,7 @@ function observeEvents(
     parent: node.parent,
     label: node.label,
     status: node.status,
+    ...admissionWaitReport(node),
     runtime: node.runtime,
     ...(node.failure === undefined ? {} : { failure: node.failure }),
     events: opts.scope.observeEvents?.(id, eventCursor) ?? {
@@ -509,7 +518,7 @@ function cancelWorkerTool({ opts, spawn, workers }: WorkerToolsCtx): McpToolDesc
   return {
     name: 'cancel_worker',
     description:
-      'Cancel one of YOUR live workers — running, or queued for a worker slot — and every worker ' +
+      'Cancel one of YOUR live workers — running, or queued for a worker slot or a model seat — and every worker ' +
       'it leads. Its unspent budget returns to your pool when it settles, so this is how you ' +
       'take back what a stalled or no-longer-needed worker holds (for example when spawn_worker ' +
       'is refused budget-exhausted while workers you no longer need hold the budget). The ' +

@@ -171,6 +171,11 @@ export interface ChildAdmission {
   reservation?: Budget
   grantedAtMs?: number
   deadlineAtMs?: number
+  /** The admission gate this child currently waits on; absent once admitted. Mirrored onto the
+   *  live tree so a manager can see WHY a queued worker has not started. */
+  gate?: 'budget' | 'slot' | 'seat'
+  /** ISO 8601 reopen time for a `seat` gate, when the seat chain declares one. */
+  resumeAt?: string
   /** Re-arm the parent's deadline timer (and its hand-in) at a later `deadlineAtMs`. */
   rearmDeadline?: (deadlineAtMs: number) => void
 }

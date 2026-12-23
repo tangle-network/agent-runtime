@@ -211,11 +211,21 @@ export const scopeNodeReaders = new WeakMap<
 >()
 
 export function nodeSnapshot(root: NodeId, c: LiveChild): NodeSnapshot {
+  const waiting = isLiveNodeStatus(c.status) && c.admission.gate !== undefined
   return {
     id: c.id,
     parent: root,
     label: c.label,
     status: c.status,
+    ...(waiting
+      ? {
+          gate: c.admission.gate,
+          ...(c.admission.resumeAt === undefined ? {} : { resumeAt: c.admission.resumeAt }),
+          ...(c.admission.deadlineAtMs === undefined
+            ? {}
+            : { deadlineAt: c.admission.deadlineAtMs }),
+        }
+      : {}),
     ...(c.failure === undefined ? {} : { failure: c.failure }),
     runtime: c.runtime,
     budget: c.budget,
