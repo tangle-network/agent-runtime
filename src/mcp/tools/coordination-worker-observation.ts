@@ -10,6 +10,39 @@ import { eventWorker } from './coordination-event-projection'
 import type { CoordinationEvent } from './coordination-events'
 import { modelSubstitutionReport } from './coordination-model-attribution'
 
+/**
+ * Why a still-waiting worker has not started: the admission gate it is held on, the gate's reopen
+ * time, and whether that reopen falls inside the worker's own deadline. Empty when the node is not
+ * waiting. A manager reads this to stop steering a worker that cannot act in this run.
+ */
+export function admissionWaitReport(node: {
+  readonly gate?: 'budget' | 'slot' | 'seat'
+  readonly resumeAt?: string
+  readonly deadlineAt?: number
+}): Record<string, unknown> {
+  if (node.gate === undefined) return {}
+  const resumeAtMs = node.resumeAt === undefined ? undefined : Date.parse(node.resumeAt)
+  const willRunInThisRun =
+    resumeAtMs === undefined || !Number.isFinite(resumeAtMs) || node.deadlineAt === undefined
+      ? undefined
+      : resumeAtMs < node.deadlineAt
+  return {
+    gate: node.gate,
+    ...(node.resumeAt === undefined ? {} : { resumeAt: node.resumeAt }),
+    ...(node.deadlineAt === undefined
+      ? {}
+      : { deadlineAt: new Date(node.deadlineAt).toISOString() }),
+    ...(willRunInThisRun === undefined ? {} : { willRunInThisRun }),
+    ...(willRunInThisRun === false
+      ? {
+          waitNote:
+            `this worker waits on the ${node.gate} gate until ${node.resumeAt}, after its own ` +
+            'deadline: it will not run in this run — cancel_worker it or do the work yourself',
+        }
+      : {}),
+  }
+}
+
 export function createWorkerObservation({
   opts,
   ledger,
@@ -51,6 +84,7 @@ export function createWorkerObservation({
     ...(node.materialization === undefined ? {} : { materialization: node.materialization }),
     ...(node.executionBindings === undefined ? {} : { executionBindings: node.executionBindings }),
     spent: node.spent,
+    ...admissionWaitReport(node),
     ...(node.settledAt === undefined ? {} : { settledAt: node.settledAt }),
     ...(node.outRef === undefined ? {} : { outRef: node.outRef }),
     ...(node.trace === undefined ? {} : { trace: node.trace }),

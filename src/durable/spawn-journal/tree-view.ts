@@ -1,4 +1,5 @@
 import { settlementFailureCause } from '../../runtime/failure-cause'
+import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
 import type { NodeId, NodeSnapshot, SpawnEvent, TreeView } from '../../runtime/supervise/types'
 import { addSpend, cloneSpend, zeroSpend } from '../../runtime/util'
 import { assertNewSpawn, insideCursorNamespace } from './event-index'
@@ -85,22 +86,42 @@ export function materializeTreeView(events: SpawnEvent[]): TreeView {
   }
   // An open node's reconciled floor is its child-work base until a terminal record replaces it: a
   // retained-pending child stays `pending` here, and a view that showed zero for a node the ledger
-  // charges would be a second ledger. The latest record wins; a settled node ignores it.
+  // charges would be a second ledger. The latest record wins; a settled node ignores it. The
+  // admission clock rides alongside: `admission-queued` names the gate (and, for a seat, when it
+  // reopens), `admission-granted` clears it and carries the node's own deadline. A later
+  // `reconciled` writes accounting only, so it must not drop a still-waiting node's gate.
   for (const ev of events) {
     if (
       ev.kind !== 'reconciled' &&
       ev.kind !== 'admission-queued' &&
-      ev.kind !== 'admission-granted'
+      ev.kind !== 'admission-granted' &&
+      ev.kind !== 'seat-paused'
     )
       continue
     const node = requireNode(nodes, ev.id)
+    // A settled node keeps no admission clock. The live tree drops `gate`/`resumeAt` with
+    // `isLiveNodeStatus`; a fold that kept them would tell a manager to cancel a worker that
+    // already ended (a worker cancelled or failed while seat-paused).
+    if (!isLiveNodeStatus(node.status)) continue
+    if (ev.kind === 'admission-queued' || ev.kind === 'seat-paused') {
+      node.gate = ev.kind === 'seat-paused' ? 'seat' : ev.gate
+      if (ev.resumeAt === undefined) delete node.resumeAt
+      else node.resumeAt = ev.resumeAt
+    } else if (ev.kind === 'admission-granted') {
+      delete node.gate
+      delete node.resumeAt
+      const deadlineAt = ev.deadlineAt === undefined ? undefined : Date.parse(ev.deadlineAt)
+      if (deadlineAt !== undefined && Number.isFinite(deadlineAt)) node.deadlineAt = deadlineAt
+    }
     if (node.status === 'pending' || node.status === 'queued' || node.status === 'acquiring') {
       node.status =
         ev.kind === 'reconciled'
           ? 'pending'
           : ev.kind === 'admission-queued'
             ? 'queued'
-            : 'acquiring'
+            : ev.kind === 'admission-granted'
+              ? 'acquiring'
+              : node.status
       if (ev.kind === 'reconciled') {
         node.spent = cloneSpend(ev.spent)
         node.failure = ev.failure
@@ -143,6 +164,9 @@ function freezeSnapshot(node: MutableSnapshot): NodeSnapshot {
     parent: node.parent,
     label: node.label,
     status: node.status,
+    ...(node.gate === undefined ? {} : { gate: node.gate }),
+    ...(node.resumeAt === undefined ? {} : { resumeAt: node.resumeAt }),
+    ...(node.deadlineAt === undefined ? {} : { deadlineAt: node.deadlineAt }),
     ...(node.failure === undefined ? {} : { failure: node.failure }),
     runtime: node.runtime,
     budget: node.budget,

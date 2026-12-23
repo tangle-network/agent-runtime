@@ -245,6 +245,16 @@ export interface NodeSnapshot {
   readonly status: NodeStatus
   readonly runtime: Runtime
   readonly budget: Budget
+  /** Why a waiting node has not started: the admission gate it holds on (`slot`, `budget` or
+   *  `seat`). Absent once admitted. A `seat` gate means it waits for a model seat, not a worker
+   *  slot. */
+  readonly gate?: 'budget' | 'slot' | 'seat'
+  /** ISO 8601 reopen time for `gate`, when the gate declares one (a seat gate). Absent on a
+   *  slot/budget gate, which clears as soon as capacity frees. */
+  readonly resumeAt?: string
+  /** Epoch ms of this node's own execution deadline, from its admission grant when known. A
+   *  `resumeAt` at or after it means the node cannot run in this run. */
+  readonly deadlineAt?: number
   /** Exact nested journal tree owned by this node, when Runtime attested recursive ownership. */
   readonly ownedTreeRoot?: NodeId
   /** Manager-scoped assignment identity, including deterministic ids for unkeyed siblings. */

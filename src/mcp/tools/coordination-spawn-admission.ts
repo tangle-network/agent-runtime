@@ -18,6 +18,7 @@ import type {
 } from './coordination-contracts'
 import type { ContinuityMode } from './coordination-messages'
 import { modelSubstitutionReport } from './coordination-model-attribution'
+import { admissionWaitReport } from './coordination-worker-observation'
 
 type AdmissionDeps = {
   readonly opts: CoordinationToolsOptions
@@ -398,6 +399,11 @@ function startedSpawnReport(
     ...(continuity.continuity === 'resume' ? { resume: continuity.resume } : {}),
     ...(successorOf !== undefined ? { successorOf } : {}),
     status: res.handle.status,
+    // The spawn outcome states the gate when the worker is already waiting (a busy slot), so the
+    // manager never has to guess why a `queued` worker has not started.
+    ...admissionWaitReport(
+      state.opts.scope.view.nodes.find((node) => node.id === res.handle.id) ?? {},
+    ),
     live: state.liveWorkerCount(),
     queued: state.queuedWorkerCount(),
     freeSlots: state.freeWorkerSlots(),

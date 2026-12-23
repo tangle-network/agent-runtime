@@ -677,8 +677,10 @@ class ScopeSpawner<Out> {
         (event.kind === 'admission-queued' || event.kind === 'admission-granted'),
     )
     let seq = prior.reduce((max, event) => Math.max(max, event.seq + 1), 0)
-    const queue = (gate: 'budget' | 'slot', at = new Date(now()).toISOString()) =>
-      args.journal.appendEvent(args.root, {
+    const queue = (gate: 'budget' | 'slot', at = new Date(now()).toISOString()) => {
+      // Mirror the gate onto the live child so a manager sees why the worker has not started.
+      child.admission.gate = gate
+      return args.journal.appendEvent(args.root, {
         kind: 'admission-queued',
         id: child.id,
         attemptId: child.attemptId,
@@ -686,6 +688,7 @@ class ScopeSpawner<Out> {
         seq: seq++,
         at,
       })
+    }
     await materialized
     if (gate !== undefined) await queue(gate, queuedAt)
     controller.signal.throwIfAborted()
@@ -695,6 +698,8 @@ class ScopeSpawner<Out> {
     if (gate === 'budget' && !permit.granted) await queue('slot')
     await runAbortable(() => permit.ready, controller.signal, 'slot admission aborted')
     controller.signal.throwIfAborted()
+    child.admission.gate = undefined
+    child.admission.resumeAt = undefined
     child.admission.grantedAtMs ??= now()
     child.admission.deadlineAtMs ??= boundedChildDeadlineAt(
       args.pool.readout().deadlineMs,
