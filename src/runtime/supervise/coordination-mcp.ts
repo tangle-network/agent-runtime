@@ -15,6 +15,7 @@ import type {
   MakeWorkerAgent,
   PeerAuditAccess,
   SettledWorker,
+  SpawnCeilings,
   SpawnPreflight,
   SuperviseProfileEntry,
 } from '../../mcp/tools/coordination-contracts'
@@ -261,6 +262,7 @@ export async function serveCoordinationMcp(
     peerMail?: boolean | { limits?: Partial<PeerMailLimits> }
     /** Async pre-journal gate before assignment or budget reservation. */
     preflightSpawn?: SpawnPreflight
+    spawnCeilings?: SpawnCeilings
     resolveSpawnProfile?: (profile: AgentProfile) => AgentProfile
     composeSpawnProfile?: (profile: AgentProfile) => AgentProfile
     profiles?: ReadonlyMap<string, SuperviseProfileEntry>

@@ -75,15 +75,19 @@ const spawnProfileFields: readonly PublishedProfileField[] = [
   {
     name: 'harness',
     description:
-      'Which coding backend runs the child. Omit to inherit the run default; set it only when ' +
-      'this child needs a specific backend (e.g. a long refactor on "claude-code").',
+      'Which coding backend runs the child. Omit it to run the child on your own harness; ' +
+      'the spawn result lists it under `inherited`. Name another harness only together with ' +
+      'the `model.provider` and `model.default` it should run, because nothing is copied into a ' +
+      'child that names a harness, provider or model other than yours.',
   },
   {
     name: 'model',
     description:
       'Model routing: `default` model id, optional `small` for cheap sub-calls, `provider`, and ' +
-      '`reasoningEffort`. A child typically sets `default` and `reasoningEffort` — raise effort ' +
-      'for a hard reasoning task, lower it for bulk mechanical work.',
+      '`reasoningEffort`. Leave out what should match yours: an omitted `provider`, `default` ' +
+      'or `reasoningEffort` is copied from you when the fields you do name match yours. Set ' +
+      '`reasoningEffort` to change effort on your own model: raise it for a hard reasoning task, ' +
+      'lower it for bulk mechanical work.',
   },
   {
     name: 'prompt',
@@ -185,8 +189,9 @@ function deriveSpawnProfileArg(
       'wired with a custom makeWorkerAgent may accept a different one. The properties below are ' +
       'derived from the canonical AgentProfile schema and reduced to what a spawning parent sets ' +
       '(`mcp` and `resources` in a brief form); every other canonical field — tags, connections, ' +
-      'subagents, hooks, modes, confidential, extensions — may still be passed. This tool does ' +
-      'not validate the profile: the canonical AgentProfile schema governs validation downstream.',
+      'subagents, hooks, modes, confidential, extensions — may still be passed. The canonical ' +
+      'AgentProfile schema governs validation: before anything starts, a profile it rejects is ' +
+      'refused with each wrong field and, for a field written in the wrong place, where it belongs.',
     properties: Object.fromEntries(published),
     additionalProperties: true,
   }
@@ -277,4 +282,98 @@ export function profileTableRefusal(
       : undefined
   if (typeof name !== 'string' || !table.has(name)) return undefined
   return `profile.name ${JSON.stringify(name)} is a profiles-table entry: pass profile: ${JSON.stringify(name)} to run that exact profile, or give the profile you wrote another name`
+}
+
+/** `spawn_worker` arguments that managers write inside `profile` instead of beside it. */
+const SPAWN_ARGUMENTS: ReadonlySet<string> = new Set([
+  'task',
+  'key',
+  'label',
+  'continuity',
+  'successorOf',
+  'budget',
+])
+const PROMPT_FIELDS: ReadonlySet<string> = new Set([
+  'instructions',
+  'appendSystemPrompt',
+  'systemPrompt',
+])
+const MODEL_FIELDS: ReadonlySet<string> = new Set(['default', 'provider', 'reasoningEffort', 'small'])
+const PROFILE_FIELDS: ReadonlySet<string> = new Set([
+  'harness',
+  'model',
+  'tools',
+  'permissions',
+  'resources',
+  'mcp',
+  'metadata',
+])
+const MACHINE_FIELDS: ReadonlySet<string> = new Set(['cpu', 'memoryMb', 'diskMb', 'gpu'])
+const FILE_RESOURCE_FIELDS: ReadonlySet<string> = new Set(['kind', 'name', 'content'])
+
+/**
+ * Where a key the canonical profile schema did not recognize belongs, or `undefined` when it is not
+ * a known misplacement. `path` is the object the key was written in (`[]` for the profile itself).
+ * The cases are the ones managers wrote in December's refused launches: spawn arguments inside the
+ * profile, prompt and model fields one level too high, a credential source outside its metadata,
+ * a machine size inside `profile.resources`, and a files entry written as a bare resource.
+ */
+export function misplacedProfileField(
+  path: ReadonlyArray<PropertyKey>,
+  key: string,
+): string | undefined {
+  const at = path.map(String)
+  if (at.length === 0) {
+    if (SPAWN_ARGUMENTS.has(key))
+      return `${key} is a spawn_worker argument: pass it beside profile, not inside it`
+    if (PROMPT_FIELDS.has(key)) return `${key} belongs at profile.prompt.${key}`
+    if (MODEL_FIELDS.has(key)) return `${key} belongs at profile.model.${key}`
+    if (key === 'credentialSource')
+      return 'credentialSource belongs at profile.model.metadata.credentialSource'
+    return undefined
+  }
+  if (at.length === 1 && at[0] === 'model') {
+    if (key === 'credentialSource')
+      return 'model.credentialSource belongs at profile.model.metadata.credentialSource'
+    if (key === 'harness') return 'model.harness belongs at profile.harness'
+    return undefined
+  }
+  if (at.length === 1 && at[0] === 'prompt' && PROFILE_FIELDS.has(key))
+    return `prompt.${key} belongs at profile.${key}`
+  if (at.length === 1 && at[0] === 'resources' && MACHINE_FIELDS.has(key))
+    return `resources.${key} is a machine size: pass it in spawn_worker's own resources argument ({ cpu, memoryMb, diskMb, gpu }) beside profile`
+  if (at.length === 3 && at[0] === 'resources' && at[1] === 'files' && FILE_RESOURCE_FIELDS.has(key))
+    return `each resources.files entry is { path, resource }: path is where the child sees the file, and resource is { kind: "inline", name, path } naming a file in your workspace (or { kind: "inline", name, content }); move ${key} into resource`
+  if (at.length === 4 && at[0] === 'resources' && at[1] === 'files' && at[3] === 'resource')
+    return key === 'path'
+      ? 'a file resource takes path (a file in your workspace, read for you) or content (the text itself), not both: drop one'
+      : `a file resource is { kind: "inline", name, path } or { kind: "inline", name, content }; ${key} is not one of its fields`
+  return undefined
+}
+
+/** The canonical schema's issues as a refusal: each path and message, with where each misplaced
+ *  key belongs, so one retry can fix every field. */
+export function profileSchemaIssues(
+  issues: ReadonlyArray<{
+    readonly path: ReadonlyArray<PropertyKey>
+    readonly message: string
+    readonly code?: string
+    readonly keys?: ReadonlyArray<string>
+  }>,
+): Array<{ readonly path: string; readonly message: string; readonly fix?: string }> {
+  return issues.map((issue) => {
+    const path = issue.path.map(String).join('.')
+    const fixes =
+      issue.code === 'unrecognized_keys'
+        ? (issue.keys ?? []).flatMap((key) => {
+            const fix = misplacedProfileField(issue.path, key)
+            return fix === undefined ? [] : [fix]
+          })
+        : []
+    return {
+      path,
+      message: issue.message,
+      ...(fixes.length === 0 ? {} : { fix: fixes.join('; ') }),
+    }
+  })
 }

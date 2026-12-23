@@ -5,6 +5,7 @@ import type {
   GraphSubtasks,
   MakeWorkerAgent,
   PeerAuditAccess,
+  SpawnCeilings,
   SpawnPreflight,
   SuperviseProfileEntry,
 } from '../../mcp/tools/coordination-contracts'
@@ -383,6 +384,8 @@ export interface SupervisorAgentDeps {
    *  wire id; is it already at admission capacity). `supervise` derives one automatically for a
    *  bridge backend; see `CoordinationToolsOptions.preflightSpawn`. */
   readonly preflightSpawn?: SpawnPreflight
+  /** What the run admits for a launch — `CoordinationToolsOptions.spawnCeilings`. */
+  readonly spawnCeilings?: SpawnCeilings
   /** Pre-journal profile resolution for `preflightSpawn`: the authored profile → the profile that
    *  will run, so the gate judges the canonical profile. See
    *  `CoordinationToolsOptions.resolveSpawnProfile`. */

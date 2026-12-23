@@ -4,6 +4,8 @@ import { ValidationError } from '../../errors'
 import type { Budget, Handle, Scope, Settled } from '../../runtime'
 import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
 import type { PeerMailbox } from '../../runtime/supervise/peer-mail'
+import { coordinationProfileToolPrefix } from '../../runtime/supervise/provider-visible-profile'
+import { scopeRetainedOwnerDepth } from '../../runtime/supervise/retained-owner-state'
 import { scopeNodeReaders } from '../../runtime/supervise/scope-observation'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
 import { emptyPreflightCounts, spawnRefusalReason } from './coordination-budget'
@@ -210,7 +212,19 @@ function resolveContinuity(
 function spawnResources(raw: unknown): ResourceRequest | undefined {
   if (raw === undefined) return undefined
   const parsed = ResourceRequestSchema.omit({ providerOptions: true }).strict().safeParse(raw)
-  if (!parsed.success) throw new ValidationError(`spawn_worker resources: ${parsed.error.message}`)
+  if (!parsed.success) {
+    // Managers put the worker's files here; they belong in the profile, so say where.
+    const content = ['files', 'skills', 'knowledge', 'inline', 'path', 'content'].filter(
+      (key) => typeof raw === 'object' && raw !== null && key in raw,
+    )
+    throw new ValidationError(
+      'spawn_worker resources is only the machine the worker runs on: { cpu, memoryMb, diskMb, gpu }' +
+        (content.length === 0
+          ? ''
+          : `. ${content.join(', ')} ${content.length === 1 ? 'is' : 'are'} what the worker reads, which goes in profile.resources (files as profile.resources.files: [{ path, resource: { kind: "inline", name, path } }])`) +
+        `: ${parsed.error.message}`,
+    )
+  }
   return detachedFrozen(parsed.data)
 }
 
@@ -285,7 +299,12 @@ async function admitSpawn(state: AdmissionState, input: SpawnAdmission): Promise
     if (input.map || input.route) return { workerId: res.handle.id }
   }
   return Promise.resolve(
-    res.ok ? startedSpawnReport(state, input, res, assignmentId) : refusedSpawnReport(state, res),
+    res.ok
+      ? {
+          ...startedSpawnReport(state, input, res, assignmentId),
+          ...(input.authored === undefined ? {} : leadReport(opts, input.authored, effective)),
+        }
+      : refusedSpawnReport(state, res),
   )
 }
 
@@ -360,6 +379,57 @@ function recordSpawnedWorker(
     state.profileNameByWorker.set(handle.id, profileName)
   }
   state.workerByAssignment.set(assignmentId, handle.id)
+}
+
+/**
+ * Whether a started worker can start workers of its own, and why not when it cannot.
+ *
+ * The rule: a worker leads when the profile that runs grants `spawn_worker` and it starts above
+ * the run's deepest level. A child whose author wrote no Runtime tool takes its manager's
+ * coordination grants; a child whose author wrote any Runtime tool keeps exactly the ones written,
+ * because that list is the author's grant and adding `spawn_worker` would hand it budget and depth
+ * its author did not give. Until now the second case was silent, so the reply names it.
+ */
+function leadReport(
+  opts: CoordinationToolsOptions,
+  authored: AgentProfile,
+  effective: AgentProfile,
+): { readonly canLead: true } | { readonly canLead: false; readonly leadNote: string } {
+  const grant = `${coordinationProfileToolPrefix}spawn_worker`
+  const depth = scopeRetainedOwnerDepth(opts.scope)
+  const maxDepth = opts.spawnCeilings?.maxDepth
+  if (effective.tools?.[grant] === true) {
+    if (depth !== undefined && maxDepth !== undefined && depth + 1 >= maxDepth) {
+      return {
+        canLead: false,
+        leadNote: `it holds spawn_worker but starts at depth ${depth + 1}, the deepest this run's maxDepth ${maxDepth} allows, so it cannot start workers of its own`,
+      }
+    }
+    return { canLead: true }
+  }
+  const written = Object.entries(authored.tools ?? {})
+    .filter(([name]) => name.startsWith(coordinationProfileToolPrefix))
+    .map(([name, enabled]) => ({ verb: name.slice(coordinationProfileToolPrefix.length), enabled }))
+  const add = `add "${grant}": true to its tools to let it lead`
+  if (written.some(({ verb, enabled }) => verb === 'spawn_worker' && enabled === false)) {
+    return { canLead: false, leadNote: `its profile sets ${grant} to false` }
+  }
+  if (written.length > 0) {
+    return {
+      canLead: false,
+      leadNote: `its profile names Runtime tools (${written.map(({ verb }) => verb).join(', ')}) and not spawn_worker, so it gets exactly those and not yours; ${add}`,
+    }
+  }
+  if ((effective as AgentProfile & { seats?: unknown }).seats !== undefined) {
+    return {
+      canLead: false,
+      leadNote: `a profile with seats does not take its manager's launch rights; ${add}`,
+    }
+  }
+  return {
+    canLead: false,
+    leadNote: 'this run does not give it launch rights, so it works without a team of its own',
+  }
 }
 
 // Report the REMAINING capacity with the spawn (`null` = uncapped), so the driver fills slots

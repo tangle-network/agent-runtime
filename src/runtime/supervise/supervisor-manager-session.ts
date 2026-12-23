@@ -228,6 +228,7 @@ function serveManagerCoordination(
       },
       ...(deps.replaySettlements ? { replaySettlements: true } : {}),
       ...(deps.preflightSpawn ? { preflightSpawn: deps.preflightSpawn } : {}),
+      ...(deps.spawnCeilings ? { spawnCeilings: deps.spawnCeilings } : {}),
       ...(deps.resolveSpawnProfile ? { resolveSpawnProfile: deps.resolveSpawnProfile } : {}),
       ...(deps.composeSpawnProfile ? { composeSpawnProfile: deps.composeSpawnProfile } : {}),
       ...(deps.profiles ? { profiles: deps.profiles } : {}),

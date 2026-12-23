@@ -1,6 +1,6 @@
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
 import { ConfigError } from '../../errors'
-import type { SpawnPreflight } from '../../mcp/tools/coordination-contracts'
+import type { ResourceRequest, SpawnPreflight } from '../../mcp/tools/coordination-contracts'
 import { coordinationVerbNames } from '../../mcp/tools/coordination-events'
 import { resolveAgentEnvironmentProvider } from '../environment-provider/provider-registry'
 import { unservedToolsRefusal } from './coordination-mcp-tools'
@@ -198,23 +198,33 @@ export function composeSpawnPreflights(
   }
 }
 
+/** The largest `spawn_worker` machine a backend admits: a provider's `maxWorkerResources`, and
+ *  nothing (`{}`) for a provider without one or any other backend. */
+export function workerResourceCeiling(backend: ExecutorConfig | undefined): ResourceRequest {
+  return (backend?.backend === 'provider' ? backend.maxWorkerResources : undefined) ?? {}
+}
+
 /** Refuse a `spawn_worker` machine request that the backend's `maxWorkerResources` does not admit
  *  (#1277): a request is refused, never clamped, and the refusal names the ceiling. */
 export function resourceSpawnPreflight(backend: ExecutorConfig | undefined): SpawnPreflight {
+  const ceiling = workerResourceCeiling(backend)
   return async (_profile, { resources }) => {
     if (resources === undefined) return undefined
-    const ceiling = backend?.backend === 'provider' ? backend.maxWorkerResources : undefined
     const over = (['cpu', 'memoryMb', 'diskMb', 'gpu'] as const).filter(
       (k) =>
         resources[k] !== undefined &&
         (k === 'gpu'
-          ? resources.gpu !== ceiling?.gpu
-          : !((resources[k] as number) <= (ceiling?.[k] ?? 0))),
+          ? resources.gpu !== ceiling.gpu
+          : !((resources[k] as number) <= (ceiling[k] ?? 0))),
     )
     if (over.length === 0) return undefined
+    const asked = over.map((k) => `${k}=${resources[k]}`).join(', ')
     return {
       cause: 'unprovisionable-profile',
-      detail: `resources ${over.map((k) => `${k}=${resources[k]}`).join(', ')} exceed this run's maxWorkerResources ${JSON.stringify(ceiling ?? {})}`,
+      detail:
+        Object.keys(ceiling).length === 0
+          ? `resources ${asked}: this run admits no machine request (its maxWorkerResources is {}); call spawn_worker again without resources and the worker gets the run's default machine`
+          : `resources ${asked} exceed this run's maxWorkerResources ${JSON.stringify(ceiling)}; ask for at most that, or omit resources for the run's default machine`,
     }
   }
 }

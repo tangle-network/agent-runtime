@@ -370,6 +370,7 @@ function rootSupervisorAgent(
     ...(setup.finalizer ? { finalizer: setup.finalizer } : {}),
     ...(options.coordination && setup.externalRoot ? { coordination: options.coordination } : {}),
     ...(spawnPreflight ? { preflightSpawn: spawnPreflight } : {}),
+    spawnCeilings: setup.spawnCeilings,
     ...(options.resolveSpawnProfile ? { resolveSpawnProfile: options.resolveSpawnProfile } : {}),
     ...(composeSpawnProfile ? { composeSpawnProfile } : {}),
     ...(profileTable ? { profiles: profileTable } : {}),

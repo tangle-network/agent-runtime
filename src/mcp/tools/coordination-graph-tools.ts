@@ -1,7 +1,7 @@
 import { isRecord } from '@tangle-network/agent-core'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
 import type { McpToolDescriptor } from '../server'
-import { spawnBudgetArg } from './coordination-budget'
+import { spawnBudgetArg, usdCapped } from './coordination-budget'
 import type { CoordinationToolsOptions, SpawnAdmission } from './coordination-contracts'
 import { obj, str } from './coordination-input'
 import {
@@ -114,7 +114,7 @@ export function mountGraphsTools({
             type: 'string',
             description: "What the graph must deliver. It becomes the root node's task.",
           },
-          budget: spawnBudgetArg,
+          budget: spawnBudgetArg(usdCapped(opts)),
           label: { type: 'string', description: 'Optional trace label.' },
           key: {
             type: 'string',
