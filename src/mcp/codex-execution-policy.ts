@@ -1,5 +1,11 @@
 import { CODEX_DISABLED_FEATURE_ARGS } from '@tangle-network/agent-profile-materialize'
 
+/**
+ * An opt-in measurement mode (`codexReproducible`), never how an ordinary agent runs. Its one
+ * consumer compares cold model answers and rejects a transcript that holds any tool call, so
+ * host instructions, search and multi-agent guidance are kept out of the prompt. An agent doing
+ * work keeps every tool its harness ships with: run it without this mode.
+ */
 export const CODEX_EXECUTION_POLICY = {
   sessionPersistence: 'ephemeral',
   userConfig: false,

@@ -14,18 +14,23 @@ In a Discovery play, start from `inputs/profile-examples/<family>.json`.
 
 ## Native tool ids
 
+A harness's own tools are on by default, its subagents included. `tools` adds and removes; it is not the whole list, so a tool you leave out stays on.
+Our tools come beside them, through MCP, `agent_runtime_coordination_*` keys or the Tangle CLI. None of them needs a native tool gone.
+Switch a native tool off only when the measurement or the check breaks with it on: write `false`, and the reason in `metadata.toolsOff`, for example `{"task": "The solo arm measures one agent working alone."}`. Discovery refuses a `false` that has no reason.
+
 From agent-container's `agent-profile-materialize` package (`control-maps` and `execution-controls`); matching ignores case and all but letters, digits and `_`.
 
 | Harness | Accepted | Refused |
 |---|---|---|
-| opencode | read, write, edit, apply_patch (or patch), bash, glob, grep, webfetch, websearch, todowrite, skill, question, codesearch; the tool key `"task": true` turns native subagents on (`"task": false` turns them off) | list, ls, find, lsp, any other name |
-| claude-code | Read, Write, Edit, Bash, Glob, Grep, WebFetch, WebSearch, TodoWrite, NotebookEdit, Skill, AskUserQuestion; Agent, Task and TaskOutput when the profile wants native subagents | any other name, every `mcp__` name included |
+| opencode | read, write, edit, apply_patch (or patch), bash, glob, grep, webfetch, websearch, todowrite, skill, question, codesearch, task (native subagents) | list, ls, find, lsp, any other name |
+| claude-code | Read, Write, Edit, Bash, Glob, Grep, WebFetch, WebSearch, TodoWrite, NotebookEdit, Skill, AskUserQuestion, Agent, Task, TaskOutput (native subagents) | any other name, every `mcp__` name included |
 | codex | `web_search` (true or false); `web_fetch` only as false | every other key, and any `permissions` entry |
 | pi | names in Pi's own registry: read, bash, edit, write (glob becomes find, shell becomes bash); a named tool Pi lacks ends the session | names Pi lacks |
 | any other | no `tools` and no `permissions` | every entry |
 
 A harness's own subagent runs outside Runtime: no journal row, no reservation from the shared budget, no grade.
-Turn native subagents on for internal throughput (split and merge, maker and critic, best of N) when separate Runtime identity, budget and grading are unnecessary; their work counts only through the delivered artifact.
+It suits internal throughput (split and merge, maker and critic, best of N); its work counts only through the delivered artifact. Use Runtime spawn when a child needs its own identity, budget or grade. That choice belongs in the brief, not in a switch.
+A subagent declared in `subagents.<name>.tools` differs: Claude Code and Gemini read its enabled tools as the whole list. Omit `tools` there unless the restriction is the point.
 
 ## Runtime keys
 
@@ -44,7 +49,7 @@ Sources: agent-runtime `src/runtime/supervise/provider-visible-profile.ts`; verb
  "harness": "opencode",
  "model": {"provider": "zai-coding-plan", "default": "glm-5.3", "reasoningEffort": "high", "metadata": {"credentialSource": "subscription"}},
  "prompt": {"instructions": ["You are the CSV edge-case tester: you find inputs that break csvstat.mjs.", "Write each case under out/cases/, run it, and record failures at pages/csvstat-cli/work/tester/failures.md.", "Call submit_result with that page path, then end your turn."]},
- "tools": {"read": true, "write": true, "edit": true, "bash": true, "glob": true, "grep": true, "task": false,
+ "tools": {"read": true, "write": true, "edit": true, "bash": true, "glob": true, "grep": true,
    "agent_runtime_coordination_knowledge_read": true, "agent_runtime_coordination_knowledge_record": true,
    "agent_runtime_coordination_submit_result": true, "agent_runtime_coordination_report_blocked": true},
  "permissions": {"bash": "allow", "edit": "allow", "external_directory": "allow"},

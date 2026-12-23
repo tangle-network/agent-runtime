@@ -45,7 +45,7 @@ Start from an admitted profile that already ran. Change `name`, `description` an
 
 - `harness`, `model.provider`, `model.default`: a triple the harness serves and `allowedModels` admits; a vendor harness runs only its vendor's models.
 - `model.metadata.credentialSource`: always explicit; `"subscription"` runs on a seat, an omitted source means managed API credit.
-- `tools`: native ids only from the harness table in the contract reference; Runtime keys as `agent_runtime_coordination_<verb>: true`, exactly that prefix.
+- `tools`: a native tool you leave out stays on, subagents included; `false` needs its reason in `metadata.toolsOff`. Native ids only from the harness table in the contract reference; Runtime keys as `agent_runtime_coordination_<verb>: true`, exactly that prefix.
 - `prompt`: the role in `instructions[0]`, the procedure after it; no `systemPrompt`, and no `appendSystemPrompt` on Codex or Gemini.
 - `resources`: `failOnError: true`; hand each file by path and let Runtime read the bytes, never retype it into `content`.
 
