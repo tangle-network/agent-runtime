@@ -21,8 +21,8 @@
  *   const report = await runBenchmarks({
  *     benchmarks: ['humaneval', 'swe-bench'],
  *     cells: [
- *       { label: 'opencode/glm-4.6', model: 'glm-4.6', harness: 'opencode' },
- *       { label: 'codex/gpt-5',      model: 'gpt-5',    harness: 'codex'    },
+ *       { label: 'opencode/glm-5.3',  model: 'glm-5.3',     harness: 'opencode' },
+ *       { label: 'codex/gpt-6.2-sol', model: 'gpt-6.2-sol', harness: 'codex'    },
  *     ],
  *     routerBaseUrl, routerKey, n: 20,
  *   })
@@ -48,7 +48,7 @@ import { runPool } from './run-pool'
 
 /** One agent under test: a profile (prompt/tools/persona) plus the harness + model that run it. */
 export interface BenchCell {
-  /** Leaderboard row label, e.g. `opencode/glm-4.6` or `tax-agent@v1`. */
+  /** Leaderboard row label, e.g. `opencode/glm-5.3` or `tax-agent@v1`. */
   readonly label: string
   /** Model id for this cell. */
   readonly model: string

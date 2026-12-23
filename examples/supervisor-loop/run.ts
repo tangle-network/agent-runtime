@@ -9,7 +9,7 @@
  * (full-agent harnesses don't return raw tool_calls). All of that is in `shared.ts`.
  *
  * Run — local workers, free scripted brain (the headline, no cloud):
- *   WORKER_BACKEND=bridge WORKER_MODEL=opencode/zai-coding-plan/glm-5.1 \
+ *   WORKER_BACKEND=bridge WORKER_MODEL=opencode/zai-coding-plan/glm-5.3 \
  *     pnpm tsx examples/supervisor-loop/run.ts
  *   (start the bridge first: cd ~/code/cli-bridge && pnpm install && pnpm start → http://127.0.0.1:3344)
  *

@@ -110,7 +110,7 @@ export function buildWorkerBackend(): { backend: ExecutorConfig; profile: AgentP
     if (!apiKey || !baseUrl) {
       throw new Error(
         'WORKER_BACKEND=sandbox needs a real sandbox client: set TANGLE_API_KEY + SANDBOX_BASE_URL.\n' +
-          '  No box? WORKER_BACKEND=bridge WORKER_MODEL=opencode/zai-coding-plan/glm-5.1 runs the SAME\n' +
+          '  No box? WORKER_BACKEND=bridge WORKER_MODEL=opencode/zai-coding-plan/glm-5.3 runs the SAME\n' +
           '  supervisor against local harness CLIs (start the bridge: cd ~/code/cli-bridge && pnpm start).',
       )
     }

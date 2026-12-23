@@ -3,7 +3,7 @@
  *
  *   export TANGLE_API_KEY=...                          # router + each adapter judge's creds
  *   BENCHMARKS=humaneval,swe-bench \
- *   CELLS=opencode/glm-4.6,codex/gpt-5,deepseek-v4-flash \
+ *   CELLS=opencode/glm-5.3,codex/gpt-6.2-sol,deepseek-v4.1-flash \
  *   N=20 CONCURRENCY=6 tsx src/run-benchmarks-cli.mts
  *
  * A cell is `harness/model` (in-box: that coding harness runs the model) or a bare `model`

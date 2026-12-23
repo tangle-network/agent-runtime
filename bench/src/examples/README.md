@@ -38,11 +38,11 @@ It shows three ways to use the toolkit, each a few lines:
    any tactic you invent. The demo authors one called `doubleCheck` in ~10 lines.
 
 ```bash
-TANGLE_API_KEY=...  WORKER_MODEL=gpt-4o-mini  tsx src/examples/strategy-demo.mts
+TANGLE_API_KEY=...  WORKER_MODEL=google/gemini-3.8-flash  tsx src/examples/strategy-demo.mts
 ```
 
 Prints two leaderboards: the built-in tactics, then the built-ins plus your authored `doubleCheck`,
-each scored by the counter task's own check. Default model is `deepseek-v4-flash`; override with
+each scored by the counter task's own check. Default model is `deepseek/deepseek-v4.1-flash`; override with
 `WORKER_MODEL`.
 
 ## `math-demo.mts` — the same toolkit grading real answers
@@ -54,12 +54,12 @@ out right" — a tax return value, a computed total, a rubric score. To move it 
 one function: the check.
 
 ```bash
-TANGLE_API_KEY=...  WORKER_MODEL=gpt-4o-mini  BUDGET=3  tsx src/examples/math-demo.mts
+TANGLE_API_KEY=...  WORKER_MODEL=google/gemini-3.8-flash  BUDGET=3  tsx src/examples/math-demo.mts
 ```
 
 Compares `sample`, `refine`, and `sampleThenRefine` (N fresh attempts, then critique-and-iterate on
 the best) at an equal budget of `BUDGET` attempts each, so you can see whether iterating on feedback
-actually beats blind resampling. Needs `TANGLE_API_KEY`; default model `deepseek-v4-flash`.
+actually beats blind resampling. Needs `TANGLE_API_KEY`; default model `deepseek/deepseek-v4.1-flash`.
 
 ## `lean-proof-gate.mts` — a check the AI cannot fool
 
@@ -74,7 +74,7 @@ not judged by another model. It has its own full walkthrough in
 tsx src/examples/lean-proof-gate.mts --verify-only
 
 # Run the full write-check-retry loop — needs a model:
-TANGLE_API_KEY=...  WORKER_MODEL=gpt-4.1  BUDGET=3  tsx src/examples/lean-proof-gate.mts
+TANGLE_API_KEY=...  WORKER_MODEL=google/gemini-4-hydrogen  BUDGET=3  tsx src/examples/lean-proof-gate.mts
 ```
 
 The `--verify-only` mode compiles five real proofs plus one deliberately wrong one and shows the
@@ -86,7 +86,7 @@ The other three grade one task domain. This one builds a **leaderboard**: it run
 against a set of public coding/research benchmarks (HumanEval, SWE-bench, terminal-bench, and more)
 and ranks them. Each benchmark brings its **own** grader, so the score is the benchmark's, not a
 number we made up. An "agent" here is a **cell** — a combination of coding harness (opencode, Codex,
-a bare router call) and model (e.g. `glm-4.6`, `gpt-5`).
+a bare router call) and model (e.g. `glm-5.3`, `gpt-6.2-sol`).
 
 ```bash
 # Offline demo — no keys. A stub benchmark with a deterministic grader proves the
