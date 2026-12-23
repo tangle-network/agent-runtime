@@ -52,11 +52,9 @@ const routerReplies: Record<string, string> = {
   'OpenAI responses':
     'Your input exceeds the context window of this model. Please adjust your input and try again.',
   Anthropic: 'prompt is too long: 213462 tokens > 200000 maximum',
-  Gemini:
-    'The input token count (1196265) exceeds the maximum number of tokens allowed (1048575).',
+  Gemini: 'The input token count (1196265) exceeds the maximum number of tokens allowed (1048575).',
   xAI: "This model's maximum prompt length is 131072 but the request contains 537812 tokens.",
-  Moonshot:
-    'Invalid request: Your request exceeded model token limit: 262144 (requested: 281000)',
+  Moonshot: 'Invalid request: Your request exceeded model token limit: 262144 (requested: 281000)',
   Groq: 'Please reduce the length of the messages or completion.',
   Mistral:
     '{"object":"error","message":"Prompt contains 40000 tokens and 0 draft tokens, too large for model with 32768 maximum context length","type":"invalid_request_error","code":3051}',
@@ -249,8 +247,8 @@ for (const loop of ['runToolLoop', 'streamToolLoop'] as const) {
 for (const [provider, message] of Object.entries(routerReplies)) {
   it(`recognizes the Router's reply to a refusal by ${provider}`, async () => {
     const { options, requests } = await serveModel(4, 12_000, refusedBy(message))
-    const { text } = await runToolLoop({ ...options, userMessage })
-    expect(text).toBe('lease-12.txt breaks clause 4.')
+    const { finalText } = await runToolLoop({ ...options, userMessage })
+    expect(finalText).toBe('lease-12.txt breaks clause 4.')
     expect(requests.some((request) => request.refused)).toBe(true)
   })
 }

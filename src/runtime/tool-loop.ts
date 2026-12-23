@@ -136,7 +136,9 @@ async function maybeCompact(
   if (before <= c.thresholdTokens) return false
   const digest = await c.distill([...messages])
   // A refused turn can leave its note before the task, so the head is counted without notes.
-  const preserved = asLoopMessages(messages).filter((message) => !isNote(message)).slice(0, head)
+  const preserved = asLoopMessages(messages)
+    .filter((message) => !isNote(message))
+    .slice(0, head)
   messages.splice(0, messages.length, ...preserved, historyNote(digest))
   c.onCompact?.({ turn, beforeTokens: before, afterTokens: estimate(messages) })
   return true

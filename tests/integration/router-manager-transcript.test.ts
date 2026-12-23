@@ -21,14 +21,17 @@ type Message = {
 
 const model = { provider: 'tangle-router', default: 'offline-model' } as const
 const rootTask = 'Lead the work.'
-const managerTask = 'Answer the question.'
+const managerTask = `Answer the question. ${'Cite the clause. '.repeat(120)}`
 
 /**
  * Run the tree. `managerTools` is the call the manager makes on each of its turns; with none left
  * it answers in text. `refuseTurn` answers that manager request once with the Router's own
  * context-window refusal.
  */
-async function managerRun(managerTools: string[], bounds: { maxTurns: number; refuseTurn?: number }) {
+async function managerRun(
+  managerTools: string[],
+  bounds: { maxTurns: number; refuseTurn?: number },
+) {
   const managerRequests: Message[][] = []
   let rootTurns = 0
   let answered = 0
