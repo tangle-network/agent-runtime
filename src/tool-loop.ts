@@ -13,8 +13,9 @@
  * (routing to its executors). This module owns the LOOP; the caller owns the
  * model and the executors. `Raw` (streaming variant) is the caller's own
  * event type. When the provider refuses a request as longer than the model's
- * context window, the loop shortens the old middle of the conversation and
- * sends that turn again; until then every request carries the full history.
+ * context window, the loop shortens the old middle of the conversation, says so
+ * ({@link HistoryShortened}) and sends that turn again; until then every request
+ * carries the full history.
  */
 
 import type { RuntimeHooks } from './runtime-hooks'
@@ -114,6 +115,18 @@ export type ToolLoopEvent =
  *  resource outcomes — eval scoring must distinguish them from capability failure. */
 export type ToolLoopStopReason = 'completed' | 'stuck-loop' | 'backstop' | 'deadline' | 'budget'
 
+/** One shortening of the conversation: the provider refused a request as longer than the model's
+ *  context window, so the loop replaced the oldest middle messages with a short note and sent the
+ *  turn again. Answers from here on rest on the shortened conversation. */
+export interface HistoryShortened {
+  /** The model turn that was refused, 1-based. */
+  turn: number
+  /** Messages in the refused request, the system prompt included. */
+  messagesBefore: number
+  /** Messages in the request sent in its place, the note included. */
+  messagesAfter: number
+}
+
 export interface ToolLoopResult {
   finalText: string
   toolResults: Array<{ call: ToolLoopCall; label: string; outcome: ToolCallOutcome }>
@@ -121,6 +134,8 @@ export interface ToolLoopResult {
   stopReason: ToolLoopStopReason
   /** @deprecated Use `stopReason !== 'completed'` instead. */
   cappedOut: boolean
+  /** Each shortening, in order. Absent when every request carried the full history. */
+  historyShortened?: HistoryShortened[]
 }
 
 export interface RunToolLoopOptions {
@@ -167,14 +182,19 @@ export async function runToolLoop(opts: RunToolLoopOptions): Promise<ToolLoopRes
   })
   let step = await steps.next()
   while (!step.done) step = await steps.next()
-  const { finalText, turns, stopReason } = step.value
-  return { finalText, toolResults, turns, stopReason, cappedOut: stopReason !== 'completed' }
+  return { ...step.value, toolResults, cappedOut: step.value.stopReason !== 'completed' }
 }
 
 // ── Streaming variant (SSE chat runtimes + per-event telemetry) ────────────
 
 export type StreamToolLoopYield<Raw> =
-  | { kind: 'event'; event: Raw }
+  | {
+      kind: 'event'
+      event: Raw
+      /** On the first event after a shortening only: each one since the previous event. The turn
+       *  this event opens was answered from the shortened conversation. */
+      historyShortened?: HistoryShortened[]
+    }
   | {
       kind: 'tool_progress'
       toolName: string
@@ -193,7 +213,8 @@ export type StreamToolLoopYield<Raw> =
       pending: number
       stopReason: Exclude<ToolLoopStopReason, 'completed'>
       /** On `deadline` only: the conversation after the system prompt, every tool call answered.
-       *  Passing it back as `priorMessages` with no `userMessage` continues the same turn. */
+       *  Passing it back as `priorMessages` with no `userMessage` continues the same turn. The last
+       *  `user` message is always the caller's own, never the note a shortening leaves. */
       messages?: ToolLoopMessage[]
     }
 
@@ -228,7 +249,8 @@ export interface StreamToolLoopOptions<Raw> {
 }
 
 /** Streaming bounded tool loop: yields each raw turn event (the caller maps +
- *  telemetries + re-emits it), each `tool_progress` a running tool reports, and
+ *  telemetries + re-emits it), marked with `historyShortened` when old messages were
+ *  dropped to get it, each `tool_progress` a running tool reports, and
  *  each executed `tool_result`; emits one `capped` if it stops for any
  *  non-completed reason with calls still pending. */
 export async function* streamToolLoop<Raw>(

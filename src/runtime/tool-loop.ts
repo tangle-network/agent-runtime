@@ -6,7 +6,7 @@
 
 import { ValidationError } from '../errors'
 import type { ToolLoopCall, ToolLoopMessage } from '../tool-loop'
-import { estimateTokens, replaceHistory, toolLoop } from '../tool-loop-core'
+import { estimateTokens, historyNote, isNote, toolLoop } from '../tool-loop-core'
 import {
   type CodeModeStore,
   type CodeModeToolContext,
@@ -135,7 +135,9 @@ async function maybeCompact(
   const before = estimate(messages)
   if (before <= c.thresholdTokens) return false
   const digest = await c.distill([...messages])
-  replaceHistory(asLoopMessages(messages), head, messages.length, digest)
+  // A refused turn can leave its note before the task, so the head is counted without notes.
+  const preserved = asLoopMessages(messages).filter((message) => !isNote(message)).slice(0, head)
+  messages.splice(0, messages.length, ...preserved, historyNote(digest))
   c.onCompact?.({ turn, beforeTokens: before, afterTokens: estimate(messages) })
   return true
 }
@@ -298,8 +300,10 @@ export async function runBrainLoop(opts: {
   const steps = toolLoop<{ call: BrainCall }>({
     messages: asLoopMessages(messages),
     maxToolTurns: Number.POSITIVE_INFINITY,
-    async *streamTurn(sent) {
-      reply = await opts.chat(sent as unknown as ToolLoopMessageRecord[], modelTools)
+    async *streamTurn() {
+      // The live array, not the loop's copy: a manager's transcript recorder keeps it, and reads
+      // the last tool turn from it when the run stops before another model call.
+      reply = await opts.chat(messages, modelTools)
       completedTurns += 1
       if (reply.usage) {
         usage.input += reply.usage.input
@@ -321,6 +325,7 @@ export async function runBrainLoop(opts: {
     }),
     renderResult: (_label, outcome) => (outcome.ok ? String(outcome.result) : outcome.message),
     brain: {
+      stopped,
       async prepareTurn(turn) {
         flushImages()
         if ((maxTurns !== 0 && turn > maxTurns) || stopped(turn)) return false
