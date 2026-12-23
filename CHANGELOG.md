@@ -1,3 +1,19 @@
+## 17.0.0
+
+`observe_agent`, the tree and event views and the `spawn_worker` outcome now say why a waiting worker has not started: its admission `gate` (`slot`, `budget` or `seat`) and, for a model seat, the `resumeAt` when that seat reopens, next to the worker's own `deadlineAt`. When the seat reopens after that deadline they add `willRunInThisRun: false` and a `waitNote`, so a manager can cancel the worker or do the work itself instead of steering a worker that cannot act in this run.
+
+`DownMessageDeliveryOutcome`, exported from `./kernel`, gains the member `'not-started'`, which `steer_agent` reports for a live worker whose inbox is not open yet (see the `steer_agent` entry below). It is the `outcome` of a recorded down-message delivery and the key of `downMessageRefusalReasons`, so code that switches exhaustively over it, or keys a `Record` by it, must handle `'not-started'`.
+
+The profile-authoring skill now says that a harness's own tools, subagents included, stay on when a profile leaves them out of `tools`. Switching one off takes `false` and a reason in `metadata.toolsOff`. No runtime behavior changes.
+
+`runToolLoop`, `streamToolLoop` and the manager's brain loop now run on one tool loop. When a provider, or Tangle Router passing on its message, refuses a request as longer than the model's context window, the loop shortens the old middle of the conversation and sends that turn again; the first instruction, the latest user message and the latest tool calls with their results stay word for word. No request is shortened before a refusal. Each shortening is reported: `historyShortened` on the next `event` step of `streamToolLoop` and on the `ToolLoopResult` of `runToolLoop`.
+
+Model prices from the Router catalog at 8fbe54bf52 (committed 2026-12-23): 128 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+
+`spawn_worker` now copies the harness, `model.provider`, `model.default` and `model.reasoningEffort` a manager leaves out of a child profile from the manager's own stage, when every one of those the child does name matches it, and lists what it copied as `inherited`. The reply also says whether the new worker can start workers of its own (`canLead`, with a `leadNote` saying why not). A profile field written in the wrong place is refused with where it belongs; a budget refusal states the one amount a new spawn can get, what is free now, apart from what running workers hold; a workspace that cannot be read for now returns `workspace-unavailable` with `retryAfterMs`; and `spawn_worker` no longer offers `resources` where the run admits no machine request, or `budget.maxUsd` where the run has no dollar limit. A coordination tool call that returns a refusal is recorded in `tool-timing` with `ok: false` and its `refused` code. New type exports: `SpawnCeilings`, `TemporaryReadFailure`.
+
+`steer_agent` now answers `delivered: false, outcome: "not-started"` for a live worker whose inbox is not open yet, telling the sender to try again shortly instead of "can never receive"; `runtime-has-no-inbox` and its "can never receive" wording stay for executors that truly have no inbox.
+
 ## 16.0.0
 
 `spawn_worker` and `run_graph` read a file inside the manager's workspace however its path is written: absolute, `~/`, relative to the workspace root, or relative to the one top-level folder that holds it. A binary file under `resources.files` arrives as `<path>.b64` with the restore command in the child's instructions. Paths outside the workspace stay refused, and a refusal names every bad file and the call that works. `environmentReader` takes the environment's `exec`; without it only root-relative text paths resolve.

@@ -2520,6 +2520,28 @@ Stop a `serve` call. Subsequent requests are rejected.
 
 ***
 
+### SpawnCeilings
+
+What a run admits for a launch, as `CoordinationToolsOptions.spawnCeilings` carries it.
+
+#### Properties
+
+##### maxDepth?
+
+> `readonly` `optional` **maxDepth?**: `number`
+
+The run's `maxDepth`. A manager at scope depth `d` starts workers at depth `d + 1`, and a
+ worker can start workers of its own only while `d + 1 < maxDepth`.
+
+##### maxWorkerResources?
+
+> `readonly` `optional` **maxWorkerResources?**: `ResourceRequest`
+
+The largest machine the spawn pre-flight admits for `spawn_worker`'s `resources`; `{}` admits
+ none. Absent when no pre-flight judges the argument.
+
+***
+
 ### CoordinationToolsOptions
 
 #### Properties
@@ -2778,6 +2800,14 @@ assignment, no reservation, no journal entry, no worker — and the refusal is c
 
 Returning `undefined` admits the spawn. A THROW is not a refusal: it propagates, because a
 pre-flight that fails open would hand back exactly the silent admission it exists to stop.
+
+##### spawnCeilings?
+
+> `readonly` `optional` **spawnCeilings?**: [`SpawnCeilings`](#spawnceilings)
+
+What this run admits for a launch, when the caller knows it, so `spawn_worker` offers only
+arguments that can succeed and reports truthfully whether a new worker can lead. Omit = the
+tool publishes every argument and judges lead rights by the worker's grants alone.
 
 ##### resolveSpawnProfile?
 
@@ -3904,6 +3934,21 @@ The absolute path the bytes came from, when the reader knows it.
 
 ***
 
+### TemporaryReadFailure
+
+A read the environment could not serve for now: its host agent restarting, its sidecar busy, or
+ its service at capacity. Nothing was judged about the file.
+
+#### Properties
+
+##### retryAfterMs?
+
+> `readonly` `optional` **retryAfterMs?**: `number`
+
+The wait the environment asked for, when it named one.
+
+***
+
 ### SpawnResourceReader
 
 Where a by-path resource's bytes come from. `describe` names the source in a refusal so a
@@ -4032,6 +4077,12 @@ One resource that could not be read, and the call that would work.
 ##### reason
 
 > `readonly` **reason**: `string`
+
+##### temporary?
+
+> `readonly` `optional` **temporary?**: [`TemporaryReadFailure`](#temporaryreadfailure)
+
+Set when the read failed only because the environment could not answer for now.
 
 ***
 
@@ -5066,7 +5117,31 @@ The synchronous result the `delegate` tool returns to the calling agent: the del
 
 ### SpawnResourceRead
 
-> **SpawnResourceRead** = `object` & [`SpawnResourceBytes`](#spawnresourcebytes) \| \{ `ok`: `false`; `reason`: `string`; \}
+> **SpawnResourceRead** = `object` & [`SpawnResourceBytes`](#spawnresourcebytes) \| \{ `ok`: `false`; `reason`: `string`; `temporary?`: [`TemporaryReadFailure`](#temporaryreadfailure); \}
+
+#### Union Members
+
+`object` & [`SpawnResourceBytes`](#spawnresourcebytes)
+
+***
+
+##### Type Literal
+
+\{ `ok`: `false`; `reason`: `string`; `temporary?`: [`TemporaryReadFailure`](#temporaryreadfailure); \}
+
+###### ok
+
+> `readonly` **ok**: `false`
+
+###### reason
+
+> `readonly` **reason**: `string`
+
+###### temporary?
+
+> `readonly` `optional` **temporary?**: [`TemporaryReadFailure`](#temporaryreadfailure)
+
+Set when the environment could not answer for now, so the same call can succeed later.
 
 ***
 

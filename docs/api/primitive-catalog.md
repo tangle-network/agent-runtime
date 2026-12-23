@@ -7,7 +7,7 @@
 
 # Primitive catalog — the never-stale anti-reinvention inventory
 
-> **GENERATED** from `@tangle-network/agent-runtime@16.0.0` and `@tangle-network/agent-eval@3.0.2` by `scripts/gen-primitive-catalog.mjs`. Do NOT hand-edit — run `pnpm run docs:api`. This is the mechanical companion to the JUDGMENT in `canonical-api.md` (§2 decision table + §1.5 AgentProfile law): that doc says WHICH primitive to reach for and what NOT to build; this catalog proves WHAT exists. Per-symbol signatures + `file:line` live in the per-module pages under `docs/api/`.
+> **GENERATED** from `@tangle-network/agent-runtime@17.0.0` and `@tangle-network/agent-eval@3.0.2` by `scripts/gen-primitive-catalog.mjs`. Do NOT hand-edit — run `pnpm run docs:api`. This is the mechanical companion to the JUDGMENT in `canonical-api.md` (§2 decision table + §1.5 AgentProfile law): that doc says WHICH primitive to reach for and what NOT to build; this catalog proves WHAT exists. Per-symbol signatures + `file:line` live in the per-module pages under `docs/api/`.
 
 ## 1. agent-runtime — own public surface
 
@@ -350,12 +350,13 @@ Import from `@tangle-network/agent-runtime/derive` — 44 exports.
 
 ### Bounded tool calls for browser and edge runtimes
 
-Import from `@tangle-network/agent-runtime/tool-loop` — 15 exports.
+Import from `@tangle-network/agent-runtime/tool-loop` — 16 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
 | `runToolLoop` | function | Run the bounded tool loop and return the final text + every executed tool |
 | `streamToolLoop` | function | Streaming bounded tool loop: yields each raw turn event (the caller maps + |
+| `HistoryShortened` | interface | One shortening of the conversation: the provider refused a request as longer than the model's |
 | `ToolCallContext` | interface | What the loop hands a running tool besides its call. |
 | `ToolLoopAssistantToolCall` | interface | One OpenAI-shaped tool-call entry carried on an assistant message, plus any |
 | `ToolProgressUpdate` | interface | One progress report from a running tool, shaped like an MCP `notifications/progress` |
@@ -1622,7 +1623,7 @@ Import from `@tangle-network/agent-runtime/testing` — 24 exports.
 
 ### MCP servers — delegate / coordination / detached-session
 
-Import from `@tangle-network/agent-runtime/mcp` — 117 exports.
+Import from `@tangle-network/agent-runtime/mcp` — 119 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
@@ -1669,10 +1670,12 @@ Import from `@tangle-network/agent-runtime/mcp` — 117 exports.
 | `McpToolDescriptor` | interface | A callable MCP tool exposed by either stdio server. |
 | `McpTransport` | interface | Stdio-shaped transport used by the shared JSON-RPC server implementation. |
 | `ResearchOutputShape` | interface | Provider-neutral research output carried over the MCP boundary. The MCP |
+| `SpawnCeilings` | interface | What a run admits for a launch, as `CoordinationToolsOptions.spawnCeilings` carries it. |
 | `SpawnResourceBytes` | interface | One successful read: what the child receives, plus the identity the journal records. |
 | `SpawnResourceEnvironment` | interface | The part of an execution environment a by-path resource needs. |
 | `SpawnResourcePathIssue` | interface | One resource that could not be read, and the call that would work. |
 | `SpawnResourceReader` | interface | Where a by-path resource's bytes come from. `describe` names the source in a refusal so a |
+| `TemporaryReadFailure` | interface | A read the environment could not serve for now: its host agent restarting, its sidecar busy, or |
 | `UiAuditorDelegationOutput` | interface | Wire-shape of a completed UI-audit delegation. The `findings` array |
 | `WorkerSpawnContext` | interface | Immutable task, allocation, identity attribution, and semantic key supplied while a manager's |
 | `CoderReviewer` | type | Optional adversarial reviewer over a coder candidate that already passed |

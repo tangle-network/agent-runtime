@@ -1470,6 +1470,40 @@ Typed terminal diagnosis, beside status and never a replacement for lifecycle re
 
 [`NodeSnapshot`](#nodesnapshot).[`budget`](#budget-14)
 
+##### gate?
+
+> `readonly` `optional` **gate?**: `"budget"` \| `"slot"` \| `"seat"`
+
+Why a waiting node has not started: the admission gate it holds on (`slot`, `budget` or
+ `seat`). Absent once admitted. A `seat` gate means it waits for a model seat, not a worker
+ slot.
+
+###### Inherited from
+
+[`NodeSnapshot`](#nodesnapshot).[`gate`](#gate-3)
+
+##### resumeAt?
+
+> `readonly` `optional` **resumeAt?**: `string`
+
+ISO 8601 reopen time for `gate`, when the gate declares one (a seat gate). Absent on a
+ slot/budget gate, which clears as soon as capacity frees.
+
+###### Inherited from
+
+[`NodeSnapshot`](#nodesnapshot).[`resumeAt`](#resumeat-1)
+
+##### deadlineAt?
+
+> `readonly` `optional` **deadlineAt?**: `number`
+
+Epoch ms of this node's own execution deadline, from its admission grant when known. A
+ `resumeAt` at or after it means the node cannot run in this run.
+
+###### Inherited from
+
+[`NodeSnapshot`](#nodesnapshot).[`deadlineAt`](#deadlineat-1)
+
 ##### ownedTreeRoot?
 
 > `readonly` `optional` **ownedTreeRoot?**: `string`
@@ -20196,6 +20230,28 @@ Typed terminal diagnosis, beside status and never a replacement for lifecycle re
 
 > `readonly` **budget**: [`Budget`](#budget-11)
 
+##### gate?
+
+> `readonly` `optional` **gate?**: `"budget"` \| `"slot"` \| `"seat"`
+
+Why a waiting node has not started: the admission gate it holds on (`slot`, `budget` or
+ `seat`). Absent once admitted. A `seat` gate means it waits for a model seat, not a worker
+ slot.
+
+##### resumeAt?
+
+> `readonly` `optional` **resumeAt?**: `string`
+
+ISO 8601 reopen time for `gate`, when the gate declares one (a seat gate). Absent on a
+ slot/budget gate, which clears as soon as capacity frees.
+
+##### deadlineAt?
+
+> `readonly` `optional` **deadlineAt?**: `number`
+
+Epoch ms of this node's own execution deadline, from its admission grant when known. A
+ `resumeAt` at or after it means the node cannot run in this run.
+
 ##### ownedTreeRoot?
 
 > `readonly` `optional` **ownedTreeRoot?**: `string`
@@ -27210,7 +27266,7 @@ A separate capability for the same manager's owned workers, without manager tool
 
 ##### steer()
 
-> **steer**(`workerId`, `instruction`, `options?`): `Promise`\<\{ `delivered`: `true`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \} \| \{ `delivered`: `false`; `outcome`: `"unknown-worker"` \| `"already-settled"` \| `"scope-stopped"` \| `"runtime-error"` \| `"runtime-has-no-inbox"`; `reason`: `string`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \}\>
+> **steer**(`workerId`, `instruction`, `options?`): `Promise`\<\{ `delivered`: `true`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \} \| \{ `delivered`: `false`; `outcome`: `"unknown-worker"` \| `"already-settled"` \| `"scope-stopped"` \| `"runtime-error"` \| `"not-started"` \| `"runtime-has-no-inbox"`; `reason`: `string`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \}\>
 
 ###### Parameters
 
@@ -27230,7 +27286,7 @@ A separate capability for the same manager's owned workers, without manager tool
 
 ###### Returns
 
-`Promise`\<\{ `delivered`: `true`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \} \| \{ `delivered`: `false`; `outcome`: `"unknown-worker"` \| `"already-settled"` \| `"scope-stopped"` \| `"runtime-error"` \| `"runtime-has-no-inbox"`; `reason`: `string`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \}\>
+`Promise`\<\{ `delivered`: `true`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \} \| \{ `delivered`: `false`; `outcome`: `"unknown-worker"` \| `"already-settled"` \| `"scope-stopped"` \| `"runtime-error"` \| `"not-started"` \| `"runtime-has-no-inbox"`; `reason`: `string`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \}\>
 
 ##### cancel()
 
@@ -32283,6 +32339,12 @@ OPT-IN async gate run before every spawn mints an assignment or reserves budget 
  wire id; is it already at admission capacity). `supervise` derives one automatically for a
  bridge backend; see `CoordinationToolsOptions.preflightSpawn`.
 
+##### spawnCeilings?
+
+> `readonly` `optional` **spawnCeilings?**: [`SpawnCeilings`](mcp.md#spawnceilings)
+
+What the run admits for a launch — `CoordinationToolsOptions.spawnCeilings`.
+
 ##### resolveSpawnProfile?
 
 > `readonly` `optional` **resolveSpawnProfile?**: (`profile`) => `AgentProfile`
@@ -35283,7 +35345,7 @@ unvalidated shape (#630) while the authored lens keeps working.
 
 ### CoordinationEvent
 
-> **CoordinationEvent** = \{ `type`: `"question"`; `question`: [`QuestionRecord`](#questionrecord); \} \| \{ `type`: `"settled"`; `worker`: [`SettledWorker`](#settledworker); \} \| \{ `type`: `"finding"`; `finding`: [`AnalystFindingEvent`](#analystfindingevent); \} \| \{ `type`: `"submission"`; `result`: `unknown`; \} \| \{ `type`: `"steer"`; `down`: [`DownMessageEvent`](#downmessageevent); `analyst?`: `string`; \} \| \{ `type`: `"answer"`; `down`: [`DownMessageEvent`](#downmessageevent); `questionId`: `string`; \} \| \{ `type`: `"instruction"`; `instruction`: [`ContinuationInstruction`](#continuationinstruction); \} \| \{ `type`: `"delivery-attempt"`; `attempt`: [`DownMessageDeliveryAttempt`](#downmessagedeliveryattempt); \} \| \{ `type`: `"mail"`; `mail`: [`PeerMailEvent`](#peermailevent); \} \| \{ `type`: `"escalation"`; `escalation`: [`QuestionEscalationRecord`](#questionescalationrecord); \} \| \{ `type`: `"analyst-defined"`; `analyst`: [`DefinedAnalystRecord`](#definedanalystrecord); \} \| \{ `type`: `"analyst-assignment"`; `assignment`: [`AnalystAssignmentRecord`](#analystassignmentrecord); \} \| \{ `type`: `"acknowledgement"`; `acknowledgement`: [`EventAcknowledgement`](#eventacknowledgement); \} \| \{ `type`: `"tool-outcome"`; `outcome`: [`ToolOutcomeEvent`](#tooloutcomeevent); \} \| \{ `type`: `"tool-timing"`; `call`: \{ `tool`: `string`; `receivedAt`: `number`; `elapsedMs`: `number`; `responseBytes`: `number`; `ok`: `boolean`; \}; \} \| \{ `type`: `"lead-message"`; `message`: [`LeadMessage`](#leadmessage); \} \| \{ `type`: `"map"`; `map`: [`MapTraversalEvent`](#maptraversalevent); \} \| \{ `type`: `"route"`; `route`: [`RouteFlowEvent`](#routeflowevent); \}
+> **CoordinationEvent** = \{ `type`: `"question"`; `question`: [`QuestionRecord`](#questionrecord); \} \| \{ `type`: `"settled"`; `worker`: [`SettledWorker`](#settledworker); \} \| \{ `type`: `"finding"`; `finding`: [`AnalystFindingEvent`](#analystfindingevent); \} \| \{ `type`: `"submission"`; `result`: `unknown`; \} \| \{ `type`: `"steer"`; `down`: [`DownMessageEvent`](#downmessageevent); `analyst?`: `string`; \} \| \{ `type`: `"answer"`; `down`: [`DownMessageEvent`](#downmessageevent); `questionId`: `string`; \} \| \{ `type`: `"instruction"`; `instruction`: [`ContinuationInstruction`](#continuationinstruction); \} \| \{ `type`: `"delivery-attempt"`; `attempt`: [`DownMessageDeliveryAttempt`](#downmessagedeliveryattempt); \} \| \{ `type`: `"mail"`; `mail`: [`PeerMailEvent`](#peermailevent); \} \| \{ `type`: `"escalation"`; `escalation`: [`QuestionEscalationRecord`](#questionescalationrecord); \} \| \{ `type`: `"analyst-defined"`; `analyst`: [`DefinedAnalystRecord`](#definedanalystrecord); \} \| \{ `type`: `"analyst-assignment"`; `assignment`: [`AnalystAssignmentRecord`](#analystassignmentrecord); \} \| \{ `type`: `"acknowledgement"`; `acknowledgement`: [`EventAcknowledgement`](#eventacknowledgement); \} \| \{ `type`: `"tool-outcome"`; `outcome`: [`ToolOutcomeEvent`](#tooloutcomeevent); \} \| \{ `type`: `"tool-timing"`; `call`: \{ `tool`: `string`; `receivedAt`: `number`; `elapsedMs`: `number`; `responseBytes`: `number`; `ok`: `boolean`; `refused?`: `string`; \}; \} \| \{ `type`: `"lead-message"`; `message`: [`LeadMessage`](#leadmessage); \} \| \{ `type`: `"map"`; `map`: [`MapTraversalEvent`](#maptraversalevent); \} \| \{ `type`: `"route"`; `route`: [`RouteFlowEvent`](#routeflowevent); \}
 
 Every message on the one typed pipe. UP (child→parent): question / settled / finding — queued for
  the driver to `pull`. An `instruction` is the pre-delivery authorization receipt and is retained
@@ -35417,11 +35479,13 @@ A tool call that outlived its response fence settled. Queued: the manager's next
 
 ##### Type Literal
 
-\{ `type`: `"tool-timing"`; `call`: \{ `tool`: `string`; `receivedAt`: `number`; `elapsedMs`: `number`; `responseBytes`: `number`; `ok`: `boolean`; \}; \}
+\{ `type`: `"tool-timing"`; `call`: \{ `tool`: `string`; `receivedAt`: `number`; `elapsedMs`: `number`; `responseBytes`: `number`; `ok`: `boolean`; `refused?`: `string`; \}; \}
 
 Server timing of one coordination tool call. Record-only: it never wakes the manager.
  `receivedAt` is the server clock when the handler started, `elapsedMs` is that handler's
- duration, and `responseBytes` is the UTF-8 size of its JSON result or error message.
+ duration, and `responseBytes` is the UTF-8 size of its JSON result or error message. `ok` is
+ false for a call that threw and for one the tool refused; a refusal also carries `refused`,
+ the `error` code its result returned (`invalid-profile`, `budget-exhausted`, …).
 
 ***
 
@@ -35463,7 +35527,7 @@ What a map does when one of its items fails. See [MapOnSettleRoute.onItemFailure
 
 ### DownMessageDeliveryOutcome
 
-> **DownMessageDeliveryOutcome** = `"delivered"` \| `"unknown-worker"` \| `"already-settled"` \| `"runtime-has-no-inbox"` \| `"scope-stopped"` \| `"runtime-error"`
+> **DownMessageDeliveryOutcome** = `"delivered"` \| `"unknown-worker"` \| `"already-settled"` \| `"not-started"` \| `"runtime-has-no-inbox"` \| `"scope-stopped"` \| `"runtime-error"`
 
 The exact result of one parent→child delivery attempt.
 
@@ -41496,7 +41560,7 @@ The same bounded event page served by Scope's live observation owner.
 
 ### RemoteSupervisorSteerResult
 
-> **RemoteSupervisorSteerResult** = \{ `delivered`: `true`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \} \| \{ `delivered`: `false`; `outcome`: `"unknown-worker"` \| `"already-settled"` \| `"scope-stopped"` \| `"runtime-error"` \| `"runtime-has-no-inbox"`; `reason`: `string`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \}
+> **RemoteSupervisorSteerResult** = \{ `delivered`: `true`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \} \| \{ `delivered`: `false`; `outcome`: `"unknown-worker"` \| `"already-settled"` \| `"scope-stopped"` \| `"runtime-error"` \| `"not-started"` \| `"runtime-has-no-inbox"`; `reason`: `string`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \}
 
 Actual handler outcomes; queue admission never stands in for delivered steering.
 
