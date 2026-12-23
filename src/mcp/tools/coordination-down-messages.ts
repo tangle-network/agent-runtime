@@ -4,6 +4,7 @@ import type { EventBus } from '../../runtime/supervise/event-bus'
 import { INBOX_RECEIPT_KEY, type InboxReceipt } from '../../runtime/supervise/inbox'
 import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
+import type { Scope } from '../../runtime/supervise/types'
 import type { CoordinationToolsOptions } from './coordination-contracts'
 import type { CoordinationEvent, EventAcknowledgement } from './coordination-events'
 import { str } from './coordination-input'
@@ -13,6 +14,20 @@ import type {
   DownMessageDeliveryOutcome,
   DownMessageEvent,
 } from './coordination-messages'
+
+/** Whether this worker's executor EXPOSES an inbox at all (`Scope.progress().steerable`). Guarded
+ *  because the coordination tools may be bound to an older or hand-rolled scope that implements no
+ *  `progress` at all: an unreadable steerability is "unknown", and the caller keeps the existing
+ *  `runtime-has-no-inbox` answer rather than claiming a retryable window it cannot prove. */
+function readsSteerable(scope: Scope<unknown>, workerId: string): boolean {
+  const progress = (scope as Partial<Scope<unknown>>).progress
+  if (typeof progress !== 'function') return false
+  try {
+    return progress(workerId)?.steerable === true
+  } catch {
+    return false
+  }
+}
 
 export function createDownMessages({
   opts,
@@ -122,6 +137,12 @@ export function createDownMessages({
     const node = opts.scope.view.nodes.find((candidate) => candidate.id === workerId)
     if (!node) return 'unknown-worker'
     if (!isLiveNodeStatus(node.status)) return 'already-settled'
+    // A live worker whose executor EXPOSES an inbox but refused this well-formed message has an
+    // inbox that is not open right now — its seat has not started, or it closed while the worker
+    // finishes. Both are retryable windows on the SAME executor, never "can never receive".
+    // `progress().steerable` is exactly "this executor implements `Executor.deliver`", so only a
+    // live node whose executor has no inbox at all reads `runtime-has-no-inbox`.
+    if (readsSteerable(opts.scope, workerId)) return 'not-started'
     return 'runtime-has-no-inbox'
   }
 

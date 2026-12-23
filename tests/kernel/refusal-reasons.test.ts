@@ -100,3 +100,76 @@ describe('ask_parent at the top of the chain', () => {
     }
   })
 })
+
+/** Post one tool call to a live coordination MCP and return its parsed JSON body. */
+async function callTool(
+  mcp: { url: string },
+  name: string,
+  args: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const response = await fetch(mcp.url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    }),
+  })
+  const body = (await response.json()) as { result: { content: Array<{ text: string }> } }
+  return JSON.parse(body.result.content[0]?.text ?? '{}') as Record<string, unknown>
+}
+
+/** A live worker whose executor exposes an inbox but has not opened it yet (its seat has not
+ *  started) is retryable — never the "can never receive" refusal a truly inbox-less executor gets. */
+describe('steer_agent tells a not-yet-open inbox from an executor that has none', () => {
+  const steerScope = (steerable: boolean) =>
+    ({
+      ...mockScope(),
+      send: () => false,
+      progress: () => ({ steerable }),
+    }) as unknown as Scope<unknown>
+
+  it('reports a retryable not-started outcome when the executor exposes an inbox', async () => {
+    const mcp = await serveCoordinationMcp({
+      scope: steerScope(true),
+      blobs,
+      makeWorkerAgent,
+      perWorker,
+      toolNames: ['steer_agent'],
+    })
+    try {
+      const steered = await callTool(mcp, 'steer_agent', {
+        workerId: 'w0',
+        instruction: 'stop editing the wrong file',
+      })
+      expect(steered).toMatchObject({ delivered: false, outcome: 'not-started' })
+      // True for a seat that has not started AND for a live worker whose inbox closed while it
+      // finishes: the message does not say "once it starts", which would be wrong for the latter.
+      expectReason(steered, /inbox is not open at this moment/i)
+      expectReason(steered, /try again shortly/i)
+    } finally {
+      await mcp.close()
+    }
+  })
+
+  it('keeps runtime-has-no-inbox for a live executor with no inbox at all', async () => {
+    const mcp = await serveCoordinationMcp({
+      scope: steerScope(false),
+      blobs,
+      makeWorkerAgent,
+      perWorker,
+      toolNames: ['steer_agent'],
+    })
+    try {
+      const steered = await callTool(mcp, 'steer_agent', {
+        workerId: 'w0',
+        instruction: 'stop editing the wrong file',
+      })
+      expect(steered).toMatchObject({ delivered: false, outcome: 'runtime-has-no-inbox' })
+    } finally {
+      await mcp.close()
+    }
+  })
+})

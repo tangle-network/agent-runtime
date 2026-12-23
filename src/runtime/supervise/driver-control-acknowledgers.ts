@@ -536,6 +536,8 @@ function steerAcknowledgementDetail(outcome: Pick<DownMessageEvent, 'outcome'>):
       return 'the owning manager does not know the exact worker'
     case 'already-settled':
       return 'the exact worker settled before delivery'
+    case 'not-started':
+      return 'the exact worker is live but its inbox is not open at this moment; try again shortly, and read the worker first'
     case 'scope-stopped':
       return 'the owning manager stopped before delivery'
     case 'runtime-error':
