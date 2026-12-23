@@ -120,6 +120,34 @@ the call settles are dropped.
 
 ***
 
+### HistoryShortened
+
+One shortening of the conversation: the provider refused a request as longer than the model's
+ context window, so the loop replaced the oldest middle messages with a short note and sent the
+ turn again. Answers from here on rest on the shortened conversation.
+
+#### Properties
+
+##### turn
+
+> **turn**: `number`
+
+The model turn that was refused, 1-based.
+
+##### messagesBefore
+
+> **messagesBefore**: `number`
+
+Messages in the refused request, the system prompt included.
+
+##### messagesAfter
+
+> **messagesAfter**: `number`
+
+Messages in the request sent in its place, the note included.
+
+***
+
 ### ToolLoopResult
 
 #### Properties
@@ -159,6 +187,12 @@ the call settles are dropped.
 ###### Deprecated
 
 Use `stopReason !== 'completed'` instead.
+
+##### historyShortened?
+
+> `optional` **historyShortened?**: [`HistoryShortened`](#historyshortened)[]
+
+Each shortening, in order. Absent when every request carried the full history.
 
 ***
 
@@ -592,7 +626,7 @@ Why the loop stopped. `completed` = model finished naturally; `stuck-loop` =
 
 ### StreamToolLoopYield
 
-> **StreamToolLoopYield**\<`Raw`\> = \{ `kind`: `"event"`; `event`: `Raw`; \} \| \{ `kind`: `"tool_progress"`; `toolName`: `string`; `toolCallId?`: `string`; `update`: [`ToolProgressUpdate`](#toolprogressupdate); \} \| \{ `kind`: `"tool_result"`; `toolName`: `string`; `toolCallId?`: `string`; `label`: `string`; `outcome`: [`ToolCallOutcome`](#toolcalloutcome); \} \| \{ `kind`: `"capped"`; `pending`: `number`; `stopReason`: `Exclude`\<[`ToolLoopStopReason`](#toolloopstopreason), `"completed"`\>; `messages?`: [`ToolLoopMessage`](#toolloopmessage)[]; \}
+> **StreamToolLoopYield**\<`Raw`\> = \{ `kind`: `"event"`; `event`: `Raw`; `historyShortened?`: [`HistoryShortened`](#historyshortened)[]; \} \| \{ `kind`: `"tool_progress"`; `toolName`: `string`; `toolCallId?`: `string`; `update`: [`ToolProgressUpdate`](#toolprogressupdate); \} \| \{ `kind`: `"tool_result"`; `toolName`: `string`; `toolCallId?`: `string`; `label`: `string`; `outcome`: [`ToolCallOutcome`](#toolcalloutcome); \} \| \{ `kind`: `"capped"`; `pending`: `number`; `stopReason`: `Exclude`\<[`ToolLoopStopReason`](#toolloopstopreason), `"completed"`\>; `messages?`: [`ToolLoopMessage`](#toolloopmessage)[]; \}
 
 #### Type Parameters
 
@@ -604,7 +638,22 @@ Why the loop stopped. `completed` = model finished naturally; `stuck-loop` =
 
 ##### Type Literal
 
-\{ `kind`: `"event"`; `event`: `Raw`; \}
+\{ `kind`: `"event"`; `event`: `Raw`; `historyShortened?`: [`HistoryShortened`](#historyshortened)[]; \}
+
+###### kind
+
+> **kind**: `"event"`
+
+###### event
+
+> **event**: `Raw`
+
+###### historyShortened?
+
+> `optional` **historyShortened?**: [`HistoryShortened`](#historyshortened)[]
+
+On the first event after a shortening only: each one since the previous event. The turn
+ this event opens was answered from the shortened conversation.
 
 ***
 
@@ -641,7 +690,8 @@ Why the loop stopped. `completed` = model finished naturally; `stuck-loop` =
 > `optional` **messages?**: [`ToolLoopMessage`](#toolloopmessage)[]
 
 On `deadline` only: the conversation after the system prompt, every tool call answered.
- Passing it back as `priorMessages` with no `userMessage` continues the same turn.
+ Passing it back as `priorMessages` with no `userMessage` continues the same turn. The last
+ `user` message is always the caller's own, never the note a shortening leaves.
 
 ## Functions
 
@@ -670,7 +720,8 @@ Run the bounded tool loop and return the final text + every executed tool
 > **streamToolLoop**\<`Raw`\>(`opts`): `AsyncGenerator`\<[`StreamToolLoopYield`](#streamtoolloopyield)\<`Raw`\>, `void`, `unknown`\>
 
 Streaming bounded tool loop: yields each raw turn event (the caller maps +
- telemetries + re-emits it), each `tool_progress` a running tool reports, and
+ telemetries + re-emits it), marked with `historyShortened` when old messages were
+ dropped to get it, each `tool_progress` a running tool reports, and
  each executed `tool_result`; emits one `capped` if it stops for any
  non-completed reason with calls still pending.
 

@@ -408,6 +408,12 @@ Default continuity per worker PROFILE NAME — `'resume'` makes spawns of that n
 OPT-IN async gate run before every spawn mints an assignment or reserves budget. See
  `CoordinationToolsOptions.preflightSpawn`.
 
+##### spawnCeilings?
+
+> `readonly` `optional` **spawnCeilings?**: [`SpawnCeilings`](mcp.md#spawnceilings)
+
+What the run admits for a launch — `CoordinationToolsOptions.spawnCeilings`.
+
 ##### resolveSpawnProfile?
 
 > `readonly` `optional` **resolveSpawnProfile?**: (`profile`) => `AgentProfile`
@@ -3903,6 +3909,16 @@ OPT-IN async gate run before every spawn mints an assignment or reserves budget 
 ###### Inherited from
 
 [`SupervisorAgentDeps`](runtime.md#supervisoragentdeps).[`preflightSpawn`](runtime.md#preflightspawn)
+
+##### spawnCeilings?
+
+> `readonly` `optional` **spawnCeilings?**: [`SpawnCeilings`](mcp.md#spawnceilings)
+
+What the run admits for a launch — `CoordinationToolsOptions.spawnCeilings`.
+
+###### Inherited from
+
+[`SupervisorAgentDeps`](runtime.md#supervisoragentdeps).[`spawnCeilings`](runtime.md#spawnceilings)
 
 ##### resolveSpawnProfile?
 
