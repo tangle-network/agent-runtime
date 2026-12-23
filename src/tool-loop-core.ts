@@ -165,10 +165,7 @@ export async function* toolLoop<Raw>(
     }
     finalText += turnText
     if (pending.length === 0) {
-      turnAfter({
-        pendingToolCalls: 0,
-        finalTextChars: finalText.length,
-      })
+      turnAfter({ pendingToolCalls: 0, finalTextChars: finalText.length })
       const next = await brain?.afterFinal(turns)
       if (next === undefined) return end('completed')
       messages.push({ role: 'user', content: next })
@@ -178,10 +175,7 @@ export async function* toolLoop<Raw>(
     // Runaway backstop: the model keeps emitting calls past the safety ceiling.
     const runaway = toolTurn >= backstop ? 'backstop' : isStuck(pending) ? 'stuck-loop' : undefined
     if (runaway) {
-      turnAfter({
-        pendingToolCalls: pending.length,
-        stopReason: runaway,
-      })
+      turnAfter({ pendingToolCalls: pending.length, stopReason: runaway })
       const stopped = end(runaway)
       yield { kind: 'capped', pending: pending.length, stopReason: runaway }
       return stopped
@@ -269,10 +263,7 @@ export async function* toolLoop<Raw>(
       await queue.return(undefined)
     }
     if (overBudget()) {
-      turnAfter({
-        pendingToolCalls: pending.length,
-        stopReason: 'budget',
-      })
+      turnAfter({ pendingToolCalls: pending.length, stopReason: 'budget' })
       const stopped = end('budget')
       yield { kind: 'capped', pending: pending.length, stopReason: 'budget' }
       return stopped
@@ -305,10 +296,17 @@ export const CONTEXT_OVERFLOW_CODES: ReadonlySet<string> = new Set([
   'context_length_exceeded',
 ])
 
-/** The same refusal in provider words, for an error that carries only text: OpenAI, Anthropic,
- *  Gemini, xAI and Z.ai, in that order. */
-const CONTEXT_REFUSAL_TEXT =
-  /context_length_exceeded|maximum context length|exceeds the context window|prompt is too long|exceed context limit|exceeds the maximum number of tokens|maximum prompt length|(?:code"?:?\s*"?|\()1261\b/i
+/** The same refusal in provider words, for an error that carries only text. */
+const CONTEXT_REFUSAL_TEXT = new RegExp(
+  [
+    'context_length_exceeded|maximum context length|exceeds the context window', // OpenAI
+    'prompt is too long|exceed context limit', // Anthropic
+    'exceeds the maximum number of tokens', // Gemini
+    'maximum prompt length', // xAI
+    '(?:code"?:?\\s*"?|\\()1261\\b', // Z.ai
+  ].join('|'),
+  'i',
+)
 
 /** Whether the provider refused this request as longer than the model accepts. */
 function isContextRefusal(error: unknown): boolean {
@@ -384,7 +382,7 @@ function outline(message: ToolLoopMessage): string {
 export function estimateTokens(messages: ReadonlyArray<ToolLoopMessage>): number {
   let chars = 0
   for (const { content, tool_calls } of messages) {
-    chars += typeof content === 'string' ? content.length : (JSON.stringify(content)?.length ?? 0)
+    if (content) chars += (typeof content === 'string' ? content : stringifySafe(content)).length
     for (const call of tool_calls ?? []) chars += call.function.arguments.length
   }
   return Math.ceil(chars / 4)
@@ -574,7 +572,7 @@ function canonicalCallHash(call: ToolLoopCall): string {
   return `${call.toolName}:${JSON.stringify(sortedArgs)}`
 }
 
-function stringifySafe(value: unknown, max: number): string {
+function stringifySafe(value: unknown, max = Number.POSITIVE_INFINITY): string {
   let text: string
   try {
     text = JSON.stringify(value) ?? String(value)

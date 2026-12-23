@@ -99,7 +99,7 @@ A local tool-loop turn is one logical model call followed by its tool calls.
 Transport retries can produce multiple physical requests.
 A sandbox turn is one prompt invocation, and a task can span multiple sessions.
 Sandbox continuation does not establish a portable host barrier before every native model request.
-See [the local loop](../src/runtime/tool-loop.ts) and [sandbox lineage](../src/runtime/sandbox-lineage.ts).
+See [the local loop](../src/tool-loop-core.ts) and [sandbox lineage](../src/runtime/sandbox-lineage.ts).
 
 `RuntimeHooks` receive observations without awaiting observer completion or returning replacement actions.
 Learning actions must use a control or storage boundary with its actual ordering and failure behavior.
