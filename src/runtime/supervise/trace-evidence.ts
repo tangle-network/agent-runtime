@@ -18,6 +18,7 @@ import {
 } from '@tangle-network/agent-eval'
 import { contentAddress } from '../../durable/content-address'
 import { ValidationError } from '../../errors'
+import { detachedCopy } from './snapshot'
 import type { TraceSource } from './trace-source'
 import type { ResultBlobStore, WorkerTraceEvidence } from './types'
 
@@ -76,7 +77,7 @@ export async function captureWorkerTraceEvidence(
   let artifact: WorkerToolTraceArtifact
   let traceRef: string
   try {
-    const snapshot = structuredClone(collected) as ToolSpan[]
+    const snapshot = detachedCopy(collected, 'tool spans') as ToolSpan[]
     // Use agent-eval's canonical adapter as the full integrity check before the durable receipt
     // claims these spans are analyzable. `isToolSpan` only narrows the discriminated union.
     toolSpansToTraceAnalysisStore(snapshot)

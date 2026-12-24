@@ -82,6 +82,10 @@ export interface RootStreamSink {
   close(): Promise<RootStreamReceipt | undefined>
 }
 
+/** Most characters one write carries, unless a single line is longer. A replayed turn arrives faster
+ *  than the disk takes it, so what waits can be longer than any one string. */
+const WRITE_CHARS = 8 * 1024 * 1024
+
 /** Create the writer for `<runDir>/root-stream.jsonl`, or for another `file` in the run directory.
  *  Nothing touches disk until the first `beginAttempt`, so a run whose root never drives leaves no
  *  file and no receipt. The root numbers attempts per process; a node stream, whose writer closes
@@ -99,7 +103,9 @@ export function createRootStreamSink(
   let attempt = 0
   let seq = 0
   let closed = false
-  const pending: string[] = []
+  // Encoded only when written: until then a waiting event costs no copy of its text.
+  type Waiting = Pick<RootStreamRecord, 'seq' | 'at' | 'attempt'> & { event: ExecutorProgressEvent }
+  let pending: Waiting[] = []
   let failure: unknown
   let flushedAt = 0
   // Group commit: at most one fenced write per second and never two in flight, so lines that
@@ -111,10 +117,16 @@ export function createRootStreamSink(
     withClaim(() => {
       const writer = fd
       if (writing || pending.length === 0 || writer === undefined) return
-      const lines = pending.splice(0).join('\n')
+      const lines: string[] = []
+      for (let chars = 0; lines.length < pending.length && chars < WRITE_CHARS; ) {
+        const line = encodeLine(pending[lines.length]!)
+        lines.push(line)
+        chars += line.length
+      }
+      pending = pending.slice(lines.length)
       flushedAt = Date.now()
       writing = true
-      writes = runFencedAsync('writeStreamLines', writeStreamLinesFenced, writer, lines)
+      writes = runFencedAsync('writeStreamLines', writeStreamLinesFenced, writer, lines.join('\n'))
         .catch((error: unknown) => {
           failure ??= error
         })
@@ -172,18 +184,7 @@ export function createRootStreamSink(
       if (fd === undefined) throw new Error('root stream: append before beginAttempt')
       if (failure !== undefined) throw failure
       seq += 1
-      const at = new Date(now()).toISOString()
-      // A progress payload is JSON the wire already parsed, so this is a guard, not a path: a value
-      // JSON cannot encode (a BigInt, a cycle, a hostile `toJSON`) is recorded as a dropped line so
-      // the turn continues and the file still says something was lost.
-      let line: string
-      try {
-        line = JSON.stringify({ seq, at, attempt, event })
-      } catch (error) {
-        const dropped = { kind: event.kind, reason: errorMessage(error) }
-        line = JSON.stringify({ seq, at, attempt, dropped })
-      }
-      pending.push(line)
+      pending.push({ seq, at: new Date(now()).toISOString(), attempt, event })
       if (pending.length > 1) return
       const wait = flushedAt + 1_000 - Date.now()
       if (wait > 0) setTimeout(flush, wait).unref()
@@ -207,6 +208,21 @@ export function createRootStreamSink(
         return readRootStreamReceipt(dir, file)
       })
     },
+  }
+}
+
+/** A progress payload is JSON the wire already parsed, so the catch is a guard, not a path: a value
+ *  JSON cannot encode (a BigInt, a cycle, a hostile `toJSON`) is recorded as a dropped line so the
+ *  turn continues and the file still says something was lost. */
+function encodeLine({
+  event,
+  ...position
+}: Omit<RootStreamRecord, 'event'> & { event: ExecutorProgressEvent }): string {
+  try {
+    return JSON.stringify({ ...position, event })
+  } catch (error) {
+    const dropped = { kind: event.kind, reason: errorMessage(error) }
+    return JSON.stringify({ ...position, dropped })
   }
 }
 

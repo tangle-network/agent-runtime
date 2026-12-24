@@ -1,3 +1,4 @@
+import { types } from 'node:util'
 import { replaySlice } from '../../durable/replay-slice'
 import { ValidationError } from '../../errors'
 
@@ -5,13 +6,14 @@ import { ValidationError } from '../../errors'
  * caller from mutating it later; the freeze prevents downstream code from mutating the snapshot.
  * Strings are immutable, so the snapshot shares the caller's strings instead of copying them. */
 export function detachedSnapshot<T>(value: T, context: string): T {
-  return deepFreeze(shareSourceStrings(value, detachedCopy(value, context)))
+  return deepFreeze(detachedCopy(value, context))
 }
 
-/** Capture private data before queueing, even when validation will yield. */
+/** Capture private data before queueing, even when validation will yield. The copy shares the
+ * caller's strings, so its cost is the value's objects and never its text. */
 export function detachedCopy<T>(value: T, context: string): T {
   try {
-    return structuredClone(value)
+    return cloneSharingStrings(value)
   } catch (error) {
     throw new ValidationError(`${context}: input must be structured-cloneable`, { cause: error })
   }
@@ -40,44 +42,62 @@ export async function evidenceSnapshot(value: unknown): Promise<unknown> {
 /** Detach a value from its caller and freeze it, without the `ValidationError` framing
  *  {@link detachedSnapshot} adds. For a boundary that has already validated its input. */
 export function detachedFrozen<T>(value: T): T {
-  return deepFreeze(shareSourceStrings(value, structuredClone(value)))
+  return deepFreeze(cloneSharingStrings(value))
 }
 
 /**
- * Point each string in a fresh structured clone at the equal string in its source.
+ * `structuredClone` that shares strings instead of copying them.
  *
  * `structuredClone` copies every string, and a copied string buys no isolation: only objects and
  * arrays can change through a shared reference. A spawned profile passes several boundaries, and
- * each one kept its own copy: in a reproduction of Discovery's hosted coordinator, a child profile
- * that mounts a 5.3 MB file packet was held four times per spawned child. A scope keeps every
- * child it spawned, so the heap grew about 22 MB per spawn, and hosted coordinators died with V8
- * heap OOM after 37 spawns.
+ * each one kept its own copy: a child profile that mounts a 5.3 MB file packet was held four times
+ * per spawned child, and a hosted coordinator ran out of heap after 37 spawns. A finished turn is
+ * larger still: its events name one tool output up to three times, so copying a 600 MB turn needed
+ * 1.8 GB before it could be stored.
  *
- * The walk pairs only own data properties of plain objects and arrays. Accessors, Maps, Sets and
- * other cloned types keep the clone's values. A string is replaced only by a string equal to it,
- * so the snapshot holds exactly the clone's value. The snapshot keeps the source's strings alive.
+ * Plain objects and arrays are walked here, keeping shared references and cycles. Every other
+ * value (a Date, a Map, a view, a class instance, a proxy, a function) goes to `structuredClone`
+ * itself, which copies or refuses it exactly as before.
  */
-function shareSourceStrings<T>(source: unknown, clone: T): T {
-  const visited = new Set<object>()
-  const visit = (from: unknown, to: unknown): void => {
-    if (from === null || to === null || typeof from !== 'object' || typeof to !== 'object') return
-    const array = Array.isArray(to)
-    if (array !== Array.isArray(from)) return
-    if (!array && Object.getPrototypeOf(to) !== Object.prototype) return
-    if (visited.has(to)) return
-    visited.add(to)
-    const target = to as Record<string, unknown>
-    for (const key of Object.keys(target)) {
-      const own = Object.getOwnPropertyDescriptor(from, key)
-      if (own === undefined || !('value' in own)) continue
-      const cloned = target[key]
-      if (typeof cloned === 'string') {
-        if (own.value === cloned) target[key] = own.value
-      } else visit(own.value, cloned)
+function cloneSharingStrings<T>(value: T): T {
+  const copies = new Map<object, unknown>()
+  // A worklist, not recursion: a deeply nested transcript must not end the stack.
+  const pending: Array<[source: object, target: object]> = []
+  const copy = (node: unknown): unknown => {
+    if (node === null || typeof node !== 'object') {
+      return typeof node === 'function' || typeof node === 'symbol' ? structuredClone(node) : node
+    }
+    const known = copies.get(node)
+    if (known !== undefined) return known
+    const plain =
+      !types.isProxy(node) &&
+      (Array.isArray(node) || Object.getPrototypeOf(node) === Object.prototype)
+    const target: unknown = !plain
+      ? structuredClone(node)
+      : Array.isArray(node)
+        ? new Array(node.length)
+        : {}
+    copies.set(node, target)
+    if (plain) pending.push([node, target as object])
+    return target
+  }
+  const root = copy(value)
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    const [source, target] = next
+    for (const key of Object.keys(source)) {
+      const item = copy((source as Record<string, unknown>)[key])
+      // Plain assignment to `__proto__` would set the prototype instead of the field.
+      if (key === '__proto__')
+        Object.defineProperty(target, key, {
+          value: item,
+          writable: true,
+          enumerable: true,
+          configurable: true,
+        })
+      else (target as Record<string, unknown>)[key] = item
     }
   }
-  visit(source, clone)
-  return clone
+  return root as T
 }
 
 /**
