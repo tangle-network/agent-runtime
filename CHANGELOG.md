@@ -1,5 +1,13 @@
 ## 17.0.0
 
+A driver turn that ends with Sandbox's `model_request_flagged` code stops the run instead of retrying, and a turn's `models_called` frame fills `nativeReportedModels`, so a settlement names every model the turn called.
+
+A long lead turn now saves. Runtime wrote a finished turn as one string, and JavaScript refuses a string over about 537 million characters, so a turn that streamed more than about 210 MB failed at its last step with "Invalid string length". `FileResultBlobStore` now writes and reads a result in pieces, the stream file is written in bounded pieces, and a turn's copies share their text, so a 680 MB turn saves within Node's default heap. Records already on disk still open, and a run that failed this way can be resumed. A failure record now also carries the error's stack.
+
+Model prices from the Router catalog at 91d6566bf7 (committed 2026-12-23): 136 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+
+A lead can see when a worker has no machine. `observe_agent` says since when the worker waits, how often the provider refused it and when it asks again, and such a worker is never reported as running, steerable or stalled. `steer_agent` and `answer_question` hold a message for a worker that has not started and deliver it when it starts. The lead hears once when a worker is refused a machine and once when that worker starts.
+
 `observe_agent`, the tree and event views and the `spawn_worker` outcome now say why a waiting worker has not started: its admission `gate` (`slot`, `budget` or `seat`) and, for a model seat, the `resumeAt` when that seat reopens, next to the worker's own `deadlineAt`. When the seat reopens after that deadline they add `willRunInThisRun: false` and a `waitNote`, so a manager can cancel the worker or do the work itself instead of steering a worker that cannot act in this run.
 
 `DownMessageDeliveryOutcome`, exported from `./kernel`, gains the member `'not-started'`, which `steer_agent` reports for a live worker whose inbox is not open yet (see the `steer_agent` entry below). It is the `outcome` of a recorded down-message delivery and the key of `downMessageRefusalReasons`, so code that switches exhaustively over it, or keys a `Record` by it, must handle `'not-started'`.

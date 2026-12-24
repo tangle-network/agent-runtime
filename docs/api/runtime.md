@@ -303,7 +303,8 @@ readonly [`SpawnEvent`](#spawnevent)[]
 
 FS `ResultBlobStore`. One JSON file per artifact under `dir`, named by a
 filesystem-safe encoding of the `outRef` (`sha256:<hex>` → `sha256-<hex>.json`).
-`put` fsyncs so a crash between writes never loses an acknowledged blob.
+`put` fsyncs so a crash between writes never loses an acknowledged blob. Both directions work
+in pieces, so an artifact may be longer than the longest string JavaScript can hold.
 
 #### Implements
 
@@ -1492,6 +1493,17 @@ ISO 8601 reopen time for `gate`, when the gate declares one (a seat gate). Absen
 ###### Inherited from
 
 [`NodeSnapshot`](#nodesnapshot).[`resumeAt`](#resumeat-1)
+
+##### machineWait?
+
+> `readonly` `optional` **machineWait?**: [`MachineWait`](#machinewait-2)
+
+Present while an admitted node has no machine to run on: its provider is still placing it, or
+ refused and is asked again. Its status is `acquiring`.
+
+###### Inherited from
+
+[`NodeSnapshot`](#nodesnapshot).[`machineWait`](#machinewait-1)
 
 ##### deadlineAt?
 
@@ -3153,6 +3165,13 @@ and attempt marker.
 ##### outcome
 
 > `readonly` **outcome**: [`DownMessageDeliveryOutcome`](#downmessagedeliveryoutcome)
+
+##### held?
+
+> `readonly` `optional` **held?**: `true`
+
+Runtime keeps the message and sends it when the worker starts. That delivery is recorded
+ under the same `receiptId`.
 
 ##### error?
 
@@ -20245,6 +20264,13 @@ Why a waiting node has not started: the admission gate it holds on (`slot`, `bud
 ISO 8601 reopen time for `gate`, when the gate declares one (a seat gate). Absent on a
  slot/budget gate, which clears as soon as capacity frees.
 
+##### machineWait?
+
+> `readonly` `optional` **machineWait?**: [`MachineWait`](#machinewait-2)
+
+Present while an admitted node has no machine to run on: its provider is still placing it, or
+ refused and is asked again. Its status is `acquiring`.
+
 ##### deadlineAt?
 
 > `readonly` `optional` **deadlineAt?**: `number`
@@ -26540,13 +26566,20 @@ Levels below the worker: `1` when it leads only workers that lead no one.
 
 > `readonly` **working**: `number`
 
-Agents below it that hold a worker slot and are running.
+Agents below it that hold a worker slot and have what they need to run.
 
 ##### queued
 
 > `readonly` **queued**: `number`
 
 Agents below it waiting for a worker slot.
+
+##### waitingForMachine?
+
+> `readonly` `optional` **waitingForMachine?**: `number`
+
+Agents below it that hold a slot and have no machine yet; absent when none does. They are
+ not counted in `working`.
 
 ##### done
 
@@ -26559,6 +26592,38 @@ Agents below it that settled done.
 > `readonly` **down**: `number`
 
 Agents below it that settled down or were cancelled.
+
+***
+
+### MachineWait
+
+The wait of a worker that has no machine to run on yet.
+
+#### Properties
+
+##### since
+
+> `readonly` **since**: `number`
+
+Epoch ms since which it has had none.
+
+##### refusals
+
+> `readonly` **refusals**: `number`
+
+How often the provider refused it one.
+
+##### reason?
+
+> `readonly` `optional` **reason?**: `string`
+
+What the provider said when it last refused.
+
+##### nextAttemptAt?
+
+> `readonly` `optional` **nextAttemptAt?**: `number`
+
+Epoch ms of the next request, once one was refused.
 
 ***
 
@@ -26587,7 +26652,14 @@ True while the node is neither done, failed, nor cancelled — i.e. a steer coul
 > `readonly` **steerable**: `boolean`
 
 True when this worker's executor exposes an inbox (`Executor.deliver`) — i.e. `steer_agent`
- can actually reach it. False means a steer would be recorded and dropped.
+ can actually reach it. False means a steer would be recorded and dropped, except while
+ `machineWait` is present: a steer sent then is held and delivered when the worker starts.
+
+##### machineWait?
+
+> `readonly` `optional` **machineWait?**: [`MachineWait`](#machinewait-2)
+
+Present while the worker has no machine: it does no work and receives nothing until it has.
 
 ##### startedAt
 
@@ -26608,7 +26680,7 @@ Epoch ms of the last metered usage event or executor-reported activity. For a wo
 
 > `readonly` **stalled**: `boolean`
 
-Live, not waiting for a worker slot, and idle past `stallAfterMs`.
+Live, not waiting for a worker slot or a machine, and idle past `stallAfterMs`.
 
 ##### stallAfterMs
 
@@ -26751,6 +26823,10 @@ The scope-side facts about a child, independent of whether its executor cooperat
 ##### steerable
 
 > `readonly` **steerable**: `boolean`
+
+##### machineWait?
+
+> `readonly` `optional` **machineWait?**: [`MachineWait`](#machinewait-2)
 
 ##### startedAt
 
