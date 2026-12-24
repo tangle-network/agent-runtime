@@ -112,6 +112,7 @@ export function materializeTreeView(events: SpawnEvent[]): TreeView {
       delete node.resumeAt
       const deadlineAt = ev.deadlineAt === undefined ? undefined : Date.parse(ev.deadlineAt)
       if (deadlineAt !== undefined && Number.isFinite(deadlineAt)) node.deadlineAt = deadlineAt
+      else delete node.deadlineAt
     }
     if (node.status === 'pending' || node.status === 'queued' || node.status === 'acquiring') {
       node.status =
