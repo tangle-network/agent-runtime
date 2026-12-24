@@ -34,7 +34,9 @@ async function* recordedTurn(path: string): AsyncGenerator<AgentEnvironmentEvent
     : createReadStream(path)
   for await (const line of createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY })) {
     const { id, type, data } = JSON.parse(line)
-    yield { id, type, data }
+    // A saved turn names the execution it came from. This one is replayed as another.
+    const { executionId, sessionId, sandboxId, runControlRef, ...rest } = data
+    yield { id, type, data: rest }
   }
 }
 
