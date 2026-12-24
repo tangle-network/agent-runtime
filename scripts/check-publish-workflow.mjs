@@ -3,6 +3,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseDocument } from 'yaml'
 import { readReleaseCohort, releaseCohortOutputKey } from './release-cohort.mjs'
+import { releaseParts } from './release-gate.mjs'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const workflowPath = resolve(process.argv[2] || resolve(repoRoot, '.github/workflows/publish.yml'))
@@ -203,17 +204,18 @@ for (const name of ['verify-official-optimizers', 'verify-runtime-bench'])
   assertEqual(qualifierJobs[name], undefined, `${name} belongs to the local release gate`)
 const { scripts } = JSON.parse(readFileSync(resolve(repoRoot, 'package.json'), 'utf8'))
 assertEqual(scripts.test, 'pnpm run build && pnpm run typecheck && pnpm run lint && vitest run', 'complete source qualification')
-// release:check runs `pnpm run test`'s steps itself so that the full-window placement proofs, which
-// load dist/, start after its last build and run as a lane beside the rest of the vitest run.
-const releaseSteps = scripts['release:check'].split(' && ')
-const suiteStep = "node scripts/run-beside.mjs 'pnpm run test:placement-windows' 'vitest run --project parallel --project serial' 'vitest run --project serial-a' 'vitest run --project serial-b' 'vitest run --project serial-c'"
-const suite = releaseSteps.indexOf(suiteStep)
-if (suite === -1) throw new Error(`release:check must run its suite as ${suiteStep}`)
-assertEqual(
-  releaseSteps.slice(suite - 3, suite).join(' && '),
-  'pnpm run verify:bench && pnpm run typecheck && pnpm run lint',
-  'release:check builds (in verify:bench), type checks and lints before running the suite',
-)
+// release:check is its parts in order, and scripts/release-gate.mjs also accepts each part's own gate. A part that runs
+// tests builds first (placement windows load dist/), and every part ends on the version check: a version taken while it
+// ran must not pass (agent-runtime 10.0.15, 2026-11-23).
+assertEqual(scripts['release:check'], releaseParts.map((part) => `pnpm run release:check:${part}`).join(' && '), 'release:check runs every part')
+const versionFree = 'node scripts/check-release-version-free.mjs'
+const releaseSteps = scripts['release:check:package'].split(' && ')
+assertEqual(releaseSteps.slice(-3).join(' && '), `pnpm run typecheck && pnpm run lint && ${versionFree}`, 'release:check:package end')
+for (const [part, tests] of [
+  ['latency', 'vitest run --project serial'],
+  ['suite', "node scripts/run-beside.mjs 'pnpm run test:placement-windows' 'vitest run --project parallel'"],
+  ['queues', "node scripts/run-beside.mjs 'vitest run --project serial-a' 'vitest run --project serial-b' 'vitest run --project serial-c'"],
+]) assertEqual(scripts[`release:check:${part}`], `pnpm run build && ${tests} && ${versionFree}`, `release:check:${part}`)
 assertEqual(
   scripts['test:placement-windows'],
   'RUNTIME_FULL_PLACEMENT_WINDOWS=1 vitest run --project placement-windows',
@@ -229,36 +231,15 @@ assertEqual(
   'parallel,placement-windows,serial,serial-a,serial-b,serial-c',
   'all Vitest projects selected by release:check',
 )
-const releaseCheck = scripts['release:check']
-const releaseCheckCommands = [
-  'check:publish-workflow',
-  'check-release-version-free.mjs',
-  'run-beside.mjs',
-  'check-release-archive.mjs',
-  'check-version-bump.mjs --archive',
-  'verify:official-optimizers',
-  'verify:bench',
-]
-for (const command of releaseCheckCommands)
-  if (!releaseCheck.includes(command)) throw new Error(`release:check must include ${command}`)
-// The version check opens the registry-dependent steps and every one of them runs before the long
-// suite, so a taken version or a registry fault costs minutes, not the suite's 50; the chain ends
-// on the version check again, because a version taken while the suite ran must not pass
-// (agent-runtime 10.0.15, 2026-11-23).
+// The version check opens the registry-dependent steps, so a taken version or a registry fault costs minutes.
 const stepOf = (command) => {
   const index = releaseSteps.findIndex((step) => step.includes(command))
-  if (index === -1) throw new Error(`release:check must include ${command}`)
+  if (index === -1) throw new Error(`release:check:package must include ${command}`)
   return index
 }
-const versionCheck = stepOf('check-release-version-free.mjs')
-for (const command of ['check-version-bump.mjs --archive', 'verify-package-exports.mjs', 'verify:official-optimizers', 'verify:bench']) {
-  const step = stepOf(command)
-  if (step < versionCheck) throw new Error(`release:check must run the version check before ${command}`)
-  if (step > suite) throw new Error(`release:check must run ${command} before the suite`)
-}
-if (versionCheck > suite) throw new Error('release:check must run the version check before the suite')
-if (releaseSteps.at(-1) !== 'node scripts/check-release-version-free.mjs')
-  throw new Error('release:check must end on the version check')
+for (const command of ['check:publish-workflow', 'check-release-archive.mjs']) stepOf(command)
+for (const command of ['check-version-bump.mjs --archive', 'verify-package-exports.mjs', 'verify:official-optimizers', 'verify:bench'])
+  if (stepOf(command) < releaseSteps.indexOf(versionFree)) throw new Error(`release:check:package must run the version check before ${command}`)
 assertEqual(
   requireJob('publish-npm').if,
   "(startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && needs.qualify.outputs.runtime-publication-pending == 'true'",

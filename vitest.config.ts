@@ -8,9 +8,9 @@ import { HANG_BOUND_MS } from './tests/helpers/observable-state'
 const exclude = ['**/node_modules/**', 'dist/**', 'bench/**', '**/.claude/worktrees/**', '**/_wt/**']
 
 // The proofs that read RUNTIME_FULL_PLACEMENT_WINDOWS. With it set they wait out the SDK's and
-// Runtime's default placement windows (8 to 20 minutes of outage, little CPU), so release:check
-// runs this project as its own lane beside the rest of its vitest run (scripts/run-beside.mjs),
-// after its last build: provider-retained-observation-http loads dist/.
+// Runtime's default placement windows (8 to 20 minutes of outage, little CPU), so
+// release:check:suite runs this project beside the parallel one (scripts/run-beside.mjs),
+// after a build: provider-retained-observation-http loads dist/.
 const placementWindows = [
   'tests/integration/placement-capacity-deadline.test.ts',
   'tests/integration/placement-capacity-room.test.ts',
@@ -25,8 +25,8 @@ const placementWindows = [
 // Heavy-but-robust resume/kill suites (durability/*, runtime/supervisor-*) stay in the pool — they
 // tolerate process-death timing and serializing them would lengthen the serial wall past baseline.
 //
-// Keep the latency, lease and memory measurements together. Once they finish,
-// release:check starts the other three queues in separate Vitest processes.
+// Keep the latency, lease and memory measurements together: release:check:latency runs them alone,
+// and release:check:queues runs the other three queues in separate Vitest processes.
 // Within one process, projects with the same groupOrder share one worker limit.
 const serial = [
   // The archive qualification writes about 9 GiB when it cannot use tmpfs. Other tests fsync.
