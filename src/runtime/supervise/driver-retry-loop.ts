@@ -564,7 +564,13 @@ export class DriverRetryLoop {
     ) {
       this.failures += 1
       const record = this.failureRecord(failure)
-      await this.stopOrPause(error, 'budget-exhausted', record, undefined, this.limits.initialBackoff)
+      await this.stopOrPause(
+        error,
+        'budget-exhausted',
+        record,
+        undefined,
+        this.limits.initialBackoff,
+      )
       return
     }
     this.sameIdle = progressed ? undefined : extend(this.sameIdle, cause)

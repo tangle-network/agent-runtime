@@ -664,7 +664,10 @@ try {
       const [{ ttlSeconds: replayedTtl, ...replayed }] = policyRequests.at(-1)
       const [{ ttlSeconds: originalTtl, ...original }] = originalPolicy
       assert.deepEqual(replayed, original)
-      assert.ok(replayedTtl > 0 && replayedTtl < originalTtl)
+      assert.ok(
+        replayedTtl > 0 && replayedTtl < originalTtl,
+        `lifetimes ${JSON.stringify(policyAttempts.map(([each]) => each.ttlSeconds))}`,
+      )
       console.log(
         JSON.stringify({
           resumed: true,
