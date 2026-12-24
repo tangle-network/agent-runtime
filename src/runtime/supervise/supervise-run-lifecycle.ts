@@ -304,8 +304,8 @@ async function startSupervisedRun(run: SupervisedRun) {
 /**
  * The root's recorded coordination as its current generation reads it. A manager restores its
  * accepted `submission` so that a crash between acceptance and the driver's return does not drive
- * it again. A reopen settled that result and asks the root for more, so a submission recorded
- * before the latest reopen is history. Restored, it ended the reopened root at once with no turn:
+ * it again. A reopen of a settled run asks the root for more, so a submission recorded before the
+ * latest one is history. An unsettled run given more time still owes its accepted submission. Restored, it ended the reopened root at once with no turn:
  * sample-compression-vc2-20261214b, reopened on 2026-12-14 after settling `winner`, died
  * "resumed scope owner did not re-attest its prior materialization before execution".
  */
@@ -316,7 +316,7 @@ function currentGeneration(
 ): PriorCoordination {
   const reopened = [...(events ?? [])]
     .reverse()
-    .find((event) => event.kind === 'reopened' && event.id === runId)
+    .find((event) => event.kind === 'reopened' && event.id === runId && event.prior !== undefined)
   if (reopened?.kind !== 'reopened') return prior
   const from = Date.parse(reopened.at)
   return {
