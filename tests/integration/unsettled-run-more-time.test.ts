@@ -7,8 +7,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { expect, it, onTestFinished } from 'vitest'
-import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import { cancelRun } from '../../src/runtime/supervise/run-cancellation'
+import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import type { Budget } from '../../src/runtime/supervise/types'
 
 /*
@@ -47,8 +47,19 @@ it('gives an unsettled run past its deadline more time, and changes no other lim
 
   await expect(phase('died', { crash: true })).rejects.toMatchObject({ signal: 'SIGKILL' })
   await expect(phase('spent', { crash: true, usd: 5 })).rejects.toMatchObject({ signal: 'SIGKILL' })
-  const copy = (name: string, from = 'died') => cp(at(from), at(name), { recursive: true })
-  await Promise.all([copy('plain'), copy('lifted'), copy('extended'), copy('stopped')])
+  // A lock belongs to the directory it was taken in, so a copy starts without one.
+  const copy = (name: string) =>
+    cp(at('died'), at(name), {
+      recursive: true,
+      filter: (path) => !path.endsWith('supervise.lock'),
+    })
+  await Promise.all([
+    copy('plain'),
+    copy('lifted'),
+    copy('extended'),
+    copy('outlasted'),
+    copy('stopped'),
+  ])
   await delay(DEADLINE_MS)
 
   // Its recorded deadline has passed, so a plain resume settles it with no turn.
@@ -90,20 +101,36 @@ it('gives an unsettled run past its deadline more time, and changes no other lim
   expect((await events('lifted')).find((event) => event.kind === 'spawned')).toMatchObject({
     budget: recorded,
   })
-  expect(
-    await phase('extended', { reopen: { ...operator, budget: extended } }),
-  ).toMatchObject({ kind: 'winner' })
+  expect(await phase('extended', { reopen: { ...operator, budget: extended } })).toMatchObject({
+    kind: 'winner',
+  })
 
-  // No tool the run's own agents are offered takes a deadline, a reopen or an operator.
+  // The run's own agents cannot: no tool they are offered takes a reopen or an operator, and only
+  // spawn_worker takes a deadline, its worker's.
   const keys = (value: unknown): string[] =>
     value !== null && typeof value === 'object'
       ? Object.entries(value).flatMap(([key, entry]) => [key, ...keys(entry)])
       : []
   const listed = JSON.parse(offered[0]!) as { tools: { name: string; inputSchema: unknown }[] }
   expect(listed.tools.map((tool) => tool.name)).toContain('submit_result')
-  expect(listed.tools.flatMap((tool) => [tool.name, ...keys(tool.inputSchema)])).not.toEqual(
-    expect.arrayContaining([expect.stringMatching(/deadline|reopen|operator/iu)]),
-  )
+  const taking = (word: RegExp) =>
+    listed.tools
+      .filter((tool) => [tool.name, ...keys(tool.inputSchema)].some((key) => word.test(key)))
+      .map((tool) => tool.name)
+  expect(taking(/reopen|operator/iu)).toEqual([])
+  expect(taking(/deadline/iu)).toEqual(['spawn_worker'])
+  // A worker given longer than its run has left ends with the run, at the run's own deadline.
+  const startedAt = Date.parse((await events('outlasted'))[0]!.at)
+  const deadlineMs = Date.now() - startedAt + 20_000
+  const outlasted = await phase('outlasted', {
+    reopen: { ...operator, budget: { ...recorded, deadlineMs } },
+    worker: { maxIterations: 4, maxTokens: 1_000, maxUsd: 1, deadlineMs: 3_600_000 },
+  })
+  expect(outlasted).toMatchObject({ kind: 'no-winner', reason: 'deadline' })
+  expect(Date.now()).toBeGreaterThanOrEqual(startedAt + deadlineMs)
+  const spawned = (await events('outlasted')).filter((event) => event.kind === 'spawned')
+  expect(spawned).toHaveLength(2)
+  expect((await events('outlasted')).filter((event) => event.kind === 'reopened')).toHaveLength(1)
 
   // A stop a person asked for while the run was down still ends it.
   cancelRun(at('stopped'), 'stop-1', { operator: 'a-person', reason: 'stop it' })
@@ -118,4 +145,4 @@ it('gives an unsettled run past its deadline more time, and changes no other lim
     spent: { usd: 5 },
   })
   expect(await turns('spent')).toHaveLength(paid)
-}, 180_000)
+}, 240_000)

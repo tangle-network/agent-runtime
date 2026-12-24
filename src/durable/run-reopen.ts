@@ -8,7 +8,10 @@ import {
 import { runCancellationFile, runCancelRequestFile } from '../runtime/supervise/run-cancellation'
 import { workerCancellationsDir } from '../runtime/supervise/run-layout'
 import { assertValidBudget } from '../runtime/supervise/spend-validation'
-import { assertResumeLimits, recordedRunBudget } from '../runtime/supervise/supervisor-root-contract'
+import {
+  assertResumeLimits,
+  recordedRunBudget,
+} from '../runtime/supervise/supervisor-root-contract'
 import type { Budget, SpawnEvent, SpawnJournal, SupervisorOpts } from '../runtime/supervise/types'
 import { runFenced } from './durable-writer'
 import type { FileObserverJournal } from './observer-journal'
@@ -106,7 +109,7 @@ export async function reopenSettledRun(input: {
   readonly pursuitId: string
   readonly now: () => number
 }): Promise<void> {
-  const { runDir, runId, reopen, observer, pursuitId, now } = input
+  const { runDir, runId, reopen, now } = input
   const operationId = reopen.operationId.trim()
   const settlePath = resolve(runDir, SETTLE_RECORD_FILE)
   const journal = input.journal ?? new FileSpawnJournal(resolve(runDir, 'spawn-journal.jsonl'))
