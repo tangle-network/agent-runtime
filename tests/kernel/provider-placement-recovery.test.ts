@@ -87,28 +87,28 @@ describe('provider placement retained restart', () => {
   it.each([
     [
       'identity',
-      'provider',
+      'create.placement',
       (changed: ProviderPlacement) => {
         changed.id = 'other-seat'
       },
     ],
     [
       'public provider configuration',
-      'create.providerOptions',
+      'create.placement',
       (changed: ProviderPlacement) => {
         changed.create.providerOptions = { region: 'eu-west' }
       },
     ],
     [
       'resources',
-      'create.resources',
+      'create.placement, create.resourcesDigest',
       (changed: ProviderPlacement) => {
         changed.create.resources = { cpu: 4 }
       },
     ],
     [
       'credential reference',
-      'create.secrets',
+      'create.placement, create.secretNames',
       (changed: ProviderPlacement) => {
         changed.create.secrets = ['other-credential']
       },
@@ -134,9 +134,7 @@ describe('provider placement retained restart', () => {
     await expect(
       fixture.recover(selected, { providerOptions: { region: 'eu-west' } }),
     ).rejects.toMatchObject({
-      cause: {
-        message: 'retained run intent conflicts with replay material: create.providerOptions',
-      },
+      cause: { message: 'retained run intent conflicts with replay material: create.placement' },
     })
     expect(fixture.counts).toEqual(before)
   })
