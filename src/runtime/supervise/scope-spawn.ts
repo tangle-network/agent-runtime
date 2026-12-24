@@ -12,9 +12,9 @@ import {
 import {
   armDeadlineTimer,
   boundedChildDeadlineAt,
-  recoveredChildDeadlineAt,
   CHILD_DEADLINE_REASON,
   deadlineHandInLeadMs,
+  recoveredChildDeadlineAt,
 } from './deadline'
 import { executableAgentSpecSnapshot } from './executable-spec'
 import { applyMachineReport, type WorkerReach } from './machine-wait'
