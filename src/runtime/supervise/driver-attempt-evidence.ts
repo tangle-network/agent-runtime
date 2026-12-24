@@ -185,13 +185,16 @@ export function spentCreateKey(error: unknown): error is RetainedExecutionPendin
   )
 }
 
-/** Deterministic bridge refusals remain terminal even when transport omits HTTP status. */
+/** Refusals that remain terminal even when transport omits HTTP status. `model_request_flagged` is
+ *  Sandbox's code for a turn the model provider's safeguards stopped: the work stays stopped, and
+ *  whoever started the run decides what goes on. */
 const DETERMINISTIC_BRIDGE_CODES: ReadonlySet<string> = new Set([
   'parse_error',
   'not_configured',
   'capability_denied',
   'MODEL_NOT_FOUND',
   'SEAT_NOT_LOGGED_IN',
+  'model_request_flagged',
 ])
 
 /** Content-filter text under `AGENT_EXECUTION_FAILED` stays transient; a streak of it stops for the parent to reword. */

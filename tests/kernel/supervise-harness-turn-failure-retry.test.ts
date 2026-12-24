@@ -616,10 +616,13 @@ describe('a root harness turn that ends with a failed outcome', () => {
     expect(fixture.destroys()).toBe(1)
   })
 
-  it('keeps a deterministic refusal code terminal and never dispatches again', async () => {
+  it.each([
+    { error: 'the harness may not use this tool', code: 'capability_denied' },
+    { error: "the model's safeguards flagged this message", code: 'model_request_flagged' },
+  ])('keeps $code terminal and never dispatches again', async (failure) => {
     const fixture = await harnessFailureFixture({
-      runId: 'harness-failure-deterministic',
-      failures: () => ({ error: 'the harness may not use this tool', code: 'capability_denied' }),
+      runId: `harness-failure-${failure.code}`,
+      failures: () => failure,
     })
     const { result, attempts } = await fixture.run({ maxConsecutiveFailures: 5, maxAttempts: 10 })
     const events = await fixture.events()
@@ -629,11 +632,7 @@ describe('a root harness turn that ends with a failed outcome', () => {
     expect(attempts).toHaveLength(1)
     expect(attempts[0]).toMatchObject({ classification: 'terminal', stop: 'terminal-error' })
     expect(ofKind(events, 'execution-result').map((event) => event.outcome)).toEqual([
-      {
-        success: false,
-        error: 'the harness may not use this tool',
-        errorCode: 'capability_denied',
-      },
+      { success: false, error: failure.error, errorCode: failure.code },
     ])
     expect(fixture.creates()).toBe(1)
     expect(fixture.destroys()).toBe(1)
