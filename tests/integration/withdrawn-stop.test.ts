@@ -27,9 +27,9 @@ async function stoppedAfterDeath() {
   const directory = await mkdtemp(join(tmpdir(), 'withdrawn-stop-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const runDir = join(directory, 'run')
-  await expect(execute(process.execPath, [fixture.path, directory, 'killed'])).rejects.toMatchObject(
-    { signal: 'SIGKILL' },
-  )
+  await expect(
+    execute(process.execPath, [fixture.path, directory, 'killed']),
+  ).rejects.toMatchObject({ signal: 'SIGKILL' })
   cancelRun(runDir, 'stop-1', { source: 'watchdog', operator: 'watchdog', reason: 'silent for 1h' })
   return {
     runDir,
