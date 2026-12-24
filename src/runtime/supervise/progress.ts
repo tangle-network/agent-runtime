@@ -109,7 +109,7 @@ export interface WorkerProgress {
    *  can actually reach it. False means a steer would be recorded and dropped, except while
    *  `machineWait` is present: a steer sent then is held and delivered when the worker starts. */
   readonly steerable: boolean
-  /** Present while the worker has no machine: it has done nothing and can receive nothing yet. */
+  /** Present while the worker has no machine: it does no work and receives nothing until it has. */
   readonly machineWait?: MachineWait
   readonly startedAt: number
   /** Epoch ms of the last metered usage event or executor-reported activity. For a worker that
@@ -229,7 +229,7 @@ export function readWorkerProgress(
     idleMs,
     // Only a LIVE worker can stall; a settled one is simply finished, and a queued one has not
     // started: it waits for a worker slot, which no steer or cancel would free any sooner. One
-    // without a machine has not started either.
+    // without a machine cannot work either.
     stalled:
       live &&
       scope.status !== 'queued' &&

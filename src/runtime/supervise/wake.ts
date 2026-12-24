@@ -103,7 +103,7 @@ export function refreshedWake(
   }
 }
 
-/** Which workers run, and which have not started: those have done nothing and read nothing yet. */
+/** Which workers run, and which cannot yet: those work and read nothing until they can. */
 export function workerStandingLines(
   live: ReadonlyArray<{
     readonly id?: unknown
@@ -124,7 +124,7 @@ export function workerStandingLines(
     ...(waiting.length === 0
       ? []
       : [
-          `Workers that have not started: ${waiting
+          `Workers not running yet: ${waiting
             .map((worker) =>
               named(worker, worker.status === 'acquiring' ? 'no machine yet' : 'waiting for a slot'),
             )

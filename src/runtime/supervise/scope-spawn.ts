@@ -18,6 +18,7 @@ import {
 import { executableAgentSpecSnapshot } from './executable-spec'
 import { applyMachineReport, type WorkerReach } from './machine-wait'
 import { newExecutionAttemptId } from './materialization'
+import { isLiveNodeStatus } from './node-status'
 import { withBudgetResources } from './resources'
 import { BUDGET_CONTINUATION_TASK, type RetainedChildRecovery } from './retained-executor'
 import { createChildMaterialization } from './scope-child-materialization'

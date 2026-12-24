@@ -47,7 +47,7 @@ export function tellWorkerReach({
                     : new Date(wait.nextAttemptAt).toISOString(),
                 note:
                   'This worker has no machine: the provider refused it one. Runtime keeps asking and tells you when it starts. ' +
-                  'It has done nothing yet. You may keep waiting, cancel_worker it, spawn one with smaller `resources`, or do the work yourself.',
+                  'It does no work until then. You may keep waiting, cancel_worker it, spawn one with smaller `resources`, or do the work yourself.',
               }
             : {
                 state: 'started',

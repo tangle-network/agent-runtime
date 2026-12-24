@@ -30,7 +30,7 @@ function machineWaitReport({
       (refusals === 0
         ? `this worker is being given a machine since ${from}. `
         : `this worker has no machine: refused ${refusals === 1 ? 'once' : `${refusals} times`} since ${from}, and asked for again at ${next}. `) +
-      'It has done nothing yet and cannot be steered; a message sent with steer_agent is held and reaches it when it starts',
+      'It does no work and cannot be steered until it has one; a message sent with steer_agent is held and reaches it when it starts',
   }
 }
 
