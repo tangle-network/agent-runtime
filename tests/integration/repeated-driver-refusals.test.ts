@@ -50,6 +50,10 @@ const BUSY_TEXT = 'Sidecar is busy and missed its health probe; retry shortly.'
 const RATE_LIMIT_TEXT =
   'opencode execution failed: OpenCode prompt returned an invalid assistant message (APIError 429) (upstream code 1302): 您的账户已达到速率限制，请您控制请求频率'
 
+/** Router's 403 as Claude Code prints it (tangle-router lib/native-credential-guard.ts). */
+const DISABLED_TEXT =
+  'API Error: 403 Tangle-funded anthropic inference is unavailable for "anthropic/claude-opus-5-6": the direct company credential is paused at its spend limit. Retrying will not help.'
+
 type Refusal = {
   readonly error: string
   readonly failure?: { readonly kind: 'capacity'; readonly code: string; readonly resetAt?: string }
@@ -1207,6 +1211,50 @@ it.each([
   },
   120_000,
 )
+
+it('a turn refused because every provider account is paused waits and continues the same run', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'provider-disabled-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const runDir = join(directory, 'run')
+  const context = createFileRunContext(runDir)
+  let turns = 0
+  const attempts: DriverAttemptRecord[] = []
+  const result = await supervise(
+    testAgentProfile('disabled-root', { harness: 'claude-code' }),
+    'Produce one checked result.',
+    {
+      runDir,
+      runId: 'provider-disabled',
+      journal: context.journal,
+      blobs: context.blobs,
+      makeWorkerAgent: () => {
+        throw new Error('a refused turn cannot delegate')
+      },
+      budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 120_000 },
+      driveHarnessMaterialization: {
+        name: 'provider-disabled',
+        axes: AGENT_PROFILE_MATERIALIZATION_AXES,
+      },
+      coordination: { host: '127.0.0.1', port: 0, authentication: true },
+      driveHarness: async (driver) => {
+        if (turns++ === 0)
+          throw new HarnessTurnFailedError('claude-code', { error: DISABLED_TEXT, statusCode: 403 })
+        await driver.scope.meter({ ...zeroSpend(), tokens: { input: 5, output: 1 } })
+        driver.onModelEvent?.()
+      },
+      driverRetry: rateLimitRetry,
+      continuation: testContinuation(),
+      maxDepth: 0,
+      finalizer: () => 'done',
+      deliverable: { check: async (value: unknown) => value === 'done' && turns > 1 },
+      onDriverAttempt: (record) => {
+        attempts.push(record)
+      },
+    },
+  )
+  expect(result.kind, JSON.stringify(result)).toBe('winner')
+  expect(attempts[0]).toMatchObject({ classification: 'unavailable', retryInMs: 50 })
+}, 120_000)
 
 /**
  * M1 has no process dimension, so neither does the bound. The run meets the rate limit twice and

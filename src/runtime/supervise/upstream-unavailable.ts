@@ -43,6 +43,9 @@ export const UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
   // stays terminal. Measured 2026-09-24 from 14:15Z: every flash request ended
   // `No provider served model "deepseek/deepseek-v4.1-flash" (provider_key_invalid)`.
   'provider_key_invalid',
+  // Router: every company account for the provider is refused or paused at its spend limit, answered
+  // 403. It ended two paid plays in under a minute on 2026-12-24 (disco-agent#1661).
+  'provider_disabled',
   'rate_limit_exceeded', // OpenAI-shaped 429
   'rate_limit_error', // Anthropic-shaped 429
   'overloaded_error', // Anthropic-shaped 529
@@ -78,6 +81,9 @@ export const printedStatus = (text: string): number | undefined => {
   return status === undefined ? undefined : Number(status)
 }
 
+/** Router's `provider_disabled` as a harness prints it: Claude Code keeps the 403 and this sentence, not the code. */
+const PROVIDER_DISABLED = /\bTangle-funded \S+ inference is unavailable for "/u
+
 /** Held room for an otherwise placeable shape is temporary capacity; oversized shapes stay refused. */
 const HELD_ROOM_REFUSAL = /\bits room is held placeable\b/u
 
@@ -100,6 +106,7 @@ export function unavailableSignalOfFailure(failure: {
   if (code !== undefined && UNAVAILABLE_CODES.has(code)) return code
   if (code === 'no_host_fits_shape' && HELD_ROOM_REFUSAL.test(failure.error))
     return 'host-room-held'
+  if (PROVIDER_DISABLED.test(failure.error)) return 'provider_disabled'
   if (failure.statusCode !== undefined) {
     return UNAVAILABLE_STATUSES.has(failure.statusCode) ? `http-${failure.statusCode}` : undefined
   }
