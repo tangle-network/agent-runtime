@@ -118,7 +118,7 @@ export function hostRestartReconnect(
     since ??= now
     const deadline = deadlineMs > 0 ? deadlineMs : Number.POSITIVE_INFINITY
     const end =
-      restarting && !capacity && !rateLimit && !busy
+      restarting && !capacity && !rateLimit && !busy && !lost
         ? Math.min(deadline, since + HOST_RESTART_WINDOW_MS)
         : deadlineMs > 0
           ? deadlineMs
