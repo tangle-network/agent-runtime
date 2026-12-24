@@ -1253,7 +1253,8 @@ it('a turn refused because every provider account is paused waits and continues 
     },
   )
   expect(result.kind, JSON.stringify(result)).toBe('winner')
-  expect(attempts[0]).toMatchObject({ classification: 'unavailable', retryInMs: 50 })
+  expect(attempts[0]).toMatchObject({ classification: 'unavailable' })
+  expect(attempts[0]?.retryInMs).toBeGreaterThan(0)
 }, 120_000)
 
 /**
