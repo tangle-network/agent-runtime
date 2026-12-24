@@ -74,9 +74,11 @@ export type RootStreamRecord = {
 
 /** The append-only writer one root drive holds. */
 export interface RootStreamSink {
-  /** Mark the next drive attempt; opens the file on the first call. */
-  beginAttempt(): Promise<void>
-  /** Append one event; its line reaches the kernel within one turn, or a second under load. */
+  /** Mark the next drive attempt; opens the file on the first call. An attempt that `recovers` a turn
+   *  still running at its provider is sent that turn from its start. */
+  beginAttempt(options?: { readonly recovers?: boolean }): Promise<void>
+  /** Append one event; its line reaches the kernel within one turn, or a second under load. A tool call
+   *  or result the file already holds is left out of an attempt that recovers its turn. */
   append(event: ExecutorProgressEvent): void
   /** Fsync, close the writer, and return the receipt, or `undefined` when no attempt ever began. */
   close(): Promise<RootStreamReceipt | undefined>
@@ -113,6 +115,10 @@ export function createRootStreamSink(
   // the next caller.
   let writes: Promise<void> = Promise.resolve()
   let writing = false
+  // The tool calls and results this file holds, and those a recovered turn may still send again. On
+  // watch-movement-20261224a one restart wrote 316 MB of results a second time, half of the file.
+  const recorded = new Set<string>()
+  let resent = new Set<string>()
   const flush = (): void =>
     withClaim(() => {
       const writer = fd
@@ -158,6 +164,8 @@ export function createRootStreamSink(
     })) {
       seq += 1
       priorAttempts = Math.max(priorAttempts, record.attempt)
+      const tool = 'event' in record ? toolEventKey(record.event) : undefined
+      if (tool !== undefined) recorded.add(tool)
     }
     // Text from different attempts never merges when their numbers stay distinct.
     if (options.continueAttempts === true) attempt += priorAttempts
@@ -165,7 +173,7 @@ export function createRootStreamSink(
   }
 
   return {
-    async beginAttempt() {
+    async beginAttempt({ recovers = false } = {}) {
       return withClaim(async () => {
         if (closed) throw new Error('root stream: beginAttempt after close')
         attempt += 1
@@ -177,12 +185,18 @@ export function createRootStreamSink(
         if (writer !== undefined)
           await runFencedAsync('syncStreamFile', syncStreamFileFenced, writer)
         await openOnce()
+        resent = new Set(recovers ? recorded : [])
       })
     },
     append(event) {
       if (closed) throw new Error('root stream: append after close')
       if (fd === undefined) throw new Error('root stream: append before beginAttempt')
       if (failure !== undefined) throw failure
+      const tool = toolEventKey(event)
+      if (tool !== undefined) {
+        if (resent.delete(tool)) return
+        recorded.add(tool)
+      }
       seq += 1
       pending.push({ seq, at: new Date(now()).toISOString(), attempt, event })
       if (pending.length > 1) return
@@ -208,6 +222,18 @@ export function createRootStreamSink(
         return readRootStreamReceipt(dir, file)
       })
     },
+  }
+}
+
+/** Names one tool call or result by its whole content. An event with no call id has no such name: two
+ *  calls can look the same. */
+function toolEventKey(event: ExecutorProgressEvent): string | undefined {
+  if (event.kind !== 'tool_call' && event.kind !== 'tool_result') return undefined
+  if (event.toolCallId === undefined) return undefined
+  try {
+    return createHash('sha256').update(JSON.stringify(event)).digest('base64')
+  } catch {
+    return undefined
   }
 }
 

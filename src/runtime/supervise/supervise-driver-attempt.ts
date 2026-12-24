@@ -167,9 +167,10 @@ export async function executeDriverAttempt(input: DriverAttemptInput): Promise<v
     if (retainedOwner?.admissions.length && !executor.recover) {
       throw new ValidationError('retained owner executor does not support recovery')
     }
-    await input.rootStream?.beginAttempt()
+    const recovers = Boolean(retainedOwner?.admissions.length)
+    await input.rootStream?.beginAttempt({ recovers })
     assertTokenAllowance(scope)
-    const run = retainedOwner?.admissions.length
+    const run = recovers
       ? executor.recover!(input.originalTask, scope.signal)
       : executor.execute(input.originalTask, scope.signal)
     if (isAsyncIterable<UsageEvent>(run))

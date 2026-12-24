@@ -34,6 +34,7 @@ import {
 } from './scope-owner-materialization'
 import { detachedSnapshot } from './snapshot'
 import { assertValidSpend } from './spend-validation'
+import { binaryTextStore } from './stored-binary-text'
 import { traceRootWriter } from './trace-root'
 import type { ExecutorResult, Scope, SpawnEvent } from './types'
 
@@ -157,6 +158,7 @@ export function registerScopeRetainedOwner(scope: Scope<unknown>, args: OwnerReg
         now: args.now,
         traceRoots,
       }),
+      storeBinaryText: binaryTextStore(args.blobs),
       // Only a deferred runtime-owned owner has a kernel-minted attempt to bind its capture to.
       // An owner registered without one keeps its turn rather than failing on the missing channel.
       onHarnessTranscript: async (task, capture, result, trace) => {
