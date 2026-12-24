@@ -235,11 +235,7 @@ function attemptNumbers(attempts: readonly DriverAttemptRecord[]): number[] {
   return [...new Set(attempts.map((record) => record.attempt))]
 }
 
-// A play with no time limit has no deadline, and its reads fail the same way.
-it.each([
-  ['with a deadline', 90_000],
-  ['without one', undefined],
-])('timed-out and unconnected reads of an admitted execution repeat in one attempt, %s', async (_, deadlineMs) => {
+const readsRepeatInOneAttempt = (deadlineMs?: number) => async () => {
   const outcome = await run(
     'admitted-read-transport',
     {
@@ -293,7 +289,16 @@ it.each([
     { executionId, since: undefined },
     { executionId, since: 'native-output' },
   ])
-}, 120_000)
+}
+
+it(
+  'timed-out and unconnected reads of an admitted execution repeat in one attempt',
+  readsRepeatInOneAttempt(90_000),
+  120_000,
+)
+
+// A play with no time limit has no deadline, and its reads fail the same way.
+it('those reads repeat in one attempt without a deadline', readsRepeatInOneAttempt(), 120_000)
 
 it('waits through the execution deadline when the provider forbids an earlier read', async () => {
   const { result, reads, dispatches, evidence } = await run(
