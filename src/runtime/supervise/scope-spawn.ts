@@ -12,6 +12,7 @@ import {
 import {
   armDeadlineTimer,
   boundedChildDeadlineAt,
+  recoveredChildDeadlineAt,
   CHILD_DEADLINE_REASON,
   deadlineHandInLeadMs,
 } from './deadline'
@@ -582,7 +583,7 @@ class ScopeSpawner<Out> {
     if (!Number.isFinite(startedAt))
       throw new ValidationError('scope recovery has an invalid original start time')
     const prior = (args.resumeFrom?.events ?? []).filter((event) => event.id === id)
-    const granted = prior.find((event) => event.kind === 'admission-granted')
+    const granted = prior.filter((event) => event.kind === 'admission-granted').at(-1)
     // Legacy journals have no grant clock: preserve their original spawn-based cutoff.
     const legacy = recovery !== undefined && recovery.spawned.attemptId === undefined
     return {
@@ -595,8 +596,11 @@ class ScopeSpawner<Out> {
           ? {
               ticket,
               grantedAtMs: Date.parse(granted.deadlineArmedAt),
-              deadlineAtMs:
-                granted.deadlineAt === undefined ? undefined : Date.parse(granted.deadlineAt),
+              deadlineAtMs: recoveredChildDeadlineAt(
+                args.pool.readout().deadlineMs,
+                opts.budget.deadlineMs,
+                granted,
+              ),
             }
           : legacy
             ? {
