@@ -4,6 +4,7 @@ import type { EventBus } from '../../runtime/supervise/event-bus'
 import { INBOX_RECEIPT_KEY, type InboxReceipt } from '../../runtime/supervise/inbox'
 import { workerReachListeners } from '../../runtime/supervise/machine-wait'
 import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
+import { scopeNodeReaders } from '../../runtime/supervise/scope-observation'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
 import type { Scope } from '../../runtime/supervise/types'
 import type { CoordinationToolsOptions } from './coordination-contracts'
@@ -146,10 +147,18 @@ export function createDownMessages({
     return attempt
   }
 
+  /** One worker, read from the scope's own index when it has one, never by listing them all. */
+  const nodeOf = (workerId: string) => {
+    const reader = scopeNodeReaders.get(opts.scope)
+    return reader === undefined
+      ? opts.scope.view.nodes.find((candidate) => candidate.id === workerId)
+      : reader.read(workerId)
+  }
+
   const deliveryOutcome = (workerId: string, delivered: boolean): DownMessageDeliveryOutcome => {
     if (delivered) return 'delivered'
     if (opts.scope.signal.aborted) return 'scope-stopped'
-    const node = opts.scope.view.nodes.find((candidate) => candidate.id === workerId)
+    const node = nodeOf(workerId)
     if (!node) return 'unknown-worker'
     if (!isLiveNodeStatus(node.status)) return 'already-settled'
     if (node.machineWait !== undefined) return 'not-started'
@@ -189,7 +198,7 @@ export function createDownMessages({
   const held = new Map<string, HeldMessage[]>()
   const canHold = workerReachListeners.has(opts.scope)
   const startedNow = (workerId: string): boolean => {
-    const node = opts.scope.view.nodes.find((candidate) => candidate.id === workerId)
+    const node = nodeOf(workerId)
     return node?.status === 'running' && node.machineWait === undefined
   }
 
@@ -271,9 +280,9 @@ export function createDownMessages({
     if (running !== undefined) return running
     const flush = (async () => {
       let received = 0
-      while (startedNow(workerId)) {
-        const next = held.get(workerId)?.[0]
-        if (next === undefined) break
+      // Every worker that starts asks, and almost none has a message held: look for one first.
+      for (let next = held.get(workerId)?.[0]; next; next = held.get(workerId)?.[0]) {
+        if (!startedNow(workerId)) break
         // A send that threw is recorded as an error and is not sent twice.
         const down = await dispatch(next, true).catch(() => undefined)
         // The worker runs and its inbox is not open yet: its next sign of life asks again.
