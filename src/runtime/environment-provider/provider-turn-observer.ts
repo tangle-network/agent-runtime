@@ -6,7 +6,7 @@ import {
 } from '@tangle-network/agent-interface'
 import type { AgentEnvironmentEvent } from '@tangle-network/agent-interface/environment-provider'
 import type { SandboxEvent } from '@tangle-network/sandbox'
-import { claudeAssistantUsageFrame } from '../harness-usage'
+import { claudeAssistantUsageFrame, modelsCalled } from '../harness-usage'
 import { observedModelMatchesDeclared, reportedServedModel } from '../model-identity'
 import {
   sameModelId,
@@ -120,6 +120,8 @@ export class ProviderTurnObserver {
       this.observeModelBoundary(native.model)
       recordRuntimeOwnedProviderModel(executor, native.model, { reportedByNativeHarness: true })
     }
+    for (const model of modelsCalled(sandboxEvent))
+      recordRuntimeOwnedProviderModel(executor, model, { reportedByNativeHarness: true })
     const served = sandboxEventServedBackend(sandboxEvent)
     for (const model of sandboxEventProviderModels(sandboxEvent)) {
       this.observeModelBoundary(model)

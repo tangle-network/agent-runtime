@@ -19,6 +19,11 @@ const OVERFLOW_TEXT =
   'opencode execution failed: OpenCode prompt returned an invalid assistant message (APIError 400) (upstream code 1261): Prompt 超长'
 /** The producer's code for the same refusal, as Sandbox's error catalog names it. */
 const TYPED_FAILURE = { kind: 'work', code: 'context_length_exceeded' } as const
+/** A turn Sandbox ended because the model provider's safeguards flagged a request in it. */
+const FLAGGED = {
+  error: "claude-code execution failed: the model's safeguards flagged this message",
+  errorCode: 'model_request_flagged',
+} as const
 const TASK = 'Produce one checked native result.'
 
 const coordination = {
@@ -43,6 +48,8 @@ type Overflows = (session: number, served: number) => boolean
 interface RunOptions {
   /** The refusal also carries the producer's code, beside the printed line. */
   readonly typed?: boolean
+  /** The turn was flagged by the model provider's safeguards, not refused as too long. */
+  readonly flagged?: boolean
   /** Once a turn in it is refused, the provider answers that it no longer holds the environment. */
   readonly forget?: boolean
   /** Whether the check passes, from the turns each session served. */
@@ -70,7 +77,7 @@ interface Control {
 function overflowingProvider(
   directory: string,
   overflows: Overflows,
-  { typed = false, forget = false }: RunOptions,
+  { typed = false, flagged = false, forget = false }: RunOptions,
 ) {
   const native = nativeSeatProvider(directory, { recordOutput: true })
   const sessions: string[] = []
@@ -108,6 +115,7 @@ function overflowingProvider(
             success: false,
             error: OVERFLOW_TEXT,
             ...(typed ? { failure: TYPED_FAILURE } : {}),
+            ...(flagged ? FLAGGED : {}),
           }
         },
       }
@@ -276,6 +284,41 @@ it.each([
   },
   120_000,
 )
+
+/**
+ * A flagged request ends the root's first turn, with work in its environment and no turn
+ * committed: a new conversation on the same seat takes the work on, and is told why.
+ */
+it('a flagged first turn continues in a new conversation in the same environment', async () => {
+  const { result, failed, dispatches, environments, dispatchInputs } = await run(
+    'flagged-first-turn',
+    (session) => session === 0,
+    { flagged: true, done: (servedIn) => servedIn(1) >= 1 },
+  )
+  expect(result.kind, JSON.stringify(result)).toBe('winner')
+  expect(sessionOrder(dispatches)).toEqual([0, 1])
+  expect(environments).toEqual([dispatches[0]!.environmentId])
+  expect(failed.map((record) => record.contextTransition)).toEqual([
+    expect.objectContaining({
+      outcome: 'started',
+      overflow: { code: 'model_request_flagged', source: 'typed' },
+    }),
+  ])
+  const opening = JSON.stringify(dispatchInputs.get(dispatches[1]!.executionId))
+  expect(opening).toContain(TASK)
+  expect(opening).toContain('safeguards flagged a request in your previous conversation')
+}, 120_000)
+
+/** Flagged again before the new conversation serves a turn, the run stops and names the flag. */
+it('a new conversation flagged before it serves a turn stops the run', async () => {
+  const { result, failed, dispatches } = await run('flagged-twice', () => true, { flagged: true })
+  expect(result.kind, JSON.stringify(result)).toBe('no-winner')
+  expect(sessionOrder(dispatches)).toEqual([0, 1])
+  expect(failed.at(-1)).toMatchObject({
+    stop: 'repeated-failure',
+    contextTransition: { outcome: 'repeated', overflow: { code: 'model_request_flagged' } },
+  })
+}, 120_000)
 
 /**
  * The new conversation is refused as too long before it serves a turn: another would be refused
