@@ -104,9 +104,11 @@ export interface SupervisePursuitOptions extends SuperviseOptions {
    * `reopened` journal row names the operator and reason, the run's settled cancel operation is
    * moved aside, and the run resumes from its journal (`resume: true`): settled children replay by
    * key and spend from before the reopen is debited once. `reopen.budget`, when set, replaces the
-   * call's `budget` and is recorded for later resumes. Refused with `fork` or `versions`, and on a
-   * directory with no `result.json` ("nothing to reopen; resume it"); a reopen whose budget or
-   * reservation policy the recorded run refuses ("resume budget mismatch") writes nothing.
+   * call's `budget` and is recorded for later resumes. On a run that has not settled,
+   * `reopen.budget` may only lift or extend the recorded deadline, and a stop already requested is
+   * still applied; without it there is "nothing to reopen; resume it". Refused with `fork` or
+   * `versions`. A reopen whose budget or reservation policy the recorded run refuses ("resume
+   * budget mismatch") writes nothing.
    */
   readonly reopen?: RunReopen
   /** Recover this pending file-backed cancellation under the run directory lock. A missing,
