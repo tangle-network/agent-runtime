@@ -8,7 +8,7 @@ import {
 import { runCancellationFile, runCancelRequestFile } from '../runtime/supervise/run-cancellation'
 import { workerCancellationsDir } from '../runtime/supervise/run-layout'
 import { assertValidBudget } from '../runtime/supervise/spend-validation'
-import { assertResumeLimits } from '../runtime/supervise/supervisor-root-contract'
+import { assertResumeLimits, recordedRunBudget } from '../runtime/supervise/supervisor-root-contract'
 import type { Budget, SpawnEvent, SpawnJournal, SupervisorOpts } from '../runtime/supervise/types'
 import { runFenced } from './durable-writer'
 import type { FileObserverJournal } from './observer-journal'
@@ -37,9 +37,14 @@ import { FileSpawnJournal } from './spawn-journal/journal-store'
  *  5. last, remove `result.json`.
  * The caller then runs `supervise` with `resume: true`: settled children replay by key, the pool
  * is restored from the journal, and the next settle writes `result.json` again.
+ *
+ * A run that stopped before it settled can be given more time the same way. Its `budget` must equal
+ * the recorded one except for a later deadline, or none; steps 1, 4 and 5 have nothing to do, so a
+ * stop already requested is still applied when the run resumes.
  */
 
-/** `supervisePursuit`'s `reopen` option: reopen this settled run under its own run id. */
+/** `supervisePursuit`'s `reopen` option: reopen this settled run under its own run id, or give an
+ *  unsettled one more time. */
 export interface RunReopen {
   /** Who reopens the run. Required and non-empty. */
   readonly operator: string
@@ -54,7 +59,8 @@ export interface RunReopen {
    * larger budget pauses at once (with `driverRetry.pauseRootStops`) or settles
    * `budget-exhausted` again. A deadline is measured from the original root instant, so a run
    * whose recorded deadline has passed settles `deadline` at once unless this budget drops the
-   * deadline or moves it.
+   * deadline or moves it. On a run that has not settled it may do only that: any other change is
+   * refused, and so is a reopen without it.
    */
   readonly budget?: Budget
 }
@@ -85,8 +91,8 @@ export function assertRunReopen(
 }
 
 /**
- * Archive the settled segment of the run at `runDir` and clear it for a resume. Runs under the
- * directory lock. Throws when there is nothing to reopen, or when `operationId` already reopened a
+ * Archive the settled segment of the run at `runDir` and clear it for a resume, or record more time
+ * for a run that has not settled. Runs under the directory lock. Throws when there is nothing to reopen, or when `operationId` already reopened a
  * segment that has since settled again.
  */
 export async function reopenSettledRun(input: {
@@ -114,9 +120,24 @@ export async function reopenSettledRun(input: {
   if (settled === undefined) {
     // Removing result.json is the last step, so a recorded reopen without it is complete.
     if (mine !== undefined) return
-    throw new Error(
-      `supervisePursuit: ${runDir} holds no ${SETTLE_RECORD_FILE}; nothing to reopen; resume it`,
-    )
+    if (reopen.budget === undefined || events.length === 0)
+      throw new Error(
+        `supervisePursuit: ${runDir} holds no ${SETTLE_RECORD_FILE}; nothing to reopen; resume it`,
+      )
+    assertOnlyMoreTime(events, runId, reopen.budget, input.limits.reservationPolicy)
+    const row = { operator: reopen.operator, reason: reopen.reason }
+    // The row goes last: a call that finds it does nothing more.
+    await noteReopen(input, operationId, row)
+    await journal.appendEvent(runId, {
+      kind: 'reopened',
+      id: runId,
+      ...row,
+      operationId,
+      budget: reopen.budget,
+      seq: reopened.length,
+      at: new Date(now()).toISOString(),
+    })
+    return
   }
   assertResumeLimits(
     events,
@@ -131,12 +152,12 @@ export async function reopenSettledRun(input: {
   )
   const result = JSON.parse(settled) as { readonly kind?: unknown; readonly reason?: unknown }
   const digest = settleRecordDigest(result)
-  if (mine !== undefined && mine.prior.digest !== digest) {
+  if (mine !== undefined && mine.prior?.digest !== digest) {
     throw new Error(
       `supervisePursuit: reopen '${operationId}' already reopened run '${runId}', which has settled again; reopen it under a new operationId`,
     )
   }
-  const archivedAs = mine?.prior.archivedAs ?? (await archiveName(runDir, settled))
+  const archivedAs = mine?.prior?.archivedAs ?? (await archiveName(runDir, settled))
   const archivePath = resolve(runDir, archivedAs)
   if (
     !publishExclusiveDurableFile(archivePath, settled) &&
@@ -165,19 +186,55 @@ export async function reopenSettledRun(input: {
       at,
     })
   }
-  const eventId = `${runId}:pursuit:reopened:${operationId}`
-  if (!(await observer.read()).some((record) => record.event?.id === eventId)) {
-    await observer.appendEvent({
-      id: eventId,
-      pursuitId,
-      runId,
-      target: 'agent.run',
-      phase: 'event',
-      timestamp: now(),
-      payload: { reopened: { operator: reopen.operator, reason: reopen.reason, archivedAs } },
-    })
-  }
+  await noteReopen(input, operationId, {
+    operator: reopen.operator,
+    reason: reopen.reason,
+    archivedAs,
+  })
   runFenced('reopenSettle', reopenSettleFenced, runDir, operationId, settlePath)
+}
+
+/** The reopen's one observer event, so the pursuit projection shows one lineage. */
+async function noteReopen(
+  { observer, pursuitId, runId, now }: Parameters<typeof reopenSettledRun>[0],
+  operationId: string,
+  reopened: Record<string, string>,
+): Promise<void> {
+  const id = `${runId}:pursuit:reopened:${operationId}`
+  if ((await observer.read()).some((record) => record.event?.id === id)) return
+  await observer.appendEvent({
+    id,
+    pursuitId,
+    runId,
+    target: 'agent.run',
+    phase: 'event',
+    timestamp: now(),
+    payload: { reopened },
+  })
+}
+
+/** An unsettled run keeps every recorded limit; only its deadline may move later, or go. */
+function assertOnlyMoreTime(
+  events: readonly SpawnEvent[],
+  runId: string,
+  budget: Budget,
+  reservationPolicy: SupervisorOpts['reservationPolicy'],
+): void {
+  const root = events.find(
+    (event): event is Extract<SpawnEvent, { kind: 'spawned' }> =>
+      event.kind === 'spawned' && event.id === runId,
+  )
+  const { deadlineMs: from } = root === undefined ? {} : recordedRunBudget(events, root)
+  const { deadlineMs: to, ...others } = budget
+  assertResumeLimits(events, {
+    runId,
+    budget: from === undefined ? others : { ...others, deadlineMs: from },
+    ...(reservationPolicy === undefined ? {} : { reservationPolicy }),
+  })
+  if (from === undefined || (to !== undefined && to <= from))
+    throw new Error(
+      `supervisePursuit: run '${runId}' has not settled, so a reopen can only lift or extend its deadline; resume it to continue under its recorded limits`,
+    )
 }
 
 /** Set the settled run's cancellation aside and remove its settle record, under the fence. @internal */

@@ -50,6 +50,21 @@ export function assertResumeContract(events: SpawnEvent[], opts: SupervisorOpts)
   return recorded
 }
 
+/** The budget a run is held to: the last one a reopen recorded, else its root's. */
+export function recordedRunBudget(
+  events: readonly SpawnEvent[],
+  root: SpawnedEvent,
+): SupervisorOpts['budget'] {
+  return (
+    events
+      .filter(
+        (event): event is Extract<SpawnEvent, { kind: 'reopened' }> =>
+          event.kind === 'reopened' && event.id === root.id && event.budget !== undefined,
+      )
+      .at(-1)?.budget ?? root.budget
+  )
+}
+
 /**
  * The limits half of the resume contract: one root identity event, the recorded budget and the
  * reservation policy. A reopen checks them before it archives anything (`durable/run-reopen.ts`);
@@ -69,16 +84,8 @@ export function assertResumeLimits(
     )
   }
   const recorded = roots[0]!
-  // A reopen may carry a new budget; the last one that did is the budget this run is held to.
-  const reopenedBudget =
-    reopenBudget ??
-    events
-      .filter(
-        (event): event is Extract<SpawnEvent, { kind: 'reopened' }> =>
-          event.kind === 'reopened' && event.id === opts.runId && event.budget !== undefined,
-      )
-      .at(-1)?.budget
-  if (contentAddress(reopenedBudget ?? recorded.budget) !== contentAddress(opts.budget)) {
+  const held = reopenBudget ?? recordedRunBudget(events, recorded)
+  if (contentAddress(held) !== contentAddress(opts.budget)) {
     throw new RuntimeRunStateError(
       `supervisor: resume budget mismatch for run '${opts.runId}'; use a new runId to change limits`,
     )

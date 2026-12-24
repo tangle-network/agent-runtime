@@ -866,9 +866,9 @@ export type SpawnEvent =
       at: string
     }
   | {
-      /** An operator reopened this settled run under its own run id (`supervisePursuit`'s
-       *  `reopen`): the settle record was archived byte for byte as `prior.archivedAs`, and the
-       *  run resumed from this journal. `budget`, when present, is the budget the reopened run is
+      /** An operator reopened this run under its own run id (`supervisePursuit`'s `reopen`): the
+       *  settle record was archived byte for byte as `prior.archivedAs`, and the run resumed from
+       *  this journal. An unsettled run given more time has no `prior`. `budget`, when present, is the budget the reopened run is
        *  held to and the one a later resume must match. Infrastructure evidence: replay and cost
        *  readers skip it; `seq` counts this run's reopens. */
       kind: 'reopened'
@@ -877,7 +877,7 @@ export type SpawnEvent =
       reason: string
       /** The caller's idempotency key: a reopen that crashed partway finishes under the same id. */
       operationId: string
-      prior: {
+      prior?: {
         /** The archived result's `kind` and, when it has one, its `reason`. */
         readonly kind: string
         readonly reason?: string
