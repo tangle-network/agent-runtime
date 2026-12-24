@@ -211,8 +211,8 @@ const suite = releaseSteps.indexOf(suiteStep)
 if (suite === -1) throw new Error(`release:check must run its suite as ${suiteStep}`)
 assertEqual(
   releaseSteps.slice(suite - 3, suite).join(' && '),
-  'pnpm run build && pnpm run typecheck && pnpm run lint',
-  'release:check builds, type checks and lints before running the suite',
+  'pnpm run verify:bench && pnpm run typecheck && pnpm run lint',
+  'release:check builds (in verify:bench), type checks and lints before running the suite',
 )
 assertEqual(
   scripts['test:placement-windows'],

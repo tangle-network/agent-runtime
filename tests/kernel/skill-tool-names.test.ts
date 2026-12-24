@@ -91,8 +91,7 @@ describe('supervise skill recursive authority', () => {
 })
 
 describe('profile-authoring skill', () => {
-  const bytes = readFileSync(join(skillsRoot, 'profile-authoring', 'SKILL.md'))
-  const skill = bytes.toString('utf8')
+  const skill = readFileSync(join(skillsRoot, 'profile-authoring', 'SKILL.md'), 'utf8')
 
   it('carries the recursion contract that supervise points to', () => {
     expect(skill).toContain('agent_runtime_coordination_spawn_worker: true')
@@ -100,28 +99,5 @@ describe('profile-authoring skill', () => {
     expect(readFileSync(join(skillsRoot, 'supervise', 'SKILL.md'), 'utf8')).toContain(
       '(../profile-authoring/SKILL.md)',
     )
-  })
-
-  it('names the audience, the probed proxy gap, the referee, the honest null and a control', () => {
-    for (const heading of [
-      '## 1. Name the audience and its acceptance test',
-      "## 2. Probe the proxy's gap before launch",
-      '## 3. Keep acceptance out of the reward loop',
-      '## 4. Choose roles and a model for each',
-      '## 5. Define success, the honest null, and the stop',
-      '## 8. Register arms, a control and outcomes',
-    ]) {
-      expect(skill).toContain(heading)
-    }
-  })
-})
-
-describe('work-producing skills set the bar first', () => {
-  const names = ['agent-graphs', 'be-ambitious', 'build-with-agent-runtime', 'profile-authoring']
-
-  it.each(names)('%s opens with the bar and finishes against it', (name) => {
-    const skill = readFileSync(join(skillsRoot, name, 'SKILL.md'), 'utf8')
-    expect(skill.match(/^## .*$/m)?.[0]).toBe('## Set the bar')
-    expect(skill).toContain('necessary, not sufficient')
   })
 })

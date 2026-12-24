@@ -7,7 +7,7 @@ Every example runs offline at $0 (scripted driver brain + in-process leaf worker
 
 ```bash
 pnpm tsx examples/graphs/<example>.ts        # any file in the tables below
-pnpm vitest run tests/examples               # the ledger proofs and the deduplication audit
+pnpm vitest run tests/examples               # the ledger proofs
 ```
 
 ## Core topologies
@@ -82,12 +82,6 @@ pnpm vitest run tests/integration/graph-file-designs.test.ts
 | [`team-of-four.graph.yaml`](./team-of-four.graph.yaml) | Four members answer apart, then read each other and revise in their own sessions; a command counts agreement. | A check node as the join, a numeric quorum, a `settles` counter that ends the rounds, and a `resume` loop back to every member. |
 | [`peers-of-four.graph.yaml`](./peers-of-four.graph.yaml) | A convener starts four peers who write to each other by peer mail; the convener submits the team's answer. | A harness-driven root, one `delegates` edge per replica, `peerMail: {}` with every limit off unless named, and a portable continuation policy for a refused submission. |
 | [`explore-then-prove.graph.yaml`](./explore-then-prove.graph.yaml) | Explorers propose candidates; each candidate gets a panel of two provers, a form check and a judge; a tally loops back while nothing is proved. | A named graph run per item by reference, a check node inside it, a maps join that is a command, and a capped loop back that hands every explorer one open candidate from a draw seeded by `${trigger.seed}` and journaled. |
-
-## The deduplication audit
-
-[`catalog.ts`](./catalog.ts) lists every graph an example builds, one entry per graph (each arm of `arm-comparison` is its own entry), and compares them in two steps. `graphSignature` reduces a graph to its topology with the incidental numbers bucketed away: node count by role (one or many), each edge's kind, continuity and destination, each analyst's form and where it reports, each maps item's form (a node, or its nested graph's own signature), and whether an edge declares repetition (an explicit cap above one). Widths, exact caps, model providers, root grants other than spawn, and wording are not topology. Graphs with equal signatures are then told apart by `ledgerShape`, which runs each example's offline scenarios and fingerprints what the run did: the driver's spawn waves in order, the analyzes rows, the continuity stamps and the outcomes. For example, `conditional-skip` and `role-chain` both chain stages, but one routes on a condition and finishes early while the other runs every stage. A flow graph's signature carries its entry width and its routes edges instead of a root, so a flow never shares a topology with a rooted graph.
-
-`tests/examples/graph-signature-audit.test.ts` fails when two graphs share both fingerprints, unless one declares that it reuses the other's topology (`reuses`, with the reason: an arm of the comparison, the live run of an offline example, the same loop on another executor) and the declaration is true. It also fails when a file in this directory is neither catalogued nor named as not-a-graph, or when this README omits a catalogued example. Add an example by adding its entry there and its row here.
 
 ## Three ledger semantics worth knowing
 

@@ -25,9 +25,6 @@ your agent (any framework)
 ```bash
 # In-process, no key, no infra. Runs five agent "shapes" through the same engine:
 pnpm tsx examples/agents-of-all-shapes/run.ts
-
-# The CI proof that it works:
-pnpm test -- tests/agents-of-all-shapes.test.ts
 ```
 
 You'll see one **fleet report** merging every framework's runs, then a per-shape breakdown proving

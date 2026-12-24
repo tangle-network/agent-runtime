@@ -29,13 +29,6 @@ WORKER_BACKEND=sandbox TANGLE_API_KEY=sk-… SANDBOX_BASE_URL=https://… \
   pnpm tsx examples/supervisor-loop/run.ts
 ```
 
-For a $0, no-network wiring check (no agents, no key), two unit tests cover the
-spawn → wait → checked-settle loop:
-
-```bash
-pnpm test tests/supervisor-loop-example.test.ts
-```
-
 ## Three runners
 
 | file | what it shows |
