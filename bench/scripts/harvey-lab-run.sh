@@ -37,6 +37,9 @@ else
 fi
 [ -n "$list" ] || { echo "harvey-lab-run: no tasks under tasks${area:+/$area}" >&2; exit 2; }
 image=$(cat .agent-bench/sandbox-image)
+# A host's image cleanup can take the image while this checkout stays. The harness would build it again under its own
+# 10-minute limit, which a busy host missed twice in the 17.0.0 release check.
+podman image inspect "$image" >/dev/null 2>&1 || podman build -q -f lab_core/sandbox/Dockerfile -t "$image" lab_core/sandbox >&2
 BASETEN_BASE_URL=$base
 BASETEN_API_KEY=$(printenv "$keyvar")
 export BASETEN_BASE_URL BASETEN_API_KEY

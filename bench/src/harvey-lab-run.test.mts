@@ -43,12 +43,23 @@ if [ -e "results/$run/output/response.md" ]; then pass=true passed=1; else pass=
 printf '{"all_pass":%s,"n_passed":%s,"n_criteria":1,"criteria_results":[]}\\n' "$pass" "$passed" > "results/$run/scores.json"
 `
 
-async function harveyRun(mode: 'start-timeout' | 'model-failure') {
+// The image is there unless ./image-gone says a host's cleanup took it; a build puts it back.
+const standInPodman = `#!/bin/sh
+case $1 in
+  image) [ ! -e image-gone ] ;;
+  build) echo "$*" >> calls; rm image-gone ;;
+esac
+`
+
+async function harveyRun(mode: 'start-timeout' | 'model-failure' | 'image-gone') {
   const checkout = await mkdtemp(path.join(tmpdir(), 'harvey-lab-run-'))
   const out = path.join(checkout, 'result')
   await mkdir(path.join(checkout, '.agent-bench', 'bin'), { recursive: true })
-  await writeFile(path.join(checkout, '.agent-bench', 'bin', 'uv'), standInUv)
-  await chmod(path.join(checkout, '.agent-bench', 'bin', 'uv'), 0o755)
+  for (const [name, source] of [['uv', standInUv], ['podman', standInPodman]] as const) {
+    await writeFile(path.join(checkout, '.agent-bench', 'bin', name), source)
+    await chmod(path.join(checkout, '.agent-bench', 'bin', name), 0o755)
+  }
+  if (mode === 'image-gone') await writeFile(path.join(checkout, 'image-gone'), '')
   await writeFile(path.join(checkout, '.agent-bench', 'sandbox-image'), 'agent-bench/lab-sandbox:test\n')
   await writeFile(path.join(checkout, 'mode'), mode)
   const { stderr } = await run('sh', [script, out, 'http://127.0.0.1:9/v1', 'stand-in-model', 'HARVEY_TEST_KEY', '1', TASK,
@@ -80,4 +91,11 @@ test('a harness that failed after its first model call is graded as it stands, n
   assert.doesNotMatch(stderr, /retrying once/)
   assert.equal(score.passed, false)
   assert.equal(score.raw?.harnessRetries, undefined)
+})
+
+test('an image the host removed since the install is built again before the harness starts', async () => {
+  const { calls, retries, score } = await harveyRun('image-gone')
+  assert.deepEqual(calls, ['build -q -f lab_core/sandbox/Dockerfile -t agent-bench/lab-sandbox:test lab_core/sandbox', 'harness', 'judge'])
+  assert.equal(retries, null)
+  assert.equal(score.passed, true)
 })
