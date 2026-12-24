@@ -125,13 +125,15 @@ const UNATTRIBUTED: Classified = { code: 'unknown', owner: 'unknown' }
  * policy refusal is the platform refusing the box's own request: four Discovery roots ended on it
  * when their boxes outlived a six-hour proxy secret grant (2026-11-25..27), and as a 403 it read as
  * a refused credential. An allowlist refusal is the caller's egress policy. A lost transport is the
- * platform's, and a prompt longer than the model's window is the agent's own context.
+ * platform's, and a prompt longer than the model's window, or a request the provider's safeguards
+ * flagged, is the agent's own context.
  */
 const SANDBOX_HARNESS_FAILURES: Readonly<Record<string, Classified>> = {
   EGRESS_REQUEST_REFUSED: { code: 'request-rejected', owner: 'platform' },
   EGRESS_DOMAIN_NOT_ALLOWED: { code: 'request-rejected', owner: 'caller' },
   TRANSPORT_LOST: { code: 'transport', owner: 'platform' },
   context_length_exceeded: { code: 'request-rejected', owner: 'work' },
+  model_request_flagged: { code: 'request-rejected', owner: 'work' },
 }
 
 /** One link's own structure: budget refusal, credential refusal, machine code, HTTP status. */

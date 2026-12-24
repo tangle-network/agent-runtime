@@ -137,15 +137,29 @@ export function parseCodexUsageRecord(usage: unknown, label: string): CodexUsage
   }
 }
 
-/** The native Claude assistant response frame on a live or replayed Sandbox stream. */
-export function claudeAssistantUsageFrame(event: SandboxEvent) {
+/** One of the harness's own frames, by its type, on a live or replayed Sandbox stream. */
+function harnessFrame(event: SandboxEvent, type: string) {
   if (String(event.type ?? '') !== 'raw') return undefined
   const envelope = plainRecord(event.data)
   const data =
     envelope?.type === 'raw' && plainRecord(envelope.event) !== undefined
       ? plainRecord(envelope.event)
       : envelope
-  return data?.type === 'assistant.usage' ? data : undefined
+  return data?.type === type ? data : undefined
+}
+
+/** The native Claude assistant response frame. */
+export function claudeAssistantUsageFrame(event: SandboxEvent) {
+  return harnessFrame(event, 'assistant.usage')
+}
+
+/** Every model a turn called, its helpers' included, as Sandbox's `models_called` frame names
+ *  them. A turn that a flagged request moved to another model names both. */
+export function modelsCalled(event: SandboxEvent): string[] {
+  const models = plainRecord(harnessFrame(event, 'models_called')?.data)?.models
+  return Array.isArray(models)
+    ? models.filter((model) => typeof model === 'string' && model.trim().length > 0)
+    : []
 }
 
 /** A decoded report in the runtime's names. Input and output are required: a report missing
