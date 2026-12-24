@@ -1,4 +1,6 @@
+import { once } from 'node:events'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { type AddressInfo, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -210,9 +212,15 @@ describe('materializeLocalMcp', () => {
   })
 
   it('fails closed on an unreachable remote server (still no partial materialization)', async () => {
+    // A port that was just closed, so no resolver or proxy on this machine can answer for the server.
+    const closed = createServer().listen(0, '127.0.0.1')
+    await once(closed, 'listening')
+    const { port } = closed.address() as AddressInfo
+    closed.close()
+    await once(closed, 'close')
     await expect(
       materializeLocalMcp({
-        mcp: { remote: { transport: 'http', url: 'https://example.test.invalid/mcp' } },
+        mcp: { remote: { transport: 'http', url: `http://127.0.0.1:${port}/mcp` } },
       }),
     ).rejects.toThrow(/transport failed|connect/i)
   })

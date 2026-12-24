@@ -173,7 +173,7 @@ Import from `@tangle-network/agent-runtime/agent` — 30 exports.
 
 ### Product chat turns — edge-safe streaming, persistence, and stable execution IDs
 
-Import from `@tangle-network/agent-runtime/durable` — 159 exports.
+Import from `@tangle-network/agent-runtime/durable` — 161 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
@@ -202,6 +202,7 @@ Import from `@tangle-network/agent-runtime/durable` — 159 exports.
 | `runEvidence` | function | What each node of a run did, from the directory `superviseGraphPursuit` wrote: outcome and tokens |
 | `superviseGraphPursuit` | function | Graph twin of `supervisePursuit`, using its directory lifecycle and `runGraph` execution. |
 | `supervisePursuit` | function | Execute `supervise()` with a durable observer and return its verified pursuit projection. |
+| `withdrawRunCancel` | function | Withdraw the pending run cancel `operationId`, so the run's next start continues it. |
 | `RUN_FORK_CORRELATION_KEYS` | const | The `execution.correlation` keys a fork records on its root. Runtime writes them; a caller that |
 | `DerivationFailure` | class | Throw from a transform to classify its failure. Anything else thrown is `transient`. |
 | `DerivationValidationError` | class | The caller passed the ledger something invalid: a malformed request, option or object name. |
@@ -252,6 +253,7 @@ Import from `@tangle-network/agent-runtime/durable` — 159 exports.
 | `PursuitVersions` | interface | Continue a pursuit across versions: after each version settles, an outside judge scores it, and |
 | `PursuitVersionStop` | interface | The chain's stop rule. The chain starts no version its caps do not admit. |
 | `ReconciledEnvironment` | interface | An environment this call proved gone. `nodeId` is the teardown record that named it. |
+| `RunCancelWithdrawal` | interface | Who withdrew a run cancel, why, and the request as it was written. |
 | `RunChatTurnInput` | interface | Inputs for one streamed product chat turn. |
 | `RunDirectoryHolderLiveness` | interface | What {@link runDirectoryHolderIsLive} proved about a run directory's recorded holder. |
 | `RunDirectoryLock` | interface | A held lock. `release()` removes the file; it is safe to call more than once. |
@@ -259,7 +261,7 @@ Import from `@tangle-network/agent-runtime/durable` — 159 exports.
 | `RunEvidenceBounds` | interface | Caps in characters, except `toolCalls`; `totalChars` is measured on `JSON.stringify`. |
 | `RunParkingPolicy` | interface | Release a durable coordinator after it has only waited this long. The caller's keeper owns wakeup. |
 | `RunParkingRecord` | interface | The durable handoff from a waiting coordinator to its existing keeper. |
-| `RunReopen` | interface | `supervisePursuit`'s `reopen` option: reopen this settled run under its own run id. |
+| `RunReopen` | interface | `supervisePursuit`'s `reopen` option: reopen this settled run under its own run id, or give an |
 | `RunState` | interface | Runtime evidence only. Product-specific launch, checks and trace completeness belong to callers. |
 | `SettledPursuitVersion` | interface | A settled version, as the judge and `next` read it. |
 | `SpawnJournalCursor` | interface | Serializable checkpoint of a committed byte boundary, bound to one file and its bytes. |
@@ -508,7 +510,7 @@ Import from `@tangle-network/agent-runtime/intelligence` — 167 exports.
 
 ### Execution kernel — recursive atom, supervision, executors, round-synchronous loop
 
-Import from `@tangle-network/agent-runtime/kernel` — 1121 exports.
+Import from `@tangle-network/agent-runtime/kernel` — 1122 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
@@ -1062,6 +1064,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1121 exports.
 | `LoopTokenUsage` | interface | LLM token usage. Structurally maps into agent-eval's paid-call receipt so a |
 | `LoopUntilSpec` | interface | `loopUntil({ until, step })` — iterative deepening inside the conserved pool: spawn one `step` |
 | `LoopUntilState` | interface | The accumulated state `loopUntil` threads across rounds — the running candidate + the round |
+| `MachineWait` | interface | The wait of a worker that has no machine to run on yet. |
 | `ManagerReentryState` | interface | What a manager's coordinator knows about its run, read when the manager is entered again. |
 | `MapSpawnMarker` | interface | The runtime marker on a map's item or join spawn. |
 | `MapTraversalEvent` | interface | One map step, published as a `map` event: the expansion of the source list, one item, or the |

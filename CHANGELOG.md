@@ -1,5 +1,29 @@
 ## 17.0.0
 
+A driver turn that ends with Sandbox's `model_request_flagged` code stops the run instead of retrying, and a turn's `models_called` frame fills `nativeReportedModels`, so a settlement names every model the turn called.
+
+A long lead turn now saves. Runtime wrote a finished turn as one string, and JavaScript refuses a string over about 537 million characters, so a turn that streamed more than about 210 MB failed at its last step with "Invalid string length". `FileResultBlobStore` now writes and reads a result in pieces, the stream file is written in bounded pieces, and a turn's copies share their text, so a 680 MB turn saves within Node's default heap. Records already on disk still open, and a run that failed this way can be resumed. A failure record now also carries the error's stack.
+
+When an operator gives a run more time, its open workers get it too. A resumed worker used to take back the deadline recorded when it started. For a worker without a time box of its own, that was the run's old deadline, so it was stopped as "child deadline exceeded" as soon as the run resumed. It now follows the run's new deadline, or has none when the run has none. A worker whose lead gave it a time box still ends there.
+
+A run without a deadline now goes on reading a turn it cannot reach for up to 24 hours per outage, as a run with a deadline already did until that deadline. Before, one failed read could lose a worker to its manager while the worker was still running. A status read that gets no answer now counts as an outage and no longer abandons the turn. `capacityRetryWindowMs` still sets a shorter wait.
+
+A turn that ends with `TURN_PREEMPTED`, because its computer was moved to another host, now counts as a platform interruption, like `EXECUTION_INTERRUPTED`. A play continues it instead of reading it as failed work.
+
+`release:check` is now four scripts, `release:check:package`, `release:check:latency`, `release:check:suite` and `release:check:queues`, which it runs in order. Each can be gated by itself, so a release is checked on several hosts at once and a failed part is run again alone.
+
+Remove the unused `conformance:capacity` script. Nothing a consumer imports changes.
+
+Model prices from the Router catalog at a9845d25c3 (committed 2026-12-24): 136 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+
+A picture in a tool result is now stored once. Runtime kept each picture as base64 text in the memory of the turn, in `root-stream.jsonl` or the node's stream, and in the finished result, so a lead that looks at screenshots all day filled its supervisor's memory. The text now goes to the run's blob store, and the event holds `runtime-blob:sha256:<hex>` in the same field; `FileResultBlobStore.get('sha256:<hex>')` answers the text. This covers base64 of 8,192 characters or more inside a tool call; an agent's own text never changes. When a restarted supervisor is sent a running turn from its start, the stream file no longer takes a second copy of tool calls and results it already holds. Older records are read as before.
+
+An operator can give a run that stopped before it settled more time. `supervisePursuit`'s `reopen` with a `budget` used to need a settled run, and a plain resume refuses any changed limit, so a run whose deadline had passed could only settle. On an unsettled run, `reopen.budget` may now lift or extend the recorded deadline, and nothing else: every other limit must equal the recorded one, earlier spend still counts, and a stop already requested is still applied. The `reopened` journal event has no `prior` for such a run.
+
+`withdrawRunCancel`, exported from `./durable`, takes back a run cancel that no supervisor applied. A cancel request outlives the supervisor it was written for, so the next start of the run applied it and ended a run its operator meant to continue. The withdrawal names an operator and a reason, keeps the request under `cancellations/withdrawn/`, and refuses while a supervisor may hold the run, once any supervisor answered the request, and for a settled run.
+
+A lead can see when a worker has no machine. `observe_agent` says since when the worker waits, how often the provider refused it and when it asks again, and such a worker is never reported as running, steerable or stalled. `steer_agent` and `answer_question` hold a message for a worker that has not started and deliver it when it starts. The lead hears once when a worker is refused a machine and once when that worker starts.
+
 `observe_agent`, the tree and event views and the `spawn_worker` outcome now say why a waiting worker has not started: its admission `gate` (`slot`, `budget` or `seat`) and, for a model seat, the `resumeAt` when that seat reopens, next to the worker's own `deadlineAt`. When the seat reopens after that deadline they add `willRunInThisRun: false` and a `waitNote`, so a manager can cancel the worker or do the work itself instead of steering a worker that cannot act in this run.
 
 `DownMessageDeliveryOutcome`, exported from `./kernel`, gains the member `'not-started'`, which `steer_agent` reports for a live worker whose inbox is not open yet (see the `steer_agent` entry below). It is the `outcome` of a recorded down-message delivery and the key of `downMessageRefusalReasons`, so code that switches exhaustively over it, or keys a `Record` by it, must handle `'not-started'`.
