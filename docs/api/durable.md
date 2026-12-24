@@ -3454,6 +3454,32 @@ The three sets one reconcile call returns. A repeated id is acted on once and re
 
 ***
 
+### RunCancelWithdrawal
+
+Who withdrew a run cancel, why, and the request as it was written.
+
+#### Properties
+
+##### operator
+
+> `readonly` **operator**: `string`
+
+##### reason
+
+> `readonly` **reason**: `string`
+
+##### at
+
+> `readonly` **at**: `string`
+
+ISO timestamp of the withdrawal.
+
+##### request
+
+> `readonly` **request**: [`RunCancelRequest`](runtime.md#runcancelrequest)
+
+***
+
 ### RunEvidenceBounds
 
 Caps in characters, except `toolCalls`; `totalChars` is measured on `JSON.stringify`.
@@ -3737,7 +3763,8 @@ The holder the lock file names. Absent when no lock file names one, which reads 
 
 ### RunReopen
 
-`supervisePursuit`'s `reopen` option: reopen this settled run under its own run id.
+`supervisePursuit`'s `reopen` option: reopen this settled run under its own run id, or give an
+ unsettled one more time.
 
 #### Properties
 
@@ -3769,7 +3796,8 @@ last budget a reopen recorded. A run that settled `budget-exhausted` and reopens
 larger budget pauses at once (with `driverRetry.pauseRootStops`) or settles
 `budget-exhausted` again. A deadline is measured from the original root instant, so a run
 whose recorded deadline has passed settles `deadline` at once unless this budget drops the
-deadline or moves it.
+deadline or moves it. On a run that has not settled it may do only that: any other change is
+refused, and so is a reopen without it.
 
 ***
 
@@ -3848,6 +3876,13 @@ ISO instant the throw was recorded.
 ###### providerTraceId?
 
 > `readonly` `optional` **providerTraceId?**: `string`
+
+###### stack?
+
+> `readonly` `optional` **stack?**: `string`
+
+Where the innermost cause was thrown. A failed store operation is wrapped before it ends
+ the run, so the outer error's own frames name only the wrapper.
 
 ##### rootStream?
 
@@ -4018,9 +4053,11 @@ Under the directory lock, `result.json` is archived byte for byte to `settles/<n
 `reopened` journal row names the operator and reason, the run's settled cancel operation is
 moved aside, and the run resumes from its journal (`resume: true`): settled children replay by
 key and spend from before the reopen is debited once. `reopen.budget`, when set, replaces the
-call's `budget` and is recorded for later resumes. Refused with `fork` or `versions`, and on a
-directory with no `result.json` ("nothing to reopen; resume it"); a reopen whose budget or
-reservation policy the recorded run refuses ("resume budget mismatch") writes nothing.
+call's `budget` and is recorded for later resumes. On a run that has not settled,
+`reopen.budget` may only lift or extend the recorded deadline, and a stop already requested is
+still applied; without it there is "nothing to reopen; resume it". Refused with `fork` or
+`versions`. A reopen whose budget or reservation policy the recorded run refuses ("resume
+budget mismatch") writes nothing.
 
 ##### pendingCancellationId?
 
@@ -7184,7 +7221,7 @@ The current parked root, read without loading its journal.
 
 ###### Inherited from
 
-[`RunParkingRecord`](#runparkingrecord).[`reason`](#reason-4)
+[`RunParkingRecord`](#runparkingrecord).[`reason`](#reason-5)
 
 ##### since
 
@@ -8061,6 +8098,49 @@ Finish unconfirmed teardowns named by a settled run's `result.json`.
 #### Returns
 
 `Promise`\<[`UnconfirmedTeardownReconcile`](#unconfirmedteardownreconcile)\>
+
+***
+
+### withdrawRunCancel()
+
+> **withdrawRunCancel**(`runDir`, `operationId`, `options`): `Promise`\<[`RunCancelWithdrawal`](#runcancelwithdrawal)\>
+
+**`Stable`**
+
+Withdraw the pending run cancel `operationId`, so the run's next start continues it.
+
+Refuses while a supervisor may hold the run (`RunDirectoryLockedError`), when another cancel or none
+is pending, once any supervisor answered the request, and for a settled run, which `reopen`
+continues. The request is kept beside the withdrawal under `cancellations/withdrawn/`. Calling
+again after a crash finishes the withdrawal; calling again after it finished returns it.
+
+#### Parameters
+
+##### runDir
+
+`string`
+
+##### operationId
+
+`string`
+
+##### options
+
+###### operator
+
+`string`
+
+###### reason
+
+`string`
+
+###### now?
+
+() => `number`
+
+#### Returns
+
+`Promise`\<[`RunCancelWithdrawal`](#runcancelwithdrawal)\>
 
 ***
 
