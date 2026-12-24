@@ -1,4 +1,4 @@
-import { contentAddress } from '../../durable/content-address'
+import { contentAddressInSlices } from '../../durable/content-address'
 import { ValidationError } from '../../errors'
 import {
   type HarnessTranscriptEvidence,
@@ -84,7 +84,7 @@ export class ChildExecutionAttempt<C> {
     await live.admission.prepareAccounting?.(true)
     // Output is evidence, not a success verdict. Preserve it even when terminal usage is invalid.
     const out = detachedSnapshot(result.out, 'scope child output')
-    const outRef = contentAddress(out)
+    const outRef = await contentAddressInSlices(out)
     await this.blobs.put(outRef, out)
     await live.traceRoots.write(outRef, { out, outputFormat: result.outputFormat })
     this.retainedOutputRef = outRef

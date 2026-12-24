@@ -1,5 +1,6 @@
 import { types } from 'node:util'
 import { replaySlice } from '../../durable/replay-slice'
+import { isStoredList } from '../../durable/stored-list'
 import { ValidationError } from '../../errors'
 
 /** Deeply detach and freeze untrusted data at a runtime decision boundary. The clone prevents the
@@ -29,7 +30,7 @@ export async function evidenceSnapshot(value: unknown): Promise<unknown> {
   for (const child of Object.values(copy)) {
     const pending = slice()
     if (pending) await pending
-    if (!Array.isArray(child)) continue
+    if (!Array.isArray(child) || isStoredList(child)) continue
     for (const event of child) {
       deepFreeze(event, seen)
       const yielded = slice()
@@ -57,7 +58,7 @@ export function detachedFrozen<T>(value: T): T {
  *
  * Plain objects and arrays are walked here, keeping shared references and cycles. Every other
  * value (a Date, a Map, a view, a class instance, a proxy, a function) goes to `structuredClone`
- * itself, which copies or refuses it exactly as before.
+ * itself, which copies or refuses it exactly as before. A stored list cannot change, so it is shared.
  */
 function cloneSharingStrings<T>(value: T): T {
   const copies = new Map<object, unknown>()
@@ -67,6 +68,7 @@ function cloneSharingStrings<T>(value: T): T {
     if (node === null || typeof node !== 'object') {
       return typeof node === 'function' || typeof node === 'symbol' ? structuredClone(node) : node
     }
+    if (isStoredList(node)) return node
     const known = copies.get(node)
     if (known !== undefined) return known
     const plain =
@@ -109,6 +111,7 @@ function cloneSharingStrings<T>(value: T): T {
 export function shareParsedStrings<T>(value: T, pool: Map<string, string>): T {
   const visit = (node: unknown): void => {
     if (node === null || typeof node !== 'object' || Object.isFrozen(node)) return
+    if (isStoredList(node)) return
     if (!Array.isArray(node) && Object.getPrototypeOf(node) !== Object.prototype) return
     const target = node as Record<string, unknown>
     for (const key of Object.keys(target)) {
@@ -130,7 +133,13 @@ function deepFreeze<T>(value: T, seen = new Set<object>()): T {
   // `Object.freeze` throws `TypeError: Cannot freeze array buffer views with elements` on any
   // non-empty TypedArray or Buffer, so binary inside a payload must be handed back untouched
   // rather than frozen. Its bytes are already detached by the `structuredClone` above.
-  if (value === null || typeof value !== 'object' || ArrayBuffer.isView(value) || seen.has(value)) {
+  if (
+    value === null ||
+    typeof value !== 'object' ||
+    ArrayBuffer.isView(value) ||
+    isStoredList(value) ||
+    seen.has(value)
+  ) {
     return value
   }
   seen.add(value)

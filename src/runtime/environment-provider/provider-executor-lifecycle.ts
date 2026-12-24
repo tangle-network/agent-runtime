@@ -155,7 +155,7 @@ export function createProviderExecutor(
     state,
     controller: new AbortController(),
     nativeControl: createProviderNativeControl(provider, retention, managerStop, state),
-    trace: createPushTraceSource({ runId: executionId }),
+    trace: createPushTraceSource({ runId: executionId, openList: retention?.openList }),
     materialization: providerMaterialization(
       provider,
       profile,

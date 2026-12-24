@@ -62,8 +62,13 @@ const SHARED_STRING_CHARS = 1024
  * A long string the document repeats is held once: a turn's events name one tool output up to
  * three times, and three copies of a large turn do not fit a default heap.
  * Explicit frames keep the stack independent of depth. Strings and primitives
- * use native JSON semantics. No chunk boundary implies a token boundary. */
-export async function parseJsonInSlices(source: string | Iterable<string>): Promise<unknown> {
+ * use native JSON semantics. No chunk boundary implies a token boundary.
+ * `openArray` may take the items of the array in one of the document's own fields as they are read;
+ * `list()` is then that field's value. */
+export async function parseJsonInSlices(
+  source: string | Iterable<string>,
+  openArray?: (field: string) => { push(item: unknown): void; list(): unknown } | undefined,
+): Promise<unknown> {
   const slice = replaySlice()
   const input = pieces(source)
   let text = ''
@@ -164,7 +169,11 @@ export async function parseJsonInSlices(source: string | Iterable<string>): Prom
   }
 
   type Frame =
-    | { readonly array: unknown[]; readonly object?: undefined; name?: undefined }
+    | {
+        readonly array: { push(item: unknown): unknown; list?(): unknown }
+        readonly object?: undefined
+        name?: undefined
+      }
     | { readonly array?: undefined; readonly object: Record<string, unknown>; name: string }
   const stack: Frame[] = []
   for (;;) {
@@ -190,7 +199,8 @@ export async function parseJsonInSlices(source: string | Iterable<string>): Prom
       space()
       const array: unknown[] = []
       if (text.charCodeAt(at) !== 0x5d) {
-        stack.push({ array })
+        const field = stack.length === 1 ? stack[0]!.name : undefined
+        stack.push({ array: (field === undefined ? undefined : openArray?.(field)) ?? array })
         continue
       }
       at++
@@ -220,7 +230,7 @@ export async function parseJsonInSlices(source: string | Iterable<string>): Prom
       if (next !== (frame.array ? 0x5d : 0x7d)) fail()
       at++
       stack.pop()
-      value = frame.array ?? frame.object
+      value = frame.array ? (frame.array.list?.() ?? frame.array) : frame.object
     }
   }
 }
