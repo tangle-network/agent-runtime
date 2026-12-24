@@ -80,8 +80,14 @@ describe('long-lived spawn journal', () => {
     const journal = new FileSpawnJournal(path)
     await journal.beginTree('aaaa', at)
     const before = await stat(path, { bigint: true })
-    await writeFile(path, (await readFile(path, 'utf8')).replace('aaaa', 'bbbb'))
-    const after = await stat(path, { bigint: true })
+    const rewritten = (await readFile(path, 'utf8')).replace('aaaa', 'bbbb')
+    // File times tick every few milliseconds. A rewrite in the tick of the journal's own write
+    // leaves the same size and times, so rewrite until the file's clock has moved.
+    let after = before
+    while (after.ctimeNs === before.ctimeNs) {
+      await writeFile(path, rewritten)
+      after = await stat(path, { bigint: true })
+    }
     expect(after.ino).toBe(before.ino)
     expect(after.size).toBe(before.size)
     await expect(journal.appendEvent('aaaa', progress(0))).rejects.toThrow('unknown spawn tree')
