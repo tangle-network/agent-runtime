@@ -932,7 +932,7 @@ describe('accepted native recovery and historical identities', () => {
     )
   }, 120_000)
 
-  it('stops repeated root gateway reads at the attempt limit without a run deadline', async () => {
+  it('stops repeated root gateway reads at the attempt limit when its caller allows no wait', async () => {
     await withFixture(
       'accepted',
       executables,
