@@ -175,6 +175,7 @@ export class RetainedObservation {
   // A planned host restart ends the stream and the result read; both resume under this execution.
   private readonly restart: ReturnType<typeof hostRestartReconnect>
   private readonly resultRestart: ReturnType<typeof hostRestartReconnect>
+  private readonly statusRestart: ReturnType<typeof hostRestartReconnect>
 
   constructor(
     private readonly handle: RetainedRunHandle,
@@ -186,6 +187,7 @@ export class RetainedObservation {
     this.restart = hostRestartReconnect(signal, position?.deadlineMs, capacityWindowMs)
     // Stream frames reset only the stream's backoff. The concurrent result read has its own window.
     this.resultRestart = hostRestartReconnect(signal, position?.deadlineMs, capacityWindowMs)
+    this.statusRestart = hostRestartReconnect(signal, position?.deadlineMs, capacityWindowMs)
     this.capacityWindowMs = capacityWindowMs ?? CAPACITY_RETRY_WINDOW_MS
     const observed = position?.observed
     if (observed?.executionId === handle.controlRef.executionId)
@@ -331,7 +333,9 @@ export class RetainedObservation {
     const readMs = runtimeLimitMs('retained-status-read-seconds')
     const clear = Number.isFinite(readMs)
       ? armDeadlineTimer(readMs, () =>
-          deadline.abort(new Error(`no status answer within ${readMs} ms`)),
+          deadline.abort(
+            Object.assign(new Error(`no status answer within ${readMs} ms`), { code: 'ETIMEDOUT' }),
+          ),
         )
       : () => {}
     const signal = AbortSignal.any([this.signal, deadline.signal])
@@ -343,6 +347,8 @@ export class RetainedObservation {
       )
       if (status.status === 'running') {
         this.lastObservedAt = Date.now()
+        this.statusRestart.settled()
+        this.resultRestart.reached()
         return
       }
       cause = new Error(`provider status reads ${status.status}`)
@@ -353,6 +359,9 @@ export class RetainedObservation {
       clear()
     }
     if (this.exactResultSettled) return
+    // An outage says nothing about the run: ask again, as the read of its result does.
+    if (await this.statusRestart.retry(cause, 'read')) return
+    this.signal.throwIfAborted()
     throw Object.assign(
       streamFailure(
         'retained provider observation exceeded its quiet interval; exact execution remains pending',
@@ -587,6 +596,8 @@ export class RetainedObservation {
     // A replayed frame is not progress: a provider repeating one cursor must not hold a finished turn open.
     this.lastObservedAt = Date.now()
     this.restart.settled()
+    this.statusRestart.settled()
+    this.resultRestart.reached()
     this.replayWaitSince = undefined
     this.replayWaits = 0
     // AgentSession.events accepts a stable id as its exclusive position. A payload-only
