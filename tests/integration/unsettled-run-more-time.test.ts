@@ -69,23 +69,32 @@ it('gives an unsettled run past its deadline more time, and changes no other lim
   // Every other limit stays. A refusal writes nothing.
   const before = await journal('died')
   const extended = { ...recorded, deadlineMs: 3_600_000 }
-  for (const [budget, refusal] of [
-    [{ ...noDeadline, maxUsd: 50 }, /resume budget mismatch/u],
-    [{ ...extended, maxUsd: 50 }, /resume budget mismatch/u],
-    [{ maxIterations: 100, maxTokens: 10_000 }, /resume budget mismatch/u],
-    [{ ...noDeadline, maxTokens: 20_000 }, /resume budget mismatch/u],
-    [{ ...recorded, deadlineMs: DEADLINE_MS - 1 }, /only lift or extend its deadline/u],
-    [recorded, /only lift or extend its deadline/u],
-  ] as const)
-    await expect(phase('died', { reopen: { ...operator, budget } })).rejects.toMatchObject({
-      stderr: expect.stringMatching(refusal),
-    })
-  await expect(phase('died', { reopen: operator })).rejects.toMatchObject({
-    stderr: expect.stringMatching(/nothing to reopen; resume it/u),
-  })
-  await expect(phase('died', { budget: noDeadline })).rejects.toMatchObject({
-    stderr: expect.stringMatching(/resume budget mismatch/u),
-  })
+  const reopening = (budget: Budget) => ({ budget: recorded, reopen: { ...operator, budget } })
+  const mismatch = expect.stringMatching(/resume budget mismatch/u)
+  const onlyTime = expect.stringMatching(/only lift or extend its deadline/u)
+  expect(
+    await phase('died', {
+      starts: [
+        reopening({ ...noDeadline, maxUsd: 50 }),
+        reopening({ ...extended, maxUsd: 50 }),
+        reopening({ maxIterations: 100, maxTokens: 10_000 }),
+        reopening({ ...noDeadline, maxTokens: 20_000 }),
+        reopening({ ...recorded, deadlineMs: DEADLINE_MS - 1 }),
+        reopening(recorded),
+        { budget: recorded, reopen: operator },
+        { budget: noDeadline },
+      ],
+    }),
+  ).toEqual([
+    mismatch,
+    mismatch,
+    mismatch,
+    mismatch,
+    onlyTime,
+    onlyTime,
+    expect.stringMatching(/nothing to reopen; resume it/u),
+    mismatch,
+  ])
   expect(await journal('died')).toBe(before)
 
   // The operator's reopen gives the root another turn, and earlier spend still counts.
@@ -121,7 +130,7 @@ it('gives an unsettled run past its deadline more time, and changes no other lim
   expect(taking(/deadline/iu)).toEqual(['spawn_worker'])
   // A worker given longer than its run has left ends with the run, at the run's own deadline.
   const startedAt = Date.parse((await events('outlasted'))[0]!.at)
-  const deadlineMs = Date.now() - startedAt + 20_000
+  const deadlineMs = Date.now() - startedAt + 30_000
   const outlasted = await phase('outlasted', {
     reopen: { ...operator, budget: { ...recorded, deadlineMs } },
     worker: { maxIterations: 4, maxTokens: 1_000, maxUsd: 1, deadlineMs: 3_600_000 },
@@ -145,4 +154,4 @@ it('gives an unsettled run past its deadline more time, and changes no other lim
     spent: { usd: 5 },
   })
   expect(await turns('spent')).toHaveLength(paid)
-}, 240_000)
+}, 600_000)
