@@ -7,8 +7,8 @@ import { HANG_BOUND_MS } from './tests/helpers/observable-state'
 // source and reports their failures as ours.
 const exclude = ['**/node_modules/**', 'dist/**', 'bench/**', '**/.claude/worktrees/**', '**/_wt/**']
 
-// The proofs that read RUNTIME_FULL_PLACEMENT_WINDOWS. With it set they wait out the SDK's and
-// Runtime's default placement windows (8 to 20 minutes of outage, little CPU), so
+// The placement-capacity proofs read RUNTIME_FULL_PLACEMENT_WINDOWS. With it set they wait out the
+// SDK's and Runtime's default placement windows (8 to 20 minutes of outage, little CPU), so
 // release:check:suite runs this project beside the parallel one (scripts/run-beside.mjs),
 // after a build: provider-retained-observation-http loads dist/.
 const placementWindows = [
