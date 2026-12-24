@@ -9,7 +9,9 @@
  * (`evidence/live-stream/<node>/<execution>.jsonl.zst`) to measure a real turn.
  */
 import { spawn } from 'node:child_process'
-import { createReadStream } from 'node:fs'
+import { once } from 'node:events'
+import { createReadStream, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { type AddressInfo, createServer } from 'node:net'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type {
@@ -36,15 +38,16 @@ async function* recordedTurn(path: string): AsyncGenerator<AgentEnvironmentEvent
   }
 }
 
+// A turn has its result once its stream has ended, whichever handle of the session reads them.
+let finished!: () => void
+const streamed = new Promise<void>((resolve) => {
+  finished = resolve
+})
 const base = durableRetainedProvider(join(directory, 'provider.json'))
 const wrap = (environment: AgentEnvironment): AgentEnvironment => ({
   ...environment,
   session(id, options) {
     const session = environment.session!(id, options)
-    let finished!: () => void
-    const streamed = new Promise<void>((resolve) => {
-      finished = resolve
-    })
     return {
       ...session,
       async *events(options): AsyncIterable<AgentEnvironmentEvent> {
@@ -87,6 +90,16 @@ const provider: AgentEnvironmentProvider = {
 }
 const backend = { backend: 'provider' as const, provider }
 
+// The first process picks the port, and the second takes it over.
+const portFile = join(directory, 'port')
+if (!existsSync(portFile)) {
+  const probe = createServer().listen(0, '127.0.0.1')
+  await once(probe, 'listening')
+  writeFileSync(portFile, `${(probe.address() as AddressInfo).port}`)
+  await new Promise((resolve) => probe.close(resolve))
+}
+const port = Number(readFileSync(portFile, 'utf8'))
+
 let heap = 0
 const sample = setInterval(() => {
   heap = Math.max(heap, process.memoryUsage().heapUsed)
@@ -106,8 +119,14 @@ const { result } = await supervisePursuit(
     continuation: testContinuation(),
     maxDepth: 0,
     coordination: {
-      authentication: true,
-      publicUrl: (address: { port: number }) => `http://127.0.0.1:${address.port}/manager`,
+      // The same address and keys in both processes, as a run's computer has: a turn is recovered only
+      // under the request that started it.
+      authentication: {
+        signingKeys: { activeKeyId: 'proof', keys: { proof: 'proof-secret-'.repeat(4) } },
+      },
+      host: '127.0.0.1',
+      port,
+      publicUrl: () => `http://127.0.0.1:${port}/manager`,
     },
     finalizer: () => 'done',
     deliverable: { check: (value: unknown) => value === 'done' },

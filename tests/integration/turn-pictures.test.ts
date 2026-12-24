@@ -56,7 +56,9 @@ it('keeps each picture of a turn once, whole, and saves no result twice after a 
   expect(JSON.parse(stdout.trim().split('\n').at(-1)!), stdout).toMatchObject({ kind: 'winner' })
 
   const runDir = join(directory, 'run')
-  const events = (await readRootStream(runDir))!.flatMap((row) => ('event' in row ? [row.event] : []))
+  const events = (await readRootStream(runDir))!.flatMap((row) =>
+    'event' in row ? [row.event] : [],
+  )
   // Each call and each result is in the file once, though both processes were sent the first six.
   for (const kind of ['tool_call', 'tool_result'] as const)
     expect(events.flatMap((event) => (event.kind === kind ? [event.toolCallId] : []))).toEqual([
