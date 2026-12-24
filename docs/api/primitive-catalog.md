@@ -508,7 +508,7 @@ Import from `@tangle-network/agent-runtime/intelligence` — 167 exports.
 
 ### Execution kernel — recursive atom, supervision, executors, round-synchronous loop
 
-Import from `@tangle-network/agent-runtime/kernel` — 1122 exports.
+Import from `@tangle-network/agent-runtime/kernel` — 1121 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
@@ -1062,7 +1062,6 @@ Import from `@tangle-network/agent-runtime/kernel` — 1122 exports.
 | `LoopTokenUsage` | interface | LLM token usage. Structurally maps into agent-eval's paid-call receipt so a |
 | `LoopUntilSpec` | interface | `loopUntil({ until, step })` — iterative deepening inside the conserved pool: spawn one `step` |
 | `LoopUntilState` | interface | The accumulated state `loopUntil` threads across rounds — the running candidate + the round |
-| `MachineWait` | interface | The wait of a worker that has no machine to run on yet. |
 | `ManagerReentryState` | interface | What a manager's coordinator knows about its run, read when the manager is entered again. |
 | `MapSpawnMarker` | interface | The runtime marker on a map's item or join spawn. |
 | `MapTraversalEvent` | interface | One map step, published as a `map` event: the expansion of the source list, one item, or the |

@@ -3849,13 +3849,6 @@ ISO instant the throw was recorded.
 
 > `readonly` `optional` **providerTraceId?**: `string`
 
-###### stack?
-
-> `readonly` `optional` **stack?**: `string`
-
-Where the innermost cause was thrown. A failed store operation is wrapped before it ends
- the run, so the outer error's own frames name only the wrapper.
-
 ##### rootStream?
 
 > `readonly` `optional` **rootStream?**: [`RootStreamReceipt`](runtime.md#rootstreamreceipt)
