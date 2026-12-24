@@ -15,6 +15,7 @@ import { isCredentialRefusal } from './credential-refusal'
 import type { DriverAttemptRecord } from './driver-attempt-evidence'
 import { causeChain, errorProperty, leavesBoxStanding } from './error-message'
 import { evidenceSnapshot } from './snapshot'
+import type { BinaryTextStore } from './stored-binary-text'
 import { type TraceRootWriter, traceRootWriter } from './trace-root'
 import type { TraceSource } from './trace-source'
 import type {
@@ -79,6 +80,8 @@ export interface RetainedExecutorContext {
   readonly onPendingSpend?: (read: () => Spend | undefined) => void
   /** Retain failure evidence without accepting a result or changing recovery state. */
   readonly onEvidence?: (out: unknown) => Promise<void>
+  /** Keeps the pictures of a streamed turn in the run's blobs, so the turn holds only their names. */
+  readonly storeBinaryText?: BinaryTextStore
   /** Persist an invocation's capture before its provider environment can be destroyed or reused. */
   readonly onHarnessTranscript?: (
     task: unknown,

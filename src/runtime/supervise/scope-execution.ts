@@ -82,7 +82,7 @@ export async function runChild<C>(
     // A queued child runs nothing until the pool grants its budget slice and then a worker slot.
     if (budgetReady !== undefined) await awaitAbortable(budgetReady, childAbort.signal)
     await awaitAbortable(slotReady, childAbort.signal)
-    await live.events.start()
+    await live.events.start(recovering)
     // A budgetExempt WORKER (the raw `cli` printer) reports zero spend by contract and its
     // reconcile refunds the whole reservation; only the DRIVER path refuses such runtimes.
     live.status = 'running'

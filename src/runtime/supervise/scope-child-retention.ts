@@ -17,6 +17,7 @@ import { childNode } from './scope-child-start'
 import type { ChildAdmission, LiveChild, ScopeArgs } from './scope-contract'
 import { detachedSnapshot } from './snapshot'
 import { assertValidSpend } from './spend-validation'
+import { binaryTextStore } from './stored-binary-text'
 import type { TraceRootWriter } from './trace-root'
 import type { Budget, NodeExecutionIdentity, NodeId, SpawnOpts, Spend } from './types'
 
@@ -198,6 +199,7 @@ export function createChildRetention({
       now,
       traceRoots,
     }),
+    storeBinaryText: binaryTextStore(args.blobs),
     onHarnessTranscript: async (task, capture, result, trace) => {
       // A settled invocation has already committed its result; a failed one may have none.
       // Capture remains legal after abort and finishes before a continuation journals its input.

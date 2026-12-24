@@ -140,6 +140,7 @@ export const PLATFORM_FAILURE_CODES: ReadonlySet<string> = new Set(
     'provider_quota_exhausted', // the router's current code for the same refusal
     'buffer.overflow', // agent-container#7730: the 10,000-event buffer dropped the stream
     'EXECUTION_INTERRUPTED', // agent-container#16844: the sidecar stalled and aborted the turn
+    'TURN_PREEMPTED', // the computer moved to another host mid-turn; its session continues there
     'TIMEOUT',
     'ECONNRESET',
     'ECONNREFUSED',

@@ -55,14 +55,15 @@ export class WorkerEvents {
     this.#stream = stream
   }
 
-  async start(): Promise<void> {
+  /** `recovers` when the worker's turn was already running, and its provider sends it from its start. */
+  async start(recovers: boolean): Promise<void> {
     this.#capturing = true
     const stream = this.#stream
     if (stream === undefined) return
     this.#sink = createRootStreamSink(stream.runDir, stream.now, nodeStreamFile(stream.nodeId), {
       continueAttempts: true,
     })
-    await this.#sink.beginAttempt()
+    await this.#sink.beginAttempt({ recovers })
   }
   #bytes = 0
 
