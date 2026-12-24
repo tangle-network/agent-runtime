@@ -1,4 +1,4 @@
-import { type CanonicalTraversal, contentAddressInSlices } from './content-address'
+import { type CanonicalTraversal, contentAddress, contentAddressInSlices } from './content-address'
 import { stringifyStringPieces } from './json-in-slices'
 import { replaySlice } from './replay-slice'
 
@@ -11,20 +11,60 @@ export async function encodeDetachedResultBlob(
 ) {
   const large = new WeakSet<object>()
   await assertContentAddress(outRef, detached, { large, refuseSharedMemory })
-  const slice = replaySlice()
   // Retain each piece once, even for deeply nested transcripts. Only a consumer
   // that needs one string should pay to flatten the whole document.
   const parts: string[] = []
-  const snapshot = await roundTrip(detached)
+  const snapshot = await encodeInPieces(
+    detached,
+    large,
+    (piece) => {
+      parts.push(piece)
+    },
+    true,
+  )
   await assertContentAddress(outRef, snapshot, { large: largeSnapshots })
   return { parts, snapshot }
+}
+
+/** Hand a private value's JSON text to `write` in bounded pieces, holding neither the text nor a
+ * parsed copy: a finished turn's text can be longer than any one string, and larger than the heap
+ * has room for beside the turn itself. Each piece is checked to read back as the value it encodes,
+ * so the pieces together read back as the value `outRef` names. */
+export async function writeDetachedResultBlob(
+  outRef: string,
+  detached: unknown,
+  write: (piece: string) => Promise<void> | undefined,
+): Promise<void> {
+  const large = new WeakSet<object>()
+  await assertContentAddress(outRef, detached, { large })
+  await encodeInPieces(detached, large, write, false)
+}
+
+/** Encode `value`, splitting only the containers in `large`. Returns the value its text parses to
+ * when `keep` is set; otherwise compares each parsed piece with its source and drops it. */
+async function encodeInPieces(
+  value: unknown,
+  large: WeakSet<object>,
+  write: (piece: string) => Promise<void> | undefined | void,
+  keep: boolean,
+): Promise<unknown> {
+  const slice = replaySlice()
+  let pieces = 0
+  const emit = async (...texts: string[]) => {
+    for (const text of texts) {
+      pieces++
+      const pending = write(text)
+      if (pending) await pending
+    }
+  }
+  return roundTrip(value)
 
   // Only split containers that exceeded a hash chunk. Let native JSON handle leaf
   // values, omission, escaping and number formatting on both sides of each round trip.
   async function roundTrip(value: unknown): Promise<unknown> {
     if (typeof value === 'string' && value.length > LONG_STRING) {
       for (const piece of stringifyStringPieces(value)) {
-        parts.push(piece)
+        await emit(piece)
         const pending = slice()
         if (pending) await pending
       }
@@ -37,16 +77,16 @@ export async function encodeDetachedResultBlob(
       !large.has(value) ||
       (!array && Object.getPrototypeOf(value) !== Object.prototype)
     ) {
-      const { text, snapshot } = nativeRoundTrip(value)
-      parts.push(text)
+      const { text, snapshot } = nativeRoundTrip(value, keep)
+      await emit(text)
       return snapshot
     }
     const fields = value as Record<string, unknown>
     const keys = array ? undefined : Object.keys(fields)
     const length = array ? value.length : keys!.length
     const snapshot: Record<string, unknown> | unknown[] = array ? [] : Object.create(null)
-    parts.push(array ? '[' : '{')
-    const first = parts.length
+    await emit(array ? '[' : '{')
+    const first = pieces
     const separate = (item: unknown) =>
       (item !== null && typeof item === 'object' && large.has(item)) ||
       (typeof item === 'string' && item.length > LONG_STRING)
@@ -56,10 +96,12 @@ export async function encodeDetachedResultBlob(
       const key = keys?.[i] ?? i
       const child = fields[key]
       if (separate(child)) {
-        if (parts.length > first) parts.push(',')
-        if (!array) parts.push(JSON.stringify(key), ':')
+        if (pieces > first) await emit(',')
+        if (!array) await emit(JSON.stringify(key), ':')
         const item = await roundTrip(child)
-        if (Array.isArray(snapshot)) snapshot.push(item)
+        if (!keep) {
+          // The child checked itself.
+        } else if (Array.isArray(snapshot)) snapshot.push(item)
         else snapshot[key] = item
         i++
       } else {
@@ -76,18 +118,19 @@ export async function encodeDetachedResultBlob(
         const group = keys
           ? Object.fromEntries(keys.slice(start, i).map((k) => [k, fields[k]]))
           : (value as unknown[]).slice(start, i)
-        const part = nativeRoundTrip(group)
+        const part = nativeRoundTrip(group, keep)
         const inner = part.text.slice(1, -1)
         if (inner) {
-          if (parts.length > first) parts.push(',')
-          parts.push(inner)
+          if (pieces > first) await emit(',')
+          await emit(inner)
         }
+        if (!keep) continue
         if (Array.isArray(snapshot)) snapshot.push(...(part.snapshot as unknown[]))
         else Object.assign(snapshot, part.snapshot)
       }
     }
     if (!array) Object.setPrototypeOf(snapshot, Object.prototype)
-    parts.push(array ? ']' : '}')
+    await emit(array ? ']' : '}')
     return snapshot
   }
 }
@@ -100,10 +143,17 @@ interface EncodeOptions {
   readonly refuseSharedMemory?: boolean
 }
 
-function nativeRoundTrip(value: unknown): { text: string; snapshot: unknown } {
+function nativeRoundTrip(value: unknown, keep: boolean): { text: string; snapshot?: unknown } {
   const text = JSON.stringify(value)
   if (text === undefined) throw new Error('result blob must contain JSON')
-  return { text, snapshot: JSON.parse(text) }
+  const snapshot: unknown = JSON.parse(text)
+  if (keep) return { text, snapshot }
+  // A kept snapshot is checked whole. A dropped one is checked here: a value JSON changes (a
+  // Date, a hole) must not be stored under the address of what it was.
+  const source = contentAddress(value)
+  const stored = contentAddress(snapshot)
+  if (source !== stored) throw blobMismatch(source, stored)
+  return { text }
 }
 
 /** @internal shared with the SQL-backed store. */
@@ -113,10 +163,11 @@ export async function assertContentAddress(
   traversal?: CanonicalTraversal,
 ): Promise<void> {
   const expected = await contentAddressInSlices(artifact, traversal)
-  if (outRef !== expected) {
-    throw new Error(
-      `blob outRef '${outRef}' does not match the artifact content hash '${expected}'; ` +
-        'a content-addressed store refuses a mismatched ref (breaks the replay invariant)',
-    )
-  }
+  if (outRef !== expected) throw blobMismatch(outRef, expected)
 }
+
+const blobMismatch = (outRef: string, expected: string) =>
+  new Error(
+    `blob outRef '${outRef}' does not match the artifact content hash '${expected}'; ` +
+      'a content-addressed store refuses a mismatched ref (breaks the replay invariant)',
+  )

@@ -1,17 +1,25 @@
+import { readSync } from 'node:fs'
+import { StringDecoder } from 'node:string_decoder'
 import {
   assertNoSymlinkDescendant,
-  publishExclusiveDurableFileAsync,
+  publishExclusiveDurablePiecesAsync,
 } from '../../runtime/supervise/durable-file'
 import { detachedCopy } from '../../runtime/supervise/snapshot'
 import type { ResultBlobStore } from '../../runtime/supervise/types'
+import { parseJsonInSlices } from '../json-in-slices'
 import { isNoEntError } from '../jsonl-file'
-import { assertContentAddress, encodeDetachedResultBlob } from '../result-blob-codec'
+import {
+  assertContentAddress,
+  encodeDetachedResultBlob,
+  writeDetachedResultBlob,
+} from '../result-blob-codec'
 import { captureRunWriteContext } from '../run-fence'
 
 /**
  * FS `ResultBlobStore`. One JSON file per artifact under `dir`, named by a
  * filesystem-safe encoding of the `outRef` (`sha256:<hex>` → `sha256-<hex>.json`).
- * `put` fsyncs so a crash between writes never loses an acknowledged blob.
+ * `put` fsyncs so a crash between writes never loses an acknowledged blob. Both directions work
+ * in pieces, so an artifact may be longer than the longest string JavaScript can hold.
  *
  * @stable
  */
@@ -22,17 +30,23 @@ export class FileResultBlobStore implements ResultBlobStore {
 
   async put(outRef: string, artifact: unknown): Promise<void> {
     return this.writeContext(async () => {
-      const { parts } = await encodeResultBlob(outRef, artifact)
-      const text = parts.join('')
+      const detached = detachedCopy(artifact, 'result blob')
       const filePath = this.blobPath(outRef)
       assertNoSymlinkDescendant(this.dir, filePath, 'result blob')
       const fs = await import('node:fs/promises')
       await fs.mkdir(this.dir, { recursive: true })
       assertNoSymlinkDescendant(this.dir, filePath, 'result blob')
-      if (!(await publishExclusiveDurableFileAsync(filePath, text, { mode: 0o600 }))) {
-        const existing = await this.get(outRef)
-        await assertContentAddress(outRef, existing)
-      }
+      const published =
+        !(await exists(filePath)) &&
+        (await publishExclusiveDurablePiecesAsync(
+          filePath,
+          (write) => writeDetachedResultBlob(outRef, detached, write),
+          { mode: 0o600 },
+        ))
+      if (published) return
+      // The ref names what is on disk: `get` proves that, and a turn is stored under one ref twice.
+      await assertContentAddress(outRef, detached)
+      await this.get(outRef)
     })
   }
 
@@ -41,12 +55,12 @@ export class FileResultBlobStore implements ResultBlobStore {
     assertNoSymlinkDescendant(this.dir, filePath, 'result blob')
     const fs = await import('node:fs/promises')
     const { constants } = await import('node:fs')
-    let text: string
+    let artifact: unknown
     try {
       const handle = await fs.open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW)
       try {
         if (!(await handle.stat()).isFile()) throw new Error('result blob must be a regular file')
-        text = await handle.readFile('utf8')
+        artifact = await parseJsonInSlices(fileText(handle.fd))
       } finally {
         await handle.close()
       }
@@ -54,7 +68,6 @@ export class FileResultBlobStore implements ResultBlobStore {
       if (isNoEntError(err)) return undefined
       throw err
     }
-    const artifact: unknown = JSON.parse(text)
     await assertContentAddress(outRef, artifact)
     return artifact
   }
@@ -64,6 +77,28 @@ export class FileResultBlobStore implements ResultBlobStore {
       throw new Error('invalid result blob content address')
     return `${this.dir}/${outRef.replace(/:/g, '-')}.json`
   }
+}
+
+async function exists(path: string): Promise<boolean> {
+  const { lstat } = await import('node:fs/promises')
+  return lstat(path).then(
+    () => true,
+    (error: unknown) => {
+      if (isNoEntError(error)) return false
+      throw error
+    },
+  )
+}
+
+const READ_BYTES = 1024 * 1024
+
+/** An open file's text, one bounded piece at a time. */
+function* fileText(fd: number): Generator<string> {
+  const decoder = new StringDecoder('utf8')
+  const buffer = Buffer.allocUnsafe(READ_BYTES)
+  for (let read = readSync(fd, buffer); read > 0; read = readSync(fd, buffer))
+    yield decoder.write(buffer.subarray(0, read))
+  yield decoder.end()
 }
 
 export function encodeResultBlob(outRef: string, artifact: unknown) {

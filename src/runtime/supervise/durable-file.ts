@@ -24,6 +24,7 @@ import {
   openSync,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -77,6 +78,89 @@ export function publishExclusiveDurableFileAsync(
   )
 }
 
+/** Characters gathered before one staged append, so a large file costs hundreds of writes, not one
+ * per piece, and never one string of the whole. */
+const STAGED_APPEND_CHARS = 4 * 1024 * 1024
+
+/**
+ * `publishExclusiveDurableFileAsync` for content too large to hold as one string: `produce` hands
+ * it over in pieces, which reach a temporary file as they come. The finished file is published
+ * under the same no-clobber link, and a failed one is removed.
+ */
+export async function publishExclusiveDurablePiecesAsync(
+  filePath: string,
+  produce: (write: (piece: string) => Promise<void> | undefined) => Promise<void>,
+  options: DurableFileOptions = {},
+): Promise<boolean> {
+  const temporaryPath = `${filePath}.${randomUUID()}.tmp`
+  let batch: string[] = []
+  let chars = 0
+  const flush = (): Promise<void> => {
+    const text = batch.join('')
+    batch = []
+    chars = 0
+    return runFencedAsync('appendStagedFile', appendStagedFenced, temporaryPath, text, options)
+  }
+  try {
+    await produce((piece) => {
+      batch.push(piece)
+      chars += piece.length
+      return chars >= STAGED_APPEND_CHARS ? flush() : undefined
+    })
+    await flush()
+    return await runFencedAsync('publishStagedFile', publishStagedFenced, temporaryPath, filePath)
+  } catch (error) {
+    // The failure that stopped the write is the one to report.
+    await runFencedAsync('removeStagedFile', removeStagedFenced, temporaryPath).catch(() => {})
+    throw error
+  }
+}
+
+/** The fenced staged append the durable writer runs. @internal */
+export function appendStagedFenced(
+  temporaryPath: string,
+  text: string,
+  options: DurableFileOptions = {},
+): void {
+  fenceRunWrite(() => {
+    const flags =
+      fsConstants.O_APPEND | fsConstants.O_CREAT | fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW
+    const fd = openSync(temporaryPath, flags, options.mode ?? 0o666)
+    try {
+      writeFileSync(fd, text, 'utf8')
+    } finally {
+      closeSync(fd)
+    }
+  })
+}
+
+/** The fenced publication of a staged file the durable writer runs. @internal */
+export function publishStagedFenced(temporaryPath: string, filePath: string): boolean {
+  return fenceRunWrite(() => {
+    syncDurableFile(temporaryPath)
+    const published = linkExclusive(temporaryPath, filePath)
+    unlinkSync(temporaryPath)
+    return published
+  })
+}
+
+/** The fenced removal of an unpublished staged file the durable writer runs. @internal */
+export function removeStagedFenced(temporaryPath: string): void {
+  fenceRunWrite(() => rmSync(temporaryPath, { force: true }))
+}
+
+/** Link a finished temporary file to its name, or report that another writer's file holds it. */
+function linkExclusive(temporaryPath: string, filePath: string): boolean {
+  try {
+    linkSync(temporaryPath, filePath)
+  } catch (error) {
+    if (!isAlreadyExistsError(error)) throw error
+    return false
+  }
+  syncDurableDirectory(dirname(filePath))
+  return true
+}
+
 /** The fenced exclusive publication the durable writer runs. @internal */
 export function publishExclusiveFenced(
   filePath: string,
@@ -97,13 +181,7 @@ function publishExclusiveDurableFileUnchecked(
   let published = false
   try {
     writeExclusiveDurableFile(temporaryPath, content, options)
-    try {
-      linkSync(temporaryPath, filePath)
-      syncDurableDirectory(dirname(filePath))
-      published = true
-    } catch (error) {
-      if (!isAlreadyExistsError(error)) throw error
-    }
+    published = linkExclusive(temporaryPath, filePath)
   } catch (error) {
     operationFailed = true
     operationError = error

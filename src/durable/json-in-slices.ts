@@ -31,7 +31,7 @@ export function* stringifyStringPieces(value: string): Generator<string> {
 /** Stream bounded pieces without joining a transcript. In a valid document a
  * backslash belongs to a string. Carry only an unfinished escape to the next
  * piece, including when a SQL boundary cuts a long run of escaped backslashes. */
-function* pieces(source: string | readonly string[]): Generator<string> {
+function* pieces(source: string | Iterable<string>): Generator<string> {
   let carry = ''
   for (const part of typeof source === 'string' ? [source] : source) {
     for (let i = 0; i < part.length; i += STRING_PIECE) {
@@ -55,10 +55,15 @@ function* pieces(source: string | readonly string[]): Generator<string> {
   if (carry) yield carry
 }
 
-/** Parse a verified sequence of SQL chunks or a legacy inline document.
+/** Strings at least this long are shared when a document repeats them. */
+const SHARED_STRING_CHARS = 1024
+
+/** Parse one document held as a string or handed over in pieces (SQL chunks, a file being read).
+ * A long string the document repeats is held once: a turn's events name one tool output up to
+ * three times, and three copies of a large turn do not fit a default heap.
  * Explicit frames keep the stack independent of depth. Strings and primitives
  * use native JSON semantics. No chunk boundary implies a token boundary. */
-export async function parseJsonInSlices(source: string | readonly string[]): Promise<unknown> {
+export async function parseJsonInSlices(source: string | Iterable<string>): Promise<unknown> {
   const slice = replaySlice()
   const input = pieces(source)
   let text = ''
@@ -90,6 +95,14 @@ export async function parseJsonInSlices(source: string | readonly string[]): Pro
       at++
     }
   }
+  const repeated = new Map<string, string>()
+  const share = (value: string): string => {
+    if (value.length < SHARED_STRING_CHARS) return value
+    const held = repeated.get(value)
+    if (held !== undefined) return held
+    repeated.set(value, value)
+    return value
+  }
   const string = async (): Promise<string> => {
     let start = at++
     let parsed = ''
@@ -101,8 +114,8 @@ export async function parseJsonInSlices(source: string | readonly string[]): Pro
         while (text.charCodeAt(before) === 0x5c) before--
         at = quote + 1
         if ((quote - before) % 2 === 0) continue
-        if (first) return JSON.parse(text.slice(start, at)) as string
-        return parsed + (JSON.parse(`"${text.slice(start, at)}`) as string)
+        if (first) return share(JSON.parse(text.slice(start, at)) as string)
+        return share(parsed + (JSON.parse(`"${text.slice(start, at)}`) as string))
       }
       const piece = `${text.slice(start)}"`
       parsed += JSON.parse(first ? piece : `"${piece}`) as string
