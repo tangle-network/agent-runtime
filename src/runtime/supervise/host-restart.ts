@@ -28,6 +28,8 @@ export function rateLimitRefusal(error: unknown): object | undefined {
 export const HOST_RESTART_WINDOW_MS = 3 * 60_000
 /** The default `ProviderExecutorOptions.capacityRetryWindowMs`. */
 export const CAPACITY_RETRY_WINDOW_MS = 10 * 60_000
+/** How long a run without a deadline goes on reading an admitted execution it cannot reach. */
+export const UNREACHABLE_READ_WINDOW_MS = 24 * 60 * 60_000
 
 /**
  * Sandbox answers a request that outlived a planned host-agent restart's hold with 503
@@ -53,19 +55,22 @@ export const CAPACITY_RETRY_WINDOW_MS = 10 * 60_000
  * waits the same way until `deadlineMs` and the same execution is read again: it runs on while
  * its reads fail. real-work-benchmark-20261201a's root spent
  * 16 driver attempts on timed-out and unreachable reads of one admitted execution (spawn journal
- * rows 567-613) before attempt 82 read its typed result. Without a deadline only an explicit
- * placement refusal paces the admitted read. A provider rate limit (429 / rate-limit codes) waits
- * the same way inside the capacity window (#2787) so observation does not settle
- * `RETAINED_RESULT_READ_FAILED`. Terminal refusals and mismatched sessions fail.
+ * rows 567-613) before attempt 82 read its typed result. A run without a deadline can last for
+ * months, so there every read of an admitted execution waits up to {@link UNREACHABLE_READ_WINDOW_MS}
+ * for each outage, or `capacityWindowMs` when its caller set one: a worker whose read failed was
+ * otherwise lost to its manager while it worked on. A provider rate limit (429 / rate-limit codes)
+ * waits the same way (#2787) so observation does not settle `RETAINED_RESULT_READ_FAILED`.
+ * Terminal refusals and mismatched sessions fail.
  */
 export function hostRestartReconnect(
   signal: AbortSignal,
   deadlineMs = 0,
-  capacityWindowMs = CAPACITY_RETRY_WINDOW_MS,
+  capacityWindowMs?: number,
   /** Told of each wait for a machine the provider refused, before it begins. */
   onPlacementWait?: (refusal: object, nextAttemptAt: number) => void,
 ) {
   let since: number | undefined
+  let contactAt = 0
   let waits = 0
   let refused: object | undefined
   function advice(error: unknown) {
@@ -94,7 +99,7 @@ export function hostRestartReconnect(
     return (
       placementRefusal(error) !== undefined ||
       rateLimitRefusal(error) !== undefined ||
-      (deadlineMs > 0 && classifyRetainedPendingCause(error, 'execution') === 'transport')
+      classifyRetainedPendingCause(error, 'execution') === 'transport'
     )
   }
   async function retry(
@@ -107,19 +112,19 @@ export function hostRestartReconnect(
     const restarting = codes.includes('HOST_AGENT_RESTARTING')
     const busy = codes.includes('SIDECAR_BUSY')
     const lost =
-      operation === 'read' &&
-      deadlineMs > 0 &&
-      classifyRetainedPendingCause(error, 'execution') === 'transport'
+      operation === 'read' && classifyRetainedPendingCause(error, 'execution') === 'transport'
     if ((!capacity && !rateLimit && !busy && !restarting && !lost) || signal.aborted) return false
     const now = Date.now()
     since ??= now
     const deadline = deadlineMs > 0 ? deadlineMs : Number.POSITIVE_INFINITY
     const end =
-      restarting && !capacity && !rateLimit && !busy
+      restarting && !capacity && !rateLimit && !busy && !lost
         ? Math.min(deadline, since + HOST_RESTART_WINDOW_MS)
         : deadlineMs > 0
           ? deadlineMs
-          : since + capacityWindowMs
+          : operation === 'read' && capacityWindowMs === undefined
+            ? Math.max(since, contactAt) + UNREACHABLE_READ_WINDOW_MS
+            : since + (capacityWindowMs ?? CAPACITY_RETRY_WINDOW_MS)
     if (now >= end) return false
     refused = capacity ?? rateLimit
     const { retryAfterMs, retryUntil } = advice(error)
@@ -129,7 +134,7 @@ export function hostRestartReconnect(
     if (operation === 'admission' && capacity) onPlacementWait?.(capacity, until)
     while (!signal.aborted && Date.now() < until) await sleep(until - Date.now(), signal)
     if (signal.aborted || providerWake > end) return false
-    // A local capacity window permits one final same-key read. The next refusal ends the window.
+    // A local window permits one final same-key read. The next refusal ends the window.
     // A run deadline bounds the work itself, so it cannot start another read at its cutoff.
     return deadlineMs <= 0 || (wake < end && Date.now() < end)
   }
@@ -184,6 +189,10 @@ export function hostRestartReconnect(
     },
     get refused(): object | undefined {
       return refused
+    },
+    /** The provider answered for this execution, so a later failed read begins a new outage. */
+    reached(): void {
+      contactAt = Date.now()
     },
     settled(): void {
       since = undefined
