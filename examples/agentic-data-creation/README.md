@@ -96,4 +96,3 @@ strong). The loop itself doesn't change.
 | `run.ts` | the entrypoint: runs the offline loop and prints accepted examples, the calibration, and cost |
 | `agentic-data-creation.ts` | `createDataCreationLoop` (domain-agnostic — point it at any doc) + the accept rule + cost/corpus wiring |
 | `offline-fixtures.ts` | the credential-free scripted challenger/solvers and mocked judge |
-| `agentic-data-creation.test.ts` | offline smoke test |

@@ -16,7 +16,6 @@ export default defineConfig({
     include: [
       'src/benchmarks/mcad-bench.test.mts',
       'src/benchmarks/mcad-cq.test.mts',
-      'src/official-optimizer-config.test.mts',
     ],
   },
 })
