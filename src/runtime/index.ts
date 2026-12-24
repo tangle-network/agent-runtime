@@ -722,6 +722,7 @@ export {
   createActivityLog,
   DEFAULT_STALL_AFTER_MS,
   type ExecutorProgress,
+  type MachineWait,
   readWorkerProgress,
   type ScopeProgressInput,
   type TeamProgress,

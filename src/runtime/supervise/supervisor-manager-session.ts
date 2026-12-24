@@ -7,7 +7,9 @@ import { type CoordinationMcpHandle, serveCoordinationMcpForManager } from './co
 import type { DriverAttemptStop } from './driver-attempt-evidence'
 import type { RootSteer } from './driver-control-acknowledgers'
 import { createInbox, INBOX_RECEIPT_KEY, type Inbox, type InboxReceipt } from './inbox'
+import { machineBoundDrives } from './machine-wait'
 import { isPeerMailEnvelope, PEER_MAIL_WIRE_KEY } from './peer-mail'
+import { reportScopeOwnerMachine } from './scope-owner-materialization'
 import { createProgressTracker, progressStop, type SettledLedger } from './stop-rules'
 import type {
   CoordinationBinding,
@@ -137,6 +139,11 @@ export async function openManagerSession(
   state.ledger = mcp
   config.live.coordinator = mcp
   config.live.inbox = managerInboxRoute(config, state, controls)
+  // The inbox opens before the first turn is placed. A manager that needs a machine reads nothing
+  // until its provider has one, and its drive reports that; any other reads from now on.
+  reportScopeOwnerMachine(scope, {
+    state: machineBoundDrives.has(config.driveHarness) ? 'acquiring' : 'ready',
+  })
   return { state, mcp, controls, reachable: served.reachable }
 }
 

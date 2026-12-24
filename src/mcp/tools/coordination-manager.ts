@@ -39,6 +39,7 @@ import { createRouteRouting } from './coordination-route-routing'
 import { createSettlementDrain } from './coordination-settlement-drain'
 import { createSpawnAdmission } from './coordination-spawn-admission'
 import { createWorkerObservation } from './coordination-worker-observation'
+import { tellWorkerReach } from './coordination-worker-reach'
 import { createWorkerSettlement } from './coordination-worker-settlement'
 import { createWorkerTools } from './coordination-worker-tools'
 import { createWorkerOutputReader } from './worker-output'
@@ -165,6 +166,7 @@ export function createCoordinationToolsForManager(
   })
   const { liveWorkerCount, queuedWorkerCount, freeWorkerSlots, watchWorker, unwatchWorker } =
     workers
+  tellWorkerReach({ opts, bus, messages, lifetime })
   const waiting = createManagerWaiting({
     opts,
     bus,

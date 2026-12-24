@@ -2,7 +2,7 @@ import type { Scope } from '../../runtime'
 import { watchTrace } from '../../runtime/supervise/detector-monitor'
 import type { EventBus } from '../../runtime/supervise/event-bus'
 import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
-import type { WorkerProgress } from '../../runtime/supervise/progress'
+import type { MachineWait, WorkerProgress } from '../../runtime/supervise/progress'
 import { scopeNodeReaders } from '../../runtime/supervise/scope-observation'
 import { canonicalFindingEvent } from './coordination-analysts'
 import type { CoordinationToolsOptions, SettledWorker } from './coordination-contracts'
@@ -10,17 +10,44 @@ import { eventWorker } from './coordination-event-projection'
 import type { CoordinationEvent } from './coordination-events'
 import { modelSubstitutionReport } from './coordination-model-attribution'
 
+/** A worker without a machine, in the words its manager decides by. */
+function machineWaitReport({
+  since,
+  refusals,
+  reason,
+  nextAttemptAt,
+}: MachineWait): Record<string, unknown> {
+  const from = new Date(since).toISOString()
+  const next = nextAttemptAt === undefined ? undefined : new Date(nextAttemptAt).toISOString()
+  return {
+    waitingForMachine: {
+      since: from,
+      refusals,
+      ...(reason === undefined ? {} : { reason }),
+      ...(next === undefined ? {} : { nextAttemptAt: next }),
+    },
+    waitNote:
+      (refusals === 0
+        ? `this worker is being given a machine since ${from}. `
+        : `this worker has no machine: refused ${refusals === 1 ? 'once' : `${refusals} times`} since ${from}, and asked for again at ${next}. `) +
+      'It does no work and cannot be steered until it has one; a message sent with steer_agent is held and reaches it when it starts',
+  }
+}
+
 /**
- * Why a still-waiting worker has not started: the admission gate it is held on, the gate's reopen
- * time, and whether that reopen falls inside the worker's own deadline. Empty when the node is not
- * waiting. A manager reads this to stop steering a worker that cannot act in this run.
+ * Why a still-waiting worker has not started: the machine it has not been given, or the admission
+ * gate it is held on, the gate's reopen time, and whether that reopen falls inside the worker's
+ * own deadline. Empty when the node is not waiting. A manager reads this to decide whether to wait,
+ * and to stop steering a worker that cannot act in this run.
  */
 export function admissionWaitReport(node: {
   readonly gate?: 'budget' | 'slot' | 'seat'
   readonly resumeAt?: string
   readonly deadlineAt?: number
+  readonly machineWait?: MachineWait
 }): Record<string, unknown> {
-  if (node.gate === undefined) return {}
+  if (node.gate === undefined)
+    return node.machineWait === undefined ? {} : machineWaitReport(node.machineWait)
   const resumeAtMs = node.resumeAt === undefined ? undefined : Date.parse(node.resumeAt)
   const willRunInThisRun =
     resumeAtMs === undefined || !Number.isFinite(resumeAtMs) || node.deadlineAt === undefined
@@ -140,9 +167,15 @@ export function createWorkerObservation({
     )
       return undefined
     const parts: string[] = []
-    if (running.length > 0)
+    const unstarted = running.filter((node) => node.machineWait !== undefined)
+    const working = running.filter((node) => node.machineWait === undefined)
+    if (working.length > 0)
       parts.push(
-        `${running.length} worker${running.length === 1 ? ' is' : 's are'} still running (${running.map((node) => node.id).join(', ')})`,
+        `${working.length} worker${working.length === 1 ? ' is' : 's are'} still running (${working.map((node) => node.id).join(', ')})`,
+      )
+    if (unstarted.length > 0)
+      parts.push(
+        `${unstarted.length} worker${unstarted.length === 1 ? ' has' : 's have'} no machine yet (${unstarted.map((node) => node.id).join(', ')}); cancel_worker one you no longer need`,
       )
     const waiting = unqueued.length + queued.length
     if (waiting > 0)

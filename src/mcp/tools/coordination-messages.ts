@@ -24,6 +24,11 @@ export const downMessageRefusalReasons: Readonly<Record<DownMessageDeliveryOutco
       'the executor threw while accepting the message; the worker may or may not have received it',
   })
 
+/** Why nobody received a message Runtime keeps for a worker that has not started. */
+export const HELD_MESSAGE_REASON =
+  'that worker has not started, so its inbox is not open at this moment. The message is held and ' +
+  'reaches it when it starts; do not send it again. observe_agent says what the worker waits for'
+
 /** How a spawn CONTINUES a node's prior work: `'fresh'` starts a brand-new session (the default,
  *  and the only pre-continuity behavior); `'resume'` re-attaches to the node's most recent
  *  SETTLED worker — a NEW live worker is spawned whose spawn context carries the prior worker's
@@ -75,6 +80,9 @@ export interface DownMessageEvent {
   readonly instructionDigest: string
   readonly delivered: boolean
   readonly outcome: DownMessageDeliveryOutcome
+  /** Runtime keeps the message and sends it when the worker starts. That delivery is recorded
+   *  under the same `receiptId`. */
+  readonly held?: true
   readonly error?: string
 }
 

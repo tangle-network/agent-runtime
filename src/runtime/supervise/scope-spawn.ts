@@ -16,7 +16,9 @@ import {
   deadlineHandInLeadMs,
 } from './deadline'
 import { executableAgentSpecSnapshot } from './executable-spec'
+import { applyMachineReport, type WorkerReach } from './machine-wait'
 import { newExecutionAttemptId } from './materialization'
+import { isLiveNodeStatus } from './node-status'
 import { withBudgetResources } from './resources'
 import { BUDGET_CONTINUATION_TASK, type RetainedChildRecovery } from './retained-executor'
 import { createChildMaterialization } from './scope-child-materialization'
@@ -72,6 +74,7 @@ interface ScopeSpawnerDeps {
   isAdmissionClosed: () => boolean
   checkInAtTimeBox: (id: NodeId, controller: AbortController) => (() => void) | undefined
   handInBeforeTimeBox: (id: NodeId, msLeft: number) => boolean
+  tellReach: (reach: WorkerReach) => void
   releaseHeld: (child: LiveChild, reason: HeldRelease) => Promise<boolean>
   watchSettlement: (child: LiveChild) => void
   publishSettlement: (child: LiveChild, settlement: PreSeqSettled) => Promise<unknown>
@@ -369,6 +372,18 @@ class ScopeSpawner<Out> {
       readLive: () => live,
       completeEvidence: async () => materialization.complete(),
     })
+    // An executor that needs no machine reports none: its first step, then its first activity, are
+    // when its inbox can be open.
+    const tellReachable = () => {
+      if (isLiveNodeStatus(live.status) && live.machineWait === undefined)
+        this.deps.tellReach({ id, state: 'reachable' })
+    }
+    let active = false
+    const reachableOnce = () => {
+      if (active) return
+      active = true
+      tellReachable()
+    }
     const ctx = childExecutorContext(args, child, controller, {
       workerSlots: this.deps.workerSlots,
       permit,
@@ -376,7 +391,11 @@ class ScopeSpawner<Out> {
       workerTrace,
       retainedContext: retention.retainedContext,
       now,
-      onProgress: (event) => live.events.append(event, now()),
+      onProgress: (event) => {
+        live.events.append(event, now())
+        reachableOnce()
+      },
+      onMachine: (report) => applyMachineReport(live, report, now(), this.deps.tellReach),
     })
     const executor = resolved.value(child.spec, ctx) as Executor<C>
     const ownedTreeRoot = runtimeOwnedNestedDriverTreeRoot(executor, args.root, id)
@@ -403,8 +422,9 @@ class ScopeSpawner<Out> {
     })
     recordChildCancellation(live, executor, controller)
     child.admission.onStatus = (status) => {
-      live.status = status
+      live.status = status === 'running' && live.machineWait !== undefined ? 'acquiring' : status
     }
+    child.admission.onStarted = () => setImmediate(tellReachable)
     children.set(id, live)
     this.counts.live++
     if (live.status === 'queued') this.counts.queued++

@@ -90,6 +90,7 @@ export async function runChild<C>(
     const ran = recovering
       ? executor.recover!(task, childAbort.signal)
       : executor.execute(task, childAbort.signal)
+    admission.onStarted?.()
     let artifact: ExecutorResult<C>
     let terminalSpend: Spend
     if (isAsyncIterable<UsageEvent>(ran)) {

@@ -2,6 +2,7 @@ import { ValidationError } from '../../errors'
 import { resolveAgentEnvironmentProvider } from '../environment-provider/provider-registry'
 import { ContextTransitionRefusedError } from './context-overflow'
 import { harnessTurnFailure } from './driver-execution-attempt'
+import { machineBoundDrives } from './machine-wait'
 import {
   committedTranscriptDigest,
   ManagerDriveSession,
@@ -25,6 +26,7 @@ import {
 } from './retained-scope-owner'
 import type { RootStreamSink } from './root-stream'
 import type { ExecutorConfig } from './runtime'
+import { reportScopeOwnerMachine } from './scope-owner-materialization'
 import { executionSeatStages } from './seat-chain'
 import { executeDriverAttempt } from './supervise-driver-attempt'
 import type { DriveHarness } from './supervisor-agent'
@@ -91,6 +93,7 @@ export function driveHarnessFromBackend(
       const replayedFailure = harnessTurnFailure(manager.ownerRuntime, acceptedOwner)
       if (replayedFailure !== undefined) throw replayedFailure
       state.managerArtifact = acceptedOwner
+      reportScopeOwnerMachine(scope, { state: 'ready' })
       return
     }
     await executeDriverAttempt({
@@ -123,6 +126,7 @@ export function driveHarnessFromBackend(
       drive,
     })
   }
+  if (backend.backend === 'provider') machineBoundDrives.add(drive)
   drive.resultArtifact = () => state.managerArtifact
   if (backend.backend === 'provider' && backend.outputFile !== undefined) {
     drive.withFileOutput = (submission, accept) => {

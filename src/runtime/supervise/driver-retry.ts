@@ -240,6 +240,8 @@ export interface DriverRetryRun {
   /** How a completed drive that left work open waits. Omit = a completed drive is the end. */
   readonly wait?: DriverWaitPolicy
   readonly onAttempt?: (record: DriverAttemptRecord) => void | Promise<void>
+  /** Called as the loop waits on a provider that refused this node a machine. */
+  readonly onPlacementWait?: (refusal: object, nextAttemptAt: number) => void
   /** Called as a barren pause begins, before the loop sleeps through it. */
   readonly onBarrenPause?: (pause: DriverBarrenPause) => void | Promise<void>
   /**

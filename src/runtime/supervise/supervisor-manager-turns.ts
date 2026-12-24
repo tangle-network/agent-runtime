@@ -39,6 +39,7 @@ import {
   recordScopeOwnerPause,
 } from './scope'
 import { scopeDeadlineExtension, scopeOwnerMeter } from './scope-capabilities'
+import { reportScopeOwnerMachine } from './scope-owner-materialization'
 import { authoredSeatStages } from './seat-chain'
 import type { SupervisorAgentDeps } from './supervisor-agent-contracts'
 import type { SupervisorProfile } from './supervisor-agent-profile'
@@ -242,6 +243,8 @@ export async function driveManagerTurns(inputs: ManagerTurnInputs): Promise<unkn
           }
         : {}),
       onAttempt: (record) => recordManagerAttempt(loop, record),
+      onPlacementWait: (refusal, nextAttemptAt) =>
+        reportScopeOwnerMachine(scope, { state: 'refused', refusal, nextAttemptAt }),
       onBarrenPause: (pause) => recordScopeOwnerBarrenPause(loop.session.state.scope, pause),
     })
     driverFailed = false

@@ -368,7 +368,14 @@ export function createPeerMailbox(opts: PeerMailboxOptions): PeerMailbox {
           cause instanceof Error ? cause.message : String(cause),
         )
       }
-      if (!delivered) return record(envelope, 'worker-has-no-inbox')
+      if (!delivered)
+        return record(
+          envelope,
+          'worker-has-no-inbox',
+          node.machineWait === undefined
+            ? undefined
+            : 'that worker has no machine to run on yet; mail it once it has started',
+        )
 
       inboxLoad.set(to, { count: load.count + 1, bytes: load.bytes + bodyBytes })
       envelopeById.set(envelope.mailId, envelope)

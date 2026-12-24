@@ -21,6 +21,7 @@ import {
   executorObservation,
 } from './executor-observation'
 import { recordHarnessTranscriptEvidence } from './harness-transcript-evidence'
+import type { MachineReport } from './machine-wait'
 import {
   authoredProfileDigest,
   knownExecutionBindingReceipt,
@@ -782,7 +783,13 @@ export function scopeOwnerExecutionObservation(
       else observeTool(event, Date.now())
       onProgress(event)
     },
+    (report) => state?.inheritedObservation?.machine(report),
   )
   const observeTool = createToolProgressObserver(observation)
   return observation
+}
+
+/** Tell a nested manager's lead whether the manager has the machine it runs on. A root has no lead. */
+export function reportScopeOwnerMachine(scope: Scope<unknown>, report: MachineReport): void {
+  ownerMaterializationStates.get(scope)?.inheritedObservation?.machine(report)
 }

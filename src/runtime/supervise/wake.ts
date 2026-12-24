@@ -103,6 +103,39 @@ export function refreshedWake(
   }
 }
 
+/** Which workers run, and which cannot yet: those work and read nothing until they can. */
+export function workerStandingLines(
+  live: ReadonlyArray<{
+    readonly id?: unknown
+    readonly label?: unknown
+    readonly status?: unknown
+  }>,
+): string[] {
+  const named = (worker: (typeof live)[number], standing?: string) => {
+    const about = [worker.label, standing].filter((text) => text !== undefined).join(', ')
+    return about === '' ? String(worker.id) : `${String(worker.id)} (${about})`
+  }
+  const waiting = live.filter((worker) =>
+    ['pending', 'queued', 'acquiring'].includes(String(worker.status)),
+  )
+  const running = live.filter((worker) => !waiting.includes(worker))
+  return [
+    `Workers running: ${running.length === 0 ? 'none' : running.map((worker) => named(worker)).join('; ')}.`,
+    ...(waiting.length === 0
+      ? []
+      : [
+          `Workers not running yet: ${waiting
+            .map((worker) =>
+              named(
+                worker,
+                worker.status === 'acquiring' ? 'no machine yet' : 'waiting for a slot',
+              ),
+            )
+            .join('; ')}.`,
+        ]),
+  ]
+}
+
 /** The input a woken manager's next turn receives. */
 export function composeWakeInput(
   wake: ManagerWake,
@@ -137,12 +170,7 @@ export function composeWakeInput(
     lines.push('', '## Events', '')
     for (const event of wake.events) lines.push(`- ${JSON.stringify(event)}`)
   }
-  lines.push(
-    '',
-    wake.live.length === 0
-      ? 'Workers running: none.'
-      : `Workers running: ${wake.live.map((worker) => String(worker.id)).join(', ')}.`,
-  )
+  lines.push('', ...workerStandingLines(wake.live))
   if (wake.freeSlots !== null) lines.push(`Free worker slots: ${wake.freeSlots}.`)
   lines.push('', WAIT_BY_ENDING_TURN)
   return lines.join('\n')

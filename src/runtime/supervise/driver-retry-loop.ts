@@ -48,6 +48,7 @@ import {
   cappedDoublingMs,
   jitteredMs,
   PLACEMENT_SIGNALS,
+  placementRefusal,
   RATE_LIMIT_SIGNALS,
   reportedResetAt,
   sameCauseLimit,
@@ -734,6 +735,8 @@ export class DriverRetryLoop {
     if (rotatingSeat) {
       this.rotatedFrom = unavailableResumeAt(reportedResetAt(error, pausedAt), pausedAt)
     }
+    const refusal = placementRefusal(error)
+    if (refusal !== undefined) run.onPlacementWait?.(refusal, pausedAt + pause)
     await limits.sleep(pause, run.signal)
     // Waiting for capacity is not transient outage time: a streak begun before it keeps its age
     // (terraform-dc-tokens-20261006d's root waited out 16 minutes of capacity refusals).

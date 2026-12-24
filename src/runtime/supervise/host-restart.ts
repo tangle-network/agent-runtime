@@ -62,6 +62,8 @@ export function hostRestartReconnect(
   signal: AbortSignal,
   deadlineMs = 0,
   capacityWindowMs = CAPACITY_RETRY_WINDOW_MS,
+  /** Told of each wait for a machine the provider refused, before it begins. */
+  onPlacementWait?: (refusal: object, nextAttemptAt: number) => void,
 ) {
   let since: number | undefined
   let waits = 0
@@ -124,6 +126,7 @@ export function hostRestartReconnect(
     const providerWake = Math.max(now + retryAfterMs, retryUntil)
     const wake = Math.max(providerWake, now + cappedDoublingMs(++waits, 1_000, 30_000))
     const until = Math.min(wake, end)
+    if (operation === 'admission' && capacity) onPlacementWait?.(capacity, until)
     while (!signal.aborted && Date.now() < until) await sleep(until - Date.now(), signal)
     if (signal.aborted || providerWake > end) return false
     // A local capacity window permits one final same-key read. The next refusal ends the window.

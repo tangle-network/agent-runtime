@@ -11,7 +11,7 @@ import type {
   ResourceRequest,
 } from './coordination-contracts'
 import { obj, parseContinuity, str } from './coordination-input'
-import { downMessageRefusalReasons } from './coordination-messages'
+import { downMessageRefusalReasons, HELD_MESSAGE_REASON } from './coordination-messages'
 import {
   profileSchemaIssues,
   profileTableRefusal,
@@ -341,7 +341,9 @@ function observeAgentTool(ctx: WorkerToolsCtx): McpToolDescriptor {
       'is not stalled. A queued worker says WHY it waits: `gate` (`slot`, `budget` or `seat`) and, ' +
       "for a model seat, `resumeAt`. When `resumeAt` falls after the worker's own deadline it " +
       'reports `willRunInThisRun: false` — it will not act in this run, so cancel_worker it or do ' +
-      'the work yourself. ' +
+      'the work yourself. A worker with `waitingForMachine` has no machine and does no work until it gets one: ' +
+      'it says since when, how often the provider refused one, why, and when it asks again. You may ' +
+      'keep waiting, cancel_worker it, spawn one with smaller `resources`, or do the work yourself. ' +
       'A completed worker reports its terminal status and output before your next wake. ' +
       '`settlementPending` means its event has not yet been delivered. The output is ' +
       'what the worker submitted, often a plain string, else its provider ' +
@@ -533,6 +535,8 @@ function steerAgentTool({ workers, steerWorker }: WorkerToolsCtx): McpToolDescri
       'Send a message DOWN to a still-LIVE worker (parent→child): a new instruction, a course ' +
       'correction, or a continuation. The worker reads it at its next step boundary — and before ' +
       'it may settle, so it cannot finish while a message it never read is pending. A worker that ' +
+      'has not started yet returns delivered:false and `held: true`: the message is kept and ' +
+      'reaches it when it starts. A worker that ' +
       'already settled is gone (returns delivered:false) — spawn a fresh one instead.',
     inputSchema: {
       type: 'object',
@@ -562,7 +566,8 @@ function steerAgentTool({ workers, steerWorker }: WorkerToolsCtx): McpToolDescri
       return {
         delivered: false,
         outcome: delivery.outcome,
-        reason: downMessageRefusalReasons[delivery.outcome],
+        ...(delivery.held ? { held: true } : {}),
+        reason: delivery.held ? HELD_MESSAGE_REASON : downMessageRefusalReasons[delivery.outcome],
         progress: workers.readProgress(workerId) ?? null,
       }
     },

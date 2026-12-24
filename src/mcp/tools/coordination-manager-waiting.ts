@@ -77,11 +77,16 @@ function hasOpenWork(env: WaitingEnv, options?: { readonly includeSettled?: bool
   )
 }
 
-// Every live worker reports progress and none is stalled; unknown progress counts as stalled.
+// Every live worker reports progress and none is stalled; unknown progress counts as stalled. One
+// without a machine makes none, so its manager is still woken to reconsider it.
 function liveWorkersProgressing({ workers }: WaitingEnv): boolean {
   const running = workers.openWork().running
   return (
-    running.length > 0 && running.every((node) => workers.readProgress(node.id)?.stalled === false)
+    running.length > 0 &&
+    running.every((node) => {
+      const progress = workers.readProgress(node.id)
+      return progress?.stalled === false && progress.machineWait === undefined
+    })
   )
 }
 

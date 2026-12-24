@@ -182,7 +182,15 @@ function appendPriorCoordination(lines: string[], prior?: PriorCoordination): vo
     const outcomes = new Map(
       (prior?.deliveryEvidence ?? [])
         .filter((event) => event.type === 'steer' || event.type === 'answer')
-        .map((event) => [event.down.receiptId, event.down.outcome] as const),
+        .map(
+          (event) =>
+            [
+              event.down.receiptId,
+              event.down.held
+                ? 'held-until-start, lost with that process: send it again if it still applies'
+                : event.down.outcome,
+            ] as const,
+        ),
     )
     lines.push(
       '',
