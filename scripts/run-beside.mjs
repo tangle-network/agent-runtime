@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// Placement waits beside the whole run. Only a successful main command may start the
-// remaining commands, each in a separate process so Vitest cannot share a worker pool.
+// Run every command at once, each in its own process so Vitest cannot share a worker pool.
+// The first failure stops the others and is this command's exit code.
 import { spawn } from 'node:child_process'
 
-const [lane, main, ...after] = process.argv.slice(2)
-if (!lane || !main || after.some((command) => !command)) {
-  console.error("usage: node scripts/run-beside.mjs '<lane>' '<main>' ['<after main>' ...]")
+const commands = process.argv.slice(2)
+if (commands.length < 2 || commands.some((command) => !command)) {
+  console.error("usage: node scripts/run-beside.mjs '<command>' '<command>' ['<command>' ...]")
   process.exit(2)
 }
 
@@ -46,5 +46,5 @@ function run(command) {
   })
 }
 
-await Promise.all([run(lane), run(main).then(() => Promise.all(after.map(run)))])
+await Promise.all(commands.map(run))
 process.exitCode = failure

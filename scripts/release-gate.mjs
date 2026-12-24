@@ -6,7 +6,10 @@ import { fileURLToPath } from 'node:url'
 
 const repository = 'tangle-network/agent-runtime'
 const repoUrl = `https://github.com/${repository}.git`
-const context = 'gate/release-check'
+const command = 'pnpm run release:check'
+// `release:check` runs these parts in order; each may instead be gated by itself, on its own host.
+export const releaseParts = ['package', 'latency', 'suite', 'queues']
+const context = (part) => `gate/release-check/${part}`
 const gateId = '(?:beelink[12]|sandbox)-[a-f0-9]{32}'
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim()
 const description = (tree, gate) => `release-check-v1 tree=${tree} gate=${gate}`
@@ -17,24 +20,29 @@ export function attestReleaseGate(commit, gated) {
     throw new Error('tagged and gated trees differ; qualify the merged tree before transferring proof')
   const lookup = spawnSync('beelink-gate', ['--receipt', repoUrl, gated], { encoding: 'utf8', timeout: 120_000 })
   if (lookup.status !== 0 || lookup.stderr.trim()) throw new Error('cannot read complete authoritative gate receipt history')
-  const receipt = releaseReceipt(lookup.stdout.trim().split('\n').filter(Boolean).map((row) => JSON.parse(row)), gated)
+  const rows = lookup.stdout.trim().split('\n').filter(Boolean).map((row) => JSON.parse(row))
+  // Every part is proven before any status says so.
+  const receipts = releaseParts.map((part) => [part, releaseReceipt(rows, gated, part)])
   const tree = git('rev-parse', `${commit}^{tree}`)
-  for (const sha of new Set([gated, commit])) {
-    const status = JSON.parse(execFileSync('gh-drew', ['api', `repos/${repository}/statuses/${sha}`, '--method', 'POST',
-      '-f', 'state=success', '-f', `context=${context}`, '-f', `description=${description(tree, receipt.gate_id)}`,
-      '-f', `target_url=https://github.com/${repository}/commit/${gated}`], { encoding: 'utf8' }))
-    if (status.creator?.login !== 'drewstone' || status.state !== 'success' || status.context !== context)
-      throw new Error('release proof was not issued by the trusted release identity')
+  for (const [part, receipt] of receipts) {
+    for (const sha of new Set([gated, commit])) {
+      const status = JSON.parse(execFileSync('gh-drew', ['api', `repos/${repository}/statuses/${sha}`, '--method', 'POST',
+        '-f', 'state=success', '-f', `context=${context(part)}`, '-f', `description=${description(tree, receipt.gate_id)}`,
+        '-f', `target_url=https://github.com/${repository}/commit/${gated}`], { encoding: 'utf8' }))
+      if (status.creator?.login !== 'drewstone' || status.state !== 'success' || status.context !== context(part))
+        throw new Error('release proof was not issued by the trusted release identity')
+    }
+    console.log(`release:check:${part} receipt ${receipt.gate_id} bound to ${commit} tree ${tree}`)
   }
-  console.log(`release:check receipt ${receipt.gate_id} bound to ${commit} tree ${tree}`)
 }
 
-/** The newest successful release:check receipt that tested `gated` itself, never `gated` merged with main.
+/** The successful receipt that proves `part` of release:check on `gated` itself, never `gated` merged with main: the
+ *  newest one that ran that part, alone or in the whole command. A later failure of either revokes an older pass.
  *  A `--branch` gate tests its head exactly however main moves, so a release head gated that way is proven
  *  while other changes keep landing; a detached gate is exact only while its head already contains main. */
-export function releaseReceipt(rows, gated) {
+export function releaseReceipt(rows, gated, part) {
   const applicable = rows.filter((row) => row.repo === `github.com/${repository}` && row.sha === gated &&
-    row.mode === 'install' && row.class === 'normal' && row.command === 'pnpm run release:check')
+    row.mode === 'install' && row.class === 'normal' && [command, `${command}:${part}`].includes(row.command))
     .sort((a, b) => String(b.at).localeCompare(String(a.at)))
   const receipt = applicable[0]
   if (!receipt || receipt.exit !== 0 || !ranToEnd(receipt) || typeof receipt.at !== 'string' ||
@@ -42,7 +50,7 @@ export function releaseReceipt(rows, gated) {
     !Number.isFinite(Date.parse(receipt.at)) ||
     applicable.some((row) => row.at === receipt.at && row.gate_id !== receipt.gate_id) ||
     !/^(?:beelink[12]|sandbox)$/.test(receipt.host ?? '') ||
-    !new RegExp(`^${receipt.host}-[a-f0-9]{32}$`).test(receipt.gate_id ?? '')) throw new Error('no successful normal/install release:check receipt for the gated commit')
+    !new RegExp(`^${receipt.host}-[a-f0-9]{32}$`).test(receipt.gate_id ?? '')) throw new Error(`no successful normal/install receipt of release:check or release:check:${part} for the gated commit`)
   if (receipt.tested_sha !== gated || !['exact', 'on_base', 'contains_base'].includes(receipt.merge)) {
     throw new Error('release:check tested a different commit; qualify the exact release revision after it is on main')
   }
@@ -62,6 +70,7 @@ function ranToEnd(receipt) {
 export async function hasReleaseGate() {
   const sha = git('rev-parse', 'HEAD')
   const tree = git('rev-parse', 'HEAD^{tree}')
+  const pending = new Set(releaseParts)
   // GitHub orders newest first. A later failure/pending status revokes an older success.
   for (let page = 1; ; page += 1) {
     const response = await fetch(`https://api.github.com/repos/${repository}/commits/${sha}/statuses?per_page=100&page=${page}`, {
@@ -70,10 +79,15 @@ export async function hasReleaseGate() {
     })
     if (!response.ok) throw new Error(`cannot read release proof: GitHub HTTP ${response.status}`)
     const statuses = await response.json()
-    const status = statuses.find((entry) => entry.context === context)
-    if (status) return status.state === 'success' && status.creator?.login === 'drewstone' &&
-      new RegExp(`^release-check-v1 tree=${tree} gate=${gateId}$`).test(status.description ?? '') &&
-      new RegExp(`^https://github.com/${repository}/commit/[a-f0-9]{40}$`).test(status.target_url ?? '')
+    for (const part of [...pending]) {
+      const status = statuses.find((entry) => entry.context === context(part))
+      if (!status) continue
+      if (status.state !== 'success' || status.creator?.login !== 'drewstone' ||
+        !new RegExp(`^release-check-v1 tree=${tree} gate=${gateId}$`).test(status.description ?? '') ||
+        !new RegExp(`^https://github.com/${repository}/commit/[a-f0-9]{40}$`).test(status.target_url ?? '')) return false
+      pending.delete(part)
+    }
+    if (pending.size === 0) return true
     if (statuses.length < 100) return false
     if (page >= 10) throw new Error('release proof status history exceeded bounded lookup')
   }
