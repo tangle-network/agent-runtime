@@ -111,6 +111,7 @@ export function driveHarnessFromBackend(
       coordinationCredentialSigned: args.coordinationCredentialSigned,
       coordinationBindCredential: args.coordinationBindCredential,
       peerMailUrl: args.peerMailUrl,
+      resources: args.resources,
       stopSignal: args.stopSignal,
       coordinationTools: args.coordinationTools,
       session: args.session,

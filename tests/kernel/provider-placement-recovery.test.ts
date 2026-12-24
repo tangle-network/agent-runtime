@@ -87,35 +87,39 @@ describe('provider placement retained restart', () => {
   it.each([
     [
       'identity',
+      'provider',
       (changed: ProviderPlacement) => {
         changed.id = 'other-seat'
       },
     ],
     [
       'public provider configuration',
+      'create.providerOptions',
       (changed: ProviderPlacement) => {
         changed.create.providerOptions = { region: 'eu-west' }
       },
     ],
     [
       'resources',
+      'create.resources',
       (changed: ProviderPlacement) => {
         changed.create.resources = { cpu: 4 }
       },
     ],
     [
       'credential reference',
+      'create.secrets',
       (changed: ProviderPlacement) => {
         changed.create.secrets = ['other-credential']
       },
     ],
-  ] as const)('refuses changed %s before reconnecting or creating', async (_name, change) => {
+  ] as const)('refuses changed %s before reconnecting or creating', async (_name, part, change) => {
     const fixture = await interruptAfterDispatch()
     const changed = structuredClone(placement)
     change(changed)
     const before = { ...fixture.counts }
     await expect(fixture.recover(changed)).rejects.toMatchObject({
-      cause: { message: 'retained run intent conflicts with replay material' },
+      cause: { message: `retained run intent conflicts with replay material: ${part}` },
     })
     expect(fixture.counts).toEqual(before)
   })
@@ -130,7 +134,9 @@ describe('provider placement retained restart', () => {
     await expect(
       fixture.recover(selected, { providerOptions: { region: 'eu-west' } }),
     ).rejects.toMatchObject({
-      cause: { message: 'retained run intent conflicts with replay material' },
+      cause: {
+        message: 'retained run intent conflicts with replay material: create.providerOptions',
+      },
     })
     expect(fixture.counts).toEqual(before)
   })

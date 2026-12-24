@@ -1,4 +1,5 @@
 import { ValidationError } from '../../errors'
+import { RetainedIntentConflictError } from '../retained-run-intent'
 import { runtimeLimitCount } from '../runtime-limits'
 import { sleep } from '../util'
 import {
@@ -522,7 +523,11 @@ export class DriverRetryLoop {
         ? 'unavailable'
         : classifyDriverFailure(error, this.run.signal, this.run.stopSignal)
     const after = this.run.progress()
-    const progressed = madeProgress(before, after)
+    // Progress is read run-wide. A replay that conflicts with its journaled request moved nothing and
+    // never will, whatever the rest of the run spent meanwhile: two helpers of one play met the same
+    // conflict 19 and 21 times over an hour because their siblings' tokens reset every bound here.
+    const conflicted = causeChain(error).some((link) => link instanceof RetainedIntentConflictError)
+    const progressed = !conflicted && madeProgress(before, after)
     if (progressed) {
       this.abandonments = 0
       this.stopPauses = 0

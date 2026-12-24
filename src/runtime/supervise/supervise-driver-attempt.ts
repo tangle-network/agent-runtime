@@ -408,6 +408,9 @@ async function providerAttemptFactory(
     defaults: {
       ...defaults,
       env,
+      ...(input.resources === undefined
+        ? {}
+        : { resources: { ...defaults.resources, ...input.resources } }),
       runtimeAttachments: {
         mcp: {
           ...defaults.runtimeAttachments?.mcp,

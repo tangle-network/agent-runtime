@@ -580,6 +580,7 @@ async function invokeManagerHarness(
       coordinationCredentialSigned: mcp.credentialSigned,
       coordinationBindCredential: mcp.bindCredential,
       ...(deps.peerMailUrl ? { peerMailUrl: deps.peerMailUrl } : {}),
+      ...(deps.resources ? { resources: deps.resources } : {}),
       stopSignal: state.stopController.signal,
       coordinationTools: loop.coordinationTools,
       onModelEvent: () => {

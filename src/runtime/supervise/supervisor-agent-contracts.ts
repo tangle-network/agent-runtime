@@ -40,6 +40,7 @@ import type {
   NodeExecutionIdentity,
   ResultBlobStore,
   Scope,
+  SpawnOpts,
 } from './types'
 import type { ManagerWakePolicy } from './wake'
 
@@ -170,6 +171,8 @@ export interface DriveHarness {
     readonly coordinationBindCredential?: CoordinationMcpHandle['bindCredential']
     /** Parent-minted peer post office. Runtime attachment only, never part of the profile. */
     readonly peerMailUrl?: string
+    /** The machine this manager was asked for, over the backend's default one. */
+    readonly resources?: SpawnOpts['resources']
     /** Fires when the coordination server accepts a result or declares completion. */
     readonly stopSignal?: AbortSignal
     /** Data-only product tool surface mounted on the coordination MCP. Runtime-owned drivers include
@@ -230,6 +233,8 @@ export type ResolveDriveHarness = (context: DriveHarnessOwnerContext) => DriveHa
 export interface SupervisorAgentDeps {
   /** Parent post office bound to this manager's worker identity. */
   readonly peerMailUrl?: string
+  /** The machine this manager was asked for (`WorkerSpawnContext.resources`). */
+  readonly resources?: SpawnOpts['resources']
   readonly blobs: ResultBlobStore
   /** Resolve a spawned worker `profile` to a leaf agent — the recursion seam (same for both arms). */
   readonly makeWorkerAgent: MakeWorkerAgent

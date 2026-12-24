@@ -48,10 +48,12 @@ import { createRetainedRunHandle } from './retained-run-handle'
 import {
   matchesRetainedIntent,
   modelSendBudgetDigest,
+  RetainedIntentConflictError,
   rejectUnusedEnvironment,
   requireModelSendBudgetSupport,
   retainedCreateMaterial,
   retainedEnvironmentMetadata,
+  retainedPartDigests,
   retainedTurnForDispatch,
   retainedTurnMaterial,
   verifyModelSendBudget,
@@ -929,9 +931,7 @@ function retainedRunIntent(
   }
   const turnFields =
     version === 'v1' ? { providerOptions: options.turn.providerOptions } : undefined
-  const requestDigest = canonicalCandidateDigest({
-    kind: version === 'v1' ? 'retained-run-intent.v1' : 'retained-run-intent.v2',
-    ...material,
+  const request = {
     ...(options.outputFile === undefined ? {} : { outputFile: options.outputFile }),
     ...(options.existingEnvironmentId === undefined
       ? {}
@@ -944,14 +944,22 @@ function retainedRunIntent(
             status: 'accepted',
           }),
         }),
-    create: retainedCreateMaterial(options.environment),
-    turn: retainedTurnMaterial(options.turn, contextTransfer, turnFields),
+  }
+  const create = retainedCreateMaterial(options.environment)
+  const turn = retainedTurnMaterial(options.turn, contextTransfer, turnFields)
+  const requestDigest = canonicalCandidateDigest({
+    kind: version === 'v1' ? 'retained-run-intent.v1' : 'retained-run-intent.v2',
+    ...material,
+    ...request,
+    create,
+    turn,
   })
   return {
     phase: 'intent',
     ...material,
     runId: `retained-intent-run:${requestDigest.slice('sha256:'.length)}`,
     requestDigest,
+    partDigests: retainedPartDigests({ request, create, turn }),
   }
 }
 
@@ -976,15 +984,17 @@ function assertExactRetainedRunIntent(
   contextTransfer: ContextTransferRequest | undefined,
 ): void {
   const expected = retainedRunIntent(options, identity, contextTransfer)
+  const recorded = parseRetainedRunIntent(received, expected)
+  const bound = ({ partDigests: _parts, ...intent }: RetainedRunIntentAdmission) => intent
   if (
     !matchesRetainedIntent(
-      parseRetainedRunIntent(received, expected),
-      expected,
+      bound(recorded),
+      bound(expected),
       modelSendBudgetDigest(options.environment),
-      () => retainedRunIntent(options, identity, contextTransfer, 'v1'),
+      () => bound(retainedRunIntent(options, identity, contextTransfer, 'v1')),
     )
   )
-    throw new Error('retained run intent conflicts with replay material')
+    throw new RetainedIntentConflictError({ ...recorded }, { ...expected })
 }
 
 function parseRetainedRunIntent(

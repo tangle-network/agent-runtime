@@ -441,6 +441,7 @@ function spawnedEvent<C>(
     label: opts.label,
     ...(opts.key !== undefined ? { key: opts.key } : {}),
     ...(opts.assignmentId === undefined ? {} : { assignmentId: opts.assignmentId }),
+    ...(opts.resources === undefined ? {} : { resources: opts.resources }),
     ...(successorOf === undefined ? {} : { successorOf }),
     ...(continuing === undefined
       ? {}
