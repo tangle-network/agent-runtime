@@ -155,13 +155,16 @@ test('offline tag CLI preserves immutable Git releases and exact runner admissio
   const merged = run('git', ['rev-parse', 'HEAD'], repo)
   let group = { id: 14, name: 'release-fixture', visibility: 'selected', inherited: false, allows_public_repositories: true,
     restricted_to_workflows: true, workflow_restrictions_read_only: false, selected_workflows: ['another/repository/.github/workflows/deploy.yml@refs/heads/main', `tangle-network/agent-runtime/.github/workflows/qualify-release.yml@${merged}`], extra: 'preserved' }
-  let scenario = 'normal', reads = 0, writes = 0, attestations = 0, testedCommit
+  let scenario = 'normal', reads = 0, writes = 0, testedCommit, receipts = [{ command: 'pnpm run release:check' }]
+  const attested = []
   const ref = 'tangle-network/agent-runtime/.github/workflows/qualify-release.yml@refs/tags/v4.0.0'
   const server = createServer(async (request, response) => { try {
     response.setHeader('content-type', 'application/json')
     if (request.url.startsWith('/repos/')) {
-      attestations += 1
-      response.end(JSON.stringify({ creator: { login: 'drewstone' }, state: 'success', context: 'gate/release-check' }))
+      let body = ''; for await (const chunk of request) body += chunk
+      const { state, context } = JSON.parse(body)
+      attested.push(context)
+      response.end(JSON.stringify({ creator: { login: 'drewstone' }, state, context }))
       return
     }
     if (request.url.startsWith('/orgs/tangle-network/actions/runner-groups?')) {
@@ -184,24 +187,24 @@ test('offline tag CLI preserves immutable Git releases and exact runner admissio
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   t.after(() => new Promise((resolve) => server.close(resolve)))
   // Real gh performs HTTP and JSON transport; only its endpoint is local to this fixture.
-  const receipt = JSON.stringify({
+  // One row per receipt, oldest first; the stand-in gate fills in the commit it is asked about.
+  const receiptRows = () => receipts.map(({ command, exit = 0 }, index) => JSON.stringify({
     repo: 'github.com/tangle-network/agent-runtime',
-    sha: '%s',
-    tested_sha: '%s',
+    sha: 'ASKED',
+    tested_sha: 'TESTED',
     mode: 'install',
     class: 'normal',
-    command: 'pnpm run release:check',
-    exit: 0,
+    command,
+    exit,
     timed_out: false,
     watchdog: false,
     checkout: 'detached',
     merge: 'contains_base', // a detached gate whose head already contained main tested that head itself
-    at: '2026-11-07T00:00:00Z',
+    at: `2026-11-07T00:00:0${index}Z`,
     host: 'beelink1',
-    gate_id: `beelink1-${'0'.repeat(32)}`,
-  })
-  const printReceipt = `printf '${receipt}\\n' "$3" "\${TESTED_COMMIT:-$3}"`
-  writeFileSync(join(bin, 'beelink-gate'), `#!/bin/sh\n${printReceipt}\n`, { mode: 0o755 })
+    gate_id: `beelink1-${String(index).repeat(32)}`,
+  })).join('\n')
+  writeFileSync(join(bin, 'beelink-gate'), '#!/bin/sh\nprintf "%s\\n" "$RECEIPTS" | sed "s/ASKED/$3/;s/TESTED/${TESTED_COMMIT:-$3}/"\n', { mode: 0o755 })
   writeFileSync(join(bin, 'gh-drew'), '#!/bin/sh\nendpoint="$2"\nshift 2\nclient=$(command -p -v gh || PATH="$FIXTURE_GH_PATH" command -v gh) || exit 127\nexec "$client" api "$FIXTURE_API/$endpoint" "$@"\n', { mode: 0o755 })
   // The offline adapter owns gh-drew. Keep operator shims out of its search path so its real gh
   // client talks directly to the fixture HTTP server using only the synthetic token.
@@ -213,7 +216,7 @@ test('offline tag CLI preserves immutable Git releases and exact runner admissio
     tagError = undefined
     try {
       await promisify(execFile)(process.execPath, [join(scripts, 'tag-release.mjs'), '4.0.0', ...args], {
-        cwd: repo, env: { ...env, TESTED_COMMIT: testedCommit ?? '' },
+        cwd: repo, env: { ...env, TESTED_COMMIT: testedCommit ?? '', RECEIPTS: receiptRows() },
       })
       return 0
     }
@@ -229,7 +232,7 @@ test('offline tag CLI preserves immutable Git releases and exact runner admissio
   testedCommit = unmerged
   assert.notEqual(await tag('--commit', merged, '--gate', merged), 0, 'a green gate for different tested bytes cannot authorize publication')
   testedCommit = undefined
-  assert.equal(attestations, 0, 'different tested bytes never receive a release status')
+  assert.deepEqual(attested, [], 'different tested bytes never receive a release status')
   assert.equal(run('git', ['tag', '--list'], remote), '')
   assert.equal(reads, 0, 'invalid releases never reach organization admission')
   run('git', ['switch', 'main'], repo)
@@ -240,7 +243,15 @@ test('offline tag CLI preserves immutable Git releases and exact runner admissio
   const advanced = run('git', ['rev-parse', 'HEAD'], repo)
   writeFileSync(join(repo, 'operator-note'), 'preserve uncommitted work\n')
   assert.notEqual(await tag('--gate', advanced), 0, 'default main version must match')
+  const parts = ['package', 'latency', 'suite', 'queues']
+  const partReceipts = parts.map((part) => ({ command: `pnpm run release:check:${part}` }))
+  for (receipts of [partReceipts.slice(0, 3), [{ command: 'pnpm run release:check' }, { ...partReceipts[2], exit: 1 }]])
+    assert.notEqual(await tag('--commit', merged, '--gate', merged), 0, 'a part without a pass, or failed since, proves no release')
+  assert.deepEqual(attested, [])
+  receipts = [{ command: 'pnpm run release:check', exit: 1 }, ...partReceipts]
   assert.equal(await tag('--commit', merged, '--gate', merged), 0, tagError)
+  assert.deepEqual([...new Set(attested)], parts.map((part) => `gate/release-check/${part}`))
+  receipts = [{ command: 'pnpm run release:check' }]
   assert.equal(run('git', ['rev-parse', 'v4.0.0^{}'], repo), merged)
   assert.equal(run('git', ['rev-parse', 'refs/heads/main'], remote), advanced)
   assert.equal(run('git', ['cat-file', '-t', 'refs/tags/v4.0.0'], repo), 'tag')

@@ -85,6 +85,19 @@ matches the command literally. Wrapping it in a shell script prevents reuse.
 beelink-gate --exact-detached auto https://github.com/tangle-network/agent-runtime.git "$gated_sha" -- pnpm run release:check
 ```
 
+`release:check` is four parts: `package`, `latency`, `suite` and `queues`. To finish sooner, gate
+each part at the same time on that commit, each in its own lane, instead of the whole command:
+
+```sh
+for part in package latency suite queues; do
+  BEELINK_GATE_LANE="release:agent-runtime-$part" beelink-gate --exact-detached auto https://github.com/tangle-network/agent-runtime.git "$gated_sha" -- pnpm run "release:check:$part" &
+done; wait
+```
+
+The tag needs a pass for every part; the newest run of a part, alone or in the whole command, decides
+it. After a failure, gate only the failed part again. `latency` holds the tests with time
+limits, so it is the part to place on a quiet host.
+
 After the PR merges, use [the tagging script](../scripts/tag-release.mjs).
 It needs no dependency install. Supply the version without a `v` and both full
 commit hashes. The latest matching check must have passed on the same tree.
@@ -108,7 +121,7 @@ organization owner check both entries and preserve all other restrictions.
 The owner serializes policy changes because GitHub has no conditional update here.
 
 The frozen tag selects its reusable qualification workflow. Reviewed main owns release
-line and gate-proof policy. Qualification reuses only the latest tree-bound status
+line and gate-proof policy. Qualification reuses only the latest tree-bound status of each part
 issued by `drewstone`; missing, untrusted or mismatching evidence runs `release:check`.
 A matching tree builds and qualifies exact archives without rerunning the source suite.
 The local release gate runs the source suite, optimizer and benchmark verification once. `Publish` runs
