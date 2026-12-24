@@ -36,7 +36,15 @@ async function* recordedTurn(path: string): AsyncGenerator<AgentEnvironmentEvent
     const { id, type, data } = JSON.parse(line)
     // A saved turn names the execution it came from. This one is replayed as another.
     const { executionId, sessionId, sandboxId, runControlRef, ...rest } = data
-    yield { id, type, data: rest }
+    // The Tangle provider hands a frame over three times: its data, normalized, and as it came.
+    const normalized = type === 'message.part.updated' ? { type, part: rest.part } : undefined
+    yield {
+      id,
+      type,
+      data: rest,
+      ...(normalized === undefined ? {} : { normalized }),
+      providerEvent: { id, type, data: rest },
+    }
   }
 }
 
