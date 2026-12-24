@@ -1,6 +1,14 @@
 import { RuntimeRunStateError } from '../../errors'
 import type { ResultBlobStore, SpawnJournal } from './types'
 
+const storageFailures = new WeakSet<object>()
+
+/** Whether this abort ends only this process: its records stopped saving, and the executions it
+ *  retains go on for the process that resumes the run. */
+export function abortedByStorageFailure(signal: AbortSignal): boolean {
+  return signal.reason instanceof Error && storageFailures.has(signal.reason)
+}
+
 /** One failed store operation revokes this controller's writes, never its retained executions. */
 export function guardRunPersistence(
   journal: SpawnJournal,
@@ -20,6 +28,7 @@ export function guardRunPersistence(
             `supervisor: durable state unavailable; restore storage and resume the same run (${cause instanceof Error ? cause.message : String(cause)})`,
             { cause },
           )
+          storageFailures.add(failure)
           interrupt(failure)
         }
         throw failure

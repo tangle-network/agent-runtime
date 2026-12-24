@@ -25,6 +25,7 @@ import {
   scopeRetainedOwnerTurnEnded,
 } from './retained-scope-owner'
 import type { RootStreamSink } from './root-stream'
+import { abortedByStorageFailure } from './run-persistence'
 import type { ExecutorConfig } from './runtime'
 import { reportScopeOwnerMachine } from './scope-owner-materialization'
 import { executionSeatStages } from './seat-chain'
@@ -52,8 +53,10 @@ export function driveHarnessFromBackend(
   const turnCap = maxTurns ?? 0
   const manager = new ManagerDriveSession(backend, executionId)
   const { state } = manager
+  let scopeSignal: AbortSignal | undefined
   const drive: DriveHarness = async (args) => {
     const { scope } = args
+    scopeSignal = scope.signal
     const priorCommittedArtifact = state.managerArtifact
     state.managerArtifact = undefined
     manager.keepTranscript(state.lastExecutor?.harnessTranscript?.())
@@ -159,8 +162,11 @@ export function driveHarnessFromBackend(
   drive.closeSeatSegment = async (reason) => {
     // A kept environment's proxy grant is pinned to this stored secret's id, and Sandbox drops a
     // grant whose source was deleted or created again. Deleting it here left a reopen in the kept
-    // box with no coordination credential, so the next process updates it in place instead.
-    const keep = environmentOutlivesDrive && reason !== 'paused'
+    // box with no coordination credential, so the next process updates it in place instead. A run
+    // whose records stopped saving keeps every manager's box and turn for the process that resumes it.
+    const keep =
+      (environmentOutlivesDrive && reason !== 'paused') ||
+      (scopeSignal !== undefined && abortedByStorageFailure(scopeSignal))
     const results = await Promise.allSettled([
       manager.closeSeatSegment(reason),
       ...[...(state.coordinationSecrets?.values() ?? [])].map((secret) =>
