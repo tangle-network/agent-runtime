@@ -178,7 +178,7 @@ const jsonLines = async (path: string): Promise<unknown[]> =>
     .filter((line) => line !== '')
     .map((line) => JSON.parse(line))
 
-async function run(name: string, faults: Faults, deadlineMs: number) {
+async function run(name: string, faults: Faults, deadlineMs?: number) {
   const directory = await mkdtemp(join(tmpdir(), `${name}-`))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const { provider, reads, subscriptions, sessions, environments } = faultyProvider(
@@ -193,7 +193,11 @@ async function run(name: string, faults: Faults, deadlineMs: number) {
     runDir: join(directory, 'run'),
     backend,
     driverBackend: backend,
-    budget: { maxTokens: 1000, maxIterations: 40, deadlineMs },
+    budget: {
+      maxTokens: 1000,
+      maxIterations: 40,
+      ...(deadlineMs === undefined ? {} : { deadlineMs }),
+    },
     driverRetry: { initialBackoffMs: 20, maxBackoffMs: 40 },
     continuation: testContinuation(),
     maxDepth: 0,
@@ -231,7 +235,11 @@ function attemptNumbers(attempts: readonly DriverAttemptRecord[]): number[] {
   return [...new Set(attempts.map((record) => record.attempt))]
 }
 
-it('timed-out and unconnected reads of an admitted execution repeat in one attempt', async () => {
+// A play with no time limit has no deadline, and its reads fail the same way.
+it.each([
+  ['with a deadline', 90_000],
+  ['without one', undefined],
+])('timed-out and unconnected reads of an admitted execution repeat in one attempt, %s', async (_, deadlineMs) => {
   const outcome = await run(
     'admitted-read-transport',
     {
@@ -239,7 +247,7 @@ it('timed-out and unconnected reads of an admitted execution repeat in one attem
       result: [() => timedOut(), () => timedOut()],
       stream: true,
     },
-    90_000,
+    deadlineMs,
   )
   const { result, attempts, failed, dispatches, environments, reads, subscriptions } = outcome
   expect(result.kind, JSON.stringify(failed)).toBe('winner')
@@ -360,6 +368,57 @@ it('a dispatch the provider never admitted fails its attempt, as before', async 
   expect(failed[0]).toMatchObject({ attempt: 1 })
   expect(failed[0]!.error).toContain('Request timed out after 30000ms')
   expect(dispatches).toHaveLength(1)
+}, 120_000)
+
+it('a worker without a deadline still delivers after its reads fail', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'admitted-leaf-open-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const { provider, reads } = faultyProvider(directory, {
+    get: [unreachable, () => timedOut()],
+    result: [() => timedOut(), unreachable, () => timedOut()],
+  })
+  const runId = 'admitted-leaf-open'
+  let delivered: string | undefined
+  await createSupervisor<unknown, unknown>().run(
+    {
+      name: 'root',
+      async act(_task, scope) {
+        const child = scope.spawn(
+          {
+            name: 'reader',
+            async act() {
+              throw new Error('provider owns execution')
+            },
+            executorSpec: { profile, harness: null, executorFactory: providerAsExecutor(provider) },
+          },
+          TASK,
+          { budget: { maxIterations: 2, maxTokens: 100 } },
+        )
+        if (!child.ok) throw new Error('leaf admission refused')
+        delivered = (await scope.next())?.kind
+        return 'observed'
+      },
+    },
+    null,
+    {
+      ...createFileRunContext(join(directory, 'run')),
+      runId,
+      rootIdentity: {
+        profileDigest: canonicalCandidateDigest({ name: 'root' }),
+        taskDigest: canonicalCandidateDigest(null),
+      },
+      workerSlots: 1,
+      budget: { maxIterations: 4, maxTokens: 200 },
+    },
+  )
+  expect(delivered).toBe('done')
+  expect(await jsonLines(join(directory, 'dispatches.jsonl'))).toHaveLength(1)
+  expect(reads.filter((r) => r.kind === 'result').map((r) => r.failed)).toEqual([
+    true,
+    true,
+    true,
+    false,
+  ])
 }, 120_000)
 
 it('a retained leaf respects provider advice through its granted deadline', async () => {
