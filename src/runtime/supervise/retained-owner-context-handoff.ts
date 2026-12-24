@@ -1,10 +1,6 @@
 import { contentAddress } from '../../durable/content-address'
 import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
-import {
-  type ContextHandoffVerdict,
-  type ContextOverflow,
-  MODEL_REQUEST_FLAGGED,
-} from './context-overflow'
+import type { ContextHandoffVerdict } from './context-overflow'
 import { errMessage } from './error-message'
 import { executorFailureReason } from './executor-outcome'
 import { reconcileScopeRetainedOwnerEnvironment } from './retained-owner-environment-recovery'
@@ -27,11 +23,7 @@ type Result = Extract<SpawnEvent, { kind: 'execution-result' }>
  */
 export async function verifyScopeContextHandoff(
   scope: Scope<unknown>,
-  {
-    task,
-    journalRows,
-    overflow,
-  }: { readonly task: unknown; readonly journalRows: number; readonly overflow: ContextOverflow },
+  { task, journalRows }: { readonly task: unknown; readonly journalRows: number },
 ): Promise<ContextHandoffVerdict> {
   const state = owners.get(scope)
   if (state?.provider === undefined)
@@ -54,15 +46,12 @@ export async function verifyScopeContextHandoff(
     .find((event): event is Result => event.kind === 'execution-result')
   if (refusal === undefined)
     return { refused: "the provider's refusal of the overflowed turn was not committed" }
-  const lastTurn =
-    [...owned]
-      .reverse()
-      .find(
-        (event): event is Result =>
-          event.kind === 'execution-result' && executorFailureReason(event) === undefined,
-      ) ??
-    // A flag comes mid-turn as well: the work done before it stands in the environment.
-    (overflow.code === MODEL_REQUEST_FLAGGED ? refusal : undefined)
+  const lastTurn = [...owned]
+    .reverse()
+    .find(
+      (event): event is Result =>
+        event.kind === 'execution-result' && executorFailureReason(event) === undefined,
+    )
   // Refused before any turn committed, a new conversation would restart from the refused input.
   if (lastTurn === undefined)
     return { refused: 'no turn of this node committed, so nothing records where it left off' }

@@ -11,10 +11,9 @@
  * Repeated deterministic failures stop sooner; work failures consume the normal attempt bounds.
  * With a declared check, progress means delivery or an improved verdict, not spend alone.
  *
- * A conversation the provider refused as longer than the model accepts, or whose request its
- * safeguards flagged, would send the same content on every retry, so it continues as a new
- * conversation in the same environment from a verified handoff: a context transition, which
- * charges no failure bound. A handoff that does not verify stops
+ * A conversation the provider refused as longer than the model accepts is refused on every retry,
+ * so it continues as a new conversation in the same environment from a verified handoff: a context
+ * transition, which charges no failure bound. A handoff that does not verify stops
  * `terminal-error`; a new conversation refused the same way before it served a turn stops
  * `repeated-failure`. The attempt's `contextTransition` record says which.
  *
@@ -256,8 +255,8 @@ export interface DriverRetryRun {
   ) => Promise<boolean>
   /**
    * Verify the retained handoff a new conversation would start from after the provider refused the
-   * drive's conversation as too long or flagged it, in the same environment and on the same seat.
-   * Answers the handoff, or why there is none, which stops the loop `terminal-error`. Asked once per
+   * drive's conversation as too long, in the same environment and on the same seat. Answers the
+   * handoff, or why there is none, which stops the loop `terminal-error`. Asked once per
    * confirmed overflow, and only after the conversation started by the previous transition served
    * a turn. Omit = an overflow is an ordinary failure.
    */

@@ -533,9 +533,8 @@ export {
   mapExecutorResult,
   verdictFromJudgeScore,
 } from './supervise/completion-gate'
-// A conversation refused as longer than the model accepts, or flagged, continues as a new one in
-// the same environment from a verified handoff; each driver attempt record says how
-// (`contextTransition`).
+// A conversation refused as longer than the model accepts continues as a new one in the same
+// environment from a verified handoff; each driver attempt record says how (`contextTransition`).
 export type {
   ContextHandoff,
   ContextOverflow,

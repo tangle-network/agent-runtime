@@ -17368,8 +17368,7 @@ The check's prose review of the result, when it writes one.
 
 ### ContextOverflow
 
-A confirmed refusal of a conversation that every retry of it would meet again: a request
- longer than the model accepts, or one the provider's safeguards flagged.
+A confirmed refusal of a request longer than the model accepts.
 
 #### Properties
 
@@ -17377,7 +17376,7 @@ A confirmed refusal of a conversation that every retry of it would meet again: a
 
 > `readonly` **code**: `string`
 
-The provider's code: `1261`, `context_length_exceeded` or `model_request_flagged`.
+The provider's code: `1261` or `context_length_exceeded`.
 
 ##### status?
 
@@ -17441,8 +17440,7 @@ The overflowed conversation: its native session, the execution the provider refu
 
 > `readonly` **lastTurn**: `object`
 
-The last turn this node committed, where the new conversation is told it left off. Before
- any turn completed, a flagged turn is its own: the work it did stands in the environment.
+The last turn this node committed, where the new conversation is told it left off.
 
 ###### resultRef
 

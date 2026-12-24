@@ -20,21 +20,9 @@ import { turnFailureOf } from './executor-outcome'
 const PRINTED_REFUSAL =
   /\([A-Za-z][A-Za-z0-9_]{0,63} (\d{3})\) \(upstream code ([0-9a-z_]{1,48})\)(?::\s*([^\n]{1,300}))?/u
 
-/** Sandbox's code for a turn that ended because the model provider's safeguards flagged a request
- *  in it and no other model took over. The conversation still holds what was flagged, so a retry
- *  sends it again; a new one starts from the work in the environment, on the same model. */
-export const MODEL_REQUEST_FLAGGED = 'model_request_flagged'
-
-/** The typed codes a retry of the same conversation meets again. */
-const CONVERSATION_REFUSED_CODES: ReadonlySet<string> = new Set([
-  ...CONTEXT_OVERFLOW_CODES,
-  MODEL_REQUEST_FLAGGED,
-])
-
-/** A confirmed refusal of a conversation that every retry of it would meet again: a request
- *  longer than the model accepts, or one the provider's safeguards flagged. */
+/** A confirmed refusal of a request longer than the model accepts. */
 export interface ContextOverflow {
-  /** The provider's code: `1261`, `context_length_exceeded` or `model_request_flagged`. */
+  /** The provider's code: `1261` or `context_length_exceeded`. */
   readonly code: string
   /** The HTTP status the refusal carried, when it carried one. */
   readonly status?: number
@@ -61,8 +49,7 @@ export interface ContextHandoff {
     readonly resultRef: string
     readonly profileDigest?: string
   }
-  /** The last turn this node committed, where the new conversation is told it left off. Before
-   *  any turn completed, a flagged turn is its own: the work it did stands in the environment. */
+  /** The last turn this node committed, where the new conversation is told it left off. */
   readonly lastTurn: { readonly resultRef: string; readonly at: string }
   /** The run's original task, the same objective, by content address. */
   readonly taskRef: string
@@ -138,13 +125,13 @@ export class ContextTransitionRefusedError extends Error {
 /** The overflow `error` confirms, read from a producer code first and the harness's line second. */
 export function contextOverflowOf(error: unknown): ContextOverflow | undefined {
   const typed = turnFailureOf(error)
-  if (typed !== undefined && CONVERSATION_REFUSED_CODES.has(typed.code))
+  if (typed !== undefined && CONTEXT_OVERFLOW_CODES.has(typed.code))
     return { code: typed.code, source: 'typed' }
   for (const link of causeChain(error)) {
     if (!(link instanceof Error) || link.name !== 'HarnessTurnFailedError') continue
     const code = ownString(link, 'errorCode')
     const status = ownNumber(link, 'statusCode')
-    if (code !== undefined && CONVERSATION_REFUSED_CODES.has(code))
+    if (code !== undefined && CONTEXT_OVERFLOW_CODES.has(code))
       return { code, ...(status === undefined ? {} : { status }), source: 'typed' }
     const [, printedStatus, printedCode, reason] =
       PRINTED_REFUSAL.exec(ownString(link, 'reported') ?? '') ?? []
