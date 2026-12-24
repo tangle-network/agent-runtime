@@ -126,7 +126,10 @@ export function workerStandingLines(
       : [
           `Workers not running yet: ${waiting
             .map((worker) =>
-              named(worker, worker.status === 'acquiring' ? 'no machine yet' : 'waiting for a slot'),
+              named(
+                worker,
+                worker.status === 'acquiring' ? 'no machine yet' : 'waiting for a slot',
+              ),
             )
             .join('; ')}.`,
         ]),

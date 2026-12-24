@@ -231,10 +231,7 @@ export function readWorkerProgress(
     // started: it waits for a worker slot, which no steer or cancel would free any sooner. One
     // without a machine cannot work either.
     stalled:
-      live &&
-      scope.status !== 'queued' &&
-      scope.machineWait === undefined &&
-      idleMs > stallAfterMs,
+      live && scope.status !== 'queued' && scope.machineWait === undefined && idleMs > stallAfterMs,
     stallAfterMs,
     turns: executor?.turns ?? scope.turns,
     tokens: scope.tokens,

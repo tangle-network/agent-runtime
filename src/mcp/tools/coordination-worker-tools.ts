@@ -567,9 +567,7 @@ function steerAgentTool({ workers, steerWorker }: WorkerToolsCtx): McpToolDescri
         delivered: false,
         outcome: delivery.outcome,
         ...(delivery.held ? { held: true } : {}),
-        reason: delivery.held
-          ? HELD_MESSAGE_REASON
-          : downMessageRefusalReasons[delivery.outcome],
+        reason: delivery.held ? HELD_MESSAGE_REASON : downMessageRefusalReasons[delivery.outcome],
         progress: workers.readProgress(workerId) ?? null,
       }
     },
