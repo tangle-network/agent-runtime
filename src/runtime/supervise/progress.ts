@@ -74,14 +74,29 @@ export interface TeamProgress {
   readonly agents: number
   /** Levels below the worker: `1` when it leads only workers that lead no one. */
   readonly depth: number
-  /** Agents below it that hold a worker slot and are running. */
+  /** Agents below it that hold a worker slot and have what they need to run. */
   readonly working: number
   /** Agents below it waiting for a worker slot. */
   readonly queued: number
+  /** Agents below it that hold a slot and have no machine yet; absent when none does. They are
+   *  not counted in `working`. */
+  readonly waitingForMachine?: number
   /** Agents below it that settled done. */
   readonly done: number
   /** Agents below it that settled down or were cancelled. */
   readonly down: number
+}
+
+/** The wait of a worker that has no machine to run on yet. */
+export interface MachineWait {
+  /** Epoch ms since which it has had none. */
+  readonly since: number
+  /** How often the provider refused it one. */
+  readonly refusals: number
+  /** What the provider said when it last refused. */
+  readonly reason?: string
+  /** Epoch ms of the next request, once one was refused. */
+  readonly nextAttemptAt?: number
 }
 
 /** The full live view of one worker, as `observe_agent` returns it mid-flight. */
@@ -91,14 +106,17 @@ export interface WorkerProgress {
   /** True while the node is neither done, failed, nor cancelled — i.e. a steer could still land. */
   readonly live: boolean
   /** True when this worker's executor exposes an inbox (`Executor.deliver`) — i.e. `steer_agent`
-   *  can actually reach it. False means a steer would be recorded and dropped. */
+   *  can actually reach it. False means a steer would be recorded and dropped, except while
+   *  `machineWait` is present: a steer sent then is held and delivered when the worker starts. */
   readonly steerable: boolean
+  /** Present while the worker has no machine: it has done nothing and can receive nothing yet. */
+  readonly machineWait?: MachineWait
   readonly startedAt: number
   /** Epoch ms of the last metered usage event or executor-reported activity. For a worker that
    *  leads a team, the newest activity anywhere in that team counts, its own turns included. */
   readonly lastActivityAt: number
   readonly idleMs: number
-  /** Live, not waiting for a worker slot, and idle past `stallAfterMs`. */
+  /** Live, not waiting for a worker slot or a machine, and idle past `stallAfterMs`. */
   readonly stalled: boolean
   readonly stallAfterMs: number
   /** Metered iterations so far (the executor's own count when it reports one). */
@@ -169,6 +187,7 @@ export interface ScopeProgressInput {
   readonly id: string
   readonly status: NodeStatus
   readonly steerable: boolean
+  readonly machineWait?: MachineWait
   readonly startedAt: number
   readonly lastActivityAt: number
   readonly turns: number
@@ -204,12 +223,18 @@ export function readWorkerProgress(
     status: scope.status,
     live,
     steerable: scope.steerable,
+    ...(scope.machineWait ? { machineWait: scope.machineWait } : {}),
     startedAt: scope.startedAt,
     lastActivityAt,
     idleMs,
     // Only a LIVE worker can stall; a settled one is simply finished, and a queued one has not
-    // started: it waits for a worker slot, which no steer or cancel would free any sooner.
-    stalled: live && scope.status !== 'queued' && idleMs > stallAfterMs,
+    // started: it waits for a worker slot, which no steer or cancel would free any sooner. One
+    // without a machine has not started either.
+    stalled:
+      live &&
+      scope.status !== 'queued' &&
+      scope.machineWait === undefined &&
+      idleMs > stallAfterMs,
     stallAfterMs,
     turns: executor?.turns ?? scope.turns,
     tokens: scope.tokens,

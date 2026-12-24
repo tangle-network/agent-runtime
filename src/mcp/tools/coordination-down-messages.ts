@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import type { EventBus } from '../../runtime/supervise/event-bus'
 import { INBOX_RECEIPT_KEY, type InboxReceipt } from '../../runtime/supervise/inbox'
+import { workerReachListeners } from '../../runtime/supervise/machine-wait'
 import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
 import type { Scope } from '../../runtime/supervise/types'
@@ -27,6 +28,20 @@ function readsSteerable(scope: Scope<unknown>, workerId: string): boolean {
   } catch {
     return false
   }
+}
+
+/** Where a message came from, and what its delivery settles. */
+interface DownMessageOrigin {
+  readonly analyst?: string
+  /** Called when a message that was held reaches its worker. */
+  readonly onDelivered?: () => void
+}
+
+/** One authorized message, kept while its worker has not started. */
+interface HeldMessage {
+  readonly instruction: ContinuationInstruction
+  readonly message: Record<string, unknown>
+  readonly origin: DownMessageOrigin
 }
 
 export function createDownMessages({
@@ -137,6 +152,7 @@ export function createDownMessages({
     const node = opts.scope.view.nodes.find((candidate) => candidate.id === workerId)
     if (!node) return 'unknown-worker'
     if (!isLiveNodeStatus(node.status)) return 'already-settled'
+    if (node.machineWait !== undefined) return 'not-started'
     // A live worker whose executor EXPOSES an inbox but refused this well-formed message has an
     // inbox that is not open right now — its seat has not started, or it closed while the worker
     // finishes. Both are retryable windows on the SAME executor, never "can never receive".
@@ -168,10 +184,36 @@ export function createDownMessages({
       .catch(() => undefined)
   }
 
+  // Messages for workers that have not started, in the order they were sent. Only a scope that says
+  // when a worker starts can hold one.
+  const held = new Map<string, HeldMessage[]>()
+  const canHold = workerReachListeners.has(opts.scope)
+  const startedNow = (workerId: string): boolean => {
+    const node = opts.scope.view.nodes.find((candidate) => candidate.id === workerId)
+    return node?.status === 'running' && node.machineWait === undefined
+  }
+
   const attemptDelivery = async (
     instruction: ContinuationInstruction,
     message: Record<string, unknown>,
-    origin?: { readonly analyst?: string },
+    origin: DownMessageOrigin = {},
+  ): Promise<DownMessageEvent> => {
+    // An earlier message still waiting for this worker goes first.
+    if (held.has(instruction.toWorker)) await deliverHeld(instruction.toWorker)
+    const sent = { instruction, message, origin }
+    const down = await dispatch(sent, !startedNow(instruction.toWorker))
+    if (down.held) {
+      held.set(instruction.toWorker, [...(held.get(instruction.toWorker) ?? []), sent])
+      // It may have started while the refusal was recorded.
+      if (startedNow(instruction.toWorker)) void deliverHeld(instruction.toWorker)
+    }
+    return down
+  }
+
+  /** Send one message and record what came of it. `hold` keeps one its worker cannot read yet. */
+  const dispatch = async (
+    { instruction, message, origin }: HeldMessage,
+    hold: boolean,
   ): Promise<DownMessageEvent> => {
     await recordDeliveryAttempt(instruction)
     let delivered = false
@@ -192,23 +234,75 @@ export function createDownMessages({
       outcome = 'runtime-error'
       error = cause instanceof Error ? cause.message : String(cause)
     }
+    const down = await recordDown(instruction, origin, {
+      delivered,
+      outcome,
+      ...(canHold && hold && outcome === 'not-started' ? { held: true as const } : {}),
+      ...(error !== undefined ? { error } : {}),
+    })
+    if (error !== undefined) throw new Error(`coordination tools: delivery failed: ${error}`)
+    return down
+  }
+
+  const recordDown = async (
+    instruction: ContinuationInstruction,
+    origin: DownMessageOrigin,
+    result: Pick<DownMessageEvent, 'delivered' | 'outcome' | 'held' | 'error'>,
+  ): Promise<DownMessageEvent> => {
     const down = detachedFrozen({
       receiptId: instruction.receiptId,
       toWorker: instruction.toWorker,
       instruction: instruction.instruction,
       instructionDigest: instruction.instructionDigest,
-      delivered,
-      outcome,
-      ...(error !== undefined ? { error } : {}),
+      ...result,
     })
     if (instruction.kind === 'answer') {
       await sendDown('answer', down, str(instruction.questionId, 'questionId'))
     } else {
-      await sendDown('steer', down, origin?.analyst)
+      await sendDown('steer', down, origin.analyst)
     }
-    if (error !== undefined) throw new Error(`coordination tools: delivery failed: ${error}`)
     return down
   }
+
+  const flushes = new Map<string, Promise<number>>()
+  /** Send a started worker what was held for it; answers how many it received. */
+  const deliverHeld = (workerId: string): Promise<number> => {
+    const running = flushes.get(workerId)
+    if (running !== undefined) return running
+    const flush = (async () => {
+      let received = 0
+      while (startedNow(workerId)) {
+        const next = held.get(workerId)?.[0]
+        if (next === undefined) break
+        // A send that threw is recorded as an error and is not sent twice.
+        const down = await dispatch(next, true).catch(() => undefined)
+        // The worker runs and its inbox is not open yet: its next sign of life asks again.
+        if (down?.held) break
+        const left = (held.get(workerId) ?? []).filter((message) => message !== next)
+        if (left.length === 0) held.delete(workerId)
+        else held.set(workerId, left)
+        if (!down?.delivered) continue
+        received += 1
+        next.origin.onDelivered?.()
+      }
+      return received
+    })().finally(() => flushes.delete(workerId))
+    flushes.set(workerId, flush)
+    return flush
+  }
+
+  // A worker that ended before it started never received what was held for it.
+  bus.subscribe((record) => {
+    if (record.event.type !== 'settled') return
+    const workerId = record.event.worker.id
+    const dropped = held.get(workerId) ?? []
+    held.delete(workerId)
+    for (const { instruction, origin } of dropped)
+      void recordDown(instruction, origin, {
+        delivered: false,
+        outcome: 'already-settled',
+      }).catch(() => undefined)
+  })
 
   const steerWorker = async (
     workerId: string,
@@ -224,5 +318,12 @@ export function createDownMessages({
     })
   }
 
-  return { sendDown, authorizeInstruction, recordInstruction, attemptDelivery, steerWorker }
+  return {
+    sendDown,
+    authorizeInstruction,
+    recordInstruction,
+    attemptDelivery,
+    steerWorker,
+    deliverHeld,
+  }
 }

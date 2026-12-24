@@ -25,6 +25,7 @@ import {
   interactiveAdmissionSeamKey,
   writeWorkerInteractiveAdmission,
 } from './interactive-admission'
+import type { MachineReport } from './machine-wait'
 import { authoredAgentIdentity } from './materialization'
 import { isLiveNodeStatus } from './node-status'
 import { type RetainedChildRecovery, retainedExecutorSeamKey } from './retained-executor'
@@ -127,6 +128,7 @@ export function childExecutorContext(
     readonly retainedContext: ChildRetention['retainedContext']
     readonly now: () => number
     readonly onProgress: (event: ExecutorProgressEvent) => void
+    readonly onMachine: (report: MachineReport) => void
   },
 ): ExecutorContext {
   const { id, recovery, continuing, opts } = child
@@ -140,6 +142,7 @@ export function childExecutorContext(
       attemptId: child.attemptId,
     },
     seams.onProgress,
+    seams.onMachine,
   )
   return {
     signal: controller.signal,

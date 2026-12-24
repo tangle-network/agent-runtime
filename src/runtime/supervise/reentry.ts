@@ -1,6 +1,7 @@
 import type { ManagerReentryState } from '../../mcp/tools/coordination-events'
 import type { ContextTransition } from './context-overflow'
 import type { DriverReentry } from './driver-retry'
+import { workerStandingLines } from './wake'
 
 export interface ReentryContinuity {
   /** `continued` reuses the harness session. `new` knows only this task. */
@@ -182,9 +183,7 @@ function stateLines(
     )
   }
   if (state.live.length > 0) {
-    lines.push(
-      `Workers running: ${state.live.map((worker) => `${worker.id} (${worker.label}, ${worker.status})`).join('; ')}.`,
-    )
+    lines.push(...workerStandingLines(state.live))
   } else if (full) {
     lines.push('Workers running: none.')
   }

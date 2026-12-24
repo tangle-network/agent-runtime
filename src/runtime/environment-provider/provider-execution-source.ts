@@ -23,6 +23,7 @@ import {
 import type { RetainedRunHandle } from '../retained-run-types'
 import { runAbortable } from '../supervise/abortable'
 import { causeChain, errMessage } from '../supervise/error-message'
+import { executorObservation } from '../supervise/executor-observation'
 import { hostRestartReconnect } from '../supervise/host-restart'
 import {
   RetainedExecutionPendingError,
@@ -200,7 +201,13 @@ async function retainedExecution(
   // A reconnect after a planned host restart reattaches through what this attempt admitted.
   const admissions = [...retention.admissions]
   const { capacityRetryWindowMs } = args.options
-  const restart = hostRestartReconnect(signal, retention.deadlineMs, capacityRetryWindowMs)
+  const restart = hostRestartReconnect(
+    signal,
+    retention.deadlineMs,
+    capacityRetryWindowMs,
+    (refusal, nextAttemptAt) =>
+      executorObservation(args.scope.ctx)?.machine({ state: 'refused', refusal, nextAttemptAt }),
+  )
   let reattach = false
   const onAdmission = async (admission: RetentionAdmission) => {
     if (admission.phase === 'dispatched') proof.executionAdmitted = true
@@ -263,6 +270,7 @@ async function retainedExecution(
       )
       proof.executionAdmitted = true
       args.onRetained(handle)
+      executorObservation(args.scope.ctx)?.machine({ state: 'ready' })
       args.scope.state.pending = true
       const environment = await restart.read(
         'environment-get',
@@ -324,6 +332,9 @@ export async function providerExecutionSource(
   events: AsyncIterable<AgentEnvironmentEvent | RetainedAwaitingResult>
   retained?: RetainedObservation
 }> {
+  // A continued conversation, and an execution being recovered, already have their machine.
+  if (args.retention?.priorSession === undefined && !args.recovering)
+    executorObservation(args.scope.ctx)?.machine({ state: 'acquiring' })
   const selectedTurn = nativeCredentialTurnProfile(
     turn,
     args.options.outputFile !== undefined || args.profile.outputText
@@ -377,5 +388,6 @@ export async function providerExecutionSource(
     signal,
   })
   await verifyModelSendBudget(expectedBudget, environment)
+  executorObservation(args.scope.ctx)?.machine({ state: 'ready' })
   return { environment, events: environment.stream(selectedTurn) }
 }

@@ -5,6 +5,7 @@ import { checkInIdleMs } from './deadline'
 import { freeSlots } from './dispatch'
 import { driverRetryHistory } from './driver-retry-history'
 import { errorText } from './error-message'
+import { type WorkerReach, workerReachListeners } from './machine-wait'
 import { isTerminalNodeStatus } from './node-status'
 import { owners } from './retained-owner-state'
 import { registerScopeRetainedOwner } from './retained-scope-owner'
@@ -73,6 +74,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
     () => ownerMaterializationStates.get(scope)?.attemptId,
   )
   const { releaseHeld, heldReleases } = createHeldChildRelease(args, now)
+  const reachListeners = new Set<(reach: WorkerReach) => void>()
   const { spawn, recordKeyedSettlement, counts } = createScopeSpawner<Out>({
     args,
     children,
@@ -83,6 +85,9 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
     isAdmissionClosed: () => admissionClosed,
     checkInAtTimeBox: workers.checkInAtTimeBox,
     handInBeforeTimeBox: workers.handInBeforeTimeBox,
+    tellReach: (reach) => {
+      for (const listener of reachListeners) listener(reach)
+    },
     releaseHeld,
     watchSettlement: (child): void => cursor.watch(child),
     publishSettlement: (child, settlement): Promise<unknown> => cursor.publish(child, settlement),
@@ -139,6 +144,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
       }
     },
   }
+  workerReachListeners.set(scope, reachListeners)
   scopeNodeReaders.set(scope, {
     counts,
     get freeSlots() {

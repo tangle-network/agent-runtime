@@ -6,6 +6,7 @@ import type { RunCancellationReason } from './abortable'
 import type { BudgetPool, ReservationTicket } from './budget'
 import type { RetainedResumeSettings } from './contracts/supervisor-port'
 import type { DeadlineCheckIn, TeardownAnswer } from './deadline'
+import type { LiveMachineWait } from './machine-wait'
 import type { ExecutorProgress } from './progress'
 import type { RetainedChildRecovery, RetainedPendingCause } from './retained-executor'
 import type { TraceRootWriter } from './trace-root'
@@ -167,6 +168,8 @@ export interface ChildAdmission {
   readonly ticket: ReservationTicket
   rehomed?: Spend
   onStatus?: (status: NodeStatus) => void
+  /** Called once the executor took its first step, when it may have opened its inbox. */
+  onStarted?: () => void
   prepareAccounting?: (closing?: boolean) => Promise<void>
   reservation?: Budget
   grantedAtMs?: number
@@ -190,6 +193,8 @@ export interface LiveChild {
   /** The current invocation already persisted its transcript before provider teardown. */
   transcriptEvidenceRecorded?: boolean
   status: NodeStatus
+  /** Present while the child has no machine to run on (`machine-wait.ts`). */
+  machineWait?: LiveMachineWait
   failure?: RuntimeFailureCause
   runtime: NodeSnapshot['runtime']
   readonly ownedTreeRoot?: NodeId

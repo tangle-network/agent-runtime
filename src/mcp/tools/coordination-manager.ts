@@ -15,6 +15,7 @@ import type {
   SettledWorker,
 } from './coordination-contracts'
 import { createDownMessages } from './coordination-down-messages'
+import { tellWorkerReach } from './coordination-worker-reach'
 import type { CoordinationEvent } from './coordination-events'
 import { mountGraphsTools } from './coordination-graph-tools'
 import { obj, str } from './coordination-input'
@@ -165,6 +166,7 @@ export function createCoordinationToolsForManager(
   })
   const { liveWorkerCount, queuedWorkerCount, freeWorkerSlots, watchWorker, unwatchWorker } =
     workers
+  tellWorkerReach({ opts, bus, messages, lifetime })
   const waiting = createManagerWaiting({
     opts,
     bus,

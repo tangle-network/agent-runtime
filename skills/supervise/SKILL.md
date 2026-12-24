@@ -35,6 +35,7 @@ A research director also carries the [research authoring reference](../profile-a
    Use granted analysts on settled workers and inspect live detector findings when the configured backend supports them.
    Record which finding changed an assignment, profile, claim, or check; give an evidence-backed reason for rejecting it.
 4. Inspect quiet or stalled workers with `observe_agent` before steering them.
+   A worker with `waitingForMachine` has not started. Wait, cancel it, ask for a smaller machine or do the work yourself; a message you send it is held until it starts.
    Correct an observed wrong path, missing requirement, or new evidence.
 5. Check each returned artifact before using it.
    Preserve failed attempts and change the profile or assignment when evidence supports another attempt.
