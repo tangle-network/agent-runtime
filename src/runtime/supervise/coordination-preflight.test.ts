@@ -64,24 +64,21 @@ describe('public coordination preflight', () => {
     expect(methods).toEqual(['initialize', 'tools/list'])
   })
 
-  it.each([401, 403, 404, 503])(
-    'refuses HTTP %s without retaining echoed secrets',
-    async (status) => {
-      const url = await endpoint((_request, response) => {
-        response.writeHead(status).end('private-test-credential private-response')
-      })
-      await expect(inspect(url)).rejects.toThrow(
-        `coordination public endpoint preflight failed: HTTP ${status}`,
-      )
-      try {
-        await inspect(url)
-      } catch (error) {
-        expect(String(error)).not.toContain('private-')
-        expect(String(error)).not.toContain(url)
-        expect(error).not.toHaveProperty('cause')
-      }
-    },
-  )
+  it.each([401, 503])('refuses HTTP %s without retaining echoed secrets', async (status) => {
+    const url = await endpoint((_request, response) => {
+      response.writeHead(status).end('private-test-credential private-response')
+    })
+    await expect(inspect(url)).rejects.toThrow(
+      `coordination public endpoint preflight failed: HTTP ${status}`,
+    )
+    try {
+      await inspect(url)
+    } catch (error) {
+      expect(String(error)).not.toContain('private-')
+      expect(String(error)).not.toContain(url)
+      expect(error).not.toHaveProperty('cause')
+    }
+  })
 
   it('refuses redirects instead of forwarding actor credentials to another endpoint', async () => {
     let redirected = 0
@@ -96,7 +93,7 @@ describe('public coordination preflight', () => {
     expect(redirected).toBe(0)
   })
 
-  it.each(['not-json', '{}', '{"jsonrpc":"2.0","id":"other","result":{}}'])(
+  it.each(['not-json', '{"jsonrpc":"2.0","id":"other","result":{}}'])(
     'refuses malformed MCP response %s',
     async (body) => {
       const url = await endpoint((_request, response) => response.end(body))

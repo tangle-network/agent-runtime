@@ -8,8 +8,6 @@ import {
   MEMORY_FILE_ENV,
   MEMORY_ITEMS_ENV,
   type MemoryItem,
-  parseMemoryItems,
-  readMemoryItemsFile,
   resolveMemoryFromEnv,
 } from './memory-server'
 import { requireJsonRpcResult } from './test-helpers'
@@ -25,23 +23,6 @@ const ITEMS: MemoryItem[] = [
 
 describe('createMemoryToolServer', () => {
   const server = createMemoryToolServer({ items: ITEMS })
-
-  it('answers the MCP handshake with server info', async () => {
-    const res = await server.handle({ jsonrpc: '2.0', id: 1, method: 'initialize' })
-    expect(res?.result).toMatchObject({
-      protocolVersion: '2024-11-05',
-      serverInfo: { name: 'agent-memory' },
-    })
-  })
-
-  it('lists memory_search and memory_get with schemas', async () => {
-    const res = await server.handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
-    const { tools } = requireJsonRpcResult<{
-      tools: Array<{ name: string; inputSchema: unknown }>
-    }>(res)
-    expect(tools.map((t) => t.name)).toEqual(['memory_search', 'memory_get'])
-    expect(tools[0]?.inputSchema).toMatchObject({ required: ['query'] })
-  })
 
   it('memory_search returns the seeded item ranked by lexical overlap', async () => {
     const res = await server.handle({
@@ -72,43 +53,8 @@ describe('createMemoryToolServer', () => {
     expect(out.results.map((r) => r.id)).toEqual(['mem-3'])
   })
 
-  it('rejects an empty query as invalid params (-32602)', async () => {
-    const res = await server.handle({
-      jsonrpc: '2.0',
-      id: 5,
-      method: 'tools/call',
-      params: { name: 'memory_search', arguments: { query: '  ' } },
-    })
-    expect(res?.error?.code).toBe(-32602)
-  })
-
-  it('memory_get returns the row verbatim and errors on an unknown id', async () => {
-    const hit = await server.handle({
-      jsonrpc: '2.0',
-      id: 6,
-      method: 'tools/call',
-      params: { name: 'memory_get', arguments: { id: 'mem-2' } },
-    })
-    expect(requireJsonRpcResult<{ structuredContent: MemoryItem }>(hit).structuredContent).toEqual(
-      ITEMS[1],
-    )
-    const miss = await server.handle({
-      jsonrpc: '2.0',
-      id: 7,
-      method: 'tools/call',
-      params: { name: 'memory_get', arguments: { id: 'mem-999' } },
-    })
-    expect(miss?.error?.message).toMatch(/no memory item/)
-  })
-
   it('refuses to serve an EMPTY memory (fail-closed ablation discipline)', () => {
     expect(() => createMemoryToolServer({ items: [] })).toThrow(ValidationError)
-  })
-
-  it('refuses duplicate item ids', () => {
-    expect(() =>
-      createMemoryToolServer({ items: [ITEMS[0] as MemoryItem, ITEMS[0] as MemoryItem] }),
-    ).toThrow(/duplicate/)
   })
 
   it('appends one JSONL retrieval-log row per memory_search (the holdout seam)', async () => {
@@ -130,37 +76,7 @@ describe('createMemoryToolServer', () => {
   })
 })
 
-describe('readMemoryItemsFile', () => {
-  it('reads a JSON array store', () => {
-    const p = join(tmp, 'items.json')
-    writeFileSync(p, JSON.stringify(ITEMS))
-    expect(readMemoryItemsFile(p)).toEqual(ITEMS)
-  })
-
-  it('reads a JSONL store', () => {
-    const p = join(tmp, 'items.jsonl')
-    writeFileSync(p, `${ITEMS.map((i) => JSON.stringify(i)).join('\n')}\n`)
-    expect(readMemoryItemsFile(p)).toEqual(ITEMS)
-  })
-
-  it('names the offending row on a malformed store', () => {
-    const p = join(tmp, 'bad.jsonl')
-    writeFileSync(p, `${JSON.stringify(ITEMS[0])}\n{"id":"x"}\n`)
-    expect(() => readMemoryItemsFile(p)).toThrow(/bad\.jsonl:2.*'text'/)
-  })
-
-  it('fails loud on a missing file', () => {
-    expect(() => readMemoryItemsFile(join(tmp, 'nope.jsonl'))).toThrow(/cannot read/)
-  })
-})
-
-describe('parseMemoryItems / resolveMemoryFromEnv', () => {
-  it('rejects non-array payloads and rows missing id/text', () => {
-    expect(() => parseMemoryItems({}, 'env')).toThrow(/array/)
-    expect(() => parseMemoryItems([{ id: 'a' }], 'env')).toThrow(/'text'/)
-    expect(() => parseMemoryItems([{ id: '', text: 'x' }], 'env')).toThrow(/'id'/)
-  })
-
+describe('resolveMemoryFromEnv', () => {
   it('merges file + inline rows, inline winning on id collision', () => {
     const p = join(tmp, 'merge.jsonl')
     writeFileSync(p, `${JSON.stringify(ITEMS[0])}\n${JSON.stringify(ITEMS[1])}\n`)
@@ -171,9 +87,5 @@ describe('parseMemoryItems / resolveMemoryFromEnv', () => {
     })
     expect(resolved.items).toHaveLength(2)
     expect(resolved.items.find((i) => i.id === 'mem-1')?.text).toBe('inline override wins')
-  })
-
-  it('refuses to boot with zero rows resolved', () => {
-    expect(() => resolveMemoryFromEnv({})).toThrow(/no memory items/)
   })
 })

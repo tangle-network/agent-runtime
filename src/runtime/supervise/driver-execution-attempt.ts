@@ -9,11 +9,12 @@ import { providerEnvironmentMaterializer } from '../environment-provider/provide
 import {
   addSpend as addRetainedSpend,
   budgetUsd,
-  budgetUsdKnown,
   chargedTokens,
-  unmeteredSpend,
+  subscriptionTurnsSince,
+  usdLimitHolds,
   zeroSpend,
 } from '../util'
+import { unreportedUse } from './cost-estimate'
 import {
   budgetHandInMessage,
   handInTokensAt,
@@ -136,8 +137,9 @@ function ownerSpendDelta(total: Spend, committed: Spend): Spend {
     usd: Math.max(0, total.usd - committed.usd),
     ...(total.subscriptionTurns
       ? {
-          subscriptionTurns: total.subscriptionTurns.slice(
-            committed.subscriptionTurns?.length ?? 0,
+          subscriptionTurns: subscriptionTurnsSince(
+            total.subscriptionTurns,
+            committed.subscriptionTurns,
           ),
         }
       : {}),
@@ -245,7 +247,7 @@ export class DriverExecutionAttempt {
     scopeOwnerMeter(scope).holdTokens()
     await meterRuntimeOwnedProviderAttempt(
       scope,
-      forceUnknown ? { ...charge, tokensKnown: false, usdKnown: false } : charge,
+      forceUnknown ? unreportedUse(charge, this.identity.providerProfile) : charge,
       this.nextProviderEvidence(),
       { role: 'driver', runtime: executor.runtime },
     )
@@ -267,8 +269,8 @@ export class DriverExecutionAttempt {
     if (event.kind === 'subscription-turn' && budget.usdCapped) {
       const unmetered = ownerSpendDelta(spendFromUsageTotals(this.ownerUsage), committed)
       const spent = budgetUsd(unmetered)
-      if (!budgetUsdKnown(unmetered) || spent >= budget.usdLeft) {
-        const reason = budgetUsdKnown(unmetered)
+      if (!usdLimitHolds(unmetered) || spent >= budget.usdLeft) {
+        const reason = usdLimitHolds(unmetered)
           ? `USD: ${Math.max(0, spent - budget.usdLeft)} over the cap`
           : 'subscription request has an incomplete catalog valuation'
         this.stops.budgetStop.abort(`supervise: budget exhausted (${reason})`)
@@ -612,6 +614,10 @@ export class DriverExecutionAttempt {
     }
   }
 
+  private unreportedTurn(): Spend {
+    return unreportedUse(zeroSpend(), this.identity.providerProfile)
+  }
+
   // A reconnect may have started several provider attempts before the bridge failed: persist one
   // unknown-cost marker per unmetered attempt, so an earlier model never looks homogeneous.
   private async meterUnmeteredAttempts(): Promise<void> {
@@ -630,7 +636,7 @@ export class DriverExecutionAttempt {
       await meterRuntimeOwnedProviderAttempt(
         scope,
         withBudgetResources(
-          providerDispatchDidNotStart ? zeroSpend() : unmeteredSpend(0),
+          providerDispatchDidNotStart ? zeroSpend() : this.unreportedTurn(),
           scope.budget,
           providerDispatchDidNotStart,
         ),
@@ -647,7 +653,7 @@ export class DriverExecutionAttempt {
     if (this.meteredProviderAttempts === 0) {
       await meterRuntimeOwnedProviderAttempt(
         scope,
-        withBudgetResources(refused ? zeroSpend() : unmeteredSpend(0), scope.budget, refused),
+        withBudgetResources(refused ? zeroSpend() : this.unreportedTurn(), scope.budget, refused),
         this.nextProviderEvidence(),
         {
           role: 'driver',

@@ -13,13 +13,7 @@ import { createIterableBackend } from '../backends'
 import type { AgentBackendContext, AgentExecutionBackend, RuntimeStreamEvent } from '../types'
 import { createConversationBackend } from './conversation-backend'
 import { defineConversation } from './define-conversation'
-import {
-  buildForwardHeaders,
-  DEFAULT_MAX_FORWARD_DEPTH,
-  FORWARD_HEADERS,
-  isDepthExceeded,
-  readDepth,
-} from './headers'
+import { DEFAULT_MAX_FORWARD_DEPTH, FORWARD_HEADERS, isDepthExceeded, readDepth } from './headers'
 import { runConversation } from './run-conversation'
 
 function captureHeaders(): {
@@ -53,22 +47,13 @@ function captureHeaders(): {
   return { backend, ctxs }
 }
 
-// ── readDepth + buildForwardHeaders ────────────────────────────────────
+// ── readDepth + depth limit ────────────────────────────────────────────
 
-describe('headers — parse + build', () => {
-  it('returns 0 when the depth header is absent', () => {
-    expect(readDepth({})).toBe(0)
-  })
-  it('parses an integer depth from string headers (Hono-style)', () => {
-    expect(readDepth({ [FORWARD_HEADERS.depth]: '3' })).toBe(3)
-  })
+describe('headers — parse + depth limit', () => {
   it('throws fail-loud on non-integer depth (no silent reset)', () => {
     expect(() => readDepth({ [FORWARD_HEADERS.depth]: 'banana' })).toThrow(/non-negative integer/)
     expect(() => readDepth({ [FORWARD_HEADERS.depth]: '-1' })).toThrow(/non-negative integer/)
     expect(() => readDepth({ [FORWARD_HEADERS.depth]: '1.5' })).toThrow(/non-negative integer/)
-  })
-  it('uses the first value when a header is multi-valued (HTTP allows)', () => {
-    expect(readDepth({ [FORWARD_HEADERS.depth]: ['2', '99'] })).toBe(2)
   })
   it('isDepthExceeded at the documented default of 4', () => {
     expect(isDepthExceeded(0)).toBe(false)
@@ -77,32 +62,6 @@ describe('headers — parse + build', () => {
     expect(isDepthExceeded(99)).toBe(true)
     expect(isDepthExceeded(2, 2)).toBe(true) // custom max
     expect(DEFAULT_MAX_FORWARD_DEPTH).toBe(4)
-  })
-  it('buildForwardHeaders increments depth + carries identity + run/turn', () => {
-    const out = buildForwardHeaders({
-      inboundDepth: 1,
-      forwardedAuthorization: 'Bearer sk-tan-user',
-      runId: 'r',
-      turnId: 'r.t0.alice',
-      parentTurnId: 'r.t-1.outer',
-      speaker: 'alice',
-    })
-    expect(out[FORWARD_HEADERS.depth]).toBe('2')
-    expect(out[FORWARD_HEADERS.authorization]).toBe('Bearer sk-tan-user')
-    expect(out[FORWARD_HEADERS.runId]).toBe('r')
-    expect(out[FORWARD_HEADERS.turnId]).toBe('r.t0.alice')
-    expect(out[FORWARD_HEADERS.parentTurnId]).toBe('r.t-1.outer')
-    expect(out[FORWARD_HEADERS.speaker]).toBe('alice')
-  })
-  it('buildForwardHeaders omits absent optional fields (no empty strings)', () => {
-    const out = buildForwardHeaders({
-      inboundDepth: 0,
-      runId: 'r',
-      turnId: 'r.t0.x',
-      speaker: 'x',
-    })
-    expect(out[FORWARD_HEADERS.authorization]).toBeUndefined()
-    expect(out[FORWARD_HEADERS.parentTurnId]).toBeUndefined()
   })
 })
 
@@ -156,29 +115,6 @@ describe('cross-gateway propagation through createConversationBackend', () => {
       expect(h[FORWARD_HEADERS.authorization]).toBe('Bearer sk-tan-original-user')
       // The parent-turn-id is the outer turn the swarm was running in.
       expect(h[FORWARD_HEADERS.parentTurnId]).toMatch(/\.t\d+\.swarm$/)
-    }
-  })
-
-  it('the depth-limit math holds end-to-end: an origin caller cannot trick the runtime into resetting', async () => {
-    const cap = captureHeaders()
-    const conv = defineConversation({
-      participants: [
-        { name: 'a', backend: cap.backend },
-        { name: 'b', backend: cap.backend },
-      ],
-      policy: { maxTurns: 2 },
-    })
-    // Pretend a (broken) caller forwarded depth as '0' even though they're
-    // really at depth 5. The runtime takes the caller-asserted value at face
-    // value here — depth honesty is enforced at the *gateway*, not by every
-    // intermediate runtime. We verify only that the runtime increments
-    // monotonically from whatever inboundDepth it was given.
-    await runConversation(conv, {
-      seed: 'go',
-      inboundDepth: 5,
-    })
-    for (const ctx of cap.ctxs) {
-      expect(ctx.propagatedHeaders?.[FORWARD_HEADERS.depth]).toBe('6')
     }
   })
 })

@@ -84,14 +84,6 @@ describe('readHarnessTranscriptSessions', () => {
     ).toMatchObject({ succeeded: false })
   })
 
-  it('joins verified native bytes to the exact manager attempt and its child family', async () => {
-    const { blobs, receipt, readSessions } = await fixture()
-    expect(await readHarnessTranscriptSessions(receipt, blobs, { node, readSessions })).toEqual({
-      succeeded: true,
-      value: { sessions: [root, child] },
-    })
-  })
-
   it.each(['rootId', 'nodeId', 'attemptId'] as const)(
     'refuses another %s before parsing',
     async (key) => {

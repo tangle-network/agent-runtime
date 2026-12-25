@@ -199,22 +199,6 @@ describe('authored profile improvement', { timeout: 30_000 }, () => {
     )
   })
 
-  it('preserves import lineage without fabricating optimizer evidence', async () => {
-    const fixture = setup()
-    fixture.options.candidateLineage = {
-      source: 'import',
-      parentDigests: [fixture.baselineStateDigest],
-      runIds: ['external-profile-build-1'],
-    }
-
-    const result = await proposeAuthoredAgentProfileImprovement(fixture.options)
-
-    expect(result.candidateLineage.source).toBe('import')
-    expect(optimizationActivationReceiptFromMetadata(result.proposal.evaluation.metadata)).toBe(
-      undefined,
-    )
-  })
-
   it('refuses optimizer lineage and caller-supplied profile diff identities', async () => {
     const optimizer = setup()
     optimizer.options.candidateLineage = {
@@ -293,38 +277,39 @@ describe('authored profile improvement', { timeout: 30_000 }, () => {
 })
 
 describe('trained profile release admission', () => {
-  for (const arm of ['baseline', 'candidate'] as const) {
-    for (const inherited of [false, true]) {
-      it(`refuses ${arm} training exposure (${inherited ? 'ancestor' : 'current'}) before measurement`, async () => {
-        const { options, observed, heldOutScenario } = setup()
-        const key = arm === 'baseline' ? 'profile' : 'candidateProfile'
-        let profile = trainedProfile(options[key], [
+  for (const [arm, inherited] of [
+    ['baseline', false],
+    ['candidate', true],
+  ] as const) {
+    it(`refuses ${arm} training exposure (${inherited ? 'ancestor' : 'current'}) before measurement`, async () => {
+      const { options, observed, heldOutScenario } = setup()
+      const key = arm === 'baseline' ? 'profile' : 'candidateProfile'
+      let profile = trainedProfile(options[key], [
+        {
+          benchmark: 'independently-named-training-export',
+          task: 'renamed-training-task',
+          contentDigest: heldOutScenario.scenarioDigest,
+        },
+      ])
+      if (inherited)
+        profile = trainedProfile(profile, [
           {
-            benchmark: 'independently-named-training-export',
-            task: 'renamed-training-task',
-            contentDigest: heldOutScenario.scenarioDigest,
+            benchmark: 'fresh',
+            task: 'fresh',
+            contentDigest: canonicalCandidateDigest('fresh'),
           },
         ])
-        if (inherited)
-          profile = trainedProfile(profile, [
-            {
-              benchmark: 'fresh',
-              task: 'fresh',
-              contentDigest: canonicalCandidateDigest('fresh'),
-            },
-          ])
-        options[key] = profile
-        options.source.sourceDigest = options.stateDigest({
-          identity: options.source.sourceIdentity,
-          profile: options.profile,
-        })
-        options.candidateLineage.parentDigests = [options.source.sourceDigest]
-        await expect(proposeAuthoredAgentProfileImprovement(options)).rejects.toThrow(
-          /training exposure/,
-        )
-        expect(observed).toHaveLength(0)
+      options[key] = profile
+      options.source.sourceDigest = options.stateDigest({
+        identity: options.source.sourceIdentity,
+        profile: options.profile,
       })
-    }
+      options.candidateLineage.parentDigests = [options.source.sourceDigest]
+      await expect(proposeAuthoredAgentProfileImprovement(options)).rejects.toThrow(
+        /training exposure/,
+      )
+      expect(observed).toHaveLength(0)
+    })
   }
   it('allows fresh task content even when training task names coincide', async () => {
     const { options, observed, heldOutScenario } = setup()

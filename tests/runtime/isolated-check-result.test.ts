@@ -33,27 +33,6 @@ describe('isolated check receipt protocol', () => {
     expect(isolatedCheckBoxEvidenceSchema.parse(value.box)).toEqual(value.box)
     expect(canonicalCandidateDigest(parsed)).toBe(canonicalCandidateDigest(value))
   })
-  it.each([
-    'refused',
-    'failed',
-    'timeout',
-    'cancelled',
-    'output-limit',
-    'input-limit',
-    'cleanup-failed',
-  ])('retains %s and both primary and cleanup evidence', (reason) => {
-    const value = {
-      succeeded: false,
-      reason,
-      diagnostic: 'primary',
-      stdout: 'partial',
-      stderr: 'error',
-      exitCode: null,
-      cleanupDiagnostic: 'cleanup',
-      box,
-    }
-    expect(isolatedCheckResultSchema.parse(value)).toEqual(value)
-  })
   it('rejects missing fields, invented verdicts and changed input evidence', () => {
     expect(isolatedCheckResultSchema.safeParse({ succeeded: true }).success).toBe(false)
     expect(

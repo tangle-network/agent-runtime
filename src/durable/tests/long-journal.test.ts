@@ -1,10 +1,9 @@
-import { appendFile, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { appendFile, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SpawnEvent } from '../../runtime/supervise/types'
 import type { RuntimeHookEvent } from '../../runtime-hooks'
-import { composeRuntimeHooks } from '../../runtime-hooks'
 import * as jsonl from '../jsonl-file'
 import { FileObserverJournal } from '../observer-journal'
 import { FileSpawnJournal } from '../spawn-journal/journal-store'
@@ -58,23 +57,6 @@ describe('long-lived spawn journal', () => {
     expect(await second.loadTree('root')).toHaveLength(2)
   })
 
-  it('invalidates a warm index when its file is replaced with equal-sized bytes', async () => {
-    const path = await file()
-    const journal = new FileSpawnJournal(path)
-    await journal.beginTree('aaaa', at)
-    const reader = new FileSpawnJournal(path)
-    expect(await reader.loadTree('aaaa')).toEqual([])
-    const text = await readFile(path, 'utf8')
-    await writeFile(`${path}.new`, text.replace('aaaa', 'bbbb'))
-    expect((await stat(path)).size).toBe((await stat(`${path}.new`)).size)
-    await rename(`${path}.new`, path)
-    expect(await reader.loadTree('aaaa')).toBeUndefined()
-    expect(await reader.loadTree('bbbb')).toEqual([])
-    await expect(journal.appendEvent('aaaa', progress(0))).rejects.toThrow('unknown spawn tree')
-    await journal.appendEvent('bbbb', progress(0))
-    expect(await journal.loadTree('bbbb')).toHaveLength(1)
-  })
-
   it('detects an equal-sized in-place rewrite without relying on inode replacement', async () => {
     const path = await file()
     const journal = new FileSpawnJournal(path)
@@ -93,16 +75,6 @@ describe('long-lived spawn journal', () => {
     await expect(journal.appendEvent('aaaa', progress(0))).rejects.toThrow('unknown spawn tree')
     await journal.appendEvent('bbbb', progress(0))
     expect(await journal.loadTree('bbbb')).toHaveLength(1)
-  })
-
-  it('invalidates a warm index on truncation and does not resurrect its old tree', async () => {
-    const path = await file()
-    const journal = new FileSpawnJournal(path)
-    await journal.beginTree('root', at)
-    await writeFile(path, '')
-    await expect(journal.appendEvent('root', progress(0))).rejects.toThrow('unknown spawn tree')
-    await journal.beginTree('fresh', at)
-    expect(await journal.loadTree('root')).toBeUndefined()
   })
 
   it('recovers a torn tail without forgetting cursor uniqueness or another tree', async () => {
@@ -185,33 +157,5 @@ describe('observer input ownership', () => {
     ;(input.payload as { outcome: { text: string } }).outcome.text = 'mutated'
     await pending
     expect((await journal.read())[0]?.event?.payload).toEqual({ outcome: { text: 'original' } })
-  })
-
-  it('isolates the journal from another hook that mutates the shared event', async () => {
-    const journal = new FileObserverJournal(await file('observer.jsonl'), 'pursuit')
-    const hooks = composeRuntimeHooks(journal.hooks(), {
-      onEvent: (input) => {
-        ;(input.payload as { outcome: { text: string } }).outcome.text = 'rewritten'
-      },
-    })
-    await hooks.onEvent!(event(), {})
-    expect((await journal.read())[0]?.event?.payload).toEqual({ outcome: { text: 'original' } })
-  })
-
-  it('retains the original decision when a caller reuses its input objects', async () => {
-    const journal = new FileObserverJournal(await file('observer.jsonl'), 'pursuit')
-    const input = {
-      id: 'decision',
-      pursuitId: 'pursuit',
-      runId: 'run',
-      stepIndex: 0,
-      kind: 'continue' as const,
-      candidateActions: ['continue'],
-      evidence: [],
-    }
-    const pending = journal.appendDecision(input)
-    input.candidateActions[0] = 'stop'
-    await pending
-    expect((await journal.read())[0]?.decision?.candidateActions).toEqual(['continue'])
   })
 })

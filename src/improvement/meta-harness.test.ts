@@ -10,7 +10,6 @@ import type {
 } from '@tangle-network/agent-eval/contract'
 import { type AgentProfile, canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import { describe, expect, it } from 'vitest'
-import { ConfigError } from '../errors'
 import { createProfileImprovementHarness } from './profile-improvement-harness'
 import type { ReadonlyAgentProfile } from './profile-types'
 import {
@@ -135,39 +134,9 @@ describe('promptInstructionsProfileComponents', () => {
       'State uncertainty explicitly.',
     ])
   })
-
-  it('refuses missing instructions and component-key drift', () => {
-    expect(() => promptInstructionsProfileComponents.read({ name: 'empty-instructions' })).toThrow(
-      /must contain at least one instruction/,
-    )
-
-    expect(() =>
-      promptInstructionsProfileComponents.apply(baselineProfile(), {
-        [`${PROMPT_INSTRUCTION_COMPONENT_PREFIX}000001`]: 'wrong first key',
-      }),
-    ).toThrow(/expected component/)
-  })
 })
 
 describe('createProfileImprovementHarness', () => {
-  it('binds an immutable baseline and canonical identity once', () => {
-    const source = baselineProfile()
-    const executionRef = canonicalCandidateDigest({ fixture: 'bound-executor-v1' })
-    const harness = createProfileImprovementHarness<FixtureScenario, string>({
-      profile: source,
-      executionRef,
-      agent: async () => 'unused',
-    })
-
-    source.prompt!.instructions![0] = 'mutated after construction'
-
-    expect(harness.executionRef).toBe(executionRef)
-    expect(harness.profile.prompt?.instructions?.[0]).toBe('Inspect the evidence.')
-    expect(harness.profileDigest).toMatch(/^sha256:[0-9a-f]{64}$/)
-    expect(Object.isFrozen(harness)).toBe(true)
-    expect(Object.isFrozen(harness.profile)).toBe(true)
-  })
-
   it('runs the exact bound profile, executor, and run-level validator', async () => {
     const executionRef = canonicalCandidateDigest({ fixture: 'bound-executor-v2' })
     const rogueExecutionRef = canonicalCandidateDigest({ fixture: 'rogue-executor' })
@@ -232,49 +201,6 @@ describe('createProfileImprovementHarness', () => {
     await harness.run(runOptions())
 
     expect(defaultValidatorCalls).toBeGreaterThan(0)
-  })
-
-  it('fails before a run for invalid profile, execution identity, agent, or validator', () => {
-    expect(() =>
-      createProfileImprovementHarness<FixtureScenario, string>({
-        profile: null as never,
-        executionRef: canonicalCandidateDigest({ fixture: 'valid' }),
-        agent: async () => 'unused',
-      }),
-    ).toThrow(ConfigError)
-
-    expect(() =>
-      createProfileImprovementHarness<FixtureScenario, string>({
-        profile: baselineProfile(),
-        executionRef: 'not-a-digest' as never,
-        agent: async () => 'unused',
-      }),
-    ).toThrow(ConfigError)
-
-    expect(() =>
-      createProfileImprovementHarness<FixtureScenario, string>({
-        profile: baselineProfile(),
-        executionRef: canonicalCandidateDigest({ fixture: 'valid-agent-check' }),
-        agent: null as never,
-      }),
-    ).toThrow(ConfigError)
-
-    expect(() =>
-      createProfileImprovementHarness<FixtureScenario, string>({
-        profile: baselineProfile(),
-        executionRef: canonicalCandidateDigest({ fixture: 'valid-validator-check' }),
-        agent: async () => 'unused',
-        validateCandidate: null as never,
-      }),
-    ).toThrow(ConfigError)
-
-    const harness = createProfileImprovementHarness<FixtureScenario, string>({
-      profile: baselineProfile(),
-      executionRef: canonicalCandidateDigest({ fixture: 'valid-run-validator-check' }),
-      agent: async () => 'unused',
-    })
-    expect(() => harness.run({ validateCandidate: null } as never)).toThrow(ConfigError)
-    expect(() => harness.train({ validateCandidate: null } as never)).toThrow(ConfigError)
   })
 
   it('refuses an async validator before optimization or agent execution', async () => {

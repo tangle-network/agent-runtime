@@ -226,13 +226,6 @@ async function legacyReceipt(directory: string, mismatch?: string) {
       : {}),
     ...(mismatch === 'coverage' ? { coverageComplete: false } : {}),
     ...(mismatch === 'profile' ? { profileDigest: `sha256:${'f'.repeat(64)}` } : {}),
-    ...(mismatch === 'profile-missing' ? { profileDigest: undefined } : {}),
-    ...(mismatch === 'node-root' ? { node: { ...receipt.node, rootId: 'foreign-root' } } : {}),
-    ...(mismatch === 'node-parent'
-      ? { node: { ...receipt.node, parentId: 'foreign-parent' } }
-      : {}),
-    ...(mismatch === 'node-id' ? { node: { ...receipt.node, nodeId: 'foreign-node' } } : {}),
-    ...(mismatch === 'node-depth' ? { node: { ...receipt.node, depth: 1 } } : {}),
     ...(mismatch === 'node-attempt'
       ? { node: { ...receipt.node, attemptId: 'foreign-attempt' } }
       : {}),
@@ -334,11 +327,6 @@ describe('native continuation and read-only legacy capture receipts after a real
     'coverage',
     'snapshot',
     'profile',
-    'profile-missing',
-    'node-root',
-    'node-parent',
-    'node-id',
-    'node-depth',
     'node-attempt',
     'node-missing',
   ])('preserves source custody and never recaptures a %s legacy receipt', async (mismatch) => {

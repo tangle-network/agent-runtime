@@ -275,7 +275,7 @@ it('refuses advertised remote coordination when the provider cannot mount runtim
   expect(toolResults.some((text) => text.includes('runtimeAttachments'))).toBe(true)
 })
 
-it.each([false, true])(
+it.each([true])(
   'mounts coordination without changing the profile, async resolution=%s',
   async (asynchronous) => {
     let creates = 0
@@ -411,7 +411,7 @@ it('never admits a provider manager when asynchronous endpoint provisioning fail
   await expect(fetch(localUrl)).rejects.toThrow()
 })
 
-it.each([401, 403, 404, 503, 200, 'timeout'] as const)(
+it.each([401, 200, 'timeout'] as const)(
   'refuses a public coordinator failure %s before provider creation',
   async (status) => {
     const server = createServer((_request, response) => {

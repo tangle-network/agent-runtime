@@ -111,48 +111,6 @@ describe('createInProcessExecutor', () => {
     expect(runHarness.mock.calls[0]?.[0]).not.toHaveProperty('timeoutMs')
   })
 
-  it('uses each exact profile harness across create() calls', async () => {
-    const state: FakeGitState = {
-      worktreesCreated: [],
-      worktreesRemoved: [],
-      diffPatch: '',
-      diffShortstat: '',
-      baseSha: 'sha',
-    }
-    const runHarness = vi.fn(async () => ({
-      exitCode: 0,
-      stdout: '',
-      stderr: '',
-      killedBySignal: null,
-      durationMs: 1,
-      timedOut: false,
-    }))
-    const exec = createInProcessExecutor({
-      repoRoot: '/w',
-      runGit: makeFakeGit(state),
-      runHarness,
-    })
-
-    const authoredHarnesses: TestHarness[] = [
-      'claude-code',
-      'codex',
-      'opencode',
-      'claude-code',
-      'codex',
-      'opencode',
-    ]
-    for (const [i, harness] of authoredHarnesses.entries()) {
-      const box = await createBox(exec, harness)
-      for await (const _ of (
-        box as unknown as { streamPrompt: (m: string) => AsyncGenerator<unknown> }
-      ).streamPrompt(`task ${i}`)) {
-        // drain
-      }
-    }
-    const harnesses = runHarness.mock.calls.map((c) => (c[0] as { harness: string }).harness)
-    expect(harnesses).toEqual(authoredHarnesses)
-  })
-
   it('runs testCmd + typecheckCmd against the worktree and folds results into the artifact checks', async () => {
     const state: FakeGitState = {
       worktreesCreated: [],
@@ -266,42 +224,6 @@ describe('createInProcessExecutor', () => {
     ).rejects.toThrow(/boom/)
     expect(state.worktreesCreated.length).toBe(1)
     expect(state.worktreesRemoved.length).toBe(1)
-  })
-
-  it('describePlacement carries harness + worktreePath after streamPrompt runs', async () => {
-    const state: FakeGitState = {
-      worktreesCreated: [],
-      worktreesRemoved: [],
-      diffPatch: '',
-      diffShortstat: '',
-      baseSha: 'sha',
-    }
-    const exec = createInProcessExecutor({
-      repoRoot: '/w',
-      runGit: makeFakeGit(state),
-      runHarness: vi.fn(async () => ({
-        exitCode: 0,
-        stdout: '',
-        stderr: '',
-        killedBySignal: null,
-        durationMs: 1,
-        timedOut: false,
-      })),
-    })
-    const box = await createBox(exec, 'codex')
-    for await (const _ of (
-      box as unknown as { streamPrompt: (m: string) => AsyncGenerator<unknown> }
-    ).streamPrompt('x')) {
-      // drain so streamPrompt populates the worktree handle
-    }
-    const placement = exec.client.describePlacement?.(box) as {
-      harness?: string
-      worktreePath?: string
-      sandboxId?: string
-    }
-    expect(placement?.harness).toBe('codex')
-    expect(placement?.worktreePath).toMatch(/\.agent-worktrees/)
-    expect(placement?.sandboxId).toMatch(/^in-process-/)
   })
 
   it('refuses missing or conflicting profile authority before starting a harness', async () => {

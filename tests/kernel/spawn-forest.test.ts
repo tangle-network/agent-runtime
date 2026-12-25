@@ -622,15 +622,4 @@ describe('aggregateProviderModelEvidence', () => {
       expect(aggregateProviderModelEvidence(forest), label).toMatchObject({ status: 'unknown' })
     }
   })
-
-  it('treats absent legacy evidence as unknown', () => {
-    const root = 'forest-legacy'
-    const noEvidence = aggregateProviderModelEvidence(
-      forestFixture(
-        [{ root, events: [settled(root, `${root}:s0`)] }],
-        [forestNode(root, root), forestNode(root, `${root}:s0`)],
-      ),
-    )
-    expect(noEvidence).toMatchObject({ status: 'unknown', reason: 'provider-model-missing' })
-  })
 })

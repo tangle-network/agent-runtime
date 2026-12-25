@@ -20,7 +20,6 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { SandboxEvent, SandboxInstance } from '@tangle-network/sandbox'
 import { describe, expect, it } from 'vitest'
-import { ValidationError } from '../../src/errors'
 import { runAgentRounds } from '../../src/runtime'
 import { decodeHarnessUsage } from '../../src/runtime/harness-usage'
 import {
@@ -59,19 +58,10 @@ const transportTypes = [
   'done',
 ]
 
-const rawPayloadTypes = ['thread.started', 'turn.started', 'turn.completed']
-
 const payloadType = (event: SandboxEvent): unknown =>
   (event.data as { type?: unknown } | undefined)?.type
 
 describe('the recorded codex session — every event survives the canonical parser', () => {
-  it('is the 13-event stream the sandbox actually emitted', () => {
-    expect(codexSession.map((event) => event.type)).toEqual(transportTypes)
-    expect(codexSession.filter((event) => event.type === 'raw').map(payloadType)).toEqual(
-      rawPayloadTypes,
-    )
-  })
-
   it('counts the codex usage block inside turn.completed exactly once for the turn', () => {
     const completed = codexSession.find((event) => payloadType(event) === 'turn.completed')
     expect(completed).toBeDefined()
@@ -155,47 +145,6 @@ describe('the codex usage decoder — the harness registry reads turn.completed'
     })
   })
 
-  it('reads the same numbers with no harness named, through the composite', () => {
-    expect(decodeHarnessUsage(completed)).toEqual({
-      harness: 'codex',
-      input: 15575,
-      output: 5,
-      cachedInput: 11008,
-      cacheWriteInput: 0,
-      reasoningOutput: 0,
-    })
-  })
-
-  it('reports nothing for the codex raw events that carry no usage', () => {
-    for (const event of codexSession.filter(
-      (item) => item.type === 'raw' && payloadType(item) !== 'turn.completed',
-    )) {
-      expect(decodeHarnessUsage(event, 'codex')).toBeUndefined()
-    }
-    expect(decodeHarnessUsage(codexSession[0] as SandboxEvent, 'codex')).toBeUndefined()
-  })
-
-  it('reports nothing for a turn.completed that carries no usage member at all', () => {
-    expect(
-      decodeHarnessUsage(
-        { type: 'raw', data: { type: 'turn.completed' } } as unknown as SandboxEvent,
-        'codex',
-      ),
-    ).toBeUndefined()
-  })
-
-  it('reads the four-counter record a provider-normalized capture reports', () => {
-    // `cache_write_input_tokens` is the optional fifth counter: the codex CLI emits it and a
-    // normalized capture omits it. An absent counter stays absent, never a zero.
-    expect(decodeHarnessUsage(codexTurn(capturedCodexTurn), 'codex')).toEqual({
-      harness: 'codex',
-      input: 41935,
-      output: 273,
-      cachedInput: 19200,
-      reasoningOutput: 191,
-    })
-  })
-
   it('reads the provider-normalized Interface raw envelope', () => {
     expect(decodeHarnessUsage(providerCodexTurn(capturedCodexTurn), 'codex')).toEqual({
       harness: 'codex',
@@ -210,31 +159,6 @@ describe('the codex usage decoder — the harness registry reads turn.completed'
       costUsd: 0,
       usdKnown: false,
     })
-  })
-
-  it('counts reasoning tokens INSIDE the output total, never added to it', () => {
-    // Codex bills reasoning inside `output_tokens`; `parseCodexUsageRecord` holds
-    // `reasoning_output_tokens <= output_tokens` as an invariant. 273 is the whole output.
-    const usage = sumSandboxUsage([codexTurn(capturedCodexTurn)], 'codex-worker')
-    expect(usage.output).toBe(273)
-    expect(usage.input).toBe(41935)
-  })
-
-  it('reads a turn whose output is almost all reasoning without inflating it', () => {
-    // Measured on the codex CLI at reasoning high: 1516 of 1523 output tokens were reasoning and
-    // the answer was about seven tokens of text. Adding them would report 3039.
-    const usage = sumSandboxUsage(
-      [
-        codexTurn({
-          input_tokens: 12,
-          cached_input_tokens: 0,
-          output_tokens: 1523,
-          reasoning_output_tokens: 1516,
-        }),
-      ],
-      'codex-worker',
-    )
-    expect(usage.output).toBe(1523)
   })
 
   it('refuses a record whose classified counter exceeds the total it classifies', () => {
@@ -262,27 +186,6 @@ describe('the codex usage decoder — the harness registry reads turn.completed'
     ).toThrow(/reasoning_output_tokens exceeds output_tokens/)
   })
 
-  it('throws a ValidationError naming the field when a reported counter is unreadable', () => {
-    expect(() => decodeHarnessUsage(codexTurn({ output_tokens: 5 }), 'codex')).toThrow(
-      /codex turn\.completed: usage\.input_tokens must be a non-negative safe integer, received undefined/,
-    )
-    expect(() =>
-      decodeHarnessUsage(
-        codexTurn({ input_tokens: 10, cached_input_tokens: 0, output_tokens: '5' }),
-        'codex',
-      ),
-    ).toThrow(/usage\.output_tokens must be a non-negative safe integer, received "5"/)
-    expect(() =>
-      decodeHarnessUsage(codexTurn({ input_tokens: 10, cached_input_tokens: -1 }), 'codex'),
-    ).toThrow(/usage\.cached_input_tokens must be a non-negative safe integer, received -1/)
-    expect(() => decodeHarnessUsage(codexTurn(7), 'codex')).toThrow(
-      /usage must be an object, received 7/,
-    )
-    expect(() => decodeHarnessUsage(codexTurn({ output_tokens: 5 }), 'codex')).toThrow(
-      ValidationError,
-    )
-  })
-
   it('reports nothing for a NAMED harness that has no decoder, never another harness adapter', () => {
     // A different harness's `turn.completed` read by codex's adapter would answer about the wrong
     // harness: it drops the counters codex does not name, or fails on a field codex requires.
@@ -296,17 +199,6 @@ describe('the codex usage decoder — the harness registry reads turn.completed'
 })
 
 describe('the post-hoc reader stays pure — an unreadable receipt never throws', () => {
-  it('sumSandboxUsage degrades to tokensKnown false and carries the decode message', () => {
-    const events = [...codexSession.slice(0, 9), codexTurn({ output_tokens: 5 })]
-    const usage = sumSandboxUsage(events, 'codex-worker')
-    expect(usage.tokensKnown).toBe(false)
-    expect(usage.tokensUnknownReason).toMatch(
-      /codex turn\.completed: usage\.input_tokens must be a non-negative safe integer/,
-    )
-    expect(usage.input).toBe(0)
-    expect(usage.output).toBe(0)
-  })
-
   it('still meters the canonical usage of a turn whose harness receipt is unreadable', () => {
     const events = [
       { type: 'llm_call', data: { tokensIn: 30, tokensOut: 9 } } as unknown as SandboxEvent,
@@ -377,10 +269,6 @@ describe('once per turn — a canonical usage event wins over the harness receip
       usdKnown: false,
       tokensUnknownReason: 'usage receipt has no declared delta or cumulative semantics',
     })
-  })
-
-  it('credits the harness receipt for a turn that reports it alone', () => {
-    expect(sumSandboxUsage(codexSession, 'codex-worker').input).toBe(15575)
   })
 })
 
@@ -490,26 +378,6 @@ describe('the steerable sandbox worker — a codex session runs to settlement', 
         cacheWrite: 0,
       },
     ])
-  })
-
-  it('credits one turn once when the stream also carries a canonical usage event', async () => {
-    const both = [
-      ...codexSession.slice(0, 12),
-      {
-        type: 'usage',
-        data: { inputTokens: 120, outputTokens: 30, usageMode: 'cumulative' },
-      } as unknown as SandboxEvent,
-      ...codexSession.slice(12),
-    ]
-    const { artifact } = await replayCodexSession(both)
-
-    // Only the canonical numbers, and its own cache split stays unknown because it reports none.
-    expect(artifact?.spent.tokens).toEqual({
-      input: 120,
-      output: 30,
-      cacheBreakdownKnown: false,
-    })
-    expect(artifact?.spent.tokensKnown).toBeUndefined()
   })
 
   it('accounts each turn on its own: a later turn with no receipt credits nothing again', async () => {

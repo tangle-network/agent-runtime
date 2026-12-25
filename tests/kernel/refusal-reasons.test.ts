@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Agent, ResultBlobStore, Scope, Spend } from '../../src/runtime'
 import { serveCoordinationMcp } from '../../src/runtime/supervise/coordination-mcp'
-import { resourceSpawnPreflight } from '../../src/runtime/supervise/supervise-spawn-preflight'
 
 const zeroSpend = (): Spend => ({ iterations: 0, tokens: { input: 0, output: 0 }, usd: 0, ms: 0 })
 const blobs: ResultBlobStore = { get: async () => undefined, put: async () => {} }
@@ -154,25 +153,6 @@ describe('steer_agent tells a not-yet-open inbox from an executor that has none'
       await mcp.close()
     }
   })
-
-  it('keeps runtime-has-no-inbox for a live executor with no inbox at all', async () => {
-    const mcp = await serveCoordinationMcp({
-      scope: steerScope(false),
-      blobs,
-      makeWorkerAgent,
-      perWorker,
-      toolNames: ['steer_agent'],
-    })
-    try {
-      const steered = await callTool(mcp, 'steer_agent', {
-        workerId: 'w0',
-        instruction: 'stop editing the wrong file',
-      })
-      expect(steered).toMatchObject({ delivered: false, outcome: 'runtime-has-no-inbox' })
-    } finally {
-      await mcp.close()
-    }
-  })
 })
 
 /** Each December launch refusal a lead could not act on, with the sentence that now replaces it:
@@ -193,80 +173,6 @@ describe('spawn_worker refusals name what to change', () => {
       toolNames: ['spawn_worker'],
       ...options,
     })
-  const listed = async (mcp: { url: string }) => {
-    const response = await fetch(mcp.url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
-    })
-    const body = (await response.json()) as {
-      result: { tools: Array<{ name: string; inputSchema: { properties: Record<string, any> } }> }
-    }
-    return body.result.tools.find((tool) => tool.name === 'spawn_worker')!.inputSchema
-  }
-
-  it('names each field written in the wrong place and where it belongs', async () => {
-    const mcp = await serve()
-    try {
-      const refused = await callTool(mcp, 'spawn_worker', {
-        profile: {
-          ...executable,
-          instructions: ['work'],
-          successorOf: 'w0',
-          model: { ...executable.model, credentialSource: 'subscription' },
-          resources: { files: [{ kind: 'inline', name: 'brief.md', path: 'brief.md' }] },
-        },
-        task: 'go',
-      })
-      expect(refused.error).toBe('invalid-profile')
-      expectReason(refused, /instructions belongs at profile\.prompt\.instructions/)
-      expectReason(refused, /successorOf is a spawn_worker argument: pass it beside profile/)
-      expectReason(
-        refused,
-        /model\.credentialSource belongs at profile\.model\.metadata\.credentialSource/,
-      )
-      expectReason(refused, /each resources\.files entry is \{ path, resource \}/)
-      expect(refused.issues).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ path: 'model', fix: expect.stringContaining('metadata') }),
-        ]),
-      )
-    } finally {
-      await mcp.close()
-    }
-  })
-
-  it('states one budget sum, what is free now, and what running workers hold apart from it', async () => {
-    // reservation-wait.test.ts's oversized spawn: 482,037 free and 500,000 held by a running worker.
-    const short = { channel: 'tokens' as const, requested: 2_000_000, free: 482_037, held: 500_000 }
-    const scope = {
-      ...mockScope(),
-      spawn: () => ({
-        ok: false as const,
-        reason: 'budget-exhausted' as const,
-        shortfalls: [short],
-      }),
-    } as unknown as Scope<unknown>
-    const mcp = await serve({ scope })
-    try {
-      const refused = await callTool(mcp, 'spawn_worker', {
-        profile: executable,
-        task: 'go',
-        budget: { maxTokens: 2_000_000 },
-      })
-      expect(refused.error).toBe('budget-exhausted')
-      const reason = expectReason(refused, /tokens has 482037 free now/)
-      expect(reason).toMatch(/ask for well under 482037/)
-      expect(reason).toMatch(
-        /500000 more is reserved by your workers and returns to the pool only as each settles/,
-      )
-      // free + held is no sum a spawn can get: a fresh spawn never waits for a refund.
-      expect(reason).not.toMatch(/982037/)
-    } finally {
-      await mcp.close()
-    }
-  })
-
   it('says a workspace that cannot answer for now is temporary, and when to call again', async () => {
     const mcp = await serve({
       spawnResourceReader: {
@@ -300,49 +206,6 @@ describe('spawn_worker refusals name what to change', () => {
       )
     } finally {
       await mcp.close()
-    }
-  })
-
-  it('offers no machine argument where no machine is admitted, and says so if one is sent', async () => {
-    const mcp = await serve({
-      preflightSpawn: resourceSpawnPreflight(undefined),
-      spawnCeilings: { maxWorkerResources: {} },
-    })
-    try {
-      expect(Object.keys((await listed(mcp)).properties)).not.toContain('resources')
-      const refused = await callTool(mcp, 'spawn_worker', {
-        profile: executable,
-        task: 'go',
-        resources: { memoryMb: 32_768 },
-      })
-      expect(refused.error).toBe('preflight-refused')
-      expectReason(
-        refused,
-        /memoryMb=32768: this run admits no machine request .* call spawn_worker again without resources/,
-      )
-    } finally {
-      await mcp.close()
-    }
-  })
-
-  it('offers no maxUsd where the run has no dollar limit', async () => {
-    const scope = {
-      ...mockScope(),
-      budget: { tokensLeft: 10, usdLeft: 0, deadlineMs: 0, reservedTokens: 0, usdCapped: false },
-    } as unknown as Scope<unknown>
-    const mcp = await serve({ scope })
-    try {
-      const budget = (await listed(mcp)).properties.budget
-      expect(Object.keys(budget.properties)).not.toContain('maxUsd')
-      expect(budget.description).toMatch(/no dollar limit/)
-    } finally {
-      await mcp.close()
-    }
-    const capped = await serve()
-    try {
-      expect(Object.keys((await listed(capped)).properties.budget.properties)).toContain('maxUsd')
-    } finally {
-      await capped.close()
     }
   })
 

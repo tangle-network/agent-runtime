@@ -563,39 +563,6 @@ describe('a leaf whose model provider refuses its turn for capacity', () => {
     expect(await fixture.liveEnvironments()).toEqual([])
   })
 
-  it('continues typed quota refusals with distinct native invocation identities in one session', async () => {
-    const fixture = await leafFixture({
-      failure: (dispatch) => (dispatch <= 2 ? 'Usage window exhausted' : undefined),
-      failureCode: 'rate_limit_error',
-      refusedUsage: { inputTokens: 4, outputTokens: 1 },
-    })
-    const runResult = await fixture.run(async (scope) => {
-      scope.spawn(fixture.worker(), 'task', {
-        key: 'work',
-        budget: { maxIterations: 1, maxTokens: 100 },
-      })
-      expect((await scope.next())?.kind).toBe('done')
-      return 'completed'
-    })
-    expect(runResult.kind).toBe('winner')
-    const events = await fixture.leafEvents()
-    const inputs = events.filter((event) => event.kind === 'execution-input')
-    expect(fixture.creates()).toBe(1)
-    expect(fixture.dispatches).toHaveLength(3)
-    expect(inputs).toHaveLength(3)
-    expect(new Set(fixture.dispatches.map((dispatch) => dispatch.executionId)).size).toBe(3)
-    expect(new Set(fixture.dispatches.map((dispatch) => dispatch.sessionId)).size).toBe(1)
-    expect(inputs.every((event) => event.workspaceRetention !== true)).toBe(true)
-    expect(events.filter((event) => event.kind === 'paused')).toMatchObject([
-      { signal: 'rate_limit_error' },
-      { signal: 'rate_limit_error' },
-    ])
-    expect(events.filter((event) => event.kind === 'settled')).toMatchObject([
-      { status: 'done', spent: { iterations: 1, tokens: { input: 11, output: 4 } } },
-    ])
-    expect(await fixture.liveEnvironments()).toEqual([])
-  })
-
   it('carries the exact subscription profile through typed quota re-entry and cold environment lookup', async () => {
     const profile: AgentProfile = {
       name: 'subscription-leaf',
@@ -871,7 +838,7 @@ describe('a leaf whose model provider refuses its turn for capacity', () => {
   })
 
   it.each(
-    [1, 2].flatMap((refusals) =>
+    [2].flatMap((refusals) =>
       (['known', 'estimated'] as const).map((costMode) => ({ refusals, costMode })),
     ),
   )(

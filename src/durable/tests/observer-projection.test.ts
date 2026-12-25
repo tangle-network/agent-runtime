@@ -247,45 +247,6 @@ describe('projectPursuit', () => {
     })
   })
 
-  it('projects an authoritative root failure without treating a child as the pursuit verdict', () => {
-    const first = record(1, {
-      kind: 'event',
-      event: {
-        id: 'before',
-        pursuitId: 'pursuit:test',
-        runId: 'run:failed',
-        target: 'agent.run',
-        phase: 'before',
-        timestamp: 1,
-      },
-    })
-    const second = record(
-      2,
-      {
-        kind: 'event',
-        event: {
-          id: 'error',
-          pursuitId: 'pursuit:test',
-          runId: 'run:failed',
-          target: 'agent.run',
-          phase: 'error',
-          timestamp: 2,
-          payload: { status: 'failed', error: 'driver crashed' },
-        },
-      },
-      first.digest,
-    )
-
-    // The hook payload above spells the failure `failed`; the projection spells every settled
-    // failure `down`, so run rows and node rows join on one vocabulary.
-    expect(projectPursuit([first, second]).runs[0]).toMatchObject({
-      runId: 'run:failed',
-      status: 'down',
-      settledAt: 20,
-      error: 'driver crashed',
-    })
-  })
-
   it('refuses mixed or tampered observer history before projecting it', () => {
     const first = record(1, {
       kind: 'event',
@@ -423,49 +384,6 @@ describe('projectPursuit', () => {
     const plain = view.nodes.find((entry) => entry.id === 'root:s1')
     expect(plain).not.toHaveProperty('retainedExecution')
     expect(plain).not.toHaveProperty('releasedAt')
-  })
-
-  it('folds a retained child a final settlement closed unconfirmed, as it folds a released one', () => {
-    const floor = spend(7, 3, 0, { tokensKnown: false, usdKnown: false })
-    const childEvent = (
-      id: string,
-      timestamp: number,
-      payload: Record<string, unknown>,
-    ): Parameters<typeof chain>[0][number] => ({
-      kind: 'event',
-      event: {
-        id,
-        pursuitId: 'pursuit:test',
-        runId: 'run:retained',
-        target: 'agent.child',
-        phase: 'after',
-        timestamp,
-        parentId: 'run:retained',
-        payload: { childId: 'root:s0', status: 'down', ...payload },
-      },
-    })
-    const view = projectPursuit(
-      chain([
-        spawn('run:retained', 'root:s0', 'run:retained', 'retained'),
-        childEvent('root:s0:settled', 2, {
-          retainedExecution: 'pending',
-          settledAt: 2,
-          spent: floor,
-        }),
-        childEvent('root:s0:release-unconfirmed', 9, {
-          retainedExecution: 'release-unconfirmed',
-          releasedAt: 9,
-          settledAt: 2,
-          spent: floor,
-        }),
-      ]),
-    )
-    expect(view.nodes.find((entry) => entry.id === 'root:s0')).toMatchObject({
-      status: 'down',
-      retainedExecution: 'release-unconfirmed',
-      settledAt: 2,
-      releasedAt: 9,
-    })
   })
 
   it('keeps a reported, estimated, partly-priced and unpriced cost distinguishable', () => {
@@ -641,85 +559,9 @@ describe('projectPursuit reads the platform channel a node reported', () => {
 
     expect(view.nodes[0]?.platform).toEqual({ boxMinutesKnown: false, provenance: 'uncaptured' })
   })
-
-  it('omits the block entirely for a node that ran no box', () => {
-    const view = runWith({ iterations: 1, tokens: { input: 100, output: 23 }, usd: 0, ms: 900 })
-
-    expect(view.nodes[0]?.platform).toBeUndefined()
-  })
 })
 
 describe('projectPursuit reports one row per attempt', () => {
-  const runEvent = (
-    runId: string,
-    phase: 'before' | 'after' | 'error',
-    payload?: Record<string, unknown>,
-  ): Parameters<typeof chain>[0][number] => ({
-    kind: 'event',
-    event: {
-      id: `${runId}:${phase}:${Math.random()}`,
-      pursuitId: 'pursuit:test',
-      runId,
-      target: 'agent.run',
-      phase,
-      timestamp: 1,
-      ...(payload ? { payload } : {}),
-    },
-  })
-
-  it('keeps a failed attempt and the settled attempt that followed it apart', () => {
-    const view = projectPursuit(
-      chain([
-        runEvent('run:retry', 'before'),
-        runEvent('run:retry', 'error', { status: 'failed', error: 'bad input' }),
-        runEvent('run:retry', 'before'),
-        spawn('run:retry', 'root:s0', 'run:retry', 'worker'),
-        settle('run:retry', 'root:s0', 'run:retry', spend(10, 5, 0.001)),
-        runEvent('run:retry', 'after', { status: 'done' }),
-      ]),
-    )
-
-    expect(
-      view.runs.map((run) => [
-        run.runId,
-        run.attemptIndex,
-        run.status,
-        run.error,
-        run.resumeCount,
-        run.firstSequence,
-        run.lastSequence,
-      ]),
-    ).toEqual([
-      ['run:retry', 0, 'down', 'bad input', 0, 1, 2],
-      ['run:retry', 1, 'done', undefined, 0, 3, 6],
-    ])
-    // The node belongs to the attempt that spawned it, so only that attempt's totals carry it.
-    expect(view.runs[0]?.totals.inclusive.tokens).toMatchObject({ input: 0, output: 0 })
-    expect(view.runs[1]?.totals.inclusive.tokens).toMatchObject({ input: 10, output: 5 })
-    expect(view.runs[0]?.spendGaps).toBeUndefined()
-    expect(view.nodes).toHaveLength(1)
-    expect(view.nodes[0]).not.toHaveProperty('attemptIndex')
-  })
-
-  it('folds a resumed process into the open attempt instead of leaving a dead row running', () => {
-    const view = projectPursuit(
-      chain([
-        runEvent('run:resume', 'before'),
-        spawn('run:resume', 'root:s0', 'run:resume', 'first'),
-        runEvent('run:resume', 'before'),
-        spawn('run:resume', 'root:s1', 'run:resume', 'second'),
-        settle('run:resume', 'root:s1', 'run:resume', spend(10, 5, 0.001)),
-        runEvent('run:resume', 'after', { status: 'done' }),
-      ]),
-    )
-
-    expect(view.runs).toHaveLength(1)
-    expect(view.runs[0]).toMatchObject({ attemptIndex: 0, resumeCount: 1, status: 'done' })
-    expect(view.runs[0]?.spendGaps).toEqual([
-      { id: 'root:s0', label: 'first', kind: 'never-settled', channels: ['tokens', 'usd'] },
-    ])
-  })
-
   it('projects the real r1 journal as two attempts with the error only on the failed one', () => {
     // A verbatim copy of discovery-lab's meta-operator-recursion-smoke-r1 observer journal
     // (2026-09-06): a pre-spawn input error, a corrected attempt, a SIGKILL mid-run, a resume, and

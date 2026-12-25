@@ -167,22 +167,16 @@ const plainText = '[[ ## answer ## ]]\n{"approved":false}\n[[ ## completed ## ]]
 process.stdout.write(
   mode.startsWith('json-malformed')
     ? 'private-json-answer-canary'
-    : mode === 'json-overflow'
-      ? '{"n":1e999}'
-      : mode === 'json-fenced'
-        ? fence
-        : mode === 'json-fence-then-text'
-          ? `${fence}\n- private-json-answer-canary\n`
-          : mode === 'json-prose-then-object'
-            ? `${prose}\n\n${JSON.stringify(output)}`
-            : mode === 'json-object-then-fence'
-              ? `${JSON.stringify(output)}\n\n\`\`\`json\n${JSON.stringify(output)}\n\`\`\``
-              : mode === 'json-object-then-text'
-                ? `${prose}\n\n${JSON.stringify(output)}\n\n- private-json-answer-canary {sic}\n`
-                : mode === 'json-fence-then-object'
-                  ? `${fence}\nprivate-json-answer-canary:\n${JSON.stringify(output)}`
-                  : mode === 'json-final-text' && name === 'fetch-pr'
-                    ? plainText
-                    : JSON.stringify(output),
+    : mode === 'json-fenced'
+      ? fence
+      : mode === 'json-prose-then-object'
+        ? `${prose}\n\n${JSON.stringify(output)}`
+        : mode === 'json-object-then-fence'
+          ? `${JSON.stringify(output)}\n\n\`\`\`json\n${JSON.stringify(output)}\n\`\`\``
+          : mode === 'json-fence-then-object'
+            ? `${fence}\nprivate-json-answer-canary:\n${JSON.stringify(output)}`
+            : mode === 'json-final-text' && name === 'fetch-pr'
+              ? plainText
+              : JSON.stringify(output),
 )
 process.exitCode = mode === 'json-native-failed' || mode === 'json-observation-long-failed' ? 7 : 0

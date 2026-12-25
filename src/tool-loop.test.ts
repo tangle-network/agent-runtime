@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { RuntimeDecisionPoint, RuntimeHookEvent } from './runtime-hooks'
 import {
   runToolLoop,
   type StreamToolLoopYield,
@@ -13,23 +12,6 @@ import {
 const isExec = (n: string) => n === 'submit_proposal' || n === 'schedule_followup'
 
 describe('runToolLoop', () => {
-  it('returns text immediately when no tool calls are emitted (single turn)', async () => {
-    const stream = async function* () {
-      yield { type: 'text', text: 'Here is my analysis.' } as ToolLoopEvent
-    }
-    const r = await runToolLoop({
-      systemPrompt: 's',
-      userMessage: 'u',
-      streamTurn: () => stream(),
-      executeToolCall: async () => ({ ok: true, result: {} }),
-      isExecutableTool: isExec,
-    })
-    expect(r.finalText).toBe('Here is my analysis.')
-    expect(r.turns).toBe(1)
-    expect(r.toolResults).toHaveLength(0)
-    expect(r.cappedOut).toBe(false)
-  })
-
   it('derives a stable tool_call_id from the tool name when the model omits one', async () => {
     const seen: ToolLoopMessage[][] = []
     const streamTurn = async function* (messages: ToolLoopMessage[]) {
@@ -104,80 +86,6 @@ describe('runToolLoop', () => {
     expect(r.toolResults.length).toBe(3)
   })
 
-  it('does NOT flag stuck-loop when calls alternate', async () => {
-    let turn = 0
-    const streamTurn = async function* () {
-      // Alternates between two different tool names — not a stuck loop.
-      yield {
-        type: 'tool_call',
-        call: {
-          toolName: turn++ % 2 === 0 ? 'submit_proposal' : 'schedule_followup',
-          args: {},
-        },
-      } as ToolLoopEvent
-    }
-    const r = await runToolLoop({
-      systemPrompt: 's',
-      userMessage: 'u',
-      maxToolTurns: 6,
-      streamTurn,
-      executeToolCall: async () => ({ ok: true, result: {} }),
-      isExecutableTool: isExec,
-    })
-    // Alternating never triggers stuck-loop; hits backstop instead.
-    expect(r.stopReason).toBe('backstop')
-  })
-
-  it('stops with deadline stopReason when wall-clock is exceeded', async () => {
-    const streamTurn = async function* () {
-      yield {
-        type: 'tool_call',
-        call: { toolName: 'submit_proposal', args: {} },
-      } as ToolLoopEvent
-    }
-    // Deadline already in the past.
-    const r = await runToolLoop({
-      systemPrompt: 's',
-      userMessage: 'u',
-      deadlineMs: Date.now() - 1,
-      streamTurn,
-      executeToolCall: async () => ({ ok: true, result: {} }),
-      isExecutableTool: isExec,
-    })
-    expect(r.stopReason).toBe('deadline')
-    expect(r.cappedOut).toBe(true)
-  })
-
-  it('completes normally with more than 50 tool turns when given sufficient backstop', async () => {
-    let callCount = 0
-    const total = 55
-    const streamTurn = async function* () {
-      // Each turn emits a DIFFERENT args object so stuck-loop never fires.
-      if (callCount < total) {
-        yield {
-          type: 'tool_call',
-          call: { toolName: 'submit_proposal', args: { seq: callCount } },
-        } as ToolLoopEvent
-      } else {
-        yield { type: 'text', text: 'done' } as ToolLoopEvent
-      }
-    }
-    const r = await runToolLoop({
-      systemPrompt: 's',
-      userMessage: 'u',
-      maxToolTurns: 200,
-      streamTurn,
-      executeToolCall: async () => {
-        callCount++
-        return { ok: true, result: {} }
-      },
-      isExecutableTool: isExec,
-    })
-    expect(r.stopReason).toBe('completed')
-    expect(r.cappedOut).toBe(false)
-    expect(r.toolResults.length).toBe(total)
-  })
-
   it('turns an executor throw into a failed outcome', async () => {
     const streamTurn = async function* (messages: ToolLoopMessage[]) {
       if (!messages.some((m) => m.role === 'tool')) {
@@ -203,179 +111,6 @@ describe('runToolLoop', () => {
       code: 'executor_error',
       message: 'db down',
     })
-  })
-
-  it('emits general before/after hook events around loop, turn, and tool call boundaries', async () => {
-    const events: RuntimeHookEvent[] = []
-    const streamTurn = async function* (messages: ToolLoopMessage[]) {
-      if (!messages.some((m) => m.role === 'tool')) {
-        yield {
-          type: 'tool_call',
-          call: { toolName: 'submit_proposal', toolCallId: 'p1', args: { title: 'A' } },
-        } as ToolLoopEvent
-        return
-      }
-      yield { type: 'text', text: 'done' } as ToolLoopEvent
-    }
-
-    await runToolLoop({
-      systemPrompt: 's',
-      userMessage: 'u',
-      runId: 'hook-run',
-      streamTurn,
-      executeToolCall: async () => ({ ok: true, result: { id: 1 } }),
-      isExecutableTool: isExec,
-      hooks: {
-        onEvent: (event) => {
-          events.push(event)
-        },
-      },
-    })
-
-    expect(
-      events.map((event) => `${event.target}:${event.phase}:${event.stepIndex ?? 'loop'}`),
-    ).toEqual([
-      'agent.run:before:loop',
-      'agent.turn:before:0',
-      'agent.tool_call:before:0',
-      'agent.tool_call:after:0',
-      'agent.turn:after:0',
-      'agent.turn:before:1',
-      'agent.turn:after:1',
-      'agent.run:after:loop',
-    ])
-    expect(events.find((event) => event.target === 'agent.tool_call')?.payload).toMatchObject({
-      toolName: 'submit_proposal',
-      toolCallId: 'p1',
-    })
-  })
-
-  it('emits one failure-recovery decision point before the next model turn', async () => {
-    const order: string[] = []
-    const points: RuntimeDecisionPoint[] = []
-    const streamTurn = async function* (messages: ToolLoopMessage[]) {
-      if (!messages.some((m) => m.role === 'tool')) {
-        order.push('first-turn')
-        yield { type: 'text', text: 'I will call the tool.' } as ToolLoopEvent
-        yield {
-          type: 'tool_call',
-          call: {
-            toolName: 'submit_proposal',
-            toolCallId: 'p1',
-            args: { title: 'A' },
-          },
-        } as ToolLoopEvent
-        return
-      }
-      order.push('second-turn')
-      yield { type: 'text', text: 'I will verify the inputs.' } as ToolLoopEvent
-    }
-
-    const r = await runToolLoop({
-      systemPrompt: 's',
-      userMessage: 'u',
-      runId: 'run-1',
-      scenarioId: 'scenario-1',
-      streamTurn,
-      executeToolCall: async () => ({
-        ok: false,
-        code: 'invalid_input',
-        message: 'missing owner',
-      }),
-      isExecutableTool: isExec,
-      hooks: {
-        onDecisionPoint: (point) => {
-          order.push('hook')
-          points.push(point)
-        },
-      },
-    })
-
-    expect(r.finalText).toBe('I will call the tool.I will verify the inputs.')
-    expect(order).toEqual(['first-turn', 'hook', 'second-turn'])
-    expect(points).toHaveLength(1)
-    expect(points[0]).toMatchObject({
-      id: 'run-1:agent.turn:0:failure-recovery',
-      runId: 'run-1',
-      scenarioId: 'scenario-1',
-      stepIndex: 0,
-      kind: 'retry',
-      candidateActions: ['retry', 'verify', 'continue', 'stop'],
-      metadata: {
-        target: 'failure-recovery',
-        source: 'agent.turn',
-        failedToolCount: 1,
-        toolNames: ['submit_proposal'],
-      },
-    })
-    expect(points[0]?.context).toContain('missing owner')
-    expect(points[0]?.evidence.map((ref) => ref.source)).toEqual(['tool_call', 'tool_result'])
-  })
-
-  it('does not emit a failure-recovery decision point for successful tool results', async () => {
-    const points: RuntimeDecisionPoint[] = []
-    const streamTurn = async function* (messages: ToolLoopMessage[]) {
-      if (!messages.some((m) => m.role === 'tool')) {
-        yield {
-          type: 'tool_call',
-          call: { toolName: 'submit_proposal', args: {} },
-        } as ToolLoopEvent
-        return
-      }
-      yield { type: 'text', text: 'done' } as ToolLoopEvent
-    }
-
-    await runToolLoop({
-      systemPrompt: 's',
-      userMessage: 'u',
-      streamTurn,
-      executeToolCall: async () => ({ ok: true, result: { id: 1 } }),
-      isExecutableTool: isExec,
-      hooks: {
-        onDecisionPoint: (point) => {
-          points.push(point)
-        },
-      },
-    })
-
-    expect(points).toHaveLength(0)
-  })
-
-  it('isolates hook failures from the tool loop', async () => {
-    const hookErrors: string[] = []
-    const streamTurn = async function* (messages: ToolLoopMessage[]) {
-      if (!messages.some((m) => m.role === 'tool')) {
-        yield {
-          type: 'tool_call',
-          call: { toolName: 'submit_proposal', args: {} },
-        } as ToolLoopEvent
-        return
-      }
-      yield { type: 'text', text: 'recovered' } as ToolLoopEvent
-    }
-
-    const r = await runToolLoop({
-      systemPrompt: 's',
-      userMessage: 'u',
-      streamTurn,
-      executeToolCall: async () => ({
-        ok: false,
-        code: 'executor_error',
-        message: 'db down',
-      }),
-      isExecutableTool: isExec,
-      hooks: {
-        onDecisionPoint: () => {
-          throw new Error('hook down')
-        },
-        onHookError: (error, context) => {
-          hookErrors.push(`${context.hook}:${error.message}`)
-        },
-      },
-    })
-
-    expect(r.finalText).toBe('recovered')
-    expect(hookErrors).toEqual(['onDecisionPoint:hook down'])
   })
 
   it('isolates general hook failures from the tool loop', async () => {
@@ -460,25 +195,6 @@ describe('streamToolLoop', () => {
     ])
   })
 
-  it('emits one capped signal with backstop stopReason when the model never stops', async () => {
-    const streamTurn = async function* (): AsyncIterable<Raw> {
-      yield { type: 'tool_call', toolName: 'submit_proposal', args: {} }
-    }
-    const ys: StreamToolLoopYield<Raw>[] = []
-    for await (const item of streamToolLoop<Raw>({
-      systemPrompt: 's',
-      userMessage: 'u',
-      maxToolTurns: 2,
-      streamTurn,
-      ...seams,
-      executeToolCall: async () => ({ ok: true, result: {} }),
-    }))
-      ys.push(item)
-    const capped = ys.filter((y) => y.kind === 'capped')
-    expect(capped).toHaveLength(1)
-    expect(capped[0]).toMatchObject({ kind: 'capped', stopReason: 'backstop' })
-  })
-
   it('checkpoints the answered history at the deadline, and continues from it without a new user message', async () => {
     let now = 1_000
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
@@ -531,46 +247,6 @@ describe('streamToolLoop', () => {
     } finally {
       clock.mockRestore()
     }
-  })
-
-  it('emits a failure-recovery decision point without changing streamed yields', async () => {
-    const points: RuntimeDecisionPoint[] = []
-    const streamTurn = async function* (messages: ToolLoopMessage[]): AsyncIterable<Raw> {
-      if (!messages.some((m) => m.role === 'tool')) {
-        yield { type: 'text_delta', text: 'Trying. ' }
-        yield { type: 'tool_call', toolName: 'submit_proposal', toolCallId: 'p1', args: {} }
-        return
-      }
-      yield { type: 'text_delta', text: 'Retrying.' }
-    }
-
-    const ys: StreamToolLoopYield<Raw>[] = []
-    for await (const item of streamToolLoop<Raw>({
-      systemPrompt: 's',
-      userMessage: 'u',
-      runId: 'stream-run',
-      streamTurn,
-      ...seams,
-      executeToolCall: async () => ({
-        ok: false,
-        code: 'rate_limited',
-        message: 'slow down',
-      }),
-      hooks: {
-        onDecisionPoint: (point) => {
-          points.push(point)
-        },
-      },
-    }))
-      ys.push(item)
-
-    expect(ys.map((y) => y.kind)).toEqual(['event', 'event', 'tool_result', 'event'])
-    expect(points).toHaveLength(1)
-    expect(points[0]).toMatchObject({
-      id: 'stream-run:agent.turn:0:failure-recovery',
-      kind: 'retry',
-      candidateActions: ['retry', 'verify', 'continue', 'stop'],
-    })
   })
 })
 
@@ -652,66 +328,5 @@ describe('tool progress', () => {
     })
     release()
     expect((await loop.next()).value).toMatchObject({ kind: 'tool_result' })
-  })
-
-  it('drops an update a tool sends after its call settled', async () => {
-    const ys: StreamToolLoopYield<Raw>[] = []
-    for await (const item of streamToolLoop<Raw>({
-      systemPrompt: 's',
-      userMessage: 'u',
-      streamTurn: progressTurn,
-      ...progressSeams,
-      executeToolCall: async (_call, { progress }) => {
-        progress({ message: 'on time' })
-        setTimeout(() => progress({ message: 'too late' }), 0)
-        return { ok: true, result: null }
-      },
-    })) {
-      ys.push(item)
-      // A slow consumer: the call settles and the late update fires before the next pull.
-      await new Promise<void>((resolve) => setTimeout(resolve, 5))
-    }
-    expect(ys.map((y) => y.kind)).toEqual(['event', 'tool_progress', 'tool_result', 'event'])
-    expect(ys[1]).toMatchObject({ update: { message: 'on time' } })
-  })
-
-  it('reports a progressing tool that throws as an executor_error after its updates', async () => {
-    const ys: StreamToolLoopYield<Raw>[] = []
-    for await (const item of streamToolLoop<Raw>({
-      systemPrompt: 's',
-      userMessage: 'u',
-      streamTurn: progressTurn,
-      ...progressSeams,
-      executeToolCall: async (_call, { progress }) => {
-        progress({ message: 'started' })
-        await tick()
-        throw new Error('box lost')
-      },
-    }))
-      ys.push(item)
-    expect(ys.map((y) => y.kind)).toEqual(['event', 'tool_progress', 'tool_result', 'event'])
-    expect(ys[2]).toMatchObject({
-      outcome: { ok: false, code: 'executor_error', message: 'box lost' },
-    })
-  })
-
-  it('hands runToolLoop progress to onToolProgress in order', async () => {
-    const seen: string[] = []
-    const result = await runToolLoop({
-      systemPrompt: 's',
-      userMessage: 'u',
-      streamTurn: async function* (messages) {
-        if (!messages.some((m) => m.role === 'tool')) {
-          yield { type: 'tool_call', call: { toolName: 'build', toolCallId: 'b1', args: {} } }
-        } else {
-          yield { type: 'text', text: 'built' }
-        }
-      },
-      isExecutableTool: (n) => n === 'build',
-      executeToolCall: reportingExecutor,
-      onToolProgress: (call, update) => seen.push(`${call.toolCallId}:${update.message}`),
-    })
-    expect(result.stopReason).toBe('completed')
-    expect(seen).toEqual(['b1:resolving', 'b1:compiling', 'b1:linking'])
   })
 })

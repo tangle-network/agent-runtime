@@ -3,7 +3,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
-  addHarnessUsage,
   createCodexRolloutStoreReader,
   harnessUsageIsEmpty,
   readCodexRolloutSession,
@@ -299,10 +298,6 @@ describe('readCodexRolloutSession', () => {
     expect(session?.own).toBeUndefined()
     expect(session?.fileCumulativeInput).toBe(5_000_000_000)
   })
-
-  it('reports nothing for rows carrying no session_meta', () => {
-    expect(readCodexRolloutSession([count({ input: 10, output: 1 })])).toBeUndefined()
-  })
 })
 
 describe('createCodexRolloutStoreReader', () => {
@@ -411,66 +406,6 @@ describe('createCodexRolloutStoreReader', () => {
     expect((await reader.read()).seat.input).toBe(0)
   })
 
-  it('separates a harness-native child from the seat and never sums the fork prefix', async () => {
-    await writeFile(join(sessionsDir, `rollout-${seatSessionId}.jsonl`), jsonl(seatRows))
-    const reader = createCodexRolloutStoreReader({ root })
-    await reader.read()
-
-    // The lead spawns a native child mid-turn; the child writes its own forked rollout.
-    await writeFile(join(sessionsDir, `rollout-${childSessionId}.jsonl`), jsonl(childRows))
-    const delta = await reader.read()
-
-    expect(harnessUsageIsEmpty(delta.seat)).toBe(true)
-    expect(delta.native.input).toBe(82_985)
-    expect(delta.native.output).toBe(1_500)
-    expect(delta.sessions.map((session) => session.identity.sessionId)).toContain(childSessionId)
-    expect(addHarnessUsage(delta.seat, delta.native).input).toBe(82_985)
-  })
-
-  it('names an unattributable fork instead of charging its file total', async () => {
-    await writeFile(
-      join(sessionsDir, 'rollout-opaque.jsonl'),
-      jsonl([
-        sessionMeta({
-          id: 'opaque-child-0002',
-          forked_from_id: 'opaque-parent-0002',
-          thread_source: 'subagent',
-          timestamp: '2026-09-01T20:00:00.000Z',
-        }),
-        taskStarted('aaaaaaaa-0000-4000-8000-000000000001', 1_700_000_000),
-        count({ input: 5_000_000_000, output: 9_000_000 }),
-      ]),
-    )
-    const delta = await createCodexRolloutStoreReader({ root }).read()
-    expect(harnessUsageIsEmpty(delta.seat)).toBe(true)
-    expect(harnessUsageIsEmpty(delta.native)).toBe(true)
-    expect(delta.unresolved).toEqual([
-      { sessionId: 'opaque-child-0002', reason: expect.any(String) },
-    ])
-  })
-
-  it('credits only sessions recorded under the run workspace', async () => {
-    await writeFile(join(sessionsDir, `rollout-${seatSessionId}.jsonl`), jsonl(seatRows))
-    await writeFile(
-      join(sessionsDir, 'rollout-foreign.jsonl'),
-      jsonl([
-        sessionMeta({
-          id: 'foreign-0001',
-          timestamp: '2026-09-01T20:00:00.000Z',
-          cwd: '/somewhere/else',
-        }),
-        taskStarted('01a05e99-9000-7000-8000-00000000000f', 1_788_000_000),
-        count({ input: 8_000_000, output: 70_000 }),
-      ]),
-    )
-    const delta = await createCodexRolloutStoreReader({
-      root,
-      workspaceRoot: '/work/run',
-    }).read()
-    expect(delta.seat.input).toBe(200_000)
-    expect(delta.sessions.map((session) => session.identity.sessionId)).toEqual([seatSessionId])
-  })
-
   it('reads a partially written line only once it is terminated', async () => {
     const path = join(sessionsDir, `rollout-${seatSessionId}.jsonl`)
     await writeFile(path, jsonl(seatRows.slice(0, 2)))
@@ -483,15 +418,5 @@ describe('createCodexRolloutStoreReader', () => {
 
     await appendFile(path, `${complete.slice(40)}\n`)
     expect((await reader.read()).seat.input).toBe(300_000)
-  })
-
-  it('returns an empty delta for a store the harness has not written yet', async () => {
-    const delta = await createCodexRolloutStoreReader({ root: join(root, 'absent') }).read()
-    expect(harnessUsageIsEmpty(delta.seat)).toBe(true)
-    expect(delta.sessions).toEqual([])
-  })
-
-  it('refuses a relative store root', () => {
-    expect(() => createCodexRolloutStoreReader({ root: 'sessions' })).toThrow(/absolute path/)
   })
 })

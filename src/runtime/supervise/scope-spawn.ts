@@ -22,6 +22,7 @@ import { newExecutionAttemptId } from './materialization'
 import { isLiveNodeStatus } from './node-status'
 import { withBudgetResources } from './resources'
 import { BUDGET_CONTINUATION_TASK, type RetainedChildRecovery } from './retained-executor'
+import { treeMoney } from './run-money'
 import { createChildMaterialization } from './scope-child-materialization'
 import { createChildRetention } from './scope-child-retention'
 import {
@@ -498,6 +499,15 @@ class ScopeSpawner<Out> {
         : recovery?.continuation?.priorSpent,
       child.startedAt,
     )
+    // A manager's own turns join in its driver loop. A worker is at work from its machine to its end.
+    if (ownedTreeRoot === undefined) {
+      const leave = treeMoney(this.deps.workerSlots).join(
+        () => live.status === 'running' && !live.executorDone && live.machineWait === undefined,
+      )
+      // Both arms: a rejection left to this second reader alone would end the process.
+      const left = () => leave()
+      childRun.then(left, left)
+    }
     // `runChild` owns the ticket from here: a leak at the join barrier is a child that never settled.
     args.pool.attribute(ticket, { stage: 'executing' })
     const interactiveBindingCommitted = bindInteractiveWorker(

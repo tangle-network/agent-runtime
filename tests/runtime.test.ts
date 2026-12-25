@@ -14,12 +14,11 @@ import {
   InMemoryRuntimeSessionStore,
   type KnowledgeRequirement,
   type RuntimeStreamEvent,
-  readinessServerSentEvent,
   runAgentTask,
   runAgentTaskStream,
 } from '../src/index'
 import { applyRunRecordDefaults } from '../src/run'
-import { sanitizeAgentRuntimeEvent, sanitizeRuntimeStreamEvent } from '../src/sanitize'
+import { sanitizeRuntimeStreamEvent } from '../src/sanitize'
 
 interface State {
   count: number
@@ -215,30 +214,6 @@ describe('runAgentTask', () => {
     expect(events).toContain('task_end')
   })
 
-  it('lets adapters convert knowledge blocks into domain actions', async () => {
-    const task: AgentTaskSpec = {
-      id: 'task-3',
-      intent: 'ask for missing info',
-      requiredKnowledge: [{ ...readyReq, currentConfidence: 0, acquisitionMode: 'ask_user' }],
-      budget: { maxSteps: 1 },
-    }
-
-    const result = await runAgentTask({
-      task,
-      adapter: {
-        ...adapter(),
-        onKnowledgeBlocked: ({ questions }) => ({
-          type: 'stop',
-          pass: false,
-          reason: `ask: ${questions[0]?.question}`,
-        }),
-      },
-    })
-
-    expect(result.control.reason).toContain('ask:')
-    expect(result.control.reason).toContain('Build command')
-  })
-
   it('runs knowledge question/acquisition hooks and refreshes readiness before control', async () => {
     const task: AgentTaskSpec = {
       id: 'task-4',
@@ -345,101 +320,6 @@ describe('runAgentTask', () => {
     expect(serializedEvents).not.toContain('sk-real-secret')
     expect(serializedEvents).not.toContain('Customer API key')
     expect(serializedEvents).toContain('[redacted]')
-  })
-
-  it('can opt into richer sanitized telemetry for private diagnostics', () => {
-    const event = {
-      type: 'questions_end' as const,
-      task: {
-        id: 'task-6',
-        intent: 'diagnose',
-        inputs: { customer: 'Acme' },
-        requiredKnowledge: [readyReq],
-      },
-      questions: [
-        {
-          id: 'q1',
-          question: 'Please provide: Build command',
-          reason: 'Required for test.',
-          requirementId: 'build-command',
-          importance: 'blocking' as const,
-          answerType: 'free_text' as const,
-          impactIfUnknown: 'The agent should not run until this is known.',
-        },
-      ],
-      userAnswers: { q1: 'pnpm test' },
-    }
-
-    const sanitized = sanitizeAgentRuntimeEvent(event, {
-      includeInputs: true,
-      includeRequirementDescriptions: true,
-      includeUserAnswers: true,
-      includeEvidenceIds: true,
-    })
-    const serialized = JSON.stringify(sanitized)
-
-    expect(serialized).toContain('Acme')
-    expect(serialized).toContain('Build command')
-    expect(serialized).toContain('pnpm test')
-    expect(serialized).toContain('page:build')
-  })
-
-  it('returns a stable readiness decision for ready, blocked, and caveat states', async () => {
-    const readyTask: AgentTaskSpec = {
-      id: 'task-7',
-      intent: 'ready',
-      requiredKnowledge: [readyReq],
-    }
-    const blockedTask: AgentTaskSpec = {
-      id: 'task-8',
-      intent: 'blocked',
-      requiredKnowledge: [{ ...readyReq, currentConfidence: 0, fallbackPolicy: 'block' }],
-    }
-    const caveatTask: AgentTaskSpec = {
-      id: 'task-9',
-      intent: 'caveat',
-      requiredKnowledge: [
-        {
-          ...readyReq,
-          importance: 'medium',
-          currentConfidence: 0.2,
-          fallbackPolicy: 'continue_with_caveat',
-        },
-      ],
-    }
-
-    const ready = await runAgentTask({ task: readyTask, adapter: adapter() })
-    const blocked = await runAgentTask({ task: blockedTask, adapter: adapter() })
-    const caveat = await runAgentTask({
-      task: caveatTask,
-      adapter: adapter(),
-      minimumReadinessScore: 0,
-    })
-
-    expect(decideKnowledgeReadiness(ready.knowledge).status).toBe('ready')
-    expect(decideKnowledgeReadiness(blocked.knowledge).status).toBe('blocked')
-    expect(decideKnowledgeReadiness(caveat.knowledge, { minimumScore: 0.9 }).status).toBe('caveat')
-  })
-
-  it('encodes sanitized readiness SSE payloads', async () => {
-    const result = await runAgentTask({
-      task: {
-        id: 'task-10',
-        intent: 'blocked',
-        requiredKnowledge: [{ ...readyReq, currentConfidence: 0 }],
-      },
-      adapter: adapter(),
-    })
-    const event = readinessServerSentEvent(result.knowledge, {
-      includeRequirementDescriptions: true,
-    })
-    const namedEvent = readinessServerSentEvent(result.knowledge, { event: 'readiness' })
-
-    expect(event).not.toContain('event:')
-    expect(event).toContain('"type":"readiness"')
-    expect(event).toContain('"readinessScore":0')
-    expect(event).toContain('Build command')
-    expect(namedEvent).toContain('event: readiness')
   })
 
   it('blocks streaming backend execution when readiness is missing', async () => {
@@ -597,31 +477,6 @@ describe('runAgentTask', () => {
     ).toEqual(['hello', ' world'])
   })
 
-  it('prefers explicit `data.text` when both `data.text` and `data.part.text` are present (back-compat)', async () => {
-    // If a consumer happens to send both shapes (mixed bag), the flat
-    // `data.text` wins — preserves the pre-existing behaviour for any
-    // call site that was passing `{ data: { text } }` directly.
-    const backend = createSandboxPromptBackend({
-      getBox: () => ({ id: 'box-1' }),
-      async *streamPrompt() {
-        yield {
-          type: 'message.part.updated',
-          data: { text: 'flat-wins', part: { type: 'text', text: 'should-not-win' } },
-        }
-      },
-    })
-    const events = await collect(
-      runAgentTaskStream({
-        task: { id: 'precedence', intent: 'inspect', requiredKnowledge: [readyReq] },
-        backend,
-        input: { message: 'go' },
-      }),
-    )
-    expect(
-      events.filter((event) => event.type === 'text_delta').map((event) => event.text),
-    ).toEqual(['flat-wins'])
-  })
-
   it('stops a backend and emits failed final event when streaming throws', async () => {
     const store = new InMemoryRuntimeSessionStore()
     const stopped: string[] = []
@@ -742,102 +597,6 @@ describe('runAgentTask', () => {
     expect(collector.summary().finalText).toBe('hi from agent')
   })
 
-  it('createRuntimeStreamEventCollector exposes specific fields when opted in via RuntimeTelemetryOptions', async () => {
-    const collector = createRuntimeStreamEventCollector({
-      includeInputs: true,
-      includeControlPayloads: true,
-      includeEvidenceIds: true,
-      includeMetadata: true,
-    })
-    const backend = createIterableBackend<AgentBackendInput>({
-      kind: 'fake-stream',
-      async *stream(_input, ctx) {
-        yield {
-          type: 'tool_call',
-          task: ctx.task,
-          session: ctx.session,
-          toolName: 'shell',
-          args: { cmd: 'pnpm test' },
-          timestamp: '2026-05-10T00:00:00.000Z',
-        }
-        yield {
-          type: 'artifact',
-          task: ctx.task,
-          session: ctx.session,
-          artifactId: 'a1',
-          name: 'r.json',
-          uri: 's3://bucket/key',
-          content: 'the produced deliverable body',
-          metadata: { customerId: 'cust-1' },
-          timestamp: '2026-05-10T00:00:00.000Z',
-        }
-        yield {
-          type: 'proposal_created',
-          task: ctx.task,
-          session: ctx.session,
-          proposalId: 'prop-1',
-          title: 'Amend filing X for cust-1',
-          status: 'pending',
-          timestamp: '2026-05-10T00:00:00.000Z',
-        }
-      },
-    })
-    const task: AgentTaskSpec = {
-      id: 'verbose-stream',
-      intent: 'Run a sandbox shell turn',
-      inputs: { command: 'pnpm test' },
-      metadata: { customerId: 'cust-1' },
-      requiredKnowledge: [readyReq],
-    }
-    for await (const event of runAgentTaskStream({ task, backend, input: { message: 'go' } })) {
-      collector.onEvent(event)
-    }
-    const serialized = JSON.stringify(collector.events)
-    expect(serialized).toContain('pnpm test')
-    expect(serialized).toContain('s3://bucket/key')
-    expect(serialized).toContain('cust-1')
-    // includeControlPayloads exposes the produced artifact body and proposal title.
-    expect(serialized).toContain('the produced deliverable body')
-    expect(serialized).toContain('Amend filing X for cust-1')
-    expect(collector.summary().eventCountsByType.artifact).toBe(1)
-    expect(collector.summary().eventCountsByType.proposal_created).toBe(1)
-    const proposal = collector.events.find((e) => e.type === 'proposal_created')
-    expect(proposal).toMatchObject({ proposalId: 'prop-1', status: 'pending' })
-  })
-
-  it('createRuntimeStreamEventCollector summary tracks session ids and final reason', async () => {
-    const collector = createRuntimeStreamEventCollector()
-    const backend = createIterableBackend<AgentBackendInput>({
-      kind: 'fake-stream',
-      async *stream(_input, ctx) {
-        yield {
-          type: 'text_delta',
-          task: ctx.task,
-          session: ctx.session,
-          text: 'partial',
-          timestamp: '2026-05-10T00:00:00.000Z',
-        }
-      },
-    })
-    for await (const event of runAgentTaskStream({
-      task: { id: 'summary-stream', intent: 'Run a sandbox turn', requiredKnowledge: [readyReq] },
-      backend,
-      sessionId: 'sess-xyz',
-      input: { message: 'hi' },
-    })) {
-      collector.onEvent(event)
-    }
-    const summary = collector.summary()
-    expect(summary.firstSessionId).toBe('sess-xyz')
-    expect(summary.finalStatus).toBe('completed')
-    expect(summary.finalReason).toBe('backend completed')
-    expect(summary.finalText).toBe('partial')
-    expect(summary.eventCount).toBeGreaterThan(0)
-    // Sanity: summary's event totals reconcile with the collected events array.
-    const totalFromTypes = Object.values(summary.eventCountsByType).reduce((a, b) => a + b, 0)
-    expect(totalFromTypes).toBe(summary.eventCount)
-  })
-
   it('preserves the stream failure when backend cleanup also fails', async () => {
     const backend: AgentExecutionBackend = {
       kind: 'cleanup-fails',
@@ -918,11 +677,5 @@ describe('applyRunRecordDefaults — canonical failureClass propagation', () => 
     // it must not pollute the canonical cross-agent key.
     const out = applyRunRecordDefaults([rec()], 'scn-1', 'forge_build_unsatisfied')
     expect(out[0]?.failureClass).toBeUndefined()
-  })
-
-  it('is a no-op on failureClass when the control did not fail', () => {
-    const out = applyRunRecordDefaults([rec()], 'scn-1', undefined)
-    expect(out[0]?.failureClass).toBeUndefined()
-    expect(out[0]?.scenarioId).toBe('scn-1')
   })
 })

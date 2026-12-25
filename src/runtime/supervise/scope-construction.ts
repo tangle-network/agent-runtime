@@ -9,6 +9,7 @@ import { type WorkerReach, workerReachListeners } from './machine-wait'
 import { isTerminalNodeStatus } from './node-status'
 import { owners } from './retained-owner-state'
 import { registerScopeRetainedOwner } from './retained-scope-owner'
+import { bindRunMoney } from './run-money'
 import {
   admissionSeals,
   barrenPauseRecorders,
@@ -144,6 +145,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
       }
     },
   }
+  bindRunMoney(scope, workerSlots)
   workerReachListeners.set(scope, reachListeners)
   scopeNodeReaders.set(scope, {
     counts,

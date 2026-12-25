@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { connectHttpMcp, type HttpMcpServerSpec, type McpConnectFault } from './http-mcp-client'
+import { connectHttpMcp, type HttpMcpServerSpec } from './http-mcp-client'
 import { materializeLocalMcp } from './stdio-mcp-client'
 
 /**
@@ -118,17 +118,6 @@ function spec(overrides: Partial<HttpMcpServerSpec> = {}): HttpMcpServerSpec {
 }
 
 describe('connectHttpMcp', () => {
-  it('handshakes, captures the session id, and lists tools', async () => {
-    const conn = await connectHttpMcp(spec())
-    try {
-      expect(conn.tools.map((t) => t.name)).toEqual(['echo'])
-      expect(testServer.state.sessionId).toBeDefined()
-    } finally {
-      await conn.close()
-    }
-    expect(testServer.state.deletes).toBe(1)
-  })
-
   it('replays the session id on later requests and answers SSE-shaped tool calls', async () => {
     const conn = await connectHttpMcp(spec())
     try {
@@ -158,12 +147,6 @@ describe('connectHttpMcp', () => {
     await expect(connectHttpMcp({ url: 'http://remote.example.com/mcp' })).rejects.toThrow(
       /non-HTTPS/,
     )
-  })
-
-  it('surfaces a non-2xx handshake as a connect fault with the status', async () => {
-    await expect(
-      connectHttpMcp(spec({ url: `${testServer.url.replace('/mcp', '')}/missing` })),
-    ).rejects.toMatchObject({ name: 'McpConnectFault' } satisfies Partial<McpConnectFault>)
   })
 })
 

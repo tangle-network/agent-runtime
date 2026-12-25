@@ -5,9 +5,10 @@
  * `supervise.lock` naming a dead pid; the resumed process reclaims it, settles, and writes
  * `result.json`.
  *
- * Case matrix: every step boundary and mid-step instant a reference run passes through (driver
- * turn edges, each worker's before/mid/after, the side-effect tool's before/after-effect). For
- * each: phase 1 SIGKILLs itself at that instant; phase 2 is a brand-new process with nothing but
+ * Case matrix: every distinct step boundary and mid-step instant a reference run passes through
+ * (driver turn edges, one worker's before/mid/after, the side-effect tool's before/after-effect).
+ * The three workers are identical and concurrent, and turn 4 repeats turn 3 with one more settle.
+ * For each: phase 1 SIGKILLs itself at that instant; phase 2 is a brand-new process with nothing but
  * the directory. The conformance contract, per case:
  *
  *   1. the resumed run COMPLETES and wins with the SAME final output as the reference run;
@@ -139,7 +140,9 @@ if (referenceExit.code !== 0) {
   throw new Error(`reference run failed: ${referenceExit.stderr}`)
 }
 const reference: GraphChildReport = parseReport(referenceExit.stdout)
-const cases: string[] = referenceLabels(referenceDir, '1')
+const cases: string[] = referenceLabels(referenceDir, '1').filter(
+  (label) => !/^(worker:(builder|verifier)|driver:turn:4):/.test(label),
+)
 await rm(referenceDir, { recursive: true, force: true })
 
 describe('runGraph kill-and-resume conformance (file run context)', () => {
@@ -165,9 +168,7 @@ describe('runGraph kill-and-resume conformance (file run context)', () => {
     expect([...reference.exec].sort()).toEqual([...WORKER_NODES].sort())
     expect(cases.some((l) => l.startsWith('driver:turn:') && l.endsWith(':before'))).toBe(true)
     expect(cases.some((l) => l.includes(':mid'))).toBe(true)
-    expect(cases.filter((l) => l.startsWith('worker:')).length).toBeGreaterThanOrEqual(
-      WORKER_NODES.length * 3,
-    )
+    expect(cases.filter((l) => l.startsWith('worker:'))).toHaveLength(3)
   })
 
   it.each(cases.map((label) => [label] as const))(
@@ -283,7 +284,10 @@ if (flowReferenceExit.code !== 0) {
 }
 const flowReference = parseReport<FlowChildReport>(flowReferenceExit.stdout)
 const flowReferenceJournal = await auditSpawnJournal(flowReferenceDir, FLOW_RUN_ID)
-const flowCases: string[] = referenceLabels(flowReferenceDir, '1')
+// The two map items are identical; one stands for both.
+const flowCases: string[] = referenceLabels(flowReferenceDir, '1').filter(
+  (label) => !label.includes(':scout:south'),
+)
 await rm(flowReferenceDir, { recursive: true, force: true })
 const flowKeys = flowReference.exec.map((step) => step.key)
 const mapSourceKey = 'route:entry:surveyor'

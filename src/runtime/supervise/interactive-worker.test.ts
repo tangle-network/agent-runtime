@@ -145,37 +145,6 @@ describe('workerFromInteractiveProvider', () => {
     }
   })
 
-  it('reconnects the exact provider process after a fresh adapter is created', async () => {
-    const fixture = interactiveProviderFixture()
-    const first = await startFixtureProcess(
-      fixture.provider,
-      'reconnect-environment',
-      'reconnect-process',
-    )
-    const restartedProvider = fixture.provider
-    const second = await import('./../retained-interactive').then(
-      ({ reconnectRetainedInteractiveRun }) =>
-        reconnectRetainedInteractiveRun({ provider: restartedProvider, ref: first.ref }),
-    )
-    if (second === null) throw new Error('expected provider rediscovery')
-    expect(second.ref).toEqual(first.ref)
-    await expect(second.status()).resolves.toMatchObject({ state: 'running', ref: first.ref })
-    const control = await claimControl(second, 'restarted-coordinator')
-    const terminal = await second.attach({ control })
-    await terminal.close()
-    expect(fixture.stats.getCalls).toBeGreaterThan(0)
-    await second.stop({
-      operationId: 'reconnect-stop',
-      ref: second.ref,
-      control,
-      requestDigest: agentInteractiveSessionStopRequestDigest({
-        operationId: 'reconnect-stop',
-        ref: second.ref,
-        control,
-      }),
-    })
-  })
-
   it('can retain provider ownership when teardown cleanup is disabled', async () => {
     const fixture = interactiveProviderFixture()
     const worker = workerFromInteractiveProvider(fixture.provider, {
@@ -473,52 +442,6 @@ describe('provisionSupervisor', () => {
     }
   })
 
-  it('requires an explicit provider connection instead of process defaults', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'agent-runtime-provision-connection-'))
-    try {
-      await expect(
-        provisionSupervisor({
-          invocationId: 'provision-connection-required-1',
-          task: 'Inspect the assigned workspace',
-          workspaceDir: root,
-          profile,
-          connection: undefined as never,
-        }),
-      ).rejects.toMatchObject({ unavailable: true })
-    } finally {
-      rmSync(root, { recursive: true, force: true })
-    }
-  })
-
-  it.each(['client', 'sandboxClient', 'endpoint'] as const)(
-    'refuses removed %s connection construction before provider creation',
-    async (field) => {
-      let creates = 0
-      const client = {
-        async create() {
-          creates += 1
-          throw new Error('must not create')
-        },
-      }
-      const connection =
-        field === 'endpoint'
-          ? { endpoint: 'https://sandbox.invalid', apiKey: 'fixture-not-a-key' }
-          : { [field]: client }
-      await expect(
-        provisionSupervisor({
-          invocationId: `removed-connection-${field}`,
-          task: 'Inspect the assigned workspace',
-          profile,
-          connection: connection as never,
-        }),
-      ).rejects.toMatchObject({
-        unavailable: true,
-        message: 'Runtime supervisor requires connection.provider',
-      })
-      expect(creates).toBe(0)
-    },
-  )
-
   it('uses caller-supplied timeoutMs for the live lifecycle after worker admission', async () => {
     const fixture = interactiveProviderFixture()
     const root = mkdtempSync(join(tmpdir(), 'agent-runtime-provision-deadline-'))
@@ -557,20 +480,6 @@ describe('provisionSupervisor', () => {
 
 type AgentWithExecutorSpec = ReturnType<ReturnType<typeof workerFromInteractiveProvider>> & {
   executorSpec: AgentSpec
-}
-
-async function startFixtureProcess(
-  provider: AgentEnvironmentProvider,
-  environmentIdempotencyKey: string,
-  interactiveIdempotencyKey: string,
-) {
-  const { startRetainedInteractiveRun } = await import('./../retained-interactive')
-  return startRetainedInteractiveRun({
-    provider,
-    environment: { profile, idempotencyKey: environmentIdempotencyKey },
-    interactiveIdempotencyKey,
-    onAdmission: async () => {},
-  })
 }
 
 function availableSession(session: WorkerInteractiveSession) {

@@ -6,9 +6,12 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFile)
+// Checks out the publishers' own harnesses and builds their images: 9 to 23 minutes on a host without their caches.
+// The agent-bench release runs it (`pnpm test:publishers`); the default run leaves it out.
+const publisherTest = 'src/published.test.mts'
 const benchDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
-export function packageNodeTestArgs(files, env = process.env) {
+function packageNodeTestArgs(files, env = process.env) {
   const raw = env.AGENT_BENCH_PACKAGE_TEST_CONCURRENCY
   const concurrency = raw === undefined ? undefined : Number(raw)
   if (raw !== undefined && (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(concurrency))) {
@@ -23,7 +26,7 @@ export function packageNodeTestArgs(files, env = process.env) {
   ]
 }
 
-export function resolvePackageTestTimeoutMs(env = process.env) {
+function resolvePackageTestTimeoutMs(env = process.env) {
   const raw = env.AGENT_BENCH_PACKAGE_TEST_TIMEOUT_MS
   if (raw === undefined) return undefined
   if (!/^(?:0|[1-9]\d*)$/.test(raw)) {
@@ -46,7 +49,7 @@ async function collectTests(dir) {
   return files.sort()
 }
 
-export async function run(command, args, env = process.env) {
+async function run(command, args, env = process.env) {
   const timeoutMs = resolvePackageTestTimeoutMs(env)
   try {
     await execFileAsync(command, args, {
@@ -63,7 +66,7 @@ export async function run(command, args, env = process.env) {
   }
 }
 
-export async function runPythonTests(python, env = process.env) {
+async function runPythonTests(python, env = process.env) {
   // Fixture roots must be physical paths; the production boundary rejects symlinked ancestors.
   const physicalTemp = await realpath(env.TMPDIR || tmpdir())
   await run(python, ['-m', 'unittest', 'discover', '-s', 'pier_agents', '-p', '*_test.py'], {
@@ -75,7 +78,17 @@ export async function runPythonTests(python, env = process.env) {
 async function main() {
   const python = (await execFileAsync('python3', ['-c', 'import sys; print(sys.executable)'])).stdout.trim()
   const testEnv = { ...process.env, AGENT_BENCH_PYTHON: process.env.AGENT_BENCH_PYTHON ?? python }
-  const tests = await collectTests(path.join(benchDir, 'src'))
+  if (process.argv.includes('--publishers')) {
+    await run(process.execPath, packageNodeTestArgs([publisherTest]), {
+      ...testEnv,
+      TSX_TSCONFIG_PATH: 'tsconfig.public.json',
+    })
+    console.log(`publisher tests passed: ${publisherTest}`)
+    return
+  }
+  const tests = (await collectTests(path.join(benchDir, 'src'))).filter(
+    (file) => path.relative(benchDir, file) !== publisherTest,
+  )
   if (tests.length === 0) throw new Error('no package tests found under src/')
 
   // Two test runtimes coexist under src/: node:test files run under `node --test`;
@@ -111,6 +124,4 @@ async function main() {
   )
 }
 
-if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
-  await main()
-}
+await main()

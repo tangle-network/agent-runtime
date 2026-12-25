@@ -205,7 +205,7 @@ for (const name of ['verify-official-optimizers', 'verify-runtime-bench'])
 const { scripts } = JSON.parse(readFileSync(resolve(repoRoot, 'package.json'), 'utf8'))
 assertEqual(scripts.test, 'pnpm run build && pnpm run typecheck && pnpm run lint && vitest run', 'complete source qualification')
 // release:check is its parts in order, and scripts/release-gate.mjs also accepts each part's own gate. A part that runs
-// tests builds first (placement windows load dist/), and every part ends on the version check: a version taken while it
+// tests builds first (some load dist/), and every part ends on the version check: a version taken while it
 // ran must not pass (agent-runtime 10.0.15, 2026-11-23).
 assertEqual(scripts['release:check'], releaseParts.map((part) => `pnpm run release:check:${part}`).join(' && '), 'release:check runs every part')
 const versionFree = 'node scripts/check-release-version-free.mjs'
@@ -238,7 +238,7 @@ const stepOf = (command) => {
   return index
 }
 for (const command of ['check:publish-workflow', 'check-release-archive.mjs']) stepOf(command)
-for (const command of ['check-version-bump.mjs --archive', 'verify-package-exports.mjs', 'verify:official-optimizers', 'verify:bench'])
+for (const command of ['check-version-bump.mjs --archive', 'verify-package-exports.mjs', 'verify-official-optimizers.mjs', 'verify:bench'])
   if (stepOf(command) < releaseSteps.indexOf(versionFree)) throw new Error(`release:check:package must run the version check before ${command}`)
 assertEqual(
   requireJob('publish-npm').if,

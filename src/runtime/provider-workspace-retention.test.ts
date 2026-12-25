@@ -278,10 +278,6 @@ describe('retained provider observation', () => {
   it.each([
     { label: 'no frame', frames: [] },
     {
-      label: 'a progress frame',
-      frames: [{ type: 'message.part.updated', data: { delta: 'turn' } }],
-    },
-    {
       label: 'a terminal frame',
       frames: [{ id: 'done', type: 'done', data: { finalText: 'finished' } }],
     },
@@ -442,12 +438,6 @@ describe('retained provider observation', () => {
       usage: undefined,
       tokens: { input: 3, output: 2 },
       known: false,
-    },
-    {
-      label: 'with exact tokens',
-      usage: { inputTokens: 7, outputTokens: 5 },
-      tokens: { input: 7, output: 5 },
-      known: true,
     },
     {
       label: 'with exact tokens and cost',

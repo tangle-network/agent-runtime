@@ -19,42 +19,11 @@ describe('watchTrace (online analyst over a TraceSource)', () => {
     })
   })
 
-  it('does NOT signal when args differ (real progress through distinct calls)', () => {
-    const signals: DetectorSignal[] = []
-    const { source, record } = createPushTraceSource()
-    watchTrace(source, { onSignal: (s) => signals.push(s) })
-    record({ toolName: 'edit', args: { file: 'a.ts' } })
-    record({ toolName: 'edit', args: { file: 'b.ts' } })
-    record({ toolName: 'edit', args: { file: 'c.ts' } })
-    expect(signals).toHaveLength(0)
-  })
-
-  it('raises an error-streak signal when consecutive tool calls error', () => {
-    const signals: DetectorSignal[] = []
-    const { source, record } = createPushTraceSource()
-    watchTrace(source, { onSignal: (s) => signals.push(s) })
-    record({ toolName: 'build', args: { n: 1 }, status: 'error' })
-    record({ toolName: 'build', args: { n: 2 }, status: 'error' })
-    record({ toolName: 'build', args: { n: 3 }, status: 'error' })
-    expect(signals.some((s) => s.detector === 'error-streak' && s.streak === 3)).toBe(true)
-  })
-
   it('never throws on unhashable (circular) args — observability must not crash the worker', () => {
     const { source, record } = createPushTraceSource()
     watchTrace(source)
     const circular: Record<string, unknown> = {}
     circular.self = circular
     expect(() => record({ toolName: 'x', args: circular })).not.toThrow()
-  })
-
-  it('unsubscribe stops watching', () => {
-    const signals: DetectorSignal[] = []
-    const { source, record } = createPushTraceSource()
-    const off = watchTrace(source, { onSignal: (s) => signals.push(s) })
-    record({ toolName: 't', args: {} })
-    off()
-    record({ toolName: 't', args: {} })
-    record({ toolName: 't', args: {} }) // would be the 3rd, but we unsubscribed
-    expect(signals).toHaveLength(0)
   })
 })

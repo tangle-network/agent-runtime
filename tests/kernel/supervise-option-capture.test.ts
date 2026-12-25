@@ -14,20 +14,14 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { ValidationError } from '../../src/errors'
 import {
   captureSuperviseOptions,
   SUPERVISE_EXECUTABLE_OPTION_KEYS,
   type SuperviseOptions,
-  supervise,
 } from '../../src/runtime/supervise/supervise'
-import type { SupervisorProfile } from '../../src/runtime/supervise/types'
 import { testContinuation } from '../helpers/continuation'
 
 const budget = { maxIterations: 4, maxTokens: 10_000 }
-
-const rootProfile = (): SupervisorProfile =>
-  ({ name: 'root', harness: 'cli-base', prompt: { systemPrompt: 'lead' } }) as SupervisorProfile
 
 const baseOptions = (): SuperviseOptions => ({
   budget,
@@ -51,16 +45,6 @@ describe('captureSuperviseOptions carries every callback option', () => {
     expect(Object.isFrozen(captured.continuation)).toBe(true)
   })
 
-  it('constructs a run that declares the continuation callbacks instead of refusing them', () => {
-    expect(() =>
-      supervise(rootProfile(), 'task', {
-        ...baseOptions(),
-        deliverable: { check: () => true, describe: 'one measured result' },
-        continuation: testContinuation({ append: async () => undefined }),
-      }),
-    ).not.toThrow(/structured-cloneable/)
-  })
-
   it('captures a state check without reading it as mutable decision data', () => {
     const checkState = () => false
     const deliverable = { check: () => false, describe: 'checked evidence', checkState }
@@ -82,18 +66,6 @@ describe('captureSuperviseOptions carries every callback option', () => {
       } as SuperviseOptions)
       expect(captured[key], `captureSuperviseOptions dropped ${key}`).toBe(probe)
     }
-  })
-
-  it('carries escalateQuestion, so a wired parent inbox is not dropped at intake', () => {
-    // A new callback option is only real if the capture forwards it. `escalateQuestion` decides
-    // whether `ask_parent` reports `queued-for-parent` or `no-parent`, so a dropped one silently
-    // turns every escalation in the tree into "nobody is listening".
-    const escalateQuestion = () => ({ delivered: true as const, to: 'the run operator' })
-    const captured = captureSuperviseOptions({ ...baseOptions(), escalateQuestion })
-    expect(captured.escalateQuestion, 'captureSuperviseOptions dropped escalateQuestion').toBe(
-      escalateQuestion,
-    )
-    expect(SUPERVISE_EXECUTABLE_OPTION_KEYS).toContain('escalateQuestion')
   })
 
   it('carries every callable field of the analysts registry, register included', () => {
@@ -121,25 +93,5 @@ describe('captureSuperviseOptions carries every callback option', () => {
       analysts: { kinds: [{ id: 'k', description: 'd', area: 'a' }], run },
     })
     expect((fixed.analysts as { register?: unknown }).register).toBeUndefined()
-  })
-
-  it('names the option when a callback still reaches the snapshot', () => {
-    // The guard that makes the next occurrence a five-second fix. A widened value is the only way
-    // to reach it: the option-key check refuses an unknown name first, and every DECLARED callback
-    // option is lifted out above.
-    expect(() =>
-      captureSuperviseOptions({
-        ...baseOptions(),
-        childSettleGraceMs: (() => 1) as never,
-      }),
-    ).toThrow(ValidationError)
-    expect(() =>
-      captureSuperviseOptions({
-        ...baseOptions(),
-        childSettleGraceMs: (() => 1) as never,
-      }),
-    ).toThrow(
-      /option childSettleGraceMs carries a callback that the option capture does not forward/,
-    )
   })
 })

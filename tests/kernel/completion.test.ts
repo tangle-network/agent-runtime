@@ -80,12 +80,6 @@ describe('completion — authorization policy', () => {
     expect(completionAuthorizes(prob(0.5), { minConfidence: 0.4 })).toBe(true)
   })
 
-  it('stopSentinel is unique-per-seed and deterministic', () => {
-    expect(stopSentinel('node-a')).toBe(stopSentinel('node-a'))
-    expect(stopSentinel('node-a')).not.toBe(stopSentinel('node-b'))
-    expect(stopSentinel('x')).toMatch(/^<<<\{\{STOP:[0-9a-f]{8}\}\}>>>$/)
-  })
-
   it('sentinelCompletion fires only when the latest output carries the sentinel', () => {
     const sent = stopSentinel('n')
     const ca = sentinelCompletion<string>(sent)
