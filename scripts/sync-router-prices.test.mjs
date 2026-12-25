@@ -18,6 +18,23 @@ test('a harness CLI id is priced as its vendor id, and only when the Router pric
   assert.deepEqual(Object.keys(CLI_ID_ALIASES), ['k3', 'k3.1-pro'])
 })
 
+test('a model with a dated price change is copied at the price in force on the catalog date', () => {
+  // Both pairs as the Router listed them on 2026-12-24. Dates compared as text put the undated Argon row last, so the
+  // copy priced it at half of what the Router charged, and put the 2027 Flash price in force before it began.
+  const official = (id, input, output, effectiveFrom) => ({ ...card(id, 'google', input, output), authority: 'provider_official', ...(effectiveFrom ? { effectiveFrom } : {}) })
+  const rows = [
+    official('gemini-4-argon', 2e-6, 1e-5),
+    official('gemini-4-argon', 4e-6, 2e-5, '2026-12-01T00:00:00.000Z'),
+    official('gemini-3.8-flash', 7.5e-7, 3.75e-6, '2026-10-01T00:00:00.000Z'),
+    official('gemini-3.8-flash', 1.5e-6, 7.5e-6, '2027-01-01T00:00:00.000Z'),
+  ]
+  const inputs = (at, order = rows) => { const p = routerPrices(order, at); return [p['gemini-4-argon'].input, p['gemini-3.8-flash'].input] }
+  assert.deepEqual(inputs('2026-11-30T23:00:00Z'), [2e-6, 7.5e-7])
+  assert.deepEqual(inputs('2026-12-24T06:13:42-08:00'), [4e-6, 7.5e-7])
+  assert.deepEqual(inputs('2026-12-24T06:13:42-08:00', [...rows].reverse()), [4e-6, 7.5e-7])
+  assert.deepEqual(inputs('2027-01-01T00:00:00Z'), [4e-6, 1.5e-6])
+})
+
 test('the copy carries the date of the Router commit it was synced from', () => {
   const source = { repository: 'tangle-network/tangle-router', path: 'pricing/researched-provider-prices.json', commit: 'a'.repeat(40), committedAt: '2026-11-28T20:00:00-08:00' }
   const text = render({ 'glm-5.4': { provider: 'zai', input: 1.4e-6, cachedInput: 2.6e-7, cacheWrite: 0, output: 4.4e-6 } }, source)
