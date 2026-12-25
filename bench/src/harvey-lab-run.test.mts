@@ -20,12 +20,12 @@ const script = fileURLToPath(new URL('../scripts/harvey-lab-run.sh', import.meta
 const TASK = 'firm-knowledge/tasks/012'
 const START_TIMEOUT = "subprocess.TimeoutExpired: Command '['podman', 'run', '-d', '--rm']' timed out after 30 seconds"
 
-// $1=run $2=python; the harness is `-m lab_core.harness.run`, the judge a script path. Each call appends to ./calls.
+// $1=run $2=python $3=the harness or judge script. Each call appends to ./calls.
 const standInUv = `#!/bin/sh
 mode=$(cat mode)
 run='' prev=''
 for arg in "$@"; do [ "$prev" = --run-id ] && run=$arg; prev=$arg; done
-if [ "$3" = -m ]; then
+if [ "\${3##*/}" = harvey-lab-harness.py ]; then
   echo harness >> calls
   mkdir -p "results/$run/output"
   if [ "$mode" = start-timeout ] && [ "$(grep -c harness calls)" = 1 ]; then
@@ -98,4 +98,33 @@ test('an image the host removed since the install is built again before the harn
   assert.deepEqual(calls, ['build -q -f lab_core/sandbox/Dockerfile -t agent-bench/lab-sandbox:test lab_core/sandbox', 'harness', 'judge'])
   assert.equal(retries, null)
   assert.equal(score.passed, true)
+})
+
+test("a container that needs longer than the publisher's limit still starts, and its other limits stay", async () => {
+  const checkout = await mkdtemp(path.join(tmpdir(), 'harvey-lab-start-'))
+  const files = {
+    'lab_core/__init__.py': '',
+    'lab_core/harness/__init__.py': '',
+    // The publisher's harness gives the start 30 s; this stand-in gives it, and one other call, a tenth of a second.
+    'lab_core/harness/run.py': `import subprocess, sys
+start = subprocess.run(['podman', 'run', '-d', '--rm'], capture_output=True, text=True, timeout=0.1)
+try:
+    subprocess.run(['podman', 'info'], capture_output=True, timeout=0.1)
+    info = 'waited'
+except subprocess.TimeoutExpired:
+    info = 'timed out'
+print(start.stdout.strip(), info, *sys.argv[1:], __name__)
+`,
+    'bin/podman': '#!/bin/sh\nsleep 1\necho started\n',
+  }
+  for (const [name, source] of Object.entries(files)) {
+    await mkdir(path.dirname(path.join(checkout, name)), { recursive: true })
+    await writeFile(path.join(checkout, name), source)
+  }
+  await chmod(path.join(checkout, 'bin/podman'), 0o755)
+  const harness = fileURLToPath(new URL('../scripts/harvey-lab-harness.py', import.meta.url))
+  const { stdout } = await run('python3', [harness, '--task', TASK], { cwd: checkout,
+    env: { ...process.env, PATH: `${path.join(checkout, 'bin')}:${process.env.PATH}`, PYTHONPATH: checkout } })
+  await rm(checkout, { recursive: true, force: true })
+  assert.equal(stdout, `started timed out --task ${TASK} __main__\n`)
 })
