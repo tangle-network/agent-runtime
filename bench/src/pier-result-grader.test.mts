@@ -19,7 +19,7 @@ const artifact: AgentCandidateArtifactRef = {
 test('executes admitted Pier grader bytes over exact official result evidence', async () => {
   const implementation = await readFile(new URL('./pier-result-grader.mjs', import.meta.url))
   const resultBytes = Buffer.from(
-    JSON.stringify({ verifier_result: { rewards: { reward: 1, patch_applied: 1 } } }),
+    JSON.stringify({ verifier_result: { rewards: { reward: 1, patch_applied: 1, f2p_passed: 1, f2p_total: 55 } } }),
   )
   const grader = createPierResultGrader({ name: 'pier-result', version: '1', artifact })
   const output = await grader.run({
@@ -35,7 +35,7 @@ test('executes admitted Pier grader bytes over exact official result evidence', 
     score: 1,
     passed: true,
     dimensions: { patch_applied: 1, reward: 1 },
-    raw: {},
+    raw: { f2p_passed: 1, f2p_total: 55 },
   })
   assert.deepEqual(Buffer.from(output.evidence), resultBytes)
   assert.equal(output.binding.implementationDigest, digest(implementation))
