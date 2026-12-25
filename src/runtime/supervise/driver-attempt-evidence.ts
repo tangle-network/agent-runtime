@@ -28,9 +28,9 @@ import {
   isSpentCreateKeyRefusal,
   partialProvisionIdentity,
   provisioningRefused,
-  refusedBeforeItRan,
   RetainedExecutionPendingError,
   type RetainedPendingCause,
+  refusedBeforeItRan,
 } from './retained-executor'
 import { subscriptionUsageLimitSignal } from './seat-chain'
 import {
@@ -374,6 +374,8 @@ export function classifyDriverFailure(
   if (materializationTimedOut(error)) return 'terminal'
   if (error instanceof CheckUnavailableError || error instanceof CoordinationUnreachableError)
     return 'unavailable'
+  // More money clears it, or another call's end, whatever retryability its transport gave it.
+  if (moneyRefusal(error) !== undefined) return 'unavailable'
   // A broken or nonretryable reader needs repair; stopping it never resolves retained work. A
   // named capacity refusal is neither: a wait clears it, whatever retryability its transport gave it.
   if (
@@ -412,7 +414,6 @@ export function classifyDriverFailure(
   if (provisioningRefused(error)) return 'terminal'
   if (error instanceof AgentEvalError && !(error instanceof BackendTransportError))
     return 'terminal'
-  if (moneyRefusal(error) !== undefined) return 'unavailable'
   const typed = turnFailureOf(error)
   if (typed) return turnFailurePolicy(typed).classification
   if (error instanceof HarnessTurnFailedError) {

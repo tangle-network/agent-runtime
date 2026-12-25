@@ -818,8 +818,7 @@ export class DriverRetryLoop {
     if (refusal !== undefined) run.onPlacementWait?.(refusal, pausedAt + pause)
     const returned = money === undefined ? undefined : run.money
     if (returned === undefined) await limits.sleep(pause, run.signal)
-    else
-      await this.sleepUntilSteered({ steered: (signal) => returned.returned(signal) }, pause)
+    else await this.sleepUntilSteered({ steered: (signal) => returned.returned(signal) }, pause)
     // Waiting for capacity is not transient outage time: a streak begun before it keeps its age
     // (terraform-dc-tokens-20261006d's root waited out 16 minutes of capacity refusals).
     if (this.outageSince !== undefined) this.outageSince += limits.now() - failure.startedAt
