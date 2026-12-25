@@ -1005,7 +1005,7 @@ root scope and every live child, including acquisition and backend execution.
 
 ###### Inherited from
 
-[`SuperviseOptions`](runtime.md#superviseoptions).[`signal`](runtime.md#signal-37)
+[`SuperviseOptions`](runtime.md#superviseoptions).[`signal`](runtime.md#signal-38)
 
 ##### execution?
 
@@ -1595,6 +1595,20 @@ How long a keyed worker whose turn ended over its budget keeps its environment f
 
 [`SuperviseOptions`](runtime.md#superviseoptions).[`budgetStopHoldMs`](runtime.md#budgetstopholdms-3)
 
+##### judgeWorker?
+
+> `readonly` `optional` **judgeWorker?**: [`JudgeWorker`](runtime.md#judgeworker-2)
+
+Judge a finished worker whose manager named `goodWhen` on `spawn_worker`, at every depth and
+ before the worker's environment is released. The answer is journaled on the worker's `settled`
+ record and shown to its manager. It never changes `valid`, `score`, selection, retries or what
+ runs next, and a judge that throws or takes over two minutes leaves the output `not-judged`. A
+ worker without `goodWhen` is recorded `not-judged` and waits for nothing.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`judgeWorker`](runtime.md#judgeworker-4)
+
 ##### runtimeLimits?
 
 > `readonly` `optional` **runtimeLimits?**: [`RuntimeLimits`](runtime.md#runtimelimits)
@@ -1983,7 +1997,7 @@ root scope and every live child, including acquisition and backend execution.
 
 ###### Inherited from
 
-[`SuperviseOptions`](runtime.md#superviseoptions).[`signal`](runtime.md#signal-37)
+[`SuperviseOptions`](runtime.md#superviseoptions).[`signal`](runtime.md#signal-38)
 
 ##### execution?
 
@@ -2769,6 +2783,20 @@ How long a keyed worker whose turn ended over its budget keeps its environment f
 
 [`SuperviseOptions`](runtime.md#superviseoptions).[`budgetStopHoldMs`](runtime.md#budgetstopholdms-3)
 
+##### judgeWorker?
+
+> `readonly` `optional` **judgeWorker?**: [`JudgeWorker`](runtime.md#judgeworker-2)
+
+Judge a finished worker whose manager named `goodWhen` on `spawn_worker`, at every depth and
+ before the worker's environment is released. The answer is journaled on the worker's `settled`
+ record and shown to its manager. It never changes `valid`, `score`, selection, retries or what
+ runs next, and a judge that throws or takes over two minutes leaves the output `not-judged`. A
+ worker without `goodWhen` is recorded `not-judged` and waits for nothing.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`judgeWorker`](runtime.md#judgeworker-4)
+
 ##### runtimeLimits?
 
 > `readonly` `optional` **runtimeLimits?**: [`RuntimeLimits`](runtime.md#runtimelimits)
@@ -3269,6 +3297,16 @@ Parent post office bound to this manager's worker identity.
 ###### Inherited from
 
 [`SupervisorAgentDeps`](runtime.md#supervisoragentdeps).[`peerMailUrl`](runtime.md#peermailurl-1)
+
+##### resources?
+
+> `readonly` `optional` **resources?**: `ResourceRequest`
+
+The machine this manager was asked for (`WorkerSpawnContext.resources`).
+
+###### Inherited from
+
+[`SupervisorAgentDeps`](runtime.md#supervisoragentdeps).[`resources`](runtime.md#resources-11)
 
 ##### blobs
 
