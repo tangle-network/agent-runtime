@@ -119,6 +119,7 @@ export type {
   DownMessageDeliveryAttempt,
   DownMessageDeliveryOutcome,
   DownMessageEvent,
+  SteerExpectation,
   WorkerResumeContext,
 } from '../mcp/tools/coordination-messages'
 export type {
@@ -690,6 +691,15 @@ export type {
 /** Provider-backed native interactive workers. Runtime owns admission and control identity; the
  * provider owns the environment and process. */
 export * from './supervise/interactive-worker'
+// Whether a finished worker's output was good, and who said so. Separate from `valid`: nothing in
+// Runtime branches on it.
+export type {
+  GoodWhen,
+  JudgeWorker,
+  WorkJudgeInput,
+  WorkJudgement,
+} from './supervise/judgement'
+export { WORK_JUDGE_TIMEOUT_MS } from './supervise/judgement'
 // The cli-bridge wire model for a profile: a caller of cli-bridge sends what Runtime sends.
 export { profileBridgeWireModel } from './supervise/model-policy'
 // OPT-IN OTLP tracing for a supervised tree: a pure `RuntimeHooks` observer that turns the
