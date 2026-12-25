@@ -114,7 +114,6 @@ class Lead {
   constructor(
     readonly run: Run,
     readonly turn: number,
-    readonly prompt: string,
   ) {}
 
   /** One model call. It starts with every note the harness holds. */
@@ -360,9 +359,13 @@ function dispatch(box: Box, executionId: string, input: Fields, response: Server
       data: { sessionId: started.sessionId, executionId, runControlRef: started.ref },
     })
     if (nameOf(started) === 'root') {
-      const { backend: _backend, runControlRef: _ref, ...prompt } = input
-      state.prompts.push(JSON.stringify(prompt))
-      const lead = new Lead(started, state.prompts.length, JSON.stringify(prompt))
+      // The SDK sends a turn's text as base64.
+      state.prompts.push(
+        (input.parts as Array<{ text: string }>)
+          .map(({ text }) => Buffer.from(text, 'base64').toString())
+          .join('\n'),
+      )
+      const lead = new Lead(started, state.prompts.length)
       void scripts[scenario](lead).then(
         () => finish(started, { text: 'The turn is over.' }),
         (error) => {
