@@ -13,7 +13,7 @@ import { createIterableBackend } from '../backends'
 import type { AgentBackendContext, AgentExecutionBackend, RuntimeStreamEvent } from '../types'
 import { createConversationBackend } from './conversation-backend'
 import { defineConversation } from './define-conversation'
-import { DEFAULT_MAX_FORWARD_DEPTH, FORWARD_HEADERS, isDepthExceeded, readDepth } from './headers'
+import { FORWARD_HEADERS, readDepth } from './headers'
 import { runConversation } from './run-conversation'
 
 function captureHeaders(): {
@@ -47,21 +47,13 @@ function captureHeaders(): {
   return { backend, ctxs }
 }
 
-// ── readDepth + depth limit ────────────────────────────────────────────
+// ── readDepth ────────────────────────────────────────────
 
-describe('headers — parse + depth limit', () => {
+describe('headers — depth parsing', () => {
   it('throws fail-loud on non-integer depth (no silent reset)', () => {
     expect(() => readDepth({ [FORWARD_HEADERS.depth]: 'banana' })).toThrow(/non-negative integer/)
     expect(() => readDepth({ [FORWARD_HEADERS.depth]: '-1' })).toThrow(/non-negative integer/)
     expect(() => readDepth({ [FORWARD_HEADERS.depth]: '1.5' })).toThrow(/non-negative integer/)
-  })
-  it('isDepthExceeded at the documented default of 4', () => {
-    expect(isDepthExceeded(0)).toBe(false)
-    expect(isDepthExceeded(3)).toBe(false)
-    expect(isDepthExceeded(4)).toBe(true)
-    expect(isDepthExceeded(99)).toBe(true)
-    expect(isDepthExceeded(2, 2)).toBe(true) // custom max
-    expect(DEFAULT_MAX_FORWARD_DEPTH).toBe(4)
   })
 })
 

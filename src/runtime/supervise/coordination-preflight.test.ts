@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { inspect as nodeInspect } from 'node:util'
 import { afterEach, describe, expect, it } from 'vitest'
 import { preflightPublicCoordination } from './coordination-preflight'
 
@@ -68,16 +69,18 @@ describe('public coordination preflight', () => {
     const url = await endpoint((_request, response) => {
       response.writeHead(status).end('private-test-credential private-response')
     })
-    await expect(inspect(url)).rejects.toThrow(
-      `coordination public endpoint preflight failed: HTTP ${status}`,
+    const refused = await inspect(url).then(
+      () => undefined,
+      (error: unknown) => error,
     )
-    try {
-      await inspect(url)
-    } catch (error) {
-      expect(String(error)).not.toContain('private-')
-      expect(String(error)).not.toContain(url)
-      expect(error).not.toHaveProperty('cause')
-    }
+    expect(refused).toMatchObject({
+      message: `coordination public endpoint preflight failed: HTTP ${status}`,
+    })
+    // Every field, hidden ones included: a caller may log the whole error.
+    const logged = nodeInspect(refused, { showHidden: true, depth: null })
+    expect(logged).not.toContain('private-test-credential')
+    expect(logged).not.toContain('private-response')
+    expect(logged).not.toContain(url)
   })
 
   it('refuses redirects instead of forwarding actor credentials to another endpoint', async () => {

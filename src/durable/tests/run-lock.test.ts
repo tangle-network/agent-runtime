@@ -51,10 +51,8 @@ describe('acquireRunDirectoryLock', () => {
     const lock = await acquireRunDirectoryLock(runDir, 'run:a', () => 1_700_000_000_000)
     expect(lock.path).toBe(join(runDir, RUN_DIRECTORY_LOCK_FILE))
     const written = JSON.parse(await readFile(lock.path, 'utf8')) as Record<string, unknown>
-    // The start token is host-reported, so its value is not asserted; its presence is.
-    expect(typeof written.processStart === 'string' || written.processStart === undefined).toBe(
-      true,
-    )
+    // A holder without its start token is never proved dead, so its lock would stay for good.
+    expect(written.processStart).toBe(readLockHolderIdentity(process.pid).processStart)
     expect(written).toMatchObject({
       pid: process.pid,
       startedAt: '2023-11-14T22:13:20.000Z',
