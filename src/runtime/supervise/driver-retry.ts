@@ -216,9 +216,9 @@ export interface DriverRetryRun {
    */
   readonly reentered?: {
     readonly first: Extract<DriverReentry, { reason: 'run-reentered' }>
-    /** Model events the root's harness streamed in this process. */
-    readonly modelEvents: () => number
   }
+  /** Model events the driver's harness streamed in this process. */
+  readonly modelEvents?: () => number
   /** This node's journaled allowances and provider hold, reconstructed before dispatch. */
   readonly retryHistory?: DriverRetryHistory
   /** Read the current progress mark. Called before and after every attempt. */
@@ -309,7 +309,7 @@ export async function runDriverWithRetry(run: DriverRetryRun): Promise<void> {
   for (let attempt = 1; ; attempt += 1) {
     const before = run.progress()
     const startedAt = limits.now()
-    loop.beforeModelEvent = run.reentered !== undefined && run.reentered.modelEvents() === 0
+    loop.beforeModelEvent = run.reentered !== undefined && run.modelEvents?.() === 0
     // The completed-drive arm lives OUTSIDE this try: a configuration fault deciding the re-prompt
     // is the caller's and must not be classified as a driver failure. Nothing async separates this
     // check from dispatch; it covers re-entry after onAttempt, whose observer may exhaust resources.

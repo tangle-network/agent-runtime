@@ -160,10 +160,7 @@ export async function driveManagerTurns(inputs: ManagerTurnInputs): Promise<unkn
   const reentered =
     reenteredWorkers === undefined
       ? undefined
-      : {
-          first: { reason: 'run-reentered' as const, ...reenteredWorkers },
-          modelEvents: () => loop.modelEvents,
-        }
+      : { first: { reason: 'run-reentered' as const, ...reenteredWorkers } }
   // The cumulative failure count and a provider hold both survive a coordinator restart.
   const retryHistory =
     deps.driverRetry?.maxCauseFailures === undefined && reentered === undefined
@@ -174,6 +171,7 @@ export async function driveManagerTurns(inputs: ManagerTurnInputs): Promise<unkn
   try {
     await runDriverWithRetry({
       ...(reentered === undefined ? {} : { reentered }),
+      modelEvents: () => loop.modelEvents,
       ...(retryHistory === undefined ? {} : { retryHistory }),
       drive: async (attempt, reentry) => {
         let handedOff = false

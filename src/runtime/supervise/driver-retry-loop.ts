@@ -312,11 +312,17 @@ export class DriverRetryLoop {
     this.runCauseFailures = new Map(run.retryHistory?.counts)
   }
 
-  /** Drive once. The drive can hold the run's money, unless the provider refuses it for money. */
+  /** Drive once. The drive can hold the run's money. One that follows a refusal for money holds none
+   *  until its model answers. */
   async drive(attempt: number): Promise<void> {
-    const leave = this.run.money?.join(() => this.moneyRefusals === 0)
+    const { run } = this
+    const before = run.modelEvents?.() ?? 0
+    const leave = run.money?.join(
+      () => this.moneyRefusals === 0 || (run.modelEvents?.() ?? 0) > before,
+    )
     try {
-      await this.run.drive(attempt, this.reentry)
+      await run.drive(attempt, this.reentry)
+      this.moneyRefusals = this.emptyRefusals = 0
     } finally {
       leave?.(this.moneyRefusals === 0)
     }
@@ -713,12 +719,12 @@ export class DriverRetryLoop {
    * `gone` is a budget stop: the refusals repeat and nobody else is at work. An opted-in root reads
    * every refusal as one, because its stop is a pause that a steer or returned money ends.
    */
-  private readMoney(error: unknown): 'recorded' | 'held' | 'gone' {
+  private readMoney({ error, progressed }: DriverFailure): 'recorded' | 'held' | 'gone' {
     if (isRecordedFailure(error)) return 'recorded'
     const { run, limits } = this
     const held = run.money?.held() === true
-    this.moneyRefusals += 1
-    this.emptyRefusals = held ? 0 : this.emptyRefusals + 1
+    this.moneyRefusals = progressed ? 1 : this.moneyRefusals + 1
+    this.emptyRefusals = held ? 0 : progressed ? 1 : this.emptyRefusals + 1
     if (run.stopPause !== undefined) return 'gone'
     if (held || limits.policy.pauseRootStops === true) return 'held'
     // The provider can give an ended call's money back a moment late, so one refusal is no answer.
@@ -734,7 +740,7 @@ export class DriverRetryLoop {
     const unavailableSignal = upstreamUnavailableSignal(error) ?? 'unavailable'
     const rotatingSeat = run.seatChain === true && unavailableSignal === 'subscription-usage-limit'
     if (progressed) this.barrenReentries = 0
-    const money = moneyRefusal(error) === undefined ? undefined : this.readMoney(error)
+    const money = moneyRefusal(error) === undefined ? undefined : this.readMoney(failure)
     const stop = ((): DriverAttemptStop | undefined => {
       if (run.signal.aborted) return abortStop(run.signal)
       if (!limits.retryEnabled) return 'retry-disabled'
@@ -1181,7 +1187,6 @@ export class DriverRetryLoop {
   /** A drive completed: the conversation it ran in served a turn. */
   servedTurn(): void {
     this.unservedTransition = undefined
-    this.moneyRefusals = this.emptyRefusals = 0
   }
 
   /**

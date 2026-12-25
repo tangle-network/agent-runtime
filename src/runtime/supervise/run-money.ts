@@ -45,7 +45,8 @@ export class RunMoney {
   }
 }
 
-/** Every scope of one tree draws from one allocator, so it names the tree. */
+/** Every scope of one tree draws from one allocator, so it names the tree. A host that gives several
+ *  trees one allocator runs them side by side, and a refused agent of one waits for all of them. */
 const byTree = new WeakMap<WorkerSlots, RunMoney>()
 const byScope = new WeakMap<object, RunMoney>()
 
