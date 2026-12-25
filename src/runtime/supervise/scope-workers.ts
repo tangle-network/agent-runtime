@@ -1,5 +1,6 @@
 import { ValidationError } from '../../errors'
 import { notifyRuntimeHookEvent } from '../../runtime-hooks'
+import { usdReported } from '../util'
 import { RunCancellationReason } from './abortable'
 import {
   CHILD_DEADLINE_REASON,
@@ -145,7 +146,7 @@ export class ScopeWorkers {
         tokens: child.spent.tokens,
         ...(child.spent.tokensKnown === false ? { tokensKnown: false } : {}),
         usd: child.spent.usd,
-        ...(child.spent.usdKnown === false ? { usdKnown: false } : {}),
+        ...(usdReported(child.spent) ? {} : { usdKnown: false }),
       },
       fromExecutor,
       opts.now ?? this.now(),

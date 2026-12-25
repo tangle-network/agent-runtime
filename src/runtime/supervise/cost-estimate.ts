@@ -69,7 +69,7 @@ export function unreportedUse(spend: Spend, profile: Pick<AgentProfile, 'model'>
   return {
     ...spend,
     tokensKnown: false,
-    subscriptionTurns: turns.some((turn) => turn.usd === undefined)
+    subscriptionTurns: turns.some((turn) => turn.failed === true)
       ? turns
       : [
           ...turns,
