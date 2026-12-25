@@ -11,6 +11,7 @@ import {
   budgetUsdKnown,
   chargedTokens,
   hasCompleteCacheBreakdown,
+  usdLimitHolds,
   zeroTokenUsage,
 } from '../util'
 import type {
@@ -377,7 +378,7 @@ export function ledgerClassifyOverspend(
   spent: Spend,
   limits?: Pick<Budget, 'maxTokens' | 'maxIterations'>,
 ): { overspent: BudgetOverspend[]; unknownUnderCap: boolean } {
-  const unknownUnderCap = l.usdCapped && !budgetUsdKnown(spent)
+  const unknownUnderCap = l.usdCapped && !usdLimitHolds(spent)
   const spentTokens = chargedTokens(spent.tokens)
   const overspent: BudgetOverspend[] = []
   const tokens = limits === undefined ? held.tokens : limits.maxTokens
@@ -513,7 +514,7 @@ export function ledgerRestore(l: BudgetLedger, root: Budget, restore: BudgetPool
     ledgerValidateUnits(l, committed)
     ledgerCommitResources(l, committed)
     debit(l, committed)
-    if (l.usdCapped && !budgetUsdKnown(committed)) {
+    if (l.usdCapped && !usdLimitHolds(committed)) {
       // The prior process spent dollars it could not measure under a dollar cap: the remaining
       // balance is not a sound bound, so consume it and close dollar admission.
       l.usdTainted = true

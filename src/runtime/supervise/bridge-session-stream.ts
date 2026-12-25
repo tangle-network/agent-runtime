@@ -247,6 +247,7 @@ async function* settleBridgeUsage(
   ledger: BridgeSessionLedger,
   activeRun: ActiveBridgeRun,
   harnessStore: ReturnType<typeof openBridgeHarnessStore>,
+  failed = false,
 ): AsyncGenerator<UsageEvent> {
   const inference = activeRun.profileMaterialization?.inference?.observation
   const credentialSource = args.profile.model?.metadata?.credentialSource
@@ -266,6 +267,7 @@ async function* settleBridgeUsage(
     args.seam.providerModel,
     credentialSource,
     codexTerminalMatched,
+    failed,
   )) {
     if (event.kind === 'subscription-turn') {
       receiptIndex += 1
@@ -387,7 +389,7 @@ async function* streamBridgeTurn(
         args.profile.model?.metadata?.credentialSource === 'subscription' &&
         (!isTrustedPreProviderRejection(error) || ledger.turn.sawTokenUsage)
       ) {
-        yield* settleBridgeUsage(args, ledger, activeRun, turn.harnessStore)
+        yield* settleBridgeUsage(args, ledger, activeRun, turn.harnessStore, true)
       }
       throw failure
     }

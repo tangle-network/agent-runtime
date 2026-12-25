@@ -186,6 +186,34 @@ export function budgetUsdKnown(spend: Spend): boolean {
   )
 }
 
+/** Whether a subscription turn did work that no dollar limit can count. A turn that failed without
+ *  reporting its use is no such work: a subscription bills nothing for it, and closing the limit
+ *  would turn one dropped connection into a dead run. Its receipt stays unpriced. */
+export function subscriptionTurnUncounted(
+  turn: NonNullable<Spend['subscriptionTurns']>[number],
+): boolean {
+  return turn.usd === undefined && turn.failed !== true
+}
+
+/** The turns `total` adds over `prior`, an earlier reading of the same work. A turn that `prior`
+ *  could only mark as failed is read again once `total` has its real receipt. */
+export function subscriptionTurnsSince(
+  total: NonNullable<Spend['subscriptionTurns']>,
+  prior: Spend['subscriptionTurns'] = [],
+): NonNullable<Spend['subscriptionTurns']> {
+  let read = 0
+  for (const turn of prior) if (turn.failed !== true || total[read]?.failed === true) read += 1
+  return total.slice(read)
+}
+
+/** Whether a dollar limit still holds after `spend`: no bill and no counted turn's price is
+ *  missing. The total can be incomplete all the same (`budgetUsdKnown`). */
+export function usdLimitHolds(spend: Spend): boolean {
+  return (
+    spend.usdKnown !== false && !(spend.subscriptionTurns ?? []).some(subscriptionTurnUncounted)
+  )
+}
+
 /** Copy a conserved spend without dropping a completeness marker or the catalog-priced part. */
 export function cloneSpend(spend: Spend): Spend {
   return {
@@ -526,7 +554,10 @@ export function unreportedSpend(total: Spend, prior: Spend): Spend {
     usd: Math.max(0, total.usd - prior.usd),
     ...(total.subscriptionTurns
       ? {
-          subscriptionTurns: total.subscriptionTurns.slice(prior.subscriptionTurns?.length ?? 0),
+          subscriptionTurns: subscriptionTurnsSince(
+            total.subscriptionTurns,
+            prior.subscriptionTurns,
+          ),
         }
       : {}),
     ms: Math.max(0, total.ms - prior.ms),

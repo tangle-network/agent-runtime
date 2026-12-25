@@ -2,9 +2,8 @@
  * A list of JSON values whose items live in a file.
  *
  * A turn can stream for days. Held in memory, everything it streamed fills the supervisor: one
- * Claude lead's turn of six hours held 51,190 events and every tool call in it a second time
- * (steam-locomotive-20261224a). So the items go to a file as they arrive, and memory keeps where
- * each one is: 12 bytes an item.
+ * Claude lead's turn of six hours held 51,190 events and every tool call in it a second time. So
+ * the items go to a file as they arrive, and memory keeps where each one is: 12 bytes an item.
  *
  * The list reads as a plain read-only array. Each read parses the item from the file again, so a
  * walk over a list of any length holds one item at a time, and changing an item changes nothing.

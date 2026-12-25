@@ -1,10 +1,12 @@
 /** Unreceipted work stays `usdKnown: false`. Native billing stays uncaptured. */
 
+import type { AgentProfile } from '@tangle-network/agent-interface'
 import { priceTokens, ROUTER_PRICE_SOURCE } from '../../pricing/router-prices'
 import type { LoopTokenUsage } from '../types'
 import { cloneTokenUsage, hasCompleteCacheBreakdown } from '../util'
 import type { SubscriptionTurnPrice } from './contracts/accounting'
-import type { UsageEvent } from './types'
+import { concreteProfileModel } from './model-policy'
+import type { Spend, UsageEvent } from './types'
 
 export function priceSubscriptionTurn(
   model: string,
@@ -44,6 +46,37 @@ export function priceSubscriptionTurn(
       : { reasoningOutputTokens }),
     tokens,
     ...(usd === undefined ? {} : { usd }),
+  }
+}
+
+/** The receipt of a failed turn: marked when its harness reported no use at all. */
+export function failedTurnReceipt(receipt: SubscriptionTurnPrice): SubscriptionTurnPrice {
+  const { tokens } = receipt
+  return tokens.tokensKnown === false && tokens.input === 0 && tokens.output === 0
+    ? { ...receipt, failed: true }
+    : receipt
+}
+
+/** `spend` with the rest of its turn unreported, because the turn failed or was cut off. On a
+ *  subscription that rest bills nothing and stays an unpriced receipt; any other bill is unknown. */
+export function unreportedUse(spend: Spend, profile: Pick<AgentProfile, 'model'>): Spend {
+  const model =
+    profile.model?.metadata?.credentialSource === 'subscription'
+      ? concreteProfileModel(profile)
+      : undefined
+  if (model === undefined) return { ...spend, tokensKnown: false, usdKnown: false }
+  const turns = spend.subscriptionTurns ?? []
+  return {
+    ...spend,
+    tokensKnown: false,
+    subscriptionTurns: turns.some((turn) => turn.usd === undefined)
+      ? turns
+      : [
+          ...turns,
+          failedTurnReceipt(
+            priceSubscriptionTurn(model, 'requested', { input: 0, output: 0, tokensKnown: false }),
+          ),
+        ],
   }
 }
 

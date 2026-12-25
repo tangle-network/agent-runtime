@@ -1,6 +1,8 @@
+import type { AgentProfile } from '@tangle-network/agent-interface'
 import { ValidationError } from '../../errors'
 import type { LoopTokenUsage } from '../types'
 import { addTokenUsage, cloneTokenUsage, zeroTokenUsage } from '../util'
+import { unreportedUse } from './cost-estimate'
 import { addResourceSpend } from './resources'
 import { assertValidSpend } from './spend-validation'
 import type { Spend, TokenUsageProvenance, UsageEvent } from './types'
@@ -136,12 +138,10 @@ export async function foldUsage(events: AsyncIterable<UsageEvent> | UsageEvent[]
 }
 
 /** Observed partial counts as a lower bound on every channel: the work happened, its remainder went
- *  unreported, and no reader may take the counts for a measurement. */
-export function unknownSpendFloor(spend: Spend): Spend {
+ *  unreported, and no reader may take the counts for a measurement. `profile` is whose work it was. */
+export function unknownSpendFloor(spend: Spend, profile: Pick<AgentProfile, 'model'> = {}): Spend {
   return {
-    ...spend,
-    tokensKnown: false,
-    usdKnown: false,
+    ...unreportedUse(spend, profile),
     ...(spend.resources === undefined
       ? {}
       : {

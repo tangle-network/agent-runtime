@@ -335,7 +335,7 @@ async function settleRetainedPending<C>(
     const ms = Math.max(0, now() - live.startedAt)
     // Refused at admission, nothing ran: the observed spend is the whole spend.
     const refused = accounting === undefined && refusedBeforeItRan(err)
-    const floor = refused ? (spend: Spend) => spend : unknownSpendFloor
+    const floor = (spend: Spend) => (refused ? spend : unknownSpendFloor(spend, live.profile))
     if (!refused && !accounting && attempt.childAbort.signal.aborted) {
       let measured: Spend | undefined
       try {
@@ -414,7 +414,7 @@ async function settleCrashed<C>(
     // No terminal usage receipt arrived (a crash or an abort): keep observed partial counts as a
     // lower bound, never read the unreported remainder as zero. A recursive executor's explicit
     // accounting stays authoritative, as after a persistence failure behind a terminal artifact.
-    live.spent = unknownSpendFloor(live.spent)
+    live.spent = unknownSpendFloor(live.spent, live.profile)
   }
   const reconcileError = attempt.reconcile(accounting?.reservation ?? live.spent)
   const failure = runtimeFailureCause(err, { signal: childAbort.signal })

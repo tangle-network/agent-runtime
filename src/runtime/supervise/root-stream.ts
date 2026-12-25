@@ -116,7 +116,7 @@ export function createRootStreamSink(
   let writes: Promise<void> = Promise.resolve()
   let writing = false
   // The tool calls and results this file holds, and those a recovered turn may still send again. On
-  // watch-movement-20261224a one restart wrote 316 MB of results a second time, half of the file.
+  // one run, one restart wrote 316 MB of results a second time, half of the file.
   const recorded = new Set<string>()
   let resent = new Set<string>()
   const flush = (): void =>
