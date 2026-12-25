@@ -1,5 +1,6 @@
 import type { WatchTraceOptions } from '../../runtime/supervise/detector-monitor'
 import type { BusRecord } from '../../runtime/supervise/event-bus'
+import type { InboxReceipt } from '../../runtime/supervise/inbox'
 import type { PeerMailEvent } from '../../runtime/supervise/peer-mail'
 import type {
   AnalystAssignmentRecord,
@@ -91,6 +92,9 @@ export interface EventAcknowledgement {
   /** Bus `seq` of each acknowledged event, in this process's sequence space. Empty for the
    *  recipient's receipt on a steer or answer, which `messageId` names instead. */
   readonly seqs: ReadonlyArray<number>
+  /** The workers whose settlement those events carried. Bus `seq` restarts with each process and
+   *  worker ids do not, so a restarted process reads here which endings its manager has heard. */
+  readonly workers?: ReadonlyArray<string>
   /** `manager`: legacy rows from a manager that named them. `turn-completed`: the
    *  driver turn that received them ended normally. `result-accepted`: a submission passed the
    *  completion check after they were delivered. `queued`: the native execution admitted an
@@ -199,6 +203,37 @@ export interface ManagerWake {
   readonly idleMs: number
   /** Heartbeats that elapsed with every live worker still progressing, and woke no turn. */
   readonly quietHeartbeats?: number
+}
+
+/** What happened to a manager's workers while its own turn runs. */
+export interface TurnNews {
+  /** Queued events, in bus order. They leave the queue once the note that carries them is taken. */
+  readonly records: ReadonlyArray<BusRecord<CoordinationEvent>>
+  /** Workers that have shown no activity for `silentAfterMs`, each named once per silence. */
+  readonly silent: ReadonlyArray<{
+    readonly worker: string
+    readonly idleMs: number
+    readonly lastActivityAt: number
+  }>
+  /** The label of every worker named above that has one. */
+  readonly labels: Readonly<Record<string, string>>
+}
+
+/** The worker news one manager turn reads before its next wake. */
+export interface TurnNotes {
+  /** Wait for news. Undefined once `signal` aborts. */
+  next(input: {
+    readonly signal: AbortSignal
+    /** After the first event, wait this long for more while other workers still run. */
+    readonly debounceMs: number
+    /** Name a worker that has done nothing for this long. 0 never does. */
+    readonly silentAfterMs: number
+    /** Subscribe to the turn's own steps: one of them may have started a worker. */
+    readonly onStep: (handler: () => void) => () => void
+  }): Promise<TurnNews | undefined>
+  /** Record what became of the note. A taken note's events are delivered to this attempt. Events
+   *  of a note that may or may not have arrived stay queued for the wake, and out of later notes. */
+  settle(news: TurnNews, receipt: InboxReceipt): Promise<void>
 }
 
 /** A steer or an answer this manager received from its lead. */

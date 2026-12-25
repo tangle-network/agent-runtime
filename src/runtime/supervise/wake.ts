@@ -14,9 +14,12 @@
  * that outlived its response fence finished, or the deadline warning came due. Everything that
  * arrived within the debounce rides one input. A heartbeat wakes a manager that heard nothing, so
  * it can reconsider.
+ *
+ * A lead whose harness reads messages inside a running turn does not wait for that: a worker that
+ * ended or is stuck reaches it at once as one short note (`turn-notes.ts`, `composeTurnNote`).
  */
 
-import type { ManagerWake } from '../../mcp/tools/coordination-events'
+import type { CoordinationEvent, ManagerWake, TurnNews } from '../../mcp/tools/coordination-events'
 
 /** How Runtime wakes a manager that ended its turn with work open. */
 export interface ManagerWakePolicy {
@@ -136,6 +139,119 @@ export function workerStandingLines(
   ]
 }
 
+const span = (ms: number): string =>
+  ms < 120_000 ? `${Math.max(0, Math.round(ms / 1_000))} s` : `${Math.round(ms / 60_000)} min`
+
+/** A note names this many workers in full. The rest are counted and named by id. */
+const NOTE_LINES = 10
+const NOTE_REASON_CHARS = 200
+
+/** One line of a note: the worker, what happened in full, and in one word. */
+interface NoteLine {
+  readonly worker: string
+  readonly text: string
+  readonly word: string
+  /** Asks something of the lead, so it goes first and stays when the note is cut. */
+  readonly urgent?: true
+}
+
+const oneLine = (value: unknown): string => {
+  const text = String(value ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return text.length > NOTE_REASON_CHARS ? `${text.slice(0, NOTE_REASON_CHARS)}…` : text
+}
+
+const because = (reason: unknown): string => (reason ? `: ${oneLine(reason)}` : '')
+
+function noteLine(event: CoordinationEvent): NoteLine | undefined {
+  if (event.type === 'settled') {
+    const { id, status, reason, valid, budgetStop } = event.worker
+    const read = `observe_agent ${JSON.stringify({ workerId: id })}`
+    if (status === 'down')
+      return {
+        worker: id,
+        text: `failed${because(reason)}. Its record: ${read}`,
+        word: 'failed',
+        urgent: true,
+      }
+    const how =
+      budgetStop !== undefined
+        ? `was stopped by its budget (${oneLine(budgetStop)})`
+        : valid === true
+          ? 'finished, and its result passed its check'
+          : valid === false
+            ? 'finished, and its result did not pass its check'
+            : 'finished, and nothing checked its result'
+    return { worker: id, text: `${how}. Its result: ${read}`, word: 'finished' }
+  }
+  if (event.type === 'finding') {
+    const { fromWorker, analyst } = event.finding
+    const found = (event.finding.findings ?? {}) as Record<string, unknown>
+    if (analyst !== 'machine')
+      return {
+        worker: fromWorker,
+        text: `may be stuck${because(found.reason)}`,
+        word: 'may be stuck',
+        urgent: true,
+      }
+    return found.state === 'started'
+      ? { worker: fromWorker, text: 'has its machine now and has started', word: 'started' }
+      : {
+          worker: fromWorker,
+          text: `has no machine yet${because(found.reason)}. Runtime keeps asking for one`,
+          word: 'has no machine',
+          urgent: true,
+        }
+  }
+  if (event.type === 'question')
+    return {
+      worker: event.question.from,
+      text: `asks you${because(event.question.question)}. Answer with answer_question ${JSON.stringify({ questionId: event.question.id })}`,
+      word: 'asks you something',
+      urgent: true,
+    }
+  if (event.type === 'map')
+    return {
+      worker: event.map.sourceWorker,
+      text: `gave a list that could not be worked through (${event.map.edge})${because(event.map.reason)}`,
+      word: 'gave a list that stopped',
+      urgent: true,
+    }
+  return undefined
+}
+
+/**
+ * The note a lead reads inside its running turn: who, how it ended, and where the result is. Every
+ * worker of one batch is in it, however many there are, so forty endings are one message.
+ */
+export function composeTurnNote(news: TurnNews): string {
+  const lines = [
+    ...news.records.flatMap((record) => noteLine(record.event) ?? []),
+    ...news.silent.map(
+      ({ worker, idleMs }): NoteLine => ({
+        worker,
+        text: `has shown no activity for ${span(idleMs)} and may be stuck. Look with observe_agent ${JSON.stringify({ workerId: worker })}`,
+        word: 'may be stuck',
+        urgent: true,
+      }),
+    ),
+  ]
+  const ordered = [...lines.filter((line) => line.urgent), ...lines.filter((line) => !line.urgent)]
+  const named = (worker: string): string =>
+    news.labels[worker] === undefined ? worker : `${worker} (${oneLine(news.labels[worker])})`
+  const rest = new Map<string, string[]>()
+  for (const { word, worker } of ordered.slice(NOTE_LINES))
+    rest.set(word, [...(rest.get(word) ?? []), worker])
+  return [
+    '[WORKER NOTE] News of your workers, sent while you work. Your task has not changed.',
+    ...ordered.slice(0, NOTE_LINES).map(({ worker, text }) => `- ${named(worker)} ${text}.`),
+    ...[...rest].map(
+      ([word, workers]) => `- ${workers.length} more, ${word}: ${workers.join(', ')}.`,
+    ),
+  ].join('\n')
+}
+
 /** The input a woken manager's next turn receives. */
 export function composeWakeInput(
   wake: ManagerWake,
@@ -145,8 +261,6 @@ export function composeWakeInput(
     readonly now: number
   },
 ): string {
-  const span = (ms: number) =>
-    ms < 120_000 ? `${Math.max(0, Math.round(ms / 1_000))} s` : `${Math.round(ms / 60_000)} min`
   const lines: string[] = []
   const waited = `You waited ${span(wake.idleMs)} without spending a turn.`
   if (wake.reason === 'deadline') {
