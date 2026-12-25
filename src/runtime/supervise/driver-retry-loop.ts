@@ -17,6 +17,8 @@ import {
   DriverAttemptsExhaustedError,
   type DriverRepromptRefusal,
   HarnessTurnFailedError,
+  isRecordedFailure,
+  moneyRefusal,
   spentCreateKey,
   transientFailureKind,
   undispatchedCredentialExit,
@@ -53,7 +55,6 @@ import {
   RATE_LIMIT_SIGNALS,
   reportedResetAt,
   sameCauseLimit,
-  unaffordableSignal,
   unavailablePauseMs,
   unavailableResumeAt,
 } from './upstream-unavailable'
@@ -275,6 +276,10 @@ export class DriverRetryLoop {
   // Consecutive `unavailable` attempts, for the pause doubling only. Any other outcome, or an
   // unavailable attempt that still made progress, resets it: the upstream served in between.
   private consecutivePauses = 0
+  // Refusals in a row because the payer could not afford the call, and those of them that came while
+  // no other agent of the run was at work.
+  private moneyRefusals = 0
+  private emptyRefusals = 0
   // Reads of the current pending invocation; reset when it is abandoned.
   private pendingTries = 0
   // Unchanged failures without progress, across capacity waits and recoverable root stops.
@@ -305,6 +310,16 @@ export class DriverRetryLoop {
     this.reentry = run.reentered?.first
     this.lastProgressAt = limits.now()
     this.runCauseFailures = new Map(run.retryHistory?.counts)
+  }
+
+  /** Drive once. The drive can hold the run's money, unless the provider refuses it for money. */
+  async drive(attempt: number): Promise<void> {
+    const leave = this.run.money?.join(() => this.moneyRefusals === 0)
+    try {
+      await this.run.drive(attempt, this.reentry)
+    } finally {
+      leave?.(this.moneyRefusals === 0)
+    }
   }
 
   /** A process restart carries the authored stop and any provider hold into its first admission. */
@@ -446,7 +461,15 @@ export class DriverRetryLoop {
       await limits.sleep(Math.max(0, resetAt - limits.now()), run.signal)
     }
     const remaining = resumeAt - limits.now()
-    if (!run.signal.aborted && remaining > 0) await this.sleepUntilSteered(steering, remaining)
+    // Money another agent's call held can come back before the pause ends.
+    const money = this.moneyRefusals > 0 ? run.money : undefined
+    const woken = {
+      steered: (signal: AbortSignal) =>
+        money === undefined
+          ? steering.steered(signal)
+          : Promise.race([steering.steered(signal), money.returned(signal)]),
+    }
+    if (!run.signal.aborted && remaining > 0) await this.sleepUntilSteered(woken, remaining)
     const ended = run.signal.aborted
       ? abortStop(run.signal)
       : limits.now() >= this.deadlineAt()
@@ -543,8 +566,11 @@ export class DriverRetryLoop {
     // A typed seat quota (Sandbox's provider_quota_exhausted and kin) reads as this signal; a
     // Router's text `(provider_quota_exhausted)` is its upstream provider's, not a seat's.
     const usageLimit = classification === 'unavailable' && refusal === 'subscription-usage-limit'
+    // So is a refusal for money: `pause` decides with the run whether the money is gone or held.
+    const unaffordable = moneyRefusal(error) !== undefined
+    if (!unaffordable) this.moneyRefusals = this.emptyRefusals = 0
     const runCause =
-      maxCauseFailures === undefined || usageLimit
+      maxCauseFailures === undefined || usageLimit || unaffordable
         ? undefined
         : runCauseOf(classification, refusal, cause)
     const failure: DriverFailure = {
@@ -558,25 +584,6 @@ export class DriverRetryLoop {
       progressed,
       pending,
       ...(runCause === undefined ? {} : { cause: runCause }),
-    }
-    // The provider would not start a call the payer cannot afford: the same stop as a spent budget,
-    // at the first refusal. An opted-in root pauses, briefly at first, because the money another
-    // call holds comes back when that call ends.
-    if (
-      !this.run.signal.aborted &&
-      !(error instanceof RetainedExecutionPendingError) &&
-      unaffordableSignal(error) !== undefined
-    ) {
-      this.failures += 1
-      const record = this.failureRecord(failure)
-      await this.stopOrPause(
-        error,
-        'budget-exhausted',
-        record,
-        undefined,
-        this.limits.initialBackoff,
-      )
-      return
     }
     this.sameIdle = progressed ? undefined : extend(this.sameIdle, cause)
     // The usage limit the previous attempt rotated off, read once: only the attempt right after the
@@ -621,6 +628,7 @@ export class DriverRetryLoop {
     const deadline = this.run.budget().deadlineMs > 0
     const causeCapped =
       !usageLimit &&
+      !unaffordable &&
       (maxCauseFailures === undefined
         ? !(deadline && (observingRoot || waitingForCapacity)) &&
           (this.sameIdle?.count ?? 0) >= sameCauseLimit()
@@ -697,6 +705,28 @@ export class DriverRetryLoop {
     this.throwIfRetryBoundsReached(error)
   }
 
+  /**
+   * What a refusal for money says about the money: the one answer for a root, a lead below it and a
+   * reopened run. `recorded` is an earlier process's refusal, which says nothing about now: ask the
+   * provider again at once. `held` waits while another agent of the run is at work, whose call can
+   * hold the money; a lead in a run that pauses for money waits with its root instead of ending.
+   * `gone` is a budget stop: the refusals repeat and nobody else is at work. An opted-in root reads
+   * every refusal as one, because its stop is a pause that a steer or returned money ends.
+   */
+  private readMoney(error: unknown): 'recorded' | 'held' | 'gone' {
+    if (isRecordedFailure(error)) return 'recorded'
+    const { run, limits } = this
+    const held = run.money?.held() === true
+    this.moneyRefusals += 1
+    this.emptyRefusals = held ? 0 : this.emptyRefusals + 1
+    if (run.stopPause !== undefined) return 'gone'
+    if (held || limits.policy.pauseRootStops === true) return 'held'
+    // The provider can give an ended call's money back a moment late, so one refusal is no answer.
+    return this.emptyRefusals >= Math.max(2, limits.maxCauseFailures ?? sameCauseLimit())
+      ? 'gone'
+      : 'held'
+  }
+
   // Capacity waits charge no failure allowance; rate limits and placement skip the cause ceiling.
   private async pause(failure: DriverFailure): Promise<void> {
     const { run, limits } = this
@@ -704,6 +734,7 @@ export class DriverRetryLoop {
     const unavailableSignal = upstreamUnavailableSignal(error) ?? 'unavailable'
     const rotatingSeat = run.seatChain === true && unavailableSignal === 'subscription-usage-limit'
     if (progressed) this.barrenReentries = 0
+    const money = moneyRefusal(error) === undefined ? undefined : this.readMoney(error)
     const stop = ((): DriverAttemptStop | undefined => {
       if (run.signal.aborted) return abortStop(run.signal)
       if (!limits.retryEnabled) return 'retry-disabled'
@@ -717,7 +748,9 @@ export class DriverRetryLoop {
         deadline > 0 &&
         (reportedResetAt(error, limits.now()) ?? 0) >= deadline
         ? 'deadline'
-        : undefined
+        : money === 'gone'
+          ? 'budget-exhausted'
+          : undefined
     })()
     if (stop !== undefined) {
       await this.stopOrPause(
@@ -725,6 +758,8 @@ export class DriverRetryLoop {
         stop,
         { ...this.failureRecord(failure), unavailableSignal },
         reportedResetAt(error, limits.now()),
+        // Money can come back at any moment, so the first pauses for it are short.
+        money === undefined ? undefined : limits.initialBackoff,
       )
       return
     }
@@ -737,11 +772,20 @@ export class DriverRetryLoop {
       ? undefined
       : unavailableResumeAt(reportedResetAt(error, limits.now()), pausedAt)
     const deadlineMs = run.deadlineExtension?.ceilingAtMs() ?? run.budget().deadlineMs
-    const pause = rotatingSeat
-      ? 0
-      : resetAt === undefined
-        ? jitteredMs(unavailablePauseMs(this.consecutivePauses, limits.policy), limits.random)
-        : declaredResetWaitMs(resetAt, deadlineMs, pausedAt)
+    const pause =
+      rotatingSeat || money === 'recorded'
+        ? 0
+        : resetAt !== undefined
+          ? declaredResetWaitMs(resetAt, deadlineMs, pausedAt)
+          : jitteredMs(
+              money === undefined
+                ? unavailablePauseMs(this.consecutivePauses, limits.policy)
+                : unavailablePauseMs(this.moneyRefusals, {
+                    ...limits.policy,
+                    unavailablePauseMs: limits.initialBackoff,
+                  }),
+              limits.random,
+            )
     const exitCode = undispatchedCredentialExit(error)
     const resumeAt = resetAt ?? (exitCode === undefined ? undefined : pausedAt + pause)
     // The pause is not working time: the deadline moves later by it before the wait begins, so
@@ -762,9 +806,14 @@ export class DriverRetryLoop {
     if (rotatingSeat) {
       this.rotatedFrom = unavailableResumeAt(reportedResetAt(error, pausedAt), pausedAt)
     }
-    const refusal = placementRefusal(error)
+    const refusal =
+      placementRefusal(error) ??
+      (money !== undefined && error instanceof RetainedExecutionPendingError ? error : undefined)
     if (refusal !== undefined) run.onPlacementWait?.(refusal, pausedAt + pause)
-    await limits.sleep(pause, run.signal)
+    const returned = money === undefined ? undefined : run.money
+    if (returned === undefined) await limits.sleep(pause, run.signal)
+    else
+      await this.sleepUntilSteered({ steered: (signal) => returned.returned(signal) }, pause)
     // Waiting for capacity is not transient outage time: a streak begun before it keeps its age
     // (terraform-dc-tokens-20261006d's root waited out 16 minutes of capacity refusals).
     if (this.outageSince !== undefined) this.outageSince += limits.now() - failure.startedAt
@@ -1132,6 +1181,7 @@ export class DriverRetryLoop {
   /** A drive completed: the conversation it ran in served a turn. */
   servedTurn(): void {
     this.unservedTransition = undefined
+    this.moneyRefusals = this.emptyRefusals = 0
   }
 
   /**

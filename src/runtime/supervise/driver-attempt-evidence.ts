@@ -28,6 +28,7 @@ import {
   isSpentCreateKeyRefusal,
   partialProvisionIdentity,
   provisioningRefused,
+  refusedBeforeItRan,
   RetainedExecutionPendingError,
   type RetainedPendingCause,
 } from './retained-executor'
@@ -269,11 +270,33 @@ function isDispatchExecutionChanged(value: object): boolean {
   }
 }
 
+/** The code of a refusal because the payer could not afford the call or the computer. Nothing ran,
+ *  so a retained execution counts only when the provider refused it before it ran. */
+export function moneyRefusal(error: unknown): string | undefined {
+  return error instanceof RetainedExecutionPendingError && !refusedBeforeItRan(error)
+    ? undefined
+    : unaffordableSignal(error)
+}
+
+const recordedFailures = new WeakSet<object>()
+
+/** Mark a turn's failure as read back from the record of an earlier process. */
+export function recordedFailure<E extends object>(failure: E): E {
+  recordedFailures.add(failure)
+  return failure
+}
+
+/** Whether `error` says what happened to an earlier process, not to the turn just driven. */
+export const isRecordedFailure = (error: unknown): boolean =>
+  typeof error === 'object' && error !== null && recordedFailures.has(error)
+
 /** Read Runtime admission evidence before producer hints and legacy transport metadata. */
 export function upstreamUnavailableSignal(error: unknown): string | undefined {
   if (undispatchedCredentialExit(error) !== undefined) return 'credential-unavailable'
   if (error instanceof CheckUnavailableError) return 'check-unavailable'
   if (error instanceof CoordinationUnreachableError) return 'coordination-unreachable'
+  const money = moneyRefusal(error)
+  if (money !== undefined) return money
   const typed = turnFailureOf(error)
   if (typed)
     return turnFailurePolicy(typed).classification === 'unavailable'
@@ -389,7 +412,7 @@ export function classifyDriverFailure(
   if (provisioningRefused(error)) return 'terminal'
   if (error instanceof AgentEvalError && !(error instanceof BackendTransportError))
     return 'terminal'
-  if (unaffordableSignal(error) !== undefined) return 'terminal'
+  if (moneyRefusal(error) !== undefined) return 'unavailable'
   const typed = turnFailureOf(error)
   if (typed) return turnFailurePolicy(typed).classification
   if (error instanceof HarnessTurnFailedError) {

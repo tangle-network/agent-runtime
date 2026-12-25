@@ -29,6 +29,7 @@ import { owners } from './retained-owner-state'
 import { abandonScopeRetainedOwnerInvocation } from './retained-scope-owner'
 import { readRootStream } from './root-stream'
 import { applyRunCancellationAsync } from './run-cancellation'
+import { scopeMoney } from './run-money'
 import { bindScopeParkingDrain, isRunParked, sleepScopeWait } from './run-parking'
 import { runTraceAnalysisStore } from './run-traces'
 import {
@@ -205,6 +206,7 @@ export async function driveManagerTurns(inputs: ManagerTurnInputs): Promise<unkn
       stopSignal: session.state.stopController.signal,
       sleep: (ms, signal) => sleepScopeWait(scope, ms, signal, 'paused-root'),
       ...rootStopPause(config, session),
+      money: scopeMoney(scope),
       nested: (config.nodeContextSeed?.depth ?? 0) > 0,
       deadlineExtension: scopeDeadlineExtension(scope),
       seatChain:

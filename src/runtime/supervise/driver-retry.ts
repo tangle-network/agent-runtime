@@ -21,6 +21,10 @@
  * wait with increasing backoff; progress resets their streak. A resumed run first receives its
  * open workers, and counts barren drives only after a model event in this process.
  *
+ * A refusal for money (HTTP 402) is a wait while the money is only held: by a call of another agent
+ * at work, or by an earlier process whose refusal is read back. `readMoney` answers that for the
+ * root, for every lead below it and after a reopen; money that is gone is a budget stop.
+ *
  * Root stop-pauses wait on recoverable stops; they cannot reset an unchanged failure streak.
  * A spent budget pauses only while a reservation could refund it.
  * Cancellation ends the wait; a steer wakes it but grants no admission.
@@ -33,6 +37,7 @@ import type { DriverAttemptRecord } from './driver-attempt-evidence'
 import type { DriverRetryHistory } from './driver-retry-history'
 import { DriverRetryLoop, driverRetryLimits } from './driver-retry-loop'
 import type { RetainedExecutionPendingError } from './retained-executor'
+import type { RunMoney } from './run-money'
 import { RunParkedError } from './run-parking'
 import type { ScopeDeadlineExtension } from './scope-capabilities'
 import type { Scope } from './types'
@@ -78,8 +83,9 @@ export interface DriverRetryPolicy extends UnavailablePausePolicy {
    *  900000ms (15 minutes), longer than a routine Platform restart. */
   readonly transientOutageMs?: number
   /** `true` pauses recoverable ROOT stops; terminal errors always end it (STOP-PAUSE in the
-   *  header). The policy reaches every manager in the tree, but only the root reads this field, so
-   *  a nested manager keeps its stops and settles `down` for its parent. Refused with
+   *  header). The policy reaches every manager in the tree, but only the root pauses its
+   *  stops, so a nested manager settles `down` for its parent. A nested manager the provider
+   *  refuses for money waits as its root does, within its deadline. Refused with
    *  `enabled: false`. Default off: leave it off when the run must return on its own. */
   readonly pauseRootStops?: boolean
 }
@@ -227,6 +233,8 @@ export interface DriverRetryRun {
   readonly stopSignal?: AbortSignal
   /** Present for an opted-in root: the stops named in the header pause instead of ending the loop. */
   readonly stopPause?: DriverStopPause
+  /** Tells a call refused because another agent's call holds the money from money that is gone. */
+  readonly money?: RunMoney | undefined
   /** A nested manager: a same-failure streak ends it inside the outage window too. */
   readonly nested?: boolean
   /** A nested manager's deadline, which its provider pauses move later. */
@@ -314,7 +322,7 @@ export async function runDriverWithRetry(run: DriverRetryRun): Promise<void> {
       continue
     }
     try {
-      await run.drive(attempt, loop.reentry)
+      await loop.drive(attempt)
     } catch (error) {
       if (error instanceof RunParkedError) throw error
       if (await loop.afterContextOverflow(error, attempt, before, startedAt)) continue
