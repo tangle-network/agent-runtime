@@ -146,6 +146,10 @@ function projectToolPart(
     toolState.metadata && typeof toolState.metadata === 'object'
       ? (toolState.metadata as Record<string, unknown>)
       : {}
+  const child = toolChild({
+    childId: pickString(metadata, ['childId']),
+    childTitle: pickString(metadata, ['childTitle']),
+  })
   const status = pickString(toolState, ['status']) ?? 'updated'
   const input = toolState.input ?? metadata.input ?? {}
   // OpenCode reserves the id before it knows the command. Only an empty
@@ -169,6 +173,7 @@ function projectToolPart(
       type: 'tool_call',
       toolName,
       toolCallId: callId,
+      ...child,
       // A resumed stream can begin with just the result. Preserve the
       // provider's missingness signal for Runtime's trace and progress readers.
       args: metadata.argsCaptured === false ? undefined : input,
@@ -188,6 +193,7 @@ function projectToolPart(
       type: 'tool_result',
       toolName,
       toolCallId: callId,
+      ...child,
       status: failed ? 'error' : 'ok',
       ...exit,
       result:
@@ -204,12 +210,24 @@ function projectToolPart(
       type: 'tool_result',
       toolName,
       toolCallId: callId,
+      ...child,
       status: 'error',
       ...exit,
       result: { error: message, status, ...(output !== undefined ? { output } : {}) },
     })
   }
   return out
+}
+
+/** Which subagent a tool event says made the call, on any event that carries it. */
+export function toolChild(event: { readonly childId?: string; readonly childTitle?: string }): {
+  childId?: string
+  childTitle?: string
+} {
+  return {
+    ...(event.childId === undefined ? {} : { childId: event.childId }),
+    ...(event.childTitle === undefined ? {} : { childTitle: event.childTitle }),
+  }
 }
 
 /** Codex item types that are tool calls. Reasoning, messages and todo lists are not. */
@@ -398,12 +416,14 @@ export function sandboxProgressEvents(
           kind: 'tool_call',
           toolName: projected.toolName,
           ...(projected.toolCallId === undefined ? {} : { toolCallId: projected.toolCallId }),
+          ...toolChild(projected),
           ...(projected.args === undefined ? {} : { args: projected.args }),
         } as const)
       : ({
           kind: 'tool_result',
           toolName: projected.toolName,
           ...(projected.toolCallId === undefined ? {} : { toolCallId: projected.toolCallId }),
+          ...toolChild(projected),
           ...(projected.result === undefined ? {} : { result: projected.result }),
           ...(projected.status === undefined ? {} : { status: projected.status }),
           ...(projected.exitCode === undefined ? {} : { exitCode: projected.exitCode }),
