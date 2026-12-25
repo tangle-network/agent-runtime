@@ -537,6 +537,13 @@ A manager waits by ending its turn.
 While it has work open (a worker running, an unread settlement, finding, or lead message, or a tool call still running past its response fence), a turn that ends is a wait, not a completion.
 Runtime blocks on the coordination bus with no model turn, and starts the next turn of the same session with one input listing every event since the last turn (`composeWakeInput`); events that land within `wake.debounceMs` while other workers run ride the same wake.
 A heartbeat (`wake.heartbeatMs`, default 15 min) wakes a manager that heard nothing, and one deadline notice (`wake.deadlineWarningMs`, default 15 min and at most a quarter of its time) asks for `submit_result` and lifts the open-work refusal.
+A manager whose harness reads a message inside its running turn does not wait for the turn to end (`composeTurnNote`).
+A worker that settled or may be stuck, a worker's question, and a worker silent for `wake.heartbeatMs` reach that turn as one `[WORKER NOTE]`, sent through the same live inbox as a steer and never interrupting.
+The next note waits for the manager's next model call, so workers that end together share one note.
+The note's events count as delivered to that turn, and an `acknowledgement` row with `by: 'queued'` names its message ID.
+A note no turn could take is sent again under a new message ID. A note whose delivery is unknown is never sent again: its events stay queued for the next wake.
+The harness registry decides who gets notes: its row must steer, over a session wire on which a message joins the running turn. A harness that would cancel its work to read one keeps the wake only.
+A result submitted in the same model step as the note's arrival can close the run before the manager reads it.
 A steer or answer to a manager with no live inbox arrives as a `lead-message` in its next wake.
 A fenced tool call still running at its fence answers `{ running: true, receipt }`, and its outcome arrives as a `tool-outcome` event.
 The driver loop record counts `wakes` and the `waitedMs` spent waiting.

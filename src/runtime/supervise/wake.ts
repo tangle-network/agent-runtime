@@ -246,7 +246,9 @@ export function composeTurnNote(news: TurnNews): string {
   return [
     '[WORKER NOTE] News of your workers, sent while you work. Your task has not changed.',
     ...ordered.slice(0, NOTE_LINES).map(({ worker, text }) => `- ${named(worker)} ${text}.`),
-    ...[...rest].map(([word, workers]) => `- ${workers.length} more, ${word}: ${workers.join(', ')}.`),
+    ...[...rest].map(
+      ([word, workers]) => `- ${workers.length} more, ${word}: ${workers.join(', ')}.`,
+    ),
   ].join('\n')
 }
 

@@ -1,7 +1,7 @@
 import type { Scope } from '../../runtime'
+import { armDeadlineTimer } from '../../runtime/supervise/deadline'
 import type { BusRecord, EventBus } from '../../runtime/supervise/event-bus'
 import type { InboxReceipt } from '../../runtime/supervise/inbox'
-import { armDeadlineTimer } from '../../runtime/supervise/deadline'
 import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
 import type { CoordinationToolsOptions, SettledWorker } from './coordination-contracts'

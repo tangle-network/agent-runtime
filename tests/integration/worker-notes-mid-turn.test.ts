@@ -43,8 +43,7 @@ interface Lead {
 
 const ANSWER = { answer: 'ROOT' }
 
-const until = (condition: () => boolean) =>
-  expect.poll(condition, { timeout: 30_000 }).toBe(true)
+const until = (condition: () => boolean) => expect.poll(condition, { timeout: 30_000 }).toBe(true)
 
 async function runTeam(
   runId: string,
