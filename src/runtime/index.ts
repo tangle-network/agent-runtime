@@ -532,6 +532,7 @@ export type {
   WorkJudgeInput,
   WorkJudgement,
 } from './supervise/judgement'
+export { WORK_JUDGE_TIMEOUT_MS } from './supervise/judgement'
 // The completion-oracle: settled ⟺ DELIVERED. `gateOnDeliverable` wraps an executor so its
 // settlement `valid` reflects a deployable deliverable check (a test/judge), never self-report.
 export {
