@@ -1,3 +1,6 @@
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { text } from 'node:stream/consumers'
 import { describe, expect, it, vi } from 'vitest'
 import { type AgenticSurface, type AgenticTask, runAgentic } from './strategy'
 import {
@@ -147,6 +150,56 @@ describe('sandboxCheckRunner', () => {
     })
     expect(result.failureOutput).toContain('CHECK FAILED: assert f() != 2')
     expect(result.failureOutput).not.toContain('SRCK-')
+  })
+
+  it("runs the candidate through a sandbox's exact launch, where the box has one", async () => {
+    const launches: string[][] = []
+    const box = {
+      async exec(): Promise<never> {
+        throw new Error('a plain exec can leave what the candidate started running')
+      },
+      process: {
+        async spawnExact(
+          executable: string,
+          args: readonly string[],
+          options?: { stdin?: string; timeoutMs?: number },
+        ) {
+          launches.push([executable, ...args])
+          const child = spawn(executable, [...args], { timeout: options?.timeoutMs })
+          child.stdin.end(options?.stdin)
+          const exited = once(child, 'close')
+          const logs = [
+            text(child.stdout).then((data) => ({ type: 'stdout', data })),
+            text(child.stderr).then((data) => ({ type: 'stderr', data })),
+          ]
+          return {
+            async *logs() {
+              yield* logs
+            },
+            wait: async () => ((await exited)[0] as number | null) ?? -1,
+          }
+        },
+      },
+    }
+    const run = (candidate: string, timeoutMs?: number) =>
+      sandboxCheckRunner({ box, timeoutMs }).run(candidate, checks, { task })
+
+    expect(await run('def f(): return 1')).toMatchObject({
+      passedOfficial: 1,
+      totalOfficial: 1,
+      passedAuthored: 1,
+      totalAuthored: 1,
+    })
+    const failed = await run('def f(): return 2')
+    expect(failed).toMatchObject({ passedOfficial: 0, passedAuthored: 0 })
+    expect(failed.failureOutput).toContain('CHECK FAILED: assert f() == 1')
+    expect(await run('def f(')).toMatchObject({
+      crashed: true,
+      failureOutput: expect.stringContaining('SyntaxError'),
+    })
+    expect(await run('while True: pass', 1_000)).toMatchObject({ crashed: true })
+    // Neither the checks nor the nonce that proves the score is in a command line.
+    for (const launch of launches) expect(launch).toEqual(['/bin/sh', '-c', 'exec python3 -'])
   })
 
   it('no sentinel in the output ⇒ crashed (ranks below ran-and-failed), with the crash detail', async () => {
