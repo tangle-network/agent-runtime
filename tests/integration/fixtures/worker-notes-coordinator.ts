@@ -43,7 +43,7 @@ const { result } = await supervisePursuit(
     continuation: testContinuation(),
     wake: {
       deadlineWarningMs: 0,
-      debounceMs: 1_000,
+      debounceMs: input.debounceMs ?? 1_000,
       ...(input.heartbeatMs === undefined ? {} : { heartbeatMs: input.heartbeatMs }),
     },
     ...(input.stallAfterMs === undefined ? {} : { stallAfterMs: input.stallAfterMs }),

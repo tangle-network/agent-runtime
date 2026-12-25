@@ -32,14 +32,22 @@ async function firstLine(child: ChildProcess): Promise<string | undefined> {
   return undefined
 }
 
+async function acknowledgements(runDir: string) {
+  return (await readFile(join(runDir, 'coordination-log.jsonl'), 'utf8'))
+    .split('\n')
+    .filter(Boolean)
+    .flatMap((line) => JSON.parse(line).event.acknowledgement ?? [])
+}
+
 async function run(scenario: NoteScenario, options: Partial<CoordinatorInput> = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'worker-notes-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const cloud = await start('worker-notes-cloud.ts', scenario).line
   const read = async () => (await (await fetch(`${cloud}/fixture/state`)).json()) as CloudState
+  const runDir = join(directory, 'run')
   const input = JSON.stringify({
     runId: scenario,
-    runDir: join(directory, 'run'),
+    runDir,
     cloud,
     harness: 'pi',
     ...options,
@@ -47,16 +55,18 @@ async function run(scenario: NoteScenario, options: Partial<CoordinatorInput> = 
   let coordinator = start('worker-notes-coordinator.ts', input)
   if (scenario === 'restart') {
     await expect.poll(async () => (await read()).awaitingRestart, { timeout: 40_000 }).toBe(true)
+    // A process killed before it has written what the lead took would send that note again.
+    await expect.poll(() => acknowledgements(runDir), { timeout: 10_000 }).toHaveLength(1)
     coordinator.child.kill('SIGKILL')
     await once(coordinator.child, 'exit')
     coordinator = start('worker-notes-coordinator.ts', input)
   }
   const printed = await coordinator.line
   const state = await read()
-  expect(state.failures).toEqual([])
+  expect(state.failures, JSON.stringify(state.steers, null, 1)).toEqual([])
   expect(printed, coordinator.errors()).toBeDefined()
   expect(JSON.parse(printed!)).toMatchObject({ kind: 'winner', out: { answer: 'assembled' } })
-  return { ...state, runDir: join(directory, 'run') }
+  return { ...state, runDir }
 }
 
 const timeout = 90_000
@@ -64,7 +74,7 @@ const timeout = 90_000
 it('tells a lead inside its running turn who ended, how, and where the result is, in one note', {
   timeout,
 }, async () => {
-  const { prompts, steers, heard, seen, runDir } = await run('ends')
+  const { prompts, steers, heard, seen, runDir } = await run('ends', { debounceMs: 30_000 })
   expect(steers).toHaveLength(1)
   expect(steers[0]).toMatchObject({ answer: 'queued', interrupt: false })
   const [header, failed, finished, ...more] = steers[0]!.message.split('\n')
@@ -83,10 +93,7 @@ it('tells a lead inside its running turn who ended, how, and where the result is
   expect(seen).toMatchObject({ status: 'done' })
   expect(prompts).toHaveLength(1)
   // The run's log says when the turn took the note, and that the accepted result covers it.
-  const acknowledged = (await readFile(join(runDir, 'coordination-log.jsonl'), 'utf8'))
-    .split('\n')
-    .filter(Boolean)
-    .flatMap((line) => JSON.parse(line).event.acknowledgement ?? [])
+  const acknowledged = await acknowledgements(runDir)
   expect(acknowledged).toMatchObject([
     { by: 'queued', messageId: steers[0]!.operationId, attempt: 1, workers: expect.any(Array) },
     { by: 'result-accepted', workers: acknowledged[0]?.workers },

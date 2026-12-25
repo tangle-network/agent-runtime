@@ -42,6 +42,7 @@ export interface CoordinatorInput {
   readonly runDir: string
   readonly cloud: string
   readonly harness: string
+  readonly debounceMs?: number
   readonly heartbeatMs?: number
   readonly stallAfterMs?: number
 }
