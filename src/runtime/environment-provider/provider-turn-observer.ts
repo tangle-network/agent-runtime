@@ -37,7 +37,7 @@ import type { ProviderUsageAccount } from './provider-usage-account'
 
 /** Reads one turn's provider events into archive, text, failures, trace steps, progress and usage. */
 export class ProviderTurnObserver {
-  readonly archive = createTurnEventArchive()
+  readonly archive: ReturnType<typeof createTurnEventArchive>
   readonly failures = createProviderFailureLedger()
   text = ''
   terminal = false
@@ -52,6 +52,7 @@ export class ProviderTurnObserver {
     private readonly retained: boolean,
     turnModel: string | undefined,
   ) {
+    this.archive = createTurnEventArchive(args.retention?.openList)
     this.launchModel = turnModel ?? concreteProfileModel(args.profile)
     this.declaredModel = this.launchModel
   }

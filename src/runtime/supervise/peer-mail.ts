@@ -142,9 +142,10 @@ export interface PeerMailbox {
   /**
    * Publish the base URL of the capability listener once it has a port. Until it is set no spawn
    * receives a mail endpoint: a capability nobody can reach is not worth handing out, and a URL
-   * built from an unassigned port would be a lie.
+   * built from an unassigned port would be a lie. `capabilityOf` names each assignment's capability
+   * from a secret that outlives this process, so workers a restart recovered keep their addresses.
    */
-  setEndpoint(baseUrl: string): void
+  setEndpoint(baseUrl: string, capabilityOf?: (assignmentId: string) => string): void
   /** Mint (idempotently, per assignment) the capability URL for one spawn. Undefined before the
    *  listener has published its endpoint. */
   mintCapability(assignmentId: string): string | undefined
@@ -214,6 +215,9 @@ export function createPeerMailbox(opts: PeerMailboxOptions): PeerMailbox {
   const stoppedThreads = new Set<string>()
   const log: PeerMailEvent[] = []
   let endpoint: string | undefined
+  // 128 bits from the CSPRNG. The path IS the credential, so guessing it must be infeasible
+  // and a sibling, which can read the assignment id, must not be able to derive it.
+  let capabilityFor = (_assignmentId: string): string => randomBytes(16).toString('hex')
 
   const str = (value: unknown, field: string): string => {
     if (typeof value !== 'string' || value.length === 0) {
@@ -252,17 +256,22 @@ export function createPeerMailbox(opts: PeerMailboxOptions): PeerMailbox {
   const mailbox: PeerMailbox = {
     limits,
 
-    setEndpoint(baseUrl) {
+    setEndpoint(baseUrl, capabilityOf) {
       endpoint = baseUrl.replace(/\/+$/, '')
+      if (capabilityOf === undefined) return
+      capabilityFor = capabilityOf
+      for (const { id, assignmentId } of liveNodes()) {
+        if (assignmentId === undefined) continue
+        mailbox.mintCapability(assignmentId)
+        mailbox.bindCapability(assignmentId, id)
+      }
     },
 
     mintCapability(assignmentId) {
       if (endpoint === undefined) return undefined
       const existing = capabilityByAssignment.get(assignmentId)
       if (existing !== undefined) return `${endpoint}/${existing}`
-      // 128 bits from the CSPRNG. The path IS the credential, so guessing it must be infeasible
-      // and it must never be derived from the assignment id (which a sibling can read).
-      const capabilityId = randomBytes(16).toString('hex')
+      const capabilityId = capabilityFor(assignmentId)
       capabilityByAssignment.set(assignmentId, capabilityId)
       senderByCapability.set(capabilityId, { assignmentId })
       return `${endpoint}/${capabilityId}`

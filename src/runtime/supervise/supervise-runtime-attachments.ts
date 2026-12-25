@@ -94,7 +94,7 @@ export async function storeCoordinationSecret(
               canonicalCandidateDigest(bindings?.map(({ ttlSeconds: _, ...binding }) => binding))
             if (stored.exposeInBox || authority(recovered) !== authority(policy.proxySecrets))
               throw new ValidationError('stored coordination policy has different authority')
-            entry.policy = { proxySecrets: recovered }
+            // Same authority, this process's lifetime: the run's deadline may have moved or gone.
             adopted = true
           }
         }

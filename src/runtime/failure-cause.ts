@@ -23,7 +23,11 @@ import {
   type RetainedPendingCause,
   TRANSPORT_ERROR_CODES,
 } from './supervise/retained-executor'
-import { UNAVAILABLE_CODES, UNAVAILABLE_STATUSES } from './supervise/upstream-unavailable'
+import {
+  UNAVAILABLE_CODES,
+  UNAVAILABLE_STATUSES,
+  unaffordableSignal,
+} from './supervise/upstream-unavailable'
 
 const MAX_CAUSE_CHARS = 2_048
 const MACHINE_CODE_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/u
@@ -277,6 +281,8 @@ export function runtimeFailureCause(
       error instanceof AgentEvalError && !(error instanceof BackendTransportError)
         ? undefined
         : turnFailureOf(error)
+    if (unaffordableSignal(error) !== undefined)
+      return failure({ code: 'budget-exhausted', owner: 'caller' })
     if (typed) return failure(turnFailurePolicy(typed))
     // Without the caller's signal, an AbortError is the only evidence of a cancellation. With it,
     // an AbortError the caller did not ask for is some other party's abort, classified below.

@@ -82,6 +82,8 @@ export interface RetainedExecutorContext {
   readonly onEvidence?: (out: unknown) => Promise<void>
   /** Keeps the pictures of a streamed turn in the run's blobs, so the turn holds only their names. */
   readonly storeBinaryText?: BinaryTextStore
+  /** Keeps what a turn streams in the run's files until its result holds it. */
+  readonly openList?: ResultBlobStore['openList']
   /** Persist an invocation's capture before its provider environment can be destroyed or reused. */
   readonly onHarnessTranscript?: (
     task: unknown,

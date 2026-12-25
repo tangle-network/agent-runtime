@@ -8,6 +8,7 @@ import type {
   WorkspaceCheckpointRequest,
   WorkspaceCleanupAcknowledgement,
 } from '@tangle-network/agent-interface'
+import type { StoredListWriter } from '../../../durable/stored-list'
 import type { RuntimeFailureCause } from '../../failure-cause'
 import type { HarnessTranscriptEvidence } from '../../harness-transcript'
 import type { RetainedRunEffect } from '../../retained-run-types'
@@ -27,7 +28,13 @@ import type {
   Runtime,
   WorkerTraceEvidence,
 } from './executor-port'
-import type { NodeId, NodeStatus, RetainedExecutionState, SubtreeSummary } from './node-lifecycle'
+import type {
+  NodeId,
+  NodeStatus,
+  RetainedExecutionState,
+  SpawnOpts,
+  SubtreeSummary,
+} from './node-lifecycle'
 import type { RecursiveReservationPolicy, RootSegment } from './supervisor-port'
 import type { ProviderModelExecutionEvidence } from './supervisor-result'
 
@@ -67,6 +74,8 @@ export type SpawnEvent =
       key?: string
       /** Manager-scoped assignment identity used to join unkeyed and keyed work alike. */
       assignmentId?: string
+      /** The machine the spawn asked for (`SpawnOpts.resources`): part of the request a recovery replays. */
+      resources?: SpawnOpts['resources']
       /** The sibling node this spawn revises or replaces (`SpawnOpts.successorOf`). */
       successorOf?: NodeId
       /** The budget-stopped node whose held environment and session this node continues. */
@@ -967,4 +976,8 @@ export interface SpawnJournal {
 export interface ResultBlobStore {
   put(outRef: string, artifact: unknown): Promise<void>
   get(outRef: string): Promise<unknown | undefined>
+  /** Start a list whose items this store keeps outside memory. An artifact may hold such a list as
+   *  one of its own fields: it reads as a plain read-only array. A store without this method leaves
+   *  its caller to hold the items. */
+  openList?<T>(): StoredListWriter<T>
 }

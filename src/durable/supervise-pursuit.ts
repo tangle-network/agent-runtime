@@ -54,6 +54,7 @@ import {
   writeSettleRecord,
 } from './settle-record'
 import { FileSpawnJournal } from './spawn-journal/journal-store'
+import { removeUnpublishedBlobs } from './spawn-journal/result-blob-store'
 
 export interface SupervisePursuitOptions extends SuperviseOptions {
   /** Stable objective identity spanning concrete Runtime runs. */
@@ -332,6 +333,7 @@ async function runDurablePursuit<Result>(
     let delivery: PursuitObserverDeliverer | undefined
     let terminalState: 'done' | 'failed' | 'running' = 'failed'
     try {
+      await removeUnpublishedBlobs(resolve(runDir, 'blobs'))
       if ('pendingCancellationId' in opts && opts.pendingCancellationId !== undefined) {
         const request = readRunCancelRequest(runDir)
         if (request?.operationId !== opts.pendingCancellationId) {

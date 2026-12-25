@@ -37,6 +37,7 @@ import {
   reportedResetAt,
   UNAVAILABLE_CODES,
   UNAVAILABLE_STATUSES,
+  unaffordableSignal,
   unavailableSignalOfFailure,
 } from './upstream-unavailable'
 
@@ -388,6 +389,7 @@ export function classifyDriverFailure(
   if (provisioningRefused(error)) return 'terminal'
   if (error instanceof AgentEvalError && !(error instanceof BackendTransportError))
     return 'terminal'
+  if (unaffordableSignal(error) !== undefined) return 'terminal'
   const typed = turnFailureOf(error)
   if (typed) return turnFailurePolicy(typed).classification
   if (error instanceof HarnessTurnFailedError) {

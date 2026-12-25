@@ -332,7 +332,7 @@ it('resumes a committed retained run in a new process and rekeys before its next
     priorProcessKilledAfterCommit: true,
     rekeyBeforeResumedDispatch: true,
     issuerPolicyPreserved: true,
-    originalRootPolicyReplayed: true,
+    originalRootAuthorityReplayed: true,
     creates: 1,
     nativeTurns: 2,
     updates: 1,

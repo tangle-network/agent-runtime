@@ -12,6 +12,7 @@ import type {
 } from '@tangle-network/agent-interface/environment-provider'
 import { recordValue } from '../record-value'
 import { markBoxStanding } from './supervise/error-message'
+import { peerMailMcpAlias } from './supervise/supervise-runtime-attachments'
 import { promptOptionsFromAgentTurnInput } from './turn-input'
 
 function definedMaterial(fields: Record<string, unknown>): Record<string, unknown> {
@@ -98,10 +99,21 @@ export function legacyRetainedCreateMaterial(
   })
 }
 
+/** A worker's peer-mail address is a credential its parent's listener hands out, so a recovery
+ *  cannot name it: like a secret's value, it is no part of what a replay must match. */
+function withoutPeerMail<T>(attachments: T): T | undefined {
+  const { mcp, ...rest } = recordValue(attachments) ?? {}
+  if (!Object.hasOwn(recordValue(mcp) ?? {}, peerMailMcpAlias)) return attachments
+  const { [peerMailMcpAlias]: _address, ...servers } = recordValue(mcp)!
+  const kept = { ...rest, ...(Object.keys(servers).length === 0 ? {} : { mcp: servers }) }
+  return Object.keys(kept).length === 0 ? undefined : (kept as T)
+}
+
 export function retainedCreateMaterial(
   environment: CreateAgentEnvironmentInput,
 ): Record<string, unknown> {
   const { workspace, resources } = environment
+  const attachments = withoutPeerMail(environment.runtimeAttachments)
   return definedMaterial({
     placement: environment.metadata?.runtimeProviderPlacement,
     backend: environment.backend,
@@ -115,9 +127,7 @@ export function retainedCreateMaterial(
     ),
     resourcesDigest: publicMaterialDigest(resources, ['cpu', 'memoryMb', 'diskMb', 'gpu']),
     runtimeAttachmentsDigest:
-      environment.runtimeAttachments === undefined
-        ? undefined
-        : canonicalCandidateDigest(environment.runtimeAttachments),
+      attachments === undefined ? undefined : canonicalCandidateDigest(attachments),
     name: environment.name,
     environmentVariableNames: recordNames(environment.env),
     secretNames:
@@ -127,6 +137,48 @@ export function retainedCreateMaterial(
     providerOptionNames: recordNames(environment.providerOptions),
     modelSendBudgetDigest: modelSendBudgetDigest(environment),
   })
+}
+
+type Material = Record<string, unknown>
+
+/** The start of each part's own digest, by name, so a replay that conflicts can say which part
+ *  changed. It is evidence for a reader: the request digest alone decides whether a replay matches. */
+export function retainedPartDigests(groups: Record<string, Material>): string {
+  return Object.entries(groups)
+    .flatMap(([group, parts]) =>
+      Object.entries(parts).flatMap(([name, value]) =>
+        value === undefined
+          ? []
+          : [`${group}.${name}=${canonicalCandidateDigest(value).slice(7, 23)}`],
+      ),
+    )
+    .sort()
+    .join(' ')
+}
+
+/** The replay names the request the journal admitted, with different material: the same answer on
+ *  every retry. `parts` names what changed, never a value. */
+export class RetainedIntentConflictError extends Error {
+  constructor(received: Material, expected: Material) {
+    const { requestDigest: _request, runId: _run, partDigests: was, ...before } = received
+    const { requestDigest: _expected, runId: _id, partDigests: is, ...now } = expected
+    const read = (value: unknown) =>
+      new Map(
+        String(value ?? '')
+          .split(' ')
+          .map((entry) => entry.split('=') as [string, string]),
+      )
+    const differing = (a: Map<string, unknown>, b: Map<string, unknown>) =>
+      [...new Set([...a.keys(), ...b.keys()])].filter((name) => a.get(name) !== b.get(name))
+    const parts = [
+      ...differing(new Map(Object.entries(before)), new Map(Object.entries(now))),
+      ...(was === undefined ? [] : differing(read(was), read(is))),
+    ]
+    super(
+      `retained run intent conflicts with replay material: ${parts.length === 0 ? 'the record does not say which part' : parts.join(', ')}`,
+    )
+    this.name = 'RetainedIntentConflictError'
+  }
 }
 
 export function matchesRetainedIntent<T>(
@@ -193,7 +245,21 @@ export function retainedTurnMaterial(
   ) {
     throw new Error('retained private replay material is not string-valued')
   }
-  const { runtimeSecrets: _values, ...publicBackend } = backend ?? {}
+  const { runtimeSecrets: _values, ...boundBackend } = backend ?? {}
+  const attachments = withoutPeerMail(boundBackend.runtimeAttachments)
+  const { runtimeAttachments: _bound, ...bareBackend } = boundBackend
+  const publicBackend =
+    attachments === undefined ? bareBackend : { ...bareBackend, runtimeAttachments: attachments }
+  const { backend: _backend, ...otherOptions } = input.providerOptions ?? {}
+  // Options that held only the address leave none behind, as in a turn that never had one.
+  const publicOptions =
+    attachments === boundBackend.runtimeAttachments
+      ? input.providerOptions
+      : Object.keys(publicBackend).length > 0
+        ? { ...otherOptions, backend: publicBackend }
+        : Object.keys(otherOptions).length > 0
+          ? otherOptions
+          : undefined
   return definedMaterial({
     prompt: input.prompt,
     parts: input.parts,
@@ -214,7 +280,7 @@ export function retainedTurnMaterial(
             runtimeSecretNames: Object.keys(secrets).sort(),
           },
         }
-      : input.providerOptions,
+      : publicOptions,
     contextTransferRequestDigest: contextTransfer?.requestDigest,
     ...fields,
   })
