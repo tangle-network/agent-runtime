@@ -542,6 +542,7 @@ A worker that settled or may be stuck, a worker's question, and a worker silent 
 The next note waits for the manager's next model call, so workers that end together share one note.
 The note's events count as delivered to that turn, and an `acknowledgement` row with `by: 'queued'` names its message ID.
 A note no turn could take is sent again under a new message ID. A note whose delivery is unknown is never sent again: its events stay queued for the next wake.
+The acknowledgement names the settled workers, so a restarted process does not note them again. A process killed between sending a note and writing that row may repeat it once.
 The harness registry decides who gets notes: its row must steer, over a session wire on which a message joins the running turn. A harness that would cancel its work to read one keeps the wake only.
 A result submitted in the same model step as the note's arrival can close the run before the manager reads it.
 A steer or answer to a manager with no live inbox arrives as a `lead-message` in its next wake.
