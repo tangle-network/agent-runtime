@@ -3,7 +3,7 @@ import { closesCursorSlot } from '../../durable/spawn-journal/event-index'
 import { aggregateProviderModelEvidence } from '../../durable/spawn-journal/provider-model-evidence'
 import { loadSpawnForest, type SpawnForest } from '../../durable/spawn-journal/spawn-forest'
 import { RuntimeRunStateError } from '../../errors'
-import { addSpend, unreportedSpend, zeroSpend } from '../util'
+import { addSpend, unreportedSpend, usdReported, zeroSpend } from '../util'
 import { sumMeasuredSpendFromEvents } from './recover-executors'
 import { withBudgetResources } from './resources'
 import { type SettledUsage, settledUsage } from './settled-usage'
@@ -225,7 +225,7 @@ function spendGapsFromEvents(events: SpawnEvent[]): SpendGap[] {
 function unknownChannels(spend: Spend): SpendChannel[] {
   const channels: SpendChannel[] = []
   if (spend.tokensKnown === false || spend.tokens.tokensKnown === false) channels.push('tokens')
-  if (spend.usdKnown === false) channels.push('usd')
+  if (!usdReported(spend)) channels.push('usd')
   for (const [name, resource] of Object.entries(spend.resources ?? {})) {
     if (!resource.known) channels.push(`resource:${name}`)
   }

@@ -1,6 +1,7 @@
 import { ValidationError } from '../../errors'
 import { resolveAgentEnvironmentProvider } from '../environment-provider/provider-registry'
 import { ContextTransitionRefusedError } from './context-overflow'
+import { recordedFailure } from './driver-attempt-evidence'
 import { harnessTurnFailure } from './driver-execution-attempt'
 import { machineBoundDrives } from './machine-wait'
 import {
@@ -94,7 +95,7 @@ export function driveHarnessFromBackend(
     if (acceptedOwner) {
       await restoreAcceptedOwnerTurn(scope)
       const replayedFailure = harnessTurnFailure(manager.ownerRuntime, acceptedOwner)
-      if (replayedFailure !== undefined) throw replayedFailure
+      if (replayedFailure !== undefined) throw recordedFailure(replayedFailure)
       state.managerArtifact = acceptedOwner
       reportScopeOwnerMachine(scope, { state: 'ready' })
       return

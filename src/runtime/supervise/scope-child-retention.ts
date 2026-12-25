@@ -2,7 +2,7 @@ import { contentAddress, contentAddressInSlices } from '../../durable/content-ad
 import { ValidationError } from '../../errors'
 import { persistHarnessTranscript } from '../harness-transcript'
 import type { RetainedRunEnvironmentAdmission } from '../retained-run-types'
-import { budgetUsd, budgetUsdKnown, chargedTokens } from '../util'
+import { budgetUsd, chargedTokens, usdLimitHolds } from '../util'
 import { notifyExecutionAdmitted } from './executor-observation'
 import { executorFailureReason } from './executor-outcome'
 import { recordHarnessTranscriptEvidence } from './harness-transcript-evidence'
@@ -282,6 +282,6 @@ function overBudget(budget: Budget, spent: Spend): boolean {
   return (
     (budget.maxTokens !== undefined && chargedTokens(spent.tokens) > budget.maxTokens) ||
     (budget.maxIterations !== undefined && spent.iterations > budget.maxIterations) ||
-    (budget.maxUsd !== undefined && budgetUsdKnown(spent) && budgetUsd(spent) > budget.maxUsd)
+    (budget.maxUsd !== undefined && usdLimitHolds(spent) && budgetUsd(spent) > budget.maxUsd)
   )
 }

@@ -75,17 +75,21 @@ it('a root that pauses its stops waits briefly for money and goes on', async () 
     ['budget-exhausted', 160],
   ])
   for (const record of refusals) {
-    expect(record).toMatchObject({ classification: 'terminal', resumeAt: expect.any(String) })
+    expect(record).toMatchObject({
+      classification: 'unavailable',
+      unavailableSignal: 'balance_below_useful_answer',
+      resumeAt: expect.any(String),
+    })
     expect(record.error).toContain('balance_below_useful_answer')
     expect(record.error).toContain('$2.4076')
   }
 }, 60_000)
 
-it('any other root stops at the first call it cannot afford', async () => {
+it('any other root stops once its refusals repeat and nobody else is at work', async () => {
   const { result, attempts, turns } = await drive(TOO_LITTLE, 4, false)
   expect(result.kind).toBe('no-winner')
-  expect(turns).toBe(1)
-  expect(attempts).toMatchObject([{ stop: 'budget-exhausted' }])
+  expect(turns).toBe(3)
+  expect(attempts.map((record) => record.stop)).toEqual([undefined, undefined, 'budget-exhausted'])
 }, 60_000)
 
 it('a 402 that names no shortage of money is retried as before', async () => {

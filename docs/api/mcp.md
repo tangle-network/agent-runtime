@@ -3190,6 +3190,10 @@ Authorize, durably record, and attempt one external steer through the same down-
 
 `boolean`
 
+###### expect?
+
+[`SteerExpectation`](runtime.md#steerexpectation)
+
 ###### Returns
 
 `Promise`\<[`DownMessageEvent`](runtime.md#downmessageevent)\>

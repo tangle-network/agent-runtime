@@ -75,6 +75,7 @@ export {
 export { materializeTreeView } from '../durable/spawn-journal/tree-view'
 export type { SqlAdapter } from '../durable/sql-adapter'
 export { openSqlRunStore } from '../durable/sql-run-store'
+export type { StoredListWriter } from '../durable/stored-list'
 export type { CodexExecutionEvidence } from '../mcp/codex-execution-evidence'
 export type { CodexExecutionPolicy } from '../mcp/codex-execution-policy'
 export type { CodexTokenUsage } from '../mcp/codex-token-usage'
