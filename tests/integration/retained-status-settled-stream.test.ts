@@ -11,10 +11,15 @@ import type {
 } from '@tangle-network/agent-interface/environment-provider'
 import { afterEach, expect, it } from 'vitest'
 import { appendCommittedJsonLine } from '../../src/durable/jsonl-file'
+import { providerAsExecutor } from '../../src/runtime/environment-provider/provider-executor-admission'
 import { RetainedObservation } from '../../src/runtime/environment-provider/provider-retained-observation'
 import { exactSession } from '../../src/runtime/retained-run-binding'
 import { startRetainedRun } from '../../src/runtime/retained-run-start'
+import { createInMemoryRunContext } from '../../src/runtime/supervise/run-context'
+import { createSupervisor } from '../../src/runtime/supervise/supervisor'
+import type { Agent, Settled } from '../../src/runtime/supervise/types'
 import { durableRetainedProvider } from '../helpers/durable-retained-provider'
+import { testAgentProfile } from '../kernel/test-agent-profile'
 
 // What sandbox 1.0.855 and later yield when an exact event stream drops or its replay is refused
 // after the session ended: a `done` read from session status, with no id and none of the skipped
@@ -156,6 +161,86 @@ it('reports a failed exact read after the provider ends the stream from status',
   const message = (error as Error).message
   expect(message).toContain('retained provider exact-result read failed')
   expect(message).toContain('exact observation temporarily unavailable')
+})
+
+// The sandbox finished the run and its event log is gone, so the end of the answer cannot be read.
+// Settled as a failure, its lead would hire the same work again: two pushes, two e-mails, two bills.
+it('settles a finished run whose answer was cut as done', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'answer-incomplete-'))
+  cleanups.push(() => rm(directory, { recursive: true, force: true }))
+  const message = 'The run finished, but the end of its answer did not arrive'
+  const code = 'ANSWER_INCOMPLETE'
+  const base = durableRetainedProvider(join(directory, 'provider.json'))
+  const wrap = (environment: AgentEnvironment): AgentEnvironment => ({
+    ...environment,
+    session(id, options) {
+      const session = environment.session!(id, options)
+      return {
+        ...session,
+        async *events(): AsyncIterable<AgentEnvironmentEvent> {
+          yield { id: 'text-0', type: 'message', data: { content: 'Pushed the' } }
+          yield {
+            type: 'done',
+            data: {
+              ...statusSettled.data,
+              replayUnavailable: true,
+              success: false,
+              answerIncomplete: true,
+              code,
+              message,
+            },
+          }
+        },
+        result: async () => ({
+          ...(await session.result()),
+          text: 'Pushed the',
+          success: false,
+          error: message,
+          failure: { kind: 'infra' as const, code },
+        }),
+      }
+    },
+  })
+  const provider: AgentEnvironmentProvider = {
+    ...base,
+    create: async (input) => wrap(await base.create(input)),
+    get: async (id) => {
+      const environment = await base.get!(id)
+      return environment && wrap(environment)
+    },
+  }
+  const worker: Agent<unknown, unknown> = Object.assign(
+    { name: 'native-worker', act: async () => 'unused' },
+    {
+      executorSpec: {
+        profile: testAgentProfile('native-worker', { harness: 'codex' }),
+        harness: null,
+        executorFactory: providerAsExecutor(provider),
+      },
+    },
+  )
+  let settled: Settled<unknown> | undefined
+  await createSupervisor<unknown, unknown>().run(
+    {
+      name: 'root',
+      async act(_task, scope) {
+        scope.spawn(worker, 'push the release', {
+          key: 'child',
+          budget: { maxIterations: 1, maxTokens: 10 },
+        })
+        settled = await scope.next()
+        return 'finished'
+      },
+    },
+    'task',
+    {
+      ...createInMemoryRunContext(),
+      runId: 'answer-incomplete',
+      budget: { maxIterations: 2, maxTokens: 20 },
+    },
+  )
+  expect(settled?.kind, JSON.stringify(settled)).toBe('done')
+  expect(JSON.stringify(settled)).toContain('Pushed the')
 })
 
 it('names what changed when the provider replays an event id with different content', async () => {
