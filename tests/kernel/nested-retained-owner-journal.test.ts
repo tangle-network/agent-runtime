@@ -124,10 +124,7 @@ describe('nested retained owner journal isolation', () => {
   ] as const) {
     const retry = mode === 'retry' || mode === 'pending' || mode === 'unreconciled-restart'
     // The manager's turns: refused until the refusal streak stops it.
-    const sends =
-      { 'content-filtered': 8 }[mode as string] ??
-      EFFORT_TURNS[mode]?.length ??
-      1
+    const sends = { 'content-filtered': 8 }[mode as string] ?? EFFORT_TURNS[mode]?.length ?? 1
     const expectedSends = mode.startsWith('content-filter') ? 2 : sends
     const refusing = sends > 1
     const parentInterruption = mode.startsWith('parent-')

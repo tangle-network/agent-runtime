@@ -804,14 +804,11 @@ describe('profile code mode composes host execution policy', () => {
     },
   )
 
-  it.each(['maxCalls'])(
-    'refuses invalid host %s before any model request',
-    async (key) => {
-      await expect(
-        executeNode({ [key]: 1 }, { [key]: NaN, directTools: ['finish'] }),
-      ).rejects.toThrow(`codeMode.${key}`)
-    },
-  )
+  it.each(['maxCalls'])('refuses invalid host %s before any model request', async (key) => {
+    await expect(
+      executeNode({ [key]: 1 }, { [key]: NaN, directTools: ['finish'] }),
+    ).rejects.toThrow(`codeMode.${key}`)
+  })
 
   it.each([
     [{ maxCalls: 20 }, { maxCalls: 1 }],

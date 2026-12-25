@@ -31,7 +31,6 @@ describe('testing entrypoint isolation', () => {
 
     expect(violations).toEqual([])
   })
-
 })
 
 function sourceFiles(root: string): string[] {

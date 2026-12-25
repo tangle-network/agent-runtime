@@ -643,28 +643,29 @@ describe('a shape change is classified from the declarations it was built from',
     expect(failure.stderr).toContain('breaking change needing a major bump')
   })
 
-  it.each([
-    ['narrowed', '  readonly journalRoot?: string;\n'],
-  ])('asks a major for a %s nested member beside a stable Pick', async (_change, member) => {
-    const stored = (member: string, projected: boolean) =>
-      `export interface AgentGraph { readonly deliverable: {\n  readonly describe?: string;\n  readonly checkRef?: string;\n${member}} }\n` +
-      `interface StoredGraphContent { readonly digest: string; readonly deliverable: ` +
-      `Pick<AgentGraph['deliverable'], 'describe' | 'checkRef'>${projected ? ` & {\n${member}}` : ''}; }\n` +
-      `export type StoredGraph = StoredGraphContent & { readonly id: string };\n`
-    const root = await mkdtemp(join(tmpdir(), 'agent-runtime-stored-graph-break-'))
-    roots.push(root)
-    await git(root, 'init', '--quiet', '--initial-branch=main')
-    const released = await build(
-      root,
-      '1.0.0',
-      stored('  readonly journalRoot?: string | number;\n', true),
-    )
-    await publish(root, 'v1.0.0')
-    await build(root, '1.0.1', stored(member, member !== ''))
-    const failure = await check(root, released).catch((error) => error)
-    expect(failure.stderr).toContain('readonly journalRoot')
-    expect(failure.stderr).toContain('breaking change needing a major bump')
-  })
+  it.each([['narrowed', '  readonly journalRoot?: string;\n']])(
+    'asks a major for a %s nested member beside a stable Pick',
+    async (_change, member) => {
+      const stored = (member: string, projected: boolean) =>
+        `export interface AgentGraph { readonly deliverable: {\n  readonly describe?: string;\n  readonly checkRef?: string;\n${member}} }\n` +
+        `interface StoredGraphContent { readonly digest: string; readonly deliverable: ` +
+        `Pick<AgentGraph['deliverable'], 'describe' | 'checkRef'>${projected ? ` & {\n${member}}` : ''}; }\n` +
+        `export type StoredGraph = StoredGraphContent & { readonly id: string };\n`
+      const root = await mkdtemp(join(tmpdir(), 'agent-runtime-stored-graph-break-'))
+      roots.push(root)
+      await git(root, 'init', '--quiet', '--initial-branch=main')
+      const released = await build(
+        root,
+        '1.0.0',
+        stored('  readonly journalRoot?: string | number;\n', true),
+      )
+      await publish(root, 'v1.0.0')
+      await build(root, '1.0.1', stored(member, member !== ''))
+      const failure = await check(root, released).catch((error) => error)
+      expect(failure.stderr).toContain('readonly journalRoot')
+      expect(failure.stderr).toContain('breaking change needing a major bump')
+    },
+  )
 
   it.each([
     [
@@ -704,17 +705,18 @@ describe('a shape change is classified from the declarations it was built from',
     expect(failure.stderr).toContain('breaking change needing a major bump')
   })
 
-  it.each([
-    ['a removed member', ''],
-  ])('asks a major for %s of an untagged union variant', async (_change, rest) => {
-    const root = await mkdtemp(join(tmpdir(), 'agent-runtime-shape-'))
-    roots.push(root)
-    await git(root, 'init', '--quiet', '--initial-branch=main')
-    const released = await build(root, '1.0.0', variants(''))
-    await publish(root, 'v1.0.0')
-    await build(root, '1.0.1', variants('  readonly journalRoot?: string;\n', rest))
-    const failure = await check(root, released).catch((error) => error)
-    expect(failure.stderr).toContain('readonly attempts')
-    expect(failure.stderr).toContain('breaking change needing a major bump')
-  })
+  it.each([['a removed member', '']])(
+    'asks a major for %s of an untagged union variant',
+    async (_change, rest) => {
+      const root = await mkdtemp(join(tmpdir(), 'agent-runtime-shape-'))
+      roots.push(root)
+      await git(root, 'init', '--quiet', '--initial-branch=main')
+      const released = await build(root, '1.0.0', variants(''))
+      await publish(root, 'v1.0.0')
+      await build(root, '1.0.1', variants('  readonly journalRoot?: string;\n', rest))
+      const failure = await check(root, released).catch((error) => error)
+      expect(failure.stderr).toContain('readonly attempts')
+      expect(failure.stderr).toContain('breaking change needing a major bump')
+    },
+  )
 })

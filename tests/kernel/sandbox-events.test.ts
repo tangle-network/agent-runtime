@@ -9,28 +9,25 @@ import {
 } from '../../src/runtime/sandbox-events'
 
 describe('sumSandboxUsage — meter an openSandboxRun turn', () => {
-  it.each(['done', 'result'])(
-    'preserves incomplete accounting on a %s receipt',
-    (type) => {
-      const usage = { inputTokens: 49661, outputTokens: 1164, reasoningTokens: 417 }
-      const event: SandboxEvent = {
-        type,
-        data: {
-          ...(type === 'error' || type === 'done' ? { tokenUsage: usage } : { usage }),
-          totalCostUsd: 0.02,
-          tokensKnown: false,
-          usdKnown: false,
-        },
-      }
-      expect(sumSandboxUsage([event, structuredClone(event)])).toMatchObject({
-        input: 49661,
-        output: 1164,
-        costUsd: 0.02,
+  it.each(['done', 'result'])('preserves incomplete accounting on a %s receipt', (type) => {
+    const usage = { inputTokens: 49661, outputTokens: 1164, reasoningTokens: 417 }
+    const event: SandboxEvent = {
+      type,
+      data: {
+        ...(type === 'error' || type === 'done' ? { tokenUsage: usage } : { usage }),
+        totalCostUsd: 0.02,
         tokensKnown: false,
         usdKnown: false,
-      })
-    },
-  )
+      },
+    }
+    expect(sumSandboxUsage([event, structuredClone(event)])).toMatchObject({
+      input: 49661,
+      output: 1164,
+      costUsd: 0.02,
+      tokensKnown: false,
+      usdKnown: false,
+    })
+  })
 
   it('does not promote an incomplete error receipt when done repeats the same totals', () => {
     const data = {

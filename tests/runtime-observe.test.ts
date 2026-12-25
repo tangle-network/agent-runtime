@@ -114,18 +114,17 @@ describe('runtime observe', () => {
     ).rejects.toThrow(/observe response: findings\[0\] does not match/)
   })
 
-  it.each([
-    'provider refused the request',
-    '{}',
-    '{"findings":[],"error":"provider unavailable"}',
-  ])('rejects an invalid observer response: %s', async (content) => {
-    await expect(
-      observe(
-        { task: 'Inspect the run.', output: 'done', trace: [] },
-        { profile: observerProfile, executor: observerExecutor(content) },
-      ),
-    ).rejects.toThrow(/observe response:/)
-  })
+  it.each(['provider refused the request', '{}', '{"findings":[],"error":"provider unavailable"}'])(
+    'rejects an invalid observer response: %s',
+    async (content) => {
+      await expect(
+        observe(
+          { task: 'Inspect the run.', output: 'done', trace: [] },
+          { profile: observerProfile, executor: observerExecutor(content) },
+        ),
+      ).rejects.toThrow(/observe response:/)
+    },
+  )
 
   it('accepts an explicit empty findings array', async () => {
     const result = await observe(

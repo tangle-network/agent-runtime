@@ -307,9 +307,10 @@ export function terminal(run: NativeRun, scenario: Scenario) {
           executionId: run.executionId,
           success,
           status: success ? 'success' : 'failed',
-          finalText: scenario.endsWith('-incomplete') || tools
-            ? processResult.output
-            : `Reading evidence.\n${processResult.output}`,
+          finalText:
+            scenario.endsWith('-incomplete') || tools
+              ? processResult.output
+              : `Reading evidence.\n${processResult.output}`,
           ...(success
             ? {}
             : {

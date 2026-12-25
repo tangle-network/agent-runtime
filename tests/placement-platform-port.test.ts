@@ -90,14 +90,15 @@ describe('selectAgentPlacement', () => {
     })
   })
 
-  it.each([
-    [{ connections: ['conn-slack'] }, 'connections need Hub tools'],
-  ])('chooses the worker for %o', (cfg, reason) => {
-    const decision = selectAgentPlacement(cfg, QA_PROFILE, AVAILABLE)
-    expect(decision.chosen).toBe('worker')
-    expect(decision.reason).toContain(reason)
-    expect(decision.rejected.map((r) => r.placement)).toEqual(['inference', 'sandbox'])
-  })
+  it.each([[{ connections: ['conn-slack'] }, 'connections need Hub tools']])(
+    'chooses the worker for %o',
+    (cfg, reason) => {
+      const decision = selectAgentPlacement(cfg, QA_PROFILE, AVAILABLE)
+      expect(decision.chosen).toBe('worker')
+      expect(decision.reason).toContain(reason)
+      expect(decision.rejected.map((r) => r.placement)).toEqual(['inference', 'sandbox'])
+    },
+  )
 
   it.each([
     [{ harness: HARNESS }, PROMPT_ONLY, AVAILABLE, `harness ${HARNESS} is pinned`],

@@ -1,4 +1,3 @@
-
 import { describe, expect, it } from 'vitest'
 
 import { persistCandidateOutputArtifact } from '../src/candidate-execution/output-artifacts'

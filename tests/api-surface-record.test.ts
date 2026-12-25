@@ -159,7 +159,11 @@ describe('class declarations retain consumer-visible inheritance and members', (
 
   it.each([
     ['the last private brand', 'private brand;', ''],
-    ['method overloads', 'read(x: string): string; read(x: number): number;', 'read(x: string): string;'],
+    [
+      'method overloads',
+      'read(x: string): string; read(x: number): number;',
+      'read(x: string): string;',
+    ],
   ])('still detects changes to %s', async (_label, before, after) => {
     const root = await buildPackage(`export declare class Public { ${before} }`)
     const original = await record(root)

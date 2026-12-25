@@ -94,24 +94,24 @@ function repository(
 
 describe('candidate workspace archive', () => {
   it('bounds staged bytes when the working file is deleted', async () => {
-      const source = repository()
-      writeFileSync(join(source, 'README.md'), 'x'.repeat(32))
-      git(source, ['add', 'README.md'])
-      unlinkSync(join(source, 'README.md'))
-      await expect(
-        captureAgentCandidateWorkspace(source, {
-          includeRepository: true,
-          repositoryContents: 'working-tree',
-          limits: { maxFileBytes: 16 },
-        }),
-      ).rejects.toThrow('maxFileBytes')
-      await expect(
-        captureAgentCandidateWorkspace(source, {
-          includeRepository: true,
-          repositoryContents: 'working-tree',
-          limits: { maxFileBytes: 40, maxTotalFileBytes: 40 },
-        }),
-      ).rejects.toThrow('maxTotalFileBytes')
+    const source = repository()
+    writeFileSync(join(source, 'README.md'), 'x'.repeat(32))
+    git(source, ['add', 'README.md'])
+    unlinkSync(join(source, 'README.md'))
+    await expect(
+      captureAgentCandidateWorkspace(source, {
+        includeRepository: true,
+        repositoryContents: 'working-tree',
+        limits: { maxFileBytes: 16 },
+      }),
+    ).rejects.toThrow('maxFileBytes')
+    await expect(
+      captureAgentCandidateWorkspace(source, {
+        includeRepository: true,
+        repositoryContents: 'working-tree',
+        limits: { maxFileBytes: 40, maxTotalFileBytes: 40 },
+      }),
+    ).rejects.toThrow('maxTotalFileBytes')
   })
 
   it.each(['configured', 'xdg-default'] as const)(
