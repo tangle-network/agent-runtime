@@ -28,7 +28,7 @@ const sourcePackage = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'u
 const runtimeName = '@tangle-network/agent-runtime'
 const exactChecks = Object.keys(UPSTREAM_CONTRACTS)
 // A contract that hangs ends here, so the others still run inside the job's limit (upstream-evidence.yml).
-const CONTRACT_TIMEOUT_MS = 3 * 60_000
+const CONTRACT_TIMEOUT_MS = 60_000
 const args = process.argv.slice(2)
 if (args[0] === '--') args.shift()
 const { values } = parseArgs({

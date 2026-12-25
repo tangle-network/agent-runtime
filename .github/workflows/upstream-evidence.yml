@@ -19,8 +19,9 @@ permissions:
 jobs:
   contract:
     runs-on: [self-hosted, ci-public]
-    # Seven contracts of at most 3 minutes each (run-upstream-contract.mjs), and 9 minutes for setup and install.
-    timeout-minutes: 30
+    # A contract takes 2 to 7 seconds with its install; run-upstream-contract.mjs ends one after a minute.
+    # Seven of those leave 8 minutes for setup and the install on a loaded runner.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
