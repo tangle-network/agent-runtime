@@ -309,7 +309,6 @@ try {
                 }),
               })
             ).graph,
-            ...(config.scenario === 'json-malformed-always-true' ? ([() => true] as const) : []),
           ),
           {
             pursuitId: 'uncertain-create-proof',

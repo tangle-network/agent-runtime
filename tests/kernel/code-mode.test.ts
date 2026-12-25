@@ -211,6 +211,25 @@ describe('Runtime code mode over the real QuickJS worker', () => {
     ).toMatchObject({ ok: true, value: 5 })
   })
 
+  it('never reruns an external effect when code later throws', async () => {
+    let effects = 0
+    const set = createCodeModeTools([
+      {
+        name: 'effect',
+        execute: () => {
+          effects++
+          return 'accepted'
+        },
+      },
+    ])
+    const result = await set.tools[1]!.execute(
+      { code: 'await tools.effect({}); throw new Error("after effect")' },
+      context(),
+    )
+    expect(result).toMatchObject({ ok: false })
+    expect(effects).toBe(1)
+  })
+
   it('revokes the program when it catches a total-call limit error', async () => {
     let effects = 0
     const result = await runCodeMode(

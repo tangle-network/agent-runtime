@@ -307,6 +307,19 @@ describe('consumer-visible change requires a version bump', () => {
     })
   })
 
+  it('rejects an install-lifecycle script that would run on a consumer machine', async () => {
+    const root = await createRepo()
+    const base = (await git(root, 'rev-parse', 'HEAD')).trim()
+    const manifest = JSON.parse(await git(root, 'show', 'HEAD:package.json'))
+    manifest.scripts.postinstall = 'node ./dist/postinstall.js'
+    await writeFile(join(root, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+    await commit(root, 'add a postinstall script')
+
+    await expect(check(root, base)).rejects.toMatchObject({
+      stderr: expect.stringContaining('installScripts'),
+    })
+  })
+
   it('compares a moved package against the name it already published, not a new path', async () => {
     const root = await createRepo()
     const base = (await git(root, 'rev-parse', 'HEAD')).trim()
