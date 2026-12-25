@@ -5,7 +5,7 @@ In a Discovery play, start from `inputs/profile-examples/<family>.json`.
 
 ## Fields
 
-- Take `harness`, `model` and its `credentialSource` from `inputs/profile-examples/`: those are the seats this play pays for. A play on disco.tangle.tools runs on `tangle-router`, which is `"managed"`, or on its owner's connected plan. On a play with neither, a worker written `"subscription"` has nobody to pay for it.
+- Take `harness` and `model` from `inputs/profile-examples/`: those are the seats this play pays for. Leave `credentialSource` out unless that example names one. A play on disco.tangle.tools runs on `tangle-router`, which needs no value, or on its owner's connected plan. On a play with neither, a worker written `"subscription"` has nobody to pay for it.
 - `prompt.systemPrompt` replaces the harness's own guidance (17,730 characters on Codex), and Discovery refuses one under 4,000 characters.
 - A file by path: `{"path": "<mount>", "resource": {"kind": "inline", "name": "<name>", "path": "<file in your workspace, absolute or relative to its root>"}}`; Runtime reads the bytes (at most 4 MiB, or 3 MiB for a binary, which the child restores from `<mount>.b64` by the command in its instructions). A manager that retyped a file into `content` delivered 5 wrong characters in 24,008.
 - A manager carries this skill as `"skills": [{"kind": "inline", "name": "profile-authoring", "path": "<SKILL.md in your workspace>"}]`.
