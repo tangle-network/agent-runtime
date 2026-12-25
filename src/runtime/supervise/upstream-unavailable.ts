@@ -66,6 +66,7 @@ export const RATE_LIMIT_SIGNALS: ReadonlySet<string> = new Set([
 const UNAFFORDABLE_CODES: ReadonlySet<string> = new Set([
   'balance_below_useful_answer', // router: what is left would not buy a useful answer
   'key_budget_exhausted',
+  'monthly_budget_exhausted', // router: the key's own limit for this month is used up
   'budget_exceeded',
   'shielded_session_cap_exhausted',
   'payment_required',
