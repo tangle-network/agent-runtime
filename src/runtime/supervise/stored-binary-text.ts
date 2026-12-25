@@ -3,7 +3,7 @@
  *
  * A tool answers with a picture as base64 text inside its result. A lead that looks at its own work
  * all day streams mostly that: of the 316 MB one Claude lead streamed in a turn of six hours, 89% was
- * results with a picture in them (watch-movement-20261224a). Held in the turn, the text fills the
+ * results with a picture in them. Held in the turn, the text fills the
  * supervisor's memory; written with it, it is stored again by every reader of the stream and once more
  * each time a restarted supervisor reads the turn from its start.
  *

@@ -273,6 +273,7 @@ export function liveChildRecord<C>(
       ),
     ),
     id,
+    profile: child.spec.profile,
     executionTask: child.task,
     // A nested manager can yield a slot and queue again. Count every transition,
     // including cancellation before admission and failure before execution.
