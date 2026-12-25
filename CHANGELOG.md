@@ -1,3 +1,11 @@
+## 17.0.1
+
+A run whose lead threw while every worker was already down now settles `driver-failed` with the lead's error. It settled `all-children-down`, and the error was missing from the result. A lead that ends without throwing keeps `all-children-down`.
+
+Point the conformance manifest's cleanup evidence at cases that exist, so `cleanup-settlement` can be proven again. Nothing a consumer imports changes.
+
+Every tool call and result a subagent makes inside a session now says which subagent made it. `childId` is the id of the call that started it, the same identity a `child-task` event carries, and `childTitle` its name, on `ExecutorProgressEvent`, `RuntimeStreamEvent` and so in `root-stream.jsonl`. A provider says it in the tool part's `state.metadata`; an event without `childId` was made by the session's own agent, or by a provider that does not say.
+
 ## 17.0.0
 
 `spawn_worker` now asks a manager to give a `goodWhen` command for every worker whose output a program can test. Its description says the command must fail on missing or wrong output and pass on a correct "nothing found" report, and that a criterion alone is recorded as not judged unless the run's `judgeWorker` reads it. No behavior changes.
