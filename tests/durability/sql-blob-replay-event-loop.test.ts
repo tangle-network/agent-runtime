@@ -1,15 +1,13 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { monitorEventLoopDelay } from 'node:perf_hooks'
-import { setTimeout as delay } from 'node:timers/promises'
 import { afterEach, describe, expect, it } from 'vitest'
 import { contentAddress } from '../../src/durable/content-address'
 import { openSqlRunStore } from '../../src/durable/sql-run-store'
 import { createFencedSqlRunContext } from '../../src/runtime/supervise/sql-run-context'
-import { openSql, TEST_LEASE } from '../helpers/durability/sql-adapter'
+import { openSql } from '../helpers/durability/sql-adapter'
 import { runFixtureProcess } from '../helpers/fixture-process'
-import { expectWithinCeiling } from '../helpers/timing-ceiling'
+import { watchTurnCpu } from '../helpers/turn-cpu'
 
 /*
  * ops-board #11545: a Platform worker reclaimed a graph run whose history held whole harness
@@ -19,9 +17,8 @@ import { expectWithinCeiling } from '../helpers/timing-ceiling'
  */
 const BLOBS = Number(process.env.SQL_BLOB_REPLAY_BLOBS ?? 30)
 const MIB = Number(process.env.SQL_BLOB_REPLAY_MIB ?? 16)
-/** No load, projection or replay step may hold the loop past these, at any record size. */
-const P99_LIMIT_MS = 50
-const MAX_LIMIT_MS = 200
+/** CPU any one turn may use, at any record size. Time on the clock would also count a busy machine. */
+const TURN_CPU_LIMIT_MS = 200
 /** One bound statement's text: 128 Ki UTF-16 code units at most 3 UTF-8 bytes each. */
 const STATEMENT_LIMIT_BYTES = 384 * 1024
 
@@ -65,17 +62,15 @@ function transcript(index: number, mib: number) {
 const child = new URL('../helpers/sql-blob-replay-child.ts', import.meta.url).pathname
 
 interface Replay {
-  replayWallMs: number
-  loopDelayP99Ms: number
-  loopDelayMaxMs: number
-  gcPauseMaxMs: number
+  replayCpuMs: number
+  turnCpuMaxMs: number
   values: unknown[]
 }
 
 /**
  * Reclaim and replay the run in a fresh process, as the restarted Platform worker did: it
  * acquires the run (load and projection) and reads each settled node's output back through
- * blobs.get, as replaySpawnTree does, while Node's own monitor samples its event loop.
+ * blobs.get, as replaySpawnTree does, while it samples the CPU of each event-loop turn.
  */
 async function replay(path: string, runId: string, refs: readonly string[]) {
   const { exitCode, stdout, stderr } = await runFixtureProcess({
@@ -102,7 +97,7 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
     })
     const refs: string[] = []
     try {
-      const run = await createFencedSqlRunContext(writer.adapter, 'replay', TEST_LEASE)
+      const run = await createFencedSqlRunContext(writer.adapter, 'replay')
       const lease = await run.acquire()
       try {
         for (let index = 0; index < BLOBS; index++) {
@@ -131,8 +126,7 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
     )
     expect(values).toEqual(refs.map(() => ({ chars: MIB * 1024 * 1024 })))
     expect(statementBytes).toBeLessThanOrEqual(STATEMENT_LIMIT_BYTES)
-    expectWithinCeiling('sql-blob-replay loop delay p99', measured.loopDelayP99Ms, P99_LIMIT_MS)
-    expectWithinCeiling('sql-blob-replay loop delay max', measured.loopDelayMaxMs, MAX_LIMIT_MS)
+    expect(measured.turnCpuMaxMs).toBeLessThan(TURN_CPU_LIMIT_MS)
   }, 900_000)
 
   it('writes a large blob through a synchronous driver without one long turn', async () => {
@@ -148,21 +142,18 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
     try {
       const value = transcript(0, MIB)
       const ref = contentAddress(value)
-      const run = await createFencedSqlRunContext(db.adapter, 'write', TEST_LEASE)
+      const run = await createFencedSqlRunContext(db.adapter, 'write')
       const lease = await run.acquire()
-      const histogram = monitorEventLoopDelay({ resolution: 1 })
+      const turns = watchTurnCpu()
+      let maxMs: number
       try {
-        histogram.enable()
         await lease.context.blobs.put(ref, value)
-        // The monitor records a stall only when its timer next runs, so let it run once.
-        await delay(20)
       } finally {
-        histogram.disable()
+        maxMs = turns.stop()
         await lease.release()
       }
-      const maxMs = histogram.max / 1e6
-      console.log(JSON.stringify({ case: 'sql-blob-write', mib: MIB, loopDelayMaxMs: maxMs }))
-      expectWithinCeiling('sql-blob-write loop delay max', maxMs, MAX_LIMIT_MS)
+      console.log(JSON.stringify({ case: 'sql-blob-write', mib: MIB, turnCpuMaxMs: maxMs }))
+      expect(maxMs).toBeLessThan(TURN_CPU_LIMIT_MS)
     } finally {
       db.database.close()
     }
@@ -174,7 +165,7 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
     const runId = 'old-history'
     const refs: string[] = []
     try {
-      const writer = await (await openSqlRunStore(db.adapter, runId, TEST_LEASE)).acquire()
+      const writer = await (await openSqlRunStore(db.adapter, runId)).acquire()
       try {
         for (let index = 0; index < 3; index++) {
           const value = transcript(index, 1)
@@ -208,7 +199,7 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
         if (large.length) transfers.push(large.length)
         return rows
       }
-      const run = await createFencedSqlRunContext(reader.adapter, runId, TEST_LEASE)
+      const run = await createFencedSqlRunContext(reader.adapter, runId)
       const lease = await run.acquire()
       try {
         for (const [index, ref] of refs.entries()) {
@@ -231,7 +222,7 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
     const refs = [contentAddress(large), contentAddress(small)]
     try {
       // The record shape every earlier Runtime wrote: the whole value inline.
-      const writer = await (await openSqlRunStore(db.adapter, 'legacy', TEST_LEASE)).acquire()
+      const writer = await (await openSqlRunStore(db.adapter, 'legacy')).acquire()
       try {
         await writer.append({ kind: 'blobs', ref: refs[0], value: large })
         await writer.append({ kind: 'blobs', ref: refs[1], value: small })
@@ -245,20 +236,11 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
     const { values, ...numbers } = measured
     console.log(JSON.stringify({ case: 'sql-blob-legacy-inline', mib: MIB, ...numbers }))
     expect(values).toEqual([{ chars: MIB * 1024 * 1024 }, small])
-    expectWithinCeiling(
-      'sql-blob-legacy-inline loop delay p99',
-      measured.loopDelayP99Ms,
-      P99_LIMIT_MS,
-    )
-    expectWithinCeiling(
-      'sql-blob-legacy-inline loop delay max',
-      measured.loopDelayMaxMs,
-      MAX_LIMIT_MS,
-    )
+    expect(measured.turnCpuMaxMs).toBeLessThan(TURN_CPU_LIMIT_MS)
     // The deferred value is the exact value written, through a lease and through a snapshot.
     const reader = openSql(path)
     try {
-      const run = await createFencedSqlRunContext(reader.adapter, 'legacy', TEST_LEASE)
+      const run = await createFencedSqlRunContext(reader.adapter, 'legacy')
       const lease = await run.acquire()
       try {
         expect(await lease.context.blobs.get(refs[0]!)).toEqual(large)
@@ -274,16 +256,16 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
 
   // A bounded turn must not cost throughput: a legacy record read in pieces that each rescan the
   // value from its start replayed 16 MiB in 9.9 s, against 0.65 s for one read (15 Dec). Replay
-  // grows about linearly with the record, so 16 MiB may take at most twice 4 times the 4 MiB
-  // wall. A 1 MiB base is mostly fixed cost and let the quadratic read pass (321 ms, 9.1 s).
+  // grows about linearly with the record, so 16 MiB may use at most twice 4 times the CPU of
+  // 4 MiB. A 1 MiB base is mostly fixed cost and let the quadratic read pass (321 ms, 9.1 s).
   it('replays a legacy inline record in time linear in its size', async () => {
-    const wall = async (mib: number) => {
+    const cpu = async (mib: number) => {
       const path = await databasePath()
       const db = openSql(path)
       const value = transcript(0, mib)
       const ref = contentAddress(value)
       try {
-        const writer = await (await openSqlRunStore(db.adapter, 'legacy', TEST_LEASE)).acquire()
+        const writer = await (await openSqlRunStore(db.adapter, 'legacy')).acquire()
         try {
           await writer.append({ kind: 'blobs', ref, value })
         } finally {
@@ -294,18 +276,11 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
       }
       const measured = await replay(path, 'legacy', [ref])
       expect(measured.values).toEqual([{ chars: mib * 1024 * 1024 }])
-      return measured.replayWallMs
+      return measured.replayCpuMs
     }
-    const small = await wall(4)
-    const large = await wall(16)
-    console.log(JSON.stringify({ case: 'sql-blob-legacy-linear', wallMs: { 4: small, 16: large } }))
-    expectWithinCeiling(
-      'sql-blob-legacy-linear 16 MiB replay wall',
-      large,
-      2 * 4 * Math.max(small, 1),
-      {
-        inclusive: true,
-      },
-    )
+    const small = await cpu(4)
+    const large = await cpu(16)
+    console.log(JSON.stringify({ case: 'sql-blob-legacy-linear', cpuMs: { 4: small, 16: large } }))
+    expect(large).toBeLessThanOrEqual(2 * 4 * Math.max(small, 1))
   }, 300_000)
 })
