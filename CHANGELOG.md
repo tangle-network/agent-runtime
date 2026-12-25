@@ -1,5 +1,41 @@
 ## 17.0.0
 
+`spawn_worker` now asks a manager to give a `goodWhen` command for every worker whose output a program can test. Its description says the command must fail on missing or wrong output and pass on a correct "nothing found" report, and that a criterion alone is recorded as not judged unless the run's `judgeWorker` reads it. No behavior changes.
+
+The private store's local budget now counts an object stored while a full offload pass was running. Before, the pass left it out of `localObjects` and `localBytes` until the next full pass, so a host could keep more than `localBudgetBytes`. No stored bytes were lost.
+
+One failed turn no longer ends a subscription run that has a dollar limit. When a turn fails or is cut off and its harness reports no use, only that turn fails: the agent tries again, or its lead hears why, and the run goes on. Before, the unknown use closed the limit for the whole run.
+
+The turn's use stays unknown and is never counted as zero. Its receipt in `subscriptionTurns` has no `usd` and says `failed: true` (new and optional), and the run's total says `tokensKnown: false` and `usdKnown: false`. A subscription bills nothing for such a turn, and the limit goes on counting every turn that reports its use. The list price of the lost turn is missing from that count, so only a spend whose every receipt has a `usd` shows that a limit was kept. A turn that finishes without reporting its use still closes the limit, and so does an unknown bill.
+
+A run that stops because its records could not be saved now keeps every manager's coordination credential, so a nested manager's kept box can hand in and hire again once the run resumes. Before, only the root's credential survived. A resumed run also stores that credential with the lifetime of its own deadline, or none, instead of the lifetime the first process stored. A spawn whose record cannot be saved no longer raises an unhandled rejection in the supervising process.
+
+A supervisor's memory no longer grows with everything its agents stream. The events and tool calls of a turn go to the run's files as they arrive, and a finished turn is read from its stored result; memory keeps where each item is. Stored results keep their bytes and addresses. `ResultBlobStore` has an optional `openList`, which the file store implements and which returns a `StoredListWriter`: a store without it leaves the turn in memory, as before.
+
+A call the provider refuses because the payer's balance or budget is too low (HTTP 402 with a code such as `balance_below_useful_answer` or `insufficient_balance`) no longer uses up the retries for transient failures. The provider refuses it both when the money is gone and when another call only holds it, so Runtime asks the run which it is:
+
+- While another agent of the run is at work, a refused root or lead waits and asks again: after 2 seconds, doubling to 5 minutes, and at once when that agent ends. Its agents keep working.
+- When the refusals repeat and nobody else is at work, the money is gone, and it ends as `budget-exhausted`. A root with `driverRetry.pauseRootStops` pauses instead: 2 seconds at first, doubling to 60 minutes, and a steer ends the pause. A lead below such a root waits with it.
+- A refusal read back from an earlier process does not count. A run that is reopened starts a new turn at once.
+
+The same holds for a computer the provider refuses a root or lead for money. The provider's code and figures stay in the attempt's error. A 402 with any other code is handled as before.
+
+The Tangle provider sends a tool's picture in three places (`data`, `normalized` and `providerEvent`). All three name the one stored picture, so neither the turn nor the root stream holds it whole.
+
+`priceTokens` now uses the price in force on the date of the Router catalog it was copied from. Before, a model with a dated price change could be copied at the wrong one: Gemini 4 Argon stayed at the rate that ended on 30 November 2026, half of what the Router charges, and Gemini 3.8 Flash already carried the rate that starts on 1 January 2027. Work whose provider reports no cost is estimated from these prices. Ordinary dollar limits do not count an estimate, but a subscription session's `maxUsd` is checked against them, so there a limit on Argon let through about twice the list price it named.
+
+A worker that can write to its siblings (`peerMail`) keeps its open turn when the run's process is replaced. Its mail address was a random path held only in memory and part of the request a replay must match, so every such replay failed with "retained run intent conflicts with replay material". The address is no longer part of that request, and with `coordination.authentication.signingKeys` it stays the same across processes, so a recovered worker still reads and sends mail.
+
+The machine size a `spawn_worker` call asked for is now journaled and asked for again on recovery, and it applies to workers that lead workers of their own.
+
+A replay that does conflict names the parts of the request that differ, never their values, and counts toward `same-cause-attempts` whatever its siblings are doing, so the worker ends after a few tries and its lead reads why.
+
+A turn that the Router refuses with `provider_disabled`, because every company account for that provider is refused or paused, now pauses like its other provider refusals instead of ending as a failure.
+
+Model prices from the Router catalog at 7aa2349fee (committed 2026-12-24): 152 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+
+A run's record can now say a worker's output was bad. A manager names what would show the work is good with `goodWhen` on `spawn_worker` (a command, a one-sentence criterion, or both), and the run's `judgeWorker` answers before the worker's environment is released. The worker's `settled` record and its manager then carry `judgement`: `pass`, `fail` or `not-judged`, with the reason and who judged. `valid`, `score`, selection and retries do not change. `steer_agent` takes an optional `expect`, recorded with the instruction, for what the steer should change and by when.
+
 A driver turn that ends with Sandbox's `model_request_flagged` code stops the run instead of retrying, and a turn's `models_called` frame fills `nativeReportedModels`, so a settlement names every model the turn called.
 
 A long lead turn now saves. Runtime wrote a finished turn as one string, and JavaScript refuses a string over about 537 million characters, so a turn that streamed more than about 210 MB failed at its last step with "Invalid string length". `FileResultBlobStore` now writes and reads a result in pieces, the stream file is written in bounded pieces, and a turn's copies share their text, so a 680 MB turn saves within Node's default heap. Records already on disk still open, and a run that failed this way can be resumed. A failure record now also carries the error's stack.
@@ -14,9 +50,7 @@ A turn that ends with `TURN_PREEMPTED`, because its computer was moved to anothe
 
 Remove the unused `conformance:capacity` script. Nothing a consumer imports changes.
 
-Model prices from the Router catalog at a9845d25c3 (committed 2026-12-24): 136 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
-
-A picture in a tool result is now stored once. Runtime kept each picture as base64 text in the memory of the turn, in `root-stream.jsonl` or the node's stream, and in the finished result, so a lead that looks at screenshots all day filled its supervisor's memory. The text now goes to the run's blob store, and the event holds `runtime-blob:sha256:<hex>` in the same field; `FileResultBlobStore.get('sha256:<hex>')` answers the text. This covers base64 of 8,192 characters or more inside a tool call; an agent's own text never changes. When a restarted supervisor is sent a running turn from its start, the stream file no longer takes a second copy of tool calls and results it already holds. Older records are read as before.
+A picture in a tool result is now stored once. Runtime kept each picture as base64 text in the turn, in `root-stream.jsonl` or the node's stream, and in the finished result. The text now goes to the run's blob store, and the event holds `runtime-blob:sha256:<hex>` in the same field; `FileResultBlobStore.get('sha256:<hex>')` answers the text. This covers base64 of 8,192 characters or more inside a tool call; an agent's own text never changes. When a restarted supervisor is sent a running turn from its start, the stream file no longer takes a second copy of tool calls and results it already holds. Older records are read as before.
 
 An operator can give a run that stopped before it settled more time. `supervisePursuit`'s `reopen` with a `budget` used to need a settled run, and a plain resume refuses any changed limit, so a run whose deadline had passed could only settle. On an unsettled run, `reopen.budget` may now lift or extend the recorded deadline, and nothing else: every other limit must equal the recorded one, earlier spend still counts, and a stop already requested is still applied. The `reopened` journal event has no `prior` for such a run.
 
@@ -31,8 +65,6 @@ A lead can see when a worker has no machine. `observe_agent` says since when the
 The profile-authoring skill now says that a harness's own tools, subagents included, stay on when a profile leaves them out of `tools`. Switching one off takes `false` and a reason in `metadata.toolsOff`. No runtime behavior changes.
 
 `runToolLoop`, `streamToolLoop` and the manager's brain loop now run on one tool loop. When a provider, or Tangle Router passing on its message, refuses a request as longer than the model's context window, the loop shortens the old middle of the conversation and sends that turn again; the first instruction, the latest user message and the latest tool calls with their results stay word for word. No request is shortened before a refusal. Each shortening is reported: `historyShortened` on the next `event` step of `streamToolLoop` and on the `ToolLoopResult` of `runToolLoop`.
-
-Model prices from the Router catalog at 8fbe54bf52 (committed 2026-12-23): 128 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
 
 `spawn_worker` now copies the harness, `model.provider`, `model.default` and `model.reasoningEffort` a manager leaves out of a child profile from the manager's own stage, when every one of those the child does name matches it, and lists what it copied as `inherited`. The reply also says whether the new worker can start workers of its own (`canLead`, with a `leadNote` saying why not). A profile field written in the wrong place is refused with where it belongs; a budget refusal states the one amount a new spawn can get, what is free now, apart from what running workers hold; a workspace that cannot be read for now returns `workspace-unavailable` with `retryAfterMs`; and `spawn_worker` no longer offers `resources` where the run admits no machine request, or `budget.maxUsd` where the run has no dollar limit. A coordination tool call that returns a refusal is recorded in `tool-timing` with `ok: false` and its `refused` code. New type exports: `SpawnCeilings`, `TemporaryReadFailure`.
 
