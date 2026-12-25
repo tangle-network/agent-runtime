@@ -589,7 +589,7 @@ describe('candidate execution claim lifecycle', () => {
 
     expect(results.filter((result) => result === 'recovered')).toHaveLength(1)
     expect(results.filter((result) => result === 'already-recovered:exact')).toHaveLength(7)
-  }, 15_000)
+  })
 })
 
 function claim(

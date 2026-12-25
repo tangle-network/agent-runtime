@@ -26,7 +26,7 @@ const placementWindows = ['tests/integration/placement-capacity-room.test.ts']
 const serial = [
   // The archive qualification writes about 9 GiB when it cannot use tmpfs. Other tests fsync.
   'tests/candidate-workspace-streaming-memory.test.ts',
-  // Measures event-loop delay while replaying about 500 MB of run blobs; contention skews it.
+  // Replays about 500 MB of run blobs.
   'tests/durability/sql-blob-replay-event-loop.test.ts',
   // A real lock holder must run before the writer's stall timer expires.
   'tests/durability/durable-writer-progress.test.ts',
@@ -157,9 +157,6 @@ export default defineConfig({
     // `expect.poll` waits for a state; its timeout only names a hang. Vitest's 1 s default stood in
     // for the state's arrival and failed while it was on its way on a loaded gate host.
     expect: { poll: { timeout: HANG_BOUND_MS } },
-    // `gate: test-run {json}` after each run: beelink-gate ends a red whose every failure is a
-    // timing ceiling (tests/helpers/timing-ceiling.ts) under host CPU pressure as inconclusive.
-    reporters: ['default', './tests/helpers/gate-test-run-reporter.ts'],
     projects: [
       {
         extends: true,
