@@ -86,6 +86,19 @@ export interface DownMessageEvent {
   readonly error?: string
 }
 
+/** What a steer is meant to change, in the sender's words. Recorded beside the instruction and never
+ *  sent to the worker; Runtime neither acts on it nor scores it. */
+export interface SteerExpectation {
+  /** One observable thing that will be different if the steer works. */
+  readonly change: string
+  /** A command in the worker's workspace that exits 0 once the change has happened. */
+  readonly check?: string
+  /** Minutes after sending by which the change should be visible. */
+  readonly withinMinutes?: number
+  /** What else the sender considered doing instead. */
+  readonly alternatives?: ReadonlyArray<string>
+}
+
 /** Durable authorization receipt written before a continuation reaches a worker. */
 export interface ContinuationInstruction {
   readonly receiptId: string
@@ -96,6 +109,8 @@ export interface ContinuationInstruction {
   readonly workerIdentity?: NodeExecutionIdentity
   readonly interrupt: boolean
   readonly questionId?: string
+  /** What the sender said this steer should change. Absent: the sender named nothing. */
+  readonly expect?: SteerExpectation
 }
 
 /** Detached continuation bytes and exact worker identity presented to product authorization before

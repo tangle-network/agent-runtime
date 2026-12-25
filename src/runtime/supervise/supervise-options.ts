@@ -32,6 +32,7 @@ import type { DriverRetryPolicy } from './driver-retry'
 import type { BusRecord } from './event-bus'
 import type { SupervisorFinalizer } from './finalizer'
 import type { GraphDeriveNodes } from './graph-derive'
+import type { JudgeWorker } from './judgement'
 import type { SupervisorSpanOptions } from './otel-spans'
 import type { PeerMailLimits } from './peer-mail'
 import type { PromptRegistry } from './prompt-registry'
@@ -393,6 +394,12 @@ export interface SuperviseOptions {
    *  `spawn_worker` of the same key with a larger budget to continue the same session (ms).
    *  Default 600,000; `0` keeps none. Released earlier by `cancel_worker` or the run's end. */
   readonly budgetStopHoldMs?: number
+  /** Judge a finished worker whose manager named `goodWhen` on `spawn_worker`, at every depth and
+   *  before the worker's environment is released. The answer is journaled on the worker's `settled`
+   *  record and shown to its manager. It never changes `valid`, `score`, selection, retries or what
+   *  runs next, and a judge that throws or takes over two minutes leaves the output `not-judged`. A
+   *  worker without `goodWhen` is recorded `not-judged` and waits for nothing. */
+  readonly judgeWorker?: JudgeWorker
   /** Named per-call bounds for this run, by name (`RUNTIME_LIMITS` lists them with their
    *  defaults): a number in the name's unit, `'unlimited'`, or `null` for the default. Every call
    *  the run makes reads them; an invalid value is refused before any compute. See

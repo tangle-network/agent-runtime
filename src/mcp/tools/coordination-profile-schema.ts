@@ -291,6 +291,7 @@ const SPAWN_ARGUMENTS: ReadonlySet<string> = new Set([
   'label',
   'continuity',
   'successorOf',
+  'goodWhen',
   'budget',
 ])
 const PROMPT_FIELDS: ReadonlySet<string> = new Set([
