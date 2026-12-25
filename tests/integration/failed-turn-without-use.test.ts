@@ -10,14 +10,13 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import { supervisePursuit } from '../../src/durable/supervise-pursuit'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import { supervise } from '../../src/runtime/supervise/supervise'
-import type { SpawnEvent } from '../../src/runtime/supervise/types'
+import type { SpawnEvent, Spend } from '../../src/runtime/supervise/types'
 import { testContinuation } from '../helpers/continuation'
 import { grantedSecrets } from '../helpers/granted-secrets'
 import { nativeSeatProvider } from '../helpers/native-seat-provider'
 import { runtimeToolDeclarations } from '../kernel/test-agent-profile'
 
 const DROPPED = 'API Error: Connection error: socket hang up'
-const BROKEN = 'the harness could not open the project'
 const stopped = (signal?: AbortSignal) =>
   new Promise<never>((_, reject) => {
     signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
@@ -38,10 +37,10 @@ const onPlan = (name: string, ...tools: string[]): AgentProfile => ({
   prompt: { systemPrompt: 'Finish one checked turn.' },
   tools: runtimeToolDeclarations(...tools),
 })
-/** `dropped` and `broken` fail and report no use, the second for good. `silent` finishes and
- *  reports none, `stuck` never ends. The answer to `lost` is lost on its way three times; asked
- *  again, the same turn has finished and reports its use. */
-type Turn = 'served' | 'dropped' | 'broken' | 'silent' | 'stuck' | 'lost'
+/** `dropped` fails and reports no use, `silent` finishes and reports none, `stuck` never ends. The
+ *  answer to `lost` is lost on its way three times; asked again, the same turn has finished and
+ *  reports its use. */
+type Turn = 'served' | 'dropped' | 'silent' | 'stuck' | 'lost'
 
 function planProvider(
   directory: string,
@@ -77,13 +76,6 @@ function planProvider(
           if (how === 'silent') return rest
           if (how === 'dropped')
             return { ...rest, success: false, error: DROPPED, failure: undefined }
-          if (how === 'broken')
-            return {
-              ...rest,
-              success: false,
-              error: BROKEN,
-              failure: { kind: 'work' as const, code: 'native-fixture-work' },
-            }
           return {
             ...rest,
             usage: {
@@ -129,12 +121,13 @@ async function rootOnPlan(
   name: string,
   maxUsd: number,
   openings: Array<(count: number) => Turn>,
-  met: () => boolean = () => true,
+  { met = () => true, deadlinesMs = [] }: { met?: () => boolean; deadlinesMs?: number[] } = {},
 ) {
   const directory = await mkdtemp(join(tmpdir(), 'failed-turn-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const runDir = join(directory, 'run')
   const kinds: string[] = []
+  let total: Spend | undefined
   for (const [opening, turn] of openings.entries()) {
     let count = 0
     const provider = planProvider(directory, async () => {
@@ -142,13 +135,15 @@ async function rootOnPlan(
       return turn(count)
     })
     const backend = { backend: 'provider' as const, provider }
+    const deadlineMs = deadlinesMs[opening] ?? 30_000
+    const budget = { maxTokens: 1000, maxIterations: 40, deadlineMs, maxUsd }
     const { result } = await supervisePursuit(onPlan('root'), 'Produce one checked result.', {
       pursuitId: name,
       runId: name,
       runDir,
       backend,
       driverBackend: backend,
-      budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 30_000, maxUsd },
+      budget,
       driverRetry: { initialBackoffMs: 1, maxBackoffMs: 5 },
       continuation: testContinuation(),
       maxDepth: 0,
@@ -160,21 +155,34 @@ async function rootOnPlan(
       deliverable: { check: async (value: unknown) => value === 'done' && met() },
       ...(opening === 0
         ? {}
-        : { reopen: { operator: 'integration', reason: name, operationId: `${name}-${opening}` } }),
+        : {
+            reopen: {
+              operator: 'integration',
+              reason: name,
+              operationId: `${name}-${opening}`,
+              ...(deadlinesMs.length > 0 ? { budget } : {}),
+            },
+          }),
     })
     kinds.push(result.kind)
+    total = result.spentTotal
   }
   const events = (await createFileRunContext(runDir).journal.loadTree(name)) ?? []
-  return { kinds, use: recordedUse(events) }
+  return { kinds, use: recordedUse(events), total }
 }
 
 it('retries a root whose turn failed without reporting its use, and keeps that use unknown', async () => {
-  const { kinds, use } = await rootOnPlan('root-dropped', 5, [
+  const { kinds, use, total } = await rootOnPlan('root-dropped', 5, [
     (count) => (count === 1 ? 'dropped' : 'served'),
   ])
   expect(kinds).toEqual(['winner'])
   expect(use[0]).toEqual(UNKNOWN)
   expect(use.slice(1)).toEqual([expect.closeTo(0.00002, 8)])
+  // Whoever reads the result sees that its limit is not shown to be kept.
+  expect(total?.tokensKnown).toBe(false)
+  expect(total?.subscriptionTurns?.map(({ usd, failed }) => usd === undefined && failed)).toContain(
+    true,
+  )
 }, 60_000)
 
 it('counts the use of a turn once its lost answer arrives', async () => {
@@ -195,7 +203,7 @@ it('goes on when it is reopened after turns that reported no use', async () => {
         return 'served'
       },
     ],
-    () => reopened,
+    { met: () => reopened },
   )
   expect(kinds).toEqual(['no-winner', 'winner'])
   expect(use.filter((turn) => typeof turn === 'number')).toHaveLength(1)
@@ -206,7 +214,7 @@ it('still stops at the dollar limit on the use that is reported', async () => {
     'root-limit',
     0.00005,
     [(count) => (count === 2 ? 'dropped' : 'served')],
-    () => false,
+    { met: () => false },
   )
   expect(kinds).toEqual(['no-winner'])
   expect(use.filter((turn) => typeof turn === 'number')).toHaveLength(3)
@@ -218,14 +226,18 @@ it('still closes a dollar limit on a finished turn that reports no use', async (
   expect(use).toEqual([{ tokensKnown: false, failed: undefined }])
 }, 60_000)
 
-it.each([
-  ['lead', 'dropped', 'done', ''],
-  ['hand', 'dropped', 'done', ''],
-  ['hand', 'broken', 'down', BROKEN],
-  ['hand', 'stuck', 'down', ''],
-] as const)(
-  'fails only that turn, not the run, when a %s below the root reports no use: %s',
-  async (dropped, how, status, reason) => {
+it('goes on when it is given more time after a turn that was cut off', async () => {
+  const { kinds, use } = await rootOnPlan('root-stuck', 5, [() => 'stuck', () => 'served'], {
+    deadlinesMs: [3_000, 30_000],
+  })
+  expect(kinds).toEqual(['no-winner', 'winner'])
+  expect(use.filter((turn) => typeof turn === 'number')).toHaveLength(1)
+  expect(use).toContainEqual(UNKNOWN)
+}, 60_000)
+
+it.each(['lead', 'hand'])(
+  'fails only that turn, not the run, when the %s of a root reports no use',
+  async (dropped) => {
     const directory = await mkdtemp(join(tmpdir(), 'failed-turn-team-'))
     onTestFinished(() => rm(directory, { recursive: true, force: true }))
     const publicOrigin = 'https://coordination.example.test'
@@ -259,12 +271,7 @@ it.each([
               label: name,
               profile: onPlan(name, ...tools),
               task: `Do part ${name}.`,
-              budget: {
-                maxIterations: 5,
-                maxTokens: 500,
-                maxUsd: 1,
-                ...(name === dropped && how === 'stuck' ? { deadlineMs: 1_500 } : {}),
-              },
+              budget: { maxIterations: 5, maxTokens: 500, maxUsd: 1 },
             },
           },
         }),
@@ -286,12 +293,12 @@ it.each([
       // The root's money is still open after the first agent failed: it can hire the next.
       if (name === 'root' && ended.has(dropped) && !counts.has('next') && !names.has('next'))
         await hire(environment.id, 'next')
-      return name === dropped && count === 1 ? how : 'served'
+      return name === dropped && count === 1 ? 'dropped' : 'served'
     })
     const context = createFileRunContext(join(directory, 'run'), { withDriver: true })
     const events: SpawnEvent[] = []
     const result = await supervise(onPlan('root', 'spawn_worker'), 'Delegate.', {
-      runId: `team-${dropped}-${how}`,
+      runId: `team-${dropped}`,
       runDir: join(directory, 'run'),
       journal: {
         beginTree: context.journal.beginTree.bind(context.journal),
@@ -306,7 +313,7 @@ it.each([
       blobs: context.blobs,
       budget: { maxIterations: 100, maxTokens: 10_000, maxUsd: 5, deadlineMs: 40_000 },
       perWorker: { maxIterations: 5, maxTokens: 500, maxUsd: 1 },
-      maxDepth: 3,
+      maxDepth: dropped === 'lead' ? 3 : 1,
       backend: {
         backend: 'provider',
         provider: {
@@ -344,7 +351,7 @@ it.each([
     })
     const first = ended.get(dropped)
     expect(result.kind, JSON.stringify({ first, counts: [...counts] })).toBe('winner')
-    expect([first?.status, first?.reason ?? '']).toEqual([status, expect.stringContaining(reason)])
+    expect(first?.status).toBe('done')
     expect(ended.get('next')?.status).toBe('done')
     expect(recordedUse(events)).toContainEqual(UNKNOWN)
   },

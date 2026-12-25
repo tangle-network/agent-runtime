@@ -209,7 +209,9 @@ export function subscriptionTurnsSince(
 /** Whether a dollar limit still holds after `spend`: no bill and no counted turn's price is
  *  missing. The total can be incomplete all the same (`budgetUsdKnown`). */
 export function usdLimitHolds(spend: Spend): boolean {
-  return spend.usdKnown !== false && !(spend.subscriptionTurns ?? []).some(subscriptionTurnUncounted)
+  return (
+    spend.usdKnown !== false && !(spend.subscriptionTurns ?? []).some(subscriptionTurnUncounted)
+  )
 }
 
 /** Copy a conserved spend without dropping a completeness marker or the catalog-priced part. */
