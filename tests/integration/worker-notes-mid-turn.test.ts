@@ -12,11 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { expect, it, onTestFinished } from 'vitest'
-import type {
-  CloudState,
-  CoordinatorInput,
-  NoteScenario,
-} from './fixtures/worker-notes-protocol'
+import type { CloudState, CoordinatorInput, NoteScenario } from './fixtures/worker-notes-protocol'
 
 function start(script: string, argument: string) {
   const child = spawn(
@@ -78,7 +74,9 @@ it('tells a lead inside its running turn who ended, how, and where the result is
   expect(failed).toMatch(
     /^- ends:s1 \(bracket\) failed: .*mesh did not converge.*observe_agent \{"workerId":"ends:s1"\}\.$/,
   )
-  expect(finished).toMatch(/^- ends:s0 \(hull\) finished.*observe_agent \{"workerId":"ends:s0"\}\.$/)
+  expect(finished).toMatch(
+    /^- ends:s0 \(hull\) finished.*observe_agent \{"workerId":"ends:s0"\}\.$/,
+  )
   expect(more).toEqual([])
   // Its next model call read the note, and it read the result and submitted in the same turn.
   expect(heard).toMatchObject([{ turn: 1, step: 2 }])

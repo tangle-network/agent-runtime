@@ -164,8 +164,9 @@ class Lead {
         harness: 'opencode',
         model: { provider: 'openai', default: 'fixture-model' },
         tools: Object.fromEntries(
-          Object.keys(runtimeToolDeclarations('spawn_worker', 'submit_result', 'observe_agent'))
-            .map((tool) => [tool, false]),
+          Object.keys(
+            runtimeToolDeclarations('spawn_worker', 'submit_result', 'observe_agent'),
+          ).map((tool) => [tool, false]),
         ),
       },
     })
