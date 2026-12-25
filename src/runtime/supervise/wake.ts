@@ -179,9 +179,9 @@ function noteLine(event: CoordinationEvent): NoteLine | undefined {
       budgetStop !== undefined
         ? `was stopped by its budget (${oneLine(budgetStop)})`
         : valid === true
-          ? 'finished its assignment'
+          ? 'finished, and its result passed its check'
           : valid === false
-            ? 'ended without finishing its assignment'
+            ? 'finished, and its result did not pass its check'
             : 'finished, and nothing checked its result'
     return { worker: id, text: `${how}. Its result: ${read}`, word: 'finished' }
   }
