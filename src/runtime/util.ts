@@ -481,13 +481,15 @@ export function isAsyncIterable<T>(value: unknown): value is AsyncIterable<T> {
   )
 }
 
-/** 32-bit FNV-1a over a string's UTF-16 code units, as eight lowercase hex digits. */
-export function fnv1a32Hex(text: string): string {
+/** 32-bit FNV-1a over a string's UTF-16 code units, as eight lowercase hex digits. The string may
+ *  come in pieces. */
+export function fnv1a32Hex(text: string | Iterable<string>): string {
   let h = 0x811c9dc5
-  for (let i = 0; i < text.length; i += 1) {
-    h ^= text.charCodeAt(i)
-    h = Math.imul(h, 0x01000193)
-  }
+  for (const piece of typeof text === 'string' ? [text] : text)
+    for (let i = 0; i < piece.length; i += 1) {
+      h ^= piece.charCodeAt(i)
+      h = Math.imul(h, 0x01000193)
+    }
   return (h >>> 0).toString(16).padStart(8, '0')
 }
 

@@ -16,7 +16,7 @@ import {
   type TraceAnalysisStore,
   toolSpansToTraceAnalysisStore,
 } from '@tangle-network/agent-eval'
-import { contentAddress } from '../../durable/content-address'
+import { contentAddressInSlices } from '../../durable/content-address'
 import { ValidationError } from '../../errors'
 import { detachedCopy } from './snapshot'
 import type { TraceSource } from './trace-source'
@@ -24,6 +24,9 @@ import type { ResultBlobStore, WorkerTraceEvidence } from './types'
 
 /** Schema version for content-addressed worker tool-trace artifacts. */
 export const WORKER_TOOL_TRACE_SCHEMA_VERSION = 1 as const
+
+/** A turn of days makes more spans than fit in memory at once, so they are checked in groups. */
+const SPANS_PER_CHECK = 1_000
 
 /** Bytes stored under `WorkerTraceEvidence.traceRef`. */
 export interface WorkerToolTraceArtifact {
@@ -80,12 +83,13 @@ export async function captureWorkerTraceEvidence(
     const snapshot = detachedCopy(collected, 'tool spans') as ToolSpan[]
     // Use agent-eval's canonical adapter as the full integrity check before the durable receipt
     // claims these spans are analyzable. `isToolSpan` only narrows the discriminated union.
-    toolSpansToTraceAnalysisStore(snapshot)
+    for (let i = 0; i < snapshot.length; i += SPANS_PER_CHECK)
+      toolSpansToTraceAnalysisStore(snapshot.slice(i, i + SPANS_PER_CHECK))
     artifact = {
       schemaVersion: WORKER_TOOL_TRACE_SCHEMA_VERSION,
       spans: snapshot,
     }
-    traceRef = contentAddress(artifact)
+    traceRef = await contentAddressInSlices(artifact)
   } catch {
     return unavailable('invalid-tool-spans')
   }

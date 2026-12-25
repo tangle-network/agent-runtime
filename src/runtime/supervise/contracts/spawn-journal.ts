@@ -8,6 +8,7 @@ import type {
   WorkspaceCheckpointRequest,
   WorkspaceCleanupAcknowledgement,
 } from '@tangle-network/agent-interface'
+import type { StoredListWriter } from '../../../durable/stored-list'
 import type { RuntimeFailureCause } from '../../failure-cause'
 import type { HarnessTranscriptEvidence } from '../../harness-transcript'
 import type { RetainedRunEffect } from '../../retained-run-types'
@@ -975,4 +976,8 @@ export interface SpawnJournal {
 export interface ResultBlobStore {
   put(outRef: string, artifact: unknown): Promise<void>
   get(outRef: string): Promise<unknown | undefined>
+  /** Start a list whose items this store keeps outside memory. An artifact may hold such a list as
+   *  one of its own fields: it reads as a plain read-only array. A store without this method leaves
+   *  its caller to hold the items. */
+  openList?<T>(): StoredListWriter<T>
 }

@@ -4,6 +4,7 @@ import {
   AgentTurnFailureSchema,
 } from '@tangle-network/agent-interface/environment-provider'
 import { z } from 'zod'
+import { holdsStoredList, jsonTexts } from '../../durable/stored-list'
 import { jsonContentText } from '../json-content-hash'
 import { fnv1a32Hex } from '../util'
 import { causeChain } from './error-message'
@@ -193,6 +194,6 @@ export function executorFailureInfra(failure: ExecutorFailure): true | undefined
 
 /** Deterministic result pointer. FNV-1a identifies the value. It is not an integrity check. */
 export function contentRef(prefix: string, value: unknown): string {
-  const str = jsonContentText(value)
-  return `${prefix}:${fnv1a32Hex(str)}`
+  const text = holdsStoredList(value) ? jsonTexts(value) : [jsonContentText(value)]
+  return `${prefix}:${fnv1a32Hex(text)}`
 }

@@ -55,6 +55,7 @@ export function guardRunPersistence(
     blobs: {
       get: (ref) => operation(() => blobs.get(ref)),
       put: (ref, artifact) => operation(() => blobs.put(ref, artifact)),
+      ...(blobs.openList === undefined ? {} : { openList: <T>() => blobs.openList!<T>() }),
     } satisfies ResultBlobStore,
     get failed() {
       return failure !== undefined
