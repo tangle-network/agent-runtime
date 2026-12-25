@@ -213,9 +213,14 @@ const releaseSteps = scripts['release:check:package'].split(' && ')
 assertEqual(releaseSteps.slice(-3).join(' && '), `pnpm run typecheck && pnpm run lint && ${versionFree}`, 'release:check:package end')
 for (const [part, tests] of [
   ['latency', 'vitest run --project serial'],
-  ['suite', 'vitest run --project parallel'],
+  ['suite', "node scripts/run-beside.mjs 'pnpm run test:placement-windows' 'vitest run --project parallel'"],
   ['queues', "node scripts/run-beside.mjs 'vitest run --project serial-a' 'vitest run --project serial-b' 'vitest run --project serial-c'"],
 ]) assertEqual(scripts[`release:check:${part}`], `pnpm run build && ${tests} && ${versionFree}`, `release:check:${part}`)
+assertEqual(
+  scripts['test:placement-windows'],
+  'RUNTIME_FULL_PLACEMENT_WINDOWS=1 vitest run --project placement-windows',
+  'full placement windows lane',
+)
 const vitestConfig = readFileSync(resolve(repoRoot, 'vitest.config.ts'), 'utf8')
 const vitestProjects = [
   ...vitestConfig.matchAll(/test: \{\s*name: '([^']+)'/gu),
@@ -223,7 +228,7 @@ const vitestProjects = [
 ].map((match) => match[1])
 assertEqual(
   vitestProjects.toSorted().join(','),
-  'parallel,serial,serial-a,serial-b,serial-c',
+  'parallel,placement-windows,serial,serial-a,serial-b,serial-c',
   'all Vitest projects selected by release:check',
 )
 // The version check opens the registry-dependent steps, so a taken version or a registry fault costs minutes.

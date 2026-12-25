@@ -34,7 +34,7 @@ afterAll(async () => {
 // refusal the SDK's own retries pass on. A window longer than the outage recovers the same
 // execution: the runtime keeps reading until its window ends, which is after the outage however
 // long the SDK retried first. A shorter window ends the execution down on the refusal in either
-// phase. Release qualification also measures the no-deadline default through the real observer.
+// phase.
 const capacityWindowMs = 12_000
 const capacityOutage = { ms: 6_000, retryAfterSeconds: 1, phases: ['acquisition', 'observation'] }
 

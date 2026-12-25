@@ -7,6 +7,11 @@ import { HANG_BOUND_MS } from './tests/helpers/observable-state'
 // source and reports their failures as ours.
 const exclude = ['**/node_modules/**', 'dist/**', 'bench/**', '**/.claude/worktrees/**', '**/_wt/**']
 
+// With RUNTIME_FULL_PLACEMENT_WINDOWS set this proof waits out the SDK's and Runtime's default
+// placement windows (an 8 minute outage, little CPU), so release:check:suite runs it beside the
+// parallel project (scripts/run-beside.mjs). It is the only check of those defaults.
+const placementWindows = ['tests/integration/placement-capacity-room.test.ts']
+
 // Keep the process/deadline suites and the whole real-subprocess contention class out of the
 // parallel pool. They spawn real OS processes (seat-pause spawn+poll, the tangle Sandbox provider,
 // the in-place CLI harness) and gate on output in `expect.poll` windows; under pool contention
@@ -160,9 +165,10 @@ export default defineConfig({
         extends: true,
         test: {
           name: 'parallel',
-          exclude: [...exclude, ...serial, ...serialQueues],
+          exclude: [...exclude, ...serial, ...serialQueues, ...placementWindows],
         },
       },
+      { extends: true, test: { name: 'placement-windows', include: placementWindows, exclude } },
       serialQueue('serial', serial, 1),
       serialQueue('serial-a', serialA, 2),
       serialQueue('serial-b', serialB, 2),

@@ -26,6 +26,8 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const sourcePackage = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'))
 const runtimeName = '@tangle-network/agent-runtime'
 const exactChecks = Object.keys(UPSTREAM_CONTRACTS)
+// A contract that hangs ends here, so the others still run inside the job's limit (upstream-evidence.yml).
+const CONTRACT_TIMEOUT_MS = 3 * 60_000
 const args = process.argv.slice(2)
 if (args[0] === '--') args.shift()
 const { values } = parseArgs({
@@ -113,9 +115,7 @@ try {
     archive,
     installed,
   )
-  const contract = check === 'all'
-    ? Object.fromEntries(exactChecks.map((name) => [name, runConsumer(name, consumer)]))
-    : runConsumer(check, consumer)
+  const contract = check === 'all' ? runEveryContract(consumer) : runConsumer(check, consumer)
   const result = {
     schema: `agent-runtime/upstream-contract-${values.candidate ? 'candidate' : 'attestation'}/v1`,
     requirement: check,
@@ -190,9 +190,29 @@ function writeConsumerFiles(consumerRoot, archivePath, releaseCohort) {
   )
 }
 
+/** Run every contract although one fails, then fail naming each that did. */
+function runEveryContract(consumerRoot) {
+  const contracts = {}
+  const failed = []
+  for (const name of exactChecks) {
+    const startedAt = Date.now()
+    let outcome = 'passed'
+    try {
+      contracts[name] = runConsumer(name, consumerRoot)
+    } catch (error) {
+      outcome = 'FAILED'
+      failed.push(name)
+      process.stderr.write(`${name} failed: ${error instanceof Error ? error.message : String(error)}\n`)
+    }
+    process.stdout.write(`${name} ${outcome} in ${((Date.now() - startedAt) / 1000).toFixed(1)} s\n`)
+  }
+  if (failed.length > 0) throw new Error(`upstream contracts failed: ${failed.join(', ')}`)
+  return contracts
+}
+
 function runConsumer(check, consumerRoot) {
   const lines = run(process.execPath, ['consumer.mjs', check], consumerRoot,
-    { ...process.env, FORCE_COLOR: '0' }).trim().split('\n').filter(Boolean)
+    { ...process.env, FORCE_COLOR: '0' }, CONTRACT_TIMEOUT_MS).trim().split('\n').filter(Boolean)
   const json = lines.at(-1)
   if (!json) throw new Error(`packed contract ${check} produced no JSON result`)
   return JSON.parse(json)
@@ -308,8 +328,8 @@ function sha256File(path) {
   return createHash('sha256').update(readFileSync(path)).digest('hex')
 }
 
-function run(program, args, cwd, env = process.env) {
-  const result = spawnSync(program, args, { cwd, env, encoding: 'utf8' })
+function run(program, args, cwd, env = process.env, timeout = undefined) {
+  const result = spawnSync(program, args, { cwd, env, encoding: 'utf8', timeout })
   if (result.status !== 0) {
     throw new Error(
       [`${program} ${args.join(' ')} failed`, result.error?.message, result.stdout?.trim(), result.stderr?.trim()]

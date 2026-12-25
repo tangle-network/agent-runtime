@@ -9,14 +9,25 @@ import { runtimeToolDeclarations, testAgentProfile } from '../../kernel/test-age
 import { ProcessFixture, prepareExecutables } from './uncertain-create-harness'
 
 const createBudgetMs = 5_000
-const placementTiming = {
-  provider: { readyTimeoutMs: createBudgetMs },
-  executor: { capacityRetryWindowMs: 2 * createBudgetMs },
-  roomAfter: 12 * createBudgetMs,
-  minimumRefusal: 3 * createBudgetMs,
-  deadline: 10 * createBudgetMs,
-  success: 24 * createBudgetMs,
-}
+// The release gate runs the room case past the SDK and Runtime defaults (vitest.config.ts).
+const placementTiming =
+  process.env.RUNTIME_FULL_PLACEMENT_WINDOWS === '1'
+    ? {
+        provider: {},
+        executor: {},
+        roomAfter: 8 * 60_000,
+        minimumRefusal: 7 * 60_000,
+        deadline: 13 * 60_000,
+        success: 20 * 60_000,
+      }
+    : {
+        provider: { readyTimeoutMs: createBudgetMs },
+        executor: { capacityRetryWindowMs: 2 * createBudgetMs },
+        roomAfter: 12 * createBudgetMs,
+        minimumRefusal: 3 * createBudgetMs,
+        deadline: 10 * createBudgetMs,
+        success: 24 * createBudgetMs,
+      }
 
 /**
  * Drive a provider root whose every create a Sandbox-shaped HTTP service refuses with the real
