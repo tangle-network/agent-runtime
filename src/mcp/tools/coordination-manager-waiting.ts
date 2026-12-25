@@ -322,9 +322,9 @@ async function awaitSettlement(
 function isTurnNews(env: WaitingEnv, { event }: BusRecord<CoordinationEvent>): boolean {
   if (event.type === 'finding')
     return event.finding.analyst === 'machine' || event.finding.analyst.startsWith('online:')
-  // A restart publishes every earlier ending again. The turn may have heard of it already.
+  // A restart publishes every earlier ending again. This one was sent before.
   if (event.type === 'settled')
-    return !(event.worker.resumed && env.state.heardBefore.has(event.worker.id))
+    return !(event.worker.resumed && env.state.toldBefore.has(event.worker.id))
   return event.type === 'map' || isWorkerQuestion(env, event)
 }
 
@@ -359,6 +359,10 @@ async function nextTurnNews(
 ): Promise<TurnNews | undefined> {
   const { bus, workers, state, opts } = env
   await env.ready()
+  // An ending this manager received before a restart waits for nobody: it is delivered already.
+  for (const { seq, event } of bus.queued(['settled']))
+    if (event.type === 'settled' && event.worker.resumed && state.toldBefore.get(event.worker.id))
+      deliverToTurn(env, seq)
   let changed = (): void => undefined
   // One waiter on the drain at a time. An idle cursor is asked again after an event or a step.
   let draining = false
@@ -434,20 +438,31 @@ function turnNews(
   }
 }
 
-async function settleTurnNote(
+/** Take one queued event as delivered to the running attempt. */
+function deliverToTurn(
   { bus, state }: WaitingEnv,
+  seq: number,
+): BusRecord<CoordinationEvent> | undefined {
+  const record = bus.take?.(seq)
+  if (record !== undefined)
+    state.deliveries.push({ record, attempt: state.driverAttempt, acknowledged: false })
+  return record
+}
+
+async function settleTurnNote(
+  env: WaitingEnv,
   news: TurnNews,
   receipt: InboxReceipt,
 ): Promise<void> {
+  const { bus, state } = env
   const taken = receipt.status !== 'failed'
   for (const { worker, lastActivityAt } of news.silent)
     state.namedSilent.set(worker, lastActivityAt)
   const carried: Array<BusRecord<CoordinationEvent>> = []
   for (const queued of news.records) {
-    const record = taken ? bus.take?.(queued.seq) : queued
+    const record = taken ? deliverToTurn(env, queued.seq) : queued
     if (record === undefined) continue
-    if (taken) state.deliveries.push({ record, attempt: state.driverAttempt, acknowledged: false })
-    else state.unconfirmedNotes.add(record.seq)
+    if (!taken) state.unconfirmedNotes.add(record.seq)
     carried.push(record)
   }
   if (carried.length === 0) return

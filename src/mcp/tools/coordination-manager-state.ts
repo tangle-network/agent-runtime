@@ -32,8 +32,9 @@ export interface ManagerState {
   /** Bus `seq` of each event whose mid-turn note may or may not have arrived: only a wake carries
    *  it from then on. */
   readonly unconfirmedNotes: Set<number>
-  /** Workers whose ending an earlier process told this manager, or may have told it. */
-  readonly heardBefore: ReadonlySet<string>
+  /** Workers whose ending an earlier process sent this manager: whether the manager received it, or
+   *  may have. */
+  readonly toldBefore: ReadonlyMap<string, boolean>
   /** The activity instant after which each silent worker was last named in a mid-turn note. */
   readonly namedSilent: Map<string, number>
   /** Set once a wake has told this manager the deadline is near. From then on open work does not
@@ -71,11 +72,7 @@ export function createManagerState(opts: CoordinationToolsOptions): ManagerState
     checkReads: [],
     inFlightDrain: null,
     unconfirmedNotes: new Set(),
-    heardBefore: new Set(
-      (opts.priorJournal ?? []).flatMap(({ event }) =>
-        event.type === 'acknowledgement' ? (event.acknowledgement.workers ?? []) : [],
-      ),
-    ),
+    toldBefore: toldBefore(opts.priorJournal ?? []),
     namedSilent: new Map(),
     deadlineNoticeDelivered: false,
   }
@@ -105,6 +102,18 @@ export function appendCheckRead(
   })
   state.checkReads.push(entry)
   return entry
+}
+
+function toldBefore(
+  prior: ReadonlyArray<BusRecord<CoordinationEvent>>,
+): ReadonlyMap<string, boolean> {
+  const told = new Map<string, boolean>()
+  for (const { event } of prior) {
+    if (event.type !== 'acknowledgement') continue
+    const { workers = [], by } = event.acknowledgement
+    for (const worker of workers) told.set(worker, by !== 'failed' || told.get(worker) === true)
+  }
+  return told
 }
 
 /** The `workers` field of an acknowledgement of these events. */

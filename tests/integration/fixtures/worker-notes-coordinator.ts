@@ -47,6 +47,8 @@ const { result } = await supervisePursuit(
       ...(input.heartbeatMs === undefined ? {} : { heartbeatMs: input.heartbeatMs }),
     },
     ...(input.stallAfterMs === undefined ? {} : { stallAfterMs: input.stallAfterMs }),
+    // An observed run publishes its earlier settlements again after a restart.
+    onCoordinationEvent: () => undefined,
     retainedAtSettlement: 'release',
     teardownConfirmMs: 0,
     deliverable: { check: (out) => (out as { answer?: string })?.answer === 'assembled' },
