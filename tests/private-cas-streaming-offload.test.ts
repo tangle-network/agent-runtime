@@ -523,6 +523,72 @@ it('a pass copies host-only objects with several durable copies in flight', asyn
   expect(await artifacts.offload()).toMatchObject({ durable: 32, uploaded: 0, pending: [] })
 })
 
+// A full pass rebuilt its index from the listing it began with, so an object stored while it copied
+// was left out of the count, and out of the budget, until the next full pass.
+it('a full pass counts an object stored while it was copying', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'cas-pass-during-put-'))
+  roots.push(root)
+  const local = join(root, 'local')
+  const early = 'host-only before the pass'
+  const late = 'stored while the pass copies'
+  const [earlyHex, lateHex] = [early, late].map((text) =>
+    createHash('sha256').update(text).digest('hex'),
+  ) as [string, string]
+  await mkdir(join(local, 'sha256', earlyHex.slice(0, 2)), { recursive: true })
+  await writeFile(join(local, 'sha256', earlyHex.slice(0, 2), earlyHex), early)
+  const durable = await diskS3StreamStore(join(root, 'remote'))
+  let started!: () => void
+  let complete!: () => void
+  const copying = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  const release = new Promise<void>((resolve) => {
+    complete = resolve
+  })
+  const artifacts = createPrivateCasArtifactPort(local, 'test', {
+    durable: {
+      ...durable.store,
+      async putStream(object) {
+        if (object.digest === `sha256:${earlyHex}`) {
+          started()
+          await release
+        }
+        await durable.store.putStream!(object)
+      },
+    },
+  })
+  const pass = artifacts.offload()
+  await copying
+  const waiting = new AbortController()
+  const stored = artifacts.putStream!({
+    executionId: 'node',
+    purpose: 'task-output',
+    chunks: (async function* () {
+      yield Buffer.from(late)
+    })(),
+    signal: waiting.signal,
+  }).then(
+    () => 'returned before the pass ended',
+    () => 'stored, then stopped waiting for the pass',
+  )
+  await expect
+    .poll(() => readdir(join(local, 'durable', 'sha256')).catch(() => []), { timeout: 30_000 })
+    .toContain(lateHex)
+  // Once its receipt exists the put only waits for the pass; it rejects after it is indexed.
+  waiting.abort()
+  expect(await stored).toBe('stored, then stopped waiting for the pass')
+  complete()
+  const held = {
+    durable: 2,
+    pending: [],
+    evicted: 0,
+    localObjects: 2,
+    localBytes: Buffer.byteLength(early) + Buffer.byteLength(late),
+  }
+  expect(await pass).toMatchObject(held)
+  expect(await artifacts.offload()).toMatchObject(held)
+})
+
 it('a pass copies one object at a time to a buffered store, which holds each object in memory', async () => {
   const root = await mkdtemp(join(tmpdir(), 'cas-pass-buffered-'))
   roots.push(root)
