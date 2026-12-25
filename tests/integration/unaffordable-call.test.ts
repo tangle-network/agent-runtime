@@ -17,6 +17,8 @@ import { testAgentProfile } from '../kernel/test-agent-profile'
  *  their retries on calls the router refused before they ran. */
 const TOO_LITTLE =
   "opencode execution failed: OpenCode prompt returned an invalid assistant message (APIError 402) (upstream code balance_below_useful_answer): This key's remaining budget, after other in-flight requests, is below $2.4076"
+const MONTH_SPENT =
+  "opencode execution failed: OpenCode prompt returned an invalid assistant message (APIError 402) (upstream code monthly_budget_exhausted): This key's monthly budget is exhausted."
 const OTHER_402 =
   'opencode execution failed: OpenCode prompt returned an invalid assistant message (APIError 402) (upstream code model_not_covered): This model is not covered by the plan'
 
@@ -83,6 +85,16 @@ it('a root that pauses its stops waits briefly for money and goes on', async () 
     expect(record.error).toContain('balance_below_useful_answer')
     expect(record.error).toContain('$2.4076')
   }
+}, 60_000)
+
+it('a key whose monthly limit is used up makes the root wait too', async () => {
+  const { result, attempts } = await drive(MONTH_SPENT, 1, true)
+  expect(result.kind, JSON.stringify(result)).toBe('winner')
+  expect(attempts[0]).toMatchObject({
+    classification: 'unavailable',
+    unavailableSignal: 'monthly_budget_exhausted',
+    replacesStop: 'budget-exhausted',
+  })
 }, 60_000)
 
 it('any other root stops once its refusals repeat and nobody else is at work', async () => {
