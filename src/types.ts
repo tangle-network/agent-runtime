@@ -356,6 +356,10 @@ export type RuntimeStreamEvent =
       session?: RuntimeSession
       toolName: string
       toolCallId?: string
+      // The subagent that made the call, by the id of the call that started it, and the name it was
+      // given. Absent when the agent itself made the call, or its harness does not say.
+      childId?: string
+      childTitle?: string
       args?: unknown
       timestamp?: string
     }
@@ -365,6 +369,10 @@ export type RuntimeStreamEvent =
       session?: RuntimeSession
       toolName: string
       toolCallId?: string
+      // The subagent that made the call, by the id of the call that started it, and the name it was
+      // given. Absent when the agent itself made the call, or its harness does not say.
+      childId?: string
+      childTitle?: string
       result?: unknown
       status?: 'ok' | 'error'
       exitCode?: number
