@@ -37161,7 +37161,7 @@ The accounting channels a usage gap leaves incomplete.
 
 ### ExecutorProgressEvent
 
-> **ExecutorProgressEvent** = \{ `kind`: `"text_delta"`; `text`: `string`; \} \| \{ `kind`: `"reasoning_delta"`; `text`: `string`; \} \| \{ `kind`: `"tool_call"`; `toolName`: `string`; `toolCallId?`: `string`; `args?`: `unknown`; \} \| \{ `kind`: `"tool_result"`; `toolName`: `string`; `toolCallId?`: `string`; `result?`: `unknown`; `exitCode?`: `number`; `status?`: `"ok"` \| `"error"`; `error?`: \{ `type`: `string`; `message`: `string`; \}; \} \| \{ `kind`: `"interaction"`; `request`: `InteractionRequest`; \} \| \{ `kind`: `"child_task"`; `event`: `ChildTaskEvent`; \} \| \{ `kind`: `"awaiting-result"`; `since`: `string`; \}
+> **ExecutorProgressEvent** = \{ `kind`: `"text_delta"`; `text`: `string`; \} \| \{ `kind`: `"reasoning_delta"`; `text`: `string`; \} \| \{ `kind`: `"tool_call"`; `toolName`: `string`; `toolCallId?`: `string`; `childId?`: `string`; `childTitle?`: `string`; `args?`: `unknown`; \} \| \{ `kind`: `"tool_result"`; `toolName`: `string`; `toolCallId?`: `string`; `childId?`: `string`; `childTitle?`: `string`; `result?`: `unknown`; `exitCode?`: `number`; `status?`: `"ok"` \| `"error"`; `error?`: \{ `type`: `string`; `message`: `string`; \}; \} \| \{ `kind`: `"interaction"`; `request`: `InteractionRequest`; \} \| \{ `kind`: `"child_task"`; `event`: `ChildTaskEvent`; \} \| \{ `kind`: `"awaiting-result"`; `since`: `string`; \}
 
 Live output observed while an executor runs, in Runtime's own vocabulary. It carries what the
 backend produced — text, reasoning, tool activity, an interaction request — and never carries
@@ -37184,13 +37184,13 @@ never meter a budget.
 
 ##### Type Literal
 
-\{ `kind`: `"tool_call"`; `toolName`: `string`; `toolCallId?`: `string`; `args?`: `unknown`; \}
+\{ `kind`: `"tool_call"`; `toolName`: `string`; `toolCallId?`: `string`; `childId?`: `string`; `childTitle?`: `string`; `args?`: `unknown`; \}
 
 ***
 
 ##### Type Literal
 
-\{ `kind`: `"tool_result"`; `toolName`: `string`; `toolCallId?`: `string`; `result?`: `unknown`; `exitCode?`: `number`; `status?`: `"ok"` \| `"error"`; `error?`: \{ `type`: `string`; `message`: `string`; \}; \}
+\{ `kind`: `"tool_result"`; `toolName`: `string`; `toolCallId?`: `string`; `childId?`: `string`; `childTitle?`: `string`; `result?`: `unknown`; `exitCode?`: `number`; `status?`: `"ok"` \| `"error"`; `error?`: \{ `type`: `string`; `message`: `string`; \}; \}
 
 ***
 

@@ -23,6 +23,7 @@ import {
   mapSandboxEvent,
   mapSandboxToolEvent,
   terminalTextFromSandboxEvent,
+  toolChild,
 } from './sandbox-executor-output'
 import { projectSandboxOutcome, readSandboxOutcome } from './sandbox-outcome'
 import { canonicalStreamEventFromSandboxEvent } from './sandbox-transport-events'
@@ -505,6 +506,7 @@ function executorProgressStreamEvent(
       session,
       toolName: progress.toolName,
       ...(progress.toolCallId === undefined ? {} : { toolCallId: progress.toolCallId }),
+      ...toolChild(progress),
       ...(progress.args === undefined ? {} : { args: progress.args }),
       timestamp,
     }
@@ -516,6 +518,7 @@ function executorProgressStreamEvent(
       session,
       toolName: progress.toolName,
       ...(progress.toolCallId === undefined ? {} : { toolCallId: progress.toolCallId }),
+      ...toolChild(progress),
       ...(progress.result === undefined ? {} : { result: progress.result }),
       timestamp,
     }
