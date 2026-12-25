@@ -7,9 +7,8 @@
  * B billing the original user, the depth counter monotonically incremented,
  * and the run/turn correlation IDs preserved end-to-end.
  *
- * The actual depth refusal (HTTP 413 at MAX_DEPTH) is enforced by
- * `agent-gateway`'s middleware; this module owns the names + the propagation
- * rules so both sides agree.
+ * The receiving gateway refuses at its own limit (HTTP 429); this module owns the
+ * names + the propagation rules so both sides agree.
  *
  * Full protocol: `docs/agent-bus-protocol.md`.
  *
@@ -20,7 +19,7 @@
 export const FORWARD_HEADERS = {
   /** Forwarded original-user identity (`Bearer sk-tan-<user>`); downstream gateways bill against this. */
   authorization: 'x-tangle-forwarded-authorization',
-  /** Monotonically incremented on every gateway hop. Refused at MAX_DEPTH. */
+  /** Monotonically incremented on every gateway hop. Refused at the receiver's limit. */
   depth: 'x-tangle-forwarded-depth',
   /** Top-level conversation run identifier, propagated through every nested call. */
   runId: 'x-tangle-runid',
@@ -31,9 +30,6 @@ export const FORWARD_HEADERS = {
   /** Logical conversation peer label at the sending side, for trace stitching. */
   speaker: 'x-tangle-speaker',
 } as const
-
-/** Hard cap on chained gateway hops; refused beyond this. Default keeps recursion bounded. */
-export const DEFAULT_MAX_FORWARD_DEPTH = 4
 
 /**
  * Lowercase a header lookup so we read the same key regardless of source
@@ -60,17 +56,6 @@ export function readDepth(
     )
   }
   return n
-}
-
-/**
- * Refuse further forwarding when the inbound depth has reached the limit.
- * Callers (the gateway middleware) translate the boolean to an HTTP 413.
- */
-export function isDepthExceeded(
-  inboundDepth: number,
-  max: number = DEFAULT_MAX_FORWARD_DEPTH,
-): boolean {
-  return inboundDepth >= max
 }
 
 /**
