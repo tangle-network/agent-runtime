@@ -184,7 +184,6 @@ it('settles a finished run whose answer was cut as done', async () => {
             data: {
               ...statusSettled.data,
               replayUnavailable: true,
-              success: false,
               answerIncomplete: true,
               code,
               message,

@@ -185,13 +185,14 @@ export function createProviderFailureLedger(): {
   return {
     answerCut: () => cut,
     observe(event, sandboxEvent) {
-      const failureEvent = providerFailureEvent(event, sandboxEvent)
-      const code = failureCode(failureEvent?.data) ?? turnFailureOf(failureEvent?.data)?.code
-      if (code === ANSWER_INCOMPLETE) {
+      const { data, type } = sandboxEvent
+      const end = type === 'done' || type === 'result'
+      if (end && [failureCode(data), turnFailureOf(data)?.code].includes(ANSWER_INCOMPLETE)) {
         // The work is done. Reported as a failure, the turn would run it a second time.
         cut = succeeded = true
         return
       }
+      const failureEvent = providerFailureEvent(event, sandboxEvent)
       if (failureEvent) {
         failures.push(failureEvent)
         if (failureEvent.type !== 'error') verdicts += 1
