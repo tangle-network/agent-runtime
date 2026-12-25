@@ -1,5 +1,6 @@
 import type { ReasoningEffort } from '@tangle-network/agent-interface'
 import type { RuntimeHooks } from '../../../runtime-hooks'
+import type { JudgeWorker } from '../judgement'
 import type { WorkerTraceResolver } from '../worker-trace'
 import type { Budget } from './accounting'
 import type { Agent } from './agent-scope'
@@ -101,6 +102,8 @@ export interface SupervisorOpts {
    *  environment is released and the worker stays settled `done` with its `budgetViolation`.
    *  Default 600,000 (`DEFAULT_BUDGET_STOP_HOLD_MS`); `0` keeps none. */
   readonly budgetStopHoldMs?: number
+  /** Judge each finished child whose spawn named `goodWhen`; see `SuperviseOptions.judgeWorker`. */
+  readonly judgeWorker?: JudgeWorker
   /**
    * OTP intensity breaker: more than `maxRestarts` child restarts within `withinMs`
    * trips the supervisor to `no-winner` rather than restarting forever.

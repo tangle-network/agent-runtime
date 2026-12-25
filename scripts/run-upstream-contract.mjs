@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { readReleaseCohort } from './release-cohort.mjs'
 import { UPSTREAM_CONTRACTS } from './lib/upstream-contract.mjs'
+import { pnpmCutoffSettings } from './lib/registry-cutoff.mjs'
 import { requiredPackedDevelopmentDependency, requiredPackedPeerCandidateVersion } from './lib/packed-package-test.mjs'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -179,6 +180,8 @@ function writeConsumerFiles(consumerRoot, archivePath, releaseCohort) {
       'strictPeerDependencies: true',
       'overrides:',
       ...Object.entries(exactCohortVersions).map(([name, version]) => `  '${name}': '${version}'`),
+      // The registry as the gate saw it: a dependency published since must not reach Publish first.
+      ...pnpmCutoffSettings(releaseCohort.registryCutoff),
       '',
     ].join('\n'),
   )

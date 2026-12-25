@@ -22,6 +22,7 @@ import type { RuntimeFailureCause } from '../../runtime/failure-cause'
 import type { CheckVerdict, DeliverableSpec } from '../../runtime/supervise/completion-gate'
 import type { CheckRead } from '../../runtime/supervise/continuation'
 import type { BusRecord, BusStats } from '../../runtime/supervise/event-bus'
+import type { GoodWhen, WorkJudgement } from '../../runtime/supervise/judgement'
 import type { PeerMailbox, PeerMailLimits } from '../../runtime/supervise/peer-mail'
 import type { McpToolDescriptor } from '../server'
 import type {
@@ -42,6 +43,7 @@ import type {
   AuthorizeDownMessage,
   ContinuityMode,
   DownMessageEvent,
+  SteerExpectation,
   WorkerResumeContext,
 } from './coordination-messages'
 import type {
@@ -72,7 +74,10 @@ export interface SettledWorker {
   /** Conserved spend. Missing means unavailable; unknown accounting remains explicitly unknown. */
   readonly spent?: Spend
   readonly score?: number
+  /** The worker completed its assignment. It says nothing about how good the output is. */
   readonly valid?: boolean
+  /** Whether the output was good, and who said so. Absent: nobody was asked. */
+  readonly judgement?: WorkJudgement
   readonly outRef?: string
   readonly reason?: string
   /** Why a `down` worker failed, as values: branch on `code` and `owner`, never on `reason`. */
@@ -153,6 +158,8 @@ export interface WorkerSpawnContext {
    *  it to hand the successor its predecessor's workspace or retained output; Runtime mounts
    *  nothing on its behalf. Independent of `resume`, which re-attaches the same node's session. */
   readonly successorOf?: string
+  /** What the manager said would show this worker's output is good (`spawn_worker`'s `goodWhen`). */
+  readonly goodWhen?: GoodWhen
   /** Present only when a map route started this spawn ({@link MapOnSettleRoute}) — authored by
    *  the runtime, never accepted from tool arguments. A node-pinning seam reads it to admit the
    *  map's item or join node, which no driver may spawn. */
@@ -548,7 +555,7 @@ export interface CoordinationTools {
   steerWorker(
     workerId: string,
     instruction: string,
-    options?: { readonly interrupt?: boolean },
+    options?: { readonly interrupt?: boolean; readonly expect?: SteerExpectation },
   ): Promise<DownMessageEvent>
   /**
    * Abort ONE live worker this manager spawned, through the worker's own per-child abort chain

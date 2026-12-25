@@ -15,6 +15,7 @@ import type {
   DownMessageDeliveryAttempt,
   DownMessageDeliveryOutcome,
   DownMessageEvent,
+  SteerExpectation,
 } from './coordination-messages'
 
 /** Whether this worker's executor EXPOSES an inbox at all (`Scope.progress().steerable`). Guarded
@@ -80,6 +81,7 @@ export function createDownMessages({
     instruction: string,
     interrupt: boolean,
     questionId?: string,
+    expect?: SteerExpectation,
   ): ContinuationInstruction => {
     const workerIdentity = opts.scope.view.nodes.find((node) => node.id === workerId)?.identity
     let authorizedInstruction = instruction
@@ -121,6 +123,7 @@ export function createDownMessages({
       ...(workerIdentity !== undefined ? { workerIdentity } : {}),
       interrupt,
       ...(questionId !== undefined ? { questionId } : {}),
+      ...(expect !== undefined ? { expect } : {}),
     })
   }
 
@@ -316,10 +319,17 @@ export function createDownMessages({
   const steerWorker = async (
     workerId: string,
     instruction: string,
-    options: { readonly interrupt?: boolean } = {},
+    options: { readonly interrupt?: boolean; readonly expect?: SteerExpectation } = {},
   ): Promise<DownMessageEvent> => {
     const interrupt = options.interrupt === true
-    const authorized = authorizeInstruction('steer', workerId, instruction, interrupt)
+    const authorized = authorizeInstruction(
+      'steer',
+      workerId,
+      instruction,
+      interrupt,
+      undefined,
+      options.expect,
+    )
     await recordInstruction(authorized)
     return await attemptDelivery(authorized, {
       steer: authorized.instruction,
