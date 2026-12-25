@@ -504,7 +504,9 @@ class ScopeSpawner<Out> {
       const leave = treeMoney(this.deps.workerSlots).join(
         () => live.status === 'running' && !live.executorDone && live.machineWait === undefined,
       )
-      void childRun.finally(() => leave())
+      // Both arms: a rejection left to this second reader alone would end the process.
+      const left = () => leave()
+      childRun.then(left, left)
     }
     // `runChild` owns the ticket from here: a leak at the join barrier is a child that never settled.
     args.pool.attribute(ticket, { stage: 'executing' })
