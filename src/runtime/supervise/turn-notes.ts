@@ -173,6 +173,8 @@ export async function tellDuringTurn({
     if (news === undefined) return
     const messageId = `worker-note:${randomUUID()}`
     const receipt = await sendNote(deliver, messageId, composeTurnNote(news), signal)
+    // Read before the news is recorded: the lead's next model call may start meanwhile.
+    const answeredAt = steps.count
     if (receipt?.status === 'failed' && receipt.cause === 'unavailable') {
       await sleep(repeatMs, signal)
       repeatMs = Math.min(repeatMs * 2, LONGEST_REPEAT_MS)
@@ -188,6 +190,6 @@ export async function tellDuringTurn({
       },
     )
     repeatMs = FIRST_REPEAT_MS
-    read = steps.count
+    read = answeredAt
   }
 }
