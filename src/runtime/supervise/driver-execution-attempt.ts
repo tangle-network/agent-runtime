@@ -90,7 +90,7 @@ interface DriverTurnSink {
   readonly observeProgress: (event: ExecutorProgressEvent) => void
   readonly state: DriverSessionState
   readonly turnCap: number
-  readonly onModelEvent?: () => void
+  readonly onModelEvent?: (event?: ExecutorProgressEvent) => void
 }
 
 /** The failure a terminal artifact reports, as the error a failed harness turn raises. */
@@ -464,7 +464,7 @@ export class DriverExecutionAttempt {
         // A progress event carries the driver's observed output, never accounting: it is
         // retained in the run directory as it arrives and never reaches a meter.
         sink.observeProgress(event.progress)
-        sink.onModelEvent?.()
+        sink.onModelEvent?.(event.progress)
       } else {
         meterUsageEvent(this.ownerUsage, event)
         this.pendingUsage = true

@@ -29,6 +29,11 @@ export interface ManagerState {
    * cursor) whenever it lands.
    */
   inFlightDrain: Promise<boolean> | null
+  /** Bus `seq` of each event whose mid-turn note may or may not have arrived: only a wake carries
+   *  it from then on. */
+  readonly unconfirmedNotes: Set<number>
+  /** The activity instant after which each silent worker was last named in a mid-turn note. */
+  readonly namedSilent: Map<string, number>
   /** Set once a wake has told this manager the deadline is near. From then on open work does not
    *  refuse its `submit_result` or `stop`: the notice asks for the best result now, and the workers
    *  still running are torn down when the manager settles. */
@@ -63,6 +68,8 @@ export function createManagerState(opts: CoordinationToolsOptions): ManagerState
     lastRejection: undefined,
     checkReads: [],
     inFlightDrain: null,
+    unconfirmedNotes: new Set(),
+    namedSilent: new Map(),
     deadlineNoticeDelivered: false,
   }
 }

@@ -62,6 +62,13 @@ export interface Executor<Out> {
   // biome-ignore lint/suspicious/noConfusingVoidType: void is the legacy contract; boolean adds an acknowledgement without breaking existing executors.
   deliver?(msg: unknown): void | boolean
   /**
+   * True while a message handed to `deliver` joins the turn that runs now: the agent reads it at
+   * its next model call and nothing it is doing is cut short. A manager's own executor answers
+   * this so Runtime can tell the manager about its workers mid-turn. Omit it, or return false, when
+   * messages wait for a turn boundary or interrupt the turn.
+   */
+  takesNotes?(): boolean
+  /**
    * Optional LIVE progress: what this worker is doing RIGHT NOW, read synchronously and
    * cheaply while `execute` is still streaming. The scope already derives activity timing,
    * turns, and spend from the metered usage stream for EVERY executor; this adds only what

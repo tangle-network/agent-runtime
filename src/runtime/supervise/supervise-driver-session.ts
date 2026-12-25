@@ -149,6 +149,7 @@ export function driveHarnessFromBackend(
     return deliver.call(state.activeExecutor, message) !== false
   }
   drive.deliverReady = (): boolean => state.activeExecutor !== undefined
+  drive.takesNotes = (): boolean => state.activeExecutor?.takesNotes?.() ?? false
   // The enclosing scope collects the trace after this drive clears its live executor.
   // Keep the current attempt's source available without making it a live delivery target.
   drive.traceSource = () => state.lastExecutor?.traceSource?.()
