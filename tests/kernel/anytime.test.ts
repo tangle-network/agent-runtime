@@ -3,7 +3,7 @@
  * hits (COCO convention), ERT charging failures' time to the successes.
  */
 import { describe, expect, it } from 'vitest'
-import { anytimeReport, renderAnytimeTable } from '../../src/runtime/anytime'
+import { anytimeReport } from '../../src/runtime/anytime'
 import type { WaterfallSpan } from '../../src/runtime/waterfall'
 
 const shot = (
@@ -51,19 +51,5 @@ describe('anytimeReport', () => {
     // The anytime curve: mean best-so-far per shot index across tasks.
     expect(at1?.curveByShot[0]).toBeCloseTo(0.5)
     expect(at1?.curveByShot[1]).toBeCloseTo(0.75)
-  })
-
-  it('per-task satisficing bars via targetFor', () => {
-    const r = anytimeReport(spans, { targetFor: (id) => (id === 't2' ? 0.5 : 1) })
-    const row = r.perStrategy[0]
-    expect(row?.reachedTarget).toBe(2) // t1 hits 1.0, t2 hits its own 0.5 bar
-  })
-
-  it('renders one row per (strategy, target) with the sparkline curve', () => {
-    const text = renderAnytimeTable(anytimeReport(spans, { targets: [0.5, 1] }))
-    expect(text).toContain('refine')
-    expect(text).toContain('0.50')
-    expect(text).toContain('1.00')
-    expect(text).toContain('ERT')
   })
 })

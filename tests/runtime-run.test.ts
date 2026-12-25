@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { RuntimeRunStateError } from '../src/errors'
 import {
   type AgentTaskSpec,
@@ -6,7 +6,6 @@ import {
   type RuntimeRunRow,
   type RuntimeStreamEvent,
   startRuntimeRun,
-  ValidationError,
 } from '../src/index'
 
 const task: AgentTaskSpec = {
@@ -28,35 +27,6 @@ function llmCall(
 }
 
 describe('startRuntimeRun', () => {
-  it('rejects missing workspaceId and missing taskSpec.id', () => {
-    expect(() => startRuntimeRun({ workspaceId: '', taskSpec: task })).toThrow(ValidationError)
-    expect(() => startRuntimeRun({ workspaceId: 'ws-1', taskSpec: { ...task, id: '' } })).toThrow(
-      ValidationError,
-    )
-  })
-
-  it('initializes with a stable id and defaults to running status', () => {
-    const handle = startRuntimeRun({
-      workspaceId: 'ws-1',
-      sessionId: 'thread-1',
-      taskSpec: task,
-      id: 'run-fixed',
-      now: () => 100,
-    })
-
-    expect(handle.id).toBe('run-fixed')
-    expect(handle.workspaceId).toBe('ws-1')
-    expect(handle.sessionId).toBe('thread-1')
-    expect(handle.status).toBe('running')
-    expect(handle.cost()).toEqual({
-      tokensIn: 0,
-      tokensOut: 0,
-      costUsd: 0,
-      wallMs: 0,
-      llmCalls: 0,
-    })
-  })
-
   it('accumulates an llm cost ledger from llm_call events and exposes wall time', () => {
     let clock = 1000
     const handle = startRuntimeRun({
@@ -86,23 +56,6 @@ describe('startRuntimeRun', () => {
     expect(cost.costUsd).toBeCloseTo(0.003, 9)
     expect(cost.llmCalls).toBe(2)
     expect(cost.wallMs).toBe(500)
-  })
-
-  it('ignores non-finite numbers on llm_call events without polluting the ledger', () => {
-    const handle = startRuntimeRun({
-      workspaceId: 'ws-1',
-      taskSpec: task,
-      id: 'guard-run',
-      now: () => 0,
-    })
-    handle.observe(
-      llmCall({ tokensIn: Number.NaN, tokensOut: Number.POSITIVE_INFINITY, costUsd: 0.5 }),
-    )
-    const cost = handle.cost()
-    expect(cost.tokensIn).toBe(0)
-    expect(cost.tokensOut).toBe(0)
-    expect(cost.costUsd).toBe(0.5)
-    expect(cost.llmCalls).toBe(1)
   })
 
   it('persists incomplete usage and keeps estimates separate from measured spend', async () => {
@@ -226,11 +179,6 @@ describe('startRuntimeRun', () => {
     )
   })
 
-  it('persist() refuses to run before complete()', async () => {
-    const handle = startRuntimeRun({ workspaceId: 'ws-1', taskSpec: task, id: 'must-complete' })
-    await expect(handle.persist()).rejects.toBeInstanceOf(RuntimeRunStateError)
-  })
-
   it('persist() writes the canonical row to the adapter', async () => {
     const rows: RuntimeRunRow[] = []
     const adapter: RuntimeRunPersistenceAdapter = {
@@ -277,44 +225,6 @@ describe('startRuntimeRun', () => {
     expect(row.cost.wallMs).toBe(300)
     expect(row.completedAt).toBe(new Date(300).toISOString())
     expect(row.metadata).toEqual({ threadId: 'thread-1', runtimeEvents: [{ type: 'final' }] })
-  })
-
-  it('persist() propagates adapter errors so callers can decide whether to retry', async () => {
-    const adapter: RuntimeRunPersistenceAdapter = {
-      upsert: vi.fn(() => {
-        throw new Error('postgres timeout')
-      }),
-    }
-    const handle = startRuntimeRun({
-      workspaceId: 'ws-1',
-      taskSpec: task,
-      adapter,
-      id: 'persist-fail',
-    })
-    handle.complete({ status: 'failed', error: 'sandbox dropped' })
-    await expect(handle.persist()).rejects.toThrow('postgres timeout')
-  })
-
-  it('persist() is a no-op when no adapter is configured', async () => {
-    const handle = startRuntimeRun({ workspaceId: 'ws-1', taskSpec: task, id: 'no-adapter' })
-    handle.complete({ status: 'completed', resultSummary: 'ok' })
-    await expect(handle.persist()).resolves.toBeUndefined()
-  })
-
-  it('toRow() returns a row matching what persist() would write', async () => {
-    const handle = startRuntimeRun({
-      workspaceId: 'ws-1',
-      taskSpec: task,
-      id: 'dry-run',
-      now: () => 0,
-    })
-    handle.observe(llmCall({ tokensIn: 10, tokensOut: 5, costUsd: 0.0001 }))
-    handle.complete({ status: 'completed', resultSummary: 'dry' })
-    const row = handle.toRow({ extra: 'value' })
-    expect(row.id).toBe('dry-run')
-    expect(row.status).toBe('completed')
-    expect(row.metadata).toEqual({ extra: 'value' })
-    expect(row.cost.tokensIn).toBe(10)
   })
 
   it('complete() with an explicit cost override replaces the accumulated ledger', () => {

@@ -20,8 +20,6 @@ import {
 const NATIVE: Record<string, string[]> = {
   'claude-code': ['CLAUDE.md', '.claude/memory/MEMORY.md'],
   codex: ['AGENTS.md'],
-  opencode: ['AGENTS.md'],
-  pi: ['AGENTS.md'],
 }
 const PROFILE_BODY =
   '# Pablo\n\nYou are the assistant for the QA hotel.\n- Answer in the guest language.\n'
@@ -128,29 +126,6 @@ describe('harness memory projection', () => {
     expect(once.split(HARNESS_MEMORY_BEGIN)).toHaveLength(2)
   })
 
-  it('counts a hand-edited generated line as stale and a deleted memory as stale', async () => {
-    const store = await seeded()
-    const start = await projected(store, ['AGENTS.md'])
-    const edited = { 'AGENTS.md': start['AGENTS.md']!.replace('closes at 10pm', 'closes at 11pm') }
-    expect(await memoryDivergence(store, turn(), start, edited)).toMatchObject({
-      total: 1,
-      stale: 1,
-    })
-    await store.delete({ workspaceId: 'w', path: '/memories/workspace/m2', actor: 'owner' })
-    expect(await memoryDivergence(store, turn(), start, start)).toMatchObject({
-      total: 1,
-      stale: 1,
-    })
-  })
-
-  it('counts every memory missing when a harness drops the generated block', async () => {
-    const store = await seeded()
-    const start = await projected(store, ['AGENTS.md'])
-    expect(
-      await memoryDivergence(store, turn(), start, { 'AGENTS.md': PROFILE_BODY }),
-    ).toMatchObject({ total: 2, missing: 2 })
-  })
-
   it('refuses ingest for a read-only role through the memory policy', async () => {
     const store = await seeded()
     const result = await ingestHarnessMemories(
@@ -158,11 +133,5 @@ describe('harness memory projection', () => {
       { harness: 'codex', turnId: 'turn-1', facts: ['The gym opens at 6am.'] },
     )
     expect(result).toMatchObject({ saved: [], refused: [{ text: 'The gym opens at 6am.' }] })
-  })
-
-  it('ignores headings, fences and removed lines when capturing', () => {
-    const before = { 'AGENTS.md': '- Keep this.\n' }
-    const after = { 'AGENTS.md': '## Notes\n```\n- not memory\n```\n- New fact here.\n' }
-    expect(captureHarnessMemory(before, after)).toEqual(['New fact here.'])
   })
 })

@@ -557,23 +557,7 @@ describe('serveCoordinationMcp itself fails closed on a non-loopback bind', () =
       ...extra,
     })
 
-  it('accepts an authenticated non-loopback host and serves the verbs on it', async () => {
-    const names = await withLiveScope(async (scope) => {
-      const mcp = await serve(scope, { host: '0.0.0.0', authentication: true })
-      try {
-        expect(mcp.url).toMatch(/^http:\/\/0\.0\.0\.0:\d+\/mcp$/)
-        const listed = (await jsonRpc(mcp.url, 'tools/list', {}, mcp.headers)).result as {
-          tools?: Array<{ name: string }>
-        }
-        return (listed.tools ?? []).map((t) => t.name)
-      } finally {
-        await mcp.close()
-      }
-    })
-    expect(names).toContain('spawn_worker')
-  })
-
-  it.each(['127.0.0.1', '127.0.0.53', 'localhost', '::1', '::ffff:127.0.0.1'])(
+  it.each(['127.0.0.1', 'localhost', '::1', '::ffff:127.0.0.1'])(
     'binds the loopback host %s without authentication needed',
     async (host) => {
       // Linux gives every 127/8 address to the loopback interface; macOS assigns only

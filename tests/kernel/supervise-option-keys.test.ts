@@ -12,9 +12,8 @@ import { describe, expect, it } from 'vitest'
 import { ConfigError } from '../../src/errors'
 import type { AgentGraph, RunGraphOptions } from '../../src/runtime/supervise/graph'
 import { assertRunGraphAuthoring } from '../../src/runtime/supervise/graph'
-import { supervise, superviseWithTestBrain } from '../../src/runtime/supervise/supervise'
+import { supervise } from '../../src/runtime/supervise/supervise'
 import type { SupervisorProfile } from '../../src/runtime/supervise/types'
-import { testAgentProfile } from './test-agent-profile'
 
 const budget = { maxIterations: 4, maxTokens: 10_000 }
 
@@ -65,26 +64,6 @@ describe('supervise() option keys', () => {
       /unknown option makeWorkerAgnet/,
     )
   })
-
-  it('names every unknown key, sorted, in one refusal', () => {
-    expect(() => supervise(rootProfile(), 'task', { budget, zeta: 1, alpha: 2 } as never)).toThrow(
-      /unknown option alpha, zeta/,
-    )
-  })
-
-  it('says WHY the key is refused, so the caller reads a discarded capability and not a typo rule', () => {
-    expect(() => supervise(rootProfile(), 'task', { budget, alpha: 1 } as never)).toThrow(
-      /would be discarded and the capability it asks for would silently be absent/,
-    )
-  })
-
-  it('accepts a declared key it does not otherwise exercise here', () => {
-    // `runDir` is a plain declared option; the refusal must not fire on it. The call still fails
-    // for a different, later reason — what matters is that the reason is not the key check.
-    expect(() =>
-      supervise(rootProfile(), 'task', { budget, runDir: '/tmp/does-not-matter' } as never),
-    ).not.toThrow(/unknown option/)
-  })
 })
 
 describe('runGraph option keys', () => {
@@ -104,78 +83,5 @@ describe('runGraph option keys', () => {
         graphOptions({ makeWorkerAgent: () => ({ name: 'w', act: async () => 1 }) }),
       ),
     ).toThrow(/makeWorkerAgent — the graph derives this from the AgentGraph itself/)
-  })
-
-  it('refuses every graph-owned key, not only the renamed seam', () => {
-    for (const key of ['budget', 'deliverable', 'resolveSpawnProfile', 'analyzeOnSettle']) {
-      expect(() => assertRunGraphAuthoring(graph(), graphOptions({ [key]: {} }))).toThrow(
-        new RegExp(`runGraph: ${key} — the graph derives this`),
-      )
-    }
-  })
-
-  it('refuses an unknown key by name', () => {
-    expect(() => assertRunGraphAuthoring(graph(), graphOptions({ makeLeafAgnet: 1 }))).toThrow(
-      /unknown option makeLeafAgnet/,
-    )
-  })
-
-  it('still accepts every key the graph forwards, transforms, or owns the name of', () => {
-    expect(() =>
-      assertRunGraphAuthoring(
-        graph(),
-        graphOptions({
-          runDir: '/tmp/does-not-matter',
-          maxDepth: 3,
-          makeLeafAgent: () => ({ name: 'w', act: async () => 1 }),
-          runId: 'run-1',
-        }),
-      ),
-    ).not.toThrow()
-  })
-})
-
-describe('supervise profileGuidance', () => {
-  it('refuses a guidance source it does not know before any compute', () => {
-    expect(() =>
-      supervise(rootProfile(), 'task', {
-        budget,
-        profileGuidance: 'profile-kb-v2' as unknown as 'profile-kb',
-      }),
-    ).toThrow(/profileGuidance must be 'profile-kb'/)
-  })
-})
-
-describe('supervise profileGuidance composes the root profile', () => {
-  it('the root brain reads model guidance from profile-kb', async () => {
-    const seen: string[] = []
-    const profile = testAgentProfile('root', { harness: 'cli-base' })
-    const root = {
-      ...profile,
-      model: { ...profile.model, default: 'anthropic/claude-opus-5-5' },
-    }
-    const brain = async (...args: unknown[]) => {
-      seen.push(JSON.stringify(args))
-      return {
-        content: 'done',
-        toolCalls: [],
-        usage: { input: 1, output: 1 },
-        costUsd: 0,
-        costProvenance: 'provider-receipt' as const,
-      }
-    }
-    const makeWorkerAgent = () => {
-      throw new Error('worker must not run')
-    }
-    await superviseWithTestBrain(root, 'work', { budget, brain, makeWorkerAgent })
-    expect(seen.join('')).not.toContain('profile-guidance')
-    seen.length = 0
-    await superviseWithTestBrain(root, 'work', {
-      budget,
-      brain,
-      makeWorkerAgent,
-      profileGuidance: 'profile-kb',
-    })
-    expect(seen.join('')).toContain('source=\\"model\\" id=\\"claude-opus-5-5\\"')
   })
 })

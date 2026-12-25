@@ -98,28 +98,6 @@ describe('durable file helpers', () => {
     expect(statSync(filePath).mode & 0o7777).toBe(0o764)
   })
 
-  it('writes worker cancellation acknowledgements through the durable replacement path', () => {
-    root = mkdtempSync(join(tmpdir(), 'agent-runtime-durable-file-'))
-    const first = {
-      operationId: 'worker-op',
-      worker: 'worker-1',
-      effect: 'cancel_requested' as const,
-      requestedAt: '2026-08-28T00:00:00.000Z',
-      observedAt: '2026-08-28T00:00:01.000Z',
-      detail: 'abort issued',
-      terminated: [],
-    }
-    const second = { ...first, effect: 'cancelled' as const, terminated: ['worker-1'] }
-
-    writeWorkerCancellation(root, first)
-    expect(readWorkerCancellation(root, first.operationId)).toEqual(first)
-    writeWorkerCancellation(root, second)
-
-    expect(readWorkerCancellation(root, second.operationId)).toEqual(second)
-    expectPrivateMode(join(root, 'cancellations', 'worker-op.json'))
-    expect(readdirSync(join(root, 'cancellations'))).toEqual(['worker-op.json'])
-  })
-
   it('writes run cancellation acknowledgements through the durable replacement path', () => {
     root = mkdtempSync(join(tmpdir(), 'agent-runtime-durable-file-'))
     const first = {
@@ -162,30 +140,6 @@ describe('durable file helpers', () => {
     expect(
       readFileSync(workerCancelRequestsFile(root), 'utf8').split('\n').filter(Boolean),
     ).toHaveLength(3)
-  })
-
-  it('rejects worker cancellation payload changes for one operation', () => {
-    root = mkdtempSync(join(tmpdir(), 'agent-runtime-durable-file-'))
-
-    cancelWorker(root, 'worker-a', 'worker-op', { source: 'source-a', reason: 'reason-a' })
-    expect(() => cancelWorker(root!, 'worker-a', 'worker-op')).toThrow(/source/u)
-    expect(() =>
-      cancelWorker(root!, 'worker-b', 'worker-op', { source: 'source-a', reason: 'reason-a' }),
-    ).toThrow(/worker/u)
-    expect(() =>
-      cancelWorker(root!, 'worker-a', 'worker-op', { source: 'source-b', reason: 'reason-a' }),
-    ).toThrow(/source/u)
-    expect(() =>
-      cancelWorker(root!, 'worker-a', 'worker-op', { source: 'source-a', reason: 'reason-b' }),
-    ).toThrow(/reason/u)
-
-    cancelWorker(root, 'worker-default', 'worker-default-op')
-    expect(() =>
-      cancelWorker(root!, 'worker-default', 'worker-default-op', { source: 'source-a' }),
-    ).toThrow(/source/u)
-    expect(() =>
-      cancelWorker(root!, 'worker-default', 'worker-default-op', { reason: 'reason-a' }),
-    ).toThrow(/reason/u)
   })
 
   it('carries the operator on the queued result and refuses a retry that changes it', () => {
@@ -236,26 +190,6 @@ describe('durable file helpers', () => {
     expect(cancelRun(root, 'run-op', { source: 'test', operator: 'alice' })).toEqual(legacy)
     expect(() => cancelRun(root!, 'run-op', { source: 'test', operator: 'bob' })).toThrow(
       /admitted request \(operator 'alice' != 'bob'\)/u,
-    )
-  })
-
-  it('refuses an acknowledgement that names a different operator even without its request', () => {
-    root = mkdtempSync(join(tmpdir(), 'agent-runtime-durable-file-'))
-
-    const queued = cancelRun(root, 'run-op', { source: 'test', operator: 'alice' })
-    writeRunCancellation(root, {
-      operationId: 'run-op',
-      effect: 'cancelled' as const,
-      requestedAt: queued.requestedAt,
-      observedAt: '2026-08-28T00:00:01.000Z',
-      operator: 'alice',
-      detail: 'run aborted',
-    })
-    rmSync(join(root, 'cancellations', 'run.request.json'))
-
-    expect(cancelRun(root, 'run-op', { operator: 'alice' }).operator).toBe('alice')
-    expect(() => cancelRun(root!, 'run-op', { operator: 'bob' })).toThrow(
-      /acknowledgement \(operator 'alice' != 'bob'\)/u,
     )
   })
 

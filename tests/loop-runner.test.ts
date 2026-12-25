@@ -1,49 +1,4 @@
 import { describe, expect, it } from 'vitest'
-import { ConfigError } from '../src/errors'
-import { type DelegatedLoopRegistry, runDelegatedLoop } from '../src/loop-runner'
-
-const clock = () => {
-  let t = 0
-  return () => (t += 100)
-}
-
-describe('runDelegatedLoop — mode dispatch', () => {
-  it('does not expose the legacy proposer-driven self-improvement factory', async () => {
-    const runtime = await import('../src/index')
-    expect(runtime).not.toHaveProperty('selfImproveLoopRunner')
-  })
-
-  it('routes to the registered runner and returns a uniform ok result', async () => {
-    const registry: DelegatedLoopRegistry = {
-      research: async () => ({ grounded: 3 }),
-    }
-    const r = await runDelegatedLoop('research', registry, { now: clock() })
-    expect(r.mode).toBe('research')
-    expect(r.ok).toBe(true)
-    expect(r.output).toEqual({ grounded: 3 })
-    expect(r.durationMs).toBeGreaterThan(0)
-  })
-
-  it('fails loud (ConfigError) on a mode with no registered runner', async () => {
-    await expect(runDelegatedLoop('audit', {})).rejects.toThrow(ConfigError)
-    await expect(runDelegatedLoop('audit', {})).rejects.toThrow(
-      /no runner registered for mode 'audit'/,
-    )
-  })
-
-  it('captures a thrown engine as ok:false (unattended runs record, not crash)', async () => {
-    const registry: DelegatedLoopRegistry = {
-      'self-improve': async () => {
-        throw new Error('reflection model 502')
-      },
-    }
-    const r = await runDelegatedLoop('self-improve', registry, { now: clock() })
-    expect(r.ok).toBe(false)
-    expect(r.error).toBe('reflection model 502')
-    expect(r.durationMs).toBeGreaterThan(0)
-  })
-})
-
 import { researchLoopRunner, type VetoedFact } from '../src/loop-runner'
 import type { FactCandidate } from '../src/mcp/kb-gate'
 

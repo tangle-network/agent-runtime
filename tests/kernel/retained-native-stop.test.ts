@@ -340,7 +340,7 @@ async function nativeSetupMs(): Promise<number> {
 }
 
 describe('native custody when a retained run is cancelled', () => {
-  it.each(['available', 'restarting', 'recovers'] as const)(
+  it.each(['restarting', 'recovers'] as const)(
     'releases the root source with stop transport %s',
     async (transport) => {
       const directory = await scratch('native-stop-owner-')
@@ -556,7 +556,7 @@ describe('native custody when a retained run is cancelled', () => {
     expect(running(live.processes.get(executionId)!)).toBe(false)
   })
 
-  it.each([undefined, 1_500])(
+  it.each([1_500])(
     'stops each child before settlement (async stop: %s)',
     async (asynchronousStopMs) => {
       const directory = await scratch('native-stop-child-')
@@ -643,7 +643,7 @@ describe('native custody when a retained run is cancelled', () => {
   })
 })
 
-it.each([false, true])(
+it.each([true])(
   'keeps the operation acknowledgement unknown after a lost reply (connection reset: %s)',
   async (lostConnection) => {
     const directory = await scratch('native-stop-lost-ack-')

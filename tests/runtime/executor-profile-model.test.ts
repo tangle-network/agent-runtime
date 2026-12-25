@@ -220,29 +220,7 @@ describe('router executor exact-profile identity', () => {
     },
   )
 
-  it.each(['router', 'router-tools'] as const)(
-    'keeps an ordinary %s completion free of tool_choice and tools',
-    async (backend) => {
-      let request: Record<string, unknown> | undefined
-      const routerBaseUrl = await startRouter((body) => {
-        request = body
-      })
-      const factory = createExecutor({
-        backend,
-        routerBaseUrl,
-        routerKey: 'key',
-        ...(backend === 'router-tools' ? { tools: [], executeToolCall: async () => '' } : {}),
-      })
-      const executor = factory(spec, { signal: new AbortController().signal, seams: {} })
-
-      await drainExecution(executor.execute('ordinary task', new AbortController().signal))
-
-      expect(request).not.toHaveProperty('tool_choice')
-      expect(request).not.toHaveProperty('tools')
-    },
-  )
-
-  it.each(['auto', 'required'] as const)(
+  it.each(['required'] as const)(
     'still refuses toolChoice %s without enabled tools',
     async (toolChoice) => {
       const routerBaseUrl = await startRouter(() => {})

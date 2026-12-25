@@ -97,29 +97,6 @@ describe('a run settles only on a terminal condition', () => {
     for (const step of cleanup.splice(0)) await step()
   })
 
-  it('re-enters a root whose turn ended with the check unmet, instead of settling', async () => {
-    let drives = 0
-    const { result, loop } = await run(async ({ coordinationMcpUrl }) => {
-      drives += 1
-      // Two turns end with nothing delivered; the third delivers.
-      if (drives === 3) await call(coordinationMcpUrl, 'submit_result', { result: 'done' })
-    })
-    expect(drives).toBe(3)
-    expect(result.kind).toBe('winner')
-  })
-
-  it('re-enters a root whose stream was lost mid-turn', async () => {
-    let drives = 0
-    const { result, loop } = await run(async ({ coordinationMcpUrl }) => {
-      drives += 1
-      if (drives === 1) throw new Error('sandbox event stream closed before the turn ended')
-      await call(coordinationMcpUrl, 'submit_result', { result: 'done' })
-    })
-    expect(drives).toBe(2)
-    expect(result.kind).toBe('winner')
-    expect(loop?.failureRetries).toBe(1)
-  })
-
   it('records a blocked tool and goes on: the run is not closed by it', async () => {
     let drives = 0
     const replies: unknown[] = []

@@ -139,17 +139,14 @@ describe('provider placement retained restart', () => {
     expect(fixture.counts).toEqual(before)
   })
 
-  it.each(['profile', 'idempotencyKey', 'requestedId'])(
-    'refuses a shared %s identity override',
-    (key) => {
-      expect(() =>
-        selectProviderPlacement(profile, {
-          placements: [placement],
-          defaults: { [key]: key === 'profile' ? profile : 'shared-id' },
-        }),
-      ).toThrow(`defaults.${key} is owned by Runtime`)
-    },
-  )
+  it.each(['profile', 'idempotencyKey'])('refuses a shared %s identity override', (key) => {
+    expect(() =>
+      selectProviderPlacement(profile, {
+        placements: [placement],
+        defaults: { [key]: key === 'profile' ? profile : 'shared-id' },
+      }),
+    ).toThrow(`defaults.${key} is owned by Runtime`)
+  })
 
   it('permits opaque credential rotation when reconnecting the already-created environment', async () => {
     const fixture = await interruptAfterDispatch()

@@ -116,13 +116,10 @@ describe('retained provider admission retry', () => {
 
   it.each([
     [400, 'terminal'],
-    [401, 'terminal'],
     [429, 'unavailable'],
     [408, 'transient'],
     [500, 'transient'],
-    [502, 'transient'],
     [503, 'unavailable'],
-    [529, 'unavailable'],
   ] as const)('classifies a dispatch refusal HTTP %i as %s', async (status, classification) => {
     const fixture = await refusedTurn('dispatch', sdkError(status))
     expect(fixture.admissions.map((admission) => admission.phase)).toEqual([

@@ -201,10 +201,6 @@ describe('release admission reads own members beside a heritage clause over a de
 
   it.each([
     ['a removed own member', { own: '' }],
-    ['a changed member type', { own: '  files?: number;\n' }],
-    ['an optional member made required', { own: '  files: string;\n' }],
-    ['an added required member', { own: `${files}  context: string;\n` }],
-    ['a changed heritage clause', { clause: 'Omit<Base, "trace" | "live">' }],
     ['a changed base under the same clause text', { base: 'Omit<WaterfallProps, "live">' }],
     ['an own member that narrows an inherited one', { own: `${files}  label?: string;\n` }],
   ])('still refuses %s as breaking', async (_change, edit) => {

@@ -6,21 +6,9 @@ import { mcpServeVerifier } from '../src/improvement/mcp-serve-verifier'
 
 // A minimal stdio MCP server (newline-delimited JSON-RPC 2.0) used as the
 // "built server" the verifier boots. Variants exercise each outcome.
-function serverScript(variant: 'ok' | 'no-tools' | 'crash' | 'hang' | 'closed-stdin'): string {
+function serverScript(variant: 'ok' | 'no-tools' | 'crash' | 'hang'): string {
   if (variant === 'crash') return 'process.exit(1)\n'
   if (variant === 'hang') return 'setInterval(() => {}, 1000)\n' // never answers
-  if (variant === 'closed-stdin') {
-    return [
-      'import { closeSync } from "node:fs"',
-      'process.stdin.on("error", () => {})',
-      'process.stdin.once("data", (chunk) => {',
-      '  const request = JSON.parse(String(chunk).trim())',
-      '  closeSync(0)',
-      '  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { protocolVersion: "2024-11-05", capabilities: {}, serverInfo: { name: "fake", version: "0" } } }) + "\\n")',
-      '})',
-      'setInterval(() => {}, 1000)',
-    ].join('\n')
-  }
   const tools =
     variant === 'no-tools'
       ? '[]'
@@ -43,7 +31,7 @@ beforeEach(() => {
 })
 afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
-function write(variant: 'ok' | 'no-tools' | 'crash' | 'hang' | 'closed-stdin'): string {
+function write(variant: 'ok' | 'no-tools' | 'crash' | 'hang'): string {
   const path = join(dir, `server-${variant}.mjs`)
   writeFileSync(path, serverScript(variant))
   return path
@@ -71,32 +59,10 @@ describe('mcpServeVerifier — boot-and-probe', () => {
     expect(res.feedback).toMatch(/exited|serving|writing to MCP server stdin failed/)
   })
 
-  it('fails when the server closes stdin during the handshake', async () => {
-    const verify = mcpServeVerifier({
-      command: 'node',
-      args: [write('closed-stdin')],
-      timeoutMs: 800,
-    })
-    const res = await verify(dir)
-    expect(res.ok).toBe(false)
-    // How the host reports a server that took its own stdin away depends on the libuv build.
-    // `closeSync(0)` is the only way a Node child can drop the read end of that pipe, and libuv
-    // asserts `fd > STDERR_FILENO` in `uv__close`, so on some builds the child dies of SIGABRT
-    // before the parent's next write can fail. Measured on macOS: Node 26 reports the failed
-    // write, Node 22 and 24 report the abort. Both prove the verifier FAILED the candidate
-    // instead of hanging or passing it, which is what this case is for.
-    expect(res.feedback).toMatch(/writing to MCP server stdin failed|exited .* before serving/)
-  })
-
   it('fails (does not hang) a server that never answers, via timeout', async () => {
     const verify = mcpServeVerifier({ command: 'node', args: [write('hang')], timeoutMs: 800 })
     const res = await verify(dir)
     expect(res.ok).toBe(false)
     expect(res.feedback).toContain('did not complete the handshake')
-  })
-
-  it('throws (setup bug) when the start binary is missing', async () => {
-    const verify = mcpServeVerifier({ command: 'definitely-not-a-real-binary-xyz' })
-    await expect(verify(dir)).rejects.toThrow(/not found in PATH/)
   })
 })

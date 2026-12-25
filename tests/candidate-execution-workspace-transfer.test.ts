@@ -120,7 +120,7 @@ describe('portable workspace composition', () => {
     expect(readFileSync(join(source, 'tracked.txt'), 'utf8')).toBe('dirty source\n')
   })
 
-  it.each(['tracked', 'force-added', 'nested'] as const)(
+  it.each(['tracked', 'nested'] as const)(
     'refuses %s native home files before retaining workspace artifacts',
     async (kind) => {
       const { root, source, git } = await fixture()

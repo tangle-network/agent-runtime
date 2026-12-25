@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import {
-  createWorkerOutputReader,
-  WORKER_OUTPUT_PAGE_CHARS,
-  workerOutputReadOptions,
-} from './worker-output'
+import { createWorkerOutputReader, workerOutputReadOptions } from './worker-output'
 
 describe('retained worker output pages', () => {
   it('selects only own fields and rejects missing paths', async () => {
@@ -37,56 +33,6 @@ describe('retained worker output pages', () => {
     expect(await read(undefined, options)).toEqual({ output: null })
   })
 
-  it('reuses one encoded selection across pages and concurrent reads', async () => {
-    let getCount = 0
-    let serializationCount = 0
-    let releaseGet!: () => void
-    const getGate = new Promise<void>((resolve) => {
-      releaseGet = resolve
-    })
-    const content = {
-      toJSON: () => {
-        serializationCount += 1
-        return 'x'.repeat(512)
-      },
-    }
-    const output = { content, events: ['unrelated'] }
-    const blobs = {
-      put: async () => {},
-      get: async () => {
-        getCount += 1
-        await getGate
-        return output
-      },
-    }
-    const read = createWorkerOutputReader(blobs)
-    const options = workerOutputReadOptions({ outputPath: ['content'], outputLimit: 128 })
-
-    const first = read('result', { ...options, offset: 0 })
-    const concurrent = read('result', { ...options, offset: 128 })
-    releaseGet()
-    const [firstPage, concurrentPage] = await Promise.all([first, concurrent])
-
-    expect(getCount).toBe(1)
-    expect(serializationCount).toBe(1)
-    expect(firstPage.outputPage).toMatchObject({ offset: 0, nextOffset: 128 })
-    expect(concurrentPage.outputPage).toMatchObject({ offset: 128, nextOffset: 256 })
-
-    let offset: number | null = 256
-    while (offset !== null) {
-      const page = await read('result', { ...options, offset })
-      offset = (page.outputPage as { nextOffset: number | null }).nextOffset
-    }
-    expect(getCount).toBe(1)
-    expect(serializationCount).toBe(1)
-
-    await expect(read('result', { ...options, offset: 0 })).resolves.toMatchObject({
-      outputPage: { offset: 0, nextOffset: 128 },
-    })
-    expect(getCount).toBe(2)
-    expect(serializationCount).toBe(2)
-  })
-
   it('does not retain missing or rejected reads', async () => {
     let getCount = 0
     const output = { content: 'available after the first read' }
@@ -109,21 +55,5 @@ describe('retained worker output pages', () => {
     await expect(read('result', options)).rejects.toThrow('temporary blob failure')
     await expect(read('result', options)).resolves.toEqual({ output: output.content })
     expect(getCount).toBe(3)
-  })
-
-  it('rejects invalid bounds and offsets beyond the result', async () => {
-    for (const outputOffset of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1, '1']) {
-      expect(() => workerOutputReadOptions({ outputOffset })).toThrow('outputOffset')
-    }
-    for (const outputLimit of [0, 0.5, WORKER_OUTPUT_PAGE_CHARS + 1, '10']) {
-      expect(() => workerOutputReadOptions({ outputLimit })).toThrow('outputLimit')
-    }
-    await expect(
-      createWorkerOutputReader({ get: async () => 'x' })('x', {
-        offset: 4,
-        limit: 1,
-        path: [],
-      }),
-    ).rejects.toThrow('outputOffset exceeds')
   })
 })

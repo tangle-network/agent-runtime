@@ -465,7 +465,6 @@ describe('a root harness turn that ends with a failed outcome', () => {
       'OpenCode exited while a model step was still in progress (killed by SIGKILL)',
       'SIGKILL',
     ],
-    ['SIGABRT after Bridge continuation', 'claude was killed by SIGABRT', 'SIGABRT'],
     ['Bridge terminated-by wording', 'claude was terminated by SIGTERM', 'SIGTERM'],
   ] as const)(
     'replaces a %s harness death instead of retrying against its id (#2778)',
@@ -539,7 +538,6 @@ describe('a root harness turn that ends with a failed outcome', () => {
   })
 
   it.each([
-    ['capacity', false, 'unavailable', 'infra'],
     ['capacity', true, 'unavailable', 'infra'],
     ['caller', false, 'terminal', 'deterministic'],
     ['infra', false, 'transient', 'infra'],

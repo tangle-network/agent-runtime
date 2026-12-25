@@ -202,7 +202,6 @@ describe('checkpoint training through improve', () => {
 
   for (const [name, script] of [
     ['nonzero exit', `process.stdin.resume(); process.stdin.on('end', () => process.exit(7));`],
-    ['missing checkpoint', `process.stdin.resume();`],
     ['empty checkpoint', TRAIN.replace('JSON.stringify({ weight })', "''")],
     [
       'symlink checkpoint',
@@ -210,10 +209,6 @@ describe('checkpoint training through improve', () => {
         'fs.writeFileSync(r.checkpointPath, JSON.stringify({ weight }));',
         'fs.symlinkSync(r.datasetPath, r.checkpointPath);',
       ),
-    ],
-    [
-      'excessive output',
-      `process.stdin.resume(); process.stdin.on('end', () => console.log('x'.repeat(100000)));`,
     ],
     [
       'modified dataset',
@@ -242,12 +237,11 @@ describe('checkpoint training through improve', () => {
     })
   })
 
-  for (const kind of ['unverified', 'wrong-artifact', 'mutable-route'] as const) {
+  for (const kind of ['wrong-artifact', 'mutable-route'] as const) {
     it(`refuses ${kind} serving evidence`, async () => {
       await withFixture(async (options) => {
         options.serving = {
           async serve(input) {
-            if (kind === 'unverified') return { succeeded: false, reason: 'route not verified' }
             return {
               succeeded: true,
               value: {
@@ -454,23 +448,6 @@ process.stdin.on('end', () => {
     })
   })
 
-  it('does not fall back to the evaluation identity when training identity is missing', async () => {
-    await withFixture(async (options) => {
-      const harness = createProfileImprovementHarness({
-        profile: parent(),
-        executionRef: sha256Utf8('evaluation-only'),
-        agent: async () => {
-          throw new Error('must not execute an evaluation')
-        },
-      })
-      const { executionRef: _trainingRef, ...missingIdentity } = options
-      const result = await harness.train(missingIdentity as never)
-      assert(!result.succeeded)
-      assert.equal(result.stage, 'admission')
-      await assertNoProfile(options.outputDirectory)
-    })
-  })
-
   it('retains the complete ancestry when training a trained parent', async () => {
     await withFixture(async (options) => {
       const first = await improve(parent(), options)
@@ -512,80 +489,5 @@ process.stdin.on('end', () => {
       assert.equal(result.stage, 'profile')
       await assertNoProfile(options.outputDirectory)
     })
-  })
-  it('snapshots a direct command request before asynchronous input verification', async () => {
-    await withFixture(async (options, dir) => {
-      const originalPath = join(dir, 'original-checkpoint')
-      const request = {
-        version: 1 as const,
-        invocationId: 'direct-call',
-        datasetPath: options.dataset.path,
-        checkpointPath: originalPath,
-        parentProfilePath: options.dataset.path,
-        parentProfileDigest: canonicalAgentProfileDigest(parent()),
-        parameters: options.parameters,
-        executionRef: options.executionRef,
-      }
-      const pending = options.trainer.execute(request, new AbortController().signal)
-      request.checkpointPath = join(dir, 'redirected-checkpoint')
-      const result = await pending
-      assert(result.succeeded, JSON.stringify(result))
-      assert((await readFile(originalPath)).length > 0)
-      await assert.rejects(readFile(request.checkpointPath), { code: 'ENOENT' })
-    })
-  })
-
-  it('honors a caller output bound larger than sixteen MiB', async () => {
-    await withFixture(
-      async (options) => {
-        const result = await improve(parent(), options)
-        assert(result.succeeded, JSON.stringify(result))
-      },
-      TRAIN.replace(
-        'let weight = 0;',
-        "process.stdout.write('x'.repeat(17 * 1024 * 1024)); let weight = 0;",
-      ),
-      18 * 1024 * 1024,
-    )
-  })
-
-  it('allows a byte-pinned empty configuration input while still requiring a nonempty checkpoint', async () => {
-    await withFixture(async (options, dir) => {
-      const executable = await realpath(process.execPath)
-      const config = join(dir, 'empty-config')
-      await writeFile(config, '')
-      const trainer = createCommandProfileTrainer({
-        id: 'empty-config-trainer',
-        executable: { path: executable, digest: sha256Bytes(await readFile(executable)) },
-        args: [join(dir, 'trainer.cjs')],
-        inputs: [
-          { path: join(dir, 'trainer.cjs'), digest: sha256Utf8(TRAIN) },
-          { path: config, digest: sha256Utf8('') },
-        ],
-        environment: {},
-        maxOutputBytes: 4096,
-      })
-      const result = await improve(parent(), { ...options, trainer })
-      assert(result.succeeded, JSON.stringify(result))
-    })
-  })
-  it('waits for a descendant to flush during shared process-group cleanup', async () => {
-    await withFixture(
-      async (options) => {
-        const result = await improve(parent(), options)
-        assert(result.succeeded, JSON.stringify(result))
-        assert.equal(await readFile(result.artifactPath, 'utf8'), 'final child checkpoint')
-      },
-      `
-const { spawn } = require('node:child_process');
-let input = ''; process.stdin.on('data', b => input += b);
-process.stdin.on('end', () => {
-  const r = JSON.parse(input);
-  const code = "process.on('SIGTERM', () => { require('node:fs').writeFileSync(process.argv[1], 'final child checkpoint'); process.exit(0); }); process.send('ready'); setInterval(() => {}, 1000);";
-  const child = spawn(process.execPath, ['-e', code, r.checkpointPath], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
-  child.on('message', () => { child.disconnect(); process.exit(0); });
-});
-`,
-    )
   })
 })

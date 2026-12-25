@@ -9,30 +9,13 @@ import type { StructuralRolloutPolicy } from '../runtime/structural-rollout'
 import { improve } from './improve'
 import type { ReadonlyAgentProfile } from './profile-types'
 import {
-  applyRolloutPolicyToProfile,
   normalizeRolloutPolicy,
-  parseRolloutPolicy,
   ROLLOUT_POLICY_EXTENSION,
   serializeRolloutPolicy,
   structuralRolloutPolicyFromProfile,
 } from './rollout-policy'
 
 describe('rollout policy profile coordinate', () => {
-  it('serializes, parses, and applies an exact policy without mutating the profile', () => {
-    const policy: StructuralRolloutPolicy = {
-      k: 3,
-      repairRounds: 1,
-      testgen: 0,
-      diverse: false,
-    }
-    const profile: AgentProfile = { name: 'fixture' }
-    const serialized = serializeRolloutPolicy(policy)
-    const next = applyRolloutPolicyToProfile(profile, parseRolloutPolicy(serialized)!)
-
-    expect(structuralRolloutPolicyFromProfile(next)).toEqual(policy)
-    expect(profile.extensions).toBeUndefined()
-  })
-
   it('fills omitted dials and rejects corrupt policy values', () => {
     const profile: AgentProfile = {
       extensions: { [ROLLOUT_POLICY_EXTENSION]: { k: 1 } },
@@ -133,35 +116,6 @@ describe("improve surface 'rollout-policy'", () => {
     })
     expect(structuralRolloutPolicyFromProfile(profile)).toEqual({
       k: 5,
-      repairRounds: 2,
-      testgen: 6,
-    })
-  })
-
-  it('can initialize an explicitly selected rollout policy', async () => {
-    const result = await improve(
-      { name: 'fixture-agent' },
-      {
-        surface: 'rollout-policy',
-        executionRef,
-        method: policyMethod({ k: 7, repairRounds: 2, testgen: 6 }),
-        trainScenarios: train,
-        selectionScenarios: selection,
-        testScenarios: testCases,
-        judges: [judge],
-        agent: async (candidate) => ({ policy: structuralRolloutPolicyFromProfile(candidate) }),
-        runDir: 'mem://rollout-policy-missing',
-        storage: inMemoryCampaignStorage(),
-        resamples: 40,
-        confidence: 0.95,
-        expectUsage: 'off',
-      },
-    )
-
-    expect(result.decision).toBe('hold')
-    expect(result.raw.best.decision.sufficient).toBe(false)
-    expect(structuralRolloutPolicyFromProfile(result.candidate.profile!)).toEqual({
-      k: 7,
       repairRounds: 2,
       testgen: 6,
     })

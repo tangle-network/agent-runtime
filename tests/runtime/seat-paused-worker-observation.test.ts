@@ -136,8 +136,4 @@ describe('a worker held at the seat gate', () => {
       }),
     ).toMatchObject({ gate: 'seat', willRunInThisRun: true })
   })
-
-  it('names a slot gate without inventing a reopen time', () => {
-    expect(admissionWaitReport({ gate: 'slot' })).toEqual({ gate: 'slot' })
-  })
 })

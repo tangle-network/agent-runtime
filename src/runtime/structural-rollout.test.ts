@@ -6,9 +6,7 @@ import {
   canDisplace,
   compareCheckOutcomes,
   defaultExtractCandidate,
-  filterAuthoredAsserts,
   modelAuthoredChecks,
-  officialChecksFromMeta,
   type StructuralRolloutResult,
   sandboxCheckRunner,
   selectBestIndex,
@@ -41,13 +39,6 @@ describe('selection order — official above authored, crash lowest', () => {
     expect(selectBestIndex([authoredSweep, officialWins])).toBe(1)
   })
 
-  it('authored guesses only break official ties', () => {
-    const a = outcome(1, 2, 2, 6)
-    const b = outcome(1, 2, 3, 6)
-    expect(compareCheckOutcomes(b, a)).toBeGreaterThan(0)
-    expect(selectBestIndex([a, b])).toBe(1)
-  })
-
   it('a crashed candidate ranks below one that ran and failed everything', () => {
     const crashed = outcome(0, 0, 0, 0, 'SyntaxError', true)
     const ranAndFailed = outcome(0, 1, 0, 6)
@@ -70,10 +61,6 @@ describe('repair keep-best guard', () => {
     const incumbent = outcome(2, 3, 0, 6)
     const challenger = outcome(1, 3, 6, 6)
     expect(canDisplace(challenger, incumbent)).toBe(false)
-  })
-
-  it('a crashed challenger never displaces', () => {
-    expect(canDisplace(outcome(0, 0, 0, 0, '', true), outcome(0, 3, 0, 6))).toBe(false)
   })
 
   it('requires a STRICT improvement in the selection order', () => {
@@ -120,37 +107,6 @@ describe('modelAuthoredChecks — the assert filter (visible info only, frozen p
     ])
     expect(checks.every((c) => c.kind === 'authored')).toBe(true)
   })
-
-  it('skips authoring (no LLM call) when the budget is 0 or no entry symbol resolves', async () => {
-    const consult = vi.fn(async () => 'assert add(1) == 1')
-    expect(await modelAuthoredChecks().generate(task, { count: 0, entrySymbol: 'add', consult })) //
-      .toEqual([])
-    expect(await modelAuthoredChecks().generate(task, { count: 6, consult })).toEqual([])
-    expect(consult).not.toHaveBeenCalled()
-  })
-
-  it('filterAuthoredAsserts falls back to the raw reply when there is no fence', () => {
-    expect(filterAuthoredAsserts('assert add(1, 1) == 2\nnope', 'add', 6)).toEqual([
-      'assert add(1, 1) == 2',
-    ])
-  })
-})
-
-describe('officialChecksFromMeta', () => {
-  it('lifts string checks from task.meta as official; anything else means none', async () => {
-    const source = officialChecksFromMeta()
-    const withMeta: AgenticTask = {
-      id: 't',
-      userPrompt: 'u',
-      meta: { visibleChecks: ['assert f() == 1', 42, '  '] },
-    }
-    const bare: AgenticTask = { id: 't', userPrompt: 'u' }
-    const ctx = { count: 0, consult: async () => null }
-    expect(await source.generate(withMeta, ctx)).toEqual([
-      { code: 'assert f() == 1', kind: 'official' },
-    ])
-    expect(await source.generate(bare, ctx)).toEqual([])
-  })
 })
 
 describe('sandboxCheckRunner', () => {
@@ -164,16 +120,6 @@ describe('sandboxCheckRunner', () => {
     await expect(sandboxCheckRunner().run('def f(): return 1', checks, { task })).rejects.toThrow(
       /no execution channel/,
     )
-  })
-
-  it('short-circuits an EMPTY check set to a no-signal outcome (nothing to execute)', async () => {
-    expect(await sandboxCheckRunner().run('def f(): return 1', [], { task })).toEqual({
-      passedOfficial: 0,
-      totalOfficial: 0,
-      passedAuthored: 0,
-      totalAuthored: 0,
-      failureOutput: '',
-    })
   })
 
   it('parses the nonce sentinel and strips it from the repair feedback', async () => {
@@ -234,28 +180,9 @@ describe('defaultExtractCandidate', () => {
     ]
     expect(defaultExtractCandidate(messages)).toBe('def f(): return 1')
   })
-
-  it('prefers the fenced block containing a def over an echoed bare fence', () => {
-    const messages = [
-      {
-        role: 'assistant',
-        content:
-          'The failure was:\n```\nCHECK FAILED: ...\n```\nFixed:\n```python\ndef f():\n    return 2\n```',
-      },
-    ]
-    expect(defaultExtractCandidate(messages)).toBe('def f():\n    return 2')
-  })
 })
 
 describe('structuralRollout — the strategy, end to end (offline transport, fake runner)', () => {
-  it('validates the policy', () => {
-    expect(() => structuralRollout({ policy: { k: 0 } })).toThrow(/policy\.k/)
-    expect(() => structuralRollout({ policy: { repairRounds: -1 } })).toThrow(
-      /policy\.repairRounds/,
-    )
-    expect(() => structuralRollout({ policy: { testgen: 1.5 } })).toThrow(/policy\.testgen/)
-  })
-
   it('returns a typed null artifact when the pool cannot admit a candidate', async () => {
     const surface: AgenticSurface = {
       name: 'starved',

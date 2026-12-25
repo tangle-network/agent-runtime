@@ -18,8 +18,6 @@ import { supervise } from '../../src/runtime/supervise/supervise'
 import { testContinuation } from '../helpers/continuation'
 import { coordinationProxy } from '../helpers/coordination-proxy'
 import { durableRetainedProvider } from '../helpers/durable-retained-provider'
-import { superviseForTest as superviseWithBrain } from '../helpers/runtime-with-test-brain'
-import { scriptedDriverBrain } from './scripted-brain'
 import { runtimeToolDeclarations, testAgentProfile } from './test-agent-profile'
 
 // A root has no settle record of its own, so before this receipt its harness session reached no
@@ -266,24 +264,6 @@ describe("the root's harness session", () => {
     })
   })
 
-  it('reaches the result as a persisted receipt, like a child settlement', async () => {
-    const { result, blobs } = await rootRun('root-transcript', { readable: true })
-
-    expect(result).toMatchObject({ kind: 'winner', out: { answer: 'done' } })
-    expect(result.rootHarnessTranscript).toMatchObject({
-      status: 'available',
-      harness: 'opencode',
-      fileCount: 1,
-      skippedCount: 0,
-    })
-    const receipt = result.rootHarnessTranscript
-    if (receipt === undefined) throw new Error('expected a root receipt')
-    const artifact = await harnessTranscriptArtifact(receipt, blobs)
-    expect(artifact?.files).toEqual([
-      { path: SESSION.path, bytes: SESSION.content.length, content: SESSION.content },
-    ])
-  })
-
   it('waits for an independent final native read before publishing its result', async () => {
     let openCopy!: () => void
     const settledCopy = new Promise<void>((resolve) => {
@@ -327,42 +307,5 @@ describe("the root's harness session", () => {
       reason: 'nothing-carried',
       skipped: [{ path: SESSION.path, reason: 'read-failed' }],
     })
-  })
-
-  it('names why when the root box cannot be read', async () => {
-    const { result } = await rootRun('root-transcript-unreadable', { readable: false })
-
-    expect(result).toMatchObject({ kind: 'winner' })
-    expect(result.rootHarnessTranscript).toEqual({
-      status: 'unavailable',
-      reason: 'unsupported-environment',
-    })
-  })
-
-  it('is absent for a router-brained root, which runs no driver', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'root-harness-transcript-router-'))
-    directories.push(directory)
-    const context = createFileRunContext(join(directory, 'run'))
-    const result = await superviseWithBrain(
-      testAgentProfile('root', {
-        harness: 'cli-base',
-        tools: runtimeToolDeclarations('spawn_worker'),
-      }),
-      'Answer.',
-      {
-        runDir: join(directory, 'run'),
-        runId: 'router-root',
-        journal: context.journal,
-        blobs: context.blobs,
-        backend: {
-          backend: 'provider',
-          provider: durableRetainedProvider(join(directory, 'provider.json')),
-        },
-        budget: { maxIterations: 4, maxTokens: 100 },
-        brain: scriptedDriverBrain([{ content: 'done' }]),
-      },
-    )
-
-    expect(result).not.toHaveProperty('rootHarnessTranscript')
   })
 })

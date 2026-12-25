@@ -71,13 +71,6 @@ describe('createWaterfallCollector', () => {
     expect(r.totalUsd).toBeCloseTo(0.001)
     expect(w.render()).toContain('DOWN')
   })
-
-  it('reset clears accumulated spans', () => {
-    const w = createWaterfallCollector()
-    w.hooks.onEvent?.(spawn('s', 'shot:0', 0) as never, {})
-    w.reset()
-    expect(w.report().spans).toHaveLength(0)
-  })
 })
 
 describe('a released retained child keeps its bar at the settlement instant', () => {

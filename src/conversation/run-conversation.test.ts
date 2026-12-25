@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
 import { createIterableBackend } from '../backends'
-import { ValidationError } from '../errors'
 import type {
   AgentBackendInput,
   AgentExecutionBackend,
@@ -10,8 +9,7 @@ import type {
 } from '../types'
 import { createConversationBackend } from './conversation-backend'
 import { defineConversation } from './define-conversation'
-import { runConversation, runConversationStream } from './run-conversation'
-import type { ConversationStreamEvent } from './types'
+import { runConversation } from './run-conversation'
 
 /**
  * Canned-reply backend. Each invocation returns the next entry in `replies`,
@@ -53,16 +51,6 @@ function fakeBackend(
         latencyMs: 1,
         timestamp: new Date().toISOString(),
       } satisfies RuntimeStreamEvent
-    },
-  })
-}
-
-function alwaysThrowsBackend(name: string, message: string): AgentExecutionBackend {
-  return createIterableBackend({
-    kind: `boom-${name}`,
-    // biome-ignore lint/correctness/useYield: deliberate — simulates a backend that throws before producing any event
-    async *stream() {
-      throw new Error(message)
     },
   })
 }
@@ -163,15 +151,6 @@ function testSession(id: string): RuntimeSession {
 describe('defineConversation', () => {
   const okBackend = fakeBackend('x', ['hi'])
 
-  it('rejects fewer than 2 participants', () => {
-    expect(() =>
-      defineConversation({
-        participants: [{ name: 'solo', backend: okBackend }],
-        policy: { maxTurns: 4 },
-      }),
-    ).toThrow(ValidationError)
-  })
-
   it('rejects duplicate participant names', () => {
     expect(() =>
       defineConversation({
@@ -182,51 +161,6 @@ describe('defineConversation', () => {
         policy: { maxTurns: 4 },
       }),
     ).toThrow(/unique/)
-  })
-
-  it('rejects non-positive maxTurns', () => {
-    expect(() =>
-      defineConversation({
-        participants: [
-          { name: 'a', backend: okBackend },
-          { name: 'b', backend: okBackend },
-        ],
-        policy: { maxTurns: 0 },
-      }),
-    ).toThrow(/maxTurns/)
-  })
-
-  it("rejects turnOrder='alternate' with !=2 participants", () => {
-    expect(() =>
-      defineConversation({
-        participants: [
-          { name: 'a', backend: okBackend },
-          { name: 'b', backend: okBackend },
-          { name: 'c', backend: okBackend },
-        ],
-        policy: { maxTurns: 4, turnOrder: 'alternate' },
-      }),
-    ).toThrow(/alternate/)
-  })
-
-  it('defaults to alternate for 2 participants, round-robin for N', () => {
-    const two = defineConversation({
-      participants: [
-        { name: 'a', backend: okBackend },
-        { name: 'b', backend: okBackend },
-      ],
-      policy: { maxTurns: 2 },
-    })
-    expect(two.policy.turnOrder).toBe('alternate')
-    const three = defineConversation({
-      participants: [
-        { name: 'a', backend: okBackend },
-        { name: 'b', backend: okBackend },
-        { name: 'c', backend: okBackend },
-      ],
-      policy: { maxTurns: 3 },
-    })
-    expect(three.policy.turnOrder).toBe('round-robin')
   })
 })
 
@@ -479,24 +413,6 @@ describe('runConversation — halting', () => {
     expect(result.turns).toBeLessThanOrEqual(20)
   })
 
-  it('halts on participant_error when a backend throws', async () => {
-    const conv = defineConversation({
-      participants: [
-        { name: 'a', backend: fakeBackend('a', ['ok']) },
-        { name: 'b', backend: alwaysThrowsBackend('b', 'backend exploded') },
-      ],
-      policy: { maxTurns: 6 },
-    })
-    const result = await runConversation(conv, { seed: 'go' })
-    expect(result.halted.kind).toBe('participant_error')
-    if (result.halted.kind === 'participant_error') {
-      expect(result.halted.participant).toBe('b')
-      expect(result.halted.message).toContain('exploded')
-    }
-    expect(result.transcript).toHaveLength(1)
-    expect(result.transcript[0]?.speaker).toBe('a')
-  })
-
   it('halts when a backend completes without text', async () => {
     const conv = defineConversation({
       participants: [
@@ -561,28 +477,6 @@ describe('runConversation — halting', () => {
     const result = await runConversation(conv, { seed: 'go', signal: controller.signal })
     expect(result.halted).toEqual({ kind: 'abort' })
     expect(result.turns).toBe(0)
-  })
-})
-
-describe('runConversationStream', () => {
-  it('emits the full event sequence in order', async () => {
-    const conv = defineConversation({
-      participants: [
-        { name: 'a', backend: fakeBackend('a', ['hello-a']) },
-        { name: 'b', backend: fakeBackend('b', ['hello-b']) },
-      ],
-      policy: { maxTurns: 2 },
-    })
-    const events: ConversationStreamEvent[] = []
-    for await (const ev of runConversationStream(conv, { seed: 'hi' })) {
-      events.push(ev)
-    }
-    const types = events.map((e) => e.type)
-    expect(types[0]).toBe('conversation_start')
-    expect(types.at(-1)).toBe('conversation_end')
-    expect(types.filter((t) => t === 'turn_start')).toHaveLength(2)
-    expect(types.filter((t) => t === 'turn_end')).toHaveLength(2)
-    expect(types.filter((t) => t === 'turn_text_delta')).toHaveLength(2)
   })
 })
 

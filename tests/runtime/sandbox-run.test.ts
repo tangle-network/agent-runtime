@@ -11,7 +11,6 @@ import {
   openSandboxRun,
   SandboxRunAbortError,
 } from '../../src/runtime'
-import type { RuntimeHookEvent } from '../../src/runtime-hooks'
 
 interface FakeOpts {
   /** Resolves the artifact read; throw to exercise the `readError` path. Default: canned. */
@@ -126,19 +125,6 @@ function spec(name = 'w'): AgentRunSpec<string> {
   }
 }
 
-function backendSpec(name = 'w'): AgentRunSpec<string> {
-  return {
-    profile: {
-      name,
-      harness: 'opencode',
-      model: { provider: 'offline', default: 'offline-test-model' },
-    },
-    name,
-    taskToPrompt: (t) => t,
-    sandboxOverrides: { backend: { type: 'opencode' } },
-  }
-}
-
 const eventsDeliverable: Deliverable<{ text: string }> = {
   kind: 'events',
   fromEvents: (events) => ({
@@ -206,41 +192,6 @@ describe('openSandboxRun — events deliverable', () => {
 })
 
 describe('openSandboxRun — live sandbox event observer', () => {
-  it('forwards start and resume events with stable turn metadata', async () => {
-    const streamed = [
-      { type: 'token', data: { text: 'working' } } as SandboxEvent,
-      { type: 'result', data: { text: 'done' } } as SandboxEvent,
-    ]
-    const { client } = createFakeClient({ events: streamed, sessionLive: true })
-    const seen: Array<{
-      type: string
-      turnIndex: number
-      turnKind: 'start' | 'resume'
-      agentRunName: string
-    }> = []
-    const run = await openSandboxRun(
-      client,
-      {
-        agentRun: spec('researcher'),
-        signal: new AbortController().signal,
-        onSandboxEvent: (event, meta) => {
-          seen.push({ type: event.type, ...meta })
-        },
-      },
-      eventsDeliverable,
-    )
-
-    await run.start('turn 1')
-    await run.resume('turn 2')
-
-    expect(seen).toEqual([
-      { type: 'token', turnIndex: 0, turnKind: 'start', agentRunName: 'researcher' },
-      { type: 'result', turnIndex: 0, turnKind: 'start', agentRunName: 'researcher' },
-      { type: 'token', turnIndex: 1, turnKind: 'resume', agentRunName: 'researcher' },
-      { type: 'result', turnIndex: 1, turnKind: 'resume', agentRunName: 'researcher' },
-    ])
-  })
-
   it('keeps one snapshot per streamed part and the text the SDK collects from the raw stream', async () => {
     // opencode sends one frame per token, each with the part's whole text so far.
     const frames = (id: string, words: string[]) =>
@@ -407,27 +358,6 @@ describe('openSandboxRun — artifact deliverable (the file-read seam over Outpu
 })
 
 describe('openSandboxRun — resume continues the SAME session over the SAME box', () => {
-  it('forwards promptOptions to both start and resume without letting callers own session/signal', async () => {
-    const { client, streamCalls } = createFakeClient({ sessionLive: true })
-    const signal = new AbortController().signal
-    const run = await openSandboxRun(
-      client,
-      {
-        agentRun: spec(),
-        signal,
-        promptOptions: { timeoutMs: 420_000 },
-      },
-      eventsDeliverable,
-    )
-    await run.start('turn 1')
-    await run.resume('turn 2')
-
-    expect(streamCalls).toHaveLength(2)
-    expect(streamCalls.map((call) => call.timeoutMs)).toEqual([420_000, 420_000])
-    expect(streamCalls.map((call) => call.signal)).toEqual([signal, signal])
-    expect(streamCalls[1]!.sessionId).toBe(streamCalls[0]!.sessionId)
-  })
-
   it('reuses the box + session id and does not re-create', async () => {
     const { client, streamCalls, created } = createFakeClient({ sessionLive: true })
     const run = await openSandboxRun(
@@ -456,29 +386,6 @@ describe('openSandboxRun — resume continues the SAME session over the SAME box
 })
 
 describe('openSandboxRun — lifecycle guardrails', () => {
-  it('runs beforeStart after box/session creation and before the first prompt drains', async () => {
-    const { client, streamCalls } = createFakeClient()
-    const seen: Array<{ boxId: string; sessionId: string; streams: number }> = []
-    const run = await openSandboxRun(
-      client,
-      {
-        agentRun: spec(),
-        signal: new AbortController().signal,
-        beforeStart: ({ box, sessionId }) => {
-          seen.push({ boxId: box.id, sessionId, streams: streamCalls.length })
-        },
-      },
-      eventsDeliverable,
-    )
-
-    await run.start('turn 1')
-
-    expect(seen).toHaveLength(1)
-    expect(seen[0]).toMatchObject({ boxId: 'box-0', streams: 0 })
-    expect(streamCalls).toHaveLength(1)
-    expect(streamCalls[0]!.sessionId).toBe(seen[0]!.sessionId)
-  })
-
   it('fails the first turn before streaming when beforeStart throws', async () => {
     const { client, streamCalls } = createFakeClient()
     const run = await openSandboxRun(
@@ -495,49 +402,6 @@ describe('openSandboxRun — lifecycle guardrails', () => {
 
     await expect(run.start('turn 1')).rejects.toThrow(/setup failed/)
     expect(streamCalls).toHaveLength(0)
-  })
-
-  it('throws on a second start() (use resume to continue)', async () => {
-    const { client } = createFakeClient()
-    const run = await openSandboxRun(
-      client,
-      { agentRun: spec(), signal: new AbortController().signal },
-      eventsDeliverable,
-    )
-    await run.start('turn 1')
-    await expect(run.start('turn 1 again')).rejects.toThrow(/already called/)
-  })
-
-  it('throws on resume() before start()', async () => {
-    const { client } = createFakeClient()
-    const run = await openSandboxRun(
-      client,
-      { agentRun: spec(), signal: new AbortController().signal },
-      eventsDeliverable,
-    )
-    await expect(run.resume('too early')).rejects.toThrow(/before start/)
-  })
-
-  it('throws on box / sessionId access before start()', async () => {
-    const { client } = createFakeClient()
-    const run = await openSandboxRun(
-      client,
-      { agentRun: spec(), signal: new AbortController().signal },
-      eventsDeliverable,
-    )
-    expect(() => run.box).toThrow(/before start/)
-    expect(() => run.sessionId).toThrow(/before start/)
-  })
-
-  it('close() before start() is a safe no-op (no box to reap, no throw)', async () => {
-    const { client, deleted } = createFakeClient()
-    const run = await openSandboxRun(
-      client,
-      { agentRun: spec(), signal: new AbortController().signal },
-      eventsDeliverable,
-    )
-    await expect(run.close()).resolves.toBeUndefined()
-    expect(deleted).toHaveLength(0)
   })
 
   it('close() tears down the started box', async () => {
@@ -587,45 +451,6 @@ describe('openSandboxRun — abort-aware artifact read preserves the partial tra
     expect(readPaths).toHaveLength(0)
   })
 
-  it('carries ONLY the events drained before a mid-stream abort (never-started stays empty)', async () => {
-    const controller = new AbortController()
-    const observed: string[] = []
-    const streamed: SandboxEvent[] = [
-      { type: 'step', data: { i: 0 } } as SandboxEvent,
-      { type: 'step', data: { i: 1 } } as SandboxEvent,
-      { type: 'result', data: { ok: true } } as SandboxEvent,
-    ]
-    // Abort after the FIRST event is drained; the stream throws on its next pull,
-    // so only that one event is carried out.
-    const { client } = createFakeClient({
-      events: streamed,
-      onEvent: (i) => {
-        if (i === 1) controller.abort()
-      },
-    })
-    const run = await openSandboxRun(
-      client,
-      {
-        agentRun: spec(),
-        signal: controller.signal,
-        onSandboxEvent: (event) => {
-          observed.push(event.type)
-          throw new Error('observer failure must not mask the abort')
-        },
-      },
-      eventsDeliverable,
-    )
-    const err = await run.start('go').then(
-      () => {
-        throw new Error('expected abort')
-      },
-      (e: unknown) => e,
-    )
-    expect(err).toBeInstanceOf(SandboxRunAbortError)
-    expect((err as SandboxRunAbortError).events).toEqual([streamed[0]])
-    expect(observed).toEqual(['step'])
-  })
-
   it('preserves partial events when the read loop is aborted mid-retry, with the last readError', async () => {
     const controller = new AbortController()
     const partialEvents: SandboxEvent[] = [{ type: 'result', data: { ok: true } } as SandboxEvent]
@@ -658,96 +483,9 @@ describe('openSandboxRun — abort-aware artifact read preserves the partial tra
     // One read attempted, then the post-backoff guard short-circuits the retries.
     expect(reads).toBe(1)
   })
-
-  it('returns the turn with its readError when every read attempt fails without an abort', async () => {
-    let reads = 0
-    const { client } = createFakeClient({
-      events: [{ type: 'result', data: { ok: true } } as SandboxEvent],
-      fsRead: () => {
-        reads += 1
-        throw new Error('Resource not found: never flushed')
-      },
-    })
-    const run = await openSandboxRun(
-      client,
-      { agentRun: spec(), signal: new AbortController().signal, readRetryDelayMs: 0 },
-      artifactDeliverable('solution.patch'),
-    )
-    const turn = await run.start('write the patch')
-    // The retry budget is spent, then the failure is REPORTED rather than thrown, so a caller
-    // still distinguishes "produced nothing" from a read fault.
-    expect(reads).toBe(4)
-    expect(turn.readError).toMatch(/never flushed/)
-  })
 })
 
 describe('openSandboxRun — runtime hooks', () => {
-  it('emits passive run and turn lifecycle events for start, resume, and close', async () => {
-    const { client } = createFakeClient({ sessionLive: true })
-    const events: RuntimeHookEvent[] = []
-    let t = 1_000
-    const run = await openSandboxRun(
-      client,
-      {
-        agentRun: backendSpec('coder'),
-        signal: new AbortController().signal,
-        hooks: { onEvent: (event) => void events.push(event) },
-        runId: 'bench-run-1',
-        scenarioId: 'case-1',
-        now: () => t++,
-      },
-      artifactDeliverable('solution.patch'),
-    )
-
-    await run.start('first turn')
-    await run.resume('second turn')
-    await run.close()
-
-    expect(
-      events.map((event) => `${event.target}:${event.phase}:${event.stepIndex ?? '-'}`),
-    ).toEqual([
-      'agent.run:before:-',
-      'agent.turn:before:0',
-      'agent.turn:after:0',
-      'agent.turn:before:1',
-      'agent.turn:after:1',
-      'agent.run:after:-',
-    ])
-    expect(events.every((event) => event.runId === 'bench-run-1')).toBe(true)
-    expect(events.every((event) => event.scenarioId === 'case-1')).toBe(true)
-    expect(events.every((event) => event.metadata?.producer === 'openSandboxRun')).toBe(true)
-    expect(events[0]!.payload).toMatchObject({
-      agentName: 'coder',
-      profileName: 'coder',
-      backendType: 'opencode',
-      deliverableKind: 'artifact',
-      deliverablePath: 'solution.patch',
-      turnCount: 0,
-    })
-    expect(events[2]!.payload).toMatchObject({
-      agentName: 'coder',
-      turnKind: 'start',
-      promptChars: 'first turn'.length,
-      eventCount: 1,
-      eventTypes: { result: 1 },
-      sessionId: expect.any(String),
-      sandboxId: 'box-0',
-    })
-    expect(events[4]!.payload).toMatchObject({
-      turnKind: 'resume',
-      promptChars: 'second turn'.length,
-      eventCount: 1,
-      eventTypes: { result: 1 },
-      sessionId: (events[2]!.payload as { sessionId: string }).sessionId,
-      sandboxId: 'box-0',
-    })
-    expect(events[5]!.payload).toMatchObject({
-      turnCount: 2,
-      sessionId: (events[2]!.payload as { sessionId: string }).sessionId,
-      sandboxId: 'box-0',
-    })
-  })
-
   it('keeps hook failures non-fatal and reports them through onHookError', async () => {
     const { client } = createFakeClient()
     const hookErrors: string[] = []

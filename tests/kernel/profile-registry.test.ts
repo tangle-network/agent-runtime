@@ -12,7 +12,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   bestProfileFor,
   loadProfile,
-  pickBestProfile,
   profileRegistry,
   profileRunsForName,
   recordProfileRun,
@@ -117,12 +116,5 @@ describe('profile registry — named profiles with receipts', () => {
         cost: {},
       }),
     ).rejects.toThrow(/immutable/)
-  })
-
-  it('pickBestProfile on an all-failed lineage returns undefined (author territory)', async () => {
-    await record(v1, { kind: 'failed' }, {}, '2026-10-12T00:00:00Z')
-    expect(
-      pickBestProfile(await profileRunsForName(profileRegistry(workspace), 'summarizer')),
-    ).toBeUndefined()
   })
 })

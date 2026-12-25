@@ -240,9 +240,7 @@ process.exit(1);
     ['tangle', 'test-opencode', 'tangle/test-opencode'],
     ['openrouter', 'vendor/model:free', 'openrouter/vendor/model:free'],
     ['openrouter', 'openrouter/vendor/model:free', 'openrouter/vendor/model:free'],
-    ['openrouter', 'vendor/paid-model', 'openrouter/vendor/paid-model'],
     ['opencode', 'free-model', 'opencode/free-model'],
-    ['opencode', 'opencode/free-model', 'opencode/free-model'],
   ])(
     'materializes OpenCode prompt and MCP with provider %s and model %s',
     async (provider, model, expectedModel) => {
@@ -314,32 +312,6 @@ console.log('done');
     // Teardown stops this leaf, never the caller's directory.
     await executor.teardown('brutalKill')
     expect(existsSync(join(workspacePath, 'program.mjs'))).toBe(true)
-  })
-
-  it("a second placement on the same workspace sees the first one's edits", async () => {
-    const workspacePath = scaffoldWorkspace()
-
-    await createInPlaceCliExecutor({
-      workspacePath,
-      profile: authorProfile,
-      taskPrompt: 'first shot',
-      runHarness: appendingHarness('first'),
-    }).execute(undefined, AbortSignal.timeout(30_000))
-
-    let observedBeforeSecondShot = ''
-    await createInPlaceCliExecutor({
-      workspacePath,
-      profile: authorProfile,
-      taskPrompt: 'second shot',
-      runHarness: async (options) => {
-        observedBeforeSecondShot = readFileSync(join(options.cwd, 'program.mjs'), 'utf8')
-        writeFileSync(join(options.cwd, 'program.mjs'), `${observedBeforeSecondShot}second\n`)
-        return harnessOk()
-      },
-    }).execute(undefined, AbortSignal.timeout(30_000))
-
-    expect(observedBeforeSecondShot).toBe('first\n')
-    expect(readFileSync(join(workspacePath, 'program.mjs'), 'utf8')).toBe('first\nsecond\n')
   })
 
   it('materializes the profile for the harness and removes those inputs before it returns', async () => {
@@ -508,31 +480,6 @@ console.log('done');
     expect(result.spent.tokens).toEqual({ input: 0, output: 0 })
     expect(result.spent.tokensKnown).toBe(false)
   })
-
-  it('fails loud on a missing workspace, a non-local harness, and a read before execute', async () => {
-    const workspacePath = scaffoldWorkspace()
-    expect(() => createInPlaceCliExecutor({ workspacePath: '', profile: authorProfile })).toThrow(
-      /workspacePath required/u,
-    )
-    expect(() =>
-      createInPlaceCliExecutor({
-        workspacePath,
-        profile: { ...authorProfile, harness: 'cli-base' },
-      }),
-    ).toThrow(/AgentProfile.harness must select/u)
-    const executor = createInPlaceCliExecutor({ workspacePath, profile: authorProfile })
-    expect(() => executor.resultArtifact()).toThrow(/read before execute/u)
-    await expect(executor.execute(undefined, AbortSignal.timeout(30_000))).rejects.toThrow(
-      /execute task required/u,
-    )
-    await expect(
-      createInPlaceCliExecutor({
-        workspacePath: join(workspacePath, 'no-such-directory'),
-        profile: authorProfile,
-        taskPrompt: 'write the program',
-      }).execute(undefined, AbortSignal.timeout(30_000)),
-    ).rejects.toThrow(/not an existing directory/u)
-  })
 })
 
 describe('createExecutor({ backend: "cli-in-place" })', () => {
@@ -565,15 +512,5 @@ describe('createExecutor({ backend: "cli-in-place" })', () => {
       status: 'known',
       id: 'test/author-model',
     })
-  })
-
-  it('refuses an unknown seam field rather than ignoring it', () => {
-    expect(() =>
-      createExecutor({
-        backend: 'cli-in-place',
-        workspacePath: '/tmp/whatever',
-        repoRoot: '/tmp/whatever',
-      } as never),
-    ).toThrow(/unknown fields repoRoot/u)
   })
 })

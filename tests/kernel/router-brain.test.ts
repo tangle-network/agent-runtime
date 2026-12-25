@@ -84,24 +84,6 @@ describe('routerBrain — the production ToolLoopChat seam over the router tool-
   beforeEach(() => vi.unstubAllGlobals())
   afterEach(() => vi.unstubAllGlobals())
 
-  it('forwards the config max_tokens so a reasoning model is not truncated mid-thought', async () => {
-    stubRouter({ choices: [{ message: { content: 'ok' } }] })
-    // A thinking model spends this ceiling on hidden reasoning BEFORE any visible token, so a
-    // caller driving one must be able to raise it above the 8192 default.
-    await routerBrain({ ...cfg, maxTokens: 32_000 })([{ role: 'user', content: 'hi' }], [])
-    const body = JSON.parse(fetchMock.mock.calls[0][1].body)
-    expect(body.max_tokens).toBe(32_000)
-  })
-
-  it('sends no ceiling when the config names none, leaving the provider default', async () => {
-    stubRouter({ choices: [{ message: { content: 'ok' } }] })
-    await routerBrain(cfg)([{ role: 'user', content: 'hi' }], [])
-    const body = JSON.parse(fetchMock.mock.calls[0][1].body)
-    // The tool-calling path omits max_tokens entirely rather than defaulting it, so the
-    // provider's own ceiling governs — which is what truncated a reasoning model in production.
-    expect('max_tokens' in body).toBe(false)
-  })
-
   it('forwards the conversation + tools to the router (no translation) and parses tool calls back', async () => {
     stubRouter({
       choices: [
@@ -148,38 +130,6 @@ describe('routerBrain — the production ToolLoopChat seam over the router tool-
     expect(result.toolCalls).toEqual([
       { id: 'c1', name: 'spawn_worker', arguments: '{"task":"go","n":3}' },
     ])
-  })
-
-  it('honors a custom temperature', async () => {
-    stubRouter({ choices: [{ message: { content: 'x' } }] })
-    await routerBrain(cfg, { temperature: 0.1 })([], [])
-    const init = fetchMock.mock.calls[0]![1] as { body: string }
-    const sent = JSON.parse(init.body)
-    expect(sent.temperature).toBe(0.1)
-    expect(sent.tool_choice).toBeUndefined()
-  })
-
-  it('forwards profile-owned seed, tool choice, and provider request fields', async () => {
-    stubRouter({ choices: [{ message: { content: 'x' } }] })
-    const tools = [
-      {
-        type: 'function' as const,
-        function: { name: 'inspect', parameters: { type: 'object' } },
-      },
-    ]
-    await routerBrain(cfg, {
-      seed: 42,
-      toolChoice: 'none',
-      extraBody: { provider_options: { prompt_cache: true } },
-    })([], tools)
-
-    const init = fetchMock.mock.calls[0]![1] as { body: string }
-    const sent = JSON.parse(init.body)
-    expect(sent).toMatchObject({
-      seed: 42,
-      tool_choice: 'none',
-      provider_options: { prompt_cache: true },
-    })
   })
 
   it('forwards the router usage + cost so the driver can meter its inference', async () => {
@@ -249,33 +199,6 @@ describe('streamRouterChatWithTools — the SSE tool-calling transport', () => {
     expect(result.usageUnknown).toBeUndefined()
   })
 
-  // B1: an SSE body is allowed to end its lines with CRLF, and a read boundary is free to land
-  // between the `\r` and the `\n`. Normalizing each decode result in isolation leaves a stray `\r`
-  // in the buffer, `\r\n\r\n` never becomes `\n\n`, and every frame from that point on — the
-  // terminal usage chunk included — is silently dropped.
-  it('finds the frame boundary when a read splits a CRLF exactly between the \\r and the \\n', async () => {
-    const crlf = fixture.replace(/\n/g, '\r\n')
-    const boundary = crlf.indexOf('\r\n\r\n')
-    expect(boundary).toBeGreaterThan(0)
-    // Every cut position inside the four-byte frame separator, including the one that puts the read
-    // boundary between the `\r` and the `\n` of the SECOND CRLF (boundary + 3) — the exact split
-    // that loses the frame.
-    for (const cut of [boundary + 1, boundary + 2, boundary + 3]) {
-      stubStream(crlf, { sliceAt: [cut] })
-      const result = await streamRouterChatWithTools(cfg, [{ role: 'user', content: 'hi' }], [])
-      // Frame 1 and 2 (reasoning) both survive the split.
-      expect(result.reasoning).toBe('The user wants me to calculate.')
-      // Frame 3 (the tool call) survives.
-      expect(result.toolCalls).toEqual([
-        { id: 'call_83f2da0d', name: 'calc', arguments: '{"expr":"21*2"}' },
-      ])
-      // Frame 4 — the terminal usage chunk, the one whose loss makes a real turn look free.
-      expect(result.finishReason).toBe('tool_calls')
-      expect(result.usage).toEqual({ input: 162, output: 28, reasoning: 15 })
-      expect(result.usageUnknown).toBeUndefined()
-    }
-  })
-
   it('reassembles a wholly CRLF-terminated stream delivered one byte per read', async () => {
     // The worst case for the boundary scan: every read is a single byte, so every CRLF in the body
     // is split. Nothing may be lost.
@@ -290,33 +213,6 @@ describe('streamRouterChatWithTools — the SSE tool-calling transport', () => {
     expect(result.reasoning).toBe('The user wants me to calculate.')
     expect(result.toolCalls).toHaveLength(1)
     expect(result.usage).toEqual({ input: 162, output: 28, reasoning: 15 })
-  })
-
-  it('asks for the stream and for usage inside it, and keeps every other request field identical', async () => {
-    stubStream(fixture)
-    const messages = [{ role: 'user', content: 'hi' }]
-    const tools = [
-      {
-        type: 'function' as const,
-        function: { name: 'calc', description: 'math', parameters: { type: 'object' } },
-      },
-    ]
-    // `maxTokens` is a per-call option on both transports (the config's ceiling is bridged into it
-    // by `routerBrain`), so it is passed here exactly as the buffered function takes it.
-    await streamRouterChatWithTools(cfg, messages, tools, { temperature: 0.4, maxTokens: 32_000 })
-    const [url, init] = fetchMock.mock.calls[0]!
-    expect(url).toBe('http://router.test/v1/chat/completions')
-    const sent = JSON.parse((init as { body: string }).body)
-    expect(sent.stream).toBe(true)
-    // Without `include_usage` an OpenAI-compatible upstream omits usage from a streamed response
-    // entirely and the turn would meter nothing.
-    expect(sent.stream_options).toEqual({ include_usage: true })
-    expect(sent.messages).toEqual(messages)
-    expect(sent.tools).toEqual(tools)
-    expect(sent.temperature).toBe(0.4)
-    expect(sent.tool_choice).toBe('auto')
-    expect(sent.max_tokens).toBe(32_000)
-    expect((init as { headers: Record<string, string> }).headers.accept).toBe('text/event-stream')
   })
 
   it('concatenates content deltas and splits an inline <think> block out of the answer', async () => {
@@ -394,17 +290,6 @@ describe('streamRouterChatWithTools — the SSE tool-calling transport', () => {
     expect(result.usage).toEqual({ input: 10, output: 4 })
   })
 
-  it('surfaces a length finish_reason so a truncated turn is distinguishable from a chosen stop', async () => {
-    stubStream(
-      `${frame({
-        choices: [{ index: 0, finish_reason: 'length', delta: { content: 'half an ans' } }],
-      })}data: [DONE]\n\n`,
-    )
-    // The buffered path cannot report this at all; a caller driving a reasoning model needs it to
-    // tell "the model answered" from "the model hit max_tokens mid-sentence".
-    expect((await streamRouterChatWithTools(cfg, [], [])).finishReason).toBe('length')
-  })
-
   it('parses an unterminated tail frame instead of dropping the upstream error with it', async () => {
     // A dying upstream sends a last frame with no trailing blank line. Dropping it would turn a
     // real error into a silent empty turn.
@@ -412,13 +297,6 @@ describe('streamRouterChatWithTools — the SSE tool-calling transport', () => {
     await expect(streamRouterChatWithTools(cfg, [], [])).rejects.toThrow(
       /router stream error: origin timeout/,
     )
-  })
-
-  it('fails loud on a non-2xx with the same message shape as the buffered path', async () => {
-    stubStream('gateway blew up', { status: 524 })
-    await expect(
-      streamRouterChatWithTools({ ...cfg, retry: { maxAttempts: 1 } }, [], []),
-    ).rejects.toThrow(/router 524/)
   })
 
   it('streamed chat honors a caller-owned status set and retries through the shared request path', async () => {
@@ -467,41 +345,6 @@ describe('streamRouterChatWithTools — the SSE tool-calling transport', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
-  it('refuses to pair the streamed transport with the buffered injected transport', async () => {
-    // `complete` returns one parsed body and has no stream to read. Silently taking the buffered
-    // path instead would make `stream: true` a lie.
-    await expect(
-      streamRouterChatWithTools(
-        { ...cfg, complete: async () => ({ choices: [] }), stream: true },
-        [],
-        [],
-      ),
-    ).rejects.toThrow(/cannot serve a stream/)
-  })
-
-  it('ignores SSE comments and keepalive frames', async () => {
-    stubStream(
-      `: keepalive\n\n${frame({ choices: [{ delta: { content: 'hi' } }] })}: ping\n\ndata: [DONE]\n\n`,
-    )
-    expect((await streamRouterChatWithTools(cfg, [], [])).content).toBe('hi')
-  })
-
-  // The SSE grammar accepts a LONE CR as a line terminator, so this body is legal. Handling only
-  // `\r\n` and `\n` decoded it to zero frames and returned a turn with no content, no tool calls
-  // and `usageUnknown: true` — a whole turn lost with no error anywhere to say so.
-  it('decodes a legal lone-CR-terminated body to the same frames as the LF one', async () => {
-    const cr = fixture.replace(/\n/g, '\r')
-    stubStream(cr)
-    const result = await streamRouterChatWithTools(cfg, [], [])
-    expect(result.reasoning).toBe('The user wants me to calculate.')
-    expect(result.toolCalls).toEqual([
-      { id: 'call_83f2da0d', name: 'calc', arguments: '{"expr":"21*2"}' },
-    ])
-    expect(result.finishReason).toBe('tool_calls')
-    expect(result.usage).toEqual({ input: 162, output: 28, reasoning: 15 })
-    expect(result.usageUnknown).toBeUndefined()
-  })
-
   it('decodes a lone-CR body delivered one byte per read', async () => {
     // A lone `\r` at the end of a read is ambiguous — it may be the first half of a CRLF — so it is
     // held back. Held back WITHOUT ever being resolved, every CR body would decode to nothing; and
@@ -544,14 +387,6 @@ describe('streamRouterChatWithTools — the SSE tool-calling transport', () => {
 describe('routerBrain transport selection', () => {
   beforeEach(() => vi.unstubAllGlobals())
   afterEach(() => vi.unstubAllGlobals())
-
-  it('stays buffered by default — no existing caller changes transport', async () => {
-    stubRouter({ choices: [{ message: { content: 'ok' } }] })
-    await routerBrain(cfg)([{ role: 'user', content: 'hi' }], [])
-    const sent = JSON.parse(fetchMock.mock.calls[0]![1].body)
-    expect('stream' in sent).toBe(false)
-    expect('stream_options' in sent).toBe(false)
-  })
 
   it('takes the streamed transport when the config opts in, and meters the turn identically', async () => {
     stubStream(

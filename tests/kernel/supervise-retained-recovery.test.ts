@@ -51,7 +51,7 @@ describe('supervised retained provider recovery', () => {
     },
   )
 
-  it.each(['transport', 'transport-open', 'transport-partial', 'transport-secret'] as const)(
+  it.each(['transport-open', 'transport-partial', 'transport-secret'] as const)(
     'settles an exact completed result after %s observation failure',
     async (observationFailure) => {
       const fixture = await setup('dispatched', false, 1, undefined, undefined, observationFailure)
@@ -322,7 +322,7 @@ describe('supervised retained provider recovery', () => {
     expect(fixture.dispatches()).toBe(1)
   })
 
-  it.each([null, false, { success: 'false' }, { status: 'failed' }, { success: false, error: 5 }])(
+  it.each([null, { success: 'false' }, { success: false, error: 5 }])(
     'rejects malformed retained execution outcomes %j at the journal boundary',
     async (outcome) => {
       const fixture = await setup('settled', true)

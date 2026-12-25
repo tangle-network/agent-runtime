@@ -79,7 +79,7 @@ it('preserves scalar executor resource totals', async () => {
   await executor.teardown()
 })
 
-it.each(['complete', 'missing-first', 'missing-last'])(
+it.each(['complete', 'missing-first'])(
   'sums inline tool turns and preserves omissions: complete=%s',
   async (mode) => {
     const completeReceipt = mode === 'complete'

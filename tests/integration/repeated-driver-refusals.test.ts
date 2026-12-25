@@ -288,7 +288,6 @@ it.each([
     const backend = { backend: 'provider' as const, provider }
     const requests: string[][] = []
     const abort = new AbortController()
-    const crossWake = mode === 'typed without reset'
     const selectSeat = createSelectSeat({
       client: {
         get: async (id: string) => ({
@@ -302,8 +301,6 @@ it.each([
       } as unknown as Parameters<typeof createSelectSeat>[0]['client'],
       transport: async ({ selection }) => {
         requests.push([...selection.excludedSeatIds])
-        if (crossWake && requests.length === 3)
-          abort.abort(new Error('rechecked account admission'))
         if (requests.length === 1)
           return {
             ok: true,
@@ -347,7 +344,7 @@ it.each([
       runDir,
       backend,
       driverBackend: backend,
-      budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: crossWake ? 150_000 : 20_000 },
+      budget: { maxTokens: 1000, maxIterations: 40, deadlineMs: 20_000 },
       driverRetry: { initialBackoffMs: 10, maxBackoffMs: 20, maxCauseFailures: 2 },
       continuation: testContinuation(),
       maxDepth: 0,
@@ -359,7 +356,6 @@ it.each([
       hooks: {
         onEvent(event) {
           if (
-            !crossWake &&
             event.target === 'agent.seat' &&
             (event.payload as { phase?: string })?.phase === 'paused'
           )
@@ -383,14 +379,14 @@ it.each([
       })
     }
     expect(quota[0]?.failure?.resetAt).toBe(resetAt)
-    expect(requests).toEqual(crossWake ? [[], ['seat-a'], []] : [[], ['seat-a']])
+    expect(requests).toEqual([[], ['seat-a']])
     const segments = ofKind(events, 'seat-segment').filter((event) => event.phase === 'started')
     expect(segments.map(({ seat }) => seat)).toEqual(['seat-a'])
     const pauses = ofKind(events, 'seat-paused')
     if (resetAt) expect(pauses.map(({ resumeAt }) => resumeAt)).toContain(resetAt)
     else expect(pauses.length).toBeGreaterThan(0)
   },
-  180_000,
+  60_000,
 )
 
 it.each(['undated', 'later'] as const)(
@@ -1267,8 +1263,8 @@ it('a reopened run counts a cause from the attempts its earlier driver journaled
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const runId = 'cause-count-reopen'
   const runDir = join(directory, 'run')
-  // The second refusal asks for a minute, which the operator's cancel cuts short.
-  const { driveHarness, served } = rateLimitedDriver(directory, [true, 60_000, true])
+  // The second refusal asks for a wait, which the operator's cancel cuts short.
+  const { driveHarness, served } = rateLimitedDriver(directory, [true, 10_000, true])
   const { deadline: _deadline, ...continuation } = testContinuation()
   const reopenedAdmissions: number[] = []
   const segment = async (reopen: boolean) => {

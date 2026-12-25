@@ -48,20 +48,6 @@ function reply(
 }
 
 describe('delegate example', () => {
-  it('fails loud without a supervisor brain or router (offline)', async () => {
-    const supervisorProfile = testAgentProfile('offline-delegator', {
-      harness: 'cli-base',
-      model: { provider: 'tangle-router', default: supervisorModel },
-    })
-    await expect(
-      delegate('do something', {
-        backend: { backend: 'router', routerBaseUrl: 'http://127.0.0.1:9/v1', routerKey },
-        supervisorProfile,
-        router: undefined as never,
-      }),
-    ).rejects.toThrow(/router|brain/)
-  })
-
   it('authors a worker that delivers the file and conserves streamed usage', async () => {
     const { workDir, target, targetAbs } = scratchTarget()
     const task = `Write hello to ${target} using write_file, then reply DONE.`

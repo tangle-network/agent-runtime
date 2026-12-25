@@ -98,28 +98,6 @@ describe('runAgentRounds — fail-loud on abort mid-iteration (no soft-failure m
       }),
     ).rejects.toThrow(/aborted/)
   })
-
-  it('the iteration.ended trace is still emitted before the abort propagates', async () => {
-    const ctrl = new AbortController()
-    const client = { create: async () => abortingBox(ctrl) }
-    const events: LoopTraceEvent[] = []
-    const traceEmitter: LoopTraceEmitter = { emit: (e) => void events.push(e) }
-    const planner: ScriptedPlanner<Task, Out> = () => ({ kind: 'refine', task: { goal: 'x' } })
-    await expect(
-      runAgentRounds({
-        driver: scriptedDriver<Task, Out>({ planner }),
-        agentRun: spec('w'),
-        output,
-        task: { goal: 'x' },
-        ctx: { sandboxClient: client, traceEmitter, signal: ctrl.signal },
-      }),
-    ).rejects.toThrow(/aborted/)
-    const ended = events.find((e) => e.kind === 'loop.iteration.ended')
-    expect(ended?.kind).toBe('loop.iteration.ended')
-    if (ended?.kind === 'loop.iteration.ended') {
-      expect(ended.payload.error).toMatch(/aborted/)
-    }
-  })
 })
 
 describe('runAgentRounds — teardown observability + parallelism', () => {

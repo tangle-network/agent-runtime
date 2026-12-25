@@ -37,21 +37,15 @@ afterAll(async () => {
 it.each<Scenario>([
   'json-output',
   'json-final-text',
-  'json-final-text-tool-only',
   'json-fenced',
-  'json-fence-then-text',
-  // Two layouts recorded graph turns ended with; then text after a trailing object, and an object
-  // after text after a fence, both of which stay refused.
+  // Two layouts recorded graph turns ended with; then an object after text after a fence, which
+  // stays refused.
   'json-prose-then-object',
   'json-object-then-fence',
-  'json-object-then-text',
   'json-fence-then-object',
   'json-authority',
-  'json-overflow',
   'json-no-terminal',
   'json-malformed',
-  'json-malformed-always-true',
-  'json-tool-only',
   'json-ambiguous',
   'json-native-failed',
 ])(

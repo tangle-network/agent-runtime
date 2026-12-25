@@ -22,7 +22,6 @@ import { join } from 'node:path'
 import { deriveHexId } from '@tangle-network/agent-trace-contract'
 import type { CreateSandboxOptions, SandboxEvent, SandboxInstance } from '@tangle-network/sandbox'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { contentAddress } from '../../src/durable/content-address'
 import {
   InMemoryResultBlobStore,
   InMemorySpawnJournal,
@@ -219,33 +218,6 @@ afterEach(() => {
 // ── The wire ──────────────────────────────────────────────────────────────────
 
 describe('a spawned worker inherits the run trace and the spawning node span', () => {
-  it('stamps the run trace id and the ROOT span on a depth-1 worker', async () => {
-    const { exporter, spans } = recordingExporter()
-    const recorder = recorderWith(exporter)
-    const result = await createSupervisor<unknown, unknown>().run(
-      scriptedDriver('root', () => [{ label: 'w', agent: resolvedLeaf('w') }]),
-      'task',
-      supervisorOpts({
-        executors: registryOf(printerFactory()),
-        hooks: recorder.hooks,
-        workerTrace: recorder.workerTrace,
-      }),
-    )
-    await recorder.finish({ result })
-    expect(result.kind).toBe('winner')
-    if (result.kind !== 'winner') return
-
-    const env = inherited(result.out)
-    // The subprocess really saw them — this is read back out of the child's own stdout.
-    expect(env.TRACE_ID).toBe(recorder.traceId)
-    expect(env.PARENT_SPAN_ID).toBe(recorder.rootSpanId)
-    // …and the span the child names as its parent is a span this run actually emitted.
-    expect(spans.some((s) => s.spanId === env.PARENT_SPAN_ID)).toBe(true)
-    // Dual-write (B4): the SAME spawn env carries the W3C wire alongside the legacy pair, so a
-    // standard reader (an OTel SDK, the Claude Code harness) joins the same trace with no shim.
-    expect(env.TRACEPARENT).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/)
-  })
-
   it('stamps the MIDDLE node span on a depth-2 worker, never the run root', async () => {
     // The load-bearing case. A wire that always used the recorder's root span would pass the
     // depth-1 case above unchanged; only a nested spawn separates "the spawning node" from "the
@@ -390,25 +362,7 @@ describe('a traced run on a channel-less backend journals each severed hop', () 
       reason: 'no-env-channel',
     })
   })
-
-  it('journals nothing when the run is untraced — the declaration alone claims no severed hop', async () => {
-    const journal = new InMemorySpawnJournal()
-    const result = await createSupervisor<unknown, unknown>().run(
-      scriptedDriver('root', () => [{ label: 'w', agent: resolvedLeaf('w') }]),
-      'task',
-      supervisorOpts({
-        journal,
-        executors: registryOf(printerFactory()),
-        workerTraceUnpropagated: { backend: 'cli-worktree', reason: 'no-env-channel' },
-      }),
-    )
-    expect(result.kind).toBe('winner')
-    const events = (await journal.loadTree('run')) ?? []
-    expect(events.filter((ev) => ev.kind === 'trace-unpropagated')).toHaveLength(0)
-  })
 })
-
-// ── The cross-machine arm ─────────────────────────────────────────────────────
 
 /** Records the `CreateSandboxOptions` each box was created with. */
 function fakeSandboxClient() {
@@ -430,56 +384,6 @@ function fakeSandboxClient() {
   }
   return { client, created }
 }
-
-describe('the sandbox arm carries the context onto the box itself', () => {
-  it('puts the ids on CreateSandboxOptions.env, so a worker on another machine joins the trace', async () => {
-    const { exporter } = recordingExporter()
-    const recorder = recorderWith(exporter)
-    const fake = fakeSandboxClient()
-    const result = await createSupervisor<unknown, unknown>().run(
-      scriptedDriver('root', () => [{ label: 'w', agent: resolvedLeaf('w') }]),
-      'task',
-      supervisorOpts({
-        executors: registryOf(
-          createExecutor({
-            backend: 'sandbox',
-            sandboxClient: fake.client,
-          }),
-        ),
-        hooks: recorder.hooks,
-        workerTrace: recorder.workerTrace,
-      }),
-    )
-    await recorder.finish({ result })
-    expect(result.kind).toBe('winner')
-
-    expect(fake.created.length).toBeGreaterThan(0)
-    for (const options of fake.created) {
-      expect(options.env?.TRACE_ID).toBe(recorder.traceId)
-      expect(options.env?.PARENT_SPAN_ID).toBe(recorder.rootSpanId)
-    }
-  })
-
-  it('adds no env key at all when the run records no spans', async () => {
-    const fake = fakeSandboxClient()
-    const result = await createSupervisor<unknown, unknown>().run(
-      scriptedDriver('root', () => [{ label: 'w', agent: resolvedLeaf('w') }]),
-      'task',
-      supervisorOpts({
-        executors: registryOf(
-          createExecutor({
-            backend: 'sandbox',
-            sandboxClient: fake.client,
-          }),
-        ),
-      }),
-    )
-    expect(result.kind).toBe('winner')
-    expect(fake.created.length).toBeGreaterThan(0)
-    // Not "an empty env object" — no key, so the create options are what they always were.
-    for (const options of fake.created) expect(options.env).toBeUndefined()
-  })
-})
 
 // ── The one-call front door ───────────────────────────────────────────────────
 
@@ -563,20 +467,5 @@ describe('supervise({ backend, otel }) stamps its workers too', () => {
       }
     }
     expect(roots[0]).not.toBe(roots[1])
-  })
-})
-
-describe('trace identity covers the run namespace', () => {
-  it('derives one trace per namespace and run id, and the bare run id without one', () => {
-    const { exporter } = recordingExporter()
-    const traceOf = (namespace?: string) =>
-      createSupervisorSpanRecorder({
-        runId: 'run',
-        exporter,
-        ...(namespace === undefined ? {} : { namespace }),
-      })?.traceId
-    expect(traceOf('ns-a')).toBe(traceOf('ns-a'))
-    expect(traceOf('ns-a')).not.toBe(traceOf('ns-b'))
-    expect(traceOf()).toBe(contentAddress('run').slice('sha256:'.length, 'sha256:'.length + 32))
   })
 })

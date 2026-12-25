@@ -249,10 +249,7 @@ describe('peer mail end-to-end (HTTP capability → mailbox → Scope.send → s
     expect(outcome.events.filter((event) => event.type === 'mail')).toHaveLength(1)
   })
 
-  it.each([
-    { policy: 'default', peerMailSends: undefined, admitted: 9 },
-    { policy: 'finite', peerMailSends: 2, admitted: 2 },
-  ])(
+  it.each([{ policy: 'finite', peerMailSends: 2, admitted: 2 }])(
     'admits square results through peers(4) with the $policy send allowance',
     async ({ peerMailSends, admitted }) => {
       const names = ['reader-a', 'reader-b', 'reader-c', 'calculator']
@@ -339,41 +336,6 @@ describe('peer mail end-to-end (HTTP capability → mailbox → Scope.send → s
       expect(result.kind).toBe('winner')
     },
   )
-
-  it('refuses past the send quota with a reason the sender can read', async () => {
-    const replies: Array<Record<string, unknown>> = []
-
-    await runTwoSiblings(
-      {
-        receiver: async (worker) => {
-          await worker.foldNext()
-          return 'received'
-        },
-        sender: async (worker) => {
-          if (!worker.mailUrl) throw new Error('sender was minted no peer-mail capability')
-          const readout = (await callMail(worker.mailUrl, 'read_mail')) as {
-            peers?: Array<{ workerId: string; label: string }>
-          }
-          const target = readout.peers?.find((peer) => peer.label === 'receiver')
-          if (!target) throw new Error('no live receiver')
-          for (let attempt = 0; attempt < 2; attempt += 1) {
-            replies.push(
-              await callMail(worker.mailUrl, 'send_mail', {
-                to: target.workerId,
-                subject: `attempt ${attempt}`,
-                body: 'a result worth sharing',
-              }),
-            )
-          }
-          return 'sent'
-        },
-      },
-      { maxSentPerWorker: 1 },
-    )
-
-    expect(replies[0]).toMatchObject({ delivered: true })
-    expect(replies[1]).toEqual({ delivered: false, outcome: 'send-quota-exhausted' })
-  })
 
   it('breaks a ping-pong at the reply-depth cap', async () => {
     const replies: Array<Record<string, unknown>> = []

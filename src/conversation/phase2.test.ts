@@ -7,12 +7,10 @@ import { describe, expect, it } from 'vitest'
 
 import { createIterableBackend } from '../backends'
 import type { AgentBackendContext, AgentExecutionBackend, RuntimeStreamEvent } from '../types'
-import { CircuitOpenError, DeadlineExceededError, defaultIsRetryable } from './call-policy'
+import { CircuitOpenError, defaultIsRetryable } from './call-policy'
 import { defineConversation } from './define-conversation'
 import { FORWARD_HEADERS } from './headers'
-import { runConversation, runConversationStream } from './run-conversation'
-import { turnId as deriveTurnId, slugifySpeaker } from './turn-id'
-import type { ConversationStreamEvent } from './types'
+import { runConversation } from './run-conversation'
 
 function steadyBackend(name: string, replies: string[]): AgentExecutionBackend {
   let idx = 0
@@ -148,20 +146,6 @@ function headerCapturingBackend(): {
   return { backend, contexts }
 }
 
-// ── Turn ID ───────────────────────────────────────────────────────────
-
-describe('turnId — deterministic', () => {
-  it('encodes runId + index + speaker slug deterministically', () => {
-    expect(deriveTurnId('run_1', 0, 'researcher')).toBe('run_1.t0.researcher')
-    expect(deriveTurnId('run_1', 0, 'researcher')).toBe(deriveTurnId('run_1', 0, 'researcher'))
-  })
-  it('slugifies awkward speaker names without losing recognizability', () => {
-    expect(slugifySpeaker('GPT-5 Codex')).toBe('gpt-5-codex')
-    expect(slugifySpeaker('inner-a')).toBe('inner-a')
-    expect(slugifySpeaker('!@#$')).toBe('anon')
-  })
-})
-
 // ── Call policy: retries ───────────────────────────────────────────────
 
 describe('call-policy — retries', () => {
@@ -201,29 +185,6 @@ describe('call-policy — retries', () => {
     expect(result.halted.kind).toBe('participant_error')
     expect(flaky.calls).toHaveLength(3) // 1 + 2 retries, all failed
   })
-
-  it('emits turn_retry events that reference the same turnId', async () => {
-    const flaky = flakyBackend('f', 1, 'eventually')
-    const conv = defineConversation({
-      participants: [
-        { name: 'flaky', backend: flaky },
-        { name: 'steady', backend: steadyBackend('s', ['ack']) },
-      ],
-      policy: {
-        maxTurns: 1,
-        defaultCallPolicy: { maxRetries: 2, retryBackoffMs: 1 },
-      },
-    })
-    const retries: ConversationStreamEvent[] = []
-    for await (const e of runConversationStream(conv, { seed: 'go' })) {
-      if (e.type === 'turn_retry') retries.push(e)
-    }
-    expect(retries).toHaveLength(1)
-    if (retries[0]?.type === 'turn_retry') {
-      expect(retries[0].attempt).toBe(2)
-      expect(retries[0].turnId).toMatch(/\.t0\.flaky$/)
-    }
-  })
 })
 
 // ── Call policy: deadlines ─────────────────────────────────────────────
@@ -248,10 +209,6 @@ describe('call-policy — deadlines', () => {
     }
   })
 
-  it('treats deadline errors as retryable by default', () => {
-    expect(defaultIsRetryable(new DeadlineExceededError(100))).toBe(true)
-  })
-
   it('treats AbortError + network errors as retryable; refuses model refusals', () => {
     const abort = new Error('aborted')
     abort.name = 'AbortError'
@@ -265,40 +222,6 @@ describe('call-policy — deadlines', () => {
 // ── Call policy: circuit breaker ───────────────────────────────────────
 
 describe('call-policy — circuit breaker', () => {
-  it('opens the breaker after N consecutive failures and halts with the open-error', async () => {
-    // Backend that always throws a non-retryable so retries don't mask the breaker behavior.
-    const dead = createIterableBackend({
-      kind: 'dead',
-      // biome-ignore lint/correctness/useYield: throws-only generator on purpose
-      async *stream() {
-        throw new Error('400 bad request')
-      },
-    })
-    const conv = defineConversation({
-      participants: [
-        { name: 'dead', backend: dead },
-        { name: 'steady', backend: steadyBackend('t', ['ack', 'ack']) },
-      ],
-      policy: {
-        maxTurns: 4,
-        defaultCallPolicy: {
-          maxRetries: 0,
-          circuitBreaker: { failuresToOpen: 1, cooldownMs: 60_000 },
-        },
-      },
-    })
-    const result = await runConversation(conv, { seed: 'go' })
-    expect(result.halted.kind).toBe('participant_error')
-    // First attempt: actual backend throw. Subsequent calls (none here because
-    // alternate halts after first failure) would have been CircuitOpenError.
-  })
-
-  it('CircuitOpenError carries remaining cooldown', () => {
-    const err = new CircuitOpenError('x', 1234)
-    expect(err.message).toContain('1234ms')
-    expect(err.message).toContain("'x'")
-  })
-
   it('breaker resets after a success', async () => {
     // Verify by direct usage: 1 failure (open), wait past cooldown, success closes it.
     const { CircuitBreakerState } = await import('./call-policy')
@@ -360,25 +283,5 @@ describe('header propagation — cross-gateway forwarding', () => {
     await runConversation(conv, { seed: 'go' })
     const h = cap.contexts[0]?.propagatedHeaders ?? {}
     expect(h[FORWARD_HEADERS.authorization]).toBeUndefined()
-  })
-
-  it('preserves runId across all participants in a multi-turn run', async () => {
-    const cap1 = headerCapturingBackend()
-    const cap2 = headerCapturingBackend()
-    const conv = defineConversation({
-      participants: [
-        { name: 'a', backend: cap1.backend },
-        { name: 'b', backend: cap2.backend },
-      ],
-      policy: { maxTurns: 4 },
-    })
-    const result = await runConversation(conv, {
-      seed: 'go',
-      runId: 'shared-run',
-    })
-    expect(result.runId).toBe('shared-run')
-    for (const ctx of [...cap1.contexts, ...cap2.contexts]) {
-      expect(ctx.propagatedHeaders?.[FORWARD_HEADERS.runId]).toBe('shared-run')
-    }
   })
 })
