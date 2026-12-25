@@ -7,7 +7,7 @@
 
 import { setTimeout as delay } from 'node:timers/promises'
 import { createFencedSqlRunContext } from '../../src/runtime/supervise/sql-run-context'
-import { openSqlOffLoop, TEST_LEASE } from './durability/sql-adapter'
+import { openSqlOffLoop } from './durability/sql-adapter'
 import { watchTurnCpu } from './turn-cpu'
 
 const [path, runId, ...refs] = process.argv.slice(2)
@@ -22,7 +22,7 @@ const db = openSqlOffLoop(path)
 const started = process.cpuUsage()
 const values: unknown[] = []
 try {
-  const run = await createFencedSqlRunContext(db.adapter, runId, TEST_LEASE)
+  const run = await createFencedSqlRunContext(db.adapter, runId)
   const lease = await run.acquire()
   try {
     // Hold only a summary of each value, as a replayed driver holds only what it uses.

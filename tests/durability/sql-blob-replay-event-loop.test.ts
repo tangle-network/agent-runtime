@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { contentAddress } from '../../src/durable/content-address'
 import { openSqlRunStore } from '../../src/durable/sql-run-store'
 import { createFencedSqlRunContext } from '../../src/runtime/supervise/sql-run-context'
-import { openSql, TEST_LEASE } from '../helpers/durability/sql-adapter'
+import { openSql } from '../helpers/durability/sql-adapter'
 import { runFixtureProcess } from '../helpers/fixture-process'
 import { watchTurnCpu } from '../helpers/turn-cpu'
 
@@ -97,7 +97,7 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
     })
     const refs: string[] = []
     try {
-      const run = await createFencedSqlRunContext(writer.adapter, 'replay', TEST_LEASE)
+      const run = await createFencedSqlRunContext(writer.adapter, 'replay')
       const lease = await run.acquire()
       try {
         for (let index = 0; index < BLOBS; index++) {
@@ -142,7 +142,7 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
     try {
       const value = transcript(0, MIB)
       const ref = contentAddress(value)
-      const run = await createFencedSqlRunContext(db.adapter, 'write', TEST_LEASE)
+      const run = await createFencedSqlRunContext(db.adapter, 'write')
       const lease = await run.acquire()
       const turns = watchTurnCpu()
       let maxMs: number
@@ -165,7 +165,7 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
     const runId = 'old-history'
     const refs: string[] = []
     try {
-      const writer = await (await openSqlRunStore(db.adapter, runId, TEST_LEASE)).acquire()
+      const writer = await (await openSqlRunStore(db.adapter, runId)).acquire()
       try {
         for (let index = 0; index < 3; index++) {
           const value = transcript(index, 1)
@@ -199,7 +199,7 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
         if (large.length) transfers.push(large.length)
         return rows
       }
-      const run = await createFencedSqlRunContext(reader.adapter, runId, TEST_LEASE)
+      const run = await createFencedSqlRunContext(reader.adapter, runId)
       const lease = await run.acquire()
       try {
         for (const [index, ref] of refs.entries()) {
@@ -222,7 +222,7 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
     const refs = [contentAddress(large), contentAddress(small)]
     try {
       // The record shape every earlier Runtime wrote: the whole value inline.
-      const writer = await (await openSqlRunStore(db.adapter, 'legacy', TEST_LEASE)).acquire()
+      const writer = await (await openSqlRunStore(db.adapter, 'legacy')).acquire()
       try {
         await writer.append({ kind: 'blobs', ref: refs[0], value: large })
         await writer.append({ kind: 'blobs', ref: refs[1], value: small })
@@ -240,7 +240,7 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
     // The deferred value is the exact value written, through a lease and through a snapshot.
     const reader = openSql(path)
     try {
-      const run = await createFencedSqlRunContext(reader.adapter, 'legacy', TEST_LEASE)
+      const run = await createFencedSqlRunContext(reader.adapter, 'legacy')
       const lease = await run.acquire()
       try {
         expect(await lease.context.blobs.get(refs[0]!)).toEqual(large)
@@ -265,7 +265,7 @@ describe('SQL run blob replay keeps the event loop responsive', () => {
       const value = transcript(0, mib)
       const ref = contentAddress(value)
       try {
-        const writer = await (await openSqlRunStore(db.adapter, 'legacy', TEST_LEASE)).acquire()
+        const writer = await (await openSqlRunStore(db.adapter, 'legacy')).acquire()
         try {
           await writer.append({ kind: 'blobs', ref, value })
         } finally {
