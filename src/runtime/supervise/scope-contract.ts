@@ -1,3 +1,4 @@
+import type { AgentProfile } from '@tangle-network/agent-interface'
 import type { RuntimeHooks } from '../../runtime-hooks'
 import type { RuntimeFailureCause } from '../failure-cause'
 import type { HarnessTranscriptEvidence } from '../harness-transcript'
@@ -226,6 +227,7 @@ export interface LiveChild {
   acceptedResult?: ExecutorResult<unknown>
   readPendingSpend?: () => Spend | undefined
   recoveryPending?: boolean
+  readonly profile: AgentProfile
   outRef?: string
   /** The trace root of each output this process stored for the node, by `outRef`. */
   readonly traceRoots: TraceRootWriter

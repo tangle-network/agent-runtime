@@ -18,7 +18,7 @@
  */
 
 import { ValidationError } from '../../errors'
-import { budgetUsd, budgetUsdKnown, chargedTokens, unreportedSpend, zeroSpend } from '../util'
+import { budgetUsd, chargedTokens, unreportedSpend, usdLimitHolds, zeroSpend } from '../util'
 import {
   type BudgetLedger,
   ledgerClassifyOverspend,
@@ -441,7 +441,7 @@ export function createBudgetPool(
     assertValidSpend(spend, 'observed spend')
     ledgerValidateUnits(ledger, spend)
     // Refuse unknown capped dollars unless finished work must close admission.
-    const unknownUnderCap = ledger.usdCapped && !budgetUsdKnown(spend)
+    const unknownUnderCap = ledger.usdCapped && !usdLimitHolds(spend)
     if (unknownUnderCap && options.alreadySpent !== true) {
       // Typed so a driver retry can tell this contract failure from a recoverable accident.
       throw new ValidationError(
@@ -667,7 +667,7 @@ class ReservationLeases {
               l.reservedUsd,
               l.committedUsd,
               budgetUsd(spent),
-              l.usdTainted || !l.usdMeasured,
+              l.usdTainted,
             ),
           }),
       ...(this.root.resources === undefined
@@ -712,7 +712,7 @@ class ReservationLeases {
     const next = this.plannedHold(ticket, ceiling, spent, liabilities, pause)
     const held = heldAmounts(state.held, this.ledger)
     const delta = withBudgetResources(unreportedSpend(spent, state.spent), ceiling, true)
-    ledgerSettle(this.ledger, held, delta, this.ledger.usdCapped && !budgetUsdKnown(delta))
+    ledgerSettle(this.ledger, held, delta, this.ledger.usdCapped && !usdLimitHolds(delta))
     ledgerTake(this.ledger, next)
     state.spent = spent
     state.held = next
@@ -846,7 +846,7 @@ export function completedLeafBacking(
       ? {}
       : { maxTokens: 0 }),
     ...(held.maxIterations === undefined ? {} : { maxIterations: 0 }),
-    ...(held.maxUsd === undefined || !budgetUsdKnown(spent) ? {} : { maxUsd: 0 }),
+    ...(held.maxUsd === undefined || !usdLimitHolds(spent) ? {} : { maxUsd: 0 }),
     ...(held.resources === undefined
       ? {}
       : {

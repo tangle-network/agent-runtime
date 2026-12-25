@@ -11,11 +11,12 @@ export function budgetAdmissionStop(
   atMs: number,
 ): 'deadline' | 'budget-exhausted' | undefined {
   if (budget.deadlineMs > 0 && atMs >= budget.deadlineMs) return 'deadline'
-  // A dollar-capped pool that has seen an unknown-cost turn closes admission permanently.
+  // A pool whose dollar limit an unknown cost closed reads as nothing left, for good. Dollars that
+  // are only a lower bound (`usdKnown` false) leave it open.
   const exhausted =
     (budget.tokensCapped !== false && budget.tokensLeft <= 0) ||
     (budget.iterationsCapped !== false && budget.iterationsLeft <= 0) ||
-    (budget.usdCapped && (budget.usdLeft <= 0 || budget.usdKnown === false)) ||
+    (budget.usdCapped && budget.usdLeft <= 0) ||
     Object.values(budget.resources ?? {}).some((r) => !r.known || r.remaining <= 0)
   return exhausted ? 'budget-exhausted' : undefined
 }

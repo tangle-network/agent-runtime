@@ -27,6 +27,9 @@ export interface SubscriptionTurnPrice {
   readonly reasoningOutputTokens?: number
   /** Absent when the counters or model price needed for this valuation are unavailable. */
   readonly usd?: number
+  /** The turn failed or was cut off, and its harness reported no use for this receipt: `tokens` and
+   *  the price are unknown, not zero. A dollar limit has nothing to count for it and stays open. */
+  readonly failed?: true
 }
 
 /** Explicit ceilings on a spawn or root. An omitted channel is uncapped and reserves nothing. */
