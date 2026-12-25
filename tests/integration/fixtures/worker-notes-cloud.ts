@@ -162,7 +162,7 @@ class Lead {
       task: `Do the part called ${name}.`,
       profile: {
         name,
-        harness: 'claude-code',
+        harness: 'opencode',
         model: { provider: 'openai', default: 'fixture-model' },
         tools: Object.fromEntries(
           Object.keys(runtimeToolDeclarations('spawn_worker', 'submit_result', 'observe_agent'))
@@ -501,7 +501,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const [sample] = registry.backends
     return json(response, 200, {
       ...registry,
-      backends: ['pi', 'claude-code', 'kimi-code'].map((type) => ({ ...sample, type })),
+      backends: ['pi', 'opencode', 'kimi-code'].map((type) => ({ ...sample, type })),
     })
   }
   if (url.pathname === '/v1/sandboxes' && request.method === 'POST') {

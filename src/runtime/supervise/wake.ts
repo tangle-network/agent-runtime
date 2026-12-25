@@ -159,7 +159,7 @@ const oneLine = (value: unknown): string => {
   const text = String(value ?? '')
     .replace(/\s+/g, ' ')
     .trim()
-  return text.length > NOTE_REASON_CHARS ? `${text.slice(0, NOTE_REASON_CHARS)}...` : text
+  return text.length > NOTE_REASON_CHARS ? `${text.slice(0, NOTE_REASON_CHARS)}…` : text
 }
 
 const because = (reason: unknown): string => (reason ? `: ${oneLine(reason)}` : '')
