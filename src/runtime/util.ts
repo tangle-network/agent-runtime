@@ -186,6 +186,15 @@ export function budgetUsdKnown(spend: Spend): boolean {
   )
 }
 
+/** Whether a report may state this spend's dollars as measured: no bill is missing, and no turn failed
+ *  without reporting its use. */
+export function usdReported(spend: Spend): boolean {
+  return (
+    spend.usdKnown !== false &&
+    !(spend.subscriptionTurns ?? []).some((turn) => turn.failed === true)
+  )
+}
+
 /** Whether a subscription turn did work that no dollar limit can count. A turn that failed without
  *  reporting its use is no such work: a subscription bills nothing for it, and closing the limit
  *  would turn one dropped connection into a dead run. Its receipt stays unpriced. */

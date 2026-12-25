@@ -179,7 +179,7 @@ it('retries a root whose turn failed without reporting its use, and keeps that u
   expect(use[0]).toEqual(UNKNOWN)
   expect(use.slice(1)).toEqual([expect.closeTo(0.00002, 8)])
   // Whoever reads the result sees that its limit is not shown to be kept.
-  expect(total?.tokensKnown).toBe(false)
+  expect(total).toMatchObject({ tokensKnown: false, usdKnown: false })
   expect(total?.subscriptionTurns?.map(({ usd, failed }) => usd === undefined && failed)).toContain(
     true,
   )
