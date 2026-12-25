@@ -382,23 +382,25 @@ async function nextTurnNews(
   }
   let silent: TurnNews['silent'] = []
   let lookAgainAt = silentAfterMs > 0 ? 0 : Number.POSITIVE_INFINITY
-  let sendAt: number | undefined
+  let newsSince: number | undefined
   try {
     while (!signal.aborted) {
       if (Date.now() >= lookAgainAt) ({ silent, lookAgainAt } = silentWorkers(env, silentAfterMs))
       const records = bus
         .queued()
         .filter((record) => !state.unconfirmedNotes.has(record.seq) && isTurnNews(env, record))
+      let sendAt = Number.POSITIVE_INFINITY
       if (records.length > 0 || silent.length > 0) {
+        newsSince ??= Date.now()
         // As at a wake, more can only come while other workers run.
-        sendAt ??= Date.now() + (workers.openWork().running.length > 0 ? debounceMs : 0)
+        sendAt = newsSince + (workers.hasPendingWorker() ? debounceMs : 0)
         if (Date.now() >= sendAt) return turnNews(opts.scope, records, silent)
       }
       const next = new Promise<void>((resolve) => {
         changed = resolve
       })
       drain()
-      const wakeAt = Math.min(sendAt ?? Number.POSITIVE_INFINITY, lookAgainAt)
+      const wakeAt = Math.min(sendAt, lookAgainAt)
       const clearTimer = Number.isFinite(wakeAt)
         ? armDeadlineTimer(Math.max(0, wakeAt - Date.now()), changed, true)
         : undefined

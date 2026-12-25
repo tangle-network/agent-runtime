@@ -23,7 +23,7 @@ const provider = createTangleProvider({
   requireNativeSessionCapture: false,
 })
 const backend = { backend: 'provider' as const, provider }
-const result = await supervisePursuit(
+const { result } = await supervisePursuit(
   {
     name: 'root',
     harness: input.harness as 'pi',
@@ -43,7 +43,7 @@ const result = await supervisePursuit(
     continuation: testContinuation(),
     wake: {
       deadlineWarningMs: 0,
-      debounceMs: 300,
+      debounceMs: 1_000,
       ...(input.heartbeatMs === undefined ? {} : { heartbeatMs: input.heartbeatMs }),
     },
     ...(input.stallAfterMs === undefined ? {} : { stallAfterMs: input.stallAfterMs }),

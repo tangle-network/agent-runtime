@@ -256,8 +256,8 @@ const scripts: Record<NoteScenario, (lead: Lead) => Promise<void>> = {
         await delay(20)
       }
       await notes(1)
-      // Time enough for a note to each of the others, had the lead not first to read this one.
-      await delay(1_500)
+      // Time enough for more notes, were the next one not to wait for the lead's next model call.
+      await delay(3_000)
       state.seen = { duringOneCall: state.steers.length }
     })
     lead.says('I read what came.')
