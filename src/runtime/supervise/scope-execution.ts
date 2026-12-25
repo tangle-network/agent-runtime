@@ -305,7 +305,7 @@ async function settleAccepted<C>(
   const harnessTranscript = await attempt.persistTranscript()
   return doneRecord(
     accepted,
-    live.judgement ?? notJudgedBeforeSettlement(opts.goodWhen),
+    attempt.live.judgement ?? notJudgedBeforeSettlement(opts.goodWhen),
     spent,
     trace,
     harnessTranscript,

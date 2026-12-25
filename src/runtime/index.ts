@@ -524,15 +524,6 @@ export * from './supervise/chat-transport-executor'
 // with a check must declare, and the note Runtime writes from the verdict. The profile owns every
 // instruction word; a play may append a section but never replace one.
 export type { CheckVerdict, CompletionCheckContext } from './supervise/completion-gate'
-// Whether a finished worker's output was good, and who said so. Separate from `valid`: nothing in
-// Runtime branches on it.
-export type {
-  GoodWhen,
-  JudgeWorker,
-  WorkJudgeInput,
-  WorkJudgement,
-} from './supervise/judgement'
-export { WORK_JUDGE_TIMEOUT_MS } from './supervise/judgement'
 // The completion-oracle: settled ⟺ DELIVERED. `gateOnDeliverable` wraps an executor so its
 // settlement `valid` reflects a deployable deliverable check (a test/judge), never self-report.
 export {
@@ -700,6 +691,15 @@ export type {
 /** Provider-backed native interactive workers. Runtime owns admission and control identity; the
  * provider owns the environment and process. */
 export * from './supervise/interactive-worker'
+// Whether a finished worker's output was good, and who said so. Separate from `valid`: nothing in
+// Runtime branches on it.
+export type {
+  GoodWhen,
+  JudgeWorker,
+  WorkJudgeInput,
+  WorkJudgement,
+} from './supervise/judgement'
+export { WORK_JUDGE_TIMEOUT_MS } from './supervise/judgement'
 // The cli-bridge wire model for a profile: a caller of cli-bridge sends what Runtime sends.
 export { profileBridgeWireModel } from './supervise/model-policy'
 // OPT-IN OTLP tracing for a supervised tree: a pure `RuntimeHooks` observer that turns the

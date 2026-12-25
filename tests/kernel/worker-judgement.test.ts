@@ -167,9 +167,24 @@ describe('a worker judgement', () => {
   })
 
   it.each([
-    ['nothing was named', undefined, () => ({ result: 'pass', reason: '', by: '' }), 'named nothing'],
-    ['the judge throws', { criterion: 'good' }, () => Promise.reject(new Error('box gone')), 'box gone'],
-    ['the answer is unreadable', { criterion: 'good' }, () => ({ result: 'maybe' }), 'no pass, fail'],
+    [
+      'nothing was named',
+      undefined,
+      () => ({ result: 'pass', reason: '', by: '' }),
+      'named nothing',
+    ],
+    [
+      'the judge throws',
+      { criterion: 'good' },
+      () => Promise.reject(new Error('box gone')),
+      'box gone',
+    ],
+    [
+      'the answer is unreadable',
+      { criterion: 'good' },
+      () => ({ result: 'maybe' }),
+      'no pass, fail',
+    ],
     ['the run has no judge', { criterion: 'good' }, undefined, 'no judge'],
   ])('is not judged when %s', async (_name, goodWhen, judge, reason) => {
     const { settled } = await run(spawnOne(goodWhen), {

@@ -132,7 +132,7 @@ function spawnWorkerTool(ctx: WorkerToolsCtx): McpToolDescriptor {
         goodWhen: {
           type: 'object',
           description:
-            'What would show this worker\'s output is good. `command` runs once in the worker\'s own ' +
+            "What would show this worker's output is good. `command` runs once in the worker's own " +
             'workspace when it finishes: exit code 0 is a pass. `criterion` is one sentence a judge ' +
             'can answer yes or no. Its settlement then carries `judgement`: pass, fail or ' +
             'not-judged, with the reason and who judged. Without this the output is recorded as ' +
@@ -570,7 +570,7 @@ function steerAgentTool({ workers, steerWorker }: WorkerToolsCtx): McpToolDescri
           description:
             'What this steer should change, for the run record; the worker does not see it. ' +
             '`change`: one observable thing that will be different. `check`: a command in the ' +
-            'worker\'s workspace that exits 0 once it has happened. `withinMinutes`: by when. ' +
+            "worker's workspace that exits 0 once it has happened. `withinMinutes`: by when. " +
             '`alternatives`: what else you considered. Leave it out when the steer is urgent: the ' +
             'message goes at once either way.',
           properties: {
