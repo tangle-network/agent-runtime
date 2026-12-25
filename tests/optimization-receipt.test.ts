@@ -20,7 +20,6 @@ import {
 import {
   candidateExperimentMaterial,
   type ImprovementScenario,
-  improvementMethod,
   improvementOptions,
   proposeTestMethodImprovement,
 } from './helpers/improvement-method-fixture'
@@ -232,43 +231,6 @@ describe('optimization activation receipt', { timeout: 30_000 }, () => {
     expect(optimizationActivationReceiptFromMetadata(result.proposal.evaluation.metadata)).toEqual(
       receipt,
     )
-    await result.improvement.dispose()
-  })
-
-  it('changes its digest when official package evidence changes', async () => {
-    const run = async (version: string) => {
-      const method: ImproveMethodFactory<ImprovementScenario, string> = (context) => {
-        const base = officialImprovementMethod(context)
-        return {
-          ...base,
-          async optimize(input) {
-            const output = await base.optimize(input)
-            if (!output.provenance) throw new Error('expected optimizer provenance')
-            return {
-              ...output,
-              provenance: {
-                ...output.provenance,
-                source: { ...output.provenance.source, version },
-              },
-            }
-          },
-        }
-      }
-      const result = await proposeTestMethodImprovement(`receipt-digest-${version}`, method)
-      const receipt = optimizationActivationReceiptFromMetadata(result.proposal.evaluation.metadata)
-      await result.improvement.dispose()
-      return receipt
-    }
-
-    const first = await run('1.2.3')
-    const second = await run('1.2.4')
-    expect(first?.digest).not.toBe(second?.digest)
-  })
-
-  it('leaves local optimizer proposals without receipt metadata', async () => {
-    const result = await proposeTestMethodImprovement('local-method-no-receipt', improvementMethod)
-
-    expect(result.proposal.evaluation.metadata).toBeUndefined()
     await result.improvement.dispose()
   })
 

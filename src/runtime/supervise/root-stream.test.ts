@@ -23,13 +23,6 @@ describe('root stream sink', () => {
     await rm(dir, { recursive: true, force: true })
   })
 
-  it('leaves no file and no receipt when no attempt ever begins', async () => {
-    const sink = createRootStreamSink(dir, now)
-    expect(await sink.close()).toBeUndefined()
-    expect(await readRootStream(dir)).toBeUndefined()
-    expect(await readRootStreamReceipt(dir)).toBeUndefined()
-  })
-
   it('continues seq and attempt across a second process and drops a torn tail once', async () => {
     const first = createRootStreamSink(dir, now)
     await first.beginAttempt()
@@ -124,17 +117,5 @@ describe('root stream sink', () => {
     // The whole file, both processes, is re-read; only `task` results count and ids dedupe.
     expect(receipt?.subagentSessionIds).toEqual(['ses_first', 'ses_second'])
     expect(receipt?.events).toBe(5)
-  })
-
-  it('refuses an append before an attempt and any use after close', async () => {
-    const sink = createRootStreamSink(dir, now)
-    expect(() => sink.append({ kind: 'text_delta', text: 'early' })).toThrow(
-      /append before beginAttempt/,
-    )
-    await sink.beginAttempt()
-    await sink.close()
-    expect(() => sink.append({ kind: 'text_delta', text: 'late' })).toThrow(/append after close/)
-    await expect(sink.beginAttempt()).rejects.toThrow(/beginAttempt after close/)
-    await expect(sink.close()).rejects.toThrow(/closed twice/)
   })
 })

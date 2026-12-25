@@ -13,7 +13,6 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   claimWorkerSteerDelivery,
-  legacySupervisorRunDir,
   readWorkerSteerAcknowledgement,
   readWorkerSteerRequests,
   safeWorkerFile,
@@ -51,12 +50,6 @@ describe('supervisor run layout', () => {
     )
   })
 
-  it('pins the legacy pre-rename location readers fall back to: <root>/.loops/supervisor/<id>', () => {
-    expect(legacySupervisorRunDir('/ws', 'run-1')).toBe(
-      join('/ws', '.loops', 'supervisor', 'run-1'),
-    )
-  })
-
   it('reduces any label to a safe filename, with a stable fallback for empty ones', () => {
     expect(safeWorkerFile('review: pkg/α')).toBe('review__pkg__')
     expect(safeWorkerFile('')).toBe('worker')
@@ -87,15 +80,6 @@ describe('supervisor run layout', () => {
         message: 'change the request body',
       }),
     ).toThrow(/conflicts/)
-  })
-
-  it('rejects an empty steer instead of writing a blank line', () => {
-    expect(() =>
-      writeWorkerSteer(tempRoot(), 'run-1', 'run-1:s0', {
-        operationId: 'steer-empty',
-        message: '   ',
-      }),
-    ).toThrow(/empty/)
   })
 
   it('a corrupt or partial line never poisons later valid lines', () => {

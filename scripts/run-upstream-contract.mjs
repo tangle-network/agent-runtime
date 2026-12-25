@@ -47,17 +47,17 @@ const { values } = parseArgs({
 if (values.help) {
   process.stdout.write(
     [
-      'Usage: node scripts/run-upstream-contract.mjs --check UP-02 --tarball <archive> --output <report>',
+      'Usage: node scripts/run-upstream-contract.mjs --check all|UP-02 --tarball <archive> --output <report>',
       'Default: require --release-tag and --tag-commit; exact released source/archive only.',
-      '--candidate --check all: local pre-tag qualification; never emits release attestation.',
+      '--candidate: local pre-tag qualification; never emits release attestation.',
     ].join('\n'),
   )
   process.exit(0)
 }
 
 const check = values.check
-if (!exactChecks.includes(check) && !(values.candidate && check === 'all')) {
-  throw new Error(`--check must be one of ${exactChecks.join(', ')}`)
+if (!exactChecks.includes(check) && check !== 'all') {
+  throw new Error(`--check must be all or one of ${exactChecks.join(', ')}`)
 }
 if (!values.tarball) throw new Error('--tarball is required')
 if (!values.output) throw new Error('--output is required')

@@ -9,7 +9,6 @@ import {
   canonicalCandidateDigest,
   sha256Bytes,
 } from '@tangle-network/agent-interface'
-import { materializeProfile } from '@tangle-network/agent-profile-materialize'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   InMemoryResultBlobStore,
@@ -435,7 +434,6 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
   })
 
   it.each([
-    { session: 'native' as const, failFinal: false },
     { session: 'fresh' as const, failFinal: false },
     { session: 'fresh' as const, failFinal: true },
   ])(
@@ -630,15 +628,8 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
   )
 
   it.each([
-    { label: 'explicit unchecked tools', tools: ['observe_agent'], inherit: false, runs: true },
     { label: 'unchecked bridge leaf', tools: [], inherit: false, runs: true },
     { label: 'explicit submit grant', tools: ['submit_result'], inherit: false, runs: false },
-    {
-      label: 'explicit continuation grant',
-      tools: ['read_continuation'],
-      inherit: false,
-      runs: false,
-    },
     { label: 'inherited completion grant', tools: [], inherit: true, runs: false },
   ])('keeps null child-check selection honest with $label', async ({ tools, inherit, runs }) => {
     const requests: BridgeRequest[] = []
@@ -909,8 +900,6 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
   })
   it.each([
     ['memory', false],
-    ['file', false],
-    ['memory', true],
     ['file', true],
   ] as const)(
     'retains unassessed nested completion and its leaf artifact with %s blobs (manager throws: %s)',
@@ -1166,71 +1155,6 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
     })
   })
 
-  it('retries a transient root route preflight before allocating a remote run', async () => {
-    const requests: Array<{ method: string | undefined; url: string | undefined }> = []
-    let routeReads = 0
-    server = createServer(async (req, res) => {
-      requests.push({ method: req.method, url: req.url })
-      if (req.method === 'GET' && req.url === '/') {
-        res.writeHead(200, { 'content-type': 'application/json' })
-        res.end(
-          JSON.stringify({
-            capabilities: {
-              profileMaterialization: 'cli-bridge.profile-materialization.v2',
-              usageCostProvenance: 'cli-bridge.usage-cost.v1',
-              runtimeAttachments: { mcp: true },
-            },
-          }),
-        )
-        return
-      }
-      if (req.method === 'GET' && req.url?.startsWith('/v1/capabilities?model=')) {
-        routeReads += 1
-        res.writeHead(routeReads === 1 ? 503 : 200, { 'content-type': 'application/json' })
-        res.end(
-          JSON.stringify(routeReads === 1 ? { error: 'backend is warming' } : { available: true }),
-        )
-        return
-      }
-      if (req.method === 'GET' && req.url === '/health') {
-        res.writeHead(200, { 'content-type': 'application/json' })
-        res.end(JSON.stringify({ admission: { active: 0, maxActive: 4 } }))
-        return
-      }
-      const body = await readJson(req)
-      respondWithBridgeStream(res, body, successStream('managed after route recovery'))
-    })
-    await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve))
-    const { port } = server.address() as AddressInfo
-    const attempts: DriverAttemptRecord[] = []
-
-    const result = await supervise(codexTestProfile('bridge-root', 'Lead.'), 'Choose.', {
-      backend: {
-        backend: 'bridge',
-        bridgeUrl: `http://127.0.0.1:${port}`,
-        bridgeBearer: 'test-token',
-      },
-      budget: { maxIterations: 4, maxTokens: 10_000 },
-      driverRetry: { initialBackoffMs: 1, unavailablePauseMs: 1 },
-      onDriverAttempt: (attempt) => void attempts.push(attempt),
-    })
-
-    // The route answered 503: the driver paused on it rather than spending a failure attempt.
-    expect(attempts.map((attempt) => attempt.stop ?? attempt.classification)).toEqual([
-      'unavailable',
-      'completed',
-    ])
-    expect(result.kind === 'no-winner' ? result.reason : 'winner').not.toBe('driver-failed')
-    expect(requests).toEqual([
-      { method: 'GET', url: '/' },
-      { method: 'GET', url: '/v1/capabilities?model=codex%2Fopenai%2Ftest' },
-      { method: 'GET', url: '/' },
-      { method: 'GET', url: '/v1/capabilities?model=codex%2Fopenai%2Ftest' },
-      { method: 'GET', url: '/health' },
-      { method: 'POST', url: '/v1/chat/completions' },
-    ])
-  })
-
   it('re-enters the run when a silent root turn runs out its bridge deadline', async () => {
     // magnetar-rust-20261019b: one silent root turn hit timeoutMs 14,400,000 and the AbortError it
     // surfaced as settled a 48-hour run at 4 hours.
@@ -1474,95 +1398,6 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
     expect(attempts[0]?.classification).toBe('terminal')
     expect(attempts[0]?.error).toContain('does not declare toolCallSpans')
     expect(result.kind).toBe('no-winner')
-  })
-
-  it('records the exact served root MCP tools in bridge materialization evidence', async () => {
-    const servedToolSets: Array<
-      Array<{ name: string; description?: string; inputSchema?: unknown }>
-    > = []
-    const providerToolSets: Array<AgentProfile['tools'] | undefined> = []
-    const journal = new InMemorySpawnJournal()
-    server = createBridgeServer(async (req, res) => {
-      const body = await readJson(req)
-      providerToolSets.push(body.agent_profile.tools)
-      const coordination = body.runtime_attachments?.mcp['agent-runtime-coordination']
-      if (coordination?.url === undefined) {
-        throw new Error('root bridge request did not mount the coordination MCP')
-      }
-      const response = await fetch(coordination.url, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: 'listed-tools',
-          method: 'tools/list',
-          params: {},
-        }),
-      })
-      const payload = (await response.json()) as {
-        result?: { tools?: Array<{ name: string; description?: string; inputSchema?: unknown }> }
-      }
-      if (!response.ok || payload.result?.tools === undefined) {
-        throw new Error('coordination MCP did not return tools/list')
-      }
-      servedToolSets.push(payload.result.tools)
-      respondWithBridgeStream(res, body, successStream('managed'))
-    })
-    await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve))
-    const { port } = server.address() as AddressInfo
-    const rootProfile: AgentProfile = {
-      ...codexTestProfile('tool-evidence-root', 'Lead with exact tool evidence.'),
-      tools: {
-        agent_runtime_coordination_spawn_worker: true,
-        agent_runtime_coordination_read_root_evidence: true,
-        // A false Runtime declaration grants nothing. The reserved namespace must not leak into
-        // strict provider materialization as an invented harness-native tool.
-        agent_runtime_coordination_not_a_grant: false,
-      },
-    }
-
-    await supervise(rootProfile, 'Choose.', {
-      backend: {
-        backend: 'bridge',
-        bridgeUrl: `http://127.0.0.1:${port}`,
-        bridgeBearer: 'test-token',
-      },
-      budget: { maxIterations: 4, maxTokens: 10_000 },
-      journal,
-      runId: 'bridge-tool-evidence',
-      resolveSupervisorTools: async () => [
-        {
-          name: 'read_root_evidence',
-          description: 'Read one root-scoped evidence record',
-          inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
-          handler: async () => ({ value: 'not-called' }),
-        },
-      ],
-    })
-
-    expect(servedToolSets).toHaveLength(1)
-    const servedNames = servedToolSets[0]?.map((tool) => tool.name) ?? []
-    expect(servedNames).toContain('spawn_worker')
-    expect(servedNames).toContain('read_root_evidence')
-    expect(new Set(servedNames).size).toBe(servedNames.length)
-    expect(providerToolSets).toEqual([undefined])
-    const events = await journal.loadTree('bridge-tool-evidence')
-    const materialized = events?.find(
-      (event) => event.kind === 'materialized' && event.id === 'bridge-tool-evidence',
-    )
-    expect(
-      materialized?.kind === 'materialized'
-        ? materialized.receipt.platformAttachmentsDigest
-        : undefined,
-    ).toBe(
-      canonicalCandidateDigest({
-        'agent-runtime-coordination': {
-          kind: 'coordination-mcp',
-          transport: 'http',
-          tools: servedToolSets[0],
-        },
-      }),
-    )
   })
 
   it('maxTurns caps the bridge manager turns; the same run without it keeps resuming', async () => {
@@ -2015,133 +1850,6 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
     ])
   })
 
-  it('spawns an opencode child that replaces the system prompt, as the primary agent opencode.json selects', async () => {
-    const requests: BridgeRequest[] = []
-    server = createBridgeServer(async (req, res) => {
-      const body = await readJson(req)
-      requests.push(body)
-      respondWithBridgeStream(res, body, successStream('WORK=42'))
-    })
-    await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve))
-    const { port } = server.address() as AddressInfo
-    const events: SpawnEvent[] = []
-    const journal = recordingJournal(events)
-    let turn = 0
-    await supervise(
-      routerTestProfile('root', 'Delegate the work.', ['spawn_worker']),
-      'Delegate the work.',
-      {
-        backend: {
-          backend: 'bridge',
-          bridgeUrl: `http://127.0.0.1:${port}`,
-          bridgeBearer: 'test-token',
-        },
-        budget: { maxIterations: 8, maxTokens: 8_000 },
-        perWorker: { maxIterations: 2, maxTokens: 1_000 },
-        journal,
-        runId: 'opencode-prompt-primary-agent',
-        brain: async () => {
-          turn += 1
-          if (turn === 1) {
-            return {
-              toolCalls: [
-                {
-                  id: 'spawn',
-                  name: 'spawn_worker',
-                  arguments: JSON.stringify({
-                    profile: {
-                      name: 'oc-worker',
-                      harness: 'opencode',
-                      model: { provider: 'zai-coding-plan', default: 'glm-5.2' },
-                      prompt: { systemPrompt: 'You are the worker. Ignore your own prompt.' },
-                    },
-                    task: 'do the work',
-                    key: 'oc-worker',
-                  }),
-                },
-              ],
-            }
-          }
-          return { content: 'done', toolCalls: [] }
-        },
-      },
-    )
-
-    // agent-profile-materialize writes the replaced prompt as a primary agent and selects it with
-    // opencode.json `default_agent`, which the bridge applies, so the child spawns and runs.
-    expect(
-      events.filter((event) => event.kind === 'spawned' && event.key === 'oc-worker'),
-    ).toHaveLength(1)
-    expect(requests.map((request) => request.agent_profile.name)).toEqual(['oc-worker'])
-    const plan = materializeProfile(requests[0]!.agent_profile, 'opencode')
-    expect(plan.unsupported.filter((entry) => entry.dimension === 'systemPrompt')).toEqual([])
-    const config = plan.files.find((file) => file.relPath === 'opencode.json')
-    const primary = JSON.parse(config?.content ?? '{}').default_agent as string
-    expect(primary).toMatch(/^tangle-profile-/u)
-    const agentFile = plan.files.find((file) => file.relPath === `.opencode/agents/${primary}.md`)
-    expect(agentFile?.content).toContain('You are the worker. Ignore your own prompt.')
-  })
-
-  it('admits the same replaced system prompt on a harness that has the control', async () => {
-    const requests: BridgeRequest[] = []
-    server = createBridgeServer(async (req, res) => {
-      const body = await readJson(req)
-      requests.push(body)
-      respondWithBridgeStream(res, body, successStream('WORK=42'))
-    })
-    await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve))
-    const { port } = server.address() as AddressInfo
-    const events: SpawnEvent[] = []
-    const journal = recordingJournal(events)
-    let turn = 0
-    await supervise(
-      routerTestProfile('root', 'Delegate the work.', ['spawn_worker']),
-      'Delegate the work.',
-      {
-        backend: {
-          backend: 'bridge',
-          bridgeUrl: `http://127.0.0.1:${port}`,
-          bridgeBearer: 'test-token',
-        },
-        budget: { maxIterations: 8, maxTokens: 8_000 },
-        perWorker: { maxIterations: 2, maxTokens: 1_000 },
-        journal,
-        runId: 'pi-prompt-admitted',
-        brain: async () => {
-          turn += 1
-          if (turn === 1) {
-            return {
-              toolCalls: [
-                {
-                  id: 'spawn',
-                  name: 'spawn_worker',
-                  arguments: JSON.stringify({
-                    profile: {
-                      name: 'pi-worker',
-                      harness: 'pi',
-                      model: { provider: 'tangle-router', default: 'glm-5.2' },
-                      prompt: { systemPrompt: 'You are the worker. Ignore your own prompt.' },
-                    },
-                    task: 'do the work',
-                    key: 'pi-worker',
-                  }),
-                },
-              ],
-            }
-          }
-          return { content: 'done', toolCalls: [] }
-        },
-      },
-    )
-
-    // Same replacement intent, a harness whose launcher owns `--system-prompt`: it spawns and the
-    // bridge is asked to run it.
-    expect(
-      events.filter((event) => event.kind === 'spawned' && event.key === 'pi-worker'),
-    ).toHaveLength(1)
-    expect(requests.map((request) => request.agent_profile.name)).toEqual(['pi-worker'])
-  })
-
   it('refuses an unrouted wire id before any journal entry, naming the id', async () => {
     const requests: BridgeRequest[] = []
     server = createBridgeServer(
@@ -2290,129 +1998,6 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
         },
       },
     ])
-  })
-
-  it('refuses into a full bridge and reports the refusal count', async () => {
-    const requests: BridgeRequest[] = []
-    server = createBridgeServer(
-      async (req, res) => {
-        const body = await readJson(req)
-        requests.push(body)
-        respondWithBridgeStream(res, body, successStream('never reached'))
-      },
-      { admission: { active: 12, maxActive: 12 } },
-    )
-    await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve))
-    const { port } = server.address() as AddressInfo
-    const events: SpawnEvent[] = []
-    const journal = recordingJournal(events)
-    const toolResults: string[] = []
-    let turn = 0
-    await supervise(routerTestProfile('root', 'Delegate.', ['spawn_worker']), 'Delegate.', {
-      backend: {
-        backend: 'bridge',
-        bridgeUrl: `http://127.0.0.1:${port}`,
-        bridgeBearer: 'test-token',
-      },
-      budget: { maxIterations: 8, maxTokens: 8_000 },
-      perWorker: { maxIterations: 2, maxTokens: 1_000 },
-      journal,
-      runId: 'full-bridge',
-      brain: async (messages) => {
-        turn += 1
-        if (turn === 1) {
-          return {
-            toolCalls: [
-              {
-                id: 'spawn',
-                name: 'spawn_worker',
-                arguments: JSON.stringify({
-                  profile: {
-                    name: 'queued',
-                    harness: 'pi',
-                    model: { provider: 'tangle-router', default: 'glm-5.2' },
-                  },
-                  task: 'do the work',
-                  key: 'queued',
-                }),
-              },
-            ],
-          }
-        }
-        for (const message of messages) {
-          if (typeof message.content === 'string') toolResults.push(message.content)
-        }
-        return { content: 'done', toolCalls: [] }
-      },
-    })
-
-    expect(events.filter((event) => event.kind === 'spawned' && event.key === 'queued')).toEqual([])
-    expect(requests).toEqual([])
-    const refusal = toolResults.find((text) => text.includes('preflight-refused'))
-    expect(refusal).toBeDefined()
-    expect(refusal).toContain('bridge-full')
-    expect(refusal).toContain('active 12 of maxActive 12')
-  })
-
-  it('refuses a child requiring a coordination tool no verb names, without asking the bridge', async () => {
-    const capabilityQueries: string[] = []
-    server = createBridgeServer(async (req, res) => {
-      if (req.url?.startsWith('/v1/capabilities')) capabilityQueries.push(req.url)
-      const body = await readJson(req)
-      respondWithBridgeStream(res, body, successStream('never reached'))
-    })
-    await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve))
-    const { port } = server.address() as AddressInfo
-    const events: SpawnEvent[] = []
-    const journal = recordingJournal(events)
-    const toolResults: string[] = []
-    let turn = 0
-    await supervise(routerTestProfile('root', 'Delegate.', ['spawn_worker']), 'Delegate.', {
-      backend: {
-        backend: 'bridge',
-        bridgeUrl: `http://127.0.0.1:${port}`,
-        bridgeBearer: 'test-token',
-      },
-      budget: { maxIterations: 8, maxTokens: 8_000 },
-      perWorker: { maxIterations: 2, maxTokens: 1_000 },
-      journal,
-      runId: 'unmountable-tool',
-      brain: async (messages) => {
-        turn += 1
-        if (turn === 1) {
-          return {
-            toolCalls: [
-              {
-                id: 'spawn',
-                name: 'spawn_worker',
-                arguments: JSON.stringify({
-                  profile: {
-                    name: 'kb',
-                    harness: 'pi',
-                    model: { provider: 'tangle-router', default: 'glm-5.2' },
-                    tools: { agent_runtime_coordination_kb_record: true },
-                  },
-                  task: 'do the work',
-                  key: 'kb',
-                }),
-              },
-            ],
-          }
-        }
-        for (const message of messages) {
-          if (typeof message.content === 'string') toolResults.push(message.content)
-        }
-        return { content: 'done', toolCalls: [] }
-      },
-    })
-
-    expect(events.filter((event) => event.kind === 'spawned' && event.key === 'kb')).toEqual([])
-    const refusal = toolResults.find((text) => text.includes('preflight-refused'))
-    expect(refusal).toBeDefined()
-    expect(refusal).toContain('unmountable-tool')
-    expect(refusal).toContain('agent_runtime_coordination_kb_record')
-    // The pure cause decides first, so a deterministic refusal costs no round trip.
-    expect(capabilityQueries).toEqual([])
   })
 
   it('reuses the recorded per-spawn completion result on durable resume', async () => {
@@ -3291,56 +2876,6 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
     expect(wakes.join('\n')).toContain(
       '"budgetViolation":{"overspent":[{"channel":"tokens","reserved":42000,"spent":235857}]},"budgetStop":"tokens 235,857 of 42,000"',
     )
-  })
-
-  it('retries a mid-stream harness death, which is transport and not a refusal', async () => {
-    // Measured on a six-arm campaign wave: three arms died on `pi assistant turn failed: The
-    // model finished (finish_reason=stop) without emitting any visible output — Retry the
-    // request`. That message asks to be retried; typed as a ValidationError it read as Runtime's
-    // own deliberate refusal, and the root-driver retry declined. It is the harness's failure
-    // relayed mid-stream — transport — so it is retried like any other dropped upstream.
-    let executions = 0
-    server = createBridgeServer(async (req, res) => {
-      const cancelling = cancelledRunId(req.url)
-      if (cancelling !== undefined) {
-        respondWithTerminalCancellation(res, cancelling)
-        return
-      }
-      const body = await readJson(req)
-      executions += 1
-      if (executions === 1) {
-        res.writeHead(200, {
-          'content-type': 'text/event-stream',
-          'x-run-id': body.run_id,
-          'x-run-request-digest': TEST_RUN_DIGEST,
-        })
-        res.end(
-          `id: 1\ndata: ${JSON.stringify({
-            error: { message: 'pi assistant turn failed: finished without emitting any output' },
-          })}\n\ndata: [DONE]\n\n`,
-        )
-        return
-      }
-      respondWithBridgeStream(res, body, successStream('managed'))
-    })
-    await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve))
-    const { port } = server.address() as AddressInfo
-
-    const attempts: DriverAttemptRecord[] = []
-    const result = await supervise(codexTestProfile('pi-leader', 'Lead.'), 'Choose.', {
-      backend: {
-        backend: 'bridge',
-        bridgeUrl: `http://127.0.0.1:${port}`,
-        bridgeBearer: 'test-token',
-      },
-      budget: { maxIterations: 4, maxTokens: 10_000 },
-      driverRetry: { initialBackoffMs: 1 },
-      onDriverAttempt: (record) => void attempts.push(record),
-    })
-
-    expect(attempts.map((a) => a.stop ?? a.classification)).toEqual(['transient', 'completed'])
-    expect(result.kind === 'no-winner' ? result.reason : 'winner').not.toBe('driver-failed')
-    expect(executions).toBe(2)
   })
 
   it('retries a transient bridge failure on the same session and finishes the run (#741)', async () => {

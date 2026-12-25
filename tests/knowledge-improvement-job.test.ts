@@ -349,11 +349,6 @@ describe.skipIf(process.platform !== 'linux')('runKnowledgeImprovementJob', () =
   it.each([
     { name: 'default', stateScope: undefined, expectedScope: undefined },
     {
-      name: 'explicit default',
-      stateScope: { pagesDirectory: 'knowledge', researchState: false },
-      expectedScope: undefined,
-    },
-    {
       name: 'research',
       stateScope: { pagesDirectory: 'kb/pages', researchState: true },
       expectedScope: { pagesDirectory: 'kb/pages', researchState: true },

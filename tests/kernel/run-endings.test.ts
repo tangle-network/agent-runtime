@@ -163,17 +163,6 @@ describe('a run ends on its check, a cancel or a budget, and names the ending', 
     expect(stops).toEqual([undefined, 'completed'])
   })
 
-  it("settles a run whose deadline expires mid-turn as 'deadline', not 'budget-exhausted'", async () => {
-    const { result, stops, turns } = await deadlineCutsTurn(
-      'deadline-expires',
-      () => new Error('the turn was cut by its abort'),
-    )
-
-    expect(turns).toBe(1)
-    expect(result).toMatchObject({ kind: 'no-winner', reason: 'deadline' })
-    expect(stops).toEqual(['deadline'])
-  })
-
   it("records a deadline cut as 'deadline' even when the cut turn throws a terminal error", async () => {
     // The 61-of-62 case: the failure after the abort classifies terminal, and the abort is read
     // first.

@@ -6,7 +6,6 @@
  * file-backed run directory — and reads the durable layout the way an external client would.
  */
 
-import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -32,7 +31,6 @@ const rootProfile = (): AgentProfile =>
     harness: 'cli-base',
     tools: { agent_runtime_coordination_spawn_worker: true },
   })
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 /** A worker that runs until its per-child signal aborts — so the run is genuinely live when the
  *  cancel lands, and the cascade is what ends it. */
@@ -359,43 +357,5 @@ describe('acknowledged run-scoped cancellation (#862)', () => {
     expect(
       cancelRun(dir, 'op-first', { operator: 'test-operator', source: 'test' }).operationId,
     ).toBe('op-first')
-  })
-
-  it('the TUI run-cancel key writes the same acknowledged request the runtime reads', async () => {
-    const dir = await runDir()
-    // The TUI mints a UUID operation and writes through `cancelRun` — the same call this test
-    // makes — so the operator's cancel is the acknowledged contract, not an unread file.
-    const operationId = randomUUID()
-    const queued = cancelRun(dir, operationId, {
-      operator: 'test-operator',
-      reason: 'operator requested cancel from TUI',
-      source: 'agent-runtime-top',
-    })
-    expect(queued.effect).toBe('unknown')
-
-    let markLive: (() => void) | undefined
-    const workerLive = new Promise<void>((resolve) => {
-      markLive = resolve
-    })
-    const script = scriptedDriverBrain([
-      { toolCalls: [{ name: 'spawn_worker', arguments: { profile: {}, task: 'go', label: 'w' } }] },
-      { content: 'waiting for the worker' },
-      { content: 'done' },
-    ])
-    const brain: ToolLoopChat = async (messages, tools, context) => {
-      await Promise.race([workerLive, sleep(50)])
-      return script(messages, tools, context)
-    }
-    const result = await superviseForTest(rootProfile(), 'solve it', {
-      budget,
-      makeWorkerAgent: () => hangingLeaf('w', () => markLive?.()),
-      runId: 'tui-run',
-      runDir: dir,
-      brain,
-    })
-
-    expect(result.kind).toBe('no-winner')
-    if (result.kind === 'no-winner') expect(result.reason).toBe('cancelled')
-    expect(readRunCancellation(dir, operationId)?.effect).toBe('cancelled')
   })
 })

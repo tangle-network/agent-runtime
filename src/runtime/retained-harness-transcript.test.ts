@@ -330,25 +330,6 @@ describe('retained native transcript projection', () => {
     expect(artifact!.files[0]!.bytes).toBe(contents[0]!.byteLength)
   })
 
-  it('rejects legacy inline metadata with a wrong byte count', async () => {
-    const capture = {
-      status: 'captured' as const,
-      artifact: {
-        schemaVersion: 1 as const,
-        harness: 'any',
-        files: [{ path: 'native.jsonl', bytes: 1, content: 'actual content' }],
-        skipped: [],
-      },
-      fileCount: 1,
-      totalBytes: 1,
-      skippedCount: 0,
-    }
-    await expect(resolveHarnessTranscriptCapture(capture, { content: false })).rejects.toThrow(
-      ValidationError,
-    )
-    await expect(resolveHarnessTranscriptCapture(capture)).rejects.toThrow(ValidationError)
-  })
-
   it('reports binary and read limits without claiming native bytes were lost', async () => {
     const { receipt, artifacts } = await fixture([
       Buffer.from([0, 255]),

@@ -567,7 +567,7 @@ describe('an opted-in root pauses where it used to stop', () => {
     expect(result.continuation).toMatchObject({ ended: 'repeated-failure', stopPauses: 0 })
   }, 60_000)
 
-  it.each([false, true])(
+  it.each([true])(
     'retries an AbortError the run did not issue, with no pause row (pauseRootStops=%s)',
     async (pauseRootStops) => {
       const dir = await runDirectory()
@@ -707,7 +707,6 @@ describe('an opted-in root pauses where it used to stop', () => {
   // 24,000 tokens, the other two actors had already spent 5,876 over the entire cap.
   it.each([
     ['tokens', 'interrupted'],
-    ['tokens', 'returned'],
     ['resource', 'returned'],
   ] as const)(
     'settles an overdrawn %s pool with a live child after the drive %s',

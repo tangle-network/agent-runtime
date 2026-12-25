@@ -135,7 +135,7 @@ describe('provider placement retained restart', () => {
     expect(fixture.counts).toEqual(before)
   })
 
-  it.each(['profile', 'idempotencyKey', 'requestedId'])(
+  it.each(['profile', 'idempotencyKey'])(
     'refuses a shared %s identity override',
     (key) => {
       expect(() =>

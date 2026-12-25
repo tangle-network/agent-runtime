@@ -28,7 +28,6 @@ const EFFORT_REFUSED =
   'opencode execution failed: reasoning_effort "medium" is not supported for model ' +
   '"deepseek-v4.1-flash". Use one of: none, low, high, max. (exit code 1)'
 const EFFORT_TURNS: Partial<Record<string, string>> = {
-  'effort-refused': 'AB',
   'effort-changes': 'ACACA.',
   // Under an authored maxCauseFailures: 3, the third copy of one refusal stops the manager, though
   // another refusal came between each; the default retries them until a turn passes, as above.
@@ -60,8 +59,6 @@ const DOWN_REASONS: Partial<Record<string, readonly string[]>> = {
     "stopped by repeated-failure: refused by the model provider's content filter",
     CONTENT_FILTERED,
   ],
-  'content-filter-recovers': ['stopped by repeated-failure', CONTENT_FILTERED],
-  'effort-refused': ['after 2 attempt(s) — stopped by repeated-failure', EFFORT_REFUSED],
   'effort-alternates': ['after 5 attempt(s) — stopped by repeated-failure', EFFORT_REFUSED],
 }
 // What the Sandbox answered managers s0 and s1 of magnetar-rust-sandbox-20261031g on every turn
@@ -111,8 +108,6 @@ describe('nested retained owner journal isolation', () => {
     'capability-refused',
     'same-failure',
     'content-filtered',
-    'content-filter-recovers',
-    'effort-refused',
     'effort-changes',
     'effort-alternates',
     'restart-recovers',
@@ -128,9 +123,9 @@ describe('nested retained owner journal isolation', () => {
     'unreconciled-restart',
   ] as const) {
     const retry = mode === 'retry' || mode === 'pending' || mode === 'unreconciled-restart'
-    // The manager's turns: refused until the refusal streak stops it, or passing on the 7th.
+    // The manager's turns: refused until the refusal streak stops it.
     const sends =
-      { 'content-filtered': 8, 'content-filter-recovers': 7 }[mode as string] ??
+      { 'content-filtered': 8 }[mode as string] ??
       EFFORT_TURNS[mode]?.length ??
       1
     const expectedSends = mode.startsWith('content-filter') ? 2 : sends

@@ -7,16 +7,6 @@ import { HANG_BOUND_MS } from './tests/helpers/observable-state'
 // source and reports their failures as ours.
 const exclude = ['**/node_modules/**', 'dist/**', 'bench/**', '**/.claude/worktrees/**', '**/_wt/**']
 
-// The placement-capacity proofs read RUNTIME_FULL_PLACEMENT_WINDOWS. With it set they wait out the
-// SDK's and Runtime's default placement windows (8 to 20 minutes of outage, little CPU), so
-// release:check:suite runs this project beside the parallel one (scripts/run-beside.mjs),
-// after a build: provider-retained-observation-http loads dist/.
-const placementWindows = [
-  'tests/integration/placement-capacity-deadline.test.ts',
-  'tests/integration/placement-capacity-room.test.ts',
-  'tests/integration/provider-retained-observation-http.test.ts',
-]
-
 // Keep the process/deadline suites and the whole real-subprocess contention class out of the
 // parallel pool. They spawn real OS processes (seat-pause spawn+poll, the tangle Sandbox provider,
 // the in-place CLI harness) and gate on output in `expect.poll` windows; under pool contention
@@ -55,11 +45,11 @@ const serial = [
   'tests/candidate-execution-claim.test.ts',
 ]
 
-// Wall in seconds on a Sandbox gate, from the 16 Dec release:check measurement.
+// Balanced by wall time on a Sandbox gate.
 const serialA = [
-  'tests/integration/provider-graph-json.test.ts', // 328
-  'tests/integration/provider-manager-startup-steer.test.ts', // 34
-  'tests/integration/child-admission-grant.test.ts', // 12
+  'tests/integration/provider-graph-json.test.ts',
+  'tests/integration/provider-manager-startup-steer.test.ts',
+  'tests/integration/child-admission-grant.test.ts',
   'tests/integration/typed-driver-attempts.test.ts',
   'tests/integration/seat-pause-retained.test.ts',
   'tests/kernel/run-registry-persistence.test.ts',
@@ -72,8 +62,9 @@ const serialA = [
 // These seats and deadlines start their clocks before the on-disk supervisor is ready.
 // Filesystem contention can spend the reset window before the first refusal is recorded.
 const serialB = [
-  'tests/integration/repeated-driver-refusals.test.ts', // 216
-  'tests/integration/supervise-parking.test.ts', // 48
+  'tests/integration/repeated-driver-refusals.test.ts',
+  'tests/runtime/retained-capture-resume.test.ts',
+  'tests/integration/supervise-parking.test.ts',
   'tests/integration/retained-interactive-delegation.test.ts',
   'tests/improvement-cycle.test.ts',
   'tests/kernel/leaf-unavailable-pause.test.ts',
@@ -88,9 +79,8 @@ const serialB = [
   'tests/integration/flow-model-admission.test.ts',
 ]
 const serialC = [
-  'tests/integration/uncertain-create-identity.test.ts', // 178
-  'tests/integration/provider-trace-root.integration.test.ts', // 101
-  'tests/runtime/retained-capture-resume.test.ts', // 74
+  'tests/integration/uncertain-create-identity.test.ts',
+  'tests/integration/provider-trace-root.integration.test.ts',
   'tests/integration/retained-silence.test.ts',
   'tests/integration/pursuit-versions-http.test.ts',
   'tests/integration/profile-config-preallocation.test.ts',
@@ -170,10 +160,9 @@ export default defineConfig({
         extends: true,
         test: {
           name: 'parallel',
-          exclude: [...exclude, ...serial, ...serialQueues, ...placementWindows],
+          exclude: [...exclude, ...serial, ...serialQueues],
         },
       },
-      { extends: true, test: { name: 'placement-windows', include: placementWindows, exclude } },
       serialQueue('serial', serial, 1),
       serialQueue('serial-a', serialA, 2),
       serialQueue('serial-b', serialB, 2),

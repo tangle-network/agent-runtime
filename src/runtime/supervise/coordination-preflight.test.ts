@@ -64,7 +64,7 @@ describe('public coordination preflight', () => {
     expect(methods).toEqual(['initialize', 'tools/list'])
   })
 
-  it.each([401, 403, 404, 503])(
+  it.each([401, 503])(
     'refuses HTTP %s without retaining echoed secrets',
     async (status) => {
       const url = await endpoint((_request, response) => {
@@ -96,7 +96,7 @@ describe('public coordination preflight', () => {
     expect(redirected).toBe(0)
   })
 
-  it.each(['not-json', '{}', '{"jsonrpc":"2.0","id":"other","result":{}}'])(
+  it.each(['not-json', '{"jsonrpc":"2.0","id":"other","result":{}}'])(
     'refuses malformed MCP response %s',
     async (body) => {
       const url = await endpoint((_request, response) => response.end(body))

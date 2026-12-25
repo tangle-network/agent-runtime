@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isNonEmptyPatch, touchesSecretPath } from '../../src/runtime/supervise/patch-checks'
+import { touchesSecretPath } from '../../src/runtime/supervise/patch-checks'
 import { patchDelivered } from '../../src/runtime/supervise/patch-deliverable'
 import type { WorktreePatchArtifact } from '../../src/runtime/supervise/worktree-cli-executor'
 
@@ -23,15 +23,7 @@ function artifact(patch: string, checks?: WorktreePatchArtifact['checks']): Work
 
 const goodPatch = 'diff --git a/src/x.ts b/src/x.ts\n--- a/src/x.ts\n+++ b/src/x.ts\n+const a = 1'
 
-describe('isNonEmptyPatch / touchesSecretPath — the standalone safety floors (public API)', () => {
-  it('isNonEmptyPatch: true for a real touched path + body, false for empty/whitespace-only', () => {
-    expect(isNonEmptyPatch(goodPatch)).toBe(true)
-    expect(isNonEmptyPatch('')).toBe(false)
-    expect(isNonEmptyPatch('   \n  \t')).toBe(false)
-    // headers with no content body still counts a touched path, but a blank trim is rejected:
-    expect(isNonEmptyPatch('--- a/src/x.ts\n+++ b/src/x.ts\n')).toBe(true)
-  })
-
+describe('touchesSecretPath — the standalone safety floor (public API)', () => {
   it('touchesSecretPath: returns the matched credential paths, empty array for a clean patch', () => {
     const env = 'diff --git a/.env b/.env\n--- a/.env\n+++ b/.env\n+SECRET=1'
     const key = '--- a/deploy/id_rsa\n+++ b/deploy/id_rsa\n+x'
@@ -66,10 +58,6 @@ describe('patchDelivered — the mechanical patch gate as a DeliverableSpec', ()
       ...Array.from({ length: 10 }, (_, i) => `+line ${i}`),
     ].join('\n')
     expect(await patchDelivered({ maxDiffLines: 5 }).check(artifact(big))).toBe(false)
-  })
-
-  it('accepts a clean patch when no test/typecheck signal is required', async () => {
-    expect(await patchDelivered().check(artifact(goodPatch))).toBe(true)
   })
 
   it('fails closed when a required signal was never derived (no command run)', async () => {

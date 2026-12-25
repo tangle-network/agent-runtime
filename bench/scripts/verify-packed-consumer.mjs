@@ -24,7 +24,6 @@ async function run(command, args, cwd, env = process.env) {
       cwd,
       env,
       maxBuffer: 10 * 1024 * 1024,
-      // One of these commands builds Runtime and this package. On a full gate host Runtime's build alone took 96 s.
       timeout: 600_000,
     })
   } catch (error) {
@@ -113,9 +112,8 @@ writeFileSync(
     tarball = path.resolve(suppliedTarball)
     await access(tarball)
   } else {
-    // Build explicitly so verification cannot inherit a machine-level
-    // ignore-scripts setting and accidentally pack stale or missing output.
-    await run('pnpm', ['build'], benchDir)
+    // Every caller builds this package first; a missing build fails here instead of packing nothing.
+    await access(path.join(benchDir, 'dist', 'index.js'))
     await run('pnpm', ['pack', '--pack-destination', packDir], benchDir, {
       ...process.env,
       npm_config_ignore_scripts: 'true',

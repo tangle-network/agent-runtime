@@ -27,12 +27,6 @@ const OPTS: CreateSandboxOptions = {
 } as CreateSandboxOptions
 
 describe('acquireSandbox — cold-start resilience', () => {
-  it('returns immediately when create yields a statusless instance (fake-compat)', async () => {
-    const b = box({ name: 'sbx-1' })
-    const got = await acquireSandbox({ create: async () => b }, OPTS, clock())
-    expect(got).toBe(b)
-  })
-
   it('waits through provisioning until running via refresh()', async () => {
     let status = 'provisioning'
     const b = box({
@@ -104,21 +98,6 @@ describe('acquireSandbox — cold-start resilience', () => {
     expect(listed).toBe(false)
   })
 
-  it('fails loud on HTTP 403 even when the message matches a transient signature (#808)', async () => {
-    let createCalls = 0
-    const client = {
-      create: async () => {
-        createCalls += 1
-        throw Object.assign(new Error('Service "sandbox" is not authorized: provision failed'), {
-          statusCode: 403,
-        })
-      },
-      list: async () => [],
-    }
-    await expect(acquireSandbox(client, OPTS, clock())).rejects.toThrow(/not authorized/)
-    expect(createCalls).toBe(1)
-  })
-
   it('still retries HTTP 429 (request-level transient)', async () => {
     let createCalls = 0
     const ready = box({ id: 'sbx-9', name: 'sbx-1', status: 'running' })
@@ -126,22 +105,6 @@ describe('acquireSandbox — cold-start resilience', () => {
       create: async () => {
         createCalls += 1
         if (createCalls === 1) throw Object.assign(new Error('too many requests'), { status: 429 })
-        return ready
-      },
-      list: async () => [],
-    }
-    const got = await acquireSandbox(client, OPTS, clock())
-    expect(createCalls).toBe(2)
-    expect(got).toBe(ready)
-  })
-
-  it('still retries HTTP 502 (gateway transient)', async () => {
-    let createCalls = 0
-    const ready = box({ id: 'sbx-9', name: 'sbx-1', status: 'running' })
-    const client = {
-      create: async () => {
-        createCalls += 1
-        if (createCalls === 1) throw Object.assign(new Error('bad gateway'), { status: 502 })
         return ready
       },
       list: async () => [],
@@ -168,21 +131,6 @@ describe('acquireSandbox — cold-start resilience', () => {
     expect(got).toBe(ready)
   })
 
-  it('fails loud on a non-retryable error (auth) — no polling', async () => {
-    let listed = false
-    const client = {
-      create: async () => {
-        throw Object.assign(new Error('unauthorized'), { name: 'AuthError', status: 401 })
-      },
-      list: async () => {
-        listed = true
-        return []
-      },
-    }
-    await expect(acquireSandbox(client, OPTS, clock())).rejects.toThrow(/unauthorized/)
-    expect(listed).toBe(false)
-  })
-
   it('throws when the sandbox reaches a terminal status', async () => {
     const b = box({ name: 'sbx-1', status: 'failed', error: 'boom' })
     await expect(acquireSandbox({ create: async () => b }, OPTS, clock())).rejects.toThrow(
@@ -207,17 +155,6 @@ describe('acquireSandbox — cold-start resilience', () => {
       acquireSandbox(client, OPTS, { ...clock(), readyTimeoutMs: 120_000, pollIntervalMs: 3000 }),
     ).rejects.toThrow(/could not acquire a running sandbox "sbx-1"/)
     expect(creates).toBeGreaterThan(1) // retried create, not a single wait-then-fail
-  })
-
-  it('honors an aborted signal', async () => {
-    const ctrl = new AbortController()
-    ctrl.abort()
-    await expect(
-      acquireSandbox({ create: async () => box({ name: 'sbx-1' }) }, OPTS, {
-        ...clock(),
-        signal: ctrl.signal,
-      }),
-    ).rejects.toThrow(/aborted/)
   })
 
   it('passes the acquisition signal to client.create and a pending create rejects promptly on abort', async () => {

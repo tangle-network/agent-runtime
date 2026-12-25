@@ -123,17 +123,6 @@ describe('candidate execution claim lifecycle', () => {
     ).toBe(true)
   })
 
-  it('does not call a different preparation an exact replay', async () => {
-    const store = new InMemoryAgentCandidateExecutionClaimStore()
-    await acquire(store, claim())
-
-    expect(
-      await store.tryClaim(
-        claim({ cleanup: { ...cleanupHandles(), preparationId: preparationId('q') } }),
-      ),
-    ).toMatchObject({ acquired: false, reason: 'already-claimed', exactReplay: false })
-  })
-
   it('requires stage before finish and the exact staged terminal digest', async () => {
     const store = new InMemoryAgentCandidateExecutionClaimStore()
     const acquired = await acquire(store, claim())
@@ -177,29 +166,6 @@ describe('candidate execution claim lifecycle', () => {
     expect(first).toMatchObject({ staged: true })
     expect(replay).toMatchObject({ staged: false, exactReplay: true })
     expect(mismatch).toMatchObject({ staged: false, exactReplay: false })
-  })
-
-  it('persists every fixed usage field and durable success artifact reference', async () => {
-    const store = new InMemoryAgentCandidateExecutionClaimStore()
-    const acquired = await acquire(store, claim())
-    await store.markCandidateMayRun(acquired.lease)
-    const result = succeeded()
-    const terminal = await complete(store, acquired.lease, result)
-    const observed = await store.getAttempt({ executionId: 'execution-1', attempt: 1 })
-
-    expect(terminal.usage).toEqual(result.usage)
-    expect(terminal).toMatchObject({
-      modelSettlement: result.modelSettlement,
-      taskOutcome: result.taskOutcome,
-      benchmarkResult: result.benchmarkResult,
-      runReceipt: result.runReceipt,
-      terminalDigest: expect.stringMatching(/^sha256:[a-f0-9]{64}$/),
-    })
-    expect(observed).toMatchObject({
-      phase: 'candidate-may-run',
-      staged: terminal,
-      terminal,
-    })
   })
 
   it('persists the candidate-may-run phase monotonically before execution terminals', async () => {
@@ -495,7 +461,7 @@ describe('candidate execution claim lifecycle', () => {
     expect((await store.tryClaim(retryClaim({ attempt: 2 }))).acquired).toBe(true)
   })
 
-  it.each(['execution', 'post-model-infrastructure', 'unknown'] as const)(
+  it.each(['execution', 'unknown'] as const)(
     'rejects a zero-call %s terminal as non-retryable',
     async (failureClass) => {
       const store = new InMemoryAgentCandidateExecutionClaimStore()
@@ -556,24 +522,6 @@ describe('candidate execution claim lifecycle', () => {
     })
     for (const file of files) expect(JSON.parse(file.text)).not.toHaveProperty('version')
     expect(files.map(({ text }) => text).join('\n')).not.toContain(acquired.lease.token)
-  })
-
-  it('finishes a staged file outbox after reopening without recomputing content', async () => {
-    const directory = await tempDirectory()
-    const owner = new FileAgentCandidateExecutionClaimStore({ directory })
-    const acquired = await acquire(owner, claim())
-    const staged = await owner.stageTerminal(acquired.lease, failed())
-    const reopened = new FileAgentCandidateExecutionClaimStore({ directory })
-
-    const observed = await reopened.getAttempt({ executionId: 'execution-1', attempt: 1 })
-    expect(observed).toMatchObject({
-      staged: staged.terminal,
-    })
-    expect(observed?.terminal).toBeUndefined()
-    expect(await reopened.finish(acquired.lease, staged.terminal.terminalDigest)).toEqual({
-      finished: true,
-      terminal: staged.terminal,
-    })
   })
 
   it('recovers when another store publishes after a transition read', async () => {

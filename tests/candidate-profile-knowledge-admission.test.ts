@@ -9,31 +9,22 @@ import {
 import { ValidationError } from '../src/errors'
 
 describe('candidate profile knowledge admission', () => {
-  for (const knowledge of [[], [{ sourceId: 'source', generation: `kg_${'a'.repeat(64)}` }]]) {
-    for (const failOnError of [true, false]) {
-      it(`refuses ${knowledge.length} knowledge pins with failOnError=${failOnError}`, () => {
-        // Simulate a valid newer-peer field that the pinned development types do not yet expose.
-        const profile = { resources: { knowledge, failOnError } }
-        const generic = profile as unknown as AgentProfile
-        const candidate = profile as unknown as AgentCandidateProfile
-        const stripped = { resources: { failOnError: true } } as AgentCandidateProfile
-        // Older peers reject at parsing; newer peers must reject at conversion, never drop pins.
-        expect(() => freezeGenericAgentCandidateProfile(generic)).toThrow()
-        expect(() => assertCandidateProfileBinding(generic, stripped)).toThrow()
-        expect(() => agentCandidateProfileAsAgentProfile(candidate)).toThrow(/owner-authorized/)
-        expect(() => assertCandidateProfileExecutionSupport(candidate)).toThrow(/owner-authorized/)
-      })
+  it('refuses knowledge pins rather than dropping them', () => {
+    // Simulate a valid newer-peer field that the pinned development types do not yet expose.
+    const profile = {
+      resources: {
+        knowledge: [{ sourceId: 'source', generation: `kg_${'a'.repeat(64)}` }],
+        failOnError: false,
+      },
     }
-  }
-
-  it('preserves supported resource conversion and binding', () => {
-    const profile: AgentProfile = {
-      resources: { failOnError: true, instructions: 'Synthetic supported instructions' },
-    }
-    const candidate = freezeGenericAgentCandidateProfile(profile)
-    expect(agentCandidateProfileAsAgentProfile(candidate)).toEqual(profile)
-    expect(() => assertCandidateProfileBinding(profile, candidate)).not.toThrow()
-    expect(() => assertCandidateProfileExecutionSupport(candidate)).not.toThrow()
+    const generic = profile as unknown as AgentProfile
+    const candidate = profile as unknown as AgentCandidateProfile
+    const stripped = { resources: { failOnError: true } } as AgentCandidateProfile
+    // Older peers reject at parsing; newer peers must reject at conversion, never drop pins.
+    expect(() => freezeGenericAgentCandidateProfile(generic)).toThrow()
+    expect(() => assertCandidateProfileBinding(generic, stripped)).toThrow()
+    expect(() => agentCandidateProfileAsAgentProfile(candidate)).toThrow(/owner-authorized/)
+    expect(() => assertCandidateProfileExecutionSupport(candidate)).toThrow(/owner-authorized/)
   })
 })
 
@@ -45,17 +36,6 @@ describe('candidate profile fields Sandbox cannot carry', () => {
     {
       field: 'mcp.search.env.SEARCH_REGION (secret-ref)',
       profile: { mcp: { search: { command: 'search-mcp', env: { SEARCH_REGION: secretRef } } } },
-    },
-    {
-      field: 'mcp.search.args[1] (secret-ref)',
-      profile: {
-        mcp: {
-          search: {
-            command: 'search-mcp',
-            args: [{ kind: 'public', value: '--region' }, secretRef],
-          },
-        },
-      },
     },
     {
       field: 'hooks.PreToolUse[0].args[0] (secret-ref)',

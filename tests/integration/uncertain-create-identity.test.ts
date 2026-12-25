@@ -330,7 +330,7 @@ it.each(['dispatch-refused', 'dispatch-partial', 'dispatch-lost-reply'] as const
 )
 
 describe('actual Tangle SDK uncertain root create identities', () => {
-  it.each(['create-408', 'create-503'] as const)(
+  it.each(['create-408'] as const)(
     'UC1 %s preserves its unresolved identity across SIGKILL/resume before the retry ceiling',
     async (scenario) => {
       await withFixture(

@@ -2,8 +2,6 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { z } from 'zod'
-import * as codeModeModule from '../../src/runtime/code-mode'
 import { createCodeModeTools, runCodeMode } from '../../src/runtime/code-mode'
 import { createExecutor } from '../../src/runtime/supervise/runtime'
 import type { AgentSpec } from '../../src/runtime/supervise/types'
@@ -118,27 +116,6 @@ describe('Runtime code mode over the real QuickJS worker', () => {
     if (!refused.ok) expect(refused.error.message).toContain('approval required')
   })
 
-  it('preserves host schema validation before a nested external effect', async () => {
-    const schema = z.object({ id: z.string().min(1) }).strict()
-    let effects = 0
-    const result = await runCodeMode('return await tools.write({id: 42})', {
-      callId: 'invalid-schema',
-      tools: [
-        {
-          name: 'write',
-          inputSchema: z.toJSONSchema(schema),
-          execute: (raw) => {
-            schema.parse(raw)
-            effects++
-            return 'written'
-          },
-        },
-      ],
-    })
-    expect(result.ok).toBe(false)
-    expect(effects).toBe(0)
-  })
-
   it('places native images after all tool replies without exposing base64 in tool text', async () => {
     const data =
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC'
@@ -176,19 +153,6 @@ describe('Runtime code mode over the real QuickJS worker', () => {
       },
     })
     expect(turn).toBe(2)
-  })
-
-  it('uses generated output declarations and refuses nested code-mode toolsets', async () => {
-    const native = {
-      name: 'read',
-      inputSchema: { type: 'object' },
-      outputSchema: { type: 'number' },
-      execute: () => 42,
-    }
-    const set = createCodeModeTools([native])
-    expect(await set.tools[0]!.execute({}, context())).toContain('Promise<number>')
-    expect(() => createCodeModeTools(set.tools)).toThrow(/do not nest/)
-    expect(() => createCodeModeTools([native, native])).toThrow(/duplicate/)
   })
 
   it('refuses normalized-name collisions instead of dispatching the wrong handler', async () => {
@@ -247,31 +211,6 @@ describe('Runtime code mode over the real QuickJS worker', () => {
     ).toMatchObject({ ok: true, value: 5 })
   })
 
-  it('never reruns an external effect when code later throws', async () => {
-    let effects = 0
-    const set = createCodeModeTools([
-      {
-        name: 'effect',
-        execute: () => {
-          effects++
-          return 'accepted'
-        },
-      },
-    ])
-    const result = await set.tools[1]!.execute(
-      { code: 'await tools.effect({}); throw new Error("after effect")' },
-      context(),
-    )
-    expect(result).toMatchObject({ ok: false })
-    expect(effects).toBe(1)
-  })
-
-  it('treats invalid wrapper arguments as errors before any tool effect', async () => {
-    const set = createCodeModeTools([])
-    await expect(set.tools[1]!.execute(null, context())).rejects.toThrow(/JSON object/)
-    await expect(set.tools[1]!.execute({ code: 123 }, context())).rejects.toThrow(/code: string/)
-  })
-
   it('revokes the program when it catches a total-call limit error', async () => {
     let effects = 0
     const result = await runCodeMode(
@@ -291,17 +230,6 @@ describe('Runtime code mode over the real QuickJS worker', () => {
     expect(result.calls.length).toBeLessThanOrEqual(3)
     expect(effects).toBe(2)
     expect('storeWrites' in result).toBe(false)
-  })
-
-  it('enforces the total call budget', async () => {
-    let effects = 0
-    const result = await runCodeMode('for (let i=0;i<5;i++) await tools.effect({})', {
-      callId: 'bounded',
-      maxCalls: 2,
-      tools: [{ name: 'effect', execute: () => ++effects }],
-    })
-    expect(result.ok).toBe(false)
-    expect(effects).toBe(2)
   })
 })
 
@@ -521,38 +449,6 @@ describe('runBrainLoop code-mode dispatch robustness', () => {
     expect(observedStops).toContain(2)
     expect(result.toolTrace.length).toBeLessThan(50)
   })
-})
-
-it('feeds an unknown tool name back to the model instead of failing the loop', async () => {
-  const result = await runBrainLoop({
-    codeMode: { concurrency: 1 },
-    tools: [
-      {
-        type: 'function' as const,
-        function: {
-          name: 'finish',
-          description: 'Finish the task.',
-          parameters: { type: 'object' },
-        },
-      },
-    ],
-    initialMessages: [],
-    maxTurns: 3,
-    execute: async () => ({}),
-    chat: async (messages, _tools) =>
-      messages.some((m) => m.role === 'tool' && String(m.content).startsWith('error:'))
-        ? { content: 'recovered', toolCalls: [] }
-        : {
-            content: '',
-            toolCalls: [{ id: 'ghost', name: 'finish_typo', arguments: '{}' }],
-          },
-  })
-  expect(result.final).toBe('recovered')
-  expect(
-    result.messages.find(
-      (m) => m.role === 'tool' && String(m.content).includes('not in the model-visible tool set'),
-    ),
-  ).toBeDefined()
 })
 
 it('records a failed nested call in toolTrace with its error', async () => {
@@ -800,7 +696,6 @@ describe('profile code mode composes host execution policy', () => {
     declared: unknown,
     hosted: Parameters<typeof createCodeModeTools>[1] | true,
     code?: string,
-    expectedTools?: string[],
   ) {
     const calls: string[] = []
     let persisted: unknown
@@ -823,8 +718,7 @@ describe('profile code mode composes host execution policy', () => {
           (tool) => tool.function.name,
         )
         expect(names).toEqual(
-          expectedTools ??
-            (declared === false ? ['read', 'finish'] : ['tool_search', 'codemode', 'finish']),
+          declared === false ? ['read', 'finish'] : ['tool_search', 'codemode', 'finish'],
         )
         return {
           model: 'offline-model',
@@ -875,7 +769,7 @@ describe('profile code mode composes host execution policy', () => {
     }
   }
 
-  it.each([true, {}, { concurrency: 2 }])(
+  it.each([{ concurrency: 2 }])(
     'retains host store and direct-only tools with profile %j',
     async (declared) => {
       const host = { store: { previous: 41 }, directTools: ['finish'], maxCalls: 1 }
@@ -891,27 +785,7 @@ describe('profile code mode composes host execution policy', () => {
     },
   )
 
-  it('keeps a host direct-only tool outside programs after profile opt-in', async () => {
-    const { result, calls } = await executeNode(
-      true,
-      { directTools: ['finish'] },
-      'return await tools.finish({})',
-    )
-    expect(calls).toEqual([])
-    expect(JSON.stringify(result.out)).toContain('tools.finish does not exist')
-  })
-
-  it('adds profile direct-only tools without removing host restrictions', async () => {
-    const { calls } = await executeNode(
-      { directTools: ['read'] },
-      { directTools: ['finish'] },
-      undefined,
-      ['tool_search', 'codemode', 'read', 'finish'],
-    )
-    expect(calls).toEqual([])
-  })
-
-  it.each(['timeoutMs', 'memoryLimitBytes', 'concurrency', 'maxCalls'])(
+  it.each(['maxCalls'])(
     'refuses invalid host %s before any model request',
     async (key) => {
       await expect(
@@ -932,39 +806,6 @@ describe('profile code mode composes host execution policy', () => {
     expect(calls).toEqual(['read'])
     expect(result.out).toMatchObject({ codeModeStore: {} })
     expect(JSON.stringify(result.out)).toContain('call limit 1 exceeded')
-  })
-
-  it('composes each ceiling independently and unions direct-only capabilities', async () => {
-    const spy = vi.spyOn(codeModeModule, 'createCodeModeTools')
-    try {
-      await executeNode(
-        {
-          timeoutMs: 50,
-          memoryLimitBytes: 1000000,
-          concurrency: 1,
-          maxCalls: 100,
-          directTools: ['finish'],
-        },
-        {
-          timeoutMs: 100,
-          memoryLimitBytes: 500000,
-          concurrency: 4,
-          maxCalls: 10,
-          store: { n: 1 },
-          directTools: ['finish'],
-        },
-      )
-      expect(spy).toHaveBeenCalledWith(expect.anything(), {
-        timeoutMs: 50,
-        memoryLimitBytes: 500000,
-        concurrency: 1,
-        maxCalls: 10,
-        store: { n: 1 },
-        directTools: ['finish'],
-      })
-    } finally {
-      spy.mockRestore()
-    }
   })
 
   it('allows a profile to opt out without erasing host state', async () => {

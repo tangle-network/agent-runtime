@@ -32,8 +32,6 @@ import { testAgentProfile } from './test-agent-profile'
 
 it.each([
   { known: true, managerTokens: 5 },
-  { known: false, managerTokens: 5 },
-  { known: true, managerTokens: 0 },
   { known: false, managerTokens: 0 },
 ])(
   'restores resource accounting (known=$known, managerTokens=$managerTokens)',

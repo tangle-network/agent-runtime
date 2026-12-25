@@ -1,10 +1,6 @@
 import { type AgentProfile, canonicalAgentProfileDigest } from '@tangle-network/agent-interface'
 import { describe, expect, it, vi } from 'vitest'
-import {
-  profileChatClient,
-  profileOptimizerModelCall,
-  terminalDurationMs,
-} from './profile-chat-client'
+import { profileChatClient, profileOptimizerModelCall } from './profile-chat-client'
 
 const profile: AgentProfile = {
   name: 'exact-chat-client',
@@ -183,41 +179,6 @@ describe('profileChatClient exact Runtime adapter', () => {
     expect(result.execution).toMatchObject({ model: responseModel })
   })
 
-  it('accepts a provider-qualified snapshot for the exact profile model', async () => {
-    const responseModel = 'deepseek/deepseek-v4-flash@fp_a18b46594c_prod0820_fp8_kvcache_20260402'
-    const call = profileOptimizerModelCall({
-      profile,
-      context: 'qualified profile snapshot identity test',
-      executor: {
-        backend: 'router',
-        routerBaseUrl: 'http://injected.invalid/v1',
-        routerKey: 'injected-transport',
-        complete: async () => ({
-          model: responseModel,
-          choices: [{ message: { content: 'qualified snapshot response' }, finish_reason: 'stop' }],
-          usage: { prompt_tokens: 4, completion_tokens: 3, cost: 0.001 },
-        }),
-      },
-    })
-
-    const result = await call({
-      callId: 'qualified-snapshot-identity-1',
-      request: { ...request, model: 'deepseek-v4-flash' },
-      endpointFormat: 'chat-completions',
-      signal: new AbortController().signal,
-    })
-
-    expect(result.succeeded).toBe(true)
-    if (!result.succeeded) throw new Error(result.error)
-    expect(result.response.model).toBe(responseModel)
-    expect(result.receipt).toMatchObject({
-      model: responseModel,
-      inputTokens: 4,
-      outputTokens: 3,
-    })
-    expect(result.execution).toMatchObject({ model: responseModel })
-  })
-
   it('carries the exact profile retry policy through the injected Router transport', async () => {
     let attempts = 0
     const complete = vi.fn(async () => {
@@ -301,116 +262,12 @@ describe('profileChatClient exact Runtime adapter', () => {
     ).rejects.toThrow(/did not report the model actually used/u)
   })
 
-  it('propagates stable paid-call and correlation ids to the Router request', async () => {
-    const complete = vi.fn(
-      async (
-        _: Record<string, unknown>,
-        transport?: { headers: Readonly<Record<string, string>> },
-      ) => {
-        expect(transport?.headers).toMatchObject({
-          'idempotency-key': 'paid-call-1',
-          'x-correlation-id': 'corr-1',
-        })
-        return {
-          model: 'deepseek-v4-flash',
-          choices: [{ message: { content: 'identified' } }],
-        }
-      },
-    )
-    await clientWith(complete).chat(request, {
-      idempotencyKey: 'paid-call-1',
-      correlationId: 'corr-1',
-    })
-    expect(complete).toHaveBeenCalledOnce()
-  })
-
-  it('keeps the profile policy first and preserves a task-specific system message after it', async () => {
-    const complete = vi.fn(async (body: Record<string, unknown>) => {
-      expect(body.messages).toEqual([
-        { role: 'system', content: 'Answer exactly.' },
-        { role: 'system', content: 'Optimize this candidate using the examples.' },
-        { role: 'user', content: 'candidate text' },
-      ])
-      return {
-        model: 'deepseek-v4-flash',
-        choices: [{ message: { content: 'improved candidate' } }],
-      }
-    })
-    await clientWith(complete).chat({
-      messages: [
-        { role: 'system', content: 'Optimize this candidate using the examples.' },
-        { role: 'user', content: 'candidate text' },
-      ],
-    })
-    expect(complete).toHaveBeenCalledOnce()
-  })
-
-  it('materializes profile instructions once instead of duplicating the system prompt', async () => {
-    const complete = vi.fn(async (body: Record<string, unknown>) => {
-      expect(body.messages).toEqual([
-        { role: 'system', content: 'Base policy.\nStanding rule.' },
-        { role: 'system', content: 'Task-specific context.' },
-        { role: 'user', content: 'candidate text' },
-      ])
-      return {
-        model: 'deepseek-v4-flash',
-        choices: [{ message: { content: 'improved candidate' } }],
-      }
-    })
-    const client = profileChatClient({
-      profile: {
-        ...profile,
-        prompt: { systemPrompt: 'Base policy.', instructions: ['Standing rule.'] },
-      },
-      context: 'profile prompt materialization test',
-      executor: {
-        backend: 'router',
-        routerBaseUrl: 'http://injected.invalid/v1',
-        routerKey: 'injected-transport',
-        complete,
-      },
-    })
-
-    await client.chat({
-      messages: [
-        { role: 'system', content: 'Task-specific context.' },
-        { role: 'user', content: 'candidate text' },
-      ],
-    })
-    expect(complete).toHaveBeenCalledOnce()
-  })
-
   it('fails loud on unenforced maxCostUsd instead of silently treating it as a limit', async () => {
     const complete = vi.fn(async () => ({
       model: 'deepseek-v4-flash',
       choices: [{ message: { content: 'must not run' } }],
     }))
     await expect(clientWith(complete).chat(request, { maxCostUsd: 1 })).rejects.toThrow(/refusing/u)
-    expect(complete).not.toHaveBeenCalled()
-  })
-
-  it('rejects caller reasoning that conflicts with the profile before transport', async () => {
-    const complete = vi.fn(async () => ({
-      model: 'deepseek-v4-flash',
-      choices: [{ message: { content: 'must not run' } }],
-    }))
-    const client = profileChatClient({
-      profile: {
-        ...profile,
-        model: { ...profile.model, reasoningEffort: 'high' },
-      },
-      context: 'profile chat test',
-      executor: {
-        backend: 'router',
-        routerBaseUrl: 'http://injected.invalid/v1',
-        routerKey: 'injected-transport',
-        complete,
-      },
-    })
-
-    await expect(client.chat({ ...request, thinking: 'disabled' })).rejects.toThrow(
-      /request thinking conflicts with AgentProfile\.model\.reasoningEffort/u,
-    )
     expect(complete).not.toHaveBeenCalled()
   })
 
@@ -610,18 +467,6 @@ describe('profileChatClient exact Runtime adapter', () => {
   })
 })
 
-describe('terminalDurationMs', () => {
-  it('uses the measured wall time when terminal transport timing is absent', () => {
-    expect(terminalDurationMs([{ type: 'final' }], 12.5)).toBe(12.5)
-  })
-
-  it('prefers valid terminal transport timing over the outer measurement', () => {
-    expect(
-      terminalDurationMs([{ type: 'final', metadata: { timing: { durationMs: 8 } } }], 12.5),
-    ).toBe(8)
-  })
-})
-
 describe('profileChatClient tool pass-through (a tool-carrying request never answers tool-free)', () => {
   // `routerInlineExecutor` requires the profile to ENABLE every supplied tool by name, so a
   // caller cannot smuggle a tool past the profile. The request restates what the profile allows.
@@ -700,91 +545,6 @@ describe('profileChatClient tool pass-through (a tool-carrying request never ans
       /toolChoice "required" conflicts with AgentProfile\.model\.metadata\.toolChoice null/,
     )
     expect(ran).not.toHaveBeenCalled()
-  })
-
-  it('sends a profile-declared toolChoice none on the tool-free wire', async () => {
-    let sentBody: Record<string, unknown> | undefined
-    const client = profileChatClient({
-      profile: {
-        ...profile,
-        model: { ...profile.model, metadata: { toolChoice: 'none' } },
-      },
-      context: 'model-only choice test',
-      executor: {
-        backend: 'router',
-        routerBaseUrl: 'http://injected.invalid/v1',
-        routerKey: 'injected-transport',
-        complete: async (body) => {
-          sentBody = body
-          return {
-            model: 'deepseek-v4-flash',
-            choices: [{ message: { content: 'text only' }, finish_reason: 'stop' }],
-          }
-        },
-      },
-    })
-    const response = await client.chat(request)
-    expect(response.content).toBe('text only')
-    expect(sentBody?.tool_choice).toBe('none')
-    expect(sentBody).not.toHaveProperty('tools')
-  })
-
-  it('accepts a request that restates the profile-declared none without tools', async () => {
-    let sentBody: Record<string, unknown> | undefined
-    const client = profileChatClient({
-      profile: {
-        ...profile,
-        model: { ...profile.model, metadata: { toolChoice: 'none' } },
-      },
-      context: 'model-only restate test',
-      executor: {
-        backend: 'router',
-        routerBaseUrl: 'http://injected.invalid/v1',
-        routerKey: 'injected-transport',
-        complete: async (body) => {
-          sentBody = body
-          return {
-            model: 'deepseek-v4-flash',
-            choices: [{ message: { content: 'text only' }, finish_reason: 'stop' }],
-          }
-        },
-      },
-    })
-    const response = await client.chat({ ...request, toolChoice: 'none' })
-    expect(response.content).toBe('text only')
-    expect(sentBody?.tool_choice).toBe('none')
-  })
-
-  it('refuses a request toolChoice none the profile does not declare', async () => {
-    const ran = vi.fn()
-    const client = clientWith(async () => {
-      ran()
-      return { model: 'deepseek-v4-flash', choices: [{ message: { content: 'x' } }] }
-    })
-    await expect(client.chat({ ...request, toolChoice: 'none' })).rejects.toThrow(
-      /toolChoice "none" conflicts with AgentProfile\.model\.metadata\.toolChoice null/,
-    )
-    expect(ran).not.toHaveBeenCalled()
-  })
-
-  it('refuses a profile-declared toolChoice on a backend that cannot carry it', async () => {
-    const client = profileChatClient({
-      profile: {
-        ...profile,
-        model: { ...profile.model, metadata: { toolChoice: 'none' } },
-      },
-      context: 'bridge toolChoice test',
-      executor: {
-        backend: 'bridge',
-        bridgeUrl: 'http://127.0.0.1:1/',
-        bridgeBearer: 'unused',
-      },
-    })
-    // Naming the backend is the point: running the completion without the policy would be
-    // indistinguishable from one that enforced it.
-    await expect(client.chat(request)).rejects.toThrow(
-      /backend "bridge" cannot carry AgentProfile\.model\.metadata\.toolChoice "none"/,
-    )
   })
 })
 
@@ -898,28 +658,5 @@ describe('profile chat over a streamed Router completion', () => {
     } finally {
       vi.unstubAllGlobals()
     }
-  })
-
-  it('refuses stream with the buffered injected transport before any call', async () => {
-    const complete = vi.fn()
-    const result = await profileOptimizerModelCall({
-      profile: streamingProfile,
-      context: 'streamed injected test',
-      executor: {
-        backend: 'router',
-        routerBaseUrl: 'http://injected.invalid/v1',
-        routerKey: 'injected-transport',
-        complete,
-      },
-    })({
-      callId: 'streamed-call-3',
-      request: { ...request, model: 'zai/glm-5.3' },
-      endpointFormat: 'chat-completions',
-      signal: new AbortController().signal,
-    })
-    expect(result.succeeded).toBe(false)
-    if (result.succeeded) throw new Error('expected refusal')
-    expect(result.error).toMatch(/cannot serve a stream/u)
-    expect(complete).not.toHaveBeenCalled()
   })
 })

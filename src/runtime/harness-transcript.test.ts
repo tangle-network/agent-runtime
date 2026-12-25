@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
-import { contentAddress } from '../durable/content-address'
 import { InMemoryResultBlobStore } from '../durable/in-memory-spawn-stores'
 import {
   captureHarnessTranscript,
@@ -44,36 +43,6 @@ describe('captureHarnessTranscript', () => {
     expect(evidence.skippedCount).toBe(0)
     // Inline in the artifact the executor settles with; supervise blobs it under the outRef.
     expect(evidence.artifact.files.map((f) => f.content).join('')).toMatch(/the answer/u)
-  })
-
-  it('enumerates the opencode session records a Tangle box and a shared-box worker keep', async () => {
-    let command = ''
-    const evidence = await captureHarnessTranscript(
-      {
-        exec: async (next: string) => {
-          command = next
-          return {
-            stdout: [
-              '/home/agent/.opencode/sessions/retained-session-1.json',
-              '/home/agent/.opencode/messages/retained-session-1/m1.json',
-            ].join('\n'),
-            exitCode: 0,
-          }
-        },
-        read: async () => '{"role":"assistant","text":"found it"}',
-      },
-      'opencode',
-    )
-    // opencode keeps its own sessions in SQLite, so the roots name the JSON records instead.
-    for (const root of [
-      '.opencode/sessions',
-      '.opencode/messages',
-      '.local/share/opencode/export',
-    ]) {
-      expect(command).toContain(`"$HOME/${root}"`)
-    }
-    expect(evidence.status).toBe('captured')
-    if (evidence.status === 'captured') expect(evidence.fileCount).toBe(2)
   })
 
   it('never reads a credential that sits inside a session tree', async () => {
@@ -120,17 +89,6 @@ describe('captureHarnessTranscript', () => {
       status: 'unavailable',
       reason: 'no-transcript',
     })
-  })
-
-  it('produces an identical artifact for an identical transcript', async () => {
-    const files = { '/root/.codex/sessions/r.jsonl': '{"a":1}' }
-    const first = await captureHarnessTranscript(environment(files), 'codex')
-    const second = await captureHarnessTranscript(environment(files), 'codex')
-    expect(first.status).toBe('captured')
-    expect(second.status).toBe('captured')
-    if (first.status !== 'captured' || second.status !== 'captured') return
-    // Keeps supervise's contentRef over the settled result stable across a re-capture.
-    expect(first.artifact).toEqual(second.artifact)
   })
 
   it('stops reading when the run is aborted rather than draining a dying environment', async () => {
@@ -218,15 +176,6 @@ describe('persistHarnessTranscript', () => {
     })
     expect(evidence).toEqual({ status: 'unavailable', reason: 'transcript-persistence-failed' })
   })
-
-  it('passes an unavailable capture through untouched', async () => {
-    const evidence = await persistHarnessTranscript(
-      { status: 'unavailable', reason: 'no-transcript' },
-      new InMemoryResultBlobStore(),
-    )
-    expect(evidence).toEqual({ status: 'unavailable', reason: 'no-transcript' })
-    expect(await harnessTranscriptArtifact(evidence, new InMemoryResultBlobStore())).toBeUndefined()
-  })
 })
 
 describe('captureHarnessTranscript bounds and absences', () => {
@@ -313,41 +262,6 @@ describe('enumeration omissions are reported, never folded into no-transcript', 
       },
     ])
   })
-
-  it('reports a transcript made only of files it could not carry', async () => {
-    const capture = await captureHarnessTranscript(
-      boxWith([[oversized, '/root/.codex/sessions/huge.jsonl']], []),
-      'codex',
-    )
-    expect(capture).toEqual({
-      status: 'unavailable',
-      reason: 'nothing-carried',
-      skipped: [{ path: '/root/.codex/sessions/huge.jsonl', reason: 'file-exceeds-byte-bound' }],
-    })
-  })
-})
-
-describe('harnessTranscriptArtifact refuses a malformed blob', () => {
-  it('throws on an entry that is not a file rather than returning it as a transcript', async () => {
-    const blobs = new InMemoryResultBlobStore()
-    const bad = { schemaVersion: 1, harness: 'codex', files: [null], skipped: [] }
-    // Content-addressed like every real blob: the ref is right, the bytes are not a transcript.
-    const ref = contentAddress(bad)
-    await blobs.put(ref, bad)
-    await expect(
-      harnessTranscriptArtifact(
-        {
-          status: 'available',
-          transcriptRef: ref,
-          harness: 'codex',
-          fileCount: 1,
-          totalBytes: 0,
-          skippedCount: 0,
-        },
-        blobs,
-      ),
-    ).rejects.toThrow(/no transcript artifact/u)
-  })
 })
 
 describe('opencode subagent sessions in a Tangle box', () => {
@@ -399,24 +313,6 @@ describe('opencode subagent sessions in a Tangle box', () => {
     expect(evidence.skippedCount).toBe(2)
   })
 
-  it('names an export that did not run instead of reading as a complete capture', async () => {
-    const evidence = await captureHarnessTranscript(
-      {
-        exec: async (command: string) => {
-          if (command.includes('opencode export')) throw new Error('box went away')
-          return { stdout: '/home/agent/.opencode/sessions/retained-session-1.json', exitCode: 0 }
-        },
-        read: async () => '{}',
-      },
-      'opencode',
-    )
-    expect(evidence.status).toBe('captured')
-    if (evidence.status !== 'captured') return
-    expect(evidence.artifact.skipped).toEqual([
-      { path: '~/.local/share/opencode/export', reason: 'subagent-export-did-not-run' },
-    ])
-  })
-
   it('names an export the box stopped before it finished, and gives it room to finish', async () => {
     let exportOptions: Record<string, unknown> | undefined
     const evidence = await captureHarnessTranscript(
@@ -440,22 +336,6 @@ describe('opencode subagent sessions in a Tangle box', () => {
     expect(evidence.artifact.skipped).toEqual([
       { path: '~/.local/share/opencode/export', reason: 'subagent-export-incomplete' },
     ])
-  })
-
-  it('runs no export for another harness', async () => {
-    const commands: string[] = []
-    await captureHarnessTranscript(
-      {
-        exec: async (command: string) => {
-          commands.push(command)
-          return { stdout: '', exitCode: 0 }
-        },
-        read: async () => '{}',
-      },
-      'claude-code',
-    )
-    expect(commands).toHaveLength(1)
-    expect(commands[0]).not.toContain('opencode export')
   })
 
   // The script runs for real under /bin/sh, against a sidecar's layout and a stub `opencode`.

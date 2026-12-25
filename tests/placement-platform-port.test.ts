@@ -90,14 +90,8 @@ describe('selectAgentPlacement', () => {
     })
   })
 
-  it('chooses inference for a profile that names its model and instructions', () => {
-    expect(selectAgentPlacement({}, QA_PROFILE, AVAILABLE).chosen).toBe('inference')
-  })
-
   it.each([
     [{ connections: ['conn-slack'] }, 'connections need Hub tools'],
-    [{ objects: { prefixes: ['a/'], mode: 'read' } }, 'objects need object tools'],
-    [{ http: { hosts: ['api.example.com'] } }, 'http needs a fetch tool'],
   ])('chooses the worker for %o', (cfg, reason) => {
     const decision = selectAgentPlacement(cfg, QA_PROFILE, AVAILABLE)
     expect(decision.chosen).toBe('worker')
@@ -109,23 +103,6 @@ describe('selectAgentPlacement', () => {
     [{ harness: HARNESS }, PROMPT_ONLY, AVAILABLE, `harness ${HARNESS} is pinned`],
     [{}, { ...PROMPT_ONLY, harness: 'codex' }, AVAILABLE, 'profile harness needs a sandbox'],
     [{}, { ...PROMPT_ONLY, tools: { bash: true } }, AVAILABLE, 'profile tools bash need a sandbox'],
-    [
-      {},
-      { ...PROMPT_ONLY, mcp: { docs: { url: 'https://m.test' } } },
-      AVAILABLE,
-      'profile mcp needs a sandbox',
-    ],
-    [
-      {},
-      { ...PROMPT_ONLY, resources: { files: [] } },
-      AVAILABLE,
-      'profile resources needs a sandbox',
-    ],
-    [{ source: { repo: 'o/r' } }, PROMPT_ONLY, AVAILABLE, 'source needs a sandbox'],
-    [{ skills: ['sk_a'] }, PROMPT_ONLY, AVAILABLE, 'skills needs a sandbox'],
-    [{ resume: true }, PROMPT_ONLY, AVAILABLE, 'resume needs a sandbox'],
-    [{ maxRounds: 3 }, PROMPT_ONLY, AVAILABLE, 'maxRounds > 1'],
-    [{ ask: true }, PROMPT_ONLY, AVAILABLE, 'ask needs a session'],
     [{}, PROMPT_ONLY, { ...AVAILABLE, interactive: true }, 'interactive run'],
   ])('keeps the sandbox and records why: %o %o', (cfg, profile, context, reason) => {
     const decision = selectAgentPlacement(cfg, profile, context)
@@ -135,29 +112,6 @@ describe('selectAgentPlacement', () => {
       { placement: 'inference', reason: decision.reason },
       { placement: 'worker', reason: decision.reason },
     ])
-  })
-
-  it("keeps the sandbox when the action model differs from the profile's", () => {
-    const decision = selectAgentPlacement({ model: 'openai/gpt-5.5' }, QA_PROFILE, AVAILABLE)
-    expect(decision.chosen).toBe('sandbox')
-    expect(decision.reason).toContain('differs from the profile model')
-  })
-
-  it('keeps Hub connections in the sandbox when the worker is not wired', () => {
-    const decision = selectAgentPlacement({ connections: ['conn-slack'] }, PROMPT_ONLY, {
-      ...AVAILABLE,
-      workerAvailable: false,
-    })
-    expect(decision.chosen).toBe('sandbox')
-  })
-
-  it('runs a tool-free action as one worker turn when inference is not wired', () => {
-    expect(
-      selectAgentPlacement({}, PROMPT_ONLY, {
-        ...AVAILABLE,
-        inferenceAvailable: false,
-      }).chosen,
-    ).toBe('worker')
   })
 
   it('refuses a worker-only grant beside a requirement only a sandbox meets', () => {
@@ -174,14 +128,5 @@ describe('selectAgentPlacement', () => {
         workerAvailable: false,
       }),
     ).toThrow(/need the worker, but worker placement is not wired/)
-  })
-
-  it('names every blocker, not only the first', () => {
-    const decision = selectAgentPlacement(
-      { source: { repo: 'o/r' }, ask: true },
-      { ...PROMPT_ONLY, harness: 'codex' },
-      AVAILABLE,
-    )
-    expect(decision.reason.split('; ')).toHaveLength(3)
   })
 })

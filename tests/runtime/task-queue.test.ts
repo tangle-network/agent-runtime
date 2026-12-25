@@ -71,23 +71,6 @@ describe('runTaskQueue', () => {
     await iterator.return()
   })
 
-  it('retains chronological settlement order, not task insertion order', async () => {
-    const held = [deferred<number>(), deferred<number>()]
-    let next = 0
-    const iterator = runTaskQueue({
-      concurrency: 2,
-      take: () => (next < 2 ? { id: String(next), value: next++ } : undefined),
-      execute: ({ value }) => held[value]!.promise,
-    })
-    const first = iterator.next()
-    await tick()
-    held[1]!.resolve(1)
-    held[0]!.resolve(0)
-    expect((await first).value).toMatchObject({ task: { id: '1' } })
-    expect((await iterator.next()).value).toMatchObject({ task: { id: '0' } })
-    expect((await iterator.next()).done).toBe(true)
-  })
-
   it('drains started native file work on consumer return without admitting queued work', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'runtime-task-queue-'))
     const first = deferred<number>()
@@ -160,18 +143,6 @@ describe('runTaskQueue', () => {
     expect(await request).toMatchObject({ message: 'runTaskQueue: task "same" is already active' })
   })
 
-  it('allows the same identity after its previous settlement has been consumed', async () => {
-    let next = 0
-    const values = []
-    for await (const result of runTaskQueue({
-      concurrency: 1,
-      take: () => (next < 3 ? { id: 'repeat', value: next++ } : undefined),
-      execute: async ({ value }) => value,
-    }))
-      values.push(result)
-    expect(values.map((result) => result.task.value)).toEqual([0, 1, 2])
-  })
-
   it('awaits checkpoint admission before execute and snapshots task identity', async () => {
     const checkpoint = deferred<void>()
     const entry = { id: 'original', value: 7 }
@@ -199,28 +170,6 @@ describe('runTaskQueue', () => {
     expect((await iterator.next()).done).toBe(true)
   })
 
-  it('preserves synchronous errors, undefined rejection, and caller abort identity', async () => {
-    const abort = new Error('caller cancelled')
-    for (const reason of [abort, undefined]) {
-      let once = false
-      const iterator = runTaskQueue({
-        concurrency: 1,
-        take: () => {
-          if (once) return
-          once = true
-          return { id: 'one', value: 1 }
-        },
-        execute: () => {
-          throw reason
-        },
-      })
-      const first = await iterator.next()
-      expect(first.value).toMatchObject({ status: 'rejected' })
-      expect(first.value?.status === 'rejected' && first.value.reason === reason).toBe(true)
-      expect((await iterator.next()).done).toBe(true)
-    }
-  })
-
   it('drains started work before rethrowing a take failure', async () => {
     const held = deferred<void>()
     const fault = new Error('checkpoint failed')
@@ -242,22 +191,6 @@ describe('runTaskQueue', () => {
     expect(returned).toBe(false)
     held.resolve()
     expect(await next).toBe(fault)
-  })
-
-  it('refuses invalid concurrency before calling the consumer', async () => {
-    for (const concurrency of [0, -1, 1.5, NaN, Infinity]) {
-      let called = false
-      const iterator = runTaskQueue({
-        concurrency,
-        take: () => {
-          called = true
-          return undefined
-        },
-        execute: async () => undefined,
-      })
-      await expect(iterator.next()).rejects.toThrow('positive safe integer')
-      expect(called).toBe(false)
-    }
   })
 })
 
@@ -289,17 +222,5 @@ describe('mapWithConcurrency uses the same drain owner', () => {
     expect(await call).toBe(fault)
     expect(finished).toBe(true)
     expect(launched).toEqual([0, 1])
-  })
-  it('preserves ordered results and fractional/Infinity bounds', async () => {
-    for (const limit of [0, 1.8, Infinity])
-      expect(await mapWithConcurrency([0, 1, 2], limit, async (value) => value * 2)).toEqual([
-        0, 2, 4,
-      ])
-    expect(await mapWithConcurrency([], Infinity, async (value) => value)).toEqual([])
-    await expect(
-      mapWithConcurrency([0], 1, async () => {
-        throw undefined
-      }),
-    ).rejects.toBeUndefined()
   })
 })

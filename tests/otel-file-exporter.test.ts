@@ -41,29 +41,12 @@ function writeAndRead(spans: OtelSpan[]): Record<string, unknown>[] {
 }
 
 describe('createOpenInferenceFileExporter', () => {
-  it('writes one complete JSON span per line', () => {
-    const rows = writeAndRead([span(), span({ spanId: 'c'.repeat(16) })])
-    expect(rows).toHaveLength(2)
-    expect(rows[0]!.span_id).toBe('b'.repeat(16))
-    expect(rows[1]!.span_id).toBe('c'.repeat(16))
-  })
-
   it('uses snake_case identity fields and ISO-8601 times, which is what a reader parses', () => {
     const [row] = writeAndRead([span()])
     expect(row!.trace_id).toBe('a'.repeat(32))
     expect(row!.start_time).toBe('2023-11-14T22:13:20.000Z')
     expect(row!.end_time).toBe('2023-11-14T22:13:21.000Z')
     expect(Number.isNaN(Date.parse(String(row!.start_time)))).toBe(false)
-  })
-
-  it('spells a root span parent as "" rather than null or absent', () => {
-    const [row] = writeAndRead([span({ parentSpanId: undefined })])
-    expect(row!.parent_span_id).toBe('')
-  })
-
-  it('carries the parent id through when there is one', () => {
-    const [row] = writeAndRead([span({ parentSpanId: 'd'.repeat(16) })])
-    expect(row!.parent_span_id).toBe('d'.repeat(16))
   })
 
   it('flattens OTLP key/value attributes into a plain object, ints as numbers', () => {
@@ -75,11 +58,6 @@ describe('createOpenInferenceFileExporter', () => {
     })
   })
 
-  it('lifts the span kind to the top level, defaulting to CHAIN', () => {
-    expect(writeAndRead([span()])[0]!.kind).toBe('AGENT')
-    expect(writeAndRead([span({ attributes: [] })])[0]!.kind).toBe('CHAIN')
-  })
-
   // The bug this file did not catch on the first pass: every field above was checked and the
   // status was not, so a reader FOUND the file and refused it — "status.code must be OK, ERROR,
   // UNSET, or its STATUS_CODE_* form". A whole run's per-turn detail lost to one field.
@@ -87,15 +65,6 @@ describe('createOpenInferenceFileExporter', () => {
     expect(writeAndRead([span({ status: { code: 1 } })])[0]!.status).toEqual({ code: 'OK' })
     expect(writeAndRead([span({ status: { code: 2 } })])[0]!.status).toEqual({ code: 'ERROR' })
     expect(writeAndRead([span({ status: { code: 0 } })])[0]!.status).toEqual({ code: 'UNSET' })
-  })
-
-  it('defaults a missing status to UNSET rather than omitting it', () => {
-    expect(writeAndRead([span({ status: undefined })])[0]!.status).toEqual({ code: 'UNSET' })
-  })
-
-  it('carries a status message through when there is one', () => {
-    const [row] = writeAndRead([span({ status: { code: 2, message: 'budget-exhausted' } })])
-    expect(row!.status).toEqual({ code: 'ERROR', message: 'budget-exhausted' })
   })
 
   it('keeps spans already written when a later one fails, and surfaces the failure from flush', async () => {

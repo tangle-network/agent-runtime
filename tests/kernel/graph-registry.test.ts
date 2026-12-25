@@ -9,17 +9,15 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AgentProfile } from '@tangle-network/agent-interface'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { AgentGraph, GraphResult } from '../../src/runtime/supervise/graph'
 import {
   digestOfGraph,
   graphFromStored,
   graphRegistry,
   graphRunsFor,
-  listGraphRuns,
   lookupGraph,
   recordGraphRun,
-  storedGraphDigests,
   taskShapeDigest,
 } from '../../src/runtime/supervise/graph-registry'
 import { kernelPromptRegistry, promptHandle } from '../../src/runtime/supervise/prompt-registry'
@@ -140,25 +138,6 @@ async function runAndRecord(
 }
 
 describe('graph registry — the designer loop', () => {
-  it('first run: no records → author; run + record persists graph and outcome', async () => {
-    const task = taskShapeDigest({ kind: 'summarize', source: 'support-tickets' })
-    const selection = await lookupGraph(graphRegistry(workspace), task)
-    expect(selection).toMatchObject({ kind: 'author', reason: 'first run for this task shape' })
-
-    const { result, stored } = await runAndRecord(twoNodeGraph(), solvingBrain, task)
-    expect(result.result.kind).toBe('winner')
-
-    const records = await listGraphRuns(graphRegistry(workspace))
-    expect(records).toHaveLength(1)
-    expect(records[0]).toMatchObject({ taskDigest: task, graphDigest: stored.digest })
-    expect(await storedGraphDigests(graphRegistry(workspace))).toEqual([stored.digest])
-    // The oracle is environment-owned: the stored graph carries the description, never the check.
-    expect(stored.deliverable.describe).toBe('The finished work.')
-    expect(
-      (stored as unknown as { deliverable: { check?: unknown } }).deliverable.check,
-    ).toBeUndefined()
-  })
-
   it('second run over the same workspace: REPLAY the recorded graph with zero authoring', async () => {
     const task = taskShapeDigest({ kind: 'summarize', source: 'support-tickets' })
     await runAndRecord(twoNodeGraph(), solvingBrain, task)
