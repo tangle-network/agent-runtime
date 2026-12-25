@@ -124,13 +124,68 @@ function exactQuotaRefusal(error: unknown) {
 }
 
 const REPLAY_PARTS = ['type', 'data', 'usage', 'normalized'] as const
-const REPLAY_PART_HEX = 16
+const REPLAY_PART_HEX = 8
 
-/** One event's replay identity: a 16-hex digest of each part, 64 characters as one sha256 was. */
+/** One event's replay identity: eight hex characters of each part's digest, 128 bits together. */
 function replayDigest(event: AgentEnvironmentEvent): string {
   return [event.type, event.data, event.usage ?? null, event.normalized ?? null]
     .map((part) => sha256(JSON.stringify(part) ?? 'undefined').slice(0, REPLAY_PART_HEX))
     .join('')
+}
+
+/** The replay identity of every event a turn sent, by event id. A provider numbers its events, so a
+ *  rising number and its digest take 24 bytes rather than two strings: a turn sends 200,000 a day. */
+class SeenEvents {
+  private numbers = new Float64Array(1024)
+  private digests = new Uint32Array(1024 * REPLAY_PARTS.length)
+  private count = 0
+  private readonly others = new Map<string, string>()
+
+  get(id: string): string | undefined {
+    const index = this.indexOf(Number(id))
+    if (index === undefined || String(this.numbers[index]) !== id) return this.others.get(id)
+    const at = index * REPLAY_PARTS.length
+    return Array.from(this.digests.subarray(at, at + REPLAY_PARTS.length), (part) =>
+      part.toString(16).padStart(REPLAY_PART_HEX, '0'),
+    ).join('')
+  }
+
+  set(id: string, digest: string): void {
+    const number = Number(id)
+    const last = this.count === 0 ? -1 : this.numbers[this.count - 1]!
+    if (!Number.isSafeInteger(number) || String(number) !== id || number <= last) {
+      this.others.set(id, digest)
+      return
+    }
+    if (this.count === this.numbers.length) {
+      const [numbers, digests] = [this.numbers, this.digests]
+      this.numbers = new Float64Array(numbers.length * 2)
+      this.numbers.set(numbers)
+      this.digests = new Uint32Array(digests.length * 2)
+      this.digests.set(digests)
+    }
+    this.numbers[this.count] = number
+    for (let part = 0; part < REPLAY_PARTS.length; part++)
+      this.digests[this.count * REPLAY_PARTS.length + part] = Number.parseInt(
+        digest.slice(part * REPLAY_PART_HEX, (part + 1) * REPLAY_PART_HEX),
+        16,
+      )
+    this.count += 1
+  }
+
+  /** Where the rising numbers hold `number`. */
+  private indexOf(number: number): number | undefined {
+    let low = 0
+    let high = this.count - 1
+    while (low <= high) {
+      const middle = (low + high) >>> 1
+      const found = this.numbers[middle]!
+      if (found === number) return middle
+      if (found < number) low = middle + 1
+      else high = middle - 1
+    }
+    return undefined
+  }
 }
 
 /** Which parts of a replayed event differ from the frame first observed under its id. */
@@ -169,7 +224,7 @@ export class RetainedObservation {
   private unconfirmedFrames = 0
   // One reaction on the run-long exact result; a reaction per read kept every drained event alive.
   private readonly exactWakers = new Set<() => void>()
-  private readonly seenEvents = new Map<string, string>()
+  private readonly seenEvents = new SeenEvents()
   // Reuse the losing read: another next() would queue behind it and drop its frame.
   private pendingRead: Promise<FrameRead> | undefined
   // A planned host restart ends the stream and the result read; both resume under this execution.
@@ -564,10 +619,10 @@ export class RetainedObservation {
       // A replay re-sends the frame the provider built from the same buffered record, so equal
       // frames have equal JSON text; a native hash of that text keeps the per-frame cost of this
       // check far below a canonical walk, which a coordinator taking hundreds of MB a minute cannot
-      // afford on its one event loop. Each part is hashed apart, in the same 64 characters per
-      // event, so a changed replay names what changed: a frame's data from the provider's buffer,
-      // or usage and normalization from its mapping (frontier-schur-puncture2-native-20261211a died
-      // on event 16208 with no record of which).
+      // afford on its one event loop. Each part is hashed apart, so a changed replay names what
+      // changed: a frame's data from the provider's buffer, or usage and normalization from its
+      // mapping (frontier-schur-puncture2-native-20261211a died on event 16208 with no record of
+      // which).
       const digest = replayDigest(event)
       const prior = this.seenEvents.get(eventId)
       if (prior !== undefined) {

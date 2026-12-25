@@ -16,10 +16,11 @@ import {
   type SandboxEvent,
 } from '@tangle-network/sandbox'
 import { type AgentRunOutcome, createAgentRunOutcomeTracker } from '@tangle-network/sandbox/runtime'
+import { createHeldListWriter } from '../../durable/stored-list'
 import { recordValue } from '../../record-value'
 import { isSandboxTerminalEvent, sandboxTerminalUsageField } from '../sandbox-events'
 import { turnFailureOf, turnRemediationOf } from '../supervise/executor-outcome'
-import type { ExecutorResult } from '../supervise/types'
+import type { ExecutorResult, ResultBlobStore } from '../supervise/types'
 import type { ProviderLeafOut } from './provider-executor-admission'
 
 export function sandboxEventFromEnvironmentEvent(event: AgentEnvironmentEvent): SandboxEvent {
@@ -348,33 +349,47 @@ function tokenUsageData(usage: TokenUsage): Record<string, number | false> {
   }
 }
 
+/** Cumulative parts that may still be restated. A harness streams a few at once. */
+const OPEN_PARTS = 64
+
 /**
- * The archive one provider turn settles on, as `ProviderLeafOut` documents it. A superseded slot is
- * cleared when the superseding frame arrives, so a cumulative part holds one copy of its text no
- * matter how many frames restate it, and the kept events stay in streamed order.
+ * The archive one provider turn settles on, as `ProviderLeafOut` documents it. A cumulative part
+ * keeps the place of its newest frame and no earlier one, so it holds one copy of its text no matter
+ * how many frames restate it, and the kept events stay in streamed order. With `openList` the events
+ * are in the run's files, and only the newest frames of the parts still open are in memory.
  */
-export function createTurnEventArchive(): {
+export function createTurnEventArchive(openList?: ResultBlobStore['openList']): {
   append(event: AgentEnvironmentEvent): void
   events(): AgentEnvironmentEvent[]
   readonly superseded: number
 } {
-  const slots: Array<AgentEnvironmentEvent | undefined> = []
-  const latestByPart = new Map<string, { index: number; text: string }>()
+  const kept = openList?.<AgentEnvironmentEvent>() ?? createHeldListWriter<AgentEnvironmentEvent>()
+  const open = new Map<string, { index: number; text: string; event: AgentEnvironmentEvent }>()
   let superseded = 0
+  const close = (key: string) => {
+    const part = open.get(key)!
+    kept.fill(part.index, part.event)
+    open.delete(key)
+  }
   return {
     append(event) {
       const update = cumulativePartUpdate(event)
-      if (update !== undefined) {
-        const latest = latestByPart.get(update.key)
-        if (latest !== undefined && update.text.startsWith(latest.text)) {
-          slots[latest.index] = undefined
-          superseded += 1
-        }
-        latestByPart.set(update.key, { index: slots.length, text: update.text })
+      if (update === undefined) {
+        kept.push(event)
+        return
       }
-      slots.push(event)
+      const latest = open.get(update.key)
+      if (latest !== undefined && update.text.startsWith(latest.text)) {
+        open.delete(update.key)
+        superseded += 1
+      } else if (latest !== undefined) close(update.key)
+      open.set(update.key, { index: kept.reserve(), text: update.text, event })
+      if (open.size > OPEN_PARTS) close(open.keys().next().value!)
     },
-    events: () => slots.filter((event): event is AgentEnvironmentEvent => event !== undefined),
+    events() {
+      for (const key of [...open.keys()]) close(key)
+      return kept.list() as AgentEnvironmentEvent[]
+    },
     get superseded() {
       return superseded
     },
