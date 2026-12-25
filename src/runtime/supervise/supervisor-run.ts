@@ -487,8 +487,8 @@ async function settleRootResult<Out>(settled: RootSettlement<Out>): Promise<Supe
     return noWinner(settled)
   }
 
-  // act() rejected: lifecycle state decides first (breaker, then abort, then budget exhaustion,
-  // then a real `down` child); only otherwise is the rejection itself the reason.
+  // act() rejected: lifecycle state decides first (breaker, then abort, then budget exhaustion);
+  // only otherwise is the rejection itself the reason, whatever became of the children.
   return noWinner(settled, { error: actOutcome.error })
 }
 
@@ -538,8 +538,12 @@ async function noWinner<Out>(
       ...(cancellation.operator === undefined ? {} : { operator: cancellation.operator }),
     }
   }
-  if (lifecycle !== undefined) return { ...common, reason: lifecycle }
-  // No lifecycle cause AND the driver threw: the driver is the fault (the only `error` arm).
+  // Every worker being down does not explain a driver that itself threw, and naming only the workers
+  // drops the driver's error from the record. A tripped breaker still owns the abort it raised.
+  const driverThrew =
+    rejection !== undefined && lifecycle === 'all-children-down' && !settled.breaker.tripped()
+  if (lifecycle !== undefined && !driverThrew) return { ...common, reason: lifecycle }
+  // The driver threw and nothing above explains it: the driver is the fault (the only `error` arm).
   if (rejection !== undefined) {
     return { ...common, reason: 'driver-failed', error: describeRejection(rejection.error) }
   }
