@@ -35,13 +35,34 @@ export const CLI_ID_ALIASES = { k3: 'kimi-k3', 'k3.1-pro': 'kimi-k3.1-pro' }
 
 const DAY_MS = 86_400_000
 
+/** When a row's price starts, in ms. A row that names no start has always applied. */
+function startOf(row) {
+  if (row.effectiveFrom == null) return -Infinity
+  const at = Date.parse(row.effectiveFrom)
+  if (!Number.isFinite(at)) throw new Error(`${row.modelId}: unreadable effectiveFrom ${row.effectiveFrom}`)
+  return at
+}
+
+function wins(price, prior, when) {
+  const inForce = price.startsAt <= when
+  if (inForce !== prior.startsAt <= when) return inForce
+  if (price.official !== prior.official) return price.official
+  // Two providers' prices are no sequence: keep the later start, and the undated one over a dated one.
+  if (price.provider !== prior.provider) return prior.startsAt !== -Infinity && (price.startsAt === -Infinity || price.startsAt > prior.startsAt)
+  // Two prices that both start later: the nearer one applies first.
+  return inForce ? price.startsAt > prior.startsAt : price.startsAt < prior.startsAt
+}
+
 /**
  * One price per model id. A row states its rates directly or under `policy` (the rates the Router
- * bills by); a `free` row prices at zero. Where two providers list the same id, the provider's own
- * published price wins, then the most recent. Request-size tiers (`policy.tiers`) depend on each
+ * bills by); a `free` row prices at zero. A model keeps one row per price change, so the price in force at `at` (the
+ * catalog commit's date) wins over one that starts later; then the provider's own published price, then the latest
+ * start, where a provider's row with no start date is its oldest. Request-size tiers (`policy.tiers`) depend on each
  * request's prompt, which a run total does not keep, so the base rates are used for aggregated receipts.
  */
-export function routerPrices(rows) {
+export function routerPrices(rows, at = Date.now()) {
+  const when = typeof at === 'number' ? at : Date.parse(at)
+  if (!Number.isFinite(when)) throw new Error(`routerPrices needs the catalog's date, got ${at}`)
   const chosen = new Map()
   for (const row of rows) {
     if (typeof row?.modelId !== 'string' || row.modelId.length === 0) continue
@@ -57,21 +78,18 @@ export function routerPrices(rows) {
       cacheWrite: free ? 0 : rate(source.cacheWriteInputPerToken),
       output,
       ...(!free && source.tiers?.length ? { tiers: source.tiers } : {}),
-      effectiveFrom: row.effectiveFrom ?? null,
+      startsAt: startOf(row),
       official: row.authority === 'provider_official',
     }
     const prior = chosen.get(row.modelId)
-    const better = prior === undefined ||
-      (price.official && !prior.official) ||
-      (price.official === prior.official && String(price.effectiveFrom) > String(prior.effectiveFrom))
-    if (better) chosen.set(row.modelId, price)
+    if (prior === undefined || wins(price, prior, when)) chosen.set(row.modelId, price)
   }
   for (const [cliId, routerId] of Object.entries(CLI_ID_ALIASES)) {
     if (chosen.has(cliId) || !chosen.has(routerId)) continue
     chosen.set(cliId, chosen.get(routerId))
   }
   return Object.fromEntries([...chosen.entries()].sort(([a], [b]) => a.localeCompare(b))
-    .map(([id, { official: _official, effectiveFrom: _from, ...price }]) => [id, price]))
+    .map(([id, { official: _official, startsAt: _startsAt, ...price }]) => [id, price]))
 }
 
 /** Why a copy synced from `source` is too old to release with, or null when it is fresh enough. Pure. */
@@ -127,7 +145,7 @@ function main(argv) {
   const commit = git('rev-parse', ref).trim()
   const committedAt = git('show', '-s', '--format=%cI', commit).trim()
   const rows = JSON.parse(git('show', `${commit}:${CATALOG}`))
-  const prices = routerPrices(rows)
+  const prices = routerPrices(rows, committedAt)
   const text = render(prices, { repository: 'tangle-network/tangle-router', path: CATALOG, commit, committedAt })
   if (argv.includes('--check')) {
     const current = readFileSync(TARGET, 'utf8')
