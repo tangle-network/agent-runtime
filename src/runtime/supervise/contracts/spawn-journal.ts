@@ -28,7 +28,13 @@ import type {
   Runtime,
   WorkerTraceEvidence,
 } from './executor-port'
-import type { NodeId, NodeStatus, RetainedExecutionState, SubtreeSummary } from './node-lifecycle'
+import type {
+  NodeId,
+  NodeStatus,
+  RetainedExecutionState,
+  SpawnOpts,
+  SubtreeSummary,
+} from './node-lifecycle'
 import type { RecursiveReservationPolicy, RootSegment } from './supervisor-port'
 import type { ProviderModelExecutionEvidence } from './supervisor-result'
 
@@ -68,6 +74,8 @@ export type SpawnEvent =
       key?: string
       /** Manager-scoped assignment identity used to join unkeyed and keyed work alike. */
       assignmentId?: string
+      /** The machine the spawn asked for (`SpawnOpts.resources`): part of the request a recovery replays. */
+      resources?: SpawnOpts['resources']
       /** The sibling node this spawn revises or replaces (`SpawnOpts.successorOf`). */
       successorOf?: NodeId
       /** The budget-stopped node whose held environment and session this node continues. */

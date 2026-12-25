@@ -1,4 +1,5 @@
 import { ValidationError } from '../../errors'
+import { RetainedIntentConflictError } from '../retained-run-intent'
 import { runtimeLimitCount } from '../runtime-limits'
 import { sleep } from '../util'
 import {
@@ -52,6 +53,7 @@ import {
   RATE_LIMIT_SIGNALS,
   reportedResetAt,
   sameCauseLimit,
+  unaffordableSignal,
   unavailablePauseMs,
   unavailableResumeAt,
 } from './upstream-unavailable'
@@ -385,12 +387,13 @@ export class DriverRetryLoop {
     stop: DriverAttemptStop,
     record: DriverAttemptRecord,
     providerResetAt?: number,
+    firstPauseMs?: number,
   ): Promise<void> {
     if (!this.pausesStop(stop)) {
       await this.emit({ ...record, stop })
       throw new DriverAttemptsExhaustedError(error, this.attempts, stop)
     }
-    await this.stopPause(error, stop, record, providerResetAt)
+    await this.stopPause(error, stop, record, providerResetAt, firstPauseMs)
   }
 
   /** The earlier of the continuation deadline and the budget's deadline; infinite when neither is set. */
@@ -413,6 +416,7 @@ export class DriverRetryLoop {
     stop: DriverAttemptStop,
     record: DriverAttemptRecord,
     providerResetAt?: number,
+    firstPauseMs = BARREN_PAUSE_FIRST_MS,
   ): Promise<void> {
     const { run, limits } = this
     const steering = run.stopPause
@@ -427,7 +431,7 @@ export class DriverRetryLoop {
         ? Math.min(providerResetAt, deadlineAt)
         : pausedAt
     const budgetWakeAt =
-      pausedAt + cappedDoublingMs(this.stopPauses, BARREN_PAUSE_FIRST_MS, BARREN_PAUSE_MAX_MS)
+      pausedAt + cappedDoublingMs(this.stopPauses, firstPauseMs, BARREN_PAUSE_MAX_MS)
     const resumeAt = Math.max(pausedAt, Math.min(deadlineAt, Math.max(budgetWakeAt, resetAt)))
     const pauseMs = resumeAt - pausedAt
     await this.emit({
@@ -519,7 +523,11 @@ export class DriverRetryLoop {
         ? 'unavailable'
         : classifyDriverFailure(error, this.run.signal, this.run.stopSignal)
     const after = this.run.progress()
-    const progressed = madeProgress(before, after)
+    // Progress is read run-wide. A replay that conflicts with its journaled request moved nothing and
+    // never will, whatever the rest of the run spent meanwhile: two helpers of one play met the same
+    // conflict 19 and 21 times over an hour because their siblings' tokens reset every bound here.
+    const conflicted = causeChain(error).some((link) => link instanceof RetainedIntentConflictError)
+    const progressed = !conflicted && madeProgress(before, after)
     if (progressed) {
       this.abandonments = 0
       this.stopPauses = 0
@@ -550,6 +558,25 @@ export class DriverRetryLoop {
       progressed,
       pending,
       ...(runCause === undefined ? {} : { cause: runCause }),
+    }
+    // The provider would not start a call the payer cannot afford: the same stop as a spent budget,
+    // at the first refusal. An opted-in root pauses, briefly at first, because the money another
+    // call holds comes back when that call ends.
+    if (
+      !this.run.signal.aborted &&
+      !(error instanceof RetainedExecutionPendingError) &&
+      unaffordableSignal(error) !== undefined
+    ) {
+      this.failures += 1
+      const record = this.failureRecord(failure)
+      await this.stopOrPause(
+        error,
+        'budget-exhausted',
+        record,
+        undefined,
+        this.limits.initialBackoff,
+      )
+      return
     }
     this.sameIdle = progressed ? undefined : extend(this.sameIdle, cause)
     // The usage limit the previous attempt rotated off, read once: only the attempt right after the

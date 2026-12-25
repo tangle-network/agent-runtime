@@ -340,6 +340,7 @@ function spawnWith(
     budget,
     label,
     assignmentId,
+    ...(resources !== undefined ? { resources } : {}),
     ...(key !== undefined ? { key } : {}),
     ...(successorOf !== undefined ? { successorOf } : {}),
     // A re-spawned key that names a budget asks for more: a result that ended over its budget,

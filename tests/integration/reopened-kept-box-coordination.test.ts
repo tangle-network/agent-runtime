@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,13 +11,9 @@ import type { DriverAttemptRecord } from '../../src/runtime/supervise/driver-att
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import type { SpawnEvent } from '../../src/runtime/supervise/types'
 import { testContinuation } from '../helpers/continuation'
+import { grantedSecrets } from '../helpers/granted-secrets'
 import { nativeSeatProvider } from '../helpers/native-seat-provider'
 import { testAgentProfile } from '../kernel/test-agent-profile'
-
-type Secrets = NonNullable<AgentEnvironmentProvider['secrets']>
-type ProxySecrets = NonNullable<NonNullable<Parameters<Secrets['create']>[2]>['proxySecrets']>
-type Stored = { id: string; value: string; updatedAt: Date; proxySecrets?: ProxySecrets }
-type Grant = { readonly key: string; readonly id: string }
 
 /**
  * A settled pursuit reopened in its kept box reaches its coordinator.
@@ -46,53 +41,7 @@ it('a reopened pursuit in its kept box presents a bearer its new coordinator acc
   let phase: 'first' | 'reopened' = 'first'
   let port = 0
 
-  // Sandbox's stored secrets, and each box's grants pinned to a stored secret's id.
-  const store = new Map<string, Stored>()
-  const grants = new Map<string, Map<string, Grant>>()
-  let tick = 0
-  const stamp = () => new Date(Date.now() + ++tick)
-  const conflict = () => Object.assign(new Error('Secret already exists'), { status: 409 })
-  const secrets: Secrets = {
-    create: async (name, value, options) => {
-      if (store.has(name)) throw conflict()
-      const row: Stored = { id: randomUUID(), value, updatedAt: stamp() }
-      if (options?.proxySecrets) row.proxySecrets = options.proxySecrets
-      store.set(name, row)
-      return { name, updatedAt: row.updatedAt }
-    },
-    update: async (name, value, options) => {
-      const row = store.get(name)
-      if (!row) throw Object.assign(new Error('Secret not found'), { status: 404 })
-      if (
-        options?.expectedUpdatedAt !== undefined &&
-        options.expectedUpdatedAt !== row.updatedAt.toISOString()
-      )
-        throw conflict()
-      row.value = value
-      row.updatedAt = stamp()
-      if (options?.proxySecrets) row.proxySecrets = options.proxySecrets
-      return { name, updatedAt: row.updatedAt }
-    },
-    list: async () =>
-      [...store].map(([name, row]) => ({
-        name,
-        updatedAt: row.updatedAt,
-        ...(row.proxySecrets === undefined ? {} : { proxySecrets: row.proxySecrets }),
-      })),
-    delete: async (name) => {
-      store.delete(name)
-      return { name }
-    },
-  }
-  // What the box's egress presents for its coordination bearer: the live value while the grant's
-  // source is the secret it was pinned to, else the unresolved placeholder.
-  const presented = (environmentId: string) => {
-    const [entry] = grants.get(environmentId) ?? new Map<string, Grant>()
-    if (!entry) return 'no-grant'
-    const [envName, grant] = entry
-    const row = store.get(grant.key)
-    return row?.id === grant.id ? row.value : `placeholder-${envName}`
-  }
+  const { secrets, pin, grantCount, presented } = grantedSecrets()
 
   // The coordinator is reached at its public URL, as the Lab's funnel carries it.
   const realFetch = globalThis.fetch
@@ -207,12 +156,7 @@ it('a reopened pursuit in its kept box presents a bearer its new coordinator acc
     create: async (input) => {
       const environment = await native().create(input)
       creates.push(environment.id)
-      const pinned = new Map<string, Grant>()
-      for (const binding of (input as { proxySecrets?: ProxySecrets }).proxySecrets ?? []) {
-        const row = store.get(binding.secretRef.key)
-        if (row) pinned.set(binding.envName, { key: binding.secretRef.key, id: row.id })
-      }
-      grants.set(environment.id, pinned)
+      pin(environment.id, input)
       return wrap(environment)
     },
     get: async (id, options) => {
@@ -264,7 +208,7 @@ it('a reopened pursuit in its kept box presents a bearer its new coordinator acc
   expect(creates).toHaveLength(1)
   const keptBox = creates[0]!
   // The bearer reached the box through a stored secret, and settlement kept the box.
-  expect(grants.get(keptBox)?.size).toBe(1)
+  expect(grantCount(keptBox)).toBe(1)
   const teardowns = (await journal()).filter(
     (event) => event.kind === 'environment-teardown' && event.environmentId === keptBox,
   )

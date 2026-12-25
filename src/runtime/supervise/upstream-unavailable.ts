@@ -61,6 +61,43 @@ export const RATE_LIMIT_SIGNALS: ReadonlySet<string> = new Set([
   'http-529',
 ])
 
+/** What a provider answers with HTTP 402 when the payer's balance or budget is too low for the call.
+ *  Nothing ran. More money, or another call's hold ending, clears it; the agent cannot. */
+const UNAFFORDABLE_CODES: ReadonlySet<string> = new Set([
+  'balance_below_useful_answer', // router: what is left would not buy a useful answer
+  'key_budget_exhausted',
+  'budget_exceeded',
+  'shielded_session_cap_exhausted',
+  'payment_required',
+  'insufficient_balance',
+  'insufficient_credits',
+])
+
+/** The code that says the payer could not afford a call, anywhere in `error`'s chain: a 402 with a
+ *  code above, on the error or as whole code tokens in the text of a harness that kept only text.
+ *  A 402 with any other code stays a refused request. */
+export function unaffordableSignal(error: unknown): string | undefined {
+  for (const link of causeChain(error)) {
+    const field = (key: string): unknown => {
+      try {
+        return Reflect.get(link, key)
+      } catch {
+        return undefined // A foreign getter carries no code.
+      }
+    }
+    const status = field('status') ?? field('statusCode')
+    if (status !== undefined && status !== 402) continue
+    const named = [turnFailureOf(link)?.code, ...['errorCode', 'upstreamCode', 'code'].map(field)]
+    const text = String(field('message') ?? '')
+    const tokens = /\b402\b/u.test(text) ? (text.toLowerCase().match(/[a-z_]+/gu) ?? []) : []
+    const code = [...named.map((value) => String(value).toLowerCase()), ...tokens].find((value) =>
+      UNAFFORDABLE_CODES.has(value),
+    )
+    if (code !== undefined) return code
+  }
+  return undefined
+}
+
 /** 429 Too Many Requests, 503 Service Unavailable, and 529, which Anthropic uses for overload. */
 export const UNAVAILABLE_STATUSES: ReadonlySet<number> = new Set([429, 503, 529])
 

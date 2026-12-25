@@ -360,6 +360,7 @@ function registerRecovery(
           task,
           label: spawned.label,
           ...(spawned.key === undefined ? {} : { key: spawned.key }),
+          ...(spawned.resources === undefined ? {} : { resources: spawned.resources }),
           execution,
         },
         true,
