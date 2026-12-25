@@ -455,6 +455,9 @@ export class DriverRetryLoop {
       pausedAt + cappedDoublingMs(this.stopPauses, firstPauseMs, BARREN_PAUSE_MAX_MS)
     const resumeAt = Math.max(pausedAt, Math.min(deadlineAt, Math.max(budgetWakeAt, resetAt)))
     const pauseMs = resumeAt - pausedAt
+    // Money another agent's call held can come back before the pause ends.
+    const money = this.moneyRefusals > 0 ? run.money : undefined
+    const ends = money?.ends ?? 0
     await this.emit({
       ...record,
       replacesStop: stop,
@@ -467,13 +470,11 @@ export class DriverRetryLoop {
       await limits.sleep(Math.max(0, resetAt - limits.now()), run.signal)
     }
     const remaining = resumeAt - limits.now()
-    // Money another agent's call held can come back before the pause ends.
-    const money = this.moneyRefusals > 0 ? run.money : undefined
     const woken = {
       steered: (signal: AbortSignal) =>
         money === undefined
           ? steering.steered(signal)
-          : Promise.race([steering.steered(signal), money.returned(signal)]),
+          : Promise.race([steering.steered(signal), money.returned(signal, ends)]),
     }
     if (!run.signal.aborted && remaining > 0) await this.sleepUntilSteered(woken, remaining)
     const ended = run.signal.aborted
@@ -740,6 +741,7 @@ export class DriverRetryLoop {
     const unavailableSignal = upstreamUnavailableSignal(error) ?? 'unavailable'
     const rotatingSeat = run.seatChain === true && unavailableSignal === 'subscription-usage-limit'
     if (progressed) this.barrenReentries = 0
+    const ends = run.money?.ends ?? 0
     const money = moneyRefusal(error) === undefined ? undefined : this.readMoney(failure)
     const stop = ((): DriverAttemptStop | undefined => {
       if (run.signal.aborted) return abortStop(run.signal)
@@ -786,7 +788,8 @@ export class DriverRetryLoop {
           : jitteredMs(
               money === undefined
                 ? unavailablePauseMs(this.consecutivePauses, limits.policy)
-                : unavailablePauseMs(this.moneyRefusals, {
+                : // With nobody else at work the wait is for a late refund, so it starts short.
+                  unavailablePauseMs(this.emptyRefusals || this.moneyRefusals, {
                     ...limits.policy,
                     unavailablePauseMs: limits.initialBackoff,
                   }),
@@ -818,7 +821,8 @@ export class DriverRetryLoop {
     if (refusal !== undefined) run.onPlacementWait?.(refusal, pausedAt + pause)
     const returned = money === undefined ? undefined : run.money
     if (returned === undefined) await limits.sleep(pause, run.signal)
-    else await this.sleepUntilSteered({ steered: (signal) => returned.returned(signal) }, pause)
+    else
+      await this.sleepUntilSteered({ steered: (signal) => returned.returned(signal, ends) }, pause)
     // Waiting for capacity is not transient outage time: a streak begun before it keeps its age
     // (terraform-dc-tokens-20261006d's root waited out 16 minutes of capacity refusals).
     if (this.outageSince !== undefined) this.outageSince += limits.now() - failure.startedAt

@@ -13,6 +13,12 @@ import type { WorkerSlots } from './worker-slots'
 export class RunMoney {
   private readonly agents = new Set<() => boolean>()
   private readonly waiting = new Set<() => void>()
+  private ended = 0
+
+  /** How often an agent stopped working. Read it with `held()`, and `returned` misses none since. */
+  get ends(): number {
+    return this.ended
+  }
 
   /** Add an agent; `works` reads whether it can be making a call now. An agent the provider refuses
    *  for money makes none. The returned function removes it, and wakes the refused agents when the
@@ -21,6 +27,7 @@ export class RunMoney {
     this.agents.add(works)
     return (worked = true) => {
       if (!this.agents.delete(works) || !worked) return
+      this.ended += 1
       for (const wake of [...this.waiting]) wake()
     }
   }
@@ -30,9 +37,10 @@ export class RunMoney {
     return [...this.agents].some((works) => works())
   }
 
-  /** Resolves when an agent stops working, or once `signal` aborts. */
-  async returned(signal: AbortSignal): Promise<void> {
-    if (signal.aborted) return
+  /** Resolves when an agent has stopped working after the read of `ends` that gave `since`, or once
+   *  `signal` aborts. */
+  async returned(signal: AbortSignal, since: number): Promise<void> {
+    if (signal.aborted || this.ended !== since) return
     await new Promise<void>((resolve) => {
       const done = () => {
         this.waiting.delete(done)
