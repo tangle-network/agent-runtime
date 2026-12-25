@@ -20,7 +20,9 @@
 
 import type { ToolSpan } from '@tangle-network/agent-eval'
 import type { HarnessType, ToolPart, ToolState } from '@tangle-network/agent-interface'
+import { createHeldListWriter } from '../../durable/stored-list'
 import { defaultRedactor } from '../../redact'
+import type { ResultBlobStore } from './types'
 
 export interface ToolStepInput {
   readonly toolName: string
@@ -215,7 +217,14 @@ let runSeq = 0
 /** A push source for OWNED tool loops (router-tools / cli-bridge tool dispatch): the loop calls
  *  `record(step)` for each tool call; it becomes a span, fan-out to live subscribers + buffered for
  *  `collect`. */
-export function createPushTraceSource(opts: { runId?: string; now?: () => number } = {}): {
+export function createPushTraceSource(
+  opts: {
+    runId?: string
+    now?: () => number
+    /** Where the spans are kept until they are collected; in memory by default. */
+    openList?: ResultBlobStore['openList']
+  } = {},
+): {
   source: TraceSource
   record: (input: ToolStepInput) => ToolSpan
 } {
@@ -224,17 +233,21 @@ export function createPushTraceSource(opts: { runId?: string; now?: () => number
 }
 
 /** @internal Bridge can report a result separately, sometimes in a later frame of the turn. */
-export function createToolTraceRecorder(opts: { runId?: string; now?: () => number }) {
+export function createToolTraceRecorder(opts: {
+  runId?: string
+  now?: () => number
+  openList?: ResultBlobStore['openList']
+}) {
   const runId = opts.runId ?? `push-${runSeq++}`
   const now = opts.now ?? Date.now
-  const spans: ToolSpan[] = []
+  const spans = opts.openList?.<ToolSpan>() ?? createHeldListWriter<ToolSpan>()
   const subs = new Set<(span: ToolSpan) => void>()
   const source: TraceSource = {
     onSpan(handler) {
       subs.add(handler)
       return () => subs.delete(handler)
     },
-    collect: () => Promise.resolve([...spans]),
+    collect: async () => spans.list() as ToolSpan[],
   }
   function record(input: ToolStepInput) {
     const span = toToolSpan(input, runId, spans.length, now())
@@ -274,14 +287,14 @@ export function createToolTraceRecorder(opts: { runId?: string; now?: () => numb
           spans.push(toToolSpan(input, runId, spans.length, now()))
           return
         }
-        const call = spans[index]!
+        const call = spans.item(index)!
         if (call.toolName !== outcome.toolName) return
         pending.delete(id)
         settled.add(id)
         // Replace just the stored copy. A detector already saw this call once. Arrival
         // times of two frames do not establish how long the command actually ran.
         const result = toToolSpan({ ...outcome, args: call.args }, runId, index, call.startedAt)
-        spans[index] = { ...call, ...result }
+        spans.fill(index, { ...call, ...result })
       },
     }
   }

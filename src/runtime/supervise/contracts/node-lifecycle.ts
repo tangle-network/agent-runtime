@@ -1,4 +1,5 @@
 import type { DefaultVerdict } from '@tangle-network/agent-eval'
+import type { CreateAgentEnvironmentInput } from '@tangle-network/agent-interface/environment-provider'
 import type { RuntimeFailureCause } from '../../failure-cause'
 import type { HarnessTranscriptEvidence } from '../../harness-transcript'
 import type { GoodWhen, WorkJudgement } from '../judgement'
@@ -36,6 +37,8 @@ export interface SpawnOpts {
   /** Manager-scoped semantic assignment identity. Unlike `key`, this names every spawn, including
    * unkeyed siblings, so product traces can join authorization, node, and backend execution. */
   readonly assignmentId?: string
+  /** The machine this spawn asked for. Journaled, so a recovery asks for the same one. */
+  readonly resources?: CreateAgentEnvironmentInput['resources']
   /** Teardown grace handed to the executor when this node is reaped. */
   readonly shutdown?: number | 'brutalKill' | 'infinity'
   /**

@@ -1,6 +1,7 @@
 import { type CanonicalTraversal, contentAddress, contentAddressInSlices } from './content-address'
 import { stringifyStringPieces } from './json-in-slices'
 import { replaySlice } from './replay-slice'
+import { isStoredList, storedListTexts } from './stored-list'
 
 /** Check both the private input and the value that will survive durable serialization.
  * `largeSnapshots` receives the large containers of the returned snapshot. */
@@ -70,6 +71,18 @@ async function encodeInPieces(
       }
       return value
     }
+    if (isStoredList(value)) {
+      // Its items are the JSON text their address was computed from.
+      let separator = '['
+      for (const text of storedListTexts(value)) {
+        await emit(separator, text)
+        separator = ','
+        const pending = slice()
+        if (pending) await pending
+      }
+      await emit(separator === '[' ? '[]' : ']')
+      return value
+    }
     const array = Array.isArray(value)
     if (
       !value ||
@@ -88,7 +101,7 @@ async function encodeInPieces(
     await emit(array ? '[' : '{')
     const first = pieces
     const separate = (item: unknown) =>
-      (item !== null && typeof item === 'object' && large.has(item)) ||
+      (item !== null && typeof item === 'object' && (large.has(item) || isStoredList(item))) ||
       (typeof item === 'string' && item.length > LONG_STRING)
     for (let i = 0; i < length; ) {
       const pending = slice()

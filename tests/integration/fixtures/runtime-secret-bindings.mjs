@@ -16,6 +16,7 @@ import {
 } from '@tangle-network/agent-provider-tangle'
 import { supervise } from '@tangle-network/agent-runtime/kernel'
 import { Sandbox } from '@tangle-network/sandbox'
+import './loopback-name.mjs'
 
 const [mode, certificate, key] = process.argv.slice(2)
 const RENEWAL_FAILS = ['renewal-unacknowledged', 'renewal-past-lease']
@@ -659,15 +660,21 @@ try {
         throw new Error(`resumed coordinator failed: ${safeFailure(error.stderr)}`)
       })
       assert.equal(JSON.parse(stdout.trim().split('\n').at(-1)).resumed, true)
-      assert.deepEqual(policyRequests.at(-1), originalPolicy)
-      assert.ok(policyAttempts.at(-2)[0].ttlSeconds < originalPolicy[0].ttlSeconds)
+      // The same authority with what is left of this process's deadline, not the first one's.
+      const [{ ttlSeconds: replayedTtl, ...replayed }] = policyRequests.at(-1)
+      const [{ ttlSeconds: originalTtl, ...original }] = originalPolicy
+      assert.deepEqual(replayed, original)
+      assert.ok(
+        replayedTtl > 0 && replayedTtl < originalTtl,
+        `lifetimes ${JSON.stringify(policyAttempts.map(([each]) => each.ttlSeconds))}`,
+      )
       console.log(
         JSON.stringify({
           resumed: true,
           priorProcessKilledAfterCommit: true,
           rekeyBeforeResumedDispatch,
           issuerPolicyPreserved: assertPolicyIdentity(),
-          originalRootPolicyReplayed: true,
+          originalRootAuthorityReplayed: true,
           creates: creates.length,
           nativeTurns,
           updates,

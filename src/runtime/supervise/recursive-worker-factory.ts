@@ -361,6 +361,7 @@ function registerRecovery(
           label: spawned.label,
           ...(spawned.key === undefined ? {} : { key: spawned.key }),
           ...(spawned.goodWhen === undefined ? {} : { goodWhen: spawned.goodWhen }),
+          ...(spawned.resources === undefined ? {} : { resources: spawned.resources }),
           execution,
         },
         true,

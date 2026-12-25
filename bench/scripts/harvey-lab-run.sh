@@ -1,8 +1,9 @@
 #!/bin/sh
 # Harvey LAB through its publisher's own harness and rubric grader (harveyai/harvey-labs lab_core), from the publisher checkout:
 #   harvey-lab-run.sh <result folder> <base url> <model> <key env var> <task count|all> <task ids,> <judge> [--area a] [--max-turns n] [--parallel n]
-# Each task runs lab_core.harness.run with the publisher's baseten/ adapter (OpenAI-compatible chat completions with tools) at
-# <base url>, in the sandbox image built from the pinned checkout's own Dockerfile, then lab_core.evaluation.run_eval.
+# Each task runs lab_core.harness.run (harvey-lab-harness.py gives its container longer to start) with the publisher's
+# baseten/ adapter (OpenAI-compatible chat completions with tools) at <base url>, in the sandbox image built from the pinned
+# checkout's own Dockerfile, then lab_core.evaluation.run_eval.
 # <judge> is `publisher` (the LAB standard pair, claude-sonnet-4-6 + gpt-5.5, which bills ANTHROPIC_API_KEY and OPENAI_API_KEY)
 # or bridge/<harness/model>, a substituted judge on a CLI Bridge at AGENT_BENCH_JUDGE_URL (harvey-lab-judge.py).
 # Tasks are the given ids, or the first <task count> task ids in sorted order (under tasks/<area> with --area).
@@ -37,6 +38,9 @@ else
 fi
 [ -n "$list" ] || { echo "harvey-lab-run: no tasks under tasks${area:+/$area}" >&2; exit 2; }
 image=$(cat .agent-bench/sandbox-image)
+# A host's image cleanup can take the image while this checkout stays. The harness would build it again under its own
+# 10-minute limit, which a busy host missed twice in the 17.0.0 release check.
+podman image inspect "$image" >/dev/null 2>&1 || podman build -q -f lab_core/sandbox/Dockerfile -t "$image" lab_core/sandbox >&2
 BASETEN_BASE_URL=$base
 BASETEN_API_KEY=$(printenv "$keyvar")
 export BASETEN_BASE_URL BASETEN_API_KEY
@@ -44,7 +48,7 @@ err=$(mktemp)
 trap 'rm -f "$err"' EXIT
 harness() {
   status=0
-  uv run python -m lab_core.harness.run --model "baseten/$model" --task "$task" --run-id "$run" --max-turns "$max_turns" \
+  uv run python "$here/harvey-lab-harness.py" --model "baseten/$model" --task "$task" --run-id "$run" --max-turns "$max_turns" \
     --sandbox-image "$image" 2>"$err" || status=$?
   cat "$err" >&2
   return "$status"

@@ -274,7 +274,7 @@ function managerInboxRoute(
   state: ManagerActState,
   controls: CoordinationTools,
 ): (message: unknown) => boolean {
-  const { deliver, deliverReady, deps } = config
+  const { deliver, deliverReady } = config
   const { nextTurnInbox } = state
   const withNextTurnFallback = (message: unknown): unknown => {
     if (message === null || typeof message !== 'object') return message
@@ -303,7 +303,7 @@ function managerInboxRoute(
       message !== null && typeof message === 'object'
         ? (message as Record<string, unknown>)[PEER_MAIL_WIRE_KEY]
         : undefined
-    if (deps.peerMailUrl && isPeerMailEnvelope(envelope)) {
+    if (isPeerMailEnvelope(envelope)) {
       return nextTurnInbox.deliver({ [PEER_MAIL_WIRE_KEY]: envelope })
     }
     return controls.receiveLeadMessage(message)

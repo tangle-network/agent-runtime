@@ -454,6 +454,7 @@ function spawnedEvent<C>(
     label: opts.label,
     ...(opts.key !== undefined ? { key: opts.key } : {}),
     ...(opts.assignmentId === undefined ? {} : { assignmentId: opts.assignmentId }),
+    ...(opts.resources === undefined ? {} : { resources: opts.resources }),
     ...(successorOf === undefined ? {} : { successorOf }),
     ...(opts.goodWhen === undefined ? {} : { goodWhen: opts.goodWhen }),
     ...(continuing === undefined
@@ -533,7 +534,7 @@ export function bindInteractiveWorker(
   spawnCommitted: Promise<void>,
   now: () => number,
 ): Promise<void> {
-  return spawnCommitted.then(async () => {
+  const bound = spawnCommitted.then(async () => {
     if (args.interactiveBindingDir === undefined) return
     const notStarted = (session: WorkerInteractiveSession): boolean =>
       session.status !== 'available' && session.reason === 'interactive-session-not-started'
@@ -556,6 +557,9 @@ export function bindInteractiveWorker(
       now,
     )
   })
+  // The child's settlement reads this, which can be long after a spawn record failed to save.
+  void bound.catch(() => undefined)
+  return bound
 }
 
 /**

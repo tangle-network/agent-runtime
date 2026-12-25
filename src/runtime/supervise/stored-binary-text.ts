@@ -56,8 +56,8 @@ export async function withToolBinaryStored(
   })
   if (places.size === 0) return event
   for (const text of places.keys()) places.set(text, await store(text))
-  const kept = mapTexts(part, (text) => places.get(text) ?? text)
-  return { ...event, data: { ...event.data, part: kept } }
+  // A provider hands the same part over up to three times: in `data`, normalized, and as it came.
+  return mapTexts(event, (text) => places.get(text) ?? text) as AgentEnvironmentEvent
 }
 
 /** Base64 with no space or line break in it, bare or as a `data:` address. No prose and no code is. */

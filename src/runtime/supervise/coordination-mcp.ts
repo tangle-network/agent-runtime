@@ -1,4 +1,5 @@
 /** Serve Runtime coordination as bounded HTTP MCP over one live scope. @experimental */
+import { createHmac } from 'node:crypto'
 import { isIP } from 'node:net'
 import { type AgentProfile, ProxySecretScopeSchema } from '@tangle-network/agent-interface'
 import { ConfigError } from '../../errors'
@@ -529,7 +530,19 @@ export async function serveCoordinationMcpForManager(
     return stop
   }
   const mailbox = coord.peerMail
-  mailbox?.setEndpoint(`${url.replace(/\/$/, '')}/mail`)
+  const signing =
+    typeof opts.authentication === 'object' ? opts.authentication.signingKeys : undefined
+  const mailKey = signing?.keys[signing.activeKeyId]
+  mailbox?.setEndpoint(
+    `${url.replace(/\/$/, '')}/mail`,
+    mailKey === undefined
+      ? undefined
+      : (assignmentId) =>
+          createHmac('sha256', mailKey)
+            .update(JSON.stringify(['peer-mail', identity.runId, identity.actorId, assignmentId]))
+            .digest('hex')
+            .slice(0, 32),
+  )
 
   const handle: CoordinationMcpHandle = {
     reserveManagerInput: coord.reserveManagerInput,

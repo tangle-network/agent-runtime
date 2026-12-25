@@ -1,4 +1,4 @@
-import { contentAddress } from '../../durable/content-address'
+import { contentAddress, contentAddressInSlices } from '../../durable/content-address'
 import { ValidationError } from '../../errors'
 import { persistHarnessTranscript } from '../harness-transcript'
 import type { RetainedRunEnvironmentAdmission } from '../retained-run-types'
@@ -108,7 +108,7 @@ export function createChildRetention({
       assertValidSpend(result.spent, 'retained executor result')
       executorFailureReason(result)
       await completeEvidence()
-      const outRef = contentAddress(result.out)
+      const outRef = await contentAddressInSlices(result.out)
       await args.blobs.put(outRef, result.out)
       controller.signal.throwIfAborted()
       // As for a retained owner: an abort that arrives while the events hash still commits.
@@ -200,6 +200,7 @@ export function createChildRetention({
       traceRoots,
     }),
     storeBinaryText: binaryTextStore(args.blobs),
+    ...(args.blobs.openList === undefined ? {} : { openList: () => args.blobs.openList!() }),
     onHarnessTranscript: async (task, capture, result, trace) => {
       // A settled invocation has already committed its result; a failed one may have none.
       // Capture remains legal after abort and finishes before a continuation journals its input.
@@ -207,7 +208,7 @@ export function createChildRetention({
       await recordHarnessTranscriptEvidence({
         node: childNode(args, { id, attemptId, identity }),
         task,
-        ...(result?.out === undefined ? {} : { outRef: contentAddress(result.out) }),
+        ...(result?.out === undefined ? {} : { outRef: await contentAddressInSlices(result.out) }),
         harnessTranscript,
         trace,
         journal: args.journal,

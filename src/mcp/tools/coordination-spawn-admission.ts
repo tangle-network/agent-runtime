@@ -355,6 +355,7 @@ function spawnWith(
     budget,
     label,
     assignmentId,
+    ...(resources !== undefined ? { resources } : {}),
     ...(key !== undefined ? { key } : {}),
     ...(successorOf !== undefined ? { successorOf } : {}),
     ...(goodWhen !== undefined ? { goodWhen } : {}),
