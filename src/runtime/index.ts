@@ -63,6 +63,7 @@ export {
 } from '../durable/spawn-journal/read'
 export { replaySpawnTree } from '../durable/spawn-journal/replay'
 export { FileResultBlobStore } from '../durable/spawn-journal/result-blob-store'
+export type { StoredListWriter } from '../durable/stored-list'
 export {
   loadSpawnForest,
   type SpawnForest,
