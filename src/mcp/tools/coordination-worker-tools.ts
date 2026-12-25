@@ -132,10 +132,16 @@ function spawnWorkerTool(ctx: WorkerToolsCtx): McpToolDescriptor {
         goodWhen: {
           type: 'object',
           description:
-            "What would show this worker's output is good. `command` runs once in the worker's own " +
-            'workspace when it finishes: exit code 0 is a pass. `criterion` is one sentence a judge ' +
-            'can answer yes or no. Its settlement then carries `judgement`: pass, fail or ' +
-            'not-judged, with the reason and who judged. Without this the output is recorded as ' +
+            "What would show this worker's output is good. Give a `command` for every worker whose " +
+            "output a program can test. It runs once in the worker's own workspace when it finishes, " +
+            'and exit code 0 is a pass. It must fail if the output is missing or wrong. Use the ' +
+            "task's own checker if there is one; otherwise write a short test of the file you asked " +
+            'for: every item present, totals add up, the build matches. If the worker may honestly ' +
+            'find nothing, the command must also pass on a correct "nothing found" report. Use ' +
+            '`criterion`, one sentence a judge can answer yes or no, alone only when no program ' +
+            'could tell: a worker with only a `criterion` is recorded as not judged unless this run ' +
+            'has a judge that reads it. The settlement carries `judgement`: pass, fail or ' +
+            'not-judged, with the reason and who judged. Without `goodWhen` the output is recorded as ' +
             'not judged, never as good. A failed judgement stops nothing and retries nothing: you ' +
             'decide what to do.',
           properties: {
