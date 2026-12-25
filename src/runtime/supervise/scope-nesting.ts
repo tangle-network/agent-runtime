@@ -78,6 +78,7 @@ export function makeNestedScopeSeam(
         : {}),
       ...(args.deadlineCheckIn === undefined ? {} : { deadlineCheckIn: args.deadlineCheckIn }),
       ...(args.budgetStopHoldMs === undefined ? {} : { budgetStopHoldMs: args.budgetStopHoldMs }),
+      ...(args.judgeWorker === undefined ? {} : { judgeWorker: args.judgeWorker }),
       signal,
       ...(restored ? { resumeFrom: restored.resumeFrom } : {}),
       ...(args.now ? { now: args.now } : {}),

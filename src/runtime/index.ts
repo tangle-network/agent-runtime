@@ -119,6 +119,7 @@ export type {
   DownMessageDeliveryAttempt,
   DownMessageDeliveryOutcome,
   DownMessageEvent,
+  SteerExpectation,
   WorkerResumeContext,
 } from '../mcp/tools/coordination-messages'
 export type {
@@ -523,6 +524,14 @@ export * from './supervise/chat-transport-executor'
 // with a check must declare, and the note Runtime writes from the verdict. The profile owns every
 // instruction word; a play may append a section but never replace one.
 export type { CheckVerdict, CompletionCheckContext } from './supervise/completion-gate'
+// Whether a finished worker's output was good, and who said so. Separate from `valid`: nothing in
+// Runtime branches on it.
+export type {
+  GoodWhen,
+  JudgeWorker,
+  WorkJudgeInput,
+  WorkJudgement,
+} from './supervise/judgement'
 // The completion-oracle: settled ⟺ DELIVERED. `gateOnDeliverable` wraps an executor so its
 // settlement `valid` reflects a deployable deliverable check (a test/judge), never self-report.
 export {

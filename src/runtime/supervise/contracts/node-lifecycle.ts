@@ -1,6 +1,7 @@
 import type { DefaultVerdict } from '@tangle-network/agent-eval'
 import type { RuntimeFailureCause } from '../../failure-cause'
 import type { HarnessTranscriptEvidence } from '../../harness-transcript'
+import type { GoodWhen, WorkJudgement } from '../judgement'
 import type { MachineWait } from '../progress'
 import type { RetainedPendingCause } from '../retained-executor'
 import type { Budget, BudgetViolation, Spend } from './accounting'
@@ -52,6 +53,9 @@ export interface SpawnOpts {
    *  whose work. The caller asserts the relation; the coordination `spawn_worker` tool admits any
    *  worker of the same manager, live or settled. Journaled on `spawned` and on the `agent.spawn` hook. */
   readonly successorOf?: NodeId
+  /** What the manager said would show this child's work is good. Journaled on `spawned`; the run's
+   *  `judgeWorker` answers it when the child finishes. */
+  readonly goodWhen?: GoodWhen
   /**
    * With `key`: when the key's committed result ended over its budget and its environment is still
    * held, continue that session in a NEW node (`prior.state: 'continued'`) instead of returning the
@@ -134,6 +138,8 @@ export type Settled<Out> =
       out: Out
       outRef: string
       verdict?: DefaultVerdict
+      /** Whether the output was good and who said so; `verdict` says only that it completed. */
+      judgement?: WorkJudgement
       spent: Spend
       /** Provider model evidence for every inference attempt owned by this node. */
       providerModel?: ProviderModelExecutionEvidence

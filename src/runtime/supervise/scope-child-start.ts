@@ -25,6 +25,7 @@ import {
   interactiveAdmissionSeamKey,
   writeWorkerInteractiveAdmission,
 } from './interactive-admission'
+import { judgeWork } from './judgement'
 import type { MachineReport } from './machine-wait'
 import { authoredAgentIdentity } from './materialization'
 import { isLiveNodeStatus } from './node-status'
@@ -242,6 +243,18 @@ export function liveChildRecord<C>(
   let status: LiveChild['status'] = start.granted ? 'acquiring' : 'queued'
   const live: LiveChild = {
     admission: child.admission,
+    judge: (result) =>
+      judgeWork(
+        args.judgeWorker,
+        {
+          node: childNode(args, child),
+          label: opts.label,
+          profile: child.spec.profile,
+          goodWhen: opts.goodWhen,
+          ...result,
+        },
+        controller.signal,
+      ),
     events: new WorkerEvents(
       args.interactiveBindingDir === undefined
         ? undefined
@@ -442,6 +455,7 @@ function spawnedEvent<C>(
     ...(opts.key !== undefined ? { key: opts.key } : {}),
     ...(opts.assignmentId === undefined ? {} : { assignmentId: opts.assignmentId }),
     ...(successorOf === undefined ? {} : { successorOf }),
+    ...(opts.goodWhen === undefined ? {} : { goodWhen: opts.goodWhen }),
     ...(continuing === undefined
       ? {}
       : {

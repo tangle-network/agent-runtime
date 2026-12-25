@@ -6,6 +6,7 @@ import type { RunCancellationReason } from './abortable'
 import type { BudgetPool, ReservationTicket } from './budget'
 import type { RetainedResumeSettings } from './contracts/supervisor-port'
 import type { DeadlineCheckIn, TeardownAnswer } from './deadline'
+import type { JudgeWorker, WorkJudgement } from './judgement'
 import type { LiveMachineWait } from './machine-wait'
 import type { ExecutorProgress } from './progress'
 import type { RetainedChildRecovery, RetainedPendingCause } from './retained-executor'
@@ -87,6 +88,8 @@ export interface ScopeArgs {
    *  re-spawn to continue (ms). Default `DEFAULT_BUDGET_STOP_HOLD_MS`; `0` keeps none.
    *  Nested scopes inherit it. */
   readonly budgetStopHoldMs?: number
+  /** `SupervisorOpts.judgeWorker`, inherited by nested scopes. */
+  readonly judgeWorker?: JudgeWorker
   /** Abort signal for this scope; an abort cascades into every live child's executor. */
   readonly signal: AbortSignal
   /** Injected clock — keeps the journal `at` timestamp deterministic in tests. */
@@ -301,6 +304,10 @@ export interface LiveChild {
   teardownPermanent?: boolean
   /** The settlement retry's pass over this child still in flight, so a later pass awaits it. */
   teardownRetry?: Promise<void>
+  /** What the judge said, kept so a teardown failure after it does not lose the answer. */
+  judgement?: WorkJudgement
+  /** Ask the run's judge about this child's output, before its environment is released. */
+  readonly judge: (result: { out: unknown; outRef: string }) => Promise<WorkJudgement | undefined>
   /** Abort this child's own signal — the local half of `scope.cancel`. */
   readonly abortChild: (reason?: unknown) => void
   /** Kernel-owned declaration of the exact execution plan, durable before `execute` starts. */
@@ -322,6 +329,7 @@ export type PreSeqSettled =
       outRef: string
       traceRoot?: TraceRootReceipt
       verdict?: DefaultVerdict
+      judgement?: WorkJudgement
       spent: Spend
       providerModel?: import('./types').ProviderModelExecutionEvidence
       trace: WorkerTraceEvidence

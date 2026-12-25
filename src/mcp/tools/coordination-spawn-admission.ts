@@ -2,6 +2,7 @@ import type { AgentProfile } from '@tangle-network/agent-interface'
 import { ResourceRequestSchema } from '@tangle-network/agent-interface'
 import { ValidationError } from '../../errors'
 import type { Budget, Handle, Scope, Settled } from '../../runtime'
+import { type GoodWhen, goodWhenOf } from '../../runtime/supervise/judgement'
 import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
 import type { PeerMailbox } from '../../runtime/supervise/peer-mail'
 import { coordinationProfileToolPrefix } from '../../runtime/supervise/provider-visible-profile'
@@ -260,6 +261,7 @@ async function admitSpawn(state: AdmissionState, input: SpawnAdmission): Promise
   const { opts, peerMail } = state
   const { profile, key } = input
   const a = input.args
+  const goodWhen = goodWhenOf(a.goodWhen)
   const task = detachedFrozen(input.task)
   const label = typeof a.label === 'string' ? a.label : input.defaultLabel
   // The profile that RUNS: a pinning layer resolves the authored stub to its canonical
@@ -280,7 +282,18 @@ async function admitSpawn(state: AdmissionState, input: SpawnAdmission): Promise
   // below, and sends nothing until then.
   const peerMailUrl = peerMail()?.mintCapability(assignmentId)
   const spawn = (budget: Budget) =>
-    spawnWith(state, input, effective, budget, assignmentId, peerMailUrl, resources, label, task)
+    spawnWith(
+      state,
+      input,
+      effective,
+      budget,
+      assignmentId,
+      peerMailUrl,
+      resources,
+      label,
+      task,
+      goodWhen,
+    )
   let res = spawn(asked)
   // The default slice is a ceiling: with one slot it is the whole pool, which the second node of a
   // flow can never reserve once the first has spent from it (agent-runtime#2619).
@@ -318,6 +331,7 @@ function spawnWith(
   resources: WorkerSpawnContext['resources'],
   label: string,
   task: unknown,
+  goodWhen: GoodWhen | undefined,
 ): SpawnResult {
   const { opts } = state
   const { key, continuity, successorOf } = input
@@ -332,6 +346,7 @@ function spawnWith(
     continuity: continuity.continuity,
     ...(continuity.continuity === 'resume' ? { resume: continuity.resume } : {}),
     ...(successorOf !== undefined ? { successorOf } : {}),
+    ...(goodWhen !== undefined ? { goodWhen } : {}),
     ...(peerMailUrl !== undefined ? { peerMailUrl } : {}),
     ...(input.map !== undefined ? { map: input.map } : {}),
     ...(input.route !== undefined ? { route: input.route } : {}),
@@ -342,6 +357,7 @@ function spawnWith(
     assignmentId,
     ...(key !== undefined ? { key } : {}),
     ...(successorOf !== undefined ? { successorOf } : {}),
+    ...(goodWhen !== undefined ? { goodWhen } : {}),
     // A re-spawned key that names a budget asks for more: a result that ended over its budget,
     // with its environment still held, continues in the same session.
     ...(key !== undefined && input.args.budget !== undefined ? { continueHeld: true } : {}),

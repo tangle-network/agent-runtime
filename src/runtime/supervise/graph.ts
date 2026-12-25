@@ -490,6 +490,7 @@ const GRAPH_FORWARDED_SUPERVISE_OPTIONS = [
   'reservationPolicy',
   'deadlineCheckIn',
   'budgetStopHoldMs',
+  'judgeWorker',
   'workerSlots',
   'watchWorkers',
   'stallAfterMs',

@@ -8,6 +8,7 @@ import type { BudgetPool, ReservationTicket } from './budget'
 import { successfulShutdownGrace } from './deadline'
 import { causeChain, errMessage } from './error-message'
 import { executorFailure, executorFailureInfra } from './executor-outcome'
+import { notJudgedBeforeSettlement, type WorkJudgement } from './judgement'
 import { runtimeOwnedExecutorProviderEvidence } from './materialization'
 import { addResourceSpend, resourceTelemetry, withBudgetResources } from './resources'
 import {
@@ -176,6 +177,13 @@ async function settleExecuted<C>(
   artifact: ExecutorResult<C>,
 ): Promise<PreSeqSettled> {
   const { live, executor, childAbort, opts } = attempt
+  // Judge while the environment the work was made in still runs, and before this child counts as
+  // settling. A cancel or deadline that lands during the judging does not undo finished work.
+  let stoppedWhileJudged = false
+  if (!childAbort.signal.aborted && executorFailure(artifact) === undefined) {
+    live.judgement = await live.judge({ out: artifact.out, outRef: artifact.outRef })
+    stoppedWhileJudged = childAbort.signal.aborted
+  }
   // Executor work is complete; the non-blocking drain keys on this.
   live.executorDone = true
 
@@ -188,6 +196,7 @@ async function settleExecuted<C>(
 
   if (
     childAbort.signal.aborted &&
+    !stoppedWhileJudged &&
     live.acceptedResult === undefined &&
     executor.resultAccepted?.() !== true
   ) {
@@ -223,6 +232,7 @@ async function settleExecuted<C>(
   else await attempt.teardown(opts.shutdown ?? successfulShutdownGrace())
   return doneRecord(
     artifact,
+    live.judgement,
     live.spent,
     trace,
     childHarnessTranscript,
@@ -295,6 +305,7 @@ async function settleAccepted<C>(
   const harnessTranscript = await attempt.persistTranscript()
   return doneRecord(
     accepted,
+    live.judgement ?? notJudgedBeforeSettlement(opts.goodWhen),
     spent,
     trace,
     harnessTranscript,
@@ -429,6 +440,7 @@ async function settleCrashed<C>(
 /** The done record of a terminal result. */
 function doneRecord(
   result: Pick<ExecutorResult<unknown>, 'out' | 'outRef' | 'verdict'>,
+  judgement: WorkJudgement | undefined,
   spent: Spend,
   trace: WorkerTraceEvidence,
   harnessTranscript: HarnessTranscriptEvidence,
@@ -440,6 +452,7 @@ function doneRecord(
     out: result.out,
     outRef: result.outRef,
     ...(result.verdict ? { verdict: result.verdict } : {}),
+    ...(judgement === undefined ? {} : { judgement }),
     spent,
     trace,
     harnessTranscript,
