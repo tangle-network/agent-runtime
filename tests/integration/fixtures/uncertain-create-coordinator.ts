@@ -397,6 +397,8 @@ try {
               backend: 'provider',
               provider,
               ...(config.scenario === 'json-owner-capture' ? { outputFormat: 'json' } : {}),
+              // By default a run without a deadline reads an unreachable execution on for a day.
+              ...(config.withoutRunDeadline ? { capacityRetryWindowMs: 0 } : {}),
               ...(config.scenario === 'terminal-ceiling'
                 ? { defaults: { resources: { cpu: 16 } } }
                 : {}),

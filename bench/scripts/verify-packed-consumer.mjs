@@ -24,7 +24,8 @@ async function run(command, args, cwd, env = process.env) {
       cwd,
       env,
       maxBuffer: 10 * 1024 * 1024,
-      timeout: 120_000,
+      // One of these commands builds Runtime and this package. On a full gate host Runtime's build alone took 96 s.
+      timeout: 600_000,
     })
   } catch (error) {
     if (error?.stdout) process.stdout.write(error.stdout)
