@@ -13,6 +13,7 @@ import type { RuntimeFailureCause } from '../../failure-cause'
 import type { HarnessTranscriptEvidence } from '../../harness-transcript'
 import type { RetainedRunEffect } from '../../retained-run-types'
 import type { DriverAttemptRecord, DriverAttemptStop } from '../driver-attempt-evidence'
+import type { GoodWhen, WorkJudgement } from '../judgement'
 import type { EvidencePendingEvent, RetainedPendingCause } from '../retained-executor'
 import type { Budget, BudgetViolation, Spend } from './accounting'
 import type {
@@ -78,6 +79,8 @@ export type SpawnEvent =
       resources?: SpawnOpts['resources']
       /** The sibling node this spawn revises or replaces (`SpawnOpts.successorOf`). */
       successorOf?: NodeId
+      /** What the manager said would show this child's work is good (`SpawnOpts.goodWhen`). */
+      goodWhen?: GoodWhen
       /** The budget-stopped node whose held environment and session this node continues. */
       continues?: { ofWorker: NodeId; environmentId: string }
       budget: Budget
@@ -228,6 +231,9 @@ export type SpawnEvent =
       /** The trace root of the output at `outRef`, when this process stored it. */
       traceRoot?: TraceRootReceipt
       verdict?: DefaultVerdict
+      /** Whether the output was good and who said so. Absent on records written before judgements
+       *  existed and on runs that have no judge: read absence as not judged, never as good. */
+      judgement?: WorkJudgement
       spent: Spend
       /** Provider model evidence is independent from the planned materialization receipt. */
       providerModel?: ProviderModelExecutionEvidence

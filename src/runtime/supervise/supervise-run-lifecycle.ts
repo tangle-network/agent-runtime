@@ -547,6 +547,7 @@ function rootRunOptions(
     ...(options.budgetStopHoldMs === undefined
       ? {}
       : { budgetStopHoldMs: options.budgetStopHoldMs }),
+    ...(options.judgeWorker === undefined ? {} : { judgeWorker: options.judgeWorker }),
     ...(ctx.resume === true || (options.runDir === undefined && options.resume === true)
       ? { resume: true }
       : {}),

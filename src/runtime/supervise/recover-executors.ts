@@ -20,6 +20,7 @@ import {
   createBudgetPool,
 } from './budget'
 import { executorFailure, executorFailureInfra } from './executor-outcome'
+import { notJudgedBeforeSettlement } from './judgement'
 import { addResourceSpend, withBudgetResources } from './resources'
 import {
   BUDGET_CONTINUATION_TASK,
@@ -338,6 +339,9 @@ async function prepareInterruptedExecutors(
     // Replayed and live settlements use the same Runtime/provider attribution.
     const infra =
       fault !== undefined ? true : failure === undefined ? undefined : executorFailureInfra(failure)
+    const judgement = notJudgedBeforeSettlement(
+      interrupted.find((node) => node.id === result.id)?.goodWhen,
+    )
     // Await every admitted write before releasing the run lock, including cancellation races.
     await opts.journal.appendEvent(opts.runId, {
       kind: 'settled',
@@ -354,6 +358,7 @@ async function prepareInterruptedExecutors(
       spent: result.spent,
       ...(budgetViolation === undefined ? {} : { budgetViolation }),
       ...(result.verdict ? { verdict: result.verdict } : {}),
+      ...(reason !== undefined || judgement === undefined ? {} : { judgement }),
       seq: seq++,
       at: new Date(now()).toISOString(),
     })

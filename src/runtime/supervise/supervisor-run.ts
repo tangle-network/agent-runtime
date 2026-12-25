@@ -237,6 +237,7 @@ function createRootScope<Out>(
       : {}),
     ...(intake.deadlineCheckIn === undefined ? {} : { deadlineCheckIn: intake.deadlineCheckIn }),
     ...(intake.budgetStopHoldMs === undefined ? {} : { budgetStopHoldMs: intake.budgetStopHoldMs }),
+    ...(opts.judgeWorker === undefined ? {} : { judgeWorker: opts.judgeWorker }),
     signal: intake.controller.signal,
     now,
     hooks: opts.hooks,
