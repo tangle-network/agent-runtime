@@ -15,7 +15,7 @@ import {
   type TurnNotes,
   wakeEventKinds,
 } from './coordination-events'
-import type { ManagerState } from './coordination-manager-state'
+import { type ManagerState, settledWorkers } from './coordination-manager-state'
 import type { createSettlementDrain } from './coordination-settlement-drain'
 import type { createWorkerObservation } from './coordination-worker-observation'
 
@@ -322,7 +322,10 @@ async function awaitSettlement(
 function isTurnNews(env: WaitingEnv, { event }: BusRecord<CoordinationEvent>): boolean {
   if (event.type === 'finding')
     return event.finding.analyst === 'machine' || event.finding.analyst.startsWith('online:')
-  return event.type === 'settled' || event.type === 'map' || isWorkerQuestion(env, event)
+  // A restart publishes every earlier ending again. The turn may have heard of it already.
+  if (event.type === 'settled')
+    return !(event.worker.resumed && env.state.heardBefore.has(event.worker.id))
+  return event.type === 'map' || isWorkerQuestion(env, event)
 }
 
 /** Live workers silent for `silentAfterMs` and not named since, with the instant to look again. */
@@ -437,21 +440,21 @@ async function settleTurnNote(
   const taken = receipt.status !== 'failed'
   for (const { worker, lastActivityAt } of news.silent)
     state.namedSilent.set(worker, lastActivityAt)
-  const seqs: number[] = []
-  for (const { seq } of news.records) {
-    if (taken) {
-      const record = bus.take?.(seq)
-      if (record === undefined) continue
-      state.deliveries.push({ record, attempt: state.driverAttempt, acknowledged: false })
-    } else state.unconfirmedNotes.add(seq)
-    seqs.push(seq)
+  const carried: Array<BusRecord<CoordinationEvent>> = []
+  for (const queued of news.records) {
+    const record = taken ? bus.take?.(queued.seq) : queued
+    if (record === undefined) continue
+    if (taken) state.deliveries.push({ record, attempt: state.driverAttempt, acknowledged: false })
+    else state.unconfirmedNotes.add(record.seq)
+    carried.push(record)
   }
-  if (seqs.length === 0) return
+  if (carried.length === 0) return
   await bus.publish(
     {
       type: 'acknowledgement',
       acknowledgement: detachedFrozen<EventAcknowledgement>({
-        seqs,
+        seqs: carried.map(({ seq }) => seq),
+        ...settledWorkers(carried),
         by: taken ? 'queued' : 'failed',
         messageId: receipt.messageId,
         ...(state.driverAttempt === undefined ? {} : { attempt: state.driverAttempt }),

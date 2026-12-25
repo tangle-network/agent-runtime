@@ -92,6 +92,9 @@ export interface EventAcknowledgement {
   /** Bus `seq` of each acknowledged event, in this process's sequence space. Empty for the
    *  recipient's receipt on a steer or answer, which `messageId` names instead. */
   readonly seqs: ReadonlyArray<number>
+  /** The workers whose settlement those events carried. Bus `seq` restarts with each process and
+   *  worker ids do not, so a restarted process reads here which endings its manager has heard. */
+  readonly workers?: ReadonlyArray<string>
   /** `manager`: legacy rows from a manager that named them. `turn-completed`: the
    *  driver turn that received them ended normally. `result-accepted`: a submission passed the
    *  completion check after they were delivered. `queued`: the native execution admitted an

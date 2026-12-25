@@ -32,6 +32,8 @@ export interface ManagerState {
   /** Bus `seq` of each event whose mid-turn note may or may not have arrived: only a wake carries
    *  it from then on. */
   readonly unconfirmedNotes: Set<number>
+  /** Workers whose ending an earlier process told this manager, or may have told it. */
+  readonly heardBefore: ReadonlySet<string>
   /** The activity instant after which each silent worker was last named in a mid-turn note. */
   readonly namedSilent: Map<string, number>
   /** Set once a wake has told this manager the deadline is near. From then on open work does not
@@ -69,6 +71,11 @@ export function createManagerState(opts: CoordinationToolsOptions): ManagerState
     checkReads: [],
     inFlightDrain: null,
     unconfirmedNotes: new Set(),
+    heardBefore: new Set(
+      (opts.priorJournal ?? []).flatMap(({ event }) =>
+        event.type === 'acknowledgement' ? (event.acknowledgement.workers ?? []) : [],
+      ),
+    ),
     namedSilent: new Map(),
     deadlineNoticeDelivered: false,
   }
@@ -98,6 +105,16 @@ export function appendCheckRead(
   })
   state.checkReads.push(entry)
   return entry
+}
+
+/** The `workers` field of an acknowledgement of these events. */
+export function settledWorkers(records: ReadonlyArray<BusRecord<CoordinationEvent>>): {
+  readonly workers?: ReadonlyArray<string>
+} {
+  const workers = records.flatMap(({ event }) =>
+    event.type === 'settled' ? [event.worker.id] : [],
+  )
+  return workers.length === 0 ? {} : { workers }
 }
 
 /** What the acknowledgement of a delivery reads and writes beyond the shared state. */
@@ -154,6 +171,7 @@ export async function acknowledgeDeliveries(
       type: 'acknowledgement',
       acknowledgement: detachedFrozen<EventAcknowledgement>({
         seqs,
+        ...settledWorkers(fresh.map((delivery) => delivery.record)),
         by,
         ...(state.driverAttempt === undefined ? {} : { attempt: state.driverAttempt }),
       }),
