@@ -1,13 +1,13 @@
 import { execFile, fork } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { chmod, copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import { createTangleProvider } from '@tangle-network/agent-provider-tangle'
-import { Sandbox } from '@tangle-network/sandbox'
+import { type RetainedWorkspacePublication, Sandbox } from '@tangle-network/sandbox'
 import { expect, it, onTestFinished } from 'vitest'
 import { createCoordinationTools } from '../../src/mcp/tools/coordination-manager'
 import { recordValue } from '../../src/record-value'
@@ -33,6 +33,11 @@ async function exerciseRounds(directory: string, backend: ExecutorConfig, judgeW
   const runId = 'returned-hand-ins'
   const runDir = join(directory, 'run')
   const context = createFileRunContext(runDir)
+  const profile = {
+    name: 'author',
+    harness: 'codex',
+    model: { provider: 'offline', default: 'fixture-model' },
+  }
   const marker = 'brief-' + randomUUID()
   const faults = [
     'The header lacks a unit.',
@@ -69,11 +74,6 @@ async function exerciseRounds(directory: string, backend: ExecutorConfig, judgeW
           if (typeof report?.workerId !== 'string')
             throw new Error(`${name} refused: ${JSON.stringify(report)}`)
           return { ...report, workerId: report.workerId }
-        }
-        const profile = {
-          name: 'author',
-          harness: 'codex',
-          model: { provider: 'offline', default: 'fixture-model' },
         }
         const check = judgeWorker ? { goodWhen: { command: 'test -s *.json' } } : {}
         const awaitWorker = async (workerId: string) => {
@@ -147,13 +147,13 @@ async function exerciseRounds(directory: string, backend: ExecutorConfig, judgeW
               task: instruction,
               continuity: 'resume',
             })
-            expect(explicit).toMatchObject({ continuity: 'resume', resume: { ofWorker: workerId } })
+            expect(explicit).toMatchObject({ continuity: 'resume-pending', resume: { ofWorker: workerId } })
             workerId = explicit.workerId
             continue
           }
           const continued = await call('steer_agent', { workerId, instruction })
           expect(continued).toMatchObject({
-            outcome: 'continued',
+            outcome: 'continuation-admitted',
             priorWorkerId: workerId,
             delivered: false,
           })
@@ -218,8 +218,38 @@ async function exerciseRounds(directory: string, backend: ExecutorConfig, judgeW
         })
         await coordination.ready()
         expect(coordination.settled().map((worker) => worker.id)).toEqual(expect.arrayContaining(ids))
+        const spawn = coordination.tools.find((tool) => tool.name === 'spawn_worker')!
+        const coldResume = await spawn.handler({ profile, task: 'Please check the legend.', continuity: 'resume' })
+        expect(coldResume).toMatchObject({
+          error: 'resume-unavailable', handoff: { workerId: ids.at(-1), result: { outRef: references.at(-1) } },
+        })
         const steer = coordination.tools.find((tool) => tool.name === 'steer_agent')!
-        return steer.handler({ workerId: ids.at(-1), instruction: 'Please check the legend.' })
+        const report = await steer.handler({ workerId: ids.at(-1), instruction: 'Please check the legend.' })
+        const files = recordValue(recordValue(recordValue(report)?.handoff)?.files)
+        if (backend.backend === 'provider') {
+          const observe = coordination.tools.find((tool) => tool.name === 'observe_agent')!
+          expect(files).toMatchObject({
+            source: 'sandbox-publication', outRef: expect.any(String),
+            read: { tool: 'observe_agent', arguments: { outRef: files?.outRef, outputPath: ['publication'] } },
+          })
+          const response = await observe.handler(recordValue(files?.read)?.arguments)
+          expect(response).toMatchObject({ output: files?.output })
+          const publication = recordValue(response)?.output as RetainedWorkspacePublication
+          expect(publication.files).toHaveLength(1)
+          const file = publication.files[0]!
+          expect(file).toMatchObject({ path: 'workspace/files/draft.json', sourcePath: 'draft.json', preserved: true })
+          const bytes = await readFile(join(directory, 'published', file.runId, file.sessionId, file.path))
+          const hash = 'sha256:' + createHash('sha256').update(bytes).digest('hex')
+          expect(file).toMatchObject({
+            storedSha256: hash, sourceSha256: hash, storedBytes: bytes.length, sourceBytes: bytes.length,
+          })
+          expect(JSON.parse(bytes.toString('utf8'))).toEqual({
+            documentId: outputs[0]!.documentId, fixes: faults.map((fault) => fault.id),
+          })
+        } else {
+          expect(files).toEqual({ status: 'no-archived-workspace' })
+        }
+        return report
       },
     },
     task,
@@ -247,6 +277,10 @@ async function exerciseRounds(directory: string, backend: ExecutorConfig, judgeW
       },
     },
   })
+  const afterReplay = await reopened.journal.loadTree(runId)
+  expect(afterReplay?.filter((event) => event.kind === 'spawned')).toEqual(
+    events.filter((event) => event.kind === 'spawned'),
+  )
   console.info(`${backend.backend} steered hand-ins (ms): ${roundMs.slice(0, 3).join(', ')}; explicit resume (ms): ${roundMs[3]}`)
 }
 
@@ -340,6 +374,7 @@ it('returns three hand-ins through the Sandbox SDK and releases the box between 
       modelCredentials: { apiKeyEnv: 'RETURNED_WORKER_FIXTURE_KEY', baseUrl: fixture.url },
     }),
     reviewSandbox: client,
+    defaults: { retain: { paths: ['draft.json'] } },
     outputFormat: 'json',
   }, judge)
   expect(judged.map((row) => row.status)).toEqual(Array(6).fill('running'))

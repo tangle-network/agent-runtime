@@ -36,13 +36,14 @@ An `offered` receipt records that the response flushed. Observer reads leave the
 The first inference input containing the instruction establishes when the model saw it.
 
 A manager with `spawn_worker` can return a leaf worker’s hand-in through `steer_agent`.
-Send all findings for that worker together. An admitted return reports `outcome: "continued"` and the next `workerId`.
+Send all findings for that worker together. An admitted return reports `outcome: "continuation-admitted"` and the next `workerId`. A `resume-pending` receipt reserves the round. The executor checks the native session again at dispatch.
 Use that ID for the next review. Every hand-in keeps its own result and draws its next allocation from the same pool.
 The original spawn key still reads the original result. An unkeyed `spawn_worker` with `continuity: "resume"` requests the latest settled worker of that profile under the same checks. If the workspace or conversation is unavailable, the refusal carries the saved assignment, output and available archive references. Earlier messages are available through the manager’s journal.
 
 Loopback Bridge workers need an explicit `cwd`, the original directory, and a Bridge mapping to the same native conversation. For a dedicated Sandbox provider, pass the same Sandbox SDK client used to create the provider as `backend.reviewSandbox`.
 A confirmed stop releases compute while the manager reviews. Each waiting worker keeps one stopped workspace, subject to the provider's capacity and retention limits.
 Cancellation or scope join releases it. The provider's stopped-workspace expiry defaults to 24 hours for these workers.
+To preserve file evidence for handoff, the host can declare visible output paths in the provider’s existing `defaults.retain.paths`. The Sandbox stop receipt names their immutable revisions, which an authorized reader can retrieve after release. Files without a publication or a captured checkpoint have no archive reference.
 A coordinator restart preserves the journal and result blobs. Returning a completed hand-in requires its original manager process.
 
 To reproduce the three-return check, point `RUNTIME_BRIDGE_PACKAGE_ENTRY` at the installed public `index.mjs` from the [paired Bridge revision](../../tests/integration/runtime-failure-bridge.md) and run `pnpm exec vitest run tests/integration/settled-worker-rounds.test.ts`. Both backends use a disposable Codex protocol fixture. Each test prints the time from each correction to the next settled result.

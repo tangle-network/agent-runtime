@@ -33,7 +33,7 @@ const fault = prompt.match(/repair-[0-9a-f-]{36}/)?.[0]
 if (resumed !== Boolean(fault)) throw new Error('repair requires a resumed conversation')
 const reference = history[0].match(/brief-[0-9a-f-]{36}/)?.[0]
 if (!reference) throw new Error('Missing initial brief')
-const document = reference + '.json'
+const document = sandbox ? 'draft.json' : reference + '.json'
 const draft = resumed ? read(document) : { documentId: randomUUID(), fixes: [] }
 if (fault) draft.fixes.push(fault)
 remember(document, draft, resumed ? 'w' : 'wx')

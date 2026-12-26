@@ -96,7 +96,7 @@ export interface RetainedExecutorContext {
   /** Register this invocation's synchronous usage read for an interrupted child. */
   readonly onPendingSpend?: (read: () => Spend | undefined) => void
   /** Retain failure evidence without accepting a result or changing recovery state. */
-  readonly onEvidence?: (out: unknown) => Promise<void>
+  readonly onEvidence?: (out: unknown, purpose?: 'hand-in-files') => Promise<void>
   /** Keeps the pictures of a streamed turn in the run's blobs, so the turn holds only their names. */
   readonly storeBinaryText?: BinaryTextStore
   /** Keeps what a turn streams in the run's files until its result holds it. */
@@ -142,9 +142,9 @@ export function executorEvidenceWriter(args: {
   now: () => number
   /** The node's trace-root writer: evidence whose events its result already rooted gets none. */
   traceRoots?: TraceRootWriter
-}): (out: unknown) => Promise<void> {
+}): NonNullable<RetainedExecutorContext['onEvidence']> {
   const traceRoots = args.traceRoots ?? traceRootWriter(args.blobs, args.nodeId)
-  return async (out) => {
+  return async (out, purpose) => {
     const snapshot = await evidenceSnapshot(out)
     const outRef = await contentAddressInSlices(snapshot)
     await args.blobs.put(outRef, snapshot)
@@ -152,6 +152,7 @@ export function executorEvidenceWriter(args: {
     await args.journal.appendEvent(args.rootId, {
       kind: 'execution-evidence',
       id: args.nodeId,
+      ...(purpose === undefined ? {} : { purpose }),
       ...(args.attemptId === undefined ? {} : { attemptId: args.attemptId }),
       ...(args.attemptTrace === undefined ? {} : { attemptTrace: args.attemptTrace }),
       outRef,

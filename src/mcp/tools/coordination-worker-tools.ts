@@ -507,7 +507,7 @@ async function observeAgentHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<u
       return {
         error: 'unknown-result' as const,
         reason:
-          "this outRef is not a settled worker's result, one in its subtree summary, or authorized assignment evidence; pass one of those, or observe your own worker by workerId",
+          "this outRef is not a settled worker's result, one in its subtree summary, or authorized assignment or handoff evidence; pass one of those, or observe your own worker by workerId",
       }
     }
     return { outRef, ...(await readWorkerOutput(outRef, outputRead)) }
@@ -620,7 +620,7 @@ export function steerAgentTool(
           return {
             ...next,
             delivered: false,
-            outcome: 'error' in next ? 'continuation-refused' : 'continued',
+            outcome: 'error' in next ? 'continuation-refused' : 'continuation-admitted',
             priorWorkerId: workerId,
           }
         }

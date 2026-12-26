@@ -195,6 +195,8 @@ export type SpawnEvent =
       /** Capture output retained independently of terminal outcome, spend, and recovery state. */
       kind: 'execution-evidence'
       id: NodeId
+      /** Set only when Runtime verified a provider publication of declared hand-in files. */
+      purpose?: 'hand-in-files'
       /** The exact attempt this evidence belongs to. Identity stays on the row so the cited blob
        *  holds content only and equal evidence keeps one content address. */
       attemptId?: string

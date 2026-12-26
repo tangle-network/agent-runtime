@@ -1,4 +1,5 @@
-import { appendFileSync, mkdirSync, readFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { join, resolve } from 'node:path'
 import {
@@ -24,6 +25,7 @@ import {
   type Scenario,
   type ServiceState,
   secretProfileReceipt,
+  sha256Bytes,
   terminal,
 } from './uncertain-create-protocol'
 
@@ -85,6 +87,7 @@ const captureProof = {
 }
 let origin = ''
 const serviceStartedAt = new Date().toISOString()
+const reviewIncarnations = new Map<string, string>()
 const stoppedBoxes = new Set<string>()
 const holds = new Set<ServerResponse>()
 const subscriptionClosed = Promise.withResolvers<void>()
@@ -138,7 +141,7 @@ function boxInfo(id: string, outcome: 'created' | 'idempotent_replay' = 'idempot
   return {
     id,
     status: stoppedBoxes.has(id) ? 'stopped' : 'running',
-    filesystemIncarnationId: `incarnation-${id}`,
+    filesystemIncarnationId: reviewIncarnations.get(id) ?? `incarnation-${id}`,
     filesystemIncarnationProvenance: 'fresh',
     filesystemIncarnationReadiness: 'ready',
     metadata: state.boxes.find((box) => box.id === id)?.metadata,
@@ -150,6 +153,34 @@ function boxInfo(id: string, outcome: 'created' | 'idempotent_replay' = 'idempot
         }
       : {}),
     createdAt: scenario === 'json-returned-worker' ? serviceStartedAt : new Date().toISOString(),
+  }
+}
+/** Publish the declared revision outside the stopped box, using the SDK's exact-file receipt. */
+function publishReviewDraft(id: string, retain: unknown) {
+  const request = object(retain)
+  if (request.publication !== true || JSON.stringify(request.paths) !== '["draft.json"]') {
+    throw new Error('Unexpected retained review paths')
+  }
+  const run = state.runs.findLast((entry) => entry.environmentId === id)
+  if (!run || run.status !== 'completed') throw new Error('No completed turn to publish')
+  const source = readFileSync(join(directory, id, 'draft.json'))
+  const sha = sha256Bytes(source)
+  const runId = run.executionId
+  const workspaceSnapshot = sha256Bytes(JSON.stringify([id, runId, 'draft.json', sha]))
+  const sessionId = 'restored-' + workspaceSnapshot
+  const target = join(directory, 'published', runId, sessionId, 'workspace', 'files')
+  mkdirSync(target, { recursive: true })
+  writeFileSync(join(target, 'draft.json'), source, { flag: 'wx' })
+  const stored = readFileSync(join(target, 'draft.json'))
+  return {
+    runId, sandboxId: id, sourceCreatedAt: serviceStartedAt,
+    filesystemIncarnationId: reviewIncarnations.get(id), workspaceSnapshot,
+    files: [{
+      runId, sandboxId: id, workspaceSnapshot, sessionId,
+      sourcePath: 'draft.json', path: 'workspace/files/draft.json', sourceKind: 'regular', preserved: true,
+      sourceSha256: 'sha256:' + sha, storedSha256: 'sha256:' + sha256Bytes(stored),
+      sourceBytes: source.length, storedBytes: stored.length, etag: '"' + sha256Bytes(stored) + '"',
+    }],
   }
 }
 function writeFrames(
@@ -592,7 +623,10 @@ async function create(request: IncomingMessage, response: ServerResponse): Promi
     metadata: object(input.metadata ?? {}),
     env: object(input.env ?? {}) as Record<string, string>,
   }
-  if (!prior) state.boxes.push(box)
+  if (!prior) {
+    state.boxes.push(box)
+    if (scenario === 'json-returned-worker') reviewIncarnations.set(box.id, randomUUID())
+  }
   json(response, 200, boxInfo(box.id, prior ? 'idempotent_replay' : 'created'))
 }
 async function runtime(
@@ -1203,15 +1237,18 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const [, id, operation] = lifecycle
     if (!state.boxes.some((box) => box.id === id) || state.lost.includes(id!))
       return jsonError(response, 404, { message: 'Unknown sandbox' })
+    const { retain } = await body(request)
+    let retainedPublication: ReturnType<typeof publishReviewDraft> | undefined
     if (operation === 'stop') {
       if (state.runs.some((run) => run.environmentId === id && run.status === 'running'))
         throw new Error('Attempted to stop a running hand-in')
+      if (retain !== undefined) retainedPublication = publishReviewDraft(id!, retain)
       stoppedBoxes.add(id!)
     } else {
       if (!stoppedBoxes.delete(id!)) throw new Error('Attempted to resume an active sandbox')
     }
     note(operation!, { environmentId: id })
-    return json(response, 200, boxInfo(id!))
+    return json(response, 200, { ...boxInfo(id!), ...(retainedPublication && { retainedPublication }) })
   }
   const match = url.pathname.match(/^\/v1\/sandboxes\/([^/]+)(?:\/runtime(.*))?$/)
   if (match) {

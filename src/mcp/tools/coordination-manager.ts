@@ -80,6 +80,8 @@ export function createCoordinationToolsForManager(
     opts,
     ledger,
     liveWorkerCount: () => liveWorkerCount(),
+    allowHandoffRef: (ref) => descendantOutRefs.add(ref),
+    readWorkerOutput,
     freeWorkerSlots: () => freeWorkerSlots(),
     queuedWorkerCount: () => queuedWorkerCount(),
     watchWorker: (id) => watchWorker(id),

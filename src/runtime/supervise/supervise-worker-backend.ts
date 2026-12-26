@@ -270,7 +270,7 @@ function providerResumeContext(
       [retainedExecutorSeamKey]: {
         ...retention,
         ...(backend.reviewSandbox && peerMail ? { peerMailboxMounted: true } : {}),
-        ...(backend.reviewSandbox && onReviewable ? { reviewSandbox: backend.reviewSandbox, onReviewable } : {}),
+        ...(backend.reviewSandbox ? { reviewSandbox: backend.reviewSandbox, onReviewable } : {}),
       },
     },
   }

@@ -21,13 +21,15 @@ import type {
   WorkerSpawnContext,
 } from './coordination-contracts'
 import { reviewableWorker } from './coordination-contracts'
-import { createWorkerOutputReader } from './worker-output'
+import type { createWorkerOutputReader } from './worker-output'
 import type { ContinuityMode } from './coordination-messages'
 import { modelSubstitutionReport } from './coordination-model-attribution'
 import { admissionWaitReport } from './coordination-worker-observation'
 
 type AdmissionDeps = {
   readonly opts: CoordinationToolsOptions
+  readonly allowHandoffRef: (ref: string) => void
+  readonly readWorkerOutput: ReturnType<typeof createWorkerOutputReader>
   readonly ledger: ReadonlyArray<SettledWorker>
   readonly liveWorkerCount: () => number
   readonly freeWorkerSlots: () => number | null
@@ -251,6 +253,13 @@ async function resolveContinuity(
         "pass 'fresh').",
     }
   }
+  if (!state.handIns.has(prior)) {
+    return {
+      error: 'resume-unavailable',
+      priorWorkerId: prior,
+      hint: 'The most recent worker did not leave a verified workspace and conversation.',
+    }
+  }
   return {
     continuity: 'resume',
     resume: { ofWorker: prior, sequence: nodeSpawnCount(state, profileName) + 1, handIn: true },
@@ -342,7 +351,7 @@ async function admitSpawn(state: AdmissionState, input: SpawnAdmission): Promise
 /** Return the manager's own public assignment, result and archived file references. A capture
  * that was never made cannot be reconstructed from the old session's name. */
 async function unavailableHandIn(state: AdmissionState, workerId: string) {
-  const { scope, blobs } = state.opts
+  const { scope } = state.opts
   const reader = scopeNodeReaders.get(scope)
   const node = nodeForWorker(state, workerId)
   if (node?.parent !== scope.view.root) {
@@ -353,19 +362,31 @@ async function unavailableHandIn(state: AdmissionState, workerId: string) {
   const spawn = events.find((event) => event.kind === 'spawned')
   const captured = events.findLast((event) => event.kind === 'workspace-checkpoint-capture')
   const settled = events.findLast((event) => event.kind === 'settled')
-  const read = createWorkerOutputReader(blobs)
+  const publication = events.findLast((event) => event.kind === 'execution-evidence' && event.purpose === 'hand-in-files')
+  const read = state.readWorkerOutput
+  const readRef = (outRef: string, outputPath: string[] = []) => {
+    state.allowHandoffRef(outRef)
+    return { tool: 'observe_agent', arguments: { outRef, outputPath } }
+  }
   const preview = { offset: 0, limit: 2048, path: [] }
   return {
     error: 'resume-unavailable',
     reason: 'Could not verify the original workspace and conversation. No new worker started. Use this handoff to brief a fresh helper.',
     handoff: {
       workerId,
-      assignment: input ? { taskRef: input.taskRef, ...await read(input.taskRef, preview) } : null,
+      assignment: input ? { taskRef: input.taskRef, ...await read(input.taskRef, preview), read: readRef(input.taskRef) } : null,
       result: node.outRef ? { outRef: node.outRef, ...await read(node.outRef, preview),
         read: { tool: 'observe_agent', arguments: { workerId } } } : null,
       earlierExchange: { tool: 'read_journal', arguments: { kinds: ['question', 'answer', 'instruction', 'settled'] } },
       previousWorkerId: spawn?.successorOf ?? null,
-      files: captured ? { source: 'workspace-checkpoint', ...captured.tree } : { status: 'no-archived-workspace' },
+      files: publication?.kind === 'execution-evidence'
+        ? {
+            source: 'sandbox-publication',
+            outRef: publication.outRef,
+            ...await read(publication.outRef, { ...preview, path: ['publication'] }),
+            read: readRef(publication.outRef, ['publication']),
+          }
+        : captured ? { source: 'workspace-checkpoint', ...captured.tree } : { status: 'no-archived-workspace' },
       transcript: settled?.harnessTranscript ?? { status: 'unavailable' },
     },
   }
@@ -622,9 +643,8 @@ function startedSpawnReport(
     ...(res.handle.executionBindings === undefined
       ? {}
       : { executionBindings: res.handle.executionBindings }),
-    // The EFFECTIVE continuity of this spawn, with the resume lineage when it
-    // re-attached — so the driver's transcript states how the node continued.
-    continuity: continuity.continuity,
+    // Admission can precede the worker slot and the final native identity check.
+    continuity: continuity.continuity === 'resume' ? 'resume-pending' : 'fresh',
     ...(continuity.continuity === 'resume' ? { resume: continuity.resume } : {}),
     ...(successorOf !== undefined ? { successorOf } : {}),
     status: res.handle.status,
