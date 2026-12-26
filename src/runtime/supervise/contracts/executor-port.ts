@@ -367,6 +367,8 @@ export interface HeldEnvironment {
 
 /** A budget-stopped turn's environment, held for a keyed continuation ({@link Executor.heldForContinuation}). */
 export interface HeldForContinuation {
+  /** A stopped hand-in needs no live worker slot and remains available until the scope joins. */
+  readonly handIn?: import('../retained-executor').StoppedWorkerHandIn
   readonly provider: string
   readonly environmentId: string
   release(signal?: AbortSignal): Promise<{ destroyed: boolean; detail?: string }>

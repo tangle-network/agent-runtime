@@ -38,7 +38,21 @@ import { UNAVAILABLE_CODES } from './upstream-unavailable'
 /** Scope owns the durable writer; provider executors only publish sanitized admissions. */
 export const retainedExecutorSeamKey = 'runtime.retainedExecutor'
 
+/** Process-local custody transferred only after the next child's reservation succeeds. */
+export interface StoppedWorkerHandIn {
+  readonly source: import('@tangle-network/agent-interface/environment-provider').AgentEnvironment
+  readonly previousRun: AgentExactRunControlRef
+  resume(signal: AbortSignal): Promise<void>
+}
+
 export interface RetainedExecutorContext {
+  readonly handIn?: StoppedWorkerHandIn
+  readonly parkHandIn?: (
+    source: StoppedWorkerHandIn['source'],
+    previousRun: AgentExactRunControlRef,
+    signal: AbortSignal,
+  ) => Promise<StoppedWorkerHandIn>
+  readonly onReviewable?: () => void
   /** Selection sealed in this input before its normal native dispatch. */
   readonly modelSelection?: AgentRunModelChangeCapability['selection']
   readonly previousRun?: AgentExactRunControlRef

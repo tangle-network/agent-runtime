@@ -65,6 +65,8 @@ export interface SpawnOpts {
    * result. The coordination tool sets it when the manager re-spawns the key with a `budget`.
    */
   readonly continueHeld?: boolean
+  /** Continue the stopped hand-in named by successorOf, with this spawn's new task. */
+  readonly continueHandIn?: true
 }
 
 /** Fail-closed spawn rejections: an exhausted pool, a dollar request against a root that budgets

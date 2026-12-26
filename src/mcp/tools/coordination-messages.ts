@@ -14,7 +14,7 @@ export const downMessageRefusalReasons: Readonly<Record<DownMessageDeliveryOutco
     'unknown-worker':
       'no worker of this manager has that id — check observe_agent for the live ids',
     'already-settled':
-      'that worker already settled, so nothing can reach it — spawn a fresh worker for the follow-up work',
+      'that worker has settled. This call cannot reopen its workspace and conversation. Read its committed result with observe_agent before assigning follow-up work.',
     'not-started':
       'that worker is live but its inbox is not open at this moment, so it cannot receive a message right now — try again shortly, and read the worker first',
     'runtime-has-no-inbox':
@@ -41,6 +41,8 @@ export type ContinuityMode = 'fresh' | 'resume'
  *  spend continuity (the resumed worker reserves from the same conserved pool); the seam owns the
  *  re-attachment itself — e.g. mapping `ofWorker` to a backend session id. */
 export interface WorkerResumeContext {
+  /** The new assignment must reopen the predecessor's workspace as well as its conversation. */
+  readonly handIn?: true
   /** The prior SETTLED worker whose session the new worker continues. */
   readonly ofWorker: string
   /** 1-based position of the NEW worker in the node's continuity chain: a node spawned once and

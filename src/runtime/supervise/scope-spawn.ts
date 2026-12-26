@@ -194,7 +194,12 @@ class ScopeSpawner<Out> {
     request: SpawnRequest<C>,
   ): KeyedReuse<C> | SpawnResult<C> {
     const { opts, recovery } = request
-    if (opts.key === undefined) return {}
+    if (opts.key === undefined) {
+      const from = opts.continueHandIn && opts.successorOf ? this.deps.children.get(opts.successorOf) : undefined
+      const held = from?.held
+      const admission = held?.continuation.handIn && from?.readEnvironmentAdmission?.()
+      return from && held && admission ? { continuing: { from, held, admission } } : {}
+    }
     const existing = this.keys.get(opts.key)
     if (existing?.state === 'in-doubt' && recovery?.spawned.id !== existing.id) {
       // No terminal receipt does not prove the remote execution stopped: no replacement beside it.
@@ -471,7 +476,7 @@ class ScopeSpawner<Out> {
       // A recovered continuation replays its own invocation's task, and a keyed continuation
       // tells the held session to go on; the spawn identity above stays the node's original task.
       recovery?.continuation?.task ??
-        (continuing === undefined ? request.task : BUDGET_CONTINUATION_TASK),
+        (continuing === undefined || opts.continueHandIn ? request.task : BUDGET_CONTINUATION_TASK),
       opts,
       args.pool,
       ticket,

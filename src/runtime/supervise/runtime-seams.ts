@@ -1,3 +1,4 @@
+import type { SandboxInstance } from '@tangle-network/sandbox'
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
 import type { runLocalHarness } from '../../mcp/local-harness-process'
 import type { ResourceRequest } from '../../mcp/tools/coordination-contracts'
@@ -205,6 +206,9 @@ export interface CliWorktreeBridgeSeam {
  * that provider is an upstream defect to report rather than a race to paper over.
  */
 export interface ProviderSeam extends ProviderExecutorOptions {
+  /** The same Sandbox SDK client used to construct the dedicated provider. A supervised leaf
+   * can stop its sandbox at hand-in and resume it when its manager returns work for revision. */
+  reviewSandbox?: { get(id: string): Promise<SandboxInstance | null> }
   provider: AgentEnvironmentProvider | string
   registry?: AgentEnvironmentProviderRegistry
   /**

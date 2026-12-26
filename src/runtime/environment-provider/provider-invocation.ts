@@ -82,7 +82,9 @@ export async function* streamProviderExecutor(
         model: selection.request.modelChange.model,
         previousRun: args.retention?.previousRun,
       }
-    : authoredTurn
+    : args.retention?.handIn
+      ? { ...authoredTurn, previousRun: args.retention.handIn.previousRun }
+      : authoredTurn
   if (
     args.node?.maxUsd !== undefined &&
     [args.profile, args.createProfile].some(

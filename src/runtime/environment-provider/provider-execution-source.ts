@@ -212,6 +212,8 @@ async function retainedExecution(
   const onAdmission = async (admission: RetentionAdmission) => {
     if (admission.phase === 'dispatched') proof.executionAdmitted = true
     await retention.onAdmission(admission)
+    if (admission.phase === 'intent' && retention.handIn && !args.recovering)
+      await retention.handIn.resume(signal)
     admissions.push(admission)
     proof.admitted = true
     args.scope.state.pending = true

@@ -19,6 +19,7 @@ import type {
   SpawnAdmission,
   WorkerSpawnContext,
 } from './coordination-contracts'
+import { reviewableWorker } from './coordination-contracts'
 import type { ContinuityMode } from './coordination-messages'
 import { modelSubstitutionReport } from './coordination-model-attribution'
 import { admissionWaitReport } from './coordination-worker-observation'
@@ -33,6 +34,8 @@ type AdmissionDeps = {
   readonly peerMail: () => PeerMailbox | undefined
   readonly projectSettled: (settled: Settled<unknown>, resumed?: boolean) => SettledWorker
 }
+
+type RoundReport = { workerId: string } | { error: string; reason: string; workerId?: string }
 
 /** The spawn bookkeeping one manager owns; every function below reads and writes it by reference. */
 type AdmissionState = AdmissionDeps & {
@@ -54,6 +57,9 @@ type AdmissionState = AdmissionDeps & {
   // work `ordinal:0` when a prior process already used that assignment. Use the maximum rather
   // than the number of rows: journals can contain gaps, keyed assignments, and legacy/custom ids.
   readonly unkeyedAssignment: { next: number }
+  readonly handIns: Map<string, (instruction: string) => Promise<RoundReport>>
+  readonly continuing: Set<string>
+  readonly continuedBy: Map<string, string>
   readonly preflightCounts: ReturnType<typeof emptyPreflightCounts>
 }
 
@@ -63,6 +69,9 @@ export function createSpawnAdmission(deps: AdmissionDeps) {
     profileNameByWorker: new Map(),
     workerByAssignment: new Map(),
     liveHandles: new Map(),
+    handIns: new Map(),
+    continuing: new Set(),
+    continuedBy: new Map(),
     unkeyedAssignment: { next: nextUnkeyedAssignmentOrdinal(deps.opts.scope) },
     preflightCounts: emptyPreflightCounts(),
   }
@@ -76,6 +85,14 @@ export function createSpawnAdmission(deps: AdmissionDeps) {
     resolveContinuity: resolveContinuity.bind(null, state),
     admitSpawn: admitSpawn.bind(null, state),
     abortWorker: abortWorker.bind(null, state),
+    returnHandIn(workerId: string, instruction: string) {
+      const next = state.continuedBy.get(workerId)
+      if (next !== undefined) {
+        return { error: 'already-continued', workerId: next, reason: 'Address the current round by its workerId.' }
+      }
+      if (nodeForWorker(state, workerId)?.status !== 'done') return undefined
+      return state.handIns.get(workerId)?.(instruction)
+    },
   }
 }
 
@@ -233,7 +250,7 @@ async function preflightRefusal(
   state: AdmissionState,
   effective: SpawnAdmission['profile'],
   spawn: { label: string; task: unknown; key: string | undefined; resources?: ResourceRequest },
-): Promise<unknown> {
+) {
   const { opts } = state
   if (!opts.preflightSpawn) return undefined
   const { key, resources, ...rest } = spawn
@@ -257,7 +274,26 @@ async function preflightRefusal(
 
 type SpawnResult = ReturnType<Scope<unknown>['spawn']>
 
-async function admitSpawn(state: AdmissionState, input: SpawnAdmission): Promise<unknown> {
+async function admitSpawn(state: AdmissionState, input: SpawnAdmission): Promise<RoundReport> {
+  if (input.continuity.continuity !== 'resume') return await spawnRound(state, input)
+  const prior = input.continuity.resume.ofWorker
+  if (state.continuing.has(prior) || state.continuedBy.has(prior)) {
+    return { error: 'already-continued', reason: 'A continuation of this worker has already been admitted or is being admitted.' }
+  }
+  state.continuing.add(prior)
+  try {
+    const result = await spawnRound(state, input)
+    if ('workerId' in result && typeof result.workerId === 'string') {
+      state.continuedBy.set(prior, result.workerId)
+      state.handIns.delete(prior)
+    }
+    return result
+  } finally {
+    state.continuing.delete(prior)
+  }
+}
+
+async function spawnRound(state: AdmissionState, input: SpawnAdmission) {
   const { opts, peerMail } = state
   const { profile, key } = input
   const a = input.args
@@ -281,6 +317,21 @@ async function admitSpawn(state: AdmissionState, input: SpawnAdmission): Promise
   // the node id is not known until after it. The capability is bound to the concrete worker
   // below, and sends nothing until then.
   const peerMailUrl = peerMail()?.mintCapability(assignmentId)
+  // A profile name can be shared by unrelated helpers. Keep the exact admitted recipe
+  // and worker identity. Only a backend that preserved both resources registers a hand-in.
+  const review = input.authored === undefined ? undefined : () => {
+    const prior = state.workerByAssignment.get(assignmentId)
+    if (prior === undefined) return
+    const sequence = input.continuity.continuity === 'resume' ? input.continuity.resume.sequence + 1 : 2
+    const args = detachedFrozen({
+      label, resources, goodWhen, ...(a.budget === undefined ? {} : { budget: asked }),
+    })
+    state.handIns.set(prior, (instruction) => admitSpawn(state, {
+      profile: effective, authored: input.authored, args, key: undefined, task: instruction,
+      continuity: { continuity: 'resume', resume: { ofWorker: prior, sequence, handIn: true } },
+      successorOf: prior, resourcesFromPath: [], defaultLabel: label,
+    }))
+  }
   const spawn = (budget: Budget) =>
     spawnWith(
       state,
@@ -293,6 +344,7 @@ async function admitSpawn(state: AdmissionState, input: SpawnAdmission): Promise
       label,
       task,
       goodWhen,
+      review,
     )
   let res = spawn(asked)
   // The default slice is a ceiling: with one slot it is the whole pool, which the second node of a
@@ -332,11 +384,13 @@ function spawnWith(
   label: string,
   task: unknown,
   goodWhen: GoodWhen | undefined,
+  review: (() => void) | undefined,
 ): SpawnResult {
   const { opts } = state
   const { key, continuity, successorOf } = input
   const context: WorkerSpawnContext = Object.freeze({
     assignmentId,
+    ...(review === undefined ? {} : { [reviewableWorker]: review }),
     parentNodeId: scopeNodeReaders.get(opts.scope)?.root ?? opts.scope.view.root,
     budget,
     task,
@@ -359,6 +413,7 @@ function spawnWith(
     ...(key !== undefined ? { key } : {}),
     ...(successorOf !== undefined ? { successorOf } : {}),
     ...(goodWhen !== undefined ? { goodWhen } : {}),
+    ...(continuity.continuity === 'resume' && continuity.resume.handIn ? { continueHandIn: true } : {}),
     // A re-spawned key that names a budget asks for more: a result that ended over its budget,
     // with its environment still held, continues in the same session.
     ...(key !== undefined && input.args.budget !== undefined ? { continueHeld: true } : {}),

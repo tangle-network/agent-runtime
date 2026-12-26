@@ -51,6 +51,7 @@ import {
   profileModelExecutionSettings,
 } from './model-policy'
 import { type ActivityLog, createActivityLog, type ExecutorProgress } from './progress'
+import { retainedExecutorContext } from './retained-executor'
 import { createToolTraceRecorder, type TraceSource } from './trace-source'
 import type {
   Executor,
@@ -283,6 +284,7 @@ export const bridgeExecutor: ExecutorFactory<unknown> = (spec, ctx) => {
         onProviderIdentityConflict: () => recordRuntimeOwnedProviderIdentityConflict(executor),
         onArtifact: (a) => {
           artifact = a
+          if (a.outcome?.success !== false) retainedExecutorContext(ctx)?.onReviewable?.()
         },
         onProfileMaterialization: (receipt) => {
           if (acknowledged !== undefined) {

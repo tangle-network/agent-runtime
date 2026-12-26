@@ -228,7 +228,7 @@ async function settleExecuted<C>(
   // A turn that ended over its budget keeps its environment for a same-key continuation; the
   // scope releases it at its hold ceiling, on cancel_worker, or at the join barrier.
   const held = executor.heldForContinuation?.()
-  if (held !== undefined && live.budgetViolation !== undefined) live.held = { continuation: held }
+  if (held !== undefined && (held.handIn !== undefined || live.budgetViolation !== undefined)) live.held = { continuation: held }
   else await attempt.teardown(opts.shutdown ?? successfulShutdownGrace())
   return doneRecord(
     artifact,

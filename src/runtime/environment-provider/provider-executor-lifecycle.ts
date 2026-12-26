@@ -141,6 +141,7 @@ export function createProviderExecutor(
   }
   const executionId = retention?.executionId ?? node?.nodeId ?? `provider-run-${randomUUID()}`
   const state = new ProviderExecutorState(ctx.signal, executionId)
+  state.environment = retention?.handIn?.source
   state.fileOutputRequired = options.outputFile !== undefined
   state.pending = admittedEnvironmentId(retention) !== undefined
   state.workspaceControlRef = admittedControlRef(retention)
@@ -396,6 +397,7 @@ function heldForContinuation(scope: ProviderExecutorScope): HeldForContinuation 
   return {
     provider: scope.provider.name,
     environmentId: held.id,
+    ...(state.handIn ? { handIn: state.handIn } : {}),
     release: async (signal) => {
       if (!state.holdingForContinuation) return { destroyed: true }
       state.holdingForContinuation = false

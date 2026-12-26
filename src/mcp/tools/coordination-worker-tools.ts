@@ -42,7 +42,15 @@ type WorkerToolsCtx = {
 }
 
 export function createWorkerTools(ctx: WorkerToolsCtx): McpToolDescriptor[] {
-  return [spawnWorkerTool(ctx), observeAgentTool(ctx), steerAgentTool(ctx), cancelWorkerTool(ctx)]
+  return [
+    spawnWorkerTool(ctx),
+    observeAgentTool(ctx),
+    steerAgentTool(ctx, (id, instruction) => {
+      if (ctx.opts.resolveProbeTool && !ctx.opts.resolveProbeTool('spawn_worker')) return undefined
+      return ctx.spawn.returnHandIn(id, instruction)
+    }),
+    cancelWorkerTool(ctx),
+  ]
 }
 
 function spawnWorkerTool(ctx: WorkerToolsCtx): McpToolDescriptor {
@@ -549,16 +557,23 @@ async function observeAgentHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<u
   }
 }
 
-function steerAgentTool({ workers, steerWorker }: WorkerToolsCtx): McpToolDescriptor {
+export function steerAgentTool(
+  { workers, steerWorker }: Pick<WorkerToolsCtx, 'workers' | 'steerWorker'>,
+  returnHandIn?: WorkerToolsCtx['spawn']['returnHandIn'],
+): McpToolDescriptor {
   return {
     name: 'steer_agent',
     description:
-      'Send a message DOWN to a still-LIVE worker (parent→child): a new instruction, a course ' +
+      'Send a message to a worker: a new instruction, a course ' +
       'correction, or a continuation. The worker reads it at its next step boundary — and before ' +
       'it may settle, so it cannot finish while a message it never read is pending. A worker that ' +
       'has not started yet returns delivered:false and `held: true`: the message is kept and ' +
-      'reaches it when it starts. A worker that ' +
-      'already settled is gone (returns delivered:false) — spawn a fresh one instead.',
+      'reaches it when it starts.' +
+      (returnHandIn === undefined
+        ? ''
+        : ' To return a hand-in, send the concrete faults together to its workerId. When its ' +
+          'workspace and conversation can reopen, the result names the new round’s workerId. ' +
+          'The prior result remains readable.'),
     inputSchema: {
       type: 'object',
       properties: {
@@ -600,6 +615,19 @@ function steerAgentTool({ workers, steerWorker }: WorkerToolsCtx): McpToolDescri
       })
       if (delivery.delivered) {
         return { delivered: true, progress: workers.readProgress(workerId) ?? null }
+      }
+      if (delivery.outcome === 'already-settled' && returnHandIn) {
+        // The down-leg has authorized and journaled these exact bytes against the original
+        // worker. Admit them as a new task only after its live inbox has refused them.
+        const next = await returnHandIn(workerId, delivery.instruction)
+        if (next !== undefined) {
+          return {
+            ...next,
+            delivered: false,
+            outcome: 'error' in next ? 'continuation-refused' : 'continued',
+            priorWorkerId: workerId,
+          }
+        }
       }
       return {
         delivered: false,

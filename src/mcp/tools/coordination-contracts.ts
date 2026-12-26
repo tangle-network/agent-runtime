@@ -116,9 +116,13 @@ export interface SpawnCeilings {
   readonly maxWorkerResources?: ResourceRequest
 }
 
+/** Leaf backends signal that this exact worker has a workspace and conversation to return to. */
+export const reviewableWorker = Symbol('reviewableWorker')
+
 /** Immutable task, allocation, identity attribution, and semantic key supplied while a manager's
  * complete worker profile is prepared for one spawn. */
 export interface WorkerSpawnContext {
+  readonly [reviewableWorker]?: () => void
   /** Stable assignment identity within this manager. A semantic key wins; otherwise Runtime mints
    * the manager's deterministic pre-factory spawn ordinal so identical unkeyed siblings stay
    * isolated and can recover by issuing the same assignments in the same order. */

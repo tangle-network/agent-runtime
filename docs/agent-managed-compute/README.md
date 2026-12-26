@@ -35,6 +35,16 @@ A `queued` receipt records provider admission. A manager can also receive a pend
 An `offered` receipt records that the response flushed. Observer reads leave the instruction pending for its recipient.
 The first inference input containing the instruction establishes when the model saw it.
 
+A manager with `spawn_worker` can return a leaf worker’s hand-in through `steer_agent`.
+Send all findings for that worker together. An admitted return reports `outcome: "continued"` and the next `workerId`.
+Use that ID for the next review. Every hand-in keeps its own result and draws its next allocation from the same pool.
+The original spawn key still reads the original result.
+
+Bridge workers use the same session and working directory. For a dedicated Sandbox provider, pass the same Sandbox SDK client used to create the provider as `backend.reviewSandbox`.
+A confirmed stop releases compute while the manager reviews. Each waiting worker keeps one stopped workspace, subject to the provider's capacity and retention limits.
+Cancellation or scope join releases it. The provider's stopped-workspace expiry defaults to 24 hours for these workers.
+A coordinator restart preserves the journal and result blobs. Returning a completed hand-in requires its original manager process.
+
 The file run lock coordinates local ownership and fences durable writes by acquisition generation.
 `createFencedSqlRunContext` adds a SQL ownership lease, generation-checked publications, and a durable coordination log.
 A second live process cannot acquire the run; after owner loss, a contender can take over without local files.

@@ -157,6 +157,7 @@ export function createChildRetention({
           executionId: string
           priorSession: RetainedRunEnvironmentAdmission
           priorSpent?: Spend
+          handIn?: RetainedExecutorContext['handIn']
         }
       | undefined,
   ): RetainedExecutorContext => ({
@@ -176,6 +177,7 @@ export function createChildRetention({
       : {
           executionId: continuing.executionId,
           priorSession: continuing.priorSession,
+          ...(continuing.handIn ? { handIn: continuing.handIn } : {}),
           ...(continuing.priorSpent === undefined ? {} : { priorSpent: continuing.priorSpent }),
         }),
     admissions,

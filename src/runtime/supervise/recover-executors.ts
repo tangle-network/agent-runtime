@@ -254,6 +254,10 @@ async function prepareInterruptedExecutors(
     )
     if (
       !opts.recoverExecutor ||
+      // A stopped hand-in's resume authority is process-local. A host lost before this
+      // round committed its result leaves the exact invocation uncertain for reconciliation.
+      // Running the budget continuation here would use a different task and predecessor.
+      (inputs.length === 1 && node.continues?.handIn) ||
       (admissions.length === 0 &&
         !node.ownedTreeRoot &&
         (opts.journal.appendEvents === undefined || latestInput === undefined))

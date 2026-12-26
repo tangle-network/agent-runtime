@@ -3,8 +3,10 @@ import type { AgentProfile } from '@tangle-network/agent-interface'
 import { agentProfileSchema } from '@tangle-network/agent-interface'
 import { ValidationError } from '../../errors'
 import type { MakeWorkerAgent, WorkerSpawnContext } from '../../mcp/tools/coordination-contracts'
+import { reviewableWorker } from '../../mcp/tools/coordination-contracts'
+import { parkReviewSandbox } from '../environment-provider/review-sandbox'
 import { recordValue } from '../../record-value'
-import { agentHarness } from '../harness-role'
+import { agentHarness, harnessResumesConversation } from '../harness-role'
 import { type DeliverableSpec, gateFactoryOnDeliverable } from './completion-gate'
 import { profileBridgeWireModel, profileProviderModel } from './model-policy'
 import { retainedExecutorContext, retainedExecutorSeamKey } from './retained-executor'
@@ -128,10 +130,25 @@ export function workerFromBackend(
         : sizedBackend
     // An analyst run grades a worker: the worker's validator and deliverable never grade it (#1775).
     const analyst = spawnContext?.analyst !== undefined
+    const onReviewable =
+      !analyst && profile.harness && agentHarness(profile.harness) && harnessResumesConversation(profile.harness)
+        ? spawnContext?.[reviewableWorker]
+        : undefined
+    // The same SDK client stops and resumes this dedicated provider's exact sandbox. Its own
+    // retention bound clears a stopped generation if the manager process is lost before join.
+    const reviewBackend = leafBackend.backend === 'provider' && leafBackend.reviewSandbox && onReviewable
+      ? {
+          ...leafBackend,
+          defaults: {
+            ...leafBackend.defaults,
+            deleteAfterStoppedMs: leafBackend.defaults?.deleteAfterStoppedMs ?? 24 * 60 * 60 * 1000,
+          },
+        }
+      : leafBackend
     const rawFactory = createExecutor(
-      analyst && 'validator' in leafBackend
-        ? { ...leafBackend, validator: undefined }
-        : leafBackend,
+      analyst && 'validator' in reviewBackend
+        ? { ...reviewBackend, validator: undefined }
+        : reviewBackend,
     )
     const baseFactory =
       deliverable && !analyst ? gateFactoryOnDeliverable(rawFactory, deliverable) : rawFactory
@@ -173,6 +190,8 @@ export function workerFromBackend(
           boundBackend,
           resumeSessionId,
           sessionByWorker,
+          onReviewable,
+          spawnContext?.resume?.handIn,
         ),
       )
       return built
@@ -200,8 +219,16 @@ function providerResumeContext(
   backend: ExecutorConfig,
   resumeSessionId: string | undefined,
   sessionByWorker: Map<string, string>,
+  onReviewable: (() => void) | undefined,
+  handIn: true | undefined,
 ): ExecutorContext {
-  const retention = backend.backend === 'provider' ? retainedExecutorContext(ctx) : undefined
+  const retention = retainedExecutorContext(ctx)
+  if (backend.backend === 'bridge' && onReviewable && retention)
+    return { ...ctx, seams: { ...ctx.seams, [retainedExecutorSeamKey]: { ...retention, onReviewable } } }
+  if (backend.backend !== 'provider') return ctx
+  if (handIn && (!retention?.handIn || !resumeSessionId || retention.priorSession?.sessionId !== resumeSessionId))
+    throw new ValidationError('the original worker no longer holds its stopped hand-in')
+
   const workerId = ctx.node?.nodeId
   if (retention === undefined || workerId === undefined) return ctx
   return {
@@ -210,6 +237,7 @@ function providerResumeContext(
       ...ctx.seams,
       [retainedExecutorSeamKey]: {
         ...retention,
+        ...(backend.reviewSandbox && onReviewable ? { parkHandIn: parkReviewSandbox(backend.reviewSandbox), onReviewable } : {}),
         ...(resumeSessionId === undefined ? {} : { resumeSessionId }),
         onAdmission: async (admission: Parameters<typeof retention.onAdmission>[0]) => {
           await retention.onAdmission(admission)
