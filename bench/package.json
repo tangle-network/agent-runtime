@@ -44,6 +44,7 @@
     "verify:package:static": "pnpm run build && publint && npm_config_ignore_scripts=true attw --pack --profile esm-only . && node ../scripts/check-published-ranges.mjs bench && node ../scripts/check-api-surface.mjs bench",
     "api:surface": "node ../scripts/check-api-surface.mjs --write bench",
     "wait:published-dependencies": "node scripts/wait-for-published-dependencies.mjs",
+    "calibrate:step": "python3 scripts/calibrate_step_geometry.py",
     "verify:pier": "tsx scripts/verify-pier-pair.mts"
   },
   "dependencies": {
