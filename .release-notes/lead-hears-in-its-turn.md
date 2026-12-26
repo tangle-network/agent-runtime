@@ -1,0 +1,3 @@
+type: patch
+---
+A lead now hears inside its running turn that a worker finished, failed or may be stuck. It heard at its next wake, after the turn. The note says who, how it ended and which `observe_agent` call reads the result, and workers that end together share one note. It goes to leads whose harness reads a message at its next model call, as `@tangle-network/cli-agent-registry` records it: Claude Code, Codex, OpenCode and Pi with 0.15.600, more with later versions. The provider must offer live steering. Every other lead keeps the wake after its turn. A note is never sent twice when its delivery is unknown; its events then come with the next wake.

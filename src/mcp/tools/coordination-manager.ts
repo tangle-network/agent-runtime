@@ -15,7 +15,7 @@ import type {
   SettledWorker,
 } from './coordination-contracts'
 import { createDownMessages } from './coordination-down-messages'
-import type { CoordinationEvent } from './coordination-events'
+import type { CoordinationEvent, TurnNotes } from './coordination-events'
 import { mountGraphsTools } from './coordination-graph-tools'
 import { obj, str } from './coordination-input'
 import { createJournalReader } from './coordination-journal-reader'
@@ -55,6 +55,8 @@ export function createCoordinationToolsForManager(
   lifetime?: AbortSignal,
 ): CoordinationTools & {
   readonly externalTools: ReadonlyArray<McpToolDescriptor>
+  /** What a running turn hears about its workers before its next wake. */
+  readonly turnNotes: TurnNotes
   reserveManagerInput(
     recover: Parameters<ReturnType<typeof createJournalReader>['reserveManagerInput']>[0],
   ): Promise<Array<{ id: string; text: string }>>
@@ -227,6 +229,7 @@ export function createCoordinationToolsForManager(
   return {
     ...managerSurface(parts, tools),
     externalTools,
+    turnNotes: waiting.turnNotes,
     async reserveManagerInput(recover) {
       await intake.published()
       return journal.reserveManagerInput(recover)

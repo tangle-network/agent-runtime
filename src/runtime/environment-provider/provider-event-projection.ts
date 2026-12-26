@@ -19,6 +19,7 @@ import { type AgentRunOutcome, createAgentRunOutcomeTracker } from '@tangle-netw
 import { createHeldListWriter } from '../../durable/stored-list'
 import { recordValue } from '../../record-value'
 import { isSandboxTerminalEvent, sandboxTerminalUsageField } from '../sandbox-events'
+import { ANSWER_INCOMPLETE } from '../sandbox-outcome'
 import { turnFailureOf, turnRemediationOf } from '../supervise/executor-outcome'
 import type { ExecutorResult, ResultBlobStore } from '../supervise/types'
 import type { ProviderLeafOut } from './provider-executor-admission'
@@ -168,6 +169,8 @@ function providerTerminalSuccess(
 /** Terminal success forgives recovered error frames; explicit failed verdicts retain their evidence. */
 export function createProviderFailureLedger(): {
   observe(event: AgentEnvironmentEvent, sandboxEvent: SandboxEvent): void
+  /** The run finished and the end of its answer, with its use, did not arrive. */
+  answerCut(): boolean
   finish():
     | (AgentRunOutcome & {
         failure?: AgentTurnFailure
@@ -178,8 +181,17 @@ export function createProviderFailureLedger(): {
   const failures: SandboxEvent[] = []
   let verdicts = 0
   let succeeded = false
+  let cut = false
   return {
+    answerCut: () => cut,
     observe(event, sandboxEvent) {
+      const { data, type } = sandboxEvent
+      const end = type === 'done' || type === 'result'
+      if (end && [failureCode(data), turnFailureOf(data)?.code].includes(ANSWER_INCOMPLETE)) {
+        // The work is done. Reported as a failure, the turn would run it a second time.
+        cut = succeeded = true
+        return
+      }
       const failureEvent = providerFailureEvent(event, sandboxEvent)
       if (failureEvent) {
         failures.push(failureEvent)

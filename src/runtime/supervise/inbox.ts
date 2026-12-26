@@ -130,6 +130,18 @@ export function parseInboxMessage(msg: unknown): InboxMessage | undefined {
   return undefined
 }
 
+/** Runtime's own note to a running turn: `{ notice, messageId, receipt }`. It carries no authority
+ *  and is not queued between turns, so an inbox that holds messages refuses it. */
+export function parseNotice(
+  msg: unknown,
+): { readonly id: string; readonly text: string } | undefined {
+  if (!msg || typeof msg !== 'object') return undefined
+  const { notice, messageId } = msg as Record<string, unknown>
+  return typeof notice === 'string' && typeof messageId === 'string'
+    ? { id: messageId, text: notice }
+    : undefined
+}
+
 /** One held message and its delivery state. */
 interface Entry {
   message: InboxMessage

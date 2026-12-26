@@ -1,3 +1,15 @@
+## 17.0.1
+
+17.0.0 was published without a full production run. 17.0.1 adds the repairs below; it was released after its complete checks and before its first production run.
+
+- A refused connection that a harness only prints, as Claude Code's `API Error: Connection refused … (ECONNREFUSED)`, now counts as an outage and is tried again, up to `same-cause-attempts` (3 unless the run sets it). Before, it counted as failed work, and the second one in a row ended the lead.
+- A run whose lead threw while every worker was already down now settles `driver-failed` with the lead's error. Before, it settled `all-children-down` without the error.
+- The conformance manifest's cleanup evidence names cases that exist, so `cleanup-settlement` can be proven again. Nothing a consumer imports changes.
+
+It also adds one thing:
+
+- Tool calls and results a subagent makes now carry `childId`, the id of the call that started it, and `childTitle`, its name, on `ExecutorProgressEvent`, `RuntimeStreamEvent` and in `root-stream.jsonl`, when the provider says which subagent made them.
+
 ## 17.0.0
 
 `spawn_worker` now asks a manager to give a `goodWhen` command for every worker whose output a program can test. Its description says the command must fail on missing or wrong output and pass on a correct "nothing found" report, and that a criterion alone is recorded as not judged unless the run's `judgeWorker` reads it. No behavior changes.
