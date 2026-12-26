@@ -1,12 +1,11 @@
 ## 17.0.1
 
-A harness turn whose failure text ends with a connection errno in brackets, as Claude Code's `API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)`, now counts as an outage when it carries no code or status. Before, it counted as failed work, and the second one in a row ended the lead (`same-deterministic-attempts`). `same-cause-attempts` still bounds an unchanged outage, at 3 unless the run sets it.
+17.0.0 was published without a full production run. 17.0.1 adds the repairs below; it was released after its complete checks and before its first production run.
 
-A run whose lead threw while every worker was already down now settles `driver-failed` with the lead's error. It settled `all-children-down`, and the error was missing from the result. A lead that ends without throwing keeps `all-children-down`.
-
-Point the conformance manifest's cleanup evidence at cases that exist, so `cleanup-settlement` can be proven again. Nothing a consumer imports changes.
-
-Every tool call and result a subagent makes inside a session now says which subagent made it. `childId` is the id of the call that started it, the same identity a `child-task` event carries, and `childTitle` its name, on `ExecutorProgressEvent`, `RuntimeStreamEvent` and so in `root-stream.jsonl`. A provider says it in the tool part's `state.metadata`; an event without `childId` was made by the session's own agent, or by a provider that does not say.
+- A refused connection that a harness only prints, as Claude Code's `API Error: Connection refused … (ECONNREFUSED)`, now counts as an outage and is tried again, up to `same-cause-attempts` (3 unless the run sets it). Before, it counted as failed work, and the second one in a row ended the lead.
+- A run whose lead threw while every worker was already down now settles `driver-failed` with the lead's error. Before, it settled `all-children-down` without the error.
+- Tool calls and results a subagent makes now carry `childId`, the id of the call that started it, and `childTitle`, its name, on `ExecutorProgressEvent`, `RuntimeStreamEvent` and in `root-stream.jsonl`, when the provider says which subagent made them.
+- The conformance manifest's cleanup evidence names cases that exist, so `cleanup-settlement` can be proven again. Nothing a consumer imports changes.
 
 ## 17.0.0
 
