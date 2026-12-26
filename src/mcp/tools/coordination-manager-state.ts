@@ -29,6 +29,14 @@ export interface ManagerState {
    * cursor) whenever it lands.
    */
   inFlightDrain: Promise<boolean> | null
+  /** Bus `seq` of each event whose mid-turn note may or may not have arrived: only a wake carries
+   *  it from then on. */
+  readonly unconfirmedNotes: Set<number>
+  /** Workers whose ending an earlier process sent this manager: whether the manager received it, or
+   *  may have. */
+  readonly toldBefore: ReadonlyMap<string, boolean>
+  /** The activity instant after which each silent worker was last named in a mid-turn note. */
+  readonly namedSilent: Map<string, number>
   /** Set once a wake has told this manager the deadline is near. From then on open work does not
    *  refuse its `submit_result` or `stop`: the notice asks for the best result now, and the workers
    *  still running are torn down when the manager settles. */
@@ -63,6 +71,9 @@ export function createManagerState(opts: CoordinationToolsOptions): ManagerState
     lastRejection: undefined,
     checkReads: [],
     inFlightDrain: null,
+    unconfirmedNotes: new Set(),
+    toldBefore: toldBefore(opts.priorJournal ?? []),
+    namedSilent: new Map(),
     deadlineNoticeDelivered: false,
   }
 }
@@ -91,6 +102,28 @@ export function appendCheckRead(
   })
   state.checkReads.push(entry)
   return entry
+}
+
+function toldBefore(
+  prior: ReadonlyArray<BusRecord<CoordinationEvent>>,
+): ReadonlyMap<string, boolean> {
+  const told = new Map<string, boolean>()
+  for (const { event } of prior) {
+    if (event.type !== 'acknowledgement') continue
+    const { workers = [], by } = event.acknowledgement
+    for (const worker of workers) told.set(worker, by !== 'failed' || told.get(worker) === true)
+  }
+  return told
+}
+
+/** The `workers` field of an acknowledgement of these events. */
+export function settledWorkers(records: ReadonlyArray<BusRecord<CoordinationEvent>>): {
+  readonly workers?: ReadonlyArray<string>
+} {
+  const workers = records.flatMap(({ event }) =>
+    event.type === 'settled' ? [event.worker.id] : [],
+  )
+  return workers.length === 0 ? {} : { workers }
 }
 
 /** What the acknowledgement of a delivery reads and writes beyond the shared state. */
@@ -147,6 +180,7 @@ export async function acknowledgeDeliveries(
       type: 'acknowledgement',
       acknowledgement: detachedFrozen<EventAcknowledgement>({
         seqs,
+        ...settledWorkers(fresh.map((delivery) => delivery.record)),
         by,
         ...(state.driverAttempt === undefined ? {} : { attempt: state.driverAttempt }),
       }),

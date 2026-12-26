@@ -9,6 +9,7 @@ import {
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
 import type { HarnessTranscriptCapture } from '../harness-transcript'
 import { sameControlCoordinates } from '../retained-run-binding'
+import type { RetainedRunHandle } from '../retained-run-types'
 import { bridgeStopSignalKey } from '../supervise/bridge-config'
 import type { TeardownAnswer } from '../supervise/deadline'
 import { readOptionalAbortSignal } from '../supervise/executor-seams'
@@ -16,6 +17,7 @@ import {
   INBOX_RECEIPT_KEY,
   type InboxReceipt,
   parseInboxMessage,
+  parseNotice,
   renderInboxMessages,
 } from '../supervise/inbox'
 import { attestRuntimeOwnedPendingExecutor } from '../supervise/materialization'
@@ -23,6 +25,7 @@ import { providerEnvironmentCreateProfile } from '../supervise/provider-visible-
 import { retainedExecutorContext } from '../supervise/retained-executor'
 import { detachedSnapshot } from '../supervise/snapshot'
 import { createPushTraceSource, type TraceSource } from '../supervise/trace-source'
+import { harnessTakesNotes } from '../supervise/turn-notes'
 import type {
   Executor,
   ExecutorCancellation,
@@ -189,32 +192,32 @@ export function createProviderExecutor(
           },
         }
       : {}),
+    takesNotes: () => liveSteer(state) !== undefined && harnessTakesNotes(createProfile.harness),
     deliver(message) {
-      const retained = state.retained
-      if (
-        !retained?.steer ||
-        !state.workspaceRunActive ||
-        !state.workspaceControlRef ||
-        state.runSignal?.aborted ||
-        !sameAgentRunControlRef(retained.controlRef, state.workspaceControlRef)
-      )
-        return false
-      const parsed = parseInboxMessage(message)
-      if (!parsed || parsed.kind === 'mail') return false
+      const steer = liveSteer(state)
+      if (steer === undefined) return false
+      const notice = parseNotice(message)
+      const parsed = notice === undefined ? parseInboxMessage(message) : undefined
+      if (parsed?.kind === 'mail') return false
+      const input =
+        notice ??
+        (parsed === undefined
+          ? undefined
+          : { id: parsed.id, text: renderInboxMessages([parsed]), interrupt: parsed.interrupt })
+      if (input === undefined) return false
       const callback = (message as Record<string, unknown>)[INBOX_RECEIPT_KEY]
-      const messageId = parsed.id
+      const messageId = input.id
       const report = (receipt: InboxReceipt) => {
         if (typeof callback === 'function') callback(receipt)
       }
-      void retained
-        .steer(
-          {
-            operationId: messageId,
-            message: renderInboxMessages([parsed]),
-            interrupt: parsed.interrupt,
-          },
-          { signal: state.runSignal },
-        )
+      void steer(
+        {
+          operationId: messageId,
+          message: input.text,
+          interrupt: 'interrupt' in input && input.interrupt,
+        },
+        { signal: state.runSignal },
+      )
         .then(
           (ack) => {
             if (ack.status === 'queued' || ack.status === 'replayed') {
@@ -269,6 +272,20 @@ export function createProviderExecutor(
     materialization.plannedDeclaration,
     materialization.plannedBinding,
   )
+}
+
+/** The steering call of the execution that runs now, or undefined while none can be reached. */
+function liveSteer(state: ProviderExecutorState): RetainedRunHandle['steer'] {
+  const retained = state.retained
+  if (
+    !retained?.steer ||
+    !state.workspaceRunActive ||
+    !state.workspaceControlRef ||
+    state.runSignal?.aborted ||
+    !sameAgentRunControlRef(retained.controlRef, state.workspaceControlRef)
+  )
+    return undefined
+  return retained.steer.bind(retained)
 }
 
 async function cancelExecution(

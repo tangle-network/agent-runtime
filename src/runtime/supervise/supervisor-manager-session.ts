@@ -89,7 +89,7 @@ export interface ManagerActState {
 export interface ManagerSession {
   readonly state: ManagerActState
   readonly mcp: CoordinationMcpHandle
-  readonly controls: CoordinationTools
+  readonly controls: Awaited<ReturnType<typeof serveCoordinationMcpForManager>>['controls']
   /** Proves the public coordination route once; each drive awaits it before admitting a harness. */
   readonly reachable: () => Promise<void>
 }

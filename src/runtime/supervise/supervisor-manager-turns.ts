@@ -45,6 +45,7 @@ import { authoredSeatStages } from './seat-chain'
 import type { SupervisorAgentDeps } from './supervisor-agent-contracts'
 import type { SupervisorProfile } from './supervisor-agent-profile'
 import type { ExternalManagerConfig, ManagerSession } from './supervisor-manager-session'
+import { createTurnSteps, tellDuringTurn } from './turn-notes'
 import type { Scope } from './types'
 import { composeWakeInput, deadlineWarningAt, refreshedWake } from './wake'
 
@@ -558,6 +559,19 @@ async function invokeManagerHarness(
   const continuationSession = loop.continuationSession
   state.harnessInvocationActive = true
   let completed = false
+  const steps = createTurnSteps()
+  const turnEnded = new AbortController()
+  const told =
+    config.deliver === undefined || driveHarness.takesNotes === undefined
+      ? undefined
+      : tellDuringTurn({
+          notes: controls.turnNotes,
+          deliver: config.deliver,
+          takesNotes: () => driveHarness.takesNotes?.() ?? false,
+          steps,
+          policy: config.wakePolicy,
+          signal: AbortSignal.any([turnEnded.signal, scope.signal, state.stopController.signal]),
+        }).catch(() => undefined)
   try {
     if (driveHarness.withFileOutput) {
       if (!mcp.rotateManagerCredential)
@@ -583,8 +597,9 @@ async function invokeManagerHarness(
       ...(deps.resources ? { resources: deps.resources } : {}),
       stopSignal: state.stopController.signal,
       coordinationTools: loop.coordinationTools,
-      onModelEvent: () => {
+      onModelEvent: (event) => {
         loop.modelEvents += 1
+        steps.report(event)
       },
     })
     completed = true
@@ -599,6 +614,8 @@ async function invokeManagerHarness(
       }
     } else carried.release()
     state.harnessInvocationActive = false
+    turnEnded.abort()
+    await told
     // Record the attempt before the retry decision reads the run.
     if (completed) await controls.endDriverAttempt('completed')
     else await controls.endDriverAttempt('failed').catch(() => undefined)
