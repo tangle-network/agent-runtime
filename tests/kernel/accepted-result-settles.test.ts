@@ -76,6 +76,8 @@ interface TreeOptions {
   /** The burning director's session takes steers. After the first, it stops calling its model,
    *  submits the answer and ends its turn, as a worker told to hand in does. */
   readonly directorHandsIn?: boolean
+  /** The director waits for the deadline steer while the root's first turn is still busy. */
+  readonly deadlineHandIn?: boolean
 }
 
 /** Gap between a burning director's model calls, long enough for a stop to land between two. */
@@ -110,6 +112,11 @@ async function acceptedTree(runId: string, options: TreeOptions = {}) {
   let rootCallsServed = 0
   // What the director's session was told mid-turn, rendered as its harness reads it.
   const steers: string[] = []
+  let acknowledgeSteer!: () => void
+  const deadlineSteer = new Promise<void>((resolve) => {
+    acknowledgeSteer = resolve
+  })
+  let directorSubmittedAt: number | undefined
   const provider: AgentEnvironmentProvider = {
     ...base,
     capabilities: async () => ({
@@ -174,7 +181,7 @@ async function acceptedTree(runId: string, options: TreeOptions = {}) {
               const until = options.rootAcceptingTurnEndsAt?.()
               if (until !== undefined) turnEndsAt.set(executionId, until)
             }
-          } else if (options.directorCalls === undefined) {
+          } else if (options.directorCalls === undefined && !options.deadlineHandIn) {
             expect(await call('submit_result', { result: ACCEPTED })).toMatchObject({
               accepted: true,
             })
@@ -192,12 +199,13 @@ async function acceptedTree(runId: string, options: TreeOptions = {}) {
           const rootCalls = rootCallsEnd && options.rootCalls
           return {
             ...session,
-            ...(role === 'director' && options.directorHandsIn
+            ...(role === 'director' && (options.directorHandsIn || options.deadlineHandIn)
               ? {
                   steerRun: async (
                     request: Parameters<NonNullable<typeof session.steerRun>>[0],
                   ) => {
                     steers.push(request.message)
+                    acknowledgeSteer()
                     return {
                       operationId: request.operationId,
                       run: request.run,
@@ -207,8 +215,30 @@ async function acceptedTree(runId: string, options: TreeOptions = {}) {
                   },
                 }
               : {}),
+            ...(options.deadlineHandIn
+              ? {
+                  cancelRun: async (request: Parameters<NonNullable<typeof session.cancelRun>>[0]) => {
+                    if (role === 'root') openGate()
+                    else acknowledgeSteer()
+                    return session.cancelRun!(request)
+                  },
+                }
+              : {}),
             async *events(eventOptions): AsyncIterable<AgentEnvironmentEvent> {
               yield* session.events!(eventOptions)
+              if (options.deadlineHandIn) {
+                if (role === 'root') await gate
+                else {
+                  await deadlineSteer
+                  if (steers.length > 0) {
+                    expect(await call('submit_result', { result: ACCEPTED })).toMatchObject({
+                      accepted: true,
+                    })
+                    directorSubmittedAt = Date.now()
+                  }
+                  endCalls()
+                }
+              }
               for (let index = 0; index < (rootCalls?.count ?? 0); index += 1) {
                 await new Promise((resolve) => setTimeout(resolve, CALL_GAP_MS))
                 if ((await session.status()) === 'cancelled') break
@@ -262,6 +292,7 @@ async function acceptedTree(runId: string, options: TreeOptions = {}) {
               }
             },
             result: async () => {
+              if (options.deadlineHandIn) await (role === 'root' ? gate : callsEnded)
               // The exact result is terminal authority, so it cannot precede the turn's end.
               if (endsAt !== undefined) {
                 await new Promise((resolve) =>
@@ -372,6 +403,7 @@ async function acceptedTree(runId: string, options: TreeOptions = {}) {
     callsServed: () => callsServed,
     rootCallsServed: () => rootCallsServed,
     steers: () => [...steers],
+    directorSubmittedAt: () => directorSubmittedAt,
   }
 }
 
@@ -541,20 +573,17 @@ describe('a worker told to hand in', () => {
   it('hands in before a deadline it shares with its root, which ends in a stop, not a check-in', async () => {
     // A child with no deadline of its own inherits its root's; at that deadline it is stopped
     // outright, with no check-in, so a hand-in can only come before it.
-    // Wide enough that a loaded host still lets the root accept after the hand-in (about 5 s).
-    const deadlineMs = 20_000
     const tree = await acceptedTree('deadline-hand-in', {
-      deadlineMs,
-      directorCalls: { count: 40, input: 1, output: 0 },
-      directorHandsIn: true,
+      deadlineMs: 20_000,
+      deadlineHandIn: true,
     })
-    const result = await tree.settling
+    const result = await tree.settling.finally(tree.openGate)
     expect(tree.steers()).toEqual([expect.stringContaining('your time box ends in under a minute')])
     const { id } = await tree.directorTree()
     const settled = ofKind(await tree.rootEvents(), 'settled').find((event) => event.id === id)
     expect(settled).toMatchObject({ status: 'done' })
     expect(result).toMatchObject({ kind: 'winner', out: ACCEPTED })
-    expect(Date.now()).toBeLessThan(tree.deadlineAt)
+    expect(tree.directorSubmittedAt()).toBeLessThan(tree.deadlineAt)
   }, 40_000)
 })
 

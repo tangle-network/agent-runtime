@@ -138,12 +138,10 @@ async function start(scope: Scope, shared: string, cwd: string, mode = 'run', ch
   // 'close' follows the last IPC message and output; 'exit' can arrive first on a loaded host. A
   // child that sends its checkpoint and then SIGKILLs itself was reported as ending before it.
   let closed = false
-  child.once('close', () => {
-    closed = true
-  })
   const exit = new Promise<{ code: number | null; signal: string | null }>((resolve, reject) => {
     child.once('error', reject)
-    child.once('exit', (code, signal) => {
+    child.once('close', (code, signal) => {
+      closed = true
       scope.children.delete(child)
       resolve({ code, signal })
     })
