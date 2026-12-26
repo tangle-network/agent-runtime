@@ -586,6 +586,35 @@ describe('a root harness turn that ends with a failed outcome', () => {
     },
   )
 
+  // Claude Code gives up on a server it cannot reach with this text, and no status or code.
+  it.each([
+    [
+      'its own last words',
+      'API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)',
+      'infra',
+    ],
+    [
+      'an answer about one',
+      'The test server answered with (ECONNREFUSED) twice, so I could not finish.',
+      'deterministic',
+    ],
+  ] as const)('tells a refused connection by %s', async (_label, error, failureKind) => {
+    const fixture = await harnessFailureFixture({
+      runId: `refused-connection-${failureKind}`,
+      failures: (dispatch) => (dispatch <= 4 ? { error } : undefined),
+    })
+    const { result, attempts } = await fixture.run({ maxConsecutiveFailures: 10, maxAttempts: 10 })
+    expect(attempts[0]).toMatchObject({ classification: 'transient', failureKind })
+    if (failureKind === 'infra') {
+      expect(result).toMatchObject({ kind: 'winner', out: { answer: 'retried' } })
+      expect(fixture.dispatches()).toBe(5)
+    } else {
+      expect(result).toMatchObject({ kind: 'no-winner', reason: 'driver-failed' })
+      expect(fixture.dispatches()).toBe(2)
+      expect(attempts.at(-1)?.stop).toBe('repeated-failure')
+    }
+  })
+
   it('stops with no-progress once failed outcomes exceed maxConsecutiveFailures', async () => {
     const fixture = await harnessFailureFixture({
       runId: 'harness-failure-repeated',
