@@ -176,11 +176,42 @@ export interface PeerMailboxOptions {
 
 const utf8Bytes = (value: string): number => Buffer.byteLength(value, 'utf8')
 
-/** True when `text` carries a phrase reserved for the run's authority. Case-insensitive, because
- *  the render is read by a model and case is not what distinguishes an instruction. */
+/** Letters and square brackets of other scripts, by the plain one each is read as. */
+const READS_AS: ReadonlyMap<string, string> = new Map(
+  Object.entries({
+    s: 'ЅѕՏꜱᏚꓢ$5',
+    u: 'υμՍսᴜꓴ',
+    p: 'РрΡρᴘᏢꓑ',
+    e: 'ЕеΕεЄєᴇᎬꓰ',
+    r: 'гʀᎡᏒꓣ',
+    v: 'ѴѵνᴠᏙꓦ',
+    i: 'ІіΙιıɪӀӏꓲl1|',
+    o: 'ОоΟοՕօᴏꓳ0',
+    f: 'Ϝƒꜰꓝ',
+    m: 'МмΜᴍᎷꓟ',
+    y: 'УуҮүΥγʏꓬ',
+    '[': '【〔〚⟦⁅',
+    ']': '】〕〛⟧⁆',
+  }).flatMap(([plain, others]) => [...others].map((other): [string, string] => [other, plain])),
+)
+
+/** `text` as a reader takes it in: one letter form, without case, spacing, accents or characters
+ *  that have no visible shape. For comparison only; the text itself is delivered as written. */
+function normalised(text: string): string {
+  const letters = text
+    .normalize('NFKD')
+    .replace(/[\s\p{C}\p{M}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
+  return Array.from(letters, (letter) => READS_AS.get(letter) ?? letter)
+    .join('')
+    .toLowerCase()
+}
+
+/** True when `text` carries a phrase reserved for the run's authority. Both sides are normalised
+ *  first, because the render is read by a model and neither case nor letter form is what
+ *  distinguishes an instruction. */
 export function claimsAuthority(text: string): boolean {
-  const haystack = text.toLowerCase()
-  return AUTHORITY_MARKERS.some((marker) => haystack.includes(marker.toLowerCase()))
+  const haystack = normalised(text)
+  return AUTHORITY_MARKERS.some((marker) => haystack.includes(normalised(marker)))
 }
 
 /** True when `value` is an envelope this runtime produced. The worker inbox parses with this, so a
