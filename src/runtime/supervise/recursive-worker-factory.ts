@@ -10,7 +10,10 @@ import { runtimeFlowBrain } from './flow-brain'
 import { createFlowRun, flowOfSubtask, routeFlowOf } from './graph-flow'
 import { graphSubtaskOf } from './graph-topology'
 import { buildNestedManagerDeps, type ManagedChild, type OwnFlow } from './nested-manager-deps'
-import { registerRetainedExecutorPreparation } from './retained-executor'
+import {
+  registerRetainedExecutorPreparation,
+  WorkerHandInUnavailableError,
+} from './retained-executor'
 import { createExecutor, type ExecutorConfig } from './runtime'
 import {
   type AdmittedSpawn,
@@ -51,6 +54,10 @@ export function recursiveWorkerFactoryFor(env: WorkerTreeEnv, seat: ParentSeat):
     const admitted = admitSpawn(env, seat, authoredProfile, spawnContext, recovering)
     if (admitted.workerKind === 'leaf')
       return leafWorker(env, seat, admitted, spawnContext, recovering)
+    if (!recovering && spawnContext.continuity === 'resume')
+      throw new WorkerHandInUnavailableError(
+        "A new nested manager cannot reattach the previous worker's workspace and conversation.",
+      )
     // Only a leaf executor can be decided around; a derive node never runs unmemoized silently.
     const name = admitted.authorized.name ?? ''
     if (seat.depth === 1 && env.setup.options.deriveNodes?.names.includes(name))

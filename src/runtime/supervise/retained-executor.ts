@@ -38,6 +38,9 @@ import { UNAVAILABLE_CODES } from './upstream-unavailable'
 /** Scope owns the durable writer; provider executors only publish sanitized admissions. */
 export const retainedExecutorSeamKey = 'runtime.retainedExecutor'
 
+/** A finished worker cannot be reattached by its executor. No new turn was started. */
+export class WorkerHandInUnavailableError extends Error {}
+
 export interface RetainedExecutorContext {
   /** Selection sealed in this input before its normal native dispatch. */
   readonly modelSelection?: AgentRunModelChangeCapability['selection']
@@ -51,9 +54,6 @@ export interface RetainedExecutorContext {
   /** Reuse only `priorSession`'s environment and start a new harness session in it, under the
    *  identity minted from this invocation's own keys (`continuation.session: 'fresh'`). */
   readonly newSession?: boolean
-  /** A `continuity: 'resume'` spawn: this invocation's first turn runs in a new environment but in
-   *  this earlier worker's provider session, which the provider keys its harness conversation by. */
-  readonly resumeSessionId?: string
   /** Cumulative committed spend before this invocation; restored without summing prior totals. */
   readonly priorSpent?: Spend
   /** Keep the retained provider environment alive across deliberate invocations. */
