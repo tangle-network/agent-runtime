@@ -583,6 +583,7 @@ const projectedCallable = (type, module, ctx) => {
   if (factory.type !== 'TSDeclareFunction' || factory.typeParameters || !factory.returnType) return null
   const returned = unwrap(factory.returnType.typeAnnotation)
   let signature = null
+  const seen = new Set()
   for (const part of returned.type === 'TSIntersectionType' ? returned.types : [returned]) {
     const item = unwrap(part)
     let owner = module
@@ -602,9 +603,12 @@ const projectedCallable = (type, module, ctx) => {
     const names = statedNames(members)
     if (!names) return null
     for (const [index, name] of names.entries()) {
+      // Conflicting discriminants elsewhere can reduce the entire intersection to never.
+      if (seen.has(name)) return null
+      seen.add(name)
       if (name !== key) continue
       const member = members[index]
-      if (signature !== null || member.optional ||
+      if (member.optional ||
           (member.type !== 'TSMethodSignature' && unwrap(member.typeAnnotation?.typeAnnotation)?.type !== 'TSFunctionType')) return null
       // A polymorphic this can depend on the unselected members.
       if (/\bthis\b/.test(owner.source.slice(member.start, member.end))) return null

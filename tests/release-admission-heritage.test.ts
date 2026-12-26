@@ -251,13 +251,16 @@ describe('release admission for a callable projected from a local factory', () =
   const selected = 'reserve(recover: (value: string) => boolean): Promise<string>;'
   const property = "readonly reserved?: ReturnType<typeof factory>['reserve'];"
   const declarations = (member: string, field: string, extra = '', base = 'Base') =>
-    `interface Base { ready(): void; }
+    `interface Base { ready(): void; kind: 'ready'; }
 declare function factory(): ${base} & { ${member} ${extra} };
 export interface Handle { ${field} }`
 
   const cases = [
     { change: 'an unrelated sibling', member: selected, extra: 'notes(): void;', admitted: true },
-    { change: 'a different result', member: selected.replace('Promise<string>', 'Promise<number>') },
+    {
+      change: 'a different result',
+      member: selected.replace('Promise<string>', 'Promise<number>'),
+    },
     { change: 'a removed property', field: '' },
     { change: 'a missing selected member', member: '' },
     { change: 'a required property', field: property.replace('?:', ':') },
@@ -268,6 +271,7 @@ export interface Handle { ${field} }`
     },
     { change: 'an overload', extra: 'reserve(): Promise<number>;' },
     { change: 'an overlapping intersection', base: 'Base & { reserve(): number; }' },
+    { change: 'conflicting sibling discriminants', extra: "kind: 'stopped';" },
     { change: 'an opaque intersection', base: 'Record<string, unknown>' },
   ]
 
