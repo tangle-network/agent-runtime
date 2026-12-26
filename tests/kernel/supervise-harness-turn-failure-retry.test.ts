@@ -13,7 +13,7 @@ import {
   TangleCredentialCapacityError,
 } from '@tangle-network/agent-provider-tangle/node'
 import { Sandbox, TimeoutError } from 'sandbox-trace-test'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
 import type { DriverAttemptRecord } from '../../src/runtime/supervise/driver-attempt-evidence'
 import { cancelRun, readRunCancellation } from '../../src/runtime/supervise/run-cancellation'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
@@ -219,7 +219,7 @@ async function harnessFailureFixture(options: HarnessFixtureOptions) {
   ) => {
     const attempts: DriverAttemptRecord[] = []
     const abort = new AbortController()
-    const timer = setTimeout(() => abort.abort(new Error('test run timed out')), 20_000)
+    onTestFinished(() => abort.abort())
     const result = await supervise(
       testAgentProfile('root', {
         harness: 'opencode',
@@ -274,7 +274,7 @@ async function harnessFailureFixture(options: HarnessFixtureOptions) {
           },
         },
       },
-    ).finally(() => clearTimeout(timer))
+    )
     return { result, attempts }
   }
   return {

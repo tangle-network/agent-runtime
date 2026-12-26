@@ -1,4 +1,5 @@
 import { resolve } from 'node:path'
+import { contentAddress } from '../../durable/content-address'
 import type { ChildQuestionInbox } from '../../mcp/tools/coordination-questions'
 import { composeRuntimeHooks, type RuntimeHooks } from '../../runtime-hooks'
 import {
@@ -7,10 +8,13 @@ import {
   settleHarnessTranscript,
 } from '../harness-transcript'
 import type { ToolLoopChat } from '../tool-loop'
-import { RunCancellationReason } from './abortable'
+import { RunCancellationReason, runAbortable } from './abortable'
+import { CheckUnavailableError } from './completion-gate'
 import { CONTINUATIONS_DIR } from './continuation'
 import type { PriorCoordination } from './coordination-log'
+import { armAcceptedResultGrace, ROOT_DEADLINE_REASON } from './deadline'
 import type { DriverContinuationRecord } from './driver-attempt-evidence'
+import { bestDelivered, type FinalizerSettled, runFinalizer, runTree } from './finalizer'
 import {
   attestRuntimeOwnedScopeOwner,
   authoredAgentIdentity,
@@ -29,6 +33,7 @@ import { createFileRunContext } from './run-context'
 import { withRunParking } from './run-parking'
 import { assertValidBudget } from './spend-validation'
 import { supervisorTurnOptions } from './supervise-agent-options'
+import { childCoordinationOwner } from './supervise-identity'
 import type { SuperviseOptions } from './supervise-options'
 import { createSuperviseWorkers } from './supervise-recursive-workers'
 import { verifyProfilePromotions } from './supervise-registry'
@@ -47,10 +52,12 @@ import {
   supervisorAgent,
   supervisorAgentWithTestBrain,
 } from './supervisor-agent'
+import { createRunSupervisor } from './supervisor-run'
 import type {
   Agent,
   RootHandle,
   RootStreamReceipt,
+  Scope,
   SpawnEvent,
   SupervisedResult,
   SupervisorOpts,
@@ -264,7 +271,11 @@ async function startSupervisedRun(run: SupervisedRun) {
   const recorder = rootSpanRecorder(setup)
   const hooks = runHooks(options, recorder, run.workers)
 
-  const supervisor = createSupervisor<unknown, unknown>()
+  const supervisor = createRunSupervisor<unknown, unknown>(
+    setup.externalRoot && setup.deliverable && !setup.deliverable.requireSubmission
+      ? (scope, cutoff) => finalizeDeadlineHandIn(setup, scope, cutoff)
+      : undefined,
+  )
   if (runControl !== undefined) supervisor.attach(runControl)
   // The run owns cancellation until every descendant has drained, even after its director returns.
   const cancellation =
@@ -298,6 +309,97 @@ async function startSupervisedRun(run: SupervisedRun) {
   } catch (error) {
     await recorder.finish({ error })
     throw error
+  }
+}
+
+/** The root's hard stop can win the race with its next turn. Read the assigning scope's
+ * committed workers after teardown, when an accepted child has also finished its own capture. */
+async function finalizeDeadlineHandIn(
+  setup: SupervisedRun['setup'],
+  scope: Scope<unknown>,
+  cutoff: number,
+): Promise<unknown> {
+  const { runId, journal, blobs, log, rootOwnerId, deliverable } = setup
+  const events = (await journal.loadTree(runId)) ?? []
+  const reopened = [...events]
+    .reverse()
+    .find((event) => event.kind === 'reopened' && event.id === runId && event.prior !== undefined)
+  const generationStarts = reopened ? Date.parse(reopened.at) : -Infinity
+  const children = new Map(
+    events.flatMap((event) =>
+      event.kind === 'spawned' &&
+      event.parent === scope.view.root &&
+      event.assignmentId &&
+      !event.assignmentId.startsWith('analyst:')
+        ? [[event.id, event] as const]
+        : [],
+    ),
+  )
+  const settled: FinalizerSettled[] = []
+  const completions = events.filter((event) => event.kind === 'settled')
+  for (const event of completions.sort((a, b) => a.seq - b.seq)) {
+    if (Date.parse(event.at) < generationStarts) continue
+    const child = children.get(event.id)
+    if (!child) continue
+    let valid = event.verdict?.valid === true && event.status === 'done'
+    if (valid && Date.parse(event.at) > cutoff) {
+      // Teardown can finish late. Only a checked submission of these exact bytes, recorded by
+      // this child before the cutoff, makes its subsequently settled artifact eligible.
+      const owner =
+        child.ownedTreeRoot && child.identity && child.assignmentId
+          ? childCoordinationOwner(
+              rootOwnerId,
+              child.identity,
+              { assignmentId: child.assignmentId, label: child.label, key: child.key },
+              1,
+            )
+          : undefined
+      const prior = owner ? await log?.load(runId, owner) : undefined
+      valid =
+        prior?.records.some(
+          ({ event: record, at }) =>
+            record.type === 'submission' &&
+            at >= generationStarts &&
+            at <= cutoff &&
+            contentAddress(record.result) === event.outRef,
+        ) === true
+    }
+    settled.push({
+      id: event.id,
+      status: event.status,
+      score: event.verdict?.score,
+      valid,
+      outRef: event.outRef,
+      reason: event.reason,
+    })
+  }
+  if (!settled.some((child) => child.valid)) return undefined
+  const grace = new AbortController()
+  const clear = armAcceptedResultGrace(
+    () => undefined,
+    () => grace.abort(ROOT_DEADLINE_REASON),
+  )
+  const signal = setup.options.signal
+    ? AbortSignal.any([grace.signal, setup.options.signal])
+    : grace.signal
+  try {
+    return await runAbortable(
+      () =>
+        runFinalizer(setup.finalizer ?? bestDelivered, {
+          settled,
+          blobs,
+          tree: runTree(scope),
+          budget: scope.budget,
+          deliverable,
+        }),
+      signal,
+      ROOT_DEADLINE_REASON,
+    )
+  } catch (error) {
+    if (signal.aborted || error instanceof CheckUnavailableError) return undefined
+    throw error
+  } finally {
+    clear()
   }
 }
 
