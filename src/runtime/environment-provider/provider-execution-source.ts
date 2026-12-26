@@ -28,6 +28,7 @@ import { hostRestartReconnect } from '../supervise/host-restart'
 import {
   RetainedExecutionPendingError,
   SeatCheckpointProofError,
+  WorkerHandInUnavailableError,
 } from '../supervise/retained-executor'
 import { verifyWorkspaceMarker } from '../supervise/workspace-checkpoint'
 import type { StreamProviderExecutorArgs } from './provider-invocation'
@@ -212,8 +213,13 @@ async function retainedExecution(
   const onAdmission = async (admission: RetentionAdmission) => {
     if (admission.phase === 'dispatched') proof.executionAdmitted = true
     await retention.onAdmission(admission)
-    if (admission.phase === 'intent' && retention.handIn && !args.recovering)
-      await retention.handIn.resume(signal)
+    if (admission.phase === 'intent' && retention.handIn && !args.recovering) {
+      try {
+        await retention.handIn.resume(signal)
+      } catch (cause) {
+        throw new WorkerHandInUnavailableError(`Cannot resume the stopped hand-in: ${errMessage(cause)}`, { cause })
+      }
+    }
     admissions.push(admission)
     proof.admitted = true
     args.scope.state.pending = true
@@ -301,6 +307,8 @@ async function retainedExecution(
       )
       return { environment, events: retained.observe(session), retained }
     } catch (thrown) {
+      const handInRefusal = causeChain(thrown).find((cause) => cause instanceof WorkerHandInUnavailableError)
+      if (handInRefusal) throw handInRefusal
       const refused = causeChain(thrown).find((cause) => cause instanceof SeatCheckpointProofError)
       if (refused) {
         signal.throwIfAborted()
@@ -351,6 +359,9 @@ export async function providerExecutionSource(
       ? await args.provider.capabilities()
       : undefined
   requireModelSendBudgetSupport(expectedBudget, capabilities)
+  if (args.retention?.handIn && !capabilities?.retainedControl) {
+    throw new WorkerHandInUnavailableError('the provider cannot continue the stopped hand-in with exact retained control')
+  }
   if (args.profile.outputText && (!args.retention || !capabilities?.retainedControl))
     throw new Error('outputText requires exact retained provider support')
   if (selectedTurn.toolChoice === 'none' && (!args.retention || !capabilities?.retainedControl))

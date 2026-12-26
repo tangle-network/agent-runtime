@@ -91,6 +91,7 @@ export function bindChildTeardown<Out>(
       if (
         !isTerminalNodeStatus(child.status) ||
         child.cleanupConfirmed ||
+        child.held?.continuation.handIn ||
         child.recoveryPending === true ||
         child.teardownPermanent === true ||
         child.askTeardown === undefined

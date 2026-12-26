@@ -305,25 +305,36 @@ export class ProviderTurnSettlement {
       this.formatError === undefined &&
       args.retention?.preserveEnvironment !== true &&
       args.retention?.holdOnSettle?.(this.settled.spent) === true
-    const park = args.retention?.parkHandIn
+    // An internal JSON correction or capacity retry uses another invocation context. The
+    // outer leaf still owns its review contract when that later invocation hands in.
+    const review = args.scope.retention
+    const park = review?.parkHandIn
+    const deferPark = review?.onHandInReady
     const previous = args.scope.state.retained?.controlRef
-    if (!held && park && previous && this.retained && this.settled && !this.failed &&
+    const reviewable = !held && park && deferPark && previous && this.retained && this.settled && !this.failed &&
       !this.unavailable && !this.formatError && !args.signal.aborted && !args.scope.state.sourcePreservationRequired &&
       args.scope.state.retained?.capabilities.retainedControl?.previousRun === true &&
-      this.settled.outcome?.success !== false && args.retention?.preserveEnvironment !== true) {
-      try {
-        args.scope.state.handIn = await park(this.environment, previous, args.signal)
-        args.retention?.onReviewable?.()
-      } catch (error) {
-        await args.retention?.onEvidence?.({ kind: 'hand-in-unavailable', reason: errorText(error) })
-      }
+      this.settled.outcome?.success !== false && args.retention?.preserveEnvironment !== true
+    if (reviewable) {
+      // A command judgement still needs the live box. Scope parks it after its last read,
+      // or destroys it on an aborted or failed settlement before that point.
+      deferPark(async (signal) => {
+        try {
+          args.scope.state.handIn = await park(this.environment, previous, signal)
+          args.scope.state.holdingForContinuation = true
+          review?.onReviewable?.()
+        } catch (error) {
+          await args.retention?.onEvidence?.({ kind: 'hand-in-unavailable', reason: errorText(error) })
+        }
+      })
     }
-    if (held || args.scope.state.handIn) args.scope.state.holdingForContinuation = true
+    if (held) args.scope.state.holdingForContinuation = true
     if (
       (!this.retained || (this.settled !== undefined && !this.failed)) &&
       !(this.retained && args.retention?.preserveEnvironment) &&
       // A refused turn keeps its environment: the executor continues in it.
       !((this.unavailable !== undefined || this.formatError !== undefined) && !this.failed) &&
+      !reviewable &&
       !args.scope.state.holdingForContinuation &&
       (args.options.destroyOnSettle ?? true)
     ) {

@@ -220,7 +220,10 @@ export function createCoordinationToolsForManager(
     // The operator has a live control channel. Only a manager with spawn authority
     // may reserve another round from the pool.
     if (tool.name === 'steer_agent') {
-      return timeCoordinationTool(bus, steerAgentTool({ workers, steerWorker: messages.steerWorker }))
+      return timeCoordinationTool(
+        bus,
+        steerAgentTool({ workers, steerWorker: messages.steerWorker }),
+      )
     }
     if (tool.name !== 'read_journal') return tool
     return timeCoordinationTool(bus, {

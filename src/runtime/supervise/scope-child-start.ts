@@ -163,7 +163,11 @@ export function childExecutorContext(
             }
           : continuing !== undefined
             ? // The successor's first invocation runs in the held environment and session.
-              { executionId: id, priorSession: continuing.admission, handIn: continuing.held.continuation.handIn }
+              {
+                executionId: id,
+                priorSession: continuing.admission,
+                handIn: continuing.held.continuation.handIn,
+              }
             : undefined,
       ),
       [nestedScopeSeamKey]: makeNestedScopeSeam(

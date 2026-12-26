@@ -189,6 +189,9 @@ export function createChildRetention({
     ...(markRecoveryReady && continuing === undefined ? { onReady: markRecoveryReady } : {}),
     onAdmission,
     onResult,
+    onHandInReady: (park) => {
+      readLive().parkHandIn = park
+    },
     onPendingSpend: (read) => {
       readLive().readPendingSpend = read
     },

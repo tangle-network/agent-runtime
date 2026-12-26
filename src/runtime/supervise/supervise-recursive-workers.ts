@@ -16,7 +16,7 @@ import type { ExecutorConfig } from './runtime'
 import { storedGraphTopology } from './supervise-graph-subtasks'
 import { DEFAULT_AUTHORED_PROFILE_SECURITY_POLICY } from './supervise-profile-admission'
 import type { prepareSuperviseRun } from './supervise-run-setup'
-import { workerFromBackend } from './supervise-worker-backend'
+import { workerWithDeliverable } from './supervise-worker-backend'
 import type { ExecutorFactory } from './types'
 
 export function createSuperviseWorkers(
@@ -100,8 +100,14 @@ export function createSuperviseWorkers(
         'supervise: provide opts.backend (where workers run), opts.makeLeafAgent, or opts.makeWorkerAgent',
       )
     }
-    const makeLeaf =
-      options.makeLeafAgent ?? workerFromBackend(options.backend as ExecutorConfig, deliverable)
+    const backendLeaf = options.backend && workerWithDeliverable(options.backend as ExecutorConfig)
+    const makeLeaf: ReturnType<typeof workerWithDeliverable> = (profile, context, chosen) => {
+      if (options.makeLeafAgent && chosen === deliverable) return options.makeLeafAgent(profile, context)
+      if (!backendLeaf) throw new ValidationError(
+        'supervise: resolveDeliverable selected a per-spawn deliverable but there is no backend to derive that leaf from; makeLeafAgent owns its own completion check',
+      )
+      return backendLeaf(profile, context, chosen)
+    }
     makeWorkerAgent = recursiveWorkerFactoryFor(
       {
         setup,

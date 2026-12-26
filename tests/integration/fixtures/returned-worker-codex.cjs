@@ -15,7 +15,9 @@ if (!sandbox && args[0] !== 'exec') throw new Error('unexpected fixture command'
 const prompt = args.at(-1)
 const thread = sandbox
   ? createHash('sha256').update(args[1]).digest('hex')
-  : args[1] === 'resume' ? args[2] : randomUUID()
+  : args[1] === 'resume'
+    ? args[2]
+    : randomUUID()
 const transcript = join(sandbox ? '.sessions' : process.env.CODEX_HOME, thread + '.json')
 const resumed = sandbox ? existsSync(transcript) : args[1] === 'resume'
 const read = (file) => JSON.parse(readFileSync(file, 'utf8'))
@@ -40,8 +42,8 @@ const output = {
 if (sandbox) {
   process.stdout.write(JSON.stringify(output))
 } else {
-const event = (value) => process.stdout.write(JSON.stringify(value) + '\n')
-event({ type: 'thread.started', thread_id: thread })
-event({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(output) } })
-event({ type: 'turn.completed', usage: { input_tokens: 3, output_tokens: 2 } })
+  const event = (value) => process.stdout.write(JSON.stringify(value) + '\n')
+  event({ type: 'thread.started', thread_id: thread })
+  event({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(output) } })
+  event({ type: 'turn.completed', usage: { input_tokens: 3, output_tokens: 2 } })
 }

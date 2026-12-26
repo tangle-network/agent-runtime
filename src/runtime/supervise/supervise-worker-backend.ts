@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import type { AgentProfile } from '@tangle-network/agent-interface'
-import { agentProfileSchema } from '@tangle-network/agent-interface'
+import { agentProfileSchema, canonicalAgentProfileDigest } from '@tangle-network/agent-interface'
 import { ValidationError } from '../../errors'
 import type { MakeWorkerAgent, WorkerSpawnContext } from '../../mcp/tools/coordination-contracts'
 import { reviewableWorker } from '../../mcp/tools/coordination-contracts'
 import { parkReviewSandbox } from '../environment-provider/review-sandbox'
 import { recordValue } from '../../record-value'
 import { agentHarness, harnessResumesConversation } from '../harness-role'
+import { type BridgeWorkerHandIn, bridgeWorkerHandInCheck } from './bridge-transport'
 import { type DeliverableSpec, gateFactoryOnDeliverable } from './completion-gate'
 import { profileBridgeWireModel, profileProviderModel } from './model-policy'
 import { retainedExecutorContext, retainedExecutorSeamKey } from './retained-executor'
@@ -44,10 +45,9 @@ import { WORKER_TRACE_PROPAGATION } from './worker-trace'
  * CLI's own resume — opencode `-s <id>`, claude `--resume`, codex `exec resume`), and a retained
  * provider session is that same key one layer up, so this seam records the session each supervised
  * spawn was bound to, keyed by the worker id the Scope assigned, and a resume spawn binds the prior
- * worker's recorded session instead of deriving a fresh one. A provider worker's session is the
- * one its retained environment admission names; the resumed worker gets a new environment, since
- * the earlier one is torn down when its node settles, and dispatches its first turn into that
- * session. The record is process-local by construction, which matches the kernel's resume boundary
+ * worker's recorded session instead of deriving a fresh one. An explicit provider resume uses a
+ * new environment with the prior session. A manager returning a hand-in requires its original
+ * stopped sandbox and exact predecessor. The record is process-local, matching the resume boundary
  * (a prior process's workers are not resume targets). Every other backend keeps failing loud: their
  * executors have no re-attachable session, and accepting the spawn would ledger
  * `continuity: 'resume'` over a brand-new session — a stamp asserting something that never
@@ -58,16 +58,31 @@ export function workerFromBackend(
   deliverable?: DeliverableSpec<unknown>,
   seams?: () => Readonly<Record<string, unknown>>,
 ): MakeWorkerAgent {
+  const make = workerWithDeliverable(backend, seams)
+  return (profile, context) => make(profile, context, deliverable)
+}
+
+/** One run shares session bindings across all per-assignment deliverable checks. */
+export function workerWithDeliverable(
+  backend: ExecutorConfig,
+  seams?: () => Readonly<Record<string, unknown>>,
+) {
   const capturedBackend = captureReusableExecutorConfig(backend, 'workerFromBackend')
   const unscopedNamespace = randomUUID()
   let unscopedOrdinal = 0
   const sessionByWorker = new Map<string, string>()
-  return (rawProfile, spawnContext) => {
+  const bridgeHandIns = new Map<string, BridgeWorkerHandIn>()
+  const profileByWorker = new Map<string, string>()
+  return (rawProfile: AgentProfile, spawnContext: WorkerSpawnContext | undefined,
+    deliverable?: DeliverableSpec<unknown>): ReturnType<MakeWorkerAgent> => {
     const parsed = agentProfileSchema.safeParse(rawProfile)
     if (!parsed.success) {
       throw new ValidationError(`workerFromBackend: invalid AgentProfile: ${parsed.error.message}`)
     }
     const profile = parsed.data
+    const digest = canonicalAgentProfileDigest(profile)
+    if (spawnContext?.resume?.handIn && profileByWorker.get(spawnContext.resume.ofWorker) !== digest)
+      throw new ValidationError('the authorized profile differs from the original hand-in')
     assertBackendProfileMaterialization(profile, capturedBackend, 'workerFromBackend')
     assertBridgeProfileMaterializes(profile, capturedBackend, 'workerFromBackend')
     // Resolved BEFORE any worker exists, so a resume this seam cannot honor fails the spawn
@@ -115,7 +130,9 @@ export function workerFromBackend(
       spawnContext?.peerMailUrl && sizedBackend.backend === 'provider'
         ? {
             ...sizedBackend,
-            steering: sizedBackend.steering ?? {},
+            // A reviewable worker keeps the retained provider executor. It mounts peer mail
+            // on the native turn and can stop its sandbox between returned assignments.
+            ...(sizedBackend.reviewSandbox ? {} : { steering: sizedBackend.steering ?? {} }),
             defaults: {
               ...(sizedBackend.defaults ?? {}),
               runtimeAttachments: {
@@ -159,6 +176,7 @@ export function workerFromBackend(
       // so a later resume of the node can re-attach it. A resumed worker records the SAME
       // session under its own id, which is what keeps a fresh → resume → resume chain on one
       // harness conversation.
+      if (ctx.node && onReviewable) profileByWorker.set(ctx.node.nodeId, digest)
       if (boundSessionId !== undefined && ctx.node?.nodeId !== undefined) {
         sessionByWorker.set(ctx.node.nodeId, boundSessionId)
       }
@@ -183,18 +201,38 @@ export function workerFromBackend(
                     },
                   }),
             }
-      const built = baseFactory(
+      const childContext = seamsForChild === ctx.seams ? ctx : { ...ctx, seams: seamsForChild }
+      if (boundBackend.backend === 'bridge' && boundSessionId && profile.harness && onReviewable) {
+        const retained = retainedExecutorContext(childContext)
+        if (!retained) return baseFactory(spec, childContext)
+        const checkBridgeHandIn = bridgeWorkerHandInCheck({
+          seam: boundBackend,
+          sessionId: boundSessionId,
+          harness: profile.harness,
+          returning: spawnContext?.resume?.handIn === true,
+          handIns: bridgeHandIns,
+          onReviewable,
+        })
+        return baseFactory(spec, {
+          ...childContext,
+          seams: {
+            ...childContext.seams,
+            [retainedExecutorSeamKey]: { ...retained, checkBridgeHandIn },
+          },
+        })
+      }
+      return baseFactory(
         spec,
         providerResumeContext(
-          seamsForChild === ctx.seams ? ctx : { ...ctx, seams: seamsForChild },
+          childContext,
           boundBackend,
           resumeSessionId,
           sessionByWorker,
           onReviewable,
           spawnContext?.resume?.handIn,
+          spawnContext?.peerMailUrl !== undefined,
         ),
       )
-      return built
     }
     const spec: AgentSpec = {
       profile,
@@ -221,10 +259,9 @@ function providerResumeContext(
   sessionByWorker: Map<string, string>,
   onReviewable: (() => void) | undefined,
   handIn: true | undefined,
+  peerMail: boolean,
 ): ExecutorContext {
   const retention = retainedExecutorContext(ctx)
-  if (backend.backend === 'bridge' && onReviewable && retention)
-    return { ...ctx, seams: { ...ctx.seams, [retainedExecutorSeamKey]: { ...retention, onReviewable } } }
   if (backend.backend !== 'provider') return ctx
   if (handIn && (!retention?.handIn || !resumeSessionId || retention.priorSession?.sessionId !== resumeSessionId))
     throw new ValidationError('the original worker no longer holds its stopped hand-in')
@@ -237,6 +274,7 @@ function providerResumeContext(
       ...ctx.seams,
       [retainedExecutorSeamKey]: {
         ...retention,
+        ...(backend.reviewSandbox && peerMail ? { peerMailboxMounted: true } : {}),
         ...(backend.reviewSandbox && onReviewable ? { parkHandIn: parkReviewSandbox(backend.reviewSandbox), onReviewable } : {}),
         ...(resumeSessionId === undefined ? {} : { resumeSessionId }),
         onAdmission: async (admission: Parameters<typeof retention.onAdmission>[0]) => {

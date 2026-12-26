@@ -195,7 +195,10 @@ class ScopeSpawner<Out> {
   ): KeyedReuse<C> | SpawnResult<C> {
     const { opts, recovery } = request
     if (opts.key === undefined) {
-      const from = opts.continueHandIn && opts.successorOf ? this.deps.children.get(opts.successorOf) : undefined
+      const from =
+        opts.continueHandIn && opts.successorOf
+          ? this.deps.children.get(opts.successorOf)
+          : undefined
       const held = from?.held
       const admission = held?.continuation.handIn && from?.readEnvironmentAdmission?.()
       return from && held && admission ? { continuing: { from, held, admission } } : {}

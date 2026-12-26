@@ -139,7 +139,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
         // Settled nodes whose teardown was never acknowledged, each scope naming its OWN children.
         unconfirmed: Object.freeze(
           [...children.values()]
-            .filter((child) => isTerminalNodeStatus(child.status) && !child.cleanupConfirmed)
+            .filter((child) => isTerminalNodeStatus(child.status) && !child.cleanupConfirmed && !child.held?.continuation.handIn)
             .map((child) => unconfirmedTeardownOf(child, releasingScopes.has(scope))),
         ),
       }

@@ -60,6 +60,7 @@ interface StreamBridgeArgs {
   onProviderDispatchNotStarted: () => void
   onProviderModel: (model: string) => void
   onProviderIdentityConflict: () => void
+  checkHandIn?: (signal: AbortSignal, stage: 'start' | 'finish') => Promise<void>
   onArtifact: (a: ExecutorResult<unknown>) => void
   onProfileMaterialization: (receipt: BridgeProfileMaterializationReceipt) => void
 }
@@ -69,6 +70,7 @@ export async function* streamBridgeSession(args: StreamBridgeArgs): AsyncIterabl
   const { seam, inbox, observation } = args
   const started = Date.now()
   const external = linkAbort(args.signal, args.controller.signal).signal
+  await args.checkHandIn?.(external, 'start')
   const ledger = new BridgeSessionLedger()
   // Opened before turn 0 and baselined, so rows this run did not write credit nothing.
   const harnessStore = openBridgeHarnessStore(seam.harnessStore)
@@ -148,7 +150,9 @@ export async function* streamBridgeSession(args: StreamBridgeArgs): AsyncIterabl
   }
 
   observation.note = 'settled'
-  args.onArtifact(ledger.artifact(args.sessionId, started, seam.outputFormat))
+  const artifact = ledger.artifact(args.sessionId, started, seam.outputFormat)
+  if (ledger.turns > 0 && artifact.outcome?.success !== false) await args.checkHandIn?.(external, 'finish')
+  args.onArtifact(artifact)
 }
 
 /** The folded text of the messages this turn took, noted on the activity log; none when empty. */

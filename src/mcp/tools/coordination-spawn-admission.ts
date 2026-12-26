@@ -35,6 +35,8 @@ type AdmissionDeps = {
   readonly projectSettled: (settled: Settled<unknown>, resumed?: boolean) => SettledWorker
 }
 
+type HandIn = Pick<SpawnAdmission, 'profile' | 'authored' | 'args' | 'defaultLabel'> & { sequence: number }
+
 type RoundReport = { workerId: string } | { error: string; reason: string; workerId?: string }
 
 /** The spawn bookkeeping one manager owns; every function below reads and writes it by reference. */
@@ -57,7 +59,7 @@ type AdmissionState = AdmissionDeps & {
   // work `ordinal:0` when a prior process already used that assignment. Use the maximum rather
   // than the number of rows: journals can contain gaps, keyed assignments, and legacy/custom ids.
   readonly unkeyedAssignment: { next: number }
-  readonly handIns: Map<string, (instruction: string) => Promise<RoundReport>>
+  readonly handIns: Map<string, HandIn>
   readonly continuing: Set<string>
   readonly continuedBy: Map<string, string>
   readonly preflightCounts: ReturnType<typeof emptyPreflightCounts>
@@ -90,9 +92,21 @@ export function createSpawnAdmission(deps: AdmissionDeps) {
       if (next !== undefined) {
         return { error: 'already-continued', workerId: next, reason: 'Address the current round by its workerId.' }
       }
-      if (nodeForWorker(state, workerId)?.status !== 'done') return undefined
-      return state.handIns.get(workerId)?.(instruction)
+      const prior = state.handIns.get(workerId)
+      if (!prior || nodeForWorker(state, workerId)?.status !== 'done') return undefined
+      return admitSpawn(state, {
+        profile: prior.profile,
+        authored: prior.authored,
+        args: prior.args,
+        defaultLabel: prior.defaultLabel,
+        task: instruction,
+        key: undefined,
+        continuity: { continuity: 'resume', resume: { ofWorker: workerId, sequence: prior.sequence, handIn: true } },
+        successorOf: workerId,
+        resourcesFromPath: [],
+      })
     },
+    closeHandIn: (workerId: string) => state.handIns.delete(workerId),
   }
 }
 
@@ -308,6 +322,13 @@ async function spawnRound(state: AdmissionState, input: SpawnAdmission) {
   const resources = spawnResources(a.resources)
   const refused = await preflightRefusal(state, effective, { label, task, key, resources })
   if (refused !== undefined) return refused
+  if (
+    input.continuity.continuity === 'resume' &&
+    input.continuity.resume.handIn &&
+    !state.handIns.has(input.continuity.resume.ofWorker)
+  ) {
+    return { error: 'hand-in-closed', reason: 'The hand-in was closed while this return awaited admission.' }
+  }
   const asked = Object.freeze(
     a.budget === undefined ? opts.perWorker : mergeBudget(opts.perWorker, a.budget),
   )
@@ -319,18 +340,18 @@ async function spawnRound(state: AdmissionState, input: SpawnAdmission) {
   const peerMailUrl = peerMail()?.mintCapability(assignmentId)
   // A profile name can be shared by unrelated helpers. Keep the exact admitted recipe
   // and worker identity. Only a backend that preserved both resources registers a hand-in.
-  const review = input.authored === undefined ? undefined : () => {
-    const prior = state.workerByAssignment.get(assignmentId)
-    if (prior === undefined) return
-    const sequence = input.continuity.continuity === 'resume' ? input.continuity.resume.sequence + 1 : 2
-    const args = detachedFrozen({
-      label, resources, goodWhen, ...(a.budget === undefined ? {} : { budget: asked }),
+  let spawnedId: string | undefined
+  const authored = input.authored
+  const sequence = input.continuity.continuity === 'resume' ? input.continuity.resume.sequence + 1 : 2
+  const review = authored === undefined ? undefined : () => {
+    if (spawnedId === undefined) return
+    state.handIns.set(spawnedId, {
+      profile: effective,
+      authored,
+      sequence,
+      defaultLabel: label,
+      args: { label, resources, goodWhen, ...(a.budget === undefined ? {} : { budget: asked }) },
     })
-    state.handIns.set(prior, (instruction) => admitSpawn(state, {
-      profile: effective, authored: input.authored, args, key: undefined, task: instruction,
-      continuity: { continuity: 'resume', resume: { ofWorker: prior, sequence, handIn: true } },
-      successorOf: prior, resourcesFromPath: [], defaultLabel: label,
-    }))
   }
   const spawn = (budget: Budget) =>
     spawnWith(
@@ -358,6 +379,7 @@ async function spawnRound(state: AdmissionState, input: SpawnAdmission) {
     return Promise.resolve(committedSpawnReport(state, res.prior.settled))
   }
   if (res.ok) {
+    spawnedId = res.handle.id
     recordSpawnedWorker(state, res.handle, profile.name, assignmentId)
     // Runtime routes and maps consume only the handle of a started spawn. Constructing a
     // manager-facing capacity report here traverses every previous sibling for every item.

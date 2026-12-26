@@ -31,7 +31,7 @@ export interface WorkerTreeEnv {
     validated: ReturnType<typeof validateGraphSubtask>
   }
   readonly recoveryFactories: WeakMap<MakeWorkerAgent, ExecutorFactory<unknown>>
-  readonly makeLeaf: MakeWorkerAgent
+  readonly makeLeaf: ReturnType<typeof import('./supervise-worker-backend').workerWithDeliverable>
   readonly securityPolicy: Parameters<typeof validateAgentProfileSecurity>[1]
 }
 

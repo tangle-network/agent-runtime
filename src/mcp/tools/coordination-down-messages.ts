@@ -75,6 +75,20 @@ export function createDownMessages({
     )
   }
 
+  // A restarted manager can still identify its own completed hand-ins in the journal.
+  // Only the live index owns delivery or new-round admission.
+  const nodeOf = (workerId: string) => {
+    const reader = scopeNodeReaders.get(opts.scope)
+    const current = reader
+      ? reader.read(workerId)
+      : opts.scope.view.nodes.find((candidate) => candidate.id === workerId)
+    if (current) return current
+    const previous = opts.scope.resume?.view
+    return previous?.nodes.find(
+      (node) => node.id === workerId && node.parent === previous.root && !isLiveNodeStatus(node.status),
+    )
+  }
+
   const authorizeInstruction = (
     kind: 'steer' | 'answer',
     workerId: string,
@@ -83,7 +97,7 @@ export function createDownMessages({
     questionId?: string,
     expect?: SteerExpectation,
   ): ContinuationInstruction => {
-    const workerIdentity = opts.scope.view.nodes.find((node) => node.id === workerId)?.identity
+    const workerIdentity = nodeOf(workerId)?.identity
     let authorizedInstruction = instruction
     if (opts.authorizeDownMessage) {
       if (workerIdentity === undefined) {
@@ -148,14 +162,6 @@ export function createDownMessages({
     })
     await bus.publish({ type: 'delivery-attempt', attempt }, { queue: false })
     return attempt
-  }
-
-  /** One worker, read from the scope's own index when it has one, never by listing them all. */
-  const nodeOf = (workerId: string) => {
-    const reader = scopeNodeReaders.get(opts.scope)
-    return reader === undefined
-      ? opts.scope.view.nodes.find((candidate) => candidate.id === workerId)
-      : reader.read(workerId)
   }
 
   const deliveryOutcome = (workerId: string, delivered: boolean): DownMessageDeliveryOutcome => {

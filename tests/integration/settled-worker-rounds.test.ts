@@ -11,12 +11,24 @@ import { expect, it, onTestFinished } from 'vitest'
 import { createCoordinationTools } from '../../src/mcp/tools/coordination-manager'
 import { recordValue } from '../../src/record-value'
 import { createFileRunContext, createSupervisor, workerFromBackend } from '../../src/runtime/index'
+import type { JudgeWorker } from '../../src/runtime/supervise/judgement'
 import type { ExecutorConfig } from '../../src/runtime/supervise/executor-config'
 import { prepareExecutables, ProcessFixture } from './fixtures/uncertain-create-harness'
 
 const bridgeEntry = process.env.RUNTIME_BRIDGE_PACKAGE_ENTRY
 
-async function exerciseRounds(directory: string, backend: ExecutorConfig) {
+async function bounded<T>(stage: string, action: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([action, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`Timed out after ${ms} ms: ${stage}`)), ms)
+    })])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function exerciseRounds(directory: string, backend: ExecutorConfig, judgeWorker?: JudgeWorker) {
   const runId = 'returned-hand-ins'
   const runDir = join(directory, 'run')
   const context = createFileRunContext(runDir)
@@ -45,13 +57,13 @@ async function exerciseRounds(directory: string, backend: ExecutorConfig) {
           blobs: context.blobs,
           makeWorkerAgent: workerFromBackend(backend),
           perWorker: { maxIterations: 2, maxTokens: 1000 },
-          toolNames: ['spawn_worker', 'steer_agent'],
         })
         await coordination.ready()
         const call = async (name: string, args: Record<string, unknown>) => {
           const tool = coordination.tools.find((entry) => entry.name === name)
           if (!tool) throw new Error(`Missing ${name}`)
-          const report = recordValue(await tool.handler(args))
+          console.info(`${backend.backend} ${name} ${args.workerId ?? args.key}`)
+          const report = recordValue(await bounded(`${backend.backend} ${name}`, tool.handler(args), 15_000))
           if (typeof report?.workerId !== 'string')
             throw new Error(`${name} refused: ${JSON.stringify(report)}`)
           return { ...report, workerId: report.workerId }
@@ -61,14 +73,23 @@ async function exerciseRounds(directory: string, backend: ExecutorConfig) {
           harness: 'codex',
           model: { provider: 'offline', default: 'fixture-model' },
         }
-        let { workerId } = await call('spawn_worker', {
+        const check = judgeWorker ? { goodWhen: { command: 'test -s *.json' } } : {}
+        const awaitWorker = async (workerId: string) => {
+          const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(15_000)])
+          const ids = await bounded(`${backend.backend} settlement ${workerId}`,
+            coordination.awaitSettlement([workerId], signal), 16_000)
+          expect(ids, `${backend.backend} ${workerId}: ${JSON.stringify(scope.view.nodes)}`).toEqual([workerId])
+        }
+        const assignment = {
+          ...check,
           key: 'document',
           profile,
           task: `Draft the document. Remember the review reference ${marker}.`,
-        })
+        }
+        let { workerId } = await call('spawn_worker', assignment)
         let start = performance.now()
         for (let version = 0; version <= faults.length; version++) {
-          expect(await coordination.awaitSettlement([workerId], scope.signal)).toEqual([workerId])
+          await awaitWorker(workerId)
           const settled = coordination.settled().find((entry) => entry.id === workerId)
           if (settled?.status !== 'done' || !settled.outRef)
             throw new Error(`No hand-in: ${JSON.stringify(settled)}`)
@@ -82,6 +103,7 @@ async function exerciseRounds(directory: string, backend: ExecutorConfig) {
             previous: faults.slice(0, Math.max(0, version - 1)).map((fault) => fault.id),
           })
           expect(settled.spent?.tokens).toMatchObject({ input: 3, output: 2 })
+          expect(scope.workerCapacity.unconfirmed).toHaveLength(0)
           expect(scope.budget.reservedTokens).toBe(0)
           expect(scope.budget.committedTokens).toBe(5 * (version === 0 ? 1 : version + 2))
           ids.push(workerId)
@@ -91,14 +113,17 @@ async function exerciseRounds(directory: string, backend: ExecutorConfig) {
             // A later hand-in under the very same profile must not become the steer target.
             const siblingMarker = 'brief-' + randomUUID()
             const sibling = await call('spawn_worker', {
-              profile, key: 'other-document', task: `Draft the other document. Remember ${siblingMarker}.`,
+              ...check, profile, key: 'other-document', task: `Draft the other document. Remember ${siblingMarker}.`,
             })
-            await coordination.awaitSettlement([sibling.workerId], scope.signal)
+            await awaitWorker(sibling.workerId)
             const other = coordination.settled().find((entry) => entry.id === sibling.workerId)
             if (!other?.outRef) throw new Error(`No sibling result: ${JSON.stringify(other)}`)
             const otherOutput = recordValue(await context.blobs.get(other.outRef))
             expect(otherOutput).toMatchObject({ recalled: siblingMarker, previous: [], fixes: [] })
             expect(otherOutput?.documentId).not.toBe(output.documentId)
+            expect(await call('cancel_worker', { workerId: sibling.workerId })).toMatchObject({
+              released: true,
+            })
           }
           const fault = faults[version]
           if (!fault) break
@@ -112,14 +137,30 @@ async function exerciseRounds(directory: string, backend: ExecutorConfig) {
             priorWorkerId: workerId,
             delivered: false,
           })
+          if (version === 0) {
+            const repeated = await call('steer_agent', { workerId, instruction: 'Check the same finding.' })
+            expect(repeated).toMatchObject({
+              outcome: 'continuation-refused',
+              error: 'already-continued',
+              workerId: continued.workerId,
+            })
+          }
           workerId = continued.workerId
         }
+        expect(await call('spawn_worker', assignment)).toMatchObject({
+          resumed: 'completed',
+          workerId: ids[0],
+          outRef: references[0],
+        })
+        expect(scope.budget.reservedTokens).toBe(0)
+        expect(scope.budget.committedTokens).toBe(25)
         return 'accepted'
       },
     },
     task,
     {
       ...context,
+      ...(judgeWorker ? { judgeWorker } : {}),
       runId,
       rootIdentity,
       workerSlots: 1,
@@ -145,10 +186,10 @@ async function exerciseRounds(directory: string, backend: ExecutorConfig) {
           blobs: reopened.blobs,
           makeWorkerAgent: workerFromBackend(backend),
           perWorker: { maxIterations: 2, maxTokens: 1000 },
-          toolNames: ['spawn_worker', 'steer_agent'],
           replaySettlements: true,
         })
         await coordination.ready()
+        expect(coordination.settled().map((worker) => worker.id)).toEqual(expect.arrayContaining(ids))
         const steer = coordination.tools.find((tool) => tool.name === 'steer_agent')!
         return steer.handler({ workerId: ids.at(-1), instruction: 'Please check the legend.' })
       },
@@ -172,6 +213,7 @@ it.skipIf(!bridgeEntry)('returns three hand-ins through Bridge and resumes the n
   const executable = join(directory, 'codex')
   await copyFile(new URL('./fixtures/returned-worker-codex.cjs', import.meta.url), executable)
   await chmod(executable, 0o700)
+  const bearer = 'loopback-fixture-only'
   const child = fork(new URL('./fixtures/returned-worker-bridge.mjs', import.meta.url), [], {
     execArgv: [],
     env: {
@@ -180,6 +222,7 @@ it.skipIf(!bridgeEntry)('returns three hand-ins through Bridge and resumes the n
       CODEX_HOME: join(home, '.codex'),
       RUNTIME_BRIDGE_PACKAGE_ENTRY: bridgeEntry,
       BRIDGE_HOST: '127.0.0.1',
+      BRIDGE_BEARER: bearer,
       BRIDGE_DATA_DIR: join(directory, 'bridge'),
       BRIDGE_BACKENDS: 'codex',
       BRIDGE_TRACE: 'off',
@@ -189,20 +232,28 @@ it.skipIf(!bridgeEntry)('returns three hand-ins through Bridge and resumes the n
   })
   const closed = once(child, 'close')
   try {
-    const [message] = await Promise.race([
+    const [message] = await bounded('Bridge listener readiness', Promise.race([
       once(child, 'message'),
       closed.then(([code]) => { throw new Error(`Bridge exited before readiness (${code})`) }),
-    ])
+    ]), 15_000)
     if (typeof message?.url !== 'string') throw new Error('Bridge supplied no listener')
-    await exerciseRounds(directory, {
+    await bounded('Bridge returned hand-ins and journal replay', exerciseRounds(directory, {
       backend: 'bridge',
       bridgeUrl: message.url,
+      bridgeBearer: bearer,
       cwd: workspace,
       outputFormat: 'json',
-    })
+    }), 45_000)
   } finally {
     if (child.connected) child.disconnect()
-    await closed
+    const terminate = setTimeout(() => child.kill('SIGTERM'), 1500)
+    const kill = setTimeout(() => child.kill('SIGKILL'), 3500)
+    try {
+      await bounded('Bridge child exit after shutdown', closed, 6000)
+    } finally {
+      clearTimeout(terminate)
+      clearTimeout(kill)
+    }
   }
 }, 90_000)
 
@@ -220,12 +271,29 @@ it('returns three hand-ins through the Sandbox SDK and releases the box between 
     trustLocalCliAuth: false,
     directExec: false,
   })
+  const judged: Array<{ nodeId: string; status: string | undefined }> = []
+  const journal = createFileRunContext(join(fixture.directory, 'run')).journal
+  const judge: JudgeWorker = async ({ node, goodWhen }) => {
+    const events = (await journal.loadTree('returned-hand-ins')) ?? []
+    const admission = events.find((entry) => entry.kind === 'execution-admitted' &&
+      entry.id === node.nodeId && entry.admission.phase === 'environment')
+    const id = admission?.kind === 'execution-admitted' && admission.admission.phase === 'environment'
+      ? admission.admission.environmentId : undefined
+    const box = id ? await client.get(id) : undefined
+    judged.push({ nodeId: node.nodeId, status: box?.status })
+    return { result: box?.status === 'running' ? 'pass' : 'fail', reason: 'workspace lifecycle', by: goodWhen.command! }
+  }
   await exerciseRounds(fixture.directory, {
     backend: 'provider',
-    provider: createTangleProvider({ client }),
+    provider: createTangleProvider({
+      client,
+      modelCredentials: { apiKeyEnv: 'RETURNED_WORKER_FIXTURE_KEY', baseUrl: fixture.url },
+    }),
     reviewSandbox: client,
     outputFormat: 'json',
-  })
+  }, judge)
+  expect(judged.map((row) => row.status)).toEqual(Array(5).fill('running'))
+  expect(new Set(judged.map((row) => row.nodeId)).size).toBe(5)
   const state = await fixture.state()
   expect(state.failures).toEqual([])
   expect(state.boxes).toHaveLength(2)

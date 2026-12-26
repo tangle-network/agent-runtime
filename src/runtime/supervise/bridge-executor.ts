@@ -282,9 +282,9 @@ export const bridgeExecutor: ExecutorFactory<unknown> = (spec, ctx) => {
         onProviderDispatchNotStarted: () => recordRuntimeOwnedProviderDispatchNotStarted(executor),
         onProviderModel: (model) => recordRuntimeOwnedProviderModel(executor, model),
         onProviderIdentityConflict: () => recordRuntimeOwnedProviderIdentityConflict(executor),
+        checkHandIn: retainedExecutorContext(ctx)?.checkBridgeHandIn,
         onArtifact: (a) => {
           artifact = a
-          if (a.outcome?.success !== false) retainedExecutorContext(ctx)?.onReviewable?.()
         },
         onProfileMaterialization: (receipt) => {
           if (acknowledged !== undefined) {

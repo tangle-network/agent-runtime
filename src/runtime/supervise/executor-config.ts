@@ -147,8 +147,17 @@ export function snapshotExecutorConfig(
         reviewSandbox,
         ...decisionData
       } = config
-      if (reviewSandbox !== undefined && (typeof reviewSandbox.get !== 'function' || shared || config.steering || config.placements || config.destroyOnSettle === false)) {
-        throw new ValidationError('createExecutor provider: reviewSandbox requires one dedicated retained provider and a Sandbox client with get()')
+      if (
+        reviewSandbox !== undefined &&
+        (typeof reviewSandbox.get !== 'function' ||
+          shared ||
+          config.steering ||
+          config.placements ||
+          config.destroyOnSettle === false)
+      ) {
+        throw new ValidationError(
+          'createExecutor provider: reviewSandbox requires one dedicated retained provider and a Sandbox client with get()',
+        )
       }
       if (checkpointForNode !== undefined && typeof checkpointForNode !== 'function')
         throw new ValidationError('createExecutor provider: checkpointForNode must be a function')

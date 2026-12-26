@@ -208,7 +208,7 @@ export interface CliWorktreeBridgeSeam {
 export interface ProviderSeam extends ProviderExecutorOptions {
   /** The same Sandbox SDK client used to construct the dedicated provider. A supervised leaf
    * can stop its sandbox at hand-in and resume it when its manager returns work for revision. */
-  reviewSandbox?: { get(id: string): Promise<SandboxInstance | null> }
+  reviewSandbox?: { get(id: string, options?: { signal?: AbortSignal }): Promise<SandboxInstance | null> }
   provider: AgentEnvironmentProvider | string
   registry?: AgentEnvironmentProviderRegistry
   /**

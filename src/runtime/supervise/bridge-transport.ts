@@ -6,9 +6,11 @@ import { Readable } from 'node:stream'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { BackendTransportError, ValidationError } from '../../errors'
 import { isFiniteNumber } from '../../finite-number'
+import { recordValue } from '../../record-value'
 import { RUNTIME_LIMIT_DEFAULTS, runtimeLimitMs } from '../runtime-limits'
 import { errorMessage, sleep } from '../util'
 import { abortReason, runAbortable } from './abortable'
+import { WorkerHandInUnavailableError } from './retained-executor'
 import {
   type BridgeSeam,
   type ResolvedBridgeModelCredential,
@@ -144,6 +146,70 @@ function bridgeGet(
     req.on('close', () => signal?.removeEventListener('abort', abort))
     req.end()
   })
+}
+
+/** The native mapping the bridge will use for the next turn in this worker's directory. */
+export interface BridgeWorkerHandIn {
+  readonly nativeId: string
+  readonly createdAt: number
+  readonly turns: number
+}
+
+/** A named bridge session can outlive, or lose, its mapping to a native session. Check the
+ * same legacy row the chat endpoint reads; a placeholder without a native ID proves nothing. */
+async function readBridgeWorkerHandIn(
+  seam: BridgeSeam,
+  sessionId: string,
+  harness: string,
+  signal: AbortSignal,
+): Promise<BridgeWorkerHandIn | undefined> {
+  if (!seam.cwd) return undefined
+  const query = new URLSearchParams({ session_id: sessionId, backend: harness })
+  const response = await bridgeGet(
+    seam,
+    `/v1/sessions?${query}`,
+    BRIDGE_RUN_STATE_TIMEOUT_MS,
+    AbortSignal.any([signal, AbortSignal.timeout(BRIDGE_RUN_STATE_TIMEOUT_MS)]),
+  )
+  if (response.status !== 200) return undefined
+  const data = recordValue(JSON.parse(response.body))?.data
+  const row = Array.isArray(data) && data.length === 1 ? recordValue(data[0]) : undefined
+  if (
+    row?.externalId !== sessionId || row.backend !== harness || row.cwd !== seam.cwd ||
+    typeof row.internalId !== 'string' || !row.internalId || !isFiniteNumber(row.createdAt) ||
+    !isFiniteNumber(row.turns) || row.turns < 1
+  ) return undefined
+  return { nativeId: row.internalId, createdAt: row.createdAt, turns: row.turns }
+}
+
+export function bridgeWorkerHandInCheck(args: {
+  seam: BridgeSeam
+  sessionId: string
+  harness: string
+  returning: boolean
+  handIns: Map<string, BridgeWorkerHandIn>
+  onReviewable: () => void
+}) {
+  const { seam, sessionId, harness, handIns } = args
+  const prior = args.returning ? handIns.get(sessionId) : undefined
+  if (args.returning && !prior)
+    throw new WorkerHandInUnavailableError('the native bridge hand-in is no longer available')
+  return async (signal: AbortSignal, stage: 'start' | 'finish'): Promise<void> => {
+    if (!prior && stage === 'start') return
+    const current = await readBridgeWorkerHandIn(seam, sessionId, harness, signal).catch(() => undefined)
+    if (
+      prior && (!current || current.nativeId !== prior.nativeId || current.createdAt !== prior.createdAt ||
+      (stage === 'start' ? current.turns !== prior.turns : current.turns <= prior.turns))
+    ) {
+      const detail = `Bridge did not confirm the native conversation and workspace at round ${stage}`
+      if (stage === 'start') throw new WorkerHandInUnavailableError(detail)
+      throw new ValidationError(detail)
+    }
+    if (current && stage === 'finish') {
+      handIns.set(sessionId, current)
+      args.onReviewable()
+    }
+  }
 }
 
 interface BridgeModelRouteRefusal {

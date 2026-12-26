@@ -11,7 +11,7 @@ import { createFlowRun, flowOfSubtask, routeFlowOf } from './graph-flow'
 import { graphSubtaskOf } from './graph-topology'
 import { buildNestedManagerDeps, type ManagedChild, type OwnFlow } from './nested-manager-deps'
 import { registerRetainedExecutorPreparation } from './retained-executor'
-import { createExecutor, type ExecutorConfig } from './runtime'
+import { createExecutor } from './runtime'
 import {
   type AdmittedSpawn,
   admitSpawn,
@@ -29,7 +29,7 @@ import {
   assertProfileContract,
   isExternalSupervisor,
 } from './supervise-profile-admission'
-import { withModelSubstitution, workerFromBackend } from './supervise-worker-backend'
+import { withModelSubstitution } from './supervise-worker-backend'
 import {
   ownSubmissionDeliverable,
   providerVisibleProfile,
@@ -89,7 +89,7 @@ function selectedLeaf(
   spawnContext: WorkerSpawnContext,
   recovering: boolean,
 ): ReturnType<MakeWorkerAgent> {
-  const { options, deliverable, runNamespace } = env.setup
+  const { options, runNamespace } = env.setup
   const { childDeliverable } = admitted
   // A check node of the run's own flow runs its command for routes, map joins and recovery.
   const name = admitted.authorized.name ?? ''
@@ -122,17 +122,8 @@ function selectedLeaf(
         ),
       }),
     )
-  if (childDeliverable !== deliverable && !options.backend) {
-    throw new ValidationError(
-      'supervise: resolveDeliverable selected a per-spawn deliverable but there is no backend to derive that leaf from; makeLeafAgent owns its own completion check',
-    )
-  }
-  const makeSelectedLeaf =
-    childDeliverable === deliverable
-      ? env.makeLeaf
-      : workerFromBackend(options.backend as ExecutorConfig, childDeliverable)
   return withModelSubstitution(
-    makeSelectedLeaf(
+    env.makeLeaf(
       admitted.authorized,
       Object.freeze({
         ...admitted.authorizedContext,
@@ -142,6 +133,7 @@ function selectedLeaf(
           spawnContext.assignmentId,
         ),
       }),
+      childDeliverable,
     ),
     admitted.modelSubstitution,
   )

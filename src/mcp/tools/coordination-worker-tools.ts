@@ -649,8 +649,8 @@ function cancelWorkerTool({ opts, spawn, workers }: WorkerToolsCtx): McpToolDesc
       'take back what a stalled or no-longer-needed worker holds (for example when spawn_worker ' +
       'is refused budget-exhausted while workers you no longer need hold the budget). The ' +
       'cancelled worker still settles `down`, delivered in your next wake with what it spent. ' +
-      'For a worker that settled with a `budgetStop` and still holds its session, this releases ' +
-      'that session instead (`released: true`). ' +
+      'For a settled worker that holds a hand-in or budget-stopped session, this closes it ' +
+      'to further returns and releases any held workspace (`released: true`). ' +
       'Refused (`error: "not-live"`) for a worker that already settled or is not yours.',
     inputSchema: {
       type: 'object',
@@ -672,16 +672,16 @@ function cancelWorkerTool({ opts, spawn, workers }: WorkerToolsCtx): McpToolDesc
       const worker = nodes.find((node) => node.id === workerId)
       const cancelled =
         worker && isLiveNodeStatus(worker.status) ? spawn.abortWorker(workerId, why) : undefined
-      if (
-        cancelled === undefined &&
-        worker?.parent === root &&
-        (await opts.scope.releaseHeld?.(workerId, 'cancel-worker')) === true
-      ) {
-        return {
-          released: true,
-          workerId,
-          live: workers.liveWorkerCount(),
-          queued: workers.queuedWorkerCount(),
+      if (cancelled === undefined && worker?.parent === root) {
+        const closed = spawn.closeHandIn(workerId)
+        const released = await opts.scope.releaseHeld?.(workerId, 'cancel-worker')
+        if (closed || released) {
+          return {
+            released: true,
+            workerId,
+            live: workers.liveWorkerCount(),
+            queued: workers.queuedWorkerCount(),
+          }
         }
       }
       if (cancelled === undefined) {

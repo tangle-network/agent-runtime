@@ -154,6 +154,10 @@ export async function finalizeSettlement<Out>(
   ) {
     await appendTeardownConfirmation(args.journal, args.root, child.id, at)
     budgetLeases.get(args.pool)?.acknowledgeTeardown(child.admission.ticket)
+  } else if (child.held?.continuation.handIn) {
+    // A stopped sandbox holds no running allocation. Release the same measured backing
+    // while retaining custody of the filesystem until actual deletion or transfer.
+    budgetLeases.get(args.pool)?.acknowledgeTeardown(child.admission.ticket)
   }
   // A terminal cursor must never hide inference that has not reached the parent journal.
   if (settlement.metered) {

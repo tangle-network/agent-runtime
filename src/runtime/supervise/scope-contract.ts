@@ -222,6 +222,7 @@ export interface LiveChild {
   /** The environment a settled budget-stopped turn kept for a same-key continuation, until it is
    *  released or handed to the successor node. */
   held?: { readonly continuation: HeldForContinuation; clearCeiling?: () => void }
+  parkHandIn?: (signal: AbortSignal) => Promise<void>
   /** The environment admission of this child's current invocation: what a continuation reuses. */
   readEnvironmentAdmission?: () => RetainedRunEnvironmentAdmission | undefined
   acceptedResult?: ExecutorResult<unknown>

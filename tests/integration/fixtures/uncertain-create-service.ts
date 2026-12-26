@@ -329,6 +329,17 @@ async function tool(run: NativeRun, name: string, args: object): Promise<unknown
     throw new Error(`MCP ${name} refused: ${JSON.stringify(result)}`)
   return result.result
 }
+// The SDK posts text parts as UTF-8 bytes encoded in base64 to /agents/run/stream.
+function readTextPrompt(parts: unknown): string {
+  if (!Array.isArray(parts)) throw new Error('Missing sandbox prompt parts')
+  return parts.map((part) => {
+    const row = object(part)
+    if (row.type !== 'text' || typeof row.text !== 'string')
+      throw new Error('Expected a text prompt part')
+    return Buffer.from(row.text, 'base64').toString('utf8')
+  }).join('\n')
+}
+
 function runProfile(run: NativeRun): Record<string, unknown> {
   return object(
     run.backend.profile ?? state.boxes.find((box) => box.id === run.environmentId)?.backend.profile,
@@ -785,7 +796,7 @@ async function runtime(
       backend: input.backend === undefined ? stored.backend : object(input.backend),
       status: 'running',
       terminalReads: 0,
-      ...(scenario === 'json-returned-worker' ? { reviewPrompt: JSON.stringify(input.prompt ?? input.parts) } : {}),
+      ...(scenario === 'json-returned-worker' ? { reviewPrompt: readTextPrompt(input.parts) } : {}),
       ...(typeof input.turnId === 'string' ? { turnId: input.turnId } : {}),
     }
     state.runs.push(run)

@@ -45,6 +45,9 @@ export interface StoppedWorkerHandIn {
   resume(signal: AbortSignal): Promise<void>
 }
 
+/** Runtime refused a returned round before sending its first model request. */
+export class WorkerHandInUnavailableError extends Error {}
+
 export interface RetainedExecutorContext {
   readonly handIn?: StoppedWorkerHandIn
   readonly parkHandIn?: (
@@ -52,7 +55,12 @@ export interface RetainedExecutorContext {
     previousRun: AgentExactRunControlRef,
     signal: AbortSignal,
   ) => Promise<StoppedWorkerHandIn>
+  /** Scope invokes this after live judgements, traces, and the result's spend have settled. */
+  readonly onHandInReady?: (park: (signal: AbortSignal) => Promise<void>) => void
+  /** PeerMailbox stores each accepted envelope behind this worker's Runtime-issued read_mail URL. */
+  readonly peerMailboxMounted?: true
   readonly onReviewable?: () => void
+  readonly checkBridgeHandIn?: (signal: AbortSignal, stage: 'start' | 'finish') => Promise<void>
   /** Selection sealed in this input before its normal native dispatch. */
   readonly modelSelection?: AgentRunModelChangeCapability['selection']
   readonly previousRun?: AgentExactRunControlRef
