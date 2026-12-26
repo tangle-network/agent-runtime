@@ -546,6 +546,7 @@ export function transientFailureKind(error: unknown): 'infra' | 'deterministic' 
       executorFailureInfra({
         error: cause.reported,
         ...(cause.errorCode === undefined ? {} : { errorCode: cause.errorCode }),
+        ...(cause.statusCode === undefined ? {} : { statusCode: cause.statusCode }),
       })
     )
       return true
