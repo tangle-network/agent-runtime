@@ -246,3 +246,53 @@ describe('release admission reads own members beside a heritage clause over a de
     expect(result.admitted).toBe(false)
   })
 })
+
+describe('release admission for a callable projected from a local factory', () => {
+  const selected = 'reserve(recover: (value: string) => boolean): Promise<string>;'
+  const property = "readonly reserved?: ReturnType<typeof factory>['reserve'];"
+  const declarations = (member: string, field: string, extra = '', base = 'Base') =>
+    `interface Base { ready(): void; kind: 'ready'; }
+declare function factory(): ${base} & { ${member} ${extra} };
+export interface Handle { ${field} }`
+
+  const cases = [
+    { change: 'an unrelated sibling', member: selected, extra: 'notes(): void;', admitted: true },
+    {
+      change: 'a different result',
+      member: selected.replace('Promise<string>', 'Promise<number>'),
+    },
+    { change: 'a removed property', field: '' },
+    { change: 'a missing selected member', member: '' },
+    { change: 'a required property', field: property.replace('?:', ':') },
+    { change: 'a writable property', field: property.replace('readonly ', '') },
+    {
+      change: 'a changed callback parameter',
+      member: selected.replace('value: string', 'value: number'),
+    },
+    { change: 'an overload', extra: 'reserve(): Promise<number>;' },
+    { change: 'an overlapping intersection', base: 'Base & { reserve(): number; }' },
+    { change: 'conflicting sibling discriminants', extra: "kind: 'stopped';" },
+    { change: 'an opaque intersection', base: 'Record<string, unknown>' },
+  ]
+
+  it.each(cases)('checks $change on packed declarations', async (edit) => {
+    const { work, env, registry } = await setup()
+    const name = '@fixture/projection'
+    const manifest = (version: string) => ({
+      name,
+      version,
+      exports: { '.': { types: './dist/index.d.ts' } },
+    })
+    const previous = await pack(work, manifest('1.0.0'), declarations(selected, property))
+    registry.publish(name, '1.0.0', await readFile(previous))
+    const candidate = await pack(
+      work,
+      manifest('1.0.1'),
+      declarations(edit.member ?? selected, edit.field ?? property, edit.extra, edit.base),
+    )
+    const result = await admit(env, candidate)
+    expect(result.output).toContain(edit.admitted ? 'admitted over 1.0.0' : 'needs a major bump')
+    if (!edit.admitted) expect(result.output).toContain('Handle')
+    expect(result.admitted).toBe(Boolean(edit.admitted))
+  })
+})

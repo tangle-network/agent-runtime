@@ -213,6 +213,8 @@ const readModule = (file, modules) => {
     declarations,
     exported,
     starSources,
+    importsReturnType: parsed.program.body.some((node) => node.type === 'ImportDeclaration' &&
+      node.specifiers.some((specifier) => specifier.local.name === 'ReturnType')),
   }
   modules.set(file, module)
   return module
@@ -562,6 +564,63 @@ const statedNames = (members) => members.every((member) =>
   (member.type === 'TSPropertySignature' || (member.type === 'TSMethodSignature' && member.kind === 'method')) &&
   !member.computed && (member.key.type === 'Identifier' || typeof member.key.value === 'string'))
   ? members.map((member) => (member.key.type === 'Identifier' ? member.key.name : member.key.value)) : null
+
+// ReturnType<typeof factory>['key'] exposes just one value. Read it only when
+// every constituent states its keys and exactly one supplies a single callable.
+const projectedCallable = (type, module, ctx) => {
+  if (type?.type !== 'TSIndexedAccessType' || type.indexType.type !== 'TSLiteralType') return null
+  const key = type.indexType.literal.value
+  const result = type.objectType
+  if (typeof key !== 'string' || result.type !== 'TSTypeReference' ||
+      result.typeName.type !== 'Identifier' || result.typeName.name !== 'ReturnType' ||
+      result.typeArguments?.params.length !== 1 || module.importsReturnType ||
+      module.declarations.has('ReturnType')) return null
+  const [query] = result.typeArguments.params
+  if (query.type !== 'TSTypeQuery' || query.typeArguments || query.exprName.type !== 'Identifier') return null
+  const factories = module.declarations.get(query.exprName.name)
+  if (factories?.length !== 1) return null
+  const [factory] = factories
+  if (factory.type !== 'TSDeclareFunction' || factory.typeParameters || !factory.returnType) return null
+  const returned = unwrap(factory.returnType.typeAnnotation)
+  let signature = null
+  const seen = new Set()
+  for (const part of returned.type === 'TSIntersectionType' ? returned.types : [returned]) {
+    const item = unwrap(part)
+    let owner = module
+    let members
+    if (item.type === 'TSTypeLiteral') members = item.members
+    else {
+      if (item.type !== 'TSTypeReference' || item.typeArguments || item.typeName.type !== 'Identifier') return null
+      const target = resolveBinding(module.file, item.typeName.name, ctx)
+      if (!target?.file) return null
+      owner = readModule(target.file, ctx.modules)
+      const nodes = owner.declarations.get(target.name)
+      if (nodes?.length !== 1) return null
+      const [node] = nodes
+      if (node.type !== 'TSInterfaceDeclaration' || node.typeParameters || node.extends?.length) return null
+      members = node.body.body
+    }
+    const names = statedNames(members)
+    if (!names) return null
+    for (const [index, name] of names.entries()) {
+      // Conflicting discriminants elsewhere can reduce the entire intersection to never.
+      if (seen.has(name)) return null
+      seen.add(name)
+      if (name !== key) continue
+      const member = members[index]
+      if (member.optional ||
+          (member.type !== 'TSMethodSignature' && unwrap(member.typeAnnotation?.typeAnnotation)?.type !== 'TSFunctionType')) return null
+      // A polymorphic this can depend on the unselected members.
+      if (/\bthis\b/.test(owner.source.slice(member.start, member.end))) return null
+      signature = normalizedDeclaration(owner, member, null, ctx, new Set())
+    }
+  }
+  if (signature === null) return null
+  // A result signature can query a factory parameter with typeof.
+  const params = factory.params.map((param) => normalizedDeclaration(module, param, null, ctx, new Set()))
+  return digestOf(JSON.stringify(['projected callable', ...params, signature]))
+}
+
 const typeNames = (type, file, ctx, reached, depth) => {
   type = unwrap(type)
   if (type?.type === 'TSTypeLiteral') return statedNames(type.members)
@@ -705,7 +764,7 @@ const partsOfOrigin = (origin, ctx, visiting = new Set(), mutable = false) => {
     }
     return true
   }
-  const memberParts = (members, parts) => {
+  const memberParts = (members, parts, projectCallables = false) => {
     for (const member of members) {
       // A quoted key (`'@id'`) is written as JSON so it never reads as a structural key.
       const name = memberName(member)
@@ -721,7 +780,8 @@ const partsOfOrigin = (origin, ctx, visiting = new Set(), mutable = false) => {
         parts[key] = [digest(member), functionParts(member)]
       } else {
         const annotation = member.typeAnnotation?.typeAnnotation
-        parts[key] = annotation ? typePart(annotation) : digest(member)
+        const projected = projectCallables ? projectedCallable(annotation, module, ctx) : null
+        parts[key] = projected ?? (annotation ? typePart(annotation) : digest(member))
       }
     }
     return parts
@@ -875,7 +935,7 @@ const partsOfOrigin = (origin, ctx, visiting = new Set(), mutable = false) => {
       parts[`~override ${member.key.name}`] = digest(member)
       return false
     })
-    memberParts(own, parts)
+    memberParts(own, parts, !node.typeParameters)
   } else if (node.type === 'TSTypeAliasDeclaration') {
     const type = unwrap(node.typeAnnotation)
     // Readonly keeps the keys and optionality of a record. Keep the wrapper in the comparison
@@ -888,7 +948,7 @@ const partsOfOrigin = (origin, ctx, visiting = new Set(), mutable = false) => {
       resolveBinding(module.file, 'Readonly', ctx) === null && unwrap(type.typeArguments.params[0])
     parts = record?.type === 'TSTypeLiteral' && record.members.every((m) => m.type === 'TSPropertySignature' && !m.computed)
       ? { '~readonly': typePart(record) }
-      : typeParts(type)
+      : type.type === 'TSTypeLiteral' ? memberParts(type.members, {}, !node.typeParameters) : typeParts(type)
   } else if (node.type === 'VariableDeclaration' && node.declarations.length === 1) {
     // A function-typed binding is called like a declared function; its kind still matters.
     if (node.declarations[0].init || node.declarations[0].definite || node.declarations[0].id.optional) return null
