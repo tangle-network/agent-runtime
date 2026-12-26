@@ -584,8 +584,8 @@ describe('a worker told to hand in', () => {
     const { id } = await tree.directorTree()
     const settled = ofKind(await tree.rootEvents(), 'settled').find((event) => event.id === id)
     expect(settled).toMatchObject({ status: 'done' })
-    expect(result).toMatchObject({ kind: 'winner', out: ACCEPTED })
     expect(tree.directorSubmittedAt()).toBeLessThan(tree.deadlineAt)
+    expect(result).toMatchObject({ kind: 'winner', out: ACCEPTED })
   }, 40_000)
 })
 

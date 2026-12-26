@@ -46,13 +46,13 @@ import { rootSegmentOf } from './supervise-root-profile'
 import { prepareSuperviseIdentity, prepareSuperviseRun } from './supervise-run-setup'
 import { assertSqlRunProvider } from './supervise-sql-admission'
 import { createRootHandle, createSupervisor, DEFAULT_MAX_DEPTH } from './supervisor'
-import { createRunSupervisor } from './supervisor-run'
 import {
   type SupervisorAgentDeps,
   type SupervisorProfile,
   supervisorAgent,
   supervisorAgentWithTestBrain,
 } from './supervisor-agent'
+import { createRunSupervisor } from './supervisor-run'
 import type {
   Agent,
   RootHandle,
