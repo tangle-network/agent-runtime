@@ -69,9 +69,13 @@ test('the worker gets the taxpayer documents and never an expected amount; no ca
   const { notes } = await adapter.evaluate(task!, '')
   assert.deepEqual(Object.keys(JSON.parse(notes!)), ['linesRight', 'lines'])
 
-  const setUp = (pdfs: unknown) =>
-    execFileSync('sh', ['-c', adapter.runtime.workspaceSetup!({ ...task!, metadata: { ...task!.metadata, pdfs } }).command], { cwd: root })
-  assert.throws(() => setUp(['missing.pdf', ...(task!.metadata!.pdfs as string[])]), /404/)
+  // The same command, reading the pinned checkout instead of GitHub's file host.
+  const setUp = (pdfs: unknown) => {
+    const { command } = adapter.runtime.workspaceSetup!({ ...task!, metadata: { ...task!.metadata, pdfs } })
+    const local = command.replaceAll(`https://raw.githubusercontent.com/column-tax/tax-calc-bench/${TAXCALCBENCH_COMMIT}/`, `file://${checkout}/`)
+    execFileSync('sh', ['-c', local], { cwd: root })
+  }
+  assert.throws(() => setUp(['missing.pdf', ...(task!.metadata!.pdfs as string[])]))
   setUp(task!.metadata!.pdfs)
   const documents = join(root, 'taxpayer-documents')
   const names = (await readdir(documents)).sort()
