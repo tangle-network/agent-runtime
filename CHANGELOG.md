@@ -1,3 +1,23 @@
+## 17.0.2
+
+Runtime installs beside `@tangle-network/agent-eval` 4 as well as 2 and 3. Nothing Runtime uses changed in 4.0.0. `@tangle-network/agent-bench` stays on 3, because its stored results were measured there.
+
+`sandboxCheckRunner` runs a candidate through the sandbox's exact launch, so everything the candidate started ends with its check and cannot reach the next candidate's check in the same box. The check program goes in on stdin instead of the command line, and a candidate that outruns `timeoutMs` counts as crashed. A channel with only `exec` works as before. Earlier versions use a plain `exec`: on a sandbox that keeps background programs running after a command, what one candidate leaves there is still running during the next candidate's check. Upgrade if several candidates share one box.
+
+The profile-authoring skill no longer shows a worker that pays from a subscription. Its example runs on `tangle-router`, and the skill says to leave out who pays unless the admitted profile for that seat names it. A lead that copied the old word started workers nobody could pay for.
+
+A run that Sandbox finished, but whose answer was cut off on the way (`ANSWER_INCOMPLETE`), now counts as done. Runtime read it as a failed turn, so a driver, a lead or `runAgentRounds` started the same work a second time, with a second bill and a second push or e-mail. The turn keeps the text that arrived, its events say the end is missing, and the whole answer is in the session's messages.
+
+A lead now hears inside its running turn that a worker finished, failed or may be stuck. It heard at its next wake, after the turn. The note says who, how it ended and which `observe_agent` call reads the result, and workers that end together share one note. It goes to leads whose harness reads a message at its next model call, as `@tangle-network/cli-agent-registry` records it: Claude Code, Codex, OpenCode and Pi with 0.15.600, more with later versions. The provider must offer live steering. Every other lead keeps the wake after its turn. A note is never sent twice when its delivery is unknown; its events then come with the next wake.
+
+`claimsAuthority`, the check `send_mail` runs on a subject and a body, now normalises text before it compares it with the reserved phrases. A message that passes is delivered exactly as it was written.
+
+A call refused because the key's monthly limit is used up (HTTP 402, `monthly_budget_exhausted`) is now treated like every other refusal for money: a lead waits and asks again, or ends as `budget-exhausted`. Before, it counted as an ordinary failure.
+
+Model prices from the Router catalog at e2a674a8ed (committed 2026-12-25): 152 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+
+Remove an internal depth check nothing called. Router refuses calls nested too deep, as before. No exported name changes.
+
 ## 17.0.1
 
 17.0.0 was published without a full production run. 17.0.1 adds the repairs below; it was released after its complete checks and before its first production run.
