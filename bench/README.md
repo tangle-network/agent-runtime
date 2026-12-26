@@ -81,7 +81,7 @@ Each destination contains the untouched evaluator tree under `evaluator/`, raw `
 The destination must be unique and absent; an existing path fails loud instead of overwriting evidence.
 Failed evaluators throw `StagedJudgeError` with the same `judgeArtifacts` receipt after retaining partial logs.
 
-## Official-data adapters: tau2/tau3, DABStep, FinResearchBench
+## Official-data adapters: tau2/tau3, DABStep, FinResearchBench, TaxCalcBench
 
 Fixture mode (`TAU2_FIXTURES=1`, `TAU3_FIXTURES=1`, `DABSTEP_FIXTURES=1`, `FINRESEARCHBENCH_FIXTURES=1`) proves adapter plumbing only.
 A fixture result is never a benchmark score.
@@ -92,6 +92,7 @@ A benchmark score requires the official data below plus the benchmark's own judg
 | `tau2-bench` / `tau3-banking` | `TAU2_BENCH_DIR` / `TAU3_BENCH_DIR` = clean git checkout of [sierra-research/tau2-bench](https://github.com/sierra-research/tau2-bench); domain via `TAU2_DOMAIN` / `TAU3_DOMAIN` | tau2's own reward recomputation over a tau `results.json` trajectory |
 | `dabstep` | `DABSTEP_DIR` = checkout of [EnvCommons/DABStep](https://github.com/EnvCommons/DABStep) (`grade.py`, `splits/`, `files/`); released `dataset.csv` beside it or via `DABSTEP_DATASET_CSV` | official `grade.py`, deterministic, no LLM |
 | `finresearchbench` | `FINRESEARCHBENCH_DATA_FILE` = JSON/JSONL export whose rows carry `judge_system_prompt` and `judge_prompt_template` | official logic-tree model judge over the Tangle router (`TANGLE_API_KEY`) |
+| `taxcalcbench` | `TAXCALC_BENCH_DIR` = clean checkout of [column-tax/tax-calc-bench](https://github.com/column-tax/tax-calc-bench) (MIT) at the commit the adapter pins | the publisher's TY2025 line scorer, deterministic, no LLM; a missing line is wrong |
 
 **tau2/tau3.**
 Run `uv sync --extra knowledge` inside the checkout and set `AGENT_BENCH_PYTHON=<checkout>/.venv/bin/python3` so the loader and judge run in the interpreter that holds the `tau2` distribution.
@@ -109,6 +110,24 @@ Point `DABSTEP_DATASET_CSV` at an absolute row-file path when the checkout and t
 The judge is a model call, so its score records the exact judge turn usage on `BenchEvaluation.judgeUsage` (tokens, cost, model).
 `tokensKnown: false` and `usdKnown: false` survive verbatim; an unknown judge cost never reads as zero spend.
 `FINRESEARCHBENCH_JUDGE_MODEL` (or `JUDGE_MODEL`) selects the judge; `FINRESEARCHBENCH_PASS_THRESHOLD` moves the resolve bar from 0.8.
+
+**TaxCalcBench (tax year 2025).**
+Practice only, never a final exam: the 50 expected returns are public, so an agent with web search can look them up.
+No case is ever in the `holdout` split, and every score carries `raw.answersArePublic`.
+Run it with the web off, or log every search and count a run as wrong when it looked for the case, as the publisher does.
+The publisher asks that its inputs, answers and model outputs stay out of model training, so keep run records and traces of it out of training sets too.
+
+`score` and `passed` are the strict whole return: every scored line right to the dollar.
+`dimensions.lineScore` is the share of lines right.
+The publisher's scorer reads a line it cannot find as 0, so it accepts a return that leaves out a line whose right value is 0 (251 of the 820 scored lines).
+Here a scored line that is left out, given twice or unreadable is wrong; `raw.publisherStrict` keeps the publisher's own verdict, which is the one to compare with its leaderboard.
+
+Three cases expect a deduction the input says has no evidence: `ty25-ca-008`, `ty25-il-003` and `ty25-va-002`.
+The publisher changed the expected return of `ty25-va-006` on 2026-12-03, so older scores of that case differ.
+All four carry a `warning` in their metadata and score; the publisher's [open issues](https://github.com/column-tax/tax-calc-bench/issues) question more.
+
+The setup puts the taxpayer's PDFs in `./taxpayer-documents`, so the worker must be able to open files.
+The judge's Python (`AGENT_BENCH_PYTHON`) needs `lxml` and `numpy`.
 
 ## Pier custom candidates
 

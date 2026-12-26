@@ -7,8 +7,8 @@ import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFile)
 // Checks out the publishers' own harnesses and builds their images: 9 to 23 minutes on a host without their caches.
-// The agent-bench release runs it (`pnpm test:publishers`); the default run leaves it out.
-const publisherTest = 'src/published.test.mts'
+// The agent-bench release runs them (`pnpm test:publishers`); the default run leaves them out.
+const publisherTests = ['src/published.test.mts', 'src/benchmarks/taxcalcbench.test.mts']
 const benchDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 function packageNodeTestArgs(files, env = process.env) {
@@ -79,15 +79,15 @@ async function main() {
   const python = (await execFileAsync('python3', ['-c', 'import sys; print(sys.executable)'])).stdout.trim()
   const testEnv = { ...process.env, AGENT_BENCH_PYTHON: process.env.AGENT_BENCH_PYTHON ?? python }
   if (process.argv.includes('--publishers')) {
-    await run(process.execPath, packageNodeTestArgs([publisherTest]), {
+    await run(process.execPath, packageNodeTestArgs(publisherTests), {
       ...testEnv,
       TSX_TSCONFIG_PATH: 'tsconfig.public.json',
     })
-    console.log(`publisher tests passed: ${publisherTest}`)
+    console.log(`publisher tests passed: ${publisherTests.join(', ')}`)
     return
   }
   const tests = (await collectTests(path.join(benchDir, 'src'))).filter(
-    (file) => path.relative(benchDir, file) !== publisherTest,
+    (file) => !publisherTests.includes(path.relative(benchDir, file)),
   )
   if (tests.length === 0) throw new Error('no package tests found under src/')
 
