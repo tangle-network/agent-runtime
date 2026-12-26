@@ -86,16 +86,7 @@ function retainedDispatchMaterial(
     turn: { ...selectedTurn, turnId, ...(attachments ? { providerOptions } : {}) },
     preserveEnvironment: retention.preserveEnvironment,
     ...(priorSession === undefined
-      ? retention.resumeSessionId === undefined
-        ? {}
-        : {
-            // A resumed worker's environment is new, so its earlier one may already be torn
-            // down; the conversation lives in the provider session, which this turn continues.
-            identity: {
-              sessionId: retention.resumeSessionId,
-              executionId: mintRetainedIdentity(environmentKey, turnId).executionId,
-            },
-          }
+      ? {}
       : {
           existingEnvironmentId: priorSession.environmentId,
           // A new session in the same environment is minted from this invocation's own keys,
@@ -359,8 +350,8 @@ export async function providerExecutionSource(
       ? await args.provider.capabilities()
       : undefined
   requireModelSendBudgetSupport(expectedBudget, capabilities)
-  if (args.retention?.handIn && !capabilities?.retainedControl) {
-    throw new WorkerHandInUnavailableError('the provider cannot continue the stopped hand-in with exact retained control')
+  if (args.retention?.handIn && capabilities?.retainedControl?.previousRun !== true) {
+    throw new WorkerHandInUnavailableError('the provider cannot continue the stopped hand-in with its exact predecessor')
   }
   if (args.profile.outputText && (!args.retention || !capabilities?.retainedControl))
     throw new Error('outputText requires exact retained provider support')

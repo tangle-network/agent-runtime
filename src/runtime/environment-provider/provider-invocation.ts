@@ -6,9 +6,13 @@ import type {
 } from '@tangle-network/agent-interface/environment-provider'
 import { subscriptionPricingRefusal } from '../../pricing/router-prices'
 import type { RetainedRunHandle } from '../retained-run-types'
+import { errMessage } from '../supervise/error-message'
 import { recordRuntimeOwnedProviderAttemptStart } from '../supervise/materialization'
 import { concreteProfileModel } from '../supervise/model-policy'
-import type { RetainedExecutorContext } from '../supervise/retained-executor'
+import {
+  type RetainedExecutorContext,
+  WorkerHandInUnavailableError,
+} from '../supervise/retained-executor'
 import { detachedSnapshot } from '../supervise/snapshot'
 import type { createPushTraceSource } from '../supervise/trace-source'
 import type { ExecutorNodeContext, Spend, UsageEvent } from '../supervise/types'
@@ -98,7 +102,22 @@ export async function* streamProviderExecutor(
   }
   args.scope.state.providerSessionId = turn.sessionId ?? null
   recordRuntimeOwnedProviderAttemptStart(args.scope.executor()) // one attempt per dispatch
-  const source = await providerExecutionSource(args, turn, args.signal)
+  const source = await providerExecutionSource(args, turn, args.signal).catch((error: unknown) => {
+    // A hand-in has only the retained dispatch path. Its awaited intent marks the
+    // executor pending before any model request; a failed capability read or other
+    // refusal before that point owes no model spend.
+    if (
+      args.retention?.handIn &&
+      !args.recovering &&
+      !args.scope.state.pending &&
+      !(error instanceof WorkerHandInUnavailableError)
+    ) {
+      throw new WorkerHandInUnavailableError(`Cannot start the returned round: ${errMessage(error)}`, {
+        cause: error,
+      })
+    }
+    throw error
+  })
   const environment = source.environment
   // Adoption binds the environment identity and the applied resources it reports before the
   // turn starts streaming, so the finalized declaration is complete evidence.

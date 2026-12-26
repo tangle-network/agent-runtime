@@ -13,6 +13,7 @@ import type {
   ReenteredWorkers,
   Scope,
   Settled,
+  SpawnEvent,
   SubtreeResult,
   SubtreeSummary,
   TreeView,
@@ -209,6 +210,7 @@ export const scopeNodeReaders = new WeakMap<
   {
     readonly root: NodeId
     readonly read: (id: NodeId) => NodeSnapshot | undefined
+    readonly handInEvents?: (id: NodeId) => Promise<SpawnEvent[]>
     readonly childCount: number
     readonly counts: { readonly live: number; readonly queued: number }
     readonly freeSlots: number | null

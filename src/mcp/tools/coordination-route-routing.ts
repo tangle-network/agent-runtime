@@ -94,7 +94,7 @@ type RouteDeps = {
     requested: ContinuityMode | undefined,
     profileName: string | undefined,
     key: string | undefined,
-  ) => ResolvedContinuity
+  ) => Promise<ResolvedContinuity>
   /** The node a worker of this manager runs, by profile name. */
   readonly nodeOf: (workerId: string) => string | undefined
   /** Run a committed spawn's journaled settle through the live settle path. */
@@ -440,7 +440,7 @@ async function fireNodes(
     // settled starts fresh, as a delegates edge's declared resume does.
     const resolved =
       edge.continuity === 'resume'
-        ? state.resolveContinuity('resume', target.node, undefined)
+        ? await state.resolveContinuity('resume', target.node, undefined)
         : { continuity: 'fresh' as const }
     const continuity =
       'error' in resolved && resolved.error === 'resume-no-prior'

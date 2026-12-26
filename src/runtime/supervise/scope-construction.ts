@@ -153,6 +153,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
       return available()
     },
     root: args.parentId,
+    handInEvents: (id) => loadNodeEvents(args.journal, args.root, id),
     get childCount() {
       return children.size
     },

@@ -22,9 +22,12 @@ const transcript = join(sandbox ? '.sessions' : process.env.CODEX_HOME, thread +
 const resumed = sandbox ? existsSync(transcript) : args[1] === 'resume'
 const read = (file) => JSON.parse(readFileSync(file, 'utf8'))
 const remember = (file, value, flag) => writeFileSync(file, JSON.stringify(value), { flag })
-const history = resumed ? read(transcript) : []
+// A fresh worker generates this value without the lead seeing or supplying it. Only the
+// native session holds it between dispatches. The document and initial output store no secret.
+const session = resumed ? read(transcript) : { secret: randomUUID(), messages: [] }
+const history = session.messages
 history.push(prompt)
-remember(transcript, history, resumed ? 'w' : 'wx')
+remember(transcript, session, resumed ? 'w' : 'wx')
 
 const fault = prompt.match(/repair-[0-9a-f-]{36}/)?.[0]
 if (resumed !== Boolean(fault)) throw new Error('repair requires a resumed conversation')
@@ -37,6 +40,8 @@ remember(document, draft, resumed ? 'w' : 'wx')
 const output = {
   ...draft,
   recalled: reference,
+  commitment: createHash('sha256').update(session.secret).digest('hex'),
+  ...(resumed ? { remembered: session.secret } : {}),
   previous: history.slice(1, -1).map((turn) => turn.match(/repair-[0-9a-f-]{36}/)?.[0]),
 }
 if (sandbox) {

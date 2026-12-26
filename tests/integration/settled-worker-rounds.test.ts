@@ -1,9 +1,10 @@
-import { fork } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { execFile, fork } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { chmod, copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import { createTangleProvider } from '@tangle-network/agent-provider-tangle'
 import { Sandbox } from '@tangle-network/sandbox'
@@ -37,6 +38,7 @@ async function exerciseRounds(directory: string, backend: ExecutorConfig, judgeW
     'The header lacks a unit.',
     'The legend uses the wrong symbol.',
     'The caption omits the source.',
+    'The title lacks the measurement date.',
   ].map((description) => ({ description, id: 'repair-' + randomUUID() }))
   const task = 'Review the document.'
   const rootIdentity = {
@@ -102,6 +104,14 @@ async function exerciseRounds(directory: string, backend: ExecutorConfig, judgeW
             recalled: marker,
             previous: faults.slice(0, Math.max(0, version - 1)).map((fault) => fault.id),
           })
+          if (version === 0) {
+            expect(output.remembered).toBeUndefined()
+            expect(output.commitment).toMatch(/^[a-f0-9]{64}$/)
+          } else {
+            if (typeof output.remembered !== 'string') throw new Error('No native conversation secret')
+            expect(createHash('sha256').update(output.remembered).digest('hex')).toBe(outputs[0]!.commitment)
+            expect(output.commitment).toBe(outputs[0]!.commitment)
+          }
           expect(settled.spent?.tokens).toMatchObject({ input: 3, output: 2 })
           expect(scope.workerCapacity.unconfirmed).toHaveLength(0)
           expect(scope.budget.reservedTokens).toBe(0)
@@ -121,6 +131,7 @@ async function exerciseRounds(directory: string, backend: ExecutorConfig, judgeW
             const otherOutput = recordValue(await context.blobs.get(other.outRef))
             expect(otherOutput).toMatchObject({ recalled: siblingMarker, previous: [], fixes: [] })
             expect(otherOutput?.documentId).not.toBe(output.documentId)
+            expect(otherOutput?.commitment).not.toBe(output.commitment)
             expect(await call('cancel_worker', { workerId: sibling.workerId })).toMatchObject({
               released: true,
             })
@@ -128,10 +139,19 @@ async function exerciseRounds(directory: string, backend: ExecutorConfig, judgeW
           const fault = faults[version]
           if (!fault) break
           start = performance.now()
-          const continued = await call('steer_agent', {
-            workerId,
-            instruction: `Reader finding ${fault.id}. ${fault.description} Fix this and hand in again.`,
-          })
+          const instruction = `Reader finding ${fault.id}. ${fault.description} Fix this and hand in again.`
+          if (version === 3) {
+            const explicit = await call('spawn_worker', {
+              ...check,
+              profile,
+              task: instruction,
+              continuity: 'resume',
+            })
+            expect(explicit).toMatchObject({ continuity: 'resume', resume: { ofWorker: workerId } })
+            workerId = explicit.workerId
+            continue
+          }
+          const continued = await call('steer_agent', { workerId, instruction })
           expect(continued).toMatchObject({
             outcome: 'continued',
             priorWorkerId: workerId,
@@ -153,7 +173,7 @@ async function exerciseRounds(directory: string, backend: ExecutorConfig, judgeW
           outRef: references[0],
         })
         expect(scope.budget.reservedTokens).toBe(0)
-        expect(scope.budget.committedTokens).toBe(25)
+        expect(scope.budget.committedTokens).toBe(30)
         return 'accepted'
       },
     },
@@ -169,13 +189,21 @@ async function exerciseRounds(directory: string, backend: ExecutorConfig, judgeW
     },
   )
   expect(result, JSON.stringify(result)).toMatchObject({ kind: 'winner', out: 'accepted' })
-  expect(new Set(ids).size).toBe(4)
-  expect(new Set(references).size).toBe(4)
+  expect(new Set(ids).size).toBe(5)
+  expect(new Set(references).size).toBe(5)
   const reopened = createFileRunContext(runDir)
   const events = (await reopened.journal.loadTree(runId)) ?? []
   expect(events.filter((event) => event.kind === 'settled' && ids.includes(event.id))).toMatchObject(
     ids.map((id, i) => ({ id, outRef: references[i], spent: { tokens: { input: 3, output: 2 } } })),
   )
+  const revisions = ids.slice(1)
+  expect(
+    events.flatMap((event) =>
+      event.kind === 'spawned' && revisions.includes(event.id)
+        ? [{ id: event.id, predecessor: event.successorOf }]
+        : [],
+    ),
+  ).toEqual(revisions.map((id, i) => ({ id, predecessor: ids[i] })))
   expect(await Promise.all(references.map((ref) => reopened.blobs.get(ref)))).toEqual(outputs)
   const replayed = await createSupervisor().run(
     {
@@ -197,11 +225,29 @@ async function exerciseRounds(directory: string, backend: ExecutorConfig, judgeW
     task,
     { ...reopened, runId, rootIdentity, workerSlots: 1, budget, signal: AbortSignal.timeout(10_000) },
   )
+  const lastFault = faults.at(-1)!
+  const originalInstruction = `Reader finding ${lastFault.id}. ${lastFault.description} Fix this and hand in again.`
+  const input = events.find((event) => event.id === ids.at(-1) && event.kind === 'execution-input')
+  if (input?.kind !== 'execution-input') throw new Error('Missing authorized assignment')
   expect(replayed, JSON.stringify(replayed)).toMatchObject({
     kind: 'winner',
-    out: { delivered: false, outcome: 'already-settled' },
+    out: {
+      delivered: false,
+      outcome: 'continuation-refused',
+      error: 'resume-unavailable',
+      handoff: {
+        workerId: ids.at(-1),
+        previousWorkerId: ids.at(-2),
+        assignment: { taskRef: input.taskRef, output: originalInstruction },
+        result: {
+          outRef: references.at(-1),
+          output: outputs.at(-1),
+          read: { tool: 'observe_agent', arguments: { workerId: ids.at(-1) } },
+        },
+      },
+    },
   })
-  console.info(`${backend.backend} additional hand-ins (ms): ${roundMs.join(', ')}`)
+  console.info(`${backend.backend} steered hand-ins (ms): ${roundMs.slice(0, 3).join(', ')}; explicit resume (ms): ${roundMs[3]}`)
 }
 
 it.skipIf(!bridgeEntry)('returns three hand-ins through Bridge and resumes the native Codex thread', async () => {
@@ -273,15 +319,19 @@ it('returns three hand-ins through the Sandbox SDK and releases the box between 
   })
   const judged: Array<{ nodeId: string; status: string | undefined }> = []
   const journal = createFileRunContext(join(fixture.directory, 'run')).journal
-  const judge: JudgeWorker = async ({ node, goodWhen }) => {
+  const judge: JudgeWorker = async ({ node, goodWhen, signal }) => {
     const events = (await journal.loadTree('returned-hand-ins')) ?? []
     const admission = events.find((entry) => entry.kind === 'execution-admitted' &&
       entry.id === node.nodeId && entry.admission.phase === 'environment')
     const id = admission?.kind === 'execution-admitted' && admission.admission.phase === 'environment'
       ? admission.admission.environmentId : undefined
     const box = id ? await client.get(id) : undefined
-    judged.push({ nodeId: node.nodeId, status: box?.status })
-    return { result: box?.status === 'running' ? 'pass' : 'fail', reason: 'workspace lifecycle', by: goodWhen.command! }
+    if (id && box?.status === 'running' && goodWhen.command === 'test -s *.json') {
+      await promisify(execFile)('sh', ['-c', 'test -s *.json'], { cwd: join(fixture.directory, id), signal })
+      judged.push({ nodeId: node.nodeId, status: box.status })
+      return { result: 'pass', reason: 'the running workspace contains the draft', by: goodWhen.command }
+    }
+    return { result: 'fail', reason: 'the workspace is unavailable for judgement', by: 'workspace check' }
   }
   await exerciseRounds(fixture.directory, {
     backend: 'provider',
@@ -292,24 +342,24 @@ it('returns three hand-ins through the Sandbox SDK and releases the box between 
     reviewSandbox: client,
     outputFormat: 'json',
   }, judge)
-  expect(judged.map((row) => row.status)).toEqual(Array(5).fill('running'))
-  expect(new Set(judged.map((row) => row.nodeId)).size).toBe(5)
+  expect(judged.map((row) => row.status)).toEqual(Array(6).fill('running'))
+  expect(new Set(judged.map((row) => row.nodeId)).size).toBe(6)
   const state = await fixture.state()
   expect(state.failures).toEqual([])
   expect(state.boxes).toHaveLength(2)
-  expect(state.runs).toHaveLength(5)
-  expect(new Set(state.runs.map((run) => run.executionId)).size).toBe(5)
+  expect(state.runs).toHaveLength(6)
+  expect(new Set(state.runs.map((run) => run.executionId)).size).toBe(6)
   const main = state.runs[0]!
   const sibling = state.runs[1]!
   expect(sibling.environmentId).not.toBe(main.environmentId)
   expect(sibling.sessionId).not.toBe(main.sessionId)
-  expect(state.runs.slice(2)).toMatchObject(Array.from({ length: 3 }, () => ({
+  expect(state.runs.slice(2)).toMatchObject(Array.from({ length: 4 }, () => ({
     environmentId: main.environmentId, sessionId: main.sessionId,
   })))
   expect(state.requests.filter((row) => ['dispatch', 'stop', 'resume'].includes(row.kind))
     .map((row) => row.kind)).toEqual([
     'dispatch', 'stop', 'dispatch', 'stop', 'resume', 'dispatch', 'stop', 'resume', 'dispatch', 'stop',
-    'resume', 'dispatch', 'stop',
+    'resume', 'dispatch', 'stop', 'resume', 'dispatch', 'stop',
   ])
   expect(state.lost.toSorted()).toEqual(state.boxes.map((box) => box.id).toSorted())
 }, 90_000)

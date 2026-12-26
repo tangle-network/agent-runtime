@@ -26,6 +26,7 @@ import { environmentAsSandboxInstance } from './provider-sandbox-adapter'
 import type { ProviderTurnObserver } from './provider-turn-observer'
 import type { ProviderUsageAccount } from './provider-usage-account'
 import { ValidationError } from './provider-validation-error'
+import { parkReviewSandbox } from './review-sandbox'
 
 /** An absolute time still ahead: ISO with a zone. An unzoned time is never a deadline. */
 const futureInstant = (value: unknown): value is string =>
@@ -308,10 +309,10 @@ export class ProviderTurnSettlement {
     // An internal JSON correction or capacity retry uses another invocation context. The
     // outer leaf still owns its review contract when that later invocation hands in.
     const review = args.scope.retention
-    const park = review?.parkHandIn
+    const reviewSandbox = review?.reviewSandbox
     const deferPark = review?.onHandInReady
     const previous = args.scope.state.retained?.controlRef
-    const reviewable = !held && park && deferPark && previous && this.retained && this.settled && !this.failed &&
+    const reviewable = !held && reviewSandbox && deferPark && previous && this.retained && this.settled && !this.failed &&
       !this.unavailable && !this.formatError && !args.signal.aborted && !args.scope.state.sourcePreservationRequired &&
       args.scope.state.retained?.capabilities.retainedControl?.previousRun === true &&
       this.settled.outcome?.success !== false && args.retention?.preserveEnvironment !== true
@@ -320,11 +321,16 @@ export class ProviderTurnSettlement {
       // or destroys it on an aborted or failed settlement before that point.
       deferPark(async (signal) => {
         try {
-          args.scope.state.handIn = await park(this.environment, previous, signal)
+          args.scope.state.handIn = await parkReviewSandbox(reviewSandbox, this.environment, previous, signal)
           args.scope.state.holdingForContinuation = true
-          review?.onReviewable?.()
+          review?.onReviewable?.(args.scope.state.handIn)
         } catch (error) {
-          await args.retention?.onEvidence?.({ kind: 'hand-in-unavailable', reason: errorText(error) })
+          // The result and judgement already exist. A missing optional stop receipt does
+          // not revoke either, even if its own diagnostic cannot be persisted.
+          await args.retention?.onEvidence?.({
+            kind: 'hand-in-unavailable',
+            reason: errorText(error),
+          }).catch(() => undefined)
         }
       })
     }

@@ -194,7 +194,8 @@ class ScopeSpawner<Out> {
     request: SpawnRequest<C>,
   ): KeyedReuse<C> | SpawnResult<C> {
     const { opts, recovery } = request
-    if (opts.key === undefined) {
+    const existing = opts.key === undefined ? undefined : this.keys.get(opts.key)
+    if (opts.key === undefined || existing === undefined) {
       const from =
         opts.continueHandIn && opts.successorOf
           ? this.deps.children.get(opts.successorOf)
@@ -203,12 +204,10 @@ class ScopeSpawner<Out> {
       const admission = held?.continuation.handIn && from?.readEnvironmentAdmission?.()
       return from && held && admission ? { continuing: { from, held, admission } } : {}
     }
-    const existing = this.keys.get(opts.key)
     if (existing?.state === 'in-doubt' && recovery?.spawned.id !== existing.id) {
       // No terminal receipt does not prove the remote execution stopped: no replacement beside it.
       return { ok: false, reason: 'in-doubt' }
     }
-    if (existing === undefined) return {}
     const prepared = prepareOnce(request)
     if (!isCompleteIdentity(prepared.identity)) {
       return { ok: false, reason: 'invalid-identity' }

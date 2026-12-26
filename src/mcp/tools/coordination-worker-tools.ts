@@ -116,16 +116,11 @@ function spawnWorkerTool(ctx: WorkerToolsCtx): McpToolDescriptor {
           type: 'string',
           enum: ['fresh', 'resume'],
           description:
-            'How this spawn continues the node\'s prior work. "fresh" (the default) starts a ' +
-            'brand-new session. "resume" re-attaches to the node\'s most recent SETTLED ' +
-            'worker: a NEW live worker is spawned whose session continues where that worker ' +
-            'stopped (the backend receives the prior workerId and the resume sequence). ' +
-            'Resume fails closed when the node has no settled prior worker ' +
-            '(`error: "resume-no-prior"` — spawn it fresh first), while a prior worker of the ' +
-            'node is still live (`error: "resume-while-live"` — steer_agent is the ' +
-            'live-worker channel), and under a `key` (`error: "resume-with-key"` — keys are ' +
-            "run-once, resume runs again). Omit to use the run's declared default for this " +
-            'profile name.',
+            'Fresh starts a new session. Resume requests the most recent settled worker of this ' +
+            'profile in its original workspace and conversation. An unavailable hand-in returns ' +
+            'resume-unavailable with evidence for a fresh assignment. Resume requires a prior ' +
+            'settlement, no live worker of that name, and no run-once key. To revise a particular ' +
+            'worker, send its faults to steer_agent using its workerId.',
         },
         successorOf: {
           type: 'string',
@@ -320,8 +315,9 @@ async function spawnWorkerHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<un
   const { profile, authored, resolved, inherited } = resolvedProfile
   // Continuity resolves BEFORE any assignment is minted or budget reserved, so a refused
   // resume touches nothing — same fail-closed discipline as the fences above.
-  const continuity = spawn.resolveContinuity(parseContinuity(a.continuity), profile.name, key)
+  const continuity = await spawn.resolveContinuity(parseContinuity(a.continuity), profile.name, key)
   if ('error' in continuity) {
+    if (continuity.priorWorkerId) return spawn.handoff(continuity.priorWorkerId)
     return {
       // `reason` is the contract every refusal carries; `hint` is retained under its old name
       // for readers that already key on it, and both are the same sentence by construction so
@@ -559,7 +555,7 @@ async function observeAgentHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<u
 
 export function steerAgentTool(
   { workers, steerWorker }: Pick<WorkerToolsCtx, 'workers' | 'steerWorker'>,
-  returnHandIn?: WorkerToolsCtx['spawn']['returnHandIn'],
+  returnHandIn?: (workerId: string, instruction: string) => ReturnType<WorkerToolsCtx['spawn']['returnHandIn']> | undefined,
 ): McpToolDescriptor {
   return {
     name: 'steer_agent',

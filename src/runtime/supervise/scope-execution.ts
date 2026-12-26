@@ -412,11 +412,14 @@ async function settleCrashed<C>(
   if (accounting) live.spent = accounting.reported
   const providerModel = runtimeOwnedExecutorProviderEvidence(executor)
   const aborted = childAbort.signal.aborted || isAbortError(err)
-  if (err instanceof WorkerHandInUnavailableError && accounting === undefined) {
-    // The round failed its check before its first dispatch. Its intent and worker remain
-    // visible, and the caller recovers the unused model reservation immediately.
-    live.spent = withBudgetResources(live.spent, attempt.opts.budget, true)
-  } else if (attempt.started && !attempt.terminalTelemetryCaptured && accounting === undefined) {
+  // A hand-in preflight refusal proves zero model use. A failed wake may still have
+  // started a machine, so reconciliation treats unreported named resources as unknown.
+  if (
+    attempt.started &&
+    !attempt.terminalTelemetryCaptured &&
+    accounting === undefined &&
+    !(err instanceof WorkerHandInUnavailableError)
+  ) {
     // No terminal usage receipt arrived (a crash or an abort): keep observed partial counts as a
     // lower bound, never read the unreported remainder as zero. A recursive executor's explicit
     // accounting stays authoritative, as after a persistence failure behind a terminal artifact.

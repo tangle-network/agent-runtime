@@ -38,8 +38,13 @@ export function createHeldChildRelease(args: ScopeArgs, now: () => number) {
     child.held = undefined
     held.clearCeiling?.()
     const release = (async () => {
+      // A stopped review sandbox may have expired already. A lost delete response
+      // remains visible to the join's normal cleanup retry and receipt path.
+      const signal = held.continuation.handIn
+        ? AbortSignal.timeout(RETAINED_RELEASE_TIMEOUT_MS)
+        : undefined
       const answer = await held.continuation
-        .release()
+        .release(signal)
         .catch((error: unknown) => ({ destroyed: false, detail: errMessage(error) }))
       if (answer.destroyed) child.cleanupConfirmed = true
       else if (answer.detail !== undefined) child.teardownDetail = answer.detail

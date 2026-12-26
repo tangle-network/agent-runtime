@@ -14,6 +14,7 @@ import type {
 import { isCredentialRefusal } from './credential-refusal'
 import type { DriverAttemptRecord } from './driver-attempt-evidence'
 import { causeChain, errorProperty, leavesBoxStanding } from './error-message'
+import type { ProviderSeam } from './runtime-seams'
 import { evidenceSnapshot } from './snapshot'
 import type { BinaryTextStore } from './stored-binary-text'
 import { type TraceRootWriter, traceRootWriter } from './trace-root'
@@ -42,6 +43,7 @@ export const retainedExecutorSeamKey = 'runtime.retainedExecutor'
 export interface StoppedWorkerHandIn {
   readonly source: import('@tangle-network/agent-interface/environment-provider').AgentEnvironment
   readonly previousRun: AgentExactRunControlRef
+  check(signal: AbortSignal): Promise<void>
   resume(signal: AbortSignal): Promise<void>
 }
 
@@ -50,16 +52,12 @@ export class WorkerHandInUnavailableError extends Error {}
 
 export interface RetainedExecutorContext {
   readonly handIn?: StoppedWorkerHandIn
-  readonly parkHandIn?: (
-    source: StoppedWorkerHandIn['source'],
-    previousRun: AgentExactRunControlRef,
-    signal: AbortSignal,
-  ) => Promise<StoppedWorkerHandIn>
+  readonly reviewSandbox?: ProviderSeam['reviewSandbox']
   /** Scope invokes this after live judgements, traces, and the result's spend have settled. */
   readonly onHandInReady?: (park: (signal: AbortSignal) => Promise<void>) => void
   /** PeerMailbox stores each accepted envelope behind this worker's Runtime-issued read_mail URL. */
   readonly peerMailboxMounted?: true
-  readonly onReviewable?: () => void
+  readonly onReviewable?: (handIn: StoppedWorkerHandIn) => void
   readonly checkBridgeHandIn?: (signal: AbortSignal, stage: 'start' | 'finish') => Promise<void>
   /** Selection sealed in this input before its normal native dispatch. */
   readonly modelSelection?: AgentRunModelChangeCapability['selection']
@@ -73,9 +71,6 @@ export interface RetainedExecutorContext {
   /** Reuse only `priorSession`'s environment and start a new harness session in it, under the
    *  identity minted from this invocation's own keys (`continuation.session: 'fresh'`). */
   readonly newSession?: boolean
-  /** A `continuity: 'resume'` spawn: this invocation's first turn runs in a new environment but in
-   *  this earlier worker's provider session, which the provider keys its harness conversation by. */
-  readonly resumeSessionId?: string
   /** Cumulative committed spend before this invocation; restored without summing prior totals. */
   readonly priorSpent?: Spend
   /** Keep the retained provider environment alive across deliberate invocations. */
