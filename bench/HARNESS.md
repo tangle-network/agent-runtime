@@ -77,6 +77,12 @@ The current Runtime lineage suppresses sandbox deletion errors, so a returned re
 The caller's abort signal stops queued shots and reaches active sandbox turns.
 `modelApiKey` supplies sandbox inference authorization separately from the `routerKey` used for sandbox control.
 
+### Measuring submitted STEP assemblies
+
+With CadQuery 2.x and its Open CASCADE Python bindings available, run `pnpm --dir bench run calibrate:step`. Pass `--output <new-directory>` to retain the analytic controls, reimported STEP inputs and JSON measurements. Calibration compares a twisted square's circle sections and flank angle with their analytic values, measures the volume shared by two boxes and checks a changed placement.
+
+Use `scripts/step_geometry.py` from a trusted evaluator on inert exports. It reads valid solids, matches placed parts, measures common solid volume and samples circular sections. The consuming evaluator owns the benchmark dimensions, thresholds, sampling positions and held-out inputs. A passing control qualifies those probes in the recorded kernel environment.
+
 ### Caller-controlled prompts within a task
 
 `runBenchmarks({ execute })` invokes the callback inside each managed sandbox shot.
