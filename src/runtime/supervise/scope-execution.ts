@@ -228,10 +228,24 @@ async function settleExecuted<C>(
     )
   }
   // Live judgements and file checks have finished. Park only a worker that is still eligible.
-  if (!childAbort.signal.aborted) await live.parkHandIn?.(childAbort.signal)
-  const held = executor.heldForContinuation?.()
-  if (held !== undefined && (held.handIn !== undefined || live.budgetViolation !== undefined)) live.held = { continuation: held }
-  else await attempt.teardown(opts.shutdown ?? successfulShutdownGrace())
+  const park = live.parkHandIn
+  if (park && !childAbort.signal.aborted) {
+    live.parking = (async () => {
+      try {
+        await park(childAbort.signal)
+      } finally {
+        const held = executor.heldForContinuation?.()
+        if (held?.handIn && !childAbort.signal.aborted) live.held = { continuation: held }
+        else await attempt.teardown(opts.shutdown ?? successfulShutdownGrace())
+      }
+    })().catch((error: unknown) => {
+      live.teardownDetail = errMessage(error)
+    })
+  } else {
+    const held = executor.heldForContinuation?.()
+    if (held !== undefined && live.budgetViolation !== undefined) live.held = { continuation: held }
+    else await attempt.teardown(opts.shutdown ?? successfulShutdownGrace())
+  }
   return doneRecord(
     artifact,
     live.judgement,

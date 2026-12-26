@@ -85,7 +85,8 @@ export function createDownMessages({
     if (current) return current
     const previous = opts.scope.resume?.view
     return previous?.nodes.find(
-      (node) => node.id === workerId && node.parent === previous.root && !isLiveNodeStatus(node.status),
+      (node) =>
+        node.id === workerId && node.parent === previous.root && !isLiveNodeStatus(node.status),
     )
   }
 

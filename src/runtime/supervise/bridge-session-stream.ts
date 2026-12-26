@@ -151,7 +151,8 @@ export async function* streamBridgeSession(args: StreamBridgeArgs): AsyncIterabl
 
   observation.note = 'settled'
   const artifact = ledger.artifact(args.sessionId, started, seam.outputFormat)
-  if (ledger.turns > 0 && artifact.outcome?.success !== false) await args.checkHandIn?.(external, 'finish')
+  if (ledger.turns > 0 && artifact.outcome?.success !== false)
+    await args.checkHandIn?.(external, 'finish')
   args.onArtifact(artifact)
 }
 

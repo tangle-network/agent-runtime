@@ -112,9 +112,12 @@ export async function* streamProviderExecutor(
       !args.scope.state.pending &&
       !(error instanceof WorkerHandInUnavailableError)
     ) {
-      throw new WorkerHandInUnavailableError(`Cannot start the returned round: ${errMessage(error)}`, {
-        cause: error,
-      })
+      throw new WorkerHandInUnavailableError(
+        `Cannot start the returned round: ${errMessage(error)}`,
+        {
+          cause: error,
+        },
+      )
     }
     throw error
   })

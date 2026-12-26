@@ -3,12 +3,14 @@ import { ValidationError } from '../../errors'
 import { persistHarnessTranscript } from '../harness-transcript'
 import type { RetainedRunEnvironmentAdmission } from '../retained-run-types'
 import { budgetUsd, chargedTokens, usdLimitHolds } from '../util'
+import { runAbortable } from './abortable'
 import { notifyExecutionAdmitted } from './executor-observation'
 import { executorFailureReason } from './executor-outcome'
 import { recordHarnessTranscriptEvidence } from './harness-transcript-evidence'
 import {
   executorEvidenceWriter,
   leafContinuationExecutionId,
+  WorkerHandInUnavailableError,
   type RetainedChildRecovery,
   type RetainedExecutorContext,
 } from './retained-executor'
@@ -190,7 +192,17 @@ export function createChildRetention({
     onAdmission,
     onResult,
     onHandInReady: (park) => {
-      readLive().parkHandIn = park
+      const live = readLive()
+      live.parkHandIn = park
+      return async (signal) => {
+        const parking = live.parking
+        if (parking)
+          await runAbortable(() => parking, signal, 'waiting for the hand-in was cancelled')
+        const handIn = live.held?.continuation.handIn
+        if (!handIn)
+          throw new WorkerHandInUnavailableError('the original stopped hand-in is unavailable')
+        await handIn.check(signal)
+      }
     },
     onPendingSpend: (read) => {
       readLive().readPendingSpend = read

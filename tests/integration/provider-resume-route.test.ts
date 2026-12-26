@@ -317,7 +317,10 @@ describe('a continuity: resume route on the provider backend', () => {
         outcome: 'unpropagated',
         reason: expect.stringContaining('resume-unavailable'),
       })
-      expect(bridge.dispatches.map((dispatch) => dispatch.node), trail()).toEqual(['build', 'review'])
+      expect(
+        bridge.dispatches.map((dispatch) => dispatch.node),
+        trail(),
+      ).toEqual(['build', 'review'])
       expect(bridge.dispatches[0]!.answer).toEqual({ marker })
 
       const blobs = new FileResultBlobStore(join(directory, 'run', 'blobs'))

@@ -2,8 +2,8 @@
 
 import { stat } from 'node:fs/promises'
 import { request as httpRequest, type IncomingMessage } from 'node:http'
-import { isAbsolute } from 'node:path'
 import { request as httpsRequest } from 'node:https'
+import { isAbsolute } from 'node:path'
 import { Readable } from 'node:stream'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { BackendTransportError, ValidationError } from '../../errors'
@@ -12,7 +12,6 @@ import { recordValue } from '../../record-value'
 import { RUNTIME_LIMIT_DEFAULTS, runtimeLimitMs } from '../runtime-limits'
 import { errorMessage, sleep } from '../util'
 import { abortReason, runAbortable } from './abortable'
-import { WorkerHandInUnavailableError } from './retained-executor'
 import {
   type BridgeSeam,
   isLoopbackBridgeUrl,
@@ -28,6 +27,7 @@ import {
   bridgeUpstreamError,
   parseSseChatStream,
 } from './bridge-protocol'
+import { WorkerHandInUnavailableError } from './retained-executor'
 
 const bridgeModelCredentialHeader = 'x-cli-bridge-model-credential'
 
@@ -179,10 +179,16 @@ async function readBridgeWorkerHandIn(
   const data = recordValue(JSON.parse(response.body))?.data
   const row = Array.isArray(data) && data.length === 1 ? recordValue(data[0]) : undefined
   if (
-    row?.externalId !== sessionId || row.backend !== harness || row.cwd !== seam.cwd ||
-    typeof row.internalId !== 'string' || !row.internalId || !isFiniteNumber(row.createdAt) ||
-    !isFiniteNumber(row.turns) || row.turns < 1
-  ) return undefined
+    row?.externalId !== sessionId ||
+    row.backend !== harness ||
+    row.cwd !== seam.cwd ||
+    typeof row.internalId !== 'string' ||
+    !row.internalId ||
+    !isFiniteNumber(row.createdAt) ||
+    !isFiniteNumber(row.turns) ||
+    row.turns < 1
+  )
+    return undefined
   const cwd = await stat(seam.cwd, { bigint: true })
   if (!cwd.isDirectory()) return undefined
   return {
@@ -210,7 +216,9 @@ export function bridgeWorkerHandInCheck(args: {
   const confirm = async (expected: BridgeWorkerHandIn, signal: AbortSignal) => {
     const current = await read(signal)
     if (!current || !sameMapping(current, expected) || current.turns !== expected.turns)
-      throw new WorkerHandInUnavailableError('Bridge did not confirm the original native session and workspace')
+      throw new WorkerHandInUnavailableError(
+        'Bridge did not confirm the original native session and workspace',
+      )
   }
   return async (signal: AbortSignal, stage: 'start' | 'finish'): Promise<void> => {
     if (stage === 'start') {
@@ -219,7 +227,9 @@ export function bridgeWorkerHandInCheck(args: {
     }
     const current = await read(signal)
     if (prior && (!current || !sameMapping(current, prior) || current.turns <= prior.turns))
-      throw new ValidationError('Bridge did not confirm the original native conversation after the round')
+      throw new ValidationError(
+        'Bridge did not confirm the original native conversation after the round',
+      )
     if (current) args.onReviewable(current, (checkSignal) => confirm(current, checkSignal))
   }
 }

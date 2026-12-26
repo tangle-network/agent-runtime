@@ -89,6 +89,8 @@ let origin = ''
 const serviceStartedAt = new Date().toISOString()
 const reviewIncarnations = new Map<string, string>()
 const stoppedBoxes = new Set<string>()
+let reviewStop: ReturnType<typeof Promise.withResolvers<void>> | undefined
+let refuseOneReviewResume = false
 const holds = new Set<ServerResponse>()
 const subscriptionClosed = Promise.withResolvers<void>()
 const pendingGrandchildCreates = new Map<ServerResponse, string>()
@@ -173,14 +175,28 @@ function publishReviewDraft(id: string, retain: unknown) {
   writeFileSync(join(target, 'draft.json'), source, { flag: 'wx' })
   const stored = readFileSync(join(target, 'draft.json'))
   return {
-    runId, sandboxId: id, sourceCreatedAt: serviceStartedAt,
-    filesystemIncarnationId: reviewIncarnations.get(id), workspaceSnapshot,
-    files: [{
-      runId, sandboxId: id, workspaceSnapshot, sessionId,
-      sourcePath: 'draft.json', path: 'workspace/files/draft.json', sourceKind: 'regular', preserved: true,
-      sourceSha256: 'sha256:' + sha, storedSha256: 'sha256:' + sha256Bytes(stored),
-      sourceBytes: source.length, storedBytes: stored.length, etag: '"' + sha256Bytes(stored) + '"',
-    }],
+    runId,
+    sandboxId: id,
+    sourceCreatedAt: serviceStartedAt,
+    filesystemIncarnationId: reviewIncarnations.get(id),
+    workspaceSnapshot,
+    files: [
+      {
+        runId,
+        sandboxId: id,
+        workspaceSnapshot,
+        sessionId,
+        sourcePath: 'draft.json',
+        path: 'workspace/files/draft.json',
+        sourceKind: 'regular',
+        preserved: true,
+        sourceSha256: 'sha256:' + sha,
+        storedSha256: 'sha256:' + sha256Bytes(stored),
+        sourceBytes: source.length,
+        storedBytes: stored.length,
+        etag: '"' + sha256Bytes(stored) + '"',
+      },
+    ],
   }
 }
 function writeFrames(
@@ -363,12 +379,14 @@ async function tool(run: NativeRun, name: string, args: object): Promise<unknown
 // The SDK posts text parts as UTF-8 bytes encoded in base64 to /agents/run/stream.
 function readTextPrompt(parts: unknown): string {
   if (!Array.isArray(parts)) throw new Error('Missing sandbox prompt parts')
-  return parts.map((part) => {
-    const row = object(part)
-    if (row.type !== 'text' || typeof row.text !== 'string')
-      throw new Error('Expected a text prompt part')
-    return Buffer.from(row.text, 'base64').toString('utf8')
-  }).join('\n')
+  return parts
+    .map((part) => {
+      const row = object(part)
+      if (row.type !== 'text' || typeof row.text !== 'string')
+        throw new Error('Expected a text prompt part')
+      return Buffer.from(row.text, 'base64').toString('utf8')
+    })
+    .join('\n')
 }
 
 function runProfile(run: NativeRun): Record<string, unknown> {
@@ -404,8 +422,7 @@ async function act(run: NativeRun): Promise<void> {
       ]
     }
     const worker = await runFixtureProcess({ args, cwd, signal: stopping.signal })
-    if (scenario === 'json-returned-worker' && worker.exitCode !== 0)
-      throw new Error(worker.stderr)
+    if (scenario === 'json-returned-worker' && worker.exitCode !== 0) throw new Error(worker.stderr)
     run.processResult = {
       output: worker.stdout,
       exitCode: worker.exitCode,
@@ -637,7 +654,10 @@ async function runtime(
   path: string,
 ): Promise<void> {
   const input = request.method === 'POST' ? await body(request) : {}
-  if (scenario === 'json-returned-worker' && (stoppedBoxes.has(environmentId) || state.lost.includes(environmentId))) {
+  if (
+    scenario === 'json-returned-worker' &&
+    (stoppedBoxes.has(environmentId) || state.lost.includes(environmentId))
+  ) {
     return jsonError(response, 409, { message: 'The workspace is offline.' })
   }
   const refusesDispatch = scenario === 'dispatch-refused' || scenario === 'dispatch-partial'
@@ -741,9 +761,16 @@ async function runtime(
     note('stream-http-request', { environmentId, executionId, input, bodyDigest: digest(input) })
     const existing = state.runs.find((candidate) => candidate.executionId === executionId)
     if (
-      scenario === 'json-returned-worker' && !existing && input.previousRun === undefined &&
-      state.runs.some((entry) => entry.environmentId === environmentId && entry.sessionId === input.sessionId)
-    ) return jsonError(response, 409, { message: 'A new turn requires the previous execution receipt.' })
+      scenario === 'json-returned-worker' &&
+      !existing &&
+      input.previousRun === undefined &&
+      state.runs.some(
+        (entry) => entry.environmentId === environmentId && entry.sessionId === input.sessionId,
+      )
+    )
+      return jsonError(response, 409, {
+        message: 'A new turn requires the previous execution receipt.',
+      })
     if (input.previousRun !== undefined && !existing) {
       const previous = state.runs
         .filter(
@@ -1153,6 +1180,9 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
         workerId: spawn.workerId,
       })
     }
+    if (control.holdRevisedHandIn === true) reviewStop = Promise.withResolvers<void>()
+    if (control.releaseRevisedHandIn === true) reviewStop?.resolve()
+    if (control.refuseFirstReviewResume === true) refuseOneReviewResume = true
     if (typeof control.finish === 'boolean') state.finish = control.finish
     if (
       (control.finish === true &&
@@ -1242,13 +1272,42 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     if (operation === 'stop') {
       if (state.runs.some((run) => run.environmentId === id && run.status === 'running'))
         throw new Error('Attempted to stop a running hand-in')
+      if (reviewStop && state.runs.filter((run) => run.environmentId === id).length === 2) {
+        note('review-stop-held', { environmentId: id })
+        const gate = reviewStop
+        // Release a broken test boundedly so the runtime can join its remaining resources.
+        const bound = setTimeout(() => {
+          note('review-stop-hold-expired', { environmentId: id })
+          gate.resolve()
+        }, 12_000)
+        try {
+          await gate.promise
+        } finally {
+          clearTimeout(bound)
+          reviewStop = undefined
+        }
+      }
       if (retain !== undefined) retainedPublication = publishReviewDraft(id!, retain)
       stoppedBoxes.add(id!)
     } else {
+      if (refuseOneReviewResume) {
+        refuseOneReviewResume = false
+        if (!stoppedBoxes.has(id!)) throw new Error('Capacity refusal expected a stopped sandbox')
+        response.setHeader('Retry-After', '1')
+        note('resume-capacity-refused', { environmentId: id, status: 503 })
+        return jsonError(response, 503, {
+          code: 'CAPACITY_EXHAUSTED',
+          message: 'No host has capacity to resume this sandbox.',
+          retryable: true,
+        })
+      }
       if (!stoppedBoxes.delete(id!)) throw new Error('Attempted to resume an active sandbox')
     }
     note(operation!, { environmentId: id })
-    return json(response, 200, { ...boxInfo(id!), ...(retainedPublication && { retainedPublication }) })
+    return json(response, 200, {
+      ...boxInfo(id!),
+      ...(retainedPublication && { retainedPublication }),
+    })
   }
   const match = url.pathname.match(/^\/v1\/sandboxes\/([^/]+)(?:\/runtime(.*))?$/)
   if (match) {

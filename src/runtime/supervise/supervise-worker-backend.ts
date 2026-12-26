@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import type { AgentExactRunControlRef, AgentProfile } from '@tangle-network/agent-interface'
-import { agentProfileSchema, canonicalAgentProfileDigest, sameAgentRunControlRef } from '@tangle-network/agent-interface'
+import {
+  agentProfileSchema,
+  canonicalAgentProfileDigest,
+  sameAgentRunControlRef,
+} from '@tangle-network/agent-interface'
 import { ValidationError } from '../../errors'
 import type { MakeWorkerAgent, WorkerSpawnContext } from '../../mcp/tools/coordination-contracts'
 import { reviewableWorker } from '../../mcp/tools/coordination-contracts'
@@ -11,9 +15,9 @@ import { type DeliverableSpec, gateFactoryOnDeliverable } from './completion-gat
 import { profileBridgeWireModel, profileProviderModel } from './model-policy'
 import {
   type RetainedExecutorContext,
-  WorkerHandInUnavailableError,
   retainedExecutorContext,
   retainedExecutorSeamKey,
+  WorkerHandInUnavailableError,
 } from './retained-executor'
 import {
   bindReusableExecutorExecutionId,
@@ -67,8 +71,11 @@ export function workerWithDeliverable(
   const unscopedNamespace = randomUUID()
   let unscopedOrdinal = 0
   const handIns = new Map<string, WorkerHandInBinding>()
-  return (rawProfile: AgentProfile, spawnContext: WorkerSpawnContext | undefined,
-    deliverable?: DeliverableSpec<unknown>): ReturnType<MakeWorkerAgent> => {
+  return (
+    rawProfile: AgentProfile,
+    spawnContext: WorkerSpawnContext | undefined,
+    deliverable?: DeliverableSpec<unknown>,
+  ): ReturnType<MakeWorkerAgent> => {
     const parsed = agentProfileSchema.safeParse(rawProfile)
     if (!parsed.success) {
       throw new ValidationError(`workerFromBackend: invalid AgentProfile: ${parsed.error.message}`)
@@ -140,22 +147,29 @@ export function workerWithDeliverable(
     // An analyst run grades a worker: the worker's validator and deliverable never grade it (#1775).
     const analyst = spawnContext?.analyst !== undefined
     const onReviewable =
-      !analyst && profile.harness && agentHarness(profile.harness) && harnessResumesConversation(profile.harness)
+      !analyst &&
+      profile.harness &&
+      agentHarness(profile.harness) &&
+      harnessResumesConversation(profile.harness)
         ? spawnContext?.[reviewableWorker]
         : undefined
     if (prior && !onReviewable)
-      throw new WorkerHandInUnavailableError('worker resume requires the supervising manager’s hand-in capability')
+      throw new WorkerHandInUnavailableError(
+        'worker resume requires the supervising manager’s hand-in capability',
+      )
     // The same SDK client stops and resumes this dedicated provider's exact sandbox. Its own
     // retention bound clears a stopped generation if the manager process is lost before join.
-    const reviewBackend = leafBackend.backend === 'provider' && leafBackend.reviewSandbox && onReviewable
-      ? {
-          ...leafBackend,
-          defaults: {
-            ...leafBackend.defaults,
-            deleteAfterStoppedMs: leafBackend.defaults?.deleteAfterStoppedMs ?? 24 * 60 * 60 * 1000,
-          },
-        }
-      : leafBackend
+    const reviewBackend =
+      leafBackend.backend === 'provider' && leafBackend.reviewSandbox && onReviewable
+        ? {
+            ...leafBackend,
+            defaults: {
+              ...leafBackend.defaults,
+              deleteAfterStoppedMs:
+                leafBackend.defaults?.deleteAfterStoppedMs ?? 24 * 60 * 60 * 1000,
+            },
+          }
+        : leafBackend
     const rawFactory = createExecutor(
       analyst && 'validator' in reviewBackend
         ? { ...reviewBackend, validator: undefined }
@@ -167,12 +181,16 @@ export function workerWithDeliverable(
     // child signal/context, so a rejected or already-completed keyed spawn creates no executor.
     const executorFactory = (spec: AgentSpec, ctx: ExecutorContext) => {
       const workerId = ctx.node?.nodeId
-      const register = workerId && onReviewable
-        ? (binding: Omit<WorkerHandInBinding, 'profileDigest'>, check: (signal: AbortSignal) => Promise<void>) => {
-            handIns.set(workerId, { ...binding, profileDigest: digest })
-            onReviewable(check)
-          }
-        : undefined
+      const register =
+        workerId && onReviewable
+          ? (
+              binding: Omit<WorkerHandInBinding, 'profileDigest'>,
+              check: (signal: AbortSignal) => Promise<void>,
+            ) => {
+              handIns.set(workerId, { ...binding, profileDigest: digest })
+              onReviewable(check)
+            }
+          : undefined
       // Caller-supplied seams sit UNDER the per-child seams the Scope seeds, so the scope's
       // recursion and trace context always win on a key collision. The peer-mail attachment sits
       // ABOVE both: it is Runtime-owned, minted by the coordination layer for this exact spawn,
@@ -196,7 +214,9 @@ export function workerWithDeliverable(
             }
       const childContext = seamsForChild === ctx.seams ? ctx : { ...ctx, seams: seamsForChild }
       if (prior && (!register || !retainedExecutorContext(childContext)))
-        throw new WorkerHandInUnavailableError('worker resume requires the scope that holds its original assignment')
+        throw new WorkerHandInUnavailableError(
+          'worker resume requires the scope that holds its original assignment',
+        )
       if (boundBackend.backend === 'bridge' && boundSessionId && profile.harness && register) {
         const retained = retainedExecutorContext(childContext)
         if (!retained) return baseFactory(spec, childContext)
@@ -221,10 +241,9 @@ export function workerWithDeliverable(
           childContext,
           boundBackend,
           prior,
-          register ? (handIn) => register({
-            sessionId: handIn.previousRun.sessionId,
-            previousRun: handIn.previousRun,
-          }, handIn.check) : undefined,
+          register
+            ? (previousRun, check) => register({ sessionId: previousRun.sessionId, previousRun }, check)
+            : undefined,
           spawnContext?.peerMailUrl !== undefined,
         ),
       )
@@ -258,10 +277,17 @@ function providerResumeContext(
 ): ExecutorContext {
   if (backend.backend !== 'provider') return ctx
   const retention = retainedExecutorContext(ctx)
-  if (prior && (!prior.previousRun || !retention?.handIn || retention.priorSession?.sessionId !== prior.sessionId ||
-    !sameAgentRunControlRef(retention.handIn.previousRun, prior.previousRun) ||
-    retention.handIn.previousRun.environmentId !== retention.priorSession.environmentId))
-    throw new WorkerHandInUnavailableError('the original worker no longer holds its stopped hand-in')
+  if (
+    prior &&
+    (!prior.previousRun ||
+      !retention?.handIn ||
+      retention.priorSession?.sessionId !== prior.sessionId ||
+      !sameAgentRunControlRef(retention.handIn.previousRun, prior.previousRun) ||
+      retention.handIn.previousRun.environmentId !== retention.priorSession.environmentId)
+  )
+    throw new WorkerHandInUnavailableError(
+      'the original worker no longer holds its stopped hand-in',
+    )
   if (retention === undefined || ctx.node === undefined) return ctx
   return {
     ...ctx,
@@ -284,14 +310,22 @@ function priorWorkerHandIn(
 ): WorkerHandInBinding | undefined {
   if (context?.continuity !== 'resume') return undefined
   if (backend.backend !== 'bridge' && backend.backend !== 'provider')
-    throw new WorkerHandInUnavailableError(`workerFromBackend: the '${backend.backend}' backend cannot resume a worker hand-in`)
+    throw new WorkerHandInUnavailableError(
+      `workerFromBackend: the '${backend.backend}' backend cannot resume a worker hand-in`,
+    )
   if (!context.resume?.handIn)
-    throw new WorkerHandInUnavailableError('workerFromBackend: worker resume requires a verified settled hand-in')
+    throw new WorkerHandInUnavailableError(
+      'workerFromBackend: worker resume requires a verified settled hand-in',
+    )
   const prior = handIns.get(context.resume.ofWorker)
   if (!prior || (backend.backend === 'bridge' && !prior.bridge))
-    throw new WorkerHandInUnavailableError('workerFromBackend: the original workspace and conversation are unavailable')
+    throw new WorkerHandInUnavailableError(
+      'workerFromBackend: the original workspace and conversation are unavailable',
+    )
   if (prior.profileDigest !== digest)
-    throw new WorkerHandInUnavailableError('the authorized profile differs from the original hand-in')
+    throw new WorkerHandInUnavailableError(
+      'the authorized profile differs from the original hand-in',
+    )
   return prior
 }
 

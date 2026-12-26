@@ -54,10 +54,15 @@ export interface RetainedExecutorContext {
   readonly handIn?: StoppedWorkerHandIn
   readonly reviewSandbox?: ProviderSeam['reviewSandbox']
   /** Scope invokes this after live judgements, traces, and the result's spend have settled. */
-  readonly onHandInReady?: (park: (signal: AbortSignal) => Promise<void>) => void
+  readonly onHandInReady?: (
+    park: (signal: AbortSignal) => Promise<void>,
+  ) => (signal: AbortSignal) => Promise<void>
   /** PeerMailbox stores each accepted envelope behind this worker's Runtime-issued read_mail URL. */
   readonly peerMailboxMounted?: true
-  readonly onReviewable?: (handIn: StoppedWorkerHandIn) => void
+  readonly onReviewable?: (
+    previousRun: AgentExactRunControlRef,
+    check: (signal: AbortSignal) => Promise<void>,
+  ) => void
   readonly checkBridgeHandIn?: (signal: AbortSignal, stage: 'start' | 'finish') => Promise<void>
   /** Selection sealed in this input before its normal native dispatch. */
   readonly modelSelection?: AgentRunModelChangeCapability['selection']

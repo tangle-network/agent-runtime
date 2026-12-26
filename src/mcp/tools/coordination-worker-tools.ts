@@ -555,7 +555,10 @@ async function observeAgentHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<u
 
 export function steerAgentTool(
   { workers, steerWorker }: Pick<WorkerToolsCtx, 'workers' | 'steerWorker'>,
-  returnHandIn?: (workerId: string, instruction: string) => ReturnType<WorkerToolsCtx['spawn']['returnHandIn']> | undefined,
+  returnHandIn?: (
+    workerId: string,
+    instruction: string,
+  ) => ReturnType<WorkerToolsCtx['spawn']['returnHandIn']> | undefined,
 ): McpToolDescriptor {
   return {
     name: 'steer_agent',

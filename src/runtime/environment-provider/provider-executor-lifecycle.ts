@@ -203,11 +203,15 @@ export function createProviderExecutor(
         // This return admits the envelope to the mounted read_mail store. The sender can
         // rely on that delivery even if the optional live notification arrives after hand-in.
         // Only the post office carries the peer's bytes, never a native authority steer.
-        if (steer) void steer({
-          operationId: parsed.envelope.mailId,
-          message: 'A sibling sent peer mail. Use read_mail to read the message.',
-          interrupt: false,
-        }, { signal: state.runSignal }).catch(() => undefined)
+        if (steer)
+          void steer(
+            {
+              operationId: parsed.envelope.mailId,
+              message: 'A sibling sent peer mail. Use read_mail to read the message.',
+              interrupt: false,
+            },
+            { signal: state.runSignal },
+          ).catch(() => undefined)
         return true
       }
       if (steer === undefined) return false

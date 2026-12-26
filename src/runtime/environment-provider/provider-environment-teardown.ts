@@ -85,9 +85,7 @@ async function attemptDestroy(
     const owner = releaseTarget(state.retained, target)
     if (scope.retention?.reviewSandbox && !owner.destroy)
       throw new Error('review sandbox has no provider destroy operation')
-    const deletion = cleanupSignal
-      ? owner.destroy?.({ signal: cleanupSignal })
-      : owner.destroy?.()
+    const deletion = cleanupSignal ? owner.destroy?.({ signal: cleanupSignal }) : owner.destroy?.()
     await awaitAbortable(Promise.resolve(deletion), cleanupSignal)
     state.destroyed = true
     return { destroyed: true }
@@ -96,7 +94,9 @@ async function attemptDestroy(
     // then fails not-found, so the provider's own lookup is what confirms the environment gone.
     // A Tangle provider reconnect may wake a stopped box to inspect its native harness.
     // The Sandbox client's metadata lookup establishes absence without starting compute.
-    if (await environmentGone(scope.retention?.reviewSandbox ?? provider, target.id, cleanupSignal)) {
+    if (
+      await environmentGone(scope.retention?.reviewSandbox ?? provider, target.id, cleanupSignal)
+    ) {
       state.destroyed = true
       return { destroyed: true }
     }

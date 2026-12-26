@@ -10,7 +10,10 @@ import { runtimeFlowBrain } from './flow-brain'
 import { createFlowRun, flowOfSubtask, routeFlowOf } from './graph-flow'
 import { graphSubtaskOf } from './graph-topology'
 import { buildNestedManagerDeps, type ManagedChild, type OwnFlow } from './nested-manager-deps'
-import { registerRetainedExecutorPreparation, WorkerHandInUnavailableError } from './retained-executor'
+import {
+  registerRetainedExecutorPreparation,
+  WorkerHandInUnavailableError,
+} from './retained-executor'
 import { createExecutor } from './runtime'
 import {
   type AdmittedSpawn,
@@ -52,7 +55,9 @@ export function recursiveWorkerFactoryFor(env: WorkerTreeEnv, seat: ParentSeat):
     if (admitted.workerKind === 'leaf')
       return leafWorker(env, seat, admitted, spawnContext, recovering)
     if (spawnContext.continuity === 'resume')
-      throw new WorkerHandInUnavailableError('a finished managed worker has no retained hand-in to resume')
+      throw new WorkerHandInUnavailableError(
+        'a finished managed worker has no retained hand-in to resume',
+      )
     // Only a leaf executor can be decided around; a derive node never runs unmemoized silently.
     const name = admitted.authorized.name ?? ''
     if (seat.depth === 1 && env.setup.options.deriveNodes?.names.includes(name))

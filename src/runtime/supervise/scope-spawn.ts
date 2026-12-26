@@ -47,6 +47,7 @@ import {
   sameNodeExecutionIdentity,
 } from './scope-identity'
 import { ScopeKeyRegistry } from './scope-key-registry'
+import { appendTeardownConfirmation } from './scope-settlement'
 import { detachedSnapshot } from './snapshot'
 import { traceRootWriter } from './trace-root'
 import { runtimeOwnedNestedDriverTreeRoot } from './tree-key'
@@ -557,8 +558,27 @@ class ScopeSpawner<Out> {
         ),
       )
       .finally(() => {
-        // Slots bound active work; cleanup uncertainty remains independently owned by custody.
-        this.releaseStart(permit, cleanup)
+        if (live.parking) {
+          // The result is deliverable now. Keep the machine's slot and parent cancellation
+          // attached through the asynchronous stop; the judged task's own deadline has ended.
+          cleanup.clearChildDeadline?.()
+          live.parking = live.parking.then(async () => {
+            const release = () => {
+              this.releaseStart(permit, cleanup)
+              live.releaseParkingSlot = undefined
+              budgetLeases.get(this.deps.args.pool)?.acknowledgeTeardown(live.admission.ticket)
+            }
+            if (live.cleanupConfirmed || live.held?.continuation.handIn) release()
+            else live.releaseParkingSlot = release
+            live.parkingFinished = true
+            if (live.cleanupConfirmed)
+              await appendTeardownConfirmation(
+                this.deps.args.journal, this.deps.args.root, live.id, new Date(this.deps.now()).toISOString(),
+              )
+          })
+          // Join observes any persistence failure; a slow stop can finish after the result was read.
+          void live.parking.catch(() => undefined)
+        } else this.releaseStart(permit, cleanup)
       })
       .then(async (resolution) => {
         if (resolution.metered && live.admission.rehomed)

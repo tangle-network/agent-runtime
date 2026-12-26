@@ -139,7 +139,13 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
         // Settled nodes whose teardown was never acknowledged, each scope naming its OWN children.
         unconfirmed: Object.freeze(
           [...children.values()]
-            .filter((child) => isTerminalNodeStatus(child.status) && !child.cleanupConfirmed && !child.held?.continuation.handIn)
+            .filter(
+              (child) =>
+                isTerminalNodeStatus(child.status) &&
+                !child.cleanupConfirmed &&
+                (!child.parking || child.parkingFinished === true) &&
+                !child.held?.continuation.handIn,
+            )
             .map((child) => unconfirmedTeardownOf(child, releasingScopes.has(scope))),
         ),
       }
@@ -164,6 +170,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
   })
   childDrains.set(scope, async () => {
     await Promise.allSettled([...children.values()].map((child) => child.settled))
+    await Promise.allSettled([...children.values()].map((child) => child.parking))
     await Promise.allSettled([...cursor.writes])
     await Promise.all(
       [...children.values()].map(async (child) => {

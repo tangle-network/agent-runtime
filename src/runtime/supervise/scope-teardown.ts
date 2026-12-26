@@ -32,7 +32,9 @@ export function createHeldChildRelease(args: ScopeArgs, now: () => number) {
   // In flight, so the join barrier waits for a ceiling or cancel release that already started.
   const heldReleases = new Set<Promise<boolean>>()
   /** Release the environment a settled child holds after a budget stop, once, and journal why. */
-  function releaseHeld(child: LiveChild, reason: HeldRelease): Promise<boolean> {
+  async function releaseHeld(child: LiveChild, reason: HeldRelease): Promise<boolean> {
+    // Join, cancellation and an immediate steer all observe the same in-flight stop.
+    if (child.parking) await child.parking
     const held = child.held
     if (held === undefined) return Promise.resolve(false)
     child.held = undefined
@@ -96,6 +98,7 @@ export function bindChildTeardown<Out>(
       if (
         !isTerminalNodeStatus(child.status) ||
         child.cleanupConfirmed ||
+        (child.parking && !child.parkingFinished) ||
         child.held?.continuation.handIn ||
         child.recoveryPending === true ||
         child.teardownPermanent === true ||
@@ -143,6 +146,7 @@ export function bindChildTeardown<Out>(
             const receipt = await child.askTeardown!('brutalKill')
             if (receipt.destroyed) {
               child.cleanupConfirmed = true
+              child.releaseParkingSlot?.()
               child.teardownDetail = undefined
             } else {
               child.teardownDetail = `executor teardown reported destroyed=false${

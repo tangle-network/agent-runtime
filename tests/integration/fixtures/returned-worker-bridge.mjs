@@ -5,7 +5,13 @@ const server = await startServer({
   handleSignals: false,
   quiet: true,
 })
-process.on('disconnect', async () => {
-  await server.close()
+process.once('disconnect', async () => {
+  try {
+    await server.close()
+    process.exit(0)
+  } catch (error) {
+    console.error(error)
+    process.exit(1)
+  }
 })
 process.send({ url: server.url })

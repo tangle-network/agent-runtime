@@ -19,8 +19,8 @@ import {
   FileCoordinationLog,
   FileResultBlobStore,
   graphFlowSpawnProfile,
-  reviewableWorker,
   type RouteFlowEvent,
+  reviewableWorker,
 } from '../../src/runtime/index'
 import type { PortableContinuationPolicy } from '../../src/runtime/supervise/continuation-data'
 import { graphDesignerExtraTools } from '../../src/runtime/supervise/designer-tools'
@@ -834,12 +834,15 @@ it('resumes an entry node under the profile its session started with', async () 
   // route directive to the profile, so the bridge refused to rebind the entry session (409).
   const directory = await mkdtemp(join(tmpdir(), 'graph-file-resume-entry-'))
   const workspace = await mkdtemp(join(directory, 'worker-'))
-  const checker = processStages(directory, `
+  const checker = processStages(
+    directory,
+    `
     const fs = require('node:fs')
     const again = !fs.existsSync('checked')
     fs.writeFileSync('checked', '')
     process.stdout.write(JSON.stringify({ again, profile: JSON.parse(process.argv[3]) }))
-  `)
+  `,
+  )
   const workerScript = (resume: boolean) => `
     const fs = require('node:fs')
     const { randomUUID } = require('node:crypto')

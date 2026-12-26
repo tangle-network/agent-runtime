@@ -1,5 +1,5 @@
 import { HARNESS_TRANSCRIPT_DENY } from '@tangle-network/harness-sessions'
-import type { RetainedWorkspacePublication, SandboxInstance } from '@tangle-network/sandbox'
+import { SDK_TIMEOUTS, type RetainedWorkspacePublication, type SandboxInstance } from '@tangle-network/sandbox'
 import { ValidationError } from '../../errors'
 import { environmentLookupDeadline } from '../retained-interactive-lifecycle'
 import { runAbortable } from '../supervise/abortable'
@@ -8,10 +8,16 @@ import type { ProviderSeam } from '../supervise/runtime-seams'
 
 /** Only the caller's explicitly retained, visible workspace paths can become file evidence. */
 export function handInFilePaths(paths: readonly string[] = []): string[] {
-  return [...new Set(paths.filter((path) =>
-    !path.includes('\\') && !HARNESS_TRANSCRIPT_DENY.test(path) &&
-    path.split('/').every((part) => part.length > 0 && !part.startsWith('.')),
-  ))]
+  return [
+    ...new Set(
+      paths.filter(
+        (path) =>
+          !path.includes('\\') &&
+          !HARNESS_TRANSCRIPT_DENY.test(path) &&
+          path.split('/').every((part) => part.length > 0 && !part.startsWith('.')),
+      ),
+    ),
+  ]
 }
 
 /** Stop the exact filesystem while a manager reviews the hand-in. Cold reconstruction with a
@@ -20,10 +26,11 @@ export async function parkReviewSandbox(
   client: NonNullable<ProviderSeam['reviewSandbox']>,
   source: StoppedWorkerHandIn['source'],
   previousRun: StoppedWorkerHandIn['previousRun'],
-  signal: AbortSignal,
+  parentSignal: AbortSignal,
   paths: string[],
   onPublication?: (publication: RetainedWorkspacePublication) => Promise<void>,
 ): Promise<StoppedWorkerHandIn> {
+  const signal = AbortSignal.any([parentSignal, AbortSignal.timeout(SDK_TIMEOUTS.snapshot)])
   const lookup = (id: string, signal: AbortSignal) => {
     const bound = AbortSignal.any([signal, environmentLookupDeadline()])
     return runAbortable(
@@ -56,31 +63,44 @@ export async function parkReviewSandbox(
     try {
       // The SDK verifies immutable revisions of exact regular files from this incarnation.
       // A role that declared no deliverable paths never exports its working directory.
-      const receipt = await box.stop({ wait: true, signal, retain: { paths, publication: true } })
+      const receipt = await runAbortable(
+        () => box.stop({ wait: true, signal, retain: { paths, publication: true } }),
+        signal,
+        'hand-in file publication timed out',
+      )
       if (
         receipt.sandboxId === source.id &&
         Date.parse(receipt.sourceCreatedAt) === createdAt &&
         receipt.filesystemIncarnationId === incarnation &&
         receipt.files.length === paths.length &&
-        receipt.files.every((file) => paths.includes(file.sourcePath) &&
-          file.path === `workspace/files/${file.sourcePath}` &&
-          file.sandboxId === source.id && file.runId === receipt.runId &&
-          file.workspaceSnapshot === receipt.workspaceSnapshot &&
-          file.sourceKind === 'regular' && file.preserved === true && !!file.etag &&
-          file.sourceSha256 === file.storedSha256 && file.sourceBytes === file.storedBytes) &&
+        receipt.files.every(
+          (file) =>
+            paths.includes(file.sourcePath) &&
+            file.path === `workspace/files/${file.sourcePath}` &&
+            file.sandboxId === source.id &&
+            file.runId === receipt.runId &&
+            file.workspaceSnapshot === receipt.workspaceSnapshot &&
+            file.sourceKind === 'regular' &&
+            file.preserved === true &&
+            !!file.etag &&
+            file.sourceSha256 === file.storedSha256 &&
+            file.sourceBytes === file.storedBytes,
+        ) &&
         new Set(receipt.files.map((file) => file.sourcePath)).size === paths.length
-      ) publication = receipt
+      )
+        publication = receipt
     } catch (error) {
       signal.throwIfAborted()
       // A missing file or lost publication acknowledgement is not a lost workspace.
       // Observe the original source before asking for a plain stop; never recapture.
       const current = await lookup(box.id, signal)
       if (!sameSource(current)) throw error
-      if (current.status === 'running') await current.stop({ wait: true, signal })
+      if (current.status === 'running')
+        await runAbortable(() => current.stop({ wait: true, signal }), signal, 'hand-in stop timed out')
       else if (current.status !== 'stopped') throw error
     }
   } else {
-    await box.stop({ wait: true, signal })
+    await runAbortable(() => box.stop({ wait: true, signal }), signal, 'hand-in stop timed out')
   }
   // A read of the stopped source can fail after the provider published the actual files.
   // Retain their immutable addresses even when the worker cannot be offered for another turn.

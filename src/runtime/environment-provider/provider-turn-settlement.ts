@@ -312,17 +312,29 @@ export class ProviderTurnSettlement {
     const reviewSandbox = review?.reviewSandbox
     const deferPark = review?.onHandInReady
     const previous = args.scope.state.retained?.controlRef
-    const returnable = !!review?.onReviewable &&
+    const returnable =
+      !!review?.onReviewable &&
       args.scope.state.retained?.capabilities.retainedControl?.previousRun === true
     const paths = reviewSandbox ? handInFilePaths(args.options.defaults?.retain?.paths) : []
-    const reviewable = !held && reviewSandbox && deferPark && previous && this.retained && this.settled && !this.failed &&
-      !this.unavailable && !this.formatError && !args.signal.aborted && !args.scope.state.sourcePreservationRequired &&
+    const reviewable =
+      !held &&
+      reviewSandbox &&
+      deferPark &&
+      previous &&
+      this.retained &&
+      this.settled &&
+      !this.failed &&
+      !this.unavailable &&
+      !this.formatError &&
+      !args.signal.aborted &&
+      !args.scope.state.sourcePreservationRequired &&
       (returnable || paths.length > 0) &&
-      this.settled.outcome?.success !== false && args.retention?.preserveEnvironment !== true
+      this.settled.outcome?.success !== false &&
+      args.retention?.preserveEnvironment !== true
     if (reviewable) {
       // A command judgement still needs the live box. Scope parks it after its last read,
       // or destroys it on an aborted or failed settlement before that point.
-      deferPark(async (signal) => {
+      const check = deferPark(async (signal) => {
         try {
           const handIn = await parkReviewSandbox(
             reviewSandbox,
@@ -331,25 +343,35 @@ export class ProviderTurnSettlement {
             signal,
             paths,
             async (publication) => {
-              await args.retention?.onEvidence?.({
-                kind: 'worker-hand-in-files', version: 1, controlRef: previous, publication,
-              }, 'hand-in-files').catch(() => undefined)
+              await args.retention
+                ?.onEvidence?.(
+                  {
+                    kind: 'worker-hand-in-files',
+                    version: 1,
+                    controlRef: previous,
+                    publication,
+                  },
+                  'hand-in-files',
+                )
+                .catch(() => undefined)
             },
           )
           if (returnable) {
             args.scope.state.handIn = handIn
             args.scope.state.holdingForContinuation = true
-            review?.onReviewable?.(handIn)
           }
         } catch (error) {
           // The result and judgement already exist. A missing optional stop receipt does
           // not revoke either, even if its own diagnostic cannot be persisted.
-          await args.retention?.onEvidence?.({
-            kind: 'hand-in-unavailable',
-            reason: errorText(error),
-          }).catch(() => undefined)
+          await args.retention
+            ?.onEvidence?.({
+              kind: 'hand-in-unavailable',
+              reason: errorText(error),
+            })
+            .catch(() => undefined)
         }
       })
+      if (returnable) review?.onReviewable?.(previous, check)
     }
     if (held) args.scope.state.holdingForContinuation = true
     if (

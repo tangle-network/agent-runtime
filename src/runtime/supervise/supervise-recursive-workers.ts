@@ -102,10 +102,12 @@ export function createSuperviseWorkers(
     }
     const backendLeaf = options.backend && workerWithDeliverable(options.backend as ExecutorConfig)
     const makeLeaf: ReturnType<typeof workerWithDeliverable> = (profile, context, chosen) => {
-      if (options.makeLeafAgent && chosen === deliverable) return options.makeLeafAgent(profile, context)
-      if (!backendLeaf) throw new ValidationError(
-        'supervise: resolveDeliverable selected a per-spawn deliverable but there is no backend to derive that leaf from; makeLeafAgent owns its own completion check',
-      )
+      if (options.makeLeafAgent && chosen === deliverable)
+        return options.makeLeafAgent(profile, context)
+      if (!backendLeaf)
+        throw new ValidationError(
+          'supervise: resolveDeliverable selected a per-spawn deliverable but there is no backend to derive that leaf from; makeLeafAgent owns its own completion check',
+        )
       return backendLeaf(profile, context, chosen)
     }
     makeWorkerAgent = recursiveWorkerFactoryFor(

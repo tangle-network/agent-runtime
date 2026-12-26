@@ -12,24 +12,32 @@ import { expect, it, onTestFinished } from 'vitest'
 import { createCoordinationTools } from '../../src/mcp/tools/coordination-manager'
 import { recordValue } from '../../src/record-value'
 import { createFileRunContext, createSupervisor, workerFromBackend } from '../../src/runtime/index'
-import type { JudgeWorker } from '../../src/runtime/supervise/judgement'
 import type { ExecutorConfig } from '../../src/runtime/supervise/executor-config'
-import { prepareExecutables, ProcessFixture } from './fixtures/uncertain-create-harness'
+import type { JudgeWorker } from '../../src/runtime/supervise/judgement'
+import { ProcessFixture, prepareExecutables } from './fixtures/uncertain-create-harness'
 
 const bridgeEntry = process.env.RUNTIME_BRIDGE_PACKAGE_ENTRY
 
 async function bounded<T>(stage: string, action: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    return await Promise.race([action, new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`Timed out after ${ms} ms: ${stage}`)), ms)
-    })])
+    return await Promise.race([
+      action,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timed out after ${ms} ms: ${stage}`)), ms)
+      }),
+    ])
   } finally {
     clearTimeout(timer)
   }
 }
 
-async function exerciseRounds(directory: string, backend: ExecutorConfig, judgeWorker?: JudgeWorker) {
+async function exerciseRounds(
+  directory: string,
+  backend: ExecutorConfig,
+  judgeWorker?: JudgeWorker,
+  fixture?: ProcessFixture,
+) {
   const runId = 'returned-hand-ins'
   const runDir = join(directory, 'run')
   const context = createFileRunContext(runDir)
@@ -70,7 +78,9 @@ async function exerciseRounds(directory: string, backend: ExecutorConfig, judgeW
           const tool = coordination.tools.find((entry) => entry.name === name)
           if (!tool) throw new Error(`Missing ${name}`)
           console.info(`${backend.backend} ${name} ${args.workerId ?? args.key}`)
-          const report = recordValue(await bounded(`${backend.backend} ${name}`, tool.handler(args), 15_000))
+          const report = recordValue(
+            await bounded(`${backend.backend} ${name}`, tool.handler(args), 15_000),
+          )
           if (typeof report?.workerId !== 'string')
             throw new Error(`${name} refused: ${JSON.stringify(report)}`)
           return { ...report, workerId: report.workerId }
@@ -78,9 +88,15 @@ async function exerciseRounds(directory: string, backend: ExecutorConfig, judgeW
         const check = judgeWorker ? { goodWhen: { command: 'test -s *.json' } } : {}
         const awaitWorker = async (workerId: string) => {
           const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(15_000)])
-          const ids = await bounded(`${backend.backend} settlement ${workerId}`,
-            coordination.awaitSettlement([workerId], signal), 16_000)
-          expect(ids, `${backend.backend} ${workerId}: ${JSON.stringify(scope.view.nodes)}`).toEqual([workerId])
+          const ids = await bounded(
+            `${backend.backend} settlement ${workerId}`,
+            coordination.awaitSettlement([workerId], signal),
+            16_000,
+          )
+          expect(
+            ids,
+            `${backend.backend} ${workerId}: ${JSON.stringify(scope.view.nodes)}`,
+          ).toEqual([workerId])
         }
         const assignment = {
           ...check,
@@ -108,8 +124,11 @@ async function exerciseRounds(directory: string, backend: ExecutorConfig, judgeW
             expect(output.remembered).toBeUndefined()
             expect(output.commitment).toMatch(/^[a-f0-9]{64}$/)
           } else {
-            if (typeof output.remembered !== 'string') throw new Error('No native conversation secret')
-            expect(createHash('sha256').update(output.remembered).digest('hex')).toBe(outputs[0]!.commitment)
+            if (typeof output.remembered !== 'string')
+              throw new Error('No native conversation secret')
+            expect(createHash('sha256').update(output.remembered).digest('hex')).toBe(
+              outputs[0]!.commitment,
+            )
             expect(output.commitment).toBe(outputs[0]!.commitment)
           }
           expect(settled.spent?.tokens).toMatchObject({ input: 3, output: 2 })
@@ -123,7 +142,10 @@ async function exerciseRounds(directory: string, backend: ExecutorConfig, judgeW
             // A later hand-in under the very same profile must not become the steer target.
             const siblingMarker = 'brief-' + randomUUID()
             const sibling = await call('spawn_worker', {
-              ...check, profile, key: 'other-document', task: `Draft the other document. Remember ${siblingMarker}.`,
+              ...check,
+              profile,
+              key: 'other-document',
+              task: `Draft the other document. Remember ${siblingMarker}.`,
             })
             await awaitWorker(sibling.workerId)
             const other = coordination.settled().find((entry) => entry.id === sibling.workerId)
@@ -132,6 +154,11 @@ async function exerciseRounds(directory: string, backend: ExecutorConfig, judgeW
             expect(otherOutput).toMatchObject({ recalled: siblingMarker, previous: [], fixes: [] })
             expect(otherOutput?.documentId).not.toBe(output.documentId)
             expect(otherOutput?.commitment).not.toBe(output.commitment)
+            if (fixture) {
+              await fixture.wait('both initial hand-ins stopped', async () =>
+                (await fixture.state()).requests.filter((row) => row.kind === 'stop').length === 2,
+              )
+            }
             expect(await call('cancel_worker', { workerId: sibling.workerId })).toMatchObject({
               released: true,
             })
@@ -147,18 +174,38 @@ async function exerciseRounds(directory: string, backend: ExecutorConfig, judgeW
               task: instruction,
               continuity: 'resume',
             })
-            expect(explicit).toMatchObject({ continuity: 'resume-pending', resume: { ofWorker: workerId } })
+            expect(explicit).toMatchObject({
+              continuity: 'resume-pending',
+              resume: { ofWorker: workerId },
+            })
             workerId = explicit.workerId
             continue
           }
-          const continued = await call('steer_agent', { workerId, instruction })
+          if (fixture && version === 1) {
+            await fixture.wait('first revision is waiting for its stop acknowledgement', async () =>
+              (await fixture.state()).requests.some((row) => row.kind === 'review-stop-held'),
+            )
+            const observe = coordination.tools.find((tool) => tool.name === 'observe_agent')!
+            expect(await observe.handler({ workerId, events: false })).toMatchObject({
+              status: 'done', outRef: settled.outRef, output,
+            })
+            expect(scope.workerCapacity.working).toBe(1)
+            const waiting = await fixture.state()
+            expect(waiting.requests.filter((row) => row.kind === 'stop')).toHaveLength(2)
+          }
+          const steering = call('steer_agent', { workerId, instruction })
+          if (fixture && version === 1) await fixture.control({ releaseRevisedHandIn: true })
+          const continued = await steering
           expect(continued).toMatchObject({
             outcome: 'continuation-admitted',
             priorWorkerId: workerId,
             delivered: false,
           })
           if (version === 0) {
-            const repeated = await call('steer_agent', { workerId, instruction: 'Check the same finding.' })
+            const repeated = await call('steer_agent', {
+              workerId,
+              instruction: 'Check the same finding.',
+            })
             expect(repeated).toMatchObject({
               outcome: 'continuation-refused',
               error: 'already-continued',
@@ -193,7 +240,9 @@ async function exerciseRounds(directory: string, backend: ExecutorConfig, judgeW
   expect(new Set(references).size).toBe(5)
   const reopened = createFileRunContext(runDir)
   const events = (await reopened.journal.loadTree(runId)) ?? []
-  expect(events.filter((event) => event.kind === 'settled' && ids.includes(event.id))).toMatchObject(
+  expect(
+    events.filter((event) => event.kind === 'settled' && ids.includes(event.id)),
+  ).toMatchObject(
     ids.map((id, i) => ({ id, outRef: references[i], spent: { tokens: { input: 3, output: 2 } } })),
   )
   const revisions = ids.slice(1)
@@ -215,36 +264,59 @@ async function exerciseRounds(directory: string, backend: ExecutorConfig, judgeW
           makeWorkerAgent: workerFromBackend(backend),
           perWorker: { maxIterations: 2, maxTokens: 1000 },
           replaySettlements: true,
+          continuityByProfile: { author: 'resume' },
         })
         await coordination.ready()
-        expect(coordination.settled().map((worker) => worker.id)).toEqual(expect.arrayContaining(ids))
+        expect(coordination.settled().map((worker) => worker.id)).toEqual(
+          expect.arrayContaining(ids),
+        )
         const spawn = coordination.tools.find((tool) => tool.name === 'spawn_worker')!
-        const coldResume = await spawn.handler({ profile, task: 'Please check the legend.', continuity: 'resume' })
-        expect(coldResume).toMatchObject({
-          error: 'resume-unavailable', handoff: { workerId: ids.at(-1), result: { outRef: references.at(-1) } },
-        })
+        for (const request of [{}, { continuity: 'resume' }]) {
+          const coldResume = await spawn.handler({ profile, task: 'Please check the legend.', ...request })
+          expect(coldResume).toMatchObject({
+            error: 'resume-unavailable',
+            handoff: { workerId: ids.at(-1), result: { outRef: references.at(-1) } },
+          })
+        }
         const steer = coordination.tools.find((tool) => tool.name === 'steer_agent')!
-        const report = await steer.handler({ workerId: ids.at(-1), instruction: 'Please check the legend.' })
+        const report = await steer.handler({
+          workerId: ids.at(-1),
+          instruction: 'Please check the legend.',
+        })
         const files = recordValue(recordValue(recordValue(report)?.handoff)?.files)
         if (backend.backend === 'provider') {
           const observe = coordination.tools.find((tool) => tool.name === 'observe_agent')!
           expect(files).toMatchObject({
-            source: 'sandbox-publication', outRef: expect.any(String),
-            read: { tool: 'observe_agent', arguments: { outRef: files?.outRef, outputPath: ['publication'] } },
+            source: 'sandbox-publication',
+            outRef: expect.any(String),
+            read: {
+              tool: 'observe_agent',
+              arguments: { outRef: files?.outRef, outputPath: ['publication'] },
+            },
           })
           const response = await observe.handler(recordValue(files?.read)?.arguments)
           expect(response).toMatchObject({ output: files?.output })
           const publication = recordValue(response)?.output as RetainedWorkspacePublication
           expect(publication.files).toHaveLength(1)
           const file = publication.files[0]!
-          expect(file).toMatchObject({ path: 'workspace/files/draft.json', sourcePath: 'draft.json', preserved: true })
-          const bytes = await readFile(join(directory, 'published', file.runId, file.sessionId, file.path))
+          expect(file).toMatchObject({
+            path: 'workspace/files/draft.json',
+            sourcePath: 'draft.json',
+            preserved: true,
+          })
+          const bytes = await readFile(
+            join(directory, 'published', file.runId, file.sessionId, file.path),
+          )
           const hash = 'sha256:' + createHash('sha256').update(bytes).digest('hex')
           expect(file).toMatchObject({
-            storedSha256: hash, sourceSha256: hash, storedBytes: bytes.length, sourceBytes: bytes.length,
+            storedSha256: hash,
+            sourceSha256: hash,
+            storedBytes: bytes.length,
+            sourceBytes: bytes.length,
           })
           expect(JSON.parse(bytes.toString('utf8'))).toEqual({
-            documentId: outputs[0]!.documentId, fixes: faults.map((fault) => fault.id),
+            documentId: outputs[0]!.documentId,
+            fixes: faults.map((fault) => fault.id),
           })
         } else {
           expect(files).toEqual({ status: 'no-archived-workspace' })
@@ -253,7 +325,14 @@ async function exerciseRounds(directory: string, backend: ExecutorConfig, judgeW
       },
     },
     task,
-    { ...reopened, runId, rootIdentity, workerSlots: 1, budget, signal: AbortSignal.timeout(10_000) },
+    {
+      ...reopened,
+      runId,
+      rootIdentity,
+      workerSlots: 1,
+      budget,
+      signal: AbortSignal.timeout(10_000),
+    },
   )
   const lastFault = faults.at(-1)!
   const originalInstruction = `Reader finding ${lastFault.id}. ${lastFault.description} Fix this and hand in again.`
@@ -281,61 +360,77 @@ async function exerciseRounds(directory: string, backend: ExecutorConfig, judgeW
   expect(afterReplay?.filter((event) => event.kind === 'spawned')).toEqual(
     events.filter((event) => event.kind === 'spawned'),
   )
-  console.info(`${backend.backend} steered hand-ins (ms): ${roundMs.slice(0, 3).join(', ')}; explicit resume (ms): ${roundMs[3]}`)
+  console.info(
+    `${backend.backend} steered hand-ins (ms): ${roundMs.slice(0, 3).join(', ')}; explicit resume (ms): ${roundMs[3]}`,
+  )
 }
 
-it.skipIf(!bridgeEntry)('returns three hand-ins through Bridge and resumes the native Codex thread', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'returned-worker-bridge-'))
-  onTestFinished(() => rm(directory, { recursive: true, force: true }))
-  const home = join(directory, 'home')
-  const workspace = join(directory, 'workspace')
-  await Promise.all([mkdir(home), mkdir(workspace)])
-  const executable = join(directory, 'codex')
-  await copyFile(new URL('./fixtures/returned-worker-codex.cjs', import.meta.url), executable)
-  await chmod(executable, 0o700)
-  const bearer = 'loopback-fixture-only'
-  const child = fork(new URL('./fixtures/returned-worker-bridge.mjs', import.meta.url), [], {
-    execArgv: [],
-    env: {
-      PATH: process.env.PATH,
-      HOME: home,
-      CODEX_HOME: join(home, '.codex'),
-      RUNTIME_BRIDGE_PACKAGE_ENTRY: bridgeEntry,
-      BRIDGE_HOST: '127.0.0.1',
-      BRIDGE_BEARER: bearer,
-      BRIDGE_DATA_DIR: join(directory, 'bridge'),
-      BRIDGE_BACKENDS: 'codex',
-      BRIDGE_TRACE: 'off',
-      CODEX_BIN: executable,
-    },
-    stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
-  })
-  const closed = once(child, 'close')
-  try {
-    const [message] = await bounded('Bridge listener readiness', Promise.race([
-      once(child, 'message'),
-      closed.then(([code]) => { throw new Error(`Bridge exited before readiness (${code})`) }),
-    ]), 15_000)
-    if (typeof message?.url !== 'string') throw new Error('Bridge supplied no listener')
-    await bounded('Bridge returned hand-ins and journal replay', exerciseRounds(directory, {
-      backend: 'bridge',
-      bridgeUrl: message.url,
-      bridgeBearer: bearer,
-      cwd: workspace,
-      outputFormat: 'json',
-    }), 45_000)
-  } finally {
-    if (child.connected) child.disconnect()
-    const terminate = setTimeout(() => child.kill('SIGTERM'), 1500)
-    const kill = setTimeout(() => child.kill('SIGKILL'), 3500)
+it.skipIf(!bridgeEntry)(
+  'returns three hand-ins through Bridge and resumes the native Codex thread',
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'returned-worker-bridge-'))
+    onTestFinished(() => rm(directory, { recursive: true, force: true }))
+    const home = join(directory, 'home')
+    const workspace = join(directory, 'workspace')
+    await Promise.all([mkdir(home), mkdir(workspace)])
+    const executable = join(directory, 'codex')
+    await copyFile(new URL('./fixtures/returned-worker-codex.cjs', import.meta.url), executable)
+    await chmod(executable, 0o700)
+    const bearer = 'loopback-fixture-only'
+    const child = fork(new URL('./fixtures/returned-worker-bridge.mjs', import.meta.url), [], {
+      execArgv: [],
+      env: {
+        PATH: process.env.PATH,
+        HOME: home,
+        CODEX_HOME: join(home, '.codex'),
+        RUNTIME_BRIDGE_PACKAGE_ENTRY: bridgeEntry,
+        BRIDGE_HOST: '127.0.0.1',
+        BRIDGE_BEARER: bearer,
+        BRIDGE_DATA_DIR: join(directory, 'bridge'),
+        BRIDGE_BACKENDS: 'codex',
+        BRIDGE_TRACE: 'off',
+        CODEX_BIN: executable,
+      },
+      stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+    })
+    const exited = once(child, 'exit')
     try {
-      await bounded('Bridge child exit after shutdown', closed, 6000)
+      const [message] = await bounded(
+        'Bridge listener readiness',
+        Promise.race([
+          once(child, 'message'),
+          exited.then(([code]) => {
+            throw new Error(`Bridge exited before readiness (${code})`)
+          }),
+        ]),
+        15_000,
+      )
+      if (typeof message?.url !== 'string') throw new Error('Bridge supplied no listener')
+      await bounded(
+        'Bridge returned hand-ins and journal replay',
+        exerciseRounds(directory, {
+          backend: 'bridge',
+          bridgeUrl: message.url,
+          bridgeBearer: bearer,
+          cwd: workspace,
+          outputFormat: 'json',
+        }),
+        45_000,
+      )
     } finally {
-      clearTimeout(terminate)
-      clearTimeout(kill)
+      if (child.connected) child.disconnect()
+      const terminate = setTimeout(() => child.kill('SIGTERM'), 1500)
+      const kill = setTimeout(() => child.kill('SIGKILL'), 3500)
+      try {
+        await bounded('Bridge child exit after shutdown', exited, 6000)
+      } finally {
+        clearTimeout(terminate)
+        clearTimeout(kill)
+      }
     }
-  }
-}, 90_000)
+  },
+  90_000,
+)
 
 it('returns three hand-ins through the Sandbox SDK and releases the box between reviews', async () => {
   const { bundle, executables } = await prepareExecutables()
@@ -343,7 +438,7 @@ it('returns three hand-ins through the Sandbox SDK and releases the box between 
   const fixture = await ProcessFixture.start('json-returned-worker', executables, {
     coordinator: false,
   })
-  await fixture.control({ finish: true })
+  await fixture.control({ finish: true, holdRevisedHandIn: true, refuseFirstReviewResume: true })
   const client = new Sandbox({
     apiKey: 'fixture',
     baseUrl: fixture.url,
@@ -355,28 +450,50 @@ it('returns three hand-ins through the Sandbox SDK and releases the box between 
   const journal = createFileRunContext(join(fixture.directory, 'run')).journal
   const judge: JudgeWorker = async ({ node, goodWhen, signal }) => {
     const events = (await journal.loadTree('returned-hand-ins')) ?? []
-    const admission = events.find((entry) => entry.kind === 'execution-admitted' &&
-      entry.id === node.nodeId && entry.admission.phase === 'environment')
-    const id = admission?.kind === 'execution-admitted' && admission.admission.phase === 'environment'
-      ? admission.admission.environmentId : undefined
+    const admission = events.find(
+      (entry) =>
+        entry.kind === 'execution-admitted' &&
+        entry.id === node.nodeId &&
+        entry.admission.phase === 'environment',
+    )
+    const id =
+      admission?.kind === 'execution-admitted' && admission.admission.phase === 'environment'
+        ? admission.admission.environmentId
+        : undefined
     const box = id ? await client.get(id) : undefined
     if (id && box?.status === 'running' && goodWhen.command === 'test -s *.json') {
-      await promisify(execFile)('sh', ['-c', 'test -s *.json'], { cwd: join(fixture.directory, id), signal })
+      await promisify(execFile)('sh', ['-c', 'test -s *.json'], {
+        cwd: join(fixture.directory, id),
+        signal,
+      })
       judged.push({ nodeId: node.nodeId, status: box.status })
-      return { result: 'pass', reason: 'the running workspace contains the draft', by: goodWhen.command }
+      return {
+        result: 'pass',
+        reason: 'the running workspace contains the draft',
+        by: goodWhen.command,
+      }
     }
-    return { result: 'fail', reason: 'the workspace is unavailable for judgement', by: 'workspace check' }
+    return {
+      result: 'fail',
+      reason: 'the workspace is unavailable for judgement',
+      by: 'workspace check',
+    }
   }
-  await exerciseRounds(fixture.directory, {
-    backend: 'provider',
-    provider: createTangleProvider({
-      client,
-      modelCredentials: { apiKeyEnv: 'RETURNED_WORKER_FIXTURE_KEY', baseUrl: fixture.url },
-    }),
-    reviewSandbox: client,
-    defaults: { retain: { paths: ['draft.json'] } },
-    outputFormat: 'json',
-  }, judge)
+  await exerciseRounds(
+    fixture.directory,
+    {
+      backend: 'provider',
+      provider: createTangleProvider({
+        client,
+        modelCredentials: { apiKeyEnv: 'RETURNED_WORKER_FIXTURE_KEY', baseUrl: fixture.url },
+      }),
+      reviewSandbox: client,
+      defaults: { retain: { paths: ['draft.json'] } },
+      outputFormat: 'json',
+    },
+    judge,
+    fixture,
+  )
   expect(judged.map((row) => row.status)).toEqual(Array(6).fill('running'))
   expect(new Set(judged.map((row) => row.nodeId)).size).toBe(6)
   const state = await fixture.state()
@@ -386,15 +503,42 @@ it('returns three hand-ins through the Sandbox SDK and releases the box between 
   expect(new Set(state.runs.map((run) => run.executionId)).size).toBe(6)
   const main = state.runs[0]!
   const sibling = state.runs[1]!
+  expect(state.requests.filter((row) => row.kind === 'review-stop-hold-expired')).toEqual([])
+  expect(state.requests.filter((row) => row.kind === 'resume-capacity-refused')).toMatchObject([
+    { environmentId: main.environmentId, status: 503 },
+  ])
+  expect(state.requests.filter((row) => row.kind === 'resume').map((row) => row.environmentId))
+    .toEqual(Array(4).fill(main.environmentId))
   expect(sibling.environmentId).not.toBe(main.environmentId)
   expect(sibling.sessionId).not.toBe(main.sessionId)
-  expect(state.runs.slice(2)).toMatchObject(Array.from({ length: 4 }, () => ({
-    environmentId: main.environmentId, sessionId: main.sessionId,
-  })))
-  expect(state.requests.filter((row) => ['dispatch', 'stop', 'resume'].includes(row.kind))
-    .map((row) => row.kind)).toEqual([
-    'dispatch', 'stop', 'dispatch', 'stop', 'resume', 'dispatch', 'stop', 'resume', 'dispatch', 'stop',
-    'resume', 'dispatch', 'stop', 'resume', 'dispatch', 'stop',
+  expect(state.runs.slice(2)).toMatchObject(
+    Array.from({ length: 4 }, () => ({
+      environmentId: main.environmentId,
+      sessionId: main.sessionId,
+    })),
+  )
+  expect(
+    state.requests
+      .filter((row) => ['dispatch', 'stop', 'resume-capacity-refused', 'resume'].includes(row.kind))
+      .map((row) => row.kind),
+  ).toEqual([
+    'dispatch',
+    'stop',
+    'dispatch',
+    'stop',
+    'resume-capacity-refused',
+    'resume',
+    'dispatch',
+    'stop',
+    'resume',
+    'dispatch',
+    'stop',
+    'resume',
+    'dispatch',
+    'stop',
+    'resume',
+    'dispatch',
+    'stop',
   ])
   expect(state.lost.toSorted()).toEqual(state.boxes.map((box) => box.id).toSorted())
 }, 90_000)
