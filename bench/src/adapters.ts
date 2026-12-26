@@ -32,6 +32,7 @@ import { createSweBenchAdapter } from './benchmarks/swe-bench'
 import { createT2RagBenchAdapter } from './benchmarks/t2-ragbench'
 import { createTau2BenchAdapter } from './benchmarks/tau2-bench'
 import { createTau3BankingAdapter } from './benchmarks/tau3-banking'
+import { createTaxCalcBenchAdapter } from './benchmarks/taxcalcbench'
 import { createTerminalBenchAdapter } from './benchmarks/terminal-bench'
 import { createToolLlmAdapter } from './benchmarks/toollm'
 import { createTrataHedgeAdapter } from './benchmarks/trata-hedge'
@@ -78,6 +79,8 @@ export const ADAPTERS: Record<string, () => RuntimeBenchmark> = {
   't2-ragbench': createT2RagBenchAdapter,
   finresearchbench: createFinResearchBenchAdapter,
   finsearchcomp: createFinsearchcompAdapter,
+  // Practice only: its 50 expected returns are public, so it has no holdout.
+  taxcalcbench: createTaxCalcBenchAdapter,
   simpleqa: createSimpleQaAdapter,
   hotpotqa: createHotpotqaAdapter,
   // Deployable-checker code domain: worker = router completion, judge = Docker test

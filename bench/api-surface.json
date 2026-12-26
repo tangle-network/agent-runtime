@@ -85,6 +85,7 @@
       "StagedRunSpec": "type e63da005e2a0",
       "benchRoot": "value 373728f5643d",
       "bigBuffer": "value 373728f5643d",
+      "cleanCheckoutCommit": "value 931f09fcbe3e",
       "preflightVenvImports": "value bde83e4adca2",
       "readJsonReport": "value 38ee10cdc735",
       "resolveBenchPython": "value 1527ad84730f",
@@ -286,6 +287,11 @@
     "./benchmarks/tau3-banking": {
       "createTau3BankingAdapter": "value b9fddfd3a9cf"
     },
+    "./benchmarks/taxcalcbench": {
+      "TAXCALCBENCH_COMMIT": "value 7bfd30170f4b",
+      "createTaxCalcBenchAdapter": "value b9fddfd3a9cf",
+      "gradeTaxReturns": "value 74d1923d1291"
+    },
     "./benchmarks/terminal-bench": {
       "createTerminalBenchAdapter": "value b9fddfd3a9cf"
     },
@@ -368,6 +374,7 @@
     "7072847d7430": {"~form":"function","@0":["7072847d",{"<>":"4da4f0f1","(0)":"15ffbd39","=>":"1dfd812e"}]},
     "70f66d0d7881": {"~form":"function","@0":["70f66d0d",{"(0)":"473287f8","(1)":["95fd5e34",{"~readonly-array":"473287f8"}],"(2?)":["107598d8",{"threshold?":"12886f9d","numericTolerance?":"12886f9d"}],"=>":"d62b7fbc"}]},
     "743fc45d7bfb": {"readonly label":"473287f8","readonly model":"473287f8","readonly harness?":"473287f8","readonly backend?":"473287f8","readonly searchProvider?":"473287f8","readonly profile?":"22bc0623","~form":"TSInterfaceDeclaration"},
+    "74d1923d1291": {"~form":"function","@0":["74d1923d",{"(0)":"8f530449","(1)":["95fd5e34",{"~readonly-array":"473287f8"}],"=>":["0d625bdb",{"Promise<>":"6c68ef53"}]}]},
     "7cc3caf6be6e": {"extends 0":"c0cab4d8","judgeArtifacts?":"3f72d238","judgeUsage?":"d5a07176","~form":"TSInterfaceDeclaration"},
     "7faac4d7cec2": {"~form":"function","@0":["7faac4d7",{"(0)":"473287f8","(1)":"473287f8","=>":"473287f8"}]},
     "824d8a4af2e9": {"~form":"function","@0":["824d8a4a",{"(0)":["6ca241cf",{"~readonly-array":"fe926b29"}],"=>":"473287f8"}]},
@@ -377,6 +384,7 @@
     "876a6cc4b1bf": {"~form":"function","@0":["876a6cc4",{"<>":"4da4f0f1","(0)":"1100a6a1","=>":"4a04ef48"}]},
     "88380c225175": {"~form":"function","@0":["88380c22",{"(0)":"473287f8","(1)":"473287f8","=>":"bf84d3d6"}]},
     "8b2ddb657a6c": {"~form":"function","@0":["8b2ddb65",{"(0)":"473287f8","=>":"473287f8"}]},
+    "931f09fcbe3e": {"~form":"function","@0":["931f09fc",{"(0)":"473287f8","(1)":"473287f8","(2)":"473287f8","=>":["23b00a23",{"Promise<>":"473287f8"}]}]},
     "936f668f2120": {"~form":"function","@0":["936f668f",{"(0)":"473287f8","(1?)":"5444db16","(2?)":"12886f9d","(3?)":"473287f8","=>":["23b00a23",{"Promise<>":"473287f8"}]}]},
     "93cef5a52e48": {"readonly processExited":"b5bea41b","readonly containersRemoved":"b5bea41b","~form":"TSInterfaceDeclaration"},
     "97a332ea8642": {"~form":"function","@0":["97a332ea",{"(0)":"473287f8","(1?)":"12886f9d","=>":["723540c7",{"Promise<>":"72d7aaa5"}]}]},
