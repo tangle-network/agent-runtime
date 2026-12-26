@@ -120,14 +120,14 @@ The publisher asks that its inputs, answers and model outputs stay out of model 
 `score` and `passed` are the strict whole return: every scored line right to the dollar.
 `dimensions.lineScore` is the share of lines right.
 The publisher's scorer reads a line it cannot find or parse as 0, so it accepts a return that leaves out a line whose right value is 0 (251 of the 820 scored lines).
-Here that line is wrong unless the return gives it once and says 0 or leaves the amount blank.
+Here that line is wrong unless the return gives it once and says 0 or leaves the amount blank; text such as "Undetermined" is no answer.
 `raw.publisherStrict` keeps the publisher's own verdict, which is the one to compare with its leaderboard.
 
 Three cases expect a deduction the input says has no evidence: `ty25-ca-008`, `ty25-il-003` and `ty25-va-002`.
 The publisher changed the expected return of `ty25-va-006` on 2026-12-03, so older scores of that case differ.
 All four carry a `warning` in their metadata and score; the publisher's [open issues](https://github.com/column-tax/tax-calc-bench/issues) question more.
 
-The setup puts the taxpayer's PDFs in `./taxpayer-documents`, so the worker must be able to open files.
+The setup downloads the taxpayer's PDFs from GitHub into `./taxpayer-documents`, so the box must reach GitHub at setup and the worker must be able to open files.
 The judge's Python (`AGENT_BENCH_PYTHON`) needs `lxml` and `numpy`.
 
 ## Pier custom candidates

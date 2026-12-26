@@ -6,7 +6,8 @@ verdict per return, after the return built from the case's own answers.
 
 The publisher's scorer reads a line it cannot find, or an amount it cannot parse, as 0, so leaving out a
 line whose right value is 0 costs nothing there. Here that line is right only when the return gives it
-once and says 0; a blank amount is 0, as the publisher's prompt tells the model. Nothing else changes.
+once and says 0 or leaves the amount blank, as the publisher's prompt tells the model to. Any other text,
+such as "Undetermined", is no answer. Nothing else changes.
 """
 
 import json
@@ -59,7 +60,12 @@ def grade(case, returns):
         def says_zero(label):
             # Models reword labels and add web links to them, so the line's number also finds it.
             given = by_label.get(label) or by_number.get(label.split(":")[0], [])
-            return len(given) == 1 and not re.match(r"\D*[0,.]*[1-9]", given[0])
+            if len(given) != 1:
+                return False
+            number = re.search(r"\d[\d,.]*", given[0])
+            if number:
+                return not re.search("[1-9]", number[0])
+            return re.sub(r"[\W_]", "", given[0]).lower() in ("", "blank")
 
         official = scorer.evaluate(text, answers_xml, TY25, jurisdiction)
         not_given = [

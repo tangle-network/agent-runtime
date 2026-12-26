@@ -1,8 +1,8 @@
 /**
  * TaxCalcBench's 50 public returns through the publisher's own scorer at the pinned commit; no model runs. The adapter
- * must accept every right return and refuse every return with one scored line $1 off, left out, given twice or
- * given an amount the publisher cannot parse. Needs uv and network for the publisher's checkout. AGENT_BENCH_PYTHON is fixed before the adapter loads
- * because the harness resolves its interpreter at import time.
+ * must accept every right return and refuse every return with one scored line $1 off, left out, given twice, given an
+ * amount the publisher cannot parse or given no answer. Needs uv and network for the publisher's checkout.
+ * AGENT_BENCH_PYTHON is fixed before the adapter loads because the harness resolves its interpreter at import time.
  */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -30,7 +30,7 @@ const adapter = createTaxCalcBenchAdapter()
 await adapter.runtime.preflight!()
 const tasks = await adapter.loadAll()
 
-test('every right return passes; one line $1 off, left out, given twice or unparseable never does', async () => {
+test('every right return passes; one line $1 off, left out, given twice, unparseable or undetermined never does', async () => {
   assert.equal(tasks.length, 50)
   let lines = 0
   let leftOutButAcceptedByPublisher = 0
@@ -45,6 +45,7 @@ test('every right return passes; one line $1 off, left out, given twice or unpar
       ...change(() => []),
       ...change((row) => [row, row]),
       ...change((row) => [`${label(row)} | | 1,234 loss`]),
+      ...change((row) => [`${label(row)} | | Undetermined`]),
     ]
     // A zero line whose label the model reworded is still given: the publisher counts it, and so does the adapter.
     const reworded = rows.map((row) => amount(row) === 0 ? `${row.split(':')[0]}: reworded | $0` : row).join('\n')
@@ -68,7 +69,10 @@ test('the worker gets the taxpayer documents and never an expected amount; no ca
   const { notes } = await adapter.evaluate(task!, '')
   assert.deepEqual(Object.keys(JSON.parse(notes!)), ['linesRight', 'lines'])
 
-  execFileSync('sh', ['-c', adapter.runtime.workspaceSetup!(task!).command], { cwd: root })
+  const setUp = (pdfs: unknown) =>
+    execFileSync('sh', ['-c', adapter.runtime.workspaceSetup!({ ...task!, metadata: { ...task!.metadata, pdfs } }).command], { cwd: root })
+  assert.throws(() => setUp(['missing.pdf', ...(task!.metadata!.pdfs as string[])]), /404/)
+  setUp(task!.metadata!.pdfs)
   const documents = join(root, 'taxpayer-documents')
   const names = (await readdir(documents)).sort()
   assert.deepEqual(names, task!.metadata!.pdfs)

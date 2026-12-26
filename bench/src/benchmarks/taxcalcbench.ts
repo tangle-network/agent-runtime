@@ -14,7 +14,7 @@
  * Needs `TAXCALC_BENCH_DIR`, a clean checkout at `TAXCALCBENCH_COMMIT`, and a Python with `lxml` and `numpy`.
  */
 
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { deterministicSplit, selectBenchmarkItems } from '@tangle-network/agent-eval/benchmarks'
 import { benchRoot, cleanCheckoutCommit, preflightVenvImports, runVenvScriptStdin } from './_harness'
 import { type BenchEvaluation, type BenchTask, type RuntimeBenchmark, runtimeBenchmark } from './types'
@@ -59,9 +59,14 @@ interface Verdict {
   publisherReport: string
 }
 
-async function bridge<T>(mode: 'load' | 'grade', input = ''): Promise<T> {
+function checkoutDir(): string {
   const dir = process.env.TAXCALC_BENCH_DIR
   if (!dir) throw new Error(`TAXCALC_BENCH_DIR is required. ${SETUP}`)
+  return resolve(dir) // The bridge runs in another directory.
+}
+
+async function bridge<T>(mode: 'load' | 'grade', input = ''): Promise<T> {
+  const dir = checkoutDir()
   const commit = await cleanCheckoutCommit(dir, 'taxcalcbench', REPOSITORY)
   if (commit !== TAXCALCBENCH_COMMIT) {
     throw new Error(`taxcalcbench: ${dir} is at ${commit}, not the pinned ${TAXCALCBENCH_COMMIT}. ${SETUP}`)
@@ -113,7 +118,7 @@ export function createTaxCalcBenchAdapter(): RuntimeBenchmark {
         metadata: {
           pdfs: row.pdfs,
           // The taxpayer's documents only: the expected return sits in the parent directory.
-          resourceRoot: join(process.env.TAXCALC_BENCH_DIR!, CASES, row.id, 'input'),
+          resourceRoot: join(checkoutDir(), CASES, row.id, 'input'),
           publisherCommit: TAXCALCBENCH_COMMIT,
           answersArePublic: true,
           ...(WARNINGS[row.id] ? { warning: WARNINGS[row.id] } : {}),
@@ -131,7 +136,8 @@ export function createTaxCalcBenchAdapter(): RuntimeBenchmark {
       workspaceSetup(task) {
         const base = `${REPOSITORY.replace('github.com', 'raw.githubusercontent.com')}/${TAXCALCBENCH_COMMIT}/${CASES}/${task.id}/input`
         const downloads = (task.metadata!.pdfs as string[]).map((pdf) => `-O '${base}/${pdf}'`)
-        return { command: `mkdir -p ${DOCUMENTS} && cd ${DOCUMENTS} && curl -fsSL --retry 3 ${downloads.join(' ')}` }
+        // Without --fail-early curl reports only the last file, and the worker would start with a form missing.
+        return { command: `mkdir -p ${DOCUMENTS} && cd ${DOCUMENTS} && curl -fsSL --fail-early --retry 3 ${downloads.join(' ')}` }
       },
 
       async preflight() {
