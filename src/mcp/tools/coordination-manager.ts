@@ -55,13 +55,25 @@ export function createCoordinationToolsForManager(
   lifetime?: AbortSignal,
 ): CoordinationTools & {
   readonly externalTools: ReadonlyArray<McpToolDescriptor>
-  /** What a running turn hears about its workers before its next wake. */
-  readonly turnNotes: TurnNotes
   reserveManagerInput(
     recover: Parameters<ReturnType<typeof createJournalReader>['reserveManagerInput']>[0],
   ): Promise<Array<{ id: string; text: string }>>
   offerManagerInput(id: string, executionId: string): boolean
   attachLeadMessages(append: (text: string) => void): ((written: boolean) => void) | undefined
+} {
+  return createManagerCoordination(opts, lifetime)
+}
+
+/**
+ * The manager binding with what the runtime alone reads. Public declarations are derived from
+ * `createCoordinationToolsForManager`, so a member added there changes their shape; add it here.
+ */
+export function createManagerCoordination(
+  opts: CoordinationToolsOptions,
+  lifetime?: AbortSignal,
+): ReturnType<typeof createCoordinationToolsForManager> & {
+  /** What a running turn hears about its workers before its next wake. */
+  readonly turnNotes: TurnNotes
 } {
   // The one child→parent pipe. Keep the event-first callback and also pass its exact stamp, so a
   // durable subscriber retains causal sequence, original timestamp, and priority.

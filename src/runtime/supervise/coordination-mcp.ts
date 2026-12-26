@@ -21,7 +21,10 @@ import type {
   SuperviseProfileEntry,
 } from '../../mcp/tools/coordination-contracts'
 import type { CoordinationEvent, WorkerWatchOptions } from '../../mcp/tools/coordination-events'
-import { createCoordinationToolsForManager } from '../../mcp/tools/coordination-manager'
+import {
+  type createCoordinationToolsForManager,
+  createManagerCoordination,
+} from '../../mcp/tools/coordination-manager'
 import type { MapOnSettleRoute } from '../../mcp/tools/coordination-map-contracts'
 import type { AuthorizeDownMessage, ContinuityMode } from '../../mcp/tools/coordination-messages'
 import type {
@@ -399,7 +402,7 @@ export async function serveCoordinationMcpForManager(
       ? scopeRetainedOwnerResourceReader(opts.scope)
       : undefined)
   let probeableByName: ReadonlyMap<string, McpToolDescriptor> | undefined
-  const coord = createCoordinationToolsForManager(
+  const coord = createManagerCoordination(
     coordinationToolOptions(opts, ownerReader, (name) => probeableByName?.get(name)),
     lifetime,
   )
