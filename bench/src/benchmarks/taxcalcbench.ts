@@ -8,8 +8,8 @@
  * asks that inputs, answers and outputs stay out of model training; nothing of theirs is copied into this package.
  *
  * `passed` and `score` are the strict whole return: every scored line right to the dollar, or 0. `dimensions.lineScore`
- * is the share of lines right. A line left out, given twice or unreadable is wrong here; the publisher reads it as 0
- * and so accepts it when the right value is 0 (its own verdict stays beside ours in `raw`).
+ * is the share of lines right. The publisher reads a line that is left out, repeated or unparseable as 0, and so
+ * accepts it when the right value is 0. Here it is wrong; the publisher's own verdict stays beside ours in `raw`.
  *
  * Needs `TAXCALC_BENCH_DIR`, a clean checkout at `TAXCALCBENCH_COMMIT`, and a Python with `lxml` and `numpy`.
  */
@@ -52,7 +52,8 @@ interface CaseRow {
 interface Verdict {
   lines: number
   linesRight: number
-  unread: string[]
+  /** Lines the publisher counts right, reading them as 0, that the return leaves out, repeats or gives another amount. */
+  zeroLinesNotGiven: string[]
   publisherStrict: boolean
   publisherLineScore: number
   publisherReport: string
@@ -74,16 +75,14 @@ function gradeCase(taskId: string, returns: readonly string[]) {
 
 function toEvaluation(taskId: string, verdict: Verdict): BenchEvaluation {
   const passed = verdict.linesRight === verdict.lines
-  const { publisherReport, ...counts } = verdict
   return {
     passed,
     score: passed ? 1 : 0,
     dimensions: { lineScore: verdict.linesRight / verdict.lines },
-    // A looped worker can see the notes, so they carry no expected amount and no verdict on a single line.
-    notes: JSON.stringify({ linesRight: verdict.linesRight, lines: verdict.lines, unread: verdict.unread }),
+    // A looped worker can see the notes, so they say nothing about any single line.
+    notes: JSON.stringify({ linesRight: verdict.linesRight, lines: verdict.lines }),
     raw: {
-      ...counts,
-      publisherReport,
+      ...verdict,
       publisherCommit: TAXCALCBENCH_COMMIT,
       answersArePublic: true,
       ...(WARNINGS[taskId] ? { warning: WARNINGS[taskId] } : {}),

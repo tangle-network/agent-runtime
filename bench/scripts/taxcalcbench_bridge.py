@@ -4,9 +4,9 @@
 `load` prints every case. `grade` reads {"case": id, "returns": [text]} from stdin and prints one
 verdict per return, after the return built from the case's own answers.
 
-The publisher's scorer reads a line it cannot find as 0, so leaving out a line whose right value is 0
-costs nothing there. Here such a line is wrong: every scored line must be given exactly once, with an
-amount the publisher's parser can read. A blank amount is 0, as the publisher's prompt tells the model.
+The publisher's scorer reads a line it cannot find, or an amount it cannot parse, as 0, so leaving out a
+line whose right value is 0 costs nothing there. Here that line is right only when the return gives it
+once and says 0; a blank amount is 0, as the publisher's prompt tells the model. Nothing else changes.
 """
 
 import json
@@ -49,23 +49,30 @@ def grade(case, returns):
     }
 
     def verdict(text):
-        amounts = {label: [] for label in answers}
+        by_label, by_number = {}, {}
         for line in text.splitlines():
             parts = [part.strip() for part in line.split("|")]
-            if len(parts) >= 3 and parts[0] in amounts:
-                amounts[parts[0]].append(parts[-1])
-        unread = [
-            label
-            for label, given in amounts.items()
-            if len(given) != 1
-            or (re.search("[1-9]", given[0]) and scorer.parse_money_amount(given[0]) == 0)
-        ]
+            if len(parts) >= 2:
+                by_label.setdefault(parts[0], []).append(parts[-1])
+                by_number.setdefault(parts[0].split(":")[0], []).append(parts[-1])
+
+        def says_zero(label):
+            # Models reword labels and add web links to them, so the line's number also finds it.
+            given = by_label.get(label) or by_number.get(label.split(":")[0], [])
+            return len(given) == 1 and not re.match(r"\D*[0,.]*[1-9]", given[0])
+
         official = scorer.evaluate(text, answers_xml, TY25, jurisdiction)
-        credited = sum(answers[label] == 0 for label in unread)
+        not_given = [
+            label
+            for label, answer in answers.items()
+            if answer == 0
+            and scorer.parse_generated_scored_value(text, label) == 0
+            and not says_zero(label)
+        ]
         return {
             "lines": len(answers),
-            "linesRight": round(official.correct_by_line_score * len(answers)) - credited,
-            "unread": unread,
+            "linesRight": round(official.correct_by_line_score * len(answers)) - len(not_given),
+            "zeroLinesNotGiven": not_given,
             "publisherStrict": official.strictly_correct_return,
             "publisherLineScore": official.correct_by_line_score,
             "publisherReport": official.report,

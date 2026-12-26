@@ -1,7 +1,7 @@
 /**
  * TaxCalcBench's 50 public returns through the publisher's own scorer at the pinned commit; no model runs. The adapter
  * must accept every right return and refuse every return with one scored line $1 off, left out, given twice or
- * unreadable. Needs uv and network for the publisher's checkout. AGENT_BENCH_PYTHON is fixed before the adapter loads
+ * given an amount the publisher cannot parse. Needs uv and network for the publisher's checkout. AGENT_BENCH_PYTHON is fixed before the adapter loads
  * because the harness resolves its interpreter at import time.
  */
 import assert from 'node:assert/strict'
@@ -30,7 +30,7 @@ const adapter = createTaxCalcBenchAdapter()
 await adapter.runtime.preflight!()
 const tasks = await adapter.loadAll()
 
-test('every right return passes; one line $1 off, left out, given twice or unreadable never does', async () => {
+test('every right return passes; one line $1 off, left out, given twice or unparseable never does', async () => {
   assert.equal(tasks.length, 50)
   let lines = 0
   let leftOutButAcceptedByPublisher = 0
@@ -39,8 +39,7 @@ test('every right return passes; one line $1 off, left out, given twice or unrea
     const rows = right.split('\n')
     const change = (edit: (row: string) => string[]) => rows.map((row, i) => [...rows.slice(0, i), ...edit(row), ...rows.slice(i + 1)].join('\n'))
     const amount = (row: string, value: (right: number) => string) => {
-      const [label, right] = [row.slice(0, row.indexOf('|')), Number(row.slice(row.lastIndexOf('|') + 1))]
-      return [`${label}| | ${value(right)}`]
+      return [`${row.slice(0, row.indexOf('|'))}| | ${value(Number(row.slice(row.lastIndexOf('|') + 1)))}`]
     }
     const leftOut = change(() => [])
     const wrong = [
@@ -49,8 +48,11 @@ test('every right return passes; one line $1 off, left out, given twice or unrea
       ...change((row) => [row, row]),
       ...change((row) => amount(row, () => '1,234 loss')),
     ]
-    const [accepted, ...refused] = await gradeTaxReturns(task, [right, ...wrong])
+    // A zero line whose label the model reworded is still given: the publisher counts it, and so does the adapter.
+    const reworded = rows.map((row) => Number(row.slice(row.lastIndexOf('|') + 1)) === 0 ? `${row.split(':')[0]}: reworded | $0` : row).join('\n')
+    const [accepted, alsoAccepted, ...refused] = await gradeTaxReturns(task, [right, reworded, ...wrong])
     assert.deepEqual([accepted!.passed, accepted!.score, accepted!.dimensions], [true, 1, { lineScore: 1 }], task.id)
+    assert.equal(alsoAccepted!.passed, true, task.id)
     for (const [i, verdict] of refused.entries()) {
       assert.deepEqual([verdict.passed, verdict.score], [false, 0], `${task.id} accepted wrong return ${i}`)
       assert.equal(verdict.raw.linesRight, rows.length - 1, task.id)
@@ -66,7 +68,7 @@ test('the worker gets the taxpayer documents and never an expected amount; no ca
   const [task] = await adapter.loadAll({ ids: ['ty25-va-002'] })
   assert.match(String(task!.metadata!.warning), /no evidence/)
   const { notes } = await adapter.evaluate(task!, '')
-  assert.deepEqual(Object.keys(JSON.parse(notes!)), ['linesRight', 'lines', 'unread'])
+  assert.deepEqual(Object.keys(JSON.parse(notes!)), ['linesRight', 'lines'])
 
   execFileSync('sh', ['-c', adapter.runtime.workspaceSetup!(task!).command], { cwd: root })
   const documents = join(root, 'taxpayer-documents')
