@@ -199,7 +199,7 @@
   "license": "MIT",
   "packageManager": "pnpm@12.15.0",
   "peerDependencies": {
-    "@tangle-network/agent-eval": "^2.0.50 || ^3.0.1",
+    "@tangle-network/agent-eval": "^2.0.50 || ^3.0.1 || ^4.0.0",
     "@tangle-network/agent-interface": "^5.10.55",
     "@tangle-network/sandbox": "^1.0.812",
     "@tangle-network/sdk-provider-codex": "^0.4.278"
