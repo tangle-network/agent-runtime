@@ -6,6 +6,7 @@ import { type GoodWhen, goodWhenOf } from '../../runtime/supervise/judgement'
 import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
 import type { PeerMailbox } from '../../runtime/supervise/peer-mail'
 import { coordinationProfileToolPrefix } from '../../runtime/supervise/provider-visible-profile'
+import { WorkerHandInUnavailableError } from '../../runtime/supervise/retained-executor'
 import { scopeRetainedOwnerDepth } from '../../runtime/supervise/retained-owner-state'
 import { scopeNodeReaders } from '../../runtime/supervise/scope-observation'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
@@ -294,12 +295,23 @@ async function admitSpawn(state: AdmissionState, input: SpawnAdmission): Promise
       task,
       goodWhen,
     )
-  let res = spawn(asked)
-  // The default slice is a ceiling: with one slot it is the whole pool, which the second node of a
-  // flow can never reserve once the first has spent from it (agent-runtime#2619).
-  if (!res.ok && res.reason === 'budget-exhausted' && a.budget === undefined) {
-    const fitted = fitDefaultBudget(asked, res.shortfalls)
-    if (fitted !== undefined) res = spawn(Object.freeze(fitted))
+  let res: SpawnResult
+  try {
+    res = spawn(asked)
+    // With one slot, the default slice can exceed the remaining pool after the first node runs.
+    if (!res.ok && res.reason === 'budget-exhausted' && a.budget === undefined) {
+      const fitted = fitDefaultBudget(asked, res.shortfalls)
+      if (fitted !== undefined) res = spawn(Object.freeze(fitted))
+    }
+  } catch (error) {
+    if (!(error instanceof WorkerHandInUnavailableError) || input.continuity.continuity !== 'resume')
+      throw error
+    const workerId = input.continuity.resume.ofWorker
+    return {
+      error: 'resume-unavailable',
+      reason: error.message,
+      handoff: { workerId, read: { tool: 'observe_agent', arguments: { workerId } } },
+    }
   }
   // Return the durable result immediately; its original event may still await cursor delivery.
   if (res.ok && res.prior?.state === 'completed') {
