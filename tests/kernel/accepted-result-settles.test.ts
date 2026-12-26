@@ -217,7 +217,9 @@ async function acceptedTree(runId: string, options: TreeOptions = {}) {
               : {}),
             ...(options.deadlineHandIn
               ? {
-                  cancelRun: async (request: Parameters<NonNullable<typeof session.cancelRun>>[0]) => {
+                  cancelRun: async (
+                    request: Parameters<NonNullable<typeof session.cancelRun>>[0],
+                  ) => {
                     if (role === 'root') openGate()
                     else acknowledgeSteer()
                     return session.cancelRun!(request)

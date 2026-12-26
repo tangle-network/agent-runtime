@@ -59,6 +59,13 @@ export const DEFAULT_MAX_DEPTH = 16
 
 /** Create a supervisor that owns one recursive agent execution tree. */
 export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
+  return createRunSupervisor<Task, Out>()
+}
+
+/** The managed root can finish a timely hand-in from its committed records after a deadline. */
+export function createRunSupervisor<Task, Out>(
+  deadlineResult?: (scope: Scope<Out>, cutoff: number) => Promise<Out | undefined>,
+): Supervisor<Task, Out> {
   let attached: RootControl | undefined
 
   async function run(
@@ -127,8 +134,26 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
       // than return an untrustworthy `spentTotal`; a NO-winner run reports it as an integrity
       // finding, since discarding a whole pursuit over cleanup bookkeeping is worse (#1181).
       const leakedReservations = opened.pool.openReservations()
+      const expired =
+        deadline.exceeded &&
+        (!settled.executionAborted || intake.controller.signal.reason === ROOT_DEADLINE_REASON)
+      const completed = settled.actOutcome.ok && settled.actOutcome.out !== undefined
+      let recovered: Out | undefined
+      if (
+        expired &&
+        deadlineResult &&
+        !breaker.tripped() &&
+        !opts.signal?.aborted &&
+        leakedReservations.length === 0 &&
+        (!completed || settled.executionAborted)
+      ) {
+        recovered = await deadlineResult(scope, deadline.atMs)
+      }
       return await settleRootResult<Out>({
         ...settled,
+        ...(recovered !== undefined && !opts.signal?.aborted
+          ? { actOutcome: { ok: true as const, out: recovered }, executionAborted: false }
+          : {}),
         controller: intake.controller,
         opts,
         pool: opened.pool,

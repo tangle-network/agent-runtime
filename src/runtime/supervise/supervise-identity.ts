@@ -68,7 +68,7 @@ export function rootCoordinationOwner(identity: NodeExecutionIdentity): string {
 export function childCoordinationOwner(
   parentOwnerId: string,
   identity: NodeExecutionIdentity,
-  context: WorkerSpawnContext,
+  context: Pick<WorkerSpawnContext, 'assignmentId' | 'label' | 'key'>,
   depth: number,
 ): string {
   return canonicalCandidateDigest({
