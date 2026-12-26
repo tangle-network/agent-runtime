@@ -552,7 +552,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 | `chatWorkerSeam` | function | Session-owning worker factory for graph continuity. |
 | `checkProgramDigest` | function | The canonical digest of a check program's files: the digest a record names a program by. |
 | `claimRetainedInteractiveControl` | function | Acquire provider-issued write authority without reading authority from status. |
-| `claimsAuthority` | function | True when `text` carries a phrase reserved for the run's authority. Case-insensitive, because |
+| `claimsAuthority` | function | True when `text` carries a phrase reserved for the run's authority. Both sides are normalised |
 | `closingWorkerNote` | function | The worker's closing commentary off a local harness run: the TAIL of its |
 | `collectAgentTurn` | function | Drain a `streamAgentTurn` stream (or any `RuntimeStreamEvent` stream that |
 | `compareCheckOutcomes` | function | The selection order: crash < ran; then official pass-fraction; authored guesses only |

@@ -2933,6 +2933,13 @@ One acknowledgement record: which delivered events are now processed, and on who
 Bus `seq` of each acknowledged event, in this process's sequence space. Empty for the
  recipient's receipt on a steer or answer, which `messageId` names instead.
 
+##### workers?
+
+> `readonly` `optional` **workers?**: readonly `string`[]
+
+The workers whose settlement those events carried. Bus `seq` restarts with each process and
+ worker ids do not, so a restarted process reads here which endings its manager has heard.
+
 ##### by
 
 > `readonly` **by**: `"failed"` \| `"queued"` \| `"manager"` \| `"turn-completed"` \| `"result-accepted"` \| `"offered"` \| `"consumed"`
@@ -16270,6 +16277,45 @@ True when the candidate crashed before any check could run — ranks below a
 Minimal exec channel the default runner needs. `SandboxInstance` (and therefore
  `ValidationCtx.box`) satisfies it structurally.
 
+#### Properties
+
+##### process?
+
+> `optional` **process?**: `object`
+
+A sandbox's exact launch, used instead of `exec` where the channel has one. Everything
+ the candidate started ends with its check, and no command line shows the check program.
+ A box shared by several candidates needs it: a program one of them leaves running after
+ a plain `exec` could hold a port, change a file or read the next candidate's checks.
+
+###### spawnExact()
+
+> **spawnExact**(`executable`, `args`, `options?`): `Promise`\<\{ `logs`(): `AsyncIterable`\<\{ `type`: `string`; `data`: `string`; \}\>; `wait`(): `Promise`\<`number`\>; \}\>
+
+###### Parameters
+
+###### executable
+
+`string`
+
+###### args
+
+readonly `string`[]
+
+###### options?
+
+###### stdin?
+
+`string`
+
+###### timeoutMs?
+
+`number`
+
+###### Returns
+
+`Promise`\<\{ `logs`(): `AsyncIterable`\<\{ `type`: `string`; `data`: `string`; \}\>; `wait`(): `Promise`\<`number`\>; \}\>
+
 #### Methods
 
 ##### exec()
@@ -19658,6 +19704,19 @@ message returns `false`, and that refusal propagates to the caller.
 ###### Returns
 
 `boolean` \| `void`
+
+##### takesNotes()?
+
+> `optional` **takesNotes**(): `boolean`
+
+True while a message handed to `deliver` joins the turn that runs now: the agent reads it at
+its next model call and nothing it is doing is cut short. A manager's own executor answers
+this so Runtime can tell the manager about its workers mid-turn. Omit it, or return false, when
+messages wait for a turn boundary or interrupt the turn.
+
+###### Returns
+
+`boolean`
 
 ##### progress()?
 
@@ -32153,12 +32212,13 @@ Bring a wake up to date immediately before `compose`, after any wait for the pre
 
 ###### onModelEvent?
 
-() => `void`
+(`event?`) => `void`
 
 Call once per model event the harness streams: text, reasoning, or a tool call or result.
  On a run this process took over after a restart, the driver counts no drive toward its
  barren streak until the first call, so a harness that never calls it is never paused for
- a barren streak on that run.
+ a barren streak on that run. Pass the event when the adapter has it: Runtime then knows
+ when the turn starts its next model call.
 
 #### Returns
 
@@ -32234,6 +32294,18 @@ when no executor inbox is active instead of claiming a message was delivered.
 
 Optional readiness predicate for the live inbox. Root steers remain durable and unclaimed
 until this returns `true`; it is checked only while the harness invocation is active.
+
+###### Returns
+
+`boolean`
+
+##### takesNotes()?
+
+> `optional` **takesNotes**(): `boolean`
+
+Optional: whether a message handed to `deliver` now joins the running turn at its next model
+call (`Executor.takesNotes`). Runtime then sends short notes about finished, failed and stuck
+workers into the turn. Without it the manager hears of them at its next wake.
 
 ###### Returns
 
@@ -48399,8 +48471,9 @@ acceptance, archive access and the storage namespace.
 
 > **claimsAuthority**(`text`): `boolean`
 
-True when `text` carries a phrase reserved for the run's authority. Case-insensitive, because
- the render is read by a model and case is not what distinguishes an instruction.
+True when `text` carries a phrase reserved for the run's authority. Both sides are normalised
+ first, because the render is read by a model and neither case nor letter form is what
+ distinguishes an instruction.
 
 #### Parameters
 
