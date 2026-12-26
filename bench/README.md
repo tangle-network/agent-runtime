@@ -122,6 +122,7 @@ The publisher asks that its inputs, answers and model outputs stay out of model 
 The publisher's scorer reads a line it cannot find or parse as 0, so it accepts a return that leaves out a line whose right value is 0 (251 of the 820 scored lines).
 Here that line is wrong unless the return gives it once and says 0 or leaves the amount blank; text such as "Undetermined" is no answer.
 `raw.publisherStrict` keeps the publisher's own verdict, which is the one to compare with its leaderboard.
+A `run-benchmarks` row keeps the score, the line counts and the return but not `raw`: say "practice, public answers" wherever you quote it, and call `gradeTaxReturns` on the saved return for the rest.
 
 Three cases expect a deduction the input says has no evidence: `ty25-ca-008`, `ty25-il-003` and `ty25-va-002`.
 The publisher changed the expected return of `ty25-va-006` on 2026-12-03, so older scores of that case differ.
