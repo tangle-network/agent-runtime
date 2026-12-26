@@ -65,6 +65,7 @@ interface HarnessFixtureOptions {
   /** A director that never submits is paused by its barren streak; this deadline ends the run. */
   readonly continuationDeadlineMs?: number
   readonly maxBarren?: number
+  readonly runtimeLimits?: { readonly 'same-cause-attempts': 'unlimited' }
   /** Sandbox keeps the first execution as the session owner until that execution is cancelled. */
   readonly deadOwnerBlocksReplacement?: boolean
 }
@@ -252,6 +253,7 @@ async function harnessFailureFixture(options: HarnessFixtureOptions) {
           await afterAttempt?.(record)
         },
         retainedAtSettlement,
+        ...(options.runtimeLimits === undefined ? {} : { runtimeLimits: options.runtimeLimits }),
         deliverable: {
           describe: 'the answer from a turn that did not fail',
           check: (value) => (value as { answer?: unknown }).answer === 'retried',
@@ -602,6 +604,8 @@ describe('a root harness turn that ends with a failed outcome', () => {
     const fixture = await harnessFailureFixture({
       runId: `refused-connection-${failureKind}`,
       failures: (dispatch) => (dispatch <= 4 ? { error } : undefined),
+      // As Disco runs a play: only the outage window and the retry bounds end an unchanged outage.
+      runtimeLimits: { 'same-cause-attempts': 'unlimited' },
     })
     const { result, attempts } = await fixture.run({ maxConsecutiveFailures: 10, maxAttempts: 10 })
     expect(attempts[0]).toMatchObject({ classification: 'transient', failureKind })
