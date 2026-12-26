@@ -93,7 +93,7 @@ export class ProviderTurnSettlement {
     await file?.settled()
     const outcome = this.observer.failures.finish()
     yield* usage.settleTurn({
-      failed: outcome?.status === 'failed',
+      failed: outcome?.status === 'failed' || this.observer.failures.answerCut(),
       capacityRefused: outcome?.failure?.kind === 'capacity',
     })
     yield* usage.settleUnpricedWork()
