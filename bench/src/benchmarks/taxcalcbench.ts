@@ -1,5 +1,5 @@
 /**
- * TaxCalcBench (column-tax/tax-calc-bench, MIT), tax year 2025: 50 made-up taxpayers, ten each for the federal
+ * TaxCalcBench (column-tax/tax-calc-bench, MIT), tax year 2025: 50 test taxpayers, ten each for the federal
  * Form 1040 and the California, Illinois, New York and Virginia returns. The worker reads the taxpayer's PDFs and
  * writes the return as text; the publisher's own scorer compares its lines with the expected return. No model judges.
  *

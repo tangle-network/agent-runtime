@@ -38,18 +38,16 @@ test('every right return passes; one line $1 off, left out, given twice or unpar
     const right = (await adapter.runtime.goldArtifact!(task))!
     const rows = right.split('\n')
     const change = (edit: (row: string) => string[]) => rows.map((row, i) => [...rows.slice(0, i), ...edit(row), ...rows.slice(i + 1)].join('\n'))
-    const amount = (row: string, value: (right: number) => string) => {
-      return [`${row.slice(0, row.indexOf('|'))}| | ${value(Number(row.slice(row.lastIndexOf('|') + 1)))}`]
-    }
-    const leftOut = change(() => [])
+    const label = (row: string) => row.slice(0, row.indexOf('|')).trim()
+    const amount = (row: string) => Number(row.slice(row.lastIndexOf('|') + 1))
     const wrong = [
-      ...change((row) => amount(row, (right) => `${right + 1}`)),
-      ...leftOut,
+      ...change((row) => [`${label(row)} | | ${amount(row) + 1}`]),
+      ...change(() => []),
       ...change((row) => [row, row]),
-      ...change((row) => amount(row, () => '1,234 loss')),
+      ...change((row) => [`${label(row)} | | 1,234 loss`]),
     ]
     // A zero line whose label the model reworded is still given: the publisher counts it, and so does the adapter.
-    const reworded = rows.map((row) => Number(row.slice(row.lastIndexOf('|') + 1)) === 0 ? `${row.split(':')[0]}: reworded | $0` : row).join('\n')
+    const reworded = rows.map((row) => amount(row) === 0 ? `${row.split(':')[0]}: reworded | $0` : row).join('\n')
     const [accepted, alsoAccepted, ...refused] = await gradeTaxReturns(task, [right, reworded, ...wrong])
     assert.deepEqual([accepted!.passed, accepted!.score, accepted!.dimensions], [true, 1, { lineScore: 1 }], task.id)
     assert.equal(alsoAccepted!.passed, true, task.id)
