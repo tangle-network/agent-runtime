@@ -242,7 +242,8 @@ export function workerWithDeliverable(
           boundBackend,
           prior,
           register
-            ? (previousRun, check) => register({ sessionId: previousRun.sessionId, previousRun }, check)
+            ? (previousRun, check) =>
+                register({ sessionId: previousRun.sessionId, previousRun }, check)
             : undefined,
           spawnContext?.peerMailUrl !== undefined,
         ),

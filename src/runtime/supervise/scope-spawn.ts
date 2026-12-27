@@ -573,7 +573,10 @@ class ScopeSpawner<Out> {
             live.parkingFinished = true
             if (live.cleanupConfirmed)
               await appendTeardownConfirmation(
-                this.deps.args.journal, this.deps.args.root, live.id, new Date(this.deps.now()).toISOString(),
+                this.deps.args.journal,
+                this.deps.args.root,
+                live.id,
+                new Date(this.deps.now()).toISOString(),
               )
           })
           // Join observes any persistence failure; a slow stop can finish after the result was read.

@@ -10,9 +10,9 @@ import { recordHarnessTranscriptEvidence } from './harness-transcript-evidence'
 import {
   executorEvidenceWriter,
   leafContinuationExecutionId,
-  WorkerHandInUnavailableError,
   type RetainedChildRecovery,
   type RetainedExecutorContext,
+  WorkerHandInUnavailableError,
 } from './retained-executor'
 import { DEFAULT_BUDGET_STOP_HOLD_MS } from './scope-capabilities'
 import { childNode } from './scope-child-start'

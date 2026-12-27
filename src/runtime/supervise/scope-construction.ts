@@ -1,6 +1,7 @@
 import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 import { ValidationError } from '../../errors'
 import { notifyRuntimeHookEvent } from '../../runtime-hooks'
+import { runAbortable } from './abortable'
 import { checkInIdleMs } from './deadline'
 import { freeSlots } from './dispatch'
 import { driverRetryHistory } from './driver-retry-history'
@@ -159,7 +160,16 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
       return available()
     },
     root: args.parentId,
-    handInEvents: (id) => loadNodeEvents(args.journal, args.root, id),
+    handInEvents: async (id) => {
+      // Files-only hand-ins have no conversation verifier to await their publication.
+      // On cancellation return the evidence already durable; join still owns cleanup.
+      const parking = children.get(id)?.parking
+      if (parking && !args.signal.aborted)
+        await runAbortable(() => parking, args.signal, 'hand-in evidence wait cancelled').catch(
+          () => undefined,
+        )
+      return loadNodeEvents(args.journal, args.root, id)
+    },
     get childCount() {
       return children.size
     },

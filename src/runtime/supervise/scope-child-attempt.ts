@@ -121,7 +121,9 @@ export class ChildExecutionAttempt<C> {
     try {
       // An environment kept for a continuation this settlement will not offer is released too.
       const held = executor.heldForContinuation?.()
-      await held?.release(held.handIn ? AbortSignal.timeout(RETAINED_RELEASE_TIMEOUT_MS) : undefined)
+      await held?.release(
+        held.handIn ? AbortSignal.timeout(RETAINED_RELEASE_TIMEOUT_MS) : undefined,
+      )
       await teardownExecutor(
         executor,
         grace,

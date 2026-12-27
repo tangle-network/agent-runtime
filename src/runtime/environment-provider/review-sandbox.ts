@@ -1,5 +1,9 @@
 import { HARNESS_TRANSCRIPT_DENY } from '@tangle-network/harness-sessions'
-import { SDK_TIMEOUTS, type RetainedWorkspacePublication, type SandboxInstance } from '@tangle-network/sandbox'
+import {
+  type RetainedWorkspacePublication,
+  type SandboxInstance,
+  SDK_TIMEOUTS,
+} from '@tangle-network/sandbox'
 import { ValidationError } from '../../errors'
 import { environmentLookupDeadline } from '../retained-interactive-lifecycle'
 import { runAbortable } from '../supervise/abortable'
@@ -96,7 +100,11 @@ export async function parkReviewSandbox(
       const current = await lookup(box.id, signal)
       if (!sameSource(current)) throw error
       if (current.status === 'running')
-        await runAbortable(() => current.stop({ wait: true, signal }), signal, 'hand-in stop timed out')
+        await runAbortable(
+          () => current.stop({ wait: true, signal }),
+          signal,
+          'hand-in stop timed out',
+        )
       else if (current.status !== 'stopped') throw error
     }
   } else {

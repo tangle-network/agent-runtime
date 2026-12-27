@@ -155,8 +155,11 @@ async function exerciseRounds(
             expect(otherOutput?.documentId).not.toBe(output.documentId)
             expect(otherOutput?.commitment).not.toBe(output.commitment)
             if (fixture) {
-              await fixture.wait('both initial hand-ins stopped', async () =>
-                (await fixture.state()).requests.filter((row) => row.kind === 'stop').length === 2,
+              await fixture.wait(
+                'both initial hand-ins stopped',
+                async () =>
+                  (await fixture.state()).requests.filter((row) => row.kind === 'stop').length ===
+                  2,
               )
             }
             expect(await call('cancel_worker', { workerId: sibling.workerId })).toMatchObject({
@@ -187,7 +190,9 @@ async function exerciseRounds(
             )
             const observe = coordination.tools.find((tool) => tool.name === 'observe_agent')!
             expect(await observe.handler({ workerId, events: false })).toMatchObject({
-              status: 'done', outRef: settled.outRef, output,
+              status: 'done',
+              outRef: settled.outRef,
+              output,
             })
             expect(scope.workerCapacity.working).toBe(1)
             const waiting = await fixture.state()
@@ -272,7 +277,11 @@ async function exerciseRounds(
         )
         const spawn = coordination.tools.find((tool) => tool.name === 'spawn_worker')!
         for (const request of [{}, { continuity: 'resume' }]) {
-          const coldResume = await spawn.handler({ profile, task: 'Please check the legend.', ...request })
+          const coldResume = await spawn.handler({
+            profile,
+            task: 'Please check the legend.',
+            ...request,
+          })
           expect(coldResume).toMatchObject({
             error: 'resume-unavailable',
             handoff: { workerId: ids.at(-1), result: { outRef: references.at(-1) } },
@@ -507,8 +516,9 @@ it('returns three hand-ins through the Sandbox SDK and releases the box between 
   expect(state.requests.filter((row) => row.kind === 'resume-capacity-refused')).toMatchObject([
     { environmentId: main.environmentId, status: 503 },
   ])
-  expect(state.requests.filter((row) => row.kind === 'resume').map((row) => row.environmentId))
-    .toEqual(Array(4).fill(main.environmentId))
+  expect(
+    state.requests.filter((row) => row.kind === 'resume').map((row) => row.environmentId),
+  ).toEqual(Array(4).fill(main.environmentId))
   expect(sibling.environmentId).not.toBe(main.environmentId)
   expect(sibling.sessionId).not.toBe(main.sessionId)
   expect(state.runs.slice(2)).toMatchObject(
