@@ -11,26 +11,52 @@ import type { CoordinationEvent } from './coordination-events'
 import { modelSubstitutionReport } from './coordination-model-attribution'
 
 /** A worker without a machine, in the words its manager decides by. */
-function machineWaitReport({
+export function machineWaitReport({
   since,
   refusals,
   reason,
   nextAttemptAt,
-}: MachineWait): Record<string, unknown> {
+  waitDeadlineAt,
+}: MachineWait) {
   const from = new Date(since).toISOString()
-  const next = nextAttemptAt === undefined ? undefined : new Date(nextAttemptAt).toISOString()
+  const next = nextAttemptAt === undefined ? undefined : new Date(nextAttemptAt).toJSON()
+  const deadline = waitDeadlineAt === undefined ? undefined : new Date(waitDeadlineAt).toJSON()
+  const waitingForMachine = {
+    since: from,
+    refusals,
+    ...(reason === undefined ? {} : { reason }),
+    ...(next === undefined ? {} : { nextAttemptAt: next }),
+    ...(deadline === undefined ? {} : { waitDeadlineAt: deadline }),
+  }
+  const held = 'A message sent with steer_agent is held until this worker starts.'
+  if (refusals === 0)
+    return { waitingForMachine, waitNote: `This worker has been waiting for a machine since ${from}. ${held}` }
+  const wait = 'This worker has no machine available to run on yet. '
+  const asking = 'Runtime keeps asking for capacity and tells you when the worker starts. '
+  if (waitDeadlineAt === undefined)
+    return {
+      waitingForMachine,
+      waitNote:
+        wait + asking + 'It does no work until then. For a new worker you may keep waiting, ' +
+        'cancel_worker it, spawn one with smaller `resources`, or do the work yourself. ' + held,
+    }
+  let retry = ''
+  if (nextAttemptAt !== undefined) {
+    if (next === null) retry = ' The provider gave no retry time within the calendar range.'
+    else
+      retry = nextAttemptAt < waitDeadlineAt
+        ? ` The next regional retry can start at ${next}.`
+        : ` The provider can next be asked at ${next}, when this worker’s wait will already have expired.`
+  }
+  const until = deadline === null
+    ? 'There is no capacity wait deadline within the calendar range. Ask for any published files you need before the worker or run ends.'
+    : `The wait ends at ${deadline}. If it expires, Runtime requests deletion of the computer and its files. Ask for any published files you need before then.`
   return {
-    waitingForMachine: {
-      since: from,
-      refusals,
-      ...(reason === undefined ? {} : { reason }),
-      ...(next === undefined ? {} : { nextAttemptAt: next }),
-    },
+    waitingForMachine,
     waitNote:
-      (refusals === 0
-        ? `this worker is being given a machine since ${from}. `
-        : `this worker has no machine: refused ${refusals === 1 ? 'once' : `${refusals} times`} since ${from}, and asked for again at ${next}. `) +
-      'It does no work and cannot be steered until it has one; a message sent with steer_agent is held and reaches it when it starts',
+      wait + (nextAttemptAt !== undefined && nextAttemptAt < waitDeadlineAt ? asking : '') +
+      'A returning worker keeps its original computer and files while it waits, so start no other worker for its task. ' +
+      'The computer stays stopped while waiting for room. ' + until + retry + ' ' + held,
   }
 }
 

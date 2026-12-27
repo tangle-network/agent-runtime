@@ -20,11 +20,9 @@ export function bindReturnedWorkerWakes(
   return { wakes, seams: { ...seams, [wakeQueue]: wakes } }
 }
 
-type Report = (refusal: object, nextAttemptAt: number) => void
-
 interface WaitingWorker {
   takeTurn(): void
-  report: Report
+  report(refusal: object, nextAttemptAt: number): void
 }
 
 interface ProviderQueue {
@@ -70,7 +68,7 @@ export class ReturnedWorkerWakes {
     signal: AbortSignal,
     deadlineMs: number | undefined,
     capacityWindowMs: number | undefined,
-    report: Report,
+    report: (refusal: object, nextAttemptAt: number, waitDeadlineAt: number) => void,
   ): Promise<void> {
     signal.throwIfAborted()
     const prior = this.providers.get(provider)
@@ -100,7 +98,7 @@ export class ReturnedWorkerWakes {
           end = Date.now() + (capacityWindowMs ?? CAPACITY_RETRY_WINDOW_MS)
           arm()
         }
-        report(refusal, Math.min(end, nextAttemptAt))
+        report(refusal, nextAttemptAt, end)
       },
     }
     queue.workers.add(worker)

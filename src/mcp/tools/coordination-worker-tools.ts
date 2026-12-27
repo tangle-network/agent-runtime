@@ -369,8 +369,12 @@ function observeAgentTool(ctx: WorkerToolsCtx): McpToolDescriptor {
       "for a model seat, `resumeAt`. When `resumeAt` falls after the worker's own deadline it " +
       'reports `willRunInThisRun: false` — it will not act in this run, so cancel_worker it or do ' +
       'the work yourself. `waitingForMachine` reports when the wait began, how often the provider ' +
-      'refused capacity, why, and when Runtime asks again. A returning worker keeps its original ' +
-      'computer while it waits. ' +
+      'refused capacity, why, and when Runtime can ask again (`nextAttemptAt`). For a new worker ' +
+      'you may keep waiting, cancel_worker it, spawn one with smaller `resources`, or do the work yourself. ' +
+      'A returning worker keeps its original stopped computer and files while it waits, so start no ' +
+      'other worker for its task. Its capacity wait ends at `waitDeadlineAt` (null if there is no ' +
+      'calendar deadline). If that wait expires, ' +
+      'Runtime requests deletion of the computer and its files. Ask for any published files you need before then. ' +
       'A completed worker reports its terminal status and output before your next wake. ' +
       'Read continuity on a workerId to see its verified computer and native session. A status of ' +
       'same confirms a return to both. Fresh identifies an observed new assignment. Pending awaits ' +

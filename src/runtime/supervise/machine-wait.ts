@@ -17,8 +17,13 @@ import type { NodeId } from './types'
 /** What the source that places an execution on a machine says about it. */
 export type MachineReport =
   | { readonly state: 'acquiring' }
-  /** The provider refused a machine; the same request is sent again at `nextAttemptAt`. */
-  | { readonly state: 'refused'; readonly refusal: object; readonly nextAttemptAt: number }
+  /** The provider refused capacity. For a returned worker, the retry time is shared and the deadline is its own. */
+  | {
+      readonly state: 'refused'
+      readonly refusal: object
+      readonly nextAttemptAt: number
+      readonly waitDeadlineAt?: number
+    }
   /** The execution runs: on its machine, or in a process that needs none. */
   | { readonly state: 'ready' }
 
@@ -87,6 +92,7 @@ export function applyMachineReport(
     refusals: prior.refusals + (counted ? 0 : 1),
     reason: refusalReason(report.refusal),
     nextAttemptAt: report.nextAttemptAt,
+    ...(report.waitDeadlineAt === undefined ? {} : { waitDeadlineAt: report.waitDeadlineAt }),
     refusal: report.refusal,
   }
   if (prior.refusals === 0)

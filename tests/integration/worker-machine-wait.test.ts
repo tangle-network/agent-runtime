@@ -165,6 +165,8 @@ it('tells a lead its worker waits for a machine, holds its message and says when
     progress: { steerable: false, stalled: false },
   })
   expect(steered).toMatchObject({ delivered: false, held: true })
+  expect(observed.waitingForMachine).not.toHaveProperty('waitDeadlineAt')
+  expect(turns.root?.some((turn) => turn.includes('spawn one with smaller `resources`'))).toBe(true)
   expect(refused).toBeGreaterThanOrEqual(2)
   const heard = (state: string) =>
     turns.root?.filter((turn) => turn.includes(`\\"state\\":\\"${state}\\"`)).length

@@ -691,7 +691,7 @@ function startedSpawnReport(
       ? {
           continuity: 'resume-pending',
           resume: continuity.resume,
-          hint: 'End your turn without starting another worker for this task, and Runtime will wake you when this worker finishes or cannot return.',
+          hint: 'Do not start another worker for this task. Runtime will wake you when this worker finishes or cannot return. When you have nothing else to do, end your turn.',
         }
       : { continuity: 'fresh' }),
     ...(successorOf !== undefined ? { successorOf } : {}),

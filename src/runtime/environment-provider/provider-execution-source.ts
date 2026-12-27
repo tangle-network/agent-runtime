@@ -220,8 +220,8 @@ async function retainedExecution(
           signal,
           retention.deadlineMs,
           capacityRetryWindowMs,
-          (refusal, nextAttemptAt) =>
-            executorObservation(args.scope.ctx)?.machine({ state: 'refused', refusal, nextAttemptAt }),
+          (refusal, nextAttemptAt, waitDeadlineAt) =>
+            executorObservation(args.scope.ctx)?.machine({ state: 'refused', refusal, nextAttemptAt, waitDeadlineAt }),
         )
       } catch (cause) {
         throw new WorkerHandInUnavailableError(

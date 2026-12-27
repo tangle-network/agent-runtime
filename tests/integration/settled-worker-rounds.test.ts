@@ -9,6 +9,7 @@ import { createTangleProvider } from '@tangle-network/agent-provider-tangle'
 import { type RetainedWorkspacePublication, Sandbox } from '@tangle-network/sandbox'
 import { expect, it, onTestFinished } from 'vitest'
 import { createCoordinationTools } from '../../src/mcp/tools/coordination-manager'
+import { admissionWaitReport } from '../../src/mcp/tools/coordination-worker-observation'
 import { recordValue } from '../../src/record-value'
 import { createFileRunContext, createSupervisor, workerFromBackend } from '../../src/runtime/index'
 import type { ExecutorConfig } from '../../src/runtime/supervise/executor-config'
@@ -531,6 +532,18 @@ it('returns three hand-ins through the Sandbox SDK and releases the box between 
   expect(state.lost.toSorted()).toEqual(state.boxes.map((box) => box.id).toSorted())
 }, 90_000)
 
+it.each([Infinity, Number.MAX_VALUE])('describes a returned worker wait with no calendar date (%s)', (waitDeadlineAt) => {
+  const report = admissionWaitReport({
+    machineWait: { since: 0, refusals: 1, nextAttemptAt: Number.MAX_VALUE, waitDeadlineAt },
+  })
+  expect(report).toMatchObject({
+    waitingForMachine: { waitDeadlineAt: null, nextAttemptAt: null },
+    waitNote: expect.stringContaining('no capacity wait deadline within the calendar range'),
+  })
+  expect(report.waitNote).toContain('original computer and files')
+  expect(report.waitNote).not.toContain('smaller `resources`')
+})
+
 it.each(['region-full', 'cancel-next', 'first-host-full'] as const)(
   'rotates the shared provider probe across two returned workers (%s)',
   async (scenario) => {
@@ -594,9 +607,24 @@ it.each(['region-full', 'cancel-next', 'first-host-full'] as const)(
           } finally {
             await fixture.control({ releaseFirstRegionRefusal: true })
           }
+          const waitDeadlineAt = new Date(scope.budget.deadlineMs).toISOString()
           for (const workerId of [first, second]) {
-            await expect.poll(async () => (await call('observe_agent', { workerId })).waitingForMachine)
-              .toMatchObject({ refusals: expect.any(Number), nextAttemptAt: expect.any(String) })
+            await expect.poll(() => call('observe_agent', { workerId })).toMatchObject({
+              waitingForMachine: { refusals: expect.any(Number), nextAttemptAt: expect.any(String), waitDeadlineAt },
+              waitNote: expect.stringContaining(waitDeadlineAt),
+            })
+            const notices = coordination.history().flatMap(({ event }) =>
+              event.type === 'finding' && event.finding.fromWorker === workerId &&
+              event.finding.analyst === 'machine' ? [recordValue(event.finding.findings)] : [])
+            expect(notices).toHaveLength(1)
+            expect(notices[0]).toMatchObject({ state: 'waiting-for-machine', waitDeadlineAt })
+            const notice = String(notices[0]?.note)
+            expect(notice).toContain('original computer and files')
+            expect(notice).toContain(waitDeadlineAt)
+            expect(notice).toContain('requests deletion')
+            expect(notice).toContain('Ask for any published files')
+            expect(notice).not.toContain('smaller `resources`')
+            expect(Date.parse(String(notices[0]?.nextAttemptAt))).toBeLessThan(Date.parse(waitDeadlineAt))
           }
           if (cancelProbe) {
             await fixture.wait('the other host reports the second region refusal', async () => refusals(await fixture.state()).length >= 2)
@@ -616,7 +644,7 @@ it.each(['region-full', 'cancel-next', 'first-host-full'] as const)(
         ...context,
         runId,
         workerSlots: 2,
-        budget: { maxIterations: 12, maxTokens: 1000 },
+        budget: { maxIterations: 12, maxTokens: 1000, deadlineMs: 45_000 },
         rootIdentity: { profileDigest: canonicalCandidateDigest({ name: 'editor' }), taskDigest: canonicalCandidateDigest('Edit both paragraphs.') },
         signal,
       },

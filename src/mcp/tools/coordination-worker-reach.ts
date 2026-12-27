@@ -4,6 +4,7 @@ import { canonicalFindingEvent } from './coordination-analysts'
 import type { CoordinationToolsOptions } from './coordination-contracts'
 import type { createDownMessages } from './coordination-down-messages'
 import type { CoordinationEvent } from './coordination-events'
+import { machineWaitReport } from './coordination-worker-observation'
 
 /**
  * Tell a manager, without being asked, that a worker was refused a machine, and once more when that
@@ -29,6 +30,7 @@ export function tellWorkerReach({
     const received = state === 'reachable' ? await messages.deliverHeld(id) : 0
     if (wait === undefined || wait.refusals === 0) return
     const since = new Date(wait.since).toISOString()
+    const report = machineWaitReport(wait)
     const refused = wait.refusals === 1 ? 'once' : `${wait.refusals} times`
     await bus.publish({
       type: 'finding',
@@ -39,15 +41,8 @@ export function tellWorkerReach({
           state === 'refused'
             ? {
                 state: 'waiting-for-machine',
-                since,
-                reason: wait.reason,
-                nextAttemptAt:
-                  wait.nextAttemptAt === undefined
-                    ? undefined
-                    : new Date(wait.nextAttemptAt).toISOString(),
-                note:
-                  'This worker has no machine available to run on yet. A returning worker keeps its original computer while it waits. ' +
-                  'Runtime keeps asking for capacity and tells you when the worker starts.',
+                ...report.waitingForMachine,
+                note: report.waitNote,
               }
             : {
                 state: 'started',

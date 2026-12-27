@@ -95,8 +95,10 @@ export interface MachineWait {
   readonly refusals: number
   /** What the provider said when it last refused. */
   readonly reason?: string
-  /** Epoch ms of the next request, once one was refused. */
+  /** Epoch ms when the provider can next be asked, once it has refused capacity. */
   readonly nextAttemptAt?: number
+  /** Returned workers only. Epoch ms when waiting for the stopped computer to wake expires. */
+  readonly waitDeadlineAt?: number
 }
 
 /** The full live view of one worker, as `observe_agent` returns it mid-flight. */
