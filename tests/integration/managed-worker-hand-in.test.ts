@@ -145,6 +145,56 @@ it.each(['managed-hand-in', 'managed-owner-loss'] as const)('returns a coordinat
   }, { coordinator: false })
 }, 120_000)
 
+it('keeps the managed hand-in when stop fails and retries deletion of the same live sandbox', async () => {
+  await withFixture('managed-owner-loss', executables, async (fixture) => {
+    await fixture.control({ finish: true, holdRevisedHandIn: true })
+    await fixture.resume()
+    const first = await until(fixture, 'the lead reads the result before the stop acknowledgement', (state) =>
+      state.requests.some((row) => row.kind === 'lead-read-first') &&
+      state.requests.some((row) => row.kind === 'review-stop-held'))
+    const author = first.boxes.find((box) => object(box.backend.profile).name === 'author')!
+    const original = first.requests.find((row) => row.kind === 'lead-read-first')!
+    const pin = object(first.requests.find((row) => row.kind === 'grant-pinned' && row.environmentId === author.id)?.pin)
+    expect(original.result).toMatchObject({ text: expect.stringMatching(/^A paragraph about /u) })
+    expect(first.requests).toContainEqual(expect.objectContaining({ kind: 'review-stop-held', environmentId: author.id }))
+    expect(first.requests.some((row) => row.kind === 'review-stop-hold-expired')).toBe(false)
+    expect(pin.name).toEqual(expect.any(String))
+    await fixture.control({
+      rejectStopFor: author.id,
+      rejectDeleteFor: author.id,
+      releaseRevisedHandIn: true,
+    })
+    const failed = await until(fixture, 'the live author box refuses physical deletion', (state) =>
+      state.requests.some((row) => row.kind === 'managed-delete-refused' && row.environmentId === author.id))
+    expect(failed.requests).toContainEqual(expect.objectContaining({ kind: 'managed-stop-refused', environmentId: author.id }))
+    expect(failed.lost).not.toContain(author.id)
+    expect(failed.requests.some((row) => row.kind === 'grant-deleted' && row.name === pin.name)).toBe(false)
+    const matchesBox = (row: Awaited<ReturnType<typeof fixture.events>>[number], destroyed: boolean) =>
+      row.kind === 'environment-teardown' && row.id === original.workerId &&
+      row.environmentId === author.id && row.destroyed === destroyed
+    await waitForState(fixture.directory, async () => (await fixture.events()).some((row) => matchesBox(row, false)),
+      AbortSignal.timeout(35_000))
+
+    await fixture.control({ allowDeleteFor: author.id, managedLeadMayFinish: true })
+    const ended = await until(fixture, 'the lead joins the previously refused delete', () =>
+      fixture.outcomes().some((row) => row.kind === 'settled'))
+    const result = object(object(fixture.outcomes().at(-1)!.result).result)
+    expect(result).toMatchObject({ kind: 'winner', out: { delivered: original.result } })
+    expect(ended.boxes.filter((box) => object(box.backend.profile).name === 'author')).toMatchObject([{ id: author.id }])
+    expect(ended.runs.filter((run) => run.environmentId === author.id)).toHaveLength(1)
+    expect(ended.lost.filter((id) => id === author.id)).toHaveLength(1)
+    expect(ended.requests.filter((row) => ['resume', 'stop'].includes(row.kind) && row.environmentId === author.id)).toEqual([])
+    const deletion = ended.requests.findIndex((row) => row.kind === 'delete' && row.environmentId === author.id)
+    const revoke = ended.requests.findIndex((row) => row.kind === 'grant-deleted' && row.name === pin.name)
+    expect(deletion).toBeGreaterThan(-1)
+    expect(revoke).toBeGreaterThan(deletion)
+    const events = await fixture.events()
+    expect(events.some((row) => matchesBox(row, true))).toBe(true)
+    expect(events.filter((row) => row.kind === 'settled' && row.id === original.workerId))
+      .toMatchObject([{ status: 'done', outRef: expect.any(String) }])
+  }, { coordinator: false })
+}, 120_000)
+
 it.skipIf(!bridgeEntry)('returns the same coordinating Bridge author three times', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'managed-author-bridge-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))

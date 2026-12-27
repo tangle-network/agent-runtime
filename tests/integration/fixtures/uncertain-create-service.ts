@@ -95,6 +95,8 @@ const reviewIncarnations = new Map<string, string>()
 const stoppedBoxes = new Set<string>()
 const managedGrants = managedGrantService(note, json)
 const managedTurns = managedNativeTurns(directory, tool, note)
+let rejectStopFor: string | undefined
+let rejectDeleteFor: string | undefined
 let reviewStop: ReturnType<typeof Promise.withResolvers<void>> | undefined
 let refuseOneReviewResume = false
 const holds = new Set<ServerResponse>()
@@ -1232,6 +1234,9 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       })
     }
     if (control.holdRevisedHandIn === true) reviewStop = Promise.withResolvers<void>()
+    if (typeof control.rejectStopFor === 'string') rejectStopFor = control.rejectStopFor
+    if (typeof control.rejectDeleteFor === 'string') rejectDeleteFor = control.rejectDeleteFor
+    if (control.allowDeleteFor === rejectDeleteFor && typeof rejectDeleteFor === 'string') rejectDeleteFor = undefined
     if (control.releaseRevisedHandIn === true) reviewStop?.resolve()
     if (control.refuseFirstReviewResume === true) refuseOneReviewResume = true
     if (typeof control.finish === 'boolean') state.finish = control.finish
@@ -1344,6 +1349,10 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
           reviewStop = undefined
         }
       }
+      if (id === rejectStopFor) {
+        note('managed-stop-refused', { environmentId: id, status: 409 })
+        return jsonError(response, 409, { code: 'CONFLICT', message: 'Sandbox is still running', retryable: false })
+      }
       if (retain !== undefined) retainedPublication = publishReviewDraft(id!, retain)
       stoppedBoxes.add(id!)
     } else {
@@ -1373,6 +1382,10 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       return runtime(request, response, url, id, match[2])
     }
     if (request.method === 'DELETE') {
+      if (id === rejectDeleteFor) {
+        note('managed-delete-refused', { environmentId: id, status: 403 })
+        return jsonError(response, 403, { code: 'FORBIDDEN', message: 'Delete refused', retryable: false })
+      }
       if (scenario.startsWith('json-') && !state.finish) {
         note('json-result-delete-held', { environmentId: id })
         holds.add(response)

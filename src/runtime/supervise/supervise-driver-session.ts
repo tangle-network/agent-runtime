@@ -170,6 +170,11 @@ export function driveHarnessFromBackend(
       onModelEvent: args.onModelEvent,
       retainedOwner,
       originalTask,
+      ...(firstReviewTurn && {
+        onNativeInput: () => {
+          firstReviewTurn = false
+        },
+      }),
       activeSeat: manager.activeSeat,
       baseFactory: manager.baseFactory,
       executionId,
@@ -180,7 +185,6 @@ export function driveHarnessFromBackend(
       noteDriveProgress: manager.noteDriveProgress,
       drive,
     })
-    firstReviewTurn = false
     await verifyBridge?.(scope.signal, 'finish')
   }
   if (backend.backend === 'provider') machineBoundDrives.add(drive)

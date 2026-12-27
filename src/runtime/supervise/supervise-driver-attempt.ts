@@ -84,6 +84,7 @@ interface DriverAttemptInput extends Omit<Parameters<DriveHarness>[0], 'task' | 
   readonly review?: ManagedWorkerReview
   readonly retainedOwner: ReturnType<typeof scopeRetainedOwnerContext>
   readonly originalTask: unknown
+  readonly onNativeInput?: () => void
   readonly activeSeat: ActiveSeat | undefined
   readonly baseFactory: ExecutorFactory<unknown>
   readonly executionId: string
@@ -176,6 +177,7 @@ export async function executeDriverAttempt(input: DriverAttemptInput): Promise<v
     const recovers = Boolean(retainedOwner?.admissions.length)
     await input.rootStream?.beginAttempt({ recovers })
     assertTokenAllowance(scope)
+    input.onNativeInput?.()
     const run = recovers
       ? executor.recover!(input.originalTask, scope.signal)
       : executor.execute(input.originalTask, scope.signal)
