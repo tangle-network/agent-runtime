@@ -771,7 +771,7 @@ it('keeps a stopped hand-in steerable on its original worker after a capacity wa
         const coordination = createCoordinationTools({
           scope,
           blobs: context.blobs,
-          makeWorkerAgent: workerFromBackend({ ...backend, capacityRetryWindowMs }),
+          makeWorkerAgent: workerFromBackend({ ...backend, defaults: {}, capacityRetryWindowMs }),
           perWorker: { maxIterations: 2, maxTokens: 100 },
         })
         await coordination.ready()
@@ -799,6 +799,8 @@ it('keeps a stopped hand-in steerable on its original worker after a capacity wa
         expect(incarnation).toEqual(expect.any(String))
         const draft = join(fixture.directory, source.environmentId, 'draft.json')
         const before = await readFile(draft, 'utf8')
+        // A published revision would be recoverable even if the original workspace had been deleted.
+        await expect(stat(join(fixture.directory, 'published'))).rejects.toMatchObject({ code: 'ENOENT' })
 
         await fixture.control({ refuseReviewWakes: 100, fullReviewHost: source.environmentId })
         const steer = () => call('steer_agent', {
@@ -845,6 +847,7 @@ it('keeps a stopped hand-in steerable on its original worker after a capacity wa
         if (typeof remembered !== 'string') throw new Error('No secret from the original native conversation')
         expect(createHash('sha256').update(remembered).digest('hex')).toBe(output!.commitment)
         expect(JSON.parse(await readFile(draft, 'utf8'))).toMatchObject({ documentId: output!.documentId, fixes: [fault] })
+        await expect(stat(join(fixture.directory, 'published'))).rejects.toMatchObject({ code: 'ENOENT' })
         expect(scope.budget.committedTokens).toBe(10)
         const history = (await context.journal.loadTree(runId)) ?? []
         expect(history.some((event) => event.kind === 'execution-admitted' && event.id === failedId &&
