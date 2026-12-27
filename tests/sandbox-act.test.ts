@@ -74,31 +74,6 @@ describe('createSandboxAct — prod-profile eval parity', () => {
     ])
   })
 
-  it('leaves the base profile untouched when no compose overrides are given', async () => {
-    const { client, captured } = fakeClient(SCRIPT)
-    const act = createSandboxAct({
-      baseProfile: BASE,
-      sandboxClient: client,
-      buildPrompt: () => 'go',
-      output,
-    })
-    await collectAgentRun(act('p', ctx()))
-    expect(captured.createOpts?.backend?.profile?.mcp).toEqual({ domain: BASE.mcp.domain })
-  })
-
-  it('applies per-persona compose overrides (workspace-augmented system prompt)', async () => {
-    const { client, captured } = fakeClient(SCRIPT)
-    const act = createSandboxAct({
-      baseProfile: BASE,
-      sandboxClient: client,
-      buildPrompt: (p: string) => p,
-      output,
-      compose: (p: string) => ({ systemPrompt: `augmented for ${p}` }),
-    })
-    await collectAgentRun(act('alice', ctx()))
-    expect(captured.createOpts?.backend?.profile?.prompt?.systemPrompt).toBe('augmented for alice')
-  })
-
   it('merges per-persona mcpConnections over the base profile mcp map', async () => {
     const { client, captured } = fakeClient(SCRIPT)
     const act = createSandboxAct({

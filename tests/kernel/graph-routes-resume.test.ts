@@ -184,20 +184,6 @@ describe('flow graphs — a join resumed from its journal', () => {
     merge: { merged: { 'critic-a': { critic: 'critic-a' }, 'critic-b': { critic: 'critic-b' } } },
   }
 
-  it('hands the target every member in declared order, whichever settled last', async () => {
-    for (const order of [members, [...members].reverse()]) {
-      const live = await run(joinGraph, script(order), {
-        journal: new InMemorySpawnJournal(),
-        blobs: new InMemoryResultBlobStore(),
-      })
-      expect(live.res.result.kind).toBe('winner')
-      expect(live.spawned.find((s) => s.node === 'merge')?.context?.task).toEqual({
-        from: { nodes: ['critic-a', 'critic-b'] },
-        evidence: { 'critic-a': { critic: 'critic-a' }, 'critic-b': { critic: 'critic-b' } },
-      })
-    }
-  })
-
   it('comes back committed over 20 resumes whose members settled in shuffled order', async () => {
     const lastLive = new Set<string>()
     for (let seed = 1; seed <= 20; seed += 1) {

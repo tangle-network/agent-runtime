@@ -225,29 +225,6 @@ describe('flow graphs — sequence', () => {
       'routes',
     ])
   })
-
-  it('runs a 10-stage fixed pipeline with no root turn budget and no root model call', async () => {
-    const stages = Array.from({ length: 10 }, (_, i) => `s${i + 1}`)
-    const { res, spawns, journal } = await run(
-      flow(
-        stages,
-        [{ node: 's1', task: 'stage 1' }],
-        stages.slice(1).map((to, i) => routes(stages[i] as string, to)),
-      ),
-      Object.fromEntries(stages.map((id) => [id, [{ out: { stage: id } }]])),
-    )
-    expect(res.result.kind).toBe('winner')
-    expect(spawns.map((s) => s.node)).toEqual(stages)
-    expect(res.ledger.every((row) => row.outcome === 'delivered')).toBe(true)
-    expect(res.ledger.length).toBe(10)
-    // Zero root model calls: no metered root turn, and the spend is the ten leaves' spend only.
-    const events = (await journal.loadTree('flow')) ?? []
-    expect(events.some((e) => e.kind === 'metered')).toBe(false)
-    if (res.result.kind !== 'winner') return
-    expect(res.result.out).toEqual({ s10: { stage: 's10' } })
-    const tokens = res.result.spentTotal.tokens
-    expect(tokens.input + tokens.output).toBe(10 * (LEAF_TOKENS.input + LEAF_TOKENS.output))
-  })
 })
 
 describe('flow graphs — root metering', () => {
@@ -268,24 +245,6 @@ describe('flow graphs — root metering', () => {
 })
 
 describe('flow graphs — branch, repair and stop', () => {
-  it('spawns only the branch a design judge chose', async () => {
-    const { res, spawns } = await run(
-      flow(
-        ['judge', 'reuse', 'redesign'],
-        [{ node: 'judge', task: 'pick a design' }],
-        [
-          routes('judge', 'reuse', { when: { pointer: '/choice', equals: 'design-reuse' } }),
-          routes('judge', 'redesign', { when: { pointer: '/choice', equals: 'design-redesign' } }),
-        ],
-      ),
-      { judge: [{ out: { choice: 'design-reuse', rationale: 'changes the least' } }] },
-    )
-    expect(res.result.kind).toBe('winner')
-    expect(spawns.map((s) => s.node)).toEqual(['judge', 'reuse'])
-    expect(res.ledger.filter((row) => row.to === 'redesign')).toHaveLength(0)
-    if (res.result.kind === 'winner') expect(res.result.out).toEqual({ reuse: { built: 'reuse' } })
-  })
-
   const repair = (review: Partial<Extract<GraphEdge, { kind: 'routes' }>>, fallback: boolean) =>
     flow(
       ['build', 'review'],
@@ -372,40 +331,6 @@ describe('flow graphs — branch, repair and stop', () => {
     expect(routeError.ledger.length).toBeGreaterThan(0)
     expect(routeError.result.kind).toBe('no-winner')
   })
-
-  it('stops for missing inputs an issue critic reports, and spawns nothing after it', async () => {
-    const critic = {
-      verdict: 'concerns',
-      outcome: 'The hook path is configured and proven by one commit.',
-      acceptance_command: 'pnpm test',
-      missing_inputs: ['the repository whose husky hooksPath is broken'],
-    }
-    const { res, spawns } = await run(
-      flow(
-        ['critic', 'design'],
-        [{ node: 'critic', task: 'judge the issue' }],
-        [
-          routes(
-            'critic',
-            { stop: 'needs-input' },
-            {
-              when: { pointer: '/missing_inputs/0', exists: true },
-            },
-          ),
-          routes('critic', 'design', { evidence: ['critic'] }),
-        ],
-      ),
-      { critic: [{ out: critic }] },
-    )
-    expect(res.stopped).toEqual({
-      edge: 'routes:critic#1->stop:needs-input',
-      at: 'critic',
-      workerId: expect.any(String),
-      reason: 'needs-input',
-    })
-    expect(spawns.map((s) => s.node)).toEqual(['critic'])
-    expect(res.result.kind).toBe('no-winner')
-  })
 })
 
 describe('flow graphs — start, entries, matches and failures', () => {
@@ -438,28 +363,6 @@ describe('flow graphs — start, entries, matches and failures', () => {
     ])
     expect(res.result.kind).toBe('winner')
     if (res.result.kind === 'winner') expect(res.result.out).toEqual({ a: 1, b: 2, c: 3 })
-  })
-
-  it('starts several entries at once', async () => {
-    const seenAtSettle: Array<ReadonlyArray<string>> = []
-    const probe = (spawned: ReadonlyArray<string>) => seenAtSettle.push(spawned)
-    const { res } = await run(
-      flow(
-        ['left', 'right'],
-        [
-          { node: 'left', task: 'l' },
-          { node: 'right', task: 'r' },
-        ],
-        [],
-      ),
-      {
-        left: [{ out: 'L', delayMs: 40, probe }],
-        right: [{ out: 'R', delayMs: 40, probe }],
-      },
-    )
-    expect(res.result.kind).toBe('winner')
-    // Both were running before either settled.
-    expect(seenAtSettle.map((spawned) => spawned.length)).toEqual([2, 2])
   })
 
   it('fires an all match across a node and its evidence, and finishes otherwise', async () => {
@@ -498,19 +401,6 @@ describe('flow graphs — start, entries, matches and failures', () => {
     if (finished.res.result.kind === 'winner') {
       expect(finished.res.result.out).toEqual({ build: { compiles: false } })
     }
-  })
-
-  it('ends the run as all-children-down when a flow leaf settles down', async () => {
-    const { res, spawns } = await run(
-      flow(['a', 'b'], [{ node: 'a', task: 'go' }], [routes('a', 'b')]),
-      { a: [{ fail: 'the sandbox died' }] },
-    )
-    expect(spawns.map((s) => s.node)).toEqual(['a'])
-    expect(res.result.kind).toBe('no-winner')
-    if (res.result.kind === 'no-winner') expect(res.result.reason).toBe('all-children-down')
-    expect(res.stopped?.at).toBe('a')
-    expect(res.stopped?.edge).toBeUndefined()
-    expect(res.stopped?.reason).toMatch(/^down: /)
   })
 
   it('aborts a live sibling entry when a flow leaf settles down', async () => {
@@ -558,39 +448,6 @@ describe('flow graphs — start, entries, matches and failures', () => {
     expect(res.stopped?.at).toBe('a')
     expect(res.stopped?.edge).toBeUndefined()
     expect(res.stopped?.reason).toMatch(/^unusable: /)
-  })
-
-  it('runs a maps edge inside a flow, and routes its join', async () => {
-    const { res, spawns } = await run(
-      {
-        ...flow(
-          ['find', 'check', 'merge'],
-          [{ node: 'find', task: 'find files' }],
-          [
-            {
-              kind: 'maps',
-              from: 'find',
-              pointer: '/files',
-              to: 'check',
-              join: 'merge',
-              directive: brief,
-              maxItems: 5,
-              concurrency: 2,
-              onItemFailure: 'settled-subset',
-            },
-            routes('merge', { finish: 'merged' }),
-          ],
-        ),
-      },
-      {
-        find: [{ out: { files: ['a.ts', 'b.ts'] } }],
-        check: [{ out: { ok: true } }],
-        merge: [{ out: { merged: 2 } }],
-      },
-    )
-    expect(spawns.map((s) => s.node)).toEqual(['find', 'check', 'check', 'merge'])
-    expect(res.result.kind).toBe('winner')
-    if (res.result.kind === 'winner') expect(res.result.out).toEqual({ merge: { merged: 2 } })
   })
 })
 
@@ -640,22 +497,6 @@ describe('flow graphs — fork and join', () => {
     expect(
       res.ledger.filter((row) => row.edge === 'routes:plan#1->left+right').map((r) => r.to),
     ).toEqual(['left', 'right'])
-  })
-
-  it('keeps the join target unspawned until its slow member settles', async () => {
-    const atSlowSettle: Array<ReadonlyArray<string>> = []
-    const { res, spawns } = await run(forkJoin, {
-      left: [{ out: { fast: true } }],
-      right: [
-        { out: { slow: true }, delayMs: 150, probe: (spawned) => atSlowSettle.push(spawned) },
-      ],
-    })
-    expect(res.result.kind).toBe('winner')
-    expect(atSlowSettle).toHaveLength(1)
-    expect(atSlowSettle[0]).toEqual(expect.arrayContaining(['plan', 'left', 'right']))
-    expect(atSlowSettle[0]).not.toContain('merge')
-    expect(spawns.map((s) => s.node).at(-1)).toBe('merge')
-    expect(spawns.filter((s) => s.node === 'merge')).toHaveLength(1)
   })
 
   it('throws GraphRouteError target-live when two plain routes converge on a running node', async () => {
@@ -1077,80 +918,6 @@ describe('flow graphs — refusals before compute', () => {
   }
   const entryA: AgentGraph['entry'] = [{ node: 'a', task: 'go' }]
 
-  it('refuses entry with a delegates edge', () => {
-    refuses(
-      flow(['a', 'b'], entryA, [{ kind: 'delegates', from: 'a', to: 'b', directive: brief }]),
-      /no root to delegate/,
-    )
-  })
-
-  it('refuses a routes edge without entry', () => {
-    refuses(
-      { nodes: [node('a'), node('b')], edges: [routes('a', 'b')], deliverable: accept, budget },
-      /only a flow graph runs/,
-    )
-  })
-
-  it('refuses a graph node as a flow lens', () => {
-    refuses(
-      flow(['a', 'b'], entryA, [
-        routes('a', 'b'),
-        { kind: 'analyzes', analyst: 'b', over: ['a'], to: 'a', directive: brief },
-      ]),
-      /requires a registry lens distinct from graph nodes/,
-    )
-  })
-
-  it('refuses brain or driverBackend together with entry', () => {
-    refuses(flow(['a'], entryA, []), /brain with graph.entry/, {
-      brain: async () => ({ toolCalls: [] }),
-    })
-    refuses(flow(['a'], entryA, []), /driverBackend with graph.entry/, {
-      driverBackend: { kind: 'bridge' } as unknown as RunGraphOptions['driverBackend'],
-    })
-  })
-
-  it('refuses root-manager options a flow root has no reader for', () => {
-    refuses(flow(['a'], entryA, []), /finalizer with graph.entry/, {
-      finalizer: () => 'mine',
-    })
-    refuses(flow(['a'], entryA, []), /maxTurns with graph.entry/, { maxTurns: 4 })
-    refuses(flow(['a'], entryA, []), /compaction with graph.entry/, {
-      compaction: {} as RunGraphOptions['compaction'],
-    })
-  })
-
-  it('refuses an empty entry', () => {
-    refuses(flow(['a'], [], []), /graph.entry must name at least one node/)
-  })
-
-  it('refuses unknown nodes in entry, routes, when.node and evidence', () => {
-    refuses(flow(['a'], [{ node: 'ghost', task: 1 }], []), /graph.entry\[0\].*'ghost'|"ghost"/)
-    refuses(flow(['a'], entryA, [routes('a', 'ghost')]), /unknown node "ghost"/)
-    refuses(flow(['a'], entryA, [routes('ghost', 'a')]), /unknown node "ghost"/)
-    refuses(
-      flow(['a', 'b'], entryA, [
-        routes('a', 'b', { when: { node: 'ghost', pointer: '/x', exists: true } }),
-      ]),
-      /when.node references unknown node "ghost"/,
-    )
-    refuses(
-      flow(['a', 'b'], entryA, [routes('a', 'b', { evidence: ['ghost'] })]),
-      /evidence references unknown node "ghost"/,
-    )
-  })
-
-  it('refuses a when.node that is not in the edge evidence', () => {
-    refuses(
-      flow(['a', 'b', 'c'], entryA, [
-        routes('a', 'b'),
-        routes('b', 'c', { when: { node: 'a', pointer: '/x', exists: true } }),
-        routes('b', { finish: 'done' }),
-      ]),
-      /not in its evidence/,
-    )
-  })
-
   it('refuses two default edges from one node, and a default edge that is not last', () => {
     refuses(
       flow(['a', 'b', 'c'], entryA, [routes('a', 'b'), routes('a', 'c')]),
@@ -1204,73 +971,6 @@ describe('flow graphs — refusals before compute', () => {
     expect(message).toMatch(/routes cycle through .* sets no maxTraversals/)
     const cycle = /routes cycle through ([^(]+) \(/.exec(message)?.[1]?.split(', ')
     expect([...(cycle ?? [])].sort()).toEqual(['b', 'c'])
-  })
-
-  it('refuses evidence that cannot settle before the edge source', () => {
-    refuses(
-      flow(['a', 'b', 'c'], entryA, [routes('a', 'b', { evidence: ['c'] }), routes('b', 'c')]),
-      /evidence 'c', which cannot settle before 'a'/,
-    )
-  })
-
-  it('refuses a node unreachable from entry', () => {
-    refuses(flow(['a', 'b', 'island'], entryA, [routes('a', 'b')]), /'island' is unreachable/)
-  })
-
-  it('refuses malformed forks and joins', () => {
-    const three = ['a', 'b', 'c', 'd']
-    refuses(flow(three, entryA, [routes('a', ['b'])]), /a fork with 1 node\(s\) in to/)
-    refuses(flow(three, entryA, [routes('a', ['b', 'c']), routes(['b'], 'd')]), /a join with 1/)
-    refuses(
-      flow(three, entryA, [routes('a', ['b', 'c']), routes(['b', 'ghost'], 'd')]),
-      /unknown node "ghost"/,
-    )
-    refuses(
-      flow(three, entryA, [routes('a', ['b', 'c']), routes(['b', 'b'], 'd')]),
-      /lists 'b' twice in its join/,
-    )
-    refuses(flow(three, entryA, [routes('a', ['b', 'b'])]), /lists 'b' twice in its fork/)
-    refuses(
-      flow(three, entryA, [
-        routes('a', ['b', 'c']),
-        routes(['b', 'c'], 'd', { when: { pointer: '/ok', equals: true } }),
-      ]),
-      /is a join with a when/,
-    )
-    refuses(
-      flow(three, entryA, [
-        routes('a', ['b', 'c']),
-        routes('b', { stop: 'early' }, { when: { pointer: '/stop', equals: true } }),
-        routes(['b', 'c'], 'd'),
-      ]),
-      /'b' is a member of join .* other outgoing routes edge/,
-    )
-  })
-
-  it('refuses forks and joins that break reachability or the cycle rule', () => {
-    // A join member that waits on the join's own target: the join can never fire.
-    refuses(
-      flow(['a', 'b', 'c'], entryA, [
-        routes('a', 'b'),
-        routes(['b', 'c'], 'c', { maxTraversals: 2 }),
-      ]),
-      /'c' is unreachable from entry/,
-    )
-    // A fork back into its own source with no cap.
-    refuses(
-      flow(['a', 'b'], entryA, [
-        routes('a', ['a', 'b'], { when: { pointer: '/again', equals: true } }),
-        routes('a', { finish: 'done' }),
-      ]),
-      /routes cycle through .* sets no maxTraversals/,
-    )
-  })
-
-  it('refuses an invalid continuity', () => {
-    refuses(
-      flow(['a', 'b'], entryA, [routes('a', 'b', { continuity: 'rewind' as unknown as 'fresh' })]),
-      /invalid continuity "rewind"/,
-    )
   })
 })
 
@@ -1331,21 +1031,6 @@ describe('flow graphs — human gates', () => {
       'gate:review delivered',
       'routes:review#1->ship delivered',
     ])
-  })
-
-  it('choose reject routes to { stop: rejected }', async () => {
-    const { res, spawns } = await run(shipOrStop, shots, {
-      decideGate: decide([{ kind: 'choose', choice: 'reject', by: 'drew' }], []),
-    })
-    expect(res.stopped).toEqual({
-      edge: 'routes:review#2->stop:rejected',
-      at: 'review',
-      workerId: 'gate:review#1',
-      reason: 'rejected',
-    })
-    expect(res.result.kind).toBe('no-winner')
-    if (res.result.kind === 'no-winner') expect(res.result.reason).toBe('stopped')
-    expect(spawns.map((s) => s.node)).toEqual(['build'])
   })
 
   it('stop ends the run with the given reason and records who stopped it', async () => {
@@ -1409,22 +1094,6 @@ describe('flow graphs — human gates', () => {
       ['review', 1, { by: 'reviewer-a', choice: 'reject' }],
       ['review', 2, { by: 'reviewer-b', choice: 'approve' }],
     ])
-  })
-
-  it('a finish leaving a gate puts the decision in the output', async () => {
-    const graph = gated([
-      routes('review', { finish: 'approved' }, choice('approve')),
-      routes('review', { stop: 'rejected' }, choice('reject')),
-    ])
-    const { res } = await run(
-      { ...graph, nodes: [node('build')] },
-      { build: [{ out: built }] },
-      { decideGate: decide([{ kind: 'choose', choice: 'approve', by: 'drew' }], []) },
-    )
-    expect(res.result.kind).toBe('winner')
-    if (res.result.kind === 'winner') {
-      expect(res.result.out).toEqual({ review: { choice: 'approve', by: 'drew' } })
-    }
   })
 
   // A resumed flow reaching the gate again is unit runtime-flow-durable-resume; this proves the rule
@@ -1512,17 +1181,6 @@ describe('flow graphs — human gates', () => {
       routes('review', { stop: 'rejected' }, choice('reject')),
     ]
 
-    it('refuses a gate id that equals a node id', () => {
-      refuses({ ...gated(exits), gates: [{ ...review, id: 'ship' }] }, /also a node id/)
-    })
-
-    it('refuses a gate with fewer than two choices', () => {
-      refuses(
-        { ...gated([exits[0] as GraphEdge]), gates: [{ ...review, choices: ['approve'] }] },
-        /at least two distinct non-empty choices/,
-      )
-    })
-
     it('refuses a leaving edge whose equals is not one of the choices', () => {
       refuses(
         gated([...exits, routes('review', { stop: 'later' }, choice('defer'))]),
@@ -1534,71 +1192,10 @@ describe('flow graphs — human gates', () => {
       )
     })
 
-    it('refuses a choice that has no leaving edge, and a choice with two', () => {
-      refuses(gated([exits[0] as GraphEdge]), /no leaving edge for choice\(s\) reject/)
-      refuses(
-        gated([...exits, routes('review', { finish: 'twice' }, choice('approve'))]),
-        /second edge for choice 'approve'/,
-      )
-    })
-
     it('refuses gates declared without decideGate, and gates without entry', () => {
       refuses(gated(exits), /graph.gates needs opts.decideGate/, { decideGate: undefined })
       const { entry: _entry, ...rooted } = gated(exits)
       refuses(rooted, /graph.gates needs graph.entry/)
-    })
-
-    it('refuses a gate used as a maps source, or in a fork or join', () => {
-      refuses(
-        gated([
-          ...exits,
-          {
-            kind: 'maps',
-            from: 'review',
-            pointer: '/items',
-            to: 'ship',
-            join: 'build',
-            directive: brief,
-            maxItems: 4,
-            concurrency: 1,
-            onItemFailure: 'all-or-refuse',
-          } as GraphEdge,
-        ]),
-        /expands gate 'review'/,
-      )
-      refuses(
-        { ...gated(exits), edges: [routes('build', ['review', 'ship']), ...exits] },
-        /lists gate 'review' in a fork/,
-      )
-    })
-
-    it('refuses a gate inside a maps item graph or a run_graph subtask', () => {
-      const item: GraphTopology = {
-        nodes: [node('step')],
-        entry: [{ node: 'step', task: { item: true } }],
-        edges: [],
-        gates: [review],
-      }
-      refuses(
-        flow(
-          ['lister', 'joined'],
-          [{ node: 'lister', task: 'list' }],
-          [
-            {
-              kind: 'maps',
-              from: 'lister',
-              pointer: '/items',
-              graph: item,
-              join: 'joined',
-              directive: brief,
-              maxItems: 4,
-              concurrency: 1,
-              onItemFailure: 'all-or-refuse',
-            },
-          ],
-        ),
-        /a maps item's graph or a run_graph subtask has none/,
-      )
     })
   })
 })

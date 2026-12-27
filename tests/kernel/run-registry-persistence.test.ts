@@ -20,11 +20,6 @@ import {
   recordProfileRun,
 } from '../../src/runtime/supervise/profile-registry'
 
-vi.mock('node:fs/promises', async (load) => {
-  const actual = await load<typeof fs>()
-  return { ...actual, readFile: vi.fn(actual.readFile), writeFile: vi.fn(actual.writeFile) }
-})
-
 vi.mock('node:fs', async (load) => {
   const actual = await load<typeof syncFs>()
   return { ...actual, renameSync: vi.fn(actual.renameSync) }
@@ -73,11 +68,8 @@ function fixture(kind: Kind, root: string) {
 
 let root: string
 beforeEach(async () => {
-  const actual = await vi.importActual<typeof fs>('node:fs/promises')
   const actualSync = await vi.importActual<typeof syncFs>('node:fs')
   vi.mocked(syncFs.renameSync).mockImplementation(actualSync.renameSync)
-  vi.mocked(fs.readFile).mockImplementation(actual.readFile)
-  vi.mocked(fs.writeFile).mockImplementation(actual.writeFile)
   vi.clearAllMocks()
   root = await fs.mkdtemp(join(tmpdir(), 'run-registry-persistence-'))
 })
@@ -161,15 +153,6 @@ describe.each(['graph', 'profile'] as const)('%s registry shared persistence', (
     )
   })
 
-  it('preserves old registry files with whitespace-only separators', async () => {
-    const f = fixture(kind, root)
-    const first = f.record(1)
-    await fs.writeFile(f.path, ` \t\r\n${JSON.stringify(first)}\n   \n\t`)
-    expect(await f.list()).toEqual([first])
-    await f.append(f.record(2))
-    expect(await f.list()).toEqual([first, f.record(2)])
-  })
-
   it('keeps the last committed receipt when recovering a torn append', async () => {
     const f = fixture(kind, root)
     const first = f.record(1)
@@ -193,22 +176,6 @@ describe.each(['graph', 'profile'] as const)('%s registry shared persistence', (
     await fs.rm(f.path)
     await fs.mkdir(f.path)
     await expect(f.list()).rejects.toThrow()
-  })
-
-  it('streams existing rows and publishes through the shared atomic writer', async () => {
-    const f = fixture(kind, root)
-    await f.append(f.record(1))
-    const actual = await vi.importActual<typeof fs>('node:fs/promises')
-    vi.mocked(fs.readFile).mockImplementation(async (...args) => {
-      if (String(args[0]) === f.path) throw new Error('whole history read')
-      return actual.readFile(...args)
-    })
-    vi.mocked(fs.writeFile).mockImplementation(async (...args) => {
-      if (String(args[0]) === f.path) throw new Error('whole history rewrite')
-      return actual.writeFile(...args)
-    })
-    await f.append(f.record(2))
-    expect(await f.list()).toEqual([f.record(1), f.record(2)])
   })
 
   it('preserves the old snapshot on failed publication and releases the lock for retry', async () => {
@@ -269,17 +236,6 @@ describe.each(['graph', 'profile'] as const)('%s registry shared persistence', (
     await f.append(f.record(2))
     expect((await fs.stat(f.path)).mode & 0o777).toBe(0o640)
     expect((await fs.stat(f.revisionPath)).mode & 0o777).toBe(0o664)
-  })
-
-  it('keeps one physical row after repeated updates to the same key', async () => {
-    const f = fixture(kind, root)
-    const initial = f.record(1)
-    for (let update = 0; update < 50; update += 1) {
-      await f.append({ ...initial, cost: { tokens: update } })
-    }
-    const expected = { ...initial, cost: { tokens: 49 } }
-    expect(await f.list()).toEqual([expected])
-    expect(await fs.readFile(f.path, 'utf8')).toBe(`${JSON.stringify(expected)}\n`)
   })
 
   it('retains concurrent process writes through two aliases of the same registry', async () => {

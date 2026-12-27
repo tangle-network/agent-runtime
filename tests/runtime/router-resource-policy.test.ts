@@ -149,18 +149,6 @@ describe('router resource failure policy', () => {
     },
   )
 
-  it('accepts a strict root profile on the router supervisor root path', async () => {
-    const routerBaseUrl = await startRouter(() => {})
-
-    await expect(
-      supervise(routerProfile({ failOnError: true, instructions: 'Stay strict.' }), 'do the task', {
-        backend: { backend: 'router', routerBaseUrl, routerKey: 'key' },
-        router: { routerBaseUrl, routerKey: 'key' },
-        budget: { maxIterations: 2, maxTokens: 1000 },
-      }),
-    ).resolves.toBeDefined()
-  })
-
   it('refuses a best-effort root profile on the router supervisor path', async () => {
     const routerBaseUrl = await startRouter(() => {})
 

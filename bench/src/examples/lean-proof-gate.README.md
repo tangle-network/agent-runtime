@@ -55,7 +55,7 @@ type q` — which is exactly the message the AI reads and fixes.
 ## Run the full loop — needs a model
 
 ```bash
-TANGLE_API_KEY=…  WORKER_MODEL=gpt-4.1  BUDGET=3  tsx src/examples/lean-proof-gate.mts
+TANGLE_API_KEY=…  WORKER_MODEL=google/gemini-4-hydrogen  BUDGET=3  tsx src/examples/lean-proof-gate.mts
 ```
 
 A real model proves the theorems, calling Lean to check each attempt. The report compares one blind

@@ -1,7 +1,9 @@
 import { ValidationError } from '../../errors'
 import { resolveAgentEnvironmentProvider } from '../environment-provider/provider-registry'
 import { ContextTransitionRefusedError } from './context-overflow'
+import { recordedFailure } from './driver-attempt-evidence'
 import { harnessTurnFailure } from './driver-execution-attempt'
+import { machineBoundDrives } from './machine-wait'
 import {
   committedTranscriptDigest,
   ManagerDriveSession,
@@ -24,7 +26,9 @@ import {
   scopeRetainedOwnerTurnEnded,
 } from './retained-scope-owner'
 import type { RootStreamSink } from './root-stream'
+import { abortedByStorageFailure } from './run-persistence'
 import type { ExecutorConfig } from './runtime'
+import { reportScopeOwnerMachine } from './scope-owner-materialization'
 import { executionSeatStages } from './seat-chain'
 import { executeDriverAttempt } from './supervise-driver-attempt'
 import type { DriveHarness } from './supervisor-agent'
@@ -39,6 +43,8 @@ export function driveHarnessFromBackend(
   maxTurns?: number,
   rootStream?: RootStreamSink,
   seatSelection?: ManagerSeatSelection,
+  /** The settlement may keep this manager's environment for a later process to continue. */
+  environmentOutlivesDrive = false,
 ): DriveHarness {
   if (maxTurns !== undefined && maxTurns < 0) {
     throw new ValidationError(
@@ -48,8 +54,10 @@ export function driveHarnessFromBackend(
   const turnCap = maxTurns ?? 0
   const manager = new ManagerDriveSession(backend, executionId)
   const { state } = manager
+  let scopeSignal: AbortSignal | undefined
   const drive: DriveHarness = async (args) => {
     const { scope } = args
+    scopeSignal = scope.signal
     const priorCommittedArtifact = state.managerArtifact
     state.managerArtifact = undefined
     manager.keepTranscript(state.lastExecutor?.harnessTranscript?.())
@@ -87,8 +95,9 @@ export function driveHarnessFromBackend(
     if (acceptedOwner) {
       await restoreAcceptedOwnerTurn(scope)
       const replayedFailure = harnessTurnFailure(manager.ownerRuntime, acceptedOwner)
-      if (replayedFailure !== undefined) throw replayedFailure
+      if (replayedFailure !== undefined) throw recordedFailure(replayedFailure)
       state.managerArtifact = acceptedOwner
+      reportScopeOwnerMachine(scope, { state: 'ready' })
       return
     }
     await executeDriverAttempt({
@@ -103,6 +112,7 @@ export function driveHarnessFromBackend(
       coordinationCredentialSigned: args.coordinationCredentialSigned,
       coordinationBindCredential: args.coordinationBindCredential,
       peerMailUrl: args.peerMailUrl,
+      resources: args.resources,
       stopSignal: args.stopSignal,
       coordinationTools: args.coordinationTools,
       session: args.session,
@@ -121,6 +131,7 @@ export function driveHarnessFromBackend(
       drive,
     })
   }
+  if (backend.backend === 'provider') machineBoundDrives.add(drive)
   drive.resultArtifact = () => state.managerArtifact
   if (backend.backend === 'provider' && backend.outputFile !== undefined) {
     drive.withFileOutput = (submission, accept) => {
@@ -138,6 +149,7 @@ export function driveHarnessFromBackend(
     return deliver.call(state.activeExecutor, message) !== false
   }
   drive.deliverReady = (): boolean => state.activeExecutor !== undefined
+  drive.takesNotes = (): boolean => state.activeExecutor?.takesNotes?.() ?? false
   // The enclosing scope collects the trace after this drive clears its live executor.
   // Keep the current attempt's source available without making it a live delivery target.
   drive.traceSource = () => state.lastExecutor?.traceSource?.()
@@ -151,9 +163,18 @@ export function driveHarnessFromBackend(
       state.lastExecutor?.harnessTranscriptSettled?.() ?? Promise.resolve()
   }
   drive.closeSeatSegment = async (reason) => {
+    // A kept environment's proxy grant is pinned to this stored secret's id, and Sandbox drops a
+    // grant whose source was deleted or created again. Deleting it here left a reopen in the kept
+    // box with no coordination credential, so the next process updates it in place instead. A run
+    // whose records stopped saving keeps every manager's box and turn for the process that resumes it.
+    const keep =
+      (environmentOutlivesDrive && reason !== 'paused') ||
+      (scopeSignal !== undefined && abortedByStorageFailure(scopeSignal))
     const results = await Promise.allSettled([
       manager.closeSeatSegment(reason),
-      ...[...(state.coordinationSecrets?.values() ?? [])].map((secret) => secret.release()),
+      ...[...(state.coordinationSecrets?.values() ?? [])].map((secret) =>
+        keep ? secret.stop() : secret.release(),
+      ),
     ])
     const failures = results.flatMap((result) =>
       result.status === 'rejected' ? [result.reason] : [],

@@ -18,7 +18,7 @@ References, mounted by path beside this skill when the work needs them:
 
 ## Set the bar
 
-Before writing the role, [set the bar](https://github.com/drewstone/dotfiles/blob/main/claude/skills/be-ambitious/SKILL.md#set-the-bar): the best known result for this task with its source (the audience's published answer or benchmark row, a rival agent's result, the best earlier profile for this role) beside our number, the current profile's accepted-result rate and cost per accepted result.
+Before writing the role, [set the bar](../be-ambitious/SKILL.md#set-the-bar): the best known result for this task with its source (the audience's published answer or benchmark row, a rival agent's result, the best earlier profile for this role) beside our number, the current profile's accepted-result rate and cost per accepted result.
 Target a number that beats it through a change of kind (who is in the room, what is rewarded, the referee's family, a stricter instrument), not more instructions, and name the outside check: section 3's held-back acceptance.
 The work is finished when that check shows the target met or the measured gap and its cause explain the miss; a profile that starts and passes its development check is necessary, not sufficient.
 
@@ -36,7 +36,7 @@ Before a consequential delegation, choose the most promising next move:
 
 Use these as judgment, not a mandatory planning document or extra agent call before every spawn. For routine work, take the direct route. For a long or ambitious goal, a parent can synthesize new instructions, select the relevant skills from available resources, and author a child or child manager on the fly. Attach this authoring capability to managers through the existing immutable resource contract. Give leaves only the task-relevant guidance. Do not automatically attach every creativity skill, require a named role, fill all slots, or use prompt length as the measure of intelligence. The result, not the size of the organization, is the objective. The independent evaluator remains impartial.
 
-The methods build on the local [be-ambitious](https://github.com/drewstone/dotfiles/blob/78f1746a0f07bd40fb6550d2bb744fcfdcc67522/claude/skills/be-ambitious/SKILL.md) and Attention Heads' [be-superintelligent](https://github.com/DannyMac180/skills/blob/d31bdc9679ff2e51677981c2d6781cf53669a4f0/be-superintelligent/SKILL.md), [be-delusional](https://github.com/DannyMac180/skills/blob/d31bdc9679ff2e51677981c2d6781cf53669a4f0/be-delusional/SKILL.md) and [move-37](https://github.com/DannyMac180/skills/blob/d31bdc9679ff2e51677981c2d6781cf53669a4f0/move-37/SKILL.md). Apply their useful methods in authorized execution rather than importing their interactive rewrite-and-stop steps or a separate failure-log system.
+The methods build on this package's [be-ambitious](../be-ambitious/SKILL.md) and Attention Heads' [be-superintelligent](https://github.com/DannyMac180/skills/blob/d31bdc9679ff2e51677981c2d6781cf53669a4f0/be-superintelligent/SKILL.md), [be-delusional](https://github.com/DannyMac180/skills/blob/d31bdc9679ff2e51677981c2d6781cf53669a4f0/be-delusional/SKILL.md) and [move-37](https://github.com/DannyMac180/skills/blob/d31bdc9679ff2e51677981c2d6781cf53669a4f0/move-37/SKILL.md). Apply their useful methods in authorized execution rather than importing their interactive rewrite-and-stop steps or a separate failure-log system.
 
 ## A profile that starts
 
@@ -44,8 +44,8 @@ A refused profile fails before its first model turn, the same way on every retry
 Start from an admitted profile that already ran. Change `name`, `description` and task-specific `prompt.instructions` first; deliberately select or change other capabilities when the work warrants it, using the existing contract and actual admission/materialization checks. Do not copy an unrelated role or unneeded resources.
 
 - `harness`, `model.provider`, `model.default`: a triple the harness serves and `allowedModels` admits; a vendor harness runs only its vendor's models.
-- `model.metadata.credentialSource`: always explicit; `"subscription"` runs on a seat, an omitted source means managed API credit.
-- `tools`: native ids only from the harness table in the contract reference; Runtime keys as `agent_runtime_coordination_<verb>: true`, exactly that prefix.
+- `model.metadata.credentialSource`: who pays. Leave it out. Set it only when the admitted profile for that seat names one, and then copy that value. `"subscription"` starts only where this run has a subscription or connected plan for that harness and provider; a `tangle-router` worker needs no value.
+- `tools`: a native tool you leave out stays on, subagents included; `false` needs its reason in `metadata.toolsOff`. Native ids only from the harness table in the contract reference; Runtime keys as `agent_runtime_coordination_<verb>: true`, exactly that prefix.
 - `prompt`: the role in `instructions[0]`, the procedure after it; no `systemPrompt`, and no `appendSystemPrompt` on Codex or Gemini.
 - `resources`: `failOnError: true`; hand each file by path and let Runtime read the bytes, never retype it into `content`.
 

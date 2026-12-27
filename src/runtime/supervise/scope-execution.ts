@@ -8,6 +8,7 @@ import type { BudgetPool, ReservationTicket } from './budget'
 import { successfulShutdownGrace } from './deadline'
 import { causeChain, errMessage } from './error-message'
 import { executorFailure, executorFailureInfra } from './executor-outcome'
+import { notJudgedBeforeSettlement, type WorkJudgement } from './judgement'
 import { runtimeOwnedExecutorProviderEvidence } from './materialization'
 import { addResourceSpend, resourceTelemetry, withBudgetResources } from './resources'
 import {
@@ -82,7 +83,7 @@ export async function runChild<C>(
     // A queued child runs nothing until the pool grants its budget slice and then a worker slot.
     if (budgetReady !== undefined) await awaitAbortable(budgetReady, childAbort.signal)
     await awaitAbortable(slotReady, childAbort.signal)
-    await live.events.start()
+    await live.events.start(recovering)
     // A budgetExempt WORKER (the raw `cli` printer) reports zero spend by contract and its
     // reconcile refunds the whole reservation; only the DRIVER path refuses such runtimes.
     live.status = 'running'
@@ -90,6 +91,7 @@ export async function runChild<C>(
     const ran = recovering
       ? executor.recover!(task, childAbort.signal)
       : executor.execute(task, childAbort.signal)
+    admission.onStarted?.()
     let artifact: ExecutorResult<C>
     let terminalSpend: Spend
     if (isAsyncIterable<UsageEvent>(ran)) {
@@ -121,6 +123,7 @@ export async function runChild<C>(
   } catch (cause) {
     return await settleThrown(attempt, cause, executionEvidence, closeRetainedWrites)
   } finally {
+    live.readPendingSpend = undefined
     await live.events.settle().catch(() => undefined)
     await closeRetainedWrites()
   }
@@ -135,18 +138,20 @@ interface ExecutionEvidence {
 /** Publish the running total. Do not abort the fold: usage often arrives last, and overspend is reconciled.
  *  Progress rows publish once a second; awaiting-result rows always publish. */
 async function foldExecutorStream<C>(
-  { live, childAbort, now }: ChildExecutionAttempt<C>,
+  attempt: ChildExecutionAttempt<C>,
   stream: AsyncIterable<UsageEvent>,
   journal: SpawnJournal,
   journalRoot: NodeId,
   nextProgressSeq: () => number,
   priorSpent: Spend | undefined,
 ): Promise<Spend> {
+  const { live, childAbort, now } = attempt
   let publishedAt = Number.NEGATIVE_INFINITY
   return await foldStream(
     stream,
     async (running, event) => {
       live.spent = running
+      if (event.kind === 'tokens') attempt.observeTokens(running)
       live.lastActivityAt = now()
       const mark = event.kind === 'progress' ? event.progress : undefined
       if (mark?.kind !== 'awaiting-result' && live.lastActivityAt - publishedAt < 1_000) return
@@ -172,6 +177,13 @@ async function settleExecuted<C>(
   artifact: ExecutorResult<C>,
 ): Promise<PreSeqSettled> {
   const { live, executor, childAbort, opts } = attempt
+  // Judge while the environment the work was made in still runs, and before this child counts as
+  // settling. A cancel or deadline that lands during the judging does not undo finished work.
+  let stoppedWhileJudged = false
+  if (!childAbort.signal.aborted && executorFailure(artifact) === undefined) {
+    live.judgement = await live.judge({ out: artifact.out, outRef: artifact.outRef })
+    stoppedWhileJudged = childAbort.signal.aborted
+  }
   // Executor work is complete; the non-blocking drain keys on this.
   live.executorDone = true
 
@@ -184,6 +196,7 @@ async function settleExecuted<C>(
 
   if (
     childAbort.signal.aborted &&
+    !stoppedWhileJudged &&
     live.acceptedResult === undefined &&
     executor.resultAccepted?.() !== true
   ) {
@@ -219,6 +232,7 @@ async function settleExecuted<C>(
   else await attempt.teardown(opts.shutdown ?? successfulShutdownGrace())
   return doneRecord(
     artifact,
+    live.judgement,
     live.spent,
     trace,
     childHarnessTranscript,
@@ -291,6 +305,7 @@ async function settleAccepted<C>(
   const harnessTranscript = await attempt.persistTranscript()
   return doneRecord(
     accepted,
+    attempt.live.judgement ?? notJudgedBeforeSettlement(opts.goodWhen),
     spent,
     trace,
     harnessTranscript,
@@ -320,7 +335,18 @@ async function settleRetainedPending<C>(
     const ms = Math.max(0, now() - live.startedAt)
     // Refused at admission, nothing ran: the observed spend is the whole spend.
     const refused = accounting === undefined && refusedBeforeItRan(err)
-    const floor = refused ? (spend: Spend) => spend : unknownSpendFloor
+    const floor = (spend: Spend) => (refused ? spend : unknownSpendFloor(spend, live.profile))
+    if (!refused && !accounting && attempt.childAbort.signal.aborted) {
+      let measured: Spend | undefined
+      try {
+        measured = live.readPendingSpend?.()
+      } catch {
+        // A failed receipt or price lookup must not replace the interruption or skip
+        // reconciliation. The already metered prefix remains the only proven floor.
+      }
+      // A receipt accounts for the work. It cannot complete the interrupted iteration.
+      if (measured) live.spent = { ...live.spent, ...measured, iterations: live.spent.iterations }
+    }
     live.spent = {
       ...floor(withBudgetResources(accounting?.reported ?? live.spent, opts.budget, refused)),
       ms,
@@ -388,7 +414,7 @@ async function settleCrashed<C>(
     // No terminal usage receipt arrived (a crash or an abort): keep observed partial counts as a
     // lower bound, never read the unreported remainder as zero. A recursive executor's explicit
     // accounting stays authoritative, as after a persistence failure behind a terminal artifact.
-    live.spent = unknownSpendFloor(live.spent)
+    live.spent = unknownSpendFloor(live.spent, live.profile)
   }
   const reconcileError = attempt.reconcile(accounting?.reservation ?? live.spent)
   const failure = runtimeFailureCause(err, { signal: childAbort.signal })
@@ -414,6 +440,7 @@ async function settleCrashed<C>(
 /** The done record of a terminal result. */
 function doneRecord(
   result: Pick<ExecutorResult<unknown>, 'out' | 'outRef' | 'verdict'>,
+  judgement: WorkJudgement | undefined,
   spent: Spend,
   trace: WorkerTraceEvidence,
   harnessTranscript: HarnessTranscriptEvidence,
@@ -425,6 +452,7 @@ function doneRecord(
     out: result.out,
     outRef: result.outRef,
     ...(result.verdict ? { verdict: result.verdict } : {}),
+    ...(judgement === undefined ? {} : { judgement }),
     spent,
     trace,
     harnessTranscript,

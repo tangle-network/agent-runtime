@@ -15,7 +15,11 @@ import { runAbortable } from './abortable'
 import { type DeliverableSpec, gateFactoryOnDeliverable } from './completion-gate'
 import { isCredentialRefusal } from './credential-refusal'
 import { armAcceptedResultGrace, lastReportedActivityAt } from './deadline'
-import { classifyDriverFailure, DriverAttemptsExhaustedError } from './driver-attempt-evidence'
+import {
+  classifyDriverFailure,
+  DriverAttemptsExhaustedError,
+  moneyRefusal,
+} from './driver-attempt-evidence'
 import { executableAgentSpecSnapshot } from './executable-spec'
 import {
   attestRuntimeOwnedDeferredExecutor,
@@ -551,7 +555,11 @@ export function withDriverExecutor(base: ExecutorRegistry): ExecutorRegistry {
 /** Positive pre-dispatch refusal evidence, or a same-failure streak that ended the retry loop; a
  *  missing dispatch record proves nothing by itself. */
 function isTerminalAdmissionRefusal(error: unknown): boolean {
-  if (error instanceof DriverAttemptsExhaustedError && error.stop === 'repeated-failure')
+  if (
+    error instanceof DriverAttemptsExhaustedError &&
+    (error.stop === 'repeated-failure' ||
+      (error.stop === 'budget-exhausted' && moneyRefusal(error.cause) !== undefined))
+  )
     return true
   // The manager retry owner wraps its final failure once; no other wrapper establishes admission.
   const failure =

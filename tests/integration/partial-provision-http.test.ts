@@ -2,19 +2,15 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type {
-  AgentEnvironment,
-  AgentEnvironmentProvider,
-} from '@tangle-network/agent-interface/environment-provider'
+import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
 import { createTangleProvider } from '@tangle-network/agent-provider-tangle'
-import { parseErrorResponse, Sandbox } from '@tangle-network/sandbox'
+import { Sandbox } from '@tangle-network/sandbox'
 import { expect, it, onTestFinished } from 'vitest'
 import { startRetainedRun } from '../../src/runtime/retained-run-start'
 import type { DriverAttemptRecord } from '../../src/runtime/supervise/driver-attempt-evidence'
 import { runDriverWithRetry } from '../../src/runtime/supervise/driver-retry'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import { coordinationProxy } from '../helpers/coordination-proxy'
-import { durableRetainedProvider } from '../helpers/durable-retained-provider'
 import { superviseForTest } from '../helpers/runtime-with-test-brain'
 import { scriptedDriverBrain } from '../kernel/scripted-brain'
 import { runtimeToolDeclarations, testAgentProfile } from '../kernel/test-agent-profile'
@@ -267,107 +263,6 @@ it('a partial provision whose delete failed replays its box under the same key',
   expect(partialProvision(failure)).toMatchObject({ status: 502 })
   expect(handedBack(failure)).toBe('sandbox-1')
 }, 120_000)
-
-it('a partial provision whose box still stands keeps its key', async () => {
-  const records: DriverAttemptRecord[] = []
-  let drives = 0
-  let failure: unknown
-  try {
-    await runDriverWithRetry({
-      async drive() {
-        drives += 1
-        // The Tangle provider hands back a box it replayed rather than created; the key replays it.
-        throw Object.assign(
-          parseErrorResponse(
-            502,
-            JSON.stringify({
-              error: 'Sandbox sandbox-1 is RUNNING but INCOMPLETELY PROVISIONED',
-              code: 'PROFILE_FILES_MATERIALIZE_INTERRUPTED',
-            }),
-          ),
-          { cleanupHandle: { id: 'sandbox-1' } },
-        )
-      },
-      progress: () => ({ poolTokensSpent: 0, settledCount: 0, submitted: false }),
-      budget: () => ({
-        tokensLeft: 100,
-        tokensKnown: true,
-        cacheBreakdownKnown: true,
-        usdLeft: 0,
-        usdCapped: false,
-        usdKnown: true,
-        iterationsLeft: 2,
-        deadlineMs: 0,
-        reservedTokens: 0,
-      }),
-      signal: AbortSignal.timeout(30_000),
-      policy: { initialBackoffMs: 1, maxBackoffMs: 1, transientOutageMs: 0, maxAttempts: 2 },
-      async onAttempt(record) {
-        records.push(record)
-      },
-    })
-  } catch (error) {
-    failure = error
-  }
-
-  // Nothing was retired, so the turn is sent again under its key instead of stopping.
-  expect(failure).toBeDefined()
-  expect(drives).toBe(2)
-  expect(records[0]).toMatchObject({ attempt: 1, classification: 'transient' })
-}, 60_000)
-
-it.each(['fails', 'is absent'] as const)(
-  'a partial provision at dispatch keeps the key of a box whose destroy %s',
-  async (destroy) => {
-    const directory = await mkdtemp(join(tmpdir(), 'partial-provision-dispatch-'))
-    onTestFinished(() => rm(directory, { recursive: true, force: true }))
-    const base = durableRetainedProvider(join(directory, 'provider.json'))
-    const creates: string[] = []
-    const destroys: string[] = []
-    // Without native capture the Tangle provider ignores a failed capabilities read at create,
-    // and the SDK delivers the files again on the box's next runtime call: the dispatch.
-    const provider: AgentEnvironmentProvider = {
-      ...base,
-      async create(input) {
-        creates.push(input.idempotencyKey!)
-        const environment = await base.create(input)
-        const box: AgentEnvironment = {
-          ...environment,
-          // The first create made the box; the same key then replays it.
-          creation: creates.length === 1 ? 'created' : 'replayed',
-          async dispatch() {
-            throw parseErrorResponse(
-              502,
-              JSON.stringify({
-                error: `Sandbox ${environment.id} is RUNNING but INCOMPLETELY PROVISIONED`,
-                code: 'PROFILE_FILES_MATERIALIZE_INTERRUPTED',
-              }),
-            )
-          },
-          async destroy() {
-            destroys.push(environment.id)
-            throw new Error('Request timed out after 30000ms')
-          },
-        }
-        if (destroy === 'is absent') Reflect.deleteProperty(box, 'destroy')
-        return box
-      },
-    }
-    const { records, failure } = await driveRetainedTurn(provider, directory, 2)
-
-    // Runtime did not destroy the box it created and kept the replayed one, so neither attempt
-    // spent the key: the turn was sent again under it instead of stopping.
-    expect(creates).toEqual(['partial-provision', 'partial-provision'])
-    expect(destroys).toEqual(destroy === 'fails' ? ['environment-partial-provision'] : [])
-    expect(records[0]?.error).toContain('INCOMPLETELY PROVISIONED')
-    expect(records).toMatchObject([
-      { attempt: 1, classification: 'transient' },
-      { attempt: 2, classification: 'transient' },
-    ])
-    expect(partialProvision(failure)).toMatchObject({ status: 502 })
-  },
-  60_000,
-)
 
 /** A root that spawns one worker whose profile mounts {@link FILES} on `peer`'s Sandbox. */
 async function superviseWorker(

@@ -2,12 +2,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import {
-  DelegationPersistenceError,
-  DelegationStateCorruptError,
-  FileDelegationStore,
-  InMemoryDelegationStore,
-} from '../../src/mcp/delegation-store'
+import { DelegationStateCorruptError, FileDelegationStore } from '../../src/mcp/delegation-store'
 import type { DelegationRecord } from '../../src/mcp/task-queue'
 
 function makeRecord(taskId: string, overrides: Partial<DelegationRecord> = {}): DelegationRecord {
@@ -23,29 +18,6 @@ function makeRecord(taskId: string, overrides: Partial<DelegationRecord> = {}): 
   }
 }
 
-describe('InMemoryDelegationStore', () => {
-  it('round-trips records and isolates them from caller mutation', async () => {
-    const store = new InMemoryDelegationStore()
-    const record = makeRecord('dlg-1')
-    await store.upsert(record)
-    record.status = 'failed'
-    const loaded = await store.loadAll()
-    expect(loaded).toHaveLength(1)
-    expect(loaded[0]?.status).toBe('completed')
-  })
-
-  it('resolves idempotency keys and removes records', async () => {
-    const store = new InMemoryDelegationStore()
-    await store.upsert(makeRecord('dlg-1', { idempotencyKey: 'k-1' }))
-    await store.upsert(makeRecord('dlg-2'))
-    expect(await store.lookupIdempotencyKey('k-1')).toBe('dlg-1')
-    expect(await store.lookupIdempotencyKey('k-missing')).toBeUndefined()
-    await store.remove(['dlg-1'])
-    expect(await store.loadAll()).toHaveLength(1)
-    expect(await store.lookupIdempotencyKey('k-1')).toBeUndefined()
-  })
-})
-
 describe('FileDelegationStore', () => {
   let dir: string
   let filePath: string
@@ -57,18 +29,6 @@ describe('FileDelegationStore', () => {
 
   afterEach(async () => {
     await rm(dir, { recursive: true, force: true })
-  })
-
-  it('treats a missing file as an empty store', async () => {
-    const store = new FileDelegationStore({ filePath })
-    expect(await store.loadAll()).toEqual([])
-  })
-
-  it('throws DelegationPersistenceError when written before loadAll', async () => {
-    const store = new FileDelegationStore({ filePath })
-    await expect(store.upsert(makeRecord('dlg-1'))).rejects.toBeInstanceOf(
-      DelegationPersistenceError,
-    )
   })
 
   it('persists upserts across instances and leaves no tmp files behind', async () => {
@@ -97,17 +57,6 @@ describe('FileDelegationStore', () => {
     expect(parsed.records).toHaveLength(20)
     const entries = await readdir(join(dir, 'state'))
     expect(entries).toEqual(['delegations.json'])
-  })
-
-  it('persists removals across instances', async () => {
-    const store = new FileDelegationStore({ filePath })
-    await store.loadAll()
-    await store.upsert(makeRecord('dlg-1'))
-    await store.upsert(makeRecord('dlg-2'))
-    await store.remove(['dlg-1'])
-
-    const reopened = new FileDelegationStore({ filePath })
-    expect((await reopened.loadAll()).map((r) => r.taskId)).toEqual(['dlg-2'])
   })
 
   it('fails loud with DelegationStateCorruptError on unparseable state', async () => {

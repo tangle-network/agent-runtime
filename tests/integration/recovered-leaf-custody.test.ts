@@ -187,7 +187,10 @@ async function custodyFixture(known: boolean, refuse: boolean) {
     budget: {
       maxIterations: 10,
       maxTokens: 100,
-      deadlineMs: 10000,
+      // The deadline counts from the first run's start and survives restore, so a cold restore
+      // that begins after it never calls act. It outlasts the case's 20 s timeout: a loaded host
+      // must time the case out, not expire the run between its three supervisor runs.
+      deadlineMs: 60000,
       resources: { io: { unit: 'bytes', limit: 20 } },
     },
     workerSlots: 1,

@@ -75,6 +75,7 @@ export {
 export { materializeTreeView } from '../durable/spawn-journal/tree-view'
 export type { SqlAdapter } from '../durable/sql-adapter'
 export { openSqlRunStore } from '../durable/sql-run-store'
+export type { StoredListWriter } from '../durable/stored-list'
 export type { CodexExecutionEvidence } from '../mcp/codex-execution-evidence'
 export type { CodexExecutionPolicy } from '../mcp/codex-execution-policy'
 export type { CodexTokenUsage } from '../mcp/codex-token-usage'
@@ -119,6 +120,7 @@ export type {
   DownMessageDeliveryAttempt,
   DownMessageDeliveryOutcome,
   DownMessageEvent,
+  SteerExpectation,
   WorkerResumeContext,
 } from '../mcp/tools/coordination-messages'
 export type {
@@ -690,6 +692,15 @@ export type {
 /** Provider-backed native interactive workers. Runtime owns admission and control identity; the
  * provider owns the environment and process. */
 export * from './supervise/interactive-worker'
+// Whether a finished worker's output was good, and who said so. Separate from `valid`: nothing in
+// Runtime branches on it.
+export type {
+  GoodWhen,
+  JudgeWorker,
+  WorkJudgeInput,
+  WorkJudgement,
+} from './supervise/judgement'
+export { WORK_JUDGE_TIMEOUT_MS } from './supervise/judgement'
 // The cli-bridge wire model for a profile: a caller of cli-bridge sends what Runtime sends.
 export { profileBridgeWireModel } from './supervise/model-policy'
 // OPT-IN OTLP tracing for a supervised tree: a pure `RuntimeHooks` observer that turns the
@@ -722,6 +733,7 @@ export {
   createActivityLog,
   DEFAULT_STALL_AFTER_MS,
   type ExecutorProgress,
+  type MachineWait,
   readWorkerProgress,
   type ScopeProgressInput,
   type TeamProgress,

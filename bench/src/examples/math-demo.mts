@@ -9,7 +9,7 @@
  * a rubric score, anything answer-shaped.
  *
  * Run from bench/ (needs a router key; default model deepseek/deepseek-v4.1-flash):
- *   TANGLE_API_KEY=... WORKER_MODEL=gpt-4o-mini BUDGET=3 tsx src/examples/math-demo.mts
+ *   TANGLE_API_KEY=... WORKER_MODEL=google/gemini-3.8-flash BUDGET=3 tsx src/examples/math-demo.mts
  */
 import {
   type AgenticTask,

@@ -216,6 +216,25 @@ export function boundedChildDeadlineAt(
   return Math.min(parent, child)
 }
 
+/**
+ * The cutoff of a child recovered from its recorded grant. One that inherited its parent's cutoff
+ * follows it when an operator gave the run more time; a time box of its own stays where it was.
+ */
+export function recoveredChildDeadlineAt(
+  parentDeadlineAtMs: number,
+  childDeadlineMs: number | undefined,
+  granted: { readonly deadlineArmedAt: string; readonly deadlineAt?: string },
+): number | undefined {
+  if (granted.deadlineAt === undefined) return undefined
+  const recorded = Date.parse(granted.deadlineAt)
+  const current = boundedChildDeadlineAt(
+    parentDeadlineAtMs,
+    childDeadlineMs,
+    Date.parse(granted.deadlineArmedAt),
+  )
+  return current === undefined ? undefined : Math.max(recorded, current)
+}
+
 /** One answer from `Executor.teardown`. */
 export type TeardownAnswer = Awaited<ReturnType<Executor<unknown>['teardown']>>
 

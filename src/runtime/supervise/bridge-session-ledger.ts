@@ -8,11 +8,16 @@ import {
   harnessUsageIsEmpty,
 } from '../codex-rollout-store'
 import { createSandboxUsageLedger } from '../sandbox-events'
-import { addTokenUsage, promptCacheTokenClasses, zeroTokenUsage } from '../util'
+import {
+  addTokenUsage,
+  promptCacheTokenClasses,
+  subscriptionTurnUncounted,
+  zeroTokenUsage,
+} from '../util'
 import type { BridgeHarnessStore } from './bridge-config'
 import type { BridgeObservation } from './bridge-executor'
 import type { BridgeInferenceUsage, BridgeStreamChunk } from './bridge-protocol'
-import { priceSubscriptionTurn, priceUnreceiptedWork } from './cost-estimate'
+import { failedTurnReceipt, priceSubscriptionTurn, priceUnreceiptedWork } from './cost-estimate'
 import { contentRef } from './executor-outcome'
 import type {
   ExecutorResult,
@@ -277,7 +282,7 @@ export class BridgeSessionLedger {
   subscriptionLimitReached(maxUsd: number | undefined): boolean {
     return (
       maxUsd !== undefined &&
-      (this.subscriptionTurns.some((row) => row.usd === undefined) ||
+      (this.subscriptionTurns.some(subscriptionTurnUncounted) ||
         this.subscriptionTurns.reduce((sum, row) => sum + (row.usd ?? 0), 0) >= maxUsd)
     )
   }
@@ -329,6 +334,7 @@ export class BridgeSessionLedger {
     providerModel: string,
     credentialSource?: unknown,
     codexTerminalMatched?: boolean,
+    failed = false,
   ): AsyncGenerator<UsageEvent> {
     // No usage frame is not free. Read the receipt after the stream so both are charged once.
     const receipt = readBridgeReceiptTokens(receiptUsage)
@@ -384,11 +390,12 @@ export class BridgeSessionLedger {
         }
         if (!tokens.input && !tokens.output && turn.tokensKnown) return
       }
-      const receipt = priceSubscriptionTurn(
+      const valued = priceSubscriptionTurn(
         turn.servedModel ?? providerModel,
         turn.servedModel ? 'observed' : 'requested',
         { ...tokens, ...(turn.tokensKnown && turn.sawTokenUsage ? {} : { tokensKnown: false }) },
       )
+      const receipt = failed ? failedTurnReceipt(valued) : valued
       this.subscriptionTurns.push(receipt)
       yield { kind: 'subscription-turn', receipt }
     } else if (!turn.sawCostStatus || !turn.usdKnown) {

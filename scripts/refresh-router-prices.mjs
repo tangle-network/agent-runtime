@@ -59,7 +59,7 @@ export function readCatalog(routerDir, ref = 'HEAD') {
   }
   const committedAt = git(routerDir, ['show', '-s', '--format=%cI', commit]).trim()
   const rows = JSON.parse(git(routerDir, ['show', `${commit}:${CATALOG}`]))
-  const prices = routerPrices(rows)
+  const prices = routerPrices(rows, committedAt)
   const source = { repository: 'tangle-network/tangle-router', path: CATALOG, commit, committedAt }
   const text = render(prices, source)
   const note = `type: patch\n---\nModel prices from the Router catalog at ${commit.slice(0, 10)} (committed ${committedAt.slice(0, 10)}): ${Object.keys(prices).length} model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.\n`

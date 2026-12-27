@@ -2,6 +2,11 @@ import { executorFailureReason } from '../../runtime/supervise/executor-outcome'
 import { assertValidBudget, assertValidSpend } from '../../runtime/supervise/spend-validation'
 import type { Budget, NodeId, SpawnEvent } from '../../runtime/supervise/types'
 
+type GrantClock = Pick<
+  Extract<SpawnEvent, { kind: 'admission-granted' }>,
+  'deadlineArmedAt' | 'deadlineAt'
+>
+
 /** Minimal state needed to validate a node; progress and trace payloads are never retained here. */
 interface JournalNodeIndex {
   spawned: boolean
@@ -9,10 +14,7 @@ interface JournalNodeIndex {
   closed: boolean
   materialized: boolean
   grants?: Set<string>
-  grantClock?: Pick<
-    Extract<SpawnEvent, { kind: 'admission-granted' }>,
-    'deadlineArmedAt' | 'deadlineAt'
-  >
+  grantClock?: GrantClock
   authoredProfileDigest?: string
   latestSeatMaterialization: number
   bindings: Set<string>
@@ -65,6 +67,21 @@ export function assertNewSpawn(id: NodeId, alreadySpawned: boolean): void {
   if (alreadySpawned) throw new Error(`spawn journal corrupted: duplicate spawn for node '${id}'`)
 }
 
+/** A recovered node's cutoff is its last one, or a later one or none when its run was given more
+ *  time; its own time box still ends it. */
+function followsGrant(
+  { deadlineArmedAt, deadlineAt }: GrantClock,
+  last: GrantClock,
+  timeBoxMs: number | undefined,
+): boolean {
+  if (deadlineAt === last.deadlineAt) return true
+  if (last.deadlineAt === undefined) return false
+  const at = deadlineAt === undefined ? Number.POSITIVE_INFINITY : Date.parse(deadlineAt)
+  const box =
+    timeBoxMs === undefined ? Number.POSITIVE_INFINITY : Date.parse(deadlineArmedAt) + timeBoxMs
+  return at > Date.parse(last.deadlineAt) && at <= box
+}
+
 /** One validation implementation for memory, durable append, and cold replay. */
 /** @internal shared with the SQL-backed store. */
 export class SpawnEventIndex {
@@ -114,7 +131,7 @@ export class SpawnEventIndex {
         event.kind === 'admission-granted' &&
         node.grantClock &&
         (event.deadlineArmedAt !== node.grantClock.deadlineArmedAt ||
-          event.deadlineAt !== node.grantClock.deadlineAt)
+          !followsGrant(event, node.grantClock, node.budget?.deadlineMs))
       )
         throw new Error(`spawn journal corrupted: admission deadline changed for '${event.id}'`)
     }
@@ -228,7 +245,7 @@ export class SpawnEventIndex {
     } else if (event.kind === 'admission-granted') {
       node.grants ??= new Set()
       node.grants.add(`${event.attemptId}:${event.seq}`)
-      node.grantClock ??= { deadlineArmedAt: event.deadlineArmedAt, deadlineAt: event.deadlineAt }
+      node.grantClock = { deadlineArmedAt: event.deadlineArmedAt, deadlineAt: event.deadlineAt }
     } else if (event.kind === 'materialized') {
       node.materialized = true
       node.authoredProfileDigest = event.receipt.authoredProfileDigest

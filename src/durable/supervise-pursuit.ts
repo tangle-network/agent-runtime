@@ -2,7 +2,12 @@ import { resolve } from 'node:path'
 import { runtimeFailureCause } from '../runtime/failure-cause'
 import { withRuntimeLimits } from '../runtime/runtime-limits'
 import { FileCoordinationLog } from '../runtime/supervise/coordination-log'
-import { causeChain, errMessage, providerTraceId } from '../runtime/supervise/error-message'
+import {
+  causeChain,
+  errMessage,
+  errorStack,
+  providerTraceId,
+} from '../runtime/supervise/error-message'
 import {
   type AgentGraph,
   type GraphResult,
@@ -49,6 +54,7 @@ import {
   writeSettleRecord,
 } from './settle-record'
 import { FileSpawnJournal } from './spawn-journal/journal-store'
+import { removeUnpublishedBlobs } from './spawn-journal/result-blob-store'
 
 export interface SupervisePursuitOptions extends SuperviseOptions {
   /** Stable objective identity spanning concrete Runtime runs. */
@@ -99,9 +105,11 @@ export interface SupervisePursuitOptions extends SuperviseOptions {
    * `reopened` journal row names the operator and reason, the run's settled cancel operation is
    * moved aside, and the run resumes from its journal (`resume: true`): settled children replay by
    * key and spend from before the reopen is debited once. `reopen.budget`, when set, replaces the
-   * call's `budget` and is recorded for later resumes. Refused with `fork` or `versions`, and on a
-   * directory with no `result.json` ("nothing to reopen; resume it"); a reopen whose budget or
-   * reservation policy the recorded run refuses ("resume budget mismatch") writes nothing.
+   * call's `budget` and is recorded for later resumes. On a run that has not settled,
+   * `reopen.budget` may only lift or extend the recorded deadline, and a stop already requested is
+   * still applied; without it there is "nothing to reopen; resume it". Refused with `fork` or
+   * `versions`. A reopen whose budget or reservation policy the recorded run refuses ("resume
+   * budget mismatch") writes nothing.
    */
   readonly reopen?: RunReopen
   /** Recover this pending file-backed cancellation under the run directory lock. A missing,
@@ -325,6 +333,7 @@ async function runDurablePursuit<Result>(
     let delivery: PursuitObserverDeliverer | undefined
     let terminalState: 'done' | 'failed' | 'running' = 'failed'
     try {
+      await removeUnpublishedBlobs(resolve(runDir, 'blobs'))
       if ('pendingCancellationId' in opts && opts.pendingCancellationId !== undefined) {
         const request = readRunCancelRequest(runDir)
         if (request?.operationId !== opts.pendingCancellationId) {
@@ -426,7 +435,9 @@ async function runDurablePursuit<Result>(
           // The root's stream is already on disk whether or not the run settled; the record names
           // it so a root that died mid-turn keeps what it had streamed.
           const rootStream = await readRootStreamReceipt(runDir)
-          const traceId = providerTraceId(causeChain(error))
+          const causes = causeChain(error)
+          const traceId = providerTraceId(causes)
+          const stack = errorStack(causes)
           await writeFailureRecord(runDir, {
             runId,
             pursuitId,
@@ -435,6 +446,7 @@ async function runDurablePursuit<Result>(
               name: error instanceof Error ? error.name : 'NonError',
               message: errorMessage(error),
               ...(traceId === undefined ? {} : { providerTraceId: traceId }),
+              ...(stack === undefined ? {} : { stack }),
             },
             ...(rootStream === undefined ? {} : { rootStream }),
           })

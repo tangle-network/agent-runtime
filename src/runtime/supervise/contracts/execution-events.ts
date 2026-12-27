@@ -35,12 +35,20 @@ export type ExecutorProgressEvent =
       readonly kind: 'tool_call'
       readonly toolName: string
       readonly toolCallId?: string
+      // The subagent that made the call, by the id of the call that started it, and the name it was
+      // given. Absent when the agent itself made the call, or its harness does not say.
+      readonly childId?: string
+      readonly childTitle?: string
       readonly args?: unknown
     }
   | {
       readonly kind: 'tool_result'
       readonly toolName: string
       readonly toolCallId?: string
+      // The subagent that made the call, by the id of the call that started it, and the name it was
+      // given. Absent when the agent itself made the call, or its harness does not say.
+      readonly childId?: string
+      readonly childTitle?: string
       readonly result?: unknown
       readonly exitCode?: number
       readonly status?: 'ok' | 'error'

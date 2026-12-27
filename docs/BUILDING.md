@@ -68,31 +68,65 @@ The blessed loop surface is the substrate:
 Add a facade only after a tiny executable proof shows the substrate join and the
 remaining boilerplate is irreducible.
 
-## Documentation Placement
+## Prepare a release
 
 `release:prepare --amend-unpublished` absorbs pending notes into the current prepared
 version only after a definite npm 404, absent local/remote tag, and matching published
 predecessor. It regenerates derived files; the release gate still admits the archive's
 actual compatibility and CHANGELOG before merge.
 
-`release:tag <version> --commit <merged-sha> --gate <gated-sha>` requires a merged,
-version-matching commit and the latest detached, successful normal/install Beelink
-receipt for exactly `pnpm run release:check`; only tree equality permits attestation.
-Existing tags and runtime tags without `--gate` are refused; `--commit` defaults to fetched main.
-Through `gh-drew`, tagging admits only the frozen qualifier's exact `refs/tags/v<version>`
-after the immutable push, retaining every runner-group reference and restriction.
-The organization owner serializes policy writes: GitHub has no conditional PATCH.
-Observed policy drift fails; a pushed tag stays immutable if admission fails and its
-exact qualifier reference needs owner reconciliation. Invoke `node scripts/tag-release.mjs` directly for metadata-only tagging, which needs no dependency
-install. Frozen qualifiers must match reviewed main or an enrolled immutable workflow SHA;
-mutable workflow references do not establish prior review for a diverged release line.
+## Tag a Runtime release
+
+Use the [release procedure](./release-versioning.md). Run the normal install gate
+on the exact release commit. The [receipt check](../scripts/release-gate.mjs)
+matches the command literally. Wrapping it in a shell script prevents reuse.
+
+```sh
+beelink-gate --exact-detached auto https://github.com/tangle-network/agent-runtime.git "$gated_sha" -- pnpm run release:check
+```
+
+`release:check` is four parts: `package`, `latency`, `suite` and `queues`. To finish sooner, gate
+each part at the same time on that commit, each in its own lane, instead of the whole command:
+
+```sh
+for part in package latency suite queues; do
+  BEELINK_GATE_LANE="release:agent-runtime-$part" beelink-gate --exact-detached auto https://github.com/tangle-network/agent-runtime.git "$gated_sha" -- pnpm run "release:check:$part" &
+done; wait
+```
+
+The tag needs a pass for every part; the newest run of a part, alone or in the whole command, decides
+it. After a failure, gate only the failed part again. `latency` holds the tests with time
+limits, so it is the part to place on a quiet host.
+
+After the PR merges, use [the tagging script](../scripts/tag-release.mjs).
+It needs no dependency install. Supply the version without a `v` and both full
+commit hashes. The latest matching check must have passed on the same tree.
+
+```sh
+node scripts/tag-release.mjs "$version" --commit "$release_sha" --gate "$gated_sha"
+```
+
+If the merge added unrelated changes, use the tested commit for both arguments
+once it is an ancestor of `main`. Omitting `--commit` selects the latest fetched
+`main`. The script rejects existing tags.
+
+A manual tag push can leave the publish job queued even with idle runners.
+Before pushing, the script checks that [the qualification workflow](../.github/workflows/qualify-release.yml)
+matches reviewed `main` or a previously admitted commit. It registers the workflow
+at both `refs/tags/v<version>` and the full commit SHA, then checks the resulting
+runner group policy. GitHub resolves the reusable workflow at the commit.
+
+If the tag exists and the job stays queued, keep the tag in place. Have the
+organization owner check both entries and preserve all other restrictions.
+The owner serializes policy changes because GitHub has no conditional update here.
 
 The frozen tag selects its reusable qualification workflow. Reviewed main owns release
-line and gate-proof policy. Qualification reuses only the latest tree-bound status
+line and gate-proof policy. Qualification reuses only the latest tree-bound status of each part
 issued by `drewstone`; missing, untrusted or mismatching evidence runs `release:check`.
 A matching tree builds and qualifies exact archives without rerunning the source suite.
-The local release gate runs the source suite, optimizer and benchmark verification once. `Publish` runs
-the seven upstream contracts once, as its `evidence` job on the qualified archive; `publish-npm` needs it.
+The local release gate runs the source suite, optimizer and benchmark verification once. The benchmark
+publishers' own harnesses run only in an `agent-bench` release (`test:publishers`). `Publish` runs every
+upstream contract once, in its one `evidence` job on the qualified archive; `publish-npm` needs it.
 `scripts/run-upstream-contract.mjs --candidate --check all` previews them before tagging without
 a release tag; default mode still requires exact tagged source. Publication retains cohort
 compatibility, SHA256 locking, provenance, isolated npm authority and registry byte checks.
@@ -118,6 +152,8 @@ public types without casts and exercises transfer receipt and restart lookup thr
 published CLI Bridge adapter with a bounded transport fixture. The destination environment
 comes from the validated provider receipt. This check makes no cloud allocations or model
 calls; live Braid handoff remains separate evidence.
+
+## Documentation Placement
 
 - `CLAUDE.md` / `AGENTS.md`: bootloader and repo-local deltas only.
 - `docs/BUILDING.md`: stable build rules.

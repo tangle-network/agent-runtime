@@ -19,8 +19,16 @@ export class ScopeOwnerMeter {
     private readonly attemptId: () => string | undefined,
   ) {}
 
-  holdTokens(tokens: number): void {
-    budgetLeases.get(this.args.pool)?.holdOwnerTokens(tokens)
+  holdTokens(tokens?: Spend['tokens'], known?: boolean): number | undefined {
+    return budgetLeases.get(this.args.pool)?.holdOwnerTokens(tokens, known)
+  }
+
+  remainingTokens(): number {
+    return budgetLeases.get(this.args.pool)?.remainingTokens() ?? Infinity
+  }
+
+  guardDriver(stop: AbortController): (() => void) | undefined {
+    return budgetLeases.get(this.args.pool)?.guardDriver(stop)
   }
 
   async record(

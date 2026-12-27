@@ -30,6 +30,7 @@ import {
   provisioningRefused,
   RetainedExecutionPendingError,
   type RetainedPendingCause,
+  refusedBeforeItRan,
 } from './retained-executor'
 import { subscriptionUsageLimitSignal } from './seat-chain'
 import {
@@ -37,6 +38,7 @@ import {
   reportedResetAt,
   UNAVAILABLE_CODES,
   UNAVAILABLE_STATUSES,
+  unaffordableSignal,
   unavailableSignalOfFailure,
 } from './upstream-unavailable'
 
@@ -185,13 +187,16 @@ export function spentCreateKey(error: unknown): error is RetainedExecutionPendin
   )
 }
 
-/** Deterministic bridge refusals remain terminal even when transport omits HTTP status. */
+/** Refusals that remain terminal even when transport omits HTTP status. `model_request_flagged` is
+ *  Sandbox's code for a turn the model provider's safeguards stopped: the work stays stopped, and
+ *  whoever started the run decides what goes on. */
 const DETERMINISTIC_BRIDGE_CODES: ReadonlySet<string> = new Set([
   'parse_error',
   'not_configured',
   'capability_denied',
   'MODEL_NOT_FOUND',
   'SEAT_NOT_LOGGED_IN',
+  'model_request_flagged',
 ])
 
 /** Content-filter text under `AGENT_EXECUTION_FAILED` stays transient; a streak of it stops for the parent to reword. */
@@ -265,11 +270,33 @@ function isDispatchExecutionChanged(value: object): boolean {
   }
 }
 
+/** The code of a refusal because the payer could not afford the call or the computer. Nothing ran,
+ *  so a retained execution counts only when the provider refused it before it ran. */
+export function moneyRefusal(error: unknown): string | undefined {
+  return error instanceof RetainedExecutionPendingError && !refusedBeforeItRan(error)
+    ? undefined
+    : unaffordableSignal(error)
+}
+
+const recordedFailures = new WeakSet<object>()
+
+/** Mark a turn's failure as read back from the record of an earlier process. */
+export function recordedFailure<E extends object>(failure: E): E {
+  recordedFailures.add(failure)
+  return failure
+}
+
+/** Whether `error` says what happened to an earlier process, not to the turn just driven. */
+export const isRecordedFailure = (error: unknown): boolean =>
+  typeof error === 'object' && error !== null && recordedFailures.has(error)
+
 /** Read Runtime admission evidence before producer hints and legacy transport metadata. */
 export function upstreamUnavailableSignal(error: unknown): string | undefined {
   if (undispatchedCredentialExit(error) !== undefined) return 'credential-unavailable'
   if (error instanceof CheckUnavailableError) return 'check-unavailable'
   if (error instanceof CoordinationUnreachableError) return 'coordination-unreachable'
+  const money = moneyRefusal(error)
+  if (money !== undefined) return money
   const typed = turnFailureOf(error)
   if (typed)
     return turnFailurePolicy(typed).classification === 'unavailable'
@@ -347,6 +374,8 @@ export function classifyDriverFailure(
   if (materializationTimedOut(error)) return 'terminal'
   if (error instanceof CheckUnavailableError || error instanceof CoordinationUnreachableError)
     return 'unavailable'
+  // More money clears it, or another call's end, whatever retryability its transport gave it.
+  if (moneyRefusal(error) !== undefined) return 'unavailable'
   // A broken or nonretryable reader needs repair; stopping it never resolves retained work. A
   // named capacity refusal is neither: a wait clears it, whatever retryability its transport gave it.
   if (
@@ -517,6 +546,7 @@ export function transientFailureKind(error: unknown): 'infra' | 'deterministic' 
       executorFailureInfra({
         error: cause.reported,
         ...(cause.errorCode === undefined ? {} : { errorCode: cause.errorCode }),
+        ...(cause.statusCode === undefined ? {} : { statusCode: cause.statusCode }),
       })
     )
       return true

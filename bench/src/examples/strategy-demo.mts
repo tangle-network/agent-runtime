@@ -10,7 +10,7 @@
  *   3. author your own — defineStrategy(name, body) in ~10 lines from shot() + critique().
  *
  * Toy task = only a router key needed (no dataset, no sandbox). Run from bench/:
- *   TANGLE_API_KEY=... WORKER_MODEL=gpt-4o-mini tsx src/examples/strategy-demo.mts
+ *   TANGLE_API_KEY=... WORKER_MODEL=google/gemini-3.8-flash tsx src/examples/strategy-demo.mts
  */
 import { adaptiveRefine, type AgenticTask, type ArtifactHandle, defineStrategy, type Environment, printBenchmarkReport, refine, runBenchmark, sample } from '@tangle-network/agent-runtime/kernel'
 import { benchRouterProfile } from '../router-turn'

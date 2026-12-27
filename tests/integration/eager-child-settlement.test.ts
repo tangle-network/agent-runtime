@@ -138,6 +138,29 @@ it.each(['done', 'down'] as const)(
           (event) => event.kind === 'settled' && event.id === node.id,
         ),
       ).toEqual(terminal)
+
+      // A drained manager can start more work. Block two readers before
+      // either process finishes and check delivery against a cold replay.
+      const ids = ['second', 'third'].map((key) => {
+        const result = scope.spawn(child, null, {
+          label: key,
+          key,
+          budget: { maxTokens: 100, maxIterations: 3 },
+        })
+        if (!result.ok) throw new Error(`spawn refused: ${result.reason}`)
+        return result.handle.id
+      })
+      const next = Promise.all([scope.next(), scope.next(), scope.next()])
+      expect(await scope.nextResolved()).toBeNull()
+      const batch = (await next).filter((s) => s !== null)
+      expect(batch.map((s) => s.seq)).toEqual([1, 2])
+      expect(new Set(batch.map((s) => s.handle.id))).toEqual(new Set(ids))
+      expect(await scope.next()).toBeNull()
+      const replay = await replaySpawnTree(new FileSpawnJournal(journalPath), blobs, root)
+      expect(replay.map((s) => [s.seq, s.kind, s.handle.id])).toEqual([
+        [0, kind, id],
+        ...batch.map((s) => [s.seq, kind, s.handle.id]),
+      ])
     } finally {
       finishManager()
       await running

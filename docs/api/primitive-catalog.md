@@ -7,7 +7,7 @@
 
 # Primitive catalog — the never-stale anti-reinvention inventory
 
-> **GENERATED** from `@tangle-network/agent-runtime@15.0.16` and `@tangle-network/agent-eval@3.0.2` by `scripts/gen-primitive-catalog.mjs`. Do NOT hand-edit — run `pnpm run docs:api`. This is the mechanical companion to the JUDGMENT in `canonical-api.md` (§2 decision table + §1.5 AgentProfile law): that doc says WHICH primitive to reach for and what NOT to build; this catalog proves WHAT exists. Per-symbol signatures + `file:line` live in the per-module pages under `docs/api/`.
+> **GENERATED** from `@tangle-network/agent-runtime@17.0.2` and `@tangle-network/agent-eval@3.0.2` by `scripts/gen-primitive-catalog.mjs`. Do NOT hand-edit — run `pnpm run docs:api`. This is the mechanical companion to the JUDGMENT in `canonical-api.md` (§2 decision table + §1.5 AgentProfile law): that doc says WHICH primitive to reach for and what NOT to build; this catalog proves WHAT exists. Per-symbol signatures + `file:line` live in the per-module pages under `docs/api/`.
 
 ## 1. agent-runtime — own public surface
 
@@ -173,7 +173,7 @@ Import from `@tangle-network/agent-runtime/agent` — 30 exports.
 
 ### Product chat turns — edge-safe streaming, persistence, and stable execution IDs
 
-Import from `@tangle-network/agent-runtime/durable` — 159 exports.
+Import from `@tangle-network/agent-runtime/durable` — 161 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
@@ -202,6 +202,7 @@ Import from `@tangle-network/agent-runtime/durable` — 159 exports.
 | `runEvidence` | function | What each node of a run did, from the directory `superviseGraphPursuit` wrote: outcome and tokens |
 | `superviseGraphPursuit` | function | Graph twin of `supervisePursuit`, using its directory lifecycle and `runGraph` execution. |
 | `supervisePursuit` | function | Execute `supervise()` with a durable observer and return its verified pursuit projection. |
+| `withdrawRunCancel` | function | Withdraw the pending run cancel `operationId`, so the run's next start continues it. |
 | `RUN_FORK_CORRELATION_KEYS` | const | The `execution.correlation` keys a fork records on its root. Runtime writes them; a caller that |
 | `DerivationFailure` | class | Throw from a transform to classify its failure. Anything else thrown is `transient`. |
 | `DerivationValidationError` | class | The caller passed the ledger something invalid: a malformed request, option or object name. |
@@ -252,6 +253,7 @@ Import from `@tangle-network/agent-runtime/durable` — 159 exports.
 | `PursuitVersions` | interface | Continue a pursuit across versions: after each version settles, an outside judge scores it, and |
 | `PursuitVersionStop` | interface | The chain's stop rule. The chain starts no version its caps do not admit. |
 | `ReconciledEnvironment` | interface | An environment this call proved gone. `nodeId` is the teardown record that named it. |
+| `RunCancelWithdrawal` | interface | Who withdrew a run cancel, why, and the request as it was written. |
 | `RunChatTurnInput` | interface | Inputs for one streamed product chat turn. |
 | `RunDirectoryHolderLiveness` | interface | What {@link runDirectoryHolderIsLive} proved about a run directory's recorded holder. |
 | `RunDirectoryLock` | interface | A held lock. `release()` removes the file; it is safe to call more than once. |
@@ -259,7 +261,7 @@ Import from `@tangle-network/agent-runtime/durable` — 159 exports.
 | `RunEvidenceBounds` | interface | Caps in characters, except `toolCalls`; `totalChars` is measured on `JSON.stringify`. |
 | `RunParkingPolicy` | interface | Release a durable coordinator after it has only waited this long. The caller's keeper owns wakeup. |
 | `RunParkingRecord` | interface | The durable handoff from a waiting coordinator to its existing keeper. |
-| `RunReopen` | interface | `supervisePursuit`'s `reopen` option: reopen this settled run under its own run id. |
+| `RunReopen` | interface | `supervisePursuit`'s `reopen` option: reopen this settled run under its own run id, or give an |
 | `RunState` | interface | Runtime evidence only. Product-specific launch, checks and trace completeness belong to callers. |
 | `SettledPursuitVersion` | interface | A settled version, as the judge and `next` read it. |
 | `SpawnJournalCursor` | interface | Serializable checkpoint of a committed byte boundary, bound to one file and its bytes. |
@@ -350,12 +352,13 @@ Import from `@tangle-network/agent-runtime/derive` — 44 exports.
 
 ### Bounded tool calls for browser and edge runtimes
 
-Import from `@tangle-network/agent-runtime/tool-loop` — 15 exports.
+Import from `@tangle-network/agent-runtime/tool-loop` — 16 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
 | `runToolLoop` | function | Run the bounded tool loop and return the final text + every executed tool |
 | `streamToolLoop` | function | Streaming bounded tool loop: yields each raw turn event (the caller maps + |
+| `HistoryShortened` | interface | One shortening of the conversation: the provider refused a request as longer than the model's |
 | `ToolCallContext` | interface | What the loop hands a running tool besides its call. |
 | `ToolLoopAssistantToolCall` | interface | One OpenAI-shaped tool-call entry carried on an assistant message, plus any |
 | `ToolProgressUpdate` | interface | One progress report from a running tool, shaped like an MCP `notifications/progress` |
@@ -507,7 +510,7 @@ Import from `@tangle-network/agent-runtime/intelligence` — 167 exports.
 
 ### Execution kernel — recursive atom, supervision, executors, round-synchronous loop
 
-Import from `@tangle-network/agent-runtime/kernel` — 1120 exports.
+Import from `@tangle-network/agent-runtime/kernel` — 1129 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
@@ -549,7 +552,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1120 exports.
 | `chatWorkerSeam` | function | Session-owning worker factory for graph continuity. |
 | `checkProgramDigest` | function | The canonical digest of a check program's files: the digest a record names a program by. |
 | `claimRetainedInteractiveControl` | function | Acquire provider-issued write authority without reading authority from status. |
-| `claimsAuthority` | function | True when `text` carries a phrase reserved for the run's authority. Case-insensitive, because |
+| `claimsAuthority` | function | True when `text` carries a phrase reserved for the run's authority. Both sides are normalised |
 | `closingWorkerNote` | function | The worker's closing commentary off a local harness run: the TAIL of its |
 | `collectAgentTurn` | function | Drain a `streamAgentTurn` stream (or any `RuntimeStreamEvent` stream that |
 | `compareCheckOutcomes` | function | The selection order: crash < ran; then official pass-fraction; authored guesses only |
@@ -602,7 +605,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1120 exports.
 | `declaredCheckDeliverable` | function | The declared check as a manager's completion check: every in-run read uses development cases. |
 | `declaredCheckDigest` | function | The digest a version judge records: the program, the sealed cases, and how they are run. |
 | `declaredCheckJudge` | function | The declared check as a version chain's judge: it scores a settled version on its sealed cases |
-| `decodeHarnessUsage` | function | Decode a sandbox event with one harness's adapter, or `undefined` when the event carries no |
+| `decodeHarnessUsage` | function | Decode a sandbox event with one harness's usage row, or `undefined` when the event carries no |
 | `defaultExtractCandidate` | function | The candidate a shot produced, read from its conversation: the LAST `submit_answer` |
 | `defaultSelectWinner` | function | The kernel's winner argmax — best-valid-score, ties broken by earliest index, |
 | `defaultToolDetectors` | function | The default online panel for a tool-call pipe: a worker repeating the same call, or hammering |
@@ -625,6 +628,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1120 exports.
 | `freeSlots` | function | Free worker slots under a simultaneity cap: `cap - live`, floored at 0, or `null` when there is |
 | `fsSurfaceReader` | function | A {@link SurfaceReader} over the local filesystem, for worktree/local workers. Every path — |
 | `gateOnDeliverable` | function | Wrap an `Executor` so its settlement `valid` reflects the deliverable check, not the |
+| `getSqlSnapshotBlobFields` | function | Copy selected fields from a verified SQL snapshot. |
 | `gitWorkspace` | function | A `Workspace` over a git checkout: materialize an isolated worktree at `ref`, commit produced changes (conflict-aware), and read `head` — hooks disabled, identity pinned. |
 | `graphCorpusSummary` | function | Query and rank the same registry records using the opt-in observational |
 | `graphDesignerExtraTools` | function | The designer's three tools over one registry. Record-every-run is enforced |
@@ -851,6 +855,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1120 exports.
 | `TRACE_SUMMARY_SCHEMA` | const | Schema identifier of the {@link TraceSummary} carried by a trace root's last leaf. |
 | `UNPROVEN_CONTINUITY` | const | What a re-entry may assume when nothing proved its session, environment or workspace. |
 | `VERIFY_TAIL_CHARS` | const | Tail of the verify output — the failing assertion lives at the END of a test log. |
+| `WORK_JUDGE_TIMEOUT_MS` | const | The longest a worker waits for its judge. Only a worker with a {@link GoodWhen} waits at all. |
 | `CheckUnavailableError` | class | The check could not run: its box did not start, its judge's provider refused, its program |
 | `FileCoordinationLog` | class | FS-backed coordination log. Concurrent callers share a commit and wait for its fsync. |
 | `FileCorpus` | class | JSONL on disk — one validated `CorpusRecord` per line, append-only. `query` replays the whole |
@@ -1001,6 +1006,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1120 exports.
 | `FinalizerSettled` | interface | One settled worker as the finalizer sees it — the ledger row (structural fields only). |
 | `FleetYield` | interface | Children across the owned forest after the join barrier and release sweep. |
 | `GateRequest` | interface | What a gate asks its caller. `visit` is the 1-based count of times this run reached the gate; |
+| `GoodWhen` | interface | What would show that a worker's output is good, named by its manager when it starts the worker. |
 | `GraphCheckNode` | interface | A graph node that runs a command instead of an agent: no model, no seat. Locally it runs in the |
 | `GraphCheckNodes` | interface | The leaves of a flow's check nodes, for `supervise()`'s leaf path. |
 | `GraphCheckOutput` | interface | A check node's settled output. `json` is the last stdout line when it parses as an object. |
@@ -1060,6 +1066,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1120 exports.
 | `LoopTokenUsage` | interface | LLM token usage. Structurally maps into agent-eval's paid-call receipt so a |
 | `LoopUntilSpec` | interface | `loopUntil({ until, step })` — iterative deepening inside the conserved pool: spawn one `step` |
 | `LoopUntilState` | interface | The accumulated state `loopUntil` threads across rounds — the running candidate + the round |
+| `MachineWait` | interface | The wait of a worker that has no machine to run on yet. |
 | `ManagerReentryState` | interface | What a manager's coordinator knows about its run, read when the manager is entered again. |
 | `MapSpawnMarker` | interface | The runtime marker on a map's item or join spawn. |
 | `MapTraversalEvent` | interface | One map step, published as a `map` event: the expansion of the source list, one item, or the |
@@ -1229,6 +1236,8 @@ Import from `@tangle-network/agent-runtime/kernel` — 1120 exports.
 | `SteerableRootHandle` | interface | A Runtime-minted root handle that can deliver raw steering or answers to a live manager inbox. |
 | `SteerableSandboxSession` | interface | What the steerable session exposes to its executor: the usage stream plus the live reads. |
 | `SteerContext` | interface | How a combinator's `act` consumes findings to steer — the SINGLE firewalled steer surface a |
+| `SteerExpectation` | interface | What a steer is meant to change, in the sender's words. Recorded beside the instruction and never |
+| `StoredListWriter` | interface | Items arriving one at a time. Until a store keeps them they are in a file without a name, which |
 | `StrategyArtifacts` | interface | Artifact lifecycle a strategy may manage itself — open/close ONLY. Raw `call`/`score` |
 | `StrategyCtx` | interface | What a strategy body composes with: the artifact lifecycle, the budget, and the two steps. |
 | `StrategyShotResult` | interface | Measured result of one strategy shot. |
@@ -1281,6 +1290,8 @@ Import from `@tangle-network/agent-runtime/kernel` — 1120 exports.
 | `WorkerSteerAcknowledgement` | interface | Runtime acknowledgement for one exact steer operation. |
 | `WorkerSteerRequest` | interface | One atomically admitted down-leg request for an exact worker id. |
 | `WorkerToolTraceArtifact` | interface | Bytes stored under `WorkerTraceEvidence.traceRef`. |
+| `WorkJudgeInput` | interface | One finished worker, before its environment is released. |
+| `WorkJudgement` | interface | Whether a worker's output was good, why, and who or what said so. |
 | `WorkspaceCheckpointMarker` | interface | The file Runtime writes into a retained owner's workspace immediately before a checkpoint, and |
 | `WorktreeCommandResult` | interface | Outcome of one verification command run in the worktree (test or typecheck). |
 | `WorktreeHarnessResult` | interface | The canonical result of one worktree-harness run, projected by each port to its own shape. |
@@ -1425,7 +1436,7 @@ Import from `@tangle-network/agent-runtime/kernel` — 1120 exports.
 | `WorktreeCheckRunner` | type | The single shell-command-in-worktree runner seam (replaces the per-executor copies). |
 | `WorktreePatchArtifact` | type | Terminal artifact of one worktree-CLI run — the canonical worktree-harness result (the captured |
 
-**Undocumented supporting types** (add a TSDoc line at the declaration to earn a table row): `AcquireOptions`, `AgentCandidateWorkspaceArchiveLimits`, `AgentEnvironment`, `AgentEnvironmentCapabilities`, `AgentEnvironmentEvent`, `AgentEnvironmentProvider`, `AgentEnvironmentQuery`, `AgentEnvironmentSummary`, `AgentGraph`, `AgenticOptions`, `AgenticRunResult`, `AgenticTask`, `AgenticTool`, `AgentSession`, `AgentSessionRef`, `AgentTurnInput`, `AgentTurnResult`, `AllWorkersStalledOptions`, `AnalystRegistry`, `AnytimeReport`, `AnytimeStrategySummary`, `AnytimeTaskCurve`, `ArtifactHandle`, `AuthoredHarness`, `AuthoredStrategy`, `AuthorStrategyOptions`, `BenchmarkConfig`, `BenchmarkLift`, `BenchmarkStrategySummary`, `BenchmarkTaskRow`, `BoundHarnessSession`, `BudgetPool`, `BusStats`, `CanonicalObservedModelParts`, `CheckpointRef`, `CheckpointRequest`, `CheckRunContext`, `CliWorktreeBridgeSeam`, `CodeModeTool`, `CodeModeToolContext`, `CodeModeToolset`, `ContinuationPanelResult`, `CoordinationMcpHandle`, `CopyOptions`, `CorpusReadbackOptions`, `CreateAgentEnvironmentInput`, `DefinedLeaderboard`, `DesignerToolsEnv`, `DispatchReport`, `Driver`, `EvolutionAuthor`, `EvolutionReport`, `ExecRequest`, `ExecResult`, `ExecutorResultMapping`, `ForkRequest`, `GitWorkspaceOptions`, `GraphDesignerExtraTools`, `GraphFromStoredOptions`, `GraphRegistryDir`, `GraphResult`, `HarnessFileBinding`, `HarnessTranscriptArtifact`, `HarnessTranscriptFile`, `HarnessTranscriptMetadata`, `HarnessTranscriptReadOptions`, `HarnessTranscriptUnavailable`, `HarvestFailure`, `HarvestReport`, `HttpMcpServerSpec`, `Inbox`, `InPlaceCliExecutorOptions`, `InProcessSandboxClientOptions`, `IsolatedCheckCpuCounters`, `IsolatedCheckCpuIdentity`, `IsolatedCheckCpuResources`, `IsolatedCheckOptions`, `IsolatedCheckOutputEvidence`, `Iteration`, `Leaderboard`, `LeaderboardOptions`, `LoadedGraphFile`, `LoadGraphFileOptions`, `LocalHarnessResult`, `LocalSandboxClientOptions`, `LoopDecisionPayload`, `LoopDispatchOptions`, `LoopEndedPayload`, `LoopIterationEndedPayload`, `LoopIterationStartedPayload`, `LoopPlanDescription`, `LoopResult`, `LoopSandboxPlacement`, `LoopStartedPayload`, `LoopTraceEmitter`, `LoopWinner`, `MaterializeLocalMcpOptions`, `McpEnvironmentOptions`, `McpListedTool`, `NodeSnapshot`, `NoProgressForOptions`, `Observation`, `ObserveInput`, `OpenSandboxRunOptions`, `OwnedTeam`, `OwnedTeamOptions`, `PairedCommandCall`, `PairedCommandMeasurement`, `PairedCommandOptions`, `PairwiseOptions`, `PeerMailbox`, `PeerMailboxOptions`, `PeerMailSendInput`, `PlacementInfo`, `PlateauOptions`, `PrivateCasArtifactPort`, `PrivateCasNamespaceObject`, `PrivateCasNamespaceRetirement`, `PrivateCasOptions`, `ProfileRegistryDir`, `ProviderModelRosterAttempt`, `ProviderWorkspaceCaptureReceipt`, `ProviderWorkspaceCaptureResult`, `PublishOptions`, `QuestionRecord`, `ReentryContinuity`, `ReentryTaskInput`, `ResolveSandboxClientOptions`, `ResourceRequest`, `RetainedHarnessTranscriptCapture`, `RollingDispatchOptions`, `RunAgenticOptions`, `RunAgentRoundsOptions`, `RunCodeModeOptions`, `SandboxRun`, `SeatSegment`, `ShotSpec`, `SpawnJournalReadOptions`, `SpawnJournalReadResult`, `SpawnOpts`, `SqlRunContextOptions`, `StdioMcpConnection`, `StdioMcpServerSpec`, `SteerableSandboxArgs`, `Strategy`, `StrategyEvolutionConfig`, `StrategyResult`, `StreamAgentTurnOptions`, `StructuralRolloutConfig`, `SuperviseOptions`, `SupervisorAgentDeps`, `SupervisorOpts`, `SupervisorSpanOptions`, `SupervisorSpanRecorder`, `SurfaceScore`, `TaskQueueOptions`, `ToolSpec`, `ToolStepInput`, `TournamentRow`, `TraceSource`, `TrajectoryAnalysis`, `UntrackedCopyStats`, `ValidateStoredGraphOptions`, `ValidationCtx`, `Validator`, `VerdictSummary`, `VerifierEnvironmentOptions`, `WatchTraceOptions`, `WaterfallCollector`, `WaterfallReport`, `WaterfallSpan`, `WorkerEventEntry`, `WorkerEvidenceInput`, `Workspace`, `WorkspaceRequest`, `WorkspaceRun`, `WorktreeCliExecutorOptions`, `WorktreeFanoutOptions`, `AgentEnvironmentStatus`, `AgentSessionStatus`, `CodeModeStore`, `GraphEdge`, `GraphFileNeed`, `GraphFileSeat`, `GraphSelection`, `GraphTriggerBinding`, `HarvestCorpusOptions`, `InboxMessage`, `IsolatedCheckCpuSessionResult`, `IsolatedCheckResult`, `LoopTraceEvent`, `MakeWorkerAgent`, `ObserveOptions`, `OwnedTeamEvent`, `PairedCommandInput`, `PeerMailOutcome`, `ProviderModelRosterEvidence`, `QuestionDecision`, `QuestionEscalationTarget`, `QuestionPolicy`, `RemoteSupervisorCancelResult`, `RepairStop`, `SnapshotKind`, `SpawnEvent`, `UsageEvent`, `WorkerEventPage`, `WorkspaceCommit`.
+**Undocumented supporting types** (add a TSDoc line at the declaration to earn a table row): `AcquireOptions`, `AgentCandidateWorkspaceArchiveLimits`, `AgentEnvironment`, `AgentEnvironmentCapabilities`, `AgentEnvironmentEvent`, `AgentEnvironmentProvider`, `AgentEnvironmentQuery`, `AgentEnvironmentSummary`, `AgentGraph`, `AgenticOptions`, `AgenticRunResult`, `AgenticTask`, `AgenticTool`, `AgentSession`, `AgentSessionRef`, `AgentTurnInput`, `AgentTurnResult`, `AllWorkersStalledOptions`, `AnalystRegistry`, `AnytimeReport`, `AnytimeStrategySummary`, `AnytimeTaskCurve`, `ArtifactHandle`, `AuthoredHarness`, `AuthoredStrategy`, `AuthorStrategyOptions`, `BenchmarkConfig`, `BenchmarkLift`, `BenchmarkStrategySummary`, `BenchmarkTaskRow`, `BoundHarnessSession`, `BudgetPool`, `BusStats`, `CanonicalObservedModelParts`, `CheckpointRef`, `CheckpointRequest`, `CheckRunContext`, `CliWorktreeBridgeSeam`, `CodeModeTool`, `CodeModeToolContext`, `CodeModeToolset`, `ContinuationPanelResult`, `CoordinationMcpHandle`, `CopyOptions`, `CorpusReadbackOptions`, `CreateAgentEnvironmentInput`, `DefinedLeaderboard`, `DesignerToolsEnv`, `DispatchReport`, `Driver`, `EvolutionAuthor`, `EvolutionReport`, `ExecRequest`, `ExecResult`, `ExecutorResultMapping`, `ForkRequest`, `GitWorkspaceOptions`, `GraphDesignerExtraTools`, `GraphFromStoredOptions`, `GraphRegistryDir`, `GraphResult`, `HarnessFileBinding`, `HarnessTranscriptArtifact`, `HarnessTranscriptFile`, `HarnessTranscriptMetadata`, `HarnessTranscriptReadOptions`, `HarnessTranscriptUnavailable`, `HarvestFailure`, `HarvestReport`, `HttpMcpServerSpec`, `Inbox`, `InPlaceCliExecutorOptions`, `InProcessSandboxClientOptions`, `IsolatedCheckCpuCounters`, `IsolatedCheckCpuIdentity`, `IsolatedCheckCpuResources`, `IsolatedCheckOptions`, `IsolatedCheckOutputEvidence`, `Iteration`, `Leaderboard`, `LeaderboardOptions`, `LoadedGraphFile`, `LoadGraphFileOptions`, `LocalHarnessResult`, `LocalSandboxClientOptions`, `LoopDecisionPayload`, `LoopDispatchOptions`, `LoopEndedPayload`, `LoopIterationEndedPayload`, `LoopIterationStartedPayload`, `LoopPlanDescription`, `LoopResult`, `LoopSandboxPlacement`, `LoopStartedPayload`, `LoopTraceEmitter`, `LoopWinner`, `MaterializeLocalMcpOptions`, `McpEnvironmentOptions`, `McpListedTool`, `NodeSnapshot`, `NoProgressForOptions`, `Observation`, `ObserveInput`, `OpenSandboxRunOptions`, `OwnedTeam`, `OwnedTeamOptions`, `PairedCommandCall`, `PairedCommandMeasurement`, `PairedCommandOptions`, `PairwiseOptions`, `PeerMailbox`, `PeerMailboxOptions`, `PeerMailSendInput`, `PlacementInfo`, `PlateauOptions`, `PrivateCasArtifactPort`, `PrivateCasNamespaceObject`, `PrivateCasNamespaceRetirement`, `PrivateCasOptions`, `ProfileRegistryDir`, `ProviderModelRosterAttempt`, `ProviderWorkspaceCaptureReceipt`, `ProviderWorkspaceCaptureResult`, `PublishOptions`, `QuestionRecord`, `ReentryContinuity`, `ReentryTaskInput`, `ResolveSandboxClientOptions`, `ResourceRequest`, `RetainedHarnessTranscriptCapture`, `RollingDispatchOptions`, `RunAgenticOptions`, `RunAgentRoundsOptions`, `RunCodeModeOptions`, `SandboxRun`, `SeatSegment`, `ShotSpec`, `SpawnJournalReadOptions`, `SpawnJournalReadResult`, `SpawnOpts`, `SqlRunContextOptions`, `StdioMcpConnection`, `StdioMcpServerSpec`, `SteerableSandboxArgs`, `Strategy`, `StrategyEvolutionConfig`, `StrategyResult`, `StreamAgentTurnOptions`, `StructuralRolloutConfig`, `SuperviseOptions`, `SupervisorAgentDeps`, `SupervisorOpts`, `SupervisorSpanOptions`, `SupervisorSpanRecorder`, `SurfaceScore`, `TaskQueueOptions`, `ToolSpec`, `ToolStepInput`, `TournamentRow`, `TraceSource`, `TrajectoryAnalysis`, `UntrackedCopyStats`, `ValidateStoredGraphOptions`, `ValidationCtx`, `Validator`, `VerdictSummary`, `VerifierEnvironmentOptions`, `WatchTraceOptions`, `WaterfallCollector`, `WaterfallReport`, `WaterfallSpan`, `WorkerEventEntry`, `WorkerEvidenceInput`, `Workspace`, `WorkspaceRequest`, `WorkspaceRun`, `WorktreeCliExecutorOptions`, `WorktreeFanoutOptions`, `AgentEnvironmentStatus`, `AgentSessionStatus`, `CodeModeStore`, `GraphEdge`, `GraphFileNeed`, `GraphFileSeat`, `GraphSelection`, `GraphTriggerBinding`, `HarvestCorpusOptions`, `InboxMessage`, `IsolatedCheckCpuSessionResult`, `IsolatedCheckResult`, `JudgeWorker`, `LoopTraceEvent`, `MakeWorkerAgent`, `ObserveOptions`, `OwnedTeamEvent`, `PairedCommandInput`, `PeerMailOutcome`, `ProviderModelRosterEvidence`, `QuestionDecision`, `QuestionEscalationTarget`, `QuestionPolicy`, `RemoteSupervisorCancelResult`, `RepairStop`, `SnapshotKind`, `SpawnEvent`, `UsageEvent`, `WorkerEventPage`, `WorkspaceCommit`.
 
 ### Analyst loop — trace findings on a running loop
 
@@ -1621,7 +1632,7 @@ Import from `@tangle-network/agent-runtime/testing` — 24 exports.
 
 ### MCP servers — delegate / coordination / detached-session
 
-Import from `@tangle-network/agent-runtime/mcp` — 115 exports.
+Import from `@tangle-network/agent-runtime/mcp` — 119 exports.
 
 | Symbol | Kind | Summary |
 |---|---|---|
@@ -1637,12 +1648,12 @@ Import from `@tangle-network/agent-runtime/mcp` — 115 exports.
 | `createSiblingSandboxExecutor` | function | Wrap a raw sandbox SDK client so the kernel emits |
 | `createStdioToolServer` | function | Build the generic stdio JSON-RPC tool server. |
 | `detachedSessionDelegate` | function | Build the sandbox-session coder delegate. It drives `runAgentRounds` against the project's |
-| `environmentReader` | function | The environment reader: a manager running inside a provider environment whose `read()` serves |
+| `environmentReader` | function | The environment reader: a manager running inside a provider environment. |
 | `harnessNativeToolNames` | function | The tool names `harness` publishes natively, or `undefined` when no list has been sourced for it. |
 | `readTraceContextFromEnv` | function | Read trace context from a process environment (defaults to `process.env`). |
 | `resolveSpawnResourcePaths` | function | Replace every `{ kind: 'inline', name, path }` under `profile.resources` with the inline |
 | `runDetachedTurn` | function | Dispatch one detached turn and advance it to a terminal state with |
-| `LOCAL_HARNESSES` | const | Every local harness, in table order — the one list `AGENT_RUNTIME_LOCAL_HARNESSES` and any |
+| `LOCAL_HARNESSES` | const | Every local harness, in registry order: the one list `AGENT_RUNTIME_LOCAL_HARNESSES` and any |
 | `DelegationPersistenceError` | class | A delegation-store read or write failed (filesystem error, store |
 | `DelegationTaskQueue` | class | In-process queue for async delegation tasks — submit, cancel, poll status, and read history. |
 | `FileDelegationStore` | class | JSON-file persistence for the delegation queue. Each write serializes |
@@ -1668,8 +1679,12 @@ Import from `@tangle-network/agent-runtime/mcp` — 115 exports.
 | `McpToolDescriptor` | interface | A callable MCP tool exposed by either stdio server. |
 | `McpTransport` | interface | Stdio-shaped transport used by the shared JSON-RPC server implementation. |
 | `ResearchOutputShape` | interface | Provider-neutral research output carried over the MCP boundary. The MCP |
-| `SpawnResourceBytes` | interface | One successful read: the bytes as a string plus the identity the journal records. |
+| `SpawnCeilings` | interface | What a run admits for a launch, as `CoordinationToolsOptions.spawnCeilings` carries it. |
+| `SpawnResourceBytes` | interface | One successful read: what the child receives, plus the identity the journal records. |
+| `SpawnResourceEnvironment` | interface | The part of an execution environment a by-path resource needs. |
+| `SpawnResourcePathIssue` | interface | One resource that could not be read, and the call that would work. |
 | `SpawnResourceReader` | interface | Where a by-path resource's bytes come from. `describe` names the source in a refusal so a |
+| `TemporaryReadFailure` | interface | A read the environment could not serve for now: its host agent restarting, its sidecar busy, or |
 | `UiAuditorDelegationOutput` | interface | Wire-shape of a completed UI-audit delegation. The `findings` array |
 | `WorkerSpawnContext` | interface | Immutable task, allocation, identity attribution, and semantic key supplied while a manager's |
 | `CoderReviewer` | type | Optional adversarial reviewer over a coder candidate that already passed |
@@ -1678,7 +1693,7 @@ Import from `@tangle-network/agent-runtime/mcp` — 115 exports.
 | `DelegationArgs` | type | Arguments accepted by the durable delegation queue. |
 | `DelegationResultPayload` | type | Polymorphic `result` field: `CoderOutput` when the underlying profile |
 | `DelegationResumeTick` | type | One observation of a detached run, mapped 1:1 from a single-tick driver |
-| `LocalHarness` | type | Local coding harness available inside the sandbox — a narrowing of the shared `HarnessType` |
+| `LocalHarness` | type | A harness the local path can launch: a registry row whose profile also lowers through the shared |
 | `SpawnRefusalCause` | type | Why a pre-flight refused a spawn. Each cause is a distinct, separately countable decision. |
 | `UiAuditorDelegate` | type | UI-auditor delegate — fully consumer-injected. agent-runtime ships no |
 

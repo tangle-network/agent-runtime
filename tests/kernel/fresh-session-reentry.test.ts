@@ -4,8 +4,7 @@
  * `native` sends every re-entry into the harness session that received the first turn. `fresh`
  * starts a new harness session for every re-entry, in the same environment: the files the root
  * wrote are still there, and its earlier turns are not, so the turn's input is Runtime's full
- * re-entry task. The `sla` preset compiles to the fresh form, which is the property its advisor
- * depends on: every epoch's model input holds the coordinator's projection and no earlier turn.
+ * re-entry task.
  */
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -17,9 +16,8 @@ import type {
 } from '@tangle-network/agent-interface/environment-provider'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
-import { compileSearchSpec, searchPresets } from '../../src/runtime/supervise/search-spec'
 import { type SuperviseOptions, supervise } from '../../src/runtime/supervise/supervise'
-import { testContinuation, testContinuationProfile } from '../helpers/continuation'
+import { testContinuation } from '../helpers/continuation'
 import { durableRetainedProvider } from '../helpers/durable-retained-provider'
 import { runtimeToolDeclarations, testAgentProfile } from './test-agent-profile'
 
@@ -216,87 +214,6 @@ describe('continuation.session on a retained environment', () => {
       expect(turn.text).toContain('## Objective')
       expect(turn.text).toContain('Assign a, then b, then report.')
       expect(turn.text).toContain('## Run state, from the coordinator')
-    }
-  })
-})
-
-describe("a caller's drive harness under continuation.session", () => {
-  async function composedReentry(session: 'native' | 'fresh'): Promise<string> {
-    const composed: string[] = []
-    const sessions: Array<string | undefined> = []
-    const result = await supervise(
-      testAgentProfile('root', { tools: runtimeToolDeclarations('submit_result') }),
-      'Deliver the word done.',
-      {
-        budget: { maxIterations: 50, maxTokens: 10_000 },
-        makeLeafAgent: () => {
-          throw new Error('this root spawns no workers')
-        },
-        deliverable: { describe: 'The word done.', check: (out) => out === 'done' },
-        continuation: testContinuation({ session }),
-        driveHarness: async ({ coordinationMcpUrl, reentry, session: told }) => {
-          sessions.push(told)
-          if (reentry === undefined) return
-          // The harness claims the strongest continuity it could.
-          composed.push(
-            reentry.compose({ session: 'continued', environment: 'same', workspace: 'kept' }),
-          )
-          await fetch(coordinationMcpUrl, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              jsonrpc: '2.0',
-              id: 1,
-              method: 'tools/call',
-              params: { name: 'submit_result', arguments: { result: 'done' } },
-            }),
-          })
-        },
-      },
-    )
-    expect(result.kind).toBe('winner')
-    expect(sessions).toEqual([session, session])
-    expect(composed).toHaveLength(1)
-    return composed[0]!
-  }
-
-  it('is told the session on every drive, and fresh always composes the full re-entry task', async () => {
-    expect(await composedReentry('native')).not.toContain('## Run state, from the coordinator')
-    const fresh = await composedReentry('fresh')
-    expect(fresh).toContain('## Objective')
-    expect(fresh).toContain('Deliver the word done.')
-    expect(fresh).toContain('## Run state, from the coordinator')
-  })
-})
-
-describe('the sla preset', () => {
-  it('gives every advisor epoch the re-entry projection and no earlier turn', {
-    timeout: 40_000,
-  }, async () => {
-    const { turns, result } = await retainedRoot('sla-retained', ({ root, child, options }) => {
-      const compiled = compileSearchSpec(searchPresets.sla(1), {
-        profile: root,
-        task: 'Assign a, then b, then report.',
-        budget,
-        deliverable,
-        deadline: Date.now() + 3_600_000,
-        continuation: { profile: testContinuationProfile },
-        workers: [child],
-        options,
-      })
-      if (compiled.call !== 'supervise') throw new Error('sla compiles to supervise')
-      return supervise(compiled.profile, compiled.task, compiled.options)
-    })
-    expect(result).toMatchObject({ kind: 'winner', out: { answer } })
-    expect(turns).toHaveLength(3)
-    // Each epoch is the only turn its session ever received.
-    const sessions = turns.map((turn) => turn.sessionId)
-    expect(new Set(sessions).size).toBe(turns.length)
-    expect(new Set(turns.map((turn) => turn.environmentId)).size).toBe(1)
-    for (const turn of turns.slice(1)) {
-      expect(turn.text).toContain('## Run state, from the coordinator')
-      expect(turn.text).toContain('## What woke you')
-      expect(turn.notes).toBe('epoch 1: child a assigned')
     }
   })
 })

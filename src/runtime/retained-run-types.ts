@@ -149,6 +149,9 @@ export interface RetainedRunIntentAdmission {
   /** File custody owed by this original invocation, retained across owner reconstruction. */
   readonly outputFilePolicyDigest?: Sha256Digest
   readonly requestDigest: Sha256Digest
+  /** The start of each request part's digest, as `create.name=… turn.prompt=…`, so a replay that
+   *  conflicts can name the part that changed. Absent on records written before it existed. */
+  readonly partDigests?: string
 }
 
 /** Recovery coordinates durable after environment creation and before dispatch. @stable */
@@ -225,7 +228,7 @@ export interface RetainedRunStartMaterial {
   readonly environment: CreateAgentEnvironmentInput & { idempotencyKey: string }
   /** Reuse an environment whose retained ownership key is verified instead of creating one. */
   readonly existingEnvironmentId?: string
-  /** Keep a newly created environment after dispatch fails so its original intent can replay. */
+  /** Keep a newly created environment even on setup failure. A lost dispatch reply always leaves it available for recovery. */
   readonly preserveEnvironment?: boolean
   readonly turn: RetainedRunTurnInput
   /** Accepted destination to attach, without creating or replacing its environment. */

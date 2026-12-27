@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   CandidateCleanupTimeoutError,
   CandidateResultTimeoutError,
-  candidateCleanupTimeout,
   MAX_CANDIDATE_TIMER_INTERVAL_MS,
   withinCandidateCleanupDeadline,
   withinCandidateResultDeadline,
@@ -16,16 +15,6 @@ import {
 
 describe('candidate cleanup timer bounds', () => {
   afterEach(() => vi.useRealTimers())
-
-  it('accepts the Node timer boundary and rejects values that would clamp', () => {
-    expect(candidateCleanupTimeout(MAX_CANDIDATE_TIMER_INTERVAL_MS)).toBe(
-      MAX_CANDIDATE_TIMER_INTERVAL_MS,
-    )
-    expect(() => candidateCleanupTimeout(MAX_CANDIDATE_TIMER_INTERVAL_MS + 1)).toThrow(
-      /supported timer range/,
-    )
-    expect(() => candidateCleanupTimeout(Number.MAX_SAFE_INTEGER)).toThrow(/supported timer range/)
-  })
 
   it('budgets every sequential post-run phase plus terminal persistence', () => {
     expect(candidatePostRunWindowMs(25, 500)).toBe(

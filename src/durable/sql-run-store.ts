@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { replaySlice } from './replay-slice'
 import type { SqlAdapter } from './sql-adapter'
+import { SQL_BLOB_CHUNK_CHARS } from './sql-blob-chunks'
 
 /** @internal The SQL run context owns the payload schema; this store owns publication. */
 export interface SqlRunStoreOptions {
@@ -24,7 +25,7 @@ interface RecordRow {
   id: string
   parent: string
   revision: number
-  payload: string
+  payload: string | null
 }
 
 /** Refuses a competing or stale SQL run owner before it can publish new work. */
@@ -85,12 +86,14 @@ export async function openSqlRunStore<Payload>(
   return openSqlRunStoreWithEncoder<Payload, Payload>(db, runId, options, JSON.stringify)
 }
 
-/** The context can pass the exact JSON it already validated through the same fenced append. */
+/** The context can pass the exact JSON it already validated through the same fenced append,
+ * and can defer parsing a committed record it reads (`decode`, default `JSON.parse`). */
 export async function openSqlRunStoreWithEncoder<Payload, Input>(
   db: SqlAdapter,
   runId: string,
   options: SqlRunStoreOptions,
   encode: (input: Input) => string | undefined,
+  decode: (text: string) => Payload = (text) => JSON.parse(text) as Payload,
 ) {
   const prefix = options.tablePrefix ?? 'agent_run'
   const leaseMs = options.leaseMs ?? 30_000
@@ -163,7 +166,7 @@ export async function openSqlRunStoreWithEncoder<Payload, Input>(
       namespace: head.namespace,
       head: head.head,
       revision: head.revision,
-      records: await load<Payload>(db, records, runId, head),
+      records: await load<Payload>(db, records, runId, head, decode),
     })
   }
 
@@ -243,7 +246,7 @@ export async function openSqlRunStoreWithEncoder<Payload, Input>(
         get records() {
           // The first reader takes the private, already verified decode. The durable
           // strings remain authoritative even if a caller edits its copy.
-          if (!initial) return encodedHistory.map((item) => JSON.parse(item) as Payload)
+          if (!initial) return encodedHistory.map((item) => decode(item))
           const snapshot = initial
           initial = undefined
           return snapshot
@@ -350,7 +353,7 @@ export async function openSqlRunStoreWithEncoder<Payload, Input>(
         },
       }
       try {
-        initial = await load<Payload>(db, records, runId, observed, encodedHistory)
+        initial = await load<Payload>(db, records, runId, observed, decode, encodedHistory)
         signal?.throwIfAborted()
         controller.signal.throwIfAborted()
         return lease
@@ -367,15 +370,20 @@ async function load<Payload>(
   records: string,
   runId: string,
   head: Head,
+  decode: (text: string) => Payload,
   encodedHistory?: string[],
 ): Promise<Payload[]> {
   if (head.revision === 0) return []
   // The head was committed AFTER every node it reaches. This reads a consistent immutable
   // cut without a multi-statement read transaction, even if another process appends now.
   const checkpoint = replaySlice()
+  // Keep the common case to one query. An old run may have hundreds of MiB of inline
+  // transcripts, including unpublished branches. Transfer a large value only when we
+  // reach its committed link, once. Slicing TEXT at successive offsets rescans its prefix.
   const rows = await db.query<RecordRow>(
-    `SELECT id, parent, revision, payload FROM ${records} WHERE run_id = ? AND revision <= ?`,
-    [runId, head.revision],
+    `SELECT id, parent, revision, CASE WHEN length(payload) <= ? THEN payload END AS payload
+       FROM ${records} WHERE run_id = ? AND revision <= ?`,
+    [SQL_BLOB_CHUNK_CHARS, runId, head.revision],
   )
   const byId = new Map(rows.map((row) => [row.id, row]))
   const history: Payload[] = []
@@ -383,18 +391,28 @@ async function load<Payload>(
   for (let revision = head.revision; revision > 0; revision -= 1) {
     await checkpoint()
     const row = byId.get(id)
+    let payload = row?.payload
+    if (payload === null) {
+      const [record] = await db.query<{ payload: string }>(
+        `SELECT payload FROM ${records} WHERE run_id = ? AND id = ?`,
+        [runId, id],
+      )
+      payload = record?.payload
+      await checkpoint()
+    }
     if (
       !row ||
+      typeof payload !== 'string' ||
       Number(row.revision) !== revision ||
-      (await recordId(row.parent, revision, row.payload)) !== id
+      (await recordId(row.parent, revision, payload)) !== id
     ) {
       throw new Error(
         `SQL run '${runId}' has a missing or corrupt committed record at revision ${revision}`,
       )
     }
     await checkpoint()
-    history.push(JSON.parse(row.payload) as Payload)
-    if (encodedHistory) encodedHistory[revision - 1] = row.payload
+    history.push(decode(payload))
+    if (encodedHistory) encodedHistory[revision - 1] = payload
     id = row.parent
   }
   if (id !== '') throw new Error(`SQL run '${runId}' has an invalid history origin`)

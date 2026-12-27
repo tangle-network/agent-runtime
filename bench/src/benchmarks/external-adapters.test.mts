@@ -6,10 +6,7 @@ import { join } from 'node:path'
 import { createAgentBenchAdapter } from './agentbench'
 import { createBfclAdapter } from './bfcl'
 import { createFinResearchBenchAdapter, scoreOfficialJudgeTurn } from './finresearchbench'
-import { createTau2BenchAdapter } from './tau2-bench'
-import { createTau3BankingAdapter } from './tau3-banking'
 import { createToolLlmAdapter } from './toollm'
-import { createWebArenaVerifiedAdapter } from './webarena-verified'
 
 async function withEnv<T>(patch: Record<string, string | undefined>, fn: () => Promise<T>): Promise<T> {
   const old: Record<string, string | undefined> = {}
@@ -27,51 +24,6 @@ async function withEnv<T>(patch: Record<string, string | undefined>, fn: () => P
     }
   }
 }
-
-test('WebArena-Verified fixture mode loads tasks and live mode fails loud without checkout', async () => {
-  await withEnv({ WEBARENA_VERIFIED_FIXTURES: '1', WEBARENA_VERIFIED_DIR: undefined }, async () => {
-    const adapter = createWebArenaVerifiedAdapter()
-    await adapter.runtime.preflight!()
-    const tasks = await adapter.loadAll({ limit: 1 })
-    assert.equal(tasks.length, 1)
-    assert.equal(tasks[0].id, '0')
-    assert.match(tasks[0].payload.prompt, /WebArena-Verified/)
-  })
-
-  await withEnv({ WEBARENA_VERIFIED_FIXTURES: undefined, WEBARENA_VERIFIED_DIR: undefined }, async () => {
-    await assert.rejects(() => createWebArenaVerifiedAdapter().runtime.preflight!(), /WEBARENA_VERIFIED_DIR is required/)
-  })
-})
-
-test('tau2-bench fixture mode loads tasks and live mode fails loud without checkout', async () => {
-  await withEnv({ TAU2_FIXTURES: '1', TAU2_BENCH_DIR: undefined }, async () => {
-    const adapter = createTau2BenchAdapter()
-    await adapter.runtime.preflight!()
-    const tasks = await adapter.loadAll({ limit: 1 })
-    assert.equal(tasks.length, 1)
-    assert.equal(tasks[0].id, 'retail-fixture-0')
-    assert.match(tasks[0].payload.prompt, /tau2 task/)
-  })
-
-  await withEnv({ TAU2_FIXTURES: undefined, TAU2_BENCH_DIR: undefined }, async () => {
-    await assert.rejects(() => createTau2BenchAdapter().runtime.preflight!(), /TAU2_BENCH_DIR is required/)
-  })
-})
-
-test('tau3-banking fixture mode loads tasks and live mode fails loud without checkout', async () => {
-  await withEnv({ TAU3_FIXTURES: '1', TAU3_BENCH_DIR: undefined }, async () => {
-    const adapter = createTau3BankingAdapter()
-    await adapter.runtime.preflight!()
-    const tasks = await adapter.loadAll({ limit: 1 })
-    assert.equal(tasks.length, 1)
-    assert.equal(tasks[0].id, 'banking-knowledge-fixture-0')
-    assert.match(tasks[0].payload.prompt, /tau3 banking task/)
-  })
-
-  await withEnv({ TAU3_FIXTURES: undefined, TAU3_BENCH_DIR: undefined }, async () => {
-    await assert.rejects(() => createTau3BankingAdapter().runtime.preflight!(), /TAU3_BENCH_DIR is required/)
-  })
-})
 
 test('AgentBench DBBench fixture mode loads and exact-label judge scores deterministically', async () => {
   await withEnv({ AGENTBENCH_FIXTURES: '1', AGENTBENCH_DIR: undefined }, async () => {

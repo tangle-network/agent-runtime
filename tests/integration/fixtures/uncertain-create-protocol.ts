@@ -11,6 +11,7 @@ export type Scenario =
   | `trace-tree-${number}`
   | 'json-observation-429'
   | 'json-observation-long-success'
+  | 'json-observation-long-stream-retry-success'
   | 'json-observation-long-result-retry-success'
   | `json-observation-long-auth-${401 | 403 | 500}-success`
   | 'json-observation-long-host-full-success'
@@ -22,21 +23,18 @@ export type Scenario =
   | 'json-malformed-incomplete'
   | 'json-owner-capture'
   | 'json-output'
+  | 'json-final-text'
   | 'json-fenced'
-  | 'json-fence-then-text'
   | 'json-prose-then-object'
   | 'json-object-then-fence'
-  | 'json-object-then-text'
   | 'json-fence-then-object'
   | 'json-authority'
-  | 'json-overflow'
   | 'json-no-terminal'
   | 'json-malformed'
-  | 'json-malformed-always-true'
-  | 'json-tool-only'
   | 'json-ambiguous'
   | 'json-native-failed'
   | 'dispatch-refused'
+  | 'dispatch-partial'
   | 'dispatch-lost-reply'
   | 'terminal-ceiling'
   | 'create-408'
@@ -260,7 +258,7 @@ export function terminal(run: NativeRun, scenario: Scenario) {
       type: 'message.part.updated',
       data: { part: { id: 'final-answer', type: 'text', text: processResult.output } },
     }
-    const tools = scenario === 'json-tool-only' || scenario === 'json-ambiguous'
+    const tools = scenario === 'json-ambiguous'
     const success = processResult.exitCode === 0
     return [
       {
@@ -309,12 +307,9 @@ export function terminal(run: NativeRun, scenario: Scenario) {
           executionId: run.executionId,
           success,
           status: success ? 'success' : 'failed',
-          finalText: scenario.endsWith('-incomplete')
-            ? processResult.output
-            : tools
-              ? scenario === 'json-ambiguous'
-                ? processResult.output
-                : 'Reading evidence.\n'
+          finalText:
+            scenario.endsWith('-incomplete') || tools
+              ? processResult.output
               : `Reading evidence.\n${processResult.output}`,
           ...(success
             ? {}

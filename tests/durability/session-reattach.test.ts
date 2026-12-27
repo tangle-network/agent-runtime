@@ -105,7 +105,11 @@ const referenceDir = await mkdtemp(join(tmpdir(), 'session-kill-resume-ref-'))
 const referenceExit = await runPhase(referenceDir, '1')
 if (referenceExit.code !== 0) throw new Error(`reference run failed: ${referenceExit.stderr}`)
 const reference = parseReport(referenceExit.stdout)
-const cases: string[] = referenceLabels(referenceDir, '1')
+// One of three identical workers, and only while a session is open: once all three settle the run
+// is the one graph-kill-resume.test.ts kills.
+const cases: string[] = referenceLabels(referenceDir, '1').filter(
+  (label) => !/^(session:(builder|verifier)|driver:turn:[456]|tool:commit):/.test(label),
+)
 await rm(referenceDir, { recursive: true, force: true })
 
 describe('runGraph kill-and-resume conformance (session-backed workers, re-attach)', () => {

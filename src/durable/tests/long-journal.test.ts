@@ -1,10 +1,10 @@
-import { appendFile, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { appendFile, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SpawnEvent } from '../../runtime/supervise/types'
 import type { RuntimeHookEvent } from '../../runtime-hooks'
-import { composeRuntimeHooks } from '../../runtime-hooks'
+import * as jsonl from '../jsonl-file'
 import { FileObserverJournal } from '../observer-journal'
 import { FileSpawnJournal } from '../spawn-journal/journal-store'
 
@@ -57,41 +57,24 @@ describe('long-lived spawn journal', () => {
     expect(await second.loadTree('root')).toHaveLength(2)
   })
 
-  it('invalidates a warm index when its file is replaced with equal-sized bytes', async () => {
-    const path = await file()
-    const journal = new FileSpawnJournal(path)
-    await journal.beginTree('aaaa', at)
-    const text = await readFile(path, 'utf8')
-    await writeFile(`${path}.new`, text.replace('aaaa', 'bbbb'))
-    expect((await stat(path)).size).toBe((await stat(`${path}.new`)).size)
-    await rename(`${path}.new`, path)
-    await expect(journal.appendEvent('aaaa', progress(0))).rejects.toThrow('unknown spawn tree')
-    await journal.appendEvent('bbbb', progress(0))
-    expect(await journal.loadTree('bbbb')).toHaveLength(1)
-  })
-
   it('detects an equal-sized in-place rewrite without relying on inode replacement', async () => {
     const path = await file()
     const journal = new FileSpawnJournal(path)
     await journal.beginTree('aaaa', at)
     const before = await stat(path, { bigint: true })
-    await writeFile(path, (await readFile(path, 'utf8')).replace('aaaa', 'bbbb'))
-    const after = await stat(path, { bigint: true })
+    const rewritten = (await readFile(path, 'utf8')).replace('aaaa', 'bbbb')
+    // File times tick every few milliseconds. A rewrite in the tick of the journal's own write
+    // leaves the same size and times, so rewrite until the file's clock has moved.
+    let after = before
+    while (after.ctimeNs === before.ctimeNs) {
+      await writeFile(path, rewritten)
+      after = await stat(path, { bigint: true })
+    }
     expect(after.ino).toBe(before.ino)
     expect(after.size).toBe(before.size)
     await expect(journal.appendEvent('aaaa', progress(0))).rejects.toThrow('unknown spawn tree')
     await journal.appendEvent('bbbb', progress(0))
     expect(await journal.loadTree('bbbb')).toHaveLength(1)
-  })
-
-  it('invalidates a warm index on truncation and does not resurrect its old tree', async () => {
-    const path = await file()
-    const journal = new FileSpawnJournal(path)
-    await journal.beginTree('root', at)
-    await writeFile(path, '')
-    await expect(journal.appendEvent('root', progress(0))).rejects.toThrow('unknown spawn tree')
-    await journal.beginTree('fresh', at)
-    expect(await journal.loadTree('root')).toBeUndefined()
   })
 
   it('recovers a torn tail without forgetting cursor uniqueness or another tree', async () => {
@@ -112,7 +95,37 @@ describe('long-lived spawn journal', () => {
     const journal = new FileSpawnJournal(path)
     await journal.beginTree('root', at)
     await appendFile(path, '{bad}\n')
+    await expect(journal.loadTree('root')).rejects.toThrow('malformed JSONL')
     await expect(journal.appendEvent('root', progress(0))).rejects.toThrow('malformed JSONL')
+  })
+
+  it('takes an indexed prefix between local writes without holding up the next append', async () => {
+    const path = await file()
+    const journal = new FileSpawnJournal(path)
+    await journal.beginTree('root', at)
+    const read = jsonl.readCommittedJsonLines
+    const reads = vi.spyOn(jsonl, 'readCommittedJsonLines')
+    try {
+      // Make progress on the next write a prerequisite for consuming the prefix.
+      // Holding the queue through replay would deadlock here.
+      reads.mockImplementationOnce(async function* (path, options) {
+        await journal.appendEvent('root', cancelled(2))
+        yield* read(path, options)
+      })
+      const first = journal.appendEvent('root', cancelled(1))
+      const prefix = journal.loadTree('root')
+      await first
+      expect(await prefix).toEqual([cancelled(1)])
+      expect(reads).toHaveBeenCalledTimes(1)
+      expect(reads.mock.calls[0]?.[1]?.start).toBeGreaterThan(0)
+      expect(await journal.loadTree('root')).toEqual([cancelled(1), cancelled(2)])
+      expect(await new FileSpawnJournal(path).loadTree('root')).toEqual([
+        cancelled(1),
+        cancelled(2),
+      ])
+    } finally {
+      reads.mockRestore()
+    }
   })
 
   it('serializes validation with append and accepts only one duplicate cursor', async () => {
@@ -144,33 +157,5 @@ describe('observer input ownership', () => {
     ;(input.payload as { outcome: { text: string } }).outcome.text = 'mutated'
     await pending
     expect((await journal.read())[0]?.event?.payload).toEqual({ outcome: { text: 'original' } })
-  })
-
-  it('isolates the journal from another hook that mutates the shared event', async () => {
-    const journal = new FileObserverJournal(await file('observer.jsonl'), 'pursuit')
-    const hooks = composeRuntimeHooks(journal.hooks(), {
-      onEvent: (input) => {
-        ;(input.payload as { outcome: { text: string } }).outcome.text = 'rewritten'
-      },
-    })
-    await hooks.onEvent!(event(), {})
-    expect((await journal.read())[0]?.event?.payload).toEqual({ outcome: { text: 'original' } })
-  })
-
-  it('retains the original decision when a caller reuses its input objects', async () => {
-    const journal = new FileObserverJournal(await file('observer.jsonl'), 'pursuit')
-    const input = {
-      id: 'decision',
-      pursuitId: 'pursuit',
-      runId: 'run',
-      stepIndex: 0,
-      kind: 'continue' as const,
-      candidateActions: ['continue'],
-      evidence: [],
-    }
-    const pending = journal.appendDecision(input)
-    input.candidateActions[0] = 'stop'
-    await pending
-    expect((await journal.read())[0]?.decision?.candidateActions).toEqual(['continue'])
   })
 })

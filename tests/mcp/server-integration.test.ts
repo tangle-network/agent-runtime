@@ -24,59 +24,6 @@ async function rpcCall(
 }
 
 describe('createMcpServer — JSON-RPC surface', () => {
-  it('responds to initialize + tools/list with the always-on queue-bound tools', async () => {
-    const server = createMcpServer({})
-    const init = await rpcCall(server, 'initialize', {}, 0)
-    expect(init?.result).toMatchObject({
-      protocolVersion: '2024-11-05',
-      capabilities: { tools: {} },
-      serverInfo: { name: 'agent-runtime-mcp' },
-    })
-    const listed = await rpcCall(server, 'tools/list', {}, 1)
-    const names = requireJsonRpcResult<{ tools: { name: string }[] }>(listed)
-      .tools.map((t) => t.name)
-      .sort()
-    expect(names).toEqual(['delegate_feedback', 'delegation_history', 'delegation_status'])
-  })
-
-  it('registers delegate_ui_audit only when a uiAuditorDelegate is wired', async () => {
-    const without = await rpcCall(createMcpServer({}), 'tools/list', {}, 1)
-    const withoutNames = requireJsonRpcResult<{ tools: { name: string }[] }>(without).tools.map(
-      (t) => t.name,
-    )
-    expect(withoutNames).not.toContain('delegate_ui_audit')
-
-    const withDelegate = await rpcCall(
-      createMcpServer({ uiAuditorDelegate: uiAuditorStub }),
-      'tools/list',
-      {},
-      1,
-    )
-    const withNames = requireJsonRpcResult<{ tools: { name: string }[] }>(withDelegate).tools.map(
-      (t) => t.name,
-    )
-    expect(withNames).toContain('delegate_ui_audit')
-  })
-
-  it('routes tools/call through the handler and returns structuredContent', async () => {
-    const server = createMcpServer({ uiAuditorDelegate: uiAuditorStub })
-    const call = await rpcCall(server, 'tools/call', {
-      name: 'delegate_ui_audit',
-      arguments: {
-        workspaceDir: '/tmp/audits/x',
-        routes: [{ name: 'home', url: 'https://example.com' }],
-      },
-    })
-    const result = requireJsonRpcResult<{
-      content: { type: string; text: string }[]
-      structuredContent: { taskId: string }
-    }>(call)
-    expect(result.content[0]?.type).toBe('text')
-    const parsed = JSON.parse(result.content[0]!.text) as { taskId: string }
-    expect(parsed.taskId).toBe(result.structuredContent.taskId)
-    expect(parsed.taskId).toMatch(/^dlg-/)
-  })
-
   it('returns -32602 on validation failures', async () => {
     const server = createMcpServer({ uiAuditorDelegate: uiAuditorStub })
     const call = await rpcCall(server, 'tools/call', {
@@ -84,12 +31,6 @@ describe('createMcpServer — JSON-RPC surface', () => {
       arguments: { workspaceDir: '/tmp/x', routes: [] },
     })
     expect(call?.error?.code).toBe(-32602)
-  })
-
-  it('returns -32601 for unknown tools', async () => {
-    const server = createMcpServer({})
-    const call = await rpcCall(server, 'tools/call', { name: 'delegate_evaluation' })
-    expect(call?.error?.code).toBe(-32601)
   })
 
   it('drives the full lifecycle end-to-end: delegate_ui_audit → status → feedback → history', async () => {

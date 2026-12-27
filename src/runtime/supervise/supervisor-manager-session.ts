@@ -7,7 +7,9 @@ import { type CoordinationMcpHandle, serveCoordinationMcpForManager } from './co
 import type { DriverAttemptStop } from './driver-attempt-evidence'
 import type { RootSteer } from './driver-control-acknowledgers'
 import { createInbox, INBOX_RECEIPT_KEY, type Inbox, type InboxReceipt } from './inbox'
+import { machineBoundDrives } from './machine-wait'
 import { isPeerMailEnvelope, PEER_MAIL_WIRE_KEY } from './peer-mail'
+import { reportScopeOwnerMachine } from './scope-owner-materialization'
 import { createProgressTracker, progressStop, type SettledLedger } from './stop-rules'
 import type {
   CoordinationBinding,
@@ -87,7 +89,7 @@ export interface ManagerActState {
 export interface ManagerSession {
   readonly state: ManagerActState
   readonly mcp: CoordinationMcpHandle
-  readonly controls: CoordinationTools
+  readonly controls: Awaited<ReturnType<typeof serveCoordinationMcpForManager>>['controls']
   /** Proves the public coordination route once; each drive awaits it before admitting a harness. */
   readonly reachable: () => Promise<void>
 }
@@ -137,6 +139,11 @@ export async function openManagerSession(
   state.ledger = mcp
   config.live.coordinator = mcp
   config.live.inbox = managerInboxRoute(config, state, controls)
+  // The inbox opens before the first turn is placed. A manager that needs a machine reads nothing
+  // until its provider has one, and its drive reports that; any other reads from now on.
+  reportScopeOwnerMachine(scope, {
+    state: machineBoundDrives.has(config.driveHarness) ? 'acquiring' : 'ready',
+  })
   return { state, mcp, controls, reachable: served.reachable }
 }
 
@@ -228,6 +235,7 @@ function serveManagerCoordination(
       },
       ...(deps.replaySettlements ? { replaySettlements: true } : {}),
       ...(deps.preflightSpawn ? { preflightSpawn: deps.preflightSpawn } : {}),
+      ...(deps.spawnCeilings ? { spawnCeilings: deps.spawnCeilings } : {}),
       ...(deps.resolveSpawnProfile ? { resolveSpawnProfile: deps.resolveSpawnProfile } : {}),
       ...(deps.composeSpawnProfile ? { composeSpawnProfile: deps.composeSpawnProfile } : {}),
       ...(deps.profiles ? { profiles: deps.profiles } : {}),
@@ -266,7 +274,7 @@ function managerInboxRoute(
   state: ManagerActState,
   controls: CoordinationTools,
 ): (message: unknown) => boolean {
-  const { deliver, deliverReady, deps } = config
+  const { deliver, deliverReady } = config
   const { nextTurnInbox } = state
   const withNextTurnFallback = (message: unknown): unknown => {
     if (message === null || typeof message !== 'object') return message
@@ -295,7 +303,7 @@ function managerInboxRoute(
       message !== null && typeof message === 'object'
         ? (message as Record<string, unknown>)[PEER_MAIL_WIRE_KEY]
         : undefined
-    if (deps.peerMailUrl && isPeerMailEnvelope(envelope)) {
+    if (isPeerMailEnvelope(envelope)) {
       return nextTurnInbox.deliver({ [PEER_MAIL_WIRE_KEY]: envelope })
     }
     return controls.receiveLeadMessage(message)

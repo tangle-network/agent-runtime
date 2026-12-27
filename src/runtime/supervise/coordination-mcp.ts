@@ -1,4 +1,5 @@
 /** Serve Runtime coordination as bounded HTTP MCP over one live scope. @experimental */
+import { createHmac } from 'node:crypto'
 import { isIP } from 'node:net'
 import { type AgentProfile, ProxySecretScopeSchema } from '@tangle-network/agent-interface'
 import { ConfigError } from '../../errors'
@@ -15,6 +16,7 @@ import type {
   MakeWorkerAgent,
   PeerAuditAccess,
   SettledWorker,
+  SpawnCeilings,
   SpawnPreflight,
   SuperviseProfileEntry,
 } from '../../mcp/tools/coordination-contracts'
@@ -261,6 +263,7 @@ export async function serveCoordinationMcp(
     peerMail?: boolean | { limits?: Partial<PeerMailLimits> }
     /** Async pre-journal gate before assignment or budget reservation. */
     preflightSpawn?: SpawnPreflight
+    spawnCeilings?: SpawnCeilings
     resolveSpawnProfile?: (profile: AgentProfile) => AgentProfile
     composeSpawnProfile?: (profile: AgentProfile) => AgentProfile
     profiles?: ReadonlyMap<string, SuperviseProfileEntry>
@@ -413,6 +416,9 @@ export async function serveCoordinationMcpForManager(
   const server = createCoordinationListener(ctx, { coord, mcp, servedTools, background })
   server.requestTimeout = requestTimeoutMs
   server.headersTimeout = requestTimeoutMs
+  // Preserve the advertised reuse window. Allow one response fence for buffered
+  // requests to reach the parser before an idle socket is retired.
+  server.keepAliveTimeoutBuffer = Math.max(server.keepAliveTimeoutBuffer, responseFenceMs)
 
   const port = await new Promise<number>((resolve, reject) => {
     server.once('error', reject)
@@ -524,7 +530,19 @@ export async function serveCoordinationMcpForManager(
     return stop
   }
   const mailbox = coord.peerMail
-  mailbox?.setEndpoint(`${url.replace(/\/$/, '')}/mail`)
+  const signing =
+    typeof opts.authentication === 'object' ? opts.authentication.signingKeys : undefined
+  const mailKey = signing?.keys[signing.activeKeyId]
+  mailbox?.setEndpoint(
+    `${url.replace(/\/$/, '')}/mail`,
+    mailKey === undefined
+      ? undefined
+      : (assignmentId) =>
+          createHmac('sha256', mailKey)
+            .update(JSON.stringify(['peer-mail', identity.runId, identity.actorId, assignmentId]))
+            .digest('hex')
+            .slice(0, 32),
+  )
 
   const handle: CoordinationMcpHandle = {
     reserveManagerInput: coord.reserveManagerInput,

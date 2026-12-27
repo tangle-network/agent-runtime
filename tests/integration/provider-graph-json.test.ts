@@ -10,7 +10,12 @@ import { afterAll, beforeAll, expect, it } from 'vitest'
 import { verifyWorkspaceSnapshotArtifacts } from '../../src/candidate-execution/artifacts'
 import { contentAddress } from '../../src/durable/content-address'
 import { durableRunToolSpans } from '../../src/durable/run-tool-spans'
-import { createExecutor, FileResultBlobStore, type SpawnEvent } from '../../src/runtime'
+import {
+  createExecutor,
+  FileResultBlobStore,
+  runToolSpans,
+  type SpawnEvent,
+} from '../../src/runtime'
 import { createPrivateCasArtifactPort } from '../../src/runtime/private-cas'
 import { testAgentProfile } from '../kernel/test-agent-profile'
 import {
@@ -31,20 +36,16 @@ afterAll(async () => {
 
 it.each<Scenario>([
   'json-output',
+  'json-final-text',
   'json-fenced',
-  'json-fence-then-text',
-  // Two layouts recorded graph turns ended with; then text after a trailing object, and an object
-  // after text after a fence, both of which stay refused.
+  // Two layouts recorded graph turns ended with; then an object after text after a fence, which
+  // stays refused.
   'json-prose-then-object',
   'json-object-then-fence',
-  'json-object-then-text',
   'json-fence-then-object',
   'json-authority',
-  'json-overflow',
   'json-no-terminal',
   'json-malformed',
-  'json-malformed-always-true',
-  'json-tool-only',
   'json-ambiguous',
   'json-native-failed',
 ])(
@@ -61,6 +62,30 @@ it.each<Scenario>([
         expect(committed).toHaveLength(1)
         expect((await fixture.state()).runs).toHaveLength(1)
         await fixture.killCoordinator()
+        if (scenario === 'json-output') {
+          const evidence = checkpoint.find(
+            (row) => row.kind === 'execution-evidence' && row.attemptTrace,
+          )
+          if (evidence?.kind !== 'execution-evidence' || !evidence.attemptTrace)
+            throw new Error('No tool trace was saved before worker settlement')
+          expect(evidence.attemptId).toBeTruthy()
+          expect(checkpoint.some((row) => row.kind === 'settled' && row.id === evidence.id)).toBe(
+            false,
+          )
+          const [turn] = (await fixture.state()).runs
+          const spans = await runToolSpans({
+            workers: [{ id: evidence.id, trace: evidence.attemptTrace }],
+            blobs: new FileResultBlobStore(join(fixture.directory, 'run', 'blobs')),
+          })
+          expect(spans).toMatchObject([
+            {
+              runId: evidence.id,
+              toolName: 'node-process',
+              status: 'ok',
+              attributes: { toolCallId: turn!.executionId },
+            },
+          ])
+        }
         await fixture.control({ finish: true })
         await fixture.resume()
         await fixture.acknowledgeNativeReplay(1)
@@ -87,6 +112,7 @@ it.each<Scenario>([
       const result = object(graph.result)
       const success = [
         'json-output',
+        'json-final-text',
         'json-fenced',
         'json-prose-then-object',
         'json-object-then-fence',
@@ -235,7 +261,9 @@ it.each<Scenario>([
         )
         const answers = await Promise.all(results.map((row) => blobs.get(row.outRef)))
         expect(answers).toContainEqual(
-          expect.objectContaining({ merge_sha: '27a9d985a054cab5287e4f1b9d35687e4295f5ca' }),
+          scenario === 'json-final-text'
+            ? { content: '[[ ## answer ## ]]\n{"approved":false}\n[[ ## completed ## ]]' }
+            : expect.objectContaining({ merge_sha: '27a9d985a054cab5287e4f1b9d35687e4295f5ca' }),
         )
         expect(answers).toContainEqual(expect.objectContaining({ approved: true }))
       } else if (scenario === 'json-no-terminal') {

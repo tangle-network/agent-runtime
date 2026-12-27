@@ -6,8 +6,11 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import { Sandbox } from '@tangle-network/sandbox'
 import { expect, it, onTestFinished } from 'vitest'
+import { scanMaterializedWorkspaceManifest } from '../../src/candidate-execution/artifacts'
+import { contentAddress } from '../../src/durable/content-address'
 import { parseCommittedJsonLines } from '../../src/durable/jsonl-file'
 import { loadSpawnForest } from '../../src/durable/spawn-journal/spawn-forest'
 import type { IsolatedCheckOutputEvidence } from '../../src/runtime/isolated-checker'
@@ -20,6 +23,7 @@ import {
   createInMemoryRunContext,
 } from '../../src/runtime/supervise/run-context'
 import { validateStoredGraph } from '../../src/runtime/supervise/stored-graph-validation'
+import { parseWorkerToolTraceArtifact } from '../../src/runtime/supervise/trace-evidence'
 import { projectTopGraphRoutes, serveTopWeb, type TopSnapshotFrame } from '../../src/tui'
 
 const run = promisify(execFile)
@@ -106,11 +110,49 @@ it('runs check nodes, loops on /pass=false, and hands evidence to a downstream c
       ['report', 0],
     ])
     expect(receipts[1]).toMatchObject({ valid: false, output: 'count=1 target=2\n' })
-    const forest = await loadSpawnForest(createFileRunContext(runDir).journal, 'check-loop')
+    const context = createFileRunContext(runDir)
+    const forest = await loadSpawnForest(context.journal, 'check-loop')
     const checks = forest.nodes.filter((node) => node.runtime === 'graph-check')
     expect(checks.map((node) => node.providerModel)).toEqual(
       receipts.map(() => ({ status: 'known', attempts: [], models: [] })),
     )
+    for (const row of receipts) {
+      const { binding, checkDigest, nodeId, attemptId, exitCode } = row
+      const check = checks.find((node) => node.id === nodeId)!
+      const receiptDigest = contentAddress(row)
+      const hash = contentAddress({ binding, checkDigest, nodeId, attemptId }).slice(7, 31)
+      const staged = await scanMaterializedWorkspaceManifest(join(runDir, 'graph-evidence', hash))
+      const inputDigest = canonicalCandidateDigest(staged)
+      const transcriptDigest = contentAddress(row.output)
+      expect(row.observation).toMatchObject({ transport: 'local', inputDigest, transcriptDigest })
+      expect(check.materialization).toMatchObject({
+        status: 'known',
+        backend: 'graph-check',
+        execution: { kind: 'graph-check-receipt', id: receiptDigest },
+        model: { status: 'unknown' },
+        resources: { status: 'unknown' },
+      })
+      expect(check.executionBindings).toMatchObject([
+        { status: 'known', attemptId, descriptor: { disposition: 'executed', receiptDigest } },
+      ])
+      expect(check.trace).toMatchObject({ status: 'available', spanCount: 1 })
+      if (check.trace?.status !== 'available') throw new Error('missing command trace')
+      const ref = check.trace.traceRef
+      const { spans } = parseWorkerToolTraceArtifact(await context.blobs.get(ref), ref)
+      expect(spans).toMatchObject([
+        {
+          toolName: 'graph-check',
+          status: row.valid ? 'ok' : 'error',
+          attributes: { toolCallId: attemptId, exitCode },
+          args: { checkDigest, binding, transport: 'local', inputDigest },
+          result: { receiptDigest, transcriptDigest, outputTruncated: false },
+        },
+      ])
+      const visible = JSON.stringify([spans, check.materialization, check.executionBindings])
+      expect(visible).not.toContain(directory)
+      expect(visible).not.toContain('GITHUB_TOKEN')
+      expect(visible).not.toContain('ghs_check_node_proof_secret')
+    }
     expect(result.result.providerModel).toMatchObject({ status: 'unknown', models: [] })
     // A resolved secret never leaves the check: not in a receipt, not in downstream evidence.
     const journal = await readFile(file, 'utf8')
@@ -363,7 +405,41 @@ check: { node: intake, pointer: /pass, equals: true }
   await expect(
     runGraph(graph, { ...options, resume: true, trigger: { ...trigger, deliveryId: 'event-2' } }),
   ).rejects.toThrow(/taskDigest|different task/)
+  // Restore only the driver's committed check file. There is no settled graph or journal to
+  // short-circuit execution. The new attempt must carry the original receipt without a tool call.
+  const restored = join(directory, 'restored')
+  const file = 'command-checks.jsonl'
+  const original = await readFile(join(options.runDir, file), 'utf8')
+  await mkdir(restored)
+  await writeFile(join(restored, file), original)
+  const [receipt] = parseCommittedJsonLines<Record<string, unknown>>(original, file)
+  expect((await runGraph(graph, { ...options, runDir: restored })).result.kind).toBe('winner')
+  const { journal } = createFileRunContext(restored)
+  const forest = await loadSpawnForest(journal, options.runId)
+  const [node] = forest.nodes.filter((n) => n.runtime === 'graph-check')
+  const [binding] = node!.executionBindings!
+  expect(binding).toMatchObject({
+    status: 'known',
+    descriptor: { disposition: 'replay', receiptDigest: contentAddress(receipt) },
+  })
+  expect(binding!.attemptId).not.toBe(receipt!.attemptId)
+  expect(node!.trace).toEqual({ status: 'unavailable', reason: 'no-tool-spans-captured' })
+  expect(await readFile(join(restored, file), 'utf8')).toBe(original)
   expect(await readFile(join(cwd, 'count'), 'utf8')).toBe('ran\n')
+  const changed = join(directory, 'different-task')
+  await mkdir(changed)
+  await writeFile(join(changed, file), original)
+  const next = await loadGraphFile(join(directory, 'trigger.yaml'), {
+    source: source.replace('hello: world', 'hello: again'),
+  })
+  expect(
+    (await runGraph(graphFromStored(next.graph), { ...options, runDir: changed })).result.kind,
+  ).toBe('winner')
+  expect(JSON.parse(await readFile(join(cwd, 'received.json'), 'utf8'))).toEqual({
+    task: { hello: 'again' },
+    trigger,
+  })
+  expect(await readFile(join(cwd, 'count'), 'utf8')).toBe('ran\nran\n')
 }, 60_000)
 
 /** Run one box check node against a Sandbox HTTP peer. The peer runs the box's `find` for real over
@@ -373,7 +449,12 @@ check: { node: intake, pointer: /pass, equals: true }
 async function boxCheck(
   runtimeField: string,
   tear = false,
-  capture?: { exit: number; missing?: boolean; trigger?: Record<string, unknown> },
+  capture?: {
+    exit: number
+    missing?: boolean
+    refuseDelete?: boolean
+    trigger?: Record<string, unknown>
+  },
 ) {
   const directory = await mkdtemp(join(tmpdir(), 'graph-check-runtime-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
@@ -389,7 +470,7 @@ async function boxCheck(
     filesystemIncarnationId: '11111111-1111-4111-8111-111111111111',
     filesystemIncarnationProvenance: 'fresh',
     filesystemIncarnationReadiness: 'ready',
-    resources: { cpuCores: 8, memoryMB: 16384, diskGB: 10 },
+    resources: { cpuCores: 8, memoryMB: 12288, diskGB: 10 },
     egressPolicy: { mode: 'blocked' },
     createReceipt: {
       outcome: 'created',
@@ -412,6 +493,7 @@ async function boxCheck(
     }
     if (path === self) {
       if (method === 'DELETE') {
+        if (capture?.refuseDelete) return { status: 409, body: { error: 'box still busy' } }
         await rm(root, { recursive: true, force: true })
         return { outcome: 'destroyed' }
       }
@@ -596,8 +678,18 @@ it('retains complete redacted check logs in run evidence after cloud cleanup on 
       exitCode: exit,
       valid: exit === 0,
       outputs: { status: 'retained', missing: [] },
+      observation: {
+        transport: 'sandbox',
+        inputDigest: receipt.outputs.inputDigest,
+        grantedMemoryMB: 12288,
+      },
       box: { sandboxId: 'sandbox-check-box', inputDigest: receipt.outputs.inputDigest },
     })
+    const { nodes } = JSON.parse(result.said).result.tree
+    const applied = nodes.find((node: { runtime: string }) => node.runtime === 'graph-check')
+      .materialization.resources
+    expect(applied).toMatchObject({ status: 'known', memoryMb: 12288, origin: 'reported' })
+    expect(applied).not.toHaveProperty('cpu')
     const reopened = createPrivateCasArtifactPort(
       join(result.directory, 'cas'),
       'graph-check-proof',
@@ -612,6 +704,26 @@ it('retains complete redacted check logs in run evidence after cloud cleanup on 
     expect(result.said).not.toContain('private-check-log-secret')
     expect(result.said).not.toContain('"sandboxId"')
   }
+}, 60_000)
+
+it('keeps the verified input when a successful check cannot release its sandbox', async () => {
+  const result = await boxCheck('', true, { exit: 0, refuseDelete: true })
+  expect(result.requests).toContain('DELETE /v1/sandboxes/sandbox-check-box')
+  const receipt = result.evidence
+    .map(
+      (e) =>
+        (e as { graphCheckReceipt?: { outputs: IsolatedCheckOutputEvidence } }).graphCheckReceipt,
+    )
+    .find(Boolean)!
+  expect(receipt).toMatchObject({
+    exitCode: 0,
+    valid: false,
+    nativeValid: false,
+    outputs: { status: 'retained' },
+    observation: { transport: 'sandbox', inputDigest: receipt.outputs.inputDigest },
+  })
+  expect(receipt.outputs.inputDigest).toMatch(/^sha256:[a-f0-9]{64}$/)
+  expect(result.said).toContain('"kind":"no-winner"')
 }, 60_000)
 
 it('records incomplete retention as a failed check and keeps private recovery custody out of routed output', async () => {
@@ -698,3 +810,104 @@ check: { node: verify, pointer: /pass, equals: true }
     ['verify', [routes[0]!.id]],
   ])
 }, 125_000)
+
+async function interruptibleCheck() {
+  const directory = await mkdtemp(join(tmpdir(), 'committed-graph-check-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const cwd = join(directory, 'work')
+  await mkdir(cwd)
+  await writeFile(
+    join(directory, 'checks.yaml'),
+    `
+graph: interrupted-check
+workspace: cwd
+nodes:
+  - id: publish
+    check: { command: 'echo publish >> publishes' }
+entry: [publish]
+edges: []
+budget: { maxIterations: 2 }
+check: { node: publish, pointer: /pass, equals: true }
+`,
+  )
+  const runner = (phase: string) =>
+    run(
+      process.execPath,
+      [
+        '--import',
+        'tsx',
+        'tests/integration/fixtures/interrupted-graph-check.ts',
+        directory,
+        phase,
+      ],
+      { timeout: 60_000 },
+    )
+  const runDir = join(directory, 'run')
+  const file = join(runDir, 'command-checks.jsonl')
+  return { cwd, file, runDir, runner }
+}
+
+it('resumes a committed command binding after a driver kill and refuses a changed receipt', async () => {
+  const { cwd, file, runDir, runner } = await interruptibleCheck()
+  for (const corrupt of [false, true]) {
+    await expect(runner('after-binding')).rejects.toMatchObject({ signal: 'SIGKILL' })
+    const original = await readFile(file, 'utf8')
+    const receipt = JSON.parse(original)
+    const events = async () =>
+      (await createFileRunContext(runDir).journal.loadTree('interrupted-check'))!.filter(
+        (e) => e.id === receipt.nodeId,
+      )
+    const before = await events()
+    expect(before.at(-1)?.kind).toBe('execution-bound')
+    expect(before.filter((e) => e.kind === 'materialized')).toHaveLength(1)
+    if (corrupt) {
+      await writeFile(file, JSON.stringify({ ...receipt, output: 'changed' }) + '\n')
+      await expect(runner('resume')).rejects.toThrow(
+        /committed check receipt is missing or changed/,
+      )
+      expect(await readFile(join(cwd, 'publishes'), 'utf8')).toBe('publish\npublish\n')
+    } else {
+      await runner('resume')
+      const after = await events()
+      const bindings = after.filter((e) => e.kind === 'execution-bound').map((e) => e.binding)
+      expect(after.filter((e) => e.kind === 'materialized')).toEqual(
+        before.filter((e) => e.kind === 'materialized'),
+      )
+      expect(bindings).toMatchObject(
+        ['executed', 'replay'].map((disposition) => ({
+          status: 'known',
+          descriptor: { disposition, receiptDigest: contentAddress(receipt) },
+        })),
+      )
+      expect(bindings[0]!.attemptId).not.toBe(bindings[1]!.attemptId)
+      expect(await readFile(file, 'utf8')).toBe(original)
+      expect(await readFile(join(cwd, 'publishes'), 'utf8')).toBe('publish\n')
+      await rm(runDir, { recursive: true })
+    }
+  }
+}, 245_000)
+
+it('keeps a committed check binding when the first attempt reported no profile', async () => {
+  const { cwd, file, runDir, runner } = await interruptibleCheck()
+  // Fail staging before the first command, leaving the node's immutable profile unknown.
+  await mkdir(runDir)
+  const staging = join(runDir, 'graph-evidence')
+  await writeFile(staging, 'blocked')
+  await expect(runner('after-failure')).rejects.toMatchObject({ signal: 'SIGKILL' })
+  await rm(staging)
+  await expect(runner('resume-after-binding')).rejects.toMatchObject({ signal: 'SIGKILL' })
+  const receipt = JSON.parse(await readFile(file, 'utf8'))
+  const events = (await createFileRunContext(runDir).journal.loadTree('interrupted-check'))!.filter(
+    (event) => event.id === receipt.nodeId,
+  )
+  expect(events.filter((event) => event.kind === 'materialized')).toMatchObject([
+    { receipt: { status: 'unknown' } },
+  ])
+  expect(events.at(-1)).toMatchObject({
+    kind: 'execution-bound',
+    binding: { status: 'known', descriptor: { receiptDigest: contentAddress(receipt) } },
+  })
+  await rm(file)
+  await expect(runner('resume')).rejects.toThrow(/committed check receipt is missing or changed/)
+  expect(await readFile(join(cwd, 'publishes'), 'utf8')).toBe('publish\n')
+}, 185_000)

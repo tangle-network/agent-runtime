@@ -22,6 +22,7 @@ import type { RuntimeFailureCause } from '../../runtime/failure-cause'
 import type { CheckVerdict, DeliverableSpec } from '../../runtime/supervise/completion-gate'
 import type { CheckRead } from '../../runtime/supervise/continuation'
 import type { BusRecord, BusStats } from '../../runtime/supervise/event-bus'
+import type { GoodWhen, WorkJudgement } from '../../runtime/supervise/judgement'
 import type { PeerMailbox, PeerMailLimits } from '../../runtime/supervise/peer-mail'
 import type { McpToolDescriptor } from '../server'
 import type {
@@ -42,6 +43,7 @@ import type {
   AuthorizeDownMessage,
   ContinuityMode,
   DownMessageEvent,
+  SteerExpectation,
   WorkerResumeContext,
 } from './coordination-messages'
 import type {
@@ -72,7 +74,10 @@ export interface SettledWorker {
   /** Conserved spend. Missing means unavailable; unknown accounting remains explicitly unknown. */
   readonly spent?: Spend
   readonly score?: number
+  /** The worker completed its assignment. It says nothing about how good the output is. */
   readonly valid?: boolean
+  /** Whether the output was good, and who said so. Absent: nobody was asked. */
+  readonly judgement?: WorkJudgement
   readonly outRef?: string
   readonly reason?: string
   /** Why a `down` worker failed, as values: branch on `code` and `owner`, never on `reason`. */
@@ -100,6 +105,16 @@ export interface SettledWorker {
 
 /** The machine a worker asks for: the canonical create-time resource request. */
 export type ResourceRequest = NonNullable<CreateAgentEnvironmentInput['resources']>
+
+/** What a run admits for a launch, as `CoordinationToolsOptions.spawnCeilings` carries it. */
+export interface SpawnCeilings {
+  /** The run's `maxDepth`. A manager at scope depth `d` starts workers at depth `d + 1`, and a
+   *  worker can start workers of its own only while `d + 1 < maxDepth`. */
+  readonly maxDepth?: number
+  /** The largest machine the spawn pre-flight admits for `spawn_worker`'s `resources`; `{}` admits
+   *  none. Absent when no pre-flight judges the argument. */
+  readonly maxWorkerResources?: ResourceRequest
+}
 
 /** Immutable task, allocation, identity attribution, and semantic key supplied while a manager's
  * complete worker profile is prepared for one spawn. */
@@ -143,6 +158,8 @@ export interface WorkerSpawnContext {
    *  it to hand the successor its predecessor's workspace or retained output; Runtime mounts
    *  nothing on its behalf. Independent of `resume`, which re-attaches the same node's session. */
   readonly successorOf?: string
+  /** What the manager said would show this worker's output is good (`spawn_worker`'s `goodWhen`). */
+  readonly goodWhen?: GoodWhen
   /** Present only when a map route started this spawn ({@link MapOnSettleRoute}) — authored by
    *  the runtime, never accepted from tool arguments. A node-pinning seam reads it to admit the
    *  map's item or join node, which no driver may spawn. */
@@ -351,6 +368,12 @@ export interface CoordinationToolsOptions {
    */
   readonly preflightSpawn?: SpawnPreflight
   /**
+   * What this run admits for a launch, when the caller knows it, so `spawn_worker` offers only
+   * arguments that can succeed and reports truthfully whether a new worker can lead. Omit = the
+   * tool publishes every argument and judges lead rights by the worker's grants alone.
+   */
+  readonly spawnCeilings?: SpawnCeilings
+  /**
    * OPT-IN pre-journal PROFILE resolution: maps the profile a driver authored to the profile that
    * will actually run — both the spawn and `preflightSpawn`'s gate see the resolved profile. A
    * layer that pins profiles by name (an agent graph) installs this so the canonical profile —
@@ -532,7 +555,7 @@ export interface CoordinationTools {
   steerWorker(
     workerId: string,
     instruction: string,
-    options?: { readonly interrupt?: boolean },
+    options?: { readonly interrupt?: boolean; readonly expect?: SteerExpectation },
   ): Promise<DownMessageEvent>
   /**
    * Abort ONE live worker this manager spawned, through the worker's own per-child abort chain
@@ -648,6 +671,9 @@ export interface SpawnAdmission {
   readonly defaultLabel: string
   /** Fields a started spawn adds to its response. */
   readonly accepted?: Readonly<Record<string, unknown>>
+  /** The profile the manager wrote, before composition. Present for `spawn_worker`, whose started
+   *  response then says whether the worker can lead and, when it cannot, why. */
+  readonly authored?: AgentProfile
   /** Set when a map route, never a tool call, started this spawn. */
   readonly map?: MapSpawnMarker
   /** Set when a flow's entry or routes edge, never a tool call, started this spawn. */

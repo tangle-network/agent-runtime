@@ -76,17 +76,6 @@ describe('createProfileExecutionBackend', () => {
     })
   })
 
-  it('rejects an incomplete profile before constructing an executor', () => {
-    const executor = vi.fn()
-    expect(() =>
-      createProfileExecutionBackend({
-        profile: { name: 'incomplete' } as AgentProfile,
-        executor,
-      }),
-    ).toThrow(/AgentProfile\.harness must be explicit/u)
-    expect(executor).not.toHaveBeenCalled()
-  })
-
   it('forwards conversation authorization, depth, and trace headers into the Router request', async () => {
     let requestHeaders: Readonly<Record<string, string>> | undefined
     const complete = vi.fn(

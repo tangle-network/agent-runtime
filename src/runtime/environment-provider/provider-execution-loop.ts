@@ -13,7 +13,7 @@ import {
   unavailablePauseMs,
   unavailableResumeAt,
 } from '../supervise/upstream-unavailable'
-import { budgetUsd, budgetUsdKnown, errorMessage, sleep } from '../util'
+import { budgetUsd, errorMessage, sleep, usdLimitHolds } from '../util'
 import type { ProviderExecutorScope } from './provider-executor-state'
 import { formatCorrection, isFormatCorrection } from './provider-format-correction'
 import {
@@ -228,7 +228,7 @@ export async function* runProviderExecution(
       if (
         maxUsd !== undefined &&
         ended.spent?.subscriptionTurns &&
-        (!budgetUsdKnown(ended.spent) || budgetUsd(ended.spent) >= maxUsd)
+        (!usdLimitHolds(ended.spent) || budgetUsd(ended.spent) >= maxUsd)
       )
         return
       if (

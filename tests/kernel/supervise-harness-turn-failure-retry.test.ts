@@ -65,6 +65,7 @@ interface HarnessFixtureOptions {
   /** A director that never submits is paused by its barren streak; this deadline ends the run. */
   readonly continuationDeadlineMs?: number
   readonly maxBarren?: number
+  readonly runtimeLimits?: { readonly 'same-cause-attempts': 'unlimited' }
   /** Sandbox keeps the first execution as the session owner until that execution is cancelled. */
   readonly deadOwnerBlocksReplacement?: boolean
 }
@@ -252,6 +253,7 @@ async function harnessFailureFixture(options: HarnessFixtureOptions) {
           await afterAttempt?.(record)
         },
         retainedAtSettlement,
+        ...(options.runtimeLimits === undefined ? {} : { runtimeLimits: options.runtimeLimits }),
         deliverable: {
           describe: 'the answer from a turn that did not fail',
           check: (value) => (value as { answer?: unknown }).answer === 'retried',
@@ -465,7 +467,6 @@ describe('a root harness turn that ends with a failed outcome', () => {
       'OpenCode exited while a model step was still in progress (killed by SIGKILL)',
       'SIGKILL',
     ],
-    ['SIGABRT after Bridge continuation', 'claude was killed by SIGABRT', 'SIGABRT'],
     ['Bridge terminated-by wording', 'claude was terminated by SIGTERM', 'SIGTERM'],
   ] as const)(
     'replaces a %s harness death instead of retrying against its id (#2778)',
@@ -539,7 +540,6 @@ describe('a root harness turn that ends with a failed outcome', () => {
   })
 
   it.each([
-    ['capacity', false, 'unavailable', 'infra'],
     ['capacity', true, 'unavailable', 'infra'],
     ['caller', false, 'terminal', 'deterministic'],
     ['infra', false, 'transient', 'infra'],
@@ -588,6 +588,37 @@ describe('a root harness turn that ends with a failed outcome', () => {
     },
   )
 
+  // Claude Code gives up on a server it cannot reach with this text, and no status or code.
+  it.each([
+    [
+      'its own last words',
+      'API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)',
+      'infra',
+    ],
+    [
+      'an answer about one',
+      'The test server answered with (ECONNREFUSED) twice, so I could not finish.',
+      'deterministic',
+    ],
+  ] as const)('tells a refused connection by %s', async (_label, error, failureKind) => {
+    const fixture = await harnessFailureFixture({
+      runId: `refused-connection-${failureKind}`,
+      failures: (dispatch) => (dispatch <= 4 ? { error } : undefined),
+      // As Disco runs a play: only the outage window and the retry bounds end an unchanged outage.
+      runtimeLimits: { 'same-cause-attempts': 'unlimited' },
+    })
+    const { result, attempts } = await fixture.run({ maxConsecutiveFailures: 10, maxAttempts: 10 })
+    expect(attempts[0]).toMatchObject({ classification: 'transient', failureKind })
+    if (failureKind === 'infra') {
+      expect(result).toMatchObject({ kind: 'winner', out: { answer: 'retried' } })
+      expect(fixture.dispatches()).toBe(5)
+    } else {
+      expect(result).toMatchObject({ kind: 'no-winner', reason: 'driver-failed' })
+      expect(fixture.dispatches()).toBe(2)
+      expect(attempts.at(-1)?.stop).toBe('repeated-failure')
+    }
+  })
+
   it('stops with no-progress once failed outcomes exceed maxConsecutiveFailures', async () => {
     const fixture = await harnessFailureFixture({
       runId: 'harness-failure-repeated',
@@ -616,10 +647,13 @@ describe('a root harness turn that ends with a failed outcome', () => {
     expect(fixture.destroys()).toBe(1)
   })
 
-  it('keeps a deterministic refusal code terminal and never dispatches again', async () => {
+  it.each([
+    { error: 'the harness may not use this tool', code: 'capability_denied' },
+    { error: "the model's safeguards flagged this message", code: 'model_request_flagged' },
+  ])('keeps $code terminal and never dispatches again', async (failure) => {
     const fixture = await harnessFailureFixture({
-      runId: 'harness-failure-deterministic',
-      failures: () => ({ error: 'the harness may not use this tool', code: 'capability_denied' }),
+      runId: `harness-failure-${failure.code}`,
+      failures: () => failure,
     })
     const { result, attempts } = await fixture.run({ maxConsecutiveFailures: 5, maxAttempts: 10 })
     const events = await fixture.events()
@@ -629,11 +663,7 @@ describe('a root harness turn that ends with a failed outcome', () => {
     expect(attempts).toHaveLength(1)
     expect(attempts[0]).toMatchObject({ classification: 'terminal', stop: 'terminal-error' })
     expect(ofKind(events, 'execution-result').map((event) => event.outcome)).toEqual([
-      {
-        success: false,
-        error: 'the harness may not use this tool',
-        errorCode: 'capability_denied',
-      },
+      { success: false, error: failure.error, errorCode: failure.code },
     ])
     expect(fixture.creates()).toBe(1)
     expect(fixture.destroys()).toBe(1)

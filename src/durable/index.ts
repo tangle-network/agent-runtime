@@ -184,6 +184,7 @@ export {
   type UnconfirmedTeardownReconcile,
   type UnreconciledEnvironment,
 } from './reconcile-unconfirmed-teardowns'
+export { type RunCancelWithdrawal, withdrawRunCancel } from './run-cancel-withdrawal'
 export { type RunEvidence, type RunEvidenceBounds, runEvidence } from './run-evidence'
 export { type PursuitFork, RUN_FORK_CORRELATION_KEYS } from './run-fork'
 export {

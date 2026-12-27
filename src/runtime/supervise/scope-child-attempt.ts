@@ -1,4 +1,4 @@
-import { contentAddress } from '../../durable/content-address'
+import { contentAddressInSlices } from '../../durable/content-address'
 import { ValidationError } from '../../errors'
 import {
   type HarnessTranscriptEvidence,
@@ -61,6 +61,10 @@ export class ChildExecutionAttempt<C> {
     private readonly startedAt: number | undefined,
   ) {}
 
+  observeTokens(spend: Spend): void {
+    budgetLeases.get(this.pool)?.stream(this.ticket, spend)
+  }
+
   async retainOutput(
     result: ExecutorResult<C>,
     measured: Spend = result.spent,
@@ -71,6 +75,7 @@ export class ChildExecutionAttempt<C> {
     try {
       assertReportedSpend(result.spent, `scope.spawn ${live.id}`)
       live.spent = this.executor.accounting?.()?.reported ?? measured
+      this.observeTokens(live.spent)
       this.terminalTelemetryCaptured = true
       live.executorDone = true
     } catch (error) {
@@ -79,7 +84,7 @@ export class ChildExecutionAttempt<C> {
     await live.admission.prepareAccounting?.(true)
     // Output is evidence, not a success verdict. Preserve it even when terminal usage is invalid.
     const out = detachedSnapshot(result.out, 'scope child output')
-    const outRef = contentAddress(out)
+    const outRef = await contentAddressInSlices(out)
     await this.blobs.put(outRef, out)
     await live.traceRoots.write(outRef, { out, outputFormat: result.outputFormat })
     this.retainedOutputRef = outRef

@@ -46,6 +46,10 @@ it.each(['reset', 'cancel', 'nested', 'overrun'] as const)(
     const waiting = new Promise<void>((resolve) => {
       paused = resolve
     })
+    let seatResumed!: () => void
+    const resumed = new Promise<void>((resolve) => {
+      seatResumed = resolve
+    })
     let finished = false
     let observedWorking: number | undefined
     let observedReserved: number | undefined
@@ -117,6 +121,7 @@ it.each(['reset', 'cancel', 'nested', 'overrun'] as const)(
                 },
                 onPause: async (_id, _at, phase) => {
                   if (phase === 'paused') paused()
+                  if (phase === 'resumed') seatResumed()
                 },
                 onSegment: async () => {},
               },
@@ -149,6 +154,12 @@ it.each(['reset', 'cancel', 'nested', 'overrun'] as const)(
             expect(admitted.ok).toBe(true)
             if (!admitted.ok) throw new Error('manager refused')
             await waiting
+            // The live tree names the gate while the manager is held on a seat, so its own
+            // manager can see why it has not started (agent-runtime#3215).
+            const waitingNode = () =>
+              scope.view.nodes.find((node) => node.id === admitted.handle.id)
+            expect(waitingNode()).toMatchObject({ status: 'queued', gate: 'seat' })
+            expect(waitingNode()?.resumeAt).toBeDefined()
             observedWorking = scope.workerCapacity.working
             observedReserved = scope.budget.reservedTokens
             expect(admitted.handle.status).toBe('queued')
@@ -190,6 +201,8 @@ it.each(['reset', 'cancel', 'nested', 'overrun'] as const)(
               if (overrun) {
                 available = true
                 await executed('after-reset')
+                expect(waitingNode()?.gate).toBeUndefined()
+                expect(waitingNode()?.resumeAt).toBeUndefined()
                 expect(scope.budget.reservedTokens).toBe(120)
               }
               await writeFile(join(directory, 'release-nested'), 'finish')
@@ -211,12 +224,23 @@ it.each(['reset', 'cancel', 'nested', 'overrun'] as const)(
             expect(first).toMatchObject({ kind: 'done', out: 'sibling' })
             expect(scope.budget.tokensLeft).toBe(overrun ? 130 : nested ? 70 : 80)
             if (mode === 'cancel') admitted.handle.abort('cancel while seat waits')
-            else available = true
+            else {
+              available = true
+              // Once the seat reopens the gate is gone: no gate, no reopen time.
+              await resumed
+              expect(waitingNode()?.gate).toBeUndefined()
+              expect(waitingNode()?.resumeAt).toBeUndefined()
+            }
             expect(await scope.next()).toMatchObject(
               mode === 'cancel' ? { kind: 'down' } : { kind: 'done', out: 'after-reset' },
             )
             expect(scope.workerCapacity.working).toBe(0)
             expect(scope.budget.reservedTokens).toBe(0)
+            if (mode === 'cancel') {
+              // A worker cancelled while seat-paused is settled: it keeps no gate and no note.
+              expect(waitingNode()?.gate).toBeUndefined()
+              expect(waitingNode()?.resumeAt).toBeUndefined()
+            }
             finished = true
           },
         },

@@ -486,4 +486,135 @@ describe('nested supervisor coordination durability', () => {
       message: { kind: 'steer', text: instruction },
     })
   })
+
+  it('reports not-started for a manager whose seat has not started, then delivers once it starts', async () => {
+    // A manager whose seat has not started has a defined `deliver` that returns false (its live
+    // inbox is not mounted yet), so `scope.send` refuses it. The same manager accepts the steer
+    // once its seat starts. `workerSlots: 1` holds the first manager's slot so the second stays
+    // queued and its seat cannot start until the first is released.
+    const instruction = 'prefer the fresher evidence'
+    let releaseFirst!: () => void
+    const firstHeld = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    let secondStarted!: () => void
+    const secondRunning = new Promise<void>((resolve) => {
+      secondStarted = resolve
+    })
+    let releaseSecond!: () => void
+    const secondHeld = new Promise<void>((resolve) => {
+      releaseSecond = resolve
+    })
+    const driveHarness: DriveHarness = async ({ authoredProfile }) => {
+      if (authoredProfile.name === 'first') {
+        await firstHeld
+        return
+      }
+      if (authoredProfile.name === 'second') {
+        secondStarted()
+        await secondHeld
+        return
+      }
+    }
+    const steerReplies: Array<Record<string, unknown>> = []
+    let turn = 0
+    const brain: ToolLoopChat = async (messages) => {
+      turn += 1
+      const toolResults = messages.flatMap((message) => {
+        if ((message as { role?: string }).role !== 'tool') return []
+        try {
+          return [
+            JSON.parse((message as { content?: string }).content ?? '') as Record<string, unknown>,
+          ]
+        } catch {
+          return []
+        }
+      })
+      const spawned = toolResults.filter((result) => typeof result.workerId === 'string')
+      if (turn === 1) {
+        const spawn = (name: string) => ({
+          id: `spawn-${name}`,
+          name: 'spawn_worker',
+          arguments: JSON.stringify({
+            profile: testAgentProfile(name, {
+              harness: 'codex',
+              tools: runtimeToolDeclarations('spawn_worker'),
+            }),
+            task: `lead ${name}`,
+            key: name,
+          }),
+        })
+        return { toolCalls: [spawn('first'), spawn('second')] }
+      }
+      if (turn === 2) {
+        // The second manager is still queued behind the held first one: its seat has not started.
+        return {
+          toolCalls: [
+            {
+              id: 'steer-before-start',
+              name: 'steer_agent',
+              arguments: JSON.stringify({
+                workerId: String(spawned[1]?.workerId),
+                instruction,
+              }),
+            },
+          ],
+        }
+      }
+      if (turn === 3) {
+        steerReplies.push(toolResults.at(-1) ?? {})
+        // Free the first seat; the queued second one starts and mounts its inbox.
+        releaseFirst()
+        await secondRunning
+        return {
+          toolCalls: [
+            {
+              id: 'steer-after-start',
+              name: 'steer_agent',
+              arguments: JSON.stringify({
+                workerId: String(spawned[1]?.workerId),
+                instruction,
+              }),
+            },
+          ],
+        }
+      }
+      if (turn === 4) {
+        steerReplies.push(toolResults.at(-1) ?? {})
+        releaseSecond()
+      }
+      return { content: 'done', toolCalls: [] }
+    }
+    try {
+      await superviseForTest(
+        testAgentProfile('root', {
+          harness: 'cli-base',
+          tools: rootTools,
+          prompt: { systemPrompt: 'Lead the two managers.' },
+        }),
+        'root task',
+        {
+          budget: { maxIterations: 16, maxTokens: 10_000 },
+          perWorker: { maxIterations: 4, maxTokens: 1_000 },
+          runDir,
+          runId: 'not-started-window',
+          driveHarness,
+          // The two children are managers; the leaf seam only satisfies the run's worker source.
+          makeLeafAgent: () => gatedLeaf(Promise.resolve()),
+          workerSlots: 1,
+          wake: { debounceMs: 0 },
+          brain,
+        },
+      )
+    } finally {
+      releaseFirst()
+      releaseSecond()
+    }
+    // Before its seat starts the refusal is retryable, not the "can never receive" answer.
+    expect(steerReplies[0]).toMatchObject({ delivered: false, outcome: 'not-started' })
+    expect(String(steerReplies[0]?.reason)).toMatch(/inbox is not open at this moment/i)
+    expect(String(steerReplies[0]?.reason)).not.toMatch(/can never receive/i)
+    // Once the same manager's seat starts, the same steer is accepted.
+    expect(steerReplies[1]).toMatchObject({ delivered: true })
+  })
 })

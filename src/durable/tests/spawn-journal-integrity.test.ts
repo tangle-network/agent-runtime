@@ -92,6 +92,22 @@ describe('retained spawn journal integrity', () => {
         ? new InMemorySpawnJournal()
         : new FileSpawnJournal(join(await directory(), 'journal.jsonl'))
 
+    it(`${kind}: reads only the selected node in append order and detaches each read`, async () => {
+      const store = await journal()
+      await prepare(store)
+      const sibling = { ...spawned, id: 'other' }
+      await store.appendEvent('root', sibling)
+      await store.appendEvent('root', input)
+      await expect(store.appendEvent('root', spawned)).rejects.toThrow('duplicate spawn')
+      const history = await store.loadTree('root', { forNode: 'worker' })
+      expect(history).toEqual([spawned, input])
+      history?.splice(0, 1)
+      expect(await store.loadTree('root', { forNode: 'worker' })).toEqual([spawned, input])
+      expect(await store.loadTree('root', { forNode: 'other' })).toEqual([sibling])
+      expect(await store.loadTree('root', { forNode: 'absent' })).toEqual([])
+      expect(await store.loadTree('root')).toEqual([spawned, sibling, input])
+    })
+
     it(`${kind}: preserves legacy settlements without retained records`, async () => {
       const store = await journal()
       await prepare(store)
@@ -171,22 +187,6 @@ describe('retained spawn journal integrity', () => {
 
 describe('result blob ownership', () => {
   for (const kind of ['memory', 'file'] as const) {
-    it(`${kind}: retains one JSON representation for values sharing an address`, async () => {
-      const store =
-        kind === 'memory'
-          ? new InMemoryResultBlobStore()
-          : new FileResultBlobStore(join(await directory(), 'blobs'))
-      const map = new Map([['value', 'not a JSON property']])
-      const ref = contentAddress({})
-      expect(contentAddress(map)).toBe(ref)
-      await store.put(ref, map)
-      expect(await store.get(ref)).toEqual({})
-      await store.put(ref, {})
-      expect(await store.get(ref)).toEqual({})
-      await store.put(ref, new Set(['another value']))
-      expect(await store.get(ref)).toEqual({})
-    })
-
     it(`${kind}: refuses changed JSON addresses and undefined without publication`, async () => {
       const store =
         kind === 'memory'

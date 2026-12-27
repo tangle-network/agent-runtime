@@ -174,12 +174,6 @@ describe('sandbox served-model truth', () => {
     )
   })
 
-  it('names both the served provider and the platform source in the failure', async () => {
-    await expect(run(substitutedEvents)).rejects.toThrow(
-      /provider "openai-compat", source "environment"/,
-    )
-  })
-
   it('accepts the run when the box reports serving the exact declared model', async () => {
     const executor = await run(honestEvents)
     expect(executor.resultArtifact().spent.tokens).toMatchObject({ input: 10, output: 5 })

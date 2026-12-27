@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -83,7 +83,8 @@ process.exitCode = code;
           return environment
         },
         async get(id) {
-          return id === environment.id ? environment : null
+          // A lookup has the same control coordinates, but did not start the native process.
+          return id === environment.id ? { ...environment } : null
         },
       }
       const environment: AgentEnvironment = {
@@ -170,19 +171,18 @@ process.exitCode = code;
           })
           return { stdout, stderr, exitCode: 0 }
         },
-        ...(repairCapture
-          ? {
-              async destroy() {
-                const journal = (await context.journal.loadTree(runId))!
-                const last = journal.filter((event) => event.kind === 'execution-evidence').at(-1)
-                if (last?.kind !== 'execution-evidence') throw new Error('repair evidence missing')
-                expect(await context.blobs.get(last.outRef)).toMatchObject({
-                  harnessTranscript: { status: 'available' },
-                })
-                await rm(home, { recursive: true })
-              },
-            }
-          : {}),
+        async destroy() {
+          if (this !== environment) return
+          if (repairCapture) {
+            const journal = (await context.journal.loadTree(runId))!
+            const last = journal.filter((event) => event.kind === 'execution-evidence').at(-1)
+            if (last?.kind !== 'execution-evidence') throw new Error('repair evidence missing')
+            expect(await context.blobs.get(last.outRef)).toMatchObject({
+              harnessTranscript: { status: 'available' },
+            })
+          }
+          await rm(home, { recursive: true })
+        },
       }
       const context = createFileRunContext(join(directory, 'run'))
       const runId = `native-source-${exitCode}${trustedCapture ? '-captured' : ''}`
@@ -307,6 +307,7 @@ process.exitCode = code;
         receipt = captures.at(-1)!.harnessTranscript
       }
       expect(dispatches).toBe(1)
+      await expect(access(home)).rejects.toMatchObject({ code: 'ENOENT' })
       expect(receipt.status).toBe('available')
       if (trustedCapture) {
         // `tangle top` must read the provider-bound capture, not refuse it as a Bridge binding.
@@ -369,7 +370,6 @@ process.exitCode = code;
       }
       expect(receipt).not.toMatchObject({ coverageComplete: true })
       // Readers have only the durable blob and journal; the original native files are gone.
-      await rm(home, { recursive: true, force: true })
       const artifact = await harnessTranscriptArtifact(receipt, context.blobs)
       expect(artifact?.source).toMatchObject({
         controlRef,

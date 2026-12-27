@@ -71,6 +71,7 @@ export type {
   CoordinationTools,
   CoordinationToolsOptions,
   MakeWorkerAgent,
+  SpawnCeilings,
   SpawnRefusalCause,
   WorkerSpawnContext,
 } from './tools/coordination-contracts'
@@ -100,8 +101,11 @@ export {
   type ResolveSpawnResourcePathsResult,
   resolveSpawnResourcePaths,
   type SpawnResourceBytes,
+  type SpawnResourceEnvironment,
+  type SpawnResourcePathIssue,
   type SpawnResourceRead,
   type SpawnResourceReader,
+  type TemporaryReadFailure,
 } from './tools/spawn-resource-paths'
 export {
   createPropagatingTraceEmitter,

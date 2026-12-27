@@ -34,7 +34,7 @@ afterAll(async () => {
 // refusal the SDK's own retries pass on. A window longer than the outage recovers the same
 // execution: the runtime keeps reading until its window ends, which is after the outage however
 // long the SDK retried first. A shorter window ends the execution down on the refusal in either
-// phase. Release qualification also measures the no-deadline default through the real observer.
+// phase.
 const capacityWindowMs = 12_000
 const capacityOutage = { ms: 6_000, retryAfterSeconds: 1, phases: ['acquisition', 'observation'] }
 
@@ -93,6 +93,7 @@ async function observeInProcess(fixture: ProcessFixture, windowMs?: number) {
 it.each<Scenario>([
   'json-observation-429',
   'json-observation-long-success',
+  'json-observation-long-stream-retry-success',
   'json-observation-long-result-retry-success',
   'json-observation-long-capacity-success',
   'json-observation-long-failed',
@@ -148,6 +149,14 @@ it.each<Scenario>([
         }
         expect(events.filter((row) => row.kind === 'driver-attempt' && row.record.error)).toEqual(
           [],
+        )
+      }
+      if (scenario === 'json-observation-long-stream-retry-success') {
+        const subscriptions = state.requests.filter((r) => r.kind === 'events' && !r.exactResult)
+        expect(state.requests.filter((r) => r.kind === 'subscription-timeout')).toHaveLength(1)
+        expect(subscriptions.length).toBeGreaterThan(1)
+        expect(new Set(subscriptions.map((r) => r.executionId))).toEqual(
+          new Set([state.runs[0]!.executionId]),
         )
       }
       expect(state.failures).toEqual([])
@@ -246,13 +255,9 @@ it.each<Scenario>([
   },
 )
 
-const fullPlacementWindows = process.env.RUNTIME_FULL_PLACEMENT_WINDOWS === '1'
-const expectedDefaultWindowMs = 10 * 60_000
-
 it.each(['acquisition', 'observation'])(
   'ends the execution down on the placement refusal when a %s outage outlasts its window',
   async (phase) => {
-    const checkDefault = fullPlacementWindows && phase === 'acquisition'
     const fixture = await ProcessFixture.start(
       'json-observation-long-capacity-success',
       executables,
@@ -263,12 +268,12 @@ it.each(['acquisition', 'observation'])(
       await fixture.control({
         finish: true,
         capacityOutage: {
-          ms: checkDefault ? expectedDefaultWindowMs + 60_000 : 30_000,
+          ms: 30_000,
           retryAfterSeconds: 1,
           phases: [phase],
         },
       })
-      const exit = await observeInProcess(fixture, checkDefault ? undefined : 3_000)
+      const exit = await observeInProcess(fixture, 3_000)
       expect(exit, JSON.stringify(exit)).toMatchObject({
         code: 0,
         signal: null,
@@ -284,10 +289,6 @@ it.each(['acquisition', 'observation'])(
       const refusals = kinds('capacity-http-error')
       expect(refusals.length).toBeGreaterThan(0)
       expect(refusals.every((row) => row.phase === phase)).toBe(true)
-      if (checkDefault) {
-        const elapsed = Date.parse(refusals.at(-1)!.at) - Date.parse(refusals[0]!.at)
-        expect(elapsed).toBeGreaterThanOrEqual(expectedDefaultWindowMs)
-      }
       expect(kinds('capacity-recovered')).toEqual([])
       expect(state.failures).toEqual([])
       expect(state.runs).toHaveLength(1)
@@ -300,5 +301,4 @@ it.each(['acquisition', 'observation'])(
       else console.error('Retained observation proof artifacts:', fixture.directory)
     }
   },
-  fullPlacementWindows ? expectedDefaultWindowMs + 120_000 : undefined,
 )

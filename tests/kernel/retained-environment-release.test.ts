@@ -397,7 +397,8 @@ describe('retained environments at root settlement', () => {
   it('names a lost transport as such on every surface, never as the safety refusal', async () => {
     // Exhibit 2 of #1204: the gateway answered the result read with an HTML 502. The Sandbox
     // SDK throws ServerError{status: 502}; the runtime wraps the failed read; the classifier
-    // looks through the wrapper. Nothing needs reconciling; the transport failed.
+    // looks through the wrapper. Nothing needs reconciling; the transport failed. The
+    // executor allows no wait: by default a run without a deadline would read on for a day.
     const fleet = retainedProvider(directory)
     fleet.state.resultError = () =>
       Object.assign(new Error('<!DOCTYPE html> tangle.tools | 502: Bad gateway'), {
@@ -412,7 +413,10 @@ describe('retained environments at root settlement', () => {
       {
         name: 'root',
         async act(_task, scope) {
-          live = await spawnAndAwait(scope, retainedWorker(providerAsExecutor(fleet.provider())))
+          live = await spawnAndAwait(
+            scope,
+            retainedWorker(providerAsExecutor(fleet.provider(), { capacityRetryWindowMs: 0 })),
+          )
           return 'finished'
         },
       },
@@ -542,7 +546,7 @@ describe('retained environments at root settlement', () => {
     const fleet = retainedProvider(directory)
     fleet.state.resultError = () =>
       Object.assign(new Error('exact result disappeared'), {
-        name: 'ServerError',
+        name: 'NotFoundError',
         code: 'NOT_FOUND',
         status: 404,
       })
@@ -563,10 +567,9 @@ describe('retained environments at root settlement', () => {
     // the child's settlement, as in the barrier test above.
     expect(result.kind, JSON.stringify(result)).toBe('winner')
     expect(live?.kind).toBe('down')
-    // A 404 ServerError after admission classifies as transport on main as well; the point here is
-    // that a non-rate-limit loss still settles instead of pausing.
+    // The provider answered that the result is gone, so there is no outage to wait out.
     expect(live && 'retainedPendingCause' in live ? live.retainedPendingCause : undefined).toBe(
-      'transport',
+      'unobservable',
     )
   }, 30_000)
 

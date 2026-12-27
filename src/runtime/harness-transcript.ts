@@ -6,6 +6,7 @@
  * Readers request metadata without archive I/O, or explicitly resolve bounded text content.
  */
 import type { AgentExactRunControlRef } from '@tangle-network/agent-interface'
+import { maybeReaderFor } from '@tangle-network/harness-sessions'
 import { deepFreezeCandidate } from '../candidate-execution/digest'
 import { contentAddress } from '../durable/content-address'
 import { ValidationError } from '../errors'
@@ -43,16 +44,16 @@ export {
   retainHarnessTranscript,
 } from './retained-harness-transcript'
 
-/** Where each harness keeps the session files that hold the conversation. */
-const HARNESS_ROOTS: Readonly<Record<string, readonly string[]>> = Object.freeze({
-  'claude-code': Object.freeze(['.claude/projects', '.claude/history.jsonl', '.claude/todos']),
-  codex: Object.freeze(['.codex/sessions', '.codex/history.jsonl']),
-  // Current opencode keeps sessions in SQLite, which a text capture cannot carry. A shared-box
-  // worker exports each session as JSON under `export`; a dedicated Tangle box's sidecar keeps
-  // its own per-session record under `.opencode/sessions` and `.opencode/messages`, and the
-  // capture exports each harness subagent session those records name under `export`
-  // (`exportSubagentSessions`). The sidecar's records come first, so a subagent's export can
-  // never push the agent's own record out of the byte budget.
+/**
+ * Files a capture carries beside a harness's session stores: history and todo files, and for
+ * opencode, whose store is SQLite that a text capture cannot carry, the sidecar's own per-session
+ * records under `.opencode` and the JSON exports a shared-box worker writes under `export`
+ * (`exportSubagentSessions`). The sidecar's records come first, so a subagent's export can never
+ * push the agent's own record out of the byte budget.
+ */
+const CAPTURE_ONLY_PATHS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  'claude-code': Object.freeze(['.claude/history.jsonl', '.claude/todos']),
+  codex: Object.freeze(['.codex/history.jsonl']),
   opencode: Object.freeze([
     '.opencode/sessions',
     '.opencode/messages',
@@ -60,9 +61,16 @@ const HARNESS_ROOTS: Readonly<Record<string, readonly string[]>> = Object.freeze
     '.local/share/opencode/storage',
     '.local/share/opencode/log',
   ]),
-  // Pi keeps a session tree per cwd; it had no entry, so a pi child captured nothing.
-  pi: Object.freeze(['.pi/agent/sessions']),
 })
+
+/** Where a harness keeps the session files that hold the conversation: every text store
+ *  harness-sessions declares for it (`STORES`, through its reader), then its capture-only paths. */
+function harnessRoots(harness: string): readonly string[] {
+  const stores = (maybeReaderFor(harness)?.stores ?? []).filter(
+    (store) => store.write !== 'sqlite-wal' && !store.root.startsWith('evidence/'),
+  )
+  return [...new Set(stores.map((store) => store.root)), ...(CAPTURE_ONLY_PATHS[harness] ?? [])]
+}
 
 export const HARNESS_TRANSCRIPT_SCHEMA_VERSION = 1 as const
 
@@ -448,8 +456,8 @@ export async function captureHarnessTranscript(
   // Narrow `harness` before use: the roots lookup alone does not, and an artifact must
   // name the harness it came from.
   if (harness === undefined) return unavailable('unknown-harness')
-  const roots = HARNESS_ROOTS[harness]
-  if (!roots) return unavailable('unknown-harness')
+  const roots = harnessRoots(harness)
+  if (roots.length === 0) return unavailable('unknown-harness')
 
   // Before the listing, so the subagent sessions it exports are listed with the rest.
   const unexported = harness === 'opencode' ? await exportSubagentSessions(environment, signal) : []

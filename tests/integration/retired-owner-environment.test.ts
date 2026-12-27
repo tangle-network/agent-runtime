@@ -337,6 +337,8 @@ it('a reopened run whose last turn never reached its lost kept box starts a new 
     driverBackend: backend,
     budget: { maxTokens: 1000, maxIterations: 20 },
     driverRetry: { enabled: false },
+    // The held box refuses every delete; nothing here depends on how long that is retried.
+    teardownConfirmMs: 2_000,
     continuation: testContinuation(),
     maxDepth: 0,
     coordination: {

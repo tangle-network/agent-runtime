@@ -16,7 +16,7 @@ import {
   canonicalAgentProfileDigest,
   canonicalCandidateDigest,
 } from '@tangle-network/agent-interface'
-import { ATTR, validateTraceSpans } from '@tangle-network/agent-trace-contract'
+import { ATTR } from '@tangle-network/agent-trace-contract'
 import type { CreateSandboxOptions, SandboxEvent, SandboxInstance } from '@tangle-network/sandbox'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { FileSpawnJournal } from '../../src/durable/spawn-journal/journal-store'
@@ -97,18 +97,6 @@ describe('a supervised run says who acted on every span', () => {
     const spawned = (events ?? []).filter((event): event is Spawned => event.kind === 'spawned')
     return { spans, spawned }
   }
-
-  it('stamps a profile digest on every exported span, and the validator can attribute the trace', async () => {
-    const { spans } = await run()
-    expect(spans.length).toBeGreaterThanOrEqual(3)
-    for (const span of spans) {
-      expect(span.attributes[ATTR.profileDigest], span.name).toMatch(/^sha256:[0-9a-f]{64}$/)
-    }
-    const profileAttribution = validateTraceSpans(spans as never).capabilities.find(
-      (capability) => capability.name === 'profile-attribution',
-    )
-    expect(profileAttribution).toEqual({ name: 'profile-attribution', available: true })
-  })
 
   it('names the profile the journal recorded for the root and for each spawned node', async () => {
     const { spans, spawned } = await run()

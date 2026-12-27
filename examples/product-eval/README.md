@@ -33,7 +33,7 @@ smallest to largest (`product-eval.ts`):
 TANGLE_API_KEY=<router key> pnpm tsx examples/product-eval/product-eval.ts
 ```
 
-Optional env: `WORKER_MODEL` (the agent under test, default `gpt-4o-mini`), `ROUTER_BASE`. You'll see:
+Optional env: `WORKER_MODEL` (the agent under test, default `deepseek/deepseek-v4.1-flash`), `ROUTER_BASE`. You'll see:
 
 ```
 [scripted] turns=2 cost=$0.0009

@@ -78,6 +78,7 @@ export function makeNestedScopeSeam(
         : {}),
       ...(args.deadlineCheckIn === undefined ? {} : { deadlineCheckIn: args.deadlineCheckIn }),
       ...(args.budgetStopHoldMs === undefined ? {} : { budgetStopHoldMs: args.budgetStopHoldMs }),
+      ...(args.judgeWorker === undefined ? {} : { judgeWorker: args.judgeWorker }),
       signal,
       ...(restored ? { resumeFrom: restored.resumeFrom } : {}),
       ...(args.now ? { now: args.now } : {}),
@@ -107,6 +108,7 @@ export function makeNestedScopeSeam(
     const ownerLease = budgetLeases.get(args.pool)!
     const nestedLease = budgetLeases.get(pool)!
     if (!ownerLease || !nestedLease) return
+    ownerLease.attach(admission.ticket, nestedLease)
     let activated = admission.reservation !== undefined
     let parked = false
     let queuedResumeAt: string | undefined
@@ -225,6 +227,9 @@ export function makeNestedScopeSeam(
     scopeSeatAccountingUpdates.set(scope, synchronize)
     admission.prepareAccounting = synchronize
     const transition = async (gate?: 'seat' | 'budget' | 'slot', resumeAt?: string) => {
+      // Mirror the re-entry gate onto the live child, exactly as `scope-spawn` does at admission.
+      admission.gate = gate
+      admission.resumeAt = gate === undefined ? undefined : resumeAt
       const events = (await loadNodeEvents(args.journal, args.root, childNodeId)).filter(
         (event): event is Extract<SpawnEvent, { kind: 'admission-queued' | 'admission-granted' }> =>
           event.kind === 'admission-queued' || event.kind === 'admission-granted',
@@ -271,6 +276,8 @@ export function makeNestedScopeSeam(
       parked = true
       nestedLease.blocked = true
       pauseWorkerSlot(childSlot)
+      admission.gate = 'seat'
+      admission.resumeAt = resumeAt
       admission.onStatus?.('queued')
       if (queuedResumeAt !== resumeAt) {
         await transition('seat', resumeAt)

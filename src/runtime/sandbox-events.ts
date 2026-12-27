@@ -18,10 +18,17 @@
  */
 
 import type { HarnessType, TokenUsage } from '@tangle-network/agent-interface'
+import {
+  type HarnessUsage as DecodedUsage,
+  decodeUsage,
+  USAGE_ROWS,
+  usageState,
+} from '@tangle-network/harness-sessions'
 import type { SandboxEvent } from '@tangle-network/sandbox'
 import { recordValue as plainRecord } from '../record-value'
 import type { RuntimeStreamEvent } from '../types'
 import { decodeHarnessUsage, type HarnessUsage } from './harness-usage'
+import { partSnapshotText, partTextKey, sandboxPart } from './sandbox-part-text'
 import type { LoopTokenUsage } from './types'
 import { addTokenUsage, cloneTokenUsage, promptCacheTokenClasses, zeroTokenUsage } from './util'
 
@@ -490,17 +497,15 @@ function sandboxRequestUsage(
   if (raw.type !== 'step_finish' || (harness && harness !== 'opencode')) return undefined
   const part = plainRecord(raw.part)
   if (typeof part?.id === 'string') event = { ...event, id: `opencode:step_finish:${part.id}` }
-  const tokens = plainRecord(part?.tokens)
-  if (!tokens) return undefined
-  const cache = plainRecord(tokens.cache)
-  const { input, output, reasoning } = tokens
-  const read = cache?.read
-  const write = cache?.write
-  if (
-    ![input, output, reasoning, read, write].every(
-      (v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0,
-    )
-  ) {
+  if (!plainRecord(part?.tokens)) return undefined
+  // One step is one call: a fresh state, so the receipt id above stays the only dedup.
+  let usage: DecodedUsage | null
+  try {
+    usage = decodeUsage(USAGE_ROWS['opencode-json'], raw, usageState()).usage
+  } catch {
+    usage = null
+  }
+  if (usage === null || usage.input === null || usage.output === null) {
     return { ...event, type: 'usage', data: { usageMode: 'delta', tokensKnown: false } }
   }
   return {
@@ -509,11 +514,11 @@ function sandboxRequestUsage(
     data: {
       usageMode: 'delta',
       usage: {
-        inputTokens: Number(input) + Number(read) + Number(write),
-        outputTokens: Number(output) + Number(reasoning),
-        reasoningTokens: reasoning,
-        cacheReadInputTokens: read,
-        cacheCreationInputTokens: write,
+        inputTokens: usage.input,
+        outputTokens: usage.output,
+        ...(usage.reasoning === null ? {} : { reasoningTokens: usage.reasoning }),
+        ...(usage.cacheRead === null ? {} : { cacheReadInputTokens: usage.cacheRead }),
+        ...(usage.cacheWrite === null ? {} : { cacheCreationInputTokens: usage.cacheWrite }),
       },
     },
   }
@@ -1055,29 +1060,25 @@ export function createSandboxTurnEventCollector() {
 
 function partSnapshot(event: SandboxEvent): { key: string; text: string } | undefined {
   if (event?.type !== 'message.part.updated') return undefined
-  const data = asRecord(event.data)
-  const part = asRecord(data?.part) ?? asRecord(asRecord(data?.properties)?.part)
-  if (!part || typeof part.id !== 'string') return undefined
+  const part = sandboxPart(plainRecord(event.data) ?? {})
+  if (!part) return undefined
   if (part.type !== 'text' && part.type !== 'reasoning' && part.type !== 'thinking')
     return undefined
-  const text =
-    typeof part.text === 'string'
-      ? part.text
-      : typeof part.content === 'string'
-        ? part.content
-        : undefined
-  return text === undefined ? undefined : { key: `${part.type}:${part.id}`, text }
+  const key = partTextKey(part)
+  const text = partSnapshotText(part)
+  return key === undefined || text === undefined ? undefined : { key, text }
 }
 
 function withoutDelta(event: SandboxEvent): SandboxEvent {
-  const data = asRecord(event.data)
-  if (!data || !('delta' in data)) return event
+  const data = plainRecord(event.data)
+  if (!data) return event
+  const properties = plainRecord(data.properties)
+  if (properties && 'delta' in properties) {
+    const { delta: _inner, ...fields } = properties
+    const { delta: _outer, ...rest } = data
+    return { ...event, data: { ...rest, properties: fields } }
+  }
+  if (!('delta' in data)) return event
   const { delta: _delta, ...rest } = data
   return { ...event, data: rest }
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === 'object'
-    ? (value as Record<string, unknown>)
-    : undefined
 }

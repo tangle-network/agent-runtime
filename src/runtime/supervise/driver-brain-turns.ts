@@ -9,7 +9,12 @@ import type {
 } from '../tool-loop'
 import { promptCacheTokenClasses, unmeteredSpend } from '../util'
 import type { DriverAgentOptions } from './driver-agent-options'
-import { deadlinePassed, ownTurnsUnbounded, poolStarved } from './driver-budget-guards'
+import {
+  deadlinePassed,
+  ownTurnsUnbounded,
+  poolStarved,
+  unspentTokens,
+} from './driver-budget-guards'
 import type {
   createCancelAcknowledger,
   createSteerAcknowledger,
@@ -229,7 +234,7 @@ export class DriverBrainTurns {
     this.runtimeScheduled = input.runtimeScheduled
     this.now = input.now
     this.tracker = input.opts.stopRule ? createProgressTracker({ now: input.now }) : undefined
-    this.poolTokens = input.scope.budget.tokensLeft + input.scope.budget.reservedTokens
+    this.poolTokens = unspentTokens(input.scope.budget)
     this.wakePolicy = resolveWakePolicy(input.opts.wake)
     this.startedAt = input.now()
   }
@@ -378,8 +383,8 @@ export class DriverBrainTurns {
         ? undefined
         : setInterval(() => {
             void (async () => {
-              await steerAcknowledger?.pass('turn')
-              acknowledger?.pass('turn')
+              await steerAcknowledger?.pass('poll')
+              acknowledger?.pass('poll')
             })().catch(() => undefined)
           }, WAITING_CONTROL_POLL_MS)
     controlClock?.unref?.()

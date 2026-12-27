@@ -5,6 +5,7 @@ import type {
   GraphSubtasks,
   MakeWorkerAgent,
   PeerAuditAccess,
+  SpawnCeilings,
   SpawnPreflight,
   SuperviseProfileEntry,
 } from '../../mcp/tools/coordination-contracts'
@@ -19,6 +20,7 @@ import type { RouterTransportConfig } from '../router-http-transport'
 import type { ToolLoopChat, ToolLoopCompactionOptions } from '../tool-loop'
 import type { DeliverableSpec } from './completion-gate'
 import type { ContinuationPolicy } from './continuation'
+import type { ExecutorProgressEvent } from './contracts/execution-events'
 import type { PriorCoordination } from './coordination-log'
 import type { CoordinationMcpHandle, CoordinationTransportOptions } from './coordination-mcp'
 import type { DriverAttemptRecord, DriverContinuationRecord } from './driver-attempt-evidence'
@@ -39,6 +41,7 @@ import type {
   NodeExecutionIdentity,
   ResultBlobStore,
   Scope,
+  SpawnOpts,
 } from './types'
 import type { ManagerWakePolicy } from './wake'
 
@@ -169,6 +172,8 @@ export interface DriveHarness {
     readonly coordinationBindCredential?: CoordinationMcpHandle['bindCredential']
     /** Parent-minted peer post office. Runtime attachment only, never part of the profile. */
     readonly peerMailUrl?: string
+    /** The machine this manager was asked for, over the backend's default one. */
+    readonly resources?: SpawnOpts['resources']
     /** Fires when the coordination server accepts a result or declares completion. */
     readonly stopSignal?: AbortSignal
     /** Data-only product tool surface mounted on the coordination MCP. Runtime-owned drivers include
@@ -191,8 +196,9 @@ export interface DriveHarness {
     /** Call once per model event the harness streams: text, reasoning, or a tool call or result.
      *  On a run this process took over after a restart, the driver counts no drive toward its
      *  barren streak until the first call, so a harness that never calls it is never paused for
-     *  a barren streak on that run. */
-    readonly onModelEvent?: () => void
+     *  a barren streak on that run. Pass the event when the adapter has it: Runtime then knows
+     *  when the turn starts its next model call. */
+    readonly onModelEvent?: (event?: ExecutorProgressEvent) => void
   }): Promise<void>
   /** Optional live inbox for the manager session this adapter currently drives. Return `false`
    * when no executor inbox is active instead of claiming a message was delivered. */
@@ -200,6 +206,10 @@ export interface DriveHarness {
   /** Optional readiness predicate for the live inbox. Root steers remain durable and unclaimed
    * until this returns `true`; it is checked only while the harness invocation is active. */
   deliverReady?(): boolean
+  /** Optional: whether a message handed to `deliver` now joins the running turn at its next model
+   * call (`Executor.takesNotes`). Runtime then sends short notes about finished, failed and stuck
+   * workers into the turn. Without it the manager hears of them at its next wake. */
+  takesNotes?(): boolean
   /** Optional live evidence from the harness execution currently being driven. */
   traceSource?(): TraceSource | undefined
   /** Optional live progress from the harness execution currently being driven. */
@@ -229,6 +239,8 @@ export type ResolveDriveHarness = (context: DriveHarnessOwnerContext) => DriveHa
 export interface SupervisorAgentDeps {
   /** Parent post office bound to this manager's worker identity. */
   readonly peerMailUrl?: string
+  /** The machine this manager was asked for (`WorkerSpawnContext.resources`). */
+  readonly resources?: SpawnOpts['resources']
   readonly blobs: ResultBlobStore
   /** Resolve a spawned worker `profile` to a leaf agent — the recursion seam (same for both arms). */
   readonly makeWorkerAgent: MakeWorkerAgent
@@ -383,6 +395,8 @@ export interface SupervisorAgentDeps {
    *  wire id; is it already at admission capacity). `supervise` derives one automatically for a
    *  bridge backend; see `CoordinationToolsOptions.preflightSpawn`. */
   readonly preflightSpawn?: SpawnPreflight
+  /** What the run admits for a launch — `CoordinationToolsOptions.spawnCeilings`. */
+  readonly spawnCeilings?: SpawnCeilings
   /** Pre-journal profile resolution for `preflightSpawn`: the authored profile → the profile that
    *  will run, so the gate judges the canonical profile. See
    *  `CoordinationToolsOptions.resolveSpawnProfile`. */

@@ -408,6 +408,12 @@ Default continuity per worker PROFILE NAME — `'resume'` makes spawns of that n
 OPT-IN async gate run before every spawn mints an assignment or reserves budget. See
  `CoordinationToolsOptions.preflightSpawn`.
 
+##### spawnCeilings?
+
+> `readonly` `optional` **spawnCeilings?**: [`SpawnCeilings`](mcp.md#spawnceilings)
+
+What the run admits for a launch — `CoordinationToolsOptions.spawnCeilings`.
+
 ##### resolveSpawnProfile?
 
 > `readonly` `optional` **resolveSpawnProfile?**: (`profile`) => `AgentProfile`
@@ -774,6 +780,34 @@ Caller-side runtime hooks (telemetry, policy, product extensions). Composed AFTE
 
 [`RunGraphOptions`](runtime.md#rungraphoptions).[`hooks`](runtime.md#hooks-6)
 
+##### onCoordinationEvent?
+
+> `readonly` `optional` **onCoordinationEvent?**: (`context`, `eventId`, `record`) => `void` \| `Promise`\<`void`\>
+
+Commit each product coordination record before graph routing and flow observation.
+
+###### Parameters
+
+###### context
+
+[`SupervisorNodeContext`](runtime.md#supervisornodecontext)
+
+###### eventId
+
+`` `sha256:${string}` ``
+
+###### record
+
+[`BusRecord`](runtime.md#busrecord)\<[`CoordinationEvent`](runtime.md#coordinationevent)\>
+
+###### Returns
+
+`void` \| `Promise`\<`void`\>
+
+###### Inherited from
+
+[`RunGraphOptions`](runtime.md#rungraphoptions).[`onCoordinationEvent`](runtime.md#oncoordinationevent)
+
 ##### analysts?
 
 > `readonly` `optional` **analysts?**: [`AnalystRegistry`](runtime.md#analystregistry)
@@ -971,7 +1005,7 @@ root scope and every live child, including acquisition and backend execution.
 
 ###### Inherited from
 
-[`SuperviseOptions`](runtime.md#superviseoptions).[`signal`](runtime.md#signal-37)
+[`SuperviseOptions`](runtime.md#superviseoptions).[`signal`](runtime.md#signal-38)
 
 ##### execution?
 
@@ -1281,7 +1315,8 @@ driver failure ends the run. Applies to the root manager and every recursive man
 repeated failure, unresolved pending work and spent budget. Each journals one `paused` row
 (`replacesStop`, `streak`, `resumeAt`) and waits 5 minutes, doubling to 60. Terminal refusals,
 completion, cancellation and declared deadlines still end the run. A root steer ends any pause;
-a pool still spent pauses again. Nested managers keep their stops and settle `down` for their
+a pool awaiting a refund can pause again. A token or resource deficit that even a full refund
+cannot clear ends the drive. Nested managers keep their stops and settle `down` for their
 parent. Refused with `driverRetry.enabled: false`. Default off.
 
 ###### Inherited from
@@ -1559,6 +1594,20 @@ How long a keyed worker whose turn ended over its budget keeps its environment f
 ###### Inherited from
 
 [`SuperviseOptions`](runtime.md#superviseoptions).[`budgetStopHoldMs`](runtime.md#budgetstopholdms-3)
+
+##### judgeWorker?
+
+> `readonly` `optional` **judgeWorker?**: [`JudgeWorker`](runtime.md#judgeworker-2)
+
+Judge a finished worker whose manager named `goodWhen` on `spawn_worker`, at every depth and
+ before the worker's environment is released. The answer is journaled on the worker's `settled`
+ record and shown to its manager. It never changes `valid`, `score`, selection, retries or what
+ runs next, and a judge that throws or takes over two minutes leaves the output `not-judged`. A
+ worker without `goodWhen` is recorded `not-judged` and waits for nothing.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`judgeWorker`](runtime.md#judgeworker-4)
 
 ##### runtimeLimits?
 
@@ -1948,7 +1997,7 @@ root scope and every live child, including acquisition and backend execution.
 
 ###### Inherited from
 
-[`SuperviseOptions`](runtime.md#superviseoptions).[`signal`](runtime.md#signal-37)
+[`SuperviseOptions`](runtime.md#superviseoptions).[`signal`](runtime.md#signal-38)
 
 ##### execution?
 
@@ -2425,7 +2474,8 @@ driver failure ends the run. Applies to the root manager and every recursive man
 repeated failure, unresolved pending work and spent budget. Each journals one `paused` row
 (`replacesStop`, `streak`, `resumeAt`) and waits 5 minutes, doubling to 60. Terminal refusals,
 completion, cancellation and declared deadlines still end the run. A root steer ends any pause;
-a pool still spent pauses again. Nested managers keep their stops and settle `down` for their
+a pool awaiting a refund can pause again. A token or resource deficit that even a full refund
+cannot clear ends the drive. Nested managers keep their stops and settle `down` for their
 parent. Refused with `driverRetry.enabled: false`. Default off.
 
 ###### Inherited from
@@ -2646,7 +2696,7 @@ lost acknowledgement and durable restart; the record is not pull-visible until t
 
 ###### Inherited from
 
-[`SuperviseOptions`](runtime.md#superviseoptions).[`onCoordinationEvent`](runtime.md#oncoordinationevent)
+[`SuperviseOptions`](runtime.md#superviseoptions).[`onCoordinationEvent`](runtime.md#oncoordinationevent-1)
 
 ##### extraTools?
 
@@ -2732,6 +2782,20 @@ How long a keyed worker whose turn ended over its budget keeps its environment f
 ###### Inherited from
 
 [`SuperviseOptions`](runtime.md#superviseoptions).[`budgetStopHoldMs`](runtime.md#budgetstopholdms-3)
+
+##### judgeWorker?
+
+> `readonly` `optional` **judgeWorker?**: [`JudgeWorker`](runtime.md#judgeworker-2)
+
+Judge a finished worker whose manager named `goodWhen` on `spawn_worker`, at every depth and
+ before the worker's environment is released. The answer is journaled on the worker's `settled`
+ record and shown to its manager. It never changes `valid`, `score`, selection, retries or what
+ runs next, and a judge that throws or takes over two minutes leaves the output `not-judged`. A
+ worker without `goodWhen` is recorded `not-judged` and waits for nothing.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`judgeWorker`](runtime.md#judgeworker-4)
 
 ##### runtimeLimits?
 
@@ -3233,6 +3297,16 @@ Parent post office bound to this manager's worker identity.
 ###### Inherited from
 
 [`SupervisorAgentDeps`](runtime.md#supervisoragentdeps).[`peerMailUrl`](runtime.md#peermailurl-1)
+
+##### resources?
+
+> `readonly` `optional` **resources?**: `ResourceRequest`
+
+The machine this manager was asked for (`WorkerSpawnContext.resources`).
+
+###### Inherited from
+
+[`SupervisorAgentDeps`](runtime.md#supervisoragentdeps).[`resources`](runtime.md#resources-11)
 
 ##### blobs
 
@@ -3873,6 +3947,16 @@ OPT-IN async gate run before every spawn mints an assignment or reserves budget 
 ###### Inherited from
 
 [`SupervisorAgentDeps`](runtime.md#supervisoragentdeps).[`preflightSpawn`](runtime.md#preflightspawn)
+
+##### spawnCeilings?
+
+> `readonly` `optional` **spawnCeilings?**: [`SpawnCeilings`](mcp.md#spawnceilings)
+
+What the run admits for a launch — `CoordinationToolsOptions.spawnCeilings`.
+
+###### Inherited from
+
+[`SupervisorAgentDeps`](runtime.md#supervisoragentdeps).[`spawnCeilings`](runtime.md#spawnceilings)
 
 ##### resolveSpawnProfile?
 

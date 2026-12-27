@@ -12,7 +12,7 @@
  *   tsx src/examples/lean-proof-gate.mts --verify-only
  *
  * Run the FULL prover-verifier loop (real agent iterating against Lean):
- *   TANGLE_API_KEY=… WORKER_MODEL=gpt-4.1 BUDGET=3 tsx src/examples/lean-proof-gate.mts
+ *   TANGLE_API_KEY=… WORKER_MODEL=google/gemini-4-hydrogen BUDGET=3 tsx src/examples/lean-proof-gate.mts
  */
 import {
   type AgenticTask,

@@ -5,12 +5,15 @@ import {
   type RuntimeHooks,
 } from '../../runtime-hooks'
 import type { RetainedRunAdmission } from '../retained-run-types'
+import type { MachineReport } from './machine-wait'
 import type { ExecutorContext, ExecutorNodeContext, ExecutorProgressEvent } from './types'
 
 export const executorObservationSeamKey = 'runtime.executionObservation'
 export interface ExecutorObservation {
   progress(event: ExecutorProgressEvent): void
   event(target: 'agent.model' | 'agent.tool_call', payload: Record<string, unknown>): void
+  /** Whether this execution has the machine it runs on. */
+  machine(report: MachineReport): void
 }
 
 export function executorObservation(
@@ -24,10 +27,12 @@ export function createExecutorObservation(
   hooks: RuntimeHooks | undefined,
   node: Pick<ExecutorNodeContext, 'rootId' | 'parentId' | 'nodeId' | 'attemptId'>,
   onProgress: (event: ExecutorProgressEvent) => void,
+  onMachine: (report: MachineReport) => void = () => {},
 ): ExecutorObservation {
   let sequence = 0
   return {
     progress: onProgress,
+    machine: onMachine,
     event(target, payload) {
       notifyRuntimeHookEvent(hooks, {
         id: `${node.nodeId}:${node.attemptId}:${target}:${sequence++}`,

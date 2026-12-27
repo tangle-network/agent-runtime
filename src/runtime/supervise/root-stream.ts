@@ -74,13 +74,19 @@ export type RootStreamRecord = {
 
 /** The append-only writer one root drive holds. */
 export interface RootStreamSink {
-  /** Mark the next drive attempt; opens the file on the first call. */
-  beginAttempt(): Promise<void>
-  /** Append one event; its line reaches the kernel within one turn, or a second under load. */
+  /** Mark the next drive attempt; opens the file on the first call. An attempt that `recovers` a turn
+   *  still running at its provider is sent that turn from its start. */
+  beginAttempt(options?: { readonly recovers?: boolean }): Promise<void>
+  /** Append one event; its line reaches the kernel within one turn, or a second under load. A tool call
+   *  or result the file already holds is left out of an attempt that recovers its turn. */
   append(event: ExecutorProgressEvent): void
   /** Fsync, close the writer, and return the receipt, or `undefined` when no attempt ever began. */
   close(): Promise<RootStreamReceipt | undefined>
 }
+
+/** Most characters one write carries, unless a single line is longer. A replayed turn arrives faster
+ *  than the disk takes it, so what waits can be longer than any one string. */
+const WRITE_CHARS = 8 * 1024 * 1024
 
 /** Create the writer for `<runDir>/root-stream.jsonl`, or for another `file` in the run directory.
  *  Nothing touches disk until the first `beginAttempt`, so a run whose root never drives leaves no
@@ -99,7 +105,9 @@ export function createRootStreamSink(
   let attempt = 0
   let seq = 0
   let closed = false
-  const pending: string[] = []
+  // Encoded only when written: until then a waiting event costs no copy of its text.
+  type Waiting = Pick<RootStreamRecord, 'seq' | 'at' | 'attempt'> & { event: ExecutorProgressEvent }
+  let pending: Waiting[] = []
   let failure: unknown
   let flushedAt = 0
   // Group commit: at most one fenced write per second and never two in flight, so lines that
@@ -107,14 +115,24 @@ export function createRootStreamSink(
   // the next caller.
   let writes: Promise<void> = Promise.resolve()
   let writing = false
+  // The tool calls and results this file holds, and those a recovered turn may still send again. On
+  // one run, one restart wrote 316 MB of results a second time, half of the file.
+  const recorded = new Set<string>()
+  let resent = new Set<string>()
   const flush = (): void =>
     withClaim(() => {
       const writer = fd
       if (writing || pending.length === 0 || writer === undefined) return
-      const lines = pending.splice(0).join('\n')
+      const lines: string[] = []
+      for (let chars = 0; lines.length < pending.length && chars < WRITE_CHARS; ) {
+        const line = encodeLine(pending[lines.length]!)
+        lines.push(line)
+        chars += line.length
+      }
+      pending = pending.slice(lines.length)
       flushedAt = Date.now()
       writing = true
-      writes = runFencedAsync('writeStreamLines', writeStreamLinesFenced, writer, lines)
+      writes = runFencedAsync('writeStreamLines', writeStreamLinesFenced, writer, lines.join('\n'))
         .catch((error: unknown) => {
           failure ??= error
         })
@@ -146,6 +164,8 @@ export function createRootStreamSink(
     })) {
       seq += 1
       priorAttempts = Math.max(priorAttempts, record.attempt)
+      const tool = 'event' in record ? toolEventKey(record.event) : undefined
+      if (tool !== undefined) recorded.add(tool)
     }
     // Text from different attempts never merges when their numbers stay distinct.
     if (options.continueAttempts === true) attempt += priorAttempts
@@ -153,7 +173,7 @@ export function createRootStreamSink(
   }
 
   return {
-    async beginAttempt() {
+    async beginAttempt({ recovers = false } = {}) {
       return withClaim(async () => {
         if (closed) throw new Error('root stream: beginAttempt after close')
         attempt += 1
@@ -165,25 +185,20 @@ export function createRootStreamSink(
         if (writer !== undefined)
           await runFencedAsync('syncStreamFile', syncStreamFileFenced, writer)
         await openOnce()
+        resent = new Set(recovers ? recorded : [])
       })
     },
     append(event) {
       if (closed) throw new Error('root stream: append after close')
       if (fd === undefined) throw new Error('root stream: append before beginAttempt')
       if (failure !== undefined) throw failure
-      seq += 1
-      const at = new Date(now()).toISOString()
-      // A progress payload is JSON the wire already parsed, so this is a guard, not a path: a value
-      // JSON cannot encode (a BigInt, a cycle, a hostile `toJSON`) is recorded as a dropped line so
-      // the turn continues and the file still says something was lost.
-      let line: string
-      try {
-        line = JSON.stringify({ seq, at, attempt, event })
-      } catch (error) {
-        const dropped = { kind: event.kind, reason: errorMessage(error) }
-        line = JSON.stringify({ seq, at, attempt, dropped })
+      const tool = toolEventKey(event)
+      if (tool !== undefined) {
+        if (resent.delete(tool)) return
+        recorded.add(tool)
       }
-      pending.push(line)
+      seq += 1
+      pending.push({ seq, at: new Date(now()).toISOString(), attempt, event })
       if (pending.length > 1) return
       const wait = flushedAt + 1_000 - Date.now()
       if (wait > 0) setTimeout(flush, wait).unref()
@@ -207,6 +222,33 @@ export function createRootStreamSink(
         return readRootStreamReceipt(dir, file)
       })
     },
+  }
+}
+
+/** Names one tool call or result by its whole content. An event with no call id has no such name: two
+ *  calls can look the same. */
+function toolEventKey(event: ExecutorProgressEvent): string | undefined {
+  if (event.kind !== 'tool_call' && event.kind !== 'tool_result') return undefined
+  if (event.toolCallId === undefined) return undefined
+  try {
+    return createHash('sha256').update(JSON.stringify(event)).digest('base64')
+  } catch {
+    return undefined
+  }
+}
+
+/** A progress payload is JSON the wire already parsed, so the catch is a guard, not a path: a value
+ *  JSON cannot encode (a BigInt, a cycle, a hostile `toJSON`) is recorded as a dropped line so the
+ *  turn continues and the file still says something was lost. */
+function encodeLine({
+  event,
+  ...position
+}: Omit<RootStreamRecord, 'event'> & { event: ExecutorProgressEvent }): string {
+  try {
+    return JSON.stringify({ ...position, event })
+  } catch (error) {
+    const dropped = { kind: event.kind, reason: errorMessage(error) }
+    return JSON.stringify({ ...position, dropped })
   }
 }
 

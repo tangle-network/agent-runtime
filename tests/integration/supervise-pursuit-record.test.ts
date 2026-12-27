@@ -457,6 +457,40 @@ describe('supervisePursuit durable terminal records', () => {
     })
   })
 
+  it.each([
+    { lead: 'threw', reason: 'driver-failed' },
+    { lead: 'ended its turn', reason: 'all-children-down' },
+  ])('records $reason when every worker is down and the lead $lead', async ({ lead, reason }) => {
+    let drives = 0
+    const { settlePath } = await run(runDir, 'run:record:workers-down', {
+      driverRetry: { enabled: false },
+      makeWorkerAgent: () =>
+        deliveringLeaf('worker', async () => {
+          throw new Error('worker crashed')
+        }),
+      // The second drive is the wake that carries the only worker's failure.
+      driveHarness: (async ({ coordinationMcpUrl }) => {
+        drives += 1
+        if (drives === 1) {
+          await jsonRpc(coordinationMcpUrl, 'tools/call', {
+            name: 'spawn_worker',
+            arguments: { profile: testAgentProfile('worker'), task: 'fail', label: 'worker' },
+          })
+        } else if (lead === 'threw') throw new Error('lead crashed')
+        else await jsonRpc(coordinationMcpUrl, 'tools/call', { name: 'stop', arguments: {} })
+      }) as DriveHarness,
+    })
+    expect(drives).toBe(2)
+    const settled = JSON.parse(await readFile(settlePath, 'utf8'))
+    expect(settled).toMatchObject({
+      kind: 'no-winner',
+      reason,
+      fleetYield: { spawned: 1, down: 1 },
+    })
+    if (lead === 'threw') expect(settled.error.message).toContain('lead crashed')
+    else expect(settled).not.toHaveProperty('error')
+  })
+
   it('records a throw in failure.json, lets a corrected call re-enter, and keeps the attempts apart', async () => {
     const runId = 'run:record:retry'
     // r1's first attempt: the budget refused before any spawn, then the corrected input resumed.

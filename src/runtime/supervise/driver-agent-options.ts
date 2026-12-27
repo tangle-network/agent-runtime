@@ -6,6 +6,7 @@ import type {
   GraphSubtasks,
   MakeWorkerAgent,
   PeerAuditAccess,
+  SpawnCeilings,
   SpawnPreflight,
   SuperviseProfileEntry,
 } from '../../mcp/tools/coordination-contracts'
@@ -93,6 +94,8 @@ export interface DriverAgentOptions {
   /** OPT-IN async gate run before every spawn mints an assignment or reserves budget. See
    *  `CoordinationToolsOptions.preflightSpawn`. */
   readonly preflightSpawn?: SpawnPreflight
+  /** What the run admits for a launch — `CoordinationToolsOptions.spawnCeilings`. */
+  readonly spawnCeilings?: SpawnCeilings
   /** Pre-journal profile resolution for `preflightSpawn`; see
    *  `CoordinationToolsOptions.resolveSpawnProfile`. */
   readonly resolveSpawnProfile?: (profile: AgentProfile) => AgentProfile

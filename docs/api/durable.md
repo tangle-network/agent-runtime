@@ -2346,7 +2346,7 @@ nothing measured it — a missing measurement is never a zero.
 
 ##### provenance
 
-> `readonly` **provenance**: `"observed"` \| `"estimated"` \| `"uncaptured"`
+> `readonly` **provenance**: `"estimated"` \| `"observed"` \| `"uncaptured"`
 
 `observed` = the platform billed the minutes; `estimated` = Runtime derived them from the box
  lifetime it watched; `uncaptured` = a box ran and nothing measured it.
@@ -3454,6 +3454,32 @@ The three sets one reconcile call returns. A repeated id is acted on once and re
 
 ***
 
+### RunCancelWithdrawal
+
+Who withdrew a run cancel, why, and the request as it was written.
+
+#### Properties
+
+##### operator
+
+> `readonly` **operator**: `string`
+
+##### reason
+
+> `readonly` **reason**: `string`
+
+##### at
+
+> `readonly` **at**: `string`
+
+ISO timestamp of the withdrawal.
+
+##### request
+
+> `readonly` **request**: [`RunCancelRequest`](runtime.md#runcancelrequest)
+
+***
+
 ### RunEvidenceBounds
 
 Caps in characters, except `toolCalls`; `totalChars` is measured on `JSON.stringify`.
@@ -3737,7 +3763,8 @@ The holder the lock file names. Absent when no lock file names one, which reads 
 
 ### RunReopen
 
-`supervisePursuit`'s `reopen` option: reopen this settled run under its own run id.
+`supervisePursuit`'s `reopen` option: reopen this settled run under its own run id, or give an
+ unsettled one more time.
 
 #### Properties
 
@@ -3769,7 +3796,8 @@ last budget a reopen recorded. A run that settled `budget-exhausted` and reopens
 larger budget pauses at once (with `driverRetry.pauseRootStops`) or settles
 `budget-exhausted` again. A deadline is measured from the original root instant, so a run
 whose recorded deadline has passed settles `deadline` at once unless this budget drops the
-deadline or moves it.
+deadline or moves it. On a run that has not settled it may do only that: any other change is
+refused, and so is a reopen without it.
 
 ***
 
@@ -3848,6 +3876,13 @@ ISO instant the throw was recorded.
 ###### providerTraceId?
 
 > `readonly` `optional` **providerTraceId?**: `string`
+
+###### stack?
+
+> `readonly` `optional` **stack?**: `string`
+
+Where the innermost cause was thrown. A failed store operation is wrapped before it ends
+ the run, so the outer error's own frames name only the wrapper.
 
 ##### rootStream?
 
@@ -4018,9 +4053,11 @@ Under the directory lock, `result.json` is archived byte for byte to `settles/<n
 `reopened` journal row names the operator and reason, the run's settled cancel operation is
 moved aside, and the run resumes from its journal (`resume: true`): settled children replay by
 key and spend from before the reopen is debited once. `reopen.budget`, when set, replaces the
-call's `budget` and is recorded for later resumes. Refused with `fork` or `versions`, and on a
-directory with no `result.json` ("nothing to reopen; resume it"); a reopen whose budget or
-reservation policy the recorded run refuses ("resume budget mismatch") writes nothing.
+call's `budget` and is recorded for later resumes. On a run that has not settled,
+`reopen.budget` may only lift or extend the recorded deadline, and a stop already requested is
+still applied; without it there is "nothing to reopen; resume it". Refused with `fork` or
+`versions`. A reopen whose budget or reservation policy the recorded run refuses ("resume
+budget mismatch") writes nothing.
 
 ##### pendingCancellationId?
 
@@ -4069,7 +4106,7 @@ root scope and every live child, including acquisition and backend execution.
 
 ###### Inherited from
 
-[`SuperviseOptions`](runtime.md#superviseoptions).[`signal`](runtime.md#signal-37)
+[`SuperviseOptions`](runtime.md#superviseoptions).[`signal`](runtime.md#signal-38)
 
 ##### execution?
 
@@ -4546,7 +4583,8 @@ driver failure ends the run. Applies to the root manager and every recursive man
 repeated failure, unresolved pending work and spent budget. Each journals one `paused` row
 (`replacesStop`, `streak`, `resumeAt`) and waits 5 minutes, doubling to 60. Terminal refusals,
 completion, cancellation and declared deadlines still end the run. A root steer ends any pause;
-a pool still spent pauses again. Nested managers keep their stops and settle `down` for their
+a pool awaiting a refund can pause again. A token or resource deficit that even a full refund
+cannot clear ends the drive. Nested managers keep their stops and settle `down` for their
 parent. Refused with `driverRetry.enabled: false`. Default off.
 
 ###### Inherited from
@@ -4752,7 +4790,7 @@ lost acknowledgement and durable restart; the record is not pull-visible until t
 
 ###### Inherited from
 
-[`SuperviseOptions`](runtime.md#superviseoptions).[`onCoordinationEvent`](runtime.md#oncoordinationevent)
+[`SuperviseOptions`](runtime.md#superviseoptions).[`onCoordinationEvent`](runtime.md#oncoordinationevent-1)
 
 ##### extraTools?
 
@@ -4838,6 +4876,20 @@ How long a keyed worker whose turn ended over its budget keeps its environment f
 ###### Inherited from
 
 [`SuperviseOptions`](runtime.md#superviseoptions).[`budgetStopHoldMs`](runtime.md#budgetstopholdms-3)
+
+##### judgeWorker?
+
+> `readonly` `optional` **judgeWorker?**: [`JudgeWorker`](runtime.md#judgeworker-2)
+
+Judge a finished worker whose manager named `goodWhen` on `spawn_worker`, at every depth and
+ before the worker's environment is released. The answer is journaled on the worker's `settled`
+ record and shown to its manager. It never changes `valid`, `score`, selection, retries or what
+ runs next, and a judge that throws or takes over two minutes leaves the output `not-judged`. A
+ worker without `goodWhen` is recorded `not-judged` and waits for nothing.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`judgeWorker`](runtime.md#judgeworker-4)
 
 ##### runtimeLimits?
 
@@ -5446,6 +5498,34 @@ Caller-side runtime hooks (telemetry, policy, product extensions). Composed AFTE
 
 [`RunGraphOptions`](runtime.md#rungraphoptions).[`hooks`](runtime.md#hooks-6)
 
+##### onCoordinationEvent?
+
+> `readonly` `optional` **onCoordinationEvent?**: (`context`, `eventId`, `record`) => `void` \| `Promise`\<`void`\>
+
+Commit each product coordination record before graph routing and flow observation.
+
+###### Parameters
+
+###### context
+
+[`SupervisorNodeContext`](runtime.md#supervisornodecontext)
+
+###### eventId
+
+`` `sha256:${string}` ``
+
+###### record
+
+[`BusRecord`](runtime.md#busrecord)\<[`CoordinationEvent`](runtime.md#coordinationevent)\>
+
+###### Returns
+
+`void` \| `Promise`\<`void`\>
+
+###### Inherited from
+
+[`RunGraphOptions`](runtime.md#rungraphoptions).[`onCoordinationEvent`](runtime.md#oncoordinationevent)
+
 ##### analysts?
 
 > `readonly` `optional` **analysts?**: [`AnalystRegistry`](runtime.md#analystregistry)
@@ -5622,7 +5702,7 @@ root scope and every live child, including acquisition and backend execution.
 
 ###### Inherited from
 
-[`SuperviseOptions`](runtime.md#superviseoptions).[`signal`](runtime.md#signal-37)
+[`SuperviseOptions`](runtime.md#superviseoptions).[`signal`](runtime.md#signal-38)
 
 ##### execution?
 
@@ -5932,7 +6012,8 @@ driver failure ends the run. Applies to the root manager and every recursive man
 repeated failure, unresolved pending work and spent budget. Each journals one `paused` row
 (`replacesStop`, `streak`, `resumeAt`) and waits 5 minutes, doubling to 60. Terminal refusals,
 completion, cancellation and declared deadlines still end the run. A root steer ends any pause;
-a pool still spent pauses again. Nested managers keep their stops and settle `down` for their
+a pool awaiting a refund can pause again. A token or resource deficit that even a full refund
+cannot clear ends the drive. Nested managers keep their stops and settle `down` for their
 parent. Refused with `driverRetry.enabled: false`. Default off.
 
 ###### Inherited from
@@ -6195,6 +6276,20 @@ How long a keyed worker whose turn ended over its budget keeps its environment f
 ###### Inherited from
 
 [`SuperviseOptions`](runtime.md#superviseoptions).[`budgetStopHoldMs`](runtime.md#budgetstopholdms-3)
+
+##### judgeWorker?
+
+> `readonly` `optional` **judgeWorker?**: [`JudgeWorker`](runtime.md#judgeworker-2)
+
+Judge a finished worker whose manager named `goodWhen` on `spawn_worker`, at every depth and
+ before the worker's environment is released. The answer is journaled on the worker's `settled`
+ record and shown to its manager. It never changes `valid`, `score`, selection, retries or what
+ runs next, and a judge that throws or takes over two minutes leaves the output `not-judged`. A
+ worker without `goodWhen` is recorded `not-judged` and waits for nothing.
+
+###### Inherited from
+
+[`SuperviseOptions`](runtime.md#superviseoptions).[`judgeWorker`](runtime.md#judgeworker-4)
 
 ##### runtimeLimits?
 
@@ -7154,7 +7249,7 @@ The current parked root, read without loading its journal.
 
 ###### Inherited from
 
-[`RunParkingRecord`](#runparkingrecord).[`reason`](#reason-4)
+[`RunParkingRecord`](#runparkingrecord).[`reason`](#reason-5)
 
 ##### since
 
@@ -8031,6 +8126,49 @@ Finish unconfirmed teardowns named by a settled run's `result.json`.
 #### Returns
 
 `Promise`\<[`UnconfirmedTeardownReconcile`](#unconfirmedteardownreconcile)\>
+
+***
+
+### withdrawRunCancel()
+
+> **withdrawRunCancel**(`runDir`, `operationId`, `options`): `Promise`\<[`RunCancelWithdrawal`](#runcancelwithdrawal)\>
+
+**`Stable`**
+
+Withdraw the pending run cancel `operationId`, so the run's next start continues it.
+
+Refuses while a supervisor may hold the run (`RunDirectoryLockedError`), when another cancel or none
+is pending, once any supervisor answered the request, and for a settled run, which `reopen`
+continues. The request is kept beside the withdrawal under `cancellations/withdrawn/`. Calling
+again after a crash finishes the withdrawal; calling again after it finished returns it.
+
+#### Parameters
+
+##### runDir
+
+`string`
+
+##### operationId
+
+`string`
+
+##### options
+
+###### operator
+
+`string`
+
+###### reason
+
+`string`
+
+###### now?
+
+() => `number`
+
+#### Returns
+
+`Promise`\<[`RunCancelWithdrawal`](#runcancelwithdrawal)\>
 
 ***
 

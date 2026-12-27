@@ -16,10 +16,14 @@
  * @experimental
  */
 
-import { mkdir } from 'node:fs/promises'
+import { type FileHandle, mkdir, open } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { appendEncodedJsonLines, encodeJsonLine } from '../../durable/jsonl-append'
-import { readCommittedJsonLines } from '../../durable/jsonl-file'
+import {
+  appendEncodedJsonLines,
+  encodeJsonLine,
+  journalFileStamp,
+} from '../../durable/jsonl-append'
+import { isNoEntError, JsonlRanges, readCommittedJsonLines } from '../../durable/jsonl-file'
 import { captureRunWriteContext, currentRunWriteClaim } from '../../durable/run-fence'
 import type {
   AnalystFindingEvent,
@@ -108,6 +112,68 @@ function persisted(event: CoordinationEvent): boolean {
   return event.type !== 'settled'
 }
 
+type StoredRecord = CoordinationLogRecord | LegacyCoordinationLogRecord
+
+// One run context shares this reader among nested supervisors. Keep just the latest
+// file generation. A different inode, size or modification invalidates its offsets.
+const owners = new WeakMap<
+  FileCoordinationLog,
+  {
+    stamp: string
+    ranges: Promise<JsonlRanges<CoordinationOwnerId>>
+  }
+>()
+
+async function indexOwners(path: string, handle: FileHandle, end: number) {
+  const ranges = new JsonlRanges<CoordinationOwnerId>()
+  let start = 0
+  let offset = 0
+  for await (const record of readCommittedJsonLines<StoredRecord>(path, {
+    handle,
+    end,
+    onCommit(next) {
+      start = offset
+      offset = next
+    },
+  })) {
+    if (record.ownerId !== undefined) ranges.add(record.ownerId, { start, end: offset })
+  }
+  return ranges
+}
+
+async function* readOwner(log: FileCoordinationLog, path: string, owner: CoordinationOwnerId) {
+  let handle: FileHandle
+  try {
+    handle = await open(path, 'r')
+  } catch (error) {
+    if (isNoEntError(error)) return
+    throw error
+  }
+  try {
+    const stat = await handle.stat({ bigint: true })
+    const stamp = journalFileStamp(stat)
+    let current = owners.get(log)
+    if (current?.stamp !== stamp) {
+      const ranges = indexOwners(path, handle, Number(stat.size))
+      current = { stamp, ranges }
+      owners.set(log, current)
+      // A failed read must never become a cached empty inbox or poison a retry.
+      ranges.catch(() => {
+        if (owners.get(log)?.ranges === ranges) owners.delete(log)
+      })
+    }
+    for (const range of (await current.ranges).snapshot(owner)) {
+      for await (const record of readCommittedJsonLines<StoredRecord>(path, { handle, ...range })) {
+        if (record.ownerId !== owner)
+          throw new Error('coordination log changed during indexed read')
+        yield record
+      }
+    }
+  } finally {
+    await handle.close()
+  }
+}
+
 /** FS-backed coordination log. Concurrent callers share a commit and wait for its fsync. */
 export class FileCoordinationLog implements CoordinationLog {
   private readonly writeContext = captureRunWriteContext()
@@ -162,9 +228,9 @@ export class FileCoordinationLog implements CoordinationLog {
 
   async load(runId: string, ownerId?: CoordinationOwnerId): Promise<PriorCoordination> {
     return foldCoordinationRecords(
-      readCommittedJsonLines<CoordinationLogRecord | LegacyCoordinationLogRecord>(this.path, {
-        allowMissing: true,
-      }),
+      ownerId === undefined
+        ? readCommittedJsonLines<StoredRecord>(this.path, { allowMissing: true })
+        : readOwner(this, this.path, ownerId),
       runId,
       ownerId,
     )
@@ -173,9 +239,7 @@ export class FileCoordinationLog implements CoordinationLog {
 
 /** @internal Shared replay semantics for file and SQL coordination evidence. */
 export async function foldCoordinationRecords(
-  source:
-    | Iterable<CoordinationLogRecord | LegacyCoordinationLogRecord>
-    | AsyncIterable<CoordinationLogRecord | LegacyCoordinationLogRecord>,
+  source: Iterable<StoredRecord> | AsyncIterable<StoredRecord>,
   runId: string,
   ownerId?: CoordinationOwnerId,
 ): Promise<PriorCoordination> {

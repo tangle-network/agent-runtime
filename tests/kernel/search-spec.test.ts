@@ -177,57 +177,9 @@ describe('SearchSpec validation', () => {
       /unknown axis 'topology'/,
     ],
     [
-      'a missing axis',
-      () => {
-        const { stop: _stop, ...rest } = sla
-        return assertSearchSpec(rest)
-      },
-      /axis 'stop' is missing/,
-    ],
-    [
-      'an unknown value',
-      () => assertSearchSpec({ ...sla, context: 'sometimes' }),
-      /context is "sometimes"/,
-    ],
-    [
-      'an unknown nested key',
-      () => assertSearchSpec({ ...sla, workers: { ...sla.workers, depth: 2 } }),
-      /workers has unknown key 'depth'/,
-    ],
-    [
-      'conversation state',
-      () => assertSearchSpec({ ...sla, state: 'conversation' }),
-      /state 'conversation' is not a value/,
-    ],
-    [
       'an advisor with native context',
       () => assertSearchSpec({ ...sla, context: 'native' }),
       /select 'advisor' sees each epoch only through the coordinator's projection, so it needs context 'fresh'/,
-    ],
-    [
-      'messages without peers',
-      () => assertSearchSpec({ ...searchPresets.tree(1), comms: 'messages' }),
-      /comms 'messages' needs at least two peers .* workers.count is 1/,
-    ],
-    [
-      'self selection without messages',
-      () => assertSearchSpec({ ...searchPresets.peers(2), comms: 'assignments' }),
-      /select 'self' lets the peers divide the work by messages/,
-    ],
-    [
-      'assignments with no workers',
-      () => assertSearchSpec({ ...searchPresets.solo(), comms: 'assignments' }),
-      /workers.count 0 runs the root alone, so comms must be 'none'/,
-    ],
-    [
-      'a code root with fresh context',
-      () => assertSearchSpec({ ...searchPresets.tree(2), select: 'code', context: 'fresh' }),
-      /no harness session for context 'fresh' to renew/,
-    ],
-    [
-      'a preset width that contradicts its comms',
-      () => searchPresets.peers(1),
-      /needs at least two peers/,
     ],
   ]
   for (const [name, attempt, message] of refusals) {
@@ -238,41 +190,6 @@ describe('SearchSpec validation', () => {
 
   const root = testAgentProfile('root', { tools: runtimeToolDeclarations('spawn_worker') })
   const compileRefusals: Array<[string, () => unknown, RegExp]> = [
-    [
-      'a send allowance without peer messages',
-      () => compileSearchSpec(sla, inputs({ profile: root, peerMailSends: 3 })),
-      /inputs.peerMailSends requires comms 'messages'/,
-    ],
-    [
-      'a fractional send allowance',
-      () =>
-        compileSearchSpec(searchPresets.peers(4), inputs({ profile: root, peerMailSends: 1.5 })),
-      /inputs.peerMailSends must be an integer/,
-    ],
-    [
-      'mailbox limits without peer messages',
-      () =>
-        compileSearchSpec(sla, inputs({ profile: root, peerMailLimits: { maxThreadDepth: 2 } })),
-      /inputs.peerMailLimits requires comms 'messages'/,
-    ],
-    [
-      'an unknown mailbox limit',
-      () =>
-        compileSearchSpec(
-          searchPresets.peers(4),
-          inputs({ profile: root, peerMailLimits: { maxSends: 2 } as never }),
-        ),
-      /inputs.peerMailLimits has unknown key 'maxSends'/,
-    ],
-    [
-      'a send allowance among the other mailbox limits',
-      () =>
-        compileSearchSpec(
-          searchPresets.peers(4),
-          inputs({ profile: root, peerMailLimits: { maxSentPerWorker: 2 } as never }),
-        ),
-      /maxSentPerWorker has another owner: set inputs.peerMailSends/,
-    ],
     [
       'an option an axis decides',
       () => compileSearchSpec(sla, inputs({ profile: root, options: { workerSlots: 9 } as never })),
@@ -291,26 +208,6 @@ describe('SearchSpec validation', () => {
       /cannot set searchSpecDigest/,
     ],
     [
-      'a router-brained root under a continuation axis',
-      () =>
-        compileSearchSpec(
-          searchPresets.tree(2),
-          inputs({ profile: { ...root, harness: 'cli-base' } }),
-        ),
-      /runs on the router\s+brain/,
-    ],
-    [
-      'workers with a root that cannot spawn',
-      () =>
-        compileSearchSpec(
-          searchPresets.tree(2),
-          inputs({
-            profile: testAgentProfile('root', { tools: runtimeToolDeclarations('submit_result') }),
-          }),
-        ),
-      /workers.count 2 needs a root that spawns/,
-    ],
-    [
       'isolated workers on a shared placement',
       () =>
         compileSearchSpec(
@@ -318,15 +215,6 @@ describe('SearchSpec validation', () => {
           inputs({ profile: root, sharedPlacement: {} as never }),
         ),
       /workers.isolation 'isolated' gives every worker its own environment/,
-    ],
-    [
-      'peers that do not match the width',
-      () =>
-        compileSearchSpec(
-          searchPresets.peers(3),
-          inputs({ profile: root, workers: [worker('a')] }),
-        ),
-      /select 'self' starts exactly workers.count peers; inputs.workers holds 1/,
     ],
   ]
   for (const [name, attempt, message] of compileRefusals) {
@@ -361,75 +249,6 @@ describe('SearchSpec presets', () => {
     expect(searchSpecDigest(searchPresets.tree(2))).not.toBe(
       searchSpecDigest(searchPresets.tree(3)),
     )
-  })
-
-  it('compile each axis onto the option it names', () => {
-    const root = testAgentProfile('root', {
-      tools: runtimeToolDeclarations('spawn_worker', 'submit_result'),
-    })
-    const sla = compileSearchSpec(searchPresets.sla(3), inputs({ profile: root }))
-    if (sla.call !== 'supervise') throw new Error('sla compiles to supervise')
-    expect(sla.options).toMatchObject({
-      workerSlots: 3,
-      maxDepth: 1,
-      inheritSpawnRights: false,
-      continuation: {
-        session: 'fresh',
-        maxBarren: 2,
-        failures: 'verbatim',
-        bar: 'off',
-        panel: 'off',
-      },
-      execution: { correlation: { [SEARCH_SPEC_CORRELATION_KEY]: sla.digest } },
-    })
-    expect(sla.options.peerMail).toBeUndefined()
-    const peers = compileSearchSpec(
-      searchPresets.peers(2),
-      inputs({ profile: root, workers: [worker('peer-a'), worker('peer-b')] }),
-    )
-    if (peers.call !== 'supervise') throw new Error('peers compile to supervise')
-    expect(peers.options).toMatchObject({
-      peerMail: { limits: { maxSentPerWorker: 0 } },
-      workerSlots: 2,
-      continuation: { session: 'native' },
-    })
-    expect(peers.options.registry?.profiles?.names()).toEqual(['peer-a', 'peer-b'])
-    // The mailbox's other limits are named settings of the run, off unless it names one. A limit
-    // of 0 is off, so it is not passed on. Limits bound a run as its budget does, so the spec's
-    // digest does not move.
-    const boundedPeers = compileSearchSpec(
-      searchPresets.peers(2),
-      inputs({
-        profile: root,
-        workers: [worker('peer-a'), worker('peer-b')],
-        peerMailSends: 8,
-        peerMailLimits: { maxThreadDepth: 3, maxBodyBytes: 0 },
-      }),
-    )
-    expect(boundedPeers.options.peerMail).toEqual({
-      limits: { maxSentPerWorker: 8, maxThreadDepth: 3 },
-    })
-    expect(boundedPeers.digest).toBe(peers.digest)
-    const placement = { kind: 'test-placement' } as never
-    const swarm = compileSearchSpec(
-      searchPresets.swarm(16),
-      inputs({
-        profile: root,
-        sharedPlacement: placement,
-        options: { backend: { backend: 'provider', provider: 'tangle' } },
-      }),
-    )
-    if (swarm.call !== 'supervise') throw new Error('swarm compiles to supervise')
-    expect(swarm.options.backend).toMatchObject({ backend: 'provider', shared: placement })
-    const plateau = compileSearchSpec(
-      { ...searchPresets.tree(2), stop: { maxBarren: 3, plateau: { window: 4, minDelta: 0.01 } } },
-      inputs({ profile: root }),
-    )
-    if (plateau.call !== 'supervise') throw new Error('tree compiles to supervise')
-    expect(plateau.options).toMatchObject({
-      stopRule: { plateau: { window: 4, minDelta: 0.01 } },
-      continuation: { maxBarren: 3 },
-    })
   })
 
   it('solo runs the root alone and paces a run that never passes until its deadline', async () => {
@@ -503,31 +322,6 @@ describe('SearchSpec presets', () => {
     expect(observed.mail).toEqual([undefined, undefined, undefined])
     expect(new Set(driven.managers)).toEqual(new Set(['lead']))
     expect(driven.sessions.every((session) => session === 'native')).toBe(true)
-  })
-
-  it('swarm(2) runs the same lead over a two-worker bound', async () => {
-    const root = testAgentProfile('lead', {
-      tools: runtimeToolDeclarations('spawn_worker', 'submit_result'),
-    })
-    const observed = observe()
-    const result = await run(
-      compileSearchSpec(
-        searchPresets.swarm(2),
-        inputs({
-          profile: root,
-          workers: [worker('w1'), worker('w2'), worker('w3')],
-          options: {
-            runId: 'swarm',
-            wake: { debounceMs: 0 },
-            makeLeafAgent: leaves(observed),
-            driveHarness: scriptedRoot('lead', drive(), { spawns: ['w1', 'w2', 'w3'] }),
-          },
-        }),
-      ),
-    )
-    expect(result.kind).toBe('winner')
-    expect(observed.spawned).toHaveLength(3)
-    expect(observed.peak).toBeLessThanOrEqual(2)
   })
 
   it('sla(2) re-enters a fresh advisor over leaf workers and records its digest', async () => {

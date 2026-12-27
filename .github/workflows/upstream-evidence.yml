@@ -1,8 +1,8 @@
 name: Runtime upstream evidence
 
 # Publish calls this between qualification and npm publication, so a failed contract
-# publishes nothing. It runs only what qualification does not: the public contracts, each
-# against the exact qualified archive. Source, suite, exports and cohort were qualified once.
+# publishes nothing. It runs only what qualification does not: every public contract, in one
+# clean consumer of the exact qualified archive. Source, suite, exports and cohort were qualified once.
 on:
   workflow_call:
     inputs:
@@ -18,13 +18,10 @@ permissions:
 
 jobs:
   contract:
-    name: ${{ matrix.check }}
     runs-on: [self-hosted, ci-public]
+    # A contract takes 2 to 7 seconds with its install; run-upstream-contract.mjs ends one after a minute.
+    # Seven of those leave 8 minutes for setup and the install on a loaded runner.
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        check: [UP-02, UP-03, UP-04, UP-10, UP-11, UP-12, UP-13]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,9 +49,8 @@ jobs:
           name: agent-runtime-package
           path: ${{ runner.temp }}/agent-runtime-package
 
-      - name: Run public contract on the qualified archive
+      - name: Run the public contracts on the qualified archive
         env:
-          CHECK: ${{ matrix.check }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           EXPECTED_SHA256: ${{ inputs.package_sha256 }}
         run: |
@@ -68,18 +64,18 @@ jobs:
             exit 1
           fi
           node scripts/run-upstream-contract.mjs \
-            --check "$CHECK" \
+            --check all \
             --tarball "${packages[0]}" \
             --release-tag "$RELEASE_TAG" \
             --tag-commit "$(git rev-parse HEAD)" \
             --cohort-manifest release/cohort.json \
-            --output "$RUNNER_TEMP/upstream-evidence/$CHECK.json"
+            --output "$RUNNER_TEMP/upstream-evidence.json"
 
       - name: Retain contract evidence
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: agent-runtime-${{ matrix.check }}
-          path: ${{ runner.temp }}/upstream-evidence/${{ matrix.check }}.json
+          name: agent-runtime-upstream-evidence
+          path: ${{ runner.temp }}/upstream-evidence.json
           if-no-files-found: error
           compression-level: 0
           retention-days: 1

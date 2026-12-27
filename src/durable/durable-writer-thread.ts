@@ -9,7 +9,10 @@ import { type MessagePort, parentPort, workerData } from 'node:worker_threads'
 import {
   appendDurableFenced,
   appendRunLinesFenced,
+  appendStagedFenced,
   publishExclusiveFenced,
+  publishStagedFenced,
+  removeStagedFenced,
   writeAtomicFenced,
 } from '../runtime/supervise/durable-file'
 import {
@@ -28,6 +31,7 @@ import {
 } from './durable-writer'
 import { appendCommittedLine } from './jsonl-append'
 import { prepareJsonlTailFenced } from './jsonl-file'
+import { withdrawRunCancelFenced } from './run-cancel-withdrawal'
 import { runWithWriteClaim } from './run-fence'
 import { acquireRunLockFenced, releaseRunLockFenced } from './run-lock'
 import { makeRunDirectoryFenced, reopenSettleFenced } from './run-reopen'
@@ -38,13 +42,17 @@ const OPERATIONS: Readonly<Record<string, (...args: never[]) => unknown>> = {
   appendCommittedLine,
   appendDurableFile: appendDurableFenced,
   appendRunLines: appendRunLinesFenced,
+  appendStagedFile: appendStagedFenced,
   closeStreamFile,
   makeRunDirectory: makeRunDirectoryFenced,
   openStreamFile: openStreamFileFenced,
   prepareJsonlAppend: prepareJsonlTailFenced,
   publishExclusiveDurableFile: publishExclusiveFenced,
+  publishStagedFile: publishStagedFenced,
   releaseRunLock: releaseRunLockFenced,
+  removeStagedFile: removeStagedFenced,
   reopenSettle: reopenSettleFenced,
+  withdrawRunCancel: withdrawRunCancelFenced,
   syncStreamFile: syncStreamFileFenced,
   writeAtomicDurableFile: writeAtomicFenced,
   writeStreamLines: writeStreamLinesFenced,

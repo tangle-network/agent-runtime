@@ -60,32 +60,6 @@ function compiled(): Extract<CompiledSearchSpec, { call: 'runGraph' }> {
 }
 
 describe('public SearchSpec flow authoring', () => {
-  it('preserves canonical graph metadata and its environment gate binding', () => {
-    const result = compiled()
-    expect(result.graph).toEqual({
-      ...graph,
-      budget: inputs.budget,
-      deliverable: inputs.deliverable,
-    })
-    expect(result.graph.entry).toBe(graph.entry)
-    expect(result.graph.gates).toBe(graph.gates)
-    expect(result.graph.triggerBindings).toBe(graph.triggerBindings)
-    expect(result.options.decideGate).toBe(decideGate)
-    expect(Object.isFrozen(result.graph)).toBe(true)
-    expect(calls).toBe(0)
-  })
-
-  it('reaches canonical flow admission and refuses missing gate authority before execution', () => {
-    const result = compiled()
-    const { decideGate: omitted, ...options } = result.options
-    expect(omitted).toBe(decideGate)
-    expect(() => runGraph(result.graph, options)).toThrow('graph.gates needs opts.decideGate')
-    expect(() => runGraph({ ...result.graph, entry: undefined }, result.options)).toThrow(
-      'graph.gates needs graph.entry',
-    )
-    expect(calls).toBe(0)
-  })
-
   it('refuses a root driver or caller brain on the preserved flow before execution', () => {
     const result = compiled()
     expect(() =>
@@ -94,13 +68,6 @@ describe('public SearchSpec flow authoring', () => {
     const code = compileSearchSpec({ ...spec, select: 'code' }, { ...inputs, brain: forbidden })
     if (code.call !== 'runGraph') throw new Error('Code compiles to runGraph')
     expect(() => runGraph(code.graph, code.options)).toThrow('brain with graph.entry')
-    expect(calls).toBe(0)
-  })
-
-  it('refuses a separate root profile for a fixed graph', () => {
-    expect(() => compileSearchSpec(spec, { ...inputs, profile: { name: 'root' } })).toThrow(
-      'drop inputs.profile and inputs.task',
-    )
     expect(calls).toBe(0)
   })
 

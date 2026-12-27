@@ -20,8 +20,22 @@ interface SandboxOutcomeProjection {
   failure?: RuntimeFailureCause
 }
 
+/**
+ * Sandbox's code for a run that finished while the end of its answer did not arrive. The work is
+ * done and its answer is in the session's messages, so Runtime never starts it a second time: that
+ * would double its cost and whatever it sent or pushed.
+ */
+export const ANSWER_INCOMPLETE = 'ANSWER_INCOMPLETE'
+
 /** Map the public Sandbox outcome to Runtime's stream and verdict vocabulary. */
 export function projectSandboxOutcome(outcome: AgentRunOutcome): SandboxOutcomeProjection {
+  if (outcome.errorCode === ANSWER_INCOMPLETE) {
+    return {
+      status: 'completed',
+      reason: outcome.error ?? 'turn completed; the end of its answer did not arrive',
+      verdict: { valid: true, score: 1 },
+    }
+  }
   if (outcome.status === 'success') {
     return {
       status: 'completed',

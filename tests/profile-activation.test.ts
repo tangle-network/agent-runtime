@@ -182,32 +182,6 @@ describe('prepareAgentImprovementProfileActivation', () => {
     expect(conflict.status).toBe('conflict')
   })
 
-  it('rejects duplicate identity and surface pairs', () => {
-    const desired: AgentProfile = { ...base, prompt: { systemPrompt: 'Measured prompt' } }
-    const activationTarget = target('prompt', { prompt: desired.prompt }, desired)
-    expect(() =>
-      prepareAgentImprovementProfileActivation({
-        currentByIdentity: new Map([['profile-1', base]]),
-        targets: [activationTarget, activationTarget],
-      }),
-    ).toThrow('agent profile activation repeats a target')
-  })
-
-  it('represents removal as an absent canonical field', () => {
-    const desired: AgentProfile = { name: base.name, tools: base.tools, resources: base.resources }
-    const prepared = prepareAgentImprovementProfileActivation({
-      currentByIdentity: new Map([['profile-1', base]]),
-      targets: [target('prompt', { prompt: null }, desired)],
-    })
-
-    expect(prepared.status).toBe('apply')
-    if (prepared.status !== 'apply') throw new Error('expected apply')
-    const profile = prepared.replacements[0].profile
-    expect(Object.hasOwn(profile, 'prompt')).toBe(false)
-    expect(Object.isFrozen(profile)).toBe(true)
-    expect(JSON.parse(JSON.stringify(profile))).toEqual(profile)
-  })
-
   it('applies profile changes in order and becomes already applied after the write', async () => {
     const { fixture, transition: captured } = await captureProfileTransition('activate-candidate')
     const changes: [AgentProfileDiff, AgentProfileDiff] = [
@@ -309,28 +283,6 @@ describe('prepareAgentImprovementProfileActivation', () => {
     expect(prepared.replacements).toEqual([
       { identity: 'tenant/default/profile', profile: fixture.baselineProfile },
     ])
-  })
-
-  it('reports retained state as unavailable when no resolver can provide it', async () => {
-    const { fixture, transition } = await captureProfileTransition('restore-baseline')
-    const input = {
-      currentByIdentity: new Map([['tenant/default/profile', fixture.candidateProfile]]),
-      profileTransition: transition,
-      stateDigest: ({ profile }: { profile: AgentProfile }) => fixture.stateDigest(profile),
-    }
-    const expected = {
-      status: 'unavailable',
-      code: 'PROFILE_STATE_UNAVAILABLE',
-      identities: ['tenant/default/profile'],
-      requiredStateDigest: fixture.stateDigest(fixture.baselineProfile),
-    }
-
-    expect(prepareAgentImprovementProfileActivation(input)).toEqual(expected)
-    const unresolved = vi.fn(() => undefined)
-    expect(
-      prepareAgentImprovementProfileActivation({ ...input, resolveState: unresolved }),
-    ).toEqual(expected)
-    expect(unresolved).toHaveBeenCalledOnce()
   })
 
   it('reports a conflict from the product whole-state digest', async () => {

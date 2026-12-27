@@ -10,7 +10,7 @@ import {
 } from '../../agent/profile-materialization'
 import { ValidationError } from '../../errors'
 import type { McpToolDescriptor } from '../../mcp/server'
-import type { PeerAuditAccess } from '../../mcp/tools/coordination-contracts'
+import type { PeerAuditAccess, SpawnCeilings } from '../../mcp/tools/coordination-contracts'
 import type { CoordinationEvent } from '../../mcp/tools/coordination-events'
 import type { AuthorizeDownMessage } from '../../mcp/tools/coordination-messages'
 import type {
@@ -21,6 +21,7 @@ import type {
 import type { ToolLoopChat } from '../tool-loop'
 import type { BusRecord } from './event-bus'
 import { isRuntimeFlowBrain } from './flow-brain'
+import { inheritOmittedExecution } from './inherited-execution'
 import { runtimeOwnedScopeOwnerRuntime } from './materialization'
 import {
   assertExecutableAgentProfile,
@@ -52,6 +53,7 @@ import {
   assertProfileContract,
   automaticDriverBackendSupported,
   backendProfileMaterialization,
+  backendRunsHarness,
   DEFAULT_AUTHORED_PROFILE_SECURITY_POLICY,
   isExternalSupervisor,
   routerSupervisorProfileMaterialization,
@@ -73,6 +75,7 @@ import {
   profileToolSpawnPreflight,
   providerSpawnPreflight,
   resourceSpawnPreflight,
+  workerResourceCeiling,
 } from './supervise-spawn-preflight'
 import { assertSqlRunOptions } from './supervise-sql-admission'
 import { workerTraceUnpropagatedDeclaration } from './supervise-worker-backend'
@@ -83,6 +86,7 @@ import {
   type SupervisorNodeContext,
   type SupervisorProfile,
 } from './supervisor-agent'
+import { DEFAULT_MAX_DEPTH } from './supervisor-run'
 
 /** Canonical root identity is needed for control operations before executable admission. */
 export function prepareSuperviseIdentity(
@@ -481,6 +485,8 @@ interface ManagerDriverPlan {
   readonly automaticDriver: boolean
   readonly spawnResourceRoot: ReturnType<typeof rootSpawnResourceRoot> | undefined
   readonly spawnPreflight: ReturnType<typeof composeSpawnPreflights>
+  /** What `spawnPreflight` and the scope admit, for the tool text and the launch reply. */
+  readonly spawnCeilings: SpawnCeilings
   readonly driverMaterialization: ProfileMaterializationContract | undefined
 }
 
@@ -582,11 +588,20 @@ function managerDriverPlan(
     automaticDriver,
     spawnResourceRoot,
     spawnPreflight,
+    // `resourceSpawnPreflight` above judges every machine request against this ceiling.
+    spawnCeilings: {
+      maxDepth: options.maxDepth ?? DEFAULT_MAX_DEPTH,
+      maxWorkerResources: workerResourceCeiling(options.backend),
+    },
     driverMaterialization,
   }
 }
 
 /**
+ * A child the default worker seam runs takes the harness, provider, model and reasoning effort its
+ * manager left out from the manager's own stage (`inheritOmittedExecution`), so a launch the engine
+ * can complete is not refused for a field the engine already knows.
+ *
  * Every child this run can drive as a manager inherits its manager's coordination grants, so depth
  * is the director's choice; explicit profile grants win and a child with no driver for its harness
  * stays a leaf. A manager delivers its own work only through `submit_result`, which exists only
@@ -601,21 +616,34 @@ function spawnProfileComposer(
   const externalManagersAvailable = driver.hasCustomDriveHarness || driver.automaticDriver
   const canLead = (child: AgentProfile): boolean =>
     isExternalSupervisor(child) ? externalManagersAvailable : options.router !== undefined
-  return (parent) => {
-    if (
-      options.inheritSpawnRights === false ||
-      options.makeWorkerAgent !== undefined ||
-      !childrenCanSubmit
-    ) {
-      return composeSpawnProfile
-    }
-    return (authored) => {
-      const composed = composeSpawnProfile ? composeSpawnProfile(authored) : authored
-      // A seat chain is an explicit execution policy. Inheriting manager grants would turn a
-      // seat-bearing leaf into a manager and change the authored profile before selection.
-      return composed.seats || !canLead(composed)
+  // A custom worker seam may accept a profile of another shape, so Runtime fills nothing for it.
+  if (options.makeWorkerAgent !== undefined) return () => composeSpawnProfile
+  const inheritRights = options.inheritSpawnRights !== false && childrenCanSubmit
+  // A check node's `{ name }` profile names no harness or model because its command runs instead.
+  const checkNames = new Set([
+    ...(options.checkNodes?.names ?? []),
+    ...(options.checkNodes?.nestedNames ?? []),
+  ])
+  const isCheckNode = (profile: AgentProfile): boolean =>
+    checkNames.has(profile.name ?? '') && !profile.harness && !profile.model
+  // Only a worker backend that runs a harness needs one; a Router worker is complete without.
+  const harness =
+    options.makeLeafAgent === undefined &&
+    options.backend !== undefined &&
+    backendRunsHarness(options.backend)
+  return (parent) => (authored) => {
+    const composed = composeSpawnProfile ? composeSpawnProfile(authored) : authored
+    const filled = isCheckNode(composed)
+      ? undefined
+      : inheritOmittedExecution(parent, composed, { harness })
+    const executable =
+      filled === undefined || Object.keys(filled.inherited).length === 0
         ? composed
-        : withInheritedSpawnRights(parent, composed)
-    }
+        : agentProfileSchema.parse(filled.profile)
+    // A seat chain is an explicit execution policy. Inheriting manager grants would turn a
+    // seat-bearing leaf into a manager and change the authored profile before selection.
+    return !inheritRights || executable.seats || !canLead(executable)
+      ? executable
+      : withInheritedSpawnRights(parent, executable)
   }
 }

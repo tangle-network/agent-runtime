@@ -1,6 +1,6 @@
 import { once } from 'node:events'
 import { join } from 'node:path'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { supervisePursuit } from '../../src/durable'
 import { FileSpawnJournal } from '../../src/durable/spawn-journal/journal-store'
 import { connectHttpMcp } from '../../src/runtime/http-mcp-client'
@@ -10,9 +10,9 @@ import { physicalState, withInPlaceProcess } from '../helpers/in-place-process-f
 import { within } from '../helpers/observable-state'
 import { runtimeToolDeclarations, testAgentProfile } from '../kernel/test-agent-profile'
 
-it.skipIf(process.platform === 'win32').each(['wait', 'submit', 'debounce'] as const)(
+it.skipIf(process.platform === 'win32').for(['wait', 'submit', 'debounce'] as const)(
   'delivers one deadline notice over MCP with admitted live processes (%s)',
-  async (mode) => {
+  async (mode, { signal }) => {
     await withInPlaceProcess(
       'waiting',
       async (blocking) => {
@@ -22,6 +22,15 @@ it.skipIf(process.platform === 'win32').each(['wait', 'submit', 'debounce'] as c
           const workerIds: string[] = []
           const settledWorkers = new Set<string>()
           const deadlineMs = mode === 'debounce' ? 15_000 : 6_000
+          const warningMs = 1_500
+          // Freeze the epoch clock while real processes, MCP and teardown use native timers.
+          const startedAt = Date.now()
+          const clock = vi.spyOn(Date, 'now').mockReturnValue(startedAt)
+          // Once the manager submits or reaches its cutoff, cleanup needs elapsed time again.
+          const resumeAt = (at: number) => {
+            const resumedAt = performance.now()
+            clock.mockImplementation(() => at + Math.floor(performance.now() - resumedAt))
+          }
           let run: ReturnType<typeof supervisePursuit> | undefined
           try {
             run = supervisePursuit(
@@ -33,13 +42,13 @@ it.skipIf(process.platform === 'win32').each(['wait', 'submit', 'debounce'] as c
                 pursuitId: 'deadline-proof',
                 runId: 'deadline-proof',
                 runDir: blocking.directory,
-                signal: abort.signal,
+                signal: AbortSignal.any([signal, abort.signal]),
                 onCoordinationEvent: (_context, _eventId, { event }) => {
                   if (event.type === 'settled') settledWorkers.add(event.worker.id)
                 },
                 budget: { maxIterations: 10, maxTokens: 10_000, deadlineMs },
                 wake: {
-                  deadlineWarningMs: 1_500,
+                  deadlineWarningMs: warningMs,
                   heartbeatMs: 60_000,
                   debounceMs: mode === 'debounce' ? deadlineMs : 0,
                 },
@@ -73,7 +82,11 @@ it.skipIf(process.platform === 'win32').each(['wait', 'submit', 'debounce'] as c
                   task,
                   scope,
                 }) => {
-                  const connection = await connectHttpMcp({ url, protectedHeaders })
+                  const connection = await connectHttpMcp({
+                    url,
+                    protectedHeaders,
+                    headers: { connection: 'close' },
+                  })
                   const call = async (name: string, args: Record<string, unknown>) =>
                     JSON.parse(await connection.callTool(name, args))
                   try {
@@ -102,10 +115,15 @@ it.skipIf(process.platform === 'win32').each(['wait', 'submit', 'debounce'] as c
                       expect(
                         await call('submit_result', { result: { answer: 'too-early' } }),
                       ).toMatchObject({ accepted: false, error: 'open-work' })
-                      // Finish the admitted worker now. Its settlement still falls inside the
-                      // debounce window when the deadline warning wakes the manager.
-                      if (mode === 'debounce')
+                      const warningAt = scope.budget.deadlineMs - warningMs
+                      if (mode === 'debounce') {
                         process.kill(-workers[1]!.readyValue!.leader, 'SIGTERM')
+                        await expect.poll(() => scope.view.inFlight).toBe(1)
+                        // The queued settlement must ride the debounce capped at the warning.
+                        clock.mockReturnValue(warningAt - 1)
+                      } else {
+                        clock.mockReturnValue(warningAt)
+                      }
                       return
                     }
                     expect(String(task)).toContain("The run's deadline is in")
@@ -125,10 +143,16 @@ it.skipIf(process.platform === 'win32').each(['wait', 'submit', 'debounce'] as c
                       })
                     }
                     expect(scope.signal.aborted).toBe(false)
-                    if (mode !== 'wait')
+                    if (mode === 'wait') {
+                      const expired = once(scope.signal, 'abort')
+                      resumeAt(scope.budget.deadlineMs)
+                      await expired
+                    } else {
                       expect(
                         await call('submit_result', { result: { answer: 'best-so-far' } }),
                       ).toMatchObject({ accepted: true })
+                      resumeAt(Date.now())
+                    }
                   } finally {
                     await connection.close()
                   }
@@ -157,6 +181,7 @@ it.skipIf(process.platform === 'win32').each(['wait', 'submit', 'debounce'] as c
               })
             }
           } finally {
+            clock.mockRestore()
             abort.abort(new Error('deadline process proof cleanup'))
             await run?.catch(() => undefined)
           }

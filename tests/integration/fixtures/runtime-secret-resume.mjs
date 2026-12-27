@@ -5,6 +5,7 @@ import {
 } from '@tangle-network/agent-provider-tangle'
 import { supervise } from '@tangle-network/agent-runtime/kernel'
 import { Sandbox } from '@tangle-network/sandbox'
+import './loopback-name.mjs'
 
 const [baseUrl, publicUrl, runDir, phase] = process.argv.slice(2)
 const capabilities = defaultTangleSandboxCapabilities('opencode')

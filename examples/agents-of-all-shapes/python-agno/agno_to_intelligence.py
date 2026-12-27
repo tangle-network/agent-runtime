@@ -33,11 +33,11 @@ def run_agno_agent(prompt: str) -> dict:
         from agno.agent import Agent  # type: ignore
         from agno.models.openai import OpenAIChat  # type: ignore
 
-        agent = Agent(model=OpenAIChat(id="gpt-4o"))
+        agent = Agent(model=OpenAIChat(id="gpt-6.2-sol"))
         resp = agent.run(prompt)
         usage = getattr(resp, "metrics", {}) or {}
         return {
-            "model": "openai/gpt-4o",
+            "model": "openai/gpt-6.2-sol",
             "input_tokens": int(usage.get("input_tokens", 0) or 0),
             "output_tokens": int(usage.get("output_tokens", 0) or 0),
             "cost_usd": float(usage.get("cost", 0.0) or 0.0),

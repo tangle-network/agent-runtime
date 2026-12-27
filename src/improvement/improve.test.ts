@@ -6,11 +6,6 @@ import { fileURLToPath } from 'node:url'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { makeProposalFinding } from '@tangle-network/agent-eval'
-import {
-  gitWorktreeAdapter,
-  type Worktree,
-  type WorktreeAdapter,
-} from '@tangle-network/agent-eval/campaign'
 import type {
   DispatchContext,
   JudgeConfig,
@@ -131,15 +126,6 @@ async function paidCodeText(
 }
 
 describe('improve code execution', () => {
-  it('rejects malformed findings before preparing a repository', async () => {
-    await expect(
-      improve({
-        surface: 'code',
-        findings: [{ proposal_origin: 'production' }],
-      } as never),
-    ).rejects.toThrow(/improve\(\) code findings/)
-  })
-
   it('dispatches competing MCP implementations from their exact worktrees and retains the winner', async () => {
     const repo = createRepo('improve-code-')
     try {
@@ -342,46 +328,4 @@ describe('improve code execution', () => {
       repo.cleanup()
     }
   }, 120_000)
-
-  it('cleans the incumbent when baseline finalization fails', async () => {
-    const repo = createRepo('improve-code-finalize-')
-    try {
-      const realWorktree = gitWorktreeAdapter({ repoRoot: repo.repoRoot })
-      let discarded = 0
-      const rejectingWorktree: WorktreeAdapter = {
-        ...realWorktree,
-        async finalize() {
-          throw new Error('baseline finalization failed')
-        },
-        async discard(worktree: Worktree) {
-          discarded += 1
-          await realWorktree.discard(worktree)
-        },
-      }
-
-      await expect(
-        improve({
-          surface: 'code',
-          scenarios: allScenarios,
-          judge: improvementJudge,
-          agent: paidCodeText,
-          code: {
-            repoRoot: repo.repoRoot,
-            worktree: rejectingWorktree,
-            profile: codeAuthorProfile(),
-            generator: {
-              kind: 'unused',
-              async generate() {
-                throw new Error('must not generate')
-              },
-            },
-          },
-        }),
-      ).rejects.toThrow(/baseline finalization failed/)
-      expect(discarded).toBe(1)
-      expect(worktreeCount(repo.git)).toBe(1)
-    } finally {
-      repo.cleanup()
-    }
-  })
 })

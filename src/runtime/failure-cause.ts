@@ -23,7 +23,11 @@ import {
   type RetainedPendingCause,
   TRANSPORT_ERROR_CODES,
 } from './supervise/retained-executor'
-import { UNAVAILABLE_CODES, UNAVAILABLE_STATUSES } from './supervise/upstream-unavailable'
+import {
+  UNAVAILABLE_CODES,
+  UNAVAILABLE_STATUSES,
+  unaffordableSignal,
+} from './supervise/upstream-unavailable'
 
 const MAX_CAUSE_CHARS = 2_048
 const MACHINE_CODE_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/u
@@ -125,13 +129,15 @@ const UNATTRIBUTED: Classified = { code: 'unknown', owner: 'unknown' }
  * policy refusal is the platform refusing the box's own request: four Discovery roots ended on it
  * when their boxes outlived a six-hour proxy secret grant (2026-11-25..27), and as a 403 it read as
  * a refused credential. An allowlist refusal is the caller's egress policy. A lost transport is the
- * platform's, and a prompt longer than the model's window is the agent's own context.
+ * platform's, and a prompt longer than the model's window, or a request the provider's safeguards
+ * flagged, is the agent's own context.
  */
 const SANDBOX_HARNESS_FAILURES: Readonly<Record<string, Classified>> = {
   EGRESS_REQUEST_REFUSED: { code: 'request-rejected', owner: 'platform' },
   EGRESS_DOMAIN_NOT_ALLOWED: { code: 'request-rejected', owner: 'caller' },
   TRANSPORT_LOST: { code: 'transport', owner: 'platform' },
   context_length_exceeded: { code: 'request-rejected', owner: 'work' },
+  model_request_flagged: { code: 'request-rejected', owner: 'work' },
 }
 
 /** One link's own structure: budget refusal, credential refusal, machine code, HTTP status. */
@@ -275,6 +281,8 @@ export function runtimeFailureCause(
       error instanceof AgentEvalError && !(error instanceof BackendTransportError)
         ? undefined
         : turnFailureOf(error)
+    if (unaffordableSignal(error) !== undefined)
+      return failure({ code: 'budget-exhausted', owner: 'caller' })
     if (typed) return failure(turnFailurePolicy(typed))
     // Without the caller's signal, an AbortError is the only evidence of a cancellation. With it,
     // an AbortError the caller did not ask for is some other party's abort, classified below.
@@ -285,6 +293,18 @@ export function runtimeFailureCause(
       // A retained execution names why it has no accepted result as a value; a provider contract
       // error is classified the way the retained settlement classifies it.
       if (link instanceof RetainedExecutionPendingError) {
+        // Admission is terminal for accounting. The provider also identifies which
+        // credential to fix, even when the refusal came before the event stream.
+        const rejected = link.cause
+        if (
+          link.pendingCause === 'request-rejected' &&
+          link.phase === 'admission' &&
+          rejected instanceof Error &&
+          read(rejected, 'errorCode') === 'subscription_required' &&
+          read(rejected, 'status') === 403 &&
+          read(rejected, 'providerDispatch') === 'not_started'
+        )
+          return failure({ code: 'credential-refused', owner: 'caller' })
         // A named platform refusal before dispatch, or a box the platform could not finish
         // provisioning: nothing ran, and the platform must act.
         if (
@@ -357,7 +377,15 @@ export function settlementFailureCause(down: {
     const retained = retainedFailures[down.retainedPendingCause]
     // The failure classified where the executor threw agrees with the retained cause: keep its
     // typed facts (owner, provider code, status, retry-after). Otherwise the retained cause rules.
-    if (down.failure !== undefined && down.failure.code === retained.code)
+    if (
+      down.failure !== undefined &&
+      (down.failure.code === retained.code ||
+        (down.retainedPendingCause === 'request-rejected' &&
+          down.failure.code === 'credential-refused' &&
+          down.failure.owner === 'caller' &&
+          down.failure.providerCode === 'subscription_required' &&
+          down.failure.providerStatus === 403))
+    )
       return { ...down.failure, cause }
     return {
       ...retained,

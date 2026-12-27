@@ -6,7 +6,7 @@ import {
 } from '@tangle-network/agent-interface'
 import type { AgentEnvironmentEvent } from '@tangle-network/agent-interface/environment-provider'
 import type { SandboxEvent } from '@tangle-network/sandbox'
-import { claudeAssistantUsageFrame } from '../harness-usage'
+import { claudeAssistantUsageFrame, modelsCalled } from '../harness-usage'
 import { observedModelMatchesDeclared, reportedServedModel } from '../model-identity'
 import {
   sameModelId,
@@ -20,6 +20,7 @@ import {
   recordRuntimeOwnedProviderModel,
 } from '../supervise/materialization'
 import { concreteProfileModel } from '../supervise/model-policy'
+import { withToolBinaryStored } from '../supervise/stored-binary-text'
 import { decodeBoxPart } from '../supervise/trace-source'
 import type { UsageEvent } from '../supervise/types'
 import {
@@ -36,7 +37,7 @@ import type { ProviderUsageAccount } from './provider-usage-account'
 
 /** Reads one turn's provider events into archive, text, failures, trace steps, progress and usage. */
 export class ProviderTurnObserver {
-  readonly archive = createTurnEventArchive()
+  readonly archive: ReturnType<typeof createTurnEventArchive>
   readonly failures = createProviderFailureLedger()
   text = ''
   terminal = false
@@ -51,6 +52,7 @@ export class ProviderTurnObserver {
     private readonly retained: boolean,
     turnModel: string | undefined,
   ) {
+    this.archive = createTurnEventArchive(args.retention?.openList)
     this.launchModel = turnModel ?? concreteProfileModel(args.profile)
     this.declaredModel = this.launchModel
   }
@@ -120,6 +122,8 @@ export class ProviderTurnObserver {
       this.observeModelBoundary(native.model)
       recordRuntimeOwnedProviderModel(executor, native.model, { reportedByNativeHarness: true })
     }
+    for (const model of modelsCalled(sandboxEvent))
+      recordRuntimeOwnedProviderModel(executor, model, { reportedByNativeHarness: true })
     const served = sandboxEventServedBackend(sandboxEvent)
     for (const model of sandboxEventProviderModels(sandboxEvent)) {
       this.observeModelBoundary(model)
@@ -147,13 +151,18 @@ export class ProviderTurnObserver {
     events: AsyncIterable<AgentEnvironmentEvent | RetainedAwaitingResult>,
   ): AsyncGenerator<UsageEvent> {
     const toolParts = createSandboxToolPartState()
-    for await (const event of events) {
-      if ('awaitingResultSince' in event) {
-        const since = event.awaitingResultSince
+    const storeBinaryText = this.args.retention?.storeBinaryText
+    for await (const arrived of events) {
+      if ('awaitingResultSince' in arrived) {
+        const since = arrived.awaitingResultSince
         yield { kind: 'progress', progress: { kind: 'awaiting-result', since } }
         continue
       }
       this.args.scope.state.lastEventAt = Date.now()
+      const event =
+        storeBinaryText === undefined
+          ? arrived
+          : await withToolBinaryStored(arrived, storeBinaryText)
       this.archive.append(event)
       if (event.type === 'session.model_change') {
         this.acceptModelChange(event)

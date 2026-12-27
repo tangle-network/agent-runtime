@@ -23,17 +23,35 @@ const tag = `v${version}`
 
 let listed
 try {
-  listed = git('ls-remote', '--tags', remote, `refs/tags/${tag}`)
+  listed = git('ls-remote', '--tags', remote, `refs/tags/${tag}`, `refs/tags/${tag}^{}`)
 } catch (error) {
   refuse(`could not read ${remote}'s tags for ${tag}: ${failure(error)}`)
 }
 if (listed !== '') {
+  // The peeled line names an annotated tag's commit; a lightweight tag lists only its own line.
+  const rows = listed.split('\n').map((line) => line.split('\t'))
+  const listedCommit = (rows.find(([, ref]) => ref.endsWith('^{}')) ?? rows[0])[0]
+  const present = (object) => {
+    try {
+      git('cat-file', '-e', `${object}^{commit}`)
+      return true
+    } catch {
+      return false
+    }
+  }
   let tagged
   let tree
   try {
-    git('fetch', '--quiet', '--no-tags', remote, `refs/tags/${tag}`)
-    tagged = git('rev-parse', 'FETCH_HEAD^{commit}')
-    tree = git('rev-parse', 'FETCH_HEAD^{tree}')
+    // A commit already in this checkout is read without fetching: a release check after tagging
+    // runs in a gate whose .git is read-only, where a fetch cannot write FETCH_HEAD.
+    if (present(listedCommit)) {
+      tagged = git('rev-parse', `${listedCommit}^{commit}`)
+      tree = git('rev-parse', `${listedCommit}^{tree}`)
+    } else {
+      git('fetch', '--quiet', '--no-tags', remote, `refs/tags/${tag}`)
+      tagged = git('rev-parse', 'FETCH_HEAD^{commit}')
+      tree = git('rev-parse', 'FETCH_HEAD^{tree}')
+    }
   } catch (error) {
     refuse(`could not read ${tag} from ${remote}: ${failure(error)}`)
   }

@@ -14,6 +14,31 @@ export function parseCommittedJsonLines<T>(text: string, source: string): T[] {
   return records
 }
 
+export interface JsonlRange {
+  start: number
+  end: number
+}
+
+/** Coalesce adjacent committed records per reader. Snapshots remain valid across appends.
+ * Only offsets are retained. @internal */
+export class JsonlRanges<K> {
+  private readonly ranges = new Map<K, JsonlRange[]>()
+
+  add(key: K, { start, end }: JsonlRange): void {
+    const list = this.ranges.get(key)
+    if (!list) this.ranges.set(key, [{ start, end }])
+    else {
+      const last = list[list.length - 1]!
+      if (last.end === start) list[list.length - 1] = { start: last.start, end }
+      else list.push({ start, end })
+    }
+  }
+
+  snapshot(key: K): JsonlRange[] {
+    return this.ranges.get(key)?.slice() ?? []
+  }
+}
+
 /** Read a fixed file prefix one record at a time, never allocating the whole journal as a string.
  * A reader cannot chase concurrent appends forever. Missing files are empty only when requested;
  * corruption, short reads, and other I/O errors remain failures. Closing the iterator closes the fd. */

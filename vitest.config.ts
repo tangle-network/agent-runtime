@@ -1,5 +1,5 @@
 import { resolve } from 'node:path'
-import { defineConfig } from 'vitest/config'
+import { defineConfig, type TestProjectInlineConfiguration } from 'vitest/config'
 import { HANG_BOUND_MS } from './tests/helpers/observable-state'
 
 // `_wt/` is where this repo's agents park git worktrees for other branches. A worktree holds a
@@ -7,26 +7,27 @@ import { HANG_BOUND_MS } from './tests/helpers/observable-state'
 // source and reports their failures as ours.
 const exclude = ['**/node_modules/**', 'dist/**', 'bench/**', '**/.claude/worktrees/**', '**/_wt/**']
 
-// The proofs that read RUNTIME_FULL_PLACEMENT_WINDOWS. With it set they wait out the SDK's and
-// Runtime's default placement windows (8 to 20 minutes of outage, little CPU), so release:check
-// runs this project as its own lane beside the rest of its vitest run (scripts/run-beside.mjs),
-// after its last build: provider-retained-observation-http loads dist/.
-const placementWindows = [
-  'tests/integration/placement-capacity-deadline.test.ts',
-  'tests/integration/placement-capacity-room.test.ts',
-  'tests/integration/provider-retained-observation-http.test.ts',
-]
+// With RUNTIME_FULL_PLACEMENT_WINDOWS set this proof waits out the SDK's and Runtime's default
+// placement windows (an 8 minute outage, little CPU), so release:check:suite runs it beside the
+// parallel project (scripts/run-beside.mjs). It is the only check of those defaults.
+const placementWindows = ['tests/integration/placement-capacity-room.test.ts']
 
 // Keep the process/deadline suites and the whole real-subprocess contention class out of the
 // parallel pool. They spawn real OS processes (seat-pause spawn+poll, the tangle Sandbox provider,
 // the in-place CLI harness) and gate on output in `expect.poll` windows; under pool contention
 // a starved subprocess misses the window or a shared-file `JSON.parse(readFile())` reads a torn write
-// ("Unexpected end of JSON input"). Serial runs each alone after the pool drains; assertions kept.
+// ("Unexpected end of JSON input"). They run after the pool drains, never beside it; assertions kept.
 // Heavy-but-robust resume/kill suites (durability/*, runtime/supervisor-*) stay in the pool — they
 // tolerate process-death timing and serializing them would lengthen the serial wall past baseline.
+//
+// Keep the latency, lease and memory measurements together: release:check:latency runs them alone,
+// and release:check:queues runs the other three queues in separate Vitest processes.
+// Within one process, projects with the same groupOrder share one worker limit.
 const serial = [
   // The archive qualification writes about 9 GiB when it cannot use tmpfs. Other tests fsync.
   'tests/candidate-workspace-streaming-memory.test.ts',
+  // Replays about 500 MB of run blobs.
+  'tests/durability/sql-blob-replay-event-loop.test.ts',
   // A real lock holder must run before the writer's stall timer expires.
   'tests/durability/durable-writer-progress.test.ts',
   // Two derive processes contend for one key under a 2 s lease; a starved holder misses its
@@ -38,46 +39,83 @@ const serial = [
   // These exercise a bounded trainer subprocess and the viewer's discovery latency.
   'tests/profile-training.test.ts',
   'tests/integration/top-web.test.ts',
-  'tests/runtime/retained-capture-resume.test.ts',
-  'tests/kernel/run-registry-persistence.test.ts',
-  'tests/integration/child-admission-grant.test.ts',
   'tests/integration/deadline-wake-process.test.ts',
-  'tests/integration/flow-model-admission.test.ts',
-  'tests/integration/retained-interactive-delegation.test.ts',
-  'tests/integration/retained-tail-window.test.ts',
-  'tests/integration/uncertain-create-identity.test.ts',
-  'tests/integration/provider-manager-startup-steer.test.ts',
-  'tests/integration/seat-pause-*.test.ts',
-  'tests/integration/retained-silence.test.ts',
-  'tests/integration/provider-trace-root.integration.test.ts',
-  // These seats and deadlines start their clocks before the on-disk supervisor is ready.
-  // Filesystem contention can spend the reset window before the first refusal is recorded.
-  'tests/integration/codex-usage-limit-pause.test.ts',
-  'tests/integration/repeated-driver-refusals.test.ts',
-  'tests/kernel/leaf-unavailable-pause.test.ts',
+  // The root must accept its child's hand-in before their shared 20-second deadline.
   'tests/kernel/accepted-result-settles.test.ts',
+  // The restart case must renew its lease in the original 15-second run.
+  'tests/integration/runtime-secret-bindings.test.ts',
+  // Recovery must keep the original child deadline across two controllers and a real disk fault.
+  'tests/integration/supervise-journal-outage.test.ts',
   // The lease race starts real processes and the paired matrix fsyncs every result.
   'tests/candidate-execution-claim.test.ts',
-  'tests/improvement-cycle.test.ts',
-  'tests/integration/provider-graph-json.test.ts',
-  'tests/integration/custom-driver-seats.test.ts',
-  'tests/integration/profile-config-preallocation.test.ts',
-  'tests/integration/typed-driver-attempts.test.ts',
-  'tests/integration/coordination-control-http.test.ts',
-  'tests/integration/eager-child-settlement.test.ts',
-  'tests/integration/eager-manager-custody.test.ts',
-  'tests/integration/graph-file.test.ts',
-  'tests/integration/keyed-completion-observation.test.ts',
-  'tests/integration/runtime-live-trace.test.ts',
-  'tests/integration/stored-graph-command.test.ts',
-  'tests/integration/pursuit-versions-http.test.ts',
-  'tests/integration/recovered-leaf-custody.test.ts',
-  'tests/integration/supervise-native-control-cancel.test.ts',
-  'tests/integration/supervise-parking.test.ts',
-  'tests/kernel/in-place-cli-executor.test.ts',
-  'tests/kernel/provider-executor-composition.test.ts',
-  'tests/agentic-generator.test.ts',
 ]
+
+// Balanced by wall time on a Sandbox gate.
+const serialA = [
+  'tests/integration/provider-graph-json.test.ts',
+  'tests/integration/provider-manager-startup-steer.test.ts',
+  'tests/integration/child-admission-grant.test.ts',
+  'tests/integration/typed-driver-attempts.test.ts',
+  'tests/integration/seat-pause-retained.test.ts',
+  'tests/kernel/run-registry-persistence.test.ts',
+  'tests/integration/seat-pause-native-reentry.test.ts',
+  'tests/integration/coordination-control-http.test.ts',
+  'tests/kernel/provider-executor-composition.test.ts',
+  'tests/integration/keyed-completion-observation.test.ts',
+  'tests/integration/retained-tail-window.test.ts',
+]
+// These seats and deadlines start their clocks before the on-disk supervisor is ready.
+// Filesystem contention can spend the reset window before the first refusal is recorded.
+const serialB = [
+  'tests/integration/repeated-driver-refusals.test.ts',
+  'tests/runtime/retained-capture-resume.test.ts',
+  'tests/integration/supervise-parking.test.ts',
+  'tests/integration/retained-interactive-delegation.test.ts',
+  'tests/improvement-cycle.test.ts',
+  'tests/kernel/leaf-unavailable-pause.test.ts',
+  'tests/integration/graph-file.test.ts',
+  'tests/integration/eager-manager-custody.test.ts',
+  'tests/integration/seat-pause-owner-floor.test.ts',
+  'tests/integration/codex-usage-limit-pause.test.ts',
+  'tests/integration/seat-pause-admission.test.ts',
+  'tests/integration/eager-child-settlement.test.ts',
+  'tests/integration/recovered-leaf-custody.test.ts',
+  'tests/integration/stored-graph-command.test.ts',
+  'tests/integration/flow-model-admission.test.ts',
+]
+const serialC = [
+  'tests/integration/uncertain-create-identity.test.ts',
+  'tests/integration/provider-trace-root.integration.test.ts',
+  'tests/integration/retained-silence.test.ts',
+  'tests/integration/pursuit-versions-http.test.ts',
+  'tests/integration/profile-config-preallocation.test.ts',
+  'tests/integration/seat-pause-crash.test.ts',
+  'tests/integration/supervise-native-control-cancel.test.ts',
+  'tests/agentic-generator.test.ts',
+  'tests/kernel/in-place-cli-executor.test.ts',
+  'tests/integration/runtime-live-trace.test.ts',
+  'tests/integration/custom-driver-seats.test.ts',
+]
+const serialQueues = [...serialA, ...serialB, ...serialC]
+
+// The default test command runs all projects in one process and keeps the serial limit.
+const serialQueue = (
+  name: string,
+  include: string[],
+  groupOrder: number,
+): TestProjectInlineConfiguration => ({
+  extends: true,
+  plugins: [
+    {
+      name: `${name}-file-limit`,
+      configureVitest({ project }) {
+        // Vitest 5 applies the runner's worker ceiling after resolving fileParallelism.
+        project.config.maxWorkers = 1
+      },
+    },
+  ],
+  test: { name, include, exclude, fileParallelism: false, sequence: { groupOrder } },
+})
 
 export default defineConfig({
   resolve: {
@@ -122,28 +160,16 @@ export default defineConfig({
     projects: [
       {
         extends: true,
-        test: { name: 'parallel', exclude: [...exclude, ...serial, ...placementWindows] },
-      },
-      { extends: true, test: { name: 'placement-windows', include: placementWindows, exclude } },
-      {
-        extends: true,
-        plugins: [
-          {
-            name: 'serial-file-limit',
-            configureVitest({ project }) {
-              // Vitest 5 applies the runner's worker ceiling after resolving fileParallelism.
-              project.config.maxWorkers = 1
-            },
-          },
-        ],
         test: {
-          name: 'serial',
-          include: serial,
-          exclude,
-          fileParallelism: false,
-          sequence: { groupOrder: 1 },
+          name: 'parallel',
+          exclude: [...exclude, ...serial, ...serialQueues, ...placementWindows],
         },
       },
+      { extends: true, test: { name: 'placement-windows', include: placementWindows, exclude } },
+      serialQueue('serial', serial, 1),
+      serialQueue('serial-a', serialA, 2),
+      serialQueue('serial-b', serialB, 2),
+      serialQueue('serial-c', serialC, 2),
     ],
   },
 })

@@ -4,6 +4,7 @@ import {
   AgentTurnFailureSchema,
 } from '@tangle-network/agent-interface/environment-provider'
 import { z } from 'zod'
+import { holdsStoredList, jsonTexts } from '../../durable/stored-list'
 import { jsonContentText } from '../json-content-hash'
 import { fnv1a32Hex } from '../util'
 import { causeChain } from './error-message'
@@ -140,6 +141,7 @@ export const PLATFORM_FAILURE_CODES: ReadonlySet<string> = new Set(
     'provider_quota_exhausted', // the router's current code for the same refusal
     'buffer.overflow', // agent-container#7730: the 10,000-event buffer dropped the stream
     'EXECUTION_INTERRUPTED', // agent-container#16844: the sidecar stalled and aborted the turn
+    'TURN_PREEMPTED', // the computer moved to another host mid-turn; its session continues there
     'TIMEOUT',
     'ECONNRESET',
     'ECONNREFUSED',
@@ -182,16 +184,23 @@ const PLATFORM_FAILURE_MESSAGES: ReadonlyArray<RegExp> = [
   HARNESS_PROCESS_DEATH,
 ]
 
+/** The errno a harness ends its failure text with, as Claude Code's `API Error: Connection refused
+ *  — a firewall or proxy may be blocking it (ECONNREFUSED)`. Text that goes on after it, or names
+ *  the errno without brackets, is about something else. */
+const PRINTED_ERRNO = /\((E[A-Z]+)\)\s*$/u
+
 /** Producer-owned classification first; legacy platform codes/messages otherwise leave attribution unknown. */
 export function executorFailureInfra(failure: ExecutorFailure): true | undefined {
   if (failure.failure) return turnFailurePolicy(failure.failure).infra
-  const code = failure.errorCode?.toLowerCase()
+  const printed =
+    failure.statusCode === undefined ? PRINTED_ERRNO.exec(failure.error)?.[1] : undefined
+  const code = (failure.errorCode ?? printed)?.toLowerCase()
   if (code !== undefined && PLATFORM_FAILURE_CODES.has(code)) return true
   return PLATFORM_FAILURE_MESSAGES.some((pattern) => pattern.test(failure.error)) ? true : undefined
 }
 
 /** Deterministic result pointer. FNV-1a identifies the value. It is not an integrity check. */
 export function contentRef(prefix: string, value: unknown): string {
-  const str = jsonContentText(value)
-  return `${prefix}:${fnv1a32Hex(str)}`
+  const text = holdsStoredList(value) ? jsonTexts(value) : [jsonContentText(value)]
+  return `${prefix}:${fnv1a32Hex(text)}`
 }

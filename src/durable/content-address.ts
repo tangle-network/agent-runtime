@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { types } from 'node:util'
+import { stringifyStringPieces } from './json-in-slices'
 import { replaySlice } from './replay-slice'
 
 /** Stable content address shared by result and trace artifacts. */
@@ -57,6 +58,17 @@ function* canonicalChunks(
     yield text
     text = ''
   }
+  /** A long string leaf is escaped in pieces, so one transcript file is not one native call. */
+  function* leaf(item: unknown): Generator<string> {
+    if (typeof item !== 'string' || item.length <= CHUNK_LENGTH) {
+      text += JSON.stringify(item) ?? 'null'
+      return
+    }
+    for (const piece of stringifyStringPieces(item)) {
+      text += piece
+      if (text.length >= CHUNK_LENGTH) yield* flush()
+    }
+  }
   function* container(item: object): Generator<string> {
     if (refuseSharedMemory && ArrayBuffer.isView(item) && types.isSharedArrayBuffer(item.buffer)) {
       throw new Error('result blob must not contain a view of a SharedArrayBuffer')
@@ -71,7 +83,7 @@ function* canonicalChunks(
         if (i in item) {
           const child = item[i]
           if (child !== null && typeof child === 'object') yield* container(child)
-          else text += JSON.stringify(child) ?? 'null'
+          else yield* leaf(child)
         }
         if (text.length >= CHUNK_LENGTH) yield* flush()
       }
@@ -84,7 +96,7 @@ function* canonicalChunks(
         if (child === undefined) continue
         text += separator + quoteKey(key) + ':'
         if (child !== null && typeof child === 'object') yield* container(child)
-        else text += JSON.stringify(child) ?? 'null'
+        else yield* leaf(child)
         separator = ','
         if (text.length >= CHUNK_LENGTH) yield* flush()
       }
@@ -93,6 +105,6 @@ function* canonicalChunks(
     if (emitted + text.length - start >= CHUNK_LENGTH) large?.add(item)
   }
   if (value !== null && typeof value === 'object') yield* container(value)
-  else text = JSON.stringify(value) ?? 'null'
+  else yield* leaf(value)
   if (text) yield text
 }

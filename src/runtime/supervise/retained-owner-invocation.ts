@@ -1,4 +1,4 @@
-import { contentAddress } from '../../durable/content-address'
+import { contentAddress, contentAddressInSlices } from '../../durable/content-address'
 import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 import { ValidationError } from '../../errors'
 import { taskToTurnInput } from '../environment-provider/provider-turn-input'
@@ -34,6 +34,7 @@ import {
 } from './scope-owner-materialization'
 import { detachedSnapshot } from './snapshot'
 import { assertValidSpend } from './spend-validation'
+import { binaryTextStore } from './stored-binary-text'
 import { traceRootWriter } from './trace-root'
 import type { ExecutorResult, Scope, SpawnEvent } from './types'
 
@@ -157,11 +158,13 @@ export function registerScopeRetainedOwner(scope: Scope<unknown>, args: OwnerReg
         now: args.now,
         traceRoots,
       }),
+      storeBinaryText: binaryTextStore(args.blobs),
+      ...(args.blobs.openList === undefined ? {} : { openList: () => args.blobs.openList!() }),
       // Only a deferred runtime-owned owner has a kernel-minted attempt to bind its capture to.
       // An owner registered without one keeps its turn rather than failing on the missing channel.
-      onHarnessTranscript: async (task, capture, result) => {
+      onHarnessTranscript: async (task, capture, result, trace) => {
         if (!ownerMaterializationStates.has(scope)) return
-        await recordScopeOwnerHarnessTranscript(scope, task, capture, result)
+        await recordScopeOwnerHarnessTranscript(scope, task, capture, result, trace)
       },
       onEndOfTurnWork: (work) => {
         // The rotation yields when the turn ends, not when its capture starts.
@@ -174,7 +177,7 @@ export function registerScopeRetainedOwner(scope: Scope<unknown>, args: OwnerReg
         scope.signal.throwIfAborted()
         assertValidSpend(result.spent, 'retained owner result')
         executorFailureReason(result)
-        const outRef = contentAddress(result.out)
+        const outRef = await contentAddressInSlices(result.out)
         await args.blobs.put(outRef, result.out)
         scope.signal.throwIfAborted()
         // The abort is decided once the result is stored: one while its events hash still commits.
@@ -630,7 +633,7 @@ export async function scopeRetainedOwnerResult(
   if (!state?.acceptedRef || state.acceptedConsumed) return undefined
   const event = state.acceptedRef
   const out = await state.args.blobs.get(event.outRef)
-  if (out === undefined || contentAddress(out) !== event.outRef) {
+  if (out === undefined || (await contentAddressInSlices(out)) !== event.outRef) {
     throw new ValidationError('retained owner result is missing or corrupt')
   }
   assertValidSpend(event.spent, 'replayed retained owner result')

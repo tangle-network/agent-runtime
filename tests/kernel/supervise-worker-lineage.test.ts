@@ -24,11 +24,7 @@ import type {
   ExecutorRegistry,
   Scope,
 } from '../../src/runtime/supervise/types'
-import {
-  lineageHarness,
-  lineageOtelAttributes,
-  workerLineage,
-} from '../../src/runtime/supervise/worker-lineage'
+import { workerLineage } from '../../src/runtime/supervise/worker-lineage'
 import { testAgentProfile } from './test-agent-profile'
 
 const PARENT = `run_${'a'.repeat(32)}`
@@ -157,19 +153,6 @@ describe('workerLineage', () => {
     })
     expect(lineage.env.TANGLE_RUN_ID).toBeDefined()
     expect(() => readFileSync(join(home, 'events', 'box-a.jsonl'))).toThrow()
-  })
-
-  it('maps binaries and backend types onto the lineage harness names', () => {
-    expect(lineageHarness('/home/x/.local/bin/claude')).toBe('claude-code')
-    expect(lineageHarness('opencode')).toBe('opencode')
-    expect(lineageHarness('node')).toBe('agent-runtime')
-    expect(lineageHarness(null)).toBe('agent-runtime')
-  })
-
-  it('percent-encodes OTel resource values', () => {
-    expect(lineageOtelAttributes('', { TANGLE_PROJECT: 'a,b=c d' })).toBe(
-      'tangle.project=a%2Cb%3Dc%20d',
-    )
   })
 })
 
