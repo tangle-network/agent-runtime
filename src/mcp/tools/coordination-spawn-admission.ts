@@ -687,8 +687,13 @@ function startedSpawnReport(
       ? {}
       : { executionBindings: res.handle.executionBindings }),
     // Admission can precede the worker slot and the final native identity check.
-    continuity: continuity.continuity === 'resume' ? 'resume-pending' : 'fresh',
-    ...(continuity.continuity === 'resume' ? { resume: continuity.resume } : {}),
+    ...(continuity.continuity === 'resume'
+      ? {
+          continuity: 'resume-pending',
+          resume: continuity.resume,
+          hint: 'End your turn without starting another worker for this task, and Runtime will wake you when this worker finishes or cannot return.',
+        }
+      : { continuity: 'fresh' }),
     ...(successorOf !== undefined ? { successorOf } : {}),
     status: res.handle.status,
     // The spawn outcome states the gate when the worker is already waiting (a busy slot), so the

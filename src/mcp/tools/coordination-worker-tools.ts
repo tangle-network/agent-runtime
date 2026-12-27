@@ -368,9 +368,9 @@ function observeAgentTool(ctx: WorkerToolsCtx): McpToolDescriptor {
       'is not stalled. A queued worker says WHY it waits: `gate` (`slot`, `budget` or `seat`) and, ' +
       "for a model seat, `resumeAt`. When `resumeAt` falls after the worker's own deadline it " +
       'reports `willRunInThisRun: false` — it will not act in this run, so cancel_worker it or do ' +
-      'the work yourself. A worker with `waitingForMachine` has no machine and does no work until it gets one: ' +
-      'it says since when, how often the provider refused one, why, and when it asks again. You may ' +
-      'keep waiting, cancel_worker it, spawn one with smaller `resources`, or do the work yourself. ' +
+      'the work yourself. `waitingForMachine` reports when the wait began, how often the provider ' +
+      'refused capacity, why, and when Runtime asks again. A returning worker keeps its original ' +
+      'computer while it waits. ' +
       'A completed worker reports its terminal status and output before your next wake. ' +
       'Read continuity on a workerId to see its verified computer and native session. A status of ' +
       'same confirms a return to both. Fresh identifies an observed new assignment. Pending awaits ' +
