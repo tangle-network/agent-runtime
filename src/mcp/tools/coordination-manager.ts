@@ -41,7 +41,7 @@ import { createSpawnAdmission } from './coordination-spawn-admission'
 import { createWorkerObservation } from './coordination-worker-observation'
 import { tellWorkerReach } from './coordination-worker-reach'
 import { createWorkerSettlement } from './coordination-worker-settlement'
-import { createWorkerTools } from './coordination-worker-tools'
+import { createWorkerTools, steerAgentTool } from './coordination-worker-tools'
 import { createWorkerOutputReader } from './worker-output'
 
 /** Build the driver's MCP tools over a live scope. */
@@ -80,6 +80,8 @@ export function createCoordinationToolsForManager(
     opts,
     ledger,
     liveWorkerCount: () => liveWorkerCount(),
+    allowHandoffRef: (ref) => descendantOutRefs.add(ref),
+    readWorkerOutput,
     freeWorkerSlots: () => freeWorkerSlots(),
     queuedWorkerCount: () => queuedWorkerCount(),
     watchWorker: (id) => watchWorker(id),
@@ -216,16 +218,23 @@ export function createCoordinationToolsForManager(
   }
   const tools = assembleTools(parts)
   const inspectJournal = async (raw: unknown) => journal.readJournal(raw, false)
-  const externalTools = tools.map((tool) =>
-    tool.name === 'read_journal'
-      ? timeCoordinationTool(bus, {
-          ...tool,
-          handler: opts.peerAudit
-            ? withPeerRead(opts.peerAudit, 'read_journal', inspectJournal)
-            : inspectJournal,
-        })
-      : tool,
-  )
+  const externalTools = tools.map((tool) => {
+    // The operator has a live control channel. Only a manager with spawn authority
+    // may reserve another round from the pool.
+    if (tool.name === 'steer_agent') {
+      return timeCoordinationTool(
+        bus,
+        steerAgentTool({ workers, steerWorker: messages.steerWorker }),
+      )
+    }
+    if (tool.name !== 'read_journal') return tool
+    return timeCoordinationTool(bus, {
+      ...tool,
+      handler: opts.peerAudit
+        ? withPeerRead(opts.peerAudit, 'read_journal', inspectJournal)
+        : inspectJournal,
+    })
+  })
   return {
     ...managerSurface(parts, tools),
     externalTools,

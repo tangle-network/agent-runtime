@@ -75,6 +75,7 @@ export type {
   SpawnRefusalCause,
   WorkerSpawnContext,
 } from './tools/coordination-contracts'
+export { reviewableWorker } from './tools/coordination-contracts'
 export type { AwaitWakeInput, CoordinationEvent, ManagerWake } from './tools/coordination-events'
 export { createCoordinationTools } from './tools/coordination-manager'
 export type {

@@ -51,6 +51,7 @@ import {
   profileModelExecutionSettings,
 } from './model-policy'
 import { type ActivityLog, createActivityLog, type ExecutorProgress } from './progress'
+import { retainedExecutorContext } from './retained-executor'
 import { createToolTraceRecorder, type TraceSource } from './trace-source'
 import type {
   Executor,
@@ -281,6 +282,7 @@ export const bridgeExecutor: ExecutorFactory<unknown> = (spec, ctx) => {
         onProviderDispatchNotStarted: () => recordRuntimeOwnedProviderDispatchNotStarted(executor),
         onProviderModel: (model) => recordRuntimeOwnedProviderModel(executor, model),
         onProviderIdentityConflict: () => recordRuntimeOwnedProviderIdentityConflict(executor),
+        checkHandIn: retainedExecutorContext(ctx)?.checkBridgeHandIn,
         onArtifact: (a) => {
           artifact = a
         },

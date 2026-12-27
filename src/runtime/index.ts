@@ -103,6 +103,7 @@ export type {
   SuperviseProfileEntry,
   WorkerSpawnContext,
 } from '../mcp/tools/coordination-contracts'
+export { reviewableWorker } from '../mcp/tools/coordination-contracts'
 export type {
   CoordinationEvent,
   EventAcknowledgement,

@@ -147,6 +147,7 @@ export async function finalizeSettlement<Out>(
   const settledAt = now()
   const at = new Date(settledAt).toISOString()
   if (
+    !child.parking &&
     child.cleanupConfirmed &&
     !child.recoveryPending &&
     child.held === undefined &&

@@ -141,6 +141,7 @@ export function createProviderExecutor(
   }
   const executionId = retention?.executionId ?? node?.nodeId ?? `provider-run-${randomUUID()}`
   const state = new ProviderExecutorState(ctx.signal, executionId)
+  state.environment = retention?.handIn?.source
   state.fileOutputRequired = options.outputFile !== undefined
   state.pending = admittedEnvironmentId(retention) !== undefined
   state.workspaceControlRef = admittedControlRef(retention)
@@ -195,10 +196,25 @@ export function createProviderExecutor(
     takesNotes: () => liveSteer(state) !== undefined && harnessTakesNotes(createProfile.harness),
     deliver(message) {
       const steer = liveSteer(state)
-      if (steer === undefined) return false
       const notice = parseNotice(message)
       const parsed = notice === undefined ? parseInboxMessage(message) : undefined
-      if (parsed?.kind === 'mail') return false
+      if (parsed?.kind === 'mail') {
+        if (!retention?.peerMailboxMounted || state.runSignal?.aborted) return false
+        // This return admits the envelope to the mounted read_mail store. The sender can
+        // rely on that delivery even if the optional live notification arrives after hand-in.
+        // Only the post office carries the peer's bytes, never a native authority steer.
+        if (steer)
+          void steer(
+            {
+              operationId: parsed.envelope.mailId,
+              message: 'A sibling sent peer mail. Use read_mail to read the message.',
+              interrupt: false,
+            },
+            { signal: state.runSignal },
+          ).catch(() => undefined)
+        return true
+      }
+      if (steer === undefined) return false
       const input =
         notice ??
         (parsed === undefined
@@ -396,6 +412,7 @@ function heldForContinuation(scope: ProviderExecutorScope): HeldForContinuation 
   return {
     provider: scope.provider.name,
     environmentId: held.id,
+    ...(state.handIn ? { handIn: state.handIn } : {}),
     release: async (signal) => {
       if (!state.holdingForContinuation) return { destroyed: true }
       state.holdingForContinuation = false

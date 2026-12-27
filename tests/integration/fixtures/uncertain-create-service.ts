@@ -1,6 +1,7 @@
-import { appendFileSync, readFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import {
   type AgentRunModelChangeCapability,
   AgentRunSteerControlRequestSchema,
@@ -24,6 +25,7 @@ import {
   type Scenario,
   type ServiceState,
   secretProfileReceipt,
+  sha256Bytes,
   terminal,
 } from './uncertain-create-protocol'
 
@@ -84,6 +86,11 @@ const captureProof = {
   bundleChecksum: `sha256:${'d'.repeat(64)}`,
 }
 let origin = ''
+const serviceStartedAt = new Date().toISOString()
+const reviewIncarnations = new Map<string, string>()
+const stoppedBoxes = new Set<string>()
+let reviewStop: ReturnType<typeof Promise.withResolvers<void>> | undefined
+let refuseOneReviewResume = false
 const holds = new Set<ServerResponse>()
 const subscriptionClosed = Promise.withResolvers<void>()
 const pendingGrandchildCreates = new Map<ServerResponse, string>()
@@ -135,8 +142,8 @@ async function body(request: IncomingMessage): Promise<Record<string, unknown>> 
 function boxInfo(id: string, outcome: 'created' | 'idempotent_replay' = 'idempotent_replay') {
   return {
     id,
-    status: 'running',
-    filesystemIncarnationId: `incarnation-${id}`,
+    status: stoppedBoxes.has(id) ? 'stopped' : 'running',
+    filesystemIncarnationId: reviewIncarnations.get(id) ?? `incarnation-${id}`,
     filesystemIncarnationProvenance: 'fresh',
     filesystemIncarnationReadiness: 'ready',
     metadata: state.boxes.find((box) => box.id === id)?.metadata,
@@ -147,7 +154,49 @@ function boxInfo(id: string, outcome: 'created' | 'idempotent_replay' = 'idempot
           createReceipt: { outcome, idempotencyKeyApplied: true, captureProof },
         }
       : {}),
-    createdAt: new Date().toISOString(),
+    createdAt: scenario === 'json-returned-worker' ? serviceStartedAt : new Date().toISOString(),
+  }
+}
+/** Publish the declared revision outside the stopped box, using the SDK's exact-file receipt. */
+function publishReviewDraft(id: string, retain: unknown) {
+  const request = object(retain)
+  if (request.publication !== true || JSON.stringify(request.paths) !== '["draft.json"]') {
+    throw new Error('Unexpected retained review paths')
+  }
+  const run = state.runs.findLast((entry) => entry.environmentId === id)
+  if (!run || run.status !== 'completed') throw new Error('No completed turn to publish')
+  const source = readFileSync(join(directory, id, 'draft.json'))
+  const sha = sha256Bytes(source)
+  const runId = run.executionId
+  const workspaceSnapshot = sha256Bytes(JSON.stringify([id, runId, 'draft.json', sha]))
+  const sessionId = 'restored-' + workspaceSnapshot
+  const target = join(directory, 'published', runId, sessionId, 'workspace', 'files')
+  mkdirSync(target, { recursive: true })
+  writeFileSync(join(target, 'draft.json'), source, { flag: 'wx' })
+  const stored = readFileSync(join(target, 'draft.json'))
+  return {
+    runId,
+    sandboxId: id,
+    sourceCreatedAt: serviceStartedAt,
+    filesystemIncarnationId: reviewIncarnations.get(id),
+    workspaceSnapshot,
+    files: [
+      {
+        runId,
+        sandboxId: id,
+        workspaceSnapshot,
+        sessionId,
+        sourcePath: 'draft.json',
+        path: 'workspace/files/draft.json',
+        sourceKind: 'regular',
+        preserved: true,
+        sourceSha256: 'sha256:' + sha,
+        storedSha256: 'sha256:' + sha256Bytes(stored),
+        sourceBytes: source.length,
+        storedBytes: stored.length,
+        etag: '"' + sha256Bytes(stored) + '"',
+      },
+    ],
   }
 }
 function writeFrames(
@@ -327,6 +376,19 @@ async function tool(run: NativeRun, name: string, args: object): Promise<unknown
     throw new Error(`MCP ${name} refused: ${JSON.stringify(result)}`)
   return result.result
 }
+// The SDK posts text parts as UTF-8 bytes encoded in base64 to /agents/run/stream.
+function readTextPrompt(parts: unknown): string {
+  if (!Array.isArray(parts)) throw new Error('Missing sandbox prompt parts')
+  return parts
+    .map((part) => {
+      const row = object(part)
+      if (row.type !== 'text' || typeof row.text !== 'string')
+        throw new Error('Expected a text prompt part')
+      return Buffer.from(row.text, 'base64').toString('utf8')
+    })
+    .join('\n')
+}
+
 function runProfile(run: NativeRun): Record<string, unknown> {
   return object(
     run.backend.profile ?? state.boxes.find((box) => box.id === run.environmentId)?.backend.profile,
@@ -342,16 +404,25 @@ async function act(run: NativeRun): Promise<void> {
     scenario === 'sql-conformance'
   ) {
     const startedAt = Date.now()
-    const worker = await runFixtureProcess({
-      args: [
-        join(import.meta.dirname, 'json-worker.mjs'),
-        String(profile.name),
-        scenario,
-        JSON.stringify({ executionId: run.executionId, sessionId: run.sessionId }),
-      ],
-      cwd: directory,
-      signal: stopping.signal,
-    })
+    let cwd = directory
+    let args = [
+      join(import.meta.dirname, 'json-worker.mjs'),
+      String(profile.name),
+      scenario,
+      JSON.stringify({ executionId: run.executionId, sessionId: run.sessionId }),
+    ]
+    if (scenario === 'json-returned-worker') {
+      cwd = join(directory, run.environmentId)
+      mkdirSync(join(cwd, '.sessions'), { recursive: true })
+      args = [
+        resolve('tests/integration/fixtures/returned-worker-codex.cjs'),
+        'sandbox-turn',
+        run.sessionId,
+        run.reviewPrompt!,
+      ]
+    }
+    const worker = await runFixtureProcess({ args, cwd, signal: stopping.signal })
+    if (scenario === 'json-returned-worker' && worker.exitCode !== 0) throw new Error(worker.stderr)
     run.processResult = {
       output: worker.stdout,
       exitCode: worker.exitCode,
@@ -569,7 +640,10 @@ async function create(request: IncomingMessage, response: ServerResponse): Promi
     metadata: object(input.metadata ?? {}),
     env: object(input.env ?? {}) as Record<string, string>,
   }
-  if (!prior) state.boxes.push(box)
+  if (!prior) {
+    state.boxes.push(box)
+    if (scenario === 'json-returned-worker') reviewIncarnations.set(box.id, randomUUID())
+  }
   json(response, 200, boxInfo(box.id, prior ? 'idempotent_replay' : 'created'))
 }
 async function runtime(
@@ -580,6 +654,12 @@ async function runtime(
   path: string,
 ): Promise<void> {
   const input = request.method === 'POST' ? await body(request) : {}
+  if (
+    scenario === 'json-returned-worker' &&
+    (stoppedBoxes.has(environmentId) || state.lost.includes(environmentId))
+  ) {
+    return jsonError(response, 409, { message: 'The workspace is offline.' })
+  }
   const refusesDispatch = scenario === 'dispatch-refused' || scenario === 'dispatch-partial'
   if (path === '/backend') {
     const selected = !scenario.startsWith('dispatch-') || (refusesDispatch && state.runs.length > 0)
@@ -600,7 +680,7 @@ async function runtime(
     if (scenario.startsWith('dispatch-')) note('required-capture-capabilities', { environmentId })
     return json(response, 200, {
       ...runtimeCapabilities,
-      ...(scenario === 'model-selection' && {
+      ...((scenario === 'model-selection' || scenario === 'json-returned-worker') && {
         dispatch: { ...runtimeCapabilities.dispatch, previousRun: true },
       }),
       ...(scenario.startsWith('dispatch-')
@@ -680,6 +760,17 @@ async function runtime(
     const executionId = request.headers['x-execution-id']
     note('stream-http-request', { environmentId, executionId, input, bodyDigest: digest(input) })
     const existing = state.runs.find((candidate) => candidate.executionId === executionId)
+    if (
+      scenario === 'json-returned-worker' &&
+      !existing &&
+      input.previousRun === undefined &&
+      state.runs.some(
+        (entry) => entry.environmentId === environmentId && entry.sessionId === input.sessionId,
+      )
+    )
+      return jsonError(response, 409, {
+        message: 'A new turn requires the previous execution receipt.',
+      })
     if (input.previousRun !== undefined && !existing) {
       const previous = state.runs
         .filter(
@@ -766,6 +857,7 @@ async function runtime(
       backend: input.backend === undefined ? stored.backend : object(input.backend),
       status: 'running',
       terminalReads: 0,
+      ...(scenario === 'json-returned-worker' ? { reviewPrompt: readTextPrompt(input.parts) } : {}),
       ...(typeof input.turnId === 'string' ? { turnId: input.turnId } : {}),
     }
     state.runs.push(run)
@@ -774,7 +866,8 @@ async function runtime(
       scenario === 'accepted' ||
       ((scenario.startsWith('json-') || scenario.startsWith('trace-')) &&
         !scenario.endsWith('-incomplete') &&
-        !scenario.startsWith('json-observation-'))
+        !scenario.startsWith('json-observation-') &&
+        scenario !== 'json-returned-worker')
     ) {
       let observed!: () => void
       const received = new Promise<void>((resolve) => {
@@ -1087,6 +1180,9 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
         workerId: spawn.workerId,
       })
     }
+    if (control.holdRevisedHandIn === true) reviewStop = Promise.withResolvers<void>()
+    if (control.releaseRevisedHandIn === true) reviewStop?.resolve()
+    if (control.refuseFirstReviewResume === true) refuseOneReviewResume = true
     if (typeof control.finish === 'boolean') state.finish = control.finish
     if (
       (control.finish === true &&
@@ -1166,6 +1262,53 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   const snapshots = url.pathname.match(/^\/v1\/sandboxes\/([^/]+)\/snapshots$/)
   if (snapshots && request.method === 'GET')
     return runtime(request, response, url, snapshots[1]!, '/snapshots')
+  const lifecycle = url.pathname.match(/^\/v1\/sandboxes\/([^/]+)\/(stop|resume)$/)
+  if (scenario === 'json-returned-worker' && lifecycle && request.method === 'POST') {
+    const [, id, operation] = lifecycle
+    if (!state.boxes.some((box) => box.id === id) || state.lost.includes(id!))
+      return jsonError(response, 404, { message: 'Unknown sandbox' })
+    const { retain } = await body(request)
+    let retainedPublication: ReturnType<typeof publishReviewDraft> | undefined
+    if (operation === 'stop') {
+      if (state.runs.some((run) => run.environmentId === id && run.status === 'running'))
+        throw new Error('Attempted to stop a running hand-in')
+      if (reviewStop && state.runs.filter((run) => run.environmentId === id).length === 2) {
+        note('review-stop-held', { environmentId: id })
+        const gate = reviewStop
+        // Release a broken test boundedly so the runtime can join its remaining resources.
+        const bound = setTimeout(() => {
+          note('review-stop-hold-expired', { environmentId: id })
+          gate.resolve()
+        }, 12_000)
+        try {
+          await gate.promise
+        } finally {
+          clearTimeout(bound)
+          reviewStop = undefined
+        }
+      }
+      if (retain !== undefined) retainedPublication = publishReviewDraft(id!, retain)
+      stoppedBoxes.add(id!)
+    } else {
+      if (refuseOneReviewResume) {
+        refuseOneReviewResume = false
+        if (!stoppedBoxes.has(id!)) throw new Error('Capacity refusal expected a stopped sandbox')
+        response.setHeader('Retry-After', '1')
+        note('resume-capacity-refused', { environmentId: id, status: 503 })
+        return jsonError(response, 503, {
+          code: 'CAPACITY_EXHAUSTED',
+          message: 'No host has capacity to resume this sandbox.',
+          retryable: true,
+        })
+      }
+      if (!stoppedBoxes.delete(id!)) throw new Error('Attempted to resume an active sandbox')
+    }
+    note(operation!, { environmentId: id })
+    return json(response, 200, {
+      ...boxInfo(id!),
+      ...(retainedPublication && { retainedPublication }),
+    })
+  }
   const match = url.pathname.match(/^\/v1\/sandboxes\/([^/]+)(?:\/runtime(.*))?$/)
   if (match) {
     const id = decodeURIComponent(match[1]!)

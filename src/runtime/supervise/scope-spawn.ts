@@ -47,6 +47,7 @@ import {
   sameNodeExecutionIdentity,
 } from './scope-identity'
 import { ScopeKeyRegistry } from './scope-key-registry'
+import { appendTeardownConfirmation } from './scope-settlement'
 import { detachedSnapshot } from './snapshot'
 import { traceRootWriter } from './trace-root'
 import { runtimeOwnedNestedDriverTreeRoot } from './tree-key'
@@ -194,13 +195,20 @@ class ScopeSpawner<Out> {
     request: SpawnRequest<C>,
   ): KeyedReuse<C> | SpawnResult<C> {
     const { opts, recovery } = request
-    if (opts.key === undefined) return {}
-    const existing = this.keys.get(opts.key)
+    const existing = opts.key === undefined ? undefined : this.keys.get(opts.key)
+    if (opts.key === undefined || existing === undefined) {
+      const from =
+        opts.continueHandIn && opts.successorOf
+          ? this.deps.children.get(opts.successorOf)
+          : undefined
+      const held = from?.held
+      const admission = held?.continuation.handIn && from?.readEnvironmentAdmission?.()
+      return from && held && admission ? { continuing: { from, held, admission } } : {}
+    }
     if (existing?.state === 'in-doubt' && recovery?.spawned.id !== existing.id) {
       // No terminal receipt does not prove the remote execution stopped: no replacement beside it.
       return { ok: false, reason: 'in-doubt' }
     }
-    if (existing === undefined) return {}
     const prepared = prepareOnce(request)
     if (!isCompleteIdentity(prepared.identity)) {
       return { ok: false, reason: 'invalid-identity' }
@@ -471,7 +479,7 @@ class ScopeSpawner<Out> {
       // A recovered continuation replays its own invocation's task, and a keyed continuation
       // tells the held session to go on; the spawn identity above stays the node's original task.
       recovery?.continuation?.task ??
-        (continuing === undefined ? request.task : BUDGET_CONTINUATION_TASK),
+        (continuing === undefined || opts.continueHandIn ? request.task : BUDGET_CONTINUATION_TASK),
       opts,
       args.pool,
       ticket,
@@ -550,8 +558,30 @@ class ScopeSpawner<Out> {
         ),
       )
       .finally(() => {
-        // Slots bound active work; cleanup uncertainty remains independently owned by custody.
-        this.releaseStart(permit, cleanup)
+        if (live.parking) {
+          // The result is deliverable now. Keep the machine's slot and parent cancellation
+          // attached through the asynchronous stop; the judged task's own deadline has ended.
+          cleanup.clearChildDeadline?.()
+          live.parking = live.parking.then(async () => {
+            const release = () => {
+              this.releaseStart(permit, cleanup)
+              live.releaseParkingSlot = undefined
+              budgetLeases.get(this.deps.args.pool)?.acknowledgeTeardown(live.admission.ticket)
+            }
+            if (live.cleanupConfirmed || live.held?.continuation.handIn) release()
+            else live.releaseParkingSlot = release
+            live.parkingFinished = true
+            if (live.cleanupConfirmed)
+              await appendTeardownConfirmation(
+                this.deps.args.journal,
+                this.deps.args.root,
+                live.id,
+                new Date(this.deps.now()).toISOString(),
+              )
+          })
+          // Join observes any persistence failure; a slow stop can finish after the result was read.
+          void live.parking.catch(() => undefined)
+        } else this.releaseStart(permit, cleanup)
       })
       .then(async (resolution) => {
         if (resolution.metered && live.admission.rehomed)

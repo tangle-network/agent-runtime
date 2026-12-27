@@ -1,16 +1,20 @@
 /** Exact Bridge run admission, HTTP transport, ordered reconnect, and acknowledged cancellation. */
 
+import { stat } from 'node:fs/promises'
 import { request as httpRequest, type IncomingMessage } from 'node:http'
 import { request as httpsRequest } from 'node:https'
+import { isAbsolute } from 'node:path'
 import { Readable } from 'node:stream'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { BackendTransportError, ValidationError } from '../../errors'
 import { isFiniteNumber } from '../../finite-number'
+import { recordValue } from '../../record-value'
 import { RUNTIME_LIMIT_DEFAULTS, runtimeLimitMs } from '../runtime-limits'
 import { errorMessage, sleep } from '../util'
 import { abortReason, runAbortable } from './abortable'
 import {
   type BridgeSeam,
+  isLoopbackBridgeUrl,
   type ResolvedBridgeModelCredential,
   type ResolvedBridgeSeam,
   resolveBridgeModelCredential,
@@ -23,6 +27,7 @@ import {
   bridgeUpstreamError,
   parseSseChatStream,
 } from './bridge-protocol'
+import { WorkerHandInUnavailableError } from './retained-executor'
 
 const bridgeModelCredentialHeader = 'x-cli-bridge-model-credential'
 
@@ -144,6 +149,89 @@ function bridgeGet(
     req.on('close', () => signal?.removeEventListener('abort', abort))
     req.end()
   })
+}
+
+/** The native mapping the bridge will use for the next turn in this worker's directory. */
+export interface BridgeWorkerHandIn {
+  readonly nativeId: string
+  readonly createdAt: number
+  readonly turns: number
+  readonly directory: string
+}
+
+/** A named bridge session can outlive, or lose, its mapping to a native session. Check the
+ * same legacy row the chat endpoint reads; a placeholder without a native ID proves nothing. */
+async function readBridgeWorkerHandIn(
+  seam: BridgeSeam,
+  sessionId: string,
+  harness: string,
+  signal: AbortSignal,
+): Promise<BridgeWorkerHandIn | undefined> {
+  if (!seam.cwd || !isAbsolute(seam.cwd) || !isLoopbackBridgeUrl(seam.bridgeUrl)) return undefined
+  const query = new URLSearchParams({ session_id: sessionId, backend: harness })
+  const response = await bridgeGet(
+    seam,
+    `/v1/sessions?${query}`,
+    BRIDGE_RUN_STATE_TIMEOUT_MS,
+    AbortSignal.any([signal, AbortSignal.timeout(BRIDGE_RUN_STATE_TIMEOUT_MS)]),
+  )
+  if (response.status !== 200) return undefined
+  const data = recordValue(JSON.parse(response.body))?.data
+  const row = Array.isArray(data) && data.length === 1 ? recordValue(data[0]) : undefined
+  if (
+    row?.externalId !== sessionId ||
+    row.backend !== harness ||
+    row.cwd !== seam.cwd ||
+    typeof row.internalId !== 'string' ||
+    !row.internalId ||
+    !isFiniteNumber(row.createdAt) ||
+    !isFiniteNumber(row.turns) ||
+    row.turns < 1
+  )
+    return undefined
+  const cwd = await stat(seam.cwd, { bigint: true })
+  if (!cwd.isDirectory()) return undefined
+  return {
+    nativeId: row.internalId,
+    createdAt: row.createdAt,
+    turns: row.turns,
+    directory: `${cwd.dev}:${cwd.ino}:${cwd.birthtimeNs}`,
+  }
+}
+
+export function bridgeWorkerHandInCheck(args: {
+  seam: BridgeSeam
+  sessionId: string
+  harness: string
+  prior?: BridgeWorkerHandIn
+  onReviewable: (handIn: BridgeWorkerHandIn, check: (signal: AbortSignal) => Promise<void>) => void
+}) {
+  const { seam, sessionId, harness, prior } = args
+  const read = (signal: AbortSignal) =>
+    readBridgeWorkerHandIn(seam, sessionId, harness, signal).catch(() => undefined)
+  const sameMapping = (current: BridgeWorkerHandIn | undefined, expected: BridgeWorkerHandIn) =>
+    current?.nativeId === expected.nativeId &&
+    current.createdAt === expected.createdAt &&
+    current.directory === expected.directory
+  const confirm = async (expected: BridgeWorkerHandIn, signal: AbortSignal) => {
+    const current = await read(signal)
+    if (!current || !sameMapping(current, expected) || current.turns !== expected.turns)
+      throw new WorkerHandInUnavailableError(
+        'Bridge did not confirm the original native session and workspace',
+      )
+  }
+  return async (signal: AbortSignal, stage: 'start' | 'finish'): Promise<void> => {
+    if (stage === 'start') {
+      if (prior) await confirm(prior, signal)
+      return
+    }
+    const current = await read(signal)
+    if (prior && (!current || !sameMapping(current, prior) || current.turns <= prior.turns))
+      throw new ValidationError(
+        'Bridge did not confirm the original native conversation after the round',
+      )
+    if (current) args.onReviewable(current, (checkSignal) => confirm(current, checkSignal))
+  }
 }
 
 interface BridgeModelRouteRefusal {

@@ -21,6 +21,7 @@ export type Scenario =
   | 'json-observation-long-failed'
   | 'json-incomplete'
   | 'json-malformed-incomplete'
+  | 'json-returned-worker'
   | 'json-owner-capture'
   | 'json-output'
   | 'json-final-text'
@@ -85,6 +86,7 @@ export interface NativeRun {
   backend: Record<string, unknown>
   status: 'running' | 'completed' | 'cancelled'
   turnId?: string
+  reviewPrompt?: string
   actionStarted?: boolean
   terminalReads: number
   liveModelControls?: { type: string; data: object }[]

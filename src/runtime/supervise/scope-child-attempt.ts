@@ -14,6 +14,7 @@ import {
 import { teardownExecutor } from './deadline'
 import { errMessage } from './error-message'
 import { withBudgetResources } from './resources'
+import { RETAINED_RELEASE_TIMEOUT_MS } from './scope-capabilities'
 import type { ChildAdmission, LiveChild } from './scope-contract'
 import { detachedSnapshot } from './snapshot'
 import { captureWorkerTraceEvidence } from './trace-evidence'
@@ -119,7 +120,10 @@ export class ChildExecutionAttempt<C> {
     const { live, executor } = this
     try {
       // An environment kept for a continuation this settlement will not offer is released too.
-      await executor.heldForContinuation?.()?.release()
+      const held = executor.heldForContinuation?.()
+      await held?.release(
+        held.handIn ? AbortSignal.timeout(RETAINED_RELEASE_TIMEOUT_MS) : undefined,
+      )
       await teardownExecutor(
         executor,
         grace,

@@ -3,6 +3,7 @@ import { ValidationError } from '../../errors'
 import { persistHarnessTranscript } from '../harness-transcript'
 import type { RetainedRunEnvironmentAdmission } from '../retained-run-types'
 import { budgetUsd, chargedTokens, usdLimitHolds } from '../util'
+import { runAbortable } from './abortable'
 import { notifyExecutionAdmitted } from './executor-observation'
 import { executorFailureReason } from './executor-outcome'
 import { recordHarnessTranscriptEvidence } from './harness-transcript-evidence'
@@ -11,6 +12,7 @@ import {
   leafContinuationExecutionId,
   type RetainedChildRecovery,
   type RetainedExecutorContext,
+  WorkerHandInUnavailableError,
 } from './retained-executor'
 import { DEFAULT_BUDGET_STOP_HOLD_MS } from './scope-capabilities'
 import { childNode } from './scope-child-start'
@@ -157,6 +159,7 @@ export function createChildRetention({
           executionId: string
           priorSession: RetainedRunEnvironmentAdmission
           priorSpent?: Spend
+          handIn?: RetainedExecutorContext['handIn']
         }
       | undefined,
   ): RetainedExecutorContext => ({
@@ -176,6 +179,7 @@ export function createChildRetention({
       : {
           executionId: continuing.executionId,
           priorSession: continuing.priorSession,
+          ...(continuing.handIn ? { handIn: continuing.handIn } : {}),
           ...(continuing.priorSpent === undefined ? {} : { priorSpent: continuing.priorSpent }),
         }),
     admissions,
@@ -187,6 +191,19 @@ export function createChildRetention({
     ...(markRecoveryReady && continuing === undefined ? { onReady: markRecoveryReady } : {}),
     onAdmission,
     onResult,
+    onHandInReady: (park) => {
+      const live = readLive()
+      live.parkHandIn = park
+      return async (signal) => {
+        const parking = live.parking
+        if (parking)
+          await runAbortable(() => parking, signal, 'waiting for the hand-in was cancelled')
+        const handIn = live.held?.continuation.handIn
+        if (!handIn)
+          throw new WorkerHandInUnavailableError('the original stopped hand-in is unavailable')
+        await handIn.check(signal)
+      }
+    },
     onPendingSpend: (read) => {
       readLive().readPendingSpend = read
     },

@@ -1,7 +1,4 @@
-import type {
-  AgentEnvironment,
-  AgentEnvironmentProvider,
-} from '@tangle-network/agent-interface/environment-provider'
+import type { AgentEnvironment } from '@tangle-network/agent-interface/environment-provider'
 import { awaitAbortable } from './retained-run-binding'
 import { limitTimeoutSignal, runtimeLimitMs } from './runtime-limits'
 import { abortError } from './util'
@@ -24,7 +21,7 @@ export function environmentLookupDeadline(): AbortSignal {
  * times out or finds the environment confirms nothing.
  */
 export async function environmentGone(
-  provider: Pick<AgentEnvironmentProvider, 'get'>,
+  provider: { get?: (id: string) => Promise<unknown> },
   environmentId: string,
   signal?: AbortSignal,
 ): Promise<boolean> {

@@ -6,6 +6,7 @@ import { type GoodWhen, goodWhenOf } from '../../runtime/supervise/judgement'
 import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
 import type { PeerMailbox } from '../../runtime/supervise/peer-mail'
 import { coordinationProfileToolPrefix } from '../../runtime/supervise/provider-visible-profile'
+import { WorkerHandInUnavailableError } from '../../runtime/supervise/retained-executor'
 import { scopeRetainedOwnerDepth } from '../../runtime/supervise/retained-owner-state'
 import { scopeNodeReaders } from '../../runtime/supervise/scope-observation'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
@@ -19,12 +20,16 @@ import type {
   SpawnAdmission,
   WorkerSpawnContext,
 } from './coordination-contracts'
+import { reviewableWorker } from './coordination-contracts'
 import type { ContinuityMode } from './coordination-messages'
 import { modelSubstitutionReport } from './coordination-model-attribution'
 import { admissionWaitReport } from './coordination-worker-observation'
+import type { createWorkerOutputReader } from './worker-output'
 
 type AdmissionDeps = {
   readonly opts: CoordinationToolsOptions
+  readonly allowHandoffRef: (ref: string) => void
+  readonly readWorkerOutput: ReturnType<typeof createWorkerOutputReader>
   readonly ledger: ReadonlyArray<SettledWorker>
   readonly liveWorkerCount: () => number
   readonly freeWorkerSlots: () => number | null
@@ -33,6 +38,14 @@ type AdmissionDeps = {
   readonly peerMail: () => PeerMailbox | undefined
   readonly projectSettled: (settled: Settled<unknown>, resumed?: boolean) => SettledWorker
 }
+
+type VerifyHandIn = (signal: AbortSignal) => Promise<void>
+type HandIn = Pick<SpawnAdmission, 'profile' | 'authored' | 'args' | 'defaultLabel'> & {
+  sequence: number
+  verify: VerifyHandIn
+}
+
+type RoundReport = { workerId: string } | { error: string; reason: string; workerId?: string }
 
 /** The spawn bookkeeping one manager owns; every function below reads and writes it by reference. */
 type AdmissionState = AdmissionDeps & {
@@ -54,6 +67,9 @@ type AdmissionState = AdmissionDeps & {
   // work `ordinal:0` when a prior process already used that assignment. Use the maximum rather
   // than the number of rows: journals can contain gaps, keyed assignments, and legacy/custom ids.
   readonly unkeyedAssignment: { next: number }
+  readonly handIns: Map<string, HandIn>
+  readonly continuing: Set<string>
+  readonly continuedBy: Map<string, string>
   readonly preflightCounts: ReturnType<typeof emptyPreflightCounts>
 }
 
@@ -63,6 +79,9 @@ export function createSpawnAdmission(deps: AdmissionDeps) {
     profileNameByWorker: new Map(),
     workerByAssignment: new Map(),
     liveHandles: new Map(),
+    handIns: new Map(),
+    continuing: new Set(),
+    continuedBy: new Map(),
     unkeyedAssignment: { next: nextUnkeyedAssignmentOrdinal(deps.opts.scope) },
     preflightCounts: emptyPreflightCounts(),
   }
@@ -76,6 +95,36 @@ export function createSpawnAdmission(deps: AdmissionDeps) {
     resolveContinuity: resolveContinuity.bind(null, state),
     admitSpawn: admitSpawn.bind(null, state),
     abortWorker: abortWorker.bind(null, state),
+    async returnHandIn(workerId: string, instruction: string) {
+      const next = state.continuedBy.get(workerId)
+      if (next !== undefined) {
+        return {
+          error: 'already-continued',
+          workerId: next,
+          reason: 'Address the current round by its workerId.',
+        }
+      }
+      const prior = state.handIns.get(workerId)
+      const node = nodeForWorker(state, workerId)
+      if (node?.parent !== state.opts.scope.view.root) return undefined
+      if (!prior || node.status !== 'done') return unavailableHandIn(state, workerId)
+      return admitSpawn(state, {
+        profile: prior.profile,
+        authored: prior.authored,
+        args: prior.args,
+        defaultLabel: prior.defaultLabel,
+        task: instruction,
+        key: undefined,
+        continuity: {
+          continuity: 'resume',
+          resume: { ofWorker: workerId, sequence: prior.sequence, handIn: true },
+        },
+        successorOf: workerId,
+        resourcesFromPath: [],
+      })
+    },
+    handoff: (workerId: string) => unavailableHandIn(state, workerId),
+    closeHandIn: (workerId: string) => state.handIns.delete(workerId),
   }
 }
 
@@ -148,12 +197,12 @@ function nodeSpawnCount({ profileNameByWorker }: AdmissionState, name: string): 
  *   - resume under a semantic `key` refuses (`resume-with-key`) — a key makes an assignment
  *     run-once, resume explicitly runs the node again.
  */
-function resolveContinuity(
+async function resolveContinuity(
   state: AdmissionState,
   requested: ContinuityMode | undefined,
   profileName: string | undefined,
   key: string | undefined,
-): ResolvedContinuity {
+): Promise<ResolvedContinuity> {
   const declared =
     profileName === undefined ? 'fresh' : (state.opts.continuityByProfile?.[profileName] ?? 'fresh')
   const wantsResume = requested === 'resume' || (requested === undefined && declared === 'resume')
@@ -187,6 +236,28 @@ function resolveContinuity(
   }
   const prior = latestSettledWorkerForNode(state, profileName)
   if (prior === undefined) {
+    // Cold journals retain the prior task and output even after runtime custody ends.
+    const history = state.opts.scope.resume
+    for (const settled of [...(history?.settled ?? [])].reverse()) {
+      const id = settled.handle.id
+      if (nodeForWorker(state, id)?.parent !== state.opts.scope.view.root) continue
+      const events = await scopeNodeReaders.get(state.opts.scope)?.handInEvents?.(id)
+      const spawn = events?.find((event) => event.kind === 'spawned')
+      if (spawn?.kind !== 'spawned' || !spawn.profileRef) continue
+      const profile = await state.opts.blobs.get(spawn.profileRef)
+      if (
+        profile &&
+        typeof profile === 'object' &&
+        'name' in profile &&
+        profile.name === profileName
+      ) {
+        return {
+          error: 'resume-unavailable',
+          priorWorkerId: id,
+          hint: 'The previous manager no longer holds this workspace and conversation.',
+        }
+      }
+    }
     // The DECLARED default asked for resume-when-possible; with nothing to resume this is the
     // node's effective first spawn. Only an explicit per-call demand fails loud here.
     if (requested === undefined) return { continuity: 'fresh' }
@@ -198,9 +269,16 @@ function resolveContinuity(
         "pass 'fresh').",
     }
   }
+  if (!state.handIns.has(prior)) {
+    return {
+      error: 'resume-unavailable',
+      priorWorkerId: prior,
+      hint: 'The most recent worker did not leave a verified workspace and conversation.',
+    }
+  }
   return {
     continuity: 'resume',
-    resume: { ofWorker: prior, sequence: nodeSpawnCount(state, profileName) + 1 },
+    resume: { ofWorker: prior, sequence: nodeSpawnCount(state, profileName) + 1, handIn: true },
   }
 }
 
@@ -233,7 +311,7 @@ async function preflightRefusal(
   state: AdmissionState,
   effective: SpawnAdmission['profile'],
   spawn: { label: string; task: unknown; key: string | undefined; resources?: ResourceRequest },
-): Promise<unknown> {
+) {
   const { opts } = state
   if (!opts.preflightSpawn) return undefined
   const { key, resources, ...rest } = spawn
@@ -257,7 +335,104 @@ async function preflightRefusal(
 
 type SpawnResult = ReturnType<Scope<unknown>['spawn']>
 
-async function admitSpawn(state: AdmissionState, input: SpawnAdmission): Promise<unknown> {
+async function admitSpawn(state: AdmissionState, input: SpawnAdmission): Promise<RoundReport> {
+  if (input.continuity.continuity !== 'resume') return await spawnRound(state, input)
+  const prior = input.continuity.resume.ofWorker
+  if (state.continuing.has(prior) || state.continuedBy.has(prior)) {
+    return {
+      error: 'already-continued',
+      reason: 'A continuation of this worker has already been admitted or is being admitted.',
+    }
+  }
+  state.continuing.add(prior)
+  try {
+    const handIn = state.handIns.get(prior)
+    if (!handIn) return await unavailableHandIn(state, prior)
+    try {
+      await handIn.verify(state.opts.scope.signal)
+    } catch {
+      return await unavailableHandIn(state, prior)
+    }
+    const result = await spawnRound(state, { ...input, successorOf: prior })
+    if ('workerId' in result && typeof result.workerId === 'string') {
+      state.continuedBy.set(prior, result.workerId)
+      state.handIns.delete(prior)
+    }
+    return result
+  } catch (error) {
+    if (error instanceof WorkerHandInUnavailableError) return unavailableHandIn(state, prior)
+    throw error
+  } finally {
+    state.continuing.delete(prior)
+  }
+}
+
+/** Return the manager's own public assignment, result and archived file references. A capture
+ * that was never made cannot be reconstructed from the old session's name. */
+async function unavailableHandIn(state: AdmissionState, workerId: string) {
+  const { scope } = state.opts
+  const reader = scopeNodeReaders.get(scope)
+  const node = nodeForWorker(state, workerId)
+  if (node?.parent !== scope.view.root) {
+    return { error: 'resume-unavailable', reason: 'No owned hand-in is available for this worker.' }
+  }
+  const events = (await reader?.handInEvents?.(workerId)) ?? []
+  const input = events.find((event) => event.kind === 'execution-input')
+  const spawn = events.find((event) => event.kind === 'spawned')
+  const latestFirst = [...events].reverse()
+  const captured = latestFirst.find((event) => event.kind === 'workspace-checkpoint-capture')
+  const settled = latestFirst.find((event) => event.kind === 'settled')
+  const publication = latestFirst.find(
+    (event) => event.kind === 'execution-evidence' && event.purpose === 'hand-in-files',
+  )
+  const read = state.readWorkerOutput
+  const readRef = (outRef: string, outputPath: string[] = []) => {
+    state.allowHandoffRef(outRef)
+    return { tool: 'observe_agent', arguments: { outRef, outputPath } }
+  }
+  const preview = { offset: 0, limit: 2048, path: [] }
+  return {
+    error: 'resume-unavailable',
+    reason:
+      'Could not verify the original workspace and conversation. No new worker started. Use this handoff to brief a fresh helper.',
+    handoff: {
+      workerId,
+      assignment: input
+        ? {
+            taskRef: input.taskRef,
+            ...(await read(input.taskRef, preview)),
+            read: readRef(input.taskRef),
+          }
+        : null,
+      result: node.outRef
+        ? {
+            outRef: node.outRef,
+            ...(await read(node.outRef, preview)),
+            read: { tool: 'observe_agent', arguments: { workerId } },
+          }
+        : null,
+      earlierExchange: {
+        tool: 'read_journal',
+        arguments: { kinds: ['question', 'answer', 'instruction', 'settled'] },
+      },
+      previousWorkerId: spawn?.successorOf ?? null,
+      files:
+        publication?.kind === 'execution-evidence'
+          ? {
+              source: 'sandbox-publication',
+              outRef: publication.outRef,
+              ...(await read(publication.outRef, { ...preview, path: ['publication'] })),
+              read: readRef(publication.outRef, ['publication']),
+            }
+          : captured
+            ? { source: 'workspace-checkpoint', ...captured.tree }
+            : { status: 'no-archived-workspace' },
+      transcript: settled?.harnessTranscript ?? { status: 'unavailable' },
+    },
+  }
+}
+
+async function spawnRound(state: AdmissionState, input: SpawnAdmission) {
   const { opts, peerMail } = state
   const { profile, key } = input
   const a = input.args
@@ -272,6 +447,13 @@ async function admitSpawn(state: AdmissionState, input: SpawnAdmission): Promise
   const resources = spawnResources(a.resources)
   const refused = await preflightRefusal(state, effective, { label, task, key, resources })
   if (refused !== undefined) return refused
+  if (
+    input.continuity.continuity === 'resume' &&
+    input.continuity.resume.handIn &&
+    !state.handIns.has(input.continuity.resume.ofWorker)
+  ) {
+    return unavailableHandIn(state, input.continuity.resume.ofWorker)
+  }
   const asked = Object.freeze(
     a.budget === undefined ? opts.perWorker : mergeBudget(opts.perWorker, a.budget),
   )
@@ -281,6 +463,23 @@ async function admitSpawn(state: AdmissionState, input: SpawnAdmission): Promise
   // the node id is not known until after it. The capability is bound to the concrete worker
   // below, and sends nothing until then.
   const peerMailUrl = peerMail()?.mintCapability(assignmentId)
+  // A profile name can be shared by unrelated helpers. Keep the exact admitted recipe
+  // and worker identity. Only a backend that preserved both resources registers a hand-in.
+  let spawnedId: string | undefined
+  const authored = input.authored
+  const sequence =
+    input.continuity.continuity === 'resume' ? input.continuity.resume.sequence + 1 : 2
+  const review = (verify: VerifyHandIn) => {
+    if (spawnedId === undefined) return
+    state.handIns.set(spawnedId, {
+      profile,
+      authored,
+      sequence,
+      verify,
+      defaultLabel: label,
+      args: { label, resources, goodWhen, ...(a.budget === undefined ? {} : { budget: asked }) },
+    })
+  }
   const spawn = (budget: Budget) =>
     spawnWith(
       state,
@@ -293,6 +492,7 @@ async function admitSpawn(state: AdmissionState, input: SpawnAdmission): Promise
       label,
       task,
       goodWhen,
+      review,
     )
   let res = spawn(asked)
   // The default slice is a ceiling: with one slot it is the whole pool, which the second node of a
@@ -306,6 +506,7 @@ async function admitSpawn(state: AdmissionState, input: SpawnAdmission): Promise
     return Promise.resolve(committedSpawnReport(state, res.prior.settled))
   }
   if (res.ok) {
+    spawnedId = res.handle.id
     recordSpawnedWorker(state, res.handle, profile.name, assignmentId)
     // Runtime routes and maps consume only the handle of a started spawn. Constructing a
     // manager-facing capacity report here traverses every previous sibling for every item.
@@ -332,11 +533,13 @@ function spawnWith(
   label: string,
   task: unknown,
   goodWhen: GoodWhen | undefined,
+  review: (verify: VerifyHandIn) => void,
 ): SpawnResult {
   const { opts } = state
   const { key, continuity, successorOf } = input
   const context: WorkerSpawnContext = Object.freeze({
     assignmentId,
+    [reviewableWorker]: review,
     parentNodeId: scopeNodeReaders.get(opts.scope)?.root ?? opts.scope.view.root,
     budget,
     task,
@@ -359,6 +562,9 @@ function spawnWith(
     ...(key !== undefined ? { key } : {}),
     ...(successorOf !== undefined ? { successorOf } : {}),
     ...(goodWhen !== undefined ? { goodWhen } : {}),
+    ...(continuity.continuity === 'resume' && continuity.resume.handIn
+      ? { continueHandIn: true }
+      : {}),
     // A re-spawned key that names a budget asks for more: a result that ended over its budget,
     // with its environment still held, continues in the same session.
     ...(key !== undefined && input.args.budget !== undefined ? { continueHeld: true } : {}),
@@ -480,9 +686,8 @@ function startedSpawnReport(
     ...(res.handle.executionBindings === undefined
       ? {}
       : { executionBindings: res.handle.executionBindings }),
-    // The EFFECTIVE continuity of this spawn, with the resume lineage when it
-    // re-attached — so the driver's transcript states how the node continued.
-    continuity: continuity.continuity,
+    // Admission can precede the worker slot and the final native identity check.
+    continuity: continuity.continuity === 'resume' ? 'resume-pending' : 'fresh',
     ...(continuity.continuity === 'resume' ? { resume: continuity.resume } : {}),
     ...(successorOf !== undefined ? { successorOf } : {}),
     status: res.handle.status,

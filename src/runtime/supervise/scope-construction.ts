@@ -1,6 +1,7 @@
 import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 import { ValidationError } from '../../errors'
 import { notifyRuntimeHookEvent } from '../../runtime-hooks'
+import { runAbortable } from './abortable'
 import { checkInIdleMs } from './deadline'
 import { freeSlots } from './dispatch'
 import { driverRetryHistory } from './driver-retry-history'
@@ -139,7 +140,13 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
         // Settled nodes whose teardown was never acknowledged, each scope naming its OWN children.
         unconfirmed: Object.freeze(
           [...children.values()]
-            .filter((child) => isTerminalNodeStatus(child.status) && !child.cleanupConfirmed)
+            .filter(
+              (child) =>
+                isTerminalNodeStatus(child.status) &&
+                !child.cleanupConfirmed &&
+                (!child.parking || child.parkingFinished === true) &&
+                !child.held?.continuation.handIn,
+            )
             .map((child) => unconfirmedTeardownOf(child, releasingScopes.has(scope))),
         ),
       }
@@ -153,6 +160,16 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
       return available()
     },
     root: args.parentId,
+    handInEvents: async (id) => {
+      // Files-only hand-ins have no conversation verifier to await their publication.
+      // On cancellation return the evidence already durable; join still owns cleanup.
+      const parking = children.get(id)?.parking
+      if (parking && !args.signal.aborted)
+        await runAbortable(() => parking, args.signal, 'hand-in evidence wait cancelled').catch(
+          () => undefined,
+        )
+      return loadNodeEvents(args.journal, args.root, id)
+    },
     get childCount() {
       return children.size
     },
@@ -163,6 +180,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
   })
   childDrains.set(scope, async () => {
     await Promise.allSettled([...children.values()].map((child) => child.settled))
+    await Promise.allSettled([...children.values()].map((child) => child.parking))
     await Promise.allSettled([...cursor.writes])
     await Promise.all(
       [...children.values()].map(async (child) => {

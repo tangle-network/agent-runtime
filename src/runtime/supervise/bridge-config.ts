@@ -130,7 +130,7 @@ function isLoopbackBridgeHost(hostname: string): boolean {
   return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/u.test(host)
 }
 
-function isLoopbackBridgeUrl(value: string): boolean {
+export function isLoopbackBridgeUrl(value: string): boolean {
   try {
     const target = new URL(value)
     return (

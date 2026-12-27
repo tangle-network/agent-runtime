@@ -20,6 +20,7 @@ import {
   FileResultBlobStore,
   graphFlowSpawnProfile,
   type RouteFlowEvent,
+  reviewableWorker,
 } from '../../src/runtime/index'
 import type { PortableContinuationPolicy } from '../../src/runtime/supervise/continuation-data'
 import { graphDesignerExtraTools } from '../../src/runtime/supervise/designer-tools'
@@ -56,6 +57,7 @@ function processStages(
     tokensKnown: true,
     usdKnown: true,
   },
+  onHandIn?: (out: unknown) => void,
 ): MakeWorkerAgent {
   return (profile) => {
     const stop = new AbortController()
@@ -89,6 +91,7 @@ function processStages(
               ...knowledge,
             },
           }
+          if (child.exitCode === 0) onHandIn?.(out)
           return artifact
         })
         return pending
@@ -830,11 +833,27 @@ it('resumes an entry node under the profile its session started with', async () 
   // Graph runs 86e4c408 and e09645de (#2479): a resume route back into an entry node added the
   // route directive to the profile, so the bridge refused to rebind the entry session (409).
   const directory = await mkdtemp(join(tmpdir(), 'graph-file-resume-entry-'))
-  const script = [
-    "const fs=require('node:fs');",
-    "if(process.argv[1]==='checker'){const again=!fs.existsSync('checked');fs.writeFileSync('checked','');",
-    "process.stdout.write(JSON.stringify({again,profile:JSON.parse(process.argv[3])}))}else process.stdout.write(JSON.stringify({answer:'x',profile:JSON.parse(process.argv[3])}))",
-  ].join('')
+  const workspace = await mkdtemp(join(directory, 'worker-'))
+  const checker = processStages(
+    directory,
+    `
+    const fs = require('node:fs')
+    const again = !fs.existsSync('checked')
+    fs.writeFileSync('checked', '')
+    process.stdout.write(JSON.stringify({ again, profile: JSON.parse(process.argv[3]) }))
+  `,
+  )
+  const workerScript = (resume: boolean) => `
+    const fs = require('node:fs')
+    const { randomUUID } = require('node:crypto')
+    const profile = JSON.parse(process.argv[3])
+    const turns = ${resume ? "JSON.parse(fs.readFileSync('session.json', 'utf8'))" : '[]'}
+    const draft = ${resume ? "fs.readFileSync('draft.txt', 'utf8')" : 'randomUUID()'}
+    turns.push({ task: JSON.parse(process.argv[2]), reply: randomUUID() })
+    fs.writeFileSync('session.json', JSON.stringify(turns))
+    fs.writeFileSync('draft.txt', draft)
+    process.stdout.write(JSON.stringify({ turns, draft, profile }))
+  `
   const brief = { surface: 'delegates/worker-brief', version: 1 }
   const loaded = await loadGraphFile(join(directory, 'resume-entry.graph.json'), {
     source: JSON.stringify({
@@ -868,15 +887,33 @@ it('resumes an entry node under the profile its session started with', async () 
       },
     }),
   })
-  const stages = processStages(directory, script)
+  const handIns: { draft: string; turns: { task: unknown; reply: string }[] }[] = []
+  let verifiedWorkspace: string | undefined
   const worker: unknown[] = []
   const admitted = new Map<string, unknown[]>()
   try {
     const result = await runGraph(graphFromStored(loaded.graph, { trigger: {} }), {
-      makeLeafAgent: (profile, ...rest) => {
-        if (profile.name === 'worker') worker.push(profile)
+      makeLeafAgent: (profile, context) => {
         admitted.set(profile.name, [...(admitted.get(profile.name) ?? []), profile])
-        return stages(profile, ...rest)
+        if (profile.name === 'checker') return checker(profile, context)
+        worker.push(profile)
+        const resume = context?.continuity === 'resume'
+        const cwd = resume ? verifiedWorkspace : workspace
+        if (!cwd) throw new Error('The entry worker has no verified workspace and session')
+        verifiedWorkspace = undefined
+        return processStages(cwd, workerScript(resume), undefined, (out) => {
+          const handIn = out as (typeof handIns)[number]
+          handIns.push(handIn)
+          context?.[reviewableWorker]?.(async (signal) => {
+            const [session, draft] = await Promise.all([
+              readFile(join(cwd, 'session.json'), { encoding: 'utf8', signal }),
+              readFile(join(cwd, 'draft.txt'), { encoding: 'utf8', signal }),
+            ])
+            expect(JSON.parse(session)).toEqual(handIn.turns)
+            expect(draft).toBe(handIn.draft)
+            verifiedWorkspace = cwd
+          })
+        })(profile, context)
       },
       runDir: join(directory, 'run'),
       runId: 'resume-entry',
@@ -886,6 +923,10 @@ it('resumes an entry node under the profile its session started with', async () 
     expect(result.result.kind, JSON.stringify(result.result)).toBe('winner')
     expect(worker).toHaveLength(2)
     expect(worker[1]).toEqual(worker[0])
+    expect(handIns[0]?.turns).toHaveLength(1)
+    expect(handIns[1]?.turns).toHaveLength(2)
+    expect(handIns[1]?.turns[0]).toEqual(handIns[0]?.turns[0])
+    expect(handIns[1]?.draft).toBe(handIns[0]?.draft)
     const discovery = await discoverDurableSupervisionRun(join(directory, 'run'))
     const log = new FileCoordinationLog(discovery.coordinationLogPath)
     const traversals: Extract<RouteFlowEvent, { kind: 'traversal' }>[] = []

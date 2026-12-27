@@ -144,8 +144,21 @@ export function snapshotExecutorConfig(
         validator,
         harnessTranscript,
         shared,
+        reviewSandbox,
         ...decisionData
       } = config
+      if (
+        reviewSandbox !== undefined &&
+        (typeof reviewSandbox.get !== 'function' ||
+          shared ||
+          config.steering ||
+          config.placements ||
+          config.destroyOnSettle === false)
+      ) {
+        throw new ValidationError(
+          'createExecutor provider: reviewSandbox requires one dedicated retained provider and a Sandbox client with get()',
+        )
+      }
       if (checkpointForNode !== undefined && typeof checkpointForNode !== 'function')
         throw new ValidationError('createExecutor provider: checkpointForNode must be a function')
       if (shared !== undefined && checkpointForNode !== undefined)
@@ -174,6 +187,7 @@ export function snapshotExecutorConfig(
       return Object.freeze({
         ...snapshot,
         provider: resolvedProvider,
+        ...(reviewSandbox ? { reviewSandbox } : {}),
         ...(profileForCreate === undefined ? {} : { profileForCreate }),
         ...(taskToTurn === undefined ? {} : { taskToTurn }),
         ...(checkpointForNode === undefined ? {} : { checkpointForNode }),

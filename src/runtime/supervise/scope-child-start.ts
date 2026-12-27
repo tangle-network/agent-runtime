@@ -163,7 +163,11 @@ export function childExecutorContext(
             }
           : continuing !== undefined
             ? // The successor's first invocation runs in the held environment and session.
-              { executionId: id, priorSession: continuing.admission }
+              {
+                executionId: id,
+                priorSession: continuing.admission,
+                handIn: continuing.held.continuation.handIn,
+              }
             : undefined,
       ),
       [nestedScopeSeamKey]: makeNestedScopeSeam(
@@ -464,6 +468,7 @@ function spawnedEvent<C>(
           continues: {
             ofWorker: continuing.from.id,
             environmentId: continuing.admission.environmentId,
+            ...(continuing.held.continuation.handIn ? { handIn: true as const } : {}),
           },
         }),
     budget: opts.budget,
@@ -598,6 +603,7 @@ export async function resolveChildSettlement(
   }
   live.resolved = resolution
   if (live.held !== undefined) {
+    if (resolution.kind === 'done' && live.held.continuation.handIn) return resolution
     if (resolution.kind === 'done') {
       const timer = setTimeout(() => void releaseHeld(live, 'hold-ceiling'), holdMs)
       timer.unref?.()

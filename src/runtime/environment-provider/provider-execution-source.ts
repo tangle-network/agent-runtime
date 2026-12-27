@@ -16,6 +16,7 @@ import {
   assertRetainedRunReplayMaterial,
   mintRetainedIdentity,
   RetainedMaterializationTimeoutError,
+  RetainedPredecessorUnavailableError,
   reconnectRetainedRun,
   recoverRetainedRun,
   startRetainedRun,
@@ -28,7 +29,9 @@ import { hostRestartReconnect } from '../supervise/host-restart'
 import {
   RetainedExecutionPendingError,
   SeatCheckpointProofError,
+  WorkerHandInUnavailableError,
 } from '../supervise/retained-executor'
+import { placementRefusal } from '../supervise/upstream-unavailable'
 import { verifyWorkspaceMarker } from '../supervise/workspace-checkpoint'
 import type { StreamProviderExecutorArgs } from './provider-invocation'
 import { type RetainedAwaitingResult, RetainedObservation } from './provider-retained-observation'
@@ -85,16 +88,7 @@ function retainedDispatchMaterial(
     turn: { ...selectedTurn, turnId, ...(attachments ? { providerOptions } : {}) },
     preserveEnvironment: retention.preserveEnvironment,
     ...(priorSession === undefined
-      ? retention.resumeSessionId === undefined
-        ? {}
-        : {
-            // A resumed worker's environment is new, so its earlier one may already be torn
-            // down; the conversation lives in the provider session, which this turn continues.
-            identity: {
-              sessionId: retention.resumeSessionId,
-              executionId: mintRetainedIdentity(environmentKey, turnId).executionId,
-            },
-          }
+      ? {}
       : {
           existingEnvironmentId: priorSession.environmentId,
           // A new session in the same environment is minted from this invocation's own keys,
@@ -212,6 +206,22 @@ async function retainedExecution(
   const onAdmission = async (admission: RetentionAdmission) => {
     if (admission.phase === 'dispatched') proof.executionAdmitted = true
     await retention.onAdmission(admission)
+    if (admission.phase === 'intent' && retention.handIn && !args.recovering) {
+      // A capacity refusal leaves this workspace stopped. Retry its wake under the
+      // existing admission deadline, without replaying an intent or allocating another box.
+      for (;;) {
+        try {
+          await retention.handIn.resume(signal)
+          break
+        } catch (cause) {
+          if (placementRefusal(cause) && (await restart.retry(cause, 'admission'))) continue
+          throw new WorkerHandInUnavailableError(
+            `Cannot resume the stopped hand-in: ${errMessage(cause)}`,
+            { cause },
+          )
+        }
+      }
+    }
     admissions.push(admission)
     proof.admitted = true
     args.scope.state.pending = true
@@ -299,6 +309,17 @@ async function retainedExecution(
       )
       return { environment, events: retained.observe(session), retained }
     } catch (thrown) {
+      const handInRefusal = causeChain(thrown).find(
+        (cause) => cause instanceof WorkerHandInUnavailableError,
+      )
+      if (handInRefusal) throw handInRefusal
+      const unsupported = causeChain(thrown).find(
+        (cause) => cause instanceof RetainedPredecessorUnavailableError,
+      )
+      if (retention.handIn && unsupported) {
+        args.scope.state.pending = false
+        throw new WorkerHandInUnavailableError(unsupported.message, { cause: unsupported })
+      }
       const refused = causeChain(thrown).find((cause) => cause instanceof SeatCheckpointProofError)
       if (refused) {
         signal.throwIfAborted()
@@ -349,6 +370,13 @@ export async function providerExecutionSource(
       ? await args.provider.capabilities()
       : undefined
   requireModelSendBudgetSupport(expectedBudget, capabilities)
+  // previousRun is negotiated by the concrete deployment. dispatchRetainedRun checks
+  // the attached box before sending the turn; never fall through to a fresh environment.
+  if (args.retention?.handIn && !capabilities?.retainedControl) {
+    throw new WorkerHandInUnavailableError(
+      'the provider cannot continue the stopped hand-in with its exact predecessor',
+    )
+  }
   if (args.profile.outputText && (!args.retention || !capabilities?.retainedControl))
     throw new Error('outputText requires exact retained provider support')
   if (selectedTurn.toolChoice === 'none' && (!args.retention || !capabilities?.retainedControl))

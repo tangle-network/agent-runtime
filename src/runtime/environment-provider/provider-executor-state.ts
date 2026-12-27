@@ -50,6 +50,7 @@ export class ProviderExecutorState {
   /** Set when the settled turn kept its environment for a keyed continuation; cleared when the
    *  environment is released or handed to the successor node. */
   holdingForContinuation = false
+  handIn?: RetainedExecutorContext['handIn']
   workspaceEnvironmentId: string | undefined
   workspaceCleanupPromise: Promise<TeardownAnswer> | undefined
   retainedReleasePromise: Promise<ReadonlyArray<EnvironmentTeardownReceipt>> | undefined

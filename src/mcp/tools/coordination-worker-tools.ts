@@ -42,7 +42,15 @@ type WorkerToolsCtx = {
 }
 
 export function createWorkerTools(ctx: WorkerToolsCtx): McpToolDescriptor[] {
-  return [spawnWorkerTool(ctx), observeAgentTool(ctx), steerAgentTool(ctx), cancelWorkerTool(ctx)]
+  return [
+    spawnWorkerTool(ctx),
+    observeAgentTool(ctx),
+    steerAgentTool(ctx, (id, instruction) => {
+      if (ctx.opts.resolveProbeTool && !ctx.opts.resolveProbeTool('spawn_worker')) return undefined
+      return ctx.spawn.returnHandIn(id, instruction)
+    }),
+    cancelWorkerTool(ctx),
+  ]
 }
 
 function spawnWorkerTool(ctx: WorkerToolsCtx): McpToolDescriptor {
@@ -108,16 +116,11 @@ function spawnWorkerTool(ctx: WorkerToolsCtx): McpToolDescriptor {
           type: 'string',
           enum: ['fresh', 'resume'],
           description:
-            'How this spawn continues the node\'s prior work. "fresh" (the default) starts a ' +
-            'brand-new session. "resume" re-attaches to the node\'s most recent SETTLED ' +
-            'worker: a NEW live worker is spawned whose session continues where that worker ' +
-            'stopped (the backend receives the prior workerId and the resume sequence). ' +
-            'Resume fails closed when the node has no settled prior worker ' +
-            '(`error: "resume-no-prior"` — spawn it fresh first), while a prior worker of the ' +
-            'node is still live (`error: "resume-while-live"` — steer_agent is the ' +
-            'live-worker channel), and under a `key` (`error: "resume-with-key"` — keys are ' +
-            "run-once, resume runs again). Omit to use the run's declared default for this " +
-            'profile name.',
+            'Fresh starts a new session. Resume requests the most recent settled worker of this ' +
+            'profile in its original workspace and conversation. An unavailable hand-in returns ' +
+            'resume-unavailable with evidence for a fresh assignment. Resume requires a prior ' +
+            'settlement, no live worker of that name, and no run-once key. To revise a particular ' +
+            'worker, send its faults to steer_agent using its workerId.',
         },
         successorOf: {
           type: 'string',
@@ -312,8 +315,9 @@ async function spawnWorkerHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<un
   const { profile, authored, resolved, inherited } = resolvedProfile
   // Continuity resolves BEFORE any assignment is minted or budget reserved, so a refused
   // resume touches nothing — same fail-closed discipline as the fences above.
-  const continuity = spawn.resolveContinuity(parseContinuity(a.continuity), profile.name, key)
+  const continuity = await spawn.resolveContinuity(parseContinuity(a.continuity), profile.name, key)
   if ('error' in continuity) {
+    if (continuity.priorWorkerId) return spawn.handoff(continuity.priorWorkerId)
     return {
       // `reason` is the contract every refusal carries; `hint` is retained under its old name
       // for readers that already key on it, and both are the same sentence by construction so
@@ -503,7 +507,7 @@ async function observeAgentHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<u
       return {
         error: 'unknown-result' as const,
         reason:
-          "this outRef is not a settled worker's result, one in its subtree summary, or authorized assignment evidence; pass one of those, or observe your own worker by workerId",
+          "this outRef is not a settled worker's result, one in its subtree summary, or authorized assignment or handoff evidence; pass one of those, or observe your own worker by workerId",
       }
     }
     return { outRef, ...(await readWorkerOutput(outRef, outputRead)) }
@@ -549,16 +553,26 @@ async function observeAgentHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<u
   }
 }
 
-function steerAgentTool({ workers, steerWorker }: WorkerToolsCtx): McpToolDescriptor {
+export function steerAgentTool(
+  { workers, steerWorker }: Pick<WorkerToolsCtx, 'workers' | 'steerWorker'>,
+  returnHandIn?: (
+    workerId: string,
+    instruction: string,
+  ) => ReturnType<WorkerToolsCtx['spawn']['returnHandIn']> | undefined,
+): McpToolDescriptor {
   return {
     name: 'steer_agent',
     description:
-      'Send a message DOWN to a still-LIVE worker (parent→child): a new instruction, a course ' +
+      'Send a message to a worker: a new instruction, a course ' +
       'correction, or a continuation. The worker reads it at its next step boundary — and before ' +
       'it may settle, so it cannot finish while a message it never read is pending. A worker that ' +
       'has not started yet returns delivered:false and `held: true`: the message is kept and ' +
-      'reaches it when it starts. A worker that ' +
-      'already settled is gone (returns delivered:false) — spawn a fresh one instead.',
+      'reaches it when it starts.' +
+      (returnHandIn === undefined
+        ? ''
+        : ' To return a hand-in, send the concrete faults together to its workerId. When its ' +
+          'workspace and conversation can reopen, the result names the new round’s workerId. ' +
+          'The prior result remains readable.'),
     inputSchema: {
       type: 'object',
       properties: {
@@ -601,6 +615,19 @@ function steerAgentTool({ workers, steerWorker }: WorkerToolsCtx): McpToolDescri
       if (delivery.delivered) {
         return { delivered: true, progress: workers.readProgress(workerId) ?? null }
       }
+      if (delivery.outcome === 'already-settled' && returnHandIn) {
+        // The down-leg has authorized and journaled these exact bytes against the original
+        // worker. Admit them as a new task only after its live inbox has refused them.
+        const next = await returnHandIn(workerId, delivery.instruction)
+        if (next !== undefined) {
+          return {
+            ...next,
+            delivered: false,
+            outcome: 'error' in next ? 'continuation-refused' : 'continuation-admitted',
+            priorWorkerId: workerId,
+          }
+        }
+      }
       return {
         delivered: false,
         outcome: delivery.outcome,
@@ -621,8 +648,8 @@ function cancelWorkerTool({ opts, spawn, workers }: WorkerToolsCtx): McpToolDesc
       'take back what a stalled or no-longer-needed worker holds (for example when spawn_worker ' +
       'is refused budget-exhausted while workers you no longer need hold the budget). The ' +
       'cancelled worker still settles `down`, delivered in your next wake with what it spent. ' +
-      'For a worker that settled with a `budgetStop` and still holds its session, this releases ' +
-      'that session instead (`released: true`). ' +
+      'For a settled worker that holds a hand-in or budget-stopped session, this closes it ' +
+      'to further returns and releases any held workspace (`released: true`). ' +
       'Refused (`error: "not-live"`) for a worker that already settled or is not yours.',
     inputSchema: {
       type: 'object',
@@ -644,16 +671,16 @@ function cancelWorkerTool({ opts, spawn, workers }: WorkerToolsCtx): McpToolDesc
       const worker = nodes.find((node) => node.id === workerId)
       const cancelled =
         worker && isLiveNodeStatus(worker.status) ? spawn.abortWorker(workerId, why) : undefined
-      if (
-        cancelled === undefined &&
-        worker?.parent === root &&
-        (await opts.scope.releaseHeld?.(workerId, 'cancel-worker')) === true
-      ) {
-        return {
-          released: true,
-          workerId,
-          live: workers.liveWorkerCount(),
-          queued: workers.queuedWorkerCount(),
+      if (cancelled === undefined && worker?.parent === root) {
+        const closed = spawn.closeHandIn(workerId)
+        const released = await opts.scope.releaseHeld?.(workerId, 'cancel-worker')
+        if (closed || released) {
+          return {
+            released: true,
+            workerId,
+            live: workers.liveWorkerCount(),
+            queued: workers.queuedWorkerCount(),
+          }
         }
       }
       if (cancelled === undefined) {

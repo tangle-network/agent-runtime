@@ -32,14 +32,21 @@ export function createHeldChildRelease(args: ScopeArgs, now: () => number) {
   // In flight, so the join barrier waits for a ceiling or cancel release that already started.
   const heldReleases = new Set<Promise<boolean>>()
   /** Release the environment a settled child holds after a budget stop, once, and journal why. */
-  function releaseHeld(child: LiveChild, reason: HeldRelease): Promise<boolean> {
+  async function releaseHeld(child: LiveChild, reason: HeldRelease): Promise<boolean> {
+    // Join, cancellation and an immediate steer all observe the same in-flight stop.
+    if (child.parking) await child.parking
     const held = child.held
     if (held === undefined) return Promise.resolve(false)
     child.held = undefined
     held.clearCeiling?.()
     const release = (async () => {
+      // A stopped review sandbox may have expired already. A lost delete response
+      // remains visible to the join's normal cleanup retry and receipt path.
+      const signal = held.continuation.handIn
+        ? AbortSignal.timeout(RETAINED_RELEASE_TIMEOUT_MS)
+        : undefined
       const answer = await held.continuation
-        .release()
+        .release(signal)
         .catch((error: unknown) => ({ destroyed: false, detail: errMessage(error) }))
       if (answer.destroyed) child.cleanupConfirmed = true
       else if (answer.detail !== undefined) child.teardownDetail = answer.detail
@@ -91,6 +98,8 @@ export function bindChildTeardown<Out>(
       if (
         !isTerminalNodeStatus(child.status) ||
         child.cleanupConfirmed ||
+        (child.parking && !child.parkingFinished) ||
+        child.held?.continuation.handIn ||
         child.recoveryPending === true ||
         child.teardownPermanent === true ||
         child.askTeardown === undefined
@@ -137,6 +146,7 @@ export function bindChildTeardown<Out>(
             const receipt = await child.askTeardown!('brutalKill')
             if (receipt.destroyed) {
               child.cleanupConfirmed = true
+              child.releaseParkingSlot?.()
               child.teardownDetail = undefined
             } else {
               child.teardownDetail = `executor teardown reported destroyed=false${

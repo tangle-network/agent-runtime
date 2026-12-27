@@ -15,6 +15,7 @@ import {
   isPartialProvision,
   RetainedExecutionPendingError,
   refusedBeforeItRan,
+  WorkerHandInUnavailableError,
 } from './retained-executor'
 import { ChildExecutionAttempt } from './scope-child-attempt'
 import type { ChildAdmission, LiveChild, PreSeqSettled } from './scope-contract'
@@ -124,6 +125,7 @@ export async function runChild<C>(
     return await settleThrown(attempt, cause, executionEvidence, closeRetainedWrites)
   } finally {
     live.readPendingSpend = undefined
+    live.parkHandIn = undefined
     await live.events.settle().catch(() => undefined)
     await closeRetainedWrites()
   }
@@ -225,11 +227,25 @@ async function settleExecuted<C>(
       artifact.outRef,
     )
   }
-  // A turn that ended over its budget keeps its environment for a same-key continuation; the
-  // scope releases it at its hold ceiling, on cancel_worker, or at the join barrier.
-  const held = executor.heldForContinuation?.()
-  if (held !== undefined && live.budgetViolation !== undefined) live.held = { continuation: held }
-  else await attempt.teardown(opts.shutdown ?? successfulShutdownGrace())
+  // Live judgements and file checks have finished. Park only a worker that is still eligible.
+  const park = live.parkHandIn
+  if (park && !childAbort.signal.aborted) {
+    live.parking = (async () => {
+      try {
+        await park(childAbort.signal)
+      } finally {
+        const held = executor.heldForContinuation?.()
+        if (held?.handIn && !childAbort.signal.aborted) live.held = { continuation: held }
+        else await attempt.teardown(opts.shutdown ?? successfulShutdownGrace())
+      }
+    })().catch((error: unknown) => {
+      live.teardownDetail = errMessage(error)
+    })
+  } else {
+    const held = executor.heldForContinuation?.()
+    if (held !== undefined && live.budgetViolation !== undefined) live.held = { continuation: held }
+    else await attempt.teardown(opts.shutdown ?? successfulShutdownGrace())
+  }
   return doneRecord(
     artifact,
     live.judgement,
@@ -268,7 +284,7 @@ async function settleThrown<C>(
     if (acceptedAccountingError === undefined) return await settleAccepted(attempt, accepted)
     err = acceptedAccountingError
   }
-  if (retainedSessionReplaced(err)) {
+  if (err instanceof WorkerHandInUnavailableError || retainedSessionReplaced(err)) {
     // The admitted session is gone. A recovered child starts pending so a live remote
     // execution is not replaced; this one is not that execution.
     live.recoveryPending = false
@@ -410,7 +426,14 @@ async function settleCrashed<C>(
   if (accounting) live.spent = accounting.reported
   const providerModel = runtimeOwnedExecutorProviderEvidence(executor)
   const aborted = childAbort.signal.aborted || isAbortError(err)
-  if (attempt.started && !attempt.terminalTelemetryCaptured && accounting === undefined) {
+  // A hand-in preflight refusal proves zero model use. A failed wake may still have
+  // started a machine, so reconciliation treats unreported named resources as unknown.
+  if (
+    attempt.started &&
+    !attempt.terminalTelemetryCaptured &&
+    accounting === undefined &&
+    !(err instanceof WorkerHandInUnavailableError)
+  ) {
     // No terminal usage receipt arrived (a crash or an abort): keep observed partial counts as a
     // lower bound, never read the unreported remainder as zero. A recursive executor's explicit
     // accounting stays authoritative, as after a persistence failure behind a terminal artifact.

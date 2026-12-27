@@ -81,8 +81,9 @@ export type SpawnEvent =
       successorOf?: NodeId
       /** What the manager said would show this child's work is good (`SpawnOpts.goodWhen`). */
       goodWhen?: GoodWhen
-      /** The budget-stopped node whose held environment and session this node continues. */
-      continues?: { ofWorker: NodeId; environmentId: string }
+      /** The node whose held environment and session this node continues. Hand-ins carry the
+       * manager's new task; a budget continuation resumes the predecessor's interrupted work. */
+      continues?: { ofWorker: NodeId; environmentId: string; handIn?: true }
       budget: Budget
       runtime: Runtime
       /** Root-only opt-in owner-share contract. A resumed run must use the same policy; absent on
@@ -194,6 +195,8 @@ export type SpawnEvent =
       /** Capture output retained independently of terminal outcome, spend, and recovery state. */
       kind: 'execution-evidence'
       id: NodeId
+      /** Set only when Runtime verified a provider publication of declared hand-in files. */
+      purpose?: 'hand-in-files'
       /** The exact attempt this evidence belongs to. Identity stays on the row so the cited blob
        *  holds content only and equal evidence keeps one content address. */
       attemptId?: string

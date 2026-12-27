@@ -254,14 +254,14 @@ describe('flow graphs — branch, repair and stop', () => {
         routes('review', 'build', {
           when: { pointer: '/verdict', equals: 'concerns' },
           evidence: ['review'],
-          continuity: 'resume',
+          continuity: 'fresh',
           ...review,
         }),
         ...(fallback ? [routes('review', { stop: 'repair-exhausted' })] : []),
       ],
     )
 
-  it('repairs until the verdict is sound, resuming the build session each time', async () => {
+  it('routes each review finding into a fresh repair task until the verdict is sound', async () => {
     const { res, spawns } = await run(
       flow(
         ['build', 'review'],
@@ -271,7 +271,7 @@ describe('flow graphs — branch, repair and stop', () => {
           routes('review', 'build', {
             when: { pointer: '/verdict', equals: 'concerns' },
             evidence: ['review'],
-            continuity: 'resume',
+            continuity: 'fresh',
             maxTraversals: 4,
           }),
           routes('review', { finish: 'sound' }),
@@ -287,7 +287,7 @@ describe('flow graphs — branch, repair and stop', () => {
       },
     )
     const builds = spawns.filter((s) => s.node === 'build')
-    expect(builds.map((s) => s.context?.continuity)).toEqual(['fresh', 'resume', 'resume'])
+    expect(builds.map((s) => s.context?.continuity)).toEqual(['fresh', 'fresh', 'fresh'])
     expect(builds[1]?.task).toEqual({
       from: { node: 'review', result: { verdict: 'concerns', concerns: ['no test'] } },
       evidence: { review: { verdict: 'concerns', concerns: ['no test'] } },
@@ -297,8 +297,8 @@ describe('flow graphs — branch, repair and stop', () => {
       expect(res.result.out).toEqual({ review: { verdict: 'sound' } })
     expect(res.ledger.filter((row) => row.to === 'build').map((row) => row.continuity)).toEqual([
       'fresh',
-      'resume',
-      'resume',
+      'fresh',
+      'fresh',
     ])
     expect(res.ledger.at(-1)?.edge).toBe('routes:review#2->finish:sound')
   })

@@ -14,6 +14,7 @@ import type {
 import { isCredentialRefusal } from './credential-refusal'
 import type { DriverAttemptRecord } from './driver-attempt-evidence'
 import { causeChain, errorProperty, leavesBoxStanding } from './error-message'
+import type { ProviderSeam } from './runtime-seams'
 import { evidenceSnapshot } from './snapshot'
 import type { BinaryTextStore } from './stored-binary-text'
 import { type TraceRootWriter, traceRootWriter } from './trace-root'
@@ -38,7 +39,31 @@ import { UNAVAILABLE_CODES } from './upstream-unavailable'
 /** Scope owns the durable writer; provider executors only publish sanitized admissions. */
 export const retainedExecutorSeamKey = 'runtime.retainedExecutor'
 
+/** Process-local custody transferred only after the next child's reservation succeeds. */
+export interface StoppedWorkerHandIn {
+  readonly source: import('@tangle-network/agent-interface/environment-provider').AgentEnvironment
+  readonly previousRun: AgentExactRunControlRef
+  check(signal: AbortSignal): Promise<void>
+  resume(signal: AbortSignal): Promise<void>
+}
+
+/** Runtime refused a returned round before sending its first model request. */
+export class WorkerHandInUnavailableError extends Error {}
+
 export interface RetainedExecutorContext {
+  readonly handIn?: StoppedWorkerHandIn
+  readonly reviewSandbox?: ProviderSeam['reviewSandbox']
+  /** Scope invokes this after live judgements, traces, and the result's spend have settled. */
+  readonly onHandInReady?: (
+    park: (signal: AbortSignal) => Promise<void>,
+  ) => (signal: AbortSignal) => Promise<void>
+  /** PeerMailbox stores each accepted envelope behind this worker's Runtime-issued read_mail URL. */
+  readonly peerMailboxMounted?: true
+  readonly onReviewable?: (
+    previousRun: AgentExactRunControlRef,
+    check: (signal: AbortSignal) => Promise<void>,
+  ) => void
+  readonly checkBridgeHandIn?: (signal: AbortSignal, stage: 'start' | 'finish') => Promise<void>
   /** Selection sealed in this input before its normal native dispatch. */
   readonly modelSelection?: AgentRunModelChangeCapability['selection']
   readonly previousRun?: AgentExactRunControlRef
@@ -51,9 +76,6 @@ export interface RetainedExecutorContext {
   /** Reuse only `priorSession`'s environment and start a new harness session in it, under the
    *  identity minted from this invocation's own keys (`continuation.session: 'fresh'`). */
   readonly newSession?: boolean
-  /** A `continuity: 'resume'` spawn: this invocation's first turn runs in a new environment but in
-   *  this earlier worker's provider session, which the provider keys its harness conversation by. */
-  readonly resumeSessionId?: string
   /** Cumulative committed spend before this invocation; restored without summing prior totals. */
   readonly priorSpent?: Spend
   /** Keep the retained provider environment alive across deliberate invocations. */
@@ -79,7 +101,7 @@ export interface RetainedExecutorContext {
   /** Register this invocation's synchronous usage read for an interrupted child. */
   readonly onPendingSpend?: (read: () => Spend | undefined) => void
   /** Retain failure evidence without accepting a result or changing recovery state. */
-  readonly onEvidence?: (out: unknown) => Promise<void>
+  readonly onEvidence?: (out: unknown, purpose?: 'hand-in-files') => Promise<void>
   /** Keeps the pictures of a streamed turn in the run's blobs, so the turn holds only their names. */
   readonly storeBinaryText?: BinaryTextStore
   /** Keeps what a turn streams in the run's files until its result holds it. */
@@ -125,9 +147,9 @@ export function executorEvidenceWriter(args: {
   now: () => number
   /** The node's trace-root writer: evidence whose events its result already rooted gets none. */
   traceRoots?: TraceRootWriter
-}): (out: unknown) => Promise<void> {
+}): NonNullable<RetainedExecutorContext['onEvidence']> {
   const traceRoots = args.traceRoots ?? traceRootWriter(args.blobs, args.nodeId)
-  return async (out) => {
+  return async (out, purpose) => {
     const snapshot = await evidenceSnapshot(out)
     const outRef = await contentAddressInSlices(snapshot)
     await args.blobs.put(outRef, snapshot)
@@ -135,6 +157,7 @@ export function executorEvidenceWriter(args: {
     await args.journal.appendEvent(args.rootId, {
       kind: 'execution-evidence',
       id: args.nodeId,
+      ...(purpose === undefined ? {} : { purpose }),
       ...(args.attemptId === undefined ? {} : { attemptId: args.attemptId }),
       ...(args.attemptTrace === undefined ? {} : { attemptTrace: args.attemptTrace }),
       outRef,

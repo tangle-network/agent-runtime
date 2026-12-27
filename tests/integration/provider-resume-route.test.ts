@@ -1,14 +1,10 @@
 /**
- * A `continuity: 'resume'` route continues the earlier worker's harness conversation on the
- * provider backend, the local CLI's path (#2755). The resumed worker gets a new retained
- * environment, because its earlier one is torn down when that node settles, and dispatches its
- * first turn in the earlier worker's session. cli-bridge keys the native conversation by that
- * session id (`claude --resume`, `codex exec resume`), so the loopback peer here keeps one
- * conversation per `session_id` the same way, and answers from all of it. A harness that opens a
- * new conversation every turn is refused when the graph loads, before any node runs.
+ * A provider that remembers the conversation by session ID cannot prove its worker's files
+ * survived. A graph route that requires continuity must refuse when this adapter cannot return
+ * the same workspace. No second build turn may dispatch.
  */
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -274,7 +270,7 @@ function repairGraph(options: {
 }
 
 describe('a continuity: resume route on the provider backend', () => {
-  it('continues the earlier worker conversation in a new environment, first attempt', async () => {
+  it('refuses a resume without a retained filesystem and preserves the original result', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'provider-resume-route-'))
     const bridge = await startConversationBridge()
     const marker = `resume-marker-${randomBytes(8).toString('hex')}`
@@ -314,47 +310,19 @@ describe('a continuity: resume route on the provider backend', () => {
       const result = await running.catch((error: unknown) => {
         throw new Error(`runGraph threw ${String(error)}\n${trail()}`, { cause: error })
       })
-      const routeEvents: string[] = []
-      if (result.result.kind !== 'winner') {
-        const runDir = join(directory, 'run')
-        for (const entry of await readdir(runDir, { recursive: true })) {
-          if (!entry.endsWith('.jsonl')) continue
-          const text = await readFile(join(runDir, entry), 'utf8').catch(() => '')
-          for (const line of text.split('\n'))
-            if (/route|refus|resume/u.test(line))
-              routeEvents.push(`${entry}: ${line.slice(0, 600)}`)
-        }
-      }
-      const outcome = `${routeEvents.slice(-30).join('\n')}\n${JSON.stringify({
-        ...result.result,
-        tree: result.result.tree.nodes.map(({ id, label, status, failure }) => ({
-          id,
-          label,
-          status,
-          failure,
-        })),
-      }).slice(0, 8000)}\n${trail()}`
-      expect(result.result.kind, outcome).toBe('winner')
+      expect(result.result.kind, trail()).toBe('no-winner')
+      expect(result.ledger.at(-1)).toMatchObject({
+        to: 'build',
+        continuity: 'resume',
+        outcome: 'unpropagated',
+        reason: expect.stringContaining('resume-unavailable'),
+      })
+      expect(
+        bridge.dispatches.map((dispatch) => dispatch.node),
+        trail(),
+      ).toEqual(['build', 'review'])
+      expect(bridge.dispatches[0]!.answer).toEqual({ marker })
 
-      // One dispatch per node visit: nothing was retried.
-      expect(bridge.dispatches.map((dispatch) => dispatch.node)).toEqual([
-        'build',
-        'review',
-        'build',
-        'review',
-      ])
-      const [first, , resumed] = bridge.dispatches
-      // The resumed turn is the earlier build conversation, in an environment of its own.
-      expect(resumed!.sessionId).toBe(first!.sessionId)
-      expect(resumed!.environmentId).not.toBe(first!.environmentId)
-      expect(first!.prompt).toContain(marker)
-      expect(resumed!.prompt).not.toContain(marker)
-      expect(resumed!.answer).toEqual({ marker })
-      // Every review starts its own conversation.
-      const sessions = bridge.dispatches.map((dispatch) => dispatch.sessionId)
-      expect(new Set(sessions).size).toBe(3)
-
-      // Runtime settled both build visits with the marker the conversation held.
       const blobs = new FileResultBlobStore(join(directory, 'run', 'blobs'))
       const outputs = await Promise.all(
         result.result.tree.nodes.flatMap((node) => (node.outRef ? [blobs.get(node.outRef)] : [])),
@@ -363,7 +331,7 @@ describe('a continuity: resume route on the provider backend', () => {
         outputs.flatMap((out) =>
           out !== null && typeof out === 'object' && 'marker' in out ? [out.marker] : [],
         ),
-      ).toEqual([marker, marker])
+      ).toEqual([marker])
     } finally {
       await bridge.close()
       await rm(directory, { recursive: true, force: true })
