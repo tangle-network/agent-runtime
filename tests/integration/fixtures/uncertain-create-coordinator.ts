@@ -30,6 +30,17 @@ const config = JSON.parse(readFileSync(process.argv[2]!, 'utf8')) as Configurati
 const directory = config.directory
 identifyObservationReads(localUrl(config.url))
 const managed = config.scenario.startsWith('managed-')
+if (managed) {
+  // In this child process the reserved public hostname routes through the loopback ingress.
+  // The real preflight and native peers both authenticate to the actual actor listener.
+  const request = globalThis.fetch
+  globalThis.fetch = (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input)
+    if (url.origin !== 'https://coordination.example.test') return request(input, init)
+    const target = new URL(url.pathname, localUrl(config.url))
+    return request(input instanceof Request ? new Request(target, input) : target, init)
+  }
+}
 const client = new Sandbox({
     apiKey: 'local-fixture-not-a-secret',
     baseUrl: config.url,

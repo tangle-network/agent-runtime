@@ -1,6 +1,10 @@
 import { createHash } from 'node:crypto'
-import { rm } from 'node:fs/promises'
-import { afterAll, beforeAll, expect, it } from 'vitest'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, beforeAll, expect, it, onTestFinished } from 'vitest'
+import { createFileRunContext, supervise } from '../../src/runtime'
+import { bridgeEntry, withReturnedWorkerBridge } from './fixtures/returned-worker-bridge'
 import { waitForState } from '../helpers/observable-state'
 import { type Executables, prepareExecutables, type ProcessFixture, rootId, withFixture } from './fixtures/uncertain-create-harness'
 import { object, type ServiceState } from './fixtures/uncertain-create-protocol'
@@ -101,3 +105,54 @@ it.each(['managed-hand-in', 'managed-owner-loss'] as const)('returns a coordinat
     }
   }, { coordinator: false })
 }, 120_000)
+
+it.skipIf(!bridgeEntry)('returns the same coordinating Bridge author three times', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'managed-author-bridge-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const runId = 'managed-document'
+  const runDir = join(directory, 'run')
+  await withReturnedWorkerBridge(directory, new URL('./fixtures/managed-hand-in-codex.cjs', import.meta.url), async (backend) => {
+    const result = await supervise({
+      name: 'lead', harness: 'codex', model: { provider: 'openai', default: 'fixture-model' },
+      tools: {
+        agent_runtime_coordination_spawn_worker: true,
+        agent_runtime_coordination_steer_agent: true,
+        agent_runtime_coordination_observe_agent: true,
+        agent_runtime_coordination_submit_result: true,
+      },
+    }, 'Lead the paragraph proof.', {
+      runId, runDir, backend, driverBackend: backend,
+      budget: { maxIterations: 50, maxTokens: 2500, deadlineMs: 60_000 },
+      perWorker: { maxIterations: 4, maxTokens: 100 }, workerSlots: 3, maxDepth: 2,
+      deliverable: {
+        describe: 'Four versions of the paragraph with their source references.',
+        check: (value) => typeof value === 'object' && value !== null && 'versions' in value && Array.isArray(value.versions) && value.versions.length === 4,
+      },
+      coordination: {
+        publicUrl: ({ port, actorId }) => `http://127.0.0.1:${port}/coordination/${encodeURIComponent(actorId)}`,
+        authentication: { signingKeys: { activeKeyId: 'fixture', keys: { fixture: 'disposable-local-signing-'.repeat(3) } } },
+      },
+      driverRetry: { enabled: false }, wake: { heartbeatMs: 0, debounceMs: 0 },
+      signal: AbortSignal.timeout(60_000),
+    })
+    if (result.kind !== 'winner') throw new Error('Bridge lead failed: ' + JSON.stringify(result).slice(0, 5000))
+    const { versions, faults } = object(result.out)
+    if (!Array.isArray(versions) || !Array.isArray(faults)) throw new Error('Missing returned paragraphs')
+    expect(faults).toHaveLength(3)
+    expect(new Set(faults).size).toBe(3)
+    expect(versions).toHaveLength(4)
+    expect(new Set(versions.map((row) => row.id)).size).toBe(4)
+    expect(new Set(versions.map((row) => row.outRef)).size).toBe(4)
+    const original = versions[0].output
+    const events = (await createFileRunContext(runDir).journal.loadTree(runId)) ?? []
+    for (const [round, version] of versions.entries()) {
+      expect(version.output).toMatchObject({
+        document: { id: original.document.id, references: faults.slice(0, round) },
+        thread: original.thread, turns: round + 1, readJournal: true,
+      })
+      if (round === 0) continue
+      expect(createHash('sha256').update(version.output.remembered).digest('hex')).toBe(original.commitment)
+      expect(events).toContainEqual(expect.objectContaining({ kind: 'spawned', id: version.id, successorOf: versions[round - 1].id }))
+    }
+  })
+}, 90_000)

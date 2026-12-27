@@ -33,6 +33,7 @@ export async function parkReviewSandbox(
   parentSignal: AbortSignal,
   paths: string[],
   onPublication?: (publication: RetainedWorkspacePublication) => Promise<void>,
+  beforeStop?: (identity: { sourceCreatedAt: string; filesystemIncarnationId: string }) => Promise<void>,
 ): Promise<StoppedWorkerHandIn> {
   const signal = AbortSignal.any([parentSignal, AbortSignal.timeout(SDK_TIMEOUTS.snapshot)])
   const lookup = (id: string, signal: AbortSignal) => {
@@ -57,6 +58,8 @@ export async function parkReviewSandbox(
     throw new ValidationError('the provider did not confirm the hand-in filesystem')
   }
   const createdAt = box.createdAt.getTime()
+  await beforeStop?.({ sourceCreatedAt: box.createdAt.toISOString(), filesystemIncarnationId: incarnation })
+  signal.throwIfAborted()
   const sameSource = (found: SandboxInstance | null): found is SandboxInstance =>
     !!found &&
     found.id === box.id &&

@@ -26,6 +26,7 @@ import { routerInlineExecutor } from './router-inline-executor'
 import { routerToolsInlineExecutor } from './router-tools-executor'
 import {
   type CliInPlaceSeam,
+  dedicatedReviewSandbox,
   type CliSeam,
   type CliWorktreeSeam,
   type ProviderSeam,
@@ -147,14 +148,7 @@ export function snapshotExecutorConfig(
         reviewSandbox,
         ...decisionData
       } = config
-      if (
-        reviewSandbox !== undefined &&
-        (typeof reviewSandbox.get !== 'function' ||
-          shared ||
-          config.steering ||
-          config.placements ||
-          config.destroyOnSettle === false)
-      ) {
+      if (reviewSandbox !== undefined && !dedicatedReviewSandbox(config)) {
         throw new ValidationError(
           'createExecutor provider: reviewSandbox requires one dedicated retained provider and a Sandbox client with get()',
         )

@@ -8,6 +8,7 @@ import {
 } from '../harness-transcript'
 import type { ToolLoopChat } from '../tool-loop'
 import { RunCancellationReason } from './abortable'
+import { managedReviewCleanupBinding } from './managed-review-orphans'
 import { CONTINUATIONS_DIR } from './continuation'
 import type { PriorCoordination } from './coordination-log'
 import type { DriverContinuationRecord } from './driver-attempt-evidence'
@@ -189,6 +190,7 @@ function pendingCancellationRun(profile: SupervisorProfile, task: unknown, opts:
     const result = await createSupervisor<unknown, unknown>().run(rootAgent, canonicalTask, {
       budget,
       runId,
+      ...managedReviewCleanupBinding(backend),
       journal,
       blobs: options.blobs ?? context.blobs,
       executors: context.executors,
@@ -497,6 +499,7 @@ function rootRunOptions(
   return {
     budget: options.budget,
     runId: setup.runId,
+    ...managedReviewCleanupBinding(setup.managerBackend),
     journal: setup.journal,
     blobs: setup.blobs,
     executors: ctx.executors,

@@ -63,6 +63,7 @@ export class ManagedReviewCustody {
     // Finalization may ask the nested owner to release as soon as the judged result is public.
     // Reserve the exact current environment before returning. Every other liability is still its own.
     state.reviewEnvironment = { id: source.id }
+    state.reviewSandbox = sdk
     const check = park(async (signal) => {
       try {
         await settleManagerWork(scope)
@@ -74,6 +75,13 @@ export class ManagedReviewCustody {
         const stopped = await parkReviewSandbox(sdk, source, previous, signal, handInFilePaths(review.paths),
           async (publication) => {
             await retention?.onEvidence?.({ kind: 'worker-hand-in-files', version: 1, controlRef: previous, publication }, 'hand-in-files')
+          }, async (identity) => {
+            const grant = review.coordinationGrant?.()
+            if (!state.context.onEvidence) throw new Error('managed custody has no durable evidence writer')
+            await state.context.onEvidence({
+              kind: 'managed-worker-custody', version: 1, previousRun: previous, ...identity,
+              ...(grant ? {grant} : {}),
+            }, 'managed-worker-custody')
           })
         const handIn = { ...stopped, priorSession, abandon: (signal?: AbortSignal) => this.release(signal) }
         this.held = {
@@ -111,21 +119,19 @@ export class ManagedReviewCustody {
     const cleanup = async () => {
       this.held = undefined
       const state = this.scope && owners.get(this.scope)
-      try {
-        if (!state?.provider && this.retention?.handIn?.abandon)
-          return await this.retention.handIn.abandon(signal)
-        if (this.scope && state?.reviewSource) {
+      if (!state?.provider && this.retention?.handIn?.abandon) {
+        const inherited = await this.retention.handIn.abandon(signal)
+        if (!inherited.destroyed) return inherited
+      } else if (this.scope && state?.reviewSource) {
           // Join an earlier preparation first; its release intentionally skipped the held source.
           await state.releasing
           delete state.reviewEnvironment
           const remaining = await releaseScopeRetainedOwnerEnvironment(this.scope)
           if (remaining.length)
             return { destroyed: false, detail: remaining.map((item) => item.detail ?? item.id).join('; ') }
-        }
-        return { destroyed: true }
-      } finally {
-        await this.review.releaseCredential?.()
       }
+      await this.review.releaseCredential?.()
+      return { destroyed: true }
     }
     const work = cleanup().catch((error: unknown) => ({ destroyed: false, detail: errMessage(error) }))
     const answer = work.then((result) => {

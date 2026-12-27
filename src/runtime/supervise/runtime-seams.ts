@@ -206,7 +206,7 @@ export interface CliWorktreeBridgeSeam {
  * that provider is an upstream defect to report rather than a race to paper over.
  */
 export interface ProviderSeam extends ProviderExecutorOptions {
-  /** The same Sandbox SDK client used to construct the dedicated provider. A supervised leaf
+  /** The same Sandbox SDK client used to construct the dedicated provider. A supervised worker
    * can stop its sandbox at hand-in and resume it when its manager returns work for revision. */
   reviewSandbox?: {
     get(id: string, options?: { signal?: AbortSignal }): Promise<SandboxInstance | null>
@@ -229,6 +229,13 @@ export interface ProviderSeam extends ProviderExecutorOptions {
   shared?: SharedBoxPlacement
   /** Largest `spawn_worker` `resources` a worker may request; above it is refused (#1277). */
   maxWorkerResources?: ResourceRequest
+}
+
+/** Only a dedicated, Runtime-owned provider workspace can pass from one assignment to another. */
+export function dedicatedReviewSandbox(seam: ProviderSeam): ProviderSeam['reviewSandbox'] {
+  return !seam.shared && !seam.steering && !seam.placements && seam.destroyOnSettle !== false &&
+    typeof seam.reviewSandbox?.get === 'function'
+    ? seam.reviewSandbox : undefined
 }
 
 export const routerSeamKey = 'router'

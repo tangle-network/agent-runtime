@@ -1,7 +1,6 @@
-import { execFile, fork } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { once } from 'node:events'
-import { chmod, copyFile, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -16,7 +15,7 @@ import type { ExecutorConfig } from '../../src/runtime/supervise/executor-config
 import type { JudgeWorker } from '../../src/runtime/supervise/judgement'
 import { ProcessFixture, prepareExecutables } from './fixtures/uncertain-create-harness'
 
-const bridgeEntry = process.env.RUNTIME_BRIDGE_PACKAGE_ENTRY
+import { bridgeEntry, withReturnedWorkerBridge } from './fixtures/returned-worker-bridge'
 
 async function bounded<T>(stage: string, action: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -379,64 +378,8 @@ it.skipIf(!bridgeEntry)(
   async () => {
     const directory = await mkdtemp(join(tmpdir(), 'returned-worker-bridge-'))
     onTestFinished(() => rm(directory, { recursive: true, force: true }))
-    const home = join(directory, 'home')
-    const workspace = join(directory, 'workspace')
-    await Promise.all([mkdir(home), mkdir(workspace)])
-    const executable = join(directory, 'codex')
-    await copyFile(new URL('./fixtures/returned-worker-codex.cjs', import.meta.url), executable)
-    await chmod(executable, 0o700)
-    const bearer = 'loopback-fixture-only'
-    const child = fork(new URL('./fixtures/returned-worker-bridge.mjs', import.meta.url), [], {
-      execArgv: [],
-      env: {
-        PATH: process.env.PATH,
-        HOME: home,
-        CODEX_HOME: join(home, '.codex'),
-        RUNTIME_BRIDGE_PACKAGE_ENTRY: bridgeEntry,
-        BRIDGE_HOST: '127.0.0.1',
-        BRIDGE_BEARER: bearer,
-        BRIDGE_DATA_DIR: join(directory, 'bridge'),
-        BRIDGE_BACKENDS: 'codex',
-        BRIDGE_TRACE: 'off',
-        CODEX_BIN: executable,
-      },
-      stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
-    })
-    const exited = once(child, 'exit')
-    try {
-      const [message] = await bounded(
-        'Bridge listener readiness',
-        Promise.race([
-          once(child, 'message'),
-          exited.then(([code]) => {
-            throw new Error(`Bridge exited before readiness (${code})`)
-          }),
-        ]),
-        15_000,
-      )
-      if (typeof message?.url !== 'string') throw new Error('Bridge supplied no listener')
-      await bounded(
-        'Bridge returned hand-ins and journal replay',
-        exerciseRounds(directory, {
-          backend: 'bridge',
-          bridgeUrl: message.url,
-          bridgeBearer: bearer,
-          cwd: workspace,
-          outputFormat: 'json',
-        }),
-        45_000,
-      )
-    } finally {
-      if (child.connected) child.disconnect()
-      const terminate = setTimeout(() => child.kill('SIGTERM'), 1500)
-      const kill = setTimeout(() => child.kill('SIGKILL'), 3500)
-      try {
-        await bounded('Bridge child exit after shutdown', exited, 6000)
-      } finally {
-        clearTimeout(terminate)
-        clearTimeout(kill)
-      }
-    }
+    await withReturnedWorkerBridge(directory, new URL('./fixtures/returned-worker-codex.cjs', import.meta.url),
+      (seam) => exerciseRounds(directory, seam))
   },
   90_000,
 )

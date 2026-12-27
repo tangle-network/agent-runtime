@@ -4,20 +4,21 @@ import { bridgeWorkerHandInCheck } from './bridge-transport'
 import { ContextTransitionRefusedError } from './context-overflow'
 import { recordedFailure } from './driver-attempt-evidence'
 import { harnessTurnFailure } from './driver-execution-attempt'
-import { managedReviewTask, type ManagedWorkerReview } from './managed-worker-review'
 import { machineBoundDrives } from './machine-wait'
+import {
+  claimManagedWorkerCredential,
+  managedReviewTask,
+  type ManagedWorkerReview,
+} from './managed-worker-review'
 import {
   committedTranscriptDigest,
   ManagerDriveSession,
   type ManagerSeatSelection,
   restoreAcceptedOwnerTurn,
 } from './manager-drive-session'
-import {
-  attestRuntimeOwnedScopeOwner,
-  runtimeOwnedExecutorMaterialization,
-} from './materialization'
-import { WorkerHandInUnavailableError } from './retained-executor'
+import { attestRuntimeOwnedScopeOwner, runtimeOwnedExecutorMaterialization } from './materialization'
 import { type ReentryContinuity, UNPROVEN_CONTINUITY } from './reentry'
+import { WorkerHandInUnavailableError } from './retained-executor'
 import {
   bindScopeRetainedOwnerEnvironmentId,
   bindScopeRetainedOwnerProvider,
@@ -65,6 +66,7 @@ export function driveHarnessFromBackend(
   const { state } = manager
   const credentialOwner = Symbol('manager-round')
   let firstReviewTurn = review?.previousWorkerId !== undefined
+  let originalBridgeSession = true
   let scopeSignal: AbortSignal | undefined
   const drive: DriveHarness = async (args) => {
     const { scope } = args
@@ -92,39 +94,41 @@ export function driveHarnessFromBackend(
             retainedOwner !== undefined,
             priorCommittedArtifact,
           )
+    // A recovered native invocation reads its exact sealed input, including any round notice.
+    // The manager's public assignment and its completion check continue to see args.task.
+    const nativeTask = firstReviewTurn ? managedReviewTask(driveTask) : driveTask
     const originalTask = retainedOwner
       ? await prepareScopeRetainedOwnerTask(
           scope,
-          driveTask,
+          nativeTask,
           args.session ?? 'native',
           state.boundBackend.backend === 'provider' &&
             state.boundBackend.taskToTurn === undefined &&
             state.boundBackend.steering === undefined,
         )
-      : driveTask
+      : nativeTask
     const acceptedOwner = retainedOwner ? await scopeRetainedOwnerResult(scope) : undefined
     if (acceptedOwner) {
       await restoreAcceptedOwnerTurn(scope)
       const replayedFailure = harnessTurnFailure(manager.ownerRuntime, acceptedOwner)
       if (replayedFailure !== undefined) throw recordedFailure(replayedFailure)
       state.managerArtifact = acceptedOwner
+      firstReviewTurn = false
       reportScopeOwnerMachine(scope, { state: 'ready' })
       return
     }
-    if (review && state.boundBackend.backend === 'provider') {
-      // Once the new owner starts driving, only it may dispose the shared, revision-fenced grant.
-      const binding = review.binding
-      binding.credentialOwner = credentialOwner
-      state.coordinationSecrets = binding.secrets ??= new Map()
-      review.releaseCredential = async () => {
-        if (binding.credentialOwner !== credentialOwner) return
-        await Promise.all([...(binding.secrets?.values() ?? [])].map(secret => secret.release()))
-      }
-      review.coordinationReturnable = false
-    }
+    if (review && state.boundBackend.backend === 'provider')
+      claimManagedWorkerCredential(review, state, credentialOwner)
     const bridge = state.boundBackend
+    // A fresh re-entry runs a different native session. Its result cannot be handed back as
+    // work from the original conversation, even if a later drive opens that conversation again.
+    if (args.session === 'fresh' && args.reentry) originalBridgeSession = false
     const verifyBridge =
-      review && bridge.backend === 'bridge' && bridge.sessionId && args.authoredProfile.harness
+      review &&
+      originalBridgeSession &&
+      bridge.backend === 'bridge' &&
+      bridge.sessionId &&
+      args.authoredProfile.harness
         ? bridgeWorkerHandInCheck({
             seam: bridge,
             sessionId: bridge.sessionId,
@@ -137,8 +141,10 @@ export function driveHarnessFromBackend(
           })
         : undefined
     if (review) review.verifyBridge = undefined
-    if (verifyBridge && firstReviewTurn && !review?.binding.bridge)
-      throw new WorkerHandInUnavailableError('the managed bridge worker has no proven native hand-in')
+    if (firstReviewTurn && bridge.backend === 'bridge' && !(verifyBridge && review?.binding.bridge))
+      throw new WorkerHandInUnavailableError(
+        'the managed bridge worker has no proven native hand-in',
+      )
     await verifyBridge?.(scope.signal, 'start')
     await executeDriverAttempt({
       state,
@@ -160,7 +166,7 @@ export function driveHarnessFromBackend(
       reentry: args.reentry,
       onModelEvent: args.onModelEvent,
       retainedOwner,
-      originalTask: firstReviewTurn ? managedReviewTask(originalTask) : originalTask,
+      originalTask,
       activeSeat: manager.activeSeat,
       baseFactory: manager.baseFactory,
       executionId,
@@ -172,7 +178,7 @@ export function driveHarnessFromBackend(
       drive,
     })
     firstReviewTurn = false
-    if (!(args.session === 'fresh' && args.reentry)) await verifyBridge?.(scope.signal, 'finish')
+    await verifyBridge?.(scope.signal, 'finish')
   }
   if (backend.backend === 'provider') machineBoundDrives.add(drive)
   drive.resultArtifact = () => state.managerArtifact
@@ -214,11 +220,14 @@ export function driveHarnessFromBackend(
       (reason === 'completed' && review?.coordinationReturnable === true) ||
       (environmentOutlivesDrive && reason !== 'paused') ||
       (scopeSignal !== undefined && abortedByStorageFailure(scopeSignal))
+    const grants = state.coordinationSecrets?.values() ?? []
+    const settleGrants =
+      !keep && review?.releaseCredential
+        ? [review.releaseCredential()]
+        : [...grants].map((secret) => (keep ? secret.stop() : secret.release()))
     const results = await Promise.allSettled([
       manager.closeSeatSegment(reason),
-      ...[...(state.coordinationSecrets?.values() ?? [])].map((secret) =>
-        keep ? secret.stop() : secret.release(),
-      ),
+      ...settleGrants,
     ])
     const failures = results.flatMap((result) =>
       result.status === 'rejected' ? [result.reason] : [],
@@ -401,6 +410,7 @@ export interface DriverSessionState {
       ready: boolean
       policy: Pick<DriveArgs['profile'], 'proxySecrets'>
       binding: DriveArgs['coordinationBindCredential']
+      revision(): string | undefined
       stop(): Promise<void>
       release(): Promise<unknown>
     }

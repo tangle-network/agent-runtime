@@ -327,6 +327,22 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
           'nested-recovery',
         )
       }
+      if (recovering && parentSpawn.continues?.handIn) {
+        // A process may die after journaling the return but before waking the original box.
+        // Its successor can reconnect a committed dispatch, never turn that gap into a create.
+        const dispatched = prior.find(
+          (event) => event.id === seam.nodeId && event.kind === 'execution-admitted' &&
+            event.admission.phase === 'dispatched',
+        )
+        if (dispatched?.kind !== 'execution-admitted' ||
+            dispatched.admission.phase !== 'dispatched' ||
+            dispatched.admission.controlRef.environmentId !== parentSpawn.continues.environmentId) {
+          throw new RetainedExecutionPendingError(
+            new ValidationError('managed hand-in recovery has no dispatch on the original workspace'),
+            'nested-recovery',
+          )
+        }
+      }
       if (recovering && (!spec.recoverExecutor || !seam.restore)) {
         throw new RetainedExecutionPendingError(
           new ValidationError(

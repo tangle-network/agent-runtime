@@ -107,7 +107,7 @@ export interface RetainedExecutorContext {
   /** Register this invocation's synchronous usage read for an interrupted child. */
   readonly onPendingSpend?: (read: () => Spend | undefined) => void
   /** Retain failure evidence without accepting a result or changing recovery state. */
-  readonly onEvidence?: (out: unknown, purpose?: 'hand-in-files') => Promise<void>
+  readonly onEvidence?: (out: unknown, purpose?: 'hand-in-files' | 'managed-worker-custody') => Promise<void>
   /** Keeps the pictures of a streamed turn in the run's blobs, so the turn holds only their names. */
   readonly storeBinaryText?: BinaryTextStore
   /** Keeps what a turn streams in the run's files until its result holds it. */

@@ -3,10 +3,11 @@ import type { WorkerSpawnContext } from '../../mcp/tools/coordination-contracts'
 import { reviewableWorker } from '../../mcp/tools/coordination-contracts'
 import { agentHarness, harnessResumesConversation } from '../harness-role'
 import type { BridgeWorkerHandIn } from './bridge-transport'
-import type { DriverSessionState } from './supervise-driver-session'
+import type { ManagedWorkerGrant } from './managed-worker-grant'
 import { WorkerHandInUnavailableError } from './retained-executor'
-import type { ProviderSeam } from './runtime-seams'
+import { dedicatedReviewSandbox, type ProviderSeam } from './runtime-seams'
 import type { AdmittedSpawn, WorkerTreeEnv } from './spawn-admission'
+import type { DriverSessionState } from './supervise-driver-session'
 import { externalExecutionId } from './supervise-identity'
 import { taskToPrompt } from './task-prompt'
 
@@ -17,6 +18,7 @@ export interface ManagedWorkerBinding {
   /** The provider and seat that actually ran, including how the next listener can renew its grant. */
   authority?: string
   credentialOwner?: symbol
+  credentialReleased?: boolean
   secrets?: NonNullable<DriverSessionState['coordinationSecrets']>
 }
 
@@ -29,9 +31,31 @@ export interface ManagedWorkerReview {
   reviewSandbox?: NonNullable<ProviderSeam['reviewSandbox']>
   readonly paths?: readonly string[]
   coordinationReturnable?: boolean
+  coordinationGrant?: () => ManagedWorkerGrant | undefined
   verifyBridge?: (signal: AbortSignal) => Promise<void>
   releaseCredential?: () => Promise<void>
   register(workerId: string, verify: (signal: AbortSignal) => Promise<void>): void
+}
+
+/** A previous round can finish cleanup after transfer. Only the current holder can delete
+ * the provider's revision. Once final cleanup starts, a competing wake cannot reclaim it. */
+export function claimManagedWorkerCredential(
+  review: ManagedWorkerReview,
+  state: DriverSessionState,
+  owner: symbol,
+): void {
+  const binding = review.binding
+  if (binding.credentialReleased)
+    throw new WorkerHandInUnavailableError('the managed worker coordination grant was released')
+  binding.credentialOwner = owner
+  const secrets = (binding.secrets ??= new Map())
+  state.coordinationSecrets = secrets
+  review.coordinationReturnable = false
+  review.releaseCredential = async () => {
+    if (binding.credentialOwner !== owner) return
+    binding.credentialReleased = true
+    await Promise.all([...secrets.values()].map((secret) => secret.release()))
+  }
 }
 
 export function managedReviewTask(task: unknown): string {
@@ -60,6 +84,7 @@ export function managedWorkerReviews() {
     const resume = context.continuity === 'resume' ? context.resume : undefined
     const prior = resume && handIns.get(resume.ofWorker)
     const harness = agentHarness(admitted.authorized.harness)
+    const sdk = managerBackend?.backend === 'provider' ? dedicatedReviewSandbox(managerBackend) : undefined
     const supported =
       eligible &&
       profileDigest !== undefined &&
@@ -68,8 +93,7 @@ export function managedWorkerReviews() {
       harnessResumesConversation(harness) &&
       !options.resolveDriveHarness &&
       !options.driveHarness &&
-      (managerBackend?.backend === 'bridge' ||
-        (managerBackend?.backend === 'provider' && managerBackend.reviewSandbox !== undefined))
+      (managerBackend?.backend === 'bridge' || sdk !== undefined)
     // A revision changes the task and reservation. The authorized profile, candidate and product
     // attribution still name the work whose files and conversation can be opened.
     const authorization = canonicalCandidateDigest({
@@ -95,8 +119,8 @@ export function managedWorkerReviews() {
       binding,
       sessionOwnerId: binding.sessionOwnerId,
       ...(resume ? { previousWorkerId: resume.ofWorker } : {}),
-      ...(managerBackend.backend === 'provider'
-        ? { reviewSandbox: managerBackend.reviewSandbox, paths: managerBackend.defaults?.retain?.paths }
+      ...(sdk && managerBackend?.backend === 'provider'
+        ? { reviewSandbox: sdk, paths: managerBackend.defaults?.retain?.paths }
         : {}),
       register(workerId, verify) {
         if (resume) handIns.delete(resume.ofWorker)

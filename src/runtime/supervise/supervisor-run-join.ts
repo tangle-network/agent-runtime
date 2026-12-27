@@ -1,5 +1,6 @@
 import { loadSpawnForest } from '../../durable/spawn-journal/spawn-forest'
 import { RunCancellationReason } from './abortable'
+import { releaseColdManagedReviews } from './managed-review-orphans'
 import type { ScopeResumeState } from './recover-executors'
 import {
   keepScopeRetainedOwnerRestorePoint,
@@ -86,6 +87,10 @@ export async function joinRunChildren(
   // Preserve those nodes and name their source environments instead of implying
   // that the empty live scope confirmed their cleanup.
   join.teardownUnconfirmed = await unrecoveredRetainedChildren(join)
+  if (releasing && join.resumeFrom) {
+    const cold = await releaseColdManagedReviews(join.opts)
+    join.teardownUnconfirmed = [...join.teardownUnconfirmed, ...cold]
+  }
   // The leak must surface: journaled per node (durable evidence, naming the environment ids a
   // sweeper deletes) without voiding the run's outcome.
   for (const node of join.teardownUnconfirmed) {

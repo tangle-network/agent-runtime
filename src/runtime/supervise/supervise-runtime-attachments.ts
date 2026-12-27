@@ -41,6 +41,7 @@ export async function storeCoordinationSecret(
   name: string,
   bind: CoordinationMcpHandle['bindCredential'],
   policy: Pick<AgentProfile, 'proxySecrets'>,
+  requirePriorRevision = false,
 ): Promise<Pick<AgentProfile, 'proxySecrets'>> {
   const store = provider.secrets
   if (!store?.update || !store.list || !bind)
@@ -57,10 +58,19 @@ export async function storeCoordinationSecret(
   if (prior?.binding === bind && prior.ready) return prior.policy
   if (prior?.binding === bind) throw new ValidationError('coordination binding is not ready')
   await prior?.stop()
+  if (requirePriorRevision) {
+    // A returned manager's box is already pinned to this row. Never create a replacement or
+    // adopt a newer revision in a different seat's store if the last acknowledged grant is gone.
+    revision = prior?.revision()
+    if (!revision)
+      throw new ValidationError('managed worker has no acknowledged prior coordination grant')
+    adopted = true
+  }
   const entry = {
     policy,
     ready: false,
     binding: bind,
+    revision: () => revision,
     stop: async () => {},
     release: async () => {
       const [stopped] = await Promise.allSettled([entry.stop()])
@@ -71,7 +81,7 @@ export async function storeCoordinationSecret(
       } catch (error) {
         if (!(error instanceof Error) || errorHttpStatus(error) !== 404) throw error
       }
-      secrets.delete(name)
+      if (secrets.get(name) === entry) secrets.delete(name)
       if (stopped.status === 'rejected') throw stopped.reason
     },
   }
@@ -116,7 +126,8 @@ export async function storeCoordinationSecret(
   } catch (cause) {
     // A retained row stays for the next attempt: its boxes hold it.
     if (adopted) {
-      secrets.delete(name)
+      if (prior) secrets.set(name, prior)
+      else secrets.delete(name)
       throw cause
     }
     await entry.release().catch((cleanup) => {

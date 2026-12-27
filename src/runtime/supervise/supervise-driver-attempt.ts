@@ -118,8 +118,7 @@ export async function executeDriverAttempt(input: DriverAttemptInput): Promise<v
     peerMailUrl: input.peerMailUrl,
   })
   const factory =
-    reusedAttemptFactory(input) ??
-    (await providerAttemptFactory(input, identity.providerProfile.harness))
+    reusedAttemptFactory(input) ?? (await providerAttemptFactory(input, identity.providerProfile))
   const observation = scopeOwnerExecutionObservation(scope, (event) => {
     input.rootStream?.append(event)
     input.noteDriveProgress(event)
@@ -361,7 +360,7 @@ function reusedAttemptFactory(input: DriverAttemptInput): ExecutorFactory<unknow
 
 async function providerAttemptFactory(
   input: DriverAttemptInput,
-  providerHarness: AgentProfile['harness'],
+  profile: AgentProfile,
 ): Promise<ExecutorFactory<unknown>> {
   const backend = input.state.boundBackend
   if (backend.backend !== 'provider') return input.baseFactory
@@ -375,6 +374,7 @@ async function providerAttemptFactory(
   const provider = resolveAgentEnvironmentProvider(backend.provider, backend.registry)
   const address = new URL(coordinationMcpUrl)
   const host = coordinationBindingHost(address)
+  const providerHarness = profile.harness
   const protectedPath = Boolean(
     (host || (host === undefined && ['opencode', 'codex'].includes(providerHarness ?? ''))) &&
       (address.protocol === 'https:' || !host) &&
@@ -384,16 +384,18 @@ async function providerAttemptFactory(
   const review = input.review
   // A creation-only environment variable still names the old listener after wake. A review
   // requires either a renewable store grant or a native turn that supplies its own bearer.
-  const authority = review && protectedPath && backend.reviewSandbox
-    ? canonicalCandidateDigest({
-        provider: provider.name,
-        host: host ?? null,
-        harness: providerHarness,
-        model: input.activeSeat?.stage.model ?? input.authoredProfile.model?.default,
-        seat: input.activeSeat?.seat ?? null,
-        stage: input.activeSeat?.stageIndex ?? null,
-      })
-    : undefined
+  const authority =
+    review && protectedPath && backend.reviewSandbox
+      ? canonicalCandidateDigest({
+          provider: provider.name,
+          host: host ?? null,
+          harness: providerHarness ?? null,
+          model: profile.model?.default ?? null,
+          modelProvider: profile.model?.provider ?? null,
+          seat: input.activeSeat?.seat ?? null,
+          stage: input.activeSeat?.stageIndex ?? null,
+        })
+      : undefined
   if (review?.previousWorkerId && (!authority || authority !== review.binding.authority)) {
     throw new WorkerHandInUnavailableError(
       'the selected managed worker seat or coordination authority changed before return',
@@ -403,7 +405,11 @@ async function providerAttemptFactory(
     review.binding.authority = authority
     review.reviewSandbox = backend.reviewSandbox
   }
-  const suffix = canonicalCandidateDigest([review?.sessionOwnerId ?? input.executionId, provider.name, host ?? 'isolated'])
+  const suffix = canonicalCandidateDigest([
+    review?.sessionOwnerId ?? input.executionId,
+    provider.name,
+    host ?? 'isolated',
+  ])
     .slice(7, 31)
     .toUpperCase()
   const credentialName = `${COORDINATION_TOKEN_ENV}${protectedPath ? `_${suffix}` : ''}`
@@ -472,7 +478,17 @@ async function providerAttemptFactory(
           },
         ],
       },
+      review?.previousWorkerId !== undefined,
     )
+    if (review && authority) {
+      const entry = input.state.coordinationSecrets.get(credentialName)!
+      review.coordinationGrant = () => {
+        const updatedAt = entry.revision()
+        if (!updatedAt)
+          throw new ValidationError('managed worker coordination grant has no acknowledged revision')
+        return { name: credentialName, updatedAt }
+      }
+    }
     coordinated.defaults!.proxySecrets = mergeProxySecretBindings(
       defaults.proxySecrets,
       policy.proxySecrets?.map(({ ttlSeconds: _, ...binding }) => binding),
