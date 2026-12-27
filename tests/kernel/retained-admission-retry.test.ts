@@ -132,19 +132,15 @@ describe('retained provider admission retry', () => {
     expect(fixture.counts).toEqual({ creates: 1, dispatches: 1 })
   })
 
-  it('stops at stage intent after three creates that never materialize an environment', async () => {
+  it('stops at stage intent after two creates that never answer', async () => {
     const fixture = await createThenStart(() => new Promise(() => {}))
     expect(fixture.admissions.map((admission) => admission.phase)).toEqual(['intent'])
-    expect(fixture.creates).toEqual([
-      'runtime:create-retry',
-      'runtime:create-retry',
-      'runtime:create-retry',
-    ])
+    expect(fixture.creates).toEqual(['runtime:create-retry', 'runtime:create-retry'])
     expect(fixture.attempts).toEqual([1])
     expect(fixture.records.at(-1)?.classification).toBe('terminal')
     expect(fixture.records.at(-1)?.stop).toBe('terminal-error')
     expect(fixture.failure).toBeInstanceOf(Error)
-    expect((fixture.failure as Error).message).toMatch(/stage intent .* after 3 creates/)
+    expect((fixture.failure as Error).message).toMatch(/stage intent .* after 2 creates/)
   })
 
   it('creates again with the same key when a create does not answer within its bound', async () => {

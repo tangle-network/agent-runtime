@@ -97,19 +97,25 @@ export function mintRetainedIdentity(
   }
 }
 
-/** Bound from a durable intent until `provider.create` resolves. */
-const RETAINED_ENVIRONMENT_MATERIALIZATION_MS = 120_000
 /**
- * Creates per admission. A create that does not answer within the bound, or that Sandbox answers
- * `OPERATION_FAILED`, is tried again with the same idempotency key after a pause of an eighth of
- * the bound (at most 15 s). The last failure stops the driver, named. Nothing was dispatched.
- * (#2670)
+ * Bound from a durable intent until `provider.create` resolves. On 2026-12-27 a region with full
+ * hosts took 113 s at the median to refuse a create, and as long to start one in twenty that it
+ * accepted, so a two-minute bound hung up just before the answer. The Sandbox client asks again
+ * for up to 150 s when no host has room, and then reports that refusal; this bound outlasts it.
+ */
+const RETAINED_ENVIRONMENT_MATERIALIZATION_MS = 180_000
+/**
+ * Creates per admission. A create that Sandbox answers `OPERATION_FAILED` is tried again, and one
+ * that does not answer within the bound is asked for once more, both with the same idempotency key,
+ * so a sandbox that got ready late is found. They wait an eighth of the bound (at most 15 s). The
+ * last failure stops the driver, named. Nothing was dispatched. (#2670)
  *
  * One create has already asked for room for the whole bound when Sandbox still answers
  * `CAPACITY_EXHAUSTED`, so it is the last one: on 2026-12-27 24 refused workers of two teams kept
- * asking two full hosts for six minutes each before their leads heard of it.
+ * asking two full hosts for six and a half minutes each before their leads heard of it.
  */
 const RETAINED_CREATE_TRIES = 3
+const RETAINED_UNANSWERED_CREATES = 2
 
 /** After the bound aborts a create, how long its own rejection is awaited: the client's last
  *  response (status, request id, Retry-After) rides on that rejection when the client keeps it. */
@@ -199,7 +205,10 @@ async function createRetainedEnvironment(
         timedOut ? error.cause : error,
       )
       attempts.push(attempt)
-      const again = attempt.code !== 'CAPACITY_EXHAUSTED' && (timedOut || operationFailed(error))
+      const unanswered = attempts.filter((made) => made.outcome === 'timed-out').length
+      const again =
+        attempt.code !== 'CAPACITY_EXHAUSTED' &&
+        (timedOut ? unanswered < RETAINED_UNANSWERED_CREATES : operationFailed(error))
       if (!again || create === RETAINED_CREATE_TRIES || aborted())
         throw timedOut
           ? new RetainedMaterializationTimeoutError(create, attempts, error.cause)
