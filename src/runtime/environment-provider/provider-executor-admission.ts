@@ -211,9 +211,9 @@ export interface ProviderExecutorOptions {
   /**
    * How long a retained execution waits for room, in ms, after Sandbox refuses it placement (a
    * 503 such as `CAPACITY_EXHAUSTED`) while it is acquired or observed, before the refusal counts
-   * as a failed attempt. The same execution is reattached after each wait, which honors
-   * Retry-After and lasts at most 30 s. Acquisition in a run with a deadline waits until the
-   * deadline instead. Default 10 min, or 24 h for reads of an execution the provider already
+   * as a failed attempt. Each wait honors Retry-After. The local backoff grows to 30 s for
+   * reattachment or five minutes for a returned worker waiting on its run's provider queue.
+   * Acquisition in a run with a deadline waits until the deadline instead. Default 10 min, or 24 h for reads of an execution the provider already
    * admitted; a value that is not a non-negative number fails the
    * executor's construction with a `ValidationError`.
    */

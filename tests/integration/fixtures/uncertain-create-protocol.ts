@@ -3,7 +3,9 @@ import { closeSync, fsyncSync, openSync, readFileSync, writeFileSync } from 'nod
 
 export type Scenario =
   | 'managed-hand-in'
+  | 'managed-account-exhausted'
   | 'managed-owner-loss'
+  | 'managed-owner-loss-foreign-seat'
   | 'model-selection'
   | 'overlapping-model-selection'
   | 'sql-conformance'

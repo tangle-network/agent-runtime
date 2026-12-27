@@ -10,6 +10,7 @@ import { type WorkerReach, workerReachListeners } from './machine-wait'
 import { isTerminalNodeStatus } from './node-status'
 import { owners } from './retained-owner-state'
 import { registerScopeRetainedOwner } from './retained-scope-owner'
+import { bindReturnedWorkerWakes } from './returned-worker-wakes'
 import { bindRunMoney } from './run-money'
 import {
   admissionSeals,
@@ -60,7 +61,12 @@ import { createWorkerSlots, openSlotGroup } from './worker-slots'
 
 /** Create the reactive `Scope` a driver's `Agent.act` runs inside: spawn children on an atomically reserved conserved budget, settle via the `next()` cursor, journal for replay. */
 export function createScope<Out>(args: ScopeArgs): Scope<Out> {
-  if (args.depth === 0) args = { ...args, rootDeadlineAtMs: args.pool.readout().deadlineMs }
+  const { wakes: returnedWorkerWakes, seams } = bindReturnedWorkerWakes(args.seams, args.depth)
+  args = {
+    ...args,
+    seams,
+    ...(args.depth === 0 ? { rootDeadlineAtMs: args.pool.readout().deadlineMs } : {}),
+  }
   checkInIdleMs(args.deadlineCheckIn)
   const children = new Map<NodeId, LiveChild>()
   let admissionClosed = false
@@ -208,6 +214,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
   }
   bindChildTeardown(scope, args, children, now)
   registerScopeRetainedOwner(scope as Scope<unknown>, {
+    returnedWorkerWakes,
     ...(args.hooks ? { hooks: args.hooks } : {}),
     ...(args.retainedResume ? { retainedResume: args.retainedResume } : {}),
     rootId: args.root,

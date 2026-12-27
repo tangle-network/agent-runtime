@@ -14,6 +14,7 @@ import type {
 import { isCredentialRefusal } from './credential-refusal'
 import type { DriverAttemptRecord } from './driver-attempt-evidence'
 import { causeChain, errorProperty, leavesBoxStanding } from './error-message'
+import type { ReturnedWorkerWakes } from './returned-worker-wakes'
 import type { ProviderSeam } from './runtime-seams'
 import { evidenceSnapshot } from './snapshot'
 import type { BinaryTextStore } from './stored-binary-text'
@@ -55,6 +56,7 @@ export interface StoppedWorkerHandIn {
 export class WorkerHandInUnavailableError extends Error {}
 
 export interface RetainedExecutorContext {
+  readonly returnedWorkerWakes?: ReturnedWorkerWakes
   readonly handIn?: StoppedWorkerHandIn
   /** The nested owner needs the actual provider source while it is still available. */
   readonly onReviewSource?: (source: StoppedWorkerHandIn['source']) => void

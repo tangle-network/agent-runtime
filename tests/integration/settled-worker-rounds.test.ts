@@ -386,13 +386,12 @@ it.skipIf(!bridgeEntry)(
   90_000,
 )
 
-it('returns three hand-ins through the Sandbox SDK and releases the box between reviews', async () => {
+async function returnedSandbox() {
   const { bundle, executables } = await prepareExecutables()
   onTestFinished(() => rm(bundle, { recursive: true, force: true }))
   const fixture = await ProcessFixture.start('json-returned-worker', executables, {
     coordinator: false,
   })
-  await fixture.control({ finish: true, holdRevisedHandIn: true, refuseFirstReviewResume: true })
   const client = new Sandbox({
     apiKey: 'fixture',
     baseUrl: fixture.url,
@@ -400,6 +399,22 @@ it('returns three hand-ins through the Sandbox SDK and releases the box between 
     trustLocalCliAuth: false,
     directExec: false,
   })
+  const backend = {
+    backend: 'provider' as const,
+    provider: createTangleProvider({
+      client,
+      modelCredentials: { apiKeyEnv: 'RETURNED_WORKER_FIXTURE_KEY', baseUrl: fixture.url },
+    }),
+    reviewSandbox: client,
+    defaults: { retain: { paths: ['draft.json'] } },
+    outputFormat: 'json' as const,
+  }
+  return { fixture, client, backend }
+}
+
+it('returns three hand-ins through the Sandbox SDK and releases the box between reviews', async () => {
+  const { fixture, client, backend } = await returnedSandbox()
+  await fixture.control({ finish: true, holdRevisedHandIn: true, refuseFirstReviewResume: true })
   const judged: Array<{ nodeId: string; status: string | undefined }> = []
   const journal = createFileRunContext(join(fixture.directory, 'run')).journal
   const judge: JudgeWorker = async ({ node, goodWhen, signal }) => {
@@ -433,21 +448,7 @@ it('returns three hand-ins through the Sandbox SDK and releases the box between 
       by: 'workspace check',
     }
   }
-  await exerciseRounds(
-    fixture.directory,
-    {
-      backend: 'provider',
-      provider: createTangleProvider({
-        client,
-        modelCredentials: { apiKeyEnv: 'RETURNED_WORKER_FIXTURE_KEY', baseUrl: fixture.url },
-      }),
-      reviewSandbox: client,
-      defaults: { retain: { paths: ['draft.json'] } },
-      outputFormat: 'json',
-    },
-    judge,
-    fixture,
-  )
+  await exerciseRounds(fixture.directory, backend, judge, fixture)
   expect(judged.map((row) => row.status)).toEqual(Array(6).fill('running'))
   expect(new Set(judged.map((row) => row.nodeId)).size).toBe(6)
   const state = await fixture.state()
@@ -497,3 +498,97 @@ it('returns three hand-ins through the Sandbox SDK and releases the box between 
   ])
   expect(state.lost.toSorted()).toEqual(state.boxes.map((box) => box.id).toSorted())
 }, 90_000)
+
+it.each([false, true])(
+  'shares a full region while returning two stopped workers, cancel probe = %s',
+  async (cancelProbe) => {
+    const { fixture, backend } = await returnedSandbox()
+    await fixture.control({ finish: true, refuseReviewWakes: 3 })
+    const context = createFileRunContext(join(fixture.directory, 'run'))
+    const runId = 'shared-region'
+    const signal = AbortSignal.timeout(45_000)
+    const result = await createSupervisor().run(
+      {
+        name: 'editor',
+        async act(_input, scope) {
+          const coordination = createCoordinationTools({
+            scope,
+            blobs: context.blobs,
+            makeWorkerAgent: workerFromBackend(backend),
+            perWorker: { maxIterations: 2, maxTokens: 100 },
+          })
+          await coordination.ready()
+          const call = async (name: string, args: Record<string, unknown>) => {
+            const tool = coordination.tools.find((entry) => entry.name === name)!
+            return recordValue(await tool.handler(args)) ?? {}
+          }
+          const wait = (id: string) => coordination.awaitSettlement([id], signal)
+          const ids: string[] = []
+          for (const name of ['editorial', 'citations']) {
+            const admitted = await call('spawn_worker', {
+              key: name,
+              profile: { name, harness: 'codex', model: { provider: 'offline', default: 'fixture-model' } },
+              task: 'Draft your document. Remember brief-' + randomUUID(),
+            })
+            const id = String(admitted.workerId)
+            await wait(id)
+            expect(coordination.settled().find((row) => row.id === id)).toMatchObject({ status: 'done' })
+            ids.push(id)
+          }
+          const revise = async (id: string) => {
+            const result = await call('steer_agent', { workerId: id, instruction: 'Add the source for repair-' + randomUUID() })
+            expect(result).toMatchObject({ outcome: 'continuation-admitted', priorWorkerId: id })
+            return String(result.workerId)
+          }
+          const refusals = (state: Awaited<ReturnType<typeof fixture.state>>) =>
+            state.requests.filter((row) => row.kind === 'resume-capacity-refused')
+          const first = await revise(ids[0]!)
+          await fixture.wait('first actual region refusal', async () => refusals(await fixture.state()).length >= 1)
+          const second = await revise(ids[1]!)
+          for (const workerId of [first, second]) {
+            await expect.poll(async () => (await call('observe_agent', { workerId })).waitingForMachine)
+              .toMatchObject({ refusals: expect.any(Number), nextAttemptAt: expect.any(String) })
+          }
+          if (cancelProbe) {
+            await fixture.wait('elected worker refused a second time', async () => refusals(await fixture.state()).length >= 2)
+            await call('cancel_worker', { workerId: first })
+          }
+          await wait(second)
+          if (!cancelProbe) await wait(first)
+          const accepted = coordination.settled().filter((row) => row.status === 'done').map((row) => row.id)
+          expect(accepted).toContain(second)
+          if (cancelProbe) expect(accepted).not.toContain(first)
+          else expect(accepted).toContain(first)
+          return 'done'
+        },
+      },
+      'Edit both paragraphs.',
+      {
+        ...context,
+        runId,
+        workerSlots: 2,
+        budget: { maxIterations: 12, maxTokens: 1000 },
+        rootIdentity: { profileDigest: canonicalCandidateDigest({ name: 'editor' }), taskDigest: canonicalCandidateDigest('Edit both paragraphs.') },
+        signal,
+      },
+    )
+    expect(result, JSON.stringify(result)).toMatchObject({ kind: 'winner', out: 'done' })
+    const state = await fixture.state()
+    expect(state.failures).toEqual([])
+    expect(state.boxes).toHaveLength(2)
+    const [first, second] = state.runs.map((run) => run.environmentId)
+    const wakes = state.requests.filter((row) => row.kind === 'resume-capacity-refused' || row.kind === 'resume')
+    expect(wakes.map((row) => row.environmentId)).toEqual(
+      cancelProbe ? [first, first, second, second] : [first, first, first, first, second],
+    )
+    expect(wakes.filter((row) => row.kind === 'resume-capacity-refused')).toHaveLength(3)
+    const times = wakes.map((row) => Date.parse(String(row.at)))
+    for (const [i, minimum] of [1000, 2000, 4000].entries()) {
+      expect(times[i + 1]! - times[i]!).toBeGreaterThanOrEqual(minimum)
+    }
+    expect(state.runs.filter((run) => run.environmentId === first)).toHaveLength(cancelProbe ? 1 : 2)
+    expect(state.runs.filter((run) => run.environmentId === second)).toHaveLength(2)
+    expect(state.runs).toHaveLength(cancelProbe ? 3 : 4)
+  },
+  90_000,
+)

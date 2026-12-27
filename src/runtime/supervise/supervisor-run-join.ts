@@ -1,6 +1,6 @@
 import { loadSpawnForest } from '../../durable/spawn-journal/spawn-forest'
 import { RunCancellationReason } from './abortable'
-import { releaseColdManagedReviews } from './managed-review-orphans'
+import { stopColdManagedReviews } from './managed-review-orphans'
 import type { ScopeResumeState } from './recover-executors'
 import {
   keepScopeRetainedOwnerRestorePoint,
@@ -86,10 +86,26 @@ export async function joinRunChildren(
   // An expired or cancelled resume can stop before adopting retained children.
   // Preserve those nodes and name their source environments instead of implying
   // that the empty live scope confirmed their cleanup.
+  const cold = releasing && join.resumeFrom ? await stopColdManagedReviews(join.opts) : []
   join.teardownUnconfirmed = await unrecoveredRetainedChildren(join)
-  if (releasing && join.resumeFrom) {
-    const cold = await releaseColdManagedReviews(join.opts)
-    join.teardownUnconfirmed = [...join.teardownUnconfirmed, ...cold]
+  for (const item of cold) {
+    const prior = join.teardownUnconfirmed.find((node) => node.id === item.id)
+    if (!prior) join.teardownUnconfirmed = [...join.teardownUnconfirmed, item]
+    else {
+      const kept = [...(prior.kept ?? [])]
+      for (const ref of item.kept ?? []) {
+        if (!kept.some((held) => held.provider === ref.provider && held.environmentId === ref.environmentId))
+          kept.push(ref)
+      }
+      const environments = prior.environments?.filter((ref) =>
+        !kept.some((held) => held.provider === ref.provider && held.environmentId === ref.environmentId),
+      )
+      join.teardownUnconfirmed = join.teardownUnconfirmed.map((node) =>
+        node === prior
+          ? { ...prior, environments, kept, detail: [prior.detail, item.detail].filter(Boolean).join('; ') }
+          : node,
+      )
+    }
   }
   // The leak must surface: journaled per node (durable evidence, naming the environment ids a
   // sweeper deletes) without voiding the run's outcome.
@@ -153,7 +169,7 @@ async function unrecoveredRetainedChildren(join: RunJoin): Promise<UnconfirmedTe
   )
   type Position = { tree: string; index: number; at: number }
   type Custody = { ref: HeldEnvironment; admissions: Map<string, Position> }
-  const destroyed = new Map<string, Position[]>()
+  const settledEnvironments = new Map<string, Position[]>()
   const confirmed = new Map<string, Position[]>()
   const refs = new Map<string, Map<string, Custody>>()
   const pending = new Map<string, { id: string; position: Position }>()
@@ -166,9 +182,9 @@ async function unrecoveredRetainedChildren(join: RunJoin): Promise<UnconfirmedTe
   for (const [index, { treeRoot, event }] of forest.events.entries()) {
     const position = { tree: treeRoot, index, at: Date.parse(event.at) }
     const invocation = JSON.stringify([treeRoot, event.id])
-    if (event.kind === 'environment-teardown' && event.destroyed) {
+    if (event.kind === 'managed-worker-stop' || (event.kind === 'environment-teardown' && event.destroyed)) {
       const key = keyOf(event.provider, event.environmentId)
-      destroyed.set(key, [...(destroyed.get(key) ?? []), position])
+      settledEnvironments.set(key, [...(settledEnvironments.get(key) ?? []), position])
     }
     if (event.kind === 'teardown-confirmed')
       confirmed.set(event.id, [...(confirmed.get(event.id) ?? []), position])
@@ -208,7 +224,7 @@ async function unrecoveredRetainedChildren(join: RunJoin): Promise<UnconfirmedTe
   const discharged = (id: string, key: string, custody: Custody) =>
     [...custody.admissions.values()].every((admission) =>
       [
-        ...(destroyed.get(key) ?? []),
+        ...(settledEnvironments.get(key) ?? []),
         ...(nestedOwners.has(id) ? [] : (confirmed.get(id) ?? [])),
       ].some((proof) => later(proof, admission)),
     )

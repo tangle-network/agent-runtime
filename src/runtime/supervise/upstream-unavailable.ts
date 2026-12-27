@@ -195,10 +195,14 @@ export function cappedDoublingMs(consecutive: number, first: number, ceiling: nu
 /** Read canonical reset/retry-after before legacy structured reset fields; never parse text. A
  *  typed failure that names neither falls through to a legacy field beside it (a Sandbox outcome's
  *  top-level resetAt). A string reset counts only with its zone: an unzoned time is not a deadline. */
-export function reportedResetAt(error: unknown, nowMs = Date.now()): number | undefined {
+export function reportedResetAt(
+  error: unknown,
+  nowMs = Date.now(),
+  { includeRetryAfter = true } = {},
+): number | undefined {
   const typed = turnFailureOf(error)
   if (typed?.resetAt !== undefined) return Date.parse(typed.resetAt)
-  if (typed?.retryAfterMs !== undefined) return nowMs + typed.retryAfterMs
+  if (includeRetryAfter && typed?.retryAfterMs !== undefined) return nowMs + typed.retryAfterMs
   for (const cause of causeChain(error)) {
     let value: unknown
     try {

@@ -226,10 +226,18 @@ it.each(['managed-hand-in', 'managed-owner-loss'] as const)(
         const revocation = ended.requests.findIndex(
           (row) => row.kind === 'grant-deleted' && row.name === pin.name,
         )
-        expect(deletion).toBeGreaterThan(-1)
-        expect(revocation).toBeGreaterThan(deletion)
-        expect(ended.lost.filter((id) => id === author.id)).toHaveLength(1)
-        if (!loss) {
+        if (loss) {
+          expect(deletion).toBe(-1)
+          expect(revocation).toBe(-1)
+          expect(ended.lost).not.toContain(author.id)
+          expect(ended.requests.filter((row) => row.kind === 'stop' && row.environmentId === author.id)).toHaveLength(1)
+          expect(await fixture.events()).toContainEqual(expect.objectContaining({
+            kind: 'managed-worker-stop', id: original.workerId, environmentId: author.id, status: 'stopped',
+          }))
+        } else {
+          expect(deletion).toBeGreaterThan(-1)
+          expect(revocation).toBeGreaterThan(deletion)
+          expect(ended.lost.filter((id) => id === author.id)).toHaveLength(1)
           const output = object(object(result.out).delivered)
           expect(output.text).toBe(
             String(object(original.result).text) + ' Page 4. Third edition. Revised in April.',
@@ -328,8 +336,9 @@ it.each(['managed-hand-in', 'managed-owner-loss'] as const)(
   120_000,
 )
 
-it('reports a live managed sandbox when its coordinator dies before the hand-in lookup returns', async () => {
-  await withFixture('managed-owner-loss', executables, async (fixture) => {
+it.each(['running', 'refused-stop', 'foreign-seat'] as const)('settles a managed stop intent after the coordinator dies before lookup (%s)', async (mode) => {
+  const scenario = mode === 'foreign-seat' ? 'managed-owner-loss-foreign-seat' : 'managed-owner-loss'
+  await withFixture(scenario, executables, async (fixture) => {
     await fixture.control({ finish: true, holdAuthorReviewLookup: true })
     await fixture.resume()
     const first = await until(fixture, 'the lead reads the hand-in during the first review lookup', (state) =>
@@ -351,35 +360,49 @@ it('reports a live managed sandbox when its coordinator dies before the hand-in 
     expect(intent).toMatchObject({
       kind: 'managed-worker-custody-intent',
       previousRun: { environmentId: author.id, executionId: native.executionId, sessionId: native.sessionId },
-      rootCleanup: true,
+      rootCleanup: mode !== 'foreign-seat',
       grant: { name: pin.name, updatedAt: expect.any(String) },
     })
     expect(intent).not.toHaveProperty('filesystemIncarnationId')
-
-    await fixture.control({ holdAuthorReviewLookup: false })
+    await fixture.control({
+      holdAuthorReviewLookup: false,
+      inspectManagedGrant: author.id,
+      ...(mode === 'refused-stop' && { rejectStopFor: author.id }),
+    })
+    const expiry = (await fixture.state()).requests.findLast((row) => row.kind === 'inspected-managed-grant')?.expiresAt
+    expect(Date.parse(String(expiry))).toBeGreaterThan(Date.now())
     const lead = first.boxes.find((box) => object(box.backend.profile).name === 'root')!
     await resumeManagedLead(fixture, lead.id)
-    const ended = await until(fixture, 'cold settlement names the live author sandbox', () =>
+    const ended = await until(fixture, 'the reopened lead settles the original author', () =>
       fixture.outcomes().some((row) => row.kind === 'settled'))
     const result = object(object(fixture.outcomes().at(-1)!.result).result)
-    const liability = {
-      id: original.workerId,
-      kept: [{ provider: 'local-http-tangle', environmentId: author.id, keptFor: 'evidence' }],
-      detail: expect.stringContaining('filesystem incarnation'),
+    expect(result).toMatchObject({ kind: 'winner', out: { delivered: original.result } })
+    const cold = ended.requests.slice(first.requests.length).filter((row) => row.environmentId === author.id)
+    const journal = await fixture.events()
+    const stopped = journal.filter((row) => row.kind === 'managed-worker-stop' && row.id === original.workerId)
+    if (mode === 'running') {
+      expect(cold.filter((row) => row.kind === 'stop')).toHaveLength(1)
+      expect(stopped).toMatchObject([{ environmentId: author.id, custodyRef: receipts[0], status: 'stopped' }])
+      expect(journal.some((row) => row.kind === 'teardown-unconfirmed' && row.id === original.workerId)).toBe(false)
+    } else {
+      expect(stopped).toEqual([])
+      expect(cold.some((row) => row.kind === 'stop')).toBe(false)
+      if (mode === 'foreign-seat') expect(cold.some((row) => row.kind === 'managed-review-lookup')).toBe(false)
+      else expect(cold.some((row) => row.kind === 'managed-stop-refused')).toBe(true)
+      const liability = {
+        id: original.workerId,
+        kept: [{ provider: 'local-http-tangle', environmentId: author.id, keptFor: 'evidence' }],
+        detail: expect.stringContaining(mode === 'foreign-seat' ? 'different selected backend' : 'stop'),
+      }
+      expect(result.teardownUnconfirmed).toEqual(expect.arrayContaining([expect.objectContaining(liability)]))
+      expect(journal).toContainEqual(expect.objectContaining({ kind: 'teardown-unconfirmed', ...liability }))
     }
-    expect(result).toMatchObject({
-      kind: 'winner',
-      out: { delivered: original.result },
-      teardownUnconfirmed: expect.arrayContaining([expect.objectContaining(liability)]),
-    })
-    expect(await fixture.events()).toContainEqual(expect.objectContaining({ kind: 'teardown-unconfirmed', ...liability }))
-    expect(ended.requests).toContainEqual(expect.objectContaining({ kind: 'managed-review-lookup', environmentId: author.id, absent: false }))
-    expect(ended.requests.filter((row) => row.environmentId === author.id && ['delete', 'stop', 'resume'].includes(row.kind))).toEqual([])
+    expect(cold.some((row) => row.kind === 'delete' || row.kind === 'resume')).toBe(false)
     expect(ended.lost).not.toContain(author.id)
     expect(ended.requests.some((row) => row.kind === 'grant-deleted' && row.name === pin.name)).toBe(false)
     await fixture.control({ inspectManagedGrant: author.id })
     expect((await fixture.state()).requests.findLast((row) => row.kind === 'inspected-managed-grant'))
-      .toMatchObject({ environmentId: author.id, pinned: { id: pin.id, revision: object(intent.grant).updatedAt } })
+      .toMatchObject({ environmentId: author.id, expiresAt: expiry, pinned: { id: pin.id, revision: object(intent.grant).updatedAt } })
   }, { coordinator: false })
 }, 120_000)
 

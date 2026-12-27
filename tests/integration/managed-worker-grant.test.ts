@@ -1,37 +1,35 @@
 import { expect, it, vi } from 'vitest'
 import type { CoordinationMcpHandle } from '../../src/runtime/supervise/coordination-mcp'
-import { releaseManagedWorkerGrant } from '../../src/runtime/supervise/managed-worker-grant'
 import { storeCoordinationSecret } from '../../src/runtime/supervise/supervise-runtime-attachments'
 import { grantedSecrets } from '../helpers/granted-secrets'
 
 const name = 'AGENT_RUNTIME_COORDINATION_TOKEN_0123456789ABCDEF01234567'
 
-it('a recovered cleanup cannot delete a later revision of the same stored manager grant', async () => {
-  const { secrets } = grantedSecrets()
-  await secrets.create(name, 'first-fixture-value')
-  const prior = (await secrets.list!())[0]!.updatedAt!.toISOString()
-  await secrets.update!(name, 'second-fixture-value', { expectedUpdatedAt: prior })
-  const current = (await secrets.list!())[0]!.updatedAt!.toISOString()
-  const remove = vi.spyOn(secrets, 'delete')
+const bind =
+  (value: string): NonNullable<CoordinationMcpHandle['bindCredential']> =>
+  async (install) => {
+    await install({ Authorization: `Bearer ${value}` })
+    return async () => {}
+  }
 
-  await releaseManagedWorkerGrant({ secrets }, { name, updatedAt: prior })
+it('warm cleanup uses the last acknowledged revision and preserves a newer grant', async () => {
+  const provider = grantedSecrets()
+  const held: Parameters<typeof storeCoordinationSecret>[1] = new Map()
+  await storeCoordinationSecret(provider, held, name, bind('first-fixture-value'), {}, 'fresh')
+  const entry = held.get(name)!
+  const prior = entry.revision()!
+  await provider.secrets.update!(name, 'second-fixture-value', { expectedUpdatedAt: prior })
+  const current = (await provider.secrets.list!())[0]!.updatedAt!.toISOString()
+  const remove = vi.spyOn(provider.secrets, 'delete')
+  await expect(entry.release()).rejects.toThrow()
   expect(remove.mock.calls).toEqual([[name, { expectedUpdatedAt: prior }]])
-  expect((await secrets.list!())[0]?.updatedAt?.toISOString()).toBe(current)
-
-  await releaseManagedWorkerGrant({ secrets }, { name, updatedAt: current })
-  expect(await secrets.list!()).toEqual([])
+  expect((await provider.secrets.list!())[0]?.updatedAt?.toISOString()).toBe(current)
 })
 
 it('a returned manager cannot recreate its previous proxy grant in a different store', async () => {
   const first = grantedSecrets()
   const other = grantedSecrets()
   const held: Parameters<typeof storeCoordinationSecret>[1] = new Map()
-  const bind =
-    (value: string): NonNullable<CoordinationMcpHandle['bindCredential']> =>
-    async (install) => {
-      await install({ Authorization: `Bearer ${value}` })
-      return async () => {}
-    }
   await storeCoordinationSecret(first, held, name, bind('first-fixture-value'), {}, 'fresh')
   await expect(
     storeCoordinationSecret(first, new Map(), name, bind('unrelated-fixture-value'), {}, 'fresh'),

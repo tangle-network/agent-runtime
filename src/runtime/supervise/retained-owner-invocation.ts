@@ -76,6 +76,7 @@ export function registerScopeRetainedOwner(scope: Scope<unknown>, args: OwnerReg
     ...(priorSession ? { priorSession } : {}),
     context: {
       now: args.now,
+      returnedWorkerWakes: args.returnedWorkerWakes,
       get executionId() {
         if (state.inputSequence === undefined)
           throw new ValidationError('retained owner input was not committed')

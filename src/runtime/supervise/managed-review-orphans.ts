@@ -8,16 +8,14 @@ import { loadSpawnForest } from '../../durable/spawn-journal/spawn-forest'
 import { resolveAgentEnvironmentProvider } from '../environment-provider/provider-registry'
 import { runAbortable } from './abortable'
 import { errMessage } from './error-message'
-import { releaseManagedWorkerGrant } from './managed-worker-grant'
 import type { ExecutorConfig } from './runtime'
 import { dedicatedReviewSandbox, type ProviderSeam } from './runtime-seams'
 import { RETAINED_RELEASE_TIMEOUT_MS } from './scope-capabilities'
-import { appendEnvironmentTeardown } from './scope-settlement'
 import type { SupervisorOpts, UnconfirmedTeardown } from './types'
 
 const managedReviewBackend = Symbol('managed worker cleanup backend')
 
-/** Only a dedicated automatic backend may release computers from its own prior managed rounds. */
+/** Only a dedicated automatic backend may stop computers from its own prior managed rounds. */
 export function managedReviewCleanupBinding(backend: ExecutorConfig | undefined) {
   return backend?.backend === 'provider' && dedicatedReviewSandbox(backend)
     ? { [managedReviewBackend]: backend }
@@ -39,9 +37,9 @@ const receipt = z.discriminatedUnion('kind', [
   }),
 ])
 
-/** Cold destructive settlement, under the run's coordinator lease. Only a trusted managed
- * owner's own exact terminal dispatch can establish a whole-logical-sandbox delete obligation. */
-export async function releaseColdManagedReviews(
+/** Under the coordinator lease, stop the exact logical sandbox of a settled managed worker.
+ * Only its original dedicated backend and durably admitted execution authorize this operation. */
+export async function stopColdManagedReviews(
   opts: SupervisorOpts,
 ): Promise<UnconfirmedTeardown[]> {
   const backend = (opts as SupervisorOpts & { [managedReviewBackend]?: ProviderSeam })[
@@ -64,15 +62,30 @@ export async function releaseColdManagedReviews(
       const dispatched = [...own]
         .reverse()
         .find((e) => e.kind === 'execution-admitted' && e.admission.phase === 'dispatched')
-      if (dispatched?.kind !== 'execution-admitted' || dispatched.admission.phase !== 'dispatched')
-        return
+      if (dispatched?.kind !== 'execution-admitted' || dispatched.admission.phase !== 'dispatched') {
+        const admitted = [...own].reverse().find((e) => e.kind === 'execution-admitted' && e.admission.phase === 'environment')
+        let known = admitted?.kind === 'execution-admitted' && admitted.admission.phase === 'environment'
+          ? { provider: admitted.admission.provider, environmentId: admitted.admission.environmentId } : undefined
+        if (!known) {
+          const stored = await opts.blobs.get(envelope.outRef).catch(() => undefined)
+          const parsed = receipt.safeParse(stored)
+          if (parsed.success && contentAddress(stored) === envelope.outRef) {
+            const { provider, environmentId } = parsed.data.previousRun
+            known = { provider, environmentId }
+          }
+        }
+        return {
+          id, label: node.label, runtime: node.runtime, status: node.status, attempts: 0,
+          ...(known && { kept: [{ ...known, keptFor: 'evidence' }] }),
+          detail: 'managed hand-in intent has no matching committed native dispatch',
+        }
+      }
       const ref = dispatched.admission.controlRef
       const released = parent.events.some(
         (e) =>
           e.id === id &&
-          e.kind === 'environment-teardown' &&
-          e.heldRelease !== undefined &&
-          e.destroyed &&
+          ((e.kind === 'environment-teardown' && e.heldRelease !== undefined && e.destroyed) ||
+            (e.kind === 'managed-worker-stop' && e.custodyRef === envelope.outRef)) &&
           e.provider === ref.provider &&
           e.environmentId === ref.environmentId,
       )
@@ -81,10 +94,9 @@ export async function releaseColdManagedReviews(
         (e) =>
           e.kind === 'spawned' &&
           e.continues?.handIn &&
-          e.continues.ofWorker === id &&
-          e.continues.environmentId === ref.environmentId,
+          e.continues.ofWorker === id,
       )
-      if (successor?.kind === 'spawned' && successor.ownedTreeRoot) {
+      if (successor?.kind === 'spawned' && successor.ownedTreeRoot && successor.continues?.environmentId === ref.environmentId) {
         const nextTree = byRoot.get(successor.ownedTreeRoot)
         // A later trusted custody receipt supersedes this one. If the transfer stopped
         // before that receipt, the original remains a liability until absence is confirmed.
@@ -128,57 +140,48 @@ export async function releaseColdManagedReviews(
         const provider = resolveAgentEnvironmentProvider(backend.provider, backend.registry)
         if (provider.name !== ref.provider)
           throw new Error('the configured provider differs from the owner of this hand-in')
+        if (successor || node.status !== 'done')
+          throw new Error('managed hand-in ownership is unconfirmed after an interrupted settlement or transfer')
         const sdk = backend.reviewSandbox
-        const get = () =>
-          runAbortable(
-            () => sdk.get(ref.environmentId, { signal }),
-            signal,
-            'managed hand-in lookup timed out',
+        const lookup = async () => {
+          const box = await runAbortable(
+            () => sdk.get(ref.environmentId, { signal }), signal, 'managed hand-in lookup timed out',
           )
-        const found = await get()
-        if (found) {
-          if (data.kind === 'managed-worker-custody-intent')
-            throw new Error(
-              'managed workspace is still present, but its filesystem incarnation was never recorded',
-            )
-          if (successor || node.status !== 'done')
-            throw new Error(
-              'managed hand-in cleanup is unconfirmed after an interrupted settlement or transfer',
-            )
-          if (
-            found.id !== ref.environmentId ||
-            found.createdAt.toISOString() !== data.sourceCreatedAt ||
-            found.filesystemIncarnationId !== data.filesystemIncarnationId
-          )
-            throw new Error('the original managed sandbox incarnation could not be confirmed')
-          // The durable creation belongs to this run. SDK delete addresses the permanent logical
-          // resource id, never a name. It does not expose an incarnation-conditioned HTTP delete.
-          try {
-            const ack = await runAbortable(
-              () => found.delete({ signal }),
-              signal,
-              'managed hand-in deletion timed out',
-            )
-            if (ack.sandboxId !== ref.environmentId || ack.outcome === 'unknown')
-              throw new Error('managed hand-in deletion was not confirmed')
-          } catch (error) {
-            if (await get()) throw error
-          }
+          if (box && (box.id !== ref.environmentId ||
+            (data.kind === 'managed-worker-custody' &&
+              (box.createdAt.toISOString() !== data.sourceCreatedAt ||
+                box.filesystemIncarnationId !== data.filesystemIncarnationId))))
+            throw new Error('the original managed sandbox identity could not be confirmed')
+          return box
         }
-        if (data.grant)
-          await runAbortable(
-            () => releaseManagedWorkerGrant(provider, data.grant!),
-            signal,
-            'managed grant release timed out',
-          )
-        await appendEnvironmentTeardown(
-          opts.journal,
-          parent.root,
+        let found = await lookup()
+        if (found && found.status !== 'stopped') {
+          if (found.status !== 'running')
+            throw new Error(`managed hand-in stop is unconfirmed in provider state ${found.status}`)
+          // SDK stop addresses the permanent logical ID. Re-read state even on a lost reply.
+          const box = found
+          let stopFailure: unknown
+          try {
+            await runAbortable(() => box.stop({ wait: true, signal }), signal, 'managed hand-in stop timed out')
+          } catch (error) {
+            if (signal.aborted)
+              throw new Error('managed hand-in stop was not confirmed before the deadline', { cause: error })
+            stopFailure = error
+          }
+          found = await lookup()
+          if (found && found.status !== 'stopped')
+            throw new Error('the original managed sandbox did not reach stopped state', { cause: stopFailure })
+        }
+        await opts.journal.appendEvent(parent.root, {
+          kind: 'managed-worker-stop',
           id,
-          { provider: ref.provider, environmentId: ref.environmentId, destroyed: true },
-          new Date().toISOString(),
-          'scope-join',
-        )
+          provider: ref.provider,
+          environmentId: ref.environmentId,
+          custodyRef: envelope.outRef,
+          status: found ? 'stopped' : 'absent',
+          seq: envelope.seq,
+          at: new Date().toISOString(),
+        })
       } catch (error) {
         return {
           id,

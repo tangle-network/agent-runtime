@@ -42,7 +42,7 @@ export function managedNativeTurns(directory: string, call: Call, note: Note) {
   return {
     secondMaySubmit,
     leadMayFinish,
-    async act(run: NativeRun, name: string, ownerLoss: boolean) {
+    async act(run: NativeRun, name: string, ownerLoss: boolean, accountExhausted: boolean) {
       if (name === 'proofreader') {
         await childMayFinish.promise
         return
@@ -70,13 +70,23 @@ export function managedNativeTurns(directory: string, call: Call, note: Note) {
           key: 'draft',
           task: 'Write a paragraph and hire a proofreader.',
           budget: { maxIterations: 12, maxTokens: 600, ...(!ownerLoss && { maxUsd: 0.0005 }) },
-          profile: profile('author', [
-            'spawn_worker',
-            'steer_agent',
-            'observe_agent',
-            'read_journal',
-            'submit_result',
-          ]),
+          profile: {
+            ...profile('author', [
+              'spawn_worker',
+              'steer_agent',
+              'observe_agent',
+              'read_journal',
+              'submit_result',
+            ]),
+            ...(accountExhausted && {
+              seats: ['first-model', 'fixture-model'].map((model) => ({
+                harness: 'codex',
+                provider: 'offline',
+                model,
+                selector: { kind: 'all-eligible' },
+              })),
+            }),
+          },
         })
         const id = String(author.workerId)
         const original = await handIn(run, id)
@@ -103,6 +113,24 @@ export function managedNativeTurns(directory: string, call: Call, note: Note) {
             throw new Error('Return refused: ' + JSON.stringify(next))
           note('lead-returned-draft', { workerId: next.workerId, priorWorkerId: current })
           current = String(next.workerId)
+          if (accountExhausted) {
+            const deadline = Date.now() + 35_000
+            while (Date.now() < deadline) {
+              const observed = await command(run, 'observe_agent', {
+                workerId: current,
+                events: false,
+              })
+              if (observed.status === 'failed') {
+                note('lead-read-account-refusal', { workerId: current, failure: observed.failure })
+                await submit({ delivered: original })
+                return
+              }
+              if (observed.status === 'done' || observed.error)
+                throw new Error('Expected account refusal: ' + JSON.stringify(observed))
+              await delay(80)
+            }
+            throw new Error('The returned worker did not report its account refusal')
+          }
           revised = await handIn(run, current)
           roundMs.push(Math.round(performance.now() - sentAt))
         }
@@ -110,6 +138,10 @@ export function managedNativeTurns(directory: string, call: Call, note: Note) {
         return
       }
       if (name !== 'author') throw new Error('Unexpected native role ' + name)
+      if (accountExhausted) {
+        await submit({ text: 'A shelf guide.' })
+        return
+      }
       const file = join(workspace, 'paragraph.txt')
       const revision = run.reviewPrompt?.match(
         /Append: (Page 4\.|Third edition\.|Revised in April\.)/u,

@@ -100,7 +100,7 @@ let holdAuthorReviewLookup = false
 let rejectStopFor: string | undefined
 let rejectDeleteFor: string | undefined
 let reviewStop: ReturnType<typeof Promise.withResolvers<void>> | undefined
-let refuseOneReviewResume = false
+let remainingReviewRefusals = 0
 const holds = new Set<ServerResponse>()
 const subscriptionClosed = Promise.withResolvers<void>()
 const pendingGrandchildCreates = new Map<ServerResponse, string>()
@@ -419,7 +419,13 @@ async function act(run: NativeRun): Promise<void> {
   if (run.actionStarted) return
   run.actionStarted = true
   const profile = runProfile(run)
-  if (managed) await managedTurns.act(run, String(profile.name), scenario === 'managed-owner-loss')
+  if (managed)
+    await managedTurns.act(
+      run,
+      String(profile.name),
+      scenario.startsWith('managed-owner-loss'),
+      scenario === 'managed-account-exhausted',
+    )
   if (
     scenario.startsWith('json-') ||
     scenario.startsWith('trace-') ||
@@ -1255,7 +1261,8 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     if (control.allowDeleteFor === rejectDeleteFor && typeof rejectDeleteFor === 'string')
       rejectDeleteFor = undefined
     if (control.releaseRevisedHandIn === true) reviewStop?.resolve()
-    if (control.refuseFirstReviewResume === true) refuseOneReviewResume = true
+    if (control.refuseFirstReviewResume === true) remainingReviewRefusals = 1
+    if (typeof control.refuseReviewWakes === 'number') remainingReviewRefusals = control.refuseReviewWakes
     if (typeof control.finish === 'boolean') state.finish = control.finish
     if (
       (control.finish === true &&
@@ -1377,8 +1384,8 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       if (retain !== undefined) retainedPublication = publishReviewDraft(id!, retain)
       stoppedBoxes.add(id!)
     } else {
-      if (refuseOneReviewResume) {
-        refuseOneReviewResume = false
+      if (remainingReviewRefusals > 0) {
+        remainingReviewRefusals--
         if (!stoppedBoxes.has(id!)) throw new Error('Capacity refusal expected a stopped sandbox')
         response.setHeader('Retry-After', '1')
         note('resume-capacity-refused', { environmentId: id, status: 503 })

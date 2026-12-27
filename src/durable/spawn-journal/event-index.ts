@@ -135,6 +135,10 @@ export class SpawnEventIndex {
       )
         throw new Error(`spawn journal corrupted: admission deadline changed for '${event.id}'`)
     }
+    if (event.kind === 'managed-worker-stop' && (
+      !node?.spawned || !event.provider || !event.environmentId || !/^sha256:[0-9a-f]{64}$/.test(event.custodyRef) ||
+      (event.status !== 'stopped' && event.status !== 'absent')
+    )) throw new Error(`spawn journal corrupted: invalid managed stop receipt for '${event.id}'`)
     if (event.kind === 'execution-evidence') {
       if (
         !node?.spawned ||
@@ -389,6 +393,7 @@ const outsideCursorNamespaceKinds = [
   'teardown-pending',
   'teardown-confirmed',
   'environment-teardown',
+  'managed-worker-stop',
   'environment-terminal',
   'workspace-checkpoint-requested',
   'workspace-checkpoint-refused',

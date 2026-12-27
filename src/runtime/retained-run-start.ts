@@ -77,6 +77,7 @@ import {
   boundaryAttempt,
   boundaryAttemptLine,
   markBoxStanding,
+  sandboxHasNoRoom,
 } from './supervise/error-message'
 import { detachedSnapshot } from './supervise/snapshot'
 import { freshTurnInput } from './turn-input'
@@ -113,11 +114,6 @@ const RETAINED_ENVIRONMENT_MATERIALIZATION_MS = 180_000
  */
 const RETAINED_CREATE_TRIES = 3
 const RETAINED_UNANSWERED_CREATES = 2
-const NO_ROOM: ReadonlySet<string | undefined> = new Set([
-  'CAPACITY_EXHAUSTED',
-  'HOST_PRESSURE',
-  'SPARE_CAPACITY_UNAVAILABLE',
-])
 
 /** After the bound aborts a create, how long its own rejection is awaited: the client's last
  *  response (status, request id, Retry-After) rides on that rejection when the client keeps it. */
@@ -209,7 +205,7 @@ async function createRetainedEnvironment(
       attempts.push(attempt)
       const unanswered = attempts.filter((made) => made.outcome === 'timed-out').length
       const again =
-        !NO_ROOM.has(attempt.code) &&
+        !sandboxHasNoRoom(attempt) &&
         (timedOut ? unanswered < RETAINED_UNANSWERED_CREATES : operationFailed(error))
       if (!again || create === RETAINED_CREATE_TRIES || aborted())
         throw timedOut

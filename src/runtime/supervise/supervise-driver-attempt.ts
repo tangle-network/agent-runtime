@@ -47,7 +47,7 @@ import {
   recordScopeOwnerHarnessTranscript,
   scopeOwnerExecutionObservation,
 } from './scope-owner-materialization'
-import type { ActiveSeat } from './seat-chain'
+import { type ActiveSeat, MANAGED_SEAT_CHANGED } from './seat-chain'
 import { detachedSnapshot } from './snapshot'
 import { exhaustedBudgetChannels } from './supervise-budget'
 import type { DriverSessionState } from './supervise-driver-session'
@@ -416,12 +416,13 @@ async function providerAttemptFactory(
       (review.binding.authority !== undefined && review.binding.authority !== authority) ||
       (review.previousWorkerId && (!review.binding.source || !review.binding.authority))
     ) {
-      loseManagedWorkerContinuity(
-        review,
-        'the selected managed worker seat or coordination authority changed',
-      )
+      loseManagedWorkerContinuity(review, MANAGED_SEAT_CHANGED)
     } else if (!review.binding.continuityLost) {
       review.binding.authority = authority
+      if (input.activeSeat && !review.binding.seat) {
+        const { seat, stageIndex, stage } = input.activeSeat
+        review.binding.seat = { seat, stageIndex, stage }
+      }
       review.reviewSandbox = backend.reviewSandbox
     }
     // A recovery may already own this exact invocation. A new drive must carry the preceding

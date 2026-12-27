@@ -31,6 +31,29 @@ export const CAPACITY_RETRY_WINDOW_MS = 10 * 60_000
 /** How long a run without a deadline goes on reading an admitted execution it cannot reach. */
 export const UNREACHABLE_READ_WINDOW_MS = 24 * 60 * 60_000
 
+export function providerRetryAdvice(error: unknown) {
+  let retryAfterMs = 0
+  let retryUntil = 0
+  let status: number | undefined
+  for (const cause of causeChain(error)) {
+    try {
+      const code: unknown = Reflect.get(cause, 'status') ?? Reflect.get(cause, 'statusCode')
+      if (typeof code === 'number' && Number.isInteger(code) && code >= 100 && code <= 599)
+        status ??= code
+      const relative: unknown = Reflect.get(cause, 'retryAfterMs')
+      const absolute: unknown = Reflect.get(cause, 'retryUntil')
+      const until = typeof absolute === 'string' ? Date.parse(absolute) : absolute
+      if (typeof relative === 'number' && Number.isFinite(relative))
+        retryAfterMs = Math.max(retryAfterMs, relative)
+      if (typeof until === 'number' && Number.isFinite(until))
+        retryUntil = Math.max(retryUntil, until)
+    } catch {
+      // Provider diagnostics may have throwing getters.
+    }
+  }
+  return { retryAfterMs, retryUntil, status }
+}
+
 /**
  * Sandbox answers a request that outlived a planned host-agent restart's hold with 503
  * `HOST_AGENT_RESTARTING`, `retryUntil` and `Retry-After` (agent-container
@@ -73,28 +96,6 @@ export function hostRestartReconnect(
   let contactAt = 0
   let waits = 0
   let refused: object | undefined
-  function advice(error: unknown) {
-    let retryAfterMs = 0
-    let retryUntil = 0
-    let status: number | undefined
-    for (const cause of causeChain(error)) {
-      try {
-        const code: unknown = Reflect.get(cause, 'status') ?? Reflect.get(cause, 'statusCode')
-        if (typeof code === 'number' && Number.isInteger(code) && code >= 100 && code <= 599)
-          status ??= code
-        const relative: unknown = Reflect.get(cause, 'retryAfterMs')
-        const absolute: unknown = Reflect.get(cause, 'retryUntil')
-        const until = typeof absolute === 'string' ? Date.parse(absolute) : absolute
-        if (typeof relative === 'number' && Number.isFinite(relative))
-          retryAfterMs = Math.max(retryAfterMs, relative)
-        if (typeof until === 'number' && Number.isFinite(until))
-          retryUntil = Math.max(retryUntil, until)
-      } catch {
-        // Provider diagnostics may have throwing getters.
-      }
-    }
-    return { retryAfterMs, retryUntil, status }
-  }
   function retryableRead(error: unknown): boolean {
     return (
       placementRefusal(error) !== undefined ||
@@ -127,7 +128,7 @@ export function hostRestartReconnect(
             : since + (capacityWindowMs ?? CAPACITY_RETRY_WINDOW_MS)
     if (now >= end) return false
     refused = capacity ?? rateLimit
-    const { retryAfterMs, retryUntil } = advice(error)
+    const { retryAfterMs, retryUntil } = providerRetryAdvice(error)
     const providerWake = Math.max(now + retryAfterMs, retryUntil)
     const wake = Math.max(providerWake, now + cappedDoublingMs(++waits, 1_000, 30_000))
     const until = Math.min(wake, end)
@@ -174,7 +175,7 @@ export function hostRestartReconnect(
             return result
           } catch (error) {
             if (!retryableRead(error)) throw error
-            const diagnostic = advice(error)
+            const diagnostic = providerRetryAdvice(error)
             failures++
             lastStatus = diagnostic.status
             retryAfterMs = Math.max(retryAfterMs, diagnostic.retryAfterMs)

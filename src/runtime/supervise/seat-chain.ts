@@ -1,11 +1,16 @@
-import { type AgentProfile, agentProfileSeatSchema } from '@tangle-network/agent-interface'
+import {
+  type AgentProfile,
+  agentProfileSeatSchema,
+  canonicalCandidateDigest,
+} from '@tangle-network/agent-interface'
 import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 import { ValidationError } from '../../errors'
-import { causeChain, errorHttpStatus, errorProperty } from './error-message'
+import { causeChain, errorHttpStatus, errorProperty, errorRetryAfterMs } from './error-message'
+import { WorkerHandInUnavailableError } from './retained-executor'
 import { unusableEnvironmentIds } from './retained-owner-evidence'
 import type { ExecutorConfig } from './runtime'
 import type { NodeId, SpawnEvent, SpawnJournal } from './types'
-import { reportedResetAt } from './upstream-unavailable'
+import { placementRefusal, reportedResetAt } from './upstream-unavailable'
 
 /** A stage is authored in the immutable profile. A selection is a concrete, private placement. */
 export type SeatStage = Readonly<NonNullable<AgentProfile['seats']>[number]>
@@ -33,7 +38,7 @@ export interface SeatSelectionInput {
   /** This selection must grant a different credential on the retained native session. Never
    *  without `retainedEnvironmentId`: a seat with no environment to continue starts in a new one. */
   readonly requiresNativeTurnGrant: boolean
-  /** Rebind the exact prior seat after coordinator restart, never choose another implicitly. */
+  /** Rebind the exact prior seat after a restart or hand-in, never choose another implicitly. */
   readonly resumeSeatId?: string
 }
 
@@ -44,7 +49,11 @@ export type SeatSelection =
       /** Lab verified that this backend can grant the selected seat on an existing native session. */
       readonly nativeTurnGrant?: true
     }
-  | { readonly resumeAt: string }
+  | {
+      readonly resumeAt: string
+      /** The broker confirmed account exhaustion. A suggested recheck is not a known reset. */
+      readonly usageLimit?: { readonly resetAt?: string }
+    }
 
 /** The caller owns account eligibility and credential resolution; Runtime owns the chain order. */
 export type SelectSeat = (input: SeatSelectionInput) => Promise<SeatSelection>
@@ -136,6 +145,19 @@ export interface ActiveSeat {
   readonly previous?: Pick<SeatSegment, 'seat' | 'harness' | 'provider' | 'model'>
 }
 
+export const MANAGED_SEAT_CHANGED = 'the selected managed worker seat or coordination authority changed'
+
+/** A returned hand-in is an assignment to the original account at its original profile stage. */
+export type HandInSeat = Pick<ActiveSeat, 'stageIndex' | 'stage' | 'seat'>
+
+function exhaustedHandInSeat(now: number, resetAt?: number): WorkerHandInUnavailableError {
+  const reset = resetAt !== undefined && resetAt > now ? new Date(resetAt) : undefined
+  return new WorkerHandInUnavailableError(
+    'The original managed worker account has no usage left.' +
+      (reset && Number.isFinite(reset.getTime()) ? ` Its usage resets at ${reset.toISOString()}.` : ''),
+  )
+}
+
 const stageSeatKey = (segment: { stageIndex: number; seat: string }) =>
   `${segment.stageIndex}:${segment.seat}`
 
@@ -166,22 +188,48 @@ export class SeatChain {
       resumedFromQuota: boolean,
     ) => Promise<Extract<SpawnEvent, { kind: 'seat-segment' }>['resumeCheckpoint']>,
     private readonly stages: readonly SeatStage[] | undefined = authoredSeatStages(profile),
+    private readonly handIn?: { readonly seat: HandInSeat; readonly environmentId?: string },
   ) {}
 
   private async selectStage(input: SeatSelectionInput): Promise<SeatSelection | undefined> {
     try {
-      return checkedSeatSelection(input.stage, await this.select(input))
+      const selected = await this.select(input)
+      if (this.handIn && 'seat' in selected && selected.seat !== this.handIn.seat.seat)
+        throw new WorkerHandInUnavailableError(MANAGED_SEAT_CHANGED)
+      return checkedSeatSelection(input.stage, selected)
     } catch (error) {
       // The Sandbox SDK throws when account selection confirms exhaustion without a reset or
       // recheck time. This still exhausts the stage and admits no model execution.
       if (error instanceof Error) {
         const status = errorHttpStatus(error)
+        const code = Object.getOwnPropertyDescriptor(error, 'code')?.value
+        const reason = Object.getOwnPropertyDescriptor(error, 'reason')?.value
+        if (
+          this.handIn &&
+          code === 'upstream_unavailable' &&
+          (reason === 'busy' || reason === 'held')
+        ) {
+          const now = this.now()
+          const retryAt = reportedResetAt(error, now)
+          const at = retryAt && retryAt > now ? retryAt : now + SEAT_RECHECK_MS
+          throw new SeatPauseError(new Date(at).toISOString())
+        }
         if (
           (status === 429 || status === 503) &&
-          Object.getOwnPropertyDescriptor(error, 'code')?.value === 'provider_quota_exhausted' &&
-          Object.getOwnPropertyDescriptor(error, 'reason')?.value === 'exhausted'
-        )
+          code === 'provider_quota_exhausted' &&
+          reason === 'exhausted'
+        ) {
+          if (this.handIn) {
+            const now = this.now()
+            throw exhaustedHandInSeat(now, reportedResetAt(error, now, { includeRetryAfter: false }))
+          }
           return undefined
+        }
+      }
+      const capacity = this.handIn && placementRefusal(error)
+      if (capacity) {
+        const delay = Math.max(SEAT_RECHECK_MS, errorRetryAfterMs(capacity) ?? 0)
+        throw new SeatPauseError(new Date(this.now() + delay).toISOString())
       }
       throw nativeSeatSelectionError(error)
     }
@@ -190,6 +238,14 @@ export class SeatChain {
   async next(afterUsageLimit = false, afterRecheck = false): Promise<ActiveSeat> {
     const stages = this.stages
     if (!stages) throw new ValidationError('SeatChain requires an admitted seat plan')
+    const pinned = this.handIn?.seat
+    if (
+      pinned &&
+      (!stages[pinned.stageIndex] ||
+        canonicalCandidateDigest(stages[pinned.stageIndex]) !==
+          canonicalCandidateDigest(pinned.stage))
+    )
+      throw new WorkerHandInUnavailableError(MANAGED_SEAT_CHANGED)
     const allEvents = await loadNodeEvents(this.journal, this.rootId, this.nodeId)
     const events = allEvents.filter(
       (event): event is Extract<SpawnEvent, { kind: 'seat-segment' }> =>
@@ -211,7 +267,7 @@ export class SeatChain {
         event.record.unavailableSignal === 'subscription-usage-limit'
       ) {
         const at = Date.parse(event.at)
-        const reset = reportedResetAt(event.record, at)
+        const reset = reportedResetAt(event.record, at, { includeRetryAfter: !pinned })
         // A new refusal without advice cannot borrow an older window's reset on the same seat.
         currentRefusalReset = reset !== undefined && reset > at ? reset : undefined
         if (segmentSeat !== undefined && currentRefusalReset !== undefined) {
@@ -226,6 +282,15 @@ export class SeatChain {
       admittedEnvironmentId !== undefined && !unusable.has(admittedEnvironmentId)
         ? admittedEnvironmentId
         : undefined
+    const handInEnvironment = this.handIn?.environmentId
+    if (
+      handInEnvironment &&
+      (unusable.has(handInEnvironment) ||
+        (admittedEnvironmentId !== undefined && admittedEnvironmentId !== handInEnvironment))
+    )
+      throw new WorkerHandInUnavailableError(
+        'the original managed worker environment or session changed',
+      )
     await this.reconcile(events)
     const starts = events.filter((event) => event.phase === 'started')
     const last = starts.at(-1)
@@ -236,11 +301,14 @@ export class SeatChain {
       this.exhaustedUntil = currentRefusalReset ?? Number.POSITIVE_INFINITY
     }
     if (last && !closed && afterUsageLimit) await this.end(last, 'usage-limit')
+    if (pinned && (afterUsageLimit || closed?.reason === 'usage-limit'))
+      throw exhaustedHandInSeat(this.now(), currentRefusalReset)
     const resume = last && !closed && !afterUsageLimit
     const segmentIndex = resume ? last.segmentIndex : (last?.segmentIndex ?? -1) + 1
-    const firstStageIndex = afterRecheck ? 0 : (last?.stageIndex ?? 0)
+    const firstStageIndex = pinned?.stageIndex ?? (afterRecheck ? 0 : (last?.stageIndex ?? 0))
     let earliestReset: number | undefined
-    for (let stageIndex = firstStageIndex; stageIndex < stages.length; stageIndex += 1) {
+    const end = pinned ? firstStageIndex + 1 : stages.length
+    for (let stageIndex = firstStageIndex; stageIndex < end; stageIndex += 1) {
       const stage = stages[stageIndex]!
       const rebind =
         last &&
@@ -258,15 +326,14 @@ export class SeatChain {
             (!afterRecheck || (resets.get(stageSeatKey(event)) ?? 0) > checkedAt),
         )
         .map((event) => event.seat)
-      const prior =
-        last === undefined
-          ? undefined
-          : {
-              seat: last.seat,
-              harness: last.harness,
-              provider: last.provider,
-              model: last.model,
-            }
+      const prior = last
+        ? { seat: last.seat, harness: last.harness, provider: last.provider, model: last.model }
+        : pinned && {
+            seat: pinned.seat,
+            harness: pinned.stage.harness,
+            provider: pinned.stage.provider,
+            model: pinned.stage.model,
+          }
       const preceding = resume ? starts.at(-2) : last
       // A native session continues only in its retained environment. Without one, the seat starts
       // in a new environment: asking for a grant there was refused every time.
@@ -282,7 +349,10 @@ export class SeatChain {
       const supportsNativeGrant = stage.harness === 'claude-code' || stage.harness === 'codex'
       const requiresNativeTurnGrant = changingRetainedSeat && supportsNativeGrant
       const selectionEnvironment =
-        changingRetainedSeat && !supportsNativeGrant ? undefined : retainedEnvironmentId
+        changingRetainedSeat && !supportsNativeGrant
+          ? undefined
+          : (retainedEnvironmentId ?? handInEnvironment)
+      const resumeSeatId = pinned?.seat ?? (rebind ? last.seat : undefined)
       const selection = await this.selectStage({
         profile: this.profile,
         nodeId: this.nodeId,
@@ -295,11 +365,25 @@ export class SeatChain {
           ? {}
           : { retainedEnvironmentId: selectionEnvironment }),
         ...(prior === undefined ? {} : { previous: prior }),
-        ...(rebind ? { resumeSeatId: last.seat } : {}),
+        ...(resumeSeatId === undefined ? {} : { resumeSeatId }),
       })
       if (selection === undefined || 'resumeAt' in selection) {
         if (selection) {
           const reset = Date.parse(selection.resumeAt)
+          if (pinned) {
+            if (selection.usageLimit) {
+              const now = this.now()
+              throw exhaustedHandInSeat(
+                now,
+                reportedResetAt(selection.usageLimit, now, { includeRetryAfter: false }),
+              )
+            }
+            // A broker can advertise when another session slot opens without claiming quota ran out.
+            const now = this.now()
+            throw new SeatPauseError(
+              reset > now ? selection.resumeAt : new Date(now + SEAT_RECHECK_MS).toISOString(),
+            )
+          }
           earliestReset = earliestReset === undefined ? reset : Math.min(earliestReset, reset)
         }
         if (resume) break

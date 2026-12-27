@@ -6,9 +6,9 @@ import { resolveAgentEnvironmentProvider } from '../environment-provider/provide
 import { agentHarness, harnessResumesConversation } from '../harness-role'
 import type { RetainedRunEnvironmentAdmission } from '../retained-run-types'
 import type { BridgeWorkerHandIn } from './bridge-transport'
-import type { ManagedWorkerGrant } from './managed-worker-grant'
 import { WorkerHandInUnavailableError } from './retained-executor'
 import { dedicatedReviewSandbox, type ProviderSeam } from './runtime-seams'
+import type { HandInSeat } from './seat-chain'
 import type { AdmittedSpawn, WorkerTreeEnv } from './spawn-admission'
 import type { DriverSessionState } from './supervise-driver-session'
 import { externalExecutionId } from './supervise-identity'
@@ -20,6 +20,7 @@ export interface ManagedWorkerBinding {
   bridge?: BridgeWorkerHandIn
   /** The provider and seat that actually ran, including how the next listener can renew its grant. */
   authority?: string
+  seat?: HandInSeat
   source?: Pick<RetainedRunEnvironmentAdmission, 'provider' | 'environmentId' | 'sessionId'>
   continuityLost?: boolean
   credentialOwner?: symbol
@@ -42,7 +43,7 @@ export interface ManagedWorkerReview {
     readonly sandbox: NonNullable<ProviderSeam['reviewSandbox']>
   }
   coordinationReturnable?: boolean
-  coordinationGrant?: () => ManagedWorkerGrant | undefined
+  coordinationGrant?: () => { readonly name: string; readonly updatedAt: string } | undefined
   verifyBridge?: (signal: AbortSignal) => Promise<void>
   releaseCredential?: () => Promise<void>
   register(workerId: string, verify: (signal: AbortSignal) => Promise<void>): void

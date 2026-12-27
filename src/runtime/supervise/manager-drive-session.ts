@@ -20,11 +20,14 @@ import {
   createExecutor,
   type ExecutorConfig,
 } from './runtime'
+import type { ManagedWorkerReview } from './managed-worker-review'
+import { WorkerHandInUnavailableError } from './retained-executor'
 import { restoreScopeOwnerAcceptedExecution } from './scope'
 import { pauseScopeSeatAdmission } from './scope-capabilities'
 import {
   type ActiveSeat,
   executionSeatStages,
+  MANAGED_SEAT_CHANGED,
   markSeatSwitchRefused,
   SEAT_RECHECK_MS,
   SeatChain,
@@ -201,8 +204,12 @@ export class ManagerDriveSession {
     seatSelection: ManagerSeatSelection | undefined,
     executionId: string,
     now: () => number,
+    review?: ManagedWorkerReview,
   ): Promise<void> {
     const stages = executionSeatStages(authoredProfile, seatSelection?.useProfilePrimarySeat)
+    const handInSeat = review?.previousWorkerId ? review.binding.seat : undefined
+    if (review?.previousWorkerId && Boolean(handInSeat) !== Boolean(stages))
+      throw new WorkerHandInUnavailableError(MANAGED_SEAT_CHANGED)
     if (stages === undefined) return
     if (!seatSelection)
       throw new ValidationError('AgentProfile.seats requires SuperviseOptions.selectSeat')
@@ -267,6 +274,7 @@ export class ManagerDriveSession {
         }
       },
       stages,
+      handInSeat && { seat: handInSeat, environmentId: review?.binding.source?.environmentId },
     )
     const usageLimit =
       reentry?.reason.reason === 'upstream-unavailable' &&
@@ -279,6 +287,7 @@ export class ManagerDriveSession {
       seatJournalRoot,
       usageLimit,
       now,
+      handInSeat !== undefined,
     ).catch((error: unknown) => {
       // The chain refused to move off the seat its usage limit ended, and this session keeps that
       // seat. Marked, the retry loop waits for the limit's reset instead of driving the seat now:
@@ -314,6 +323,7 @@ export class ManagerDriveSession {
     seatJournalRoot: string,
     usageLimit: boolean,
     now: () => number,
+    returnedSeat: boolean,
   ): Promise<ActiveSeat> {
     const events = (await seatSelection.journal.loadTree(seatJournalRoot)) ?? []
     const root = scope.view.root
@@ -341,7 +351,8 @@ export class ManagerDriveSession {
         resumeAdmission = await pauseScopeSeatAdmission(scope, error.resumeAt)
         // Retire only through the existing receipt-backed path; a retained box still backs
         // its unmeasured physical resource channels while its model seat is unavailable.
-        await releaseScopeRetainedOwnerForSeatPause(scope, error.resumeAt).catch(() => undefined)
+        if (!returnedSeat)
+          await releaseScopeRetainedOwnerForSeatPause(scope, error.resumeAt).catch(() => undefined)
         resumeAdmission = await pauseScopeSeatAdmission(scope, error.resumeAt)
         if (error.resumeAt !== pausedUntil) {
           pausedUntil = error.resumeAt

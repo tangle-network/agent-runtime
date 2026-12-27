@@ -87,7 +87,7 @@ export function driveHarnessFromBackend(
     // longer runs, so neither its next seat nor its next invocation is sent back there.
     if (bound !== undefined && args.reentry?.reason.reason === 'run-reentered')
       await reconcileScopeRetainedOwnerEnvironment(scope, 'released')
-    await manager.selectSeat(args, seatSelection, executionId, now)
+    await manager.selectSeat(args, seatSelection, executionId, now, review)
     const retainedOwner = await bindDriveRetainedOwner(manager, args)
     const driveTask =
       args.reentry === undefined

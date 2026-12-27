@@ -31,7 +31,7 @@ import {
   SeatCheckpointProofError,
   WorkerHandInUnavailableError,
 } from '../supervise/retained-executor'
-import { placementRefusal } from '../supervise/upstream-unavailable'
+import { ReturnedWorkerWakes } from '../supervise/returned-worker-wakes'
 import { verifyWorkspaceMarker } from '../supervise/workspace-checkpoint'
 import type { StreamProviderExecutorArgs } from './provider-invocation'
 import { type RetainedAwaitingResult, RetainedObservation } from './provider-retained-observation'
@@ -209,17 +209,23 @@ async function retainedExecution(
     if (admission.phase === 'intent' && retention.handIn && !args.recovering) {
       // A capacity refusal leaves this workspace stopped. Retry its wake under the
       // existing admission deadline, without replaying an intent or allocating another box.
-      for (;;) {
-        try {
-          await retention.handIn.resume(signal)
-          break
-        } catch (cause) {
-          if (placementRefusal(cause) && (await restart.retry(cause, 'admission'))) continue
-          throw new WorkerHandInUnavailableError(
-            `Cannot resume the stopped hand-in: ${errMessage(cause)}`,
-            { cause },
-          )
-        }
+      const handIn = retention.handIn
+      const wakes = retention.returnedWorkerWakes ?? new ReturnedWorkerWakes()
+      try {
+        await wakes.resume(
+          args.provider.name,
+          (bound) => handIn.resume(bound),
+          signal,
+          retention.deadlineMs,
+          capacityRetryWindowMs,
+          (refusal, nextAttemptAt) =>
+            executorObservation(args.scope.ctx)?.machine({ state: 'refused', refusal, nextAttemptAt }),
+        )
+      } catch (cause) {
+        throw new WorkerHandInUnavailableError(
+          `Cannot resume the stopped hand-in: ${errMessage(cause)}`,
+          { cause },
+        )
       }
     }
     admissions.push(admission)

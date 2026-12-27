@@ -99,6 +99,7 @@ export interface OwnerState {
 
 /** @internal */
 export interface OwnerRegistration {
+  readonly returnedWorkerWakes?: RetainedExecutorContext['returnedWorkerWakes']
   readonly retainedResume?: RetainedResumeSettings
   readonly hooks?: RuntimeHooks
   readonly rootId: NodeId

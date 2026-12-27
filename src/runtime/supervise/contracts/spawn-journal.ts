@@ -494,6 +494,17 @@ export type SpawnEvent =
       at: string
     }
   | {
+      /** Cold settlement verified the exact sandbox in this managed hand-in's custody record. */
+      kind: 'managed-worker-stop'
+      id: NodeId
+      provider: string
+      environmentId: string
+      custodyRef: string
+      status: 'stopped' | 'absent'
+      seq: number
+      at: string
+    }
+  | {
       /** The provider still has this environment's record, but authoritatively reports its
        * compute terminal. A new invocation may restore its checkpoint in another environment;
        * the source still needs a separate teardown receipt at settlement. */

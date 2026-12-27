@@ -22,7 +22,7 @@ import {
 import { createPrivateCasArtifactPort } from '../../../src/runtime/private-cas'
 import type { ProviderWorkspaceCaptureReceipt } from '../../../src/runtime/provider-workspace-retention'
 import { writeAtomicDurableFile } from '../../../src/runtime/supervise/durable-file'
-import { SeatPauseError } from '../../../src/runtime/supervise/seat-chain'
+import { SeatPauseError, type SeatSelection, type SeatSelectionInput } from '../../../src/runtime/supervise/seat-chain'
 import { identifyObservationReads, identifyReviewLookups } from './observation-read-kind.mjs'
 import { type Configuration, localUrl, object, record } from './uncertain-create-protocol'
 
@@ -48,7 +48,7 @@ const client = new Sandbox({
   trustLocalCliAuth: false,
   directExec: false,
 })
-const reviewSandbox = config.scenario === 'managed-owner-loss' ? identifyReviewLookups(client) : client
+const reviewSandbox = config.scenario.startsWith('managed-owner-loss') ? identifyReviewLookups(client) : client
 const baseProvider = createTangleProvider({
   client,
   name: 'local-http-tangle',
@@ -63,6 +63,42 @@ const baseProvider = createTangleProvider({
         timeoutMs: 5000,
       }),
 })
+let authorSelections = 0
+async function selectAuthorSeat(input: SeatSelectionInput): Promise<SeatSelection> {
+  let seat = 'document-author'
+  if (config.scenario === 'managed-account-exhausted') {
+    authorSelections++
+    const { nodeId, stageIndex, resumeSeatId, retainedEnvironmentId } = input
+    record(join(directory, 'account-selections.jsonl'), {
+      nodeId,
+      stageIndex,
+      resumeSeatId,
+      retainedEnvironmentId,
+    })
+    if (authorSelections === 1) return { resumeAt: new Date(Date.now() + 60_000).toISOString() }
+    if (resumeSeatId === 'document-author') {
+      if (authorSelections === 3) return { resumeAt: new Date(Date.now() + 250).toISOString() }
+      // The owner's next status check precedes its confirmed usage reset.
+      return {
+        resumeAt: new Date(Date.now() + 60_000).toISOString(),
+        usageLimit: { resetAt: '2099-01-02T03:04:05.000Z' },
+      }
+    }
+    if (authorSelections > 2) seat = 'available-substitute'
+  }
+  return {
+    seat,
+    backend: {
+      backend: 'provider',
+      provider,
+      reviewSandbox:
+        config.scenario === 'managed-owner-loss-foreign-seat'
+          ? identifyReviewLookups(client)
+          : reviewSandbox,
+      requireTerminalEvent: true,
+    },
+  }
+}
 let replaySelectedTurn: (() => Promise<AgentSessionRef>) | undefined
 // Returning from yield proves the real consumer processed done before its exact result
 // may close observation. Journal spend can be deferred until that result, so it is not a barrier.
@@ -362,18 +398,12 @@ try {
             runId: 'uncertain-create-proof',
             runDir: join(directory, 'run'),
             ...(legacyCapture ? { journal } : {}),
-            ...(config.scenario === 'managed-hand-in'
+            ...(config.scenario === 'managed-hand-in' ||
+            config.scenario === 'managed-account-exhausted' ||
+            config.scenario === 'managed-owner-loss-foreign-seat'
               ? {
                   useProfilePrimarySeat: (profile: { name: string }) => profile.name === 'author',
-                  selectSeat: async () => ({
-                    seat: 'document-author',
-                    backend: {
-                      backend: 'provider' as const,
-                      provider,
-                      reviewSandbox,
-                      requireTerminalEvent: true,
-                    },
-                  }),
+                  selectSeat: selectAuthorSeat,
                 }
               : {}),
             ...(config.holdManagerSeat

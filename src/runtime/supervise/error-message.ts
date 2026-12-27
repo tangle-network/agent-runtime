@@ -80,6 +80,17 @@ function errorCode(error: object): string | undefined {
   return undefined
 }
 
+const NO_ROOM: ReadonlySet<string | undefined> = new Set([
+  'CAPACITY_EXHAUSTED',
+  'HOST_PRESSURE',
+  'SPARE_CAPACITY_UNAVAILABLE',
+])
+
+/** Sandbox reports the same full region when creating a worker or waking its stopped computer. */
+export function sandboxHasNoRoom(refusal: object): boolean {
+  return NO_ROOM.has(errorCode(refusal)?.toUpperCase())
+}
+
 /** What one call across an external boundary (a Sandbox create or resume) answered. `refused`
  *  carries the response the call got; `timed-out` carries the last response the client saw before
  *  the bound, when it surfaced one. `error` is the redacted message chain. */

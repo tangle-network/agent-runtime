@@ -138,6 +138,8 @@ export async function parkReviewSandbox(
     },
     async resume(signal) {
       const found = await stopped(signal)
+      // Sandbox 1.0.1135 has no resume capacity retry. When the pin gains it, pass
+      // retry: { capacity: false } here so only the supervisor paces full-region wakes.
       await found.resume({ signal })
       await found.waitFor('running', { signal })
       const running = await lookup(box.id, signal)

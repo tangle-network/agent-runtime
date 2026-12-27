@@ -14,6 +14,7 @@ import {
   type RetainedExecutorContext,
   WorkerHandInUnavailableError,
 } from './retained-executor'
+import { returnedWorkerWakesFrom } from './returned-worker-wakes'
 import { DEFAULT_BUDGET_STOP_HOLD_MS } from './scope-capabilities'
 import { childNode } from './scope-child-start'
 import type { ChildAdmission, LiveChild, ScopeArgs } from './scope-contract'
@@ -164,6 +165,7 @@ export function createChildRetention({
       | undefined,
   ): RetainedExecutorContext => ({
     now,
+    returnedWorkerWakes: returnedWorkerWakesFrom(args.seams),
     ...(recovery?.priorMaterialization && continuing === undefined
       ? {
           priorMaterialization: detachedSnapshot(
