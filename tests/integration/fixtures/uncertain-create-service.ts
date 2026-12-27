@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { join, resolve } from 'node:path'
 import {
@@ -101,6 +101,10 @@ let rejectStopFor: string | undefined
 let rejectDeleteFor: string | undefined
 let reviewStop: ReturnType<typeof Promise.withResolvers<void>> | undefined
 let remainingReviewRefusals = 0
+let fullReviewHost: string | undefined
+let firstReviewRefusal: PromiseWithResolvers<void> | undefined
+let switchedReturn: { stage: 'preflight' | 'provider-get' | 'dispatch'; source: string; reported: string } | undefined
+let identityReply: PromiseWithResolvers<void> | undefined
 const holds = new Set<ServerResponse>()
 const subscriptionClosed = Promise.withResolvers<void>()
 const pendingGrandchildCreates = new Map<ServerResponse, string>()
@@ -425,6 +429,7 @@ async function act(run: NativeRun): Promise<void> {
       String(profile.name),
       scenario.startsWith('managed-owner-loss'),
       scenario === 'managed-account-exhausted',
+      scenario === 'managed-owner-loss-during-return',
     )
   if (
     scenario.startsWith('json-') ||
@@ -814,6 +819,14 @@ async function runtime(
         return jsonError(response, 409, {
           message: 'retained predecessor no longer owns this session',
         })
+    }
+    if (input.previousRun !== undefined && switchedReturn?.source === environmentId && switchedReturn.stage === 'dispatch') {
+      const reported = state.runs.find((candidate) => candidate.environmentId === switchedReturn!.reported)!
+      note('return-identity-switched', { stage: 'dispatch', requested: environmentId, reported: reported.environmentId,
+        requestedSessionId: input.sessionId, reportedSessionId: reported.sessionId })
+      await identityReply?.promise
+      // Echo the other real worker's receipt. No new native turn ran under either identity.
+      return sse(response, terminal(reported, scenario).slice(0, 1))
     }
     const prepared = sessions.get(`${environmentId}:${input.sessionId}`)
     const isolated =
@@ -1254,6 +1267,16 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
           tools.some((entry) => object(entry).name === 'read_journal'),
       })
     }
+    if (typeof control.replaceManagedFilesystem === 'string') {
+      const id = control.replaceManagedFilesystem
+      const previous = reviewIncarnations.get(id)
+      if (!previous || !stoppedBoxes.delete(id)) throw new Error('Replacement requires the stopped original box')
+      const incarnation = randomUUID()
+      renameSync(join(directory, id), join(directory, id + '-' + previous))
+      mkdirSync(join(directory, id))
+      reviewIncarnations.set(id, incarnation)
+      note('managed-filesystem-replaced', { environmentId: id, previous, incarnation })
+    }
     if (typeof control.holdAuthorReviewLookup === 'boolean') holdAuthorReviewLookup = control.holdAuthorReviewLookup
     if (control.holdRevisedHandIn === true) reviewStop = Promise.withResolvers<void>()
     if (typeof control.rejectStopFor === 'string') rejectStopFor = control.rejectStopFor
@@ -1261,8 +1284,21 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     if (control.allowDeleteFor === rejectDeleteFor && typeof rejectDeleteFor === 'string')
       rejectDeleteFor = undefined
     if (control.releaseRevisedHandIn === true) reviewStop?.resolve()
+    if (control.switchReturnedIdentity) {
+      const { stage, source, reported } = object(control.switchReturnedIdentity)
+      if (source === reported || typeof source !== 'string' || typeof reported !== 'string' ||
+          ![source, reported].every((id) => state.boxes.some((box) => box.id === id)) ||
+          (stage !== 'preflight' && stage !== 'provider-get' && stage !== 'dispatch'))
+        throw new Error('Switch requires two distinct existing boxes and a resume stage')
+      switchedReturn = { stage, source, reported }
+      identityReply = stage === 'preflight' ? undefined : Promise.withResolvers<void>()
+    }
+    if (control.releaseIdentityReply === true) identityReply?.resolve()
     if (control.refuseFirstReviewResume === true) remainingReviewRefusals = 1
     if (typeof control.refuseReviewWakes === 'number') remainingReviewRefusals = control.refuseReviewWakes
+    if (typeof control.fullReviewHost === 'string') fullReviewHost = control.fullReviewHost
+    if (control.holdFirstRegionRefusal === true) firstReviewRefusal = Promise.withResolvers<void>()
+    if (control.releaseFirstRegionRefusal === true) firstReviewRefusal?.resolve()
     if (typeof control.finish === 'boolean') state.finish = control.finish
     if (
       (control.finish === true &&
@@ -1384,8 +1420,13 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       if (retain !== undefined) retainedPublication = publishReviewDraft(id!, retain)
       stoppedBoxes.add(id!)
     } else {
-      if (remainingReviewRefusals > 0) {
+      if (remainingReviewRefusals > 0 && (!fullReviewHost || fullReviewHost === id)) {
         remainingReviewRefusals--
+        if (firstReviewRefusal) {
+          note('first-region-probe-held', { environmentId: id })
+          await firstReviewRefusal.promise
+          firstReviewRefusal = undefined
+        }
         if (!stoppedBoxes.has(id!)) throw new Error('Capacity refusal expected a stopped sandbox')
         response.setHeader('Retry-After', '1')
         note('resume-capacity-refused', { environmentId: id, status: 503 })
@@ -1397,6 +1438,13 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       }
       if (!stoppedBoxes.delete(id!)) throw new Error('Attempted to resume an active sandbox')
       resumedBoxes.add(id!)
+      if (scenario === 'managed-owner-loss-during-return') {
+        // The provider applied the wake, but the coordinator has no reply or native dispatch.
+        note('managed-return-wake-applied', { environmentId: id, status: boxInfo(id!).status })
+        holds.add(response)
+        response.once('close', () => holds.delete(response))
+        return
+      }
     }
     note(operation!, { environmentId: id })
     return json(response, 200, {
@@ -1470,6 +1518,13 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
         return
       }
       note('managed-review-lookup', { environmentId: id, absent: state.lost.includes(id) })
+    }
+    if (request.method === 'GET' && switchedReturn?.source === id &&
+        ((switchedReturn.stage === 'preflight' && stoppedBoxes.has(id) && request.headers['x-fixture-review-lookup'] === '1') ||
+         (switchedReturn.stage === 'provider-get' && resumedBoxes.has(id) && request.headers['x-fixture-provider-lookup'] === '1'))) {
+      note('return-identity-switched', { stage: switchedReturn.stage, requested: id, reported: switchedReturn.reported })
+      await identityReply?.promise
+      return json(response, 200, boxInfo(switchedReturn.reported))
     }
     if (request.method === 'GET' && capacityRefused(response, id, 'acquisition')) return
     note('get', { environmentId: id, absent: state.lost.includes(id) })

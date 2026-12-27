@@ -214,6 +214,7 @@ export function createChildRetention({
       blobs: args.blobs,
       rootId: args.root,
       nodeId: id,
+      attemptId,
       nextSequence: () => ordinal,
       now,
       traceRoots,

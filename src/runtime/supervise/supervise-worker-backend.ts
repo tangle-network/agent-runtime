@@ -225,6 +225,8 @@ export function workerWithDeliverable(
           sessionId: boundSessionId,
           harness: profile.harness,
           prior: prior?.bridge,
+          previousWorkerId: spawnContext?.resume?.ofWorker,
+          onEvidence: retained.onEvidence,
           onReviewable: (bridge, check) => register({ sessionId: boundSessionId, bridge }, check),
         })
         return baseFactory(spec, {

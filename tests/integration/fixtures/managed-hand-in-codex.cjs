@@ -87,7 +87,7 @@ async function main() {
         await delay(40)
       }
       if (sentAt !== undefined) roundMs.push(Math.round(performance.now() - sentAt))
-      versions.push({ id, outRef: observed.outRef, output: observed.output })
+      versions.push({ id, outRef: observed.outRef, output: observed.output, continuity: observed.continuity })
       if (round < faults.length) {
         sentAt = performance.now()
         worker = await call('steer_agent', {

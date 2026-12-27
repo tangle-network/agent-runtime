@@ -6,6 +6,7 @@ export type Scenario =
   | 'managed-account-exhausted'
   | 'managed-owner-loss'
   | 'managed-owner-loss-foreign-seat'
+  | 'managed-owner-loss-during-return'
   | 'model-selection'
   | 'overlapping-model-selection'
   | 'sql-conformance'

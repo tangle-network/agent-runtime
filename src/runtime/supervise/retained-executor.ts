@@ -111,7 +111,7 @@ export interface RetainedExecutorContext {
   /** Retain failure evidence without accepting a result or changing recovery state. */
   readonly onEvidence?: (
     out: unknown,
-    purpose?: 'hand-in-files' | 'managed-worker-custody',
+    purpose?: 'hand-in-files' | 'managed-worker-custody' | 'bridge-worker-turn',
   ) => Promise<void>
   /** Keeps the pictures of a streamed turn in the run's blobs, so the turn holds only their names. */
   readonly storeBinaryText?: BinaryTextStore

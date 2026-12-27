@@ -2,7 +2,9 @@ import { agentProfileSchema } from '@tangle-network/agent-interface'
 import { inheritedExecutionFields } from '../../runtime/supervise/inherited-execution'
 import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
 import { runtimeGraphMetadataKey } from '../../runtime/supervise/provider-visible-profile'
+import { scopeNodeReaders } from '../../runtime/supervise/scope-observation'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
+import type { NodeSnapshot } from '../../runtime/supervise/types'
 import type { McpToolDescriptor } from '../server'
 import { spawnBudgetArg } from './coordination-budget'
 import type {
@@ -370,6 +372,9 @@ function observeAgentTool(ctx: WorkerToolsCtx): McpToolDescriptor {
       'it says since when, how often the provider refused one, why, and when it asks again. You may ' +
       'keep waiting, cancel_worker it, spawn one with smaller `resources`, or do the work yourself. ' +
       'A completed worker reports its terminal status and output before your next wake. ' +
+      'Read continuity on a workerId to see its verified computer and native session. A status of ' +
+      'same confirms a return to both. Fresh identifies an observed new assignment. Pending awaits ' +
+      'native evidence. Unavailable means the binding could not be verified. ' +
       '`settlementPending` means its event has not yet been delivered. The output is ' +
       'what the worker submitted, often a plain string, else its provider ' +
       'result. Omit `outputPath` to read it whole; ["content"] selects a provider result without its events. ' +
@@ -469,7 +474,7 @@ function observeTree({ opts, redactJournalEvent }: WorkerToolsCtx) {
 }
 
 /** Bounded live output for an owned descendant. */
-function observeEvents(
+async function observeEvents(
   { opts, redactJournalEvent }: WorkerToolsCtx,
   args: Record<string, unknown>,
   eventCursor: ObservedEventCursor | undefined,
@@ -486,12 +491,28 @@ function observeEvents(
     status: node.status,
     ...admissionWaitReport(node),
     runtime: node.runtime,
+    ...(node.parent === opts.scope.view.root && {
+      continuity: await observedContinuity(opts, node),
+    }),
     ...(node.failure === undefined ? {} : { failure: node.failure }),
     events: opts.scope.observeEvents?.(id, eventCursor) ?? {
       status: 'unavailable',
       reason: 'not-captured',
     },
   })
+}
+
+async function observedContinuity(
+  opts: CoordinationToolsOptions,
+  node: Pick<NodeSnapshot, 'id' | 'status'>,
+) {
+  // A missing evidence store leaves the worker's status and submitted output observable.
+  try {
+    const proof = await scopeNodeReaders.get(opts.scope)?.workerContinuity?.(node)
+    return proof ?? { status: 'unavailable' }
+  } catch {
+    return { status: 'unavailable' }
+  }
 }
 
 async function observeAgentHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<unknown> {
@@ -525,6 +546,7 @@ async function observeAgentHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<u
       }
     return {
       ...workers.projectNodeEvidence(resumed, true),
+      continuity: await observedContinuity(opts, resumed),
       outRef: resumed.outRef ?? null,
       ...(await readWorkerOutput(resumed.outRef, outputRead)),
       progress: null,
@@ -534,6 +556,7 @@ async function observeAgentHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<u
   const pending = node.settlementPending
   return {
     ...workers.projectNodeEvidence(node),
+    continuity: await observedContinuity(opts, node),
     events:
       args.events === false && eventCursor === undefined
         ? { status: 'omitted' }

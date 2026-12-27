@@ -382,20 +382,18 @@ export async function startRetainedRun(
     environment = existing
   } else if (options.existingEnvironmentId !== undefined) {
     assertStableText(options.existingEnvironmentId, 'retained environment id')
-    const existing = await options.provider.get(options.existingEnvironmentId)
-    if (
-      !existing ||
-      existing.id !== options.existingEnvironmentId ||
-      existing.provider !== options.provider.name
-    ) {
-      throw new Error('retained provider environment is unavailable or has another identity')
+    const existing = await options.provider.get(options.existingEnvironmentId, { signal: attachmentSignal })
+    attachmentSignal?.throwIfAborted()
+    try {
+      if (!existing || existing.id !== options.existingEnvironmentId || existing.provider !== options.provider.name)
+        throw new Error('retained provider environment is unavailable or has another identity')
+      await assertRetainedEnvironmentOwnership(options.provider, existing, options.environment.idempotencyKey)
+      environment = existing
+    } catch (cause) {
+      if (options.turn.previousRun)
+        throw new RetainedPredecessorUnavailableError('the original provider workspace could not be bound before dispatch', { cause })
+      throw cause
     }
-    await assertRetainedEnvironmentOwnership(
-      options.provider,
-      existing,
-      options.environment.idempotencyKey,
-    )
-    environment = existing
   } else {
     environment = await createRetainedEnvironment(options, attachmentSignal)
   }
@@ -433,6 +431,7 @@ export async function startRetainedRun(
     turn: options.turn,
     contextTransfer,
     expectedRunId: transferReceipt?.runId,
+    verifyPredecessorSession: options.intent === undefined,
     identity,
     onAdmission,
     capabilities,
@@ -534,6 +533,7 @@ async function assertRetainedEnvironmentOwnership(
 }
 
 interface DispatchRetainedRunOptions {
+  readonly verifyPredecessorSession?: boolean
   readonly expectedRunId?: string
   readonly preserveEnvironment?: boolean
   readonly signal?: AbortSignal
@@ -569,11 +569,25 @@ async function dispatchRetainedRun(
   options: DispatchRetainedRunOptions,
 ): Promise<RetainedRunHandle> {
   const { environment, identity } = options
+  const previousRun = options.turn.previousRun && freezeControlRef(options.turn.previousRun)
   try {
-    if (options.turn.previousRun && environment.capabilities?.retainedControl?.previousRun !== true)
-      throw new RetainedPredecessorUnavailableError(
-        'this environment cannot fence the retained predecessor before dispatch',
-      )
+    if (previousRun) {
+      if (environment.capabilities?.retainedControl?.previousRun !== true)
+        throw new RetainedPredecessorUnavailableError(
+          'this environment cannot fence the retained predecessor before dispatch',
+        )
+      // Reconciliation can replay an already accepted dispatch under its exact key.
+      // Its predecessor may already have yielded to that same execution.
+      if (options.verifyPredecessorSession) {
+        try {
+          exactSession(environment, previousRun)
+        } catch (cause) {
+          throw new RetainedPredecessorUnavailableError(
+            'the original native session could not be bound before dispatch', { cause },
+          )
+        }
+      }
+    }
     if (options.turn.toolChoice === 'none' && !options.capabilities.retainedControl?.toolChoiceNone)
       throw new Error(
         `provider "${options.provider.name}" cannot enforce a tool-free retained turn`,
@@ -608,7 +622,7 @@ async function dispatchRetainedRun(
       turnId: options.turn.turnId,
       detach: true,
       ...identity,
-      previousRun: turn.previousRun,
+      previousRun,
       ...(options.contextTransfer === undefined
         ? {}
         : { contextTransfer: options.contextTransfer }),
@@ -668,6 +682,7 @@ async function dispatchRetainedRun(
   await admitDurably(options.onAdmission, {
     phase: 'dispatched',
     controlRef: freezeControlRef(exact.controlRef),
+    ...(previousRun && { previousRun }),
     idempotencyKey: options.environmentIdempotencyKey,
     turnId: options.turn.turnId,
   })

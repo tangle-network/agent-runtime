@@ -104,3 +104,72 @@ it('does not ask again at or after its deadline, including behind another worker
   expect(await lead).toContain('Region has no room')
   expect(wake).toHaveBeenCalledTimes(1)
 })
+
+it('lets an untried host wake during the original worker’s repeated refusals', async () => {
+  vi.useFakeTimers()
+  const queue = new ReturnedWorkerWakes()
+  const signal = new AbortController().signal
+  const start = Date.now()
+  const probes: Array<[string, number]> = []
+  let full = true
+  const first = queue.resume('west', async () => {
+    probes.push(['first', Date.now() - start])
+    if (full) throw noRoom()
+  }, signal, undefined, undefined, vi.fn())
+  await vi.advanceTimersByTimeAsync(0)
+  // The second worker arrives after the first refusal, while the provider cooldown is running.
+  const second = queue.resume('west', async () => {
+    probes.push(['second', Date.now() - start])
+  }, signal, undefined, undefined, vi.fn())
+  await vi.advanceTimersByTimeAsync(999)
+  expect(probes).toEqual([['first', 0]])
+  await vi.advanceTimersByTimeAsync(1)
+  await second
+  expect(probes).toEqual([['first', 0], ['second', 1000], ['first', 1000]])
+  full = false
+  await vi.advanceTimersByTimeAsync(1000)
+  await first
+  expect(probes.at(-1)).toEqual(['first', 2000])
+})
+
+it('advances the queue immediately when a worker fails for a reason unrelated to capacity', async () => {
+  vi.useFakeTimers()
+  const queue = new ReturnedWorkerWakes()
+  const signal = new AbortController().signal
+  const refusal = new Error('The stopped workspace no longer exists')
+  const blocked = Promise.withResolvers<void>()
+  const report = vi.fn()
+  const first = queue.resume('west', async () => {
+    await blocked.promise
+    throw refusal
+  }, signal, undefined, undefined, report)
+  const caught = first.catch((cause) => cause)
+  const available = vi.fn(async () => {})
+  const second = queue.resume('west', available, signal, undefined, undefined, report)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(available).not.toHaveBeenCalled()
+  blocked.resolve()
+  expect(await caught).toBe(refusal)
+  await second
+  expect(available).toHaveBeenCalledTimes(1)
+  expect(report).not.toHaveBeenCalled()
+})
+
+it('retains retry advice received as the current asker is cancelled', async () => {
+  vi.useFakeTimers()
+  const queue = new ReturnedWorkerWakes()
+  const firstStop = new AbortController()
+  const reply = Promise.withResolvers<void>()
+  const first = queue.resume('west', () => reply.promise, firstStop.signal, undefined, undefined, vi.fn()).catch(String)
+  const probe = vi.fn(async () => {})
+  const second = queue.resume('west', probe, new AbortController().signal, undefined, undefined, vi.fn())
+  await vi.advanceTimersByTimeAsync(0)
+  firstStop.abort(new Error('worker cancelled'))
+  reply.reject(noRoom(7000))
+  await first
+  await vi.advanceTimersByTimeAsync(6999)
+  expect(probe).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  await second
+  expect(probe).toHaveBeenCalledTimes(1)
+})

@@ -4,6 +4,7 @@ import type {
   AgentEnvironmentEvent,
   AgentTurnInput,
 } from '@tangle-network/agent-interface/environment-provider'
+import { RetainedRunDispatchBindingError } from '../../errors'
 import { recordValue } from '../../record-value'
 import { environmentLookupDeadline } from '../retained-interactive-lifecycle'
 import { exactSession, retainedSessionReplaced } from '../retained-run-binding'
@@ -27,6 +28,7 @@ import { causeChain, errMessage } from '../supervise/error-message'
 import { executorObservation } from '../supervise/executor-observation'
 import { hostRestartReconnect } from '../supervise/host-restart'
 import {
+  DISPATCH_EXECUTION_CHANGED_CODE,
   RetainedExecutionPendingError,
   SeatCheckpointProofError,
   WorkerHandInUnavailableError,
@@ -274,8 +276,8 @@ async function retainedExecution(
     signal,
   )
   for (;;) {
+    const recovering = args.recovering || (reattach && admissions.length > 0)
     try {
-      const recovering = args.recovering || (reattach && admissions.length > 0)
       const handle = await acquireRetainedHandle(
         { ...args, recovering },
         { ...retention, admissions },
@@ -322,10 +324,23 @@ async function retainedExecution(
       const unsupported = causeChain(thrown).find(
         (cause) => cause instanceof RetainedPredecessorUnavailableError,
       )
-      if (retention.handIn && unsupported) {
+      // A typed local check failed before sending this new turn. An older invocation
+      // being recovered may already have dispatched before its reply was lost.
+      if (retention.handIn && unsupported && !recovering && !proof.executionAdmitted) {
         args.scope.state.pending = false
         throw new WorkerHandInUnavailableError(unsupported.message, { cause: unsupported })
       }
+      // Tangle validates its SDK acknowledgement inside dispatch. A contradictory reply
+      // may describe paid work, including when the adapter raises before returning a reference.
+      if (retention.handIn && causeChain(thrown).some((cause) =>
+        cause instanceof RetainedRunDispatchBindingError ||
+        (cause instanceof Error && (
+          Reflect.get(cause, 'code') === DISPATCH_EXECUTION_CHANGED_CODE ||
+          cause.message === 'sandbox dispatch returned a session id different from the requested session' ||
+          cause.message === 'sandbox dispatch returned an exact control reference for another run' ||
+          cause.message === 'sandbox dispatch did not return the exact run control reference'
+        ))
+      )) throw new RetainedExecutionPendingError(thrown, 'provider-contract')
       const refused = causeChain(thrown).find((cause) => cause instanceof SeatCheckpointProofError)
       if (refused) {
         signal.throwIfAborted()

@@ -184,7 +184,7 @@ export class ProcessFixture {
     this.children.push({ process: processHandle, closed })
     return processHandle
   }
-  async resume(): Promise<void> {
+  async resume(readiness: 'route' | 'entered' = 'route'): Promise<void> {
     if (
       this.coordinator &&
       this.coordinator.exitCode === null &&
@@ -210,7 +210,7 @@ export class ProcessFixture {
       readRecords(join(this.directory, 'coordinator.jsonl')).some(
         (row) =>
           row.kind ===
-            (this.scenario.startsWith('json-') || this.scenario.startsWith('trace-')
+            (readiness === 'entered' || this.scenario.startsWith('json-') || this.scenario.startsWith('trace-')
               ? 'coordinator-entered'
               : 'coordinator-route-ready') && row.pid === pid,
       ),

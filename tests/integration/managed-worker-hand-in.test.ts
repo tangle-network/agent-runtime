@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, expect, it, onTestFinished } from 'vitest'
 import { recordValue } from '../../src/record-value'
 import { createFileRunContext, supervise } from '../../src/runtime'
+import { cancelRun } from '../../src/runtime/supervise/run-cancellation'
 import { testContinuation } from '../helpers/continuation'
 import { waitForState } from '../helpers/observable-state'
 import { bridgeEntry, withReturnedWorkerBridge } from './fixtures/returned-worker-bridge-harness'
@@ -272,6 +273,13 @@ it.each(['managed-hand-in', 'managed-owner-loss'] as const)(
           const references: string[] = []
           const additions = ['Page 4.', 'Third edition.', 'Revised in April.']
           for (const [i, id] of ids.entries()) {
+            const observed = ended.requests.find((row) => row.kind === 'observed-hand-in' && row.workerId === id)
+            expect(observed?.continuity).toMatchObject({
+              status: i === 0 ? 'fresh' : 'same',
+              ...(i > 0 ? { previousWorkerId: ids[i - 1] } : {}),
+              environmentId: author.id,
+              sessionId: turns[0]!.sessionId,
+            })
             expect(parent).toContainEqual(expect.objectContaining({
               kind: 'spawned', id, parent: rootId,
               ...(i > 0 ? { successorOf: ids[i - 1] } : {}),
@@ -405,6 +413,74 @@ it.each(['running', 'refused-stop', 'foreign-seat'] as const)('settles a managed
       .toMatchObject({ environmentId: author.id, expiresAt: expiry, pinned: { id: pin.id, revision: object(intent.grant).updatedAt } })
   }, { coordinator: false })
 }, 120_000)
+
+it.each(['replaced filesystem', 'interrupted return'] as const)(
+  'leaves a running sandbox with uncertain cold ownership untouched (%s)',
+  async (caseName) => {
+    const transferring = caseName === 'interrupted return'
+    const scenario = transferring ? 'managed-owner-loss-during-return' : 'managed-owner-loss'
+    await withFixture(scenario, executables, async (fixture) => {
+      await fixture.control({ finish: true })
+      await fixture.resume()
+      const first = await until(fixture, 'the managed author has a complete custody receipt', (state) => {
+        const author = state.boxes.find((box) => object(box.backend.profile).name === 'author')
+        return state.requests.some((row) => row.kind === 'lead-read-first') &&
+          state.requests.some((row) => row.environmentId === author?.id &&
+            row.kind === (transferring ? 'managed-return-wake-applied' : 'stop'))
+      })
+      const author = first.boxes.find((box) => object(box.backend.profile).name === 'author')!
+      const handIn = first.requests.find((row) => row.kind === 'lead-read-first')!
+      const lead = first.boxes.find((box) => object(box.backend.profile).name === 'root')!
+      await fixture.killCoordinator()
+
+      const dir = join(fixture.directory, 'run')
+      const store = createFileRunContext(dir)
+      const before = await fixture.events()
+      const custody = before.findLast((row) => row.id === handIn.workerId &&
+        row.kind === 'execution-evidence' && row.purpose === 'managed-worker-custody')
+      if (custody?.kind !== 'execution-evidence') throw new Error('Missing authored custody receipt')
+      const original = object(await store.blobs.get(custody.outRef))
+      expect(original).toMatchObject({ kind: 'managed-worker-custody', previousRun: { environmentId: author.id } })
+      expect(original.filesystemIncarnationId).toEqual(expect.any(String))
+      if (transferring) {
+        const returned = before.find((row) => row.kind === 'spawned' && row.parent === rootId &&
+          row.continues?.handIn && row.continues.ofWorker === handIn.workerId)
+        if (returned?.kind !== 'spawned') throw new Error('Missing durable managed return')
+        expect(returned.continues?.environmentId).toBe(author.id)
+        expect(before.some((row) => row.id === returned.id && row.kind === 'execution-admitted' &&
+          row.admission.phase === 'dispatched')).toBe(false)
+        expect(first.requests).toContainEqual(expect.objectContaining({
+          kind: 'managed-return-wake-applied', environmentId: author.id, status: 'running',
+        }))
+        // Settle through public cold cancellation, without bringing the interrupted actor back.
+        cancelRun(dir, 'settle-interrupted-return', { operator: 'fixture', deadlineMs: 0 })
+        await fixture.resume('entered')
+      } else {
+        await fixture.control({ replaceManagedFilesystem: author.id })
+        const replacement = (await fixture.state()).requests.find((row) => row.kind === 'managed-filesystem-replaced')!
+        expect(replacement).toMatchObject({ environmentId: author.id, previous: original.filesystemIncarnationId })
+        expect(replacement.incarnation).not.toBe(original.filesystemIncarnationId)
+        await resumeManagedLead(fixture, lead.id)
+      }
+      const ended = await until(fixture, 'the reopened run records the unconfirmed permanent sandbox ID', () =>
+        fixture.outcomes().some((row) => row.kind === 'settled'))
+      const result = object(object(fixture.outcomes().at(-1)!.result).result)
+      const obligation = {
+        id: handIn.workerId,
+        kept: expect.arrayContaining([{ provider: 'local-http-tangle', environmentId: author.id, keptFor: 'evidence' }]),
+        detail: expect.stringContaining(transferring ? 'transfer' : 'identity'),
+      }
+      expect(result.teardownUnconfirmed).toEqual(expect.arrayContaining([expect.objectContaining(obligation)]))
+      const durable = await fixture.events()
+      expect(durable).toContainEqual(expect.objectContaining({ kind: 'teardown-unconfirmed', ...obligation }))
+      expect(durable.some((row) => row.kind === 'managed-worker-stop' && row.environmentId === author.id)).toBe(false)
+      const after = ended.requests.slice(first.requests.length).filter((row) => row.environmentId === author.id)
+      expect(after.filter((row) => ['stop', 'delete', 'resume'].includes(row.kind))).toEqual([])
+      expect(after.some((row) => row.kind === 'managed-review-lookup')).toBe(!transferring)
+      expect(ended.lost).not.toContain(author.id)
+    }, { coordinator: false })
+  }, 120_000,
+)
 
 it('keeps the managed hand-in when stop fails and retries deletion of the same live sandbox', async () => {
   await withFixture(
@@ -618,7 +694,15 @@ it.skipIf(!bridgeEntry)(
         const original = versions[0].output
         const events = (await createFileRunContext(runDir).journal.loadTree(runId)) ?? []
         expect(events.filter((e) => e.kind === 'spawned' && e.parent === runId)).toHaveLength(4)
+        const cwd = await stat(join(directory, 'workspace'), { bigint: true })
         for (const [round, version] of versions.entries()) {
+          expect(version.continuity).toMatchObject({
+            backend: 'bridge',
+            status: round === 0 ? 'fresh' : 'same',
+            ...(round > 0 ? { previousWorkerId: versions[round - 1].id } : {}),
+            workspaceId: `${cwd.dev}:${cwd.ino}:${cwd.birthtimeNs}`,
+            sessionId: original.thread,
+          })
           expect(version.output).toMatchObject({
             document: { id: original.document.id, references: faults.slice(0, round) },
             thread: original.thread,

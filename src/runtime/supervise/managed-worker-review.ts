@@ -6,7 +6,7 @@ import { resolveAgentEnvironmentProvider } from '../environment-provider/provide
 import { agentHarness, harnessResumesConversation } from '../harness-role'
 import type { RetainedRunEnvironmentAdmission } from '../retained-run-types'
 import type { BridgeWorkerHandIn } from './bridge-transport'
-import { WorkerHandInUnavailableError } from './retained-executor'
+import { type RetainedExecutorContext, WorkerHandInUnavailableError } from './retained-executor'
 import { dedicatedReviewSandbox, type ProviderSeam } from './runtime-seams'
 import type { HandInSeat } from './seat-chain'
 import type { AdmittedSpawn, WorkerTreeEnv } from './spawn-admission'
@@ -44,6 +44,8 @@ export interface ManagedWorkerReview {
   }
   coordinationReturnable?: boolean
   coordinationGrant?: () => { readonly name: string; readonly updatedAt: string } | undefined
+  /** The parent assignment records verified Bridge turns for its lead. */
+  bridgeTurnEvidence?: RetainedExecutorContext['onEvidence']
   verifyBridge?: (signal: AbortSignal) => Promise<void>
   releaseCredential?: () => Promise<void>
   register(workerId: string, verify: (signal: AbortSignal) => Promise<void>): void

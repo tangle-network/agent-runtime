@@ -39,6 +39,7 @@ if (fault) draft.fixes.push(fault)
 remember(document, draft, resumed ? 'w' : 'wx')
 const output = {
   ...draft,
+  ...(sandbox ? {} : { nativeThreadId: thread }),
   recalled: reference,
   commitment: createHash('sha256').update(session.secret).digest('hex'),
   ...(resumed ? { remembered: session.secret } : {}),

@@ -1,4 +1,3 @@
-import { sleep } from '../util'
 import { runAbortable } from './abortable'
 import { armDeadlineTimer } from './deadline'
 import { causeChain, sandboxHasNoRoom } from './error-message'
@@ -30,14 +29,38 @@ interface WaitingWorker {
 
 interface ProviderQueue {
   readonly workers: Set<WaitingWorker>
+  active?: WaitingWorker
+  lastRefused?: WaitingWorker
+  clearTimer?: () => void
   refusals: number
   nextAttemptAt: number
   refusal?: object
 }
 
-/** The scopes of one supervisor run share this queue. A provider's next worker wakes its own
- * exact box only after the preceding worker leaves the queue. A cancellation keeps the provider's
- * promised retry time and never hands over a request that is still in flight. */
+/** Each elected worker tries its own host. Choose at the end of the shared cooldown so another
+ * worker arriving during the wait can try before the only worker that has already been refused. */
+function offerNext(queue: ProviderQueue): void {
+  if (queue.active || queue.clearTimer || !queue.workers.size) return
+  const remaining = queue.nextAttemptAt - Date.now()
+  if (remaining > 0) {
+    queue.clearTimer = armDeadlineTimer(remaining, () => {
+      queue.clearTimer = undefined
+      offerNext(queue)
+    }, true)
+    return
+  }
+  const previous = queue.lastRefused
+  if (previous && queue.workers.size > 1 && queue.workers.values().next().value === previous) {
+    queue.workers.delete(previous)
+    queue.workers.add(previous)
+  }
+  const worker = queue.workers.values().next().value!
+  queue.active = worker
+  worker.takeTurn()
+}
+
+/** The scopes of one supervisor run share this queue. A refusal moves the worker to the back.
+ * Cancellation preserves the provider's retry time and joins any in-flight request before handover. */
 export class ReturnedWorkerWakes {
   private readonly providers = new Map<string, ProviderQueue>()
 
@@ -66,11 +89,12 @@ export class ReturnedWorkerWakes {
     }
     if (Number.isFinite(end)) arm()
     let takeTurn!: () => void
-    const turn = new Promise<void>((resolve) => {
+    const nextTurn = () => new Promise<void>((resolve) => {
       takeTurn = resolve
     })
+    let turn = nextTurn()
     const worker = {
-      takeTurn,
+      takeTurn: () => takeTurn(),
       report(refusal: object, nextAttemptAt: number) {
         if (!Number.isFinite(end)) {
           end = Date.now() + (capacityWindowMs ?? CAPACITY_RETRY_WINDOW_MS)
@@ -82,18 +106,18 @@ export class ReturnedWorkerWakes {
     queue.workers.add(worker)
     try {
       if (queue.refusal) worker.report(queue.refusal, queue.nextAttemptAt)
-      if (queue.workers.size === 1) takeTurn()
-      await runAbortable(() => turn, bound, 'waiting for a returned worker to wake')
       for (;;) {
-        if (queue.nextAttemptAt > Date.now()) await sleep(queue.nextAttemptAt - Date.now(), bound)
+        offerNext(queue)
+        await runAbortable(() => turn, bound, 'waiting for a returned worker to wake')
         if (Date.now() >= end) throw queue.refusal ?? new Error('returned worker wake deadline reached')
         bound.throwIfAborted()
         try {
           await resume(bound)
         } catch (cause) {
-          if (bound.aborted) throw cause
           const refusal = placementRefusal(cause) ?? causeChain(cause).find(sandboxHasNoRoom)
-          if (!refusal) throw cause
+          // A cancelled request can still receive real retry advice. An abort carrying the
+          // previous refusal is only that old answer, and must not increase the cooldown.
+          if (!refusal || (bound.aborted && causeChain(bound.reason).includes(refusal))) throw cause
           const { retryAfterMs, retryUntil } = providerRetryAdvice(cause)
           queue.refusal = refusal
           queue.nextAttemptAt = Math.max(
@@ -101,11 +125,17 @@ export class ReturnedWorkerWakes {
             retryUntil,
           )
           for (const waiting of queue.workers) waiting.report(refusal, queue.nextAttemptAt)
+          queue.workers.delete(worker)
+          queue.workers.add(worker)
+          queue.lastRefused = worker
+          queue.active = undefined
+          turn = nextTurn()
           continue
         }
         queue.refusals = 0
         queue.nextAttemptAt = 0
         queue.refusal = undefined
+        queue.lastRefused = undefined
         bound.throwIfAborted()
         return
       }
@@ -114,10 +144,15 @@ export class ReturnedWorkerWakes {
       throw cause
     } finally {
       clearDeadline?.()
-      const first = queue.workers.values().next().value
       queue.workers.delete(worker)
-      if (first === worker) queue.workers.values().next().value?.takeTurn()
-      if (queue.workers.size === 0 && queue.nextAttemptAt <= Date.now()) this.providers.delete(provider)
+      if (queue.active === worker) queue.active = undefined
+      if (queue.lastRefused === worker) queue.lastRefused = undefined
+      if (queue.workers.size > 0) offerNext(queue)
+      else {
+        queue.clearTimer?.()
+        queue.clearTimer = undefined
+        if (queue.nextAttemptAt <= Date.now()) this.providers.delete(provider)
+      }
     }
   }
 }

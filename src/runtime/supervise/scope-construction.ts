@@ -47,6 +47,7 @@ import { ScopeSettlementCursor } from './scope-settlement-cursor'
 import { createScopeSpawner } from './scope-spawn'
 import { bindChildTeardown, createHeldChildRelease } from './scope-teardown'
 import { ScopeWorkers } from './scope-workers'
+import { workerContinuityReader } from './worker-continuity'
 import { detachedSnapshot } from './snapshot'
 import type {
   NodeId,
@@ -166,6 +167,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
       return available()
     },
     root: args.parentId,
+    workerContinuity: workerContinuityReader(args.journal, args.blobs, args.root, args.parentId),
     handInEvents: async (id) => {
       // Files-only hand-ins have no conversation verifier to await their publication.
       // On cancellation return the evidence already durable; join still owns cleanup.

@@ -27,7 +27,7 @@ import {
   bridgeUpstreamError,
   parseSseChatStream,
 } from './bridge-protocol'
-import { WorkerHandInUnavailableError } from './retained-executor'
+import { type RetainedExecutorContext, WorkerHandInUnavailableError } from './retained-executor'
 
 const bridgeModelCredentialHeader = 'x-cli-bridge-model-credential'
 
@@ -204,6 +204,8 @@ export function bridgeWorkerHandInCheck(args: {
   sessionId: string
   harness: string
   prior?: BridgeWorkerHandIn
+  previousWorkerId?: string
+  onEvidence?: RetainedExecutorContext['onEvidence']
   onReviewable: (handIn: BridgeWorkerHandIn, check: (signal: AbortSignal) => Promise<void>) => void
 }) {
   const { seam, sessionId, harness, prior } = args
@@ -230,7 +232,18 @@ export function bridgeWorkerHandInCheck(args: {
       throw new ValidationError(
         'Bridge did not confirm the original native conversation after the round',
       )
-    if (current) args.onReviewable(current, (checkSignal) => confirm(current, checkSignal))
+    if (!current) return
+    await args.onEvidence?.(
+      {
+        kind: 'bridge-worker-turn',
+        version: 1,
+        workspaceId: current.directory,
+        sessionId: current.nativeId,
+        ...(prior && args.previousWorkerId ? { previousWorkerId: args.previousWorkerId } : {}),
+      },
+      'bridge-worker-turn',
+    )
+    args.onReviewable(current, (checkSignal) => confirm(current, checkSignal))
   }
 }
 

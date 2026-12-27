@@ -2,6 +2,7 @@ import { ValidationError } from '../../errors'
 import type { Iteration } from '../types'
 import { cloneTokenUsage } from '../util'
 import { machineWaitOf } from './machine-wait'
+import type { workerContinuityReader } from './worker-continuity'
 import { isLiveNodeStatus, isTerminalNodeStatus } from './node-status'
 import type { TeamProgress } from './progress'
 import { type LiveTeam, liveTeamReaders, SUBTREE_RESULT_LIMIT } from './scope-capabilities'
@@ -211,6 +212,7 @@ export const scopeNodeReaders = new WeakMap<
     readonly root: NodeId
     readonly read: (id: NodeId) => NodeSnapshot | undefined
     readonly handInEvents?: (id: NodeId) => Promise<SpawnEvent[]>
+    readonly workerContinuity?: ReturnType<typeof workerContinuityReader>
     readonly childCount: number
     readonly counts: { readonly live: number; readonly queued: number }
     readonly freeSlots: number | null

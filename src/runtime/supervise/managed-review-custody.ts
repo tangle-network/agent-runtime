@@ -22,6 +22,7 @@ export class ManagedReviewCustody {
     private readonly retention: RetainedExecutorContext | undefined,
     private readonly workerId: string,
   ) {
+    review.bridgeTurnEvidence = retention?.onEvidence
     if (review.previousWorkerId && review.reviewSandbox && !retention?.handIn?.priorSession)
       throw new WorkerHandInUnavailableError(
         'the original managed workspace has no retained admission',

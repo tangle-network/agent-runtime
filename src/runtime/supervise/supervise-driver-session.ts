@@ -140,6 +140,8 @@ export function driveHarnessFromBackend(
             sessionId: bridge.sessionId,
             harness: args.authoredProfile.harness,
             prior: review.binding.bridge,
+            previousWorkerId: review.previousWorkerId,
+            onEvidence: review.bridgeTurnEvidence,
             onReviewable(handIn, verify) {
               review.binding.bridge = handIn
               review.verifyBridge = verify

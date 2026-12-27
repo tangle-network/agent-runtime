@@ -12,12 +12,14 @@ import { SandboxSession } from '@tangle-network/sandbox'
 const origins = new Set()
 const readingResult = new AsyncLocalStorage()
 const reviewingSandbox = new AsyncLocalStorage()
+const reconnectingProvider = new AsyncLocalStorage()
 const requests = channel('undici:request:create')
 const result = SandboxSession.prototype.result
 
 function identifyRequest({ request }) {
   if (!origins.has(request.origin)) return
   if (reviewingSandbox.getStore()) request.addHeader('x-fixture-review-lookup', '1')
+  if (reconnectingProvider.getStore()) request.addHeader('x-fixture-provider-lookup', '1')
   if (request.path.includes('/agents/')) {
     request.addHeader(
       'x-fixture-observation-reader',
@@ -29,6 +31,11 @@ function identifyRequest({ request }) {
 /** Label only the public review client's GET, independently of provider execution lookups. */
 export function identifyReviewLookups(client) {
   return { get: (...args) => reviewingSandbox.run(true, () => client.get(...args)) }
+}
+
+/** Distinguish the actual Tangle provider's reconnect from the SDK's physical wake checks. */
+export function identifyProviderLookups(provider) {
+  return { ...provider, get: (...args) => reconnectingProvider.run(true, () => provider.get(...args)) }
 }
 
 export function identifyObservationReads(baseUrl) {

@@ -196,7 +196,7 @@ export type SpawnEvent =
       kind: 'execution-evidence'
       id: NodeId
       /** Identifies Runtime-owned hand-in file publication or managed workspace custody evidence. */
-      purpose?: 'hand-in-files' | 'managed-worker-custody'
+      purpose?: 'hand-in-files' | 'managed-worker-custody' | 'bridge-worker-turn'
       /** The exact attempt this evidence belongs to. Identity stays on the row so the cited blob
        *  holds content only and equal evidence keeps one content address. */
       attemptId?: string

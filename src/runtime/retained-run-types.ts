@@ -168,6 +168,8 @@ export interface RetainedRunEnvironmentAdmission {
 export interface RetainedRunDispatchedAdmission {
   readonly phase: 'dispatched'
   readonly controlRef: AgentExactRunControlRef
+  /** The predecessor sent with this dispatch, after the provider bound the requested next execution. */
+  readonly previousRun?: AgentExactRunControlRef
   readonly idempotencyKey: string
   readonly turnId: string
 }
