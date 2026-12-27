@@ -2736,6 +2736,45 @@ describe('retained runtime run control', () => {
     expect(returnCalls).toBe(1)
   })
 
+  it.each([true, false, undefined])('reads the bound session command list with commands=%s', async (commands) => {
+    const controlRef = {
+      runId: 'command-run',
+      provider: 'test-provider',
+      environmentId: 'environment-1',
+      sessionId: 'command-session',
+      executionId: 'command-execution',
+      requestDigest: retainedRequestDigest,
+    }
+    const capabilities = await providerWithEnvironment({}).capabilities()
+    const provider = providerWithEnvironment({
+      capabilities: {
+        ...capabilities,
+        sessions: { ...capabilities.sessions, ...(commands === undefined ? {} : { commands }) },
+      },
+      session(id) {
+        return {
+          id,
+          controlRef,
+          status: async () => 'completed',
+          async *events() {},
+          result: async () => ({ text: '', success: true }),
+          prompt: async () => ({ text: '', success: true }),
+          cancel: async () => {},
+          async commands() {
+            return [{ name: 'review', description: this.id }]
+          },
+        }
+      },
+    })
+    const handle = await reconnectRetainedRun({ provider, controlRef })
+    expect(handle).not.toBeNull()
+    if (commands === false) {
+      expect(handle!.commands).toBeUndefined()
+    } else {
+      expect(await handle!.commands?.()).toEqual([{ name: 'review', description: controlRef.sessionId }])
+    }
+  })
+
   it('does not call an interaction method unless retry safety was declared', async () => {
     let responses = 0
     const controlRef = {
