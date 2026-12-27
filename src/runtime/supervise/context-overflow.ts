@@ -10,12 +10,9 @@
  * retained and verified, and counts it as a context transition rather than a failed attempt.
  */
 
+import { CONTEXT_OVERFLOW_CODES } from '../../tool-loop-core'
 import { causeChain } from './error-message'
 import { turnFailureOf } from './executor-outcome'
-
-/** Provider codes that name a request longer than the model's context window: Z.ai's `1261`
- *  ("Prompt 超长"), and the `context_length_exceeded` Sandbox's error catalog carries. */
-const CONTEXT_OVERFLOW_CODES: ReadonlySet<string> = new Set(['1261', 'context_length_exceeded'])
 
 /** How agent-container's OpenCode adapter prints a refused turn when no code field survives:
  *  `(<name> <status>) (upstream code <code>)[: <provider reason>]` (sdk-provider-opencode,

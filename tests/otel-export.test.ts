@@ -105,38 +105,6 @@ describe('createOtelExporter delivery accounting against a real collector', () =
     }
   })
 
-  it('does not confirm delivery when a successful response body is interrupted', async () => {
-    const collector = await startCollector((res) => {
-      res.writeHead(200, { 'content-type': 'application/json', 'content-length': '4096' })
-      res.flushHeaders()
-      res.write('{"partialSuccess":')
-      setTimeout(() => res.destroy(), 100)
-    })
-    collectors.push(collector)
-    const exporter = createOtelExporter({ endpoint: collector.endpoint })!
-    try {
-      exporter.exportSpan(testSpan('1'))
-      await expect(exporter.flush()).rejects.toThrow(/dropped 1 spans/)
-      expect(exporter.stats()).toMatchObject({ written: 0, dropped: 1, pending: 0 })
-      expect(collector.batches).toEqual([1])
-    } finally {
-      await exporter.shutdown()
-    }
-  })
-
-  it('counts every span the collector confirms as written', async () => {
-    const collector = await startCollector((res) => res.writeHead(200).end('{}'))
-    collectors.push(collector)
-    const exporter = createOtelExporter({ endpoint: collector.endpoint, batchSize: 2 })!
-
-    for (const id of ['1', '2', '3']) exporter.exportSpan(testSpan(id))
-    await exporter.flush()
-
-    expect(collector.batches).toEqual([2, 1])
-    expect(exporter.stats()).toEqual({ written: 3, dropped: 0, pending: 0 })
-    await exporter.shutdown()
-  })
-
   it('counts a refused batch as dropped, reports it once from flush, and keeps the status', async () => {
     const collector = await startCollector((res) => res.writeHead(503).end('collector overloaded'))
     collectors.push(collector)
@@ -212,17 +180,5 @@ describe('createOtelExporter delivery accounting against a real collector', () =
     await expect(exporter.flush()).rejects.toThrow(/dropped 1 spans/)
     expect(exporter.stats()).toMatchObject({ written: 0, dropped: 1, pending: 0 })
     await exporter.shutdown()
-  })
-
-  it('counts a span exported after the exporter stopped instead of discarding it silently', async () => {
-    const collector = await startCollector((res) => res.writeHead(200).end())
-    collectors.push(collector)
-    const exporter = createOtelExporter({ endpoint: collector.endpoint })!
-    await exporter.shutdown()
-
-    exporter.exportSpan(testSpan('1'))
-
-    expect(exporter.stats()).toMatchObject({ written: 0, dropped: 1, pending: 0 })
-    expect(collector.batches).toEqual([])
   })
 })

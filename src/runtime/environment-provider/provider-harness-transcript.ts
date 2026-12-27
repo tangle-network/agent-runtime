@@ -200,7 +200,12 @@ export async function persistProviderHarnessTranscript(
 ): Promise<void> {
   scope.state.transcriptResult = result
   try {
-    await retention?.onHarnessTranscript?.(task, scope.state.harnessTranscript, result)
+    await retention?.onHarnessTranscript?.(
+      task,
+      scope.state.harnessTranscript,
+      result,
+      scope.trace.source,
+    )
     if (retention?.onHarnessTranscript) {
       scope.state.transcriptPersistenceFailed = false
       // A prior cleanup cached its evidence-custody refusal. Only durable repair can reopen it.

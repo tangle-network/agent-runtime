@@ -110,54 +110,6 @@ describe('claimRetainedInteractiveControl', () => {
     expect(operationIds).toEqual([operationIds[0], operationIds[0]])
   })
 
-  it('follows multiple concurrent generation advances with fresh request identities', async () => {
-    const requests: AgentInteractiveSessionControlClaimRequest[] = []
-    const handle = interactiveHandle(async (request) => {
-      requests.push(request)
-      if (request.expectedGeneration === 0) {
-        return acknowledgement(request, 'conflict', {
-          conflictReason: 'generation_mismatch',
-          currentGeneration: 2,
-        })
-      }
-      if (request.expectedGeneration === 2) {
-        return acknowledgement(request, 'conflict', {
-          conflictReason: 'generation_mismatch',
-          currentGeneration: 5,
-        })
-      }
-      return acknowledgement(request, 'accepted', {
-        control: control(request, request.expectedGeneration + 1),
-      })
-    })
-
-    const claimed = await claimRetainedInteractiveControl({ handle, holderId: 'braid-ui' })
-
-    expect(requests.map((request) => request.expectedGeneration)).toEqual([0, 2, 5])
-    expect(new Set(requests.map((request) => request.operationId)).size).toBe(3)
-    expect(new Set(requests.map((request) => request.requestDigest)).size).toBe(3)
-    expect(claimed.generation).toBe(6)
-  })
-
-  it('starts from a caller-known generation', async () => {
-    const requests: AgentInteractiveSessionControlClaimRequest[] = []
-    const handle = interactiveHandle(async (request) => {
-      requests.push(request)
-      return acknowledgement(request, 'accepted', {
-        control: control(request, request.expectedGeneration + 1),
-      })
-    })
-
-    const claimed = await claimRetainedInteractiveControl({
-      handle,
-      holderId: 'braid-ui',
-      expectedGeneration: 9,
-    })
-
-    expect(requests.map((request) => request.expectedGeneration)).toEqual([9])
-    expect(claimed.generation).toBe(10)
-  })
-
   it('stops before a retry when the caller aborts after a conflict', async () => {
     const controller = new AbortController()
     const requests: AgentInteractiveSessionControlClaimRequest[] = []

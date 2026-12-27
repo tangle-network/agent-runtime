@@ -43,6 +43,9 @@ export const UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
   // stays terminal. Measured 2026-09-24 from 14:15Z: every flash request ended
   // `No provider served model "deepseek/deepseek-v4.1-flash" (provider_key_invalid)`.
   'provider_key_invalid',
+  // Router: every company account for the provider is refused or paused at its spend limit, answered
+  // 403. It ended two paid plays in under a minute on 2026-12-24 (disco-agent#1661).
+  'provider_disabled',
   'rate_limit_exceeded', // OpenAI-shaped 429
   'rate_limit_error', // Anthropic-shaped 429
   'overloaded_error', // Anthropic-shaped 529
@@ -57,6 +60,44 @@ export const RATE_LIMIT_SIGNALS: ReadonlySet<string> = new Set([
   'overloaded_error',
   'http-529',
 ])
+
+/** What a provider answers with HTTP 402 when the payer's balance or budget is too low for the call.
+ *  Nothing ran. More money, or another call's hold ending, clears it; the agent cannot. */
+const UNAFFORDABLE_CODES: ReadonlySet<string> = new Set([
+  'balance_below_useful_answer', // router: what is left would not buy a useful answer
+  'key_budget_exhausted',
+  'monthly_budget_exhausted', // router: the key's own limit for this month is used up
+  'budget_exceeded',
+  'shielded_session_cap_exhausted',
+  'payment_required',
+  'insufficient_balance',
+  'insufficient_credits',
+])
+
+/** The code that says the payer could not afford a call, anywhere in `error`'s chain: a 402 with a
+ *  code above, on the error or as whole code tokens in the text of a harness that kept only text.
+ *  A 402 with any other code stays a refused request. */
+export function unaffordableSignal(error: unknown): string | undefined {
+  for (const link of causeChain(error)) {
+    const field = (key: string): unknown => {
+      try {
+        return Reflect.get(link, key)
+      } catch {
+        return undefined // A foreign getter carries no code.
+      }
+    }
+    const status = field('status') ?? field('statusCode')
+    if (status !== undefined && status !== 402) continue
+    const named = [turnFailureOf(link)?.code, ...['errorCode', 'upstreamCode', 'code'].map(field)]
+    const text = String(field('message') ?? '')
+    const tokens = /\b402\b/u.test(text) ? (text.toLowerCase().match(/[a-z_]+/gu) ?? []) : []
+    const code = [...named.map((value) => String(value).toLowerCase()), ...tokens].find((value) =>
+      UNAFFORDABLE_CODES.has(value),
+    )
+    if (code !== undefined) return code
+  }
+  return undefined
+}
 
 /** 429 Too Many Requests, 503 Service Unavailable, and 529, which Anthropic uses for overload. */
 export const UNAVAILABLE_STATUSES: ReadonlySet<number> = new Set([429, 503, 529])
@@ -77,6 +118,9 @@ export const printedStatus = (text: string): number | undefined => {
   const status = text.match(/\bstatus code (\d{3})\b/u)?.[1]
   return status === undefined ? undefined : Number(status)
 }
+
+/** Router's `provider_disabled` as a harness prints it: Claude Code keeps the 403 and this sentence, not the code. */
+const PROVIDER_DISABLED = /\bTangle-funded \S+ inference is unavailable for "/u
 
 /** Held room for an otherwise placeable shape is temporary capacity; oversized shapes stay refused. */
 const HELD_ROOM_REFUSAL = /\bits room is held placeable\b/u
@@ -100,6 +144,7 @@ export function unavailableSignalOfFailure(failure: {
   if (code !== undefined && UNAVAILABLE_CODES.has(code)) return code
   if (code === 'no_host_fits_shape' && HELD_ROOM_REFUSAL.test(failure.error))
     return 'host-room-held'
+  if (PROVIDER_DISABLED.test(failure.error)) return 'provider_disabled'
   if (failure.statusCode !== undefined) {
     return UNAVAILABLE_STATUSES.has(failure.statusCode) ? `http-${failure.statusCode}` : undefined
   }

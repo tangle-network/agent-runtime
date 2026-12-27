@@ -211,6 +211,9 @@ export class PrivateCasOffload {
       this.lastPass === undefined ||
       durable === undefined ||
       (localBudgetBytes !== undefined && this.indexedBytes() > localBudgetBytes)
+    // Puts go on storing while a pass runs, so a full pass replaces only what was indexed before it
+    // listed. An object linked after the listing is still on this host and keeps its entry.
+    const indexedBefore = full ? [...this.localIndex.keys()] : []
     const objects = full ? await listLocalObjects(this.layout) : await this.undurableObjects()
     const outcomes = await this.copyObjects(objects)
     const pending: Array<{ digest: Sha256Digest; error: string }> = []
@@ -239,17 +242,18 @@ export class PrivateCasOffload {
         localBytes,
       }
     }
-    this.localIndex.clear()
+    for (const hex of indexedBefore) this.localIndex.delete(hex)
     for (const object of objects) this.localIndex.set(object.hex, object.size)
-    const total = objects.reduce((sum, object) => sum + object.size, 0)
-    const { evicted, localBytes } = await this.evictOldest(objects, durableHex, total)
+    const evicted = await this.evictOldest(objects, durableHex)
+    const localBytes = this.indexedBytes()
+    const localObjects = this.localIndex.size
     this.lastPass = { localBytes, pending: pending.length }
     return {
       durable: await receiptCount(this.layout),
       uploaded,
       pending,
       evicted,
-      localObjects: objects.length - evicted,
+      localObjects,
       localBytes,
     }
   }
@@ -258,12 +262,11 @@ export class PrivateCasOffload {
   private async evictOldest(
     objects: LocalObject[],
     durableHex: ReadonlySet<string>,
-    totalBytes: number,
-  ): Promise<{ evicted: number; localBytes: number }> {
+  ): Promise<number> {
     const { localBudgetBytes } = this.layout
-    let localBytes = totalBytes
+    let localBytes = this.indexedBytes()
     let evicted = 0
-    if (localBudgetBytes === undefined) return { evicted, localBytes }
+    if (localBudgetBytes === undefined) return evicted
     for (const object of [...objects].sort((a, b) => a.modifiedMs - b.modifiedMs)) {
       if (localBytes <= localBudgetBytes) break
       if (!durableHex.has(object.hex) || !(await hasReceipt(this.layout, object.hex))) continue
@@ -276,7 +279,7 @@ export class PrivateCasOffload {
       this.localIndex.delete(object.hex)
       evicted++
     }
-    return { evicted, localBytes }
+    return evicted
   }
 
   // Outcomes come back in object order, so the report does not depend on which copy ends first.

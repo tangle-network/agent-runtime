@@ -1,5 +1,6 @@
 import { ValidationError } from '../../errors'
 import { notifyRuntimeHookEvent } from '../../runtime-hooks'
+import { usdReported } from '../util'
 import { RunCancellationReason } from './abortable'
 import {
   CHILD_DEADLINE_REASON,
@@ -7,7 +8,8 @@ import {
   DEADLINE_CHECK_IN_MESSAGE,
   deadlineHandInMessage,
 } from './deadline'
-import { isTerminalNodeStatus } from './node-status'
+import { machineWaitOf } from './machine-wait'
+import { isLiveNodeStatus, isTerminalNodeStatus } from './node-status'
 import {
   DEFAULT_STALL_AFTER_MS,
   type ExecutorProgress,
@@ -91,6 +93,8 @@ export class ScopeWorkers {
     const child = this.children.get(nodeId)
     // Only a LIVE child whose executor accepts an inbox can be steered.
     if (!child || child.executorDone || child.delivered || !child.deliver) return false
+    // Its inbox may already queue messages, but nobody reads them before it has a machine.
+    if (child.machineWait !== undefined) return false
     const accepted = child.deliver(msg) !== false
     if (!accepted) return false
     // A delivered steer IS activity: it resets the idle clock so the worker is not re-steered before it can act.
@@ -126,7 +130,14 @@ export class ScopeWorkers {
       {
         id: child.id,
         status: child.status,
-        steerable: child.deliver !== undefined && !child.executorDone && !child.delivered,
+        steerable:
+          child.deliver !== undefined &&
+          !child.executorDone &&
+          !child.delivered &&
+          child.machineWait === undefined,
+        ...(child.machineWait && isLiveNodeStatus(child.status)
+          ? { machineWait: machineWaitOf(child.machineWait) }
+          : {}),
         startedAt: child.startedAt,
         lastActivityAt: Math.max(child.lastActivityAt, team?.lastActivityAt ?? 0),
         ...addResourceSpend(child.spent.resources),
@@ -135,7 +146,7 @@ export class ScopeWorkers {
         tokens: child.spent.tokens,
         ...(child.spent.tokensKnown === false ? { tokensKnown: false } : {}),
         usd: child.spent.usd,
-        ...(child.spent.usdKnown === false ? { usdKnown: false } : {}),
+        ...(usdReported(child.spent) ? {} : { usdKnown: false }),
       },
       fromExecutor,
       opts.now ?? this.now(),

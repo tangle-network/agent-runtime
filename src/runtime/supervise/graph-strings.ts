@@ -24,15 +24,25 @@ export function parseGraphYaml(text: string, label: string) {
 
 function parseGraph(text: string) {
   const document = parseGraphYaml(text, 'graph strings')
-  // Each node's own `profile.prompt.systemPrompt`, else its `appendSystemPrompt`; an alias is not.
+  // Keep the existing system and append precedence. A lone instruction is also unambiguous.
   const scalars = new Map<string, { path: string[]; scalar: Scalar }>()
   const nodes: unknown = document.toJS({ maxAliasCount: 100 })?.nodes
   for (const [index, node] of (Array.isArray(nodes) ? nodes : []).entries()) {
-    const prefix =
-      typeof node?.profile?.prompt?.systemPrompt === 'string' ? 'system' : 'appendSystem'
-    const path = ['nodes', `${index}`, 'profile', 'prompt', `${prefix}Prompt`]
+    const prompt = node?.profile?.prompt
+    if (typeof node?.id !== 'string' || !prompt) continue
+    const path = ['nodes', `${index}`, 'profile', 'prompt']
+    if (typeof prompt.systemPrompt === 'string') path.push('systemPrompt')
+    else if (typeof prompt.appendSystemPrompt === 'string') path.push('appendSystemPrompt')
+    else if (
+      Array.isArray(prompt.instructions) &&
+      prompt.instructions.length === 1 &&
+      typeof prompt.instructions[0] === 'string'
+    )
+      path.push('instructions', '0')
+    else continue
+    if (path.some((_, i) => sharedYaml(document.getIn(path.slice(0, i + 1), true)))) continue
     const scalar = document.getIn(path, true)
-    if (typeof node?.id === 'string' && isScalar(scalar)) scalars.set(node.id, { path, scalar })
+    if (isScalar(scalar)) scalars.set(node.id, { path, scalar })
   }
   return { document, own: scalars }
 }
@@ -41,7 +51,7 @@ function parseGraph(text: string) {
 function maskedDigest({ document, own }: ReturnType<typeof parseGraph>): string {
   const value = document.toJS({ maxAliasCount: 100 })
   for (const { path } of own.values())
-    path.slice(0, -1).reduce((at, key) => at[key], value)[path[4]!] = ''
+    path.slice(0, -1).reduce((at, key) => at[key], value)[path.at(-1)!] = ''
   return canonicalCandidateDigest(value)
 }
 
@@ -49,9 +59,7 @@ function maskedDigest({ document, own }: ReturnType<typeof parseGraph>): string 
  *  (`&shared`) or aliased (`*shared`) prompt is left out. */
 export function readGraphStrings(graphText: string): Record<string, string> {
   return Object.fromEntries(
-    [...parseGraph(graphText).own].flatMap(([id, { scalar }]) =>
-      scalar.anchor ? [] : [[id, String(scalar.value)]],
-    ),
+    [...parseGraph(graphText).own].map(([id, { scalar }]) => [id, String(scalar.value)]),
   )
 }
 
@@ -65,7 +73,7 @@ export function setGraphStrings(graphText: string, map: Readonly<Record<string, 
   const parsed = parseGraph(graphText)
   const replacements = Object.entries(map).map(([id, text]) => {
     const scalar = parsed.own.get(id)?.scalar
-    if (!scalar?.range || scalar.anchor)
+    if (!scalar?.range)
       throw new ValidationError(`graph strings: node ${id} has no unshared prompt of its own`)
     return { scalar, text }
   })

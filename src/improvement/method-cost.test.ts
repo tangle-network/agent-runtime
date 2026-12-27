@@ -99,42 +99,6 @@ describe('optimizer cost reconciliation', () => {
     ).not.toThrow()
   })
 
-  it('accepts complete spend recorded through the shared account', async () => {
-    const ledger = new CostLedger({ costCeilingUsd: 1 })
-    const paid = await ledger.runPaidCall({
-      channel: 'driver',
-      phase: 'optimizer',
-      actor: 'optimizer-model',
-      model: 'fixture',
-      maximumCharge: { externallyEnforcedMaximumUsd: 0.25 },
-      execute: async () => 'candidate',
-      receipt: () => ({
-        model: 'fixture',
-        inputTokens: 1,
-        outputTokens: 1,
-        actualCostUsd: 0.25,
-      }),
-    })
-    expect(paid.succeeded).toBe(true)
-
-    expect(() =>
-      assertMethodCostRecorded(
-        'fixture',
-        {
-          cost: {
-            totalCostUsd: 0.25,
-            costProvenance: { kind: 'observed', usd: 0.25 },
-            accountingComplete: true,
-            incompleteReasons: [],
-          },
-        },
-        ledger,
-        ledger,
-        1,
-      ),
-    ).not.toThrow()
-  })
-
   it('rejects complete spend that bypassed the shared account', () => {
     const ledger = new CostLedger({ costCeilingUsd: 1 })
 

@@ -428,10 +428,20 @@ it('admits a process worker with one turn from a two-iteration graph budget', as
         pursuitId: 'small-budget-proof',
         runId: 'small-budget-run',
         makeLeafAgent: processLeaf(root, true, false),
+        async onCoordinationEvent(context, id, { event }) {
+          if (event.type !== 'settled') return
+          const receipt = { run: context.runId, worker: event.worker.id, id }
+          await writeFile(join(root, 'settled.json'), JSON.stringify(receipt), { flag: 'wx' })
+        },
       },
     )
     expect(result.result.kind).toBe('winner')
     expect(result.result.tree.nodes).toHaveLength(1)
+    expect(JSON.parse(await readFile(join(root, 'settled.json'), 'utf8'))).toEqual({
+      run: 'small-budget-run',
+      worker: result.result.tree.nodes[0]?.id,
+      id: expect.stringMatching(/[a-f0-9]{64}$/u),
+    })
     expect(result.result.tree.nodes[0]).toMatchObject({
       budget: { maxIterations: 1, maxTokens: 7500 },
       ownSpent: { iterations: 1 },

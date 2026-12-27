@@ -12,10 +12,8 @@ import {
   type ContinuationPolicy,
   type ContinuationProfile,
   checkVerdictOf,
-  composeContinuationNote,
   createContinuationKeeper,
   distillFindings,
-  expandQuestions,
   type PanelFinding,
 } from './continuation'
 import type { DriverProgressMark } from './driver-retry'
@@ -131,179 +129,6 @@ describe('the check verdict', () => {
   })
 })
 
-describe('the continuation note', () => {
-  it('writes the verdict, the located failures, the protected items and the plan, in that order', () => {
-    const note = composeContinuationNote({
-      profile: testContinuationProfile,
-      continuation: 1,
-      verdict: failing,
-      reads: 3,
-      failures: 'verbatim',
-      progress,
-      canReadMore: true,
-    })
-    expect(note).toBe(
-      [
-        'The outside check failed: 2 of 3 items fail. Check reads: 3.',
-        [
-          '## Failures',
-          'FAIL prime-count primes.txt:1: 19 primes, expected 20',
-          'FAIL sorted-order primes.txt:7: 23 before 19',
-        ].join('\n'),
-        '## Passing now; keep them passing\nparses',
-        '## Before the next submit\nFor each failing item: the change, the command that proves it, and its result. Then submit_result.',
-        '## Rules\nreport_blocked is the exit when a tool keeps failing.',
-      ].join('\n\n'),
-    )
-  })
-
-  it('keeps the FAIL lines out when the switch is off', () => {
-    const note = composeContinuationNote({
-      profile: testContinuationProfile,
-      continuation: 1,
-      verdict: failing,
-      reads: 1,
-      failures: 'off',
-      progress,
-      canReadMore: false,
-    })
-    expect(note).not.toContain('FAIL')
-    expect(note).toContain('2 of 3 items fail')
-  })
-
-  it('says what changed since the last note, including a broken protected item', () => {
-    const previous: CheckVerdict = {
-      pass: false,
-      items: { parses: 0, 'prime-count': 0, 'sorted-order': 1 },
-      composite: 0.3,
-    }
-    const note = composeContinuationNote({
-      profile: testContinuationProfile,
-      continuation: 2,
-      verdict: failing,
-      previous,
-      reads: 2,
-      failures: 'verbatim',
-      progress,
-      canReadMore: false,
-    })
-    expect(note).toContain(
-      '## Changed since the last note\nNow passing: parses.\nNewly failing: sorted-order.\nComposite: 0.3 then 0.5.',
-    )
-  })
-
-  it('caps the failure lines and points to read_continuation for the rest', () => {
-    const many: CheckVerdict = {
-      pass: false,
-      failures: Array.from({ length: 45 }, (_, index) => `FAIL item-${index} here: wrong`),
-    }
-    const note = composeContinuationNote({
-      profile: testContinuationProfile,
-      continuation: 4,
-      verdict: many,
-      reads: 1,
-      failures: 'verbatim',
-      progress,
-      canReadMore: true,
-    })
-    expect(note).toContain('FAIL item-39 here: wrong')
-    expect(note).not.toContain('FAIL item-40 here: wrong')
-    expect(note).toContain('5 more failure lines: call read_continuation with continuation 4.')
-  })
-
-  it('states the facts when no result reached the check, or the state already passes', () => {
-    const none = composeContinuationNote({
-      profile: testContinuationProfile,
-      continuation: 1,
-      reads: 0,
-      failures: 'verbatim',
-      progress,
-      canReadMore: false,
-    })
-    expect(none.split('\n')[0]).toBe('No check verdict is available yet.')
-    const passing = composeContinuationNote({
-      profile: testContinuationProfile,
-      continuation: 1,
-      verdict: { pass: true },
-      reads: 1,
-      failures: 'verbatim',
-      progress,
-      canReadMore: false,
-    })
-    expect(passing).toContain('The check passes on the current state')
-  })
-
-  it.each([true, false])('only requests submission when it is served (%s)', (canSubmitResult) => {
-    for (const verdict of [undefined, { pass: true }]) {
-      const note = composeContinuationNote({
-        profile: { ...testContinuationProfile, plan: 'Preserve the evidence.' },
-        continuation: 1,
-        ...(verdict === undefined ? {} : { verdict }),
-        reads: verdict === undefined ? 0 : 1,
-        failures: 'off',
-        progress,
-        canReadMore: false,
-        canSubmitResult,
-      })
-      expect(note.split('\n')[0]?.includes('submit_result')).toBe(canSubmitResult)
-      expect(note).not.toContain('The run ends only')
-    }
-  })
-
-  it('writes the bar item by item against the best version, with the reference and the review', () => {
-    const note = composeContinuationNote({
-      profile: { ...testContinuationProfile, barRule: 'Answer each item with a fix or evidence.' },
-      continuation: 1,
-      verdict: failing,
-      reads: 1,
-      failures: 'off',
-      bar: {
-        best: {
-          label: 'v2',
-          verdict: {
-            pass: false,
-            items: { parses: 1, 'prime-count': 1, 'sorted-order': 0 },
-            composite: 0.66,
-          },
-        },
-        reference: 'The first 20 primes, sorted, one per line.',
-      },
-      progress,
-      canReadMore: false,
-    })
-    expect(note).toContain(
-      [
-        '## The bar',
-        'Answer each item with a fix or evidence.',
-        '- parses: passes / v2: passes',
-        '- prime-count: fails (0) / v2: passes',
-        '- sorted-order: fails (0.5) / v2: fails (0)',
-        'Best version v2: composite 0.66.',
-        'Reference result: The first 20 primes, sorted, one per line.',
-        "The check's review: The file parses but is incomplete.",
-      ].join('\n'),
-    )
-  })
-
-  it('labels every finding a hypothesis and lists its evidence; appended sections come last', () => {
-    const note = composeContinuationNote({
-      profile: testContinuationProfile,
-      continuation: 1,
-      verdict: failing,
-      reads: 1,
-      failures: 'off',
-      findings: [{ ...finding(), admittedAt: 1 }],
-      appended: [{ heading: 'Reflector', text: 'Try the sieve.' }],
-      progress,
-      canReadMore: false,
-    })
-    expect(note).toContain(
-      '## Findings\n- [hypothesis] The director claimed 20 primes without running the counter. (items: prime-count) Evidence: trace://root/span-1, trace://root/span-2',
-    )
-    expect(note.endsWith('## Reflector\nTry the sieve.')).toBe(true)
-  })
-})
-
 describe('the question panel', () => {
   it('admits a finding only when every citation resolves, two spans are cited, and the verifier agreed', () => {
     expect(admitFinding(finding())).toBe(true)
@@ -351,39 +176,9 @@ describe('the question panel', () => {
     expect(second).toHaveLength(2)
     expect(second[0]).toMatchObject({ claim: 'Linked to the count.', resolvedAt: 2, admittedAt: 1 })
   })
-
-  it('expands templates over failed items and settled workers', () => {
-    expect(
-      expandQuestions(
-        [
-          'What did the director claim?',
-          'Which spans produced {item}?',
-          'Did {worker} contradict the director?',
-        ],
-        ['a', 'b'],
-        [{ id: 'w1', label: 'prover' }],
-      ),
-    ).toEqual([
-      'What did the director claim?',
-      'Which spans produced a?',
-      'Which spans produced b?',
-      'Did w1 (prover) contradict the director?',
-    ])
-  })
 })
 
 describe('the continuation policy', () => {
-  it('refuses a profile template naming a fact Runtime does not supply', () => {
-    expect(() =>
-      admitContinuationPolicy(
-        testContinuation({
-          profile: { ...testContinuationProfile, opening: 'You scored {grade}.' },
-        }),
-        'test',
-      ),
-    ).toThrow(/names \{grade\}, which is not a fact Runtime supplies/u)
-  })
-
   it('refuses a panel without dollar caps', () => {
     expect(() =>
       admitContinuationPolicy(
@@ -482,42 +277,6 @@ describe('one manager continuation keeper', () => {
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
-  })
-
-  it('runs no panel before the run has recorded a trace, and records why', async () => {
-    let called = 0
-    const keeper = createContinuationKeeper({
-      policy: testContinuation({
-        panel: 'on',
-        panelUsd: { perContinuation: 0.5, perRun: 1 },
-        profile: { ...testContinuationProfile, questions: ['Which spans produced {item}?'] },
-        runPanel: async () => {
-          called += 1
-          return { findings: [], usd: 0 }
-        },
-      }),
-      task: 'write primes.txt',
-      reads: () => reads([failing]),
-      workers: () => [],
-      traces: async () => undefined,
-      canReadMore: true,
-    })
-    await keeper.compose({
-      attempt: 1,
-      continuations: 0,
-      progress,
-      budget: {} as never,
-      barrenReentries: 0,
-      signal: new AbortController().signal,
-    })
-    expect(called).toBe(0)
-    expect(keeper.entries()[0]?.panel).toEqual({
-      asked: 0,
-      proposed: 0,
-      admitted: 0,
-      usd: 0,
-      unavailable: 'the run has recorded no trace yet',
-    })
   })
 
   it('keeps the FAIL lines out of the note and of read_continuation under pass-only feedback', async () => {

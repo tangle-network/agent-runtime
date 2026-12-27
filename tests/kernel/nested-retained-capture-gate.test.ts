@@ -1,6 +1,8 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { type IncomingMessage, request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { text } from 'node:stream/consumers'
 import type {
   AgentEnvironment,
   AgentEnvironmentProvider,
@@ -47,21 +49,32 @@ describe('nested retained owner native custody', () => {
         const attachment = input.runtimeAttachments?.mcp?.['agent-runtime-coordination']
         if (attachment?.transport !== 'http') throw new Error('missing coordination attachment')
         const call = async (name: string, args: unknown) => {
-          const response = await fetch(attachment.url, {
+          // The provider has its own connection. A suspended fixture can otherwise reuse
+          // an idle socket that the manager closed while the provider was descheduled.
+          const post = request(attachment.url, {
+            agent: false,
             method: 'POST',
             headers: {
               Authorization: `Bearer ${input.env?.AGENT_RUNTIME_COORDINATION_TOKEN}`,
               'content-type': 'application/json',
             },
-            body: JSON.stringify({
+          })
+          const reply = new Promise<IncomingMessage>((resolve, reject) => {
+            post.once('response', resolve)
+            post.once('error', reject)
+          })
+          post.end(
+            JSON.stringify({
               jsonrpc: '2.0',
               id: name,
               method: 'tools/call',
               params: { name, arguments: args },
             }),
-          })
-          const body = await response.json()
-          if (!response.ok || body.error || body.result?.isError)
+          )
+          const response = await reply
+          const body = JSON.parse(await text(response))
+          const status = response.statusCode ?? 0
+          if (status < 200 || status >= 300 || body.error || body.result?.isError)
             throw new Error(JSON.stringify(body))
           return JSON.parse(body.result.content[0].text)
         }
@@ -129,13 +142,13 @@ describe('nested retained owner native custody', () => {
         blobs: context.blobs,
         backend,
         driverBackend: backend,
-        budget: { maxIterations: 20, maxTokens: 1_000, deadlineMs: 25_000 },
+        budget: { maxIterations: 20, maxTokens: 1_000 },
         perWorker: { maxIterations: 6, maxTokens: 100 },
         maxDepth: 3,
         driverRetry: { enabled: false },
         retainedAtSettlement: 'release',
         teardownConfirmMs: 0,
-        wake: { deadlineWarningMs: 0, debounceMs: 20 },
+        wake: { debounceMs: 20 },
         deliverable: {
           check: (out) => (out as { answer?: string })?.answer === 'independent parent',
         },

@@ -1,3 +1,4 @@
+import type { AgentProfile } from '@tangle-network/agent-interface'
 import type { RuntimeHooks } from '../../runtime-hooks'
 import type { RuntimeFailureCause } from '../failure-cause'
 import type { HarnessTranscriptEvidence } from '../harness-transcript'
@@ -6,6 +7,8 @@ import type { RunCancellationReason } from './abortable'
 import type { BudgetPool, ReservationTicket } from './budget'
 import type { RetainedResumeSettings } from './contracts/supervisor-port'
 import type { DeadlineCheckIn, TeardownAnswer } from './deadline'
+import type { JudgeWorker, WorkJudgement } from './judgement'
+import type { LiveMachineWait } from './machine-wait'
 import type { ExecutorProgress } from './progress'
 import type { RetainedChildRecovery, RetainedPendingCause } from './retained-executor'
 import type { TraceRootWriter } from './trace-root'
@@ -86,6 +89,8 @@ export interface ScopeArgs {
    *  re-spawn to continue (ms). Default `DEFAULT_BUDGET_STOP_HOLD_MS`; `0` keeps none.
    *  Nested scopes inherit it. */
   readonly budgetStopHoldMs?: number
+  /** `SupervisorOpts.judgeWorker`, inherited by nested scopes. */
+  readonly judgeWorker?: JudgeWorker
   /** Abort signal for this scope; an abort cascades into every live child's executor. */
   readonly signal: AbortSignal
   /** Injected clock — keeps the journal `at` timestamp deterministic in tests. */
@@ -167,10 +172,17 @@ export interface ChildAdmission {
   readonly ticket: ReservationTicket
   rehomed?: Spend
   onStatus?: (status: NodeStatus) => void
+  /** Called once the executor took its first step, when it may have opened its inbox. */
+  onStarted?: () => void
   prepareAccounting?: (closing?: boolean) => Promise<void>
   reservation?: Budget
   grantedAtMs?: number
   deadlineAtMs?: number
+  /** The admission gate this child currently waits on; absent once admitted. Mirrored onto the
+   *  live tree so a manager can see WHY a queued worker has not started. */
+  gate?: 'budget' | 'slot' | 'seat'
+  /** ISO 8601 reopen time for a `seat` gate, when the seat chain declares one. */
+  resumeAt?: string
   /** Re-arm the parent's deadline timer (and its hand-in) at a later `deadlineAtMs`. */
   rearmDeadline?: (deadlineAtMs: number) => void
 }
@@ -185,6 +197,8 @@ export interface LiveChild {
   /** The current invocation already persisted its transcript before provider teardown. */
   transcriptEvidenceRecorded?: boolean
   status: NodeStatus
+  /** Present while the child has no machine to run on (`machine-wait.ts`). */
+  machineWait?: LiveMachineWait
   failure?: RuntimeFailureCause
   runtime: NodeSnapshot['runtime']
   readonly ownedTreeRoot?: NodeId
@@ -211,7 +225,9 @@ export interface LiveChild {
   /** The environment admission of this child's current invocation: what a continuation reuses. */
   readEnvironmentAdmission?: () => RetainedRunEnvironmentAdmission | undefined
   acceptedResult?: ExecutorResult<unknown>
+  readPendingSpend?: () => Spend | undefined
   recoveryPending?: boolean
+  readonly profile: AgentProfile
   outRef?: string
   /** The trace root of each output this process stored for the node, by `outRef`. */
   readonly traceRoots: TraceRootWriter
@@ -230,7 +246,7 @@ export interface LiveChild {
   /** Mirrors the journal's statement about a retained execution so `makeTreeView` reports it. */
   retainedExecution?: RetainedExecutionState
   retainedPendingCause?: RetainedPendingCause
-  /** Resolves with the terminal settlement WITHOUT a `seq` — `next()` stamps the seq. */
+  /** Resolves after publication with the original settlement. The cursor assigns its sequence. */
   readonly settled: Promise<PreSeqSettled>
   /** Synchronous mirror of `settled`'s value once it has resolved (else `undefined`). */
   resolved?: PreSeqSettled
@@ -290,6 +306,10 @@ export interface LiveChild {
   teardownPermanent?: boolean
   /** The settlement retry's pass over this child still in flight, so a later pass awaits it. */
   teardownRetry?: Promise<void>
+  /** What the judge said, kept so a teardown failure after it does not lose the answer. */
+  judgement?: WorkJudgement
+  /** Ask the run's judge about this child's output, before its environment is released. */
+  readonly judge: (result: { out: unknown; outRef: string }) => Promise<WorkJudgement | undefined>
   /** Abort this child's own signal — the local half of `scope.cancel`. */
   readonly abortChild: (reason?: unknown) => void
   /** Kernel-owned declaration of the exact execution plan, durable before `execute` starts. */
@@ -311,6 +331,7 @@ export type PreSeqSettled =
       outRef: string
       traceRoot?: TraceRootReceipt
       verdict?: DefaultVerdict
+      judgement?: WorkJudgement
       spent: Spend
       providerModel?: import('./types').ProviderModelExecutionEvidence
       trace: WorkerTraceEvidence

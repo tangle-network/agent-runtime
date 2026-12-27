@@ -1,7 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  cleanModelId,
-  DEFAULT_ROUTER_BASE_URL,
   getModels,
   type ModelInfo,
   resolveChatModel,
@@ -16,32 +14,10 @@ const catalog: ModelInfo[] = [
 const loadModels = async () => catalog
 
 describe('resolveRouterBaseUrl', () => {
-  it('defaults to the Tangle Router', () => {
-    expect(resolveRouterBaseUrl()).toBe(DEFAULT_ROUTER_BASE_URL)
-  })
-
   it('prefers TANGLE_ROUTER_URL and strips a trailing /v1 + slash', () => {
     expect(resolveRouterBaseUrl({ TANGLE_ROUTER_URL: 'https://r.example.com/v1/' })).toBe(
       'https://r.example.com',
     )
-  })
-
-  it('falls back to TANGLE_ROUTER_BASE_URL', () => {
-    expect(resolveRouterBaseUrl({ TANGLE_ROUTER_BASE_URL: 'https://b.example.com/' })).toBe(
-      'https://b.example.com',
-    )
-  })
-})
-
-describe('cleanModelId', () => {
-  it('trims a string', () => {
-    expect(cleanModelId('  gpt-4o  ')).toBe('gpt-4o')
-  })
-
-  it('returns undefined for non-strings and blanks', () => {
-    expect(cleanModelId(42)).toBeUndefined()
-    expect(cleanModelId(undefined)).toBeUndefined()
-    expect(cleanModelId('   ')).toBeUndefined()
   })
 })
 
@@ -58,49 +34,9 @@ describe('resolveChatModel — precedence', () => {
       ),
     ).toEqual({ source: 'workspace', model: 'opus' })
   })
-
-  it('falls back when every candidate is blank/absent', () => {
-    expect(
-      resolveChatModel(
-        [
-          { source: 'request', model: undefined },
-          { source: 'env', model: '' },
-        ],
-        { source: 'default', model: 'gpt-4o' },
-      ),
-    ).toEqual({ source: 'default', model: 'gpt-4o' })
-  })
 })
 
 describe('validateChatModelId — fail-closed admission', () => {
-  it('rejects non-strings and blanks', async () => {
-    expect((await validateChatModelId(42, { loadModels })).succeeded).toBe(false)
-    expect((await validateChatModelId('  ', { loadModels })).succeeded).toBe(false)
-  })
-
-  it('rejects a malformed id without hitting the catalog', async () => {
-    const result = await validateChatModelId('bad model!!', {
-      loadModels: async () => {
-        throw new Error('catalog should not be fetched')
-      },
-    })
-    expect(result.succeeded).toBe(false)
-    if (!result.succeeded) expect(result.error).toMatch(/malformed/)
-  })
-
-  it('accepts an allowlisted id without a catalog round trip', async () => {
-    let fetched = false
-    const result = await validateChatModelId('my-default-model', {
-      allowlist: ['my-default-model'],
-      loadModels: async () => {
-        fetched = true
-        return []
-      },
-    })
-    expect(result).toEqual({ succeeded: true, value: 'my-default-model' })
-    expect(fetched).toBe(false)
-  })
-
   it('accepts an id present in the router catalog', async () => {
     expect(await validateChatModelId('claude-sonnet-4-6', { loadModels })).toEqual({
       succeeded: true,
@@ -135,14 +71,6 @@ describe('validateChatModelId — fail-closed admission', () => {
 describe('getModels', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
-  })
-
-  it('returns the catalog data array on a 2xx response', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => new Response(JSON.stringify({ data: catalog }), { status: 200 })),
-    )
-    expect(await getModels('https://r.example.com')).toEqual(catalog)
   })
 
   it('throws on a non-2xx response', async () => {

@@ -60,6 +60,7 @@ export function buildNestedManagerDeps(child: ManagedChild): SupervisorAgentDeps
   const peerAudit = seat.depth === 1 ? peerAuditFor(spawnContext.parentNodeId) : undefined
   return {
     ...(spawnContext.peerMailUrl ? { peerMailUrl: spawnContext.peerMailUrl } : {}),
+    ...(spawnContext.resources ? { resources: spawnContext.resources } : {}),
     ...(peerAudit ? { peerAudit } : {}),
     ...nestedTransportDeps(child, nestedPerWorker, authorizeNestedMessage),
     ...policy,
@@ -184,6 +185,7 @@ function nestedSettlementPolicy(child: ManagedChild): Partial<SupervisorAgentDep
     ...(mapOnSettle ? { mapOnSettle } : {}),
     ...(continuity ? { continuityByProfile: continuity } : {}),
     ...(env.setup.spawnPreflight ? { preflightSpawn: env.setup.spawnPreflight } : {}),
+    spawnCeilings: env.setup.spawnCeilings,
     ...(resolveSpawnProfile ? { resolveSpawnProfile } : {}),
     ...(compose ? { composeSpawnProfile: compose } : {}),
   }

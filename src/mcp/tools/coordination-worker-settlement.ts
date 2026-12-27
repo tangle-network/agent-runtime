@@ -62,6 +62,7 @@ export function createWorkerSettlement({
             spent: settled.spent,
             ...(settled.verdict?.score === undefined ? {} : { score: settled.verdict.score }),
             ...(settled.verdict?.valid === undefined ? {} : { valid: settled.verdict.valid }),
+            ...(settled.judgement === undefined ? {} : { judgement: settled.judgement }),
             outRef: settled.outRef,
           }
         : {

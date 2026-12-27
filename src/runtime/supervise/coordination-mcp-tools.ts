@@ -8,11 +8,10 @@ import { singleFlightTools } from './single-flight-tools'
 
 type ServeOpts = Parameters<typeof serveCoordinationMcp>[0]
 
-/** `submit_result` runs an injected deliverable's check inside its request (src/mcp/tools/coordination.ts
- *  builds it exactly then) and `spawn_worker` reads by-path resources out of the manager's workspace
- *  first, so either can outlast one request and both are served like `nodeTools`. */
+/** Completion checks and manager workspace reads can outlast a request. Give these verbs
+ *  the same single-flight receipts as node tools. */
 const DELIVERABLE_VERB = 'submit_result'
-const FENCED_VERBS = new Set([DELIVERABLE_VERB, 'spawn_worker'])
+const FENCED_VERBS = new Set([DELIVERABLE_VERB, 'spawn_worker', 'run_graph'])
 
 /** The options the coordination tools are built from; `resolveProbeTool` binds `report_blocked` to
  *  what this manager was granted. */

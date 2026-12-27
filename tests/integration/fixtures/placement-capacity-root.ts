@@ -8,8 +8,8 @@ import { createFileRunContext, supervise } from '../../../src/runtime'
 import { runtimeToolDeclarations, testAgentProfile } from '../../kernel/test-agent-profile'
 import { ProcessFixture, prepareExecutables } from './uncertain-create-harness'
 
-// The release gate exercises the SDK and Runtime defaults past the original outage duration.
 const createBudgetMs = 5_000
+// The release gate runs the room case past the SDK and Runtime defaults (vitest.config.ts).
 const placementTiming =
   process.env.RUNTIME_FULL_PLACEMENT_WINDOWS === '1'
     ? {

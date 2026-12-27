@@ -26,7 +26,7 @@ import { isTerminalEnvironmentEvent } from './provider-event-projection'
 
 const RETAINED_AWAITING_RESULT_AFTER_MS = 8 * 60_000
 
-// Bound post-result work; later reconciliation resumes after the last position read.
+// Yield every batch and bound frames outside the exact result's recorded prefix.
 const RETAINED_OBSERVATION_BATCH_EVENTS = 1_024
 
 // The result and terminal frame may arrive on separate connections. The window opens when both
@@ -43,7 +43,7 @@ type FrameRead =
   | { kind: 'event'; value: IteratorResult<AgentEnvironmentEvent> }
   | { kind: 'exact-result' }
   | { kind: 'quiet' }
-type DrainOutcome = 'stop' | 'interrupted' | 'replay-tail'
+type DrainOutcome = 'stop' | 'interrupted' | 'replay-tail' | 'opening-timeout'
 type ObservedPosition = Pick<
   RetainedExecutorContext,
   'observed' | 'onObserved' | 'deadlineMs' | 'onEvidence'
@@ -63,6 +63,24 @@ const streamFailure = (message: string) =>
  */
 const statusSettledEnd = (event: AgentEnvironmentEvent): boolean =>
   event.type === 'done' && event.data.endedWithoutTerminalEvent === true
+
+// The SDK can report a timed-out request followed by a failed end even while the exact
+// execution is running. A recorded error or usage sample still belongs to the worker.
+function openingReadTimeout(event: AgentEnvironmentEvent): boolean {
+  if (
+    event.type !== 'error' ||
+    event.data.code !== 'TIMEOUT' ||
+    event.data.name !== 'TimeoutError' ||
+    event.data.status !== 504 ||
+    typeof event.data.timeoutMs !== 'number' ||
+    event.usage !== undefined ||
+    event.normalized !== undefined ||
+    event.data.usage !== undefined
+  )
+    return false
+  const { eventId, cursor, sequence } = extractTransportEventIdentity(event)
+  return eventId === undefined && cursor === undefined && sequence === undefined
+}
 
 const statusEndFailure = () => ({
   error: streamFailure(
@@ -106,13 +124,68 @@ function exactQuotaRefusal(error: unknown) {
 }
 
 const REPLAY_PARTS = ['type', 'data', 'usage', 'normalized'] as const
-const REPLAY_PART_HEX = 16
+const REPLAY_PART_HEX = 8
 
-/** One event's replay identity: a 16-hex digest of each part, 64 characters as one sha256 was. */
+/** One event's replay identity: eight hex characters of each part's digest, 128 bits together. */
 function replayDigest(event: AgentEnvironmentEvent): string {
   return [event.type, event.data, event.usage ?? null, event.normalized ?? null]
     .map((part) => sha256(JSON.stringify(part) ?? 'undefined').slice(0, REPLAY_PART_HEX))
     .join('')
+}
+
+/** The replay identity of every event a turn sent, by event id. A provider numbers its events, so a
+ *  rising number and its digest take 24 bytes rather than two strings: a turn sends 200,000 a day. */
+class SeenEvents {
+  private numbers = new Float64Array(1024)
+  private digests = new Uint32Array(1024 * REPLAY_PARTS.length)
+  private count = 0
+  private readonly others = new Map<string, string>()
+
+  get(id: string): string | undefined {
+    const index = this.indexOf(Number(id))
+    if (index === undefined || String(this.numbers[index]) !== id) return this.others.get(id)
+    const at = index * REPLAY_PARTS.length
+    return Array.from(this.digests.subarray(at, at + REPLAY_PARTS.length), (part) =>
+      part.toString(16).padStart(REPLAY_PART_HEX, '0'),
+    ).join('')
+  }
+
+  set(id: string, digest: string): void {
+    const number = Number(id)
+    const last = this.count === 0 ? -1 : this.numbers[this.count - 1]!
+    if (!Number.isSafeInteger(number) || String(number) !== id || number <= last) {
+      this.others.set(id, digest)
+      return
+    }
+    if (this.count === this.numbers.length) {
+      const [numbers, digests] = [this.numbers, this.digests]
+      this.numbers = new Float64Array(numbers.length * 2)
+      this.numbers.set(numbers)
+      this.digests = new Uint32Array(digests.length * 2)
+      this.digests.set(digests)
+    }
+    this.numbers[this.count] = number
+    for (let part = 0; part < REPLAY_PARTS.length; part++)
+      this.digests[this.count * REPLAY_PARTS.length + part] = Number.parseInt(
+        digest.slice(part * REPLAY_PART_HEX, (part + 1) * REPLAY_PART_HEX),
+        16,
+      )
+    this.count += 1
+  }
+
+  /** Where the rising numbers hold `number`. */
+  private indexOf(number: number): number | undefined {
+    let low = 0
+    let high = this.count - 1
+    while (low <= high) {
+      const middle = (low + high) >>> 1
+      const found = this.numbers[middle]!
+      if (found === number) return middle
+      if (found < number) low = middle + 1
+      else high = middle - 1
+    }
+    return undefined
+  }
 }
 
 /** Which parts of a replayed event differ from the frame first observed under its id. */
@@ -132,27 +205,32 @@ export class RetainedObservation {
   private sawTerminal = false
   // A `done` the SDK read from session status, held until the exact result confirms it.
   private statusEnd: AgentEnvironmentEvent | undefined
-  private statusEndSince: number | undefined
-  private statusEndWaits = 0
+  private replayWaitSince: number | undefined
+  private replayWaits = 0
   private readonly capacityWindowMs: number
   private lastObservedAt = 0
   // The awaiting mark starts the next bounded liveness check, never a native deadline.
   private silenceHandledAt: number | undefined
   private exactResult: Promise<AgentTurnResult> | undefined
+  /** Usage from the bound result read, even if cancellation won the observation race. */
+  exactUsage: AgentTurnResult['usage']
   // A final result-read failure survives the stream failure reset between replay attempts.
   private exactResultFailure: { error: unknown } | undefined
   private exactResultSettled = false
   private exactResultSettledAt = 0
   private observedFrames = 0
-  private framesAfterResult = 0
+  private lastSequence = -1
+  private recordedThrough = -1
+  private unconfirmedFrames = 0
   // One reaction on the run-long exact result; a reaction per read kept every drained event alive.
   private readonly exactWakers = new Set<() => void>()
-  private readonly seenEvents = new Map<string, string>()
+  private readonly seenEvents = new SeenEvents()
   // Reuse the losing read: another next() would queue behind it and drop its frame.
   private pendingRead: Promise<FrameRead> | undefined
   // A planned host restart ends the stream and the result read; both resume under this execution.
   private readonly restart: ReturnType<typeof hostRestartReconnect>
   private readonly resultRestart: ReturnType<typeof hostRestartReconnect>
+  private readonly statusRestart: ReturnType<typeof hostRestartReconnect>
 
   constructor(
     private readonly handle: RetainedRunHandle,
@@ -164,6 +242,7 @@ export class RetainedObservation {
     this.restart = hostRestartReconnect(signal, position?.deadlineMs, capacityWindowMs)
     // Stream frames reset only the stream's backoff. The concurrent result read has its own window.
     this.resultRestart = hostRestartReconnect(signal, position?.deadlineMs, capacityWindowMs)
+    this.statusRestart = hostRestartReconnect(signal, position?.deadlineMs, capacityWindowMs)
     this.capacityWindowMs = capacityWindowMs ?? CAPACITY_RETRY_WINDOW_MS
     const observed = position?.observed
     if (observed?.executionId === handle.controlRef.executionId)
@@ -183,8 +262,15 @@ export class RetainedObservation {
       firstFailure ??= this.failure
       if (outcome === 'replay-tail') {
         replayExactTail = true
+      } else if (outcome === 'opening-timeout') {
+        // This read never reached a worker frame. Reopen only that execution, from the
+        // same position. A settled result allows one final silence-bounded attempt.
+        if (replayExactTail || this.signal.aborted) break
+        const next = await this.awaitReplay()
+        if (next === 'spent' || this.exactResultFailure) break
+        replayExactTail = next === 'exact'
       } else if (this.statusEnd !== undefined) {
-        const next = await this.awaitStatusEnd()
+        const next = await this.awaitReplay()
         if (
           next === 'exact' &&
           !replayExactTail &&
@@ -237,15 +323,15 @@ export class RetainedObservation {
     yield await this.resultFrame()
   }
 
-  /** Wait for the exact result, or until the stream a provider ended from status is read again. */
-  private awaitStatusEnd(): Promise<'exact' | 'replay' | 'spent'> {
+  /** Wait for the exact result or the next bounded read of this execution. */
+  private awaitReplay(): Promise<'exact' | 'replay' | 'spent'> {
     const now = Date.now()
-    this.statusEndSince ??= now
+    this.replayWaitSince ??= now
     // A run deadline only shortens the window: past it the quiet-interval probe takes over.
     const deadlineMs = this.position?.deadlineMs ?? 0
-    const windowEnd = this.statusEndSince + this.capacityWindowMs
+    const windowEnd = this.replayWaitSince + this.capacityWindowMs
     const end = deadlineMs > 0 ? Math.min(deadlineMs, windowEnd) : windowEnd
-    const waitMs = Math.min(cappedDoublingMs(++this.statusEndWaits, 1_000, 30_000), end - now)
+    const waitMs = Math.min(cappedDoublingMs(++this.replayWaits, 1_000, 30_000), end - now)
     let release = () => {}
     return new Promise<'exact' | 'replay' | 'spent'>((resolve) => {
       // The wait is the observation's own work, so its timer keeps the process alive.
@@ -302,7 +388,9 @@ export class RetainedObservation {
     const readMs = runtimeLimitMs('retained-status-read-seconds')
     const clear = Number.isFinite(readMs)
       ? armDeadlineTimer(readMs, () =>
-          deadline.abort(new Error(`no status answer within ${readMs} ms`)),
+          deadline.abort(
+            Object.assign(new Error(`no status answer within ${readMs} ms`), { code: 'ETIMEDOUT' }),
+          ),
         )
       : () => {}
     const signal = AbortSignal.any([this.signal, deadline.signal])
@@ -314,6 +402,8 @@ export class RetainedObservation {
       )
       if (status.status === 'running') {
         this.lastObservedAt = Date.now()
+        this.statusRestart.settled()
+        this.resultRestart.reached()
         return
       }
       cause = new Error(`provider status reads ${status.status}`)
@@ -324,6 +414,9 @@ export class RetainedObservation {
       clear()
     }
     if (this.exactResultSettled) return
+    // An outage says nothing about the run: ask again, as the read of its result does.
+    if (await this.statusRestart.retry(cause, 'read')) return
+    this.signal.throwIfAborted()
     throw Object.assign(
       streamFailure(
         'retained provider observation exceeded its quiet interval; exact execution remains pending',
@@ -378,7 +471,13 @@ export class RetainedObservation {
           'exact-result',
           this.handle.controlRef.executionId,
           this.position?.onEvidence,
-          () => this.handle.result(),
+          async () => {
+            // The handle validates the result's session, run and execution. Keep only its
+            // counters for teardown. The answer still has to win the abort race below.
+            const result = await this.handle.result()
+            this.exactUsage = result.usage
+            return result
+          },
         )
       this.exactResult = awaitAbortable(Promise.resolve().then(read), this.signal)
       const settle = (...failed: [error?: unknown]) => {
@@ -405,9 +504,35 @@ export class RetainedObservation {
         for (const wake of [...this.exactWakers]) wake()
         if (retry) this.readExactResult(true)
       }
-      void this.exactResult.then(() => settle(), settle)
+      void this.exactResult.then((result) => {
+        this.recordedThrough = this.terminalSequence(result)
+        settle()
+      }, settle)
     }
     return this.exactResult
+  }
+
+  // The result reader can reach the end of a retained execution before its independent
+  // event subscription. Only a positioned terminal from that same run proves a finite backlog.
+  private terminalSequence(result: AgentTurnResult): number {
+    const terminal = result.events?.at(-1)
+    const { runId, executionId } = this.handle.controlRef
+    if (
+      !terminal ||
+      !isTerminalEnvironmentEvent(terminal) ||
+      !executionId ||
+      terminal.data.executionId !== executionId ||
+      terminal.data.runId !== runId
+    )
+      return -1
+    try {
+      assertEventBinding(terminal, this.handle.controlRef)
+      const { cursor, eventId, sequence } = extractTransportEventIdentity(terminal)
+      if (cursor !== undefined || eventId !== undefined) return sequence ?? -1
+    } catch {
+      // An invalid optional position gives no extra reads. Stream frames still validate below.
+    }
+    return -1
   }
 
   private onExactResult(waker: () => void): () => void {
@@ -473,9 +598,7 @@ export class RetainedObservation {
     }
   }
 
-  private acceptFrame(event: AgentEnvironmentEvent): boolean {
-    this.observedFrames += 1
-    if (this.exactResultSettled) this.framesAfterResult += 1
+  private assertBinding(event: AgentEnvironmentEvent): void {
     // Another execution's event is never evidence: the PROVIDER's contract broke (#1204).
     try {
       assertEventBinding(event, this.handle.controlRef)
@@ -485,16 +608,21 @@ export class RetainedObservation {
         { code: 'RETAINED_EVENT_BINDING_INVALID', cause: error },
       )
     }
+  }
+
+  private acceptFrame(event: AgentEnvironmentEvent): boolean {
+    this.assertBinding(event)
+    this.observedFrames += 1
     const identity = extractTransportEventIdentity(event)
     const eventId = identity.eventId ?? identity.cursor
     if (eventId !== undefined) {
       // A replay re-sends the frame the provider built from the same buffered record, so equal
       // frames have equal JSON text; a native hash of that text keeps the per-frame cost of this
       // check far below a canonical walk, which a coordinator taking hundreds of MB a minute cannot
-      // afford on its one event loop. Each part is hashed apart, in the same 64 characters per
-      // event, so a changed replay names what changed: a frame's data from the provider's buffer,
-      // or usage and normalization from its mapping (frontier-schur-puncture2-native-20261211a died
-      // on event 16208 with no record of which).
+      // afford on its one event loop. Each part is hashed apart, so a changed replay names what
+      // changed: a frame's data from the provider's buffer, or usage and normalization from its
+      // mapping (frontier-schur-puncture2-native-20261211a died on event 16208 with no record of
+      // which).
       const digest = replayDigest(event)
       const prior = this.seenEvents.get(eventId)
       if (prior !== undefined) {
@@ -504,15 +632,29 @@ export class RetainedObservation {
             { code: 'RETAINED_EVENT_DUPLICATE_CHANGED' },
           )
         }
+        if (this.exactResultSettled) this.unconfirmedFrames += 1
         return false
       }
       this.seenEvents.set(eventId, digest)
     }
+    const { sequence } = identity
+    if (
+      eventId !== undefined &&
+      sequence !== undefined &&
+      sequence > this.lastSequence &&
+      event.data.executionId === this.handle.controlRef.executionId &&
+      event.data.runId === this.handle.controlRef.runId
+    ) {
+      this.lastSequence = sequence
+      if (this.exactResultSettled && sequence > this.recordedThrough) this.unconfirmedFrames += 1
+    } else if (this.exactResultSettled) this.unconfirmedFrames += 1
     // A replayed frame is not progress: a provider repeating one cursor must not hold a finished turn open.
     this.lastObservedAt = Date.now()
     this.restart.settled()
-    this.statusEndSince = undefined
-    this.statusEndWaits = 0
+    this.statusRestart.settled()
+    this.resultRestart.reached()
+    this.replayWaitSince = undefined
+    this.replayWaits = 0
     // AgentSession.events accepts a stable id as its exclusive position. A payload-only
     // identity can deduplicate frames but cannot promise a resumable transport position.
     this.canReplayLastFrame =
@@ -572,10 +714,10 @@ export class RetainedObservation {
     let advanced = true
     try {
       while (true) {
-        if (this.framesAfterResult >= RETAINED_OBSERVATION_BATCH_EVENTS) {
+        if (this.unconfirmedFrames >= RETAINED_OBSERVATION_BATCH_EVENTS) {
           this.failure ??= this.exactResultFailure ?? {
             error: streamFailure(
-              `retained provider stream sent ${RETAINED_OBSERVATION_BATCH_EVENTS} frames after its exact result; the rest were not read`,
+              `retained provider stream sent ${RETAINED_OBSERVATION_BATCH_EVENTS} frames outside the recorded progress of its exact result; the rest were not read`,
             ),
           }
           return 'stop'
@@ -624,6 +766,17 @@ export class RetainedObservation {
         }
         this.pendingRead = undefined
         if (observed.value.done) return this.sawTerminal ? 'stop' : 'interrupted'
+        if (
+          this.observedFrames === 0 &&
+          this.handle.capabilities.streaming?.replay === true &&
+          openingReadTimeout(observed.value.value)
+        ) {
+          this.assertBinding(observed.value.value)
+          this.failure = {
+            error: streamFailure('retained event subscription timed out before its first frame'),
+          }
+          return 'opening-timeout'
+        }
         if (
           statusSettledEnd(observed.value.value) &&
           observed.value.value.data.replayUnavailable !== true

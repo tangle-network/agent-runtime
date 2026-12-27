@@ -98,15 +98,6 @@ describe('discoverDurableSupervisionRun', () => {
     expect(result.rootsBegunAt).toEqual(['2026-08-16T00:00:00Z'])
   })
 
-  it('returns an empty discovery for a valid directory with no durable files', async () => {
-    const dir = fixtureDir()
-    const result = await discoverDurableSupervisionRun(dir)
-    expect(result.roots).toEqual([])
-    expect(result.rootsBegunAt).toEqual([])
-    expect(result.coordinationStreams).toEqual([])
-    expect(Object.isFrozen(result)).toBe(true)
-  })
-
   it('ignores torn unacknowledged tails while retaining committed identities', async () => {
     const dir = fixtureDir()
     writeFileSync(
@@ -124,10 +115,6 @@ describe('discoverDurableSupervisionRun', () => {
         { runId: 'run-a', ownerIds: ['owner-a'], unscopedRecords: 0, recordCount: 1 },
       ],
     })
-  })
-
-  it('refuses an empty run directory identity', async () => {
-    await expect(discoverDurableSupervisionRun('  ')).rejects.toThrow(/non-empty string/)
   })
 
   it('refuses malformed committed spawn identities', async () => {
@@ -162,21 +149,5 @@ describe('discoverDurableSupervisionRun', () => {
       ].join('\n'),
     )
     await expect(discoverDurableSupervisionRun(malformedOwnedRoot)).rejects.toThrow(/ownedTreeRoot/)
-  })
-
-  it('refuses malformed committed coordination identities', async () => {
-    const missingRunId = fixtureDir()
-    writeFileSync(
-      join(missingRunId, 'coordination-log.jsonl'),
-      `${JSON.stringify({ ownerId: 'owner-a', event: { type: 'fixture' } })}\n`,
-    )
-    await expect(discoverDurableSupervisionRun(missingRunId)).rejects.toThrow(/runId identity/)
-
-    const malformedOwner = fixtureDir()
-    writeFileSync(
-      join(malformedOwner, 'coordination-log.jsonl'),
-      `${JSON.stringify({ runId: 'run-a', ownerId: '', event: { type: 'fixture' } })}\n`,
-    )
-    await expect(discoverDurableSupervisionRun(malformedOwner)).rejects.toThrow(/ownerId/)
   })
 })

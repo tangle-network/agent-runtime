@@ -1,3 +1,213 @@
+## 17.0.2
+
+Runtime installs beside `@tangle-network/agent-eval` 4 as well as 2 and 3. Nothing Runtime uses changed in 4.0.0. `@tangle-network/agent-bench` stays on 3, because its stored results were measured there.
+
+`sandboxCheckRunner` runs a candidate through the sandbox's exact launch, so everything the candidate started ends with its check and cannot reach the next candidate's check in the same box. The check program goes in on stdin instead of the command line, and a candidate that outruns `timeoutMs` counts as crashed. A channel with only `exec` works as before. Earlier versions use a plain `exec`: on a sandbox that keeps background programs running after a command, what one candidate leaves there is still running during the next candidate's check. Upgrade if several candidates share one box.
+
+The profile-authoring skill no longer shows a worker that pays from a subscription. Its example runs on `tangle-router`, and the skill says to leave out who pays unless the admitted profile for that seat names it. A lead that copied the old word started workers nobody could pay for.
+
+A run that Sandbox finished, but whose answer was cut off on the way (`ANSWER_INCOMPLETE`), now counts as done. Runtime read it as a failed turn, so a driver, a lead or `runAgentRounds` started the same work a second time, with a second bill and a second push or e-mail. The turn keeps the text that arrived, its events say the end is missing, and the whole answer is in the session's messages.
+
+A lead now hears inside its running turn that a worker finished, failed or may be stuck. It heard at its next wake, after the turn. The note says who, how it ended and which `observe_agent` call reads the result, and workers that end together share one note. It goes to leads whose harness reads a message at its next model call, as `@tangle-network/cli-agent-registry` records it: Claude Code, Codex, OpenCode and Pi with 0.15.600, more with later versions. The provider must offer live steering. Every other lead keeps the wake after its turn. A note is never sent twice when its delivery is unknown; its events then come with the next wake.
+
+`claimsAuthority`, the check `send_mail` runs on a subject and a body, now normalises text before it compares it with the reserved phrases. A message that passes is delivered exactly as it was written.
+
+A call refused because the key's monthly limit is used up (HTTP 402, `monthly_budget_exhausted`) is now treated like every other refusal for money: a lead waits and asks again, or ends as `budget-exhausted`. Before, it counted as an ordinary failure.
+
+Model prices from the Router catalog at e2a674a8ed (committed 2026-12-25): 152 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+
+Remove an internal depth check nothing called. Router refuses calls nested too deep, as before. No exported name changes.
+
+## 17.0.1
+
+17.0.0 was published without a full production run. 17.0.1 adds the repairs below; it was released after its complete checks and before its first production run.
+
+- A refused connection that a harness only prints, as Claude Code's `API Error: Connection refused … (ECONNREFUSED)`, now counts as an outage and is tried again, up to `same-cause-attempts` (3 unless the run sets it). Before, it counted as failed work, and the second one in a row ended the lead.
+- A run whose lead threw while every worker was already down now settles `driver-failed` with the lead's error. Before, it settled `all-children-down` without the error.
+- The conformance manifest's cleanup evidence names cases that exist, so `cleanup-settlement` can be proven again. Nothing a consumer imports changes.
+
+It also adds one thing:
+
+- Tool calls and results a subagent makes now carry `childId`, the id of the call that started it, and `childTitle`, its name, on `ExecutorProgressEvent`, `RuntimeStreamEvent` and in `root-stream.jsonl`, when the provider says which subagent made them.
+
+## 17.0.0
+
+`spawn_worker` now asks a manager to give a `goodWhen` command for every worker whose output a program can test. Its description says the command must fail on missing or wrong output and pass on a correct "nothing found" report, and that a criterion alone is recorded as not judged unless the run's `judgeWorker` reads it. No behavior changes.
+
+The private store's local budget now counts an object stored while a full offload pass was running. Before, the pass left it out of `localObjects` and `localBytes` until the next full pass, so a host could keep more than `localBudgetBytes`. No stored bytes were lost.
+
+One failed turn no longer ends a subscription run that has a dollar limit. When a turn fails or is cut off and its harness reports no use, only that turn fails: the agent tries again, or its lead hears why, and the run goes on. Before, the unknown use closed the limit for the whole run.
+
+The turn's use stays unknown and is never counted as zero. Its receipt in `subscriptionTurns` has no `usd` and says `failed: true` (new and optional), and the run's total says `tokensKnown: false` and `usdKnown: false`. A subscription bills nothing for such a turn, and the limit goes on counting every turn that reports its use. The list price of the lost turn is missing from that count, so only a spend whose every receipt has a `usd` shows that a limit was kept. A turn that finishes without reporting its use still closes the limit, and so does an unknown bill.
+
+A run that stops because its records could not be saved now keeps every manager's coordination credential, so a nested manager's kept box can hand in and hire again once the run resumes. Before, only the root's credential survived. A resumed run also stores that credential with the lifetime of its own deadline, or none, instead of the lifetime the first process stored. A spawn whose record cannot be saved no longer raises an unhandled rejection in the supervising process.
+
+A supervisor's memory no longer grows with everything its agents stream. The events and tool calls of a turn go to the run's files as they arrive, and a finished turn is read from its stored result; memory keeps where each item is. Stored results keep their bytes and addresses. `ResultBlobStore` has an optional `openList`, which the file store implements and which returns a `StoredListWriter`: a store without it leaves the turn in memory, as before.
+
+A call the provider refuses because the payer's balance or budget is too low (HTTP 402 with a code such as `balance_below_useful_answer` or `insufficient_balance`) no longer uses up the retries for transient failures. The provider refuses it both when the money is gone and when another call only holds it, so Runtime asks the run which it is:
+
+- While another agent of the run is at work, a refused root or lead waits and asks again: after 2 seconds, doubling to 5 minutes, and at once when that agent ends. Its agents keep working.
+- When the refusals repeat and nobody else is at work, the money is gone, and it ends as `budget-exhausted`. A root with `driverRetry.pauseRootStops` pauses instead: 2 seconds at first, doubling to 60 minutes, and a steer ends the pause. A lead below such a root waits with it.
+- A refusal read back from an earlier process does not count. A run that is reopened starts a new turn at once.
+
+The same holds for a computer the provider refuses a root or lead for money. The provider's code and figures stay in the attempt's error. A 402 with any other code is handled as before.
+
+The Tangle provider sends a tool's picture in three places (`data`, `normalized` and `providerEvent`). All three name the one stored picture, so neither the turn nor the root stream holds it whole.
+
+`priceTokens` now uses the price in force on the date of the Router catalog it was copied from. Before, a model with a dated price change could be copied at the wrong one: Gemini 4 Argon stayed at the rate that ended on 30 November 2026, half of what the Router charges, and Gemini 3.8 Flash already carried the rate that starts on 1 January 2027. Work whose provider reports no cost is estimated from these prices. Ordinary dollar limits do not count an estimate, but a subscription session's `maxUsd` is checked against them, so there a limit on Argon let through about twice the list price it named.
+
+A worker that can write to its siblings (`peerMail`) keeps its open turn when the run's process is replaced. Its mail address was a random path held only in memory and part of the request a replay must match, so every such replay failed with "retained run intent conflicts with replay material". The address is no longer part of that request, and with `coordination.authentication.signingKeys` it stays the same across processes, so a recovered worker still reads and sends mail.
+
+The machine size a `spawn_worker` call asked for is now journaled and asked for again on recovery, and it applies to workers that lead workers of their own.
+
+A replay that does conflict names the parts of the request that differ, never their values, and counts toward `same-cause-attempts` whatever its siblings are doing, so the worker ends after a few tries and its lead reads why.
+
+A turn that the Router refuses with `provider_disabled`, because every company account for that provider is refused or paused, now pauses like its other provider refusals instead of ending as a failure.
+
+Model prices from the Router catalog at 7aa2349fee (committed 2026-12-24): 152 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+
+A run's record can now say a worker's output was bad. A manager names what would show the work is good with `goodWhen` on `spawn_worker` (a command, a one-sentence criterion, or both), and the run's `judgeWorker` answers before the worker's environment is released. The worker's `settled` record and its manager then carry `judgement`: `pass`, `fail` or `not-judged`, with the reason and who judged. `valid`, `score`, selection and retries do not change. `steer_agent` takes an optional `expect`, recorded with the instruction, for what the steer should change and by when.
+
+A driver turn that ends with Sandbox's `model_request_flagged` code stops the run instead of retrying, and a turn's `models_called` frame fills `nativeReportedModels`, so a settlement names every model the turn called.
+
+A long lead turn now saves. Runtime wrote a finished turn as one string, and JavaScript refuses a string over about 537 million characters, so a turn that streamed more than about 210 MB failed at its last step with "Invalid string length". `FileResultBlobStore` now writes and reads a result in pieces, the stream file is written in bounded pieces, and a turn's copies share their text, so a 680 MB turn saves within Node's default heap. Records already on disk still open, and a run that failed this way can be resumed. A failure record now also carries the error's stack.
+
+When an operator gives a run more time, its open workers get it too. A resumed worker used to take back the deadline recorded when it started. For a worker without a time box of its own, that was the run's old deadline, so it was stopped as "child deadline exceeded" as soon as the run resumed. It now follows the run's new deadline, or has none when the run has none. A worker whose lead gave it a time box still ends there.
+
+A run without a deadline now goes on reading a turn it cannot reach for up to 24 hours per outage, as a run with a deadline already did until that deadline. Before, one failed read could lose a worker to its manager while the worker was still running. A status read that gets no answer now counts as an outage and no longer abandons the turn. `capacityRetryWindowMs` still sets a shorter wait.
+
+A turn that ends with `TURN_PREEMPTED`, because its computer was moved to another host, now counts as a platform interruption, like `EXECUTION_INTERRUPTED`. A play continues it instead of reading it as failed work.
+
+`release:check` is now four scripts, `release:check:package`, `release:check:latency`, `release:check:suite` and `release:check:queues`, which it runs in order. Each can be gated by itself, so a release is checked on several hosts at once and a failed part is run again alone.
+
+Remove the unused `conformance:capacity` script. Nothing a consumer imports changes.
+
+A picture in a tool result is now stored once. Runtime kept each picture as base64 text in the turn, in `root-stream.jsonl` or the node's stream, and in the finished result. The text now goes to the run's blob store, and the event holds `runtime-blob:sha256:<hex>` in the same field; `FileResultBlobStore.get('sha256:<hex>')` answers the text. This covers base64 of 8,192 characters or more inside a tool call; an agent's own text never changes. When a restarted supervisor is sent a running turn from its start, the stream file no longer takes a second copy of tool calls and results it already holds. Older records are read as before.
+
+An operator can give a run that stopped before it settled more time. `supervisePursuit`'s `reopen` with a `budget` used to need a settled run, and a plain resume refuses any changed limit, so a run whose deadline had passed could only settle. On an unsettled run, `reopen.budget` may now lift or extend the recorded deadline, and nothing else: every other limit must equal the recorded one, earlier spend still counts, and a stop already requested is still applied. The `reopened` journal event has no `prior` for such a run.
+
+`withdrawRunCancel`, exported from `./durable`, takes back a run cancel that no supervisor applied. A cancel request outlives the supervisor it was written for, so the next start of the run applied it and ended a run its operator meant to continue. The withdrawal names an operator and a reason, keeps the request under `cancellations/withdrawn/`, and refuses while a supervisor may hold the run, once any supervisor answered the request, and for a settled run.
+
+A lead can see when a worker has no machine. `observe_agent` says since when the worker waits, how often the provider refused it and when it asks again, and such a worker is never reported as running, steerable or stalled. `steer_agent` and `answer_question` hold a message for a worker that has not started and deliver it when it starts. The lead hears once when a worker is refused a machine and once when that worker starts.
+
+`observe_agent`, the tree and event views and the `spawn_worker` outcome now say why a waiting worker has not started: its admission `gate` (`slot`, `budget` or `seat`) and, for a model seat, the `resumeAt` when that seat reopens, next to the worker's own `deadlineAt`. When the seat reopens after that deadline they add `willRunInThisRun: false` and a `waitNote`, so a manager can cancel the worker or do the work itself instead of steering a worker that cannot act in this run.
+
+`DownMessageDeliveryOutcome`, exported from `./kernel`, gains the member `'not-started'`, which `steer_agent` reports for a live worker whose inbox is not open yet (see the `steer_agent` entry below). It is the `outcome` of a recorded down-message delivery and the key of `downMessageRefusalReasons`, so code that switches exhaustively over it, or keys a `Record` by it, must handle `'not-started'`.
+
+The profile-authoring skill now says that a harness's own tools, subagents included, stay on when a profile leaves them out of `tools`. Switching one off takes `false` and a reason in `metadata.toolsOff`. No runtime behavior changes.
+
+`runToolLoop`, `streamToolLoop` and the manager's brain loop now run on one tool loop. When a provider, or Tangle Router passing on its message, refuses a request as longer than the model's context window, the loop shortens the old middle of the conversation and sends that turn again; the first instruction, the latest user message and the latest tool calls with their results stay word for word. No request is shortened before a refusal. Each shortening is reported: `historyShortened` on the next `event` step of `streamToolLoop` and on the `ToolLoopResult` of `runToolLoop`.
+
+`spawn_worker` now copies the harness, `model.provider`, `model.default` and `model.reasoningEffort` a manager leaves out of a child profile from the manager's own stage, when every one of those the child does name matches it, and lists what it copied as `inherited`. The reply also says whether the new worker can start workers of its own (`canLead`, with a `leadNote` saying why not). A profile field written in the wrong place is refused with where it belongs; a budget refusal states the one amount a new spawn can get, what is free now, apart from what running workers hold; a workspace that cannot be read for now returns `workspace-unavailable` with `retryAfterMs`; and `spawn_worker` no longer offers `resources` where the run admits no machine request, or `budget.maxUsd` where the run has no dollar limit. A coordination tool call that returns a refusal is recorded in `tool-timing` with `ok: false` and its `refused` code. New type exports: `SpawnCeilings`, `TemporaryReadFailure`.
+
+`steer_agent` now answers `delivered: false, outcome: "not-started"` for a live worker whose inbox is not open yet, telling the sender to try again shortly instead of "can never receive"; `runtime-has-no-inbox` and its "can never receive" wording stay for executors that truly have no inbox.
+
+## 16.0.0
+
+`spawn_worker` and `run_graph` read a file inside the manager's workspace however its path is written: absolute, `~/`, relative to the workspace root, or relative to the one top-level folder that holds it. A binary file under `resources.files` arrives as `<path>.b64` with the restore command in the child's instructions. Paths outside the workspace stay refused, and a refusal names every bad file and the call that works. `environmentReader` takes the environment's `exec`; without it only root-relative text paths resolve.
+
+Model prices from the Router catalog at 611fb16211 (committed 2026-12-20): 127 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+
+Runtime reads harness token usage through `decodeUsage` and `USAGE_ROWS` from `@tangle-network/harness-sessions` (now `^1.0.32`): `decodeHarnessUsage`, `parseCodexUsageRecord`, the opencode `step_finish` projection and the shared-box opencode step receipt all decode with the same rows the Sandbox, cli-bridge and agent-eval use. Codex and Claude reports keep `input` and `output` required; an unreported cache or reasoning counter is now absent instead of a refused receipt, and a Claude `assistant.usage` delta frame that omits an unchanged counter reads as no change. Harness transcript capture takes its roots from each harness's harness-sessions store declaration, so it now covers every harness with a text store (Kimi Code, Factory, Grok, nanocode, Prime, Exo and the XDG and archived Claude and Codex roots) instead of four. Tool-part decoders are keyed by wire shape (opencode part, Anthropic `tool_use`, OpenAI tool call) and each harness names the shapes it emits.
+
+Local harness commands are now built from the `@tangle-network/cli-agent-registry` harness rows (`^0.15.591`) instead of Runtime's own five-row table. `LOCAL_HARNESSES` is every registry row with a plain one-shot exec launch that the profile materializer also lowers: claude-code, codex, opencode, pi, kimi-code, grok, factory-droids, amp, hermes, openclaw and nanocode. So harnesses such as `grok` and `factory-droids` run locally. Model, effort and permission flags come from each row's exec-wire controls through `resolveControls`. A control the local path cannot pass (a hook, an environment variable or a file) is refused at admission. Profile MCP admission reads the materializer's config row (`@tangle-network/agent-profile-materialize` `^1.1.571`). The native sub-agent tool lists and the worker-lineage aliases are read from the rows. The argv for the old five harnesses, including reproducible Codex, is unchanged.
+
+Breaking (`@tangle-network/agent-runtime/mcp`):
+- `LocalHarness` widens from the five ids `claude-code | codex | kimi-code | opencode | pi` to every local registry row's id. Code that switches exhaustively on it, or assigns it to a narrower union, no longer compiles. Migrate by matching on the string id with a default branch, or by testing membership with `LOCAL_HARNESSES.includes(id)`.
+- `collidesWithHarnessNativeTool` returns `ReadonlyArray<AgentHarnessId>` (the registry's harness ids) instead of `ReadonlyArray<'codex' | 'claude-code' | 'opencode'>`. Treat each entry as a harness id string. Which harnesses publish a sourced list is now each row's `events.subagentTools`.
+
+A pi harness invocation now passes a profile's provider as `--provider <provider> --model <id>` instead of throwing for every provider but anthropic.
+
+Model prices from the Router catalog at 1ba5954219 (committed 2026-12-19): 127 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+
+## 15.0.18
+
+Reduce connection resets when a coordination client reuses an idle HTTP socket after an event loop stall. The listener allows extra time for queued bytes without retrying a tool call or extending its execution deadline.
+
+Report live, queued and available worker slots on each spawn without rebuilding the full history of the manager's children.
+
+Trace graph checks through success, failure and recovery. Each attempt links to its command receipt, and replaying a receipt adds no extra tool call.
+
+Graph runs now accept the same `onCoordinationEvent` callback as ordinary supervision. Runtime waits for the caller to commit each record before applying the graph's own routing.
+
+When a graph resumes after multiple interruptions, a check with an initially unknown profile now stops if its committed receipt is missing or changed. An intact receipt still replays without running the command again.
+
+Release checks run independent integration tests side by side once the timing and memory checks finish. A failure in any group still stops the release.
+
+When a retained worker times out, keep usage reported during cleanup as a lower bound without accepting the late answer.
+
+Model prices from the Router catalog at 9d2d20c8f4 (committed 2026-12-16): 127 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+
+Managers drain child results in publication order without rescanning the whole team or attaching another listener to every unfinished worker on every read. Waiting readers can resume after an empty batch, and each result still waits for its journal acknowledgement.
+
+Nested managers watching the same inbox share a timer. Idle managers wake when requests change. Pending cancellation and steering keep their regular checks.
+
+## 15.0.17
+
+Provider executions can carry a per-environment model send budget through creation and replay. Runtime requires proof of the same authorization before dispatching a turn. Supervisory usage limits remain separate. A missing or inconsistent dispatch reply leaves the original environment available for recovery.
+
+When Bridge refuses a retained turn before dispatch, keep its subscription error and sign-in guidance in the graph result and replay.
+
+Runtime now recovers tool actions from both generations of Codex exec recordings. It keeps the actual search query when a start arrives empty and marks declined calls and explicit tool failures in progress events.
+
+A provider manager whose settlement keeps its environment (`retainRestorePoint` for the root, or `retainedAtSettlement: 'keep'`) now keeps its stored coordination secret too, so a reopen in the kept environment renews that secret in place and its harness still reaches its coordinator. Runtime used to delete the secret when the manager's drive ended. Sandbox drops a box's proxy grant whose secret was deleted or created again, so the coordinator refused every call from the reopened box.
+
+Large maps avoid rebuilding the full worker history between settlements. File-backed spawn journals capture a consistent read prefix between local appends and release the write queue before replay.
+
+A retained provider profile with `outputText: true` delivers its final assistant message in `content`. This preserves multiline text, fences and embedded JSON after tool use. Empty answers, incomplete streams and failed native turns remain failures.
+
+Use inline workspace paths in authored `run_graph` node profiles, including nested map items. Runtime pins each path once per call, returns SHA-256 receipts for each mount, and joins retries while reads are in flight.
+
+Large maps and routed flows now look up individual workers directly and skip unused per-item capacity reports. The in-memory spawn journal reads each worker's history without scanning its siblings.
+
+Interactive workers keep separately named steers distinct even when the text matches. Receipts now report terminal acceptance as queued and flag unconfirmed delivery when a prompt conflicts or its outcome is unknown.
+Shutdown can settle an in-flight submission even when the provider has not returned its acknowledgement.
+
+Reading a coordination journal now skips rows before the cursor and builds only the requested page. The cursor and count of remaining matches still span restarts.
+
+Supervised drivers now share live usage across nested grants. Measured worker tokens consume their reservation as they arrive and stop active drivers at the team limit. Settlement replaces the in-flight charge. Executors that report only at completion can still exceed their grant before Runtime receives a measurement.
+
+After a restart, managers can continue independent work without first fetching every settled worker’s output. Recovery instructions also distinguish partial files from verified results.
+
+`observe_agent` now skips live event history when a worker read explicitly sets `events: false` without a cursor. The response marks events as omitted and keeps progress, output and settlement evidence. Default and cursor reads are unchanged.
+
+Runtime now reports failed and interrupted OpenCode shell commands even when the tool part finished normally. Streams and traces keep the recorded exit code and output. Older records without an exit keep the tool's reported outcome.
+
+Graph prompt readers and editors can select one inline instruction on a node that keeps the native system prompt. They leave shared YAML and lists of multiple instructions alone.
+
+Nested supervisors share a single pass over an unchanged coordination log. They reopen only their own records in commit order. A changed file is read afresh.
+
+Use `getSqlSnapshotBlobFields` from the kernel to inspect a few fields in a verified SQL snapshot without copying the rest of the result.
+
+SQL replay parses verified chunks directly, avoiding a second full-size allocation for the serialized transcript. Legacy inline records use the same reader.
+
+Retained provider turns now save their tool calls with the attempt's transcript receipt. A coordinator restart or expired workflow can leave a worker without a final result while its recorded calls remain available for inspection.
+
+Release a settled worker through the environment that dispatched it. A later status read can see the same run without owning the native session that occupies its slot.
+
+Retained workers can resume recording progress and usage when the initial event request times out. Runtime reopens the stream for the same execution on providers that advertise replay.
+
+Retained agents now keep the final answer and usage when their recorded result arrives thousands of events ahead of the live reader. Unpositioned and repeating streams still have a bounded drain.
+
+Model prices from the Router catalog at abb46b6ca3 (committed 2026-12-16): 127 model ids priced, a harness CLI id priced as its vendor's own, and the copy's Router commit date recorded so a release is prepared only from a copy at most three days old.
+
+The local workflow viewer keeps your zoom when you open a file and return to the graph. Long prompts, tool output and saved files fit on narrow screens.
+
+Managers polling the same control inbox in one timer cycle share a file metadata check. Turn boundaries, delivery retries and shutdown still read the current state.
+
+Live assistant output recovers the full text between sampled Sandbox frames and skips repeated snapshots. Repeated incremental words still appear as written.
+
+Reading a large SQL run blob with long unescaped strings takes linear time, and writing one through a synchronous SQL driver yields between chunk inserts.
+
+SQL blob writes capture input at admission and yield before decoding a large copy. The writer packs JSON directly into bounded rows, preserving stored bytes and existing record references.
+
+`createFencedSqlRunContext` stores result blobs over 64 Ki characters out of line in `<prefix>_blobs`, one bounded INSERT per 128 Ki-character chunk, and parses them only when read, in time slices. Loading and replaying a run with large transcripts no longer holds the event loop for hundreds of milliseconds per record. Existing inline blob records still load. A deployment that creates Runtime's tables itself must add `<prefix>_blobs (run_id TEXT, digest TEXT, char_start INTEGER, data TEXT, PRIMARY KEY (run_id, digest, char_start))`.
+A Runtime before this release cannot read a run that holds an out-of-line blob record, so roll a deployment back only to a release that has this change.
+
+Workers that deny every tool can finish a single answer without an early deadline reminder queuing another response. The deadline still applies.
+
+Roots with `driverRetry.pauseRootStops` now settle when no reservation refund can restore a positive token or named resource balance. A named resource with unknown usage also ends the wait.
+
 ## 15.0.16
 
 A native continuation the provider refused now fails with the provider's answer: the `RETAINED_NATIVE_CONTINUATION_NOT_ADMITTED` error carries the refusal's `acknowledgement` (status such as `boundary_mismatch`, message and actual boundary) and names the status in its message, so a caller can tell a refused operation, which resending only repeats, from a transport failure.

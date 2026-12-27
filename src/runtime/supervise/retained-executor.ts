@@ -15,9 +15,12 @@ import { isCredentialRefusal } from './credential-refusal'
 import type { DriverAttemptRecord } from './driver-attempt-evidence'
 import { causeChain, errorProperty, leavesBoxStanding } from './error-message'
 import { evidenceSnapshot } from './snapshot'
+import type { BinaryTextStore } from './stored-binary-text'
 import { type TraceRootWriter, traceRootWriter } from './trace-root'
+import type { TraceSource } from './trace-source'
 import type {
   AgentSpec,
+  ExecutionBindingReceipt,
   ExecutorContext,
   ExecutorFactory,
   ExecutorResult,
@@ -27,6 +30,7 @@ import type {
   SpawnEvent,
   SpawnJournal,
   Spend,
+  WorkerTraceEvidence,
   WorkspaceCheckpointMarker,
 } from './types'
 import { UNAVAILABLE_CODES } from './upstream-unavailable'
@@ -61,6 +65,10 @@ export interface RetainedExecutorContext {
    *  turn ended over its budget or past its deadline. */
   readonly holdOnSettle?: (spent: Spend) => boolean
   readonly admissions: readonly RetainedRunAdmission[]
+  /** Recovery only. A committed execution identity must survive an interrupted settlement. */
+  readonly priorMaterialization?: ProfileMaterializationReceipt
+  /** Read after mount. Later attempts can have known bindings on an initially unknown node. */
+  readonly readPriorBindings?: () => readonly ExecutionBindingReceipt[]
   readonly onReady?: () => void | Promise<void>
   readonly onAdmission: RetainedRunAdmissionHook
   /** How far an owner's retained execution's event stream was read, and the hook that moves it;
@@ -68,13 +76,20 @@ export interface RetainedExecutorContext {
   readonly observed?: RetainedObservedPosition
   readonly onObserved?: (observed: RetainedObservedPosition) => void
   readonly onResult: (result: ExecutorResult<unknown>) => Promise<void>
+  /** Register this invocation's synchronous usage read for an interrupted child. */
+  readonly onPendingSpend?: (read: () => Spend | undefined) => void
   /** Retain failure evidence without accepting a result or changing recovery state. */
   readonly onEvidence?: (out: unknown) => Promise<void>
+  /** Keeps the pictures of a streamed turn in the run's blobs, so the turn holds only their names. */
+  readonly storeBinaryText?: BinaryTextStore
+  /** Keeps what a turn streams in the run's files until its result holds it. */
+  readonly openList?: ResultBlobStore['openList']
   /** Persist an invocation's capture before its provider environment can be destroyed or reused. */
   readonly onHarnessTranscript?: (
     task: unknown,
     capture: HarnessTranscriptCapture,
     result: ExecutorResult<unknown> | undefined,
+    trace?: TraceSource,
   ) => Promise<void>
   /** Start this node's next invocation in its last one's environment and session, once that one
    *  committed its result: the scope journals `task` as the next `execution-input` and answers the
@@ -105,6 +120,7 @@ export function executorEvidenceWriter(args: {
   nodeId: string
   /** The exact attempt the evidence belongs to, recorded on the row rather than in the blob. */
   attemptId?: string
+  attemptTrace?: WorkerTraceEvidence
   nextSequence: () => number
   now: () => number
   /** The node's trace-root writer: evidence whose events its result already rooted gets none. */
@@ -120,6 +136,7 @@ export function executorEvidenceWriter(args: {
       kind: 'execution-evidence',
       id: args.nodeId,
       ...(args.attemptId === undefined ? {} : { attemptId: args.attemptId }),
+      ...(args.attemptTrace === undefined ? {} : { attemptTrace: args.attemptTrace }),
       outRef,
       ...(traceRoot === undefined ? {} : { traceRoot }),
       seq: args.nextSequence(),

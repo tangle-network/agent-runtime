@@ -770,7 +770,8 @@ describe('retained external supervisor recovery', () => {
     expect(prompts[1]).toContain(
       `Its files were restored from a checkpoint taken at ${checkpoint.at}`,
     )
-    expect(prompts[1]).toContain('Read the files you already wrote before you repeat any step')
+    // What the restored driver must be told, not its wording: check its files before it repeats work.
+    expect(prompts[1]).toMatch(/\bcheck\b[^.\n]*\bfiles\b[^.\n]*\bbefore repeating\b/i)
     expect(events).toContainEqual(
       expect.objectContaining({
         kind: 'workspace-restored',

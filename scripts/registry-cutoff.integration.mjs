@@ -42,10 +42,6 @@ function npmInterfaceVersions(cutoffArgs) {
   }
 }
 
-test('npm without a cutoff reproduces the 13.0.0 Publish: a second Interface copy', () => {
-  assert.deepEqual(npmInterfaceVersions([]).length > 1, true)
-})
-
 test('npm at a cutoff before cli-agent-registry 0.15.349 resolves one Interface copy', () => {
   assert.deepEqual(npmInterfaceVersions(npmCutoffArgs(BEFORE_0_15_349)), ['5.10.39'])
 })

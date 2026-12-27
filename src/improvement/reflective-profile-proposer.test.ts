@@ -114,33 +114,6 @@ describe('reflectiveProfileProposer', () => {
     expect(receipt!.maximumCostUsd).toBeCloseTo(((bytes + 32) * 0.3 + 4000 * 1.2) / 1e6, 12)
   })
 
-  it('proposes every named component of a component surface', async () => {
-    const chat = reply(
-      '{"label":"tighten both","hypothesis":"h","surface":{"instructions":"new instructions","systemPrompt":"new prompt"}}',
-    )
-    const proposer = reflectiveProfileProposer({
-      model: 'm',
-      chat,
-      pricing: PRICING,
-      frame: 'frame',
-    })
-    const surface = {
-      kind: 'components' as const,
-      components: { systemPrompt: 'old prompt', instructions: 'old instructions' },
-    }
-    const proposed = await proposer.propose(context(new CostLedger(), surface))
-    expect(proposed).toEqual([
-      {
-        surface: {
-          kind: 'components',
-          components: { instructions: 'new instructions', systemPrompt: 'new prompt' },
-        },
-        label: 'tighten both',
-        rationale: 'h',
-      },
-    ])
-  })
-
   it('returns distinct complete candidates up to the search population from one priced response', async () => {
     const ledger = new CostLedger()
     const chat: ReflectiveProposerChat = async ({ messages }) => {

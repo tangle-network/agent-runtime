@@ -150,8 +150,6 @@ arguments, code, summaries, and prompt rewrites.
 
 ## Verification and dependencies
 
-`tests/kernel/jev-composition.test.ts` exercises the existing registry/graph and local
-call ordering with deterministic injected responses. It is not a live Jev benchmark.
 No new Runtime dependency or public orchestration primitive is needed. Production
 consumers need the released Eval adapter and the native Router endpoint; do not
 claim support merely because an unpublished import appears in a snippet.

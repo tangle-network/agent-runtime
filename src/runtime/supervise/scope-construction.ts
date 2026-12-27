@@ -5,9 +5,11 @@ import { checkInIdleMs } from './deadline'
 import { freeSlots } from './dispatch'
 import { driverRetryHistory } from './driver-retry-history'
 import { errorText } from './error-message'
+import { type WorkerReach, workerReachListeners } from './machine-wait'
 import { isTerminalNodeStatus } from './node-status'
 import { owners } from './retained-owner-state'
 import { registerScopeRetainedOwner } from './retained-scope-owner'
+import { bindRunMoney } from './run-money'
 import {
   admissionSeals,
   barrenPauseRecorders,
@@ -26,7 +28,14 @@ import {
 } from './scope-capabilities'
 import type { LiveChild, ScopeArgs } from './scope-contract'
 import { assertRecursiveReservationPolicy } from './scope-identity'
-import { makeTreeView, readLiveTeam, reenteredWorkers, summarizeTeam } from './scope-observation'
+import {
+  makeTreeView,
+  nodeSnapshot,
+  readLiveTeam,
+  reenteredWorkers,
+  scopeNodeReaders,
+  summarizeTeam,
+} from './scope-observation'
 import {
   bindScopeOwnerMaterialization,
   ownerMaterializationStates,
@@ -55,6 +64,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
   const children = new Map<NodeId, LiveChild>()
   let admissionClosed = false
   const workerSlots = args.workerSlots ?? createWorkerSlots()
+  const available = () => freeSlots(workerSlots.working, workerSlots.max)
   const slotGroup = openSlotGroup(workerSlots, args.slotOwner)
   const ownerFloor = reservationOwnerFloor(args)
   const now = args.now ?? Date.now
@@ -65,7 +75,8 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
     () => ownerMaterializationStates.get(scope)?.attemptId,
   )
   const { releaseHeld, heldReleases } = createHeldChildRelease(args, now)
-  const { spawn, recordKeyedSettlement } = createScopeSpawner<Out>({
+  const reachListeners = new Set<(reach: WorkerReach) => void>()
+  const { spawn, recordKeyedSettlement, counts } = createScopeSpawner<Out>({
     args,
     children,
     slotGroup,
@@ -75,7 +86,11 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
     isAdmissionClosed: () => admissionClosed,
     checkInAtTimeBox: workers.checkInAtTimeBox,
     handInBeforeTimeBox: workers.handInBeforeTimeBox,
+    tellReach: (reach) => {
+      for (const listener of reachListeners) listener(reach)
+    },
     releaseHeld,
+    watchSettlement: (child): void => cursor.watch(child),
     publishSettlement: (child, settlement): Promise<unknown> => cursor.publish(child, settlement),
   })
   const cursor = new ScopeSettlementCursor<Out>(args, children, now, recordKeyedSettlement)
@@ -120,7 +135,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
       return {
         working: workerSlots.working,
         queued: workerSlots.queued,
-        freeSlots: freeSlots(workerSlots.working, workerSlots.max),
+        freeSlots: available(),
         // Settled nodes whose teardown was never acknowledged, each scope naming its OWN children.
         unconfirmed: Object.freeze(
           [...children.values()]
@@ -130,6 +145,22 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
       }
     },
   }
+  bindRunMoney(scope, workerSlots)
+  workerReachListeners.set(scope, reachListeners)
+  scopeNodeReaders.set(scope, {
+    counts,
+    get freeSlots() {
+      return available()
+    },
+    root: args.parentId,
+    get childCount() {
+      return children.size
+    },
+    read(id) {
+      const child = children.get(id)
+      return child === undefined ? undefined : nodeSnapshot(args.parentId, child)
+    },
+  })
   childDrains.set(scope, async () => {
     await Promise.allSettled([...children.values()].map((child) => child.settled))
     await Promise.allSettled([...cursor.writes])

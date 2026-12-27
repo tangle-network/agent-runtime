@@ -14,11 +14,15 @@ import {
   boundedChildDeadlineAt,
   CHILD_DEADLINE_REASON,
   deadlineHandInLeadMs,
+  recoveredChildDeadlineAt,
 } from './deadline'
 import { executableAgentSpecSnapshot } from './executable-spec'
+import { applyMachineReport, type WorkerReach } from './machine-wait'
 import { newExecutionAttemptId } from './materialization'
+import { isLiveNodeStatus } from './node-status'
 import { withBudgetResources } from './resources'
 import { BUDGET_CONTINUATION_TASK, type RetainedChildRecovery } from './retained-executor'
+import { treeMoney } from './run-money'
 import { createChildMaterialization } from './scope-child-materialization'
 import { createChildRetention } from './scope-child-retention'
 import {
@@ -72,7 +76,9 @@ interface ScopeSpawnerDeps {
   isAdmissionClosed: () => boolean
   checkInAtTimeBox: (id: NodeId, controller: AbortController) => (() => void) | undefined
   handInBeforeTimeBox: (id: NodeId, msLeft: number) => boolean
+  tellReach: (reach: WorkerReach) => void
   releaseHeld: (child: LiveChild, reason: HeldRelease) => Promise<boolean>
+  watchSettlement: (child: LiveChild) => void
   publishSettlement: (child: LiveChild, settlement: PreSeqSettled) => Promise<unknown>
 }
 
@@ -117,11 +123,16 @@ interface StartCleanup {
 /** Own child admission, keyed identity and executor startup. */
 export function createScopeSpawner<Out>(deps: ScopeSpawnerDeps) {
   const spawner = new ScopeSpawner<Out>(deps)
-  return { spawn: spawner.spawn, recordKeyedSettlement: spawner.keys.recordSettlement }
+  return {
+    spawn: spawner.spawn,
+    recordKeyedSettlement: spawner.keys.recordSettlement,
+    counts: spawner.counts,
+  }
 }
 
 class ScopeSpawner<Out> {
   readonly keys: ScopeKeyRegistry<Out>
+  readonly counts = { live: 0, queued: 0 }
   private spawnOrdinal: number
   private progressSeq = 0
 
@@ -363,6 +374,18 @@ class ScopeSpawner<Out> {
       readLive: () => live,
       completeEvidence: async () => materialization.complete(),
     })
+    // An executor that needs no machine reports none: its first step, then its first activity, are
+    // when its inbox can be open.
+    const tellReachable = () => {
+      if (isLiveNodeStatus(live.status) && live.machineWait === undefined)
+        this.deps.tellReach({ id, state: 'reachable' })
+    }
+    let active = false
+    const reachableOnce = () => {
+      if (active) return
+      active = true
+      tellReachable()
+    }
     const ctx = childExecutorContext(args, child, controller, {
       workerSlots: this.deps.workerSlots,
       permit,
@@ -370,7 +393,11 @@ class ScopeSpawner<Out> {
       workerTrace,
       retainedContext: retention.retainedContext,
       now,
-      onProgress: (event) => live.events.append(event, now()),
+      onProgress: (event) => {
+        live.events.append(event, now())
+        reachableOnce()
+      },
+      onMachine: (report) => applyMachineReport(live, report, now(), this.deps.tellReach),
     })
     const executor = resolved.value(child.spec, ctx) as Executor<C>
     const ownedTreeRoot = runtimeOwnedNestedDriverTreeRoot(executor, args.root, id)
@@ -387,6 +414,7 @@ class ScopeSpawner<Out> {
     const handle = childHandle<C>(child, children, controller)
     const live = liveChildRecord(args, child, executor, {
       granted: permit.granted,
+      counts: this.counts,
       controller,
       ownedTreeRoot,
       traceRoots,
@@ -396,9 +424,12 @@ class ScopeSpawner<Out> {
     })
     recordChildCancellation(live, executor, controller)
     child.admission.onStatus = (status) => {
-      live.status = status
+      live.status = status === 'running' && live.machineWait !== undefined ? 'acquiring' : status
     }
+    child.admission.onStarted = () => setImmediate(tellReachable)
     children.set(id, live)
+    this.counts.live++
+    if (live.status === 'queued') this.counts.queued++
     if (opts.key !== undefined) {
       this.keys.markLive(opts.key, id, child.identity as NodeExecutionIdentity, recovery && handle)
     }
@@ -468,6 +499,15 @@ class ScopeSpawner<Out> {
         : recovery?.continuation?.priorSpent,
       child.startedAt,
     )
+    // A manager's own turns join in its driver loop. A worker is at work from its machine to its end.
+    if (ownedTreeRoot === undefined) {
+      const leave = treeMoney(this.deps.workerSlots).join(
+        () => live.status === 'running' && !live.executorDone && live.machineWait === undefined,
+      )
+      // Both arms: a rejection left to this second reader alone would end the process.
+      const left = () => leave()
+      childRun.then(left, left)
+    }
     // `runChild` owns the ticket from here: a leak at the join barrier is a child that never settled.
     args.pool.attribute(ticket, { stage: 'executing' })
     const interactiveBindingCommitted = bindInteractiveWorker(
@@ -522,9 +562,8 @@ class ScopeSpawner<Out> {
         await this.deps.publishSettlement(live, resolution)
         return resolution
       })
-    // Persistence may fail before a cursor starts awaiting this child.
-    void settled.catch(() => undefined)
     ;(live as { settled: Promise<PreSeqSettled> }).settled = settled
+    this.deps.watchSettlement(live)
   }
 
   /** Free what a start armed: its worker slot, its deadline watch, and its abort cascade. */
@@ -554,7 +593,7 @@ class ScopeSpawner<Out> {
     if (!Number.isFinite(startedAt))
       throw new ValidationError('scope recovery has an invalid original start time')
     const prior = (args.resumeFrom?.events ?? []).filter((event) => event.id === id)
-    const granted = prior.find((event) => event.kind === 'admission-granted')
+    const granted = prior.filter((event) => event.kind === 'admission-granted').at(-1)
     // Legacy journals have no grant clock: preserve their original spawn-based cutoff.
     const legacy = recovery !== undefined && recovery.spawned.attemptId === undefined
     return {
@@ -567,8 +606,11 @@ class ScopeSpawner<Out> {
           ? {
               ticket,
               grantedAtMs: Date.parse(granted.deadlineArmedAt),
-              deadlineAtMs:
-                granted.deadlineAt === undefined ? undefined : Date.parse(granted.deadlineAt),
+              deadlineAtMs: recoveredChildDeadlineAt(
+                args.pool.readout().deadlineMs,
+                opts.budget.deadlineMs,
+                granted,
+              ),
             }
           : legacy
             ? {
@@ -626,9 +668,14 @@ class ScopeSpawner<Out> {
     const timeBox = !(rootDeadline > 0 && deadlineAtMs >= rootDeadline)
     let clearCheckIn: (() => void) | undefined
     const remainingMs = Math.max(0, deadlineAtMs - now())
-    // Whether the box ends in a check-in or a stop, the child is told to hand in first, while it
-    // can still submit: at the box the stop can land before a check-in is read.
-    const leadMs = deadlineHandInLeadMs(remainingMs)
+    // A tool-free leaf hands in by finishing its answer. A reminder on a retained
+    // session can queue a second response and corrupt the first JSON value.
+    const { permissions, tools } = child.spec.profile
+    const answerOnly =
+      permissions?.['*'] === 'deny' &&
+      Object.values(permissions).every((rule) => rule === 'deny') &&
+      !Object.values(tools ?? {}).some(Boolean)
+    const leadMs = answerOnly ? 0 : deadlineHandInLeadMs(remainingMs)
     const clearHandIn =
       leadMs > 0
         ? armDeadlineTimer(remainingMs - leadMs, () => {
@@ -664,8 +711,10 @@ class ScopeSpawner<Out> {
         (event.kind === 'admission-queued' || event.kind === 'admission-granted'),
     )
     let seq = prior.reduce((max, event) => Math.max(max, event.seq + 1), 0)
-    const queue = (gate: 'budget' | 'slot', at = new Date(now()).toISOString()) =>
-      args.journal.appendEvent(args.root, {
+    const queue = (gate: 'budget' | 'slot', at = new Date(now()).toISOString()) => {
+      // Mirror the gate onto the live child so a manager sees why the worker has not started.
+      child.admission.gate = gate
+      return args.journal.appendEvent(args.root, {
         kind: 'admission-queued',
         id: child.id,
         attemptId: child.attemptId,
@@ -673,6 +722,7 @@ class ScopeSpawner<Out> {
         seq: seq++,
         at,
       })
+    }
     await materialized
     if (gate !== undefined) await queue(gate, queuedAt)
     controller.signal.throwIfAborted()
@@ -682,6 +732,8 @@ class ScopeSpawner<Out> {
     if (gate === 'budget' && !permit.granted) await queue('slot')
     await runAbortable(() => permit.ready, controller.signal, 'slot admission aborted')
     controller.signal.throwIfAborted()
+    child.admission.gate = undefined
+    child.admission.resumeAt = undefined
     child.admission.grantedAtMs ??= now()
     child.admission.deadlineAtMs ??= boundedChildDeadlineAt(
       args.pool.readout().deadlineMs,

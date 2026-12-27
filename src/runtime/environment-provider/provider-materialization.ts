@@ -40,7 +40,9 @@ export function providerMaterialization(
   // planned authority check, never a receipt.
   const plannedDeclaration: ExecutorMaterialization = {
     // Preserve authored output policy identity while lowering it to provider configuration.
-    ...(authoredProfile.outputFile === undefined && authoredProfile.outputSchema === undefined
+    ...(authoredProfile.outputFile === undefined &&
+    authoredProfile.outputSchema === undefined &&
+    authoredProfile.outputText === undefined
       ? {}
       : { authoredProfile }),
     effectiveProfile: createProfile,
@@ -57,6 +59,7 @@ export function providerMaterialization(
       requireTerminalEvent: options.requireTerminalEvent ?? true,
       ...(options.outputFormat === undefined ? {} : { outputFormat: options.outputFormat }),
       ...(options.outputFile === undefined ? {} : { outputFile: options.outputFile }),
+      ...(authoredProfile.outputText && { outputText: true }),
       ...(authoredProfile.outputSchema === undefined
         ? {}
         : { outputSchemaDigest: canonicalCandidateDigest(authoredProfile.outputSchema) }),

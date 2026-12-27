@@ -10,7 +10,7 @@ export const graphDesignerSkillSources = Object.freeze({
   'agent-graphs':
     'https://github.com/tangle-network/agent-runtime/blob/main/skills/agent-graphs/SKILL.md',
   'be-ambitious':
-    'https://github.com/drewstone/dotfiles/blob/main/claude/skills/be-ambitious/SKILL.md',
+    'https://github.com/tangle-network/agent-runtime/blob/main/skills/be-ambitious/SKILL.md',
 })
 
 type SkillResource = NonNullable<NonNullable<AgentProfile['resources']>['skills']>[number]

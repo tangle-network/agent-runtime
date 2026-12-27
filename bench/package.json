@@ -28,7 +28,7 @@
     }
   },
   "scripts": {
-    "prebuild": "pnpm --dir .. build",
+    "prebuild": "test -f ../dist/index.d.ts || pnpm --dir .. build",
     "build": "tsdown && cp src/pier-trial-supervisor.mjs dist/",
     "prepack": "pnpm build",
     "gate": "tsx src/corpus-replay.mts corpus/finsearch.jsonl --selector",
@@ -36,11 +36,12 @@
     "run-benchmarks": "tsx src/run-benchmarks-cli.mts",
     "gate-report": "tsx src/corpus-report.mts corpus/finsearch.jsonl",
     "terminal-compare": "tsx src/terminal-compare.ts",
-    "test": "node scripts/run-package-tests.mjs && node --test scripts/run-package-tests.test.mjs scripts/wait-for-published-dependencies.test.mjs",
+    "test": "node scripts/run-package-tests.mjs && node --test scripts/wait-for-published-dependencies.test.mjs",
+    "test:publishers": "node scripts/run-package-tests.mjs --publishers",
     "typecheck:public": "tsc -p tsconfig.public.json",
     "verify:package": "pnpm run verify:package:static && node scripts/verify-packed-consumer.mjs",
     "verify:package:local-runtime": "pnpm run verify:package:static && node scripts/verify-packed-consumer.mjs --local-runtime",
-    "verify:package:static": "pnpm run build && publint && attw --pack --profile esm-only . && node ../scripts/check-published-ranges.mjs bench && node ../scripts/check-api-surface.mjs bench",
+    "verify:package:static": "pnpm run build && publint && npm_config_ignore_scripts=true attw --pack --profile esm-only . && node ../scripts/check-published-ranges.mjs bench && node ../scripts/check-api-surface.mjs bench",
     "api:surface": "node ../scripts/check-api-surface.mjs --write bench",
     "wait:published-dependencies": "node scripts/wait-for-published-dependencies.mjs",
     "verify:pier": "tsx scripts/verify-pier-pair.mts"

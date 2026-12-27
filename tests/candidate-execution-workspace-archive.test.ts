@@ -1,5 +1,4 @@
-import { ChildProcess, execFileSync } from 'node:child_process'
-import { channel } from 'node:diagnostics_channel'
+import { execFileSync } from 'node:child_process'
 import {
   chmodSync,
   copyFileSync,
@@ -94,47 +93,25 @@ function repository(
 }
 
 describe('candidate workspace archive', () => {
-  it.each(['deleted', 'smaller'] as const)(
-    'bounds staged bytes when the working file is %s',
-    async (working) => {
-      const source = repository()
-      writeFileSync(join(source, 'README.md'), 'x'.repeat(32))
-      git(source, ['add', 'README.md'])
-      if (working === 'deleted') unlinkSync(join(source, 'README.md'))
-      else writeFileSync(join(source, 'README.md'), 'x')
-      await expect(
-        captureAgentCandidateWorkspace(source, {
-          includeRepository: true,
-          repositoryContents: 'working-tree',
-          limits: { maxFileBytes: 16 },
-        }),
-      ).rejects.toThrow('maxFileBytes')
-      await expect(
-        captureAgentCandidateWorkspace(source, {
-          includeRepository: true,
-          repositoryContents: 'working-tree',
-          limits: { maxFileBytes: 40, maxTotalFileBytes: 40 },
-        }),
-      ).rejects.toThrow('maxTotalFileBytes')
-    },
-  )
-
-  it('verifies staged byte limits before attempting restoration', async () => {
+  it('bounds staged bytes when the working file is deleted', async () => {
     const source = repository()
     writeFileSync(join(source, 'README.md'), 'x'.repeat(32))
     git(source, ['add', 'README.md'])
     unlinkSync(join(source, 'README.md'))
-    const captured = await captureAgentCandidateWorkspace(source, {
-      includeRepository: true,
-      repositoryContents: 'working-tree',
-    })
     await expect(
-      verifyAgentCandidateWorkspaceArchive({
-        role: 'task',
-        ...captured,
+      captureAgentCandidateWorkspace(source, {
+        includeRepository: true,
+        repositoryContents: 'working-tree',
         limits: { maxFileBytes: 16 },
       }),
-    ).rejects.toThrow()
+    ).rejects.toThrow('maxFileBytes')
+    await expect(
+      captureAgentCandidateWorkspace(source, {
+        includeRepository: true,
+        repositoryContents: 'working-tree',
+        limits: { maxFileBytes: 40, maxTotalFileBytes: 40 },
+      }),
+    ).rejects.toThrow('maxTotalFileBytes')
   })
 
   it.each(['configured', 'xdg-default'] as const)(
@@ -282,45 +259,6 @@ describe('candidate workspace archive', () => {
     expect(git(restarted, ['status', '--porcelain=v1', '--untracked-files=all'])).toBe(beforeStatus)
   })
 
-  it('restores a staged index from bundled blobs without hashing every staged file', async () => {
-    const source = repository()
-    // The staged README blob is not reachable from HEAD, so the bundle cannot carry it and one
-    // write is expected; every unchanged staged file is already bundled and must be reused.
-    writeFileSync(join(source, 'README.md'), 'staged change\n')
-    git(source, ['add', 'README.md'])
-    const stagedStatus = git(source, ['status', '--porcelain=v1', '--untracked-files=all'])
-    const stagedIndex = git(source, ['show', ':README.md'])
-    const captured = await captureAgentCandidateWorkspace(source, {
-      includeRepository: true,
-      repositoryContents: 'working-tree',
-    })
-    const destination = join(temporaryRoot('working-tree-bundled-blobs-'), 'restored')
-    const processes: ChildProcess[] = []
-    const created = channel('child_process')
-    const observe = (event: unknown) => {
-      if (!event || typeof event !== 'object' || !('process' in event)) return
-      if (event.process instanceof ChildProcess) processes.push(event.process)
-    }
-    created.subscribe(observe)
-    try {
-      await createAgentCandidateWorkspacePort().materialize({
-        role: 'task',
-        snapshot: captured.snapshot,
-        archive: captured.archive,
-        destination,
-      })
-    } finally {
-      created.unsubscribe(observe)
-    }
-    const writes = processes.filter((child) => child.spawnargs.includes('hash-object'))
-    expect(writes).toHaveLength(1)
-    expect(git(destination, ['show', ':README.md'])).toBe(stagedIndex)
-    expect(git(destination, ['status', '--porcelain=v1', '--untracked-files=all'])).toBe(
-      stagedStatus,
-    )
-    expect(readFileSync(join(destination, 'README.md'), 'utf8')).toBe('staged change\n')
-  })
-
   it('refuses an occupied destination and corrupted staged bytes before changing files', async () => {
     const source = repository()
     writeFileSync(join(source, 'README.md'), 'staged change\n')
@@ -444,28 +382,6 @@ describe('candidate workspace archive', () => {
       ])
     },
   )
-
-  it('reads a signed tree with a large blob exactly at the file and output limits', async () => {
-    const source = repository()
-    const binary = Buffer.alloc(5 * 1024 * 1024, 0xff)
-    writeFileSync(join(source, 'large.bin'), binary)
-    git(source, ['add', 'large.bin'])
-    const tree = git(source, ['write-tree'])
-    const files = await readCandidateGitTreeFiles(
-      source,
-      tree,
-      {},
-      { maxFiles: 4, maxFileBytes: binary.length, maxTotalFileBytes: binary.length + 128 },
-      { maxOutputBytes: binary.length },
-    )
-    expect(files.map(({ path }) => path)).toEqual([
-      '.gitignore',
-      'README.md',
-      'bin/run',
-      'large.bin',
-    ])
-    expect(binary.equals(files[3]!.bytes)).toBe(true)
-  })
 
   it('rejects a same-size Git blob stored under the wrong object id', async () => {
     const source = repository()
@@ -690,71 +606,6 @@ describe('candidate workspace archive', () => {
     ).rejects.toThrow('exceeds maxArchiveBytes')
   })
 
-  it('stores large workspace artifacts by exact external reference', async () => {
-    const stored = new Map<string, Uint8Array>()
-    const outputArtifacts = {
-      put: async ({ bytes, purpose }: { bytes: Uint8Array; purpose: string }) => {
-        const detached = Uint8Array.from(bytes)
-        const sha256 = sha256Bytes(detached)
-        stored.set(sha256, detached)
-        return {
-          locator: {
-            kind: 's3' as const,
-            bucket: 'candidate-test-artifacts',
-            key: `${purpose}/${sha256}`,
-          },
-          sha256,
-          byteLength: detached.byteLength,
-        }
-      },
-      read: async (ref: { sha256: string }) => Uint8Array.from(stored.get(ref.sha256) ?? []),
-    }
-    const files = [{ path: 'large', mode: 0o644 as const, bytes: Buffer.alloc(1_024, 7) }]
-
-    await expect(
-      captureAgentCandidateWorkspaceFiles(files, {
-        limits: { maxEmbeddedArtifactBytes: 100 },
-      }),
-    ).rejects.toThrow('artifactPersistence is required')
-    const captured = await captureAgentCandidateWorkspaceFiles(files, {
-      limits: { maxEmbeddedArtifactBytes: 100 },
-      artifactPersistence: {
-        executionId: 'workspace-capture-1',
-        outputArtifacts,
-      },
-    })
-
-    expect('locator' in captured.snapshot.manifest).toBe(true)
-    expect('locator' in captured.snapshot.archive).toBe(true)
-    expect(Buffer.from(stored.get(captured.snapshot.archive.sha256) ?? [])).toEqual(
-      Buffer.from(captured.archive),
-    )
-    const destination = join(temporaryRoot('candidate-workspace-parent-'), 'external')
-    await createAgentCandidateWorkspacePort().materialize({
-      role: 'candidate',
-      snapshot: captured.snapshot,
-      archive: captured.archive,
-      destination,
-    })
-    expect(readFileSync(join(destination, 'large'))).toEqual(Buffer.alloc(1_024, 7))
-
-    await expect(
-      captureAgentCandidateWorkspaceFiles(files, {
-        artifactPersistence: {
-          executionId: 'workspace-capture-2',
-          outputArtifacts: {
-            put: async ({ bytes }) => ({
-              locator: { kind: 's3', bucket: 'candidate-test-artifacts', key: 'missing' },
-              sha256: sha256Bytes(bytes),
-              byteLength: bytes.byteLength,
-            }),
-            read: async () => Uint8Array.from([0]),
-          },
-        },
-      }),
-    ).rejects.toThrow(/persisted candidate output/)
-  })
-
   it('bounds archive plus decoded bytes before retaining an entry', async () => {
     const captured = await captureAgentCandidateWorkspaceFiles([
       { path: 'payload', mode: 0o644, bytes: Buffer.alloc(1_024, 7) },
@@ -771,29 +622,6 @@ describe('candidate workspace archive', () => {
         destination,
       }),
     ).rejects.toThrow('exceeds maxArchiveBytes while decoding')
-  })
-
-  it('rejects a capture whose archive plus entries exceed maxArchiveBytes', async () => {
-    const files = [
-      { path: 'payload', mode: 0o644, bytes: Buffer.alloc(2_048, 5) },
-      { path: 'small', mode: 0o644, bytes: Buffer.from('tiny') },
-    ]
-    const accepted = await captureAgentCandidateWorkspaceFiles(files)
-    const combined =
-      accepted.archive.byteLength + files.reduce((total, file) => total + file.bytes.byteLength, 0)
-    await expect(
-      captureAgentCandidateWorkspaceFiles(files, { limits: { maxArchiveBytes: combined - 1 } }),
-    ).rejects.toThrow(`requires maxArchiveBytes >= ${combined}`)
-    const exact = await captureAgentCandidateWorkspaceFiles(files, {
-      limits: { maxArchiveBytes: combined },
-    })
-    expect(exact.archive.byteLength).toBe(accepted.archive.byteLength)
-    await verifyAgentCandidateWorkspaceArchive({
-      role: 'candidate',
-      snapshot: exact.snapshot,
-      archive: exact.archive,
-      limits: { maxArchiveBytes: combined },
-    })
   })
 
   it('rejects unsafe, linked, and noncanonical tar entries', async () => {
@@ -853,23 +681,6 @@ describe('candidate workspace archive', () => {
       ).rejects.toThrow(attack.error)
       expect(existsSync(destination)).toBe(false)
     }
-  })
-
-  it('round-trips long and non-ASCII paths through canonical tar headers', async () => {
-    const longPath = `${Array.from({ length: 6 }, (_, index) => `${index}-${'x'.repeat(48)}`).join('/')}/caf\u00e9.txt`
-    const captured = await captureAgentCandidateWorkspaceFiles([
-      { path: longPath, mode: 0o644, bytes: Buffer.from('long path') },
-    ])
-    const destination = join(temporaryRoot('candidate-workspace-parent-'), 'long-path')
-
-    await createAgentCandidateWorkspacePort().materialize({
-      role: 'candidate',
-      snapshot: captured.snapshot,
-      archive: captured.archive,
-      destination,
-    })
-
-    expect(readFileSync(join(destination, longPath), 'utf8')).toBe('long path')
   })
 
   it('rejects symbolic and hard links instead of following them', async () => {

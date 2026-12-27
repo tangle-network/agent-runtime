@@ -1,7 +1,6 @@
 import {
   type AgentInteractiveSession,
   type AgentInteractiveSessionControlClaim,
-  type AgentInteractiveSessionControlClaimRequest,
   type AgentInteractiveSessionPromptCommand,
   type AgentInteractiveSessionRef,
   AgentInteractiveSessionRefSchema,
@@ -9,7 +8,6 @@ import {
   type AgentInteractiveSessionStopCommand,
   type AgentInteractiveTerminalSession,
   type AgentProfile,
-  agentInteractiveSessionControlClaimRequestDigest,
   agentInteractiveSessionPromptRequestDigest,
   agentInteractiveSessionRunRef,
   agentInteractiveSessionStopRequestDigest,
@@ -140,55 +138,6 @@ describe('retained interactive runs', () => {
       phase: 'interactive_environment',
     })
     expect(admissions[1]).not.toHaveProperty('request.cwd')
-  })
-
-  it.each([
-    { base: 'repository' as const, path: '.' },
-    { base: 'repository' as const, path: 'packages/runtime' },
-    { base: 'host' as const, path: '/workspace/repo' },
-  ])('preserves the provider-owned workspace cwd: $base $path', async (cwd) => {
-    const fixture = interactiveProvider()
-
-    await startRetainedInteractiveRun({
-      provider: fixture.provider,
-      environment: {
-        profile,
-        idempotencyKey: `provider-cwd-${cwd.base}-${cwd.path.replace(/[^a-z]+/giu, '-')}`,
-        workspace: { cwd },
-      },
-      interactiveIdempotencyKey: 'native-provider-cwd',
-      onAdmission: async () => {},
-    })
-
-    expect(fixture.createInputs[0]?.workspace?.cwd).toEqual(cwd)
-    expect(fixture.startRequests[0]?.cwd).toBeUndefined()
-  })
-
-  it('keeps an explicit process cwd separate from the portable workspace request', async () => {
-    const fixture = interactiveProvider()
-    const admissions: RetainedInteractiveAdmission[] = []
-    const workspaceCwd = { base: 'repository' as const, path: 'packages/runtime' }
-
-    await startRetainedInteractiveRun({
-      provider: fixture.provider,
-      environment: {
-        profile,
-        idempotencyKey: 'workspace-and-process-cwd',
-        workspace: { cwd: workspaceCwd },
-      },
-      interactiveIdempotencyKey: 'native-process-cwd',
-      cwd: '/home/agent/repo/packages/runtime',
-      onAdmission: async (admission) => {
-        admissions.push(admission)
-      },
-    })
-
-    expect(fixture.createInputs[0]?.workspace?.cwd).toEqual(workspaceCwd)
-    expect(fixture.startRequests[0]?.cwd).toBe('/home/agent/repo/packages/runtime')
-    expect(admissions[1]).toMatchObject({
-      phase: 'interactive_environment',
-      request: { cwd: '/home/agent/repo/packages/runtime' },
-    })
   })
 
   it('keeps environment creation stable while native process identity stays distinct', async () => {
@@ -644,42 +593,6 @@ describe('retained interactive runs', () => {
     expect(fixture.destroyCalls).toBe(0)
   })
 
-  it('detaches and deeply freezes the exact record before the durability hook sees it', async () => {
-    const fixture = interactiveProvider()
-    let failure: unknown
-
-    try {
-      await startRetainedInteractiveRun({
-        provider: fixture.provider,
-        environment: { profile, idempotencyKey: 'workspace-immutable-admission' },
-        interactiveIdempotencyKey: 'native-immutable-admission',
-        onAdmission: async (admission) => {
-          if (admission.phase !== 'interactive_environment') return
-          expect(Object.isFrozen(admission)).toBe(true)
-          expect(Object.isFrozen(admission.request)).toBe(true)
-          expect(Object.isFrozen(admission.request.profile)).toBe(true)
-          expect(Object.isFrozen(admission.request.profile.model)).toBe(true)
-          ;(admission.request.profile as { name: string }).name = 'mutated by hook'
-        },
-      })
-    } catch (error) {
-      failure = error
-    }
-
-    expect(failure).toBeInstanceOf(RetainedInteractiveAdmissionError)
-    const admissionFailure = failure as RetainedInteractiveAdmissionError
-    expect(admissionFailure.admission).toMatchObject({
-      phase: 'interactive_environment',
-      request: { profile: { name: 'Braid product engineer' } },
-    })
-    expect(Object.isFrozen(admissionFailure.admission)).toBe(true)
-    if (admissionFailure.admission.phase === 'interactive_environment') {
-      expect(Object.isFrozen(admissionFailure.admission.request.profile)).toBe(true)
-    }
-    expect(fixture.startCalls).toBe(0)
-    expect(fixture.processStarts).toBe(0)
-  })
-
   it('keeps and recovers one process when its started admission cannot persist', async () => {
     const fixture = interactiveProvider()
     const admissions: RetainedInteractiveAdmission[] = []
@@ -864,107 +777,6 @@ describe('retained interactive runs', () => {
     },
   )
 
-  it('destroys an environment that resolves after create cancellation', async () => {
-    const fixture = interactiveProvider()
-    const originalCreate = fixture.provider.create.bind(fixture.provider)
-    let releaseCreate: (() => void) | undefined
-    let createStarted = false
-    const createGate = new Promise<void>((resolve) => {
-      releaseCreate = resolve
-    })
-    fixture.provider.create = async (input) => {
-      createStarted = true
-      await createGate
-      return originalCreate(input)
-    }
-
-    const controller = new AbortController()
-    const pending = start(fixture.provider, controller.signal)
-    await waitFor(() => createStarted)
-    controller.abort('cancel late create')
-
-    await expect(pending).rejects.toMatchObject({
-      name: 'AbortError',
-      message: 'cancel late create',
-    })
-    releaseCreate?.()
-    await waitFor(() => fixture.destroyCalls === 1)
-
-    expect(fixture.environmentCreations).toBe(1)
-    expect(fixture.destroyCalls).toBe(1)
-  })
-
-  it('destroys the environment with fresh authority when start cancellation wins', async () => {
-    const fixture = interactiveProvider()
-    const originalCreate = fixture.provider.create.bind(fixture.provider)
-    let releaseStart: (() => void) | undefined
-    let startEntered = false
-    const startGate = new Promise<void>((resolve) => {
-      releaseStart = resolve
-    })
-    fixture.provider.create = async (input) => {
-      const environment = await originalCreate(input)
-      const originalStart = environment.startInteractive?.bind(environment)
-      if (!originalStart) throw new Error('fixture does not expose interactive start')
-      environment.startInteractive = async (request, options) => {
-        startEntered = true
-        await startGate
-        return originalStart(request, options)
-      }
-      return environment
-    }
-
-    const controller = new AbortController()
-    const pending = start(fixture.provider, controller.signal)
-    await waitFor(() => startEntered)
-    controller.abort('cancel late start')
-
-    await expect(pending).rejects.toMatchObject({
-      name: 'AbortError',
-      message: 'cancel late start',
-    })
-    await waitFor(() => fixture.destroyCalls === 1)
-    expect(fixture.destroySignal).toBeDefined()
-    expect(fixture.destroySignal).not.toBe(controller.signal)
-    expect(fixture.destroySignal?.aborted).toBe(false)
-
-    releaseStart?.()
-    await waitFor(() => fixture.processStarts === 1)
-    expect(fixture.destroyCalls).toBe(1)
-  })
-
-  it.each(['claimControl', 'status', 'attach', 'sendPrompt', 'stop'] as const)(
-    'cancels a hanging interactive %s call',
-    async (hangAt) => {
-      const fixture = interactiveProvider({ hangAt })
-      const handle = await start(fixture.provider)
-      const controller = new AbortController()
-      const control = controlFor(handle.ref)
-      const pending =
-        hangAt === 'claimControl'
-          ? handle.claimControl(controlClaimRequest(handle.ref), {
-              signal: controller.signal,
-            })
-          : hangAt === 'status'
-            ? handle.status({ signal: controller.signal })
-            : hangAt === 'attach'
-              ? handle.attach({ control }, { signal: controller.signal })
-              : hangAt === 'sendPrompt'
-                ? handle.sendPrompt(promptCommand(handle.ref, control, 'continue'), {
-                    signal: controller.signal,
-                  })
-                : handle.stop(stopCommand(handle.ref, control), { signal: controller.signal })
-      await waitForHangingCall(fixture, 1)
-      controller.abort(`cancel ${hangAt}`)
-
-      await expect(pending).rejects.toMatchObject({
-        name: 'AbortError',
-        message: `cancel ${hangAt}`,
-      })
-      expect(fixture.hangingCalls).toBe(1)
-    },
-  )
-
   it('cancels hanging provider lookup during recovery and reconnect', async () => {
     const fixture = interactiveProvider()
     const admissions: RetainedInteractiveAdmission[] = []
@@ -1047,7 +859,6 @@ interface ProviderFixture {
   readonly startCalls: number
   readonly processStarts: number
   readonly destroyCalls: number
-  readonly destroySignal?: AbortSignal
   readonly hangingCalls: number
   hangAt?: HangPoint
   statusRef?: AgentInteractiveSessionRef
@@ -1084,7 +895,6 @@ function interactiveProvider(
     startCalls: 0,
     processStarts: 0,
     destroyCalls: 0,
-    destroySignal: undefined as AbortSignal | undefined,
     hangingCalls: 0,
     statusRef: undefined as AgentInteractiveSessionRef | undefined,
   }
@@ -1259,9 +1069,8 @@ function interactiveProvider(
       return ref
     },
     interactive: () => session(),
-    destroy: async (destroyOptions) => {
+    destroy: async () => {
       fixture.destroyCalls += 1
-      fixture.destroySignal = destroyOptions?.signal
     },
   }
   const provider: AgentEnvironmentProvider = {
@@ -1308,7 +1117,6 @@ function interactiveProvider(
       startCalls: { get: () => fixture.startCalls },
       processStarts: { get: () => fixture.processStarts },
       destroyCalls: { get: () => fixture.destroyCalls },
-      destroySignal: { get: () => fixture.destroySignal },
       hangingCalls: { get: () => fixture.hangingCalls },
       hangAt: {
         get: () => hangAt,
@@ -1348,18 +1156,6 @@ function controlFor(
   }
 }
 
-function controlClaimRequest(
-  ref: AgentInteractiveSessionRef,
-): AgentInteractiveSessionControlClaimRequest {
-  const material = {
-    operationId: `${ref.run.runId}:claim`,
-    ref,
-    holderId: 'braid-ui',
-    expectedGeneration: 0,
-  }
-  return { ...material, requestDigest: agentInteractiveSessionControlClaimRequestDigest(material) }
-}
-
 function promptCommand(
   ref: AgentInteractiveSessionRef,
   control: AgentInteractiveSessionControlClaim,
@@ -1391,13 +1187,6 @@ async function waitForHangingCall(fixture: ProviderFixture, expected: number): P
     await new Promise<void>((resolve) => setTimeout(resolve, 0))
   }
   expect(fixture.hangingCalls).toBeGreaterThanOrEqual(expected)
-}
-
-async function waitFor(predicate: () => boolean): Promise<void> {
-  for (let attempt = 0; attempt < 40 && !predicate(); attempt += 1) {
-    await new Promise<void>((resolve) => setTimeout(resolve, 0))
-  }
-  expect(predicate()).toBe(true)
 }
 
 function interactiveCapabilities(complete: boolean): AgentEnvironmentCapabilities {

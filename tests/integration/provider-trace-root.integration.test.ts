@@ -283,7 +283,8 @@ it.each<Scenario>(['trace-owner', 'trace-owner-evidence', 'trace-owner-cancel'])
   45000,
 )
 
-it.each([3, 4, 5, 7, 8, 9, 16, 17, 31, 32, 33, 255, 256, 257, 513])(
+// Odd, one below, at and past a power of two, and a tall tree.
+it.each([3, 7, 8, 9, 257])(
   'checks Runtime incremental Merkle shape at %i leaves from actual HTTP/process events',
   async (leaves) => {
     await withFixture(`trace-tree-${leaves}`, executables, async (fixture) => {

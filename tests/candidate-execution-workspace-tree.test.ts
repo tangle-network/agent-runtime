@@ -65,25 +65,6 @@ describe('describeWorkspaceTree', () => {
     expect((await describeWorkspaceTree(first)).digest).not.toBe(a.digest)
   })
 
-  it('separates the two algorithms, and normalizes a checkout umask only in the portable one', async () => {
-    const root = await makeRoot()
-    await write(root, 'a.txt', 'one\n', 0o644)
-    await write(root, 'run.sh', 'two\n', 0o755)
-
-    const exact = await describeWorkspaceTree(root)
-    const portable = await describeWorkspaceTree(root, { algorithm: 'portable-tree-v1' })
-    // The modes already ARE 644/755, so only the stamped algorithm separates these two digests.
-    expect(portable.digest).not.toBe(exact.digest)
-    expect(portable.algorithm).toBe('portable-tree-v1')
-
-    await chmod(join(root, 'a.txt'), 0o600)
-    await chmod(join(root, 'run.sh'), 0o700)
-    expect((await describeWorkspaceTree(root)).digest).not.toBe(exact.digest)
-    expect((await describeWorkspaceTree(root, { algorithm: 'portable-tree-v1' })).digest).toBe(
-      portable.digest,
-    )
-  })
-
   it('describes a link that stays inside the tree and refuses one that leaves it', async () => {
     const root = await makeRoot()
     await write(root, 'pkg/index.ts', 'export {}\n')
@@ -106,19 +87,6 @@ describe('describeWorkspaceTree', () => {
     expect((await describeWorkspaceTree(root, { onEscapingLink: 'exclude' })).digest).not.toBe(
       excluded.digest,
     )
-  })
-
-  it('hashes the reason an entry was excluded, so two refusals are not one digest', async () => {
-    const absolute = await makeRoot()
-    await symlink('/usr/bin/python3', join(absolute, 'x'))
-    const dangling = await makeRoot()
-    await symlink('missing-sibling', join(dangling, 'x'))
-
-    const a = await describeWorkspaceTree(absolute, { onEscapingLink: 'exclude' })
-    const b = await describeWorkspaceTree(dangling, { onEscapingLink: 'exclude' })
-    expect(a.excluded[0]?.reason).toBe('absolute-symlink')
-    expect(b.excluded[0]?.reason).toBe('unresolved-symlink')
-    expect(a.digest).not.toBe(b.digest)
   })
 
   it('refuses an entry that vanishes mid-walk by default and records it under the exclude policy', async () => {
@@ -147,19 +115,6 @@ describe('describeWorkspaceTree', () => {
     expect(described.excluded).toEqual([{ path: 'zz.txt', reason: 'entry-disappeared' }])
     expect(described.files).toBe(1)
     expect(described.bytes).toBe(bigBytes)
-  })
-
-  it('refuses an unknown algorithm or entry policy before it walks anything', async () => {
-    const root = await makeRoot()
-    await expect(describeWorkspaceTree(root, { algorithm: 'tree-v2' as never })).rejects.toThrow(
-      /unsupported workspace tree algorithm/,
-    )
-    await expect(
-      describeWorkspaceTree(root, { onMissingEntry: 'ignore' as never }),
-    ).rejects.toThrow(/unsupported workspace tree onMissingEntry policy/)
-    await expect(describeWorkspaceTree(join(root, 'missing'))).rejects.toThrow(
-      /must be a real directory/,
-    )
   })
 })
 

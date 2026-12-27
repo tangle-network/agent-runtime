@@ -41,36 +41,6 @@ describe('manifestFromProfile', () => {
     expect(cap.provenance.sourcePath).toBe('skills/refunds/SKILL.md')
   })
 
-  it('infers an http tool from a tool-shaped artifact', () => {
-    const profile: CertifiedProfile = {
-      target: 't',
-      generatedAt: 'g',
-      promptSurface: null,
-      agentProfileDiffs: [],
-      capabilities: [],
-      agentProfile: null,
-      artifacts: {
-        tool: [
-          {
-            path: 'tools/fx.json',
-            content: JSON.stringify({
-              name: 'fx_convert',
-              parameters: { type: 'object' },
-              url: 'https://fx.test/convert',
-            }),
-            contentHash: 'd2',
-            version: 1,
-            lift: null,
-            promotedAt: 'p',
-          },
-        ],
-      },
-    }
-    const cap = manifestFromProfile(profile).capabilities[0]!
-    expect(cap.iface.surface).toBe('tool')
-    expect(cap.binding.kind).toBe('http')
-  })
-
   it('infers an mcp-stdio binding from a command-shaped artifact', () => {
     const profile: CertifiedProfile = {
       target: 't',

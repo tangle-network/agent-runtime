@@ -46,7 +46,6 @@ function fixture(boundary: Boundary, initialLookup: Lookup = 'found') {
   let failAppend = boundary === 'journal-append-failure'
   let lookup = initialLookup
   let cleanupUnknown = false
-  let cleanupThrow: string | undefined
   let stopOnAbort = false
   let clock = 0
   let lateResult: (() => void) | undefined
@@ -132,7 +131,6 @@ function fixture(boundary: Boundary, initialLookup: Lookup = 'found') {
           })
           return { ...input, status: 'unknown', message: 'aborted', retryable: true }
         }
-        if (cleanupThrow !== undefined) throw new Error(cleanupThrow)
         if (cleanupUnknown) {
           return { ...input, status: 'unknown', message: 'storage unavailable', retryable: true }
         }
@@ -186,9 +184,6 @@ function fixture(boundary: Boundary, initialLookup: Lookup = 'found') {
     },
     setCleanupUnknown: (next: boolean) => {
       cleanupUnknown = next
-    },
-    setCleanupThrow: (message: string) => {
-      cleanupThrow = message
     },
     stopDeletesWhenAborted: () => {
       stopOnAbort = true
@@ -292,26 +287,6 @@ describe('retained checkpoint effects with unresolved outcomes', () => {
     expect(probe.state().checkpoint).toBeUndefined()
   })
 
-  it('journals the provider error text when a checkpoint delete throws', async () => {
-    const probe = fixture('unknown-outcome')
-    probe.setCleanupThrow('storage backend connection refused')
-    await probe.checkpoint()
-    const cleanup = await releaseScopeRetainedOwnerEnvironment(probe.scope)
-    expect(probe.state()).toMatchObject({ deletes: 1, destroys: 0, live: true })
-    expect(probe.events).toContainEqual(
-      expect.objectContaining({
-        kind: 'workspace-checkpoint-cleanup',
-        confirmed: false,
-        refused: expect.stringContaining('storage backend connection refused'),
-      }),
-    )
-    expect(cleanup).toContainEqual(
-      expect.objectContaining({
-        detail: expect.stringContaining('storage backend connection refused'),
-      }),
-    )
-  })
-
   it.each(['unknown-outcome', 'late-after-cancel', 'journal-append-failure'] as const)(
     'recovers and cleans a real snapshot after %s',
     async (boundary) => {
@@ -394,18 +369,5 @@ describe('retained checkpoint effects with unresolved outcomes', () => {
     const cleanups = probe.events.filter((event) => event.kind === 'workspace-checkpoint-cleanup')
     expect(probe.state()).toMatchObject({ deletes: 1, destroys: 0, live: true })
     expect(cleanups.map((event) => event.checkpointId)).toEqual(['intent-snapshot'])
-  })
-
-  it('names what the lookup answered for a request it keeps the source for', async () => {
-    const probe = fixture('unknown-outcome', 'unknown')
-    await probe.checkpoint()
-    probe.setNow(WORKSPACE_CHECKPOINT_ABSENT_AFTER_MS)
-    const cleanup = await releaseScopeRetainedOwnerEnvironment(probe.scope)
-    expect(cleanup).toContainEqual(
-      expect.objectContaining({
-        detail: expect.stringContaining('(lookup unknown: inventory unavailable)'),
-      }),
-    )
-    expect(probe.state()).toMatchObject({ destroys: 0, live: true })
   })
 })

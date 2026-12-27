@@ -186,6 +186,43 @@ export function budgetUsdKnown(spend: Spend): boolean {
   )
 }
 
+/** Whether a report may state this spend's dollars as measured: no bill is missing, and no turn failed
+ *  without reporting its use. */
+export function usdReported(spend: Spend): boolean {
+  return (
+    spend.usdKnown !== false &&
+    !(spend.subscriptionTurns ?? []).some((turn) => turn.failed === true)
+  )
+}
+
+/** Whether a subscription turn did work that no dollar limit can count. A turn that failed without
+ *  reporting its use is no such work: a subscription bills nothing for it, and closing the limit
+ *  would turn one dropped connection into a dead run. Its receipt stays unpriced. */
+export function subscriptionTurnUncounted(
+  turn: NonNullable<Spend['subscriptionTurns']>[number],
+): boolean {
+  return turn.usd === undefined && turn.failed !== true
+}
+
+/** The turns `total` adds over `prior`, an earlier reading of the same work. A turn that `prior`
+ *  could only mark as failed is read again once `total` has its real receipt. */
+export function subscriptionTurnsSince(
+  total: NonNullable<Spend['subscriptionTurns']>,
+  prior: Spend['subscriptionTurns'] = [],
+): NonNullable<Spend['subscriptionTurns']> {
+  let read = 0
+  for (const turn of prior) if (turn.failed !== true || total[read]?.failed === true) read += 1
+  return total.slice(read)
+}
+
+/** Whether a dollar limit still holds after `spend`: no bill and no counted turn's price is
+ *  missing. The total can be incomplete all the same (`budgetUsdKnown`). */
+export function usdLimitHolds(spend: Spend): boolean {
+  return (
+    spend.usdKnown !== false && !(spend.subscriptionTurns ?? []).some(subscriptionTurnUncounted)
+  )
+}
+
 /** Copy a conserved spend without dropping a completeness marker or the catalog-priced part. */
 export function cloneSpend(spend: Spend): Spend {
   return {
@@ -481,13 +518,15 @@ export function isAsyncIterable<T>(value: unknown): value is AsyncIterable<T> {
   )
 }
 
-/** 32-bit FNV-1a over a string's UTF-16 code units, as eight lowercase hex digits. */
-export function fnv1a32Hex(text: string): string {
+/** 32-bit FNV-1a over a string's UTF-16 code units, as eight lowercase hex digits. The string may
+ *  come in pieces. */
+export function fnv1a32Hex(text: string | Iterable<string>): string {
   let h = 0x811c9dc5
-  for (let i = 0; i < text.length; i += 1) {
-    h ^= text.charCodeAt(i)
-    h = Math.imul(h, 0x01000193)
-  }
+  for (const piece of typeof text === 'string' ? [text] : text)
+    for (let i = 0; i < piece.length; i += 1) {
+      h ^= piece.charCodeAt(i)
+      h = Math.imul(h, 0x01000193)
+    }
   return (h >>> 0).toString(16).padStart(8, '0')
 }
 
@@ -524,7 +563,10 @@ export function unreportedSpend(total: Spend, prior: Spend): Spend {
     usd: Math.max(0, total.usd - prior.usd),
     ...(total.subscriptionTurns
       ? {
-          subscriptionTurns: total.subscriptionTurns.slice(prior.subscriptionTurns?.length ?? 0),
+          subscriptionTurns: subscriptionTurnsSince(
+            total.subscriptionTurns,
+            prior.subscriptionTurns,
+          ),
         }
       : {}),
     ms: Math.max(0, total.ms - prior.ms),

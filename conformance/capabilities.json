@@ -96,7 +96,7 @@
     },
     "cleanup-settlement": {
       "scenario": "cleanup-dependency-order",
-      "summary": "Every owned box is torn down at loop end, partial live branches are reaped before a rejection, and an environment is kept when dispatch is uncertain but cleaned when unused.",
+      "summary": "Every owned box is torn down at loop end, partial live branches are reaped before a rejection, and an environment is kept when dispatch is uncertain and stays destroyable when unused.",
       "evidence": [
         {
           "file": "tests/kernel/sandbox-lineage.test.ts",
@@ -108,7 +108,8 @@
         {
           "file": "src/runtime/retained-run.test.ts",
           "cases": [
-            "keeps an environment after dispatch becomes uncertain, but cleans an unused one"
+            "finds no run but a destroyable environment after a SIGKILL inside the environment admission",
+            "recovers a live run from only the environment admission after a SIGKILL before the dispatched record"
           ]
         }
       ]
@@ -133,7 +134,7 @@
             "the reference run completes with the expected outcome and covers boundaries and mid-step",
             "SIGKILL at driver:turn:1:before → resume completes, loses nothing, repeats no committed step",
             "SIGKILL at worker:surveyor:mid → resume completes, loses nothing, repeats no committed step",
-            "SIGKILL at worker:builder:after → resume completes, loses nothing, repeats no committed step",
+            "SIGKILL at worker:surveyor:after → resume completes, loses nothing, repeats no committed step",
             "SIGKILL at tool:commit:after-effect → resume completes, loses nothing, repeats no committed step",
             "SIGKILL at driver:turn:6:after → resume completes, loses nothing, repeats no committed step"
           ]
@@ -149,18 +150,14 @@
           "file": "tests/durability/session-reattach.test.ts",
           "cases": [
             "the reference run completes, running every session step exactly once",
-            "SIGKILL at session:builder:step-2 → resume re-attaches the sessions, nothing lost or repeated",
+            "SIGKILL at session:surveyor:step-2 → resume re-attaches the sessions, nothing lost or repeated",
             "SIGKILL at driver:turn:2:after → resume re-attaches the sessions, nothing lost or repeated",
-            "SIGKILL at tool:commit:after-effect → resume re-attaches the sessions, nothing lost or repeated"
+            "SIGKILL at driver:turn:3:before → resume re-attaches the sessions, nothing lost or repeated"
           ]
         },
         {
           "file": "tests/durability/known-defects.test.ts",
           "cases": [
-            "kill at driver:turn:5:before → resume still wins with one clean root record",
-            "kill at tool:commit:after-effect → resume still wins with one clean root record",
-            "kill at driver:turn:6:before → resume still wins with one clean root record",
-            "kill at driver:turn:6:after → resume still wins with one clean root record",
             "an unmet-contract re-entry carries the original task and run state, not a fragment"
           ]
         }

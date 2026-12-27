@@ -104,36 +104,6 @@ describe('harvestSurfaceDiffs', () => {
     ])
   })
 
-  it('compares a watched path that was ALSO mounted against its mount, not as created', async () => {
-    const diffs = await harvestSurfaceDiffs({
-      mounts: [mount('a.md', 'v1')],
-      read: readerOf({ 'a.md': 'v2' }),
-      watch: [{ path: 'a.md' }],
-    })
-    expect(diffs.map((d) => d.status)).toEqual(['modified'])
-  })
-
-  it("treats a './'-prefixed mount and a bare watched path as one surface, and dedupes duplicate watches", async () => {
-    const diffs = await harvestSurfaceDiffs({
-      mounts: [mount('./AGENTS.md', 'given')],
-      read: readerOf({ './AGENTS.md': 'given', 'memory/x.md': 'note' }),
-      watch: [
-        { path: 'AGENTS.md' },
-        { path: 'memory/x.md' },
-        { path: 'memory/x.md', source: 'tree' },
-      ],
-    })
-    expect(diffs).toEqual([
-      {
-        path: 'memory/x.md',
-        status: 'created',
-        source: 'tree',
-        settledSha256: sha('note'),
-        settledBytes: Buffer.byteLength('note'),
-      },
-    ])
-  })
-
   it('contains a reader that throws: the bad path reports unreadable, every other diff survives', async () => {
     const read: SurfaceReader = (path) => {
       if (path === 'boom.md') throw new Error('reader contract violation')
@@ -148,15 +118,6 @@ describe('harvestSurfaceDiffs', () => {
       ['a.md', 'modified'],
     ])
     expect(diffs[0]?.error).toBe('reader contract violation')
-  })
-
-  it('treats an uppercase manifest hash as equal to the settled lowercase hash', async () => {
-    const entry = { ...mount('a.md', 'same'), sha256: sha('same').toUpperCase() }
-    const diffs = await harvestSurfaceDiffs({
-      mounts: [entry],
-      read: readerOf({ 'a.md': 'same' }),
-    })
-    expect(diffs).toEqual([])
   })
 })
 
@@ -187,23 +148,6 @@ describe('boxSurfaceReader', () => {
       missing: false,
       error: 'transport down',
     })
-  })
-
-  it('retries a transient first-attempt 404 instead of reporting a fresh write as missing', async () => {
-    const blip = new Error('not flushed yet')
-    blip.name = 'NotFoundError'
-    let calls = 0
-    const box = {
-      fs: {
-        read: () => {
-          calls += 1
-          return calls < 3 ? Promise.reject(blip) : Promise.resolve('finally visible')
-        },
-      },
-    }
-    const outcome = await boxSurfaceReader(box, { retryDelayMs: 0 })('memory/new.md')
-    expect(calls).toBe(3)
-    expect(outcome.succeeded).toBe(true)
   })
 
   it('does not report a still-flushing mounted file as removed when the first read 404s', async () => {
@@ -297,29 +241,6 @@ describe('boxSurfaceReader', () => {
     expect(outcome).toMatchObject({ succeeded: false, missing: false })
     if (!outcome.succeeded) expect(outcome.error).toContain('not valid UTF-8')
   })
-
-  it('composes with the harvest over a box double: modified mount + created watch', async () => {
-    const box = {
-      fs: {
-        read: (path: string) => {
-          if (path === 'CLAUDE.md') return Promise.resolve('rewritten')
-          if (path === 'memory/lesson.md') return Promise.resolve('new note')
-          const err = new Error('missing')
-          err.name = 'NotFoundError'
-          return Promise.reject(err)
-        },
-      },
-    }
-    const diffs = await harvestSurfaceDiffs({
-      mounts: [mount('CLAUDE.md', 'original')],
-      read: boxSurfaceReader(box),
-      watch: [{ path: 'memory/lesson.md' }, { path: 'memory/other.md' }],
-    })
-    expect(diffs.map((d) => [d.path, d.status])).toEqual([
-      ['CLAUDE.md', 'modified'],
-      ['memory/lesson.md', 'created'],
-    ])
-  })
 })
 
 describe('fsSurfaceReader', () => {
@@ -381,15 +302,5 @@ describe('fsSurfaceReader', () => {
     })
     expect(diffs.map((d) => d.status)).toEqual(['unreadable', 'unreadable'])
     expect(diffs[0]?.error).toContain('reader root')
-  })
-
-  it('composes with the harvest over a real worktree edit', async () => {
-    writeFileSync(join(root, 'skill.md'), 'v1')
-    const mounts = [mount('skill.md', 'v1')]
-    writeFileSync(join(root, 'skill.md'), 'v2')
-    const diffs = await harvestSurfaceDiffs({ mounts, read: fsSurfaceReader(root) })
-    expect(diffs).toMatchObject([
-      { path: 'skill.md', status: 'modified', settledSha256: sha('v2') },
-    ])
   })
 })

@@ -7,15 +7,13 @@
  * choose env names, default domain, and fixture file.
  */
 
-import { execFile } from 'node:child_process'
 import { readFile, stat } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { promisify } from 'node:util'
 import type { OutputAdapter } from '@tangle-network/agent-runtime/kernel'
-import { runVenvPython } from './_harness'
+import { cleanCheckoutCommit, runVenvPython } from './_harness'
 import { type BenchEvaluation, type BenchTask, type LoadOptions, type RuntimeBenchmark, runtimeBenchmark } from './types'
 
-const execFileAsync = promisify(execFile)
+const TAU_REPOSITORY = 'https://github.com/sierra-research/tau2-bench'
 
 export interface TauBenchConfig {
   name: string
@@ -53,33 +51,6 @@ interface TauMeta {
 export interface TauUpstreamPin {
   upstreamCommit: string
   upstreamVersion: string
-}
-
-/**
- * Resolve the upstream checkout's git identity. Throws when the directory is
- * not a git checkout or holds uncommitted changes, because a commit over dirty
- * state does not identify the code that produced the tasks or the score.
- */
-async function resolveUpstreamCommit(root: string, benchName: string): Promise<string> {
-  let head: string
-  try {
-    const { stdout } = await execFileAsync('git', ['-C', root, 'rev-parse', 'HEAD'])
-    head = stdout.trim()
-  } catch (err) {
-    throw new Error(
-      `${benchName}: cannot resolve the upstream commit of ${root} (${err instanceof Error ? err.message : err}). ` +
-        'The bench dir must be a git checkout of https://github.com/sierra-research/tau2-bench.',
-    )
-  }
-  const { stdout: status } = await execFileAsync('git', ['-C', root, 'status', '--porcelain'])
-  if (status.trim().length > 0) {
-    const dirty = status.trim().split('\n').slice(0, 5).join(', ')
-    throw new Error(
-      `${benchName}: upstream checkout ${root} has uncommitted changes (${dirty}). ` +
-        'Commit or stash them so the pinned commit identifies the benchmark code.',
-    )
-  }
-  return head
 }
 
 /**
@@ -224,7 +195,7 @@ for task in tasks:
     rows.append(row)
 print(json.dumps({"upstreamVersion": upstream_version, "rows": rows}))
 `
-  const upstreamCommit = await resolveUpstreamCommit(root, config.name)
+  const upstreamCommit = await cleanCheckoutCommit(root, config.name, TAU_REPOSITORY)
   const stdout = await runVenvPython(script, [root, domain, opts.subset ?? ''])
   const report = JSON.parse(stdout) as { upstreamVersion?: unknown; rows?: unknown }
   if (typeof report.upstreamVersion !== 'string' || report.upstreamVersion.length === 0 || !Array.isArray(report.rows)) {
@@ -278,7 +249,7 @@ export function createTauBenchAdapter(config: TauBenchConfig): RuntimeBenchmark 
       const meta = readMeta(task, config.name)
       const artifactPath = resolve(artifact.trim())
       await assertPath(artifactPath, 'tau results/trajectory artifact', config.name)
-      const upstreamCommit = await resolveUpstreamCommit(dir, config.name)
+      const upstreamCommit = await cleanCheckoutCommit(dir, config.name, TAU_REPOSITORY)
       const report = await scoreOfficialTrajectory(dir, meta, artifactPath)
       const upstreamVersion = report.upstreamVersion
       if (typeof upstreamVersion !== 'string' || upstreamVersion.length === 0) {

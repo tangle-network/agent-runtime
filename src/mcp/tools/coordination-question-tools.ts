@@ -1,7 +1,7 @@
 import type { McpToolDescriptor } from '../server'
 import type { createDownMessages } from './coordination-down-messages'
 import { level, obj, str, urgency } from './coordination-input'
-import { downMessageRefusalReasons } from './coordination-messages'
+import { downMessageRefusalReasons, HELD_MESSAGE_REASON } from './coordination-messages'
 import type { createQuestionLedger } from './coordination-question-ledger'
 import { isQuestionEscalationTarget, questionEscalationTargets } from './coordination-questions'
 export function createQuestionTools({
@@ -56,21 +56,21 @@ export function createQuestionTools({
             questionId,
           )
           await messages.recordInstruction(authorized)
-          const delivery = await messages.attemptDelivery(authorized, {
-            answer: authorized.instruction,
-            questionId,
-            interrupt,
-          })
+          const decide = () =>
+            questionLedger.decideQuestion(questionId, {
+              kind: 'answer',
+              answer: authorized.instruction,
+              by: typeof a.by === 'string' && a.by.length > 0 ? a.by : 'user',
+            })
+          const delivery = await messages.attemptDelivery(
+            authorized,
+            { answer: authorized.instruction, questionId, interrupt },
+            { onDelivered: decide },
+          )
           // Authorization is evidence of allowed bytes, not proof the blocked worker received them.
           // Resolve the question only after the durable delivery outcome says the live inbox accepted
           // the answer. A refusal stays open both in this process and after replay.
-          const question = delivery.delivered
-            ? questionLedger.decideQuestion(questionId, {
-                kind: 'answer',
-                answer: authorized.instruction,
-                by: typeof a.by === 'string' && a.by.length > 0 ? a.by : 'user',
-              })
-            : pendingQuestion
+          const question = delivery.delivered ? decide() : pendingQuestion
           // Surface `delivered` like steer_agent — the caller must see whether the answer actually
           // reached a live worker (false when it already settled or has no inbox).
           return {
@@ -80,7 +80,10 @@ export function createQuestionTools({
               ? {}
               : {
                   outcome: delivery.outcome,
-                  reason: downMessageRefusalReasons[delivery.outcome],
+                  ...(delivery.held ? { held: true } : {}),
+                  reason: delivery.held
+                    ? HELD_MESSAGE_REASON
+                    : downMessageRefusalReasons[delivery.outcome],
                 }),
           }
         }

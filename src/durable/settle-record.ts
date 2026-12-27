@@ -36,6 +36,9 @@ export interface DurableFailureRecord {
     readonly name: string
     readonly message: string
     readonly providerTraceId?: string
+    /** Where the innermost cause was thrown. A failed store operation is wrapped before it ends
+     *  the run, so the outer error's own frames name only the wrapper. */
+    readonly stack?: string
   }
   /** The root's retained provider stream at the time of the throw, when the directory holds one:
    *  a root that died mid-turn keeps what it had streamed, and this names it. */
@@ -217,6 +220,7 @@ export async function readFailureRecord(runDir: string): Promise<DurableFailureR
       (record.error.providerTraceId !== undefined &&
         (typeof record.error.providerTraceId !== 'string' ||
           !providerTraceIdPattern.test(record.error.providerTraceId))) ||
+      (record.error.stack !== undefined && typeof record.error.stack !== 'string') ||
       (record.rootStream !== undefined &&
         (typeof record.rootStream.ref !== 'string' || typeof record.rootStream.events !== 'number'))
     ) {

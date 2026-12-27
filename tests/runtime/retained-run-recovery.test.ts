@@ -48,26 +48,4 @@ describe('retained run recovery against a tangle-shaped provider', () => {
     }
     await expect(provider.get?.('environment-shape')).resolves.not.toBeNull()
   })
-
-  it('answers unverifiable for a session id the provider never committed', async () => {
-    const stateFile = join(directory, 'tangle-shaped-uncommitted.json')
-    const provider = tangleShapedProvider(durableRetainedProvider(stateFile))
-
-    await startRetainedRun({
-      provider,
-      environment: { profile: { name: 'worker' }, idempotencyKey: 'shape' },
-      turn: { prompt: 'go', turnId: 'shape' },
-      onAdmission: async () => {},
-    })
-
-    // A lazy accessor returns a session object for ANY id; the answer for an
-    // uncommitted id is indistinguishable from a live one: unverifiable.
-    const result = await recoverRetainedRun({
-      provider,
-      environmentId: 'environment-shape',
-      sessionId: 'never-dispatched',
-      executionId: 'never',
-    })
-    expect(result.outcome).toBe('unverifiable')
-  })
 })

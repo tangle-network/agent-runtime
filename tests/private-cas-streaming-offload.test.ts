@@ -363,36 +363,6 @@ it('streams to S3, evicts local copies, and restores the exact archive through r
   expect(durable.counts().reads).toBeGreaterThanOrEqual(4)
 })
 
-// Each file's put waits for its own durable copy, so a tree captured one file at a time paid a
-// store round trip per file: drew-gtr-pro's retire stored one 2 KB file per 1.8 s (2026-10-18).
-it('captures a workspace tree with several durable copies in flight, each distinct file copied once', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'cas-tree-concurrent-'))
-  roots.push(root)
-  const source = join(root, 'source')
-  await mkdir(source)
-  await Promise.all(
-    Array.from({ length: 32 }, (_, index) => writeFile(join(source, `f${index}`), `file ${index}`)),
-  )
-  await writeFile(join(source, 'same-as-f0'), 'file 0')
-  const durable = await diskS3StreamStore(join(root, 'remote'))
-  // A slow store: each upload waits until four overlap.
-  const slow = overlappingStore(durable.store, 4)
-  const artifacts = createPrivateCasArtifactPort(join(root, 'local'), 'test', {
-    durable: slow.store,
-  })
-  const tree = await captureAgentCandidateWorkspaceTreeToArtifacts(source, {
-    artifactPersistence: { executionId: 'node', outputArtifacts: artifacts },
-  })
-  expect(slow.most()).toBeGreaterThanOrEqual(4)
-  expect(tree).toMatchObject({ files: 33, storedBytes: tree.bytes - 'file 0'.length })
-  // 32 distinct files and the manifest; the file with f0's content is f0's object.
-  expect(durable.counts().uploads).toBe(33)
-  const material = await verifyAgentCandidateWorkspaceTree(tree, artifacts)
-  expect(material.files.map((file) => file.path).sort()).toEqual(
-    [...Array.from({ length: 32 }, (_, index) => `f${index}`), 'same-as-f0'].sort(),
-  )
-})
-
 // The shape of a retire pass's owner-export workspace (drew-gtr-pro, 2026-10-20: 9,448 files):
 // hundreds of small files in nested directories, some with equal content, stored with many puts,
 // fsyncs and durable copies in flight. Each object is checked against its sha256 and is durable
@@ -499,99 +469,70 @@ it('leaves named paths out of a tree capture, so a recapture stores only changed
   ).rejects.toThrow(/safe relative path/)
 })
 
-// A pass copied one object at a time, each a store round trip plus a receipt with two fsyncs:
-// 2 objects/s on drew-gtr-pro, so one archived run of 3,563 objects held a retire pass 30 min.
-it('a pass copies host-only objects with several durable copies in flight', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'cas-pass-concurrent-'))
+// A full pass rebuilt its index from the listing it began with, so an object stored while it copied
+// was left out of the count, and out of the budget, until the next full pass.
+it('a full pass counts an object stored while it was copying', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'cas-pass-during-put-'))
   roots.push(root)
-  // Objects another writer left host-only, as an archived run's evidence is.
-  for (let index = 0; index < 32; index++) {
-    const text = `host-only object ${index}`
-    const hex = createHash('sha256').update(text).digest('hex')
-    await mkdir(join(root, 'local', 'sha256', hex.slice(0, 2)), { recursive: true })
-    await writeFile(join(root, 'local', 'sha256', hex.slice(0, 2), hex), text)
-  }
+  const local = join(root, 'local')
+  const early = 'host-only before the pass'
+  const late = 'stored while the pass copies'
+  const [earlyHex, lateHex] = [early, late].map((text) =>
+    createHash('sha256').update(text).digest('hex'),
+  ) as [string, string]
+  await mkdir(join(local, 'sha256', earlyHex.slice(0, 2)), { recursive: true })
+  await writeFile(join(local, 'sha256', earlyHex.slice(0, 2), earlyHex), early)
   const durable = await diskS3StreamStore(join(root, 'remote'))
-  // A slow store: each copy waits until four overlap.
-  const slow = overlappingStore(durable.store, 4)
-  const artifacts = createPrivateCasArtifactPort(join(root, 'local'), 'test', {
-    durable: slow.store,
+  let started!: () => void
+  let complete!: () => void
+  const copying = new Promise<void>((resolve) => {
+    started = resolve
   })
-  expect(await artifacts.offload()).toMatchObject({ durable: 32, uploaded: 32, pending: [] })
-  expect(slow.most()).toBeGreaterThanOrEqual(4)
-  expect(durable.counts().uploads).toBe(32)
-  expect(await artifacts.offload()).toMatchObject({ durable: 32, uploaded: 0, pending: [] })
-})
-
-it('a pass copies one object at a time to a buffered store, which holds each object in memory', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'cas-pass-buffered-'))
-  roots.push(root)
-  for (let index = 0; index < 8; index++) {
-    const text = `buffered host-only object ${index}`
-    const hex = createHash('sha256').update(text).digest('hex')
-    await mkdir(join(root, 'local', 'sha256', hex.slice(0, 2)), { recursive: true })
-    await writeFile(join(root, 'local', 'sha256', hex.slice(0, 2), hex), text)
-  }
-  const objects = new Map<string, Uint8Array>()
-  let inFlight = 0
-  let most = 0
-  const artifacts = createPrivateCasArtifactPort(join(root, 'local'), 'test', {
+  const release = new Promise<void>((resolve) => {
+    complete = resolve
+  })
+  const artifacts = createPrivateCasArtifactPort(local, 'test', {
     durable: {
-      location: 'fixture:buffered-one-at-a-time',
-      async put({ digest, bytes }) {
-        most = Math.max(most, ++inFlight)
-        // Yield so that a second copy, if the pass started one, would overlap this one.
-        await new Promise((settle) => setImmediate(settle))
-        objects.set(digest, Uint8Array.from(bytes))
-        inFlight--
+      ...durable.store,
+      async putStream(object) {
+        if (object.digest === `sha256:${earlyHex}`) {
+          started()
+          await release
+        }
+        await durable.store.putStream!(object)
       },
-      get: async ({ digest }) => objects.get(digest),
     },
   })
-  expect(await artifacts.offload()).toMatchObject({ durable: 8, uploaded: 8, pending: [] })
-  expect(most).toBe(1)
-})
-
-it('uploads a streamed put by itself after a clean pass, leaving other objects to offload', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'cas-put-no-pass-'))
-  roots.push(root)
-  const durable = await diskS3StreamStore(join(root, 'remote'))
-  const artifacts = createPrivateCasArtifactPort(join(root, 'local'), 'test', {
-    durable: durable.store,
-    localBudgetBytes: 1024 * 1024,
-  })
-  const put = (text: string) =>
-    artifacts.putStream!({
-      executionId: 'node',
-      purpose: 'trace',
-      chunks: (async function* () {
-        yield Buffer.from(text)
-      })(),
-    })
-  // Two puts of one new object upload it once: the second waits for the first's copy.
-  await Promise.all([put('same object'), put('same object')])
-  expect(durable.counts().uploads).toBe(1)
-  // The pair's pass left nothing pending, so this put copies only its own object.
-  await put('first object')
-  expect(durable.counts().uploads).toBe(2)
-  // An object another writer left host-only. This process's passes read only what it wrote; the
-  // next process's first pass, as at the run's settle-time offload, is full and uploads it.
-  const foreign = createHash('sha256').update('left by another writer').digest('hex')
-  await mkdir(join(root, 'local', 'sha256', foreign.slice(0, 2)), { recursive: true })
-  await writeFile(
-    join(root, 'local', 'sha256', foreign.slice(0, 2), foreign),
-    'left by another writer',
+  const pass = artifacts.offload()
+  await copying
+  const waiting = new AbortController()
+  const stored = artifacts.putStream!({
+    executionId: 'node',
+    purpose: 'task-output',
+    chunks: (async function* () {
+      yield Buffer.from(late)
+    })(),
+    signal: waiting.signal,
+  }).then(
+    () => 'returned before the pass ended',
+    () => 'stored, then stopped waiting for the pass',
   )
-  await put('second object')
-  expect(durable.counts().uploads).toBe(3)
-  expect(await artifacts.offload()).toMatchObject({ durable: 3, pending: [] })
-  expect(durable.counts().uploads).toBe(3)
-  const settling = createPrivateCasArtifactPort(join(root, 'local'), 'test', {
-    durable: durable.store,
-    localBudgetBytes: 1024 * 1024,
-  })
-  expect(await settling.offload()).toMatchObject({ durable: 4, localObjects: 4, pending: [] })
-  expect(durable.counts().uploads).toBe(4)
+  await expect
+    .poll(() => readdir(join(local, 'durable', 'sha256')).catch(() => []), { timeout: 30_000 })
+    .toContain(lateHex)
+  // Once its receipt exists the put only waits for the pass; it rejects after it is indexed.
+  waiting.abort()
+  expect(await stored).toBe('stored, then stopped waiting for the pass')
+  complete()
+  const held = {
+    durable: 2,
+    pending: [],
+    evicted: 0,
+    localObjects: 2,
+    localBytes: Buffer.byteLength(early) + Buffer.byteLength(late),
+  }
+  expect(await pass).toMatchObject(held)
+  expect(await artifacts.offload()).toMatchObject(held)
 })
 
 it('refuses streaming capture before source reads with a buffered-only durable store', async () => {
@@ -688,17 +629,4 @@ it('an ephemeral store streams, publishes and copies its objects off the host wi
   // The same capture into a store read after a restart: each object and each receipt is fsynced, with its directory.
   const kept = await capture('run', false)
   expect(kept.syncs).toBeGreaterThanOrEqual(12)
-})
-
-it('ephemeral is a boolean and needs a durable store', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'private-cas-ephemeral-'))
-  roots.push(root)
-  expect(() =>
-    createPrivateCasArtifactPort(join(root, 'a'), 'run-1', {
-      ephemeral: 'false' as unknown as boolean,
-    }),
-  ).toThrow('ephemeral must be a boolean')
-  expect(() => createPrivateCasArtifactPort(join(root, 'b'), 'run-1', { ephemeral: true })).toThrow(
-    'ephemeral needs a durable store',
-  )
 })

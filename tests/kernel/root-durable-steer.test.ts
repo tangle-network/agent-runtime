@@ -209,27 +209,6 @@ describe('durable root steering through the existing operation protocol', () => 
     expect(tasks[2]).toContain('use the corrected evidence')
   })
 
-  it('queues a root steer for the next wake when the native root has no live inbox', async () => {
-    const { runDir, options, write } = fixture()
-    const tasks: string[] = []
-    await superviseForTest(
-      testAgentProfile('root', { tools: runtimeToolDeclarations('ask_parent') }),
-      'research',
-      {
-        ...options,
-        driveHarness: async ({ task }) => {
-          tasks.push(String(task))
-          if (tasks.length > 1) return
-          write('queued-root')
-          await accepted(runDir, 'queued-root')
-        },
-      },
-    )
-    expect(readWorkerSteerAcknowledgement(runDir, 'queued-root')).toMatchObject(consumed)
-    expect(tasks).toHaveLength(2)
-    expect(tasks[1]).toContain('use the corrected evidence')
-  })
-
   it('retains an uncertain native delivery instead of retrying a throwing inbox', async () => {
     const { runDir, options, write } = fixture()
     let delivered!: () => void

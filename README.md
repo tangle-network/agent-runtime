@@ -1,8 +1,8 @@
 # @tangle-network/agent-runtime
 
-The execution substrate for exact, measurable agent runs.
+Give an agent a task, check what it produced and see what the run cost. For example, a worker can write a file and your app can read it back before accepting the job.
 
-Runtime turns an `AgentProfile` into a real execution, coordinates one or many agents under conserved budgets, records what actually happened, and keeps candidate promotion separate from live activation. It does not own benchmark claims or a research archive.
+[Run a local example](#start-here) or [delegate a file to a model](./examples/delegate/). To add Runtime to an existing project, install the packages together.
 
 ```bash
 pnpm add @tangle-network/agent-runtime @tangle-network/agent-eval @tangle-network/sandbox
@@ -29,9 +29,19 @@ Runtime keeps compact integration fixtures. Research questions and preregistrati
 
 ## Start here
 
-First adoption is one exact run with a result and an identity, then the coordinator you already have.
+From a checkout of this repository, run a worker that returns a one-line release note. It uses an in-memory script, so you can verify your setup without an account or a model charge.
 
-The scripted quickstart below is that run: a scripted model, no credentials, and a printed decision. A real model is [`examples/delegate`](./examples/delegate), which exits until a router key is set. Durable storage is [`examples/runtime-run`](./examples/runtime-run) through the store adapter you pass; the checked example's adapter is in-process. Provider-owned durability is [`examples/retained-run`](./examples/retained-run). A workflow graph, a fleet topology, and the Intelligence adapter stay optional.
+```bash
+pnpm install --frozen-lockfile
+pnpm build
+pnpm tsx examples/quickstart/minimal.ts
+```
+
+Look for `decision: done` after one iteration. Then try [a worker that writes a file](./examples/delegate/). That example uses a paid Router key and checks the file on disk before accepting the result.
+
+## Where the run lives
+
+For storage you control, [supply a store adapter](./examples/runtime-run). The example uses an in-process store. For a session a provider can resume, see [retained runs](./examples/retained-run).
 
 This package runs the declared profile and records the attempt. `@tangle-network/agent-interface` is the profile contract. `@tangle-network/agent-eval` scores and compares. `@tangle-network/sandbox` owns the isolated box, and the Sandbox orchestrator owns session durability for that box. `@tangle-network/agent-knowledge` owns the source-backed knowledge base. `@tangle-network/agent-app` is the product shell for chat, billing, and the tool side channel, and it calls these exports. Discovery owns research campaigns and result archives. Who durably owns each record is [`docs/durability.md`](./docs/durability.md).
 
@@ -41,7 +51,7 @@ Discovery's runner is one consumer that keeps its own coordinator and imports th
 
 ## Quickstart: scripted, no credentials
 
-[`examples/quickstart/minimal.ts`](./examples/quickstart/minimal.ts) is the scripted class named above. It runs without credentials.
+In [the local example](./examples/quickstart/minimal.ts), the worker returns a fixed note. The driver decides when to stop.
 
 ```ts
 import type { AgentProfile } from '@tangle-network/agent-interface'
@@ -76,11 +86,6 @@ const result = await runAgentRounds({
 })
 
 console.log(`decision: ${result.decision} — ${result.iterations.length} iteration(s)`)
-```
-
-```bash
-pnpm i && pnpm build
-pnpm tsx examples/quickstart/minimal.ts
 ```
 
 ## Bounded tasks under caller-owned policy

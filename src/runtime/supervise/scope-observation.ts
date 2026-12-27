@@ -1,6 +1,7 @@
 import { ValidationError } from '../../errors'
 import type { Iteration } from '../types'
 import { cloneTokenUsage } from '../util'
+import { machineWaitOf } from './machine-wait'
 import { isLiveNodeStatus, isTerminalNodeStatus } from './node-status'
 import type { TeamProgress } from './progress'
 import { type LiveTeam, liveTeamReaders, SUBTREE_RESULT_LIMIT } from './scope-capabilities'
@@ -103,6 +104,7 @@ export function readLiveTeam(
   let depth = 0
   let working = 0
   let queued = 0
+  let waitingForMachine = 0
   let done = 0
   let down = 0
   let lastActivityAt = ownerLastTurnAt
@@ -117,6 +119,7 @@ export function readLiveTeam(
     if (child.status === 'done') done += 1
     else if (child.status === 'failed' || child.status === 'cancelled') down += 1
     else if (child.status === 'queued' || child.status === 'pending') queued += 1
+    else if (child.machineWait !== undefined) waitingForMachine += 1
     else working += 1
     const below = isTerminalNodeStatus(child.status) ? child.subtree : liveTeamOf(child)
     if (below === undefined || below.agents === 0) continue
@@ -127,6 +130,7 @@ export function readLiveTeam(
     if ('working' in below) {
       working += below.working
       queued += below.queued
+      waitingForMachine += below.waitingForMachine ?? 0
       lastActivityAt = Math.max(lastActivityAt, below.lastActivityAt)
     }
   }
@@ -135,6 +139,7 @@ export function readLiveTeam(
     depth: agents === 0 ? 0 : depth + 1,
     working,
     queued,
+    ...(waitingForMachine === 0 ? {} : { waitingForMachine }),
     done,
     down,
     lastActivityAt,
@@ -197,12 +202,38 @@ export function summarizeTeam(children: Iterable<LiveChild>): SubtreeSummary | u
   })
 }
 
-export function makeTreeView(root: NodeId, children: Map<NodeId, LiveChild>): TreeView {
-  const nodes: NodeSnapshot[] = [...children.values()].map((c) => ({
+/** Runtime already owns an index of children. A lookup must return the same snapshot as
+ * the public tree view without materializing the manager's entire history for each settle. */
+export const scopeNodeReaders = new WeakMap<
+  object,
+  {
+    readonly root: NodeId
+    readonly read: (id: NodeId) => NodeSnapshot | undefined
+    readonly childCount: number
+    readonly counts: { readonly live: number; readonly queued: number }
+    readonly freeSlots: number | null
+  }
+>()
+
+export function nodeSnapshot(root: NodeId, c: LiveChild): NodeSnapshot {
+  const waiting = isLiveNodeStatus(c.status) && c.admission.gate !== undefined
+  return {
     id: c.id,
     parent: root,
     label: c.label,
     status: c.status,
+    ...(waiting
+      ? {
+          gate: c.admission.gate,
+          ...(c.admission.resumeAt === undefined ? {} : { resumeAt: c.admission.resumeAt }),
+          ...(c.admission.deadlineAtMs === undefined
+            ? {}
+            : { deadlineAt: c.admission.deadlineAtMs }),
+        }
+      : {}),
+    ...(c.machineWait && isLiveNodeStatus(c.status)
+      ? { machineWait: machineWaitOf(c.machineWait) }
+      : {}),
     ...(c.failure === undefined ? {} : { failure: c.failure }),
     runtime: c.runtime,
     budget: c.budget,
@@ -226,7 +257,11 @@ export function makeTreeView(root: NodeId, children: Map<NodeId, LiveChild>): Tr
     ...(c.budgetViolation ? { budgetViolation: c.budgetViolation } : {}),
     ...(c.retainedExecution ? { retainedExecution: c.retainedExecution } : {}),
     ...(c.retainedPendingCause ? { retainedPendingCause: c.retainedPendingCause } : {}),
-  }))
+  }
+}
+
+export function makeTreeView(root: NodeId, children: Map<NodeId, LiveChild>): TreeView {
+  const nodes = [...children.values()].map((child) => nodeSnapshot(root, child))
   return {
     root,
     nodes,

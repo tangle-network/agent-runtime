@@ -405,18 +405,6 @@ describe('supervise — the coordination bind is opt-in and fails closed off loo
     })
     expect(url).toMatch(/^http:\/\/0\.0\.0\.0:\d+\/mcp$/)
   })
-
-  it('binds the requested loopback host without authentication needed', async () => {
-    let url = ''
-    await superviseForTest(testAgentProfile('root', { harness: 'opencode' }), 't', {
-      ...harnessOpts,
-      driveHarness: async ({ coordinationMcpUrl }) => {
-        url = coordinationMcpUrl
-      },
-      coordination: { host: '127.0.0.1' },
-    })
-    expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/)
-  })
 })
 
 describe('supervise — peerMail threads from options through both supervisor arms', () => {

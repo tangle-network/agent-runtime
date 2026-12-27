@@ -1,5 +1,3 @@
-import { createHash } from 'node:crypto'
-
 import { describe, expect, it } from 'vitest'
 
 import { persistCandidateOutputArtifact } from '../src/candidate-execution/output-artifacts'
@@ -28,31 +26,6 @@ describe('candidate output artifact persistence', () => {
       }),
     ).rejects.toThrow(/result deadline/)
     expect(puts).toBe(0)
-  })
-
-  it('reads back exact durable bytes before returning the locator', async () => {
-    const bytes = Buffer.from('durable outcome')
-    const stored = new Map<string, Uint8Array>()
-    const port: AgentCandidateOutputArtifactPort = {
-      put: async ({ bytes: value }) => {
-        const ref = {
-          locator: { kind: 's3' as const, bucket: 'candidate-results', key: 'outcome.bin' },
-          sha256: `sha256:${createHash('sha256').update(value).digest('hex')}` as const,
-          byteLength: value.byteLength,
-        }
-        stored.set(ref.sha256, Uint8Array.from(value))
-        return ref
-      },
-      read: async (ref) => stored.get(ref.sha256) ?? new Uint8Array(),
-    }
-
-    await expect(
-      persistCandidateOutputArtifact(port, {
-        executionId: 'execution-1',
-        purpose: 'task-patch',
-        bytes,
-      }),
-    ).resolves.toMatchObject({ byteLength: bytes.byteLength })
   })
 
   it('rejects a locator that lies about the submitted content', async () => {

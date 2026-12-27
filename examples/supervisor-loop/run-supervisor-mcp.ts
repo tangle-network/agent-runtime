@@ -17,7 +17,7 @@
  * Run it (cli-bridge workers — the proven local path):
  *   cd ~/code/cli-bridge && pnpm start          # → http://127.0.0.1:3344
  *   pnpm build                                   # examples resolve @tangle-network/agent-runtime from dist/
- *   WORKER_BACKEND=bridge WORKER_MODEL=opencode/zai-coding-plan/glm-5.1 \
+ *   WORKER_BACKEND=bridge WORKER_MODEL=opencode/zai-coding-plan/glm-5.3 \
  *     pnpm dlx tsx examples/supervisor-loop/run-supervisor-mcp.ts
  *
  * Same code, sandbox workers (needs a real SandboxClient — key + base URL):

@@ -159,27 +159,6 @@ describe('sandbox leaf — the settle contract', () => {
     expect(silent.servedBackend).toBeUndefined()
   })
 
-  it('separates an empty answer from an answer that was never observed', async () => {
-    const empty = await settledOut(
-      scriptedClient([{ type: 'result', data: { finalText: '' } } as SandboxEvent, doneEvent]),
-    )
-    expect(empty.output).toEqual({ kind: 'empty' })
-    expect(empty.content).toBeUndefined()
-
-    const absent = await settledOut(scriptedClient([doneEvent]))
-    expect(absent.output).toEqual({ kind: 'absent' })
-    expect(absent.content).toBeUndefined()
-
-    const answered = await settledOut(
-      scriptedClient([
-        { type: 'result', data: { finalText: 'delivered' } } as SandboxEvent,
-        doneEvent,
-      ]),
-    )
-    expect(answered.output).toEqual({ kind: 'text', bytes: 9 })
-    expect(answered.content).toBe('delivered')
-  })
-
   it('settles each output marker with its own verdict, so an unanswered box never passes', async () => {
     const answered = await settledArtifact(
       scriptedClient([

@@ -8,10 +8,12 @@ import type {
   WorkspaceCheckpointRequest,
   WorkspaceCleanupAcknowledgement,
 } from '@tangle-network/agent-interface'
+import type { StoredListWriter } from '../../../durable/stored-list'
 import type { RuntimeFailureCause } from '../../failure-cause'
 import type { HarnessTranscriptEvidence } from '../../harness-transcript'
 import type { RetainedRunEffect } from '../../retained-run-types'
 import type { DriverAttemptRecord, DriverAttemptStop } from '../driver-attempt-evidence'
+import type { GoodWhen, WorkJudgement } from '../judgement'
 import type { EvidencePendingEvent, RetainedPendingCause } from '../retained-executor'
 import type { Budget, BudgetViolation, Spend } from './accounting'
 import type {
@@ -27,7 +29,13 @@ import type {
   Runtime,
   WorkerTraceEvidence,
 } from './executor-port'
-import type { NodeId, NodeStatus, RetainedExecutionState, SubtreeSummary } from './node-lifecycle'
+import type {
+  NodeId,
+  NodeStatus,
+  RetainedExecutionState,
+  SpawnOpts,
+  SubtreeSummary,
+} from './node-lifecycle'
 import type { RecursiveReservationPolicy, RootSegment } from './supervisor-port'
 import type { ProviderModelExecutionEvidence } from './supervisor-result'
 
@@ -67,8 +75,12 @@ export type SpawnEvent =
       key?: string
       /** Manager-scoped assignment identity used to join unkeyed and keyed work alike. */
       assignmentId?: string
+      /** The machine the spawn asked for (`SpawnOpts.resources`): part of the request a recovery replays. */
+      resources?: SpawnOpts['resources']
       /** The sibling node this spawn revises or replaces (`SpawnOpts.successorOf`). */
       successorOf?: NodeId
+      /** What the manager said would show this child's work is good (`SpawnOpts.goodWhen`). */
+      goodWhen?: GoodWhen
       /** The budget-stopped node whose held environment and session this node continues. */
       continues?: { ofWorker: NodeId; environmentId: string }
       budget: Budget
@@ -187,6 +199,8 @@ export type SpawnEvent =
       attemptId?: string
       outRef: string
       traceRoot?: TraceRootReceipt
+      /** Tool spans observed by this attempt at capture time. Never a terminal result. */
+      attemptTrace?: WorkerTraceEvidence
       seq: number
       at: string
     }
@@ -217,6 +231,9 @@ export type SpawnEvent =
       /** The trace root of the output at `outRef`, when this process stored it. */
       traceRoot?: TraceRootReceipt
       verdict?: DefaultVerdict
+      /** Whether the output was good and who said so. Absent on records written before judgements
+       *  existed and on runs that have no judge: read absence as not judged, never as good. */
+      judgement?: WorkJudgement
       spent: Spend
       /** Provider model evidence is independent from the planned materialization receipt. */
       providerModel?: ProviderModelExecutionEvidence
@@ -864,9 +881,9 @@ export type SpawnEvent =
       at: string
     }
   | {
-      /** An operator reopened this settled run under its own run id (`supervisePursuit`'s
-       *  `reopen`): the settle record was archived byte for byte as `prior.archivedAs`, and the
-       *  run resumed from this journal. `budget`, when present, is the budget the reopened run is
+      /** An operator reopened this run under its own run id (`supervisePursuit`'s `reopen`): the
+       *  settle record was archived byte for byte as `prior.archivedAs`, and the run resumed from
+       *  this journal. An unsettled run given more time has no `prior`. `budget`, when present, is the budget the reopened run is
        *  held to and the one a later resume must match. Infrastructure evidence: replay and cost
        *  readers skip it; `seq` counts this run's reopens. */
       kind: 'reopened'
@@ -875,7 +892,7 @@ export type SpawnEvent =
       reason: string
       /** The caller's idempotency key: a reopen that crashed partway finishes under the same id. */
       operationId: string
-      prior: {
+      prior?: {
         /** The archived result's `kind` and, when it has one, its `reason`. */
         readonly kind: string
         readonly reason?: string
@@ -965,4 +982,8 @@ export interface SpawnJournal {
 export interface ResultBlobStore {
   put(outRef: string, artifact: unknown): Promise<void>
   get(outRef: string): Promise<unknown | undefined>
+  /** Start a list whose items this store keeps outside memory. An artifact may hold such a list as
+   *  one of its own fields: it reads as a plain read-only array. A store without this method leaves
+   *  its caller to hold the items. */
+  openList?<T>(): StoredListWriter<T>
 }

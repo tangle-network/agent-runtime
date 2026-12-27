@@ -220,6 +220,20 @@ export interface CheckExecChannel {
     command: string,
     options?: { timeoutMs?: number },
   ): Promise<{ exitCode: number; stdout: string; stderr: string }>
+  /** A sandbox's exact launch, used instead of `exec` where the channel has one. Everything
+   *  the candidate started ends with its check, and no command line shows the check program.
+   *  A box shared by several candidates needs it: a program one of them leaves running after
+   *  a plain `exec` could hold a port, change a file or read the next candidate's checks. */
+  process?: {
+    spawnExact(
+      executable: string,
+      args: readonly string[],
+      options?: { stdin?: string; timeoutMs?: number },
+    ): Promise<{
+      logs(): AsyncIterable<{ type: string; data: string }>
+      wait(): Promise<number>
+    }>
+  }
 }
 
 export interface CheckRunContext {
@@ -270,6 +284,28 @@ _sys.exit(0 if (_o_fail + _a_fail) == 0 and (_o_att + _a_att) > 0 else 1)
 `
 }
 
+/** Runs the check program in the box and returns what it printed. */
+async function runCheckProgram(
+  box: CheckExecChannel,
+  python: string,
+  program: string,
+  timeoutMs: number,
+): Promise<{ stdout: string; stderr: string }> {
+  if (!box.process) {
+    const b64 = Buffer.from(program, 'utf8').toString('base64')
+    return await box.exec(`printf '%s' '${b64}' | base64 -d | ${python} -`, { timeoutMs })
+  }
+  const child = await box.process.spawnExact('/bin/sh', ['-c', `exec ${python} -`], {
+    stdin: program,
+    timeoutMs,
+  })
+  const output = { stdout: '', stderr: '' }
+  for await (const { type, data } of child.logs())
+    if (type === 'stdout' || type === 'stderr') output[type] += data
+  await child.wait()
+  return output
+}
+
 /** Default CheckRunner backend: pipes the check program into `python3` over the sandbox
  *  exec channel (`ctx.box`, or one bound at construction). Never shells out to docker
  *  itself — the jail is the sandbox's concern. No channel ⇒ throws; it must never
@@ -303,8 +339,7 @@ export function sandboxCheckRunner(
       const official = checks.filter((c) => c.kind === 'official').map((c) => c.code)
       const authored = checks.filter((c) => c.kind === 'authored').map((c) => c.code)
       const program = buildCheckProgram(candidate, official, authored, nonce)
-      const b64 = Buffer.from(program, 'utf8').toString('base64')
-      const r = await box.exec(`printf '%s' '${b64}' | base64 -d | ${python} -`, { timeoutMs })
+      const r = await runCheckProgram(box, python, program, timeoutMs)
       const summary = new RegExp(
         `SRCK-${nonce} official=(\\d+)/(\\d+) authored=(\\d+)/(\\d+)`,
       ).exec(r.stdout)

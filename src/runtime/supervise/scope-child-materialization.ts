@@ -120,9 +120,19 @@ export function createChildMaterialization({
           if (finalReceipt.status !== 'known') {
             throw new ValidationError('scope.spawn: terminal materialization remained unknown')
           }
-          const finalBinding = knownExecutionBindingReceipt(finalReceipt, acknowledgedBinding)
-          await appendNodeMaterialization(args, id, ordinal, finalReceipt, finalBinding, now)
-          live.materialization = finalReceipt
+          // Older command checks committed an unknown node profile before starting the process.
+          // Keep that record immutable. Only the new attempt can acquire a known binding.
+          const prior = recovery?.priorMaterialization
+          const nodeReceipt =
+            pending.runtime === 'graph-check' &&
+            prior?.runtime === pending.runtime &&
+            prior.status === 'unknown' &&
+            prior.authoredProfileDigest === profileDigest
+              ? prior
+              : finalReceipt
+          const finalBinding = knownExecutionBindingReceipt(nodeReceipt, acknowledgedBinding)
+          await appendNodeMaterialization(args, id, ordinal, nodeReceipt, finalBinding, now)
+          live.materialization = nodeReceipt
           live.executionBindings.push(finalBinding)
           recorded = true
         },
@@ -139,18 +149,21 @@ export function createChildMaterialization({
           // has already ended reads as "not yet known" on a row that is final, and a consumer
           // fleet mined exactly that value as a pre-launch death predictor (41 of 41 deaths).
           // The correlation was total because only this failure path ever wrote the value.
-          const unknown = unknownMaterializationReceipt({
-            authoredProfileDigest: profileDigest,
-            runtime: executor.runtime,
-            reason: 'executor-failed-before-receipt',
-          })
+          // A failed reattachment cannot replace an earlier committed node profile.
+          const nodeReceipt =
+            recovery?.priorMaterialization ??
+            unknownMaterializationReceipt({
+              authoredProfileDigest: profileDigest,
+              runtime: executor.runtime,
+              reason: 'executor-failed-before-receipt',
+            })
           const unknownBinding = unknownExecutionBindingReceipt(
-            unknown,
+            nodeReceipt,
             attemptId,
             'executor-failed-before-receipt',
           )
-          await appendNodeMaterialization(args, id, ordinal, unknown, unknownBinding, now)
-          live.materialization = unknown
+          await appendNodeMaterialization(args, id, ordinal, nodeReceipt, unknownBinding, now)
+          live.materialization = nodeReceipt
           live.executionBindings.push(unknownBinding)
           recorded = true
         },

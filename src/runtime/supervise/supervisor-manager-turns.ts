@@ -29,6 +29,7 @@ import { owners } from './retained-owner-state'
 import { abandonScopeRetainedOwnerInvocation } from './retained-scope-owner'
 import { readRootStream } from './root-stream'
 import { applyRunCancellationAsync } from './run-cancellation'
+import { scopeMoney } from './run-money'
 import { bindScopeParkingDrain, isRunParked, sleepScopeWait } from './run-parking'
 import { runTraceAnalysisStore } from './run-traces'
 import {
@@ -38,11 +39,13 @@ import {
   recordScopeOwnerDriverAttempt,
   recordScopeOwnerPause,
 } from './scope'
-import { scopeDeadlineExtension } from './scope-capabilities'
+import { scopeDeadlineExtension, scopeOwnerMeter } from './scope-capabilities'
+import { reportScopeOwnerMachine } from './scope-owner-materialization'
 import { authoredSeatStages } from './seat-chain'
 import type { SupervisorAgentDeps } from './supervisor-agent-contracts'
 import type { SupervisorProfile } from './supervisor-agent-profile'
 import type { ExternalManagerConfig, ManagerSession } from './supervisor-manager-session'
+import { createTurnSteps, tellDuringTurn } from './turn-notes'
 import type { Scope } from './types'
 import { composeWakeInput, deadlineWarningAt, refreshedWake } from './wake'
 
@@ -158,10 +161,7 @@ export async function driveManagerTurns(inputs: ManagerTurnInputs): Promise<unkn
   const reentered =
     reenteredWorkers === undefined
       ? undefined
-      : {
-          first: { reason: 'run-reentered' as const, ...reenteredWorkers },
-          modelEvents: () => loop.modelEvents,
-        }
+      : { first: { reason: 'run-reentered' as const, ...reenteredWorkers } }
   // The cumulative failure count and a provider hold both survive a coordinator restart.
   const retryHistory =
     deps.driverRetry?.maxCauseFailures === undefined && reentered === undefined
@@ -172,6 +172,7 @@ export async function driveManagerTurns(inputs: ManagerTurnInputs): Promise<unkn
   try {
     await runDriverWithRetry({
       ...(reentered === undefined ? {} : { reentered }),
+      modelEvents: () => loop.modelEvents,
       ...(retryHistory === undefined ? {} : { retryHistory }),
       drive: async (attempt, reentry) => {
         let handedOff = false
@@ -189,11 +190,22 @@ export async function driveManagerTurns(inputs: ManagerTurnInputs): Promise<unkn
         }
       },
       progress: () => readManagerProgress(loop),
-      budget: () => scope.budget,
+      budget: () => {
+        const budget = scope.budget
+        // Exhaustion higher in the tree cannot be repaired by a local refund.
+        const available = scopeOwnerMeter(scope).remainingTokens()
+        if (available > 0) return budget
+        return {
+          ...budget,
+          tokensCapped: true,
+          tokensLeft: available - budget.reservedTokens + (budget.pendingTokens ?? 0),
+        }
+      },
       signal: scope.signal,
       stopSignal: session.state.stopController.signal,
       sleep: (ms, signal) => sleepScopeWait(scope, ms, signal, 'paused-root'),
       ...rootStopPause(config, session),
+      money: scopeMoney(scope),
       nested: (config.nodeContextSeed?.depth ?? 0) > 0,
       deadlineExtension: scopeDeadlineExtension(scope),
       seatChain:
@@ -232,6 +244,8 @@ export async function driveManagerTurns(inputs: ManagerTurnInputs): Promise<unkn
           }
         : {}),
       onAttempt: (record) => recordManagerAttempt(loop, record),
+      onPlacementWait: (refusal, nextAttemptAt) =>
+        reportScopeOwnerMachine(scope, { state: 'refused', refusal, nextAttemptAt }),
       onBarrenPause: (pause) => recordScopeOwnerBarrenPause(loop.session.state.scope, pause),
     })
     driverFailed = false
@@ -545,6 +559,19 @@ async function invokeManagerHarness(
   const continuationSession = loop.continuationSession
   state.harnessInvocationActive = true
   let completed = false
+  const steps = createTurnSteps()
+  const turnEnded = new AbortController()
+  const told =
+    config.deliver === undefined || driveHarness.takesNotes === undefined
+      ? undefined
+      : tellDuringTurn({
+          notes: controls.turnNotes,
+          deliver: config.deliver,
+          takesNotes: () => driveHarness.takesNotes?.() ?? false,
+          steps,
+          policy: config.wakePolicy,
+          signal: AbortSignal.any([turnEnded.signal, scope.signal, state.stopController.signal]),
+        }).catch(() => undefined)
   try {
     if (driveHarness.withFileOutput) {
       if (!mcp.rotateManagerCredential)
@@ -567,10 +594,12 @@ async function invokeManagerHarness(
       coordinationCredentialSigned: mcp.credentialSigned,
       coordinationBindCredential: mcp.bindCredential,
       ...(deps.peerMailUrl ? { peerMailUrl: deps.peerMailUrl } : {}),
+      ...(deps.resources ? { resources: deps.resources } : {}),
       stopSignal: state.stopController.signal,
       coordinationTools: loop.coordinationTools,
-      onModelEvent: () => {
+      onModelEvent: (event) => {
         loop.modelEvents += 1
+        steps.report(event)
       },
     })
     completed = true
@@ -585,6 +614,8 @@ async function invokeManagerHarness(
       }
     } else carried.release()
     state.harnessInvocationActive = false
+    turnEnded.abort()
+    await told
     // Record the attempt before the retry decision reads the run.
     if (completed) await controls.endDriverAttempt('completed')
     else await controls.endDriverAttempt('failed').catch(() => undefined)

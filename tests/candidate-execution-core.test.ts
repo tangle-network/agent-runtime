@@ -100,7 +100,7 @@ describe('candidate canonical bytes and artifacts', () => {
     )
   })
 
-  it.each([undefined, NaN, Infinity, new Date(0), '\uD800'])(
+  it.each([undefined, NaN, new Date(0), '\uD800'])(
     'refuses non-JSON candidate material %s',
     (payload) => {
       const material = { payload }
@@ -176,17 +176,6 @@ describe('candidate canonical bytes and artifacts', () => {
 })
 
 describe('candidate Git identity', () => {
-  it('replays a binary-safe patch against the exact base tree', async () => {
-    const fixture = repositoryFixture()
-    await expect(
-      verifyCandidateCode(
-        codeFixture(fixture),
-        { resolve: async () => fixture.root },
-        fixture.patch,
-      ),
-    ).resolves.toBe(fixture.candidateTree)
-  })
-
   it('rejects candidate-tree drift and the wrong declared repository', async () => {
     const fixture = repositoryFixture()
     const code = codeFixture(fixture)

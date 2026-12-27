@@ -21,19 +21,12 @@ Build once (the examples import the built package), then pick a backend:
 pnpm build
 
 # Workers = real local coding CLIs (claude-code / codex / opencode / …), via a local bridge:
-WORKER_BACKEND=bridge WORKER_MODEL=opencode/anthropic/claude-sonnet-5-5 \
+WORKER_BACKEND=bridge WORKER_MODEL=opencode/anthropic/claude-sonnet-5-6 \
   pnpm tsx examples/supervisor-loop/run.ts
 
 # The SAME code, workers in real cloud boxes:
 WORKER_BACKEND=sandbox TANGLE_API_KEY=sk-… SANDBOX_BASE_URL=https://… \
   pnpm tsx examples/supervisor-loop/run.ts
-```
-
-For a $0, no-network wiring check (no agents, no key), two unit tests cover the
-spawn → wait → checked-settle loop:
-
-```bash
-pnpm test tests/supervisor-loop-example.test.ts
 ```
 
 ## Three runners
@@ -61,7 +54,7 @@ Start it, then point a worker at it:
 
 ```bash
 cd ~/code/cli-bridge && pnpm install && pnpm install:harness -- opencode && pnpm start   # → http://127.0.0.1:3344
-WORKER_BACKEND=bridge WORKER_MODEL=opencode/anthropic/claude-sonnet-5-5 \
+WORKER_BACKEND=bridge WORKER_MODEL=opencode/anthropic/claude-sonnet-5-6 \
   pnpm tsx examples/supervisor-loop/run.ts
 ```
 

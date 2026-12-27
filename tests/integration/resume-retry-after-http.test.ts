@@ -146,6 +146,8 @@ it.each(['booting', 'refused', 'budgeted'] as const)(
       budget: { maxTokens: 1000, maxIterations: 20 },
       driverRetry: { enabled: false },
       ...(mode === 'budgeted' ? { retainedResume: { retryBudgetMs: 0 } } : {}),
+      // The refused box's delete is refused as well; nothing here depends on how long that is retried.
+      teardownConfirmMs: 2_000,
       continuation: testContinuation(),
       maxDepth: 0,
       coordination: {

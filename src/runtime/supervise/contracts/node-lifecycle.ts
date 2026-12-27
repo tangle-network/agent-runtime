@@ -1,6 +1,9 @@
 import type { DefaultVerdict } from '@tangle-network/agent-eval'
+import type { CreateAgentEnvironmentInput } from '@tangle-network/agent-interface/environment-provider'
 import type { RuntimeFailureCause } from '../../failure-cause'
 import type { HarnessTranscriptEvidence } from '../../harness-transcript'
+import type { GoodWhen, WorkJudgement } from '../judgement'
+import type { MachineWait } from '../progress'
 import type { RetainedPendingCause } from '../retained-executor'
 import type { Budget, BudgetViolation, Spend } from './accounting'
 import type {
@@ -34,6 +37,8 @@ export interface SpawnOpts {
   /** Manager-scoped semantic assignment identity. Unlike `key`, this names every spawn, including
    * unkeyed siblings, so product traces can join authorization, node, and backend execution. */
   readonly assignmentId?: string
+  /** The machine this spawn asked for. Journaled, so a recovery asks for the same one. */
+  readonly resources?: CreateAgentEnvironmentInput['resources']
   /** Teardown grace handed to the executor when this node is reaped. */
   readonly shutdown?: number | 'brutalKill' | 'infinity'
   /**
@@ -51,6 +56,9 @@ export interface SpawnOpts {
    *  whose work. The caller asserts the relation; the coordination `spawn_worker` tool admits any
    *  worker of the same manager, live or settled. Journaled on `spawned` and on the `agent.spawn` hook. */
   readonly successorOf?: NodeId
+  /** What the manager said would show this child's work is good. Journaled on `spawned`; the run's
+   *  `judgeWorker` answers it when the child finishes. */
+  readonly goodWhen?: GoodWhen
   /**
    * With `key`: when the key's committed result ended over its budget and its environment is still
    * held, continue that session in a NEW node (`prior.state: 'continued'`) instead of returning the
@@ -133,6 +141,8 @@ export type Settled<Out> =
       out: Out
       outRef: string
       verdict?: DefaultVerdict
+      /** Whether the output was good and who said so; `verdict` says only that it completed. */
+      judgement?: WorkJudgement
       spent: Spend
       /** Provider model evidence for every inference attempt owned by this node. */
       providerModel?: ProviderModelExecutionEvidence
@@ -245,6 +255,19 @@ export interface NodeSnapshot {
   readonly status: NodeStatus
   readonly runtime: Runtime
   readonly budget: Budget
+  /** Why a waiting node has not started: the admission gate it holds on (`slot`, `budget` or
+   *  `seat`). Absent once admitted. A `seat` gate means it waits for a model seat, not a worker
+   *  slot. */
+  readonly gate?: 'budget' | 'slot' | 'seat'
+  /** ISO 8601 reopen time for `gate`, when the gate declares one (a seat gate). Absent on a
+   *  slot/budget gate, which clears as soon as capacity frees. */
+  readonly resumeAt?: string
+  /** Present while an admitted node has no machine to run on: its provider is still placing it, or
+   *  refused and is asked again. Its status is `acquiring`. */
+  readonly machineWait?: MachineWait
+  /** Epoch ms of this node's own execution deadline, from its admission grant when known. A
+   *  `resumeAt` at or after it means the node cannot run in this run. */
+  readonly deadlineAt?: number
   /** Exact nested journal tree owned by this node, when Runtime attested recursive ownership. */
   readonly ownedTreeRoot?: NodeId
   /** Manager-scoped assignment identity, including deterministic ids for unkeyed siblings. */

@@ -1,13 +1,19 @@
 import { agentProfileSchema } from '@tangle-network/agent-interface'
+import { inheritedExecutionFields } from '../../runtime/supervise/inherited-execution'
 import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
 import { runtimeGraphMetadataKey } from '../../runtime/supervise/provider-visible-profile'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
 import type { McpToolDescriptor } from '../server'
 import { spawnBudgetArg } from './coordination-budget'
-import type { CoordinationTools, CoordinationToolsOptions } from './coordination-contracts'
-import { obj, parseContinuity, str } from './coordination-input'
-import { downMessageRefusalReasons } from './coordination-messages'
+import type {
+  CoordinationTools,
+  CoordinationToolsOptions,
+  ResourceRequest,
+} from './coordination-contracts'
+import { obj, parseContinuity, steerExpectationOf, str } from './coordination-input'
+import { downMessageRefusalReasons, HELD_MESSAGE_REASON } from './coordination-messages'
 import {
+  profileSchemaIssues,
   profileTableRefusal,
   spawnProfileArg,
   spawnProfileArgWithTable,
@@ -15,9 +21,11 @@ import {
 import type { createSpawnAdmission } from './coordination-spawn-admission'
 import { idArg } from './coordination-worker-argument'
 import type { createWorkerObservation } from './coordination-worker-observation'
+import { admissionWaitReport } from './coordination-worker-observation'
 import {
   type ResolveSpawnResourcePathsResult,
   resolveSpawnResourcePaths,
+  type SpawnResourcePathIssue,
 } from './spawn-resource-paths'
 import type { createWorkerOutputReader } from './worker-output'
 import { WORKER_OUTPUT_PAGE_CHARS, workerOutputReadOptions } from './worker-output'
@@ -48,6 +56,9 @@ function spawnWorkerTool(ctx: WorkerToolsCtx): McpToolDescriptor {
       'it merges over the per-worker default; the conserved pool is still the hard fence. Each worker ' +
       'reserves only the channels capped by the pool. workerSlots sets concurrency. A funded ' +
       'worker waits with `status: "queued"` when every slot is busy and starts when one frees. ' +
+      'A worker held at admission carries `gate` (`slot`, `budget` or `seat`) and, for a model ' +
+      "seat, the `resumeAt` that seat reopens; when that falls after the worker's own deadline the " +
+      'result says `willRunInThisRun: false`, so cancel_worker it or do the work yourself. ' +
       'A new worker whose budget cannot fit is refused immediately. Wait for settlements or ' +
       'request a smaller allocation before trying again. End your turn to be woken with results. ' +
       'Pass a `key` naming the assignment to make it run-once ACROSS restarts: a key that ' +
@@ -65,9 +76,13 @@ function spawnWorkerTool(ctx: WorkerToolsCtx): McpToolDescriptor {
       'running is refused (`error: "duplicate-key"`). ' +
       'Returns `freeSlots`: how many MORE workers start at once (`null` = no slot bound), and ' +
       '`queued`: how many of your workers wait for a slot. Parallel workers finish the run ' +
-      'sooner than one at a time. An authored profile must be fully executable before it ' +
-      'spawns: `harness`, `model.provider`, a concrete `model.default`, and no legacy ' +
-      '`systemPrompt` — one refusal names every field still missing.' +
+      'sooner than one at a time. A worker runs `harness`, `model.provider`, a concrete ' +
+      '`model.default` and `model.reasoningEffort`. Leave them out to run it on your own ' +
+      'harness, provider, model and effort: the result lists what was copied as `inherited`. ' +
+      'Copying happens only when every one of harness, provider and model you do name matches ' +
+      'yours; to run another model, name the harness and provider for it too, and one refusal ' +
+      'names every field still missing. The result also says whether the worker can start ' +
+      'workers of its own (`canLead`), and when it cannot, `leadNote` says why.' +
       (profileTable === undefined
         ? ''
         : " This run has a profiles table: pass `profile` as one of the table's names to run " +
@@ -114,20 +129,29 @@ function spawnWorkerTool(ctx: WorkerToolsCtx): McpToolDescriptor {
             'Refused for an id you did not spawn (`error: "successor-unknown"`). ' +
             'Put what the successor needs from its predecessor in `task`.',
         },
-        budget: spawnBudgetArg,
-        resources: {
+        goodWhen: {
           type: 'object',
           description:
-            'Optional machine for this worker: `cpu`, `memoryMb`, `diskMb`, `gpu`. Omit for the ' +
-            "run's default. Refused, naming the ceiling, above the backend's `maxWorkerResources`.",
+            "What would show this worker's output is good. Give a `command` for every worker whose " +
+            "output a program can test. It runs once in the worker's own workspace when it finishes, " +
+            'and exit code 0 is a pass. It must fail if the output is missing or wrong. Use the ' +
+            "task's own checker if there is one; otherwise write a short test of the file you asked " +
+            'for: every item present, totals add up, the build matches. If the worker may honestly ' +
+            'find nothing, the command must also pass on a correct "nothing found" report. Use ' +
+            '`criterion`, one sentence a judge can answer yes or no, alone only when no program ' +
+            'could tell: a worker with only a `criterion` is recorded as not judged unless this run ' +
+            'has a judge that reads it. The settlement carries `judgement`: pass, fail or ' +
+            'not-judged, with the reason and who judged. Without `goodWhen` the output is recorded as ' +
+            'not judged, never as good. A failed judgement stops nothing and retries nothing: you ' +
+            'decide what to do.',
           properties: {
-            cpu: { type: 'number', exclusiveMinimum: 0 },
-            memoryMb: { type: 'number', exclusiveMinimum: 0 },
-            diskMb: { type: 'number', exclusiveMinimum: 0 },
-            gpu: { type: 'string' },
+            command: { type: 'string' },
+            criterion: { type: 'string' },
           },
           additionalProperties: false,
         },
+        budget: spawnBudgetArg(ctx.opts),
+        ...machineArg(ctx.opts.spawnCeilings?.maxWorkerResources),
       },
       required: ['profile', 'task'],
     },
@@ -135,10 +159,41 @@ function spawnWorkerTool(ctx: WorkerToolsCtx): McpToolDescriptor {
   }
 }
 
+/**
+ * `spawn_worker`'s optional machine argument, offered only where some machine can be admitted. A
+ * run whose ceiling is `{}` admits none, so offering the argument there only invites a refusal.
+ * Absent ceiling: no pre-flight judges the argument, so it is offered as before.
+ */
+function machineArg(ceiling: ResourceRequest | undefined) {
+  if (ceiling !== undefined && Object.keys(ceiling).length === 0) return {}
+  return {
+    resources: {
+      type: 'object',
+      description:
+        'Optional machine for this worker: `cpu`, `memoryMb`, `diskMb`, `gpu`. Omit for the ' +
+        "run's default. Files the worker reads go in `profile.resources`, not here. " +
+        (ceiling === undefined
+          ? "Refused, naming the ceiling, above the backend's `maxWorkerResources`."
+          : `This run admits at most ${JSON.stringify(ceiling)}.`),
+      properties: {
+        cpu: { type: 'number', exclusiveMinimum: 0 },
+        memoryMb: { type: 'number', exclusiveMinimum: 0 },
+        diskMb: { type: 'number', exclusiveMinimum: 0 },
+        gpu: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
+  }
+}
+
+/** The least wait a temporary workspace refusal names: a planned host-agent restart takes about
+ *  18 s (`HOST_RESTART_WINDOW_MS` in host-restart.ts), so an earlier retry would meet it again. */
+const TEMPORARY_RETRY_MS = 20_000
+
 /** The refusal body for a profile that cannot run. */
 const invalidProfile = (
   reason: string,
-  issues: ReadonlyArray<{ path: string; message: string }>,
+  issues: ReadonlyArray<{ path: string; message: string; fix?: string }>,
 ) => ({
   error: 'invalid-profile' as const,
   reason,
@@ -156,7 +211,7 @@ async function resolveSpawnedProfile({ opts, profileTable }: WorkerToolsCtx, raw
     }
   }
   const tableEntry = typeof rawProfile === 'string' ? profileTable?.get(rawProfile) : undefined
-  // A resource named by path is read here, under the manager's workspace root, so the
+  // A resource named by path is read here, inside the manager's workspace, so the
   // canonical schema validates the inline resource its bytes make and the journal records
   // exactly what the child received. A table entry carries its own bytes.
   const resourcePaths: ResolveSpawnResourcePathsResult =
@@ -167,23 +222,46 @@ async function resolveSpawnedProfile({ opts, profileTable }: WorkerToolsCtx, raw
         )
       : { ok: true as const, profile: tableEntry.profile, resolved: [] }
   if (!resourcePaths.ok) {
+    const failed: readonly SpawnResourcePathIssue[] = resourcePaths.issues ?? [resourcePaths]
+    const issues = failed.map(({ at, reason }) => ({
+      path: `resources.${at}`,
+      message: reason,
+    }))
+    if (failed.every((issue) => issue.temporary !== undefined)) {
+      // Nothing is wrong with the profile: the workspace could not answer for now.
+      const waits = failed.flatMap((issue) =>
+        issue.temporary?.retryAfterMs === undefined ? [] : [issue.temporary.retryAfterMs],
+      )
+      const retryAfterMs = Math.max(TEMPORARY_RETRY_MS, ...waits)
+      const detail = issues.map((issue) => `${issue.path}: ${issue.message}`).join('; ')
+      return {
+        refusal: {
+          error: 'workspace-unavailable' as const,
+          reason: `your workspace could not be read just now (${detail}). This is temporary and nothing is wrong with the profile: call spawn_worker again unchanged in about ${Math.ceil(retryAfterMs / 1000)} s`,
+          retryAfterMs,
+          issues,
+        },
+      }
+    }
     return {
-      refusal: invalidProfile(`resources.${resourcePaths.at}: ${resourcePaths.reason}`, [
-        { path: `resources.${resourcePaths.at}`, message: resourcePaths.reason },
-      ]),
+      refusal: invalidProfile(
+        issues.map((issue) => `${issue.path}: ${issue.message}`).join('; '),
+        issues,
+      ),
     }
   }
   const parsedProfile = agentProfileSchema.safeParse(resourcePaths.profile)
   if (!parsedProfile.success) {
+    const issues = profileSchemaIssues(parsedProfile.error.issues)
     return {
       refusal: invalidProfile(
-        `the profile you wrote is not a valid AgentProfile: ${parsedProfile.error.issues
-          .map((issue) => `${issue.path.join('.') || 'profile'} ${issue.message}`)
+        `the profile you wrote is not a valid AgentProfile: ${issues
+          .map(
+            (issue) =>
+              `${issue.path || 'profile'} ${issue.message}${issue.fix === undefined ? '' : ` (${issue.fix})`}`,
+          )
           .join('; ')}`,
-        parsedProfile.error.issues.map((issue) => ({
-          path: issue.path.join('.'),
-          message: issue.message,
-        })),
+        issues,
       ),
     }
   }
@@ -202,7 +280,12 @@ async function resolveSpawnedProfile({ opts, profileTable }: WorkerToolsCtx, raw
       ? agentProfileSchema.parse(opts.composeSpawnProfile(parsedProfile.data))
       : parsedProfile.data,
   )
-  return { profile, resolved: resourcePaths.resolved }
+  return {
+    profile,
+    authored: parsedProfile.data,
+    resolved: resourcePaths.resolved,
+    inherited: inheritedExecutionFields(parsedProfile.data, profile),
+  }
 }
 
 // A successor names a worker of this manager, so the relation the journal records is true. A
@@ -226,7 +309,7 @@ async function spawnWorkerHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<un
   const key = a.key === undefined ? undefined : str(a.key, 'key')
   const resolvedProfile = await resolveSpawnedProfile(ctx, a.profile)
   if ('refusal' in resolvedProfile) return resolvedProfile.refusal
-  const { profile, resolved } = resolvedProfile
+  const { profile, authored, resolved, inherited } = resolvedProfile
   // Continuity resolves BEFORE any assignment is minted or budget reserved, so a refused
   // resume touches nothing — same fail-closed discipline as the fences above.
   const continuity = spawn.resolveContinuity(parseContinuity(a.continuity), profile.name, key)
@@ -258,6 +341,8 @@ async function spawnWorkerHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<un
     // magnetar-rust-20261018b's 13 workers were all labelled 'worker', so no view showed a role.
     defaultLabel:
       typeof profile.name === 'string' && profile.name.length > 0 ? profile.name : 'worker',
+    authored,
+    ...(Object.keys(inherited).length === 0 ? {} : { accepted: { inherited } }),
   })
 }
 
@@ -274,7 +359,12 @@ function observeAgentTool(ctx: WorkerToolsCtx): McpToolDescriptor {
       'steers it has not yet read (`pendingMessages`). For a worker that leads its own team, ' +
       '`progress.team` counts the agents below it (working, queued, done, down) and its idle ' +
       'clock reads the newest activity anywhere in that team, so a lead whose workers are busy ' +
-      'is not stalled. A queued worker waits for a worker slot and is never stalled. ' +
+      'is not stalled. A queued worker says WHY it waits: `gate` (`slot`, `budget` or `seat`) and, ' +
+      "for a model seat, `resumeAt`. When `resumeAt` falls after the worker's own deadline it " +
+      'reports `willRunInThisRun: false` — it will not act in this run, so cancel_worker it or do ' +
+      'the work yourself. A worker with `waitingForMachine` has no machine and does no work until it gets one: ' +
+      'it says since when, how often the provider refused one, why, and when it asks again. You may ' +
+      'keep waiting, cancel_worker it, spawn one with smaller `resources`, or do the work yourself. ' +
       'A completed worker reports its terminal status and output before your next wake. ' +
       '`settlementPending` means its event has not yet been delivered. The output is ' +
       'what the worker submitted, often a plain string, else its provider ' +
@@ -289,7 +379,9 @@ function observeAgentTool(ctx: WorkerToolsCtx): McpToolDescriptor {
       properties: {
         events: {
           type: 'boolean',
-          description: 'Read bounded live output for an owned descendant.',
+          description:
+            'False skips live events on a worker read. True reads live events for an owned ' +
+            'descendant. Omitting this flag or supplying an eventCursor keeps the event page.',
         },
         tree: {
           type: 'boolean',
@@ -362,6 +454,7 @@ function observeTree({ opts, redactJournalEvent }: WorkerToolsCtx) {
         parent: node.parent,
         label: node.label,
         status: node.status,
+        ...admissionWaitReport(node),
         ...(node.failure === undefined ? {} : { failure: node.failure }),
         runtime: node.runtime,
         spawnedAt: node.spawnedAt,
@@ -387,6 +480,7 @@ function observeEvents(
     parent: node.parent,
     label: node.label,
     status: node.status,
+    ...admissionWaitReport(node),
     runtime: node.runtime,
     ...(node.failure === undefined ? {} : { failure: node.failure }),
     events: opts.scope.observeEvents?.(id, eventCursor) ?? {
@@ -436,10 +530,13 @@ async function observeAgentHandler(ctx: WorkerToolsCtx, raw: unknown): Promise<u
   const pending = node.settlementPending
   return {
     ...workers.projectNodeEvidence(node),
-    events: opts.scope.observeEvents?.(node.id, eventCursor) ?? {
-      status: 'unavailable',
-      reason: 'not-captured',
-    },
+    events:
+      args.events === false && eventCursor === undefined
+        ? { status: 'omitted' }
+        : (opts.scope.observeEvents?.(node.id, eventCursor) ?? {
+            status: 'unavailable',
+            reason: 'not-captured',
+          }),
     outRef: node.outRef ?? null,
     ...(await readWorkerOutput(node.outRef, outputRead)),
     progress: progress ?? null,
@@ -459,6 +556,8 @@ function steerAgentTool({ workers, steerWorker }: WorkerToolsCtx): McpToolDescri
       'Send a message DOWN to a still-LIVE worker (parent→child): a new instruction, a course ' +
       'correction, or a continuation. The worker reads it at its next step boundary — and before ' +
       'it may settle, so it cannot finish while a message it never read is pending. A worker that ' +
+      'has not started yet returns delivered:false and `held: true`: the message is kept and ' +
+      'reaches it when it starts. A worker that ' +
       'already settled is gone (returns delivered:false) — spawn a fresh one instead.',
     inputSchema: {
       type: 'object',
@@ -472,6 +571,21 @@ function steerAgentTool({ workers, steerWorker }: WorkerToolsCtx): McpToolDescri
             'turn (a tool already mid-execution finishes first; only the owned tool-loop honors this). ' +
             'false/omitted = queued: it flushes at the next step boundary (and before it may settle).',
         },
+        expect: {
+          type: 'object',
+          description:
+            'What this steer should change, for the run record; the worker does not see it. ' +
+            '`change`: one observable thing that will be different. `check`: a command in the ' +
+            "worker's workspace that exits 0 once it has happened. `withinMinutes`: by when. " +
+            '`alternatives`: what else you considered. Leave it out when the steer is urgent: the ' +
+            'message goes at once either way.',
+          properties: {
+            change: { type: 'string' },
+            check: { type: 'string' },
+            withinMinutes: { type: 'number' },
+            alternatives: { type: 'array', items: { type: 'string' } },
+          },
+        },
       },
       required: ['workerId', 'instruction'],
     },
@@ -479,8 +593,10 @@ function steerAgentTool({ workers, steerWorker }: WorkerToolsCtx): McpToolDescri
       const a = obj(raw)
       const workerId = str(a.workerId, 'workerId')
       const instruction = str(a.instruction, 'instruction')
+      const expect = steerExpectationOf(a.expect)
       const delivery = await steerWorker(workerId, instruction, {
         interrupt: a.interrupt === true,
+        ...(expect === undefined ? {} : { expect }),
       })
       if (delivery.delivered) {
         return { delivered: true, progress: workers.readProgress(workerId) ?? null }
@@ -488,7 +604,8 @@ function steerAgentTool({ workers, steerWorker }: WorkerToolsCtx): McpToolDescri
       return {
         delivered: false,
         outcome: delivery.outcome,
-        reason: downMessageRefusalReasons[delivery.outcome],
+        ...(delivery.held ? { held: true } : {}),
+        reason: delivery.held ? HELD_MESSAGE_REASON : downMessageRefusalReasons[delivery.outcome],
         progress: workers.readProgress(workerId) ?? null,
       }
     },
@@ -499,7 +616,7 @@ function cancelWorkerTool({ opts, spawn, workers }: WorkerToolsCtx): McpToolDesc
   return {
     name: 'cancel_worker',
     description:
-      'Cancel one of YOUR live workers — running, or queued for a worker slot — and every worker ' +
+      'Cancel one of YOUR live workers — running, or queued for a worker slot or a model seat — and every worker ' +
       'it leads. Its unspent budget returns to your pool when it settles, so this is how you ' +
       'take back what a stalled or no-longer-needed worker holds (for example when spawn_worker ' +
       'is refused budget-exhausted while workers you no longer need hold the budget). The ' +

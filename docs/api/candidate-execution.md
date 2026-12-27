@@ -1699,7 +1699,7 @@ root scope and every live child, including acquisition and backend execution.
 
 ###### Inherited from
 
-[`SuperviseOptions`](runtime.md#superviseoptions).[`signal`](runtime.md#signal-37)
+[`SuperviseOptions`](runtime.md#superviseoptions).[`signal`](runtime.md#signal-38)
 
 ##### recoverExecutor?
 

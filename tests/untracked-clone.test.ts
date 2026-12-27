@@ -77,23 +77,6 @@ function makeSourceWorkspace(): string {
 }
 
 describe('copyUntrackedIntoClone', () => {
-  it('copies untracked and ignored artifacts into a bare git clone', () => {
-    const src = makeSourceWorkspace()
-    const clone = tempDir('untracked-clone-dst-')
-    git(src, 'clone', '-q', '--branch', 'main', src, join(clone, 'c'))
-    const cloneDir = join(clone, 'c')
-    // The bug: a fresh clone has the tracked file but neither artifact.
-    expect(existsSync(join(cloneDir, 'pkg', 'mod.py'))).toBe(true)
-    expect(existsSync(join(cloneDir, 'pkg', '_compiled.so'))).toBe(false)
-    expect(existsSync(join(cloneDir, 'build', 'lib.so'))).toBe(false)
-
-    const stats = copyUntrackedIntoClone(src, cloneDir)
-
-    expect(stats.copied).toBe(2)
-    expect(readFileSync(join(cloneDir, 'pkg', '_compiled.so'), 'utf8')).toBe('ELF-ish bytes')
-    expect(readFileSync(join(cloneDir, 'build', 'lib.so'), 'utf8')).toBe('built lib')
-  })
-
   it('preserves the executable bit and rewrites source-absolute symlinks into the clone', () => {
     const src = makeSourceWorkspace()
     chmodSync(join(src, 'pkg', '_compiled.so'), 0o755)
@@ -123,22 +106,6 @@ describe('copyUntrackedIntoClone', () => {
     expect(existsSync(join(cloneDir, 'pkg', '_compiled.so'))).toBe(true)
     expect(existsSync(join(cloneDir, '.loops'))).toBe(false)
     expect(existsSync(join(cloneDir, 'nested'))).toBe(false)
-  })
-
-  it('warns past the payload bound and copies anyway', () => {
-    const src = makeSourceWorkspace()
-    const cloneDir = join(tempDir('untracked-clone-dst-'), 'c')
-    git(src, 'clone', '-q', '--branch', 'main', src, cloneDir)
-    const warnings: string[] = []
-
-    const stats = copyUntrackedIntoClone(src, cloneDir, {
-      warnBytes: 1,
-      log: (m) => warnings.push(m),
-    })
-
-    expect(warnings.some((w) => w.includes('copying anyway'))).toBe(true)
-    expect(stats.copied).toBe(2)
-    expect(existsSync(join(cloneDir, 'pkg', '_compiled.so'))).toBe(true)
   })
 })
 

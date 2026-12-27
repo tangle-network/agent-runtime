@@ -25,13 +25,6 @@ import type {
   Spend,
 } from './types'
 
-/** Await whichever pending child settles first, returning the child (its `resolved` is set
- *  by the time this resolves because `runChild`'s `.then` sets it before the promise
- *  resolves downstream). */
-export async function raceFirstSettled(pending: LiveChild[]): Promise<LiveChild> {
-  return Promise.race(pending.map((c) => c.settled.then(() => c)))
-}
-
 /** Rehomed inference has its own per-child sequence, independent of terminal cursors. */
 async function appendSettlementMetering(
   journal: SpawnJournal,
@@ -269,6 +262,7 @@ export async function finalizeSettlement<Out>(
     outRef: settlement.outRef,
     ...(settlement.traceRoot === undefined ? {} : { traceRoot: settlement.traceRoot }),
     ...(settlement.verdict ? { verdict: settlement.verdict } : {}),
+    ...(settlement.judgement === undefined ? {} : { judgement: settlement.judgement }),
     spent: settlement.spent,
     ...(settlement.providerModel ? { providerModel: settlement.providerModel } : {}),
     ...(child.budgetViolation ? { budgetViolation: child.budgetViolation } : {}),
@@ -323,6 +317,7 @@ export async function finalizeSettlement<Out>(
     out: settlement.out as Out,
     outRef: settlement.outRef,
     ...(settlement.verdict ? { verdict: settlement.verdict } : {}),
+    ...(settlement.judgement === undefined ? {} : { judgement: settlement.judgement }),
     spent: settlement.spent,
     ...(settlement.providerModel ? { providerModel: settlement.providerModel } : {}),
     ...(child.budgetViolation ? { budgetViolation: child.budgetViolation } : {}),

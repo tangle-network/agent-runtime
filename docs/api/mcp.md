@@ -2520,6 +2520,28 @@ Stop a `serve` call. Subsequent requests are rejected.
 
 ***
 
+### SpawnCeilings
+
+What a run admits for a launch, as `CoordinationToolsOptions.spawnCeilings` carries it.
+
+#### Properties
+
+##### maxDepth?
+
+> `readonly` `optional` **maxDepth?**: `number`
+
+The run's `maxDepth`. A manager at scope depth `d` starts workers at depth `d + 1`, and a
+ worker can start workers of its own only while `d + 1 < maxDepth`.
+
+##### maxWorkerResources?
+
+> `readonly` `optional` **maxWorkerResources?**: `ResourceRequest`
+
+The largest machine the spawn pre-flight admits for `spawn_worker`'s `resources`; `{}` admits
+ none. Absent when no pre-flight judges the argument.
+
+***
+
 ### CoordinationToolsOptions
 
 #### Properties
@@ -2778,6 +2800,14 @@ assignment, no reservation, no journal entry, no worker — and the refusal is c
 
 Returning `undefined` admits the spawn. A THROW is not a refusal: it propagates, because a
 pre-flight that fails open would hand back exactly the silent admission it exists to stop.
+
+##### spawnCeilings?
+
+> `readonly` `optional` **spawnCeilings?**: [`SpawnCeilings`](#spawnceilings)
+
+What this run admits for a launch, when the caller knows it, so `spawn_worker` offers only
+arguments that can succeed and reports truthfully whether a new worker can lead. Omit = the
+tool publishes every argument and judges lead rights by the worker's grants alone.
 
 ##### resolveSpawnProfile?
 
@@ -3159,6 +3189,10 @@ Authorize, durably record, and attempt one external steer through the same down-
 ###### interrupt?
 
 `boolean`
+
+###### expect?
+
+[`SteerExpectation`](runtime.md#steerexpectation)
 
 ###### Returns
 
@@ -3870,7 +3904,7 @@ Injectable subscription store. The default is in-memory; durable owners may supp
 
 ### SpawnResourceBytes
 
-One successful read: the bytes as a string plus the identity the journal records.
+One successful read: what the child receives, plus the identity the journal records.
 
 #### Properties
 
@@ -3878,21 +3912,51 @@ One successful read: the bytes as a string plus the identity the journal records
 
 > `readonly` **content**: `string`
 
+The file's text, or its base64 when `encoding` says so.
+
 ##### byteLength
 
 > `readonly` **byteLength**: `number`
 
+Size and digest of the file itself, whatever `content` holds.
+
 ##### sha256
 
 > `readonly` **sha256**: `string`
+
+##### encoding?
+
+> `readonly` `optional` **encoding?**: `"base64"`
+
+Set when the file is not UTF-8 text.
+
+##### readFrom?
+
+> `readonly` `optional` **readFrom?**: `string`
+
+The absolute path the bytes came from, when the reader knows it.
+
+***
+
+### TemporaryReadFailure
+
+A read the environment could not serve for now: its host agent restarting, its sidecar busy, or
+ its service at capacity. Nothing was judged about the file.
+
+#### Properties
+
+##### retryAfterMs?
+
+> `readonly` `optional` **retryAfterMs?**: `number`
+
+The wait the environment asked for, when it named one.
 
 ***
 
 ### SpawnResourceReader
 
 Where a by-path resource's bytes come from. `describe` names the source in a refusal so a
-manager reading "path X does not exist under the workspace root" and "path X: sandbox read
-failed" can tell which filesystem was consulted.
+manager can tell which filesystem was consulted.
 
 #### Properties
 
@@ -3915,6 +3979,54 @@ failed" can tell which filesystem was consulted.
 ###### Returns
 
 `Promise`\<[`SpawnResourceRead`](#spawnresourceread)\>
+
+***
+
+### SpawnResourceEnvironment
+
+The part of an execution environment a by-path resource needs.
+
+#### Properties
+
+##### id
+
+> `readonly` **id**: `string`
+
+#### Methods
+
+##### read()
+
+> **read**(`path`): `Promise`\<`string`\>
+
+###### Parameters
+
+###### path
+
+`string`
+
+###### Returns
+
+`Promise`\<`string`\>
+
+##### exec()?
+
+> `optional` **exec**(`command`, `options?`): `Promise`\<`ExecResult`\>
+
+Runs in the manager's workspace. Without it only text by a root-relative path is readable.
+
+###### Parameters
+
+###### command
+
+`string`
+
+###### options?
+
+`ExecRequest`
+
+###### Returns
+
+`Promise`\<`ExecResult`\>
 
 ***
 
@@ -3941,6 +4053,40 @@ The path as the manager wrote it.
 ##### sha256
 
 > `readonly` **sha256**: `string`
+
+##### readFrom?
+
+> `readonly` `optional` **readFrom?**: `string`
+
+The absolute path the bytes came from, when the reader knows it.
+
+##### mountedAs?
+
+> `readonly` `optional` **mountedAs?**: `string`
+
+Where the child finds a binary file: base64 text it was told how to restore.
+
+***
+
+### SpawnResourcePathIssue
+
+One resource that could not be read, and the call that would work.
+
+#### Properties
+
+##### at
+
+> `readonly` **at**: `string`
+
+##### reason
+
+> `readonly` **reason**: `string`
+
+##### temporary?
+
+> `readonly` `optional` **temporary?**: [`TemporaryReadFailure`](#temporaryreadfailure)
+
+Set when the read failed only because the environment could not answer for now.
 
 ***
 
@@ -4912,13 +5058,12 @@ reviewer-only strategy this path keeps that the generic selector does not expres
 
 ### LocalHarness
 
-> **LocalHarness** = `Extract`\<`HarnessType`, `"claude-code"` \| `"codex"` \| `"kimi-code"` \| `"opencode"` \| `"pi"`\>
+> **LocalHarness** = `Extract`\<`AgentHarnessId`, `MaterializerHarnessId`\>
 
-Local coding harness available inside the sandbox — a narrowing of the shared `HarnessType`
-vocabulary, NOT a private spelling of it. The harness id is `claude-code`; `claude` is the
-EXECUTABLE name and lives only in the `command` field below. Keeping one vocabulary is what
-lets a `LocalHarness` be handed straight to the profile materializer and the capability table
-with no translation step.
+A harness the local path can launch: a registry row whose profile also lowers through the shared
+materializer. `LOCAL_HARNESSES` narrows it at runtime to the rows that declare a plain one-shot
+launch this path can fill. The id is the shared `HarnessType` vocabulary; the executable comes
+from the row's `names.binary`.
 
 ***
 
@@ -4976,13 +5121,67 @@ The synchronous result the `delegate` tool returns to the calling agent: the del
 
 ### SpawnResourceRead
 
-> **SpawnResourceRead** = `object` & [`SpawnResourceBytes`](#spawnresourcebytes) \| \{ `ok`: `false`; `reason`: `string`; \}
+> **SpawnResourceRead** = `object` & [`SpawnResourceBytes`](#spawnresourcebytes) \| \{ `ok`: `false`; `reason`: `string`; `temporary?`: [`TemporaryReadFailure`](#temporaryreadfailure); \}
+
+#### Union Members
+
+`object` & [`SpawnResourceBytes`](#spawnresourcebytes)
+
+***
+
+##### Type Literal
+
+\{ `ok`: `false`; `reason`: `string`; `temporary?`: [`TemporaryReadFailure`](#temporaryreadfailure); \}
+
+###### ok
+
+> `readonly` **ok**: `false`
+
+###### reason
+
+> `readonly` **reason**: `string`
+
+###### temporary?
+
+> `readonly` `optional` **temporary?**: [`TemporaryReadFailure`](#temporaryreadfailure)
+
+Set when the environment could not answer for now, so the same call can succeed later.
 
 ***
 
 ### ResolveSpawnResourcePathsResult
 
-> **ResolveSpawnResourcePathsResult** = \{ `ok`: `true`; `profile`: `unknown`; `resolved`: readonly [`ResolvedSpawnResourcePath`](#resolvedspawnresourcepath)[]; \} \| \{ `ok`: `false`; `at`: `string`; `reason`: `string`; \}
+> **ResolveSpawnResourcePathsResult** = \{ `ok`: `true`; `profile`: `unknown`; `resolved`: readonly [`ResolvedSpawnResourcePath`](#resolvedspawnresourcepath)[]; \} \| \{ `ok`: `false`; `at`: `string`; `reason`: `string`; `issues?`: readonly [`SpawnResourcePathIssue`](#spawnresourcepathissue)[]; \}
+
+#### Union Members
+
+##### Type Literal
+
+\{ `ok`: `true`; `profile`: `unknown`; `resolved`: readonly [`ResolvedSpawnResourcePath`](#resolvedspawnresourcepath)[]; \}
+
+***
+
+##### Type Literal
+
+\{ `ok`: `false`; `at`: `string`; `reason`: `string`; `issues?`: readonly [`SpawnResourcePathIssue`](#spawnresourcepathissue)[]; \}
+
+###### ok
+
+> `readonly` **ok**: `false`
+
+###### at
+
+> `readonly` **at**: `string`
+
+###### reason
+
+> `readonly` **reason**: `string`
+
+###### issues?
+
+> `readonly` `optional` **issues?**: readonly [`SpawnResourcePathIssue`](#spawnresourcepathissue)[]
+
+Every resource refused by this call, the one above first, so one retry can fix them all.
 
 ***
 
@@ -5018,8 +5217,8 @@ The MCP wire carries it as JSON either way.
 
 > `const` **LOCAL\_HARNESSES**: readonly [`LocalHarness`](#localharness)[]
 
-Every local harness, in table order — the one list `AGENT_RUNTIME_LOCAL_HARNESSES` and any
- other harness enumeration reads, so adding a row above is the only edit a new harness needs.
+Every local harness, in registry order: the one list `AGENT_RUNTIME_LOCAL_HARNESSES` and any
+ other harness enumeration reads. A row with a plain exec launch is a local harness.
 
 ## Functions
 
@@ -5171,7 +5370,7 @@ readonly `string`[] \| `undefined`
 
 ### collidesWithHarnessNativeTool()
 
-> **collidesWithHarnessNativeTool**(`name`): readonly (`"opencode"` \| `"claude-code"` \| `"codex"`)[]
+> **collidesWithHarnessNativeTool**(`name`): readonly `AgentHarnessId`[]
 
 The sourced harnesses that publish `name` natively — empty when the name is clear of all of them.
 
@@ -5186,7 +5385,7 @@ harness's exact casing, so `task` and `Task` are one collision, not two distinct
 
 #### Returns
 
-readonly (`"opencode"` \| `"claude-code"` \| `"codex"`)[]
+readonly `AgentHarnessId`[]
 
 ***
 
@@ -5319,30 +5518,22 @@ delivered output with its conserved cost.
 
 > **environmentReader**(`environment`): [`SpawnResourceReader`](#spawnresourcereader-1)
 
-The environment reader: a manager running inside a provider environment whose `read()` serves
-its own workspace. Containment of relative paths is the provider's property, not this
-function's: the tangle sidecar enforces it in `resolveWorkspacePath`
-(apps/sidecar/src/lib/workspace.ts:98-155, agent-dev-container) — relative paths stay inside
-the sandbox workspace, absolute paths only through an allowlist, `.sidecar/` refused at any
-depth because that tree holds the guest's orchestrator token. If that enforcement widened,
-this reader would serve files from outside the workspace; the absolute, `..`, and `.sidecar`
-refusals below are belt-and-braces so it stays correct for every path shape they can name
-(#1284).
+The environment reader: a manager running inside a provider environment.
 
-`read()` returns a string, so an environment cannot hand back bytes that are not UTF-8; the
-provider has already decoded. The size bound is checked on what arrives.
+The environment says where the workspace is: `exec` runs there, so its own `pwd` is the root and
+its own `realpath` settles symlinks and `..` before anything is read. A provider's `read()` may
+resolve a relative path from another directory, so the located absolute path is what it is given.
+`read()` returns a string. Bytes it cannot carry are encoded by the environment into a file of
+its workspace, read as text, and removed.
+
+A path naming `.sidecar` is refused whatever the provider allows: on a tangle sandbox that tree
+holds the guest's control token (#1284).
 
 #### Parameters
 
 ##### environment
 
-###### id
-
-`string`
-
-###### read
-
-(`path`) => `Promise`\<`string`\>
+[`SpawnResourceEnvironment`](#spawnresourceenvironment)
 
 #### Returns
 

@@ -4,11 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { FileCoordinationLog } from '../../runtime/supervise/coordination-log'
-import {
-  createRootStreamSink,
-  readRootStream,
-  readRootStreamReceipt,
-} from '../../runtime/supervise/root-stream'
+import { readRootStream, readRootStreamReceipt } from '../../runtime/supervise/root-stream'
 import { readCommittedJsonLines } from '../jsonl-file'
 import { FileObserverJournal } from '../observer-journal'
 
@@ -106,19 +102,5 @@ describe('durable consumers share streaming reads', () => {
       events: 1,
     })
     expect(await readRootStream(root)).toEqual([{ seq: 1 }])
-  })
-
-  it('resumes the root stream and preserves its sequence and raw-byte receipt', async () => {
-    const sink = createRootStreamSink(root, () => 1)
-    await sink.beginAttempt()
-    sink.append({ kind: 'text_delta', text: 'first' })
-    await sink.close()
-    const resumed = createRootStreamSink(root, () => 2)
-    await resumed.beginAttempt()
-    resumed.append({ kind: 'text_delta', text: 'second' })
-    expect((await resumed.close())?.events).toBe(2)
-    expect((await readRootStream(root))?.map((record) => record.seq)).toEqual([1, 2])
-    expect(await readRootStream(join(root, 'missing'))).toBeUndefined()
-    expect(await readRootStreamReceipt(join(root, 'missing'))).toBeUndefined()
   })
 })

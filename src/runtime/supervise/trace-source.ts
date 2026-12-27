@@ -20,7 +20,9 @@
 
 import type { ToolSpan } from '@tangle-network/agent-eval'
 import type { HarnessType, ToolPart, ToolState } from '@tangle-network/agent-interface'
+import { createHeldListWriter } from '../../durable/stored-list'
 import { defaultRedactor } from '../../redact'
+import type { ResultBlobStore } from './types'
 
 export interface ToolStepInput {
   readonly toolName: string
@@ -168,32 +170,34 @@ export const decodeOpenAiPart: ToolPartDecoder = (p) => {
   }
 }
 
-/** kimi-code streams BOTH shapes on one session — an Anthropic `tool_use` content block AND a
- *  top-level OpenAI `tool_calls` entry (cli-bridge `kimi.ts` surfaces each from a different part of
- *  the wire). A decoder that reads only one of them drops half of a kimi worker's tool calls, and
- *  drops them silently: the trace simply reports fewer calls. */
-const decodeKimiPart: ToolPartDecoder = (p) => decodeAnthropicPart(p) ?? decodeOpenAiPart(p)
-
-/** The harness → decoder registry. Add a harness by adding one entry.
- *
- *  Keyed by `HarnessType`, the vocabulary the `harness` argument is actually drawn from, so a key
- *  no caller can produce does not compile. `codex` is registered although the bridge's `codex.ts`
- *  never yields `tool_calls`; the entry states which family it would belong to. */
-const toolPartDecoders: Partial<Record<HarnessType, ToolPartDecoder>> = {
-  opencode: decodeOpencodePart,
-  'claude-code': decodeAnthropicPart,
-  codex: decodeOpenAiPart,
-  'kimi-code': decodeKimiPart,
+/** The tool-call wire shapes, one decoder each. A harness is not a shape: kimi-code streams two. */
+type ToolWireShape = 'opencode-part' | 'anthropic-tool-use' | 'openai-tool-call'
+const toolShapeDecoders: Readonly<Record<ToolWireShape, ToolPartDecoder>> = {
+  'opencode-part': decodeOpencodePart,
+  'anthropic-tool-use': decodeAnthropicPart,
+  'openai-tool-call': decodeOpenAiPart,
 }
 
-/** Decode a part with a specific harness's adapter when known, else try every registered adapter
- *  (the composite — robust to mixed/unknown streams). Never throws. */
+/** The shapes each harness emits, one Map get per part. kimi-code streams BOTH an Anthropic
+ *  `tool_use` content block AND a top-level OpenAI `tool_calls` entry (cli-bridge `kimi.ts`
+ *  surfaces each from a different part of the wire); reading one drops half its calls silently.
+ *  `codex` is registered although the bridge's `codex.ts` never yields `tool_calls`; the entry
+ *  states which shape it would emit. */
+const harnessToolShapes = new Map<HarnessType, readonly ToolPartDecoder[]>([
+  ['opencode', [toolShapeDecoders['opencode-part']]],
+  ['claude-code', [toolShapeDecoders['anthropic-tool-use']]],
+  ['codex', [toolShapeDecoders['openai-tool-call']]],
+  ['kimi-code', [toolShapeDecoders['anthropic-tool-use'], toolShapeDecoders['openai-tool-call']]],
+])
+const allToolShapes = Object.values(toolShapeDecoders)
+
+/** Decode a part with a named harness's shapes, else with every shape (the composite, for an
+ *  unknown or mixed stream). Never throws. */
 export function decodeToolPart(part: unknown, harness?: HarnessType): ToolStepInput | undefined {
   const p = obj(part)
   if (!p) return undefined
-  const specific = harness ? toolPartDecoders[harness] : undefined
-  if (specific) return specific(p)
-  for (const decode of new Set(Object.values(toolPartDecoders))) {
+  const shapes = (harness ? harnessToolShapes.get(harness) : undefined) ?? allToolShapes
+  for (const decode of shapes) {
     const step = decode(p)
     if (step) return step
   }
@@ -213,7 +217,14 @@ let runSeq = 0
 /** A push source for OWNED tool loops (router-tools / cli-bridge tool dispatch): the loop calls
  *  `record(step)` for each tool call; it becomes a span, fan-out to live subscribers + buffered for
  *  `collect`. */
-export function createPushTraceSource(opts: { runId?: string; now?: () => number } = {}): {
+export function createPushTraceSource(
+  opts: {
+    runId?: string
+    now?: () => number
+    /** Where the spans are kept until they are collected; in memory by default. */
+    openList?: ResultBlobStore['openList']
+  } = {},
+): {
   source: TraceSource
   record: (input: ToolStepInput) => ToolSpan
 } {
@@ -222,17 +233,21 @@ export function createPushTraceSource(opts: { runId?: string; now?: () => number
 }
 
 /** @internal Bridge can report a result separately, sometimes in a later frame of the turn. */
-export function createToolTraceRecorder(opts: { runId?: string; now?: () => number }) {
+export function createToolTraceRecorder(opts: {
+  runId?: string
+  now?: () => number
+  openList?: ResultBlobStore['openList']
+}) {
   const runId = opts.runId ?? `push-${runSeq++}`
   const now = opts.now ?? Date.now
-  const spans: ToolSpan[] = []
+  const spans = opts.openList?.<ToolSpan>() ?? createHeldListWriter<ToolSpan>()
   const subs = new Set<(span: ToolSpan) => void>()
   const source: TraceSource = {
     onSpan(handler) {
       subs.add(handler)
       return () => subs.delete(handler)
     },
-    collect: () => Promise.resolve([...spans]),
+    collect: async () => spans.list() as ToolSpan[],
   }
   function record(input: ToolStepInput) {
     const span = toToolSpan(input, runId, spans.length, now())
@@ -272,14 +287,14 @@ export function createToolTraceRecorder(opts: { runId?: string; now?: () => numb
           spans.push(toToolSpan(input, runId, spans.length, now()))
           return
         }
-        const call = spans[index]!
+        const call = spans.item(index)!
         if (call.toolName !== outcome.toolName) return
         pending.delete(id)
         settled.add(id)
         // Replace just the stored copy. A detector already saw this call once. Arrival
         // times of two frames do not establish how long the command actually ran.
         const result = toToolSpan({ ...outcome, args: call.args }, runId, index, call.startedAt)
-        spans[index] = { ...call, ...result }
+        spans.fill(index, { ...call, ...result })
       },
     }
   }

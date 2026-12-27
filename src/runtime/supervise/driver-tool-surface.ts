@@ -54,6 +54,7 @@ export async function openDriverToolSurface(
     ...(opts.stallAfterMs !== undefined ? { stallAfterMs: opts.stallAfterMs } : {}),
     ...(opts.continuityByProfile ? { continuityByProfile: opts.continuityByProfile } : {}),
     ...(opts.preflightSpawn ? { preflightSpawn: opts.preflightSpawn } : {}),
+    ...(opts.spawnCeilings ? { spawnCeilings: opts.spawnCeilings } : {}),
     ...(opts.resolveSpawnProfile ? { resolveSpawnProfile: opts.resolveSpawnProfile } : {}),
     ...(opts.composeSpawnProfile ? { composeSpawnProfile: opts.composeSpawnProfile } : {}),
     ...(opts.profiles ? { profiles: opts.profiles } : {}),

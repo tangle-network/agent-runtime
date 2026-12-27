@@ -288,6 +288,16 @@ export function captureReusableExecutorConfig(
   context: string,
 ): ExecutorConfig {
   const captured = snapshotExecutorConfig(config)
+  if (
+    captured.backend === 'provider' &&
+    (captured.defaults?.providerOptions?.modelSendBudget !== undefined ||
+      captured.placements?.some(
+        ({ create }) => create.providerOptions?.modelSendBudget !== undefined,
+      ))
+  )
+    throw new ValidationError(
+      `${context}: a fixed model send authorization cannot be reused across environments`,
+    )
   const fixedIdentity =
     captured.backend === 'bridge' && captured.sessionId !== undefined
       ? 'sessionId'
@@ -350,6 +360,8 @@ export function createExecutor(config: ExecutorConfig): ExecutorFactory<unknown>
       throw new ValidationError('profile outputFile requires a retained provider backend')
     if (spec.profile.outputSchema !== undefined && captured.backend !== 'provider')
       throw new ValidationError('profile outputSchema requires a retained provider backend')
+    if (spec.profile.outputText && captured.backend !== 'provider')
+      throw new ValidationError('profile outputText requires a retained provider backend')
     const { backend, ...seamData } = captured as ExecutorConfig & Record<string, unknown>
     const seam = Object.freeze(seamData)
     const seamed: ExecutorContext = { ...ctx, seams: { ...ctx.seams, [backend]: seam } }
@@ -370,11 +382,13 @@ export function createExecutor(config: ExecutorConfig): ExecutorFactory<unknown>
         const declared = readSeam<ProviderSeam>(seamed, providerSeamKey, 'provider')
         const originalSeam = { ...declared, ...providerOutputOptions(spec.profile, declared) }
         if (
-          (originalSeam.outputFile !== undefined || spec.profile.outputSchema !== undefined) &&
+          (originalSeam.outputFile !== undefined ||
+            spec.profile.outputSchema !== undefined ||
+            spec.profile.outputText) &&
           (originalSeam.steering !== undefined || originalSeam.shared !== undefined)
         )
           throw new ValidationError(
-            'profile outputFile or outputSchema requires a dedicated retained provider without steering',
+            'profile output policy requires a dedicated retained provider without steering',
           )
         const selected = originalSeam.steering
           ? selectProviderPlacement(spec.profile, originalSeam, seamed.node)
@@ -472,6 +486,10 @@ export function createExecutor(config: ExecutorConfig): ExecutorFactory<unknown>
         }
         const shared = providerSeam.shared
         if (shared !== undefined && shared.refusal(spec.profile) === undefined) {
+          if (providerSeam.defaults?.providerOptions?.modelSendBudget !== undefined)
+            throw new ValidationError(
+              'A shared environment must receive its model send budget at box creation',
+            )
           // The shared box owns the box-level create options, so the dedicated provider's
           // defaults (its resources, egress and secrets) do not apply to a shared worker.
           const {

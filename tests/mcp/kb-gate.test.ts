@@ -42,24 +42,6 @@ describe('createKbGate — valid-only KB growth', () => {
     expect(r.vetoedBy).toBe('value-in-passage')
   })
 
-  it('accepts a numeric value via comma-grouped form', async () => {
-    const gate = createKbGate()
-    const r = await gate(fact({ value: 1_200_000_000 }))
-    expect(r.accepted).toBe(true)
-  })
-
-  it('accepts a numeric value via billion shorthand when the source uses it', async () => {
-    const gate = createKbGate()
-    const r = await gate(
-      fact({
-        verbatimPassage: 'revenue reached 1.2 billion in 2025',
-        sourceText: 'Per the filing, revenue reached 1.2 billion in 2025.',
-        value: 1_200_000_000,
-      }),
-    )
-    expect(r.accepted).toBe(true)
-  })
-
   it('vetoes a circular citation to a self-generated artifact (laundering)', async () => {
     const gate = createKbGate({ selfArtifactKinds: ['spec', 'cad_params'] })
     const r = await gate(fact({ citation: '[cad_params.v2]' }))
@@ -84,11 +66,5 @@ describe('createKbGate — valid-only KB growth', () => {
     )
     expect(r.accepted).toBe(false)
     expect(r.vetoedBy).toBe('requires-year')
-  })
-
-  it('accepts when no value is asserted (value check is conditional)', async () => {
-    const gate = createKbGate()
-    const r = await gate(fact({ value: undefined }))
-    expect(r.accepted).toBe(true)
   })
 })

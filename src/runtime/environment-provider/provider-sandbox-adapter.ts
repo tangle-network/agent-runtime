@@ -36,6 +36,12 @@ import type {
   SandboxInstance,
 } from '@tangle-network/sandbox'
 import { sameControlCoordinates } from '../retained-run-binding'
+import {
+  modelSendBudgetDigest,
+  rejectUnusedEnvironment,
+  requireModelSendBudgetSupport,
+  verifyModelSendBudget,
+} from '../retained-run-intent'
 import { createSandboxUsageLedger } from '../sandbox-events'
 import { concreteProfileModel } from '../supervise/model-policy'
 import type { SandboxClient } from '../types'
@@ -66,6 +72,8 @@ export function providerAsSandboxClient(
         createOptions,
         options.mapCreateOptions !== undefined,
       )
+      const requestedBudget = modelSendBudgetDigest(sandboxInput)
+      const expectedBudget = modelSendBudgetDigest(defaults) ?? requestedBudget
       const selected = structuredClone(sandboxInput.secrets ?? defaults.secrets)
       const authored = createOptions?.backend?.profile ?? defaults.profile
       const bindings = [
@@ -115,9 +123,17 @@ export function providerAsSandboxClient(
         throw new ValidationError(
           `providerAsSandboxClient(${provider.name}): profile required in defaults or CreateSandboxOptions.backend.profile`,
         )
+      if (
+        (requestedBudget !== undefined && requestedBudget !== expectedBudget) ||
+        modelSendBudgetDigest(mapped) !== expectedBudget
+      )
+        throw new ValidationError('Mapped create changed the model send authorization')
       const needsMcp = hasRuntimeMcpAttachments(mapped)
       const capabilities =
-        options.requireSession || needsMcp ? await provider.capabilities() : undefined
+        options.requireSession || needsMcp || expectedBudget !== undefined
+          ? await provider.capabilities()
+          : undefined
+      requireModelSendBudgetSupport(expectedBudget, capabilities)
       assertRuntimeMcpAttachments(provider.name, mapped, capabilities)
       if (
         options.requireSession &&
@@ -127,10 +143,11 @@ export function providerAsSandboxClient(
           `providerAsSandboxClient(${provider.name}): live session continuation is required`,
         )
       const environment = await provider.create(mapped as CreateAgentEnvironmentInput)
+      await verifyModelSendBudget(expectedBudget, environment)
       if (options.requireSession && !environment.session) {
-        await environment.destroy?.()
-        throw new ValidationError(
-          `providerAsSandboxClient(${provider.name}): session() is required`,
+        return rejectUnusedEnvironment(
+          environment,
+          new ValidationError(`providerAsSandboxClient(${provider.name}): session() is required`),
         )
       }
       return environmentAsSandboxInstance(environment, {
@@ -155,6 +172,7 @@ function createInputFromSandboxOptions(
       'env',
       'secrets',
       'proxySecrets',
+      'modelSendBudget',
       'metadata',
       'name',
       'idempotencyKey',
@@ -209,6 +227,9 @@ function createInputFromSandboxOptions(
     ...(options?.env ? { env: options.env } : {}),
     ...(options?.secrets === undefined ? {} : { secrets: options.secrets }),
     ...(options?.proxySecrets === undefined ? {} : { proxySecrets: options.proxySecrets }),
+    ...(options?.modelSendBudget === undefined
+      ? {}
+      : { providerOptions: { modelSendBudget: structuredClone(options.modelSendBudget) } }),
     ...(options?.metadata ? { metadata: options.metadata } : {}),
     ...(options?.name ? { name: options.name } : {}),
     ...(options?.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),

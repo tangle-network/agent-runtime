@@ -703,7 +703,7 @@ Severity scale.
 
 ### graphDesignerSkillSources
 
-> `const` **graphDesignerSkillSources**: `Readonly`\<\{ `graph-designer`: `"https://github.com/tangle-network/agent-runtime/blob/main/skills/graph-designer/SKILL.md"`; `agent-graphs`: `"https://github.com/tangle-network/agent-runtime/blob/main/skills/agent-graphs/SKILL.md"`; `be-ambitious`: `"https://github.com/drewstone/dotfiles/blob/main/claude/skills/be-ambitious/SKILL.md"`; \}\>
+> `const` **graphDesignerSkillSources**: `Readonly`\<\{ `graph-designer`: `"https://github.com/tangle-network/agent-runtime/blob/main/skills/graph-designer/SKILL.md"`; `agent-graphs`: `"https://github.com/tangle-network/agent-runtime/blob/main/skills/agent-graphs/SKILL.md"`; `be-ambitious`: `"https://github.com/tangle-network/agent-runtime/blob/main/skills/be-ambitious/SKILL.md"`; \}\>
 
 Canonical owners of the separately bundled designer capabilities.
 

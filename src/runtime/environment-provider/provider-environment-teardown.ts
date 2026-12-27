@@ -1,6 +1,7 @@
 import type { AgentEnvironment } from '@tangle-network/agent-interface/environment-provider'
 import { environmentGone } from '../retained-interactive-lifecycle'
 import { awaitAbortable } from '../retained-run-binding'
+import { releaseTarget } from '../retained-run-start'
 import type { TeardownAnswer } from '../supervise/deadline'
 import type { RetainedExecutorContext } from '../supervise/retained-executor'
 import type { EnvironmentTeardownReceipt } from '../supervise/types'
@@ -81,7 +82,8 @@ async function attemptDestroy(
   }
   if (state.destroyed) return { destroyed: true }
   try {
-    await awaitAbortable(Promise.resolve(target.destroy?.()), cleanupSignal)
+    const owner = releaseTarget(state.retained, target)
+    await awaitAbortable(Promise.resolve(owner.destroy?.()), cleanupSignal)
     state.destroyed = true
     return { destroyed: true }
   } catch (error) {

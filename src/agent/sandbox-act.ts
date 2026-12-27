@@ -90,7 +90,6 @@ export function createSandboxAct<TPersona, TRunOutput>(
     changedAxes: options.requiredProfileAxes ?? [],
     context: 'createSandboxAct',
   })
-  const mapEvent = options.mapEvent ?? mapSandboxEvent
 
   return (persona: TPersona, ctx: AgentRunContext): AgentRunInvocation<TRunOutput> => {
     const profile = applyComposeOverrides(options.baseProfile, options.compose?.(persona))
@@ -118,11 +117,14 @@ export function createSandboxAct<TPersona, TRunOutput>(
     }
 
     async function* events(): AsyncIterable<RuntimeStreamEvent> {
+      const textByPart = new Map<string, string>()
       try {
         const box = await createSandboxForSpec(options.sandboxClient, spec, signal)
         for await (const event of box.streamPrompt(message, { signal })) {
           raw.push(event)
-          const mapped = mapEvent(event, { agentRunName })
+          const mapped = options.mapEvent
+            ? options.mapEvent(event, { agentRunName })
+            : mapSandboxEvent(event, { agentRunName, textByPart })
           if (mapped) yield mapped
         }
         settle(options.output.parse(raw))

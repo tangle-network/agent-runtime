@@ -1,16 +1,21 @@
 import type { Scope } from '../../runtime'
-import type { EventBus } from '../../runtime/supervise/event-bus'
+import { armDeadlineTimer } from '../../runtime/supervise/deadline'
+import type { BusRecord, EventBus } from '../../runtime/supervise/event-bus'
+import type { InboxReceipt } from '../../runtime/supervise/inbox'
 import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
 import type { CoordinationToolsOptions, SettledWorker } from './coordination-contracts'
-import { projectEvent } from './coordination-event-projection'
+import { eventWorker, projectEvent } from './coordination-event-projection'
 import {
   type AwaitWakeInput,
   type CoordinationEvent,
+  type EventAcknowledgement,
   type ManagerWake,
+  type TurnNews,
+  type TurnNotes,
   wakeEventKinds,
 } from './coordination-events'
-import type { ManagerState } from './coordination-manager-state'
+import { type ManagerState, settledWorkers } from './coordination-manager-state'
 import type { createSettlementDrain } from './coordination-settlement-drain'
 import type { createWorkerObservation } from './coordination-worker-observation'
 
@@ -35,6 +40,10 @@ export function createManagerWaiting(env: WaitingEnv) {
     hasOpenWork: hasOpenWork.bind(null, env),
     awaitWake: awaitWake.bind(null, env),
     awaitSettlement: awaitSettlement.bind(null, env),
+    turnNotes: {
+      next: nextTurnNews.bind(null, env),
+      settle: settleTurnNote.bind(null, env),
+    } satisfies TurnNotes,
   }
 }
 
@@ -60,20 +69,15 @@ async function settledWithoutDrain({ state, settlements }: WaitingEnv): Promise<
 }
 
 function hasOpenWork(env: WaitingEnv, options?: { readonly includeSettled?: boolean }): boolean {
-  const { running, unqueued, queued } = env.workers.openWork()
-  const includeSettled = options?.includeSettled !== false
-  const queuedWork = includeSettled
-    ? queued.length > 0
-    : queued.some((record) => record.event.type !== 'settled')
-  const pending = includeSettled
-    ? env.bus.pending(wakeEventKinds) > 0
-    : env.bus
-        .queued([...wakeEventKinds, 'question'])
-        .some((record) => record.event.type !== 'settled')
+  if (env.workers.hasPendingWorker()) return true
+  // wakeEventKinds includes all result kinds counted by openWork.
+  const pending =
+    options?.includeSettled !== false
+      ? env.bus.pending(wakeEventKinds) > 0
+      : env.bus
+          .queued([...wakeEventKinds, 'question'])
+          .some((record) => record.event.type !== 'settled')
   return (
-    running.length > 0 ||
-    unqueued.length > 0 ||
-    queuedWork ||
     pending ||
     env.openReceiptCount() > 0 ||
     env.leadPublishing() > 0 ||
@@ -82,11 +86,16 @@ function hasOpenWork(env: WaitingEnv, options?: { readonly includeSettled?: bool
   )
 }
 
-// Every live worker reports progress and none is stalled; unknown progress counts as stalled.
+// Every live worker reports progress and none is stalled; unknown progress counts as stalled. One
+// without a machine makes none, so its manager is still woken to reconsider it.
 function liveWorkersProgressing({ workers }: WaitingEnv): boolean {
   const running = workers.openWork().running
   return (
-    running.length > 0 && running.every((node) => workers.readProgress(node.id)?.stalled === false)
+    running.length > 0 &&
+    running.every((node) => {
+      const progress = workers.readProgress(node.id)
+      return progress?.stalled === false && progress.machineWait === undefined
+    })
   )
 }
 
@@ -205,10 +214,9 @@ async function waitForWakeCondition(
         !input.signal.aborted &&
         Date.now() < wakeAt
       ) {
-        const { running, unqueued } = workers.openWork()
         // Both executing and completed-but-unread children still need cursor delivery.
         const drained =
-          !cursorIdle && (running.length > 0 || unqueued.length > 0)
+          !cursorIdle && workers.hasPendingWorker()
             ? ensureDrain(env)
             : new Promise<boolean>(() => undefined)
         const done = await Promise.race([
@@ -306,4 +314,172 @@ async function awaitSettlement(
         ]))
     if (!drained && settledIds().length === 0) return []
   }
+}
+
+/** The events a running turn hears at once: a worker ended, is stuck, or waits for an answer. An
+ *  analyst's review, a lead's message and a late tool result need their full text, so they wait for
+ *  the wake (a lead's message has its own live route). */
+function isTurnNews(env: WaitingEnv, { event }: BusRecord<CoordinationEvent>): boolean {
+  if (event.type === 'finding')
+    return event.finding.analyst === 'machine' || event.finding.analyst.startsWith('online:')
+  // A restart publishes every earlier ending again. This one was sent before.
+  if (event.type === 'settled')
+    return !(event.worker.resumed && env.state.toldBefore.has(event.worker.id))
+  return event.type === 'map' || isWorkerQuestion(env, event)
+}
+
+/** Live workers silent for `silentAfterMs` and not named since, with the instant to look again. */
+function silentWorkers({ workers, state }: WaitingEnv, silentAfterMs: number) {
+  const now = Date.now()
+  const silent: Array<TurnNews['silent'][number]> = []
+  let lookAgainAt = now + silentAfterMs
+  for (const { id } of workers.openWork().running) {
+    const progress = workers.readProgress(id)
+    if (progress === undefined || progress.machineWait !== undefined) continue
+    if (state.namedSilent.get(id) === progress.lastActivityAt) continue
+    if (progress.stalled && progress.idleMs >= silentAfterMs)
+      silent.push({
+        worker: id,
+        idleMs: progress.idleMs,
+        lastActivityAt: progress.lastActivityAt,
+      })
+    else lookAgainAt = Math.min(lookAgainAt, now + silentAfterMs - progress.idleMs)
+  }
+  return { silent, lookAgainAt: Math.max(lookAgainAt, now + 1_000) }
+}
+
+/**
+ * Wait, beside a running turn, for news of its workers. It drains the settlement cursor as a wake
+ * does, through the one shared drain, and leaves every event queued: `settleTurnNote` takes what
+ * the turn received, and the next wake carries the rest.
+ */
+async function nextTurnNews(
+  env: WaitingEnv,
+  { signal, debounceMs, silentAfterMs, onStep }: Parameters<TurnNotes['next']>[0],
+): Promise<TurnNews | undefined> {
+  const { bus, workers, state, opts } = env
+  await env.ready()
+  // An ending this manager received before a restart waits for nobody: it is delivered already.
+  for (const { seq, event } of bus.queued(['settled']))
+    if (event.type === 'settled' && event.worker.resumed && state.toldBefore.get(event.worker.id))
+      deliverToTurn(env, seq)
+  let changed = (): void => undefined
+  // One waiter on the drain at a time. An idle cursor is asked again after an event or a step.
+  let draining = false
+  let cursorIdle = false
+  const notify = (): void => {
+    cursorIdle = false
+    changed()
+  }
+  const unsubscribes = [bus.onQueued(notify), onStep(notify)]
+  signal.addEventListener('abort', notify, { once: true })
+  const drain = (): void => {
+    if (draining || cursorIdle || !workers.hasPendingWorker()) return
+    draining = true
+    const drained = (more: boolean): void => {
+      draining = false
+      cursorIdle = !more
+      changed()
+    }
+    // A settlement that could not be published stays pending, and the wake reports the failure.
+    void ensureDrain(env).then(drained, () => drained(false))
+  }
+  let silent: TurnNews['silent'] = []
+  let lookAgainAt = silentAfterMs > 0 ? 0 : Number.POSITIVE_INFINITY
+  let newsSince: number | undefined
+  try {
+    while (!signal.aborted) {
+      if (Date.now() >= lookAgainAt) ({ silent, lookAgainAt } = silentWorkers(env, silentAfterMs))
+      const records = bus
+        .queued()
+        .filter((record) => !state.unconfirmedNotes.has(record.seq) && isTurnNews(env, record))
+      let sendAt = Number.POSITIVE_INFINITY
+      if (records.length > 0 || silent.length > 0) {
+        newsSince ??= Date.now()
+        // As at a wake, more can only come while other workers run.
+        sendAt = newsSince + (workers.hasPendingWorker() ? debounceMs : 0)
+        if (Date.now() >= sendAt) return turnNews(opts.scope, records, silent)
+      }
+      const next = new Promise<void>((resolve) => {
+        changed = resolve
+      })
+      drain()
+      const wakeAt = Math.min(sendAt, lookAgainAt)
+      const clearTimer = Number.isFinite(wakeAt)
+        ? armDeadlineTimer(Math.max(0, wakeAt - Date.now()), changed, true)
+        : undefined
+      await next
+      clearTimer?.()
+    }
+    return undefined
+  } finally {
+    for (const unsubscribe of unsubscribes) unsubscribe()
+    signal.removeEventListener('abort', notify)
+  }
+}
+
+/** The news with each worker's label, and without the silence of a worker that ended since. */
+function turnNews(
+  scope: Partial<Scope<unknown>>,
+  records: TurnNews['records'],
+  silent: TurnNews['silent'],
+): TurnNews {
+  const reported = new Set(records.map((record) => eventWorker(record.event)))
+  const still = silent.filter(({ worker }) => !reported.has(worker))
+  for (const { worker } of still) reported.add(worker)
+  return {
+    records,
+    silent: still,
+    labels: Object.fromEntries(
+      (scope.view?.nodes ?? []).flatMap((node) =>
+        reported.has(node.id) && node.label ? [[node.id, node.label]] : [],
+      ),
+    ),
+  }
+}
+
+/** Take one queued event as delivered to the running attempt. */
+function deliverToTurn(
+  { bus, state }: WaitingEnv,
+  seq: number,
+): BusRecord<CoordinationEvent> | undefined {
+  const record = bus.take?.(seq)
+  if (record !== undefined)
+    state.deliveries.push({ record, attempt: state.driverAttempt, acknowledged: false })
+  return record
+}
+
+async function settleTurnNote(
+  env: WaitingEnv,
+  news: TurnNews,
+  receipt: InboxReceipt,
+): Promise<void> {
+  const { bus, state } = env
+  const taken = receipt.status !== 'failed'
+  for (const { worker, lastActivityAt } of news.silent)
+    state.namedSilent.set(worker, lastActivityAt)
+  const carried: Array<BusRecord<CoordinationEvent>> = []
+  for (const queued of news.records) {
+    const record = taken ? deliverToTurn(env, queued.seq) : queued
+    if (record === undefined) continue
+    if (!taken) state.unconfirmedNotes.add(record.seq)
+    carried.push(record)
+  }
+  if (carried.length === 0) return
+  await bus.publish(
+    {
+      type: 'acknowledgement',
+      acknowledgement: detachedFrozen<EventAcknowledgement>({
+        seqs: carried.map(({ seq }) => seq),
+        ...settledWorkers(carried),
+        by: taken ? 'queued' : 'failed',
+        messageId: receipt.messageId,
+        ...(state.driverAttempt === undefined ? {} : { attempt: state.driverAttempt }),
+        ...(receipt.status === 'failed'
+          ? { reason: receipt.reason }
+          : { attemptId: receipt.attemptId }),
+      }),
+    },
+    { queue: false },
+  )
 }

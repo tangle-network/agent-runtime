@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { deflateRawSync, inflateRawSync } from 'node:zlib'
 import { defaultRedactor } from '../../redact'
 import { createRootStreamSink, nodeStreamFile, type RootStreamSink } from './root-stream'
 import type { ExecutorProgressEvent } from './types'
@@ -27,6 +28,11 @@ export type WorkerEventPage =
       readonly remaining: number
     }
 
+interface KeptEntry {
+  readonly entry: WorkerEventEntry
+  readonly bytes: number
+}
+
 const MAX_EVENTS = 256
 const MAX_BYTES = 262_144
 
@@ -40,7 +46,9 @@ export interface WorkerEventStream {
 /** One worker's already-redacted live output. Accounting stays on Scope's existing usage channel. */
 export class WorkerEvents {
   readonly #epoch = randomUUID()
-  readonly #entries: { entry: WorkerEventEntry; bytes: number }[] = []
+  #live: KeptEntry[] = []
+  /** The entries of a worker that has settled. It may still be read, and a play of months has thousands. */
+  #settled: Buffer | undefined
   #next = 0
   #capturing = false
   readonly #stream: WorkerEventStream | undefined
@@ -55,18 +63,29 @@ export class WorkerEvents {
     this.#stream = stream
   }
 
-  async start(): Promise<void> {
+  /** `recovers` when the worker's turn was already running, and its provider sends it from its start. */
+  async start(recovers: boolean): Promise<void> {
     this.#capturing = true
     const stream = this.#stream
     if (stream === undefined) return
     this.#sink = createRootStreamSink(stream.runDir, stream.now, nodeStreamFile(stream.nodeId), {
       continueAttempts: true,
     })
-    await this.#sink.beginAttempt()
+    await this.#sink.beginAttempt({ recovers })
   }
   #bytes = 0
 
+  get #entries(): KeptEntry[] {
+    return this.#settled === undefined
+      ? this.#live
+      : (JSON.parse(inflateRawSync(this.#settled).toString()) as KeptEntry[])
+  }
+
   append(event: ExecutorProgressEvent, at: number): void {
+    if (this.#settled !== undefined) {
+      this.#live = this.#entries
+      this.#settled = undefined
+    }
     const redacted = defaultRedactor(event)
     this.observeProgress?.(redacted as ExecutorProgressEvent, at)
     this.#record(redacted as ExecutorProgressEvent)
@@ -82,10 +101,10 @@ export class WorkerEvents {
       entry = { sequence: entry.sequence, at, event: null, omitted: 'event-too-large' }
       bytes = Buffer.byteLength(JSON.stringify(entry))
     }
-    this.#entries.push({ entry, bytes })
+    this.#live.push({ entry, bytes })
     this.#bytes += bytes
-    while (this.#entries.length > MAX_EVENTS || this.#bytes > MAX_BYTES) {
-      this.#bytes -= this.#entries.shift()!.bytes
+    while (this.#live.length > MAX_EVENTS || this.#bytes > MAX_BYTES) {
+      this.#bytes -= this.#live.shift()!.bytes
     }
   }
 
@@ -106,6 +125,8 @@ export class WorkerEvents {
     await this.#writes
     const sink = this.#sink
     this.#sink = undefined
+    this.#settled ??= deflateRawSync(JSON.stringify(this.#live))
+    this.#live = []
     if (sink !== undefined) await sink.close()
     if (this.#failure !== undefined) throw this.#failure
   }
@@ -116,12 +137,13 @@ export class WorkerEvents {
       throw new Error('worker event cursor must name a non-negative safe integer')
     }
     const reset = cursor !== undefined && cursor.epoch !== this.#epoch
-    const first = this.#entries[0]?.entry.sequence ?? this.#next
+    const entries = this.#entries
+    const first = entries[0]?.entry.sequence ?? this.#next
     const start = reset ? first : (cursor?.next ?? first)
     if (!reset && start > this.#next) throw new Error('worker event cursor is ahead of this stream')
     return {
       status: 'available',
-      entries: this.#entries
+      entries: entries
         .filter(({ entry }) => entry.sequence >= start)
         .map(({ entry }) => structuredClone(entry)),
       cursor: { epoch: this.#epoch, next: this.#next },

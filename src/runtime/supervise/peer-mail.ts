@@ -142,9 +142,10 @@ export interface PeerMailbox {
   /**
    * Publish the base URL of the capability listener once it has a port. Until it is set no spawn
    * receives a mail endpoint: a capability nobody can reach is not worth handing out, and a URL
-   * built from an unassigned port would be a lie.
+   * built from an unassigned port would be a lie. `capabilityOf` names each assignment's capability
+   * from a secret that outlives this process, so workers a restart recovered keep their addresses.
    */
-  setEndpoint(baseUrl: string): void
+  setEndpoint(baseUrl: string, capabilityOf?: (assignmentId: string) => string): void
   /** Mint (idempotently, per assignment) the capability URL for one spawn. Undefined before the
    *  listener has published its endpoint. */
   mintCapability(assignmentId: string): string | undefined
@@ -175,11 +176,42 @@ export interface PeerMailboxOptions {
 
 const utf8Bytes = (value: string): number => Buffer.byteLength(value, 'utf8')
 
-/** True when `text` carries a phrase reserved for the run's authority. Case-insensitive, because
- *  the render is read by a model and case is not what distinguishes an instruction. */
+/** Letters and square brackets of other scripts, by the plain one each is read as. */
+const READS_AS: ReadonlyMap<string, string> = new Map(
+  Object.entries({
+    s: 'ЅѕՏꜱᏚꓢ$5',
+    u: 'υμՍսᴜꓴ',
+    p: 'РрΡρᴘᏢꓑ',
+    e: 'ЕеΕεЄєᴇᎬꓰ',
+    r: 'гʀᎡᏒꓣ',
+    v: 'ѴѵνᴠᏙꓦ',
+    i: 'ІіΙιıɪӀӏꓲl1|',
+    o: 'ОоΟοՕօᴏꓳ0',
+    f: 'Ϝƒꜰꓝ',
+    m: 'МмΜᴍᎷꓟ',
+    y: 'УуҮүΥγʏꓬ',
+    '[': '【〔〚⟦⁅',
+    ']': '】〕〛⟧⁆',
+  }).flatMap(([plain, others]) => [...others].map((other): [string, string] => [other, plain])),
+)
+
+/** `text` as a reader takes it in: one letter form, without case, spacing, accents or characters
+ *  that have no visible shape. For comparison only; the text itself is delivered as written. */
+function normalised(text: string): string {
+  const letters = text
+    .normalize('NFKD')
+    .replace(/[\s\p{C}\p{M}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
+  return Array.from(letters, (letter) => READS_AS.get(letter) ?? letter)
+    .join('')
+    .toLowerCase()
+}
+
+/** True when `text` carries a phrase reserved for the run's authority. Both sides are normalised
+ *  first, because the render is read by a model and neither case nor letter form is what
+ *  distinguishes an instruction. */
 export function claimsAuthority(text: string): boolean {
-  const haystack = text.toLowerCase()
-  return AUTHORITY_MARKERS.some((marker) => haystack.includes(marker.toLowerCase()))
+  const haystack = normalised(text)
+  return AUTHORITY_MARKERS.some((marker) => haystack.includes(normalised(marker)))
 }
 
 /** True when `value` is an envelope this runtime produced. The worker inbox parses with this, so a
@@ -214,6 +246,9 @@ export function createPeerMailbox(opts: PeerMailboxOptions): PeerMailbox {
   const stoppedThreads = new Set<string>()
   const log: PeerMailEvent[] = []
   let endpoint: string | undefined
+  // 128 bits from the CSPRNG. The path IS the credential, so guessing it must be infeasible
+  // and a sibling, which can read the assignment id, must not be able to derive it.
+  let capabilityFor = (_assignmentId: string): string => randomBytes(16).toString('hex')
 
   const str = (value: unknown, field: string): string => {
     if (typeof value !== 'string' || value.length === 0) {
@@ -252,17 +287,22 @@ export function createPeerMailbox(opts: PeerMailboxOptions): PeerMailbox {
   const mailbox: PeerMailbox = {
     limits,
 
-    setEndpoint(baseUrl) {
+    setEndpoint(baseUrl, capabilityOf) {
       endpoint = baseUrl.replace(/\/+$/, '')
+      if (capabilityOf === undefined) return
+      capabilityFor = capabilityOf
+      for (const { id, assignmentId } of liveNodes()) {
+        if (assignmentId === undefined) continue
+        mailbox.mintCapability(assignmentId)
+        mailbox.bindCapability(assignmentId, id)
+      }
     },
 
     mintCapability(assignmentId) {
       if (endpoint === undefined) return undefined
       const existing = capabilityByAssignment.get(assignmentId)
       if (existing !== undefined) return `${endpoint}/${existing}`
-      // 128 bits from the CSPRNG. The path IS the credential, so guessing it must be infeasible
-      // and it must never be derived from the assignment id (which a sibling can read).
-      const capabilityId = randomBytes(16).toString('hex')
+      const capabilityId = capabilityFor(assignmentId)
       capabilityByAssignment.set(assignmentId, capabilityId)
       senderByCapability.set(capabilityId, { assignmentId })
       return `${endpoint}/${capabilityId}`
@@ -368,7 +408,14 @@ export function createPeerMailbox(opts: PeerMailboxOptions): PeerMailbox {
           cause instanceof Error ? cause.message : String(cause),
         )
       }
-      if (!delivered) return record(envelope, 'worker-has-no-inbox')
+      if (!delivered)
+        return record(
+          envelope,
+          'worker-has-no-inbox',
+          node.machineWait === undefined
+            ? undefined
+            : 'that worker has no machine to run on yet; mail it once it has started',
+        )
 
       inboxLoad.set(to, { count: load.count + 1, bytes: load.bytes + bodyBytes })
       envelopeById.set(envelope.mailId, envelope)

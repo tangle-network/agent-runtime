@@ -303,7 +303,9 @@ readonly [`SpawnEvent`](#spawnevent)[]
 
 FS `ResultBlobStore`. One JSON file per artifact under `dir`, named by a
 filesystem-safe encoding of the `outRef` (`sha256:<hex>` → `sha256-<hex>.json`).
-`put` fsyncs so a crash between writes never loses an acknowledged blob.
+`put` fsyncs so a crash between writes never loses an acknowledged blob. Both directions work
+in pieces, so an artifact may be longer than the longest string JavaScript can hold. A list from
+`openList`, and the events or spans of a large artifact, stay on disk and read as an array.
 
 #### Implements
 
@@ -348,6 +350,28 @@ filesystem-safe encoding of the `outRef` (`sha256:<hex>` → `sha256-<hex>.json`
 ###### Implementation of
 
 [`ResultBlobStore`](#resultblobstore).[`put`](#put-5)
+
+##### openList()
+
+> **openList**\<`T`\>(): [`StoredListWriter`](#storedlistwriter)\<`T`\>
+
+Start a list whose items this store keeps outside memory. An artifact may hold such a list as
+ one of its own fields: it reads as a plain read-only array. A store without this method leaves
+ its caller to hold the items.
+
+###### Type Parameters
+
+###### T
+
+`T`
+
+###### Returns
+
+[`StoredListWriter`](#storedlistwriter)\<`T`\>
+
+###### Implementation of
+
+[`ResultBlobStore`](#resultblobstore).[`openList`](#openlist-1)
 
 ##### get()
 
@@ -1470,6 +1494,51 @@ Typed terminal diagnosis, beside status and never a replacement for lifecycle re
 
 [`NodeSnapshot`](#nodesnapshot).[`budget`](#budget-14)
 
+##### gate?
+
+> `readonly` `optional` **gate?**: `"budget"` \| `"slot"` \| `"seat"`
+
+Why a waiting node has not started: the admission gate it holds on (`slot`, `budget` or
+ `seat`). Absent once admitted. A `seat` gate means it waits for a model seat, not a worker
+ slot.
+
+###### Inherited from
+
+[`NodeSnapshot`](#nodesnapshot).[`gate`](#gate-3)
+
+##### resumeAt?
+
+> `readonly` `optional` **resumeAt?**: `string`
+
+ISO 8601 reopen time for `gate`, when the gate declares one (a seat gate). Absent on a
+ slot/budget gate, which clears as soon as capacity frees.
+
+###### Inherited from
+
+[`NodeSnapshot`](#nodesnapshot).[`resumeAt`](#resumeat-1)
+
+##### machineWait?
+
+> `readonly` `optional` **machineWait?**: [`MachineWait`](#machinewait-2)
+
+Present while an admitted node has no machine to run on: its provider is still placing it, or
+ refused and is asked again. Its status is `acquiring`.
+
+###### Inherited from
+
+[`NodeSnapshot`](#nodesnapshot).[`machineWait`](#machinewait-1)
+
+##### deadlineAt?
+
+> `readonly` `optional` **deadlineAt?**: `number`
+
+Epoch ms of this node's own execution deadline, from its admission grant when known. A
+ `resumeAt` at or after it means the node cannot run in this run.
+
+###### Inherited from
+
+[`NodeSnapshot`](#nodesnapshot).[`deadlineAt`](#deadlineat-1)
+
 ##### ownedTreeRoot?
 
 > `readonly` `optional` **ownedTreeRoot?**: `string`
@@ -1722,6 +1791,97 @@ Complete cold-readable view of one recursive supervision run.
 ##### missingTrees
 
 > `readonly` **missingTrees**: readonly [`SpawnForestMissingTree`](#spawnforestmissingtree)[]
+
+***
+
+### StoredListWriter
+
+Items arriving one at a time. Until a store keeps them they are in a file without a name, which
+ the system frees with the process.
+
+#### Type Parameters
+
+##### T
+
+`T`
+
+#### Properties
+
+##### length
+
+> `readonly` **length**: `number`
+
+Items and places so far.
+
+#### Methods
+
+##### push()
+
+> **push**(`item`): `void`
+
+###### Parameters
+
+###### item
+
+`T`
+
+###### Returns
+
+`void`
+
+##### reserve()
+
+> **reserve**(): `number`
+
+Take the next place without an item, and return its index.
+
+###### Returns
+
+`number`
+
+##### fill()
+
+> **fill**(`index`, `item`): `void`
+
+Put an item in a place that was reserved or already holds one.
+
+###### Parameters
+
+###### index
+
+`number`
+
+###### item
+
+`T`
+
+###### Returns
+
+`void`
+
+##### item()
+
+> **item**(`index`): `T` \| `undefined`
+
+###### Parameters
+
+###### index
+
+`number`
+
+###### Returns
+
+`T` \| `undefined`
+
+##### list()
+
+> **list**(): readonly `T`[]
+
+The items so far, without empty places. Later items do not join it.
+
+###### Returns
+
+readonly `T`[]
 
 ***
 
@@ -2493,6 +2653,14 @@ Conserved spend. Missing means unavailable; unknown accounting remains explicitl
 
 > `readonly` `optional` **valid?**: `boolean`
 
+The worker completed its assignment. It says nothing about how good the output is.
+
+##### judgement?
+
+> `readonly` `optional` **judgement?**: [`WorkJudgement`](#workjudgement)
+
+Whether the output was good, and who said so. Absent: nobody was asked.
+
 ##### outRef?
 
 > `readonly` `optional` **outRef?**: `string`
@@ -2654,6 +2822,12 @@ The worker this spawn revises or replaces, when the manager named one (`spawn_wo
  it to hand the successor its predecessor's workspace or retained output; Runtime mounts
  nothing on its behalf. Independent of `resume`, which re-attaches the same node's session.
 
+##### goodWhen?
+
+> `readonly` `optional` **goodWhen?**: [`GoodWhen`](#goodwhen-2)
+
+What the manager said would show this worker's output is good (`spawn_worker`'s `goodWhen`).
+
 ##### map?
 
 > `readonly` `optional` **map?**: [`MapSpawnMarker`](#mapspawnmarker)
@@ -2759,6 +2933,13 @@ One acknowledgement record: which delivered events are now processed, and on who
 Bus `seq` of each acknowledged event, in this process's sequence space. Empty for the
  recipient's receipt on a steer or answer, which `messageId` names instead.
 
+##### workers?
+
+> `readonly` `optional` **workers?**: readonly `string`[]
+
+The workers whose settlement those events carried. Bus `seq` restarts with each process and
+ worker ids do not, so a restarted process reads here which endings its manager has heard.
+
 ##### by
 
 > `readonly` **by**: `"failed"` \| `"queued"` \| `"manager"` \| `"turn-completed"` \| `"result-accepted"` \| `"offered"` \| `"consumed"`
@@ -2768,8 +2949,8 @@ Bus `seq` of each acknowledged event, in this process's sequence space. Empty fo
  completion check after they were delivered. `queued`: the native execution admitted an
  instruction for a future model step. `offered`: the manager HTTP response carried the
  instruction as supplemental content. `consumed`: the recipient's provider accepted a
- model input carrying the steer or answer `messageId`. `failed`: the recipient stopped without
- reading it, for `reason`.
+ model input carrying the steer or answer `messageId`. `failed`: the recipient stopped
+ before reading it or delivery could not be confirmed, for `reason`.
 
 ##### attempt?
 
@@ -2799,7 +2980,7 @@ A requested interrupt was delivered through a route that could only return text.
 
 > `readonly` `optional` **reason?**: `string`
 
-`failed`: why the recipient never read the message.
+`failed`: why delivery failed or remained unconfirmed.
 
 ***
 
@@ -3120,9 +3301,49 @@ and attempt marker.
 
 > `readonly` **outcome**: [`DownMessageDeliveryOutcome`](#downmessagedeliveryoutcome)
 
+##### held?
+
+> `readonly` `optional` **held?**: `true`
+
+Runtime keeps the message and sends it when the worker starts. That delivery is recorded
+ under the same `receiptId`.
+
 ##### error?
 
 > `readonly` `optional` **error?**: `string`
+
+***
+
+### SteerExpectation
+
+What a steer is meant to change, in the sender's words. Recorded beside the instruction and never
+ sent to the worker; Runtime neither acts on it nor scores it.
+
+#### Properties
+
+##### change
+
+> `readonly` **change**: `string`
+
+One observable thing that will be different if the steer works.
+
+##### check?
+
+> `readonly` `optional` **check?**: `string`
+
+A command in the worker's workspace that exits 0 once the change has happened.
+
+##### withinMinutes?
+
+> `readonly` `optional` **withinMinutes?**: `number`
+
+Minutes after sending by which the change should be visible.
+
+##### alternatives?
+
+> `readonly` `optional` **alternatives?**: readonly `string`[]
+
+What else the sender considered doing instead.
 
 ***
 
@@ -3163,6 +3384,12 @@ Durable authorization receipt written before a continuation reaches a worker.
 ##### questionId?
 
 > `readonly` `optional` **questionId?**: `string`
+
+##### expect?
+
+> `readonly` `optional` **expect?**: [`SteerExpectation`](#steerexpectation)
+
+What the sender said this steer should change. Absent: the sender named nothing.
 
 ***
 
@@ -6008,7 +6235,8 @@ How long a retained execution waits for room, in ms, after Sandbox refuses it pl
 503 such as `CAPACITY_EXHAUSTED`) while it is acquired or observed, before the refusal counts
 as a failed attempt. The same execution is reattached after each wait, which honors
 Retry-After and lasts at most 30 s. Acquisition in a run with a deadline waits until the
-deadline instead. Default 10 min; a value that is not a non-negative number fails the
+deadline instead. Default 10 min, or 24 h for reads of an execution the provider already
+admitted; a value that is not a non-negative number fails the
 executor's construction with a `ValidationError`.
 
 ***
@@ -9452,7 +9680,7 @@ readonly `AnalystFinding`[]
 
 ###### budget
 
-`Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
+`Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `pendingTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
 
 ###### Returns
 
@@ -9496,6 +9724,12 @@ A lineage the gate may widen toward — the settled child that looked promising 
 ###### verdict?
 
 > `optional` **verdict?**: `DefaultVerdict`
+
+###### judgement?
+
+> `optional` **judgement?**: [`WorkJudgement`](#workjudgement)
+
+Whether the output was good and who said so; `verdict` says only that it completed.
 
 ###### spent
 
@@ -11777,6 +12011,13 @@ File custody owed by this original invocation, retained across owner reconstruct
 
 > `readonly` **requestDigest**: `` `sha256:${string}` ``
 
+##### partDigests?
+
+> `readonly` `optional` **partDigests?**: `string`
+
+The start of each request part's digest, as `create.name=… turn.prompt=…`, so a replay that
+ conflicts can name the part that changed. Absent on records written before it existed.
+
 ***
 
 ### RetainedRunEnvironmentAdmission
@@ -11991,7 +12232,7 @@ Reuse an environment whose retained ownership key is verified instead of creatin
 
 > `readonly` `optional` **preserveEnvironment?**: `boolean`
 
-Keep a newly created environment after dispatch fails so its original intent can replay.
+Keep a newly created environment even on setup failure. A lost dispatch reply always leaves it available for recovery.
 
 ##### turn
 
@@ -12069,7 +12310,7 @@ Reuse an environment whose retained ownership key is verified instead of creatin
 
 > `readonly` `optional` **preserveEnvironment?**: `boolean`
 
-Keep a newly created environment after dispatch fails so its original intent can replay.
+Keep a newly created environment even on setup failure. A lost dispatch reply always leaves it available for recovery.
 
 ###### Inherited from
 
@@ -13471,6 +13712,14 @@ state per turn via [createSandboxToolPartState](#createsandboxtoolpartstate).
 
 Last seen status per tool call id. A terminal status is sticky — later
  frames on a settled call project to nothing.
+
+##### textByPart?
+
+> `optional` **textByPart?**: `Map`\<`string`, `string`\>
+
+**`Experimental`**
+
+Text snapshots observed on this turn, scoped to their native parts.
 
 ##### seq
 
@@ -16028,6 +16277,45 @@ True when the candidate crashed before any check could run — ranks below a
 Minimal exec channel the default runner needs. `SandboxInstance` (and therefore
  `ValidationCtx.box`) satisfies it structurally.
 
+#### Properties
+
+##### process?
+
+> `optional` **process?**: `object`
+
+A sandbox's exact launch, used instead of `exec` where the channel has one. Everything
+ the candidate started ends with its check, and no command line shows the check program.
+ A box shared by several candidates needs it: a program one of them leaves running after
+ a plain `exec` could hold a port, change a file or read the next candidate's checks.
+
+###### spawnExact()
+
+> **spawnExact**(`executable`, `args`, `options?`): `Promise`\<\{ `logs`(): `AsyncIterable`\<\{ `type`: `string`; `data`: `string`; \}\>; `wait`(): `Promise`\<`number`\>; \}\>
+
+###### Parameters
+
+###### executable
+
+`string`
+
+###### args
+
+readonly `string`[]
+
+###### options?
+
+###### stdin?
+
+`string`
+
+###### timeoutMs?
+
+`number`
+
+###### Returns
+
+`Promise`\<\{ `logs`(): `AsyncIterable`\<\{ `type`: `string`; `data`: `string`; \}\>; `wait`(): `Promise`\<`number`\>; \}\>
+
 #### Methods
 
 ##### exec()
@@ -18004,6 +18292,14 @@ Included in output, when reported by the native harness.
 
 Absent when the counters or model price needed for this valuation are unavailable.
 
+##### failed?
+
+> `readonly` `optional` **failed?**: `true`
+
+The turn failed or was cut off, and its harness reported no use for this receipt: `tokens` and
+ the price are unknown, not zero. A dollar limit has nothing to count for it and stays open, so
+ only a spend whose every receipt has a `usd` shows that a limit was kept.
+
 ***
 
 ### Budget
@@ -18100,7 +18396,7 @@ False: a box ran and `boxMinutes`, if present, is a floor.
 
 ##### boxMinutesProvenance?
 
-> `optional` **boxMinutesProvenance?**: `"observed"` \| `"estimated"` \| `"uncaptured"`
+> `optional` **boxMinutesProvenance?**: `"estimated"` \| `"observed"` \| `"uncaptured"`
 
 `observed` is the platform's number. `estimated` is derived and not reserved against.
  `uncaptured` means a box ran and comes without `boxMinutes`.
@@ -18367,7 +18663,7 @@ Local ownership does not provide distributed fencing.
 
 ##### budget
 
-> `readonly` **budget**: `Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
+> `readonly` **budget**: `Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `pendingTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
 
 Conserved-pool readouts (post-reservation).
 
@@ -18869,7 +19165,7 @@ Default impl returns false for every settlement (flat — never widens).
 
 ###### budget
 
-`Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
+`Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `pendingTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
 
 ###### Returns
 
@@ -19409,6 +19705,19 @@ message returns `false`, and that refusal propagates to the caller.
 
 `boolean` \| `void`
 
+##### takesNotes()?
+
+> `optional` **takesNotes**(): `boolean`
+
+True while a message handed to `deliver` joins the turn that runs now: the agent reads it at
+its next model call and nothing it is doing is cut short. A manager's own executor answers
+this so Runtime can tell the manager about its workers mid-turn. Omit it, or return false, when
+messages wait for a turn boundary or interrupt the turn.
+
+###### Returns
+
+`boolean`
+
 ##### progress()?
 
 > `optional` **progress**(): [`ExecutorProgress`](#executorprogress) \| `undefined`
@@ -19945,6 +20254,12 @@ With `destroyed: false`: another release cannot change this answer, because the 
 Manager-scoped semantic assignment identity. Unlike `key`, this names every spawn, including
 unkeyed siblings, so product traces can join authorization, node, and backend execution.
 
+##### resources?
+
+> `readonly` `optional` **resources?**: `ResourceRequest`
+
+The machine this spawn asked for. Journaled, so a recovery asks for the same one.
+
 ##### shutdown?
 
 > `readonly` `optional` **shutdown?**: `number` \| `"brutalKill"` \| `"infinity"`
@@ -19971,6 +20286,13 @@ other spawn of a LIVE key is refused (`'duplicate-key'`). Unkeyed spawns always 
 The sibling node this spawn revises or replaces, so a run's record names which worker took over
  whose work. The caller asserts the relation; the coordination `spawn_worker` tool admits any
  worker of the same manager, live or settled. Journaled on `spawned` and on the `agent.spawn` hook.
+
+##### goodWhen?
+
+> `readonly` `optional` **goodWhen?**: [`GoodWhen`](#goodwhen-2)
+
+What the manager said would show this child's work is good. Journaled on `spawned`; the run's
+ `judgeWorker` answers it when the child finishes.
 
 ##### continueHeld?
 
@@ -20187,6 +20509,35 @@ Typed terminal diagnosis, beside status and never a replacement for lifecycle re
 ##### budget
 
 > `readonly` **budget**: [`Budget`](#budget-11)
+
+##### gate?
+
+> `readonly` `optional` **gate?**: `"budget"` \| `"slot"` \| `"seat"`
+
+Why a waiting node has not started: the admission gate it holds on (`slot`, `budget` or
+ `seat`). Absent once admitted. A `seat` gate means it waits for a model seat, not a worker
+ slot.
+
+##### resumeAt?
+
+> `readonly` `optional` **resumeAt?**: `string`
+
+ISO 8601 reopen time for `gate`, when the gate declares one (a seat gate). Absent on a
+ slot/budget gate, which clears as soon as capacity frees.
+
+##### machineWait?
+
+> `readonly` `optional` **machineWait?**: [`MachineWait`](#machinewait-2)
+
+Present while an admitted node has no machine to run on: its provider is still placing it, or
+ refused and is asked again. Its status is `acquiring`.
+
+##### deadlineAt?
+
+> `readonly` `optional` **deadlineAt?**: `number`
+
+Epoch ms of this node's own execution deadline, from its admission grant when known. A
+ `resumeAt` at or after it means the node cannot run in this run.
 
 ##### ownedTreeRoot?
 
@@ -20491,6 +20842,24 @@ Content-addressed result blobs (the `outRef` → artifact map) backing the repla
 
 `Promise`\<`unknown`\>
 
+##### openList()?
+
+> `optional` **openList**\<`T`\>(): [`StoredListWriter`](#storedlistwriter)\<`T`\>
+
+Start a list whose items this store keeps outside memory. An artifact may hold such a list as
+ one of its own fields: it reads as a plain read-only array. A store without this method leaves
+ its caller to hold the items.
+
+###### Type Parameters
+
+###### T
+
+`T`
+
+###### Returns
+
+[`StoredListWriter`](#storedlistwriter)\<`T`\>
+
 ***
 
 ### Supervisor
@@ -20752,6 +21121,12 @@ How long a keyed worker whose turn ended over its budget keeps its environment, 
  re-spawning its key with a larger budget continues the same session (ms). After it the
  environment is released and the worker stays settled `done` with its `budgetViolation`.
  Default 600,000 (`DEFAULT_BUDGET_STOP_HOLD_MS`); `0` keeps none.
+
+##### judgeWorker?
+
+> `readonly` `optional` **judgeWorker?**: [`JudgeWorker`](#judgeworker-2)
+
+Judge each finished child whose spawn named `goodWhen`; see `SuperviseOptions.judgeWorker`.
 
 ##### maxRestarts?
 
@@ -22383,8 +22758,9 @@ How long a streak of transient failures that spent, settled and progressed nothi
 > `readonly` `optional` **pauseRootStops?**: `boolean`
 
 `true` pauses recoverable ROOT stops; terminal errors always end it (STOP-PAUSE in the
- header). The policy reaches every manager in the tree, but only the root reads this field, so
- a nested manager keeps its stops and settles `down` for its parent. Refused with
+ header). The policy reaches every manager in the tree, but only the root pauses its
+ stops, so a nested manager settles `down` for its parent. A nested manager the provider
+ refuses for money waits as its root does, within its deadline. Refused with
  `enabled: false`. Default off: leave it off when the run must return on its own.
 
 ##### unavailablePauseMs?
@@ -22819,7 +23195,7 @@ What a finalizer gets to decide with. `delivered` is the ONLY output material; `
 
 ##### budget
 
-> `readonly` **budget**: `Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
+> `readonly` **budget**: `Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `pendingTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
 
 ***
 
@@ -23911,6 +24287,30 @@ Caller-side runtime hooks (telemetry, policy, product extensions). Composed AFTE
  graph's own spawn-binding hook on the SAME event stream — the graph never swallows the
  seam supervise() exposes.
 
+##### onCoordinationEvent?
+
+> `readonly` `optional` **onCoordinationEvent?**: (`context`, `eventId`, `record`) => `void` \| `Promise`\<`void`\>
+
+Commit each product coordination record before graph routing and flow observation.
+
+###### Parameters
+
+###### context
+
+[`SupervisorNodeContext`](#supervisornodecontext)
+
+###### eventId
+
+`` `sha256:${string}` ``
+
+###### record
+
+[`BusRecord`](#busrecord)\<[`CoordinationEvent`](#coordinationevent)\>
+
+###### Returns
+
+`void` \| `Promise`\<`void`\>
+
 ##### analysts?
 
 > `readonly` `optional` **analysts?**: [`AnalystRegistry`](#analystregistry)
@@ -24039,7 +24439,7 @@ root scope and every live child, including acquisition and backend execution.
 
 ###### Inherited from
 
-[`SuperviseOptions`](#superviseoptions).[`signal`](#signal-37)
+[`SuperviseOptions`](#superviseoptions).[`signal`](#signal-38)
 
 ##### execution?
 
@@ -24349,7 +24749,8 @@ driver failure ends the run. Applies to the root manager and every recursive man
 repeated failure, unresolved pending work and spent budget. Each journals one `paused` row
 (`replacesStop`, `streak`, `resumeAt`) and waits 5 minutes, doubling to 60. Terminal refusals,
 completion, cancellation and declared deadlines still end the run. A root steer ends any pause;
-a pool still spent pauses again. Nested managers keep their stops and settle `down` for their
+a pool awaiting a refund can pause again. A token or resource deficit that even a full refund
+cannot clear ends the drive. Nested managers keep their stops and settle `down` for their
 parent. Refused with `driverRetry.enabled: false`. Default off.
 
 ###### Inherited from
@@ -24627,6 +25028,20 @@ How long a keyed worker whose turn ended over its budget keeps its environment f
 ###### Inherited from
 
 [`SuperviseOptions`](#superviseoptions).[`budgetStopHoldMs`](#budgetstopholdms-3)
+
+##### judgeWorker?
+
+> `readonly` `optional` **judgeWorker?**: [`JudgeWorker`](#judgeworker-2)
+
+Judge a finished worker whose manager named `goodWhen` on `spawn_worker`, at every depth and
+ before the worker's environment is released. The answer is journaled on the worker's `settled`
+ record and shown to its manager. It never changes `valid`, `score`, selection, retries or what
+ runs next, and a judge that throws or takes over two minutes leaves the output `not-judged`. A
+ worker without `goodWhen` is recorded `not-judged` and waits for nothing.
+
+###### Inherited from
+
+[`SuperviseOptions`](#superviseoptions).[`judgeWorker`](#judgeworker-4)
 
 ##### runtimeLimits?
 
@@ -25499,6 +25914,88 @@ Stable input available to key and holder functions.
 
 ***
 
+### GoodWhen
+
+What would show that a worker's output is good, named by its manager when it starts the worker.
+
+#### Properties
+
+##### command?
+
+> `readonly` `optional` **command?**: `string`
+
+A command whose exit code 0 means good.
+
+##### criterion?
+
+> `readonly` `optional` **criterion?**: `string`
+
+One sentence a judge can answer yes or no.
+
+***
+
+### WorkJudgement
+
+Whether a worker's output was good, why, and who or what said so.
+
+#### Properties
+
+##### result
+
+> `readonly` **result**: `"fail"` \| `"pass"` \| `"not-judged"`
+
+`not-judged` never means good: nobody could or was asked to say.
+
+##### reason
+
+> `readonly` **reason**: `string`
+
+##### by
+
+> `readonly` **by**: `string`
+
+The command, judge or model that decided, or what left the output unjudged.
+
+***
+
+### WorkJudgeInput
+
+One finished worker, before its environment is released.
+
+#### Properties
+
+##### node
+
+> `readonly` **node**: [`ExecutorNodeContext`](#executornodecontext)
+
+##### label
+
+> `readonly` **label**: `string`
+
+##### profile
+
+> `readonly` **profile**: `AgentProfile`
+
+##### goodWhen
+
+> `readonly` **goodWhen**: [`GoodWhen`](#goodwhen-2)
+
+##### out
+
+> `readonly` **out**: `unknown`
+
+##### outRef
+
+> `readonly` **outRef**: `string`
+
+##### signal
+
+> `readonly` **signal**: `AbortSignal`
+
+Aborts when the worker is cancelled or the judge has used its time.
+
+***
+
 ### SupervisorSpanOptions
 
 #### Extends
@@ -26101,17 +26598,22 @@ Sends still allowed, or `null` when this run set no send quota.
 
 ##### setEndpoint()
 
-> **setEndpoint**(`baseUrl`): `void`
+> **setEndpoint**(`baseUrl`, `capabilityOf?`): `void`
 
 Publish the base URL of the capability listener once it has a port. Until it is set no spawn
 receives a mail endpoint: a capability nobody can reach is not worth handing out, and a URL
-built from an unassigned port would be a lie.
+built from an unassigned port would be a lie. `capabilityOf` names each assignment's capability
+from a secret that outlives this process, so workers a restart recovered keep their addresses.
 
 ###### Parameters
 
 ###### baseUrl
 
 `string`
+
+###### capabilityOf?
+
+(`assignmentId`) => `string`
 
 ###### Returns
 
@@ -26451,13 +26953,20 @@ Levels below the worker: `1` when it leads only workers that lead no one.
 
 > `readonly` **working**: `number`
 
-Agents below it that hold a worker slot and are running.
+Agents below it that hold a worker slot and have what they need to run.
 
 ##### queued
 
 > `readonly` **queued**: `number`
 
 Agents below it waiting for a worker slot.
+
+##### waitingForMachine?
+
+> `readonly` `optional` **waitingForMachine?**: `number`
+
+Agents below it that hold a slot and have no machine yet; absent when none does. They are
+ not counted in `working`.
 
 ##### done
 
@@ -26470,6 +26979,38 @@ Agents below it that settled done.
 > `readonly` **down**: `number`
 
 Agents below it that settled down or were cancelled.
+
+***
+
+### MachineWait
+
+The wait of a worker that has no machine to run on yet.
+
+#### Properties
+
+##### since
+
+> `readonly` **since**: `number`
+
+Epoch ms since which it has had none.
+
+##### refusals
+
+> `readonly` **refusals**: `number`
+
+How often the provider refused it one.
+
+##### reason?
+
+> `readonly` `optional` **reason?**: `string`
+
+What the provider said when it last refused.
+
+##### nextAttemptAt?
+
+> `readonly` `optional` **nextAttemptAt?**: `number`
+
+Epoch ms of the next request, once one was refused.
 
 ***
 
@@ -26498,7 +27039,14 @@ True while the node is neither done, failed, nor cancelled — i.e. a steer coul
 > `readonly` **steerable**: `boolean`
 
 True when this worker's executor exposes an inbox (`Executor.deliver`) — i.e. `steer_agent`
- can actually reach it. False means a steer would be recorded and dropped.
+ can actually reach it. False means a steer would be recorded and dropped, except while
+ `machineWait` is present: a steer sent then is held and delivered when the worker starts.
+
+##### machineWait?
+
+> `readonly` `optional` **machineWait?**: [`MachineWait`](#machinewait-2)
+
+Present while the worker has no machine: it does no work and receives nothing until it has.
 
 ##### startedAt
 
@@ -26519,7 +27067,7 @@ Epoch ms of the last metered usage event or executor-reported activity. For a wo
 
 > `readonly` **stalled**: `boolean`
 
-Live, not waiting for a worker slot, and idle past `stallAfterMs`.
+Live, not waiting for a worker slot or a machine, and idle past `stallAfterMs`.
 
 ##### stallAfterMs
 
@@ -26662,6 +27210,10 @@ The scope-side facts about a child, independent of whether its executor cooperat
 ##### steerable
 
 > `readonly` **steerable**: `boolean`
+
+##### machineWait?
+
+> `readonly` `optional` **machineWait?**: [`MachineWait`](#machinewait-2)
 
 ##### startedAt
 
@@ -27177,7 +27729,7 @@ A separate capability for the same manager's owned workers, without manager tool
 
 ##### steer()
 
-> **steer**(`workerId`, `instruction`, `options?`): `Promise`\<\{ `delivered`: `true`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \} \| \{ `delivered`: `false`; `outcome`: `"unknown-worker"` \| `"already-settled"` \| `"scope-stopped"` \| `"runtime-error"` \| `"runtime-has-no-inbox"`; `reason`: `string`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \}\>
+> **steer**(`workerId`, `instruction`, `options?`): `Promise`\<\{ `delivered`: `true`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \} \| \{ `delivered`: `false`; `outcome`: `"unknown-worker"` \| `"already-settled"` \| `"scope-stopped"` \| `"runtime-error"` \| `"not-started"` \| `"runtime-has-no-inbox"`; `reason`: `string`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \}\>
 
 ###### Parameters
 
@@ -27197,7 +27749,7 @@ A separate capability for the same manager's owned workers, without manager tool
 
 ###### Returns
 
-`Promise`\<\{ `delivered`: `true`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \} \| \{ `delivered`: `false`; `outcome`: `"unknown-worker"` \| `"already-settled"` \| `"scope-stopped"` \| `"runtime-error"` \| `"runtime-has-no-inbox"`; `reason`: `string`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \}\>
+`Promise`\<\{ `delivered`: `true`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \} \| \{ `delivered`: `false`; `outcome`: `"unknown-worker"` \| `"already-settled"` \| `"scope-stopped"` \| `"runtime-error"` \| `"not-started"` \| `"runtime-has-no-inbox"`; `reason`: `string`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \}\>
 
 ##### cancel()
 
@@ -28460,7 +29012,8 @@ How long a retained execution waits for room, in ms, after Sandbox refuses it pl
 503 such as `CAPACITY_EXHAUSTED`) while it is acquired or observed, before the refusal counts
 as a failed attempt. The same execution is reattached after each wait, which honors
 Retry-After and lasts at most 30 s. Acquisition in a run with a deadline waits until the
-deadline instead. Default 10 min; a value that is not a non-negative number fails the
+deadline instead. Default 10 min, or 24 h for reads of an execution the provider already
+admitted; a value that is not a non-negative number fails the
 executor's construction with a `ValidationError`.
 
 ###### Inherited from
@@ -28971,6 +29524,12 @@ What a steerable child's own time box does: a check-in by default (`deadline.ts`
 How long a keyed leaf whose turn ended over its budget keeps its environment for a same-key
  re-spawn to continue (ms). Default `DEFAULT_BUDGET_STOP_HOLD_MS`; `0` keeps none.
  Nested scopes inherit it.
+
+##### judgeWorker?
+
+> `readonly` `optional` **judgeWorker?**: [`JudgeWorker`](#judgeworker-2)
+
+`SupervisorOpts.judgeWorker`, inherited by nested scopes.
 
 ##### signal
 
@@ -30387,7 +30946,8 @@ driver failure ends the run. Applies to the root manager and every recursive man
 repeated failure, unresolved pending work and spent budget. Each journals one `paused` row
 (`replacesStop`, `streak`, `resumeAt`) and waits 5 minutes, doubling to 60. Terminal refusals,
 completion, cancellation and declared deadlines still end the run. A root steer ends any pause;
-a pool still spent pauses again. Nested managers keep their stops and settle `down` for their
+a pool awaiting a refund can pause again. A token or resource deficit that even a full refund
+cannot clear ends the drive. Nested managers keep their stops and settle `down` for their
 parent. Refused with `driverRetry.enabled: false`. Default off.
 
 ##### onDriverAttempt?
@@ -30614,6 +31174,16 @@ What a child's own time box (a `spawn_worker` `budget.deadlineMs`) does. Default
 How long a keyed worker whose turn ended over its budget keeps its environment for a
  `spawn_worker` of the same key with a larger budget to continue the same session (ms).
  Default 600,000; `0` keeps none. Released earlier by `cancel_worker` or the run's end.
+
+##### judgeWorker?
+
+> `readonly` `optional` **judgeWorker?**: [`JudgeWorker`](#judgeworker-2)
+
+Judge a finished worker whose manager named `goodWhen` on `spawn_worker`, at every depth and
+ before the worker's environment is released. The answer is journaled on the worker's `settled`
+ record and shown to its manager. It never changes `valid`, `score`, selection, retries or what
+ runs next, and a judge that throws or takes over two minutes leaves the output `not-judged`. A
+ worker without `goodWhen` is recorded `not-judged` and waits for nothing.
 
 ##### runtimeLimits?
 
@@ -31368,7 +31938,7 @@ Assignment identity within the parent manager; absent only for the root.
 
 ###### Inherited from
 
-[`SupervisorNodeContext`](#supervisornodecontext).[`profile`](#profile-18)
+[`SupervisorNodeContext`](#supervisornodecontext).[`profile`](#profile-19)
 
 ##### task
 
@@ -31586,6 +32156,12 @@ Runtime-only transport credentials; never append them to the authored profile or
 
 Parent-minted peer post office. Runtime attachment only, never part of the profile.
 
+###### resources?
+
+`ResourceRequest`
+
+The machine this manager was asked for, over the backend's default one.
+
 ###### stopSignal?
 
 `AbortSignal`
@@ -31636,12 +32212,13 @@ Bring a wake up to date immediately before `compose`, after any wait for the pre
 
 ###### onModelEvent?
 
-() => `void`
+(`event?`) => `void`
 
 Call once per model event the harness streams: text, reasoning, or a tool call or result.
  On a run this process took over after a restart, the driver counts no drive toward its
  barren streak until the first call, so a harness that never calls it is never paused for
- a barren streak on that run.
+ a barren streak on that run. Pass the event when the adapter has it: Runtime then knows
+ when the turn starts its next model call.
 
 #### Returns
 
@@ -31717,6 +32294,18 @@ when no executor inbox is active instead of claiming a message was delivered.
 
 Optional readiness predicate for the live inbox. Root steers remain durable and unclaimed
 until this returns `true`; it is checked only while the harness invocation is active.
+
+###### Returns
+
+`boolean`
+
+##### takesNotes()?
+
+> `optional` **takesNotes**(): `boolean`
+
+Optional: whether a message handed to `deliver` now joins the running turn at its next model
+call (`Executor.takesNotes`). Runtime then sends short notes about finished, failed and stuck
+workers into the turn. Without it the manager hears of them at its next wake.
 
 ###### Returns
 
@@ -31804,6 +32393,12 @@ Close the last subscription segment at this logical manager's settlement.
 > `readonly` `optional` **peerMailUrl?**: `string`
 
 Parent post office bound to this manager's worker identity.
+
+##### resources?
+
+> `readonly` `optional` **resources?**: `ResourceRequest`
+
+The machine this manager was asked for (`WorkerSpawnContext.resources`).
 
 ##### blobs
 
@@ -32248,6 +32843,12 @@ OPT-IN async gate run before every spawn mints an assignment or reserves budget 
  pre-journal point that may ask the backend a question (does this bridge route the child's
  wire id; is it already at admission capacity). `supervise` derives one automatically for a
  bridge backend; see `CoordinationToolsOptions.preflightSpawn`.
+
+##### spawnCeilings?
+
+> `readonly` `optional` **spawnCeilings?**: [`SpawnCeilings`](mcp.md#spawnceilings)
+
+What the run admits for a launch — `CoordinationToolsOptions.spawnCeilings`.
 
 ##### resolveSpawnProfile?
 
@@ -35249,7 +35850,7 @@ unvalidated shape (#630) while the authored lens keeps working.
 
 ### CoordinationEvent
 
-> **CoordinationEvent** = \{ `type`: `"question"`; `question`: [`QuestionRecord`](#questionrecord); \} \| \{ `type`: `"settled"`; `worker`: [`SettledWorker`](#settledworker); \} \| \{ `type`: `"finding"`; `finding`: [`AnalystFindingEvent`](#analystfindingevent); \} \| \{ `type`: `"submission"`; `result`: `unknown`; \} \| \{ `type`: `"steer"`; `down`: [`DownMessageEvent`](#downmessageevent); `analyst?`: `string`; \} \| \{ `type`: `"answer"`; `down`: [`DownMessageEvent`](#downmessageevent); `questionId`: `string`; \} \| \{ `type`: `"instruction"`; `instruction`: [`ContinuationInstruction`](#continuationinstruction); \} \| \{ `type`: `"delivery-attempt"`; `attempt`: [`DownMessageDeliveryAttempt`](#downmessagedeliveryattempt); \} \| \{ `type`: `"mail"`; `mail`: [`PeerMailEvent`](#peermailevent); \} \| \{ `type`: `"escalation"`; `escalation`: [`QuestionEscalationRecord`](#questionescalationrecord); \} \| \{ `type`: `"analyst-defined"`; `analyst`: [`DefinedAnalystRecord`](#definedanalystrecord); \} \| \{ `type`: `"analyst-assignment"`; `assignment`: [`AnalystAssignmentRecord`](#analystassignmentrecord); \} \| \{ `type`: `"acknowledgement"`; `acknowledgement`: [`EventAcknowledgement`](#eventacknowledgement); \} \| \{ `type`: `"tool-outcome"`; `outcome`: [`ToolOutcomeEvent`](#tooloutcomeevent); \} \| \{ `type`: `"tool-timing"`; `call`: \{ `tool`: `string`; `receivedAt`: `number`; `elapsedMs`: `number`; `responseBytes`: `number`; `ok`: `boolean`; \}; \} \| \{ `type`: `"lead-message"`; `message`: [`LeadMessage`](#leadmessage); \} \| \{ `type`: `"map"`; `map`: [`MapTraversalEvent`](#maptraversalevent); \} \| \{ `type`: `"route"`; `route`: [`RouteFlowEvent`](#routeflowevent); \}
+> **CoordinationEvent** = \{ `type`: `"question"`; `question`: [`QuestionRecord`](#questionrecord); \} \| \{ `type`: `"settled"`; `worker`: [`SettledWorker`](#settledworker); \} \| \{ `type`: `"finding"`; `finding`: [`AnalystFindingEvent`](#analystfindingevent); \} \| \{ `type`: `"submission"`; `result`: `unknown`; \} \| \{ `type`: `"steer"`; `down`: [`DownMessageEvent`](#downmessageevent); `analyst?`: `string`; \} \| \{ `type`: `"answer"`; `down`: [`DownMessageEvent`](#downmessageevent); `questionId`: `string`; \} \| \{ `type`: `"instruction"`; `instruction`: [`ContinuationInstruction`](#continuationinstruction); \} \| \{ `type`: `"delivery-attempt"`; `attempt`: [`DownMessageDeliveryAttempt`](#downmessagedeliveryattempt); \} \| \{ `type`: `"mail"`; `mail`: [`PeerMailEvent`](#peermailevent); \} \| \{ `type`: `"escalation"`; `escalation`: [`QuestionEscalationRecord`](#questionescalationrecord); \} \| \{ `type`: `"analyst-defined"`; `analyst`: [`DefinedAnalystRecord`](#definedanalystrecord); \} \| \{ `type`: `"analyst-assignment"`; `assignment`: [`AnalystAssignmentRecord`](#analystassignmentrecord); \} \| \{ `type`: `"acknowledgement"`; `acknowledgement`: [`EventAcknowledgement`](#eventacknowledgement); \} \| \{ `type`: `"tool-outcome"`; `outcome`: [`ToolOutcomeEvent`](#tooloutcomeevent); \} \| \{ `type`: `"tool-timing"`; `call`: \{ `tool`: `string`; `receivedAt`: `number`; `elapsedMs`: `number`; `responseBytes`: `number`; `ok`: `boolean`; `refused?`: `string`; \}; \} \| \{ `type`: `"lead-message"`; `message`: [`LeadMessage`](#leadmessage); \} \| \{ `type`: `"map"`; `map`: [`MapTraversalEvent`](#maptraversalevent); \} \| \{ `type`: `"route"`; `route`: [`RouteFlowEvent`](#routeflowevent); \}
 
 Every message on the one typed pipe. UP (child→parent): question / settled / finding — queued for
  the driver to `pull`. An `instruction` is the pre-delivery authorization receipt and is retained
@@ -35383,11 +35984,13 @@ A tool call that outlived its response fence settled. Queued: the manager's next
 
 ##### Type Literal
 
-\{ `type`: `"tool-timing"`; `call`: \{ `tool`: `string`; `receivedAt`: `number`; `elapsedMs`: `number`; `responseBytes`: `number`; `ok`: `boolean`; \}; \}
+\{ `type`: `"tool-timing"`; `call`: \{ `tool`: `string`; `receivedAt`: `number`; `elapsedMs`: `number`; `responseBytes`: `number`; `ok`: `boolean`; `refused?`: `string`; \}; \}
 
 Server timing of one coordination tool call. Record-only: it never wakes the manager.
  `receivedAt` is the server clock when the handler started, `elapsedMs` is that handler's
- duration, and `responseBytes` is the UTF-8 size of its JSON result or error message.
+ duration, and `responseBytes` is the UTF-8 size of its JSON result or error message. `ok` is
+ false for a call that threw and for one the tool refused; a refusal also carries `refused`,
+ the `error` code its result returned (`invalid-profile`, `budget-exhausted`, …).
 
 ***
 
@@ -35429,7 +36032,7 @@ What a map does when one of its items fails. See [MapOnSettleRoute.onItemFailure
 
 ### DownMessageDeliveryOutcome
 
-> **DownMessageDeliveryOutcome** = `"delivered"` \| `"unknown-worker"` \| `"already-settled"` \| `"runtime-has-no-inbox"` \| `"scope-stopped"` \| `"runtime-error"`
+> **DownMessageDeliveryOutcome** = `"delivered"` \| `"unknown-worker"` \| `"already-settled"` \| `"not-started"` \| `"runtime-has-no-inbox"` \| `"scope-stopped"` \| `"runtime-error"`
 
 The exact result of one parent→child delivery attempt.
 
@@ -36942,7 +37545,7 @@ Where in the spawn lifecycle a reservation was last seen. `admitted` is the wind
 
 ### BudgetReadout
 
-> **BudgetReadout** = `Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
+> **BudgetReadout** = `Readonly`\<\{ `resources?`: `Readonly`\<`Record`\<`string`, \{ `unit`: `string`; `limit`: `number`; `remaining`: `number`; `reserved`: `number`; `committed`: `number`; `known`: `boolean`; \}\>\>; `tokensLeft`: `number`; `tokensCapped?`: `boolean`; `committedTokens?`: `number`; `pendingTokens?`: `number`; `tokensKnown`: `boolean`; `cacheBreakdownKnown`: `boolean`; `usdLeft`: `number`; `usdCapped`: `boolean`; `usdKnown`: `boolean`; `iterationsLeft`: `number`; `iterationsCapped?`: `boolean`; `deadlineMs`: `number`; `reservedTokens`: `number`; \}\>
 
 `Scope.budget`: absolute deadline (0 when absent), current backing and committed cost.
 An uncapped USD channel reads 0; `usdCapped` distinguishes it from exhaustion.
@@ -37127,7 +37730,7 @@ The accounting channels a usage gap leaves incomplete.
 
 ### ExecutorProgressEvent
 
-> **ExecutorProgressEvent** = \{ `kind`: `"text_delta"`; `text`: `string`; \} \| \{ `kind`: `"reasoning_delta"`; `text`: `string`; \} \| \{ `kind`: `"tool_call"`; `toolName`: `string`; `toolCallId?`: `string`; `args?`: `unknown`; \} \| \{ `kind`: `"tool_result"`; `toolName`: `string`; `toolCallId?`: `string`; `result?`: `unknown`; `exitCode?`: `number`; `status?`: `"ok"` \| `"error"`; `error?`: \{ `type`: `string`; `message`: `string`; \}; \} \| \{ `kind`: `"interaction"`; `request`: `InteractionRequest`; \} \| \{ `kind`: `"child_task"`; `event`: `ChildTaskEvent`; \} \| \{ `kind`: `"awaiting-result"`; `since`: `string`; \}
+> **ExecutorProgressEvent** = \{ `kind`: `"text_delta"`; `text`: `string`; \} \| \{ `kind`: `"reasoning_delta"`; `text`: `string`; \} \| \{ `kind`: `"tool_call"`; `toolName`: `string`; `toolCallId?`: `string`; `childId?`: `string`; `childTitle?`: `string`; `args?`: `unknown`; \} \| \{ `kind`: `"tool_result"`; `toolName`: `string`; `toolCallId?`: `string`; `childId?`: `string`; `childTitle?`: `string`; `result?`: `unknown`; `exitCode?`: `number`; `status?`: `"ok"` \| `"error"`; `error?`: \{ `type`: `string`; `message`: `string`; \}; \} \| \{ `kind`: `"interaction"`; `request`: `InteractionRequest`; \} \| \{ `kind`: `"child_task"`; `event`: `ChildTaskEvent`; \} \| \{ `kind`: `"awaiting-result"`; `since`: `string`; \}
 
 Live output observed while an executor runs, in Runtime's own vocabulary. It carries what the
 backend produced — text, reasoning, tool activity, an interaction request — and never carries
@@ -37150,13 +37753,13 @@ never meter a budget.
 
 ##### Type Literal
 
-\{ `kind`: `"tool_call"`; `toolName`: `string`; `toolCallId?`: `string`; `args?`: `unknown`; \}
+\{ `kind`: `"tool_call"`; `toolName`: `string`; `toolCallId?`: `string`; `childId?`: `string`; `childTitle?`: `string`; `args?`: `unknown`; \}
 
 ***
 
 ##### Type Literal
 
-\{ `kind`: `"tool_result"`; `toolName`: `string`; `toolCallId?`: `string`; `result?`: `unknown`; `exitCode?`: `number`; `status?`: `"ok"` \| `"error"`; `error?`: \{ `type`: `string`; `message`: `string`; \}; \}
+\{ `kind`: `"tool_result"`; `toolName`: `string`; `toolCallId?`: `string`; `childId?`: `string`; `childTitle?`: `string`; `result?`: `unknown`; `exitCode?`: `number`; `status?`: `"ok"` \| `"error"`; `error?`: \{ `type`: `string`; `message`: `string`; \}; \}
 
 ***
 
@@ -37717,7 +38320,7 @@ Nothing new ran: the handle is the live child this scope's resume recovered (`pr
 
 ### Settled
 
-> **Settled**\<`Out`\> = \{ `kind`: `"done"`; `handle`: [`Handle`](#handle-3)\<`Out`\>; `out`: `Out`; `outRef`: `string`; `verdict?`: `DefaultVerdict`; `spent`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `trace`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `subtree?`: [`SubtreeSummary`](#subtreesummary); `settledAt?`: `number`; `seq`: `number`; \} \| \{ `kind`: `"down"`; `handle`: [`Handle`](#handle-3)\<`Out`\>; `reason`: `string`; `outRef?`: `string`; `infra?`: `boolean`; `trace`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `retainedExecution?`: [`RetainedExecutionState`](#retainedexecutionstate); `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `subtree?`: [`SubtreeSummary`](#subtreesummary); `settledAt?`: `number`; `seq`: `number`; \}
+> **Settled**\<`Out`\> = \{ `kind`: `"done"`; `handle`: [`Handle`](#handle-3)\<`Out`\>; `out`: `Out`; `outRef`: `string`; `verdict?`: `DefaultVerdict`; `judgement?`: [`WorkJudgement`](#workjudgement); `spent`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `trace`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `subtree?`: [`SubtreeSummary`](#subtreesummary); `settledAt?`: `number`; `seq`: `number`; \} \| \{ `kind`: `"down"`; `handle`: [`Handle`](#handle-3)\<`Out`\>; `reason`: `string`; `outRef?`: `string`; `infra?`: `boolean`; `trace`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `retainedExecution?`: [`RetainedExecutionState`](#retainedexecutionstate); `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `subtree?`: [`SubtreeSummary`](#subtreesummary); `settledAt?`: `number`; `seq`: `number`; \}
 
 A settled child, delivered by `scope.next()`. `seq` is the monotonic cursor order
 `next()` yielded this settlement (B2) — NOT wall-clock — and replay delivers strictly
@@ -37733,7 +38336,7 @@ in `seq` order. `outRef` rehydrates `out` from the `ResultBlobStore` on replay.
 
 ##### Type Literal
 
-\{ `kind`: `"done"`; `handle`: [`Handle`](#handle-3)\<`Out`\>; `out`: `Out`; `outRef`: `string`; `verdict?`: `DefaultVerdict`; `spent`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `trace`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `subtree?`: [`SubtreeSummary`](#subtreesummary); `settledAt?`: `number`; `seq`: `number`; \}
+\{ `kind`: `"done"`; `handle`: [`Handle`](#handle-3)\<`Out`\>; `out`: `Out`; `outRef`: `string`; `verdict?`: `DefaultVerdict`; `judgement?`: [`WorkJudgement`](#workjudgement); `spent`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `trace`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `subtree?`: [`SubtreeSummary`](#subtreesummary); `settledAt?`: `number`; `seq`: `number`; \}
 
 ###### kind
 
@@ -37754,6 +38357,12 @@ in `seq` order. `outRef` rehydrates `out` from the `ResultBlobStore` on replay.
 ###### verdict?
 
 > `optional` **verdict?**: `DefaultVerdict`
+
+###### judgement?
+
+> `optional` **judgement?**: [`WorkJudgement`](#workjudgement)
+
+Whether the output was good and who said so; `verdict` says only that it completed.
 
 ###### spent
 
@@ -37948,13 +38557,13 @@ settles on the ordinary path and the recorded-result path writes no marker.
 
 ### SpawnEvent
 
-> **SpawnEvent** = \{ `kind`: `"spawned"`; `id`: [`NodeId`](#nodeid-7); `attemptId?`: `string`; `parent?`: [`NodeId`](#nodeid-7); `label`: `string`; `key?`: `string`; `assignmentId?`: `string`; `successorOf?`: [`NodeId`](#nodeid-7); `continues?`: \{ `ofWorker`: [`NodeId`](#nodeid-7); `environmentId`: `string`; \}; `budget`: [`Budget`](#budget-11); `runtime`: [`Runtime`](#runtime-7); `recursiveAdmission?`: \{ `policy`: [`RecursiveReservationPolicy`](#recursivereservationpolicy); \}; `ownedTreeRoot?`: [`NodeId`](#nodeid-7); `identity?`: [`NodeExecutionIdentity`](#nodeexecutionidentity); `profileRef?`: `string`; `modelSubstitution?`: [`SpawnModelSubstitution`](#spawnmodelsubstitution); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"admission-queued"`; `id`: [`NodeId`](#nodeid-7); `attemptId`: `string`; `gate`: `"budget"` \| `"slot"` \| `"seat"`; `resumeAt?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"admission-granted"`; `id`: [`NodeId`](#nodeid-7); `attemptId`: `string`; `deadlineArmedAt`: `string`; `deadlineAt?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"execution-input"`; `id`: [`NodeId`](#nodeid-7); `taskRef`: `string`; `leadMessageIds?`: readonly `string`[]; `modelSelection?`: `AgentRunModelChangeCapability`\[`"selection"`\]; `previousRun?`: `AgentExactRunControlRef`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"execution-admitted"`; `id`: [`NodeId`](#nodeid-7); `admission`: [`RetainedRunAdmission`](#retainedrunadmission); `seq`: `number`; `at`: `string`; \} \| `object` & `Omit`\<[`ExecutorResult`](#executorresult)\<`unknown`\>, `"out"` \| `"teardown"`\> \| \{ `kind`: `"execution-abandoned"`; `id`: [`NodeId`](#nodeid-7); `inputSeq`: `number`; `pendingCause`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `failures`: `number`; `detail`: `string`; `outcome`: `"stopped"` \| `"uncertain"`; `stop?`: \{ `executionId`: `string`; `effect`: [`RetainedRunEffect`](#retainedruneffect); `error?`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"execution-evidence"`; `id`: [`NodeId`](#nodeid-7); `attemptId?`: `string`; `outRef`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `seq`: `number`; `at`: `string`; \} \| [`EvidencePendingEvent`](#evidencependingevent) \| \{ `kind`: `"execution-bound"`; `id`: [`NodeId`](#nodeid-7); `binding`: [`ExecutionBindingReceipt`](#executionbindingreceipt); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"materialized"`; `id`: [`NodeId`](#nodeid-7); `receipt`: [`ProfileMaterializationReceipt`](#profilematerializationreceipt); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"settled"`; `id`: [`NodeId`](#nodeid-7); `status`: `"done"` \| `"down"`; `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `verdict?`: `DefaultVerdict`; `spent`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `reason?`: `string`; `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `retainedExecution?`: `Exclude`\<[`RetainedExecutionState`](#retainedexecutionstate), `"pending"`\>; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `subtree?`: [`SubtreeSummary`](#subtreesummary); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"cancelled"`; `id`: [`NodeId`](#nodeid-7); `reason`: `string`; `source?`: `string`; `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `spent?`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `retainedExecution?`: `Exclude`\<[`RetainedExecutionState`](#retainedexecutionstate), `"pending"`\>; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `subtree?`: [`SubtreeSummary`](#subtreesummary); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"node-inputs-resolved"`; `id`: [`NodeId`](#nodeid-7); `node`: `string`; `instance`: `string`; `inputRef`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"edge-verdict"`; `id`: [`NodeId`](#nodeid-7); `edge`: `string`; `fired`: `boolean`; `sourceStatus`: `"done"` \| `"down"` \| `"invalid"`; `capped?`: `boolean`; `inputRef?`: `string`; `toInstance?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"join-state"`; `id`: [`NodeId`](#nodeid-7); `node`: `string`; `rule`: `"all"` \| `"any"` \| `"any_failed"` \| `"all_done"`; `satisfiedBy`: `ReadonlyArray`\<`string`\>; `consumedPending`: `ReadonlyArray`\<`string`\>; `instance`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"metered"`; `id`: [`NodeId`](#nodeid-7); `spend`: [`Spend`](#spend-1); `accountingOnly?`: `true`; `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"progress"`; `id`: [`NodeId`](#nodeid-7); `spend`: [`Spend`](#spend-1); `awaitingResult?`: \{ `since`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"reconciled"`; `id`: [`NodeId`](#nodeid-7); `spent`: [`Spend`](#spend-1); `reservation?`: [`Budget`](#budget-11); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `settledSeq?`: `number`; `reason?`: `string`; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `cancellation?`: \{ `source`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"teardown-unconfirmed"`; `id`: [`NodeId`](#nodeid-7); `label`: `string`; `runtime`: [`Runtime`](#runtime-7); `status`: [`NodeStatus`](#nodestatus); `environments?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `kept?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `attempts?`: `number`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"teardown-pending"`; `id`: [`NodeId`](#nodeid-7); `label`: `string`; `runtime`: [`Runtime`](#runtime-7); `status`: [`NodeStatus`](#nodestatus); `environments?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `kept?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `attempts?`: `number`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"teardown-confirmed"`; `id`: [`NodeId`](#nodeid-7); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"environment-terminal"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `status`: `"failed"` \| `"expired"`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"environment-teardown"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `destroyed`: `boolean`; `detail?`: `string`; `heldRelease?`: [`HeldRelease`](#heldrelease); `retired?`: `true`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-requested"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `request`: `WorkspaceCheckpointRequest`; `marker?`: [`WorkspaceCheckpointMarker`](#workspacecheckpointmarker); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-refused"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `idempotencyKey`: `string`; `message`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpoint`: `WorkspaceCheckpointRef`; `marker?`: [`WorkspaceCheckpointMarker`](#workspacecheckpointmarker); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-fork-requested"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `idempotencyKey`: `string`; `requestDigest`: `Sha256Digest`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-fork-ready"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-fork-teardown"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `destroyed`: `boolean`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-capture"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `tree`: \{ `digest`: `Sha256Digest`; `manifest`: `AgentCandidateArtifactRef`; `files`: `number`; `bytes`: `number`; `storedBytes`: `number`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-cleanup"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `confirmed`: `boolean`; `capturedDigest?`: `Sha256Digest`; `refused?`: `string`; `refusal?`: \{ `status`: `Exclude`\<`WorkspaceCleanupAcknowledgement`\[`"status"`\], `"deleted"` \| `"already_absent"`\>; `retryable?`: `boolean`; `reason?`: `string`; `providerCode?`: `string`; `httpStatus?`: `number`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-restored"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `sourceEnvironmentId`: `string`; `verified`: `boolean`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-capture-started"`; `id`: [`NodeId`](#nodeid-7); `executionId`: `string`; `environmentId`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-capture"`; `id`: [`NodeId`](#nodeid-7); `executionId`: `string`; `environmentId`: `string`; `ahead`: `number`; `queuedMs`: `number`; `captureMs?`: `number`; `archiveBytes?`: `number`; `outcome`: `"captured"` \| `"failed"`; `error?`: `string`; `stages?`: `Readonly`\<`Record`\<`string`, `number`\>\>; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"edge"`; `id`: [`NodeId`](#nodeid-7); `graph?`: [`NodeId`](#nodeid-7); `edge`: \{ `kind`: `"delegates"` \| `"analyzes"` \| `"maps"` \| `"routes"` \| `"data"`; `from`: `string`; `to`: `string`; `sourceWorkers?`: readonly [`NodeId`](#nodeid-7)[]; `directive?`: `string`; `port?`: `string`; \}; `traversal`: `number`; `outcome`: `"delivered"` \| `"stripped"` \| `"empty"` \| `"unpropagated"` \| `"failed"`; `map?`: \{ `phase`: `"expand"` \| `"item"` \| `"join"`; `index?`: `number`; \}; `gate?`: `object` & (\{ `choice`: `string`; \} \| \{ `stop`: `string`; \}); `draw?`: \{ `seed`: `number`; `firing`: `number`; `index`: `number`; `count`: `number`; \}; `continuity?`: `"fresh"` \| `"resume"` \| `"steer"`; `bytes`: `number`; `reason?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"trace-unpropagated"`; `id`: [`NodeId`](#nodeid-7); `expectedTraceId`: `string`; `backend`: `string`; `reason`: `"no-env-channel"` \| `"no-worker-process"` \| `"caller-omitted"`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"seat-segment"`; `resumeCheckpoint?`: \{ `sourceEnvironmentId`: `string`; `checkpointId`: `string`; \}; `id`: [`NodeId`](#nodeid-7); `segmentIndex`: `number`; `stageIndex`: `number`; `phase`: `"started"` \| `"ended"`; `seat`: `string`; `harness`: `string`; `provider`: `string`; `model`: `string`; `reason?`: `"usage-limit"` \| `"completed"` \| `"failed"` \| `"cancelled"` \| `"paused"`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"seat-materialized"`; `id`: [`NodeId`](#nodeid-7); `segmentIndex`: `number`; `receipt`: [`ProfileMaterializationReceipt`](#profilematerializationreceipt); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"driver-attempt"`; `id`: [`NodeId`](#nodeid-7); `record`: [`DriverAttemptRecord`](#driverattemptrecord); `attemptId?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"seat-paused"`; `id`: [`NodeId`](#nodeid-7); `resumeAt`: `string`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| `object` & [`RunParkingRecord`](durable.md#runparkingrecord) \| \{ `kind`: `"root-segment"`; `id`: [`NodeId`](#nodeid-7); `from?`: [`RootSegment`](#rootsegment-1); `to`: [`RootSegment`](#rootsegment-1); `reason`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"root-reentered"`; `id`: [`NodeId`](#nodeid-7); `live`: `ReadonlyArray`\<[`NodeId`](#nodeid-7)\>; `replaced`: `ReadonlyArray`\<[`NodeId`](#nodeid-7)\>; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"reopened"`; `id`: [`NodeId`](#nodeid-7); `operator`: `string`; `reason`: `string`; `operationId`: `string`; `prior`: \{ `kind`: `string`; `reason?`: `string`; `digest`: `string`; `archivedAs`: `string`; \}; `budget?`: [`Budget`](#budget-11); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"paused"`; `id`: [`NodeId`](#nodeid-7); `attempt`: `number`; `signal`: `string`; `cause`: `string`; `attemptMs`: `number`; `pauseMs`: `number`; `madeProgress`: `boolean`; `deadlineAt?`: `string`; `replacesStop?`: [`DriverAttemptStop`](#driverattemptstop); `streak?`: `number`; `resumeAt?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"barren-pause"`; `id`: [`NodeId`](#nodeid-7); `attempt`: `number`; `streak`: `number`; `pauseMs`: `number`; `resumeAt`: `string`; `lastProgressAt`: `string`; `seq`: `number`; `at`: `string`; \}
+> **SpawnEvent** = \{ `kind`: `"spawned"`; `id`: [`NodeId`](#nodeid-7); `attemptId?`: `string`; `parent?`: [`NodeId`](#nodeid-7); `label`: `string`; `key?`: `string`; `assignmentId?`: `string`; `resources?`: [`SpawnOpts`](#spawnopts)\[`"resources"`\]; `successorOf?`: [`NodeId`](#nodeid-7); `goodWhen?`: [`GoodWhen`](#goodwhen-2); `continues?`: \{ `ofWorker`: [`NodeId`](#nodeid-7); `environmentId`: `string`; \}; `budget`: [`Budget`](#budget-11); `runtime`: [`Runtime`](#runtime-7); `recursiveAdmission?`: \{ `policy`: [`RecursiveReservationPolicy`](#recursivereservationpolicy); \}; `ownedTreeRoot?`: [`NodeId`](#nodeid-7); `identity?`: [`NodeExecutionIdentity`](#nodeexecutionidentity); `profileRef?`: `string`; `modelSubstitution?`: [`SpawnModelSubstitution`](#spawnmodelsubstitution); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"admission-queued"`; `id`: [`NodeId`](#nodeid-7); `attemptId`: `string`; `gate`: `"budget"` \| `"slot"` \| `"seat"`; `resumeAt?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"admission-granted"`; `id`: [`NodeId`](#nodeid-7); `attemptId`: `string`; `deadlineArmedAt`: `string`; `deadlineAt?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"execution-input"`; `id`: [`NodeId`](#nodeid-7); `taskRef`: `string`; `leadMessageIds?`: readonly `string`[]; `modelSelection?`: `AgentRunModelChangeCapability`\[`"selection"`\]; `previousRun?`: `AgentExactRunControlRef`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"execution-admitted"`; `id`: [`NodeId`](#nodeid-7); `admission`: [`RetainedRunAdmission`](#retainedrunadmission); `seq`: `number`; `at`: `string`; \} \| `object` & `Omit`\<[`ExecutorResult`](#executorresult)\<`unknown`\>, `"out"` \| `"teardown"`\> \| \{ `kind`: `"execution-abandoned"`; `id`: [`NodeId`](#nodeid-7); `inputSeq`: `number`; `pendingCause`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `failures`: `number`; `detail`: `string`; `outcome`: `"stopped"` \| `"uncertain"`; `stop?`: \{ `executionId`: `string`; `effect`: [`RetainedRunEffect`](#retainedruneffect); `error?`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"execution-evidence"`; `id`: [`NodeId`](#nodeid-7); `attemptId?`: `string`; `outRef`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `attemptTrace?`: [`WorkerTraceEvidence`](#workertraceevidence); `seq`: `number`; `at`: `string`; \} \| [`EvidencePendingEvent`](#evidencependingevent) \| \{ `kind`: `"execution-bound"`; `id`: [`NodeId`](#nodeid-7); `binding`: [`ExecutionBindingReceipt`](#executionbindingreceipt); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"materialized"`; `id`: [`NodeId`](#nodeid-7); `receipt`: [`ProfileMaterializationReceipt`](#profilematerializationreceipt); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"settled"`; `id`: [`NodeId`](#nodeid-7); `status`: `"done"` \| `"down"`; `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `verdict?`: `DefaultVerdict`; `judgement?`: [`WorkJudgement`](#workjudgement); `spent`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `reason?`: `string`; `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `retainedExecution?`: `Exclude`\<[`RetainedExecutionState`](#retainedexecutionstate), `"pending"`\>; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `subtree?`: [`SubtreeSummary`](#subtreesummary); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"cancelled"`; `id`: [`NodeId`](#nodeid-7); `reason`: `string`; `source?`: `string`; `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `spent?`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `retainedExecution?`: `Exclude`\<[`RetainedExecutionState`](#retainedexecutionstate), `"pending"`\>; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `subtree?`: [`SubtreeSummary`](#subtreesummary); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"node-inputs-resolved"`; `id`: [`NodeId`](#nodeid-7); `node`: `string`; `instance`: `string`; `inputRef`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"edge-verdict"`; `id`: [`NodeId`](#nodeid-7); `edge`: `string`; `fired`: `boolean`; `sourceStatus`: `"done"` \| `"down"` \| `"invalid"`; `capped?`: `boolean`; `inputRef?`: `string`; `toInstance?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"join-state"`; `id`: [`NodeId`](#nodeid-7); `node`: `string`; `rule`: `"all"` \| `"any"` \| `"any_failed"` \| `"all_done"`; `satisfiedBy`: `ReadonlyArray`\<`string`\>; `consumedPending`: `ReadonlyArray`\<`string`\>; `instance`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"metered"`; `id`: [`NodeId`](#nodeid-7); `spend`: [`Spend`](#spend-1); `accountingOnly?`: `true`; `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"progress"`; `id`: [`NodeId`](#nodeid-7); `spend`: [`Spend`](#spend-1); `awaitingResult?`: \{ `since`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"reconciled"`; `id`: [`NodeId`](#nodeid-7); `spent`: [`Spend`](#spend-1); `reservation?`: [`Budget`](#budget-11); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `settledSeq?`: `number`; `reason?`: `string`; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `cancellation?`: \{ `source`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"teardown-unconfirmed"`; `id`: [`NodeId`](#nodeid-7); `label`: `string`; `runtime`: [`Runtime`](#runtime-7); `status`: [`NodeStatus`](#nodestatus); `environments?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `kept?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `attempts?`: `number`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"teardown-pending"`; `id`: [`NodeId`](#nodeid-7); `label`: `string`; `runtime`: [`Runtime`](#runtime-7); `status`: [`NodeStatus`](#nodestatus); `environments?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `kept?`: `ReadonlyArray`\<[`HeldEnvironment`](#heldenvironment)\>; `attempts?`: `number`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"teardown-confirmed"`; `id`: [`NodeId`](#nodeid-7); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"environment-terminal"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `status`: `"failed"` \| `"expired"`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"environment-teardown"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `destroyed`: `boolean`; `detail?`: `string`; `heldRelease?`: [`HeldRelease`](#heldrelease); `retired?`: `true`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-requested"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `request`: `WorkspaceCheckpointRequest`; `marker?`: [`WorkspaceCheckpointMarker`](#workspacecheckpointmarker); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-refused"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `idempotencyKey`: `string`; `message`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpoint`: `WorkspaceCheckpointRef`; `marker?`: [`WorkspaceCheckpointMarker`](#workspacecheckpointmarker); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-fork-requested"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `idempotencyKey`: `string`; `requestDigest`: `Sha256Digest`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-fork-ready"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-fork-teardown"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `destroyed`: `boolean`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-capture"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `fork`: \{ `idempotencyKey`: `string`; `environmentId`: `string`; \}; `tree`: \{ `digest`: `Sha256Digest`; `manifest`: `AgentCandidateArtifactRef`; `files`: `number`; `bytes`: `number`; `storedBytes`: `number`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-checkpoint-cleanup"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `confirmed`: `boolean`; `capturedDigest?`: `Sha256Digest`; `refused?`: `string`; `refusal?`: \{ `status`: `Exclude`\<`WorkspaceCleanupAcknowledgement`\[`"status"`\], `"deleted"` \| `"already_absent"`\>; `retryable?`: `boolean`; `reason?`: `string`; `providerCode?`: `string`; `httpStatus?`: `number`; \}; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-restored"`; `id`: [`NodeId`](#nodeid-7); `provider`: `string`; `environmentId`: `string`; `checkpointId`: `string`; `sourceEnvironmentId`: `string`; `verified`: `boolean`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-capture-started"`; `id`: [`NodeId`](#nodeid-7); `executionId`: `string`; `environmentId`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"workspace-capture"`; `id`: [`NodeId`](#nodeid-7); `executionId`: `string`; `environmentId`: `string`; `ahead`: `number`; `queuedMs`: `number`; `captureMs?`: `number`; `archiveBytes?`: `number`; `outcome`: `"captured"` \| `"failed"`; `error?`: `string`; `stages?`: `Readonly`\<`Record`\<`string`, `number`\>\>; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"edge"`; `id`: [`NodeId`](#nodeid-7); `graph?`: [`NodeId`](#nodeid-7); `edge`: \{ `kind`: `"delegates"` \| `"analyzes"` \| `"maps"` \| `"routes"` \| `"data"`; `from`: `string`; `to`: `string`; `sourceWorkers?`: readonly [`NodeId`](#nodeid-7)[]; `directive?`: `string`; `port?`: `string`; \}; `traversal`: `number`; `outcome`: `"delivered"` \| `"stripped"` \| `"empty"` \| `"unpropagated"` \| `"failed"`; `map?`: \{ `phase`: `"expand"` \| `"item"` \| `"join"`; `index?`: `number`; \}; `gate?`: `object` & (\{ `choice`: `string`; \} \| \{ `stop`: `string`; \}); `draw?`: \{ `seed`: `number`; `firing`: `number`; `index`: `number`; `count`: `number`; \}; `continuity?`: `"fresh"` \| `"resume"` \| `"steer"`; `bytes`: `number`; `reason?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"trace-unpropagated"`; `id`: [`NodeId`](#nodeid-7); `expectedTraceId`: `string`; `backend`: `string`; `reason`: `"no-env-channel"` \| `"no-worker-process"` \| `"caller-omitted"`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"seat-segment"`; `resumeCheckpoint?`: \{ `sourceEnvironmentId`: `string`; `checkpointId`: `string`; \}; `id`: [`NodeId`](#nodeid-7); `segmentIndex`: `number`; `stageIndex`: `number`; `phase`: `"started"` \| `"ended"`; `seat`: `string`; `harness`: `string`; `provider`: `string`; `model`: `string`; `reason?`: `"usage-limit"` \| `"completed"` \| `"failed"` \| `"cancelled"` \| `"paused"`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"seat-materialized"`; `id`: [`NodeId`](#nodeid-7); `segmentIndex`: `number`; `receipt`: [`ProfileMaterializationReceipt`](#profilematerializationreceipt); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"driver-attempt"`; `id`: [`NodeId`](#nodeid-7); `record`: [`DriverAttemptRecord`](#driverattemptrecord); `attemptId?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"seat-paused"`; `id`: [`NodeId`](#nodeid-7); `resumeAt`: `string`; `detail?`: `string`; `seq`: `number`; `at`: `string`; \} \| `object` & [`RunParkingRecord`](durable.md#runparkingrecord) \| \{ `kind`: `"root-segment"`; `id`: [`NodeId`](#nodeid-7); `from?`: [`RootSegment`](#rootsegment-1); `to`: [`RootSegment`](#rootsegment-1); `reason`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"root-reentered"`; `id`: [`NodeId`](#nodeid-7); `live`: `ReadonlyArray`\<[`NodeId`](#nodeid-7)\>; `replaced`: `ReadonlyArray`\<[`NodeId`](#nodeid-7)\>; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"reopened"`; `id`: [`NodeId`](#nodeid-7); `operator`: `string`; `reason`: `string`; `operationId`: `string`; `prior?`: \{ `kind`: `string`; `reason?`: `string`; `digest`: `string`; `archivedAs`: `string`; \}; `budget?`: [`Budget`](#budget-11); `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"paused"`; `id`: [`NodeId`](#nodeid-7); `attempt`: `number`; `signal`: `string`; `cause`: `string`; `attemptMs`: `number`; `pauseMs`: `number`; `madeProgress`: `boolean`; `deadlineAt?`: `string`; `replacesStop?`: [`DriverAttemptStop`](#driverattemptstop); `streak?`: `number`; `resumeAt?`: `string`; `seq`: `number`; `at`: `string`; \} \| \{ `kind`: `"barren-pause"`; `id`: [`NodeId`](#nodeid-7); `attempt`: `number`; `streak`: `number`; `pauseMs`: `number`; `resumeAt`: `string`; `lastProgressAt`: `string`; `seq`: `number`; `at`: `string`; \}
 
 #### Union Members
 
 ##### Type Literal
 
-\{ `kind`: `"spawned"`; `id`: [`NodeId`](#nodeid-7); `attemptId?`: `string`; `parent?`: [`NodeId`](#nodeid-7); `label`: `string`; `key?`: `string`; `assignmentId?`: `string`; `successorOf?`: [`NodeId`](#nodeid-7); `continues?`: \{ `ofWorker`: [`NodeId`](#nodeid-7); `environmentId`: `string`; \}; `budget`: [`Budget`](#budget-11); `runtime`: [`Runtime`](#runtime-7); `recursiveAdmission?`: \{ `policy`: [`RecursiveReservationPolicy`](#recursivereservationpolicy); \}; `ownedTreeRoot?`: [`NodeId`](#nodeid-7); `identity?`: [`NodeExecutionIdentity`](#nodeexecutionidentity); `profileRef?`: `string`; `modelSubstitution?`: [`SpawnModelSubstitution`](#spawnmodelsubstitution); `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"spawned"`; `id`: [`NodeId`](#nodeid-7); `attemptId?`: `string`; `parent?`: [`NodeId`](#nodeid-7); `label`: `string`; `key?`: `string`; `assignmentId?`: `string`; `resources?`: [`SpawnOpts`](#spawnopts)\[`"resources"`\]; `successorOf?`: [`NodeId`](#nodeid-7); `goodWhen?`: [`GoodWhen`](#goodwhen-2); `continues?`: \{ `ofWorker`: [`NodeId`](#nodeid-7); `environmentId`: `string`; \}; `budget`: [`Budget`](#budget-11); `runtime`: [`Runtime`](#runtime-7); `recursiveAdmission?`: \{ `policy`: [`RecursiveReservationPolicy`](#recursivereservationpolicy); \}; `ownedTreeRoot?`: [`NodeId`](#nodeid-7); `identity?`: [`NodeExecutionIdentity`](#nodeexecutionidentity); `profileRef?`: `string`; `modelSubstitution?`: [`SpawnModelSubstitution`](#spawnmodelsubstitution); `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -37991,11 +38600,23 @@ The semantic spawn key (`SpawnOpts.key`), when the spawn carried one — what a 
 
 Manager-scoped assignment identity used to join unkeyed and keyed work alike.
 
+###### resources?
+
+> `optional` **resources?**: [`SpawnOpts`](#spawnopts)\[`"resources"`\]
+
+The machine the spawn asked for (`SpawnOpts.resources`): part of the request a recovery replays.
+
 ###### successorOf?
 
 > `optional` **successorOf?**: [`NodeId`](#nodeid-7)
 
 The sibling node this spawn revises or replaces (`SpawnOpts.successorOf`).
+
+###### goodWhen?
+
+> `optional` **goodWhen?**: [`GoodWhen`](#goodwhen-2)
+
+What the manager said would show this child's work is good (`SpawnOpts.goodWhen`).
 
 ###### continues?
 
@@ -38302,7 +38923,7 @@ The provider's answer to the stop Runtime requested, when the invocation had dis
 
 ##### Type Literal
 
-\{ `kind`: `"execution-evidence"`; `id`: [`NodeId`](#nodeid-7); `attemptId?`: `string`; `outRef`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"execution-evidence"`; `id`: [`NodeId`](#nodeid-7); `attemptId?`: `string`; `outRef`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `attemptTrace?`: [`WorkerTraceEvidence`](#workertraceevidence); `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -38328,6 +38949,12 @@ The exact attempt this evidence belongs to. Identity stays on the row so the cit
 ###### traceRoot?
 
 > `optional` **traceRoot?**: [`TraceRootReceipt`](#tracerootreceipt)
+
+###### attemptTrace?
+
+> `optional` **attemptTrace?**: [`WorkerTraceEvidence`](#workertraceevidence)
+
+Tool spans observed by this attempt at capture time. Never a terminal result.
 
 ###### seq
 
@@ -38402,7 +39029,7 @@ Trusted runtime transformation from the authorized profile to actual wire bytes.
 
 ##### Type Literal
 
-\{ `kind`: `"settled"`; `id`: [`NodeId`](#nodeid-7); `status`: `"done"` \| `"down"`; `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `verdict?`: `DefaultVerdict`; `spent`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `reason?`: `string`; `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `retainedExecution?`: `Exclude`\<[`RetainedExecutionState`](#retainedexecutionstate), `"pending"`\>; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `subtree?`: [`SubtreeSummary`](#subtreesummary); `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"settled"`; `id`: [`NodeId`](#nodeid-7); `status`: `"done"` \| `"down"`; `outRef?`: `string`; `traceRoot?`: [`TraceRootReceipt`](#tracerootreceipt); `verdict?`: `DefaultVerdict`; `judgement?`: [`WorkJudgement`](#workjudgement); `spent`: [`Spend`](#spend-1); `providerModel?`: [`ProviderModelExecutionEvidence`](#providermodelexecutionevidence); `infra?`: `boolean`; `failure?`: [`RuntimeFailureCause`](index.md#runtimefailurecause); `reason?`: `string`; `trace?`: [`WorkerTraceEvidence`](#workertraceevidence); `harnessTranscript?`: [`HarnessTranscriptEvidence`](#harnesstranscriptevidence); `budgetViolation?`: [`BudgetViolation`](#budgetviolation-2); `retainedExecution?`: `Exclude`\<[`RetainedExecutionState`](#retainedexecutionstate), `"pending"`\>; `retainedPendingCause?`: [`RetainedPendingCause`](durable.md#retainedpendingcause-1); `subtree?`: [`SubtreeSummary`](#subtreesummary); `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
@@ -38431,6 +39058,13 @@ The trace root of the output at `outRef`, when this process stored it.
 ###### verdict?
 
 > `optional` **verdict?**: `DefaultVerdict`
+
+###### judgement?
+
+> `optional` **judgement?**: [`WorkJudgement`](#workjudgement)
+
+Whether the output was good and who said so. Absent on records written before judgements
+ existed and on runs that have no judge: read absence as not judged, never as good.
 
 ###### spent
 
@@ -40301,15 +40935,15 @@ A supervisor resumed a run that an earlier process drove, typically one that sto
 
 ##### Type Literal
 
-\{ `kind`: `"reopened"`; `id`: [`NodeId`](#nodeid-7); `operator`: `string`; `reason`: `string`; `operationId`: `string`; `prior`: \{ `kind`: `string`; `reason?`: `string`; `digest`: `string`; `archivedAs`: `string`; \}; `budget?`: [`Budget`](#budget-11); `seq`: `number`; `at`: `string`; \}
+\{ `kind`: `"reopened"`; `id`: [`NodeId`](#nodeid-7); `operator`: `string`; `reason`: `string`; `operationId`: `string`; `prior?`: \{ `kind`: `string`; `reason?`: `string`; `digest`: `string`; `archivedAs`: `string`; \}; `budget?`: [`Budget`](#budget-11); `seq`: `number`; `at`: `string`; \}
 
 ###### kind
 
 > **kind**: `"reopened"`
 
-An operator reopened this settled run under its own run id (`supervisePursuit`'s
- `reopen`): the settle record was archived byte for byte as `prior.archivedAs`, and the
- run resumed from this journal. `budget`, when present, is the budget the reopened run is
+An operator reopened this run under its own run id (`supervisePursuit`'s `reopen`): the
+ settle record was archived byte for byte as `prior.archivedAs`, and the run resumed from
+ this journal. An unsettled run given more time has no `prior`. `budget`, when present, is the budget the reopened run is
  held to and the one a later resume must match. Infrastructure evidence: replay and cost
  readers skip it; `seq` counts this run's reopens.
 
@@ -40331,9 +40965,9 @@ An operator reopened this settled run under its own run id (`supervisePursuit`'s
 
 The caller's idempotency key: a reopen that crashed partway finishes under the same id.
 
-###### prior
+###### prior?
 
-> **prior**: `object`
+> `optional` **prior?**: `object`
 
 ###### prior.kind
 
@@ -41418,6 +42052,22 @@ Environment fields supplied to every interactive worker after Runtime adds the e
 
 ***
 
+### JudgeWorker
+
+> **JudgeWorker** = (`input`) => [`WorkJudgement`](#workjudgement) \| `Promise`\<[`WorkJudgement`](#workjudgement)\>
+
+#### Parameters
+
+##### input
+
+[`WorkJudgeInput`](#workjudgeinput)
+
+#### Returns
+
+[`WorkJudgement`](#workjudgement) \| `Promise`\<[`WorkJudgement`](#workjudgement)\>
+
+***
+
 ### SupervisorSpanAttributes
 
 > **SupervisorSpanAttributes** = `Record`\<`string`, `string` \| `number` \| `boolean`\>
@@ -41456,7 +42106,7 @@ The same bounded event page served by Scope's live observation owner.
 
 ### RemoteSupervisorSteerResult
 
-> **RemoteSupervisorSteerResult** = \{ `delivered`: `true`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \} \| \{ `delivered`: `false`; `outcome`: `"unknown-worker"` \| `"already-settled"` \| `"scope-stopped"` \| `"runtime-error"` \| `"runtime-has-no-inbox"`; `reason`: `string`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \}
+> **RemoteSupervisorSteerResult** = \{ `delivered`: `true`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \} \| \{ `delivered`: `false`; `outcome`: `"unknown-worker"` \| `"already-settled"` \| `"scope-stopped"` \| `"runtime-error"` \| `"not-started"` \| `"runtime-has-no-inbox"`; `reason`: `string`; `progress`: `Record`\<`string`, `unknown`\> \| `null`; \}
 
 Actual handler outcomes; queue admission never stands in for delivered steering.
 
@@ -42108,6 +42758,14 @@ Authoring envelope. Canonical profiles and topology are validated by their exist
 > `const` **defaultEdgeTraversalCap**: `32` = `32`
 
 Default per-edge traversal cap — the cyclic-graph backstop when an edge names none.
+
+***
+
+### WORK\_JUDGE\_TIMEOUT\_MS
+
+> `const` **WORK\_JUDGE\_TIMEOUT\_MS**: `120000` = `120_000`
+
+The longest a worker waits for its judge. Only a worker with a [GoodWhen](#goodwhen-2) waits at all.
 
 ***
 
@@ -43482,16 +44140,15 @@ Local native bytes enter the same artifact/settlement path as every other transc
 
 > **decodeHarnessUsage**(`event`, `harness?`): [`HarnessUsage`](#harnessusage) \| `undefined`
 
-Decode a sandbox event with one harness's adapter, or `undefined` when the event carries no
+Decode a sandbox event with one harness's usage row, or `undefined` when the event carries no
 harness-native usage.
 
-A NAMED harness reads with that harness's adapter only, and a named harness with no adapter
-reports nothing. It never falls through to another harness's adapter: a different harness's
-`turn.completed` decoded as codex would either drop the counters codex does not name or fail on
-a field codex requires, and both answers would be about the wrong harness. The composite over
-every registered adapter runs only when the caller cannot name the harness.
+A NAMED harness reads with that harness's row only, and a named harness with no row reports
+nothing. It never falls through to another harness's row: a different harness's
+`turn.completed` decoded as codex would answer about the wrong harness. The composite over
+every registered row runs only when the caller cannot name the harness.
 
-Throws `ValidationError` when an adapter recognizes the event as its harness's usage carrier and
+Throws `ValidationError` when a row recognizes the event as its harness's usage carrier and
 cannot read the numbers.
 
 #### Parameters
@@ -45568,8 +46225,9 @@ Tool parts are deliberately NOT mapped here (unchanged default) — compose
 [mapSandboxToolEvent](#mapsandboxtoolevent) alongside when a consumer needs them.
 
 The opencode backend emits incremental text as
-`{ type: 'message.part.updated', data: { part: { type, text }, delta } }`;
-`delta` is the increment, `part.text` the running accumulation.
+`{ type: 'message.part.updated', data: { part: { type, text }, delta } }`.
+Pass the same `textByPart` map for one turn to recover intervening text from
+sparse snapshots. Delta-only frames, including repeated words, always append.
 
 #### Parameters
 
@@ -45582,6 +46240,10 @@ The opencode backend emits incremental text as
 ###### agentRunName?
 
 `string`
+
+###### textByPart?
+
+`Map`\<`string`, `string`\>
 
 #### Returns
 
@@ -47809,8 +48471,9 @@ acceptance, archive access and the storage namespace.
 
 > **claimsAuthority**(`text`): `boolean`
 
-True when `text` carries a phrase reserved for the run's authority. Case-insensitive, because
- the render is read by a model and case is not what distinguishes an instruction.
+True when `text` carries a phrase reserved for the run's authority. Both sides are normalised
+ first, because the render is read by a model and neither case nor letter form is what
+ distinguishes an instruction.
 
 #### Parameters
 
@@ -48984,6 +49647,38 @@ Normalize a native harness refusal into a typed limit. A plain HTTP 429 is insuf
 
 ***
 
+### getSqlSnapshotBlobFields()
+
+> **getSqlSnapshotBlobFields**(`blobs`, `ref`, `names`): `Promise`\<`Record`\<`string`, `unknown`\> \| `null` \| `undefined`\>
+
+**`Experimental`**
+
+Copy selected fields from a verified SQL snapshot.
+
+Pass the exact `blobs` returned by `readSnapshot()`. A missing ref returns
+undefined. An array, scalar or null returns null. The result has a null
+prototype and includes only requested own fields. Explicit nulls stay present.
+
+#### Parameters
+
+##### blobs
+
+`Readonly`\<`Pick`\<[`RunContext`](#runcontext-1)\[`"blobs"`\], `"get"`\>\>
+
+##### ref
+
+`string`
+
+##### names
+
+readonly `string`[]
+
+#### Returns
+
+`Promise`\<`Record`\<`string`, `unknown`\> \| `null` \| `undefined`\>
+
+***
+
 ### createFencedSqlRunContext()
 
 > **createFencedSqlRunContext**(`db`, `runId`, `options?`): `Promise`\<[`FencedSqlRunContext`](#fencedsqlruncontext)\>
@@ -49313,6 +50008,12 @@ A push source for OWNED tool loops (router-tools / cli-bridge tool dispatch): th
 ###### now?
 
 () => `number`
+
+###### openList?
+
+\<`T`\>() => [`StoredListWriter`](#storedlistwriter)\<`T`\>
+
+Where the spans are kept until they are collected; in memory by default.
 
 #### Returns
 
@@ -49658,7 +50359,7 @@ and a watched path that was also mounted compares against its mount (never repor
 
 The harvest takes no `AbortSignal`: it is pure fan-out over the read seam and waits on nothing
 itself, so every cancellable moment belongs to the reader. Pass a signal to the reader instead
-([BoxSurfaceReaderOptions.signal](#signal-40), or close over one in a custom [SurfaceReader](#surfacereader)) —
+([BoxSurfaceReaderOptions.signal](#signal-41), or close over one in a custom [SurfaceReader](#surfacereader)) —
 that cuts the backoff waits, and the harvest still returns the diffs it did establish rather
 than discarding settle-time evidence on a late cancellation.
 

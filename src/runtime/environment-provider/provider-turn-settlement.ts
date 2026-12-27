@@ -92,7 +92,10 @@ export class ProviderTurnSettlement {
     const file = args.scope.state.fileOutput
     await file?.settled()
     const outcome = this.observer.failures.finish()
-    yield* usage.settleTurn(outcome?.failure?.kind === 'capacity')
+    yield* usage.settleTurn({
+      failed: outcome?.status === 'failed' || this.observer.failures.answerCut(),
+      capacityRefused: outcome?.failure?.kind === 'capacity',
+    })
     yield* usage.settleUnpricedWork()
     if ((args.options.requireTerminalEvent ?? true) && !this.observer.terminal) {
       throw new ValidationError(
@@ -134,7 +137,9 @@ export class ProviderTurnSettlement {
         ? jsonResultFromEvents(
             result.events,
             args.profile.outputSchema === undefined
-              ? undefined
+              ? args.profile.outputText
+                ? 'text'
+                : undefined
               : {
                   schema: args.profile.outputSchema,
                   run: args.scope.state.retained?.controlRef,
@@ -256,7 +261,13 @@ export class ProviderTurnSettlement {
       }
     }
     // A limit or transport stop may omit the terminal aggregate: credit completed native receipts.
-    yield* this.usage.settleTurn(turnFailureOf(error)?.kind === 'capacity')
+    // A cancelled child has stopped consuming this stream. Keep its ledger open through
+    // the existing stop and teardown so a late cumulative receipt still sees the prefix.
+    if (!(this.retained && this.args.signal.aborted && this.args.retention?.onPendingSpend))
+      yield* this.usage.settleTurn({
+        failed: true,
+        capacityRefused: turnFailureOf(error)?.kind === 'capacity',
+      })
     this.failure =
       this.retained && !retainedSessionReplaced(error)
         ? new RetainedExecutionPendingError(error)

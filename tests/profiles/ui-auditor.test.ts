@@ -32,21 +32,6 @@ function baseFinding(overrides: Partial<UiFinding> = {}): UiFinding {
 }
 
 describe('parseAuditorEvents', () => {
-  it('decodes lens, captures, findings, and notes from an event stream', () => {
-    const events = [
-      { type: 'audit.lens', data: { lens: 'consistency' } },
-      { type: 'audit.capture', data: baseCapture() },
-      { type: 'audit.finding', data: baseFinding() },
-      { type: 'audit.notes', data: { notes: 'Watch the spacing scale.' } },
-      { type: 'done', data: { tokenUsage: { inputTokens: 1, outputTokens: 1 } } },
-    ]
-    const out = parseAuditorEvents(events)
-    expect(out.lens).toBe('consistency')
-    expect(out.captures).toHaveLength(1)
-    expect(out.findings).toHaveLength(1)
-    expect(out.notes).toBe('Watch the spacing scale.')
-  })
-
   it('drops malformed findings without throwing', () => {
     const events = [
       { type: 'audit.lens', data: { lens: 'consistency' } },

@@ -59,6 +59,24 @@ export function backendProfileMaterialization(
   }
 }
 
+/** Whether a worker on this backend runs the coding-agent harness its profile names. A Router
+ *  backend runs a profile's prompt and model with no harness, and `cli` runs a fixed binary, so a
+ *  harness-less profile is complete there. */
+export function backendRunsHarness(backend: ExecutorConfig): boolean {
+  switch (backend.backend) {
+    case 'bridge':
+    case 'provider':
+    case 'sandbox':
+    case 'cli-worktree':
+    case 'cli-in-place':
+      return true
+    case 'router':
+    case 'router-tools':
+    case 'cli':
+      return false
+  }
+}
+
 export function assertProfileContract(
   profile: AgentProfile,
   contract: ProfileMaterializationContract,

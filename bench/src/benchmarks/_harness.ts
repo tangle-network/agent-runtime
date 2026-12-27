@@ -453,6 +453,33 @@ export async function stageFile(path: string, content: string): Promise<void> {
   await writeFile(path, content)
 }
 
+/**
+ * The commit of a publisher's checkout. Throws when the directory is not a git
+ * checkout or holds uncommitted changes, because a commit over dirty state does
+ * not identify the code and data that produced the tasks or the score.
+ */
+export async function cleanCheckoutCommit(root: string, benchName: string, repository: string): Promise<string> {
+  let head: string
+  try {
+    const { stdout } = await execFileAsync('git', ['-C', root, 'rev-parse', 'HEAD'])
+    head = stdout.trim()
+  } catch (err) {
+    throw new Error(
+      `${benchName}: cannot resolve the upstream commit of ${root} (${err instanceof Error ? err.message : err}). ` +
+        `The bench dir must be a git checkout of ${repository}.`,
+    )
+  }
+  const { stdout: status } = await execFileAsync('git', ['-C', root, 'status', '--porcelain'])
+  if (status.trim().length > 0) {
+    const dirty = status.trim().split('\n').slice(0, 5).join(', ')
+    throw new Error(
+      `${benchName}: upstream checkout ${root} has uncommitted changes (${dirty}). ` +
+        'Commit or stash them so the pinned commit identifies the benchmark code.',
+    )
+  }
+  return head
+}
+
 /** Sanitize an instance id into a filesystem/run-id-safe token. */
 export function safeRunId(prefix: string, id: string): string {
   return `${prefix}-${id}`.replace(/[^a-zA-Z0-9_.-]/g, '_')

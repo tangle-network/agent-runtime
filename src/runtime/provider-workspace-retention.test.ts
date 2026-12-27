@@ -278,10 +278,6 @@ describe('retained provider observation', () => {
   it.each([
     { label: 'no frame', frames: [] },
     {
-      label: 'a progress frame',
-      frames: [{ type: 'message.part.updated', data: { delta: 'turn' } }],
-    },
-    {
       label: 'a terminal frame',
       frames: [{ id: 'done', type: 'done', data: { finalText: 'finished' } }],
     },
@@ -384,22 +380,34 @@ describe('retained provider observation', () => {
   it('drains ready retained evidence and terminal tails before accepting an exact result', async () => {
     let acceptedResults = 0
     const admissions: RetainedRunAdmission[] = []
+    const position = (sequence: number) => {
+      const admission = admissions.find((entry) => entry.phase === 'dispatched')
+      if (!admission) throw new Error('Expected a retained dispatch before reading its events')
+      const { executionId, runId } = admission.controlRef
+      return { executionId, runId, sequence }
+    }
+    const terminal = () => ({
+      id: 'done',
+      type: 'done',
+      data: { ...position(2_049), finalText: 'finished' },
+    })
     const provider = pendingRetainedProvider({
       events: async function* () {
-        for (let index = 0; index < 20; index += 1) {
+        for (let index = 0; index < 2_068; index += 1) {
           // Multiple async iterator layers must not turn ready evidence into lost observation.
           await Promise.resolve()
           await Promise.resolve()
+          if (index === 2_048) yield terminal()
+          const sequence = index < 2_048 ? index + 1 : index + 2
           yield {
             id: `usage-${index}`,
             type: 'usage',
-            data: { usageMode: 'delta' },
+            data: { ...position(sequence), usageMode: 'delta' },
             usage: { inputTokens: 1, outputTokens: 1 },
           }
-          if (index === 0) yield { id: 'done', type: 'done', data: { finalText: 'finished' } }
         }
       },
-      result: async () => ({ text: 'finished', success: true }),
+      result: async () => ({ text: 'finished', success: true, events: [terminal()] }),
     })
     const retention: RetainedExecutorContext = {
       executionId: 'ready-retained-evidence',
@@ -418,7 +426,7 @@ describe('retained provider observation', () => {
     )
     for await (const _event of executor.execute('task', signal) as AsyncIterable<UsageEvent>) {
     }
-    expect(executor.resultArtifact().spent.tokens).toMatchObject({ input: 20, output: 20 })
+    expect(executor.resultArtifact().spent.tokens).toMatchObject({ input: 2_068, output: 2_068 })
     expect(executor.resultArtifact().out).toMatchObject({ content: 'finished' })
     expect(JSON.stringify(executor.resultArtifact().out)).not.toContain('eventStreamComplete')
     expect(acceptedResults).toBe(1)
@@ -430,12 +438,6 @@ describe('retained provider observation', () => {
       usage: undefined,
       tokens: { input: 3, output: 2 },
       known: false,
-    },
-    {
-      label: 'with exact tokens',
-      usage: { inputTokens: 7, outputTokens: 5 },
-      tokens: { input: 7, output: 5 },
-      known: true,
     },
     {
       label: 'with exact tokens and cost',

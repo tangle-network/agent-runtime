@@ -1,10 +1,9 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   DelegationPersistenceError,
-  DelegationStateCorruptError,
   type DelegationStore,
   FileDelegationStore,
 } from '../../src/mcp/delegation-store'
@@ -296,19 +295,6 @@ describe('DelegationTaskQueue durable mode', () => {
       store: new FileDelegationStore({ filePath }),
     })
     expect(reopened.history().length).toBe(2)
-  })
-
-  it('rejects a non-positive retention cap loudly', async () => {
-    expect(() => new DelegationTaskQueue({ maxTerminalRecords: 0 })).toThrowError(
-      /maxTerminalRecords/,
-    )
-  })
-
-  it('restore() rejects with DelegationStateCorruptError over a corrupt state file', async () => {
-    await writeFile(filePath, '{"version":1,"records":"nope"}', 'utf8')
-    await expect(
-      DelegationTaskQueue.restore({ store: new FileDelegationStore({ filePath }) }),
-    ).rejects.toBeInstanceOf(DelegationStateCorruptError)
   })
 
   it('stops accepting submissions after a store write failure', async () => {

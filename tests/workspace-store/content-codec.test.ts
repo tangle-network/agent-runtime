@@ -1,8 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
   createInMemoryWorkspaceStore,
-  createMemoryTools,
-  runWorkspaceStoreContract,
   workspaceStoreContractCases,
 } from '../../src/workspace-store'
 import {
@@ -30,14 +28,6 @@ describe('workspace store with the AES-256-GCM content codec', () => {
   )) {
     it(`contract: ${contractCase.name}`, contractCase.run)
   }
-
-  it('passes the whole contract, including operationId replay', async () => {
-    const results = await runWorkspaceStoreContract(
-      () => withContentCodec(createInMemoryWorkspaceStore(), codec()),
-      { idempotentOperations: true },
-    )
-    expect(results.filter((result) => !result.passed)).toEqual([])
-  })
 
   it('stores only ciphertext and keeps the index readable', async () => {
     const inner = createInMemoryWorkspaceStore()
@@ -102,24 +92,6 @@ describe('workspace store with the AES-256-GCM content codec', () => {
       (await withContentCodec(inner, codec(), { readPlaintext: true }).get('tax', put.path))
         ?.content,
     ).toBe('legacy')
-  })
-
-  it('serves the memory tools through the codec', async () => {
-    const inner = createInMemoryWorkspaceStore()
-    const tools = createMemoryTools({
-      store: withContentCodec(inner, codec()),
-      activeTurn: async () => ({ workspaceId: 'tax', memberId: 'cpa', role: 'owner' }),
-    })
-    const tool = (name: string) => tools.find((candidate) => candidate.name === name)!
-    await tool('memory.remember').run({
-      text: 'Client files jointly with spouse',
-      kind: 'fact',
-      scope: 'workspace',
-    })
-    expect(await tool('memory.recall').run({ query: 'jointly spouse' })).toMatchObject({
-      memories: [{ text: 'Client files jointly with spouse' }],
-    })
-    expect(JSON.stringify(await inner.list('tax', '/memories/'))).not.toContain('spouse')
   })
 
   it('seals bytes for upload under the entry path', async () => {

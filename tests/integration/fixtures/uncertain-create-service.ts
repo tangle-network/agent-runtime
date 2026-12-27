@@ -85,6 +85,7 @@ const captureProof = {
 }
 let origin = ''
 const holds = new Set<ServerResponse>()
+const subscriptionClosed = Promise.withResolvers<void>()
 const pendingGrandchildCreates = new Map<ServerResponse, string>()
 const nativeActions = new Map<string, Promise<void>>()
 const sessions = new Map<
@@ -162,7 +163,8 @@ function sse(
   response: ServerResponse,
   frames: Array<{ type: string; data: object }> | Buffer,
 ): void {
-  response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
+  if (!response.headersSent)
+    response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
   if (Buffer.isBuffer(frames)) response.end(frames)
   else {
     writeFrames(response, frames)
@@ -205,6 +207,20 @@ function flushAccepted(run: NativeRun): void {
     executionId: run.executionId,
     environmentId: run.environmentId,
   })
+}
+function rootReadUnavailable(run: NativeRun, response: ServerResponse): boolean {
+  if (!rootReadOutage || runProfile(run).name !== 'root') return false
+  note('root-read-timeout', {
+    environmentId: run.environmentId,
+    executionId: run.executionId,
+    status: 504,
+  })
+  jsonError(response, 504, {
+    code: 'TIMEOUT',
+    message: 'Request timed out after 30000ms',
+    retryable: true,
+  })
+  return true
 }
 async function replay(
   run: NativeRun,
@@ -564,10 +580,9 @@ async function runtime(
   path: string,
 ): Promise<void> {
   const input = request.method === 'POST' ? await body(request) : {}
+  const refusesDispatch = scenario === 'dispatch-refused' || scenario === 'dispatch-partial'
   if (path === '/backend') {
-    const selected =
-      !scenario.startsWith('dispatch-') ||
-      (scenario === 'dispatch-refused' && state.runs.length > 0)
+    const selected = !scenario.startsWith('dispatch-') || (refusesDispatch && state.runs.length > 0)
     if (scenario.startsWith('dispatch-'))
       note('backend-status', { environmentId, status: selected ? 200 : 404 })
     return json(
@@ -703,8 +718,15 @@ async function runtime(
       ref.sessionId !== input.sessionId
     )
       throw new Error('SDK dispatch identity mismatch')
-    if (scenario === 'dispatch-refused' && !state.finish) {
+    if (refusesDispatch && !state.finish) {
       if (existing) throw new Error('predispatch refusal cannot hide an admitted execution')
+      if (scenario === 'dispatch-partial') {
+        note('dispatch-refused', { environmentId, executionId, input, status: 502 })
+        return json(response, 502, {
+          code: 'PROFILE_FILES_MATERIALIZE_INTERRUPTED',
+          message: 'Sandbox box-1 is RUNNING but INCOMPLETELY PROVISIONED',
+        })
+      }
       note('dispatch-refused', { environmentId, executionId, input, status: 503 })
       return json(response, 503, {
         status: 'error',
@@ -725,6 +747,8 @@ async function runtime(
         sessionId: existing.sessionId,
         requestDigest: existing.runControlRef.requestDigest,
       })
+      // A duplicate POST reads the existing execution, just like a status or event read.
+      if (rootReadUnavailable(existing, response)) return
       // Dispatch admits the original execution before Runtime opens result/observation reads.
       // Waiting for result consumption here would make idempotent replay wait on itself.
       if (scenario === 'sql-conformance') sse(response, terminal(existing, scenario).slice(0, 1))
@@ -897,14 +921,22 @@ async function runtime(
     })
     if (!run)
       return jsonError(response, 404, { message: sessionMatch ? 'no session' : 'no execution' })
-    if (rootReadOutage && runProfile(run).name === 'root') {
-      note('root-read-timeout', { environmentId, executionId: run.executionId, status: 504 })
-      return jsonError(response, 504, {
-        code: 'TIMEOUT',
-        message: 'Request timed out after 30000ms',
-        retryable: true,
-      })
+    // The exact invocation is already running. Fail only its first event subscription.
+    const subscriptionOutage =
+      scenario === 'json-observation-long-stream-retry-success' &&
+      eventMatch &&
+      !exactResult &&
+      !state.requests.some((row) => row.kind === 'subscription-timeout')
+    if (subscriptionOutage) {
+      // Leave the socket open until the SDK's own request timer expires. An HTTP
+      // error response would exercise the client's status retry path instead.
+      note('subscription-timeout', { environmentId, executionId: run.executionId })
+      response.once('close', () => subscriptionClosed.resolve())
+      holds.add(response)
+      response.once('close', () => holds.delete(response))
+      return
     }
+    if (rootReadUnavailable(run, response)) return
     if (sessionMatch) {
       return json(response, 200, {
         id: run.sessionId,
@@ -923,6 +955,12 @@ async function runtime(
     }
     if (run.environmentId !== environmentId) throw new Error('SDK event target mismatch')
     if (exactResult && scenario.startsWith('json-observation-')) {
+      if (scenario === 'json-observation-long-stream-retry-success') {
+        // The retained worker stays alive through the client's opening timeout.
+        response.writeHead(200, { 'content-type': 'text/event-stream' })
+        response.flushHeaders()
+        await subscriptionClosed.promise
+      }
       durableBytes(join(directory, `${nativeEventFile(run.executionId)}.exact`), 'ready')
       note('exact-result-handshake', { executionId: run.executionId, sessionId: run.sessionId })
       if (

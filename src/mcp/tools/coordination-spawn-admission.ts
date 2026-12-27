@@ -2,8 +2,12 @@ import type { AgentProfile } from '@tangle-network/agent-interface'
 import { ResourceRequestSchema } from '@tangle-network/agent-interface'
 import { ValidationError } from '../../errors'
 import type { Budget, Handle, Scope, Settled } from '../../runtime'
+import { type GoodWhen, goodWhenOf } from '../../runtime/supervise/judgement'
 import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
 import type { PeerMailbox } from '../../runtime/supervise/peer-mail'
+import { coordinationProfileToolPrefix } from '../../runtime/supervise/provider-visible-profile'
+import { scopeRetainedOwnerDepth } from '../../runtime/supervise/retained-owner-state'
+import { scopeNodeReaders } from '../../runtime/supervise/scope-observation'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
 import { emptyPreflightCounts, spawnRefusalReason } from './coordination-budget'
 import { fitDefaultBudget, mergeBudget } from './coordination-budget-override'
@@ -17,6 +21,7 @@ import type {
 } from './coordination-contracts'
 import type { ContinuityMode } from './coordination-messages'
 import { modelSubstitutionReport } from './coordination-model-attribution'
+import { admissionWaitReport } from './coordination-worker-observation'
 
 type AdmissionDeps = {
   readonly opts: CoordinationToolsOptions
@@ -74,9 +79,12 @@ export function createSpawnAdmission(deps: AdmissionDeps) {
   }
 }
 
-const nodeForWorker = ({ opts }: AdmissionState, id: string) =>
-  opts.scope.view.nodes.find((node) => node.id === id) ??
-  opts.scope.resume?.view.nodes.find((node) => node.id === id)
+function nodeForWorker({ opts }: AdmissionState, id: string) {
+  const { scope } = opts
+  const reader = scopeNodeReaders.get(scope)
+  const current = reader ? reader.read(id) : scope.view.nodes.find((node) => node.id === id)
+  return current ?? scope.resume?.view.nodes.find((node) => node.id === id)
+}
 
 // The names an analyst route may know a worker by. A named profile is the worker's route identity. The label is the driver's free text and
 // defaults to the profile name, or 'worker' for an unnamed profile, so matching it for a named
@@ -205,7 +213,19 @@ function resolveContinuity(
 function spawnResources(raw: unknown): ResourceRequest | undefined {
   if (raw === undefined) return undefined
   const parsed = ResourceRequestSchema.omit({ providerOptions: true }).strict().safeParse(raw)
-  if (!parsed.success) throw new ValidationError(`spawn_worker resources: ${parsed.error.message}`)
+  if (!parsed.success) {
+    // Managers put the worker's files here; they belong in the profile, so say where.
+    const content = ['files', 'skills', 'knowledge', 'inline', 'path', 'content'].filter(
+      (key) => typeof raw === 'object' && raw !== null && key in raw,
+    )
+    throw new ValidationError(
+      'spawn_worker resources is only the machine the worker runs on: { cpu, memoryMb, diskMb, gpu }' +
+        (content.length === 0
+          ? ''
+          : `. ${content.join(', ')} ${content.length === 1 ? 'is' : 'are'} what the worker reads, which goes in profile.resources (files as profile.resources.files: [{ path, resource: { kind: "inline", name, path } }])`) +
+        `: ${parsed.error.message}`,
+    )
+  }
   return detachedFrozen(parsed.data)
 }
 
@@ -241,6 +261,7 @@ async function admitSpawn(state: AdmissionState, input: SpawnAdmission): Promise
   const { opts, peerMail } = state
   const { profile, key } = input
   const a = input.args
+  const goodWhen = goodWhenOf(a.goodWhen)
   const task = detachedFrozen(input.task)
   const label = typeof a.label === 'string' ? a.label : input.defaultLabel
   // The profile that RUNS: a pinning layer resolves the authored stub to its canonical
@@ -261,7 +282,18 @@ async function admitSpawn(state: AdmissionState, input: SpawnAdmission): Promise
   // below, and sends nothing until then.
   const peerMailUrl = peerMail()?.mintCapability(assignmentId)
   const spawn = (budget: Budget) =>
-    spawnWith(state, input, effective, budget, assignmentId, peerMailUrl, resources, label, task)
+    spawnWith(
+      state,
+      input,
+      effective,
+      budget,
+      assignmentId,
+      peerMailUrl,
+      resources,
+      label,
+      task,
+      goodWhen,
+    )
   let res = spawn(asked)
   // The default slice is a ceiling: with one slot it is the whole pool, which the second node of a
   // flow can never reserve once the first has spent from it (agent-runtime#2619).
@@ -273,9 +305,19 @@ async function admitSpawn(state: AdmissionState, input: SpawnAdmission): Promise
   if (res.ok && res.prior?.state === 'completed') {
     return Promise.resolve(committedSpawnReport(state, res.prior.settled))
   }
-  if (res.ok) recordSpawnedWorker(state, res.handle, profile.name, assignmentId)
+  if (res.ok) {
+    recordSpawnedWorker(state, res.handle, profile.name, assignmentId)
+    // Runtime routes and maps consume only the handle of a started spawn. Constructing a
+    // manager-facing capacity report here traverses every previous sibling for every item.
+    if (input.map || input.route) return { workerId: res.handle.id }
+  }
   return Promise.resolve(
-    res.ok ? startedSpawnReport(state, input, res, assignmentId) : refusedSpawnReport(state, res),
+    res.ok
+      ? {
+          ...startedSpawnReport(state, input, res, assignmentId),
+          ...(input.authored === undefined ? {} : leadReport(opts, input.authored, effective)),
+        }
+      : refusedSpawnReport(state, res),
   )
 }
 
@@ -289,12 +331,13 @@ function spawnWith(
   resources: WorkerSpawnContext['resources'],
   label: string,
   task: unknown,
+  goodWhen: GoodWhen | undefined,
 ): SpawnResult {
   const { opts } = state
   const { key, continuity, successorOf } = input
   const context: WorkerSpawnContext = Object.freeze({
     assignmentId,
-    parentNodeId: opts.scope.view.root,
+    parentNodeId: scopeNodeReaders.get(opts.scope)?.root ?? opts.scope.view.root,
     budget,
     task,
     label,
@@ -303,6 +346,7 @@ function spawnWith(
     continuity: continuity.continuity,
     ...(continuity.continuity === 'resume' ? { resume: continuity.resume } : {}),
     ...(successorOf !== undefined ? { successorOf } : {}),
+    ...(goodWhen !== undefined ? { goodWhen } : {}),
     ...(peerMailUrl !== undefined ? { peerMailUrl } : {}),
     ...(input.map !== undefined ? { map: input.map } : {}),
     ...(input.route !== undefined ? { route: input.route } : {}),
@@ -311,8 +355,10 @@ function spawnWith(
     budget,
     label,
     assignmentId,
+    ...(resources !== undefined ? { resources } : {}),
     ...(key !== undefined ? { key } : {}),
     ...(successorOf !== undefined ? { successorOf } : {}),
+    ...(goodWhen !== undefined ? { goodWhen } : {}),
     // A re-spawned key that names a budget asks for more: a result that ended over its budget,
     // with its environment still held, continues in the same session.
     ...(key !== undefined && input.args.budget !== undefined ? { continueHeld: true } : {}),
@@ -352,6 +398,57 @@ function recordSpawnedWorker(
   state.workerByAssignment.set(assignmentId, handle.id)
 }
 
+/**
+ * Whether a started worker can start workers of its own, and why not when it cannot.
+ *
+ * The rule: a worker leads when the profile that runs grants `spawn_worker` and it starts above
+ * the run's deepest level. A child whose author wrote no Runtime tool takes its manager's
+ * coordination grants; a child whose author wrote any Runtime tool keeps exactly the ones written,
+ * because that list is the author's grant and adding `spawn_worker` would hand it budget and depth
+ * its author did not give. Until now the second case was silent, so the reply names it.
+ */
+function leadReport(
+  opts: CoordinationToolsOptions,
+  authored: AgentProfile,
+  effective: AgentProfile,
+): { readonly canLead: true } | { readonly canLead: false; readonly leadNote: string } {
+  const grant = `${coordinationProfileToolPrefix}spawn_worker`
+  const depth = scopeRetainedOwnerDepth(opts.scope)
+  const maxDepth = opts.spawnCeilings?.maxDepth
+  if (effective.tools?.[grant] === true) {
+    if (depth !== undefined && maxDepth !== undefined && depth + 1 >= maxDepth) {
+      return {
+        canLead: false,
+        leadNote: `it holds spawn_worker but starts at depth ${depth + 1}, the deepest this run's maxDepth ${maxDepth} allows, so it cannot start workers of its own`,
+      }
+    }
+    return { canLead: true }
+  }
+  const written = Object.entries(authored.tools ?? {})
+    .filter(([name]) => name.startsWith(coordinationProfileToolPrefix))
+    .map(([name, enabled]) => ({ verb: name.slice(coordinationProfileToolPrefix.length), enabled }))
+  const add = `add "${grant}": true to its tools to let it lead`
+  if (written.some(({ verb, enabled }) => verb === 'spawn_worker' && enabled === false)) {
+    return { canLead: false, leadNote: `its profile sets ${grant} to false` }
+  }
+  if (written.length > 0) {
+    return {
+      canLead: false,
+      leadNote: `its profile names Runtime tools (${written.map(({ verb }) => verb).join(', ')}) and not spawn_worker, so it gets exactly those and not yours; ${add}`,
+    }
+  }
+  if ((effective as AgentProfile & { seats?: unknown }).seats !== undefined) {
+    return {
+      canLead: false,
+      leadNote: `a profile with seats does not take its manager's launch rights; ${add}`,
+    }
+  }
+  return {
+    canLead: false,
+    leadNote: 'this run does not give it launch rights, so it works without a team of its own',
+  }
+}
+
 // Report the REMAINING capacity with the spawn (`null` = uncapped), so the driver fills slots
 // instead of opening one worker per turn. A keyed prior attempt rides as `resumed`/`priorWorkerId`
 // (retried, continued, or the resume's recovered worker); an in-doubt prior is refused above.
@@ -389,6 +486,11 @@ function startedSpawnReport(
     ...(continuity.continuity === 'resume' ? { resume: continuity.resume } : {}),
     ...(successorOf !== undefined ? { successorOf } : {}),
     status: res.handle.status,
+    // The spawn outcome states the gate when the worker is already waiting (a busy slot), so the
+    // manager never has to guess why a `queued` worker has not started.
+    ...admissionWaitReport(
+      state.opts.scope.view.nodes.find((node) => node.id === res.handle.id) ?? {},
+    ),
     live: state.liveWorkerCount(),
     queued: state.queuedWorkerCount(),
     freeSlots: state.freeWorkerSlots(),

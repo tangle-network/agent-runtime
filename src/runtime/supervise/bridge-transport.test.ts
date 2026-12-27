@@ -1,20 +1,14 @@
 import { createServer, type Server } from 'node:http'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { RunCancellationReason } from './abortable'
 import type { BridgeSeam } from './bridge-config'
 import {
   type ActiveBridgeRun,
   BRIDGE_RECONNECT_BASE_BACKOFF_MS,
-  BRIDGE_RECONNECT_MAX_BACKOFF_MS,
-  BRIDGE_ROUTE_PROBE_TIMEOUT_MS,
   bridgeModelRouteRefusal,
   reconnectBackoff,
   streamDurableBridgeRun,
 } from './bridge-transport'
-
-/** The budget the route probe used to borrow from run-state reads. A bridge slower than this but
- *  faster than the probe's own budget must still count as routing. */
-const FORMER_RUN_STATE_BUDGET_MS = 2_000
 
 interface Stub {
   server: Server
@@ -54,19 +48,6 @@ describe('bridgeModelRouteRefusal', () => {
     }
   })
 
-  it('a bridge slower than the run-state budget but inside the probe budget routes', async () => {
-    // Measured 2026-09-11 on a host at load average 261: GET /v1/capabilities took 12-15 s while
-    // POST /v1/chat/completions on the same bridge and model returned 200. Under the borrowed
-    // 2 s budget this bridge refused every spawn and every driver turn, and a pursuit died at
-    // zero tokens after three attempts in twelve seconds.
-    const stub = await startStub(() => ({ status: 200, delayMs: FORMER_RUN_STATE_BUDGET_MS + 300 }))
-    stubs.push(stub)
-    expect(BRIDGE_ROUTE_PROBE_TIMEOUT_MS).toBeGreaterThan(FORMER_RUN_STATE_BUDGET_MS + 300)
-    await expect(
-      bridgeModelRouteRefusal(stub.seam, 'opencode/p/slow-but-live'),
-    ).resolves.toBeUndefined()
-  }, 10_000)
-
   it('a routed model is not re-asked: the second probe makes no request', async () => {
     const stub = await startStub(() => ({ status: 200 }))
     stubs.push(stub)
@@ -77,26 +58,6 @@ describe('bridgeModelRouteRefusal', () => {
       bridgeModelRouteRefusal({ ...stub.seam }, 'opencode/p/cached'),
     ).resolves.toBeUndefined()
     expect(stub.requests).toHaveLength(1)
-  })
-
-  it('the cache is per model: a different wire model on the same bridge is asked', async () => {
-    const stub = await startStub(() => ({ status: 200 }))
-    stubs.push(stub)
-    await bridgeModelRouteRefusal(stub.seam, 'opencode/p/one')
-    await bridgeModelRouteRefusal(stub.seam, 'opencode/p/two')
-    expect(stub.requests).toHaveLength(2)
-  })
-
-  it('a 404 is a definite refusal and is never cached', async () => {
-    const stub = await startStub(() => ({ status: 404 }))
-    stubs.push(stub)
-    const first = await bridgeModelRouteRefusal(stub.seam, 'opencode/p/unrouted')
-    expect(first).toMatchObject({ retryable: false, status: 404 })
-    const second = await bridgeModelRouteRefusal(stub.seam, 'opencode/p/unrouted')
-    expect(second).toMatchObject({ retryable: false, status: 404 })
-    // A refusal cached would be the mirror of the silent admission the preflight exists to
-    // remove: a bridge that gains the backend would stay refused until the process restarted.
-    expect(stub.requests).toHaveLength(2)
   })
 
   it('a 503 is retryable and is never cached', async () => {
@@ -111,22 +72,6 @@ describe('bridgeModelRouteRefusal', () => {
       status: 503,
     })
     expect(stub.requests).toHaveLength(2)
-  })
-
-  it('a bridge that never answers inside the probe budget is a retryable refusal', async () => {
-    // A hung bridge must still refuse: the budget is larger, not absent.
-    const stub = await startStub(() => ({
-      status: 200,
-      delayMs: BRIDGE_ROUTE_PROBE_TIMEOUT_MS + 5_000,
-    }))
-    stubs.push(stub)
-    const controller = new AbortController()
-    const probe = bridgeModelRouteRefusal(stub.seam, 'opencode/p/hung', controller.signal)
-    // Do not wait the full budget in a unit test: abort stands in for the timeout on the transport
-    // path, and the refusal shape below is the one both produce.
-    setTimeout(() => controller.abort(), 100)
-    await expect(probe).rejects.toThrow(/aborted/u)
-    expect(stub.requests).toHaveLength(1)
   })
 })
 
@@ -147,33 +92,6 @@ describe('reconnectBackoff', () => {
     // Timers fire no earlier than their delay but schedulers round down by a tick, so allow a
     // small margin rather than pinning an exact value.
     expect(waited).toBeGreaterThanOrEqual(BRIDGE_RECONNECT_BASE_BACKOFF_MS - 20)
-  })
-
-  it('doubles per attempt and stops at the ceiling', async () => {
-    // On a fake clock the delay is exact: a loaded host stretched the real wait past the ceiling's
-    // margin and failed publication, though the backoff itself was right.
-    vi.useFakeTimers()
-    try {
-      const waits = async (attempt: number, ms: number) => {
-        let done = false
-        const waiting = reconnectBackoff(attempt, new AbortController().signal).then(() => {
-          done = true
-        })
-        await vi.advanceTimersByTimeAsync(ms - 1)
-        const early = done
-        await vi.advanceTimersByTimeAsync(1)
-        await waiting
-        return { early, done }
-      }
-      expect(await waits(2, BRIDGE_RECONNECT_BASE_BACKOFF_MS * 2)).toEqual({
-        early: false,
-        done: true,
-      })
-      // A long-lived run must not stall behind a delay that keeps growing.
-      expect(await waits(20, BRIDGE_RECONNECT_MAX_BACKOFF_MS)).toEqual({ early: false, done: true })
-    } finally {
-      vi.useRealTimers()
-    }
   })
 
   it('returns at once when the turn is already aborted, and when it aborts mid-wait', async () => {

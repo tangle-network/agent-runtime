@@ -1,3 +1,4 @@
+import type { TokenUsage } from '@tangle-network/agent-interface'
 import type { SandboxEvent } from '@tangle-network/sandbox'
 import { recordValue } from '../../record-value'
 import { decodeHarnessUsage } from '../harness-usage'
@@ -7,7 +8,11 @@ import {
   isSandboxTerminalEvent,
   sandboxTerminalUsageField,
 } from '../sandbox-events'
-import { priceSubscriptionTurn, priceUnreceiptedWork } from '../supervise/cost-estimate'
+import {
+  failedTurnReceipt,
+  priceSubscriptionTurn,
+  priceUnreceiptedWork,
+} from '../supervise/cost-estimate'
 import { concreteProfileModel } from '../supervise/model-policy'
 import { recordSubscriptionUsage } from '../supervise/subscription-usage'
 import type { Spend, UsageEvent } from '../supervise/types'
@@ -17,8 +22,10 @@ import {
   budgetUsd,
   cloneTokenUsage,
   promptCacheTokenClasses,
+  subscriptionTurnUncounted,
   zeroTokenUsage,
 } from '../util'
+import { sandboxEventFromEnvironmentEvent } from './provider-event-projection'
 import type { StreamProviderExecutorArgs } from './provider-invocation'
 
 type UsageLedger = ReturnType<typeof createSandboxUsageLedger>
@@ -31,8 +38,10 @@ export class ProviderUsageAccount {
   private readonly subscription: boolean
   private readonly subscriptionTurns: ReturnType<typeof priceSubscriptionTurn>[] = []
   private sawTerminalUsage = false
-  private reportedEmptyTail = false
+  /** An event said that work went unreported. Its receipt waits for how the turn ends. */
+  private emptyTail = false
   private finalized = false
+  private turnFailed = false
   private stopRequested = false
 
   /** Interrupt the current native turn as soon as a completed request crosses the ceiling. */
@@ -47,7 +56,7 @@ export class ProviderUsageAccount {
       return
     const carried = this.args.carried ? budgetUsd(this.args.carried) : 0
     const measured = this.subscriptionTurns.reduce((sum, row) => sum + (row.usd ?? 0), carried)
-    if (measured < maxUsd && this.subscriptionTurns.every((row) => row.usd !== undefined)) return
+    if (measured < maxUsd && !this.subscriptionTurns.some(subscriptionTurnUncounted)) return
     this.stopRequested = true
     const stop = await this.args.scope.nativeControl.stopNativeExecution()
     if (!stop || (stop.effect !== 'cancelled' && stop.effect !== 'not_live'))
@@ -126,10 +135,16 @@ export class ProviderUsageAccount {
     yield* this.credit(receipt, event, request, requestModel)
   }
 
-  *settleTurn(capacityRefused = false): Iterable<UsageEvent> {
-    if (this.finalized) return
+  private settleLedger(): Iterable<UsageEvent> {
     this.finalized = true
-    yield* this.credit(this.ledger.settleTurn(this.worker))
+    return this.credit(this.ledger.settleTurn(this.worker))
+  }
+
+  *settleTurn(end: { failed?: boolean; capacityRefused?: boolean } = {}): Iterable<UsageEvent> {
+    if (this.finalized) return
+    const { capacityRefused = false } = end
+    this.turnFailed = end.failed === true
+    yield* this.settleLedger()
     if (
       this.subscription &&
       this.args.profile.harness === 'codex' &&
@@ -164,7 +179,11 @@ export class ProviderUsageAccount {
         },
         this.ledger.settledUsage()?.reasoningTokens,
       )
-    }
+    } else yield* this.settleEmptyTail()
+  }
+
+  private *settleEmptyTail(): Iterable<UsageEvent> {
+    if (this.emptyTail) yield this.creditSubscription({ input: 0, output: 0, tokensKnown: false })
   }
 
   private creditSubscription(
@@ -192,8 +211,9 @@ export class ProviderUsageAccount {
     // A cumulative/unnamed receipt can span the model boundary. Preserve its tokens without
     // assigning the whole turn the selected model's catalog price.
     const { usd: _usd, ...unpriced } = priced
-    const receipt =
+    const valued =
       this.selectedModel !== undefined && requestModel === undefined ? unpriced : priced
+    const receipt = this.turnFailed ? failedTurnReceipt(valued) : valued
     recordSubscriptionUsage(`${this.args.executionId}:${this.subscriptionTurns.length}`, receipt)
     this.subscriptionTurns.push(receipt)
     return { kind: 'subscription-turn', receipt }
@@ -220,6 +240,27 @@ export class ProviderUsageAccount {
       ...(estimated === undefined ? {} : { usdEstimated: estimate }),
       provenance: estimated === undefined ? 'uncaptured' : 'catalog-estimate',
     }
+  }
+
+  /** Keep a bound receipt already in hand when cleanup ends. The same ledger subtracts
+   *  the streamed prefix from cumulative usage. No reader waits for a result. */
+  interruptedSpend(started: number, usage: TokenUsage | undefined): Spend | undefined {
+    if (!this.finalized && usage !== undefined) {
+      const frame = sandboxEventFromEnvironmentEvent({
+        type: 'result',
+        data: { usageMode: 'cumulative' },
+        usage,
+      })
+      Array.from(this.observe(frame))
+    }
+    // The ledger may hold the only positive receipt (a native turn.completed) until
+    // settlement. Close it without synthesizing a turn when nothing was observed.
+    if (!this.finalized) {
+      this.turnFailed = true
+      Array.from(this.settleLedger())
+      Array.from(this.settleEmptyTail())
+    }
+    return this.madeProgress ? this.spend(started) : undefined
   }
 
   /** The execution's spend: this invocation's, plus its earlier invocations' for a continuation. */
@@ -335,15 +376,17 @@ export class ProviderUsageAccount {
       // The shared ledger has already removed replay and differenced terminal totals.
       if (input > 0 || output > 0 || receipt.tokensKnown === false) {
         // Result (or error) and done can both report the same unmeasured tail.
-        // Keep the ledger's unknown flag above, but value that tail only once.
-        const emptyTail =
+        // Keep the ledger's unknown flag above, but value that tail once, when the turn settles.
+        if (
           !request &&
           input === 0 &&
           output === 0 &&
           event !== undefined &&
           canonicalSandboxUsageMode(event) === 'cumulative'
-        if (emptyTail && this.reportedEmptyTail) return
-        this.reportedEmptyTail = emptyTail
+        ) {
+          this.emptyTail = true
+          return
+        }
         yield this.creditSubscription(
           {
             input,

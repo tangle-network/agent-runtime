@@ -48,6 +48,8 @@ const officialOptimizerEnv = {
   AGENT_EVAL_EXPECTED_SKILLOPT_REVISION: skillOptRevision,
 }
 const tempRoot = mkdtempSync(join(tmpdir(), 'agent-runtime-official-'))
+// The release check passes the archive it packed; without one this builds and packs its own.
+const suppliedTarball = process.argv[2] ? resolve(process.argv[2]) : undefined
 
 assertCohortRange('@tangle-network/agent-eval', agentEvalVersion)
 assertCohortRange('@tangle-network/agent-interface', workspaceAgentInterfaceVersion)
@@ -55,8 +57,6 @@ assertCohortRange('@tangle-network/sandbox', workspaceSandboxVersion)
 assertRuntimeDependencyAdmits('@tangle-network/agent-knowledge', workspaceAgentKnowledgeVersion)
 
 try {
-  run('pnpm', ['build'], repoRoot)
-
   const python = installWheelPythonPackages(tempRoot)
   run(
     'pnpm',
@@ -70,13 +70,16 @@ try {
   mkdirSync(packDir, { recursive: true })
   mkdirSync(appDir, { recursive: true })
 
-  run('pnpm', ['pack', '--pack-destination', packDir], repoRoot)
+  if (!suppliedTarball) {
+    run('pnpm', ['build'], repoRoot)
+    run('pnpm', ['pack', '--pack-destination', packDir], repoRoot)
+  }
   const tarballs = readdirSync(packDir).filter((name) => name.endsWith('.tgz'))
-  if (tarballs.length !== 1) {
+  if (!suppliedTarball && tarballs.length !== 1) {
     throw new Error(`expected one Runtime tarball, found ${tarballs.length}`)
   }
 
-  const runtimeTarball = join(packDir, tarballs[0])
+  const runtimeTarball = suppliedTarball ?? join(packDir, tarballs[0])
   const unpackDir = join(tempRoot, 'unpack')
   mkdirSync(unpackDir, { recursive: true })
   run('tar', ['-xzf', runtimeTarball, '-C', unpackDir], repoRoot)

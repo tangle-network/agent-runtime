@@ -142,6 +142,7 @@ export async function replaySpawnTree(
       out,
       outRef: ev.outRef,
       verdict: ev.verdict,
+      ...(ev.judgement === undefined ? {} : { judgement: ev.judgement }),
       spent: cloneSpend(ev.spent),
     })
   }

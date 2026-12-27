@@ -15,7 +15,7 @@ import type {
   SettledWorker,
 } from './coordination-contracts'
 import { createDownMessages } from './coordination-down-messages'
-import type { CoordinationEvent } from './coordination-events'
+import type { CoordinationEvent, TurnNotes } from './coordination-events'
 import { mountGraphsTools } from './coordination-graph-tools'
 import { obj, str } from './coordination-input'
 import { createJournalReader } from './coordination-journal-reader'
@@ -39,6 +39,7 @@ import { createRouteRouting } from './coordination-route-routing'
 import { createSettlementDrain } from './coordination-settlement-drain'
 import { createSpawnAdmission } from './coordination-spawn-admission'
 import { createWorkerObservation } from './coordination-worker-observation'
+import { tellWorkerReach } from './coordination-worker-reach'
 import { createWorkerSettlement } from './coordination-worker-settlement'
 import { createWorkerTools } from './coordination-worker-tools'
 import { createWorkerOutputReader } from './worker-output'
@@ -54,6 +55,8 @@ export function createCoordinationToolsForManager(
   lifetime?: AbortSignal,
 ): CoordinationTools & {
   readonly externalTools: ReadonlyArray<McpToolDescriptor>
+  /** What a running turn hears about its workers before its next wake. */
+  readonly turnNotes: TurnNotes
   reserveManagerInput(
     recover: Parameters<ReturnType<typeof createJournalReader>['reserveManagerInput']>[0],
   ): Promise<Array<{ id: string; text: string }>>
@@ -165,6 +168,7 @@ export function createCoordinationToolsForManager(
   })
   const { liveWorkerCount, queuedWorkerCount, freeWorkerSlots, watchWorker, unwatchWorker } =
     workers
+  tellWorkerReach({ opts, bus, messages, lifetime })
   const waiting = createManagerWaiting({
     opts,
     bus,
@@ -225,6 +229,7 @@ export function createCoordinationToolsForManager(
   return {
     ...managerSurface(parts, tools),
     externalTools,
+    turnNotes: waiting.turnNotes,
     async reserveManagerInput(recover) {
       await intake.published()
       return journal.reserveManagerInput(recover)
@@ -334,23 +339,35 @@ function timeCoordinationTool(
       const receivedAt = Date.now()
       try {
         const value = await tool.handler(raw)
-        await recordToolTiming(bus, tool.name, receivedAt, true, value)
+        await recordToolTiming(bus, tool.name, receivedAt, { value })
         return value
       } catch (error) {
-        await recordToolTiming(bus, tool.name, receivedAt, false, error)
+        await recordToolTiming(bus, tool.name, receivedAt, { error })
         throw error
       }
     },
   }
 }
 
+/**
+ * The code of a refusal a tool returned as its result, or `undefined`. Coordination tools state a
+ * refusal they can explain as a value whose top-level `error` is a string code (`invalid-profile`,
+ * `budget-exhausted`, `preflight-refused`, …), so the call succeeded as transport and failed as a
+ * request; its timing record says so instead of recording it as a success.
+ */
+function refusalCode(value: unknown): string | undefined {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const error = (value as { readonly error?: unknown }).error
+  return typeof error === 'string' && error.length > 0 ? error : undefined
+}
+
 async function recordToolTiming(
   bus: EventBus<CoordinationEvent>,
   tool: string,
   receivedAt: number,
-  ok: boolean,
-  value: unknown,
+  outcome: { readonly value: unknown } | { readonly error: unknown },
 ): Promise<void> {
+  const refused = 'value' in outcome ? refusalCode(outcome.value) : undefined
   try {
     await bus.publish(
       {
@@ -359,8 +376,11 @@ async function recordToolTiming(
           tool,
           receivedAt,
           elapsedMs: Math.max(0, Date.now() - receivedAt),
-          responseBytes: responseUtf8Bytes(ok ? value : errorText(value)),
-          ok,
+          responseBytes: responseUtf8Bytes(
+            'value' in outcome ? outcome.value : errorText(outcome.error),
+          ),
+          ok: 'value' in outcome && refused === undefined,
+          ...(refused === undefined ? {} : { refused }),
         },
       },
       { queue: false },
