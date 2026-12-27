@@ -337,7 +337,12 @@ export function terminal(run: NativeRun, scenario: Scenario) {
       },
     ]
   }
-  const usage = { inputTokens: 3, outputTokens: 2, ...(run.billedUsd === undefined ? {} : { cost: run.billedUsd }) }
+  const metering = {
+    usage: { inputTokens: 3, outputTokens: 2 },
+    ...(run.billedUsd === undefined
+      ? {}
+      : { totalCostUsd: run.billedUsd, costKnown: true, costProvenance: 'provider-receipt' }),
+  }
   return [
     {
       type: 'execution.started',
@@ -373,7 +378,7 @@ export function terminal(run: NativeRun, scenario: Scenario) {
         success: true,
         status: 'success',
         response: '{"answer":"delivered"}',
-        usage,
+        ...metering,
       },
     },
     {
@@ -384,7 +389,7 @@ export function terminal(run: NativeRun, scenario: Scenario) {
         success: true,
         status: 'success',
         outcome: { type: 'completed' },
-        usage,
+        ...metering,
       },
     },
   ]

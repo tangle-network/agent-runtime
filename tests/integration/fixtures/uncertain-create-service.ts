@@ -93,6 +93,7 @@ let origin = ''
 const serviceStartedAt = new Date().toISOString()
 const reviewIncarnations = new Map<string, string>()
 const stoppedBoxes = new Set<string>()
+const resumedBoxes = new Set<string>()
 const managedGrants = managedGrantService(note, json)
 const managedTurns = managedNativeTurns(directory, tool, note)
 let holdAuthorReviewLookup = false
@@ -783,9 +784,11 @@ async function runtime(
       reviewable &&
       !existing &&
       input.previousRun === undefined &&
-      state.runs.some(
-        (entry) => entry.environmentId === environmentId && entry.sessionId === input.sessionId,
-      )
+      (managed
+        ? resumedBoxes.has(environmentId)
+        : state.runs.some(
+            (entry) => entry.environmentId === environmentId && entry.sessionId === input.sessionId,
+          ))
     )
       return jsonError(response, 409, {
         message: 'A new turn requires the previous execution receipt.',
@@ -887,6 +890,7 @@ async function runtime(
       run.billedUsd = microDollars / 1_000_000
     }
     state.runs.push(run)
+    resumedBoxes.delete(environmentId)
     if (
       scenario.startsWith('create-') ||
       scenario === 'accepted' ||
@@ -1231,14 +1235,17 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       )
       const result = await fetch(localUrl(link.url), {
         method: 'POST',
-        headers: { ...link.headers, 'content-type': 'application/json' },
+        headers: { ...link.headers, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 'owner-loss-probe', method: 'tools/list' }),
         signal: AbortSignal.timeout(3000),
       }).catch(() => undefined)
+      const listing = result?.status === 200 ? object(await result.json()) : undefined
+      const tools = listing?.result ? object(listing.result).tools : undefined
       note('managed-endpoint-probe', {
         environmentId: id,
         status: result?.status ?? null,
-        accepted: result?.ok === true && !object(await result.json()).error,
+        accepted: listing?.id === 'owner-loss-probe' && !listing.error && Array.isArray(tools) &&
+          tools.some((entry) => object(entry).name === 'read_journal'),
       })
     }
     if (typeof control.holdAuthorReviewLookup === 'boolean') holdAuthorReviewLookup = control.holdAuthorReviewLookup
@@ -1382,6 +1389,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
         })
       }
       if (!stoppedBoxes.delete(id!)) throw new Error('Attempted to resume an active sandbox')
+      resumedBoxes.add(id!)
     }
     note(operation!, { environmentId: id })
     return json(response, 200, {

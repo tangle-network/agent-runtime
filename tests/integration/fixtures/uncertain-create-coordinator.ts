@@ -488,6 +488,7 @@ try {
             teardownConfirmMs: 0,
             retainedAtSettlement: 'release',
             deliverable: {
+              ...(managed && { requireSubmission: true }),
               describe: 'the delivered local fixture answer',
               check: (value) => JSON.stringify(value).includes('delivered'),
             },

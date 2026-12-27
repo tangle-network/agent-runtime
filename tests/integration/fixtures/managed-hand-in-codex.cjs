@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 const { randomUUID, createHash } = require('node:crypto')
-const { readFile, writeFile } = require('node:fs/promises')
+const { existsSync } = require('node:fs')
+const { readFile, rm, writeFile } = require('node:fs/promises')
 const { join } = require('node:path')
 const { setTimeout: delay } = require('node:timers/promises')
 
@@ -47,7 +48,10 @@ async function main() {
   }
   const prompt = args.at(-1)
   let result
-  if (prompt.includes('Lead the paragraph proof')) {
+  const pending = join(home, thread + '.pending-submission')
+  if (resumed && existsSync(pending)) {
+    result = JSON.parse(await readFile(pending, 'utf8'))
+  } else if (prompt.includes('Lead the paragraph proof')) {
     let worker = await call('spawn_worker', {
       profile: {
         name: 'author',
@@ -131,8 +135,14 @@ async function main() {
   }
   // A manager's own explicit submission exercises the active, newly bound MCP authority.
   const submitted = await call('submit_result', { result })
-  if (submitted.retained !== 'this-result') throw new Error('The current turn did not submit')
-  event({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(result) } })
+  if (submitted.error === 'open-work') {
+    await writeFile(pending, JSON.stringify(result))
+    event({ type: 'item.completed', item: { type: 'agent_message', text: 'Waiting for the child settlements.' } })
+  } else {
+    if (submitted.retained !== 'this-result') throw new Error('Submission refused: ' + JSON.stringify(submitted))
+    await rm(pending, { force: true })
+    event({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(result) } })
+  }
   event({ type: 'turn.completed', usage: { input_tokens: 3, output_tokens: 2 } })
 }
 main().catch((error) => {

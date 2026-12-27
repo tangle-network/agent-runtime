@@ -114,7 +114,10 @@ export class ManagedReviewCustody {
             )
           },
           (identity) =>
-            record({ kind: 'managed-worker-custody', ...custody, ...identity }, 'managed-worker-custody'),
+            record(
+              { kind: 'managed-worker-custody', ...custody, ...identity },
+              'managed-worker-custody',
+            ),
         )
         const handIn = {
           ...stopped,

@@ -138,7 +138,9 @@ export async function releaseColdManagedReviews(
         const found = await get()
         if (found) {
           if (data.kind === 'managed-worker-custody-intent')
-            throw new Error('managed workspace is still present, but its filesystem incarnation was never recorded')
+            throw new Error(
+              'managed workspace is still present, but its filesystem incarnation was never recorded',
+            )
           if (successor || node.status !== 'done')
             throw new Error(
               'managed hand-in cleanup is unconfirmed after an interrupted settlement or transfer',

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { type NativeRun, object } from './uncertain-create-protocol'
@@ -46,6 +47,24 @@ export function managedNativeTurns(directory: string, call: Call, note: Note) {
         await childMayFinish.promise
         return
       }
+      const workspace = join(directory, run.environmentId)
+      const store = join(workspace, '.native')
+      await mkdir(store, { recursive: true })
+      const session = join(store, createHash('sha256').update(run.sessionId).digest('hex'))
+      const pending = session + '.pending-submission'
+      const submit = async (result: unknown) => {
+        const receipt = await command(run, 'submit_result', { result })
+        if (receipt.retained === 'this-result') {
+          await rm(pending, { force: true })
+        } else if (receipt.error === 'open-work') {
+          // End this native turn so Runtime can deliver the queued child settlements at its wake.
+          await writeFile(pending, JSON.stringify(result))
+        } else throw new Error('Submission refused: ' + JSON.stringify(receipt))
+      }
+      if (existsSync(pending)) {
+        await submit(JSON.parse(await readFile(pending, 'utf8')))
+        return
+      }
       if (name === 'root') {
         const author = await command(run, 'spawn_worker', {
           key: 'draft',
@@ -66,7 +85,7 @@ export function managedNativeTurns(directory: string, call: Call, note: Note) {
           await leadMayFinish.promise
           // The same native lead can address its replacement coordinator only after its route is back.
           await command(run, 'read_journal', {})
-          await command(run, 'submit_result', { result: { delivered: original } })
+          await submit({ delivered: original })
           return
         }
         const faults = [
@@ -87,15 +106,11 @@ export function managedNativeTurns(directory: string, call: Call, note: Note) {
           revised = await handIn(run, current)
           roundMs.push(Math.round(performance.now() - sentAt))
         }
-        await command(run, 'submit_result', { result: { delivered: revised, roundMs } })
+        await submit({ delivered: revised, roundMs })
         return
       }
       if (name !== 'author') throw new Error('Unexpected native role ' + name)
-      const workspace = join(directory, run.environmentId)
-      const store = join(workspace, '.native')
-      await mkdir(store, { recursive: true })
       const file = join(workspace, 'paragraph.txt')
-      const session = join(store, createHash('sha256').update(run.sessionId).digest('hex'))
       const revision = run.reviewPrompt?.match(
         /Append: (Page 4\.|Third edition\.|Revised in April\.)/u,
       )?.[1]
@@ -117,7 +132,8 @@ export function managedNativeTurns(directory: string, call: Call, note: Note) {
         await writeFile(file, text, { flag: 'wx' })
         await writeFile(session, JSON.stringify({ nonce, childId }), { flag: 'wx' })
         const result = { text, commitment: createHash('sha256').update(nonce).digest('hex') }
-        await command(run, 'submit_result', { result })
+        // The proofreader has finished; Runtime delivers that settlement when this native turn ends.
+        await writeFile(pending, JSON.stringify(result), { flag: 'wx' })
         return
       }
       const prior = JSON.parse(await readFile(session, 'utf8'))

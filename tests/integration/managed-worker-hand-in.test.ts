@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, expect, it, onTestFinished } from 'vitest'
 import { recordValue } from '../../src/record-value'
 import { createFileRunContext, supervise } from '../../src/runtime'
+import { testContinuation } from '../helpers/continuation'
 import { waitForState } from '../helpers/observable-state'
 import { bridgeEntry, withReturnedWorkerBridge } from './fixtures/returned-worker-bridge-harness'
 import {
@@ -146,7 +147,7 @@ it.each(['managed-hand-in', 'managed-owner-loss'] as const)(
             (await fixture.state()).requests.findLast(
               (row) => row.kind === 'managed-endpoint-probe',
             ),
-          ).toMatchObject({ environmentId: lead.id, accepted: true })
+          ).toMatchObject({ environmentId: lead.id, status: 200, accepted: true })
           await fixture.killCoordinator()
           await fixture.control({ probeManagedEndpoint: lead.id, inspectManagedGrant: author.id })
           const afterLoss = await fixture.state()
@@ -181,14 +182,16 @@ it.each(['managed-hand-in', 'managed-owner-loss'] as const)(
             resumed.requests.filter((row) => row.kind === 'resume-capacity-refused'),
           ).toMatchObject([{ environmentId: author.id }])
           const turns = resumed.runs.filter((run) => run.environmentId === author.id)
-          expect(turns).toHaveLength(2)
-          expect(turns[1]!.sessionId).toBe(turns[0]!.sessionId)
-          expect(turns[1]!.executionId).not.toBe(turns[0]!.executionId)
+          expect(turns).toHaveLength(3)
+          expect(new Set(turns.map((turn) => turn.sessionId)).size).toBe(1)
+          const firstReturn = turns[2]!
+          const claim = resumed.requests.find((row) => row.kind === 'stream-http-request' && row.executionId === firstReturn.executionId)
+          expect(object(claim?.input).previousRun).toEqual(turns[1]!.runControlRef)
           expect(
             resumed.requests.filter(
               (row) =>
                 row.kind === 'mcp-call' &&
-                row.executionId === turns[1]!.executionId &&
+                row.executionId === firstReturn.executionId &&
                 row.name === 'read_journal',
             ),
           ).toMatchObject([{ status: 200 }])
@@ -238,8 +241,8 @@ it.each(['managed-hand-in', 'managed-owner-loss'] as const)(
           expect(returns).toHaveLength(3)
           const ids = [original.workerId, ...returns.map((r) => r.workerId)]
           const turns = ended.runs.filter((run) => run.environmentId === author.id)
-          expect(turns).toHaveLength(4)
-          expect(new Set(turns.map((run) => run.executionId)).size).toBe(4)
+          expect(turns).toHaveLength(5)
+          expect(new Set(turns.map((run) => run.executionId)).size).toBe(5)
           expect(new Set(turns.map((run) => run.sessionId)).size).toBe(1)
           const events = await fixture.events()
           const seats = events.filter(
@@ -257,7 +260,7 @@ it.each(['managed-hand-in', 'managed-owner-loss'] as const)(
             budget: expect.objectContaining({ maxUsd: 0.0001 }),
           }))
           const nativeCharges = turns.map((turn) => turn.billedUsd)
-          expect(nativeCharges).toEqual([0.000011, 0.000012, 0.000013, 0.000014])
+          expect(nativeCharges).toEqual([0.000011, 0.000012, 0.000013, 0.000014, 0.000015])
           const references: string[] = []
           const additions = ['Page 4.', 'Third edition.', 'Revised in April.']
           for (const [i, id] of ids.entries()) {
@@ -287,22 +290,22 @@ it.each(['managed-hand-in', 'managed-owner-loss'] as const)(
               i === 0 ? { input: 3, output: 2 } : { input: 0, output: 0 },
             )
             const meters = parent.flatMap((row) => row.kind === 'metered' && row.id === id ? [row.spend] : [])
-            expect(meters.filter((spend) => spend.tokens.input || spend.tokens.output)).toMatchObject([
-              { tokens: { input: 3, output: 2 } },
-            ])
-            const dollars = meters.filter((spend) => spend.usd > 0)
-            expect(dollars).toMatchObject([{ usd: nativeCharges[i] }])
-            expect(dollars[0]?.usdKnown).not.toBe(false)
-            expect(dollars[0]?.usdEstimated ?? 0).toBe(0)
+            const nativeTurns = i === 0 ? 2 : 1
+            expect(meters.reduce((sum, spend) => sum + spend.tokens.input, 0)).toBe(3 * nativeTurns)
+            expect(meters.reduce((sum, spend) => sum + spend.tokens.output, 0)).toBe(2 * nativeTurns)
+            const billed = i === 0 ? nativeCharges[0]! + nativeCharges[1]! : nativeCharges[i + 1]!
+            expect(meters.reduce((sum, spend) => sum + spend.usd, 0)).toBeCloseTo(billed, 12)
+            expect(meters.every((spend) => spend.usdKnown !== false && !spend.usdEstimated)).toBe(true)
             expect(receipt.spent.usd).toBeCloseTo(i === 0 ? 0.000003 : 0, 12)
           }
           expect(new Set(references).size).toBe(4)
           expect(result.spentSplit).toMatchObject({
-            children: { tokens: { input: 15, output: 10 }, usdKnown: true },
+            children: { tokens: { input: 18, output: 12 }, usdKnown: true },
           })
-          // Four fresh reservations cost 50 simulated microdollars plus 3 for the proofreader.
-          expect(object(object(result.spentSplit).children).usd).toBeCloseTo(0.000053, 12)
-          expect(object(result.spentTotal).usd).toBeCloseTo(0.000068, 12)
+          // The first author waits for child delivery. Five author turns cost 65 microdollars plus 3 for the proofreader.
+          expect(object(object(result.spentSplit).children).usd).toBeCloseTo(0.000068, 12)
+          const chargedByService = ended.runs.reduce((sum, run) => sum + run.billedUsd!, 0)
+          expect(object(result.spentTotal).usd).toBeCloseTo(chargedByService, 12)
           reportManagedRoundTimes(
             'Managed Sandbox (first return includes the controlled park and capacity refusal)',
             object(result.out).roundMs,
@@ -334,7 +337,7 @@ it('reports a live managed sandbox when its coordinator dies before the hand-in 
       state.requests.some((row) => row.kind === 'managed-review-lookup-held'))
     const author = first.boxes.find((box) => object(box.backend.profile).name === 'author')!
     const original = first.requests.find((row) => row.kind === 'lead-read-first')!
-    const native = first.runs.find((run) => run.environmentId === author.id)!
+    const native = first.runs.findLast((run) => run.environmentId === author.id)!
     const pin = object(first.requests.find((row) => row.kind === 'grant-pinned' && row.environmentId === author.id)?.pin)
     expect(first.requests).toContainEqual(expect.objectContaining({ kind: 'managed-review-lookup-held', environmentId: author.id }))
     await fixture.killCoordinator()
@@ -510,7 +513,9 @@ it.skipIf(!bridgeEntry)(
             perWorker: { maxIterations: 4, maxTokens: 100 },
             workerSlots: 3,
             maxDepth: 2,
+            continuation: testContinuation({ deadline: Date.now() + 60_000 }),
             deliverable: {
+              requireSubmission: true,
               describe: 'Four versions of the paragraph with their source references.',
               check: (value) =>
                 typeof value === 'object' &&
