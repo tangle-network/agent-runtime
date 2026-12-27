@@ -879,6 +879,13 @@ async function runtime(
       ...(reviewable ? { reviewPrompt: readTextPrompt(input.parts) } : {}),
       ...(typeof input.turnId === 'string' ? { turnId: input.turnId } : {}),
     }
+    if (scenario === 'managed-hand-in') {
+      // Record the simulated provider charge only on dispatch, never when a result stream is replayed.
+      const role = runProfile(run).name
+      const prior = state.runs.filter((entry) => entry.environmentId === environmentId).length
+      const microDollars = role === 'author' ? 11 + prior : role === 'proofreader' ? 3 : 15
+      run.billedUsd = microDollars / 1_000_000
+    }
     state.runs.push(run)
     if (
       scenario.startsWith('create-') ||

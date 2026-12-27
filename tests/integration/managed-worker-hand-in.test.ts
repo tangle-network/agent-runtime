@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, expect, it, onTestFinished } from 'vitest'
+import { recordValue } from '../../src/record-value'
 import { createFileRunContext, supervise } from '../../src/runtime'
 import { waitForState } from '../helpers/observable-state'
 import { bridgeEntry, withReturnedWorkerBridge } from './fixtures/returned-worker-bridge-harness'
@@ -37,6 +38,37 @@ function reportManagedRoundTimes(backend: string, roundMs: unknown) {
   )
 }
 
+function coordinatorEnd(fixture: ProcessFixture) {
+  const outcome = fixture.outcomes().at(-1)
+  if (outcome) {
+    const result = recordValue(recordValue(outcome.result)?.result)
+    return {
+      outcome: outcome.kind,
+      result: result?.kind,
+      reason: result?.reason,
+      error: recordValue(result?.error)?.message ?? outcome.message,
+    }
+  }
+  const child = fixture.coordinator
+  if (child && (child.exitCode !== null || child.signalCode !== null)) {
+    return { exit: child.exitCode, signal: child.signalCode }
+  }
+}
+
+async function resumeManagedLead(fixture: ProcessFixture, id: string) {
+  await fixture.resume()
+  // Registering a route can finish before the replacement listener accepts the lead's grant.
+  // Use the original sandbox's authenticated tools/list before releasing its suspended turn.
+  await expect.poll(async () => {
+    await fixture.control({ probeManagedEndpoint: id })
+    const state = await fixture.state()
+    const probe = state.requests.findLast((row) => row.kind === 'managed-endpoint-probe' && row.environmentId === id)
+    return { status: probe?.status, accepted: probe?.accepted, failures: state.failures, ended: coordinatorEnd(fixture) }
+  }, { timeout: 25_000, interval: 100, message: 'restored lead accepts its original sandbox grant' })
+    .toMatchObject({ status: 200, accepted: true, failures: [], ended: undefined })
+  await fixture.control({ managedLeadMayFinish: true })
+}
+
 async function until(
   fixture: ProcessFixture,
   description: string,
@@ -50,8 +82,8 @@ async function until(
         latest = await fixture.state()
         if (latest.failures.length) throw new Error(latest.failures.join('; '))
         if (condition(latest)) return true
-        const result = fixture.outcomes().at(-1)
-        if (result) throw new Error('Coordinator ended: ' + JSON.stringify(result).slice(-2500))
+        const ended = coordinatorEnd(fixture)
+        if (ended) throw new Error('Coordinator ended: ' + JSON.stringify(ended))
         return false
       },
       AbortSignal.timeout(35_000),
@@ -59,8 +91,15 @@ async function until(
   } catch (error) {
     const last = latest?.requests
       .slice(-8)
-      .map(({ kind, name, status }) => ({ kind, name, status }))
-    throw new Error(description + ': ' + JSON.stringify(last), { cause: error })
+      .map(({ kind, name, status, environmentId, executionId }) => ({ kind, name, status, environmentId, executionId }))
+    const attempt = fixture.attempts().at(-1)
+    const diagnostic = {
+      requests: last,
+      attemptError: attempt?.error,
+      nativeFailures: latest?.failures,
+      coordinator: coordinatorEnd(fixture),
+    }
+    throw new Error(description + ': ' + JSON.stringify(diagnostic).slice(0, 3500), { cause: error })
   }
   return latest!
 }
@@ -120,8 +159,7 @@ it.each(['managed-hand-in', 'managed-owner-loss'] as const)(
             afterLoss.requests.findLast((row) => row.kind === 'managed-endpoint-probe'),
           ).toMatchObject({ accepted: false })
           expect(afterLoss.lost).not.toContain(author.id)
-          await fixture.resume()
-          await fixture.control({ managedLeadMayFinish: true })
+          await resumeManagedLead(fixture, lead.id)
         } else {
           // The native lead has the accepted result while the computer's stop request is blocked.
           expect(
@@ -169,7 +207,7 @@ it.each(['managed-hand-in', 'managed-owner-loss'] as const)(
               parent: rootId,
               id: successor.workerId,
               successorOf: original.workerId,
-              budget: { maxIterations: 12, maxTokens: 600 },
+              budget: { maxIterations: 12, maxTokens: 600, maxUsd: 0.0005 },
             }),
           )
           await fixture.control({ managedSecondMaySubmit: true })
@@ -210,19 +248,24 @@ it.each(['managed-hand-in', 'managed-owner-loss'] as const)(
           expect(seats).toMatchObject(ids.map((id) => ({ id, seat: 'document-author' })))
           const store = createFileRunContext(join(fixture.directory, 'run'))
           const parent = (await store.journal.loadTree(rootId))!
+          expect(parent).toContainEqual(expect.objectContaining({
+            kind: 'spawned', id: rootId, budget: expect.objectContaining({ maxUsd: 0.00075 }),
+          }))
+          const proofreaderId = ended.requests.find((row) => row.kind === 'early-hand-in-refused')!.childId
+          expect(events).toContainEqual(expect.objectContaining({
+            kind: 'spawned', id: proofreaderId, parent: original.workerId,
+            budget: expect.objectContaining({ maxUsd: 0.0001 }),
+          }))
+          const nativeCharges = turns.map((turn) => turn.billedUsd)
+          expect(nativeCharges).toEqual([0.000011, 0.000012, 0.000013, 0.000014])
           const references: string[] = []
           const additions = ['Page 4.', 'Third edition.', 'Revised in April.']
           for (const [i, id] of ids.entries()) {
-            if (i > 0)
-              expect(parent).toContainEqual(
-                expect.objectContaining({
-                  kind: 'spawned',
-                  id,
-                  parent: rootId,
-                  successorOf: ids[i - 1],
-                  budget: { maxIterations: 12, maxTokens: 600 },
-                }),
-              )
+            expect(parent).toContainEqual(expect.objectContaining({
+              kind: 'spawned', id, parent: rootId,
+              ...(i > 0 ? { successorOf: ids[i - 1] } : {}),
+              budget: { maxIterations: 12, maxTokens: 600, maxUsd: 0.0005 },
+            }))
             const settled = parent.filter((row) => row.kind === 'settled' && row.id === id)
             expect(settled).toHaveLength(1)
             const receipt = settled[0]!
@@ -243,19 +286,23 @@ it.each(['managed-hand-in', 'managed-owner-loss'] as const)(
             expect(receipt.spent.tokens).toMatchObject(
               i === 0 ? { input: 3, output: 2 } : { input: 0, output: 0 },
             )
-            const charges = parent.flatMap((row) =>
-              row.kind === 'metered' &&
-              row.id === id &&
-              (row.spend.tokens.input || row.spend.tokens.output)
-                ? [row.spend.tokens]
-                : [],
-            )
-            expect(charges).toMatchObject([{ input: 3, output: 2 }])
+            const meters = parent.flatMap((row) => row.kind === 'metered' && row.id === id ? [row.spend] : [])
+            expect(meters.filter((spend) => spend.tokens.input || spend.tokens.output)).toMatchObject([
+              { tokens: { input: 3, output: 2 } },
+            ])
+            const dollars = meters.filter((spend) => spend.usd > 0)
+            expect(dollars).toMatchObject([{ usd: nativeCharges[i] }])
+            expect(dollars[0]?.usdKnown).not.toBe(false)
+            expect(dollars[0]?.usdEstimated ?? 0).toBe(0)
+            expect(receipt.spent.usd).toBeCloseTo(i === 0 ? 0.000003 : 0, 12)
           }
           expect(new Set(references).size).toBe(4)
           expect(result.spentSplit).toMatchObject({
-            children: { tokens: { input: 15, output: 10 } },
+            children: { tokens: { input: 15, output: 10 }, usdKnown: true },
           })
+          // Four fresh reservations cost 50 simulated microdollars plus 3 for the proofreader.
+          expect(object(object(result.spentSplit).children).usd).toBeCloseTo(0.000053, 12)
+          expect(object(result.spentTotal).usd).toBeCloseTo(0.000068, 12)
           reportManagedRoundTimes(
             'Managed Sandbox (first return includes the controlled park and capacity refusal)',
             object(result.out).roundMs,
@@ -307,8 +354,8 @@ it('reports a live managed sandbox when its coordinator dies before the hand-in 
     expect(intent).not.toHaveProperty('filesystemIncarnationId')
 
     await fixture.control({ holdAuthorReviewLookup: false })
-    await fixture.resume()
-    await fixture.control({ managedLeadMayFinish: true })
+    const lead = first.boxes.find((box) => object(box.backend.profile).name === 'root')!
+    await resumeManagedLead(fixture, lead.id)
     const ended = await until(fixture, 'cold settlement names the live author sandbox', () =>
       fixture.outcomes().some((row) => row.kind === 'settled'))
     const result = object(object(fixture.outcomes().at(-1)!.result).result)

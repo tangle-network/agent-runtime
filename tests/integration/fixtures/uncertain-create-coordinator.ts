@@ -438,9 +438,13 @@ try {
             budget: {
               maxIterations: 200,
               maxTokens: 10000,
+              ...(config.scenario === 'managed-hand-in' ? { maxUsd: 0.00075 } : {}),
               ...(config.withoutRunDeadline ? {} : { deadlineMs: 120000 }),
             },
-            perWorker: { maxIterations: 20, maxTokens: 1000 },
+            perWorker: {
+              maxIterations: 20, maxTokens: 1000,
+              ...(config.scenario === 'managed-hand-in' ? { maxUsd: 0.0005 } : {}),
+            },
             workerSlots: 4,
             ...(managed && { maxDepth: 3 }),
             driverRetry: {

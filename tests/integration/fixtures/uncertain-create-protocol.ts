@@ -89,6 +89,7 @@ export interface NativeRun {
   status: 'running' | 'completed' | 'cancelled'
   turnId?: string
   reviewPrompt?: string
+  billedUsd?: number
   actionStarted?: boolean
   terminalReads: number
   liveModelControls?: { type: string; data: object }[]
@@ -336,6 +337,7 @@ export function terminal(run: NativeRun, scenario: Scenario) {
       },
     ]
   }
+  const usage = { inputTokens: 3, outputTokens: 2, ...(run.billedUsd === undefined ? {} : { cost: run.billedUsd }) }
   return [
     {
       type: 'execution.started',
@@ -371,7 +373,7 @@ export function terminal(run: NativeRun, scenario: Scenario) {
         success: true,
         status: 'success',
         response: '{"answer":"delivered"}',
-        usage: { inputTokens: 3, outputTokens: 2 },
+        usage,
       },
     },
     {
@@ -382,7 +384,7 @@ export function terminal(run: NativeRun, scenario: Scenario) {
         success: true,
         status: 'success',
         outcome: { type: 'completed' },
-        usage: { inputTokens: 3, outputTokens: 2 },
+        usage,
       },
     },
   ]

@@ -50,7 +50,7 @@ export function managedNativeTurns(directory: string, call: Call, note: Note) {
         const author = await command(run, 'spawn_worker', {
           key: 'draft',
           task: 'Write a paragraph and hire a proofreader.',
-          budget: { maxIterations: 12, maxTokens: 600 },
+          budget: { maxIterations: 12, maxTokens: 600, ...(!ownerLoss && { maxUsd: 0.0005 }) },
           profile: profile('author', [
             'spawn_worker',
             'steer_agent',
@@ -104,7 +104,7 @@ export function managedNativeTurns(directory: string, call: Call, note: Note) {
           key: 'proofread',
           task: 'Read the paragraph.',
           profile: profile('proofreader'),
-          budget: { maxIterations: 2, maxTokens: 50 },
+          budget: { maxIterations: 2, maxTokens: 50, ...(!ownerLoss && { maxUsd: 0.0001 }) },
         })
         const childId = String(child.workerId)
         const early = await command(run, 'submit_result', { result: { paragraph: 'unfinished' } })
