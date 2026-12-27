@@ -8,10 +8,10 @@ import {
 } from '../harness-transcript'
 import type { ToolLoopChat } from '../tool-loop'
 import { RunCancellationReason } from './abortable'
-import { managedReviewCleanupBinding } from './managed-review-orphans'
 import { CONTINUATIONS_DIR } from './continuation'
 import type { PriorCoordination } from './coordination-log'
 import type { DriverContinuationRecord } from './driver-attempt-evidence'
+import { managedReviewCleanupBinding } from './managed-review-orphans'
 import {
   attestRuntimeOwnedScopeOwner,
   authoredAgentIdentity,

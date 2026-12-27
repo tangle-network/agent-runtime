@@ -513,7 +513,9 @@ async function providerAttemptFactory(
       review.coordinationGrant = () => {
         const updatedAt = entry.revision()
         if (!updatedAt)
-          throw new ValidationError('managed worker coordination grant has no acknowledged revision')
+          throw new ValidationError(
+            'managed worker coordination grant has no acknowledged revision',
+          )
         return { name: credentialName, updatedAt }
       }
     }

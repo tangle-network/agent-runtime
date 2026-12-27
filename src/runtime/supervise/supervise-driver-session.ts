@@ -8,8 +8,8 @@ import { machineBoundDrives } from './machine-wait'
 import {
   claimManagedWorkerCredential,
   loseManagedWorkerContinuity,
-  managedReviewTask,
   type ManagedWorkerReview,
+  managedReviewTask,
 } from './managed-worker-review'
 import {
   committedTranscriptDigest,
@@ -17,7 +17,10 @@ import {
   type ManagerSeatSelection,
   restoreAcceptedOwnerTurn,
 } from './manager-drive-session'
-import { attestRuntimeOwnedScopeOwner, runtimeOwnedExecutorMaterialization } from './materialization'
+import {
+  attestRuntimeOwnedScopeOwner,
+  runtimeOwnedExecutorMaterialization,
+} from './materialization'
 import { type ReentryContinuity, UNPROVEN_CONTINUITY } from './reentry'
 import { WorkerHandInUnavailableError } from './retained-executor'
 import {
@@ -232,10 +235,7 @@ export function driveHarnessFromBackend(
       !keep && review?.releaseCredential
         ? [review.releaseCredential()]
         : [...grants].map((secret) => (keep ? secret.stop() : secret.release()))
-    const results = await Promise.allSettled([
-      manager.closeSeatSegment(reason),
-      ...settleGrants,
-    ])
+    const results = await Promise.allSettled([manager.closeSeatSegment(reason), ...settleGrants])
     const failures = results.flatMap((result) =>
       result.status === 'rejected' ? [result.reason] : [],
     )

@@ -95,6 +95,7 @@ const reviewIncarnations = new Map<string, string>()
 const stoppedBoxes = new Set<string>()
 const managedGrants = managedGrantService(note, json)
 const managedTurns = managedNativeTurns(directory, tool, note)
+let holdAuthorReviewLookup = false
 let rejectStopFor: string | undefined
 let rejectDeleteFor: string | undefined
 let reviewStop: ReturnType<typeof Promise.withResolvers<void>> | undefined
@@ -1233,10 +1234,12 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
         accepted: result?.ok === true && !object(await result.json()).error,
       })
     }
+    if (typeof control.holdAuthorReviewLookup === 'boolean') holdAuthorReviewLookup = control.holdAuthorReviewLookup
     if (control.holdRevisedHandIn === true) reviewStop = Promise.withResolvers<void>()
     if (typeof control.rejectStopFor === 'string') rejectStopFor = control.rejectStopFor
     if (typeof control.rejectDeleteFor === 'string') rejectDeleteFor = control.rejectDeleteFor
-    if (control.allowDeleteFor === rejectDeleteFor && typeof rejectDeleteFor === 'string') rejectDeleteFor = undefined
+    if (control.allowDeleteFor === rejectDeleteFor && typeof rejectDeleteFor === 'string')
+      rejectDeleteFor = undefined
     if (control.releaseRevisedHandIn === true) reviewStop?.resolve()
     if (control.refuseFirstReviewResume === true) refuseOneReviewResume = true
     if (typeof control.finish === 'boolean') state.finish = control.finish
@@ -1351,7 +1354,11 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       }
       if (id === rejectStopFor) {
         note('managed-stop-refused', { environmentId: id, status: 409 })
-        return jsonError(response, 409, { code: 'CONFLICT', message: 'Sandbox is still running', retryable: false })
+        return jsonError(response, 409, {
+          code: 'CONFLICT',
+          message: 'Sandbox is still running',
+          retryable: false,
+        })
       }
       if (retain !== undefined) retainedPublication = publishReviewDraft(id!, retain)
       stoppedBoxes.add(id!)
@@ -1384,7 +1391,11 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     if (request.method === 'DELETE') {
       if (id === rejectDeleteFor) {
         note('managed-delete-refused', { environmentId: id, status: 403 })
-        return jsonError(response, 403, { code: 'FORBIDDEN', message: 'Delete refused', retryable: false })
+        return jsonError(response, 403, {
+          code: 'FORBIDDEN',
+          message: 'Delete refused',
+          retryable: false,
+        })
       }
       if (scenario.startsWith('json-') && !state.finish) {
         note('json-result-delete-held', { environmentId: id })
@@ -1428,6 +1439,15 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
           'Failed to start container box-1: Host capacity reservation failed before resume: container box-1 host CPU admits no further box',
         code: 'HOST_SLOT_UNAVAILABLE',
       })
+    }
+    if (request.method === 'GET' && request.headers['x-fixture-review-lookup'] === '1') {
+      if (holdAuthorReviewLookup && state.boxes.some((box) => box.id === id && object(box.backend.profile).name === 'author')) {
+        note('managed-review-lookup-held', { environmentId: id })
+        holds.add(response)
+        response.once('close', () => holds.delete(response))
+        return
+      }
+      note('managed-review-lookup', { environmentId: id, absent: state.lost.includes(id) })
     }
     if (request.method === 'GET' && capacityRefused(response, id, 'acquisition')) return
     note('get', { environmentId: id, absent: state.lost.includes(id) })

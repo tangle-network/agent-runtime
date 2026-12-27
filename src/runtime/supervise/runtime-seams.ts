@@ -233,9 +233,13 @@ export interface ProviderSeam extends ProviderExecutorOptions {
 
 /** Only a dedicated, Runtime-owned provider workspace can pass from one assignment to another. */
 export function dedicatedReviewSandbox(seam: ProviderSeam): ProviderSeam['reviewSandbox'] {
-  return !seam.shared && !seam.steering && !seam.placements && seam.destroyOnSettle !== false &&
+  return !seam.shared &&
+    !seam.steering &&
+    !seam.placements &&
+    seam.destroyOnSettle !== false &&
     typeof seam.reviewSandbox?.get === 'function'
-    ? seam.reviewSandbox : undefined
+    ? seam.reviewSandbox
+    : undefined
 }
 
 export const routerSeamKey = 'router'

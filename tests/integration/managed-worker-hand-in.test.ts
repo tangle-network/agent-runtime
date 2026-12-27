@@ -4,278 +4,564 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, expect, it, onTestFinished } from 'vitest'
 import { createFileRunContext, supervise } from '../../src/runtime'
-import { bridgeEntry, withReturnedWorkerBridge } from './fixtures/returned-worker-bridge'
 import { waitForState } from '../helpers/observable-state'
-import { type Executables, prepareExecutables, type ProcessFixture, rootId, withFixture } from './fixtures/uncertain-create-harness'
+import { bridgeEntry, withReturnedWorkerBridge } from './fixtures/returned-worker-bridge-harness'
+import {
+  type Executables,
+  type ProcessFixture,
+  prepareExecutables,
+  rootId,
+  withFixture,
+} from './fixtures/uncertain-create-harness'
 import { object, type ServiceState } from './fixtures/uncertain-create-protocol'
 
 let bundle: string
 let executables: Executables
-beforeAll(async () => { ({ bundle, executables } = await prepareExecutables()) })
-afterAll(async () => { if (bundle) await rm(bundle, { recursive: true, force: true }) })
+beforeAll(async () => {
+  ;({ bundle, executables } = await prepareExecutables())
+})
+afterAll(async () => {
+  if (bundle) await rm(bundle, { recursive: true, force: true })
+})
 
 function reportManagedRoundTimes(backend: string, roundMs: unknown) {
-  if (!Array.isArray(roundMs) || roundMs.length !== 3 || !roundMs.every((ms) => Number.isSafeInteger(ms) && ms >= 0)) {
+  if (
+    !Array.isArray(roundMs) ||
+    roundMs.length !== 3 ||
+    !roundMs.every((ms) => Number.isSafeInteger(ms) && ms >= 0)
+  ) {
     throw new Error('Expected three measured review durations')
   }
-  console.info(`${backend}: lead steer to visible returned hand-in, monotonic milliseconds: ${roundMs.join(', ')}; $0 inference`)
+  console.info(
+    `${backend}: lead steer to visible returned hand-in, monotonic milliseconds: ${roundMs.join(', ')}; $0 inference`,
+  )
 }
 
-async function until(fixture: ProcessFixture, description: string, condition: (state: ServiceState) => boolean) {
+async function until(
+  fixture: ProcessFixture,
+  description: string,
+  condition: (state: ServiceState) => boolean,
+) {
   let latest: ServiceState | undefined
   try {
-    await waitForState(fixture.directory, async () => {
-      latest = await fixture.state()
-      if (latest.failures.length) throw new Error(latest.failures.join('; '))
-      if (condition(latest)) return true
-      const result = fixture.outcomes().at(-1)
-      if (result) throw new Error('Coordinator ended: ' + JSON.stringify(result).slice(-2500))
-      return false
-    }, AbortSignal.timeout(35_000))
+    await waitForState(
+      fixture.directory,
+      async () => {
+        latest = await fixture.state()
+        if (latest.failures.length) throw new Error(latest.failures.join('; '))
+        if (condition(latest)) return true
+        const result = fixture.outcomes().at(-1)
+        if (result) throw new Error('Coordinator ended: ' + JSON.stringify(result).slice(-2500))
+        return false
+      },
+      AbortSignal.timeout(35_000),
+    )
   } catch (error) {
-    const last = latest?.requests.slice(-8).map(({ kind, name, status }) => ({ kind, name, status }))
+    const last = latest?.requests
+      .slice(-8)
+      .map(({ kind, name, status }) => ({ kind, name, status }))
     throw new Error(description + ': ' + JSON.stringify(last), { cause: error })
   }
   return latest!
 }
 
-it.each(['managed-hand-in', 'managed-owner-loss'] as const)('returns a coordinating document author with its original grant (%s)', async (scenario) => {
-  await withFixture(scenario, executables, async (fixture) => {
-    const loss = scenario === 'managed-owner-loss'
-    await fixture.control({ finish: true, holdRevisedHandIn: !loss, refuseFirstReviewResume: !loss })
-    await fixture.resume()
-    const first = await until(fixture, 'the lead reads the original hand-in', (state) =>
-      state.requests.some((row) => row.kind === 'lead-read-first') &&
-      state.requests.some((row) => row.kind === (loss ? 'stop' : 'review-stop-held') &&
-        row.environmentId === state.boxes.find((box) => object(box.backend.profile).name === 'author')?.id))
-    const author = first.boxes.find((box) => object(box.backend.profile).name === 'author')!
-    const lead = first.boxes.find((box) => object(box.backend.profile).name === 'root')!
-    const original = first.requests.find((row) => row.kind === 'lead-read-first')!
-    const pin = object(first.requests.find((row) => row.kind === 'grant-pinned' && row.environmentId === author.id)?.pin)
-    expect(pin.id).toEqual(expect.any(String))
-    expect(first.requests.some((row) => row.kind === 'early-hand-in-refused')).toBe(true)
-    if (loss) {
-      await fixture.control({ probeManagedEndpoint: lead.id })
-      expect((await fixture.state()).requests.findLast((row) => row.kind === 'managed-endpoint-probe')).toMatchObject({ environmentId: lead.id, accepted: true })
-      await fixture.killCoordinator()
-      await fixture.control({ probeManagedEndpoint: lead.id, inspectManagedGrant: author.id })
-      const afterLoss = await fixture.state()
-      const checked = afterLoss.requests.findLast((row) => row.kind === 'inspected-managed-grant')!
-      expect(checked.pinned).toMatchObject({ id: pin.id })
-      expect(Date.parse(String(checked.expiresAt))).toBeGreaterThan(Date.now())
-      expect(afterLoss.requests.findLast((row) => row.kind === 'managed-endpoint-probe')).toMatchObject({ accepted: false })
-      expect(afterLoss.lost).not.toContain(author.id)
-      await fixture.resume()
-      await fixture.control({ managedLeadMayFinish: true })
-    } else {
-      // The native lead has the accepted result while the computer's stop request is blocked.
-      expect(first.requests.some((row) => row.kind === 'stop' && row.environmentId === author.id)).toBe(false)
-      await fixture.control({ releaseRevisedHandIn: true })
-      const resumed = await until(fixture, 'the original author uses the new coordination scope', (state) =>
-        state.requests.some((row) => row.kind === 'returned-author-read'))
-      const end = resumed.requests.find((row) => row.kind === 'returned-author-read')!
-      expect(end).toMatchObject({ environmentId: author.id, toldChildrenEnded: true, denial: { outcome: 'unknown-worker', delivered: false } })
-      expect(resumed.requests.filter((row) => row.kind === 'resume-capacity-refused')).toMatchObject([{ environmentId: author.id }])
-      const turns = resumed.runs.filter((run) => run.environmentId === author.id)
-      expect(turns).toHaveLength(2)
-      expect(turns[1]!.sessionId).toBe(turns[0]!.sessionId)
-      expect(turns[1]!.executionId).not.toBe(turns[0]!.executionId)
-      expect(resumed.requests.filter((row) => row.kind === 'mcp-call' && row.executionId === turns[1]!.executionId && row.name === 'read_journal')).toMatchObject([{ status: 200 }])
-      const priorChild = resumed.requests.find((row) => row.kind === 'early-hand-in-refused')!.childId
-      expect(end.childId).toBe(priorChild)
-      const successor = resumed.requests.find((row) => row.kind === 'lead-returned-draft')!
-      const partial = await fixture.events()
-      expect(partial.filter((row) => row.kind === 'settled' && row.id === successor.workerId)).toEqual([])
-      expect(partial).toContainEqual(expect.objectContaining({ kind: 'spawned', parent: rootId, id: successor.workerId, successorOf: original.workerId, budget: { maxIterations: 12, maxTokens: 600 } }))
-      await fixture.control({ managedSecondMaySubmit: true })
-    }
-    const ended = await until(fixture, 'the lead and its grant finish', () => fixture.outcomes().some((row) => row.kind === 'settled'))
-    const result = object(object(fixture.outcomes().at(-1)!.result).result)
-    expect(result, JSON.stringify(result)).toMatchObject({ kind: 'winner' })
-    const deletion = ended.requests.findIndex((row) => row.kind === 'delete' && row.environmentId === author.id)
-    const revocation = ended.requests.findIndex((row) => row.kind === 'grant-deleted' && row.name === pin.name)
-    expect(deletion).toBeGreaterThan(-1)
-    expect(revocation).toBeGreaterThan(deletion)
-    expect(ended.lost.filter((id) => id === author.id)).toHaveLength(1)
-    if (!loss) {
-      const output = object(object(result.out).delivered)
-      expect(output.text).toBe(String(object(original.result).text) + ' Page 4. Third edition. Revised in April.')
-      expect(createHash('sha256').update(String(output.remembered)).digest('hex')).toBe(object(original.result).commitment)
-      const returns = ended.requests.filter((row) => row.kind === 'lead-returned-draft')
-      expect(returns).toHaveLength(3)
-      const ids = [original.workerId, ...returns.map((r) => r.workerId)]
-      const turns = ended.runs.filter((run) => run.environmentId === author.id)
-      expect(turns).toHaveLength(4)
-      expect(new Set(turns.map((run) => run.executionId)).size).toBe(4)
-      expect(new Set(turns.map((run) => run.sessionId)).size).toBe(1)
-      const events = await fixture.events()
-      const seats = events.filter((row) => row.kind === 'seat-segment' && row.phase === 'started' && ids.includes(row.id))
-      expect(seats).toMatchObject(ids.map((id) => ({ id, seat: 'document-author' })))
-      const store = createFileRunContext(join(fixture.directory, 'run'))
-      const parent = (await store.journal.loadTree(rootId))!
-      const references: string[] = []
-      const additions = ['Page 4.', 'Third edition.', 'Revised in April.']
-      for (const [i, id] of ids.entries()) {
-        if (i > 0) expect(parent).toContainEqual(expect.objectContaining({
-          kind: 'spawned', id, parent: rootId, successorOf: ids[i - 1], budget: { maxIterations: 12, maxTokens: 600 },
-        }))
-        const settled = parent.filter((row) => row.kind === 'settled' && row.id === id)
-        expect(settled).toHaveLength(1)
-        const receipt = settled[0]!
-        if (receipt.kind !== 'settled' || receipt.status !== 'done' || !receipt.outRef) throw new Error('Missing paragraph hand-in')
-        references.push(receipt.outRef)
-        const version = object(await store.blobs.get(receipt.outRef))
-        expect(version.text).toBe([object(original.result).text, ...additions.slice(0, i)].join(' '))
-        if (i > 0) {
-          expect(createHash('sha256').update(String(version.remembered)).digest('hex')).toBe(object(original.result).commitment)
+it.each(['managed-hand-in', 'managed-owner-loss'] as const)(
+  'returns a coordinating document author with its original grant (%s)',
+  async (scenario) => {
+    await withFixture(
+      scenario,
+      executables,
+      async (fixture) => {
+        const loss = scenario === 'managed-owner-loss'
+        await fixture.control({
+          finish: true,
+          holdRevisedHandIn: !loss,
+          refuseFirstReviewResume: !loss,
+        })
+        await fixture.resume()
+        const first = await until(
+          fixture,
+          'the lead reads the original hand-in',
+          (state) =>
+            state.requests.some((row) => row.kind === 'lead-read-first') &&
+            state.requests.some(
+              (row) =>
+                row.kind === (loss ? 'stop' : 'review-stop-held') &&
+                row.environmentId ===
+                  state.boxes.find((box) => object(box.backend.profile).name === 'author')?.id,
+            ),
+        )
+        const author = first.boxes.find((box) => object(box.backend.profile).name === 'author')!
+        const lead = first.boxes.find((box) => object(box.backend.profile).name === 'root')!
+        const original = first.requests.find((row) => row.kind === 'lead-read-first')!
+        const pin = object(
+          first.requests.find(
+            (row) => row.kind === 'grant-pinned' && row.environmentId === author.id,
+          )?.pin,
+        )
+        expect(pin.id).toEqual(expect.any(String))
+        expect(first.requests.some((row) => row.kind === 'early-hand-in-refused')).toBe(true)
+        if (loss) {
+          await fixture.control({ probeManagedEndpoint: lead.id })
+          expect(
+            (await fixture.state()).requests.findLast(
+              (row) => row.kind === 'managed-endpoint-probe',
+            ),
+          ).toMatchObject({ environmentId: lead.id, accepted: true })
+          await fixture.killCoordinator()
+          await fixture.control({ probeManagedEndpoint: lead.id, inspectManagedGrant: author.id })
+          const afterLoss = await fixture.state()
+          const checked = afterLoss.requests.findLast(
+            (row) => row.kind === 'inspected-managed-grant',
+          )!
+          expect(checked.pinned).toMatchObject({ id: pin.id })
+          expect(Date.parse(String(checked.expiresAt))).toBeGreaterThan(Date.now())
+          expect(
+            afterLoss.requests.findLast((row) => row.kind === 'managed-endpoint-probe'),
+          ).toMatchObject({ accepted: false })
+          expect(afterLoss.lost).not.toContain(author.id)
+          await fixture.resume()
+          await fixture.control({ managedLeadMayFinish: true })
+        } else {
+          // The native lead has the accepted result while the computer's stop request is blocked.
+          expect(
+            first.requests.some((row) => row.kind === 'stop' && row.environmentId === author.id),
+          ).toBe(false)
+          await fixture.control({ releaseRevisedHandIn: true })
+          const resumed = await until(
+            fixture,
+            'the original author uses the new coordination scope',
+            (state) => state.requests.some((row) => row.kind === 'returned-author-read'),
+          )
+          const end = resumed.requests.find((row) => row.kind === 'returned-author-read')!
+          expect(end).toMatchObject({
+            environmentId: author.id,
+            toldChildrenEnded: true,
+            denial: { outcome: 'unknown-worker', delivered: false },
+          })
+          expect(
+            resumed.requests.filter((row) => row.kind === 'resume-capacity-refused'),
+          ).toMatchObject([{ environmentId: author.id }])
+          const turns = resumed.runs.filter((run) => run.environmentId === author.id)
+          expect(turns).toHaveLength(2)
+          expect(turns[1]!.sessionId).toBe(turns[0]!.sessionId)
+          expect(turns[1]!.executionId).not.toBe(turns[0]!.executionId)
+          expect(
+            resumed.requests.filter(
+              (row) =>
+                row.kind === 'mcp-call' &&
+                row.executionId === turns[1]!.executionId &&
+                row.name === 'read_journal',
+            ),
+          ).toMatchObject([{ status: 200 }])
+          const priorChild = resumed.requests.find(
+            (row) => row.kind === 'early-hand-in-refused',
+          )!.childId
+          expect(end.childId).toBe(priorChild)
+          const successor = resumed.requests.find((row) => row.kind === 'lead-returned-draft')!
+          const partial = await fixture.events()
+          expect(
+            partial.filter((row) => row.kind === 'settled' && row.id === successor.workerId),
+          ).toEqual([])
+          expect(partial).toContainEqual(
+            expect.objectContaining({
+              kind: 'spawned',
+              parent: rootId,
+              id: successor.workerId,
+              successorOf: original.workerId,
+              budget: { maxIterations: 12, maxTokens: 600 },
+            }),
+          )
+          await fixture.control({ managedSecondMaySubmit: true })
         }
-        // Only the first author hired a proofreader. The author's own native turn is re-homed
-        // to its parent's meter; the equivalent receipt inside the nested tree is not another charge.
-        expect(receipt.spent.tokens).toMatchObject(i === 0 ? { input: 3, output: 2 } : { input: 0, output: 0 })
-        const charges = parent.flatMap((row) => row.kind === 'metered' && row.id === id && (row.spend.tokens.input || row.spend.tokens.output) ? [row.spend.tokens] : [])
-        expect(charges).toMatchObject([{ input: 3, output: 2 }])
-      }
-      expect(new Set(references).size).toBe(4)
-      expect(result.spentSplit).toMatchObject({ children: { tokens: { input: 15, output: 10 } } })
-      reportManagedRoundTimes('Managed Sandbox (first return includes the controlled park and capacity refusal)', object(result.out).roundMs)
-      expect(ended.requests.filter((row) => row.kind === 'grant-pinned' && row.environmentId === author.id)).toHaveLength(1)
-      expect(ended.requests.filter((row) => row.kind === 'grant-presented' && row.environmentId === author.id)
-        .every((row) => object(row.pin).id === pin.id)).toBe(true)
+        const ended = await until(fixture, 'the lead and its grant finish', () =>
+          fixture.outcomes().some((row) => row.kind === 'settled'),
+        )
+        const result = object(object(fixture.outcomes().at(-1)!.result).result)
+        expect(result, JSON.stringify(result)).toMatchObject({ kind: 'winner' })
+        const deletion = ended.requests.findIndex(
+          (row) => row.kind === 'delete' && row.environmentId === author.id,
+        )
+        const revocation = ended.requests.findIndex(
+          (row) => row.kind === 'grant-deleted' && row.name === pin.name,
+        )
+        expect(deletion).toBeGreaterThan(-1)
+        expect(revocation).toBeGreaterThan(deletion)
+        expect(ended.lost.filter((id) => id === author.id)).toHaveLength(1)
+        if (!loss) {
+          const output = object(object(result.out).delivered)
+          expect(output.text).toBe(
+            String(object(original.result).text) + ' Page 4. Third edition. Revised in April.',
+          )
+          expect(createHash('sha256').update(String(output.remembered)).digest('hex')).toBe(
+            object(original.result).commitment,
+          )
+          const returns = ended.requests.filter((row) => row.kind === 'lead-returned-draft')
+          expect(returns).toHaveLength(3)
+          const ids = [original.workerId, ...returns.map((r) => r.workerId)]
+          const turns = ended.runs.filter((run) => run.environmentId === author.id)
+          expect(turns).toHaveLength(4)
+          expect(new Set(turns.map((run) => run.executionId)).size).toBe(4)
+          expect(new Set(turns.map((run) => run.sessionId)).size).toBe(1)
+          const events = await fixture.events()
+          const seats = events.filter(
+            (row) => row.kind === 'seat-segment' && row.phase === 'started' && ids.includes(row.id),
+          )
+          expect(seats).toMatchObject(ids.map((id) => ({ id, seat: 'document-author' })))
+          const store = createFileRunContext(join(fixture.directory, 'run'))
+          const parent = (await store.journal.loadTree(rootId))!
+          const references: string[] = []
+          const additions = ['Page 4.', 'Third edition.', 'Revised in April.']
+          for (const [i, id] of ids.entries()) {
+            if (i > 0)
+              expect(parent).toContainEqual(
+                expect.objectContaining({
+                  kind: 'spawned',
+                  id,
+                  parent: rootId,
+                  successorOf: ids[i - 1],
+                  budget: { maxIterations: 12, maxTokens: 600 },
+                }),
+              )
+            const settled = parent.filter((row) => row.kind === 'settled' && row.id === id)
+            expect(settled).toHaveLength(1)
+            const receipt = settled[0]!
+            if (receipt.kind !== 'settled' || receipt.status !== 'done' || !receipt.outRef)
+              throw new Error('Missing paragraph hand-in')
+            references.push(receipt.outRef)
+            const version = object(await store.blobs.get(receipt.outRef))
+            expect(version.text).toBe(
+              [object(original.result).text, ...additions.slice(0, i)].join(' '),
+            )
+            if (i > 0) {
+              expect(createHash('sha256').update(String(version.remembered)).digest('hex')).toBe(
+                object(original.result).commitment,
+              )
+            }
+            // Only the first author hired a proofreader. The author's own native turn is re-homed
+            // to its parent's meter; the equivalent receipt inside the nested tree is not another charge.
+            expect(receipt.spent.tokens).toMatchObject(
+              i === 0 ? { input: 3, output: 2 } : { input: 0, output: 0 },
+            )
+            const charges = parent.flatMap((row) =>
+              row.kind === 'metered' &&
+              row.id === id &&
+              (row.spend.tokens.input || row.spend.tokens.output)
+                ? [row.spend.tokens]
+                : [],
+            )
+            expect(charges).toMatchObject([{ input: 3, output: 2 }])
+          }
+          expect(new Set(references).size).toBe(4)
+          expect(result.spentSplit).toMatchObject({
+            children: { tokens: { input: 15, output: 10 } },
+          })
+          reportManagedRoundTimes(
+            'Managed Sandbox (first return includes the controlled park and capacity refusal)',
+            object(result.out).roundMs,
+          )
+          expect(
+            ended.requests.filter(
+              (row) => row.kind === 'grant-pinned' && row.environmentId === author.id,
+            ),
+          ).toHaveLength(1)
+          expect(
+            ended.requests
+              .filter((row) => row.kind === 'grant-presented' && row.environmentId === author.id)
+              .every((row) => object(row.pin).id === pin.id),
+          ).toBe(true)
+        }
+      },
+      { coordinator: false },
+    )
+  },
+  120_000,
+)
+
+it('reports a live managed sandbox when its coordinator dies before the hand-in lookup returns', async () => {
+  await withFixture('managed-owner-loss', executables, async (fixture) => {
+    await fixture.control({ finish: true, holdAuthorReviewLookup: true })
+    await fixture.resume()
+    const first = await until(fixture, 'the lead reads the hand-in during the first review lookup', (state) =>
+      state.requests.some((row) => row.kind === 'lead-read-first') &&
+      state.requests.some((row) => row.kind === 'managed-review-lookup-held'))
+    const author = first.boxes.find((box) => object(box.backend.profile).name === 'author')!
+    const original = first.requests.find((row) => row.kind === 'lead-read-first')!
+    const native = first.runs.find((run) => run.environmentId === author.id)!
+    const pin = object(first.requests.find((row) => row.kind === 'grant-pinned' && row.environmentId === author.id)?.pin)
+    expect(first.requests).toContainEqual(expect.objectContaining({ kind: 'managed-review-lookup-held', environmentId: author.id }))
+    await fixture.killCoordinator()
+
+    const store = createFileRunContext(join(fixture.directory, 'run'))
+    const events = await fixture.events()
+    const receipts = events.flatMap((row) => row.id === original.workerId &&
+      row.kind === 'execution-evidence' && row.purpose === 'managed-worker-custody' ? [row.outRef] : [])
+    expect(receipts).toHaveLength(1)
+    const intent = object(await store.blobs.get(receipts[0]!))
+    expect(intent).toMatchObject({
+      kind: 'managed-worker-custody-intent',
+      previousRun: { environmentId: author.id, executionId: native.executionId, sessionId: native.sessionId },
+      rootCleanup: true,
+      grant: { name: pin.name, updatedAt: expect.any(String) },
+    })
+    expect(intent).not.toHaveProperty('filesystemIncarnationId')
+
+    await fixture.control({ holdAuthorReviewLookup: false })
+    await fixture.resume()
+    await fixture.control({ managedLeadMayFinish: true })
+    const ended = await until(fixture, 'cold settlement names the live author sandbox', () =>
+      fixture.outcomes().some((row) => row.kind === 'settled'))
+    const result = object(object(fixture.outcomes().at(-1)!.result).result)
+    const liability = {
+      id: original.workerId,
+      kept: [{ provider: 'local-http-tangle', environmentId: author.id, keptFor: 'evidence' }],
+      detail: expect.stringContaining('filesystem incarnation'),
     }
+    expect(result).toMatchObject({
+      kind: 'winner',
+      out: { delivered: original.result },
+      teardownUnconfirmed: expect.arrayContaining([expect.objectContaining(liability)]),
+    })
+    expect(await fixture.events()).toContainEqual(expect.objectContaining({ kind: 'teardown-unconfirmed', ...liability }))
+    expect(ended.requests).toContainEqual(expect.objectContaining({ kind: 'managed-review-lookup', environmentId: author.id, absent: false }))
+    expect(ended.requests.filter((row) => row.environmentId === author.id && ['delete', 'stop', 'resume'].includes(row.kind))).toEqual([])
+    expect(ended.lost).not.toContain(author.id)
+    expect(ended.requests.some((row) => row.kind === 'grant-deleted' && row.name === pin.name)).toBe(false)
+    await fixture.control({ inspectManagedGrant: author.id })
+    expect((await fixture.state()).requests.findLast((row) => row.kind === 'inspected-managed-grant'))
+      .toMatchObject({ environmentId: author.id, pinned: { id: pin.id, revision: object(intent.grant).updatedAt } })
   }, { coordinator: false })
 }, 120_000)
 
 it('keeps the managed hand-in when stop fails and retries deletion of the same live sandbox', async () => {
-  await withFixture('managed-owner-loss', executables, async (fixture) => {
-    await fixture.control({ finish: true, holdRevisedHandIn: true })
-    await fixture.resume()
-    const first = await until(fixture, 'the lead reads the result before the stop acknowledgement', (state) =>
-      state.requests.some((row) => row.kind === 'lead-read-first') &&
-      state.requests.some((row) => row.kind === 'review-stop-held'))
-    const author = first.boxes.find((box) => object(box.backend.profile).name === 'author')!
-    const original = first.requests.find((row) => row.kind === 'lead-read-first')!
-    const pin = object(first.requests.find((row) => row.kind === 'grant-pinned' && row.environmentId === author.id)?.pin)
-    expect(original.result).toMatchObject({ text: expect.stringMatching(/^A paragraph about /u) })
-    expect(first.requests).toContainEqual(expect.objectContaining({ kind: 'review-stop-held', environmentId: author.id }))
-    expect(first.requests.some((row) => row.kind === 'review-stop-hold-expired')).toBe(false)
-    expect(pin.name).toEqual(expect.any(String))
-    await fixture.control({
-      rejectStopFor: author.id,
-      rejectDeleteFor: author.id,
-      releaseRevisedHandIn: true,
-    })
-    const failed = await until(fixture, 'the live author box refuses physical deletion', (state) =>
-      state.requests.some((row) => row.kind === 'managed-delete-refused' && row.environmentId === author.id))
-    expect(failed.requests).toContainEqual(expect.objectContaining({ kind: 'managed-stop-refused', environmentId: author.id }))
-    expect(failed.lost).not.toContain(author.id)
-    expect(failed.requests.some((row) => row.kind === 'grant-deleted' && row.name === pin.name)).toBe(false)
-    const matchesBox = (row: Awaited<ReturnType<typeof fixture.events>>[number], destroyed: boolean) =>
-      row.kind === 'environment-teardown' && row.id === original.workerId &&
-      row.environmentId === author.id && row.destroyed === destroyed
-    await waitForState(fixture.directory, async () => (await fixture.events()).some((row) => matchesBox(row, false)),
-      AbortSignal.timeout(35_000))
+  await withFixture(
+    'managed-owner-loss',
+    executables,
+    async (fixture) => {
+      await fixture.control({ finish: true, holdRevisedHandIn: true })
+      await fixture.resume()
+      const first = await until(
+        fixture,
+        'the lead reads the result before the stop acknowledgement',
+        (state) =>
+          state.requests.some((row) => row.kind === 'lead-read-first') &&
+          state.requests.some((row) => row.kind === 'review-stop-held'),
+      )
+      const author = first.boxes.find((box) => object(box.backend.profile).name === 'author')!
+      const original = first.requests.find((row) => row.kind === 'lead-read-first')!
+      const pin = object(
+        first.requests.find((row) => row.kind === 'grant-pinned' && row.environmentId === author.id)
+          ?.pin,
+      )
+      expect(original.result).toMatchObject({ text: expect.stringMatching(/^A paragraph about /u) })
+      expect(first.requests).toContainEqual(
+        expect.objectContaining({ kind: 'review-stop-held', environmentId: author.id }),
+      )
+      expect(first.requests.some((row) => row.kind === 'review-stop-hold-expired')).toBe(false)
+      expect(pin.name).toEqual(expect.any(String))
+      await fixture.control({
+        rejectStopFor: author.id,
+        rejectDeleteFor: author.id,
+        releaseRevisedHandIn: true,
+      })
+      const failed = await until(
+        fixture,
+        'the live author box refuses physical deletion',
+        (state) =>
+          state.requests.some(
+            (row) => row.kind === 'managed-delete-refused' && row.environmentId === author.id,
+          ),
+      )
+      expect(failed.requests).toContainEqual(
+        expect.objectContaining({ kind: 'managed-stop-refused', environmentId: author.id }),
+      )
+      expect(failed.lost).not.toContain(author.id)
+      expect(
+        failed.requests.some((row) => row.kind === 'grant-deleted' && row.name === pin.name),
+      ).toBe(false)
+      const matchesBox = (
+        row: Awaited<ReturnType<typeof fixture.events>>[number],
+        destroyed: boolean,
+      ) =>
+        row.kind === 'environment-teardown' &&
+        row.id === original.workerId &&
+        row.environmentId === author.id &&
+        row.destroyed === destroyed
+      await waitForState(
+        fixture.directory,
+        async () => (await fixture.events()).some((row) => matchesBox(row, false)),
+        AbortSignal.timeout(35_000),
+      )
 
-    await fixture.control({ allowDeleteFor: author.id, managedLeadMayFinish: true })
-    const ended = await until(fixture, 'the lead joins the previously refused delete', () =>
-      fixture.outcomes().some((row) => row.kind === 'settled'))
-    const result = object(object(fixture.outcomes().at(-1)!.result).result)
-    expect(result).toMatchObject({ kind: 'winner', out: { delivered: original.result } })
-    expect(ended.boxes.filter((box) => object(box.backend.profile).name === 'author')).toMatchObject([{ id: author.id }])
-    expect(ended.runs.filter((run) => run.environmentId === author.id)).toHaveLength(1)
-    expect(ended.lost.filter((id) => id === author.id)).toHaveLength(1)
-    expect(ended.requests.filter((row) => ['resume', 'stop'].includes(row.kind) && row.environmentId === author.id)).toEqual([])
-    const deletion = ended.requests.findIndex((row) => row.kind === 'delete' && row.environmentId === author.id)
-    const revoke = ended.requests.findIndex((row) => row.kind === 'grant-deleted' && row.name === pin.name)
-    expect(deletion).toBeGreaterThan(-1)
-    expect(revoke).toBeGreaterThan(deletion)
-    const events = await fixture.events()
-    expect(events.some((row) => matchesBox(row, true))).toBe(true)
-    expect(events.filter((row) => row.kind === 'settled' && row.id === original.workerId))
-      .toMatchObject([{ status: 'done', outRef: expect.any(String) }])
-  }, { coordinator: false })
+      await fixture.control({ allowDeleteFor: author.id, managedLeadMayFinish: true })
+      const ended = await until(fixture, 'the lead joins the previously refused delete', () =>
+        fixture.outcomes().some((row) => row.kind === 'settled'),
+      )
+      const result = object(object(fixture.outcomes().at(-1)!.result).result)
+      expect(result).toMatchObject({ kind: 'winner', out: { delivered: original.result } })
+      expect(
+        ended.boxes.filter((box) => object(box.backend.profile).name === 'author'),
+      ).toMatchObject([{ id: author.id }])
+      expect(ended.runs.filter((run) => run.environmentId === author.id)).toHaveLength(1)
+      expect(ended.lost.filter((id) => id === author.id)).toHaveLength(1)
+      expect(
+        ended.requests.filter(
+          (row) => ['resume', 'stop'].includes(row.kind) && row.environmentId === author.id,
+        ),
+      ).toEqual([])
+      const deletion = ended.requests.findIndex(
+        (row) => row.kind === 'delete' && row.environmentId === author.id,
+      )
+      const revoke = ended.requests.findIndex(
+        (row) => row.kind === 'grant-deleted' && row.name === pin.name,
+      )
+      expect(deletion).toBeGreaterThan(-1)
+      expect(revoke).toBeGreaterThan(deletion)
+      const events = await fixture.events()
+      expect(events.some((row) => matchesBox(row, true))).toBe(true)
+      expect(
+        events.filter((row) => row.kind === 'settled' && row.id === original.workerId),
+      ).toMatchObject([{ status: 'done', outRef: expect.any(String) }])
+    },
+    { coordinator: false },
+  )
 }, 120_000)
 
-it.skipIf(!bridgeEntry)('returns the same coordinating Bridge author three times', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'managed-author-bridge-'))
-  onTestFinished(() => rm(directory, { recursive: true, force: true }))
-  const runId = 'managed-document'
-  const runDir = join(directory, 'run')
-  const authorized: Array<{ task: unknown; previous?: string }> = []
-  const served: Array<{ task: unknown; previous?: string; node: string }> = []
-  const changedTask = 'Check the paragraph under a different grant.'
-  await withReturnedWorkerBridge(directory, new URL('./fixtures/managed-hand-in-codex.cjs', import.meta.url), async (backend) => {
-    const result = await supervise({
-      name: 'lead', harness: 'codex', model: { provider: 'openai', default: 'fixture-model' },
-      tools: {
-        agent_runtime_coordination_spawn_worker: true,
-        agent_runtime_coordination_steer_agent: true,
-        agent_runtime_coordination_observe_agent: true,
-        agent_runtime_coordination_submit_result: true,
+it.skipIf(!bridgeEntry)(
+  'returns the same coordinating Bridge author three times',
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'managed-author-bridge-'))
+    onTestFinished(() => rm(directory, { recursive: true, force: true }))
+    const runId = 'managed-document'
+    const runDir = join(directory, 'run')
+    const authorized: Array<{ task: unknown; previous?: string }> = []
+    const served: Array<{ task: unknown; previous?: string; node: string }> = []
+    const changedTask = 'Check the paragraph under a different grant.'
+    await withReturnedWorkerBridge(
+      directory,
+      new URL('./fixtures/managed-hand-in-codex.cjs', import.meta.url),
+      async (backend) => {
+        const result = await supervise(
+          {
+            name: 'lead',
+            harness: 'codex',
+            model: { provider: 'openai', default: 'fixture-model' },
+            tools: {
+              agent_runtime_coordination_spawn_worker: true,
+              agent_runtime_coordination_steer_agent: true,
+              agent_runtime_coordination_observe_agent: true,
+              agent_runtime_coordination_submit_result: true,
+            },
+          },
+          'Lead the paragraph proof.',
+          {
+            runId,
+            runDir,
+            backend,
+            driverBackend: backend,
+            budget: { maxIterations: 50, maxTokens: 2500, deadlineMs: 60_000 },
+            perWorker: { maxIterations: 4, maxTokens: 100 },
+            workerSlots: 3,
+            maxDepth: 2,
+            deliverable: {
+              describe: 'Four versions of the paragraph with their source references.',
+              check: (value) =>
+                typeof value === 'object' &&
+                value !== null &&
+                'versions' in value &&
+                Array.isArray(value.versions) &&
+                value.versions.length === 4,
+            },
+            authorizeMessage: ({ instruction }) => ({ instruction }),
+            authorizeSpawn: ({ profile, task, continuedFrom }) => {
+              authorized.push({ task, previous: continuedFrom })
+              // Narrowing the role is a valid product decision. It cannot inherit the old role's workspace.
+              return {
+                profile:
+                  task === changedTask
+                    ? { ...profile, tools: { agent_runtime_coordination_submit_result: true } }
+                    : profile,
+              }
+            },
+            resolveSupervisorTools: ({ profile, task, continuedFrom, nodeId }) => {
+              if (profile.name === 'author')
+                served.push({ task, previous: continuedFrom, node: nodeId })
+              return []
+            },
+            coordination: {
+              publicUrl: ({ port, actorId }) =>
+                `http://127.0.0.1:${port}/coordination/${encodeURIComponent(actorId)}`,
+              authentication: {
+                signingKeys: {
+                  activeKeyId: 'fixture',
+                  keys: { fixture: 'disposable-local-signing-'.repeat(3) },
+                },
+              },
+            },
+            driverRetry: { enabled: false },
+            wake: { heartbeatMs: 0, debounceMs: 0 },
+            signal: AbortSignal.timeout(60_000),
+          },
+        )
+        if (result.kind !== 'winner')
+          throw new Error('Bridge lead failed: ' + JSON.stringify(result).slice(0, 5000))
+        const { versions, faults, refused, archived, roundMs } = object(result.out)
+        reportManagedRoundTimes('Managed Bridge', roundMs)
+        if (!Array.isArray(versions) || !Array.isArray(faults))
+          throw new Error('Missing returned paragraphs')
+        expect(faults).toHaveLength(3)
+        expect(new Set(faults).size).toBe(3)
+        expect(versions).toHaveLength(4)
+        expect(new Set(versions.map((row) => row.id)).size).toBe(4)
+        expect(new Set(versions.map((row) => row.outRef)).size).toBe(4)
+        const prior = versions.at(-1)
+        expect(refused).toMatchObject({
+          outcome: 'continuation-refused',
+          delivered: false,
+          error: 'resume-unavailable',
+          handoff: { workerId: prior.id, result: { outRef: prior.outRef } },
+        })
+        expect(archived).toEqual(prior.output)
+        expect(
+          JSON.parse(await readFile(join(directory, 'workspace', 'source-refs.json'), 'utf8')),
+        ).toEqual(prior.output.document)
+        const expected = versions.map((version, i) => ({
+          task:
+            i === 0
+              ? 'Author the first paragraph.'
+              : 'Add this missing source reference: cite-' + faults[i - 1],
+          previous: i === 0 ? undefined : versions[i - 1].id,
+          node: version.id,
+        }))
+        expect(served).toEqual(expected)
+        expect(authorized).toEqual([
+          ...expected.map(({ task, previous }) => ({ task, previous })),
+          { task: changedTask, previous: prior.id },
+        ])
+        const original = versions[0].output
+        const events = (await createFileRunContext(runDir).journal.loadTree(runId)) ?? []
+        expect(events.filter((e) => e.kind === 'spawned' && e.parent === runId)).toHaveLength(4)
+        for (const [round, version] of versions.entries()) {
+          expect(version.output).toMatchObject({
+            document: { id: original.document.id, references: faults.slice(0, round) },
+            thread: original.thread,
+            turns: round + 1,
+            readJournal: true,
+          })
+          if (round === 0) continue
+          expect(createHash('sha256').update(version.output.remembered).digest('hex')).toBe(
+            original.commitment,
+          )
+          expect(events).toContainEqual(
+            expect.objectContaining({
+              kind: 'spawned',
+              id: version.id,
+              successorOf: versions[round - 1].id,
+            }),
+          )
+        }
       },
-    }, 'Lead the paragraph proof.', {
-      runId, runDir, backend, driverBackend: backend,
-      budget: { maxIterations: 50, maxTokens: 2500, deadlineMs: 60_000 },
-      perWorker: { maxIterations: 4, maxTokens: 100 }, workerSlots: 3, maxDepth: 2,
-      deliverable: {
-        describe: 'Four versions of the paragraph with their source references.',
-        check: (value) => typeof value === 'object' && value !== null && 'versions' in value && Array.isArray(value.versions) && value.versions.length === 4,
-      },
-      authorizeMessage: ({ instruction }) => ({ instruction }),
-      authorizeSpawn: ({ profile, task, continuedFrom }) => {
-        authorized.push({ task, previous: continuedFrom })
-        // Narrowing the role is a valid product decision. It cannot inherit the old role's workspace.
-        return { profile: task === changedTask
-          ? { ...profile, tools: { agent_runtime_coordination_submit_result: true } }
-          : profile }
-      },
-      resolveSupervisorTools: ({ profile, task, continuedFrom, nodeId }) => {
-        if (profile.name === 'author') served.push({ task, previous: continuedFrom, node: nodeId })
-        return []
-      },
-      coordination: {
-        publicUrl: ({ port, actorId }) => `http://127.0.0.1:${port}/coordination/${encodeURIComponent(actorId)}`,
-        authentication: { signingKeys: { activeKeyId: 'fixture', keys: { fixture: 'disposable-local-signing-'.repeat(3) } } },
-      },
-      driverRetry: { enabled: false }, wake: { heartbeatMs: 0, debounceMs: 0 },
-      signal: AbortSignal.timeout(60_000),
-    })
-    if (result.kind !== 'winner') throw new Error('Bridge lead failed: ' + JSON.stringify(result).slice(0, 5000))
-    const { versions, faults, refused, archived, roundMs } = object(result.out)
-    reportManagedRoundTimes('Managed Bridge', roundMs)
-    if (!Array.isArray(versions) || !Array.isArray(faults)) throw new Error('Missing returned paragraphs')
-    expect(faults).toHaveLength(3)
-    expect(new Set(faults).size).toBe(3)
-    expect(versions).toHaveLength(4)
-    expect(new Set(versions.map((row) => row.id)).size).toBe(4)
-    expect(new Set(versions.map((row) => row.outRef)).size).toBe(4)
-    const prior = versions.at(-1)
-    expect(refused).toMatchObject({
-      outcome: 'continuation-refused', delivered: false, error: 'resume-unavailable',
-      handoff: { workerId: prior.id, result: { outRef: prior.outRef } },
-    })
-    expect(archived).toEqual(prior.output)
-    expect(JSON.parse(await readFile(join(directory, 'workspace', 'source-refs.json'), 'utf8'))).toEqual(prior.output.document)
-    const expected = versions.map((version, i) => ({
-      task: i === 0 ? 'Author the first paragraph.' : 'Add this missing source reference: cite-' + faults[i - 1],
-      previous: i === 0 ? undefined : versions[i - 1].id,
-      node: version.id,
-    }))
-    expect(served).toEqual(expected)
-    expect(authorized).toEqual([
-      ...expected.map(({ task, previous }) => ({ task, previous })),
-      { task: changedTask, previous: prior.id },
-    ])
-    const original = versions[0].output
-    const events = (await createFileRunContext(runDir).journal.loadTree(runId)) ?? []
-    expect(events.filter((e) => e.kind === 'spawned' && e.parent === runId)).toHaveLength(4)
-    for (const [round, version] of versions.entries()) {
-      expect(version.output).toMatchObject({
-        document: { id: original.document.id, references: faults.slice(0, round) },
-        thread: original.thread, turns: round + 1, readJournal: true,
-      })
-      if (round === 0) continue
-      expect(createHash('sha256').update(version.output.remembered).digest('hex')).toBe(original.commitment)
-      expect(events).toContainEqual(expect.objectContaining({ kind: 'spawned', id: version.id, successorOf: versions[round - 1].id }))
-    }
-  })
-}, 90_000)
+    )
+  },
+  90_000,
+)

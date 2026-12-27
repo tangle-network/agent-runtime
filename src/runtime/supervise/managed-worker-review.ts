@@ -67,7 +67,10 @@ export function bindManagedWorkerSource(
       source.environmentId !== prior.environmentId ||
       source.sessionId !== prior.sessionId)
   )
-    loseManagedWorkerContinuity(review, 'the original managed worker environment or session changed')
+    loseManagedWorkerContinuity(
+      review,
+      'the original managed worker environment or session changed',
+    )
   else if (source && !prior)
     review.binding.source = {
       provider: source.provider,
@@ -123,7 +126,8 @@ export function managedWorkerReviews() {
     const resume = context.continuity === 'resume' ? context.resume : undefined
     const prior = resume && handIns.get(resume.ofWorker)
     const harness = agentHarness(admitted.authorized.harness)
-    const sdk = managerBackend?.backend === 'provider' ? dedicatedReviewSandbox(managerBackend) : undefined
+    const sdk =
+      managerBackend?.backend === 'provider' ? dedicatedReviewSandbox(managerBackend) : undefined
     const supported =
       eligible &&
       profileDigest !== undefined &&
@@ -163,7 +167,10 @@ export function managedWorkerReviews() {
             reviewSandbox: sdk,
             paths: managerBackend.defaults?.retain?.paths,
             rootCleanupBackend: {
-              provider: resolveAgentEnvironmentProvider(managerBackend.provider, managerBackend.registry),
+              provider: resolveAgentEnvironmentProvider(
+                managerBackend.provider,
+                managerBackend.registry,
+              ),
               sandbox: sdk,
             },
           }

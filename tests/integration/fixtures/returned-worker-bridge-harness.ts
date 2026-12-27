@@ -8,8 +8,9 @@ import { within } from '../../helpers/observable-state'
 export const bridgeEntry = process.env.RUNTIME_BRIDGE_PACKAGE_ENTRY
 
 export async function withReturnedWorkerBridge(
-  directory: string, program: URL,
-  work: (seam: Extract<ExecutorConfig, {backend: 'bridge'}>) => Promise<void>,
+  directory: string,
+  program: URL,
+  work: (seam: Extract<ExecutorConfig, { backend: 'bridge' }>) => Promise<void>,
 ) {
   const home = join(directory, 'home')
   const workspace = join(directory, 'workspace')
@@ -43,12 +44,21 @@ export async function withReturnedWorkerBridge(
           throw new Error(`Bridge exited before readiness (${code})`)
         }),
       ]),
-      15_000, 'Bridge listener readiness',
+      15_000,
+      'Bridge listener readiness',
     )
     if (typeof message?.url !== 'string') throw new Error('Bridge supplied no listener')
-    await within(work({
-      backend: 'bridge', bridgeUrl: message.url, bridgeBearer: bearer, cwd: workspace, outputFormat: 'json',
-    }), 70_000, 'Bridge returned hand-ins')
+    await within(
+      work({
+        backend: 'bridge',
+        bridgeUrl: message.url,
+        bridgeBearer: bearer,
+        cwd: workspace,
+        outputFormat: 'json',
+      }),
+      70_000,
+      'Bridge returned hand-ins',
+    )
   } finally {
     if (child.connected) child.disconnect()
     const terminate = setTimeout(() => child.kill('SIGTERM'), 1500)

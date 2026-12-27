@@ -23,7 +23,7 @@ import { createPrivateCasArtifactPort } from '../../../src/runtime/private-cas'
 import type { ProviderWorkspaceCaptureReceipt } from '../../../src/runtime/provider-workspace-retention'
 import { writeAtomicDurableFile } from '../../../src/runtime/supervise/durable-file'
 import { SeatPauseError } from '../../../src/runtime/supervise/seat-chain'
-import { identifyObservationReads } from './observation-read-kind.mjs'
+import { identifyObservationReads, identifyReviewLookups } from './observation-read-kind.mjs'
 import { type Configuration, localUrl, object, record } from './uncertain-create-protocol'
 
 const config = JSON.parse(readFileSync(process.argv[2]!, 'utf8')) as Configuration
@@ -42,12 +42,13 @@ if (managed) {
   }
 }
 const client = new Sandbox({
-    apiKey: 'local-fixture-not-a-secret',
-    baseUrl: config.url,
-    platformUrl: config.url,
-    trustLocalCliAuth: false,
-    directExec: false,
+  apiKey: 'local-fixture-not-a-secret',
+  baseUrl: config.url,
+  platformUrl: config.url,
+  trustLocalCliAuth: false,
+  directExec: false,
 })
+const reviewSandbox = config.scenario === 'managed-owner-loss' ? identifyReviewLookups(client) : client
 const baseProvider = createTangleProvider({
   client,
   name: 'local-http-tangle',
@@ -55,10 +56,12 @@ const baseProvider = createTangleProvider({
     ? { ephemeral: true }
     : {}),
   requireNativeSessionCapture: config.scenario.startsWith('dispatch-'),
-  modelCredentials: managed ? { apiKeyEnv: 'MANAGED_FIXTURE_MODEL', baseUrl: config.url } : createCommandModelCredentialResolver({
-    command: [process.execPath, config.resolver, directory],
-    timeoutMs: 5000,
-  }),
+  modelCredentials: managed
+    ? { apiKeyEnv: 'MANAGED_FIXTURE_MODEL', baseUrl: config.url }
+    : createCommandModelCredentialResolver({
+        command: [process.execPath, config.resolver, directory],
+        timeoutMs: 5000,
+      }),
 })
 let replaySelectedTurn: (() => Promise<AgentSessionRef>) | undefined
 // Returning from yield proves the real consumer processed done before its exact result
@@ -359,13 +362,20 @@ try {
             runId: 'uncertain-create-proof',
             runDir: join(directory, 'run'),
             ...(legacyCapture ? { journal } : {}),
-            ...(config.scenario === 'managed-hand-in' ? {
-              useProfilePrimarySeat: (profile: { name: string }) => profile.name === 'author',
-              selectSeat: async () => ({
-                seat: 'document-author',
-                backend: { backend: 'provider' as const, provider, reviewSandbox: client, requireTerminalEvent: true },
-              }),
-            } : {}),
+            ...(config.scenario === 'managed-hand-in'
+              ? {
+                  useProfilePrimarySeat: (profile: { name: string }) => profile.name === 'author',
+                  selectSeat: async () => ({
+                    seat: 'document-author',
+                    backend: {
+                      backend: 'provider' as const,
+                      provider,
+                      reviewSandbox,
+                      requireTerminalEvent: true,
+                    },
+                  }),
+                }
+              : {}),
             ...(config.holdManagerSeat
               ? {
                   useProfilePrimarySeat: (profile: { name: string }) => profile.name === 'root',
@@ -411,13 +421,13 @@ try {
             backend: {
               backend: 'provider',
               provider,
-              ...(managed && { reviewSandbox: client }),
+              ...(managed && { reviewSandbox }),
               requireTerminalEvent: config.scenario !== 'json-no-terminal',
             },
             driverBackend: {
               backend: 'provider',
               provider,
-              ...(managed && { reviewSandbox: client }),
+              ...(managed && { reviewSandbox }),
               ...(config.scenario === 'json-owner-capture' ? { outputFormat: 'json' } : {}),
               // By default a run without a deadline reads an unreachable execution on for a day.
               ...(config.withoutRunDeadline ? { capacityRetryWindowMs: 0 } : {}),
@@ -477,16 +487,18 @@ try {
               describe: 'the delivered local fixture answer',
               check: (value) => JSON.stringify(value).includes('delivered'),
             },
-            finalizer: managed ? undefined : async (context) => {
-              record(join(directory, 'finalizer.jsonl'), {
-                kind: 'finalizer',
-                at: new Date().toISOString(),
-                delivered: context.delivered.map((row) => ({ id: row.id, outRef: row.outRef })),
-                settled: context.allSettled,
-                budget: context.budget,
-              })
-              return context.delivered[0]?.out
-            },
+            finalizer: managed
+              ? undefined
+              : async (context) => {
+                  record(join(directory, 'finalizer.jsonl'), {
+                    kind: 'finalizer',
+                    at: new Date().toISOString(),
+                    delivered: context.delivered.map((row) => ({ id: row.id, outRef: row.outRef })),
+                    settled: context.allSettled,
+                    budget: context.budget,
+                  })
+                  return context.delivered[0]?.out
+                },
             onDriverAttempt: async (attempt) => {
               record(join(directory, 'attempts.jsonl'), {
                 kind: 'attempt',

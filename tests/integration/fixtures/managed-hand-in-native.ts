@@ -27,7 +27,12 @@ export function managedNativeTurns(directory: string, call: Call, note: Note) {
     do {
       const observed = await command(run, 'observe_agent', { workerId: id, events: false })
       if (observed.status === 'done' && observed.outRef) return observed.output
-      if (observed.error || observed.status === 'failed' || observed.status === 'down' || observed.status === 'cancelled')
+      if (
+        observed.error ||
+        observed.status === 'failed' ||
+        observed.status === 'down' ||
+        observed.status === 'cancelled'
+      )
         throw new Error('Could not observe hand-in: ' + JSON.stringify(observed))
       await delay(60)
     } while (Date.now() < deadline)
@@ -91,7 +96,9 @@ export function managedNativeTurns(directory: string, call: Call, note: Note) {
       await mkdir(store, { recursive: true })
       const file = join(workspace, 'paragraph.txt')
       const session = join(store, createHash('sha256').update(run.sessionId).digest('hex'))
-      const revision = run.reviewPrompt?.match(/Append: (Page 4\.|Third edition\.|Revised in April\.)/u)?.[1]
+      const revision = run.reviewPrompt?.match(
+        /Append: (Page 4\.|Third edition\.|Revised in April\.)/u,
+      )?.[1]
       if (!revision) {
         const child = await command(run, 'spawn_worker', {
           key: 'proofread',

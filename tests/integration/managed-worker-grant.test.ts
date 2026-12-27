@@ -26,7 +26,8 @@ it('a returned manager cannot recreate its previous proxy grant in a different s
   const first = grantedSecrets()
   const other = grantedSecrets()
   const held: Parameters<typeof storeCoordinationSecret>[1] = new Map()
-  const bind = (value: string): NonNullable<CoordinationMcpHandle['bindCredential']> =>
+  const bind =
+    (value: string): NonNullable<CoordinationMcpHandle['bindCredential']> =>
     async (install) => {
       await install({ Authorization: `Bearer ${value}` })
       return async () => {}

@@ -13,9 +13,8 @@ import { recordValue } from '../../src/record-value'
 import { createFileRunContext, createSupervisor, workerFromBackend } from '../../src/runtime/index'
 import type { ExecutorConfig } from '../../src/runtime/supervise/executor-config'
 import type { JudgeWorker } from '../../src/runtime/supervise/judgement'
+import { bridgeEntry, withReturnedWorkerBridge } from './fixtures/returned-worker-bridge-harness'
 import { ProcessFixture, prepareExecutables } from './fixtures/uncertain-create-harness'
-
-import { bridgeEntry, withReturnedWorkerBridge } from './fixtures/returned-worker-bridge'
 
 async function bounded<T>(stage: string, action: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -378,8 +377,11 @@ it.skipIf(!bridgeEntry)(
   async () => {
     const directory = await mkdtemp(join(tmpdir(), 'returned-worker-bridge-'))
     onTestFinished(() => rm(directory, { recursive: true, force: true }))
-    await withReturnedWorkerBridge(directory, new URL('./fixtures/returned-worker-codex.cjs', import.meta.url),
-      (seam) => exerciseRounds(directory, seam))
+    await withReturnedWorkerBridge(
+      directory,
+      new URL('./fixtures/returned-worker-codex.cjs', import.meta.url),
+      (seam) => exerciseRounds(directory, seam),
+    )
   },
   90_000,
 )

@@ -11,16 +11,24 @@ import { SandboxSession } from '@tangle-network/sandbox'
  */
 const origins = new Set()
 const readingResult = new AsyncLocalStorage()
+const reviewingSandbox = new AsyncLocalStorage()
 const requests = channel('undici:request:create')
 const result = SandboxSession.prototype.result
 
 function identifyRequest({ request }) {
-  if (origins.has(request.origin) && request.path.includes('/agents/')) {
+  if (!origins.has(request.origin)) return
+  if (reviewingSandbox.getStore()) request.addHeader('x-fixture-review-lookup', '1')
+  if (request.path.includes('/agents/')) {
     request.addHeader(
       'x-fixture-observation-reader',
       readingResult.getStore() ? 'result' : 'events',
     )
   }
+}
+
+/** Label only the public review client's GET, independently of provider execution lookups. */
+export function identifyReviewLookups(client) {
+  return { get: (...args) => reviewingSandbox.run(true, () => client.get(...args)) }
 }
 
 export function identifyObservationReads(baseUrl) {

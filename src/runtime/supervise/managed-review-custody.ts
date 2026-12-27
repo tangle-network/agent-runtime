@@ -1,8 +1,8 @@
 import { handInFilePaths, parkReviewSandbox } from '../environment-provider/review-sandbox'
-import type { ManagedWorkerReview } from './managed-worker-review'
 import { runAbortable } from './abortable'
 import { errMessage } from './error-message'
-import { WorkerHandInUnavailableError, type RetainedExecutorContext } from './retained-executor'
+import type { ManagedWorkerReview } from './managed-worker-review'
+import { type RetainedExecutorContext, WorkerHandInUnavailableError } from './retained-executor'
 import { releaseScopeRetainedOwnerEnvironment } from './retained-owner-release'
 import { owners } from './retained-owner-state'
 import { settleManagerWork, unconfirmedTeardowns } from './scope-capabilities'
@@ -23,7 +23,9 @@ export class ManagedReviewCustody {
     private readonly workerId: string,
   ) {
     if (review.previousWorkerId && review.reviewSandbox && !retention?.handIn?.priorSession)
-      throw new WorkerHandInUnavailableError('the original managed workspace has no retained admission')
+      throw new WorkerHandInUnavailableError(
+        'the original managed workspace has no retained admission',
+      )
   }
 
   mount(scope: Scope<unknown>): void {
@@ -44,8 +46,7 @@ export class ManagedReviewCustody {
     if (!scope || scope.signal.aborted) return
     if (review.verifyBridge) {
       await settleManagerWork(scope)
-      if (!unconfirmedTeardowns(scope).length)
-        review.register(this.workerId, review.verifyBridge)
+      if (!unconfirmedTeardowns(scope).length) review.register(this.workerId, review.verifyBridge)
       return
     }
     const state = owners.get(scope)
@@ -54,18 +55,44 @@ export class ManagedReviewCustody {
     const source = state?.reviewSource
     const previous = state?.admissions.find((a) => a.phase === 'dispatched')?.controlRef
     const priorSession = state?.admissions.find((a) => a.phase === 'environment')
-    if (!review.coordinationReturnable || !park || !state?.acceptedRef || state.acceptedRef.outcome?.success === false || !sdk || !previous || !source || !priorSession ||
-        source.capabilities?.retainedControl?.previousRun !== true || !source.destroy ||
-        previous.environmentId !== source.id || previous.provider !== source.provider ||
-        priorSession.environmentId !== source.id || priorSession.provider !== source.provider ||
-        previous.executionId !== priorSession.executionId || previous.sessionId !== priorSession.sessionId)
+    if (
+      !review.coordinationReturnable ||
+      !park ||
+      !state?.acceptedRef ||
+      state.acceptedRef.outcome?.success === false ||
+      !sdk ||
+      !previous ||
+      !source ||
+      !priorSession ||
+      source.capabilities?.retainedControl?.previousRun !== true ||
+      !source.destroy ||
+      previous.environmentId !== source.id ||
+      previous.provider !== source.provider ||
+      priorSession.environmentId !== source.id ||
+      priorSession.provider !== source.provider ||
+      previous.executionId !== priorSession.executionId ||
+      previous.sessionId !== priorSession.sessionId
+    )
       return
     // Finalization may ask the nested owner to release as soon as the judged result is public.
     // Reserve the exact current environment before returning. Every other liability is still its own.
     const cleanupBackend = review.rootCleanupBackend
-    const rootCleanup = cleanupBackend?.sandbox === sdk && cleanupBackend.provider === state.provider
+    const rootCleanup =
+      cleanupBackend?.sandbox === sdk && cleanupBackend.provider === state.provider
+    const record = state.context.onEvidence
+    if (!record) throw new Error('managed custody has no durable evidence writer')
+    const grant = review.coordinationGrant?.()
+    const custody = { version: 1, previousRun: previous, rootCleanup, ...(grant ? { grant } : {}) }
+    // The parent can read the result before the first SDK lookup. Cold join must already
+    // know who owns the live box, even if this process never learns its incarnation.
     state.reviewEnvironment = { id: source.id }
     state.reviewSandbox = sdk
+    try {
+      await record({ kind: 'managed-worker-custody-intent', ...custody }, 'managed-worker-custody')
+    } catch (error) {
+      delete state.reviewEnvironment
+      throw error
+    }
     const check = park(async (signal) => {
       try {
         await settleManagerWork(scope)
@@ -74,27 +101,40 @@ export class ManagedReviewCustody {
         const remaining = await releaseScopeRetainedOwnerEnvironment(scope)
         if (remaining.length)
           throw new Error('the managed workspace has unresolved native or checkpoint custody')
-        const stopped = await parkReviewSandbox(sdk, source, previous, signal, handInFilePaths(review.paths),
+        const stopped = await parkReviewSandbox(
+          sdk,
+          source,
+          previous,
+          signal,
+          handInFilePaths(review.paths),
           async (publication) => {
-            await retention?.onEvidence?.({ kind: 'worker-hand-in-files', version: 1, controlRef: previous, publication }, 'hand-in-files')
-          }, async (identity) => {
-            const grant = review.coordinationGrant?.()
-            if (!state.context.onEvidence) throw new Error('managed custody has no durable evidence writer')
-            await state.context.onEvidence({
-              kind: 'managed-worker-custody', version: 1, previousRun: previous, ...identity, rootCleanup,
-              ...(grant ? {grant} : {}),
-            }, 'managed-worker-custody')
-          })
-        const handIn = { ...stopped, priorSession, abandon: (signal?: AbortSignal) => this.release(signal) }
+            await retention?.onEvidence?.(
+              { kind: 'worker-hand-in-files', version: 1, controlRef: previous, publication },
+              'hand-in-files',
+            )
+          },
+          (identity) =>
+            record({ kind: 'managed-worker-custody', ...custody, ...identity }, 'managed-worker-custody'),
+        )
+        const handIn = {
+          ...stopped,
+          priorSession,
+          abandon: (signal?: AbortSignal) => this.release(signal),
+        }
         this.held = {
           provider: source.provider,
           environmentId: source.id,
           handIn,
-          handOver: () => { this.transferred = true; this.held = undefined },
+          handOver: () => {
+            this.transferred = true
+            this.held = undefined
+          },
           release: (signal) => this.release(signal),
         }
       } catch (error) {
-        await retention?.onEvidence?.({kind: 'hand-in-unavailable', reason: errMessage(error)}).catch(() => undefined)
+        await retention
+          ?.onEvidence?.({ kind: 'hand-in-unavailable', reason: errMessage(error) })
+          .catch(() => undefined)
       }
     })
     review.register(this.workerId, check)
@@ -105,7 +145,8 @@ export class ManagedReviewCustody {
   }
 
   get unconfirmedSource() {
-    const source = (this.scope && owners.get(this.scope)?.reviewSource) ?? this.retention?.handIn?.source
+    const source =
+      (this.scope && owners.get(this.scope)?.reviewSource) ?? this.retention?.handIn?.source
     return this.cleanupUnconfirmed && source
       ? [{ provider: source.provider, environmentId: source.id }]
       : []
@@ -125,23 +166,31 @@ export class ManagedReviewCustody {
         const inherited = await this.retention.handIn.abandon(signal)
         if (!inherited.destroyed) return inherited
       } else if (this.scope && state?.reviewSource) {
-          // Join an earlier preparation first; its release intentionally skipped the held source.
-          await state.releasing
-          delete state.reviewEnvironment
-          const remaining = await releaseScopeRetainedOwnerEnvironment(this.scope)
-          if (remaining.length)
-            return { destroyed: false, detail: remaining.map((item) => item.detail ?? item.id).join('; ') }
+        // Join an earlier preparation first; its release intentionally skipped the held source.
+        await state.releasing
+        delete state.reviewEnvironment
+        const remaining = await releaseScopeRetainedOwnerEnvironment(this.scope)
+        if (remaining.length)
+          return {
+            destroyed: false,
+            detail: remaining.map((item) => item.detail ?? item.id).join('; '),
+          }
       }
       await this.review.releaseCredential?.()
       return { destroyed: true }
     }
-    const work = cleanup().catch((error: unknown) => ({ destroyed: false, detail: errMessage(error) }))
+    const work = cleanup().catch((error: unknown) => ({
+      destroyed: false,
+      detail: errMessage(error),
+    }))
     const answer = work.then((result) => {
       this.cleanupUnconfirmed = !result.destroyed
       if (!result.destroyed) this.releaseInFlight = undefined
       return result
     })
     this.releaseInFlight = answer
-    return signal ? runAbortable(() => answer, signal, 'managed workspace release timed out') : answer
+    return signal
+      ? runAbortable(() => answer, signal, 'managed workspace release timed out')
+      : answer
   }
 }

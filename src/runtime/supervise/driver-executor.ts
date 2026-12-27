@@ -1,10 +1,9 @@
 import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
+
 /** A spawned driver mounts a nested Scope over its conserved allocation. Completed drivers
  * join admitted descendants before refunding; cancellation aborts them through the same scope.
  * Journal, identity, replay and accounting remain owned by the ordinary Scope paths. */
 
-import { ManagedReviewCustody } from './managed-review-custody'
-import type { ManagedWorkerReview } from './managed-worker-review'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { contentAddress } from '../../durable/content-address'
 import { ownedTreeRootSpawn } from '../../durable/spawn-journal/spawn-forest'
@@ -23,12 +22,18 @@ import {
   moneyRefusal,
 } from './driver-attempt-evidence'
 import { executableAgentSpecSnapshot } from './executable-spec'
+import { ManagedReviewCustody } from './managed-review-custody'
+import type { ManagedWorkerReview } from './managed-worker-review'
 import {
   attestRuntimeOwnedDeferredExecutor,
   runtimeOwnedScopeOwnerRuntime,
 } from './materialization'
 import type { ExecutorProgress } from './progress'
-import { RetainedExecutionPendingError, retainedExecutorContext, WorkerHandInUnavailableError } from './retained-executor'
+import {
+  RetainedExecutionPendingError,
+  retainedExecutorContext,
+  WorkerHandInUnavailableError,
+} from './retained-executor'
 import { releaseDestroyMs } from './retained-owner-release'
 import {
   closeScopeAdmission,
@@ -331,14 +336,20 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
         // A process may die after journaling the return but before waking the original box.
         // Its successor can reconnect a committed dispatch, never turn that gap into a create.
         const dispatched = prior.find(
-          (event) => event.id === seam.nodeId && event.kind === 'execution-admitted' &&
+          (event) =>
+            event.id === seam.nodeId &&
+            event.kind === 'execution-admitted' &&
             event.admission.phase === 'dispatched',
         )
-        if (dispatched?.kind !== 'execution-admitted' ||
-            dispatched.admission.phase !== 'dispatched' ||
-            dispatched.admission.controlRef.environmentId !== parentSpawn.continues.environmentId) {
+        if (
+          dispatched?.kind !== 'execution-admitted' ||
+          dispatched.admission.phase !== 'dispatched' ||
+          dispatched.admission.controlRef.environmentId !== parentSpawn.continues.environmentId
+        ) {
           throw new RetainedExecutionPendingError(
-            new ValidationError('managed hand-in recovery has no dispatch on the original workspace'),
+            new ValidationError(
+              'managed hand-in recovery has no dispatch on the original workspace',
+            ),
             'nested-recovery',
           )
         }
@@ -599,7 +610,8 @@ function isTerminalAdmissionRefusal(error: unknown): boolean {
       ? error.cause
       : error
   return (
-    (failure instanceof WorkerHandInUnavailableError || isCredentialRefusal(failure) ||
+    (failure instanceof WorkerHandInUnavailableError ||
+      isCredentialRefusal(failure) ||
       (failure instanceof RetainedExecutionPendingError &&
         failure.phase === 'admission' &&
         failure.pendingCause === 'request-rejected')) &&

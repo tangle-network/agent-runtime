@@ -138,9 +138,12 @@ export async function storeCoordinationSecret(
       else secrets.delete(name)
       const status = cause instanceof Error ? errorHttpStatus(cause) : undefined
       if (managedRound === 'return' && (status === 404 || status === 409 || status === 412))
-        throw new WorkerHandInUnavailableError('the managed worker grant no longer matches its receipt', {
-          cause,
-        })
+        throw new WorkerHandInUnavailableError(
+          'the managed worker grant no longer matches its receipt',
+          {
+            cause,
+          },
+        )
       throw cause
     }
     await entry.release().catch((cleanup) => {
