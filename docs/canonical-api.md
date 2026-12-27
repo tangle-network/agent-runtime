@@ -50,7 +50,7 @@ A receipt header cost does not prove complete campaign billing.
 
 The system is four steps, each with a named entry point:
 
-1. **Describe the agent as data.** A **profile** is the whole agent: `systemPrompt + skills + tools + mcp + knowledge + memory + rag`, one combined surface.
+1. **Describe the agent as data.** A **profile** is the whole agent, each part in its own field ([how to write one](https://github.com/tangle-network/agent-sdk/blob/main/packages/agent-interface/docs/agent-profile.md)).
 2. **Run it.** A driver steers workers over rounds: `runPersonified` composes a combinator (`loopUntil`, `fanout`, …) over the `Supervisor`, spending K rounds against one persistent, journaled artifact from a *conserved budget pool*, so any two topologies you compare cost the same by construction.
 3. **Score it on a benchmark.** Either the `ADAPTERS` registry driven by `runGate` over the Supervisor, or an `AgenticSurface` driven by `runBenchmark`/`runAgentic`.
 4. **Improve it on three partitions.**
@@ -93,8 +93,8 @@ It is separate from `runToolLoop` and `streamToolLoop` in `/tool-loop`, which ru
 
 ## 1.5 The AgentProfile rule: author the profile, the substrate materializes it
 
-An `AgentProfile` contains the agent's system prompt, skills, tools, MCP servers, subagents, hooks, permissions, memory, retrieval configuration, and model settings.
-Skills remain separate resources that the runtime can invoke; do not concatenate them into the system prompt.
+[Write an AgentProfile](https://github.com/tangle-network/agent-sdk/blob/main/packages/agent-interface/docs/agent-profile.md) says which field each part of an agent belongs in, and what each harness does with it.
+Skills remain separate resources that the harness opens when needed; do not concatenate them into the system prompt.
 Package-owned skills can remain in their source repository.
 Reference the skill by an immutable commit and Runtime resolves it before a worktree worker starts:
 
@@ -148,7 +148,8 @@ Supported fields, native hooks, and session reload behavior depend on the select
 A missing materialization capability belongs in the owning substrate.
 
 The supervisor authors complete worker profiles and uses existing coordination controls to revise work from observed results.
-Include the instructions, skills, tools, resources, hooks, subagents, and model settings needed for each task.
+Include the instructions, skills, tools, resources, subagents, and model settings needed for each task.
+A hired worker that carries hooks, MCP servers or connections is refused unless the owner of the run allowed them.
 See [adaptation boundaries](./learning-flywheel.md#adaptation-boundaries) for model requests, sandbox prompts, steering acknowledgements, and session reload limits.
 
 ## 2. Decision table: "I want to ___ → use ___ → NOT ___"

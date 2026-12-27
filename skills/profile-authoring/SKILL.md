@@ -46,7 +46,8 @@ Start from an admitted profile that already ran. Change `name`, `description` an
 - `harness`, `model.provider`, `model.default`: a triple the harness serves and `allowedModels` admits; a vendor harness runs only its vendor's models.
 - `model.metadata.credentialSource`: who pays. Leave it out. Set it only when the admitted profile for that seat names one, and then copy that value. `"subscription"` starts only where this run has a subscription or connected plan for that harness and provider; a `tangle-router` worker needs no value.
 - `tools`: a native tool you leave out stays on, subagents included; `false` needs its reason in `metadata.toolsOff`. Native ids only from the harness table in the contract reference; Runtime keys as `agent_runtime_coordination_<verb>: true`, exactly that prefix.
-- `prompt`: the role in `instructions[0]`, the procedure after it; no `systemPrompt`, and no `appendSystemPrompt` on Codex or Gemini.
+- `prompt`: the role, in `instructions`; no `systemPrompt`, and no `appendSystemPrompt` on Codex or Gemini.
+- Every other part has its own field: a procedure is a skill in `resources.skills`, a helper is an entry in `subagents`. [Write an AgentProfile](https://github.com/tangle-network/agent-sdk/blob/main/packages/agent-interface/docs/agent-profile.md) has a whole example and what each harness takes. Runtime refuses `hooks`, MCP servers and connections on an agent you hire unless the run's owner allowed them.
 - `resources`: `failOnError: true`; hand each file by path and let Runtime read the bytes, never retype it into `content`.
 
 Write coordination keys on every child: one that names none, under a parent that can spawn, inherits spawn rights but no product verbs.

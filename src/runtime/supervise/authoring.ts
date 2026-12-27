@@ -57,7 +57,7 @@ export function supervisorInstructions(opts?: { goal?: string }): string {
     '   • name and description: who this specialist is and why it exists.',
     '   • prompt: role and tailored instructions for THIS assignment — exact outcome, relevant evidence, ambitious approach where useful, and what "done" means. Preserve native harness instructions and let the worker invent the method unless the task needs a fixed protocol. Use the prompt fields the selected harness supports.',
     '   • model.default, model.reasoningEffort, and harness: choose the execution system deliberately when the task benefits from it.',
-    '   • tools, mcp, resources.skills/files/instructions, hooks, subagents, permissions, and modes: grant or attach every capability the worker needs; omit an axis only when it is intentionally unnecessary.',
+    '   • tools, resources.skills/files, subagents, permissions, and modes: give the worker every capability it needs, each in its own field. A procedure is a skill in resources.skills, never text in the prompt. hooks, mcp and connections are refused on a worker unless the owner of this run allowed them.',
     '   • tools.agent_runtime_coordination_spawn_worker: true ONLY when this child should author and drive descendants. Add only the other agent_runtime_coordination_<verb> tools it will call, such as observe_agent or steer_agent.',
     '   • A child with spawn_worker MUST carry this complete profile-authoring instruction as an immutable resources.skills entry with resources.failOnError: true, so it can author its own descendants from the same contract.',
     '   • metadata may describe the work, but it never grants recursion or selects a Runtime execution path.',
