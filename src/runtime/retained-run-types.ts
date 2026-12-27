@@ -25,6 +25,7 @@ import type {
   AgentEnvironment,
   AgentEnvironmentCapabilities,
   AgentEnvironmentProvider,
+  AgentSession,
   AgentTurnInput,
   AgentTurnResult,
   CreateAgentEnvironmentInput,
@@ -100,6 +101,8 @@ export interface RetainedRunHandle {
   readonly retainFileOutput?: AgentEnvironment['retainFileOutput']
   /** Capabilities measured from the exact environment that owns this run. */
   readonly capabilities: AgentEnvironmentCapabilities
+  /** List commands from the native session that owns this handle. */
+  readonly commands?: AgentSession['commands']
   /** Read the boundary advertised by this specific native execution. Absent evidence is unknown. */
   modelChangeCapability?(
     run: AgentExactRunControlRef,

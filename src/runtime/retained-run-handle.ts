@@ -300,6 +300,9 @@ export function createRetainedRunHandle(
     get capabilities() {
       return structuredClone(measuredCapabilities)
     },
+    ...(measuredCapabilities.sessions.commands !== false && typeof session.commands === 'function'
+      ? { commands: session.commands.bind(session) }
+      : {}),
     ...(environment.retainFileOutput && measuredCapabilities.workspace?.retainFileOutput === true
       ? {
           retainFileOutput: async (
