@@ -20,7 +20,11 @@ const ECHOED_SECRET = `ghp_${'A1b2C3d4E5'.repeat(4).slice(0, 36)}`
  * Sandbox client and Tangle provider to a server that refuses it with a catalogued, retryable
  * failure, a request id and a body; the persisted attempt must carry all three per create.
  */
-it('a refused create records each attempt’s status, request id and redacted body', async () => {
+it.each([
+  { status: 500, code: 'OPERATION_FAILED', attempts: 3 },
+  // Its client has asked for the whole bound by then. More creates would only keep full hosts busy.
+  { status: 503, code: 'CAPACITY_EXHAUSTED', attempts: 1 },
+])('a create refused with $code records $attempts attempts, each with its status, request id and redacted body', async (refusal) => {
   const directory = await mkdtemp(join(tmpdir(), 'refused-create-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const requests: string[] = []
@@ -38,14 +42,15 @@ it('a refused create records each attempt’s status, request id and redacted bo
       return
     }
     if (request.method === 'POST' && path === '/v1/sandboxes') creates += 1
-    response.writeHead(500, {
+    response.writeHead(refusal.status, {
       'content-type': 'application/json',
+      ...(refusal.status === 503 && { 'retry-after': '1' }),
       'x-request-id': `req-create-${creates}`,
     })
     response.end(
       JSON.stringify({
         error: {
-          code: 'OPERATION_FAILED',
+          code: refusal.code,
           // agent-eval replaces a credential-shaped value whole, and Runtime redacts per line, so
           // the echoed credential's line is dropped and the reason on its own line survives.
           message: `No host has capacity for this sandbox\ncaller ${ECHOED_SECRET}`,
@@ -118,14 +123,14 @@ it('a refused create records each attempt’s status, request id and redacted bo
   const record = records[0]
   expect(record, JSON.stringify(records)).toBeDefined()
   // The driver's own record (journaled as `driver-attempt`) names the refusal and its request.
-  expect(record?.error).toContain('HTTP 500')
+  expect(record?.error).toContain(`HTTP ${refusal.status}`)
   expect(record?.error).toMatch(/request req-create-\d+/u)
   expect(record?.error).toContain('No host has capacity')
   // Every create the runtime made is kept, each with what the server answered.
   const attempts = record?.createAttempts ?? []
-  expect(attempts.length, JSON.stringify(record)).toBe(3)
+  expect(attempts.length, JSON.stringify(record)).toBe(refusal.attempts)
   for (const [index, attempt] of attempts.entries()) {
-    expect(attempt).toMatchObject({ attempt: index + 1, status: 500, code: 'OPERATION_FAILED' })
+    expect(attempt).toMatchObject({ attempt: index + 1, status: refusal.status, code: refusal.code })
     expect(attempt.requestId).toMatch(/^req-create-\d+$/u)
     expect(attempt.error).toContain('No host has capacity')
   }

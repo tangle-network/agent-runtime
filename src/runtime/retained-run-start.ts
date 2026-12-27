@@ -104,6 +104,10 @@ const RETAINED_ENVIRONMENT_MATERIALIZATION_MS = 120_000
  * `OPERATION_FAILED`, is tried again with the same idempotency key after a pause of an eighth of
  * the bound (at most 15 s). The last failure stops the driver, named. Nothing was dispatched.
  * (#2670)
+ *
+ * One create has already asked for room for the whole bound when Sandbox still answers
+ * `CAPACITY_EXHAUSTED`, so it is the last one: on 2026-12-27 24 refused workers of two teams kept
+ * asking two full hosts for six minutes each before their leads heard of it.
  */
 const RETAINED_CREATE_TRIES = 3
 
@@ -188,15 +192,14 @@ async function createRetainedEnvironment(
     } catch (error) {
       const timedOut = error instanceof RetainedMaterializationTimeoutError
       if (!timedOut && aborted()) throw error
-      attempts.push(
-        boundaryAttempt(
-          create,
-          timedOut ? 'timed-out' : 'refused',
-          Date.now() - startedAt,
-          timedOut ? error.cause : error,
-        ),
+      const attempt = boundaryAttempt(
+        create,
+        timedOut ? 'timed-out' : 'refused',
+        Date.now() - startedAt,
+        timedOut ? error.cause : error,
       )
-      const again = timedOut || operationFailed(error)
+      attempts.push(attempt)
+      const again = attempt.code !== 'CAPACITY_EXHAUSTED' && (timedOut || operationFailed(error))
       if (!again || create === RETAINED_CREATE_TRIES || aborted())
         throw timedOut
           ? new RetainedMaterializationTimeoutError(create, attempts, error.cause)
