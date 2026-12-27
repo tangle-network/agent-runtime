@@ -753,3 +753,120 @@ it.each(['preflight', 'provider-get', 'dispatch'] as const)(
     }
   }, 90_000,
 )
+
+it('keeps a stopped hand-in steerable on its original worker after a capacity wait expires', async () => {
+  const { fixture, client, backend } = await returnedSandbox()
+  await fixture.control({ finish: true })
+  const context = createFileRunContext(join(fixture.directory, 'run'))
+  const runId = 'capacity-expired-hand-in'
+  const capacityRetryWindowMs = 4_500
+  const signal = AbortSignal.timeout(45_000)
+  const brief = 'brief-' + randomUUID()
+  const fault = 'repair-' + randomUUID()
+  const task = 'Review the document.'
+  const result = await createSupervisor().run(
+    {
+      name: 'editor',
+      async act(_task, scope) {
+        const coordination = createCoordinationTools({
+          scope,
+          blobs: context.blobs,
+          makeWorkerAgent: workerFromBackend({ ...backend, capacityRetryWindowMs }),
+          perWorker: { maxIterations: 2, maxTokens: 100 },
+        })
+        await coordination.ready()
+        const call = async (name: string, args: Record<string, unknown>) => {
+          const tool = coordination.tools.find((entry) => entry.name === name)!
+          return recordValue(await tool.handler(args)) ?? {}
+        }
+        const original = await call('spawn_worker', {
+          key: 'document',
+          profile: { name: 'author', harness: 'codex', model: { provider: 'offline', default: 'fixture-model' } },
+          task: `Draft the document. Remember ${brief}.`,
+        })
+        if (typeof original.workerId !== 'string') throw new Error('Original assignment was refused')
+        const author = original.workerId
+        await coordination.awaitSettlement([author], signal)
+        const observe = (workerId: string) => call('observe_agent', { workerId, events: false })
+        const prior = await observe(author)
+        const output = recordValue(prior.output)
+        expect(prior).toMatchObject({ status: 'done', outRef: expect.any(String) })
+        expect(output).toMatchObject({ documentId: expect.any(String), commitment: expect.any(String), fixes: [] })
+        const source = (await fixture.state()).runs[0]!
+        await fixture.wait('the original sandbox stops', async () =>
+          (await client.get(source.environmentId)).status === 'stopped')
+        const incarnation = (await client.get(source.environmentId)).filesystemIncarnationId
+        expect(incarnation).toEqual(expect.any(String))
+        const draft = join(fixture.directory, source.environmentId, 'draft.json')
+        const before = await readFile(draft, 'utf8')
+
+        await fixture.control({ refuseReviewWakes: 100, fullReviewHost: source.environmentId })
+        const steer = () => call('steer_agent', {
+          workerId: author,
+          instruction: `Supply the missing source for ${fault}.`,
+        })
+        const attempted = await steer()
+        expect(attempted).toMatchObject({ outcome: 'continuation-admitted', priorWorkerId: author })
+        const failedId = String(attempted.workerId)
+        await coordination.awaitSettlement([failedId], signal)
+        const expired = await fixture.state()
+        const refusals = expired.requests.filter((row) => row.kind === 'resume-capacity-refused')
+        expect(refusals.length).toBeGreaterThan(0)
+        expect(refusals.every((row) => row.environmentId === source.environmentId && row.status === 503)).toBe(true)
+        expect(Date.now() - Date.parse(String(refusals[0]!.at))).toBeGreaterThanOrEqual(capacityRetryWindowMs)
+        expect(expired.runs).toHaveLength(1)
+        const failed = await observe(failedId)
+        expect(failed.status).not.toBe('done')
+        expect(scope.budget.committedTokens).toBe(5)
+        expect(scope.budget.reservedTokens).toBe(0)
+        expect(await observe(author)).toMatchObject({ status: 'done', outRef: prior.outRef, output: prior.output })
+        expect(expired.lost, 'the waiting successor relinquishes the stopped hand-in to its author').not.toContain(source.environmentId)
+        expect(await client.get(source.environmentId)).toMatchObject({
+          id: source.environmentId, status: 'stopped', filesystemIncarnationId: incarnation,
+        })
+        expect(await readFile(draft, 'utf8')).toBe(before)
+
+        await fixture.control({ refuseReviewWakes: 0 })
+        const retried = await steer()
+        expect(retried).toMatchObject({ outcome: 'continuation-admitted', priorWorkerId: author })
+        const retryId = String(retried.workerId)
+        expect(retryId).not.toBe(failedId)
+        await coordination.awaitSettlement([retryId], signal)
+        const revision = await observe(retryId)
+        expect(revision).toMatchObject({
+          status: 'done',
+          continuity: {
+            status: 'same', previousWorkerId: author,
+            environmentId: source.environmentId, sessionId: source.sessionId,
+          },
+          output: { documentId: output!.documentId, recalled: brief, fixes: [fault], previous: [] },
+        })
+        const remembered = recordValue(revision.output)?.remembered
+        if (typeof remembered !== 'string') throw new Error('No secret from the original native conversation')
+        expect(createHash('sha256').update(remembered).digest('hex')).toBe(output!.commitment)
+        expect(JSON.parse(await readFile(draft, 'utf8'))).toMatchObject({ documentId: output!.documentId, fixes: [fault] })
+        expect(scope.budget.committedTokens).toBe(10)
+        const history = (await context.journal.loadTree(runId)) ?? []
+        expect(history.some((event) => event.kind === 'execution-admitted' && event.id === failedId &&
+          event.admission.phase === 'dispatched')).toBe(false)
+        expect(history).toContainEqual(expect.objectContaining({
+          kind: 'execution-admitted', id: retryId,
+          admission: expect.objectContaining({ phase: 'dispatched', previousRun: source.runControlRef }),
+        }))
+        return 'revised'
+      },
+    },
+    task,
+    {
+      ...context, runId, workerSlots: 1, budget: { maxIterations: 12, maxTokens: 1000 },
+      rootIdentity: { profileDigest: canonicalCandidateDigest({ name: 'editor' }), taskDigest: canonicalCandidateDigest(task) },
+      signal,
+    },
+  )
+  expect(result, JSON.stringify(result)).toMatchObject({ kind: 'winner', out: 'revised' })
+  const final = await fixture.state()
+  expect(final.failures).toEqual([])
+  expect(final.boxes).toHaveLength(1)
+  expect(final.runs).toHaveLength(2)
+  expect(final.requests.filter((row) => row.kind === 'delete').map((row) => row.environmentId)).toEqual([final.boxes[0]!.id])
+}, 60_000)
