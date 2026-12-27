@@ -165,6 +165,8 @@ export interface ProviderInvocationEnd {
   readonly unavailable?: {
     readonly signal: string
     readonly cause: string
+    /** The payer could not afford the turn. */
+    readonly money?: true
     readonly failure?: AgentTurnFailure
     /** The producer's dated reset, when it gave one outside `failure` (a legacy outcome). */
     readonly resetAt?: string

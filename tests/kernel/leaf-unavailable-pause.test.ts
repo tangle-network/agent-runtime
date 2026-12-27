@@ -330,6 +330,95 @@ it.each([true, false])(
   },
 )
 
+/** The Router's refusal as OpenCode journals it, whether the money is gone or only held. */
+const NO_MONEY =
+  'opencode execution failed: OpenCode prompt returned an invalid assistant message (APIError 402) ' +
+  "(upstream code balance_below_useful_answer): This key's remaining budget is below $2.4076"
+const NOT_ALLOWED =
+  'opencode execution failed: OpenCode prompt returned an invalid assistant message (APIError 402) ' +
+  '(upstream code model_not_allowed): This key may not use the model'
+
+describe('a leaf whose payer could not afford its turn', () => {
+  it.each([
+    { ends: 'goes on once the money is back', refused: 1, error: NO_MONEY, turns: 2, end: 'done' },
+    // The limit its lead has: three refusals while nobody else of the run is at work.
+    { ends: 'ends when nothing frees any', refused: 99, error: NO_MONEY, turns: 3, end: 'down' },
+    { ends: 'ends at once on another 402', refused: 99, error: NOT_ALLOWED, turns: 1, end: 'down' },
+  ])('$ends', async ({ refused, error, turns, end }) => {
+    const fixture = await leafFixture({
+      failure: (dispatch) => (dispatch <= refused ? error : undefined),
+    })
+    await fixture.run(async (scope) => {
+      scope.spawn(fixture.worker(), 'work', { budget: { maxIterations: 1, maxTokens: 50 } })
+      const settled = await scope.next()
+      expect(settled?.kind).toBe(end)
+      if (settled?.kind === 'down') expect(settled.reason).toContain('402')
+      return 'observed'
+    })
+    expect(fixture.dispatches).toHaveLength(turns)
+    // Every turn ran in the one environment, which is gone at the end.
+    expect(fixture.creates()).toBe(1)
+    expect(await fixture.liveEnvironments()).toEqual([])
+    const pauses = (await fixture.leafEvents()).filter((event) => event.kind === 'paused')
+    expect(pauses).toHaveLength(turns - 1)
+    for (const pause of pauses)
+      expect(pause).toMatchObject({ signal: 'balance_below_useful_answer' })
+  })
+
+  it('waits as long as another worker holds the money, and goes on when that one ends', async () => {
+    let free!: () => void
+    const freed = new Promise<void>((resolve) => {
+      free = resolve
+    })
+    let holding = true
+    const fixture = await leafFixture({ failure: () => (holding ? NO_MONEY : undefined) })
+    await fixture.run(async (scope) => {
+      scope.spawn(fixture.worker(), 'work', { budget: { maxIterations: 1, maxTokens: 40 } })
+      scope.spawn(
+        Object.assign(
+          { name: 'holder', act: async () => 'unused' },
+          {
+            executorSpec: {
+              profile: testAgentProfile('holder'),
+              harness: null,
+              executorFactory: (): ReturnType<ExecutorFactory<unknown>> => ({
+                runtime: 'router' as const,
+                execute: async () => {
+                  await freed
+                  holding = false
+                  return {
+                    out: 'held it',
+                    outRef: 'holder',
+                    spent: {
+                      iterations: 1,
+                      tokens: { input: 1, output: 1 },
+                      usd: 0,
+                      ms: 0,
+                    },
+                  }
+                },
+                teardown: async () => ({ destroyed: true }),
+                resultArtifact: () => {
+                  throw new Error('the result was returned')
+                },
+              }),
+            },
+          },
+        ),
+        'hold',
+        { budget: { maxIterations: 1, maxTokens: 40 } },
+      )
+      // More refusals than a worker nobody waits with would get.
+      while (fixture.dispatches.length < 5) await new Promise((resolve) => setTimeout(resolve, 5))
+      free()
+      expect((await scope.next())?.kind).toBe('done')
+      expect((await scope.next())?.kind).toBe('done')
+      return 'observed'
+    })
+    expect(fixture.dispatches.length).toBeGreaterThanOrEqual(6)
+  })
+})
+
 describe('a leaf whose model provider refuses its turn for capacity', () => {
   it('retains a verified native receipt for every exact invocation before reusing or deleting its environment', async () => {
     const captures: NativeCaptureRequest[] = []

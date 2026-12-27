@@ -14,6 +14,8 @@ export class RunMoney {
   private readonly agents = new Set<() => boolean>()
   private readonly waiting = new Set<() => void>()
   private ended = 0
+  /** The run's root pauses where money would stop it, so its refused agents wait with it. */
+  pauses = false
 
   /** How often an agent stopped working. Read it with `held()`, and `returned` misses none since. */
   get ends(): number {
@@ -50,6 +52,34 @@ export class RunMoney {
       this.waiting.add(done)
       signal.addEventListener('abort', done, { once: true })
     })
+  }
+}
+
+/** One agent's refusals for money in a row: the one rule for a lead and a worker. */
+export class MoneyRefusals {
+  private total = 0
+  private alone = 0
+
+  /** Count one more. `gone` says that `limit` of them came with nobody else of the run at work. */
+  count(progressed: boolean, money: RunMoney | undefined, limit: number): 'held' | 'gone' {
+    this.total = progressed ? 1 : this.total + 1
+    this.alone = money?.held() === true ? 0 : progressed ? 1 : this.alone + 1
+    // The provider can give an ended call's money back a moment late, so one refusal is no answer.
+    return this.alone >= Math.max(2, limit) ? 'gone' : 'held'
+  }
+
+  clear(): void {
+    this.total = this.alone = 0
+  }
+
+  get any(): boolean {
+    return this.total > 0
+  }
+
+  /** What the pause doubles over. With nobody else at work it waits for a late refund, so it
+   *  starts short again. */
+  get streak(): number {
+    return this.alone || this.total
   }
 }
 

@@ -9,7 +9,9 @@ import {
 import type { RetainedExecutorContext } from '../supervise/retained-executor'
 import type { MaterializedResources, Spend, UsageEvent } from '../supervise/types'
 import {
+  DEFAULT_INITIAL_BACKOFF_MS,
   reportedResetAt,
+  type UnavailablePausePolicy,
   unavailablePauseMs,
   unavailableResumeAt,
 } from '../supervise/upstream-unavailable'
@@ -28,6 +30,8 @@ interface Invocation {
   retention: RetainedExecutorContext | undefined
   executionId: string
   recovering: boolean
+  /** The turn before was refused for money. */
+  afterMoneyRefusal?: boolean
 }
 
 /** A new environment now backs this execution; the identity the provider issued is evidence. */
@@ -278,6 +282,16 @@ export async function* runProviderExecution(
   }
 }
 
+/** Money can come back at any moment, so the first pauses for it are as short as a lead's. */
+const moneyPauseMs = (streak: number, policy: UnavailablePausePolicy): number =>
+  unavailablePauseMs(streak, {
+    ...policy,
+    unavailablePauseMs: Math.min(
+      policy.unavailablePauseMs ?? DEFAULT_INITIAL_BACKOFF_MS,
+      DEFAULT_INITIAL_BACKOFF_MS,
+    ),
+  })
+
 /** After a refused turn, wait out the pause and open the continuation; undefined ends the execution. */
 async function pauseForContinuation(
   scope: ProviderExecutorScope,
@@ -297,6 +311,12 @@ async function pauseForContinuation(
   ) {
     return undefined
   }
+  const money = refusal.money
+    ? invocation.retention?.refusedForMoney?.(
+        invocation.afterMoneyRefusal === true && !ended.madeProgress,
+      )
+    : undefined
+  if (refusal.money && money === undefined) return undefined
   // The same pause rule a driver follows: doubling per refusal in a row, restarting after a
   // refused turn that still did work. Only the deadline, cancellation and budget end it.
   const refusalsInARow = ended.madeProgress ? 1 : refusalsBefore + 1
@@ -304,7 +324,9 @@ async function pauseForContinuation(
   const reset = unavailableResumeAt(reportedResetAt(refusal, now), now)
   const pauseMs =
     reset === undefined
-      ? unavailablePauseMs(refusalsInARow, options.unavailablePause || {})
+      ? money === undefined
+        ? unavailablePauseMs(refusalsInARow, options.unavailablePause || {})
+        : moneyPauseMs(money.streak, options.unavailablePause || {})
       : Math.max(1_000, reset - now)
   await invocation.retention?.onPause?.({
     attempt,
@@ -314,7 +336,12 @@ async function pauseForContinuation(
     pauseMs,
     madeProgress: ended.madeProgress,
   })
-  await sleep(pauseMs, signal)
+  const left = new AbortController()
+  const waiting = AbortSignal.any([signal, left.signal])
+  // Money another agent's call held can come back before the pause ends.
+  void money?.returned(waiting).then(() => left.abort())
+  await sleep(pauseMs, waiting)
+  left.abort()
   // Cancelled or past its deadline during the pause: the refused turn's committed result is
   // the execution's outcome, and the kept environment is released by teardown.
   signal.throwIfAborted()
@@ -331,6 +358,7 @@ async function pauseForContinuation(
       retention: next,
       executionId: next.executionId,
       recovering: false,
+      afterMoneyRefusal: money !== undefined,
     },
   }
 }

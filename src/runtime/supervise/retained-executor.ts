@@ -95,6 +95,13 @@ export interface RetainedExecutorContext {
    *  committed its result: the scope journals `task` as the next `execution-input` and answers the
    *  new invocation's context. A Scope leaf has it; an owner's driver re-enters instead. */
   readonly continueInvocation?: (task: unknown) => Promise<RetainedExecutorContext>
+  /** Asked when a turn ended because the payer could not afford it, by the rule a lead follows.
+   *  `again` says that the node's last turn ended so too and this one did no work. `undefined` ends
+   *  the node: the money is gone. Otherwise it pauses, `streak` refusals in, and goes on early once
+   *  `returned` resolves. Absent, a node never waits for money. */
+  readonly refusedForMoney?: (
+    again: boolean,
+  ) => { readonly streak: number; returned(signal: AbortSignal): Promise<void> } | undefined
   /** Journal a pause of this node on an unavailable upstream: infrastructure time. */
   readonly onPause?: (pause: RetainedExecutorPause) => Promise<void>
   /** Take over a stopped manager's end-of-turn workspace capture, run after the turn's result

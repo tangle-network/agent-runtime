@@ -156,6 +156,8 @@ export function unavailableSignalOfFailure(failure: {
  *  deadline. An authored `driverRetry.maxCauseFailures` replaces it. */
 export const sameCauseLimit = (): number => runtimeLimitCount('same-cause-attempts')
 
+/** The first wait before a failed drive, and before a turn refused for money, is sent again. */
+export const DEFAULT_INITIAL_BACKOFF_MS = 2_000
 const DEFAULT_UNAVAILABLE_PAUSE_MS = 15_000
 const DEFAULT_MAX_UNAVAILABLE_PAUSE_MS = 300_000
 

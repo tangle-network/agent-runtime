@@ -12,6 +12,7 @@ import {
   type RetainedChildRecovery,
   type RetainedExecutorContext,
 } from './retained-executor'
+import { MoneyRefusals, type RunMoney } from './run-money'
 import { DEFAULT_BUDGET_STOP_HOLD_MS } from './scope-capabilities'
 import { childNode } from './scope-child-start'
 import type { ChildAdmission, LiveChild, ScopeArgs } from './scope-contract'
@@ -20,6 +21,7 @@ import { assertValidSpend } from './spend-validation'
 import { binaryTextStore } from './stored-binary-text'
 import type { TraceRootWriter } from './trace-root'
 import type { Budget, NodeExecutionIdentity, NodeId, SpawnOpts, Spend } from './types'
+import { sameCauseLimit } from './upstream-unavailable'
 
 /** Own the retained child invocation and its durable writes. */
 export function createChildRetention({
@@ -37,6 +39,7 @@ export function createChildRetention({
   admission,
   readLive,
   completeEvidence,
+  money,
 }: {
   args: ScopeArgs
   controller: AbortController
@@ -52,6 +55,7 @@ export function createChildRetention({
   admission: ChildAdmission
   readLive: () => LiveChild
   completeEvidence: () => Promise<void>
+  money: RunMoney
 }) {
   const retainedWrites = new Set<Promise<void>>()
   let retainedWritesClosed = false
@@ -151,6 +155,19 @@ export function createChildRetention({
           overBudget(opts.budget, spent) ||
           (admission.deadlineAtMs !== undefined && now() > admission.deadlineAtMs)
       : undefined
+  const moneyRefusals = new MoneyRefusals()
+  const refusedForMoney: NonNullable<RetainedExecutorContext['refusedForMoney']> = (again) => {
+    const live = readLive()
+    // Read before the count, so money that comes back meanwhile ends the wait at once.
+    const { ends } = money
+    live.refusedForMoneyAt = chargedTokens(live.spent.tokens)
+    const answer = moneyRefusals.count(!again, money, sameCauseLimit())
+    if (answer === 'gone' && !money.pauses) return undefined
+    return {
+      streak: moneyRefusals.streak,
+      returned: (signal) => money.returned(signal, ends),
+    }
+  }
   const retainedContext = (
     continuing:
       | {
@@ -221,6 +238,7 @@ export function createChildRetention({
       readLive().transcriptEvidenceRecorded = true
     },
     onPause,
+    refusedForMoney,
     continueInvocation: async (nextTask) => {
       controller.signal.throwIfAborted()
       const live = readLive()
