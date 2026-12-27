@@ -35,7 +35,10 @@ export function identifyReviewLookups(client) {
 
 /** Distinguish the actual Tangle provider's reconnect from the SDK's physical wake checks. */
 export function identifyProviderLookups(provider) {
-  return { ...provider, get: (...args) => reconnectingProvider.run(true, () => provider.get(...args)) }
+  return {
+    ...provider,
+    get: (...args) => reconnectingProvider.run(true, () => provider.get(...args)),
+  }
 }
 
 export function identifyObservationReads(baseUrl) {

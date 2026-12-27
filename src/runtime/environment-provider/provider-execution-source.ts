@@ -221,7 +221,12 @@ async function retainedExecution(
           retention.deadlineMs,
           capacityRetryWindowMs,
           (refusal, nextAttemptAt, waitDeadlineAt) =>
-            executorObservation(args.scope.ctx)?.machine({ state: 'refused', refusal, nextAttemptAt, waitDeadlineAt }),
+            executorObservation(args.scope.ctx)?.machine({
+              state: 'refused',
+              refusal,
+              nextAttemptAt,
+              waitDeadlineAt,
+            }),
         )
       } catch (cause) {
         throw new WorkerHandInUnavailableError(
@@ -332,15 +337,22 @@ async function retainedExecution(
       }
       // Tangle validates its SDK acknowledgement inside dispatch. A contradictory reply
       // may describe paid work, including when the adapter raises before returning a reference.
-      if (retention.handIn && causeChain(thrown).some((cause) =>
-        cause instanceof RetainedRunDispatchBindingError ||
-        (cause instanceof Error && (
-          Reflect.get(cause, 'code') === DISPATCH_EXECUTION_CHANGED_CODE ||
-          cause.message === 'sandbox dispatch returned a session id different from the requested session' ||
-          cause.message === 'sandbox dispatch returned an exact control reference for another run' ||
-          cause.message === 'sandbox dispatch did not return the exact run control reference'
-        ))
-      )) throw new RetainedExecutionPendingError(thrown, 'provider-contract')
+      if (
+        retention.handIn &&
+        causeChain(thrown).some(
+          (cause) =>
+            cause instanceof RetainedRunDispatchBindingError ||
+            (cause instanceof Error &&
+              (Reflect.get(cause, 'code') === DISPATCH_EXECUTION_CHANGED_CODE ||
+                cause.message ===
+                  'sandbox dispatch returned a session id different from the requested session' ||
+                cause.message ===
+                  'sandbox dispatch returned an exact control reference for another run' ||
+                cause.message ===
+                  'sandbox dispatch did not return the exact run control reference')),
+        )
+      )
+        throw new RetainedExecutionPendingError(thrown, 'provider-contract')
       const refused = causeChain(thrown).find((cause) => cause instanceof SeatCheckpointProofError)
       if (refused) {
         signal.throwIfAborted()

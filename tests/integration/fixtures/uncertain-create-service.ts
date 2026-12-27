@@ -103,7 +103,9 @@ let reviewStop: ReturnType<typeof Promise.withResolvers<void>> | undefined
 let remainingReviewRefusals = 0
 let fullReviewHost: string | undefined
 let firstReviewRefusal: PromiseWithResolvers<void> | undefined
-let switchedReturn: { stage: 'preflight' | 'provider-get' | 'dispatch'; source: string; reported: string } | undefined
+let switchedReturn:
+  | { stage: 'preflight' | 'provider-get' | 'dispatch'; source: string; reported: string }
+  | undefined
 let identityReply: PromiseWithResolvers<void> | undefined
 const holds = new Set<ServerResponse>()
 const subscriptionClosed = Promise.withResolvers<void>()
@@ -820,10 +822,21 @@ async function runtime(
           message: 'retained predecessor no longer owns this session',
         })
     }
-    if (input.previousRun !== undefined && switchedReturn?.source === environmentId && switchedReturn.stage === 'dispatch') {
-      const reported = state.runs.find((candidate) => candidate.environmentId === switchedReturn!.reported)!
-      note('return-identity-switched', { stage: 'dispatch', requested: environmentId, reported: reported.environmentId,
-        requestedSessionId: input.sessionId, reportedSessionId: reported.sessionId })
+    if (
+      input.previousRun !== undefined &&
+      switchedReturn?.source === environmentId &&
+      switchedReturn.stage === 'dispatch'
+    ) {
+      const reported = state.runs.find(
+        (candidate) => candidate.environmentId === switchedReturn!.reported,
+      )!
+      note('return-identity-switched', {
+        stage: 'dispatch',
+        requested: environmentId,
+        reported: reported.environmentId,
+        requestedSessionId: input.sessionId,
+        reportedSessionId: reported.sessionId,
+      })
       await identityReply?.promise
       // Echo the other real worker's receipt. No new native turn ran under either identity.
       return sse(response, terminal(reported, scenario).slice(0, 1))
@@ -1254,7 +1267,11 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       )
       const result = await fetch(localUrl(link.url), {
         method: 'POST',
-        headers: { ...link.headers, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+        headers: {
+          ...link.headers,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+        },
         body: JSON.stringify({ jsonrpc: '2.0', id: 'owner-loss-probe', method: 'tools/list' }),
         signal: AbortSignal.timeout(3000),
       }).catch(() => undefined)
@@ -1263,21 +1280,26 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       note('managed-endpoint-probe', {
         environmentId: id,
         status: result?.status ?? null,
-        accepted: listing?.id === 'owner-loss-probe' && !listing.error && Array.isArray(tools) &&
+        accepted:
+          listing?.id === 'owner-loss-probe' &&
+          !listing.error &&
+          Array.isArray(tools) &&
           tools.some((entry) => object(entry).name === 'read_journal'),
       })
     }
     if (typeof control.replaceManagedFilesystem === 'string') {
       const id = control.replaceManagedFilesystem
       const previous = reviewIncarnations.get(id)
-      if (!previous || !stoppedBoxes.delete(id)) throw new Error('Replacement requires the stopped original box')
+      if (!previous || !stoppedBoxes.delete(id))
+        throw new Error('Replacement requires the stopped original box')
       const incarnation = randomUUID()
       renameSync(join(directory, id), join(directory, id + '-' + previous))
       mkdirSync(join(directory, id))
       reviewIncarnations.set(id, incarnation)
       note('managed-filesystem-replaced', { environmentId: id, previous, incarnation })
     }
-    if (typeof control.holdAuthorReviewLookup === 'boolean') holdAuthorReviewLookup = control.holdAuthorReviewLookup
+    if (typeof control.holdAuthorReviewLookup === 'boolean')
+      holdAuthorReviewLookup = control.holdAuthorReviewLookup
     if (control.holdRevisedHandIn === true) reviewStop = Promise.withResolvers<void>()
     if (typeof control.rejectStopFor === 'string') rejectStopFor = control.rejectStopFor
     if (typeof control.rejectDeleteFor === 'string') rejectDeleteFor = control.rejectDeleteFor
@@ -1286,16 +1308,21 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     if (control.releaseRevisedHandIn === true) reviewStop?.resolve()
     if (control.switchReturnedIdentity) {
       const { stage, source, reported } = object(control.switchReturnedIdentity)
-      if (source === reported || typeof source !== 'string' || typeof reported !== 'string' ||
-          ![source, reported].every((id) => state.boxes.some((box) => box.id === id)) ||
-          (stage !== 'preflight' && stage !== 'provider-get' && stage !== 'dispatch'))
+      if (
+        source === reported ||
+        typeof source !== 'string' ||
+        typeof reported !== 'string' ||
+        ![source, reported].every((id) => state.boxes.some((box) => box.id === id)) ||
+        (stage !== 'preflight' && stage !== 'provider-get' && stage !== 'dispatch')
+      )
         throw new Error('Switch requires two distinct existing boxes and a resume stage')
       switchedReturn = { stage, source, reported }
       identityReply = stage === 'preflight' ? undefined : Promise.withResolvers<void>()
     }
     if (control.releaseIdentityReply === true) identityReply?.resolve()
     if (control.refuseFirstReviewResume === true) remainingReviewRefusals = 1
-    if (typeof control.refuseReviewWakes === 'number') remainingReviewRefusals = control.refuseReviewWakes
+    if (typeof control.refuseReviewWakes === 'number')
+      remainingReviewRefusals = control.refuseReviewWakes
     if (typeof control.fullReviewHost === 'string') fullReviewHost = control.fullReviewHost
     if (control.holdFirstRegionRefusal === true) firstReviewRefusal = Promise.withResolvers<void>()
     if (control.releaseFirstRegionRefusal === true) firstReviewRefusal?.resolve()
@@ -1514,7 +1541,10 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       })
     }
     if (request.method === 'GET' && request.headers['x-fixture-review-lookup'] === '1') {
-      if (holdAuthorReviewLookup && state.boxes.some((box) => box.id === id && object(box.backend.profile).name === 'author')) {
+      if (
+        holdAuthorReviewLookup &&
+        state.boxes.some((box) => box.id === id && object(box.backend.profile).name === 'author')
+      ) {
         note('managed-review-lookup-held', { environmentId: id })
         holds.add(response)
         response.once('close', () => holds.delete(response))
@@ -1522,10 +1552,21 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       }
       note('managed-review-lookup', { environmentId: id, absent: state.lost.includes(id) })
     }
-    if (request.method === 'GET' && switchedReturn?.source === id &&
-        ((switchedReturn.stage === 'preflight' && stoppedBoxes.has(id) && request.headers['x-fixture-review-lookup'] === '1') ||
-         (switchedReturn.stage === 'provider-get' && resumedBoxes.has(id) && request.headers['x-fixture-provider-lookup'] === '1'))) {
-      note('return-identity-switched', { stage: switchedReturn.stage, requested: id, reported: switchedReturn.reported })
+    if (
+      request.method === 'GET' &&
+      switchedReturn?.source === id &&
+      ((switchedReturn.stage === 'preflight' &&
+        stoppedBoxes.has(id) &&
+        request.headers['x-fixture-review-lookup'] === '1') ||
+        (switchedReturn.stage === 'provider-get' &&
+          resumedBoxes.has(id) &&
+          request.headers['x-fixture-provider-lookup'] === '1'))
+    ) {
+      note('return-identity-switched', {
+        stage: switchedReturn.stage,
+        requested: id,
+        reported: switchedReturn.reported,
+      })
       await identityReply?.promise
       return json(response, 200, boxInfo(switchedReturn.reported))
     }

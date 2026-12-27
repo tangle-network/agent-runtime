@@ -14,7 +14,10 @@ import { recordValue } from '../../src/record-value'
 import { createFileRunContext, createSupervisor, workerFromBackend } from '../../src/runtime/index'
 import type { ExecutorConfig } from '../../src/runtime/supervise/executor-config'
 import type { JudgeWorker } from '../../src/runtime/supervise/judgement'
-import { identifyProviderLookups, identifyReviewLookups } from './fixtures/observation-read-kind.mjs'
+import {
+  identifyProviderLookups,
+  identifyReviewLookups,
+} from './fixtures/observation-read-kind.mjs'
 import { bridgeEntry, withReturnedWorkerBridge } from './fixtures/returned-worker-bridge-harness'
 import { ProcessFixture, prepareExecutables } from './fixtures/uncertain-create-harness'
 
@@ -116,31 +119,46 @@ async function exerciseRounds(
           if (!output) throw new Error('The hand-in has no document')
           const observe = coordination.tools.find((tool) => tool.name === 'observe_agent')!
           const observed = recordValue(await observe.handler({ workerId, events: false }))!
-          const expected = version === 0 ? { status: 'fresh' } : { status: 'same', previousWorkerId: ids.at(-1) }
+          const expected =
+            version === 0 ? { status: 'fresh' } : { status: 'same', previousWorkerId: ids.at(-1) }
           if (fixture) {
             const runs = (await fixture.state()).runs
             const first = runs[0]!
             const actual = runs.at(-1)!
             expect(observed.continuity).toMatchObject({
-              ...expected, backend: 'provider', provider: actual.runControlRef.provider,
-              environmentId: actual.environmentId, sessionId: actual.sessionId,
+              ...expected,
+              backend: 'provider',
+              provider: actual.runControlRef.provider,
+              environmentId: actual.environmentId,
+              sessionId: actual.sessionId,
             })
-            expect([actual.environmentId, actual.sessionId]).toEqual([first.environmentId, first.sessionId])
+            expect([actual.environmentId, actual.sessionId]).toEqual([
+              first.environmentId,
+              first.sessionId,
+            ])
             if (version > 0) {
               const prior = runs.filter((run) => run.environmentId === first.environmentId).at(-2)!
               const journal = await context.journal.loadTree(runId)
-              expect(journal).toContainEqual(expect.objectContaining({
-                kind: 'execution-admitted', id: workerId, admission: expect.objectContaining({
-                  phase: 'dispatched', previousRun: prior.runControlRef, controlRef: actual.runControlRef,
+              expect(journal).toContainEqual(
+                expect.objectContaining({
+                  kind: 'execution-admitted',
+                  id: workerId,
+                  admission: expect.objectContaining({
+                    phase: 'dispatched',
+                    previousRun: prior.runControlRef,
+                    controlRef: actual.runControlRef,
+                  }),
                 }),
-              }))
+              )
             }
           } else {
             const path = join(directory, 'workspace')
             const workspace = await stat(path, { bigint: true })
             expect(output.nativeThreadId).toMatch(/^[a-f0-9-]{36}$/u)
             expect(observed.continuity).toMatchObject({
-              ...expected, backend: 'bridge', workspaceId: `${workspace.dev}:${workspace.ino}:${workspace.birthtimeNs}`,
+              ...expected,
+              backend: 'bridge',
+              workspaceId: `${workspace.dev}:${workspace.ino}:${workspace.birthtimeNs}`,
               sessionId: output.nativeThreadId,
             })
           }
@@ -532,17 +550,20 @@ it('returns three hand-ins through the Sandbox SDK and releases the box between 
   expect(state.lost.toSorted()).toEqual(state.boxes.map((box) => box.id).toSorted())
 }, 90_000)
 
-it.each([Infinity, Number.MAX_VALUE])('describes a returned worker wait with no calendar date (%s)', (waitDeadlineAt) => {
-  const report = admissionWaitReport({
-    machineWait: { since: 0, refusals: 1, nextAttemptAt: Number.MAX_VALUE, waitDeadlineAt },
-  })
-  expect(report).toMatchObject({
-    waitingForMachine: { waitDeadlineAt: null, nextAttemptAt: null },
-    waitNote: expect.stringContaining('no capacity wait deadline within the calendar range'),
-  })
-  expect(report.waitNote).toContain('original computer and files')
-  expect(report.waitNote).not.toContain('smaller `resources`')
-})
+it.each([Infinity, Number.MAX_VALUE])(
+  'describes a returned worker wait with no calendar date (%s)',
+  (waitDeadlineAt) => {
+    const report = admissionWaitReport({
+      machineWait: { since: 0, refusals: 1, nextAttemptAt: Number.MAX_VALUE, waitDeadlineAt },
+    })
+    expect(report).toMatchObject({
+      waitingForMachine: { waitDeadlineAt: null, nextAttemptAt: null },
+      waitNote: expect.stringContaining('no capacity wait deadline within the calendar range'),
+    })
+    expect(report.waitNote).toContain('original computer and files')
+    expect(report.waitNote).not.toContain('smaller `resources`')
+  },
+)
 
 it.each(['region-full', 'cancel-next', 'first-host-full'] as const)(
   'rotates the shared provider probe across two returned workers (%s)',
@@ -574,16 +595,25 @@ it.each(['region-full', 'cancel-next', 'first-host-full'] as const)(
           for (const name of ['editorial', 'citations']) {
             const admitted = await call('spawn_worker', {
               key: name,
-              profile: { name, harness: 'codex', model: { provider: 'offline', default: 'fixture-model' } },
+              profile: {
+                name,
+                harness: 'codex',
+                model: { provider: 'offline', default: 'fixture-model' },
+              },
               task: 'Draft your document. Remember brief-' + randomUUID(),
             })
             const id = String(admitted.workerId)
             await wait(id)
-            expect(coordination.settled().find((row) => row.id === id)).toMatchObject({ status: 'done' })
+            expect(coordination.settled().find((row) => row.id === id)).toMatchObject({
+              status: 'done',
+            })
             ids.push(id)
           }
           const revise = async (id: string) => {
-            const result = await call('steer_agent', { workerId: id, instruction: 'Add the source for repair-' + randomUUID() })
+            const result = await call('steer_agent', {
+              workerId: id,
+              instruction: 'Add the source for repair-' + randomUUID(),
+            })
             expect(result).toMatchObject({ outcome: 'continuation-admitted', priorWorkerId: id })
             return String(result.workerId)
           }
@@ -597,25 +627,45 @@ it.each(['region-full', 'cancel-next', 'first-host-full'] as const)(
           })
           const first = await revise(ids[0]!)
           await fixture.wait('first physical wake is in flight', async () =>
-            (await fixture.state()).requests.some((row) => row.kind === 'first-region-probe-held'))
+            (await fixture.state()).requests.some((row) => row.kind === 'first-region-probe-held'),
+          )
           let second: string
           try {
             second = await revise(ids[1]!)
-            await fixture.wait('the second returned worker has reached provider admission', async () =>
-              (await context.journal.loadTree(runId))?.some((row) =>
-                row.kind === 'execution-admitted' && row.id === second && row.admission.phase === 'intent') ?? false)
+            await fixture.wait(
+              'the second returned worker has reached provider admission',
+              async () =>
+                (await context.journal.loadTree(runId))?.some(
+                  (row) =>
+                    row.kind === 'execution-admitted' &&
+                    row.id === second &&
+                    row.admission.phase === 'intent',
+                ) ?? false,
+            )
           } finally {
             await fixture.control({ releaseFirstRegionRefusal: true })
           }
           const waitDeadlineAt = new Date(scope.budget.deadlineMs).toISOString()
           for (const workerId of [first, second]) {
-            await expect.poll(() => call('observe_agent', { workerId })).toMatchObject({
-              waitingForMachine: { refusals: expect.any(Number), nextAttemptAt: expect.any(String), waitDeadlineAt },
-              waitNote: expect.stringContaining(waitDeadlineAt),
-            })
-            const notices = coordination.history().flatMap(({ event }) =>
-              event.type === 'finding' && event.finding.fromWorker === workerId &&
-              event.finding.analyst === 'machine' ? [recordValue(event.finding.findings)] : [])
+            await expect
+              .poll(() => call('observe_agent', { workerId }))
+              .toMatchObject({
+                waitingForMachine: {
+                  refusals: expect.any(Number),
+                  nextAttemptAt: expect.any(String),
+                  waitDeadlineAt,
+                },
+                waitNote: expect.stringContaining(waitDeadlineAt),
+              })
+            const notices = coordination
+              .history()
+              .flatMap(({ event }) =>
+                event.type === 'finding' &&
+                event.finding.fromWorker === workerId &&
+                event.finding.analyst === 'machine'
+                  ? [recordValue(event.finding.findings)]
+                  : [],
+              )
             expect(notices).toHaveLength(1)
             expect(notices[0]).toMatchObject({ state: 'waiting-for-machine', waitDeadlineAt })
             const notice = String(notices[0]?.note)
@@ -624,15 +674,23 @@ it.each(['region-full', 'cancel-next', 'first-host-full'] as const)(
             expect(notice).toContain('requests deletion')
             expect(notice).toContain('Ask for any published files')
             expect(notice).not.toContain('smaller `resources`')
-            expect(Date.parse(String(notices[0]?.nextAttemptAt))).toBeLessThan(Date.parse(waitDeadlineAt))
+            expect(Date.parse(String(notices[0]?.nextAttemptAt))).toBeLessThan(
+              Date.parse(waitDeadlineAt),
+            )
           }
           if (cancelProbe) {
-            await fixture.wait('the other host reports the second region refusal', async () => refusals(await fixture.state()).length >= 2)
+            await fixture.wait(
+              'the other host reports the second region refusal',
+              async () => refusals(await fixture.state()).length >= 2,
+            )
             await call('cancel_worker', { workerId: first })
           }
           await wait(second)
           if (!cancelProbe) await wait(first)
-          const accepted = coordination.settled().filter((row) => row.status === 'done').map((row) => row.id)
+          const accepted = coordination
+            .settled()
+            .filter((row) => row.status === 'done')
+            .map((row) => row.id)
           expect(accepted).toContain(second)
           if (cancelProbe) expect(accepted).not.toContain(first)
           else expect(accepted).toContain(first)
@@ -645,7 +703,10 @@ it.each(['region-full', 'cancel-next', 'first-host-full'] as const)(
         runId,
         workerSlots: 2,
         budget: { maxIterations: 12, maxTokens: 1000, deadlineMs: 45_000 },
-        rootIdentity: { profileDigest: canonicalCandidateDigest({ name: 'editor' }), taskDigest: canonicalCandidateDigest('Edit both paragraphs.') },
+        rootIdentity: {
+          profileDigest: canonicalCandidateDigest({ name: 'editor' }),
+          taskDigest: canonicalCandidateDigest('Edit both paragraphs.'),
+        },
         signal,
       },
     )
@@ -654,18 +715,26 @@ it.each(['region-full', 'cancel-next', 'first-host-full'] as const)(
     expect(state.failures).toEqual([])
     expect(state.boxes).toHaveLength(2)
     const [first, second] = state.runs.map((run) => run.environmentId)
-    const wakes = state.requests.filter((row) => row.kind === 'resume-capacity-refused' || row.kind === 'resume')
+    const wakes = state.requests.filter(
+      (row) => row.kind === 'resume-capacity-refused' || row.kind === 'resume',
+    )
     const expected = oneHostFull
       ? [first, second, first, first]
-      : cancelProbe ? [first, second, second, second] : [first, second, first, second, first]
+      : cancelProbe
+        ? [first, second, second, second]
+        : [first, second, first, second, first]
     expect(wakes.map((row) => row.environmentId)).toEqual(expected)
-    expect(wakes.filter((row) => row.kind === 'resume-capacity-refused')).toHaveLength(oneHostFull ? 2 : 3)
+    expect(wakes.filter((row) => row.kind === 'resume-capacity-refused')).toHaveLength(
+      oneHostFull ? 2 : 3,
+    )
     if (oneHostFull) expect(wakes[1]).toMatchObject({ kind: 'resume', environmentId: second })
     const times = wakes.map((row) => Date.parse(String(row.at)))
     for (const [i, minimum] of (oneHostFull ? [1000, 0, 1000] : [1000, 2000, 4000]).entries()) {
       expect(times[i + 1]! - times[i]!).toBeGreaterThanOrEqual(minimum)
     }
-    expect(state.runs.filter((run) => run.environmentId === first)).toHaveLength(cancelProbe ? 1 : 2)
+    expect(state.runs.filter((run) => run.environmentId === first)).toHaveLength(
+      cancelProbe ? 1 : 2,
+    )
     expect(state.runs.filter((run) => run.environmentId === second)).toHaveLength(2)
     expect(state.runs).toHaveLength(cancelProbe ? 3 : 4)
   },
@@ -683,101 +752,169 @@ it.each(['preflight', 'provider-get', 'dispatch'] as const)(
     const signal = AbortSignal.timeout(40_000)
     let successor: string | undefined
     let inspected = false
-    const result = await createSupervisor().run({
-      name: 'editor',
-      async act(_input, scope) {
-        const coordination = createCoordinationTools({
-          scope, blobs: context.blobs, makeWorkerAgent: workerFromBackend(backend),
-          perWorker: { maxIterations: 2, maxTokens: 100 },
-        })
-        await coordination.ready()
-        const call = async (name: string, args: Record<string, unknown>) =>
-          recordValue(await coordination.tools.find((tool) => tool.name === name)!.handler(args)) ?? {}
-        const ids: string[] = []
-        for (const name of ['author', 'reviewer']) {
-          const admitted = await call('spawn_worker', {
-            key: name,
-            profile: { name, harness: 'codex', model: { provider: 'offline', default: 'fixture-model' } },
-            task: 'Remember brief-' + randomUUID() + ' and write the document.',
+    const result = await createSupervisor().run(
+      {
+        name: 'editor',
+        async act(_input, scope) {
+          const coordination = createCoordinationTools({
+            scope,
+            blobs: context.blobs,
+            makeWorkerAgent: workerFromBackend(backend),
+            perWorker: { maxIterations: 2, maxTokens: 100 },
           })
-          const id = String(admitted.workerId)
-          await coordination.awaitSettlement([id], signal)
-          expect(coordination.settled().find((item) => item.id === id)).toMatchObject({ status: 'done' })
-          ids.push(id)
-        }
-        await fixture.wait('both stopped boxes have been read back', async () => {
-          const { boxes, requests } = await fixture.state()
-          return boxes.length === 2 && boxes.every((box) => {
-            const stop = requests.findIndex((row) => row.kind === 'stop' && row.environmentId === box.id)
-            return stop >= 0 && requests.slice(stop + 1).some((row) =>
-              row.kind === 'managed-review-lookup' && row.environmentId === box.id)
-          })
-        })
-        const [source, other] = (await fixture.state()).runs
-        expect(source!.environmentId).not.toBe(other!.environmentId)
-        expect(source!.sessionId).not.toBe(other!.sessionId)
-        const prior = await call('observe_agent', { workerId: ids[0], events: false })
-        expect(prior.continuity).toMatchObject({
-          status: 'fresh', environmentId: source!.environmentId, sessionId: source!.sessionId,
-        })
-        await fixture.control({ switchReturnedIdentity: { stage, source: source!.environmentId, reported: other!.environmentId } })
-        const steer = await call('steer_agent', { workerId: ids[0], instruction: 'Correct the reference repair-' + randomUUID() })
-        if (stage === 'preflight') {
-          expect(steer).toMatchObject({
-            outcome: 'continuation-refused', error: 'resume-unavailable',
-            handoff: { workerId: ids[0], result: { outRef: prior.outRef, output: prior.output } },
-          })
-        } else {
-          expect(steer).toMatchObject({ outcome: 'continuation-admitted', priorWorkerId: ids[0] })
-          successor = String(steer.workerId)
-          try {
-            await fixture.wait('the provider holds its mismatched identity reply', async () =>
-              (await fixture.state()).requests.some((row) => row.kind === 'return-identity-switched' && row.stage === stage))
-            const live = await call('observe_agent', { workerId: successor, events: false })
-            expect(live.continuity).toMatchObject({ status: 'pending' })
-            expect(live.continuity).not.toHaveProperty('environmentId')
-            expect(live.continuity).not.toHaveProperty('sessionId')
-          } finally {
-            await fixture.control({ releaseIdentityReply: true })
+          await coordination.ready()
+          const call = async (name: string, args: Record<string, unknown>) =>
+            recordValue(
+              await coordination.tools.find((tool) => tool.name === name)!.handler(args),
+            ) ?? {}
+          const ids: string[] = []
+          for (const name of ['author', 'reviewer']) {
+            const admitted = await call('spawn_worker', {
+              key: name,
+              profile: {
+                name,
+                harness: 'codex',
+                model: { provider: 'offline', default: 'fixture-model' },
+              },
+              task: 'Remember brief-' + randomUUID() + ' and write the document.',
+            })
+            const id = String(admitted.workerId)
+            await coordination.awaitSettlement([id], signal)
+            expect(coordination.settled().find((item) => item.id === id)).toMatchObject({
+              status: 'done',
+            })
+            ids.push(id)
           }
-          await coordination.awaitSettlement([successor], signal)
-          const observed = await call('observe_agent', { workerId: successor, events: false })
-          const continuity = recordValue(observed.continuity)
-          expect(continuity?.status).toBe('unavailable')
-          expect(continuity).not.toHaveProperty('environmentId')
-          expect(continuity).not.toHaveProperty('sessionId')
-          expect(observed.status).not.toBe('done')
-        }
-        expect(await call('observe_agent', { workerId: ids[0], events: false }))
-          .toMatchObject({ outRef: prior.outRef, output: prior.output, continuity: prior.continuity })
-        inspected = true
-        return 'observed'
+          await fixture.wait('both stopped boxes have been read back', async () => {
+            const { boxes, requests } = await fixture.state()
+            return (
+              boxes.length === 2 &&
+              boxes.every((box) => {
+                const stop = requests.findIndex(
+                  (row) => row.kind === 'stop' && row.environmentId === box.id,
+                )
+                return (
+                  stop >= 0 &&
+                  requests
+                    .slice(stop + 1)
+                    .some(
+                      (row) => row.kind === 'managed-review-lookup' && row.environmentId === box.id,
+                    )
+                )
+              })
+            )
+          })
+          const [source, other] = (await fixture.state()).runs
+          expect(source!.environmentId).not.toBe(other!.environmentId)
+          expect(source!.sessionId).not.toBe(other!.sessionId)
+          const prior = await call('observe_agent', { workerId: ids[0], events: false })
+          expect(prior.continuity).toMatchObject({
+            status: 'fresh',
+            environmentId: source!.environmentId,
+            sessionId: source!.sessionId,
+          })
+          await fixture.control({
+            switchReturnedIdentity: {
+              stage,
+              source: source!.environmentId,
+              reported: other!.environmentId,
+            },
+          })
+          const steer = await call('steer_agent', {
+            workerId: ids[0],
+            instruction: 'Correct the reference repair-' + randomUUID(),
+          })
+          if (stage === 'preflight') {
+            expect(steer).toMatchObject({
+              outcome: 'continuation-refused',
+              error: 'resume-unavailable',
+              handoff: { workerId: ids[0], result: { outRef: prior.outRef, output: prior.output } },
+            })
+          } else {
+            expect(steer).toMatchObject({ outcome: 'continuation-admitted', priorWorkerId: ids[0] })
+            successor = String(steer.workerId)
+            try {
+              await fixture.wait('the provider holds its mismatched identity reply', async () =>
+                (await fixture.state()).requests.some(
+                  (row) => row.kind === 'return-identity-switched' && row.stage === stage,
+                ),
+              )
+              const live = await call('observe_agent', { workerId: successor, events: false })
+              expect(live.continuity).toMatchObject({ status: 'pending' })
+              expect(live.continuity).not.toHaveProperty('environmentId')
+              expect(live.continuity).not.toHaveProperty('sessionId')
+            } finally {
+              await fixture.control({ releaseIdentityReply: true })
+            }
+            await coordination.awaitSettlement([successor], signal)
+            const observed = await call('observe_agent', { workerId: successor, events: false })
+            const continuity = recordValue(observed.continuity)
+            expect(continuity?.status).toBe('unavailable')
+            expect(continuity).not.toHaveProperty('environmentId')
+            expect(continuity).not.toHaveProperty('sessionId')
+            expect(observed.status).not.toBe('done')
+          }
+          expect(await call('observe_agent', { workerId: ids[0], events: false })).toMatchObject({
+            outRef: prior.outRef,
+            output: prior.output,
+            continuity: prior.continuity,
+          })
+          inspected = true
+          return 'observed'
+        },
       },
-    }, task, {
-      ...context, runId, workerSlots: 2, budget: { maxIterations: 12, maxTokens: 1000 },
-      rootIdentity: { profileDigest: canonicalCandidateDigest({ name: 'editor' }), taskDigest: canonicalCandidateDigest(task) },
-      signal,
-    })
+      task,
+      {
+        ...context,
+        runId,
+        workerSlots: 2,
+        budget: { maxIterations: 12, maxTokens: 1000 },
+        rootIdentity: {
+          profileDigest: canonicalCandidateDigest({ name: 'editor' }),
+          taskDigest: canonicalCandidateDigest(task),
+        },
+        signal,
+      },
+    )
     expect(inspected, JSON.stringify(result)).toBe(true)
     const state = await fixture.state()
     expect(state.failures).toEqual([])
     expect(state.boxes).toHaveLength(2)
     expect(state.runs).toHaveLength(2)
     const [source, other] = state.runs
-    expect(state.requests).toContainEqual(expect.objectContaining({
-      kind: 'return-identity-switched', stage, requested: source!.environmentId, reported: other!.environmentId,
-      ...(stage === 'dispatch' && { requestedSessionId: source!.sessionId, reportedSessionId: other!.sessionId }),
-    }))
-    expect(state.requests.filter((row) => row.kind === 'resume').map((row) => row.environmentId))
-      .toEqual(stage === 'preflight' ? [] : [source!.environmentId])
+    expect(state.requests).toContainEqual(
+      expect.objectContaining({
+        kind: 'return-identity-switched',
+        stage,
+        requested: source!.environmentId,
+        reported: other!.environmentId,
+        ...(stage === 'dispatch' && {
+          requestedSessionId: source!.sessionId,
+          reportedSessionId: other!.sessionId,
+        }),
+      }),
+    )
+    expect(
+      state.requests.filter((row) => row.kind === 'resume').map((row) => row.environmentId),
+    ).toEqual(stage === 'preflight' ? [] : [source!.environmentId])
     const events = (await context.journal.loadTree(runId)) ?? []
-    expect(events.filter((row) => row.kind === 'spawned' && row.parent === runId)).toHaveLength(stage === 'preflight' ? 2 : 3)
+    expect(events.filter((row) => row.kind === 'spawned' && row.parent === runId)).toHaveLength(
+      stage === 'preflight' ? 2 : 3,
+    )
     if (successor) {
-      const admissions = events.flatMap((row) => row.kind === 'execution-admitted' && row.id === successor ? [row.admission] : [])
+      const admissions = events.flatMap((row) =>
+        row.kind === 'execution-admitted' && row.id === successor ? [row.admission] : [],
+      )
       expect(admissions.filter((row) => row.phase === 'dispatched')).toEqual([])
-      if (stage === 'dispatch') expect(admissions).toContainEqual(expect.objectContaining({
-        phase: 'environment', environmentId: source!.environmentId, sessionId: source!.sessionId,
-      }))
+      if (stage === 'dispatch')
+        expect(admissions).toContainEqual(
+          expect.objectContaining({
+            phase: 'environment',
+            environmentId: source!.environmentId,
+            sessionId: source!.sessionId,
+          }),
+        )
     }
-  }, 90_000,
+  },
+  90_000,
 )

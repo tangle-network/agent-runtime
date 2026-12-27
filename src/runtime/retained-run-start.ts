@@ -382,16 +382,29 @@ export async function startRetainedRun(
     environment = existing
   } else if (options.existingEnvironmentId !== undefined) {
     assertStableText(options.existingEnvironmentId, 'retained environment id')
-    const existing = await options.provider.get(options.existingEnvironmentId, { signal: attachmentSignal })
+    const existing = await options.provider.get(options.existingEnvironmentId, {
+      signal: attachmentSignal,
+    })
     attachmentSignal?.throwIfAborted()
     try {
-      if (!existing || existing.id !== options.existingEnvironmentId || existing.provider !== options.provider.name)
+      if (
+        !existing ||
+        existing.id !== options.existingEnvironmentId ||
+        existing.provider !== options.provider.name
+      )
         throw new Error('retained provider environment is unavailable or has another identity')
-      await assertRetainedEnvironmentOwnership(options.provider, existing, options.environment.idempotencyKey)
+      await assertRetainedEnvironmentOwnership(
+        options.provider,
+        existing,
+        options.environment.idempotencyKey,
+      )
       environment = existing
     } catch (cause) {
       if (options.turn.previousRun)
-        throw new RetainedPredecessorUnavailableError('the original provider workspace could not be bound before dispatch', { cause })
+        throw new RetainedPredecessorUnavailableError(
+          'the original provider workspace could not be bound before dispatch',
+          { cause },
+        )
       throw cause
     }
   } else {
@@ -583,7 +596,8 @@ async function dispatchRetainedRun(
           exactSession(environment, previousRun)
         } catch (cause) {
           throw new RetainedPredecessorUnavailableError(
-            'the original native session could not be bound before dispatch', { cause },
+            'the original native session could not be bound before dispatch',
+            { cause },
           )
         }
       }

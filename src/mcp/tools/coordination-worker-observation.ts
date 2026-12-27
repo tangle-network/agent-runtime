@@ -30,33 +30,46 @@ export function machineWaitReport({
   }
   const held = 'A message sent with steer_agent is held until this worker starts.'
   if (refusals === 0)
-    return { waitingForMachine, waitNote: `This worker has been waiting for a machine since ${from}. ${held}` }
+    return {
+      waitingForMachine,
+      waitNote: `This worker has been waiting for a machine since ${from}. ${held}`,
+    }
   const wait = 'This worker has no machine available to run on yet. '
   const asking = 'Runtime keeps asking for capacity and tells you when the worker starts. '
   if (waitDeadlineAt === undefined)
     return {
       waitingForMachine,
       waitNote:
-        wait + asking + 'It does no work until then. For a new worker you may keep waiting, ' +
-        'cancel_worker it, spawn one with smaller `resources`, or do the work yourself. ' + held,
+        wait +
+        asking +
+        'It does no work until then. For a new worker you may keep waiting, ' +
+        'cancel_worker it, spawn one with smaller `resources`, or do the work yourself. ' +
+        held,
     }
   let retry = ''
   if (nextAttemptAt !== undefined) {
     if (next === null) retry = ' The provider gave no retry time within the calendar range.'
     else
-      retry = nextAttemptAt < waitDeadlineAt
-        ? ` The next regional retry can start at ${next}.`
-        : ` The provider can next be asked at ${next}, when this worker’s wait will already have expired.`
+      retry =
+        nextAttemptAt < waitDeadlineAt
+          ? ` The next regional retry can start at ${next}.`
+          : ` The provider can next be asked at ${next}, when this worker’s wait will already have expired.`
   }
-  const until = deadline === null
-    ? 'There is no capacity wait deadline within the calendar range. Ask for any published files you need before the worker or run ends.'
-    : `The wait ends at ${deadline}. If it expires, Runtime requests deletion of the computer and its files. Ask for any published files you need before then.`
+  const until =
+    deadline === null
+      ? 'There is no capacity wait deadline within the calendar range. Ask for any published files you need before the worker or run ends.'
+      : `The wait ends at ${deadline}. If it expires, Runtime requests deletion of the computer and its files. Ask for any published files you need before then.`
   return {
     waitingForMachine,
     waitNote:
-      wait + (nextAttemptAt !== undefined && nextAttemptAt < waitDeadlineAt ? asking : '') +
+      wait +
+      (nextAttemptAt !== undefined && nextAttemptAt < waitDeadlineAt ? asking : '') +
       'A returning worker keeps its original computer and files while it waits, so start no other worker for its task. ' +
-      'The computer stays stopped while waiting for room. ' + until + retry + ' ' + held,
+      'The computer stays stopped while waiting for room. ' +
+      until +
+      retry +
+      ' ' +
+      held,
   }
 }
 

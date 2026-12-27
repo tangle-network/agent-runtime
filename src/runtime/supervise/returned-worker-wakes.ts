@@ -41,10 +41,14 @@ function offerNext(queue: ProviderQueue): void {
   if (queue.active || queue.clearTimer || !queue.workers.size) return
   const remaining = queue.nextAttemptAt - Date.now()
   if (remaining > 0) {
-    queue.clearTimer = armDeadlineTimer(remaining, () => {
-      queue.clearTimer = undefined
-      offerNext(queue)
-    }, true)
+    queue.clearTimer = armDeadlineTimer(
+      remaining,
+      () => {
+        queue.clearTimer = undefined
+        offerNext(queue)
+      },
+      true,
+    )
     return
   }
   const previous = queue.lastRefused
@@ -87,9 +91,10 @@ export class ReturnedWorkerWakes {
     }
     if (Number.isFinite(end)) arm()
     let takeTurn!: () => void
-    const nextTurn = () => new Promise<void>((resolve) => {
-      takeTurn = resolve
-    })
+    const nextTurn = () =>
+      new Promise<void>((resolve) => {
+        takeTurn = resolve
+      })
     let turn = nextTurn()
     const worker = {
       takeTurn: () => takeTurn(),
@@ -107,7 +112,8 @@ export class ReturnedWorkerWakes {
       for (;;) {
         offerNext(queue)
         await runAbortable(() => turn, bound, 'waiting for a returned worker to wake')
-        if (Date.now() >= end) throw queue.refusal ?? new Error('returned worker wake deadline reached')
+        if (Date.now() >= end)
+          throw queue.refusal ?? new Error('returned worker wake deadline reached')
         bound.throwIfAborted()
         try {
           await resume(bound)

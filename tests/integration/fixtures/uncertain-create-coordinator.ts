@@ -22,7 +22,11 @@ import {
 import { createPrivateCasArtifactPort } from '../../../src/runtime/private-cas'
 import type { ProviderWorkspaceCaptureReceipt } from '../../../src/runtime/provider-workspace-retention'
 import { writeAtomicDurableFile } from '../../../src/runtime/supervise/durable-file'
-import { SeatPauseError, type SeatSelection, type SeatSelectionInput } from '../../../src/runtime/supervise/seat-chain'
+import {
+  SeatPauseError,
+  type SeatSelection,
+  type SeatSelectionInput,
+} from '../../../src/runtime/supervise/seat-chain'
 import { identifyObservationReads, identifyReviewLookups } from './observation-read-kind.mjs'
 import { type Configuration, localUrl, object, record } from './uncertain-create-protocol'
 
@@ -48,7 +52,9 @@ const client = new Sandbox({
   trustLocalCliAuth: false,
   directExec: false,
 })
-const reviewSandbox = config.scenario.startsWith('managed-owner-loss') ? identifyReviewLookups(client) : client
+const reviewSandbox = config.scenario.startsWith('managed-owner-loss')
+  ? identifyReviewLookups(client)
+  : client
 const baseProvider = createTangleProvider({
   client,
   name: 'local-http-tangle',
@@ -472,7 +478,8 @@ try {
               ...(config.withoutRunDeadline ? {} : { deadlineMs: 120000 }),
             },
             perWorker: {
-              maxIterations: 20, maxTokens: 1000,
+              maxIterations: 20,
+              maxTokens: 1000,
               ...(config.scenario === 'managed-hand-in' ? { maxUsd: 0.0005 } : {}),
             },
             workerSlots: 4,

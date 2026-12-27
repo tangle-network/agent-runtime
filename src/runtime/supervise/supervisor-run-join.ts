@@ -94,15 +94,27 @@ export async function joinRunChildren(
     else {
       const kept = [...(prior.kept ?? [])]
       for (const ref of item.kept ?? []) {
-        if (!kept.some((held) => held.provider === ref.provider && held.environmentId === ref.environmentId))
+        if (
+          !kept.some(
+            (held) => held.provider === ref.provider && held.environmentId === ref.environmentId,
+          )
+        )
           kept.push(ref)
       }
-      const environments = prior.environments?.filter((ref) =>
-        !kept.some((held) => held.provider === ref.provider && held.environmentId === ref.environmentId),
+      const environments = prior.environments?.filter(
+        (ref) =>
+          !kept.some(
+            (held) => held.provider === ref.provider && held.environmentId === ref.environmentId,
+          ),
       )
       join.teardownUnconfirmed = join.teardownUnconfirmed.map((node) =>
         node === prior
-          ? { ...prior, environments, kept, detail: [prior.detail, item.detail].filter(Boolean).join('; ') }
+          ? {
+              ...prior,
+              environments,
+              kept,
+              detail: [prior.detail, item.detail].filter(Boolean).join('; '),
+            }
           : node,
       )
     }
@@ -182,7 +194,10 @@ async function unrecoveredRetainedChildren(join: RunJoin): Promise<UnconfirmedTe
   for (const [index, { treeRoot, event }] of forest.events.entries()) {
     const position = { tree: treeRoot, index, at: Date.parse(event.at) }
     const invocation = JSON.stringify([treeRoot, event.id])
-    if (event.kind === 'managed-worker-stop' || (event.kind === 'environment-teardown' && event.destroyed)) {
+    if (
+      event.kind === 'managed-worker-stop' ||
+      (event.kind === 'environment-teardown' && event.destroyed)
+    ) {
       const key = keyOf(event.provider, event.environmentId)
       settledEnvironments.set(key, [...(settledEnvironments.get(key) ?? []), position])
     }

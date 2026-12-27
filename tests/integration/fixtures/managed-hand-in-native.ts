@@ -45,7 +45,13 @@ export function managedNativeTurns(directory: string, call: Call, note: Note) {
   return {
     secondMaySubmit,
     leadMayFinish,
-    async act(run: NativeRun, name: string, ownerLoss: boolean, accountExhausted: boolean, returnBeforeLoss: boolean) {
+    async act(
+      run: NativeRun,
+      name: string,
+      ownerLoss: boolean,
+      accountExhausted: boolean,
+      returnBeforeLoss: boolean,
+    ) {
       if (name === 'proofreader') {
         await childMayFinish.promise
         return
@@ -97,9 +103,11 @@ export function managedNativeTurns(directory: string, call: Call, note: Note) {
         if (ownerLoss) {
           if (returnBeforeLoss) {
             const next = await command(run, 'steer_agent', {
-              workerId: id, instruction: 'The paragraph omits the page number. Append: Page 4.',
+              workerId: id,
+              instruction: 'The paragraph omits the page number. Append: Page 4.',
             })
-            if (next.outcome !== 'continuation-admitted') throw new Error('Managed return was refused')
+            if (next.outcome !== 'continuation-admitted')
+              throw new Error('Managed return was refused')
             note('lead-returned-draft', { workerId: next.workerId, priorWorkerId: id })
           }
           await leadMayFinish.promise

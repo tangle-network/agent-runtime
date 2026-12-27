@@ -4,7 +4,9 @@ import { resolveAgentEnvironmentProvider } from '../environment-provider/provide
 import type { HarnessTranscriptCapture } from '../harness-transcript'
 import { harnessTurnFailure } from './driver-execution-attempt'
 import { errorText } from './error-message'
+import type { ManagedWorkerReview } from './managed-worker-review'
 import { createActivityLog, type ExecutorProgress } from './progress'
+import { WorkerHandInUnavailableError } from './retained-executor'
 import { releaseScopeRetainedOwnerForSeatPause } from './retained-owner-seat-switch'
 import {
   consumeScopeRetainedOwnerResult,
@@ -20,8 +22,6 @@ import {
   createExecutor,
   type ExecutorConfig,
 } from './runtime'
-import type { ManagedWorkerReview } from './managed-worker-review'
-import { WorkerHandInUnavailableError } from './retained-executor'
 import { restoreScopeOwnerAcceptedExecution } from './scope'
 import { pauseScopeSeatAdmission } from './scope-capabilities'
 import {

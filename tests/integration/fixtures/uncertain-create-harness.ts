@@ -210,7 +210,9 @@ export class ProcessFixture {
       readRecords(join(this.directory, 'coordinator.jsonl')).some(
         (row) =>
           row.kind ===
-            (readiness === 'entered' || this.scenario.startsWith('json-') || this.scenario.startsWith('trace-')
+            (readiness === 'entered' ||
+            this.scenario.startsWith('json-') ||
+            this.scenario.startsWith('trace-')
               ? 'coordinator-entered'
               : 'coordinator-route-ready') && row.pid === pid,
       ),

@@ -100,12 +100,15 @@ export function workerContinuityReader(
         (held && held.environmentId !== environmentId) ||
         !provider.every(
           ({ controlRef: ref }) =>
-            ref.provider === name && ref.environmentId === environmentId && ref.sessionId === sessionId,
+            ref.provider === name &&
+            ref.environmentId === environmentId &&
+            ref.sessionId === sessionId,
         )
       )
         return unavailable
       if (!previousWorkerId && !first.previousRun) return { status: 'fresh', ...machine }
-      if (!previousWorkerId || previousWorkerId === node.id || !first.previousRun) return unavailable
+      if (!previousWorkerId || previousWorkerId === node.id || !first.previousRun)
+        return unavailable
       const prior = await round(previousWorkerId)
       const previous = first.previousRun
       const handIn = prior?.provider.at(-1)?.controlRef
@@ -123,7 +126,9 @@ export function workerContinuityReader(
     if (!turn) return unavailable
     const { workspaceId, sessionId } = turn
     const machine = { backend: 'bridge' as const, workspaceId, sessionId }
-    if (!bridge.every((entry) => entry.workspaceId === workspaceId && entry.sessionId === sessionId))
+    if (
+      !bridge.every((entry) => entry.workspaceId === workspaceId && entry.sessionId === sessionId)
+    )
       return unavailable
     if (!previousWorkerId && !turn.previousWorkerId) return { status: 'fresh', ...machine }
     if (

@@ -87,7 +87,12 @@ async function main() {
         await delay(40)
       }
       if (sentAt !== undefined) roundMs.push(Math.round(performance.now() - sentAt))
-      versions.push({ id, outRef: observed.outRef, output: observed.output, continuity: observed.continuity })
+      versions.push({
+        id,
+        outRef: observed.outRef,
+        output: observed.output,
+        continuity: observed.continuity,
+      })
       if (round < faults.length) {
         sentAt = performance.now()
         worker = await call('steer_agent', {
@@ -137,9 +142,13 @@ async function main() {
   const submitted = await call('submit_result', { result })
   if (submitted.error === 'open-work') {
     await writeFile(pending, JSON.stringify(result))
-    event({ type: 'item.completed', item: { type: 'agent_message', text: 'Waiting for the child settlements.' } })
+    event({
+      type: 'item.completed',
+      item: { type: 'agent_message', text: 'Waiting for the child settlements.' },
+    })
   } else {
-    if (submitted.retained !== 'this-result') throw new Error('Submission refused: ' + JSON.stringify(submitted))
+    if (submitted.retained !== 'this-result')
+      throw new Error('Submission refused: ' + JSON.stringify(submitted))
     await rm(pending, { force: true })
     event({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(result) } })
   }

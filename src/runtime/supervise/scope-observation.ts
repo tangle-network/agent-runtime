@@ -2,7 +2,6 @@ import { ValidationError } from '../../errors'
 import type { Iteration } from '../types'
 import { cloneTokenUsage } from '../util'
 import { machineWaitOf } from './machine-wait'
-import type { workerContinuityReader } from './worker-continuity'
 import { isLiveNodeStatus, isTerminalNodeStatus } from './node-status'
 import type { TeamProgress } from './progress'
 import { type LiveTeam, liveTeamReaders, SUBTREE_RESULT_LIMIT } from './scope-capabilities'
@@ -21,6 +20,7 @@ import type {
   WorkerInteractiveSession,
   WorkerInteractiveUnavailableReason,
 } from './types'
+import type { workerContinuityReader } from './worker-continuity'
 
 /**
  * The direct workers of `parentId` that a resumed journal holds open, and which of them this

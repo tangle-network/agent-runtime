@@ -131,10 +131,18 @@ it('waits for a seat slot, then reports the original account limit to the assign
           exact,
         ])
         const events = await fixture.events()
-        expect(events).toContainEqual(expect.objectContaining({ kind: 'seat-paused', id: next.workerId }))
-        expect(events.some((row) => row.kind === 'seat-segment' && row.id === next.workerId)).toBe(false)
-        expect(requests.filter((row) => row.kind === 'create' && row.profile === 'author')).toHaveLength(1)
-        expect(requests.slice(requests.indexOf(first) + 1).some((row) => row.kind === 'create')).toBe(false)
+        expect(events).toContainEqual(
+          expect.objectContaining({ kind: 'seat-paused', id: next.workerId }),
+        )
+        expect(events.some((row) => row.kind === 'seat-segment' && row.id === next.workerId)).toBe(
+          false,
+        )
+        expect(
+          requests.filter((row) => row.kind === 'create' && row.profile === 'author'),
+        ).toHaveLength(1)
+        expect(
+          requests.slice(requests.indexOf(first) + 1).some((row) => row.kind === 'create'),
+        ).toBe(false)
         const physical = requests.filter((row) => row.environmentId === author.id)
         expect(physical.filter((row) => row.kind === 'resume')).toHaveLength(0)
         expect(physical.filter((row) => row.kind === 'dispatch')).toHaveLength(1)

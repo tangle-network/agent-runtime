@@ -47,7 +47,6 @@ import { ScopeSettlementCursor } from './scope-settlement-cursor'
 import { createScopeSpawner } from './scope-spawn'
 import { bindChildTeardown, createHeldChildRelease } from './scope-teardown'
 import { ScopeWorkers } from './scope-workers'
-import { workerContinuityReader } from './worker-continuity'
 import { detachedSnapshot } from './snapshot'
 import type {
   NodeId,
@@ -58,6 +57,7 @@ import type {
   SpawnEvent,
   TreeView,
 } from './types'
+import { workerContinuityReader } from './worker-continuity'
 import { createWorkerSlots, openSlotGroup } from './worker-slots'
 
 /** Create the reactive `Scope` a driver's `Agent.act` runs inside: spawn children on an atomically reserved conserved budget, settle via the `next()` cursor, journal for replay. */

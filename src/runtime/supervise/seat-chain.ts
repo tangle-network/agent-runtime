@@ -145,7 +145,8 @@ export interface ActiveSeat {
   readonly previous?: Pick<SeatSegment, 'seat' | 'harness' | 'provider' | 'model'>
 }
 
-export const MANAGED_SEAT_CHANGED = 'the selected managed worker seat or coordination authority changed'
+export const MANAGED_SEAT_CHANGED =
+  'the selected managed worker seat or coordination authority changed'
 
 /** A returned hand-in is an assignment to the original account at its original profile stage. */
 export type HandInSeat = Pick<ActiveSeat, 'stageIndex' | 'stage' | 'seat'>
@@ -154,7 +155,9 @@ function exhaustedHandInSeat(now: number, resetAt?: number): WorkerHandInUnavail
   const reset = resetAt !== undefined && resetAt > now ? new Date(resetAt) : undefined
   return new WorkerHandInUnavailableError(
     'The original managed worker account has no usage left.' +
-      (reset && Number.isFinite(reset.getTime()) ? ` Its usage resets at ${reset.toISOString()}.` : ''),
+      (reset && Number.isFinite(reset.getTime())
+        ? ` Its usage resets at ${reset.toISOString()}.`
+        : ''),
   )
 }
 
@@ -221,7 +224,10 @@ export class SeatChain {
         ) {
           if (this.handIn) {
             const now = this.now()
-            throw exhaustedHandInSeat(now, reportedResetAt(error, now, { includeRetryAfter: false }))
+            throw exhaustedHandInSeat(
+              now,
+              reportedResetAt(error, now, { includeRetryAfter: false }),
+            )
           }
           return undefined
         }
