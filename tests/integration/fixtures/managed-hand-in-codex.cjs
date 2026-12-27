@@ -43,6 +43,8 @@ async function main() {
       key: 'paragraph', task: 'Author the first paragraph.', budget: { maxIterations: 4, maxTokens: 100 },
     })
     const versions = []
+    const roundMs = []
+    let sentAt
     const faults = Array.from({ length: 3 }, () => randomUUID())
     for (let round = 0; round <= faults.length; round++) {
       const id = worker.workerId
@@ -56,11 +58,17 @@ async function main() {
           throw new Error('Author did not hand in: ' + JSON.stringify(observed))
         await delay(40)
       } while (true)
+      if (sentAt !== undefined) roundMs.push(Math.round(performance.now() - sentAt))
       versions.push({ id, outRef: observed.outRef, output: observed.output })
-      if (round < faults.length)
+      if (round < faults.length) {
+        sentAt = performance.now()
         worker = await call('steer_agent', { workerId: id, instruction: 'Add this missing source reference: cite-' + faults[round] })
+      }
     }
-    result = { versions, faults }
+    const last = versions.at(-1)
+    const refused = await call('steer_agent', { workerId: last.id, instruction: 'Check the paragraph under a different grant.' })
+    const archived = await call('observe_agent', { outRef: last.outRef })
+    result = { versions, faults, roundMs, refused, archived: archived.output }
   } else {
     const session = join(home, thread + '.json')
     const draft = join(process.cwd(), 'source-refs.json')

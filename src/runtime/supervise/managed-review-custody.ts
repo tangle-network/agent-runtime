@@ -62,6 +62,8 @@ export class ManagedReviewCustody {
       return
     // Finalization may ask the nested owner to release as soon as the judged result is public.
     // Reserve the exact current environment before returning. Every other liability is still its own.
+    const cleanupBackend = review.rootCleanupBackend
+    const rootCleanup = cleanupBackend?.sandbox === sdk && cleanupBackend.provider === state.provider
     state.reviewEnvironment = { id: source.id }
     state.reviewSandbox = sdk
     const check = park(async (signal) => {
@@ -79,7 +81,7 @@ export class ManagedReviewCustody {
             const grant = review.coordinationGrant?.()
             if (!state.context.onEvidence) throw new Error('managed custody has no durable evidence writer')
             await state.context.onEvidence({
-              kind: 'managed-worker-custody', version: 1, previousRun: previous, ...identity,
+              kind: 'managed-worker-custody', version: 1, previousRun: previous, ...identity, rootCleanup,
               ...(grant ? {grant} : {}),
             }, 'managed-worker-custody')
           })

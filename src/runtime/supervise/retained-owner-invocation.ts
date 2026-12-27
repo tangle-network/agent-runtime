@@ -97,7 +97,9 @@ export function registerScopeRetainedOwner(scope: Scope<unknown>, args: OwnerReg
         return state.priorSession
       },
       get newSession() {
-        return !state.workerReturn && state.freshSessions === true && state.priorSession !== undefined
+        return (
+          !state.workerReturn && state.freshSessions === true && state.priorSession !== undefined
+        )
       },
       // Kept alive for a later deliberate invocation; the scope releases it when the manager ends.
       preserveEnvironment: true,

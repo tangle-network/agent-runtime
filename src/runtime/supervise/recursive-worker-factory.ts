@@ -9,11 +9,9 @@ import { driverChild, driverExecutorFactory, isDriverSpec } from './driver-execu
 import { runtimeFlowBrain } from './flow-brain'
 import { createFlowRun, flowOfSubtask, routeFlowOf } from './graph-flow'
 import { graphSubtaskOf } from './graph-topology'
-import { managedWorkerReviews, type ManagedWorkerReview } from './managed-worker-review'
+import { type ManagedWorkerReview, managedWorkerReviews } from './managed-worker-review'
 import { buildNestedManagerDeps, type ManagedChild, type OwnFlow } from './nested-manager-deps'
-import {
-  registerRetainedExecutorPreparation,
-} from './retained-executor'
+import { registerRetainedExecutorPreparation } from './retained-executor'
 import { createExecutor } from './runtime'
 import {
   type AdmittedSpawn,
@@ -176,9 +174,16 @@ function managedWorker(
     admitted.workerKind === 'manager' &&
     admitted.selectedDeliverable === undefined &&
     (subtreeGraph !== undefined || env.setup.deliverable !== undefined)
-  const review = reviewFor(env, admitted, spawnContext, ownerId,
-    !recovering && !subtreeGraph && !seat.analystLineage && spawnContext.analyst === undefined &&
-    isExternalSupervisor(authorized),
+  const review = reviewFor(
+    env,
+    admitted,
+    spawnContext,
+    ownerId,
+    !recovering &&
+      !subtreeGraph &&
+      !seat.analystLineage &&
+      spawnContext.analyst === undefined &&
+      isExternalSupervisor(authorized),
   )
   const driveHarness = admitDriverSeat(env, seat, admitted, spawnContext, ownerId, review)
   const rootPeerOwner = options.peerAudit

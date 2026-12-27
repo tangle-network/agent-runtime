@@ -1,5 +1,5 @@
-import { ProxySecretReceiptSchema } from '@tangle-network/agent-interface'
 import type { ServerResponse } from 'node:http'
+import { ProxySecretReceiptSchema } from '@tangle-network/agent-interface'
 import { grantedSecrets } from '../../helpers/granted-secrets'
 import { attachments, localUrl, object } from './uncertain-create-protocol'
 
@@ -19,21 +19,40 @@ export function managedGrantService(
     if (!pin || !binding) return
     const issued = Date.parse(pin.revision)
     const generation = (receipts.get(sandboxId)?.generation ?? 0) + 1
-    receipts.set(sandboxId, ProxySecretReceiptSchema.parse({
-      protocolVersion: 1, sandboxId, generation, status: 'installed',
-      proxyAcknowledged: true, materializationAcknowledged: true,
-      bindings: [{
-        envName: pin.envName, secretRef: { kind: 'secret-ref', key: pin.name },
-        grant: {
-          protocolVersion: 1, grantId: `grant-${sandboxId}-${generation}`, sandboxId,
-          epoch: 'test-computer', identity: {
-            tenantId: 'fixture', issuerId: 'fixture', secretId: pin.id, revision: pin.revision,
+    receipts.set(
+      sandboxId,
+      ProxySecretReceiptSchema.parse({
+        protocolVersion: 1,
+        sandboxId,
+        generation,
+        status: 'installed',
+        proxyAcknowledged: true,
+        materializationAcknowledged: true,
+        bindings: [
+          {
+            envName: pin.envName,
+            secretRef: { kind: 'secret-ref', key: pin.name },
+            grant: {
+              protocolVersion: 1,
+              grantId: `grant-${sandboxId}-${generation}`,
+              sandboxId,
+              epoch: 'test-computer',
+              identity: {
+                tenantId: 'fixture',
+                issuerId: 'fixture',
+                secretId: pin.id,
+                revision: pin.revision,
+              },
+              scope: { hosts: binding.hosts },
+              presentation: binding.presentation,
+              placeholderFormat: 'opaque',
+              issuedAt: new Date(issued).toISOString(),
+              expiresAt: new Date(issued + (ttlMs.get(pin.name) ?? 120_000)).toISOString(),
+            },
           },
-          scope: { hosts: binding.hosts }, presentation: binding.presentation, placeholderFormat: 'opaque',
-          issuedAt: new Date(issued).toISOString(), expiresAt: new Date(issued + (ttlMs.get(pin.name) ?? 120_000)).toISOString(),
-        },
-      }],
-    }))
+        ],
+      }),
+    )
   }
   return {
     pin(environmentId: string, body: Record<string, unknown>) {
@@ -48,15 +67,27 @@ export function managedGrantService(
     receipt(id: string) {
       return receipts.get(id)
     },
-    async secret(method: string, url: URL, body: Record<string, unknown>, response: ServerResponse) {
-      const name = typeof body.name === 'string' ? body.name : decodeURIComponent(url.pathname.slice('/v1/secrets/'.length))
-      const metadata = async () => (await grants.secrets.list!()).map((record) => ({
-        ...record, createdAt: record.updatedAt,
-      }))
+    async secret(
+      method: string,
+      url: URL,
+      body: Record<string, unknown>,
+      response: ServerResponse,
+    ) {
+      const name =
+        typeof body.name === 'string'
+          ? body.name
+          : decodeURIComponent(url.pathname.slice('/v1/secrets/'.length))
+      const metadata = async () =>
+        (await grants.secrets.list!()).map((record) => ({
+          ...record,
+          createdAt: record.updatedAt,
+        }))
       try {
         if (method === 'GET') return json(response, 200, { secrets: await metadata() })
         if (method === 'DELETE') {
-          await grants.secrets.delete(name, { expectedUpdatedAt: url.searchParams.get('expectedUpdatedAt') ?? undefined })
+          await grants.secrets.delete(name, {
+            expectedUpdatedAt: url.searchParams.get('expectedUpdatedAt') ?? undefined,
+          })
           note('grant-deleted', { name })
           return json(response, 200, { name })
         }
@@ -68,9 +99,14 @@ export function managedGrantService(
         if (method === 'PUT') {
           for (const id of declarations.keys()) if (grants.pinned(id)?.name === name) refresh(id)
         }
-        return json(response, 200, { secret: (await metadata()).find((entry) => entry.name === name) })
+        return json(response, 200, {
+          secret: (await metadata()).find((entry) => entry.name === name),
+        })
       } catch (error) {
-        return json(response, Number(object(error).status ?? 400), { code: 'CONFLICT', message: 'stored secret request refused' })
+        return json(response, Number(object(error).status ?? 400), {
+          code: 'CONFLICT',
+          message: 'stored secret request refused',
+        })
       }
     },
     connection(id: string, backend: Record<string, unknown>, routes: Record<string, string>) {
@@ -80,7 +116,8 @@ export function managedGrantService(
         throw new Error('The computer has no unexpired, pinned grant')
       const [connection] = attachments(backend, { [pin.envName]: grants.presented(id) }, (raw) => {
         const source = new URL(raw)
-        if (source.origin !== 'https://coordination.example.test') throw new Error('Unexpected coordination host')
+        if (source.origin !== 'https://coordination.example.test')
+          throw new Error('Unexpected coordination host')
         const target = routes[source.pathname.split('/')[2]!]
         if (!target) throw new Error('No local coordination route')
         return localUrl(target)

@@ -17,11 +17,15 @@ import { isAsyncIterable, zeroSpend } from '../util'
 import { coordinationBindingHost } from './coordination-mcp'
 import { type DriverAttemptIdentity, DriverExecutionAttempt } from './driver-execution-attempt'
 import { executorObservationSeamKey } from './executor-observation'
-import type { ManagedWorkerReview } from './managed-worker-review'
+import {
+  bindManagedWorkerSource,
+  loseManagedWorkerContinuity,
+  type ManagedWorkerReview,
+} from './managed-worker-review'
 import { seatProviderProfile } from './manager-drive-session'
 import { runtimeOwnedPendingExecutorMaterialization } from './materialization'
 import { assertExecutableAgentProfile } from './model-policy'
-import { retainedExecutorSeamKey, WorkerHandInUnavailableError } from './retained-executor'
+import { retainedExecutorSeamKey } from './retained-executor'
 import { assertRetainedOwnerCoordinationRekey } from './retained-owner-environment-recovery'
 import {
   beginScopeRetainedOwnerDrive,
@@ -133,6 +137,7 @@ export async function executeDriverAttempt(input: DriverAttemptInput): Promise<v
       [executorObservationSeamKey]: observation,
       ...retainedOwnerSeam(
         retainedOwner && { ...retainedOwner, deadlineMs: retainedDeadline },
+        input.review,
         async (result) => attempt.commitOwnerResult(result),
         () => {
           transcriptRecorded = true
@@ -254,6 +259,7 @@ async function recordAttemptTranscript(
 /** The retained owner seam for one attempt, reporting when it journaled the attempt's capture. */
 function retainedOwnerSeam(
   retainedOwner: DriverAttemptInput['retainedOwner'],
+  review: ManagedWorkerReview | undefined,
   commitResult: (result: ExecutorResult<unknown>) => Promise<void>,
   onRecorded: () => void,
 ) {
@@ -262,6 +268,12 @@ function retainedOwnerSeam(
   return {
     [retainedExecutorSeamKey]: {
       ...retainedOwner,
+      ...(review && {
+        onAdmission: async (admission: Parameters<typeof retainedOwner.onAdmission>[0]) => {
+          await retainedOwner.onAdmission(admission)
+          if (admission.phase === 'environment') bindManagedWorkerSource(review, admission)
+        },
+      }),
       onResult: commitResult,
       ...(record === undefined
         ? {}
@@ -396,15 +408,29 @@ async function providerAttemptFactory(
           stage: input.activeSeat?.stageIndex ?? null,
         })
       : undefined
-  if (review?.previousWorkerId && (!authority || authority !== review.binding.authority)) {
-    throw new WorkerHandInUnavailableError(
-      'the selected managed worker seat or coordination authority changed before return',
+  if (review) {
+    if (
+      !authority ||
+      (review.binding.authority !== undefined && review.binding.authority !== authority) ||
+      (review.previousWorkerId && (!review.binding.source || !review.binding.authority))
+    ) {
+      loseManagedWorkerContinuity(
+        review,
+        'the selected managed worker seat or coordination authority changed',
+      )
+    } else if (!review.binding.continuityLost) {
+      review.binding.authority = authority
+      review.reviewSandbox = backend.reviewSandbox
+    }
+    // A recovery may already own this exact invocation. A new drive must carry the preceding
+    // native admission before allocation, including when a seat switch restored only files.
+    bindManagedWorkerSource(
+      review,
+      input.retainedOwner?.admissions.find((admission) => admission.phase === 'environment') ??
+        input.retainedOwner?.priorSession,
     )
   }
-  if (review && authority) {
-    review.binding.authority = authority
-    review.reviewSandbox = backend.reviewSandbox
-  }
+  const returnable = authority !== undefined && !review?.binding.continuityLost
   const suffix = canonicalCandidateDigest([
     review?.sessionOwnerId ?? input.executionId,
     provider.name,
@@ -437,7 +463,7 @@ async function providerAttemptFactory(
     ...backend,
     defaults: {
       ...defaults,
-      ...(authority
+      ...(returnable
         ? { deleteAfterStoppedMs: defaults.deleteAfterStoppedMs ?? 24 * 60 * 60 * 1000 }
         : {}),
       env,
@@ -478,9 +504,9 @@ async function providerAttemptFactory(
           },
         ],
       },
-      review?.previousWorkerId !== undefined,
+      returnable ? (review?.previousWorkerId ? 'return' : 'fresh') : undefined,
     )
-    if (review && authority) {
+    if (review && returnable) {
       const entry = input.state.coordinationSecrets.get(credentialName)!
       review.coordinationGrant = () => {
         const updatedAt = entry.revision()
@@ -508,6 +534,6 @@ async function providerAttemptFactory(
       },
     }
   }
-  if (review) review.coordinationReturnable = authority !== undefined
+  if (review) review.coordinationReturnable = returnable
   return createExecutor(coordinated)
 }

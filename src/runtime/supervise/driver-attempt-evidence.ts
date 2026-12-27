@@ -31,6 +31,7 @@ import {
   RetainedExecutionPendingError,
   type RetainedPendingCause,
   refusedBeforeItRan,
+  WorkerHandInUnavailableError,
 } from './retained-executor'
 import { subscriptionUsageLimitSignal } from './seat-chain'
 import {
@@ -371,7 +372,7 @@ export function classifyDriverFailure(
   stopSignal?: AbortSignal,
 ): DriverFailureClass {
   if (signal?.aborted) return 'terminal'
-  if (materializationTimedOut(error)) return 'terminal'
+  if (error instanceof WorkerHandInUnavailableError || materializationTimedOut(error)) return 'terminal'
   if (error instanceof CheckUnavailableError || error instanceof CoordinationUnreachableError)
     return 'unavailable'
   // More money clears it, or another call's end, whatever retryability its transport gave it.

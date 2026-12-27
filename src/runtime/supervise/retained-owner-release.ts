@@ -1,12 +1,12 @@
 import type { AgentExactRunControlRef } from '@tangle-network/agent-interface'
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
 import { contentAddress } from '../../durable/content-address'
+import { environmentGone } from '../retained-interactive-lifecycle'
 import {
   describeRetainedNativeStops,
   NATIVE_STOP_UNCONFIRMED,
   stopRetainedNativeExecution,
 } from '../retained-native-stop'
-import { environmentGone } from '../retained-interactive-lifecycle'
 import { limitTimeoutSignal, RUNTIME_LIMIT_DEFAULTS, runtimeLimitMs } from '../runtime-limits'
 import { runAbortable } from './abortable'
 import { armSilenceTimer } from './deadline'
@@ -471,7 +471,7 @@ function ownerEnvironmentDestroy(
     if (!provider.get)
       throw new PermanentReleaseRefusal('provider cannot reconstruct the retained environment')
     const bound = state.reviewSource?.id === environmentId ? state.reviewSource : undefined
-    const environment = bound ?? await provider.get(environmentId)
+    const environment = bound ?? (await provider.get(environmentId))
     if (environment === null) return
     if (environment.id !== environmentId || environment.provider !== provider.name)
       throw new PermanentReleaseRefusal('provider returned another retained environment')
@@ -480,7 +480,12 @@ function ownerEnvironmentDestroy(
     try {
       await environment.destroy()
     } catch (error) {
-      if (bound && state.reviewSandbox && await environmentGone(state.reviewSandbox, environmentId)) return
+      if (
+        bound &&
+        state.reviewSandbox &&
+        (await environmentGone(state.reviewSandbox, environmentId))
+      )
+        return
       throw error
     }
   })()

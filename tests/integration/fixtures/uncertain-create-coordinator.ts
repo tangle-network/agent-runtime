@@ -359,6 +359,13 @@ try {
             runId: 'uncertain-create-proof',
             runDir: join(directory, 'run'),
             ...(legacyCapture ? { journal } : {}),
+            ...(config.scenario === 'managed-hand-in' ? {
+              useProfilePrimarySeat: (profile: { name: string }) => profile.name === 'author',
+              selectSeat: async () => ({
+                seat: 'document-author',
+                backend: { backend: 'provider' as const, provider, reviewSandbox: client, requireTerminalEvent: true },
+              }),
+            } : {}),
             ...(config.holdManagerSeat
               ? {
                   useProfilePrimarySeat: (profile: { name: string }) => profile.name === 'root',

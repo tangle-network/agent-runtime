@@ -28,7 +28,7 @@ import {
   runtimeOwnedScopeOwnerRuntime,
 } from './materialization'
 import type { ExecutorProgress } from './progress'
-import { RetainedExecutionPendingError, retainedExecutorContext } from './retained-executor'
+import { RetainedExecutionPendingError, retainedExecutorContext, WorkerHandInUnavailableError } from './retained-executor'
 import { releaseDestroyMs } from './retained-owner-release'
 import {
   closeScopeAdmission,
@@ -599,7 +599,7 @@ function isTerminalAdmissionRefusal(error: unknown): boolean {
       ? error.cause
       : error
   return (
-    (isCredentialRefusal(failure) ||
+    (failure instanceof WorkerHandInUnavailableError || isCredentialRefusal(failure) ||
       (failure instanceof RetainedExecutionPendingError &&
         failure.phase === 'admission' &&
         failure.pendingCause === 'request-rejected')) &&

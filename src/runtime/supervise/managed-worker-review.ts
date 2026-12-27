@@ -1,7 +1,10 @@
 import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
+import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
 import type { WorkerSpawnContext } from '../../mcp/tools/coordination-contracts'
 import { reviewableWorker } from '../../mcp/tools/coordination-contracts'
+import { resolveAgentEnvironmentProvider } from '../environment-provider/provider-registry'
 import { agentHarness, harnessResumesConversation } from '../harness-role'
+import type { RetainedRunEnvironmentAdmission } from '../retained-run-types'
 import type { BridgeWorkerHandIn } from './bridge-transport'
 import type { ManagedWorkerGrant } from './managed-worker-grant'
 import { WorkerHandInUnavailableError } from './retained-executor'
@@ -17,6 +20,8 @@ export interface ManagedWorkerBinding {
   bridge?: BridgeWorkerHandIn
   /** The provider and seat that actually ran, including how the next listener can renew its grant. */
   authority?: string
+  source?: Pick<RetainedRunEnvironmentAdmission, 'provider' | 'environmentId' | 'sessionId'>
+  continuityLost?: boolean
   credentialOwner?: symbol
   credentialReleased?: boolean
   secrets?: NonNullable<DriverSessionState['coordinationSecrets']>
@@ -30,11 +35,45 @@ export interface ManagedWorkerReview {
   readonly binding: ManagedWorkerBinding
   reviewSandbox?: NonNullable<ProviderSeam['reviewSandbox']>
   readonly paths?: readonly string[]
+  /** Cold join reconstructs the configured root backend. A different selected seat stays
+   * the warm holder's responsibility unless the owner supplies its original authority. */
+  readonly rootCleanupBackend?: {
+    readonly provider: AgentEnvironmentProvider
+    readonly sandbox: NonNullable<ProviderSeam['reviewSandbox']>
+  }
   coordinationReturnable?: boolean
   coordinationGrant?: () => ManagedWorkerGrant | undefined
   verifyBridge?: (signal: AbortSignal) => Promise<void>
   releaseCredential?: () => Promise<void>
   register(workerId: string, verify: (signal: AbortSignal) => Promise<void>): void
+}
+
+export function loseManagedWorkerContinuity(review: ManagedWorkerReview, reason: string): void {
+  review.binding.continuityLost = true
+  review.coordinationReturnable = false
+  review.verifyBridge = undefined
+  if (review.previousWorkerId) throw new WorkerHandInUnavailableError(reason)
+}
+
+/** One exact native session in one provider environment through every attempt and round. */
+export function bindManagedWorkerSource(
+  review: ManagedWorkerReview,
+  source: ManagedWorkerBinding['source'],
+): void {
+  const prior = review.binding.source
+  if (
+    prior &&
+    (source?.provider !== prior.provider ||
+      source.environmentId !== prior.environmentId ||
+      source.sessionId !== prior.sessionId)
+  )
+    loseManagedWorkerContinuity(review, 'the original managed worker environment or session changed')
+  else if (source && !prior)
+    review.binding.source = {
+      provider: source.provider,
+      environmentId: source.environmentId,
+      sessionId: source.sessionId,
+    }
 }
 
 /** A previous round can finish cleanup after transfer. Only the current holder can delete
@@ -120,7 +159,14 @@ export function managedWorkerReviews() {
       sessionOwnerId: binding.sessionOwnerId,
       ...(resume ? { previousWorkerId: resume.ofWorker } : {}),
       ...(sdk && managerBackend?.backend === 'provider'
-        ? { reviewSandbox: sdk, paths: managerBackend.defaults?.retain?.paths }
+        ? {
+            reviewSandbox: sdk,
+            paths: managerBackend.defaults?.retain?.paths,
+            rootCleanupBackend: {
+              provider: resolveAgentEnvironmentProvider(managerBackend.provider, managerBackend.registry),
+              sandbox: sdk,
+            },
+          }
         : {}),
       register(workerId, verify) {
         if (resume) handIns.delete(resume.ofWorker)

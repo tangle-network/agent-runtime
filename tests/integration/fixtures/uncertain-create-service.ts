@@ -353,10 +353,15 @@ async function tool(run: NativeRun, name: string, args: object): Promise<unknown
     string
   >
   const options = managed
-    ? managedGrants.connection(run.environmentId, {
-        ...stored?.backend, ...run.backend,
-        runtimeAttachments: run.backend.runtimeAttachments ?? stored?.backend.runtimeAttachments,
-      }, state.routes)
+    ? managedGrants.connection(
+        run.environmentId,
+        {
+          ...stored?.backend,
+          ...run.backend,
+          runtimeAttachments: run.backend.runtimeAttachments ?? stored?.backend.runtimeAttachments,
+        },
+        state.routes,
+      )
     : attachments(run.backend, secrets)[0]
   if (!options) throw new Error(`no runtime MCP attachment for ${run.executionId}`)
   const response = await fetch(localUrl(options.url), {
@@ -668,10 +673,7 @@ async function runtime(
   path: string,
 ): Promise<void> {
   const input = request.method === 'POST' ? await body(request) : {}
-  if (
-    reviewable &&
-    (stoppedBoxes.has(environmentId) || state.lost.includes(environmentId))
-  ) {
+  if (reviewable && (stoppedBoxes.has(environmentId) || state.lost.includes(environmentId))) {
     return jsonError(response, 409, { message: 'The workspace is offline.' })
   }
   const refusesDispatch = scenario === 'dispatch-refused' || scenario === 'dispatch-partial'
@@ -1198,7 +1200,8 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     if (control.managedLeadMayFinish === true) managedTurns.leadMayFinish.resolve()
     if (control.inspectManagedGrant && typeof control.inspectManagedGrant === 'string') {
       note('inspected-managed-grant', {
-        environmentId: control.inspectManagedGrant, pinned: managedGrants.inspect(control.inspectManagedGrant),
+        environmentId: control.inspectManagedGrant,
+        pinned: managedGrants.inspect(control.inspectManagedGrant),
         expiresAt: managedGrants.receipt(control.inspectManagedGrant)?.bindings[0]?.grant.expiresAt,
       })
     }
@@ -1207,17 +1210,24 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       const current = state.runs.findLast((entry) => entry.environmentId === id)
       if (!current) throw new Error('No managed endpoint to probe')
       const box = state.boxes.find((entry) => entry.id === id)!
-      const link = managedGrants.connection(id, {
-        ...box.backend, ...current.backend,
-        runtimeAttachments: current.backend.runtimeAttachments ?? box.backend.runtimeAttachments,
-      }, state.routes)
+      const link = managedGrants.connection(
+        id,
+        {
+          ...box.backend,
+          ...current.backend,
+          runtimeAttachments: current.backend.runtimeAttachments ?? box.backend.runtimeAttachments,
+        },
+        state.routes,
+      )
       const result = await fetch(localUrl(link.url), {
-        method: 'POST', headers: { ...link.headers, 'content-type': 'application/json' },
+        method: 'POST',
+        headers: { ...link.headers, 'content-type': 'application/json' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 'owner-loss-probe', method: 'tools/list' }),
         signal: AbortSignal.timeout(3000),
       }).catch(() => undefined)
       note('managed-endpoint-probe', {
-        environmentId: id, status: result?.status ?? null,
+        environmentId: id,
+        status: result?.status ?? null,
         accepted: result?.ok === true && !object(await result.json()).error,
       })
     }

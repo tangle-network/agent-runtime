@@ -7,6 +7,7 @@ import { harnessTurnFailure } from './driver-execution-attempt'
 import { machineBoundDrives } from './machine-wait'
 import {
   claimManagedWorkerCredential,
+  loseManagedWorkerContinuity,
   managedReviewTask,
   type ManagedWorkerReview,
 } from './managed-worker-review'
@@ -66,10 +67,11 @@ export function driveHarnessFromBackend(
   const { state } = manager
   const credentialOwner = Symbol('manager-round')
   let firstReviewTurn = review?.previousWorkerId !== undefined
-  let originalBridgeSession = true
   let scopeSignal: AbortSignal | undefined
   const drive: DriveHarness = async (args) => {
     const { scope } = args
+    if (review?.previousWorkerId && review.binding.continuityLost)
+      throw new WorkerHandInUnavailableError('the managed worker lost its original seat or session')
     scopeSignal = scope.signal
     const priorCommittedArtifact = state.managerArtifact
     state.managerArtifact = undefined
@@ -122,10 +124,11 @@ export function driveHarnessFromBackend(
     const bridge = state.boundBackend
     // A fresh re-entry runs a different native session. Its result cannot be handed back as
     // work from the original conversation, even if a later drive opens that conversation again.
-    if (args.session === 'fresh' && args.reentry) originalBridgeSession = false
+    if (review && args.session === 'fresh' && args.reentry)
+      loseManagedWorkerContinuity(review, 'the managed worker requested a fresh conversation')
     const verifyBridge =
       review &&
-      originalBridgeSession &&
+      !review.binding.continuityLost &&
       bridge.backend === 'bridge' &&
       bridge.sessionId &&
       args.authoredProfile.harness

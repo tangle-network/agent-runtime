@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, expect, it, onTestFinished } from 'vitest'
@@ -13,6 +13,13 @@ let bundle: string
 let executables: Executables
 beforeAll(async () => { ({ bundle, executables } = await prepareExecutables()) })
 afterAll(async () => { if (bundle) await rm(bundle, { recursive: true, force: true }) })
+
+function reportManagedRoundTimes(backend: string, roundMs: unknown) {
+  if (!Array.isArray(roundMs) || roundMs.length !== 3 || !roundMs.every((ms) => Number.isSafeInteger(ms) && ms >= 0)) {
+    throw new Error('Expected three measured review durations')
+  }
+  console.info(`${backend}: lead steer to visible returned hand-in, monotonic milliseconds: ${roundMs.join(', ')}; $0 inference`)
+}
 
 async function until(fixture: ProcessFixture, description: string, condition: (state: ServiceState) => boolean) {
   let latest: ServiceState | undefined
@@ -92,13 +99,45 @@ it.each(['managed-hand-in', 'managed-owner-loss'] as const)('returns a coordinat
     expect(ended.lost.filter((id) => id === author.id)).toHaveLength(1)
     if (!loss) {
       const output = object(object(result.out).delivered)
-      expect(output.text).toBe(String(object(original.result).text) + ' Page 4.')
+      expect(output.text).toBe(String(object(original.result).text) + ' Page 4. Third edition. Revised in April.')
       expect(createHash('sha256').update(String(output.remembered)).digest('hex')).toBe(object(original.result).commitment)
-      const successor = ended.requests.find((row) => row.kind === 'lead-returned-draft')!
+      const returns = ended.requests.filter((row) => row.kind === 'lead-returned-draft')
+      expect(returns).toHaveLength(3)
+      const ids = [original.workerId, ...returns.map((r) => r.workerId)]
+      const turns = ended.runs.filter((run) => run.environmentId === author.id)
+      expect(turns).toHaveLength(4)
+      expect(new Set(turns.map((run) => run.executionId)).size).toBe(4)
+      expect(new Set(turns.map((run) => run.sessionId)).size).toBe(1)
       const events = await fixture.events()
-      const settled = events.filter((row) => row.kind === 'settled' && [original.workerId, successor.workerId].includes(row.id))
-      expect(settled).toHaveLength(2)
-      expect(settled[1]).toMatchObject({ status: 'done', spent: { tokens: { input: 3, output: 2 } } })
+      const seats = events.filter((row) => row.kind === 'seat-segment' && row.phase === 'started' && ids.includes(row.id))
+      expect(seats).toMatchObject(ids.map((id) => ({ id, seat: 'document-author' })))
+      const store = createFileRunContext(join(fixture.directory, 'run'))
+      const parent = (await store.journal.loadTree(rootId))!
+      const references: string[] = []
+      const additions = ['Page 4.', 'Third edition.', 'Revised in April.']
+      for (const [i, id] of ids.entries()) {
+        if (i > 0) expect(parent).toContainEqual(expect.objectContaining({
+          kind: 'spawned', id, parent: rootId, successorOf: ids[i - 1], budget: { maxIterations: 12, maxTokens: 600 },
+        }))
+        const settled = parent.filter((row) => row.kind === 'settled' && row.id === id)
+        expect(settled).toHaveLength(1)
+        const receipt = settled[0]!
+        if (receipt.kind !== 'settled' || receipt.status !== 'done' || !receipt.outRef) throw new Error('Missing paragraph hand-in')
+        references.push(receipt.outRef)
+        const version = object(await store.blobs.get(receipt.outRef))
+        expect(version.text).toBe([object(original.result).text, ...additions.slice(0, i)].join(' '))
+        if (i > 0) {
+          expect(createHash('sha256').update(String(version.remembered)).digest('hex')).toBe(object(original.result).commitment)
+        }
+        // Only the first author hired a proofreader. The author's own native turn is re-homed
+        // to its parent's meter; the equivalent receipt inside the nested tree is not another charge.
+        expect(receipt.spent.tokens).toMatchObject(i === 0 ? { input: 3, output: 2 } : { input: 0, output: 0 })
+        const charges = parent.flatMap((row) => row.kind === 'metered' && row.id === id && (row.spend.tokens.input || row.spend.tokens.output) ? [row.spend.tokens] : [])
+        expect(charges).toMatchObject([{ input: 3, output: 2 }])
+      }
+      expect(new Set(references).size).toBe(4)
+      expect(result.spentSplit).toMatchObject({ children: { tokens: { input: 15, output: 10 } } })
+      reportManagedRoundTimes('Managed Sandbox (first return includes the controlled park and capacity refusal)', object(result.out).roundMs)
       expect(ended.requests.filter((row) => row.kind === 'grant-pinned' && row.environmentId === author.id)).toHaveLength(1)
       expect(ended.requests.filter((row) => row.kind === 'grant-presented' && row.environmentId === author.id)
         .every((row) => object(row.pin).id === pin.id)).toBe(true)
@@ -111,6 +150,9 @@ it.skipIf(!bridgeEntry)('returns the same coordinating Bridge author three times
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const runId = 'managed-document'
   const runDir = join(directory, 'run')
+  const authorized: Array<{ task: unknown; previous?: string }> = []
+  const served: Array<{ task: unknown; previous?: string; node: string }> = []
+  const changedTask = 'Check the paragraph under a different grant.'
   await withReturnedWorkerBridge(directory, new URL('./fixtures/managed-hand-in-codex.cjs', import.meta.url), async (backend) => {
     const result = await supervise({
       name: 'lead', harness: 'codex', model: { provider: 'openai', default: 'fixture-model' },
@@ -128,6 +170,18 @@ it.skipIf(!bridgeEntry)('returns the same coordinating Bridge author three times
         describe: 'Four versions of the paragraph with their source references.',
         check: (value) => typeof value === 'object' && value !== null && 'versions' in value && Array.isArray(value.versions) && value.versions.length === 4,
       },
+      authorizeMessage: ({ instruction }) => ({ instruction }),
+      authorizeSpawn: ({ profile, task, continuedFrom }) => {
+        authorized.push({ task, previous: continuedFrom })
+        // Narrowing the role is a valid product decision. It cannot inherit the old role's workspace.
+        return { profile: task === changedTask
+          ? { ...profile, tools: { agent_runtime_coordination_submit_result: true } }
+          : profile }
+      },
+      resolveSupervisorTools: ({ profile, task, continuedFrom, nodeId }) => {
+        if (profile.name === 'author') served.push({ task, previous: continuedFrom, node: nodeId })
+        return []
+      },
       coordination: {
         publicUrl: ({ port, actorId }) => `http://127.0.0.1:${port}/coordination/${encodeURIComponent(actorId)}`,
         authentication: { signingKeys: { activeKeyId: 'fixture', keys: { fixture: 'disposable-local-signing-'.repeat(3) } } },
@@ -136,15 +190,34 @@ it.skipIf(!bridgeEntry)('returns the same coordinating Bridge author three times
       signal: AbortSignal.timeout(60_000),
     })
     if (result.kind !== 'winner') throw new Error('Bridge lead failed: ' + JSON.stringify(result).slice(0, 5000))
-    const { versions, faults } = object(result.out)
+    const { versions, faults, refused, archived, roundMs } = object(result.out)
+    reportManagedRoundTimes('Managed Bridge', roundMs)
     if (!Array.isArray(versions) || !Array.isArray(faults)) throw new Error('Missing returned paragraphs')
     expect(faults).toHaveLength(3)
     expect(new Set(faults).size).toBe(3)
     expect(versions).toHaveLength(4)
     expect(new Set(versions.map((row) => row.id)).size).toBe(4)
     expect(new Set(versions.map((row) => row.outRef)).size).toBe(4)
+    const prior = versions.at(-1)
+    expect(refused).toMatchObject({
+      outcome: 'continuation-refused', delivered: false, error: 'resume-unavailable',
+      handoff: { workerId: prior.id, result: { outRef: prior.outRef } },
+    })
+    expect(archived).toEqual(prior.output)
+    expect(JSON.parse(await readFile(join(directory, 'workspace', 'source-refs.json'), 'utf8'))).toEqual(prior.output.document)
+    const expected = versions.map((version, i) => ({
+      task: i === 0 ? 'Author the first paragraph.' : 'Add this missing source reference: cite-' + faults[i - 1],
+      previous: i === 0 ? undefined : versions[i - 1].id,
+      node: version.id,
+    }))
+    expect(served).toEqual(expected)
+    expect(authorized).toEqual([
+      ...expected.map(({ task, previous }) => ({ task, previous })),
+      { task: changedTask, previous: prior.id },
+    ])
     const original = versions[0].output
     const events = (await createFileRunContext(runDir).journal.loadTree(runId)) ?? []
+    expect(events.filter((e) => e.kind === 'spawned' && e.parent === runId)).toHaveLength(4)
     for (const [round, version] of versions.entries()) {
       expect(version.output).toMatchObject({
         document: { id: original.document.id, references: faults.slice(0, round) },

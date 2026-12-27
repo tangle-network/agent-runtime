@@ -46,7 +46,11 @@ export function grantedSecrets() {
       })),
     delete: async (name, options) => {
       const stored = store.get(name)
-      if (stored && options?.expectedUpdatedAt && options.expectedUpdatedAt !== stored.updatedAt.toISOString())
+      if (
+        stored &&
+        options?.expectedUpdatedAt &&
+        options.expectedUpdatedAt !== stored.updatedAt.toISOString()
+      )
         throw conflict()
       store.delete(name)
       return { name }

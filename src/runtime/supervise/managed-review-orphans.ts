@@ -24,6 +24,7 @@ export function managedReviewCleanupBinding(backend: ExecutorConfig | undefined)
 const receipt = z.object({
   kind: z.literal('managed-worker-custody'),
   version: z.literal(1),
+  rootCleanup: z.boolean(),
   previousRun: AgentExactRunControlRefSchema,
   sourceCreatedAt: z.string(),
   filesystemIncarnationId: z.string().min(1),
@@ -35,31 +36,43 @@ const receipt = z.object({
 export async function releaseColdManagedReviews(opts: SupervisorOpts): Promise<UnconfirmedTeardown[]> {
   const backend = (opts as SupervisorOpts & { [managedReviewBackend]?: ProviderSeam })[managedReviewBackend]
   const forest = await loadSpawnForest(opts.journal, opts.runId)
-  const transferred = new Set(forest.events.flatMap(({event}) =>
-    event.kind === 'spawned' && event.continues?.handIn ? [event.continues.ofWorker] : [],
-  ))
-  const unconfirmed: UnconfirmedTeardown[] = []
-  for (const tree of forest.trees) {
+  const byRoot = new Map(forest.trees.map((tree) => [tree.root, tree]))
+  const settled = await Promise.all(forest.trees.map(async (tree): Promise<UnconfirmedTeardown | undefined> => {
     const id = tree.ownerNodeId
-    if (!id || !tree.parentTreeRoot || transferred.has(id)) continue
-    const parent = forest.trees.find((t) => t.root === tree.parentTreeRoot)
+    if (!id || !tree.parentTreeRoot) return
+    const parent = byRoot.get(tree.parentTreeRoot)
     const node = parent?.view.nodes.find((n) => n.id === id && n.ownedTreeRoot === tree.root)
-    if (!parent || !node || node.status !== 'done') continue
+    if (!parent || !node) return
     const own = tree.events.filter((e) => e.id === id)
     const envelope = [...own].reverse().find((e) => e.kind === 'execution-evidence' && e.purpose === 'managed-worker-custody')
-    if (envelope?.kind !== 'execution-evidence') continue
+    if (envelope?.kind !== 'execution-evidence') return
     const dispatched = [...own].reverse().find((e) => e.kind === 'execution-admitted' && e.admission.phase === 'dispatched')
-    if (dispatched?.kind !== 'execution-admitted' || dispatched.admission.phase !== 'dispatched') continue
+    if (dispatched?.kind !== 'execution-admitted' || dispatched.admission.phase !== 'dispatched') return
     const ref = dispatched.admission.controlRef
     const released = parent.events.some((e) => e.id === id && e.kind === 'environment-teardown' &&
       e.heldRelease !== undefined && e.destroyed && e.provider === ref.provider && e.environmentId === ref.environmentId)
-    if (released) continue
+    if (released) return
+    const successor = parent.events.find((e) => e.kind === 'spawned' &&
+      e.continues?.handIn && e.continues.ofWorker === id && e.continues.environmentId === ref.environmentId)
+    if (successor?.kind === 'spawned' && successor.ownedTreeRoot) {
+      const nextTree = byRoot.get(successor.ownedTreeRoot)
+      // A later trusted custody receipt supersedes this one. If the transfer stopped
+      // before that receipt, the original remains a liability until absence is confirmed.
+      const nextAdmission = nextTree && [...nextTree.events].reverse().find((e) => e.id === successor.id &&
+        e.kind === 'execution-admitted' && e.admission.phase === 'dispatched')
+      if (nextAdmission?.kind === 'execution-admitted' && nextAdmission.admission.phase === 'dispatched' &&
+          nextAdmission.admission.controlRef.provider === ref.provider &&
+          nextAdmission.admission.controlRef.environmentId === ref.environmentId &&
+          nextTree?.events.some((e) => e.id === successor.id && e.kind === 'execution-evidence' && e.purpose === 'managed-worker-custody'))
+        return
+    }
     const signal = AbortSignal.timeout(RETAINED_RELEASE_TIMEOUT_MS)
     try {
       const stored = await opts.blobs.get(envelope.outRef)
       const data = receipt.parse(stored)
       if (contentAddress(stored) !== envelope.outRef || !sameAgentRunControlRef(ref, data.previousRun))
         throw new Error('the archived custody receipt does not match the admitted native run')
+      if (!data.rootCleanup) throw new Error('the managed hand-in belongs to a different selected backend')
       if (!backend?.reviewSandbox) throw new Error('no dedicated sandbox client is bound to this run')
       const provider = resolveAgentEnvironmentProvider(backend.provider, backend.registry)
       if (provider.name !== ref.provider) throw new Error('the configured provider differs from the owner of this hand-in')
@@ -67,6 +80,8 @@ export async function releaseColdManagedReviews(opts: SupervisorOpts): Promise<U
       const get = () => runAbortable(() => sdk.get(ref.environmentId, {signal}), signal, 'managed hand-in lookup timed out')
       const found = await get()
       if (found) {
+        if (successor || node.status !== 'done')
+          throw new Error('managed hand-in cleanup is unconfirmed after an interrupted settlement or transfer')
         if (found.id !== ref.environmentId || found.createdAt.toISOString() !== data.sourceCreatedAt ||
           found.filesystemIncarnationId !== data.filesystemIncarnationId)
           throw new Error('the original managed sandbox incarnation could not be confirmed')
@@ -84,9 +99,9 @@ export async function releaseColdManagedReviews(opts: SupervisorOpts): Promise<U
         await runAbortable(() => releaseManagedWorkerGrant(provider, data.grant!), signal, 'managed grant release timed out')
       await appendEnvironmentTeardown(opts.journal, parent.root, id, {provider: ref.provider, environmentId: ref.environmentId, destroyed: true}, new Date().toISOString(), 'scope-join')
     } catch (error) {
-      unconfirmed.push({id, label: node.label, runtime: node.runtime, status: node.status, attempts: 1,
-        kept: [{provider: ref.provider, environmentId: ref.environmentId, keptFor: 'evidence'}], detail: errMessage(error)})
+      return {id, label: node.label, runtime: node.runtime, status: node.status, attempts: 1,
+        kept: [{provider: ref.provider, environmentId: ref.environmentId, keptFor: 'evidence'}], detail: errMessage(error)}
     }
-  }
-  return unconfirmed
+  }))
+  return settled.filter((item) => item !== undefined)
 }

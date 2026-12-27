@@ -1,6 +1,6 @@
 import type { AgentEnvironment } from '@tangle-network/agent-interface/environment-provider'
-import { releaseTarget } from '../retained-run-start'
 import { retainedSessionReplaced } from '../retained-run-binding'
+import { releaseTarget } from '../retained-run-start'
 import type { SandboxOutcomeCarrier } from '../sandbox-outcome'
 import { CheckUnavailableError } from '../supervise/completion-gate'
 import { errorText } from '../supervise/error-message'

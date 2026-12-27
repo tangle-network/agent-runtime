@@ -10,6 +10,7 @@ import type { WorkerSpawnContext } from '../../mcp/tools/coordination-contracts'
 import { COORDINATION_CLIENT_TOOL_TIMEOUT_MS } from '../../mcp/tools/coordination-request-context'
 import type { CoordinationMcpHandle } from './coordination-mcp'
 import { errorHttpStatus } from './error-message'
+import { WorkerHandInUnavailableError } from './retained-executor'
 import type { ExecutorConfig } from './runtime'
 import type { DriverSessionState } from './supervise-driver-session'
 
@@ -36,12 +37,12 @@ export function peerMailRuntimeAttachment(
 export const CLAUDE_CODE_ONE_HOUR_CACHE = 'ENABLE_PROMPT_CACHING_1H'
 
 export async function storeCoordinationSecret(
-  provider: AgentEnvironmentProvider,
+  provider: Pick<AgentEnvironmentProvider, 'secrets'>,
   secrets: NonNullable<DriverSessionState['coordinationSecrets']>,
   name: string,
   bind: CoordinationMcpHandle['bindCredential'],
   policy: Pick<AgentProfile, 'proxySecrets'>,
-  requirePriorRevision = false,
+  managedRound?: 'fresh' | 'return',
 ): Promise<Pick<AgentProfile, 'proxySecrets'>> {
   const store = provider.secrets
   if (!store?.update || !store.list || !bind)
@@ -58,12 +59,12 @@ export async function storeCoordinationSecret(
   if (prior?.binding === bind && prior.ready) return prior.policy
   if (prior?.binding === bind) throw new ValidationError('coordination binding is not ready')
   await prior?.stop()
-  if (requirePriorRevision) {
+  if (managedRound === 'return' || (managedRound && prior)) {
     // A returned manager's box is already pinned to this row. Never create a replacement or
     // adopt a newer revision in a different seat's store if the last acknowledged grant is gone.
     revision = prior?.revision()
     if (!revision)
-      throw new ValidationError('managed worker has no acknowledged prior coordination grant')
+      throw new WorkerHandInUnavailableError('the managed worker has no prior coordination grant')
     adopted = true
   }
   const entry = {
@@ -96,6 +97,11 @@ export async function storeCoordinationSecret(
           return
         } catch (error) {
           if (!(error instanceof Error) || errorHttpStatus(error) !== 409) throw error
+          if (managedRound === 'fresh' && !prior) {
+            // The first live managed round has no receipt for an already-occupied name.
+            adopted = true
+            throw new ValidationError('the managed coordination grant name is already in use')
+          }
           const stored = (await store.list!()).find((s) => s.name === name)
           expectedUpdatedAt = stamp(stored)
           if (stored?.proxySecrets !== undefined || stored?.exposeInBox) {
@@ -113,7 +119,9 @@ export async function storeCoordinationSecret(
         revision = stamp(await store.update!(name, value, { ...entry.policy, expectedUpdatedAt }))
       } catch (error) {
         // Sandbox stores before it re-keys, so a failed PUT can have moved the fence; this name is ours alone.
-        if (entry.ready)
+        // A managed grant crosses owner generations. An unacknowledged newer revision must
+        // never become this round's deletion authority through a metadata read.
+        if (entry.ready && !managedRound)
           revision = await store.list!().then(
             (rows) => stamp(rows.find((row) => row.name === name)),
             () => revision,
@@ -126,8 +134,13 @@ export async function storeCoordinationSecret(
   } catch (cause) {
     // A retained row stays for the next attempt: its boxes hold it.
     if (adopted) {
-      if (prior) secrets.set(name, prior)
+      if (managedRound && prior) secrets.set(name, prior)
       else secrets.delete(name)
+      const status = cause instanceof Error ? errorHttpStatus(cause) : undefined
+      if (managedRound === 'return' && (status === 404 || status === 409 || status === 412))
+        throw new WorkerHandInUnavailableError('the managed worker grant no longer matches its receipt', {
+          cause,
+        })
       throw cause
     }
     await entry.release().catch((cleanup) => {
