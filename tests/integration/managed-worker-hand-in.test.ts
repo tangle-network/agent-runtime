@@ -452,7 +452,9 @@ it('keeps the managed hand-in when stop fails and retries deletion of the same l
       expect(
         ended.boxes.filter((box) => object(box.backend.profile).name === 'author'),
       ).toMatchObject([{ id: author.id }])
-      expect(ended.runs.filter((run) => run.environmentId === author.id)).toHaveLength(1)
+      const authorTurns = first.runs.filter((run) => run.environmentId === author.id)
+      expect(ended.runs.filter((run) => run.environmentId === author.id).map((run) => run.executionId))
+        .toEqual(authorTurns.map((run) => run.executionId))
       expect(ended.lost.filter((id) => id === author.id)).toHaveLength(1)
       expect(
         ended.requests.filter(
