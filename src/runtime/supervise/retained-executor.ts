@@ -43,6 +43,10 @@ export const retainedExecutorSeamKey = 'runtime.retainedExecutor'
 export interface StoppedWorkerHandIn {
   readonly source: import('@tangle-network/agent-interface/environment-provider').AgentEnvironment
   readonly previousRun: AgentExactRunControlRef
+  /** For nested drivers the exact admission lives in the manager's own journal tree. */
+  readonly priorSession?: RetainedRunEnvironmentAdmission
+  /** Revoke the previous credential and release an admitted return that never mounted. */
+  readonly abandon?: (signal?: AbortSignal) => Promise<{ destroyed: boolean; detail?: string }>
   check(signal: AbortSignal): Promise<void>
   resume(signal: AbortSignal): Promise<void>
 }
@@ -52,6 +56,8 @@ export class WorkerHandInUnavailableError extends Error {}
 
 export interface RetainedExecutorContext {
   readonly handIn?: StoppedWorkerHandIn
+  /** The nested owner needs the actual provider source while it is still available. */
+  readonly onReviewSource?: (source: StoppedWorkerHandIn['source']) => void
   readonly reviewSandbox?: ProviderSeam['reviewSandbox']
   /** Scope invokes this after live judgements, traces, and the result's spend have settled. */
   readonly onHandInReady?: (

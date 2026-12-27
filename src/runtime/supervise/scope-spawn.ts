@@ -202,7 +202,8 @@ class ScopeSpawner<Out> {
           ? this.deps.children.get(opts.successorOf)
           : undefined
       const held = from?.held
-      const admission = held?.continuation.handIn && from?.readEnvironmentAdmission?.()
+      const handIn = held?.continuation.handIn
+      const admission = handIn && (handIn.priorSession ?? from?.readEnvironmentAdmission?.())
       return from && held && admission ? { continuing: { from, held, admission } } : {}
     }
     if (existing?.state === 'in-doubt' && recovery?.spawned.id !== existing.id) {

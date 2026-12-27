@@ -9,6 +9,8 @@ import {
 } from '@tangle-network/agent-interface'
 import { writeAtomicDurableFile } from '../../../src/runtime/supervise/durable-file'
 import { runFixtureProcess } from '../../helpers/fixture-process'
+import { managedGrantService } from './managed-hand-in-grants'
+import { managedNativeTurns } from './managed-hand-in-native'
 import {
   attachments,
   digest,
@@ -31,6 +33,8 @@ import {
 
 const directory = process.argv[2]!
 const scenario = process.argv[3] as Scenario
+const managed = scenario.startsWith('managed-')
+const reviewable = managed || scenario === 'json-returned-worker'
 const steerAcceptedChild = scenario === 'accepted' && process.argv[4] === '--steer-accepted-child'
 // The capacity case's outage, set by its test through control before the first environment read.
 // Each phase it names is refused from that phase's own first read: acquisition's environment
@@ -89,6 +93,8 @@ let origin = ''
 const serviceStartedAt = new Date().toISOString()
 const reviewIncarnations = new Map<string, string>()
 const stoppedBoxes = new Set<string>()
+const managedGrants = managedGrantService(note, json)
+const managedTurns = managedNativeTurns(directory, tool, note)
 let reviewStop: ReturnType<typeof Promise.withResolvers<void>> | undefined
 let refuseOneReviewResume = false
 const holds = new Set<ServerResponse>()
@@ -154,7 +160,8 @@ function boxInfo(id: string, outcome: 'created' | 'idempotent_replay' = 'idempot
           createReceipt: { outcome, idempotencyKeyApplied: true, captureProof },
         }
       : {}),
-    createdAt: scenario === 'json-returned-worker' ? serviceStartedAt : new Date().toISOString(),
+    ...(managed && { proxySecretReceipt: managedGrants.receipt(id) }),
+    createdAt: reviewable ? serviceStartedAt : new Date().toISOString(),
   }
 }
 /** Publish the declared revision outside the stopped box, using the SDK's exact-file receipt. */
@@ -345,7 +352,12 @@ async function tool(run: NativeRun, name: string, args: object): Promise<unknown
     string,
     string
   >
-  const options = attachments(run.backend, secrets)[0]
+  const options = managed
+    ? managedGrants.connection(run.environmentId, {
+        ...stored?.backend, ...run.backend,
+        runtimeAttachments: run.backend.runtimeAttachments ?? stored?.backend.runtimeAttachments,
+      }, state.routes)
+    : attachments(run.backend, secrets)[0]
   if (!options) throw new Error(`no runtime MCP attachment for ${run.executionId}`)
   const response = await fetch(localUrl(options.url), {
     method: 'POST',
@@ -398,6 +410,7 @@ async function act(run: NativeRun): Promise<void> {
   if (run.actionStarted) return
   run.actionStarted = true
   const profile = runProfile(run)
+  if (managed) await managedTurns.act(run, String(profile.name), scenario === 'managed-owner-loss')
   if (
     scenario.startsWith('json-') ||
     scenario.startsWith('trace-') ||
@@ -642,7 +655,8 @@ async function create(request: IncomingMessage, response: ServerResponse): Promi
   }
   if (!prior) {
     state.boxes.push(box)
-    if (scenario === 'json-returned-worker') reviewIncarnations.set(box.id, randomUUID())
+    if (reviewable) reviewIncarnations.set(box.id, randomUUID())
+    if (managed) managedGrants.pin(box.id, input)
   }
   json(response, 200, boxInfo(box.id, prior ? 'idempotent_replay' : 'created'))
 }
@@ -655,7 +669,7 @@ async function runtime(
 ): Promise<void> {
   const input = request.method === 'POST' ? await body(request) : {}
   if (
-    scenario === 'json-returned-worker' &&
+    reviewable &&
     (stoppedBoxes.has(environmentId) || state.lost.includes(environmentId))
   ) {
     return jsonError(response, 409, { message: 'The workspace is offline.' })
@@ -680,7 +694,7 @@ async function runtime(
     if (scenario.startsWith('dispatch-')) note('required-capture-capabilities', { environmentId })
     return json(response, 200, {
       ...runtimeCapabilities,
-      ...((scenario === 'model-selection' || scenario === 'json-returned-worker') && {
+      ...((scenario === 'model-selection' || reviewable) && {
         dispatch: { ...runtimeCapabilities.dispatch, previousRun: true },
       }),
       ...(scenario.startsWith('dispatch-')
@@ -761,7 +775,7 @@ async function runtime(
     note('stream-http-request', { environmentId, executionId, input, bodyDigest: digest(input) })
     const existing = state.runs.find((candidate) => candidate.executionId === executionId)
     if (
-      scenario === 'json-returned-worker' &&
+      reviewable &&
       !existing &&
       input.previousRun === undefined &&
       state.runs.some(
@@ -857,7 +871,7 @@ async function runtime(
       backend: input.backend === undefined ? stored.backend : object(input.backend),
       status: 'running',
       terminalReads: 0,
-      ...(scenario === 'json-returned-worker' ? { reviewPrompt: readTextPrompt(input.parts) } : {}),
+      ...(reviewable ? { reviewPrompt: readTextPrompt(input.parts) } : {}),
       ...(typeof input.turnId === 'string' ? { turnId: input.turnId } : {}),
     }
     state.runs.push(run)
@@ -1180,6 +1194,33 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
         workerId: spawn.workerId,
       })
     }
+    if (control.managedSecondMaySubmit === true) managedTurns.secondMaySubmit.resolve()
+    if (control.managedLeadMayFinish === true) managedTurns.leadMayFinish.resolve()
+    if (control.inspectManagedGrant && typeof control.inspectManagedGrant === 'string') {
+      note('inspected-managed-grant', {
+        environmentId: control.inspectManagedGrant, pinned: managedGrants.inspect(control.inspectManagedGrant),
+        expiresAt: managedGrants.receipt(control.inspectManagedGrant)?.bindings[0]?.grant.expiresAt,
+      })
+    }
+    if (typeof control.probeManagedEndpoint === 'string') {
+      const id = control.probeManagedEndpoint
+      const current = state.runs.findLast((entry) => entry.environmentId === id)
+      if (!current) throw new Error('No managed endpoint to probe')
+      const box = state.boxes.find((entry) => entry.id === id)!
+      const link = managedGrants.connection(id, {
+        ...box.backend, ...current.backend,
+        runtimeAttachments: current.backend.runtimeAttachments ?? box.backend.runtimeAttachments,
+      }, state.routes)
+      const result = await fetch(localUrl(link.url), {
+        method: 'POST', headers: { ...link.headers, 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 'owner-loss-probe', method: 'tools/list' }),
+        signal: AbortSignal.timeout(3000),
+      }).catch(() => undefined)
+      note('managed-endpoint-probe', {
+        environmentId: id, status: result?.status ?? null,
+        accepted: result?.ok === true && !object(await result.json()).error,
+      })
+    }
     if (control.holdRevisedHandIn === true) reviewStop = Promise.withResolvers<void>()
     if (control.releaseRevisedHandIn === true) reviewStop?.resolve()
     if (control.refuseFirstReviewResume === true) refuseOneReviewResume = true
@@ -1234,6 +1275,9 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   if (url.pathname === '/usage' || url.pathname === '/subscription') {
     return json(response, 503, { error: { message: 'fixture account usage is unmeasured' } })
   }
+  if (managed && (url.pathname === '/v1/secrets' || url.pathname.startsWith('/v1/secrets/'))) {
+    return managedGrants.secret(request.method!, url, await body(request), response)
+  }
   if (url.pathname === '/v1/capabilities') {
     return json(response, 200, {})
   }
@@ -1263,7 +1307,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   if (snapshots && request.method === 'GET')
     return runtime(request, response, url, snapshots[1]!, '/snapshots')
   const lifecycle = url.pathname.match(/^\/v1\/sandboxes\/([^/]+)\/(stop|resume)$/)
-  if (scenario === 'json-returned-worker' && lifecycle && request.method === 'POST') {
+  if (reviewable && lifecycle && request.method === 'POST') {
     const [, id, operation] = lifecycle
     if (!state.boxes.some((box) => box.id === id) || state.lost.includes(id!))
       return jsonError(response, 404, { message: 'Unknown sandbox' })
@@ -1272,7 +1316,10 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     if (operation === 'stop') {
       if (state.runs.some((run) => run.environmentId === id && run.status === 'running'))
         throw new Error('Attempted to stop a running hand-in')
-      if (reviewStop && state.runs.filter((run) => run.environmentId === id).length === 2) {
+      const holdThis = managed
+        ? state.runs.some((run) => run.environmentId === id && runProfile(run).name === 'author')
+        : state.runs.filter((run) => run.environmentId === id).length === 2
+      if (reviewStop && holdThis) {
         note('review-stop-held', { environmentId: id })
         const gate = reviewStop
         // Release a broken test boundedly so the runtime can join its remaining resources.

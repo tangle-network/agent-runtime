@@ -1,5 +1,5 @@
 import type { AgentWorkspaceBranching } from '@tangle-network/agent-interface'
-import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
+import type { AgentEnvironment, AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
 import type { RuntimeHooks } from '../../runtime-hooks'
 import type { RetainedRunAdmission, RetainedRunEnvironmentAdmission } from '../retained-run-types'
 import type { RetainedResumeSettings } from './contracts/supervisor-port'
@@ -33,6 +33,13 @@ export interface OwnerState {
   /** No later read returns the committed result; the next prepare starts a new invocation. */
   acceptedConsumed?: boolean
   priorSession?: RetainedRunEnvironmentAdmission
+  /** A successor's first native drive must wake the exact predecessor before dispatch. */
+  workerReturn?: RetainedExecutorContext['handIn']
+  /** Parent custody owns this filesystem while the nested driver is parked or has transferred it. */
+  reviewEnvironment?: { id: string; prepared?: true }
+  /** A known source is destroyed directly, without reconnecting to a stopped native harness. */
+  reviewSource?: AgentEnvironment
+  reviewSandbox?: RetainedExecutorContext['reviewSandbox']
   /** A changed native provider starts a new harness session from a verified checkpoint. */
   forceNewSession?: boolean
   /** Set on every prepare so a recovered invocation replays the committed identity. */

@@ -29,20 +29,22 @@ import { type Configuration, localUrl, object, record } from './uncertain-create
 const config = JSON.parse(readFileSync(process.argv[2]!, 'utf8')) as Configuration
 const directory = config.directory
 identifyObservationReads(localUrl(config.url))
-const baseProvider = createTangleProvider({
-  client: new Sandbox({
+const managed = config.scenario.startsWith('managed-')
+const client = new Sandbox({
     apiKey: 'local-fixture-not-a-secret',
     baseUrl: config.url,
     platformUrl: config.url,
     trustLocalCliAuth: false,
     directExec: false,
-  }),
+})
+const baseProvider = createTangleProvider({
+  client,
   name: 'local-http-tangle',
   ...(config.scenario === 'json-owner-capture' || config.scenario.startsWith('trace-')
     ? { ephemeral: true }
     : {}),
   requireNativeSessionCapture: config.scenario.startsWith('dispatch-'),
-  modelCredentials: createCommandModelCredentialResolver({
+  modelCredentials: managed ? { apiKeyEnv: 'MANAGED_FIXTURE_MODEL', baseUrl: config.url } : createCommandModelCredentialResolver({
     command: [process.execPath, config.resolver, directory],
     timeoutMs: 5000,
   }),
@@ -325,7 +327,7 @@ try {
       : await supervisePursuit(
           {
             name: 'root',
-            harness: config.scenario === 'terminal-ceiling' ? 'codex' : 'opencode',
+            harness: managed || config.scenario === 'terminal-ceiling' ? 'codex' : 'opencode',
             model: {
               provider: 'openai',
               ...(config.scenario === 'terminal-ceiling'
@@ -336,6 +338,7 @@ try {
               agent_runtime_coordination_spawn_worker: true,
               agent_runtime_coordination_submit_result: true,
               agent_runtime_coordination_observe_agent: true,
+              ...(managed && { agent_runtime_coordination_read_journal: true }),
               agent_runtime_coordination_steer_agent: true,
             },
           },
@@ -390,11 +393,13 @@ try {
             backend: {
               backend: 'provider',
               provider,
+              ...(managed && { reviewSandbox: client }),
               requireTerminalEvent: config.scenario !== 'json-no-terminal',
             },
             driverBackend: {
               backend: 'provider',
               provider,
+              ...(managed && { reviewSandbox: client }),
               ...(config.scenario === 'json-owner-capture' ? { outputFormat: 'json' } : {}),
               // By default a run without a deadline reads an unreachable execution on for a day.
               ...(config.withoutRunDeadline ? { capacityRetryWindowMs: 0 } : {}),
@@ -409,6 +414,7 @@ try {
             },
             perWorker: { maxIterations: 20, maxTokens: 1000 },
             workerSlots: 4,
+            ...(managed && { maxDepth: 3 }),
             driverRetry: {
               pauseRootStops: config.scenario === 'terminal-ceiling',
               transientOutageMs: 0,
@@ -453,7 +459,7 @@ try {
               describe: 'the delivered local fixture answer',
               check: (value) => JSON.stringify(value).includes('delivered'),
             },
-            finalizer: async (context) => {
+            finalizer: managed ? undefined : async (context) => {
               record(join(directory, 'finalizer.jsonl'), {
                 kind: 'finalizer',
                 at: new Date().toISOString(),
@@ -525,7 +531,7 @@ try {
                   pid: process.pid,
                   actorId: address.actorId,
                 })
-                return `${config.url}/coordination/${routeKey}`
+                return `${managed ? 'https://coordination.example.test' : config.url}/coordination/${routeKey}`
               },
             },
           },

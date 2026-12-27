@@ -3,6 +3,8 @@ import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
  * join admitted descendants before refunding; cancellation aborts them through the same scope.
  * Journal, identity, replay and accounting remain owned by the ordinary Scope paths. */
 
+import { ManagedReviewCustody } from './managed-review-custody'
+import type { ManagedWorkerReview } from './managed-worker-review'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { contentAddress } from '../../durable/content-address'
 import { ownedTreeRootSpawn } from '../../durable/spawn-journal/spawn-forest'
@@ -82,6 +84,7 @@ interface DriverSpec extends AgentSpec {
    *  `run_graph` root returns `{ deliverable, edges }`, the result and the graph's edge ledger.
    *  The delivery verdict is still derived from the driver's own result. */
   readonly finishOutput?: (out: unknown) => Promise<unknown>
+  readonly review?: () => ManagedWorkerReview
   readonly recoverExecutor?: ExecutorFactory<unknown>
   readonly traceSource?: () => TraceSource | undefined
   readonly progress?: () => ExecutorProgress | undefined
@@ -108,6 +111,7 @@ export function driverChild<Out>(
   unassessedOutput?: () => boolean,
   leaf?: DriverSpec['leaf'],
   finishOutput?: (out: unknown) => Promise<unknown>,
+  review?: ManagedWorkerReview,
 ): Agent<unknown, Out> {
   const name = profile.name ?? driver.name
   const traceSource = (
@@ -134,6 +138,7 @@ export function driverChild<Out>(
     ...(leaf ? { leaf } : {}),
     ...(finishOutput ? { finishOutput } : {}),
     ...(recoverExecutor ? { recoverExecutor } : {}),
+    ...(review ? { review: () => review } : {}),
     ...(traceSource ? { traceSource } : {}),
     ...(progress ? { progress } : {}),
     ...(harnessTranscript ? { harnessTranscript } : {}),
@@ -205,6 +210,9 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
   const deliver = driver.deliver?.bind(driver)
   const journal = spec.journal
   const seam = readNestedScopeSeam(ctx)
+  const custody = spec.review
+    ? new ManagedReviewCustody(spec.review(), retainedExecutorContext(ctx), seam.nodeId)
+    : undefined
 
   let artifact: ExecutorResult<unknown> | undefined
   // The nested subtree's driver INFERENCE, cached so the parent re-homes it on settle. Computed
@@ -361,6 +369,7 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
       }
       active = { controller, scope: nestedScope }
       nestedScopeHeld = nestedScope
+      custody?.mount(nestedScope)
 
       try {
         if (recovering) {
@@ -406,6 +415,7 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
           spent: childWork,
           ...(verdict ? { verdict } : {}),
         }
+        await custody?.offer()
         return artifact
       } catch (err) {
         await finalizeScopeOwnerMaterialization(active?.scope ?? nestedScope).catch(() => undefined)
@@ -469,12 +479,15 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
     metered(): Spend | undefined {
       return meteredSpend
     },
+    ...(custody ? { heldForContinuation: () => custody.continuation } : {}),
     async teardown(): Promise<{ destroyed: boolean; detail?: string }> {
       try {
         await closeActive('driver executor teardown')
       } finally {
         await completion
       }
+      const physical = await custody?.teardown()
+      if (physical && !physical.destroyed) return physical
       if (cleanupFailure !== undefined) throw cleanupFailure
       const unconfirmed = unconfirmedDescendants().filter(cleanupFailed)
       return unconfirmed.length > 0
@@ -487,10 +500,13 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
     heldEnvironments() {
       // Kept descendants stay marked `keptFor`, so the parent scope keeps them out of what a
       // sweeper deletes.
-      return unconfirmedDescendants().flatMap((node) => [
-        ...(node.environments ?? []),
-        ...(node.kept ?? []),
-      ])
+      return [
+        ...(custody?.unconfirmedSource ?? []),
+        ...unconfirmedDescendants().flatMap((node) => [
+          ...(node.environments ?? []),
+          ...(node.kept ?? []),
+        ]),
+      ]
     },
     async releaseRetained(): Promise<ReadonlyArray<EnvironmentTeardownReceipt>> {
       // The nested scope releases its retained owner and children and journals their receipts.

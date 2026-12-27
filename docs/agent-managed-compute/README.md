@@ -35,9 +35,11 @@ A `queued` receipt records provider admission. A manager can also receive a pend
 An `offered` receipt records that the response flushed. Observer reads leave the instruction pending for its recipient.
 The first inference input containing the instruction establishes when the model saw it.
 
-A manager with `spawn_worker` can return a leaf worker’s hand-in through `steer_agent`.
+A manager with `spawn_worker` can return a worker’s hand-in through `steer_agent`.
 Send all findings for that worker together. An admitted return reports `outcome: "continuation-admitted"` and the next `workerId`. A `resume-pending` receipt reserves the round. The executor checks the native session again at dispatch.
 Use that ID for the next review. Every hand-in keeps its own result and draws its next allocation from the same pool.
+A coordinating helper can return after its child scope has closed. Its next input tells it that its old children have ended. A return opens a new coordination scope with a new worker ID and budget. Its previous accepted submission stays on the earlier round. Product services can use the trusted `continuedFrom` worker ID to look up the previous round’s resource binding when they authorize the new task or serve its tools.
+
 The original spawn key still reads the original result. An unkeyed `spawn_worker` with `continuity: "resume"` requests the latest settled worker of that profile under the same checks. If the workspace or conversation is unavailable, the refusal carries the saved assignment, output and available archive references. Earlier messages are available through the manager’s journal.
 
 Loopback Bridge workers need an explicit `cwd`, the original directory, and a Bridge mapping to the same native conversation. For a dedicated Sandbox provider, pass the same Sandbox SDK client used to create the provider as `backend.reviewSandbox`.

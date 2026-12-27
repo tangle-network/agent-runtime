@@ -87,11 +87,17 @@ export function registerScopeRetainedOwner(scope: Scope<unknown>, args: OwnerReg
       get modelSelection() {
         return state.modelSelection
       },
+      onReviewSource: (source) => {
+        if (state.reviewSandbox) state.reviewSource = source
+      },
+      get handIn() {
+        return state.workerReturn
+      },
       get priorSession() {
         return state.priorSession
       },
       get newSession() {
-        return state.freshSessions === true && state.priorSession !== undefined
+        return !state.workerReturn && state.freshSessions === true && state.priorSession !== undefined
       },
       // Kept alive for a later deliberate invocation; the scope releases it when the manager ends.
       preserveEnvironment: true,
@@ -479,6 +485,7 @@ export async function prepareScopeRetainedOwnerTask(
       .reverse()
       .find((admission) => admission.phase === 'environment')
     if (currentEnvironment?.phase === 'environment') state.priorSession = currentEnvironment
+    delete state.workerReturn
     delete state.inputSequence
     delete state.taskRef
     delete state.acceptedRef

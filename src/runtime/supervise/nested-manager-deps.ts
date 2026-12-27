@@ -28,6 +28,7 @@ export interface ManagedChild {
   readonly admitted: AdmittedSpawn
   readonly spawnContext: WorkerSpawnContext
   readonly ownerId: string
+  readonly continuedFrom?: string
   readonly rootPeerOwner: string | undefined
   readonly childFactory: MakeWorkerAgent
   readonly driveHarness: DriveHarness | undefined
@@ -110,6 +111,7 @@ function nestedTransportDeps(
       depth: seat.depth,
       identity: admitted.childExecution.identity,
       assignmentId: spawnContext.assignmentId,
+      ...(child.continuedFrom ? { continuedFrom: child.continuedFrom } : {}),
       ...(child.rootPeerOwner ? { peerRootOwnerId: child.rootPeerOwner } : {}),
     },
     ...(options.resolveSupervisorTools

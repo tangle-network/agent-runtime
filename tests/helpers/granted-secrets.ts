@@ -44,7 +44,10 @@ export function grantedSecrets() {
         updatedAt: row.updatedAt,
         ...(row.proxySecrets === undefined ? {} : { proxySecrets: row.proxySecrets }),
       })),
-    delete: async (name) => {
+    delete: async (name, options) => {
+      const stored = store.get(name)
+      if (stored && options?.expectedUpdatedAt && options.expectedUpdatedAt !== stored.updatedAt.toISOString())
+        throw conflict()
       store.delete(name)
       return { name }
     },
@@ -59,6 +62,14 @@ export function grantedSecrets() {
         if (row) pinned.set(binding.envName, { key: binding.secretRef.key, id: row.id })
       }
       grants.set(environmentId, pinned)
+    },
+    pinned(environmentId: string) {
+      const [entry] = grants.get(environmentId) ?? new Map<string, Grant>()
+      if (!entry) return undefined
+      const [envName, grant] = entry
+      const row = store.get(grant.key)
+      if (row?.id !== grant.id) return undefined
+      return { envName, name: grant.key, id: grant.id, revision: row.updatedAt.toISOString() }
     },
     grantCount: (environmentId: string) => grants.get(environmentId)?.size,
     /** What the box's egress presents for its coordination bearer: the live value while the

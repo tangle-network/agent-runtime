@@ -1,4 +1,5 @@
 import type { AgentEnvironment } from '@tangle-network/agent-interface/environment-provider'
+import { releaseTarget } from '../retained-run-start'
 import { retainedSessionReplaced } from '../retained-run-binding'
 import type { SandboxOutcomeCarrier } from '../sandbox-outcome'
 import { CheckUnavailableError } from '../supervise/completion-gate'
@@ -223,6 +224,7 @@ export class ProviderTurnSettlement {
     if (this.retained) {
       await args.retention?.onResult(settled)
       args.scope.state.artifact = settled
+      args.retention?.onReviewSource?.(releaseTarget(args.scope.state.retained, this.environment))
     }
     args.scope.state.fileOutput?.resultCommitted()
     this.settled = settled

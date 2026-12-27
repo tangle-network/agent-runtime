@@ -6,6 +6,7 @@ import {
   NATIVE_STOP_UNCONFIRMED,
   stopRetainedNativeExecution,
 } from '../retained-native-stop'
+import { environmentGone } from '../retained-interactive-lifecycle'
 import { limitTimeoutSignal, RUNTIME_LIMIT_DEFAULTS, runtimeLimitMs } from '../runtime-limits'
 import { runAbortable } from './abortable'
 import { armSilenceTimer } from './deadline'
@@ -79,10 +80,13 @@ export function releaseScopeRetainedOwnerEnvironment(
   const provider = state?.provider
   if (state === undefined || provider === undefined) return Promise.resolve([])
   if (state.releasing !== undefined) return state.releasing
+  if (state.reviewEnvironment?.prepared) return Promise.resolve([])
   const releasing = (async () => {
     await ownerDriveEnded(state)
     await scopeRetainedOwnerTurnEnded(scope)
-    return await releaseOwnerEnvironment(state, provider, capturesMs, destroyMs)
+    const remaining = await releaseOwnerEnvironment(state, provider, capturesMs, destroyMs)
+    if (state.reviewEnvironment && remaining.length === 0) state.reviewEnvironment.prepared = true
+    return remaining
   })()
   const tracked = releasing.finally(() => {
     if (state.releasing === tracked) delete state.releasing
@@ -136,6 +140,7 @@ async function releaseOwnerEnvironment(
         : [],
     ),
   )
+  if (state.reviewSource) environments.add(state.reviewSource.id)
   // An admitted process without a result can still be using its source. Establish native state
   // before releasing checkpoints or starting a destroy, including when the owner was reopened.
   const stopDetails = new Map<string, string>()
@@ -234,6 +239,7 @@ async function releaseOwnerEnvironment(
   const held = (state.held ??= new Map())
   const asking = [...environments].filter(
     (id) =>
+      id !== state.reviewEnvironment?.id &&
       !released.has(id) &&
       !retentionFailures.has(id) &&
       !unconfirmedStops.has(id) &&
@@ -290,6 +296,9 @@ async function releaseOwnerEnvironment(
           : retentionReason
       preserved.push(environmentId)
       lastDetail = detail
+    } else if (environmentId === state.reviewEnvironment?.id) {
+      // Parent custody will record the eventual delete or hand this source to its successor.
+      continue
     } else if (keptForReopen !== undefined) {
       // Kept on purpose, as `'keep'` keeps it, so it is no unconfirmed teardown; this receipt
       // names it, and a later release of a reopened run destroys it once it is superseded.
@@ -461,13 +470,19 @@ function ownerEnvironmentDestroy(
   const destroy = (async () => {
     if (!provider.get)
       throw new PermanentReleaseRefusal('provider cannot reconstruct the retained environment')
-    const environment = await provider.get(environmentId)
+    const bound = state.reviewSource?.id === environmentId ? state.reviewSource : undefined
+    const environment = bound ?? await provider.get(environmentId)
     if (environment === null) return
     if (environment.id !== environmentId || environment.provider !== provider.name)
       throw new PermanentReleaseRefusal('provider returned another retained environment')
     if (!environment.destroy)
       throw new PermanentReleaseRefusal('provider cannot destroy the retained environment')
-    await environment.destroy()
+    try {
+      await environment.destroy()
+    } catch (error) {
+      if (bound && state.reviewSandbox && await environmentGone(state.reviewSandbox, environmentId)) return
+      throw error
+    }
   })()
   const entry = { destroy, since: Date.now() }
   destroys.set(environmentId, entry)

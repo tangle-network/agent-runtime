@@ -2,6 +2,8 @@ import { createHash, createHmac } from 'node:crypto'
 import { closeSync, fsyncSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 
 export type Scenario =
+  | 'managed-hand-in'
+  | 'managed-owner-loss'
   | 'model-selection'
   | 'overlapping-model-selection'
   | 'sql-conformance'
@@ -213,6 +215,7 @@ export const registry = {
 export function attachments(
   value: unknown,
   secrets: Record<string, string>,
+  destination: (raw: string) => URL = localUrl,
 ): Array<{ url: string; headers: Record<string, string> }> {
   const found: Array<{ url: string; headers: Record<string, string> }> = []
   function visit(node: unknown): void {
@@ -223,7 +226,7 @@ export function attachments(
     }
     const row = object(node)
     if (typeof row.url === 'string' && row.url.includes('/coordination/')) {
-      localUrl(row.url)
+      const target = destination(row.url)
       const headers: Record<string, string> = {}
       for (const [name, value] of Object.entries(object(row.headers ?? {}))) {
         if (typeof value === 'string') {
@@ -239,7 +242,7 @@ export function attachments(
         if (reference.format !== 'bearer') throw new Error('unsupported runtime header format')
         headers[name] = `Bearer ${secret}`
       }
-      found.push({ url: row.url, headers })
+      found.push({ url: target.href, headers })
       return
     }
     for (const child of Object.values(row)) visit(child)

@@ -63,6 +63,9 @@ export interface SupervisorNodeContext {
   readonly identity: NodeExecutionIdentity
   /** Assignment identity within the parent manager; absent only for the root. */
   readonly assignmentId?: string
+  /** The previous sibling whose verified work this assignment continues. A product may use the
+   * predecessor’s saved resource binding while serving tools under this node’s own authority. */
+  readonly continuedFrom?: string
   readonly profile: SupervisorProfile
   readonly task: unknown
 }

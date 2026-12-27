@@ -90,6 +90,7 @@ export function admitSpawn(
     ...(spawnContext.map !== undefined ? { map: spawnContext.map } : {}),
     ...(spawnContext.route !== undefined ? { route: spawnContext.route } : {}),
     ...(spawnContext.continuity !== undefined ? { continuity: spawnContext.continuity } : {}),
+    ...(spawnContext.resume?.handIn ? { continuedFrom: spawnContext.resume.ofWorker } : {}),
   })
   // Recovery skips re-authorization deliberately (#1281): the recovered profile bytes ARE the
   // admitted authority — recovery loads them from the spawn's own profileRef blob, digest-checked

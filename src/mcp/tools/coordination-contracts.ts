@@ -116,7 +116,7 @@ export interface SpawnCeilings {
   readonly maxWorkerResources?: ResourceRequest
 }
 
-/** Leaf backends signal that this exact worker has a workspace and conversation to return to. */
+/** Backends signal that this exact worker has a workspace and conversation to return to. */
 export const reviewableWorker = Symbol('reviewableWorker')
 
 /** Immutable task, allocation, identity attribution, and semantic key supplied while a manager's

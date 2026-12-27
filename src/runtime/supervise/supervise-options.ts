@@ -188,6 +188,9 @@ export interface SuperviseOptions {
     readonly route?: RouteSpawnMarker
     /** The EFFECTIVE continuity of this spawn, resolved by the coordination layer. */
     readonly continuity?: ContinuityMode
+    /** The exact previous worker on a verified return. Product authorization still judges the
+     * new task and budget for this parent before the worker may use its original workspace. */
+    readonly continuedFrom?: string
   }) => AuthorizedSpawn
   /** Product authority over every continuation sent to a live child. When spawn authorization is
    * enabled, omitting this refuses steer/answer instructions instead of silently extending the

@@ -9,10 +9,10 @@ import { driverChild, driverExecutorFactory, isDriverSpec } from './driver-execu
 import { runtimeFlowBrain } from './flow-brain'
 import { createFlowRun, flowOfSubtask, routeFlowOf } from './graph-flow'
 import { graphSubtaskOf } from './graph-topology'
+import { managedWorkerReviews, type ManagedWorkerReview } from './managed-worker-review'
 import { buildNestedManagerDeps, type ManagedChild, type OwnFlow } from './nested-manager-deps'
 import {
   registerRetainedExecutorPreparation,
-  WorkerHandInUnavailableError,
 } from './retained-executor'
 import { createExecutor } from './runtime'
 import {
@@ -43,10 +43,12 @@ import type { Agent, AgentSpec } from './types'
 
 /** The factory that spawns the children of one parent seat, leaf or managed. */
 export function recursiveWorkerFactoryFor(env: WorkerTreeEnv, seat: ParentSeat): MakeWorkerAgent {
+  const reviewFor = managedWorkerReviews()
   const makeRecursiveWorker = (
     authoredProfile: AgentProfile,
     spawnContext: WorkerSpawnContext | undefined,
     recovering = false,
+    recoveredHandIn?: string,
   ): ReturnType<MakeWorkerAgent> => {
     if (!spawnContext) {
       throw new ValidationError('supervise: backend-derived workers require spawn context')
@@ -54,17 +56,13 @@ export function recursiveWorkerFactoryFor(env: WorkerTreeEnv, seat: ParentSeat):
     const admitted = admitSpawn(env, seat, authoredProfile, spawnContext, recovering)
     if (admitted.workerKind === 'leaf')
       return leafWorker(env, seat, admitted, spawnContext, recovering)
-    if (spawnContext.continuity === 'resume')
-      throw new WorkerHandInUnavailableError(
-        'a finished managed worker has no retained hand-in to resume',
-      )
     // Only a leaf executor can be decided around; a derive node never runs unmemoized silently.
     const name = admitted.authorized.name ?? ''
     if (seat.depth === 1 && env.setup.options.deriveNodes?.names.includes(name))
       throw new ValidationError(
         `runGraph: derive node ${name} runs as a managed node (coordination tools or execution seats); derive memoizes leaf nodes only`,
       )
-    return managedWorker(env, seat, admitted, spawnContext)
+    return managedWorker(env, seat, admitted, spawnContext, reviewFor, recovering, recoveredHandIn)
   }
   registerRecovery(env, makeRecursiveWorker)
   return makeRecursiveWorker
@@ -152,6 +150,9 @@ function managedWorker(
   seat: ParentSeat,
   admitted: AdmittedSpawn,
   spawnContext: WorkerSpawnContext,
+  reviewFor: ReturnType<typeof managedWorkerReviews>,
+  recovering: boolean,
+  recoveredHandIn?: string,
 ): ReturnType<MakeWorkerAgent> {
   const { options, journal } = env.setup
   const { authorized, childExecution } = admitted
@@ -175,7 +176,11 @@ function managedWorker(
     admitted.workerKind === 'manager' &&
     admitted.selectedDeliverable === undefined &&
     (subtreeGraph !== undefined || env.setup.deliverable !== undefined)
-  const driveHarness = admitDriverSeat(env, seat, admitted, spawnContext, ownerId)
+  const review = reviewFor(env, admitted, spawnContext, ownerId,
+    !recovering && !subtreeGraph && !seat.analystLineage && spawnContext.analyst === undefined &&
+    isExternalSupervisor(authorized),
+  )
+  const driveHarness = admitDriverSeat(env, seat, admitted, spawnContext, ownerId, review)
   const rootPeerOwner = options.peerAudit
     ? seat.depth === 1
       ? ownerId
@@ -188,6 +193,7 @@ function managedWorker(
     spawnContext,
     ownerId,
     rootPeerOwner,
+    continuedFrom: review?.previousWorkerId ?? recoveredHandIn,
     childFactory: recursiveWorkerFactoryFor(env, {
       parent: authorized,
       parentIdentity: childExecution.identity,
@@ -236,6 +242,7 @@ function managedWorker(
           }
         : undefined,
       ownGraph ? (out) => graphSubtaskOutput(ownGraph, out, ownFlow?.run.failure) : undefined,
+      review,
     ),
     admitted.modelSubstitution,
   )
@@ -284,6 +291,7 @@ function admitDriverSeat(
   admitted: AdmittedSpawn,
   spawnContext: WorkerSpawnContext,
   ownerId: string,
+  review?: ManagedWorkerReview,
 ) {
   const { authorized } = admitted
   const { runId, runNamespace, driveHarnessForOwner, driverMaterialization, managerBackend } =
@@ -300,6 +308,7 @@ function admitDriverSeat(
           profile: authorized,
           task: spawnContext.task,
         }),
+        review,
       )
     : undefined
   if (isExternalSupervisor(authorized) && !driveHarness) {
@@ -329,7 +338,7 @@ function admitDriverSeat(
 function registerRecovery(
   env: WorkerTreeEnv,
   makeRecursiveWorker: (
-    ...args: [...Parameters<MakeWorkerAgent>, recovering?: boolean]
+    ...args: [...Parameters<MakeWorkerAgent>, recovering?: boolean, recoveredHandIn?: string]
   ) => ReturnType<MakeWorkerAgent>,
 ): void {
   const { options } = env.setup
@@ -364,6 +373,7 @@ function registerRecovery(
           execution,
         },
         true,
+        spawned.continues?.handIn ? spawned.continues.ofWorker : undefined,
       )
       const spec = (reconstructed as Agent<unknown, unknown> & { executorSpec?: AgentSpec })
         .executorSpec

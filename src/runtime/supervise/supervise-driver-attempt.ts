@@ -17,10 +17,11 @@ import { isAsyncIterable, zeroSpend } from '../util'
 import { coordinationBindingHost } from './coordination-mcp'
 import { type DriverAttemptIdentity, DriverExecutionAttempt } from './driver-execution-attempt'
 import { executorObservationSeamKey } from './executor-observation'
+import type { ManagedWorkerReview } from './managed-worker-review'
 import { seatProviderProfile } from './manager-drive-session'
 import { runtimeOwnedPendingExecutorMaterialization } from './materialization'
 import { assertExecutableAgentProfile } from './model-policy'
-import { retainedExecutorSeamKey } from './retained-executor'
+import { retainedExecutorSeamKey, WorkerHandInUnavailableError } from './retained-executor'
 import { assertRetainedOwnerCoordinationRekey } from './retained-owner-environment-recovery'
 import {
   beginScopeRetainedOwnerDrive,
@@ -76,6 +77,7 @@ import type {
 
 interface DriverAttemptInput extends Omit<Parameters<DriveHarness>[0], 'task' | 'systemPrompt'> {
   readonly state: DriverSessionState
+  readonly review?: ManagedWorkerReview
   readonly retainedOwner: ReturnType<typeof scopeRetainedOwnerContext>
   readonly originalTask: unknown
   readonly activeSeat: ActiveSeat | undefined
@@ -379,7 +381,29 @@ async function providerAttemptFactory(
       provider.secrets?.update &&
       provider.secrets.list,
   )
-  const suffix = canonicalCandidateDigest([input.executionId, provider.name, host ?? 'isolated'])
+  const review = input.review
+  // A creation-only environment variable still names the old listener after wake. A review
+  // requires either a renewable store grant or a native turn that supplies its own bearer.
+  const authority = review && protectedPath && backend.reviewSandbox
+    ? canonicalCandidateDigest({
+        provider: provider.name,
+        host: host ?? null,
+        harness: providerHarness,
+        model: input.activeSeat?.stage.model ?? input.authoredProfile.model?.default,
+        seat: input.activeSeat?.seat ?? null,
+        stage: input.activeSeat?.stageIndex ?? null,
+      })
+    : undefined
+  if (review?.previousWorkerId && (!authority || authority !== review.binding.authority)) {
+    throw new WorkerHandInUnavailableError(
+      'the selected managed worker seat or coordination authority changed before return',
+    )
+  }
+  if (review && authority) {
+    review.binding.authority = authority
+    review.reviewSandbox = backend.reviewSandbox
+  }
+  const suffix = canonicalCandidateDigest([review?.sessionOwnerId ?? input.executionId, provider.name, host ?? 'isolated'])
     .slice(7, 31)
     .toUpperCase()
   const credentialName = `${COORDINATION_TOKEN_ENV}${protectedPath ? `_${suffix}` : ''}`
@@ -407,6 +431,9 @@ async function providerAttemptFactory(
     ...backend,
     defaults: {
       ...defaults,
+      ...(authority
+        ? { deleteAfterStoppedMs: defaults.deleteAfterStoppedMs ?? 24 * 60 * 60 * 1000 }
+        : {}),
       env,
       ...(input.resources === undefined
         ? {}
@@ -465,5 +492,6 @@ async function providerAttemptFactory(
       },
     }
   }
+  if (review) review.coordinationReturnable = authority !== undefined
   return createExecutor(coordinated)
 }

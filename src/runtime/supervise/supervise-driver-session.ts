@@ -1,8 +1,10 @@
 import { ValidationError } from '../../errors'
 import { resolveAgentEnvironmentProvider } from '../environment-provider/provider-registry'
+import { bridgeWorkerHandInCheck } from './bridge-transport'
 import { ContextTransitionRefusedError } from './context-overflow'
 import { recordedFailure } from './driver-attempt-evidence'
 import { harnessTurnFailure } from './driver-execution-attempt'
+import { managedReviewTask, type ManagedWorkerReview } from './managed-worker-review'
 import { machineBoundDrives } from './machine-wait'
 import {
   committedTranscriptDigest,
@@ -14,6 +16,7 @@ import {
   attestRuntimeOwnedScopeOwner,
   runtimeOwnedExecutorMaterialization,
 } from './materialization'
+import { WorkerHandInUnavailableError } from './retained-executor'
 import { type ReentryContinuity, UNPROVEN_CONTINUITY } from './reentry'
 import {
   bindScopeRetainedOwnerEnvironmentId,
@@ -45,6 +48,7 @@ export function driveHarnessFromBackend(
   seatSelection?: ManagerSeatSelection,
   /** The settlement may keep this manager's environment for a later process to continue. */
   environmentOutlivesDrive = false,
+  review?: ManagedWorkerReview,
 ): DriveHarness {
   if (maxTurns !== undefined && maxTurns < 0) {
     throw new ValidationError(
@@ -52,8 +56,15 @@ export function driveHarnessFromBackend(
     )
   }
   const turnCap = maxTurns ?? 0
-  const manager = new ManagerDriveSession(backend, executionId)
+  // A bridge keys both its native session and its workspace by this binding. Provider invocation
+  // IDs still name the new assignment; its retained owner supplies the exact predecessor.
+  const manager = new ManagerDriveSession(
+    backend,
+    backend.backend === 'bridge' && review ? review.sessionOwnerId : executionId,
+  )
   const { state } = manager
+  const credentialOwner = Symbol('manager-round')
+  let firstReviewTurn = review?.previousWorkerId !== undefined
   let scopeSignal: AbortSignal | undefined
   const drive: DriveHarness = async (args) => {
     const { scope } = args
@@ -100,8 +111,38 @@ export function driveHarnessFromBackend(
       reportScopeOwnerMachine(scope, { state: 'ready' })
       return
     }
+    if (review && state.boundBackend.backend === 'provider') {
+      // Once the new owner starts driving, only it may dispose the shared, revision-fenced grant.
+      const binding = review.binding
+      binding.credentialOwner = credentialOwner
+      state.coordinationSecrets = binding.secrets ??= new Map()
+      review.releaseCredential = async () => {
+        if (binding.credentialOwner !== credentialOwner) return
+        await Promise.all([...(binding.secrets?.values() ?? [])].map(secret => secret.release()))
+      }
+      review.coordinationReturnable = false
+    }
+    const bridge = state.boundBackend
+    const verifyBridge =
+      review && bridge.backend === 'bridge' && bridge.sessionId && args.authoredProfile.harness
+        ? bridgeWorkerHandInCheck({
+            seam: bridge,
+            sessionId: bridge.sessionId,
+            harness: args.authoredProfile.harness,
+            prior: review.binding.bridge,
+            onReviewable(handIn, verify) {
+              review.binding.bridge = handIn
+              review.verifyBridge = verify
+            },
+          })
+        : undefined
+    if (review) review.verifyBridge = undefined
+    if (verifyBridge && firstReviewTurn && !review?.binding.bridge)
+      throw new WorkerHandInUnavailableError('the managed bridge worker has no proven native hand-in')
+    await verifyBridge?.(scope.signal, 'start')
     await executeDriverAttempt({
       state,
+      review,
       profile: args.profile,
       authoredProfile: args.authoredProfile,
       registeredProfile: args.registeredProfile,
@@ -119,7 +160,7 @@ export function driveHarnessFromBackend(
       reentry: args.reentry,
       onModelEvent: args.onModelEvent,
       retainedOwner,
-      originalTask,
+      originalTask: firstReviewTurn ? managedReviewTask(originalTask) : originalTask,
       activeSeat: manager.activeSeat,
       baseFactory: manager.baseFactory,
       executionId,
@@ -130,6 +171,8 @@ export function driveHarnessFromBackend(
       noteDriveProgress: manager.noteDriveProgress,
       drive,
     })
+    firstReviewTurn = false
+    if (!(args.session === 'fresh' && args.reentry)) await verifyBridge?.(scope.signal, 'finish')
   }
   if (backend.backend === 'provider') machineBoundDrives.add(drive)
   drive.resultArtifact = () => state.managerArtifact
@@ -168,6 +211,7 @@ export function driveHarnessFromBackend(
     // box with no coordination credential, so the next process updates it in place instead. A run
     // whose records stopped saving keeps every manager's box and turn for the process that resumes it.
     const keep =
+      (reason === 'completed' && review?.coordinationReturnable === true) ||
       (environmentOutlivesDrive && reason !== 'paused') ||
       (scopeSignal !== undefined && abortedByStorageFailure(scopeSignal))
     const results = await Promise.allSettled([

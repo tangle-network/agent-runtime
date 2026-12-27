@@ -1,6 +1,7 @@
 import { ValidationError } from '../../errors'
 import { providerOutputOptions } from '../environment-provider/provider-executor-admission'
 import type { ExecutorConfig } from './executor-config'
+import type { ManagedWorkerReview } from './managed-worker-review'
 import type { RootStreamSink } from './root-stream'
 import { driveHarnessFromBackend } from './supervise-driver-session'
 import { externalExecutionId } from './supervise-identity'
@@ -26,10 +27,10 @@ export interface ManagerHarnessSource {
  */
 export function managerHarnessResolver(
   source: ManagerHarnessSource,
-): (context: DriveHarnessOwnerContext) => DriveHarness | undefined {
+): (context: DriveHarnessOwnerContext, review?: ManagedWorkerReview) => DriveHarness | undefined {
   const { options, managerBackend } = source
   const claimDriveHarness = driveHarnessClaims()
-  return (context) => {
+  return (context, review) => {
     if (options.resolveDriveHarness) {
       return claimDriveHarness(
         options.resolveDriveHarness(context),
@@ -86,6 +87,7 @@ export function managerHarnessResolver(
               },
           options.retainedAtSettlement === 'keep' ||
             (options.retainRestorePoint === true && context.depth === 0),
+          review,
         )
       : undefined
   }
