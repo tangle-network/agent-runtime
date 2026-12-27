@@ -116,62 +116,66 @@ it.each([
   proofs: unknown[]
   cause: string
   nextStarts: boolean
-}>)('$name', async (scenario) => {
-  const { provider, proofs } = await refusingProvider(scenario.answers)
-  const worker = (name: string): Agent<unknown, unknown> =>
-    Object.assign(
-      { name, act: async () => 'unused' },
+}>)(
+  '$name',
+  async (scenario) => {
+    const { provider, proofs } = await refusingProvider(scenario.answers)
+    const worker = (name: string): Agent<unknown, unknown> =>
+      Object.assign(
+        { name, act: async () => 'unused' },
+        {
+          executorSpec: {
+            profile: testAgentProfile(name),
+            harness: null,
+            executorFactory: providerAsExecutor(provider),
+          },
+        },
+      )
+    const spawn = (scope: Scope<unknown>, name: string) =>
+      scope.spawn(worker(name), 'child task', {
+        key: name,
+        budget: { maxIterations: 1, maxTokens: 10 },
+      })
+    let first: Settled<unknown> | null = null
+    let proofsOfFirst: unknown[] = []
+    let next: ReturnType<typeof spawn> | undefined
+    await createSupervisor<unknown, unknown>().run(
       {
-        executorSpec: {
-          profile: testAgentProfile(name),
-          harness: null,
-          executorFactory: providerAsExecutor(provider),
+        name: 'root',
+        async act(_task, scope) {
+          expect(spawn(scope, 'first').ok).toBe(true)
+          first = await scope.next()
+          proofsOfFirst = [...proofs]
+          next = spawn(scope, 'next')
+          if (next.ok) await scope.next()
+          return 'finished'
         },
       },
-    )
-  const spawn = (scope: Scope<unknown>, name: string) =>
-    scope.spawn(worker(name), 'child task', {
-      key: name,
-      budget: { maxIterations: 1, maxTokens: 10 },
-    })
-  let first: Settled<unknown> | null = null
-  let proofsOfFirst: unknown[] = []
-  let next: ReturnType<typeof spawn> | undefined
-  await createSupervisor<unknown, unknown>().run(
-    {
-      name: 'root',
-      async act(_task, scope) {
-        expect(spawn(scope, 'first').ok).toBe(true)
-        first = await scope.next()
-        proofsOfFirst = [...proofs]
-        next = spawn(scope, 'next')
-        if (next.ok) await scope.next()
-        return 'finished'
+      'task',
+      {
+        ...createInMemoryRunContext(),
+        runId: 'refused-create',
+        budget: { maxIterations: 4, maxTokens: 4_000, maxUsd: 10 },
       },
-    },
-    'task',
-    {
-      ...createInMemoryRunContext(),
-      runId: 'refused-create',
-      budget: { maxIterations: 4, maxTokens: 4_000, maxUsd: 10 },
-    },
-  )
-  expect(proofsOfFirst).toEqual(scenario.proofs)
-  expect(first).toMatchObject({
-    kind: 'down',
-    retainedPendingCause: scenario.cause,
-    failure: {
-      code: scenario.cause,
-      owner: 'platform',
-      providerCode: 'THIN_POOL_HEADROOM',
-      providerStatus: 503,
-    },
-  })
-  if (scenario.nextStarts) expect(next).toMatchObject({ ok: true })
-  else
-    expect(next).toMatchObject({
-      ok: false,
-      reason: 'budget-exhausted',
-      shortfalls: [{ channel: 'usd', closedByUnknownSpend: true }],
+    )
+    expect(proofsOfFirst).toEqual(scenario.proofs)
+    expect(first).toMatchObject({
+      kind: 'down',
+      retainedPendingCause: scenario.cause,
+      failure: {
+        code: scenario.cause,
+        owner: 'platform',
+        providerCode: 'THIN_POOL_HEADROOM',
+        providerStatus: 503,
+      },
     })
-}, 30_000)
+    if (scenario.nextStarts) expect(next).toMatchObject({ ok: true })
+    else
+      expect(next).toMatchObject({
+        ok: false,
+        reason: 'budget-exhausted',
+        shortfalls: [{ channel: 'usd', closedByUnknownSpend: true }],
+      })
+  },
+  30_000,
+)
