@@ -19,6 +19,7 @@ import {
   classifyRetainedPendingCause,
   isPartialProvision,
   isPlatformPredispatchRefusal,
+  provesNothingCreated,
   RetainedExecutionPendingError,
   type RetainedPendingCause,
   TRANSPORT_ERROR_CODES,
@@ -305,11 +306,16 @@ export function runtimeFailureCause(
           read(rejected, 'providerDispatch') === 'not_started'
         )
           return failure({ code: 'credential-refused', owner: 'caller' })
-        // A named platform refusal before dispatch, or a box the platform could not finish
-        // provisioning: nothing ran, and the platform must act.
+        // A named platform refusal before dispatch, a box the platform could not finish
+        // provisioning, or one it proved it never made: nothing ran, and the platform must act.
         if (
           link.pendingCause === 'request-rejected' &&
-          links.some((each) => isPlatformPredispatchRefusal(each) || isPartialProvision(each))
+          links.some(
+            (each) =>
+              isPlatformPredispatchRefusal(each) ||
+              isPartialProvision(each) ||
+              (provesNothingCreated(each) && Number(read(each, 'status')) >= 500),
+          )
         )
           return failure({ code: 'request-rejected', owner: 'platform' })
         return failure(retainedFailures[link.pendingCause])
