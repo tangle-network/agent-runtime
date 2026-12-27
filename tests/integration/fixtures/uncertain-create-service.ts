@@ -1438,7 +1438,10 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       }
       if (!stoppedBoxes.delete(id!)) throw new Error('Attempted to resume an active sandbox')
       resumedBoxes.add(id!)
-      if (scenario === 'managed-owner-loss-during-return') {
+      if (
+        scenario === 'managed-owner-loss-during-return' &&
+        state.runs.some((run) => run.environmentId === id && runProfile(run).name === 'author')
+      ) {
         // The provider applied the wake, but the coordinator has no reply or native dispatch.
         note('managed-return-wake-applied', { environmentId: id, status: boxInfo(id!).status })
         holds.add(response)

@@ -449,6 +449,8 @@ it.each(['replaced filesystem', 'interrupted return'] as const)(
         expect(returned.continues?.environmentId).toBe(author.id)
         expect(before.some((row) => row.id === returned.id && row.kind === 'execution-admitted' &&
           row.admission.phase === 'dispatched')).toBe(false)
+        expect(before.some((row) => row.id === returned.id && row.kind === 'execution-evidence' &&
+          row.purpose === 'managed-worker-custody')).toBe(false)
         expect(first.requests).toContainEqual(expect.objectContaining({
           kind: 'managed-return-wake-applied', environmentId: author.id, status: 'running',
         }))
