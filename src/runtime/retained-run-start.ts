@@ -98,10 +98,8 @@ export function mintRetainedIdentity(
 }
 
 /**
- * Bound from a durable intent until `provider.create` resolves. On 2026-12-27 a region with full
- * hosts took 113 s at the median to refuse a create, and as long to start one in twenty that it
- * accepted, so a two-minute bound hung up just before the answer. The Sandbox client asks again
- * for up to 150 s when no host has room, and then reports that refusal; this bound outlasts it.
+ * Bound from a durable intent until `provider.create` resolves. The Sandbox client asks again for up
+ * to 150 s when no host has room, then reports that refusal; this bound outlasts it, and a slow start.
  */
 const RETAINED_ENVIRONMENT_MATERIALIZATION_MS = 180_000
 /**
@@ -110,12 +108,16 @@ const RETAINED_ENVIRONMENT_MATERIALIZATION_MS = 180_000
  * so a sandbox that got ready late is found. They wait an eighth of the bound (at most 15 s). The
  * last failure stops the driver, named. Nothing was dispatched. (#2670)
  *
- * One create has already asked for room for the whole bound when Sandbox still answers
- * `CAPACITY_EXHAUSTED`, so it is the last one: on 2026-12-27 24 refused workers of two teams kept
- * asking two full hosts for six and a half minutes each before their leads heard of it.
+ * A create that ends without room has already asked for it for the whole bound, so it is the last
+ * one: its caller hears the refusal and can place the work elsewhere.
  */
 const RETAINED_CREATE_TRIES = 3
 const RETAINED_UNANSWERED_CREATES = 2
+const NO_ROOM: ReadonlySet<string | undefined> = new Set([
+  'CAPACITY_EXHAUSTED',
+  'HOST_PRESSURE',
+  'SPARE_CAPACITY_UNAVAILABLE',
+])
 
 /** After the bound aborts a create, how long its own rejection is awaited: the client's last
  *  response (status, request id, Retry-After) rides on that rejection when the client keeps it. */
@@ -207,7 +209,7 @@ async function createRetainedEnvironment(
       attempts.push(attempt)
       const unanswered = attempts.filter((made) => made.outcome === 'timed-out').length
       const again =
-        attempt.code !== 'CAPACITY_EXHAUSTED' &&
+        !NO_ROOM.has(attempt.code) &&
         (timedOut ? unanswered < RETAINED_UNANSWERED_CREATES : operationFailed(error))
       if (!again || create === RETAINED_CREATE_TRIES || aborted())
         throw timedOut
