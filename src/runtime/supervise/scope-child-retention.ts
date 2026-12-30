@@ -224,7 +224,8 @@ export function createChildRetention({
       } catch (error) {
         // The settled result stands without its hand-in record.
         if (purpose !== undefined) reportLostRecord(args, id, purpose, error, now())
-        if (purpose === 'hand-in-files') readLive().handInFilesUnsaved = errMessage(error)
+        if (purpose === 'hand-in-files' || purpose === 'hand-in-files-unpublished')
+          readLive().handInFilesUnsaved = errMessage(error)
         throw error
       }
     },

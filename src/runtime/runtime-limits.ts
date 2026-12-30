@@ -101,6 +101,15 @@ export const RUNTIME_LIMITS = Object.freeze([
       'Reached: the stop is unconfirmed and the next stop request asks again.',
   ),
   spec(
+    'hand-in-stop-seconds',
+    'seconds',
+    'total',
+    120,
+    "How long a finished worker's place waits for its sandbox to stop and publish the declared " +
+      'files. Reached: the next worker may start and `workerCapacity.unconfirmed` names the ' +
+      'sandbox, while the stop goes on to the Sandbox SDK snapshot limit.',
+  ),
+  spec(
     'harness-transcript-settle-seconds',
     'seconds',
     'total',

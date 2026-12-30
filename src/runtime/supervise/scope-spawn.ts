@@ -1,6 +1,6 @@
 import { contentAddress } from '../../durable/content-address'
 import { ValidationError } from '../../errors'
-import { bindRuntimeLimits } from '../runtime-limits'
+import { bindRuntimeLimits, runtimeLimitMs, setLimitTimeout } from '../runtime-limits'
 import { unreportedSpend, zeroSpend } from '../util'
 import { runAbortable } from './abortable'
 import {
@@ -559,12 +559,22 @@ class ScopeSpawner<Out> {
       )
       .finally(() => {
         if (live.parking) {
-          // The result is deliverable now. Keep the machine's slot and parent cancellation
-          // attached through the asynchronous stop; the judged task's own deadline has ended.
+          // The result is deliverable now. Parent cancellation stays attached through the stop, and
+          // the machine's slot for a bounded part of it; the judged task's own deadline has ended.
           cleanup.clearChildDeadline?.()
+          const placeMs = runtimeLimitMs('hand-in-stop-seconds')
+          const clearPlace = setLimitTimeout(() => {
+            live.parkingOverdue = true
+            live.teardownDetail = `still stopping or storing its files after ${placeMs} ms`
+            permit.release()
+          }, placeMs)
           live.parking = live.parking.then(async () => {
+            clearPlace()
             const { args, now } = this.deps
             const stopped = live.held?.continuation
+            if (live.parkingOverdue && (live.cleanupConfirmed || stopped?.handIn))
+              live.teardownDetail = undefined
+            live.parkingOverdue = false
             if (live.cleanupConfirmed) await recordTeardownConfirmed(args, live, now())
             else if (stopped?.handIn) {
               // A stopped box no longer runs on what this worker was granted; its files remain.
@@ -575,7 +585,8 @@ class ScopeSpawner<Out> {
             }
             // A sandbox whose stop and delete both went unconfirmed never blocks the next worker,
             // which always gets an environment of its own: only a confirmed stop is handed on.
-            // `workerCapacity.unconfirmed` and the join name what may still be running.
+            // `workerCapacity.unconfirmed` and the join name what may still be running. A place
+            // given back already stays given back: a permit releases once.
             this.releaseStart(permit, cleanup)
             live.parkingFinished = true
           })

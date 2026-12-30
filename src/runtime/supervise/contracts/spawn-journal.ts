@@ -196,8 +196,9 @@ export type SpawnEvent =
       kind: 'execution-evidence'
       id: NodeId
       /** `hand-in-files`: Runtime verified a provider publication of declared hand-in files.
+       *  `hand-in-files-unpublished`: why no publication of them was confirmed.
        *  `hand-in-unavailable`: why a settled worker's workspace could not be kept for a return. */
-      purpose?: 'hand-in-files' | 'hand-in-unavailable'
+      purpose?: 'hand-in-files' | 'hand-in-files-unpublished' | 'hand-in-unavailable'
       /** The exact attempt this evidence belongs to. Identity stays on the row so the cited blob
        *  holds content only and equal evidence keeps one content address. */
       attemptId?: string

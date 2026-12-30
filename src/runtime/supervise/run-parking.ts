@@ -7,6 +7,7 @@ import { writeAtomicDurableFile } from './durable-file'
 import { isLiveNodeStatus } from './node-status'
 import { owners, scopeOwnerLiabilities } from './retained-owner-state'
 import { closeScopeAdmission, releaseHeldEnvironments } from './scope-capabilities'
+import { scopeNodeReaders } from './scope-observation'
 import type { Scope, SpawnEvent, SpawnJournal } from './types'
 
 /** Release a durable coordinator after it has only waited this long. The caller's keeper owns wakeup. */
@@ -281,20 +282,21 @@ export async function sleepScopeWait(
         continue
       }
       if (context.now() - idleSince < context.afterMs) continue
-      // A parked run leaves no process to delete or name the sandboxes it stopped for a return. One
-      // it cannot confirm gone keeps the run here, as any unconfirmed cleanup does.
-      for (const held of heldScopes(context)) await releaseHeldEnvironments(held)
-      const events = (await context.journal.loadTree(context.runId)) ?? []
+      let events = await idleRunEvents(context)
+      if (events !== undefined && !signal.aborted && !wakesSoon(context)) {
+        // A parked run leaves no process to delete or name the sandboxes it holds for a return, so
+        // they go once nothing else stops the park. One it cannot confirm gone keeps the run here,
+        // as any unconfirmed cleanup does; the journal tells a manager that wakes here why.
+        for (const held of heldScopes(context)) await releaseHeldEnvironments(held, 'run-park')
+        events = await idleRunEvents(context)
+      }
       if (signal.aborted) return
-      // An uncertain retained invocation can still be computing. It is not an idle run.
-      if ((await invocationUnresolved(context, events)) || !runIdle(context)) {
+      if (events === undefined) {
         idleSince = undefined
         continue
       }
-      const at = context.now()
-      const waits = [...context.waits.values()]
-      if (waits.some((wait) => wait.wakeAt - at <= wait.floor)) continue
-      await parkRun(context, waits, idleSince, events)
+      if (wakesSoon(context)) continue
+      await parkRun(context, [...context.waits.values()], idleSince, events)
     }
   } finally {
     context.waits.delete(node)
@@ -347,7 +349,22 @@ function heldScopes(context: ParkingContext): Scope<unknown>[] {
   return [...scopes]
 }
 
-/** Every live node is in a parkable wait, and no scope holds open work or unconfirmed capacity. */
+/** The root's journal when the run is idle. An uncertain retained invocation can still be
+ *  computing, so a run with one is not. */
+async function idleRunEvents(context: ParkingContext): Promise<readonly SpawnEvent[] | undefined> {
+  const events = (await context.journal.loadTree(context.runId)) ?? []
+  if ((await invocationUnresolved(context, events)) || !runIdle(context)) return undefined
+  return events
+}
+
+/** A wait ends too soon for a handoff to free anything. */
+function wakesSoon(context: ParkingContext): boolean {
+  const at = context.now()
+  return [...context.waits.values()].some((wait) => wait.wakeAt - at <= wait.floor)
+}
+
+/** Every live node is in a parkable wait, and no scope holds open work, a finished worker's sandbox
+ *  that is still stopping, or unconfirmed capacity. */
 function runIdle(context: ParkingContext): boolean {
   const root = context.root
   if (root === undefined) return false
@@ -357,7 +374,9 @@ function runIdle(context: ParkingContext): boolean {
   if (
     heldScopes(context).some(
       (held) =>
-        parkingDrains.get(held)?.idle() === false || held.workerCapacity.unconfirmed.length > 0,
+        parkingDrains.get(held)?.idle() === false ||
+        scopeNodeReaders.get(held)?.handInStopping === true ||
+        held.workerCapacity.unconfirmed.length > 0,
     )
   )
     return false

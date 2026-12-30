@@ -8,6 +8,7 @@ import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
 import type { PeerMailbox } from '../../runtime/supervise/peer-mail'
 import { coordinationProfileToolPrefix } from '../../runtime/supervise/provider-visible-profile'
 import {
+  type HandInEvidence,
   NoSessionToReopenError,
   WorkerHandInUnavailableError,
 } from '../../runtime/supervise/retained-executor'
@@ -15,6 +16,7 @@ import { scopeRetainedOwnerDepth } from '../../runtime/supervise/retained-owner-
 import { nonFatal } from '../../runtime/supervise/run-persistence'
 import { scopeNodeReaders } from '../../runtime/supervise/scope-observation'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
+import type { HeldRelease } from '../../runtime/supervise/types'
 import { emptyPreflightCounts, spawnRefusalReason } from './coordination-budget'
 import { fitDefaultBudget, mergeBudget } from './coordination-budget-override'
 import type {
@@ -423,6 +425,13 @@ async function admitSpawn(state: AdmissionState, input: SpawnAdmission): Promise
   }
 }
 
+const RELEASED_BECAUSE: Record<HeldRelease, string> = {
+  'hold-ceiling': 'because its hold ran out',
+  'cancel-worker': 'because the worker was cancelled',
+  'scope-join': 'because the manager that held it ended',
+  'run-park': 'so that the run could park',
+}
+
 /** Return the manager's own public assignment, result and archived file references. A capture
  * that was never made cannot be reconstructed from the old session's name. */
 async function unavailableHandIn(state: AdmissionState, workerId: string, advice?: string) {
@@ -441,15 +450,31 @@ async function unavailableHandIn(state: AdmissionState, workerId: string, advice
   const publication = latestFirst.find(
     (event) => event.kind === 'execution-evidence' && event.purpose === 'hand-in-files',
   )
-  const lost = latestFirst.find(
-    (event) => event.kind === 'execution-evidence' && event.purpose === 'hand-in-unavailable',
-  )
   // Explanation only: a read of it that fails must not end the run.
   const ownReads = nonFatal(state.opts.blobs)
-  const cause =
-    lost?.kind === 'execution-evidence'
-      ? recordValue(await ownReads.get(lost.outRef).catch(() => undefined))?.reason
-      : undefined
+  const reasonOf = async (purpose: HandInEvidence): Promise<string | undefined> => {
+    for (const event of latestFirst) {
+      if (event.kind !== 'execution-evidence' || event.purpose !== purpose) continue
+      const stored = recordValue(await ownReads.get(event.outRef).catch(() => undefined))
+      return typeof stored?.reason === 'string' ? stored.reason : 'its record could not be read'
+    }
+    return undefined
+  }
+  const released = latestFirst.flatMap((event) =>
+    event.kind === 'environment-teardown' && event.heldRelease
+      ? [
+          `Runtime ${event.destroyed ? 'deleted' : 'tried to delete'} the sandbox it held ` +
+            RELEASED_BECAUSE[event.heldRelease],
+        ]
+      : [],
+  )
+  const cause = (await reasonOf('hand-in-unavailable')) ?? released[0]
+  const unpublished = await reasonOf('hand-in-files-unpublished')
+  const deleted = events.some(
+    (event) =>
+      event.kind === 'teardown-confirmed' ||
+      (event.kind === 'environment-teardown' && event.destroyed),
+  )
   const filesUnsaved = reader?.handInFilesUnsaved?.(workerId)
   const read = state.readWorkerOutput
   const readRef = (outRef: string, outputPath: string[] = []) => {
@@ -462,7 +487,7 @@ async function unavailableHandIn(state: AdmissionState, workerId: string, advice
     reason:
       'Could not verify the original workspace and conversation. No new worker started. ' +
       (advice ?? 'Use this handoff to brief a fresh helper.') +
-      (typeof cause === 'string' ? ` Cause: ${cause}.` : ''),
+      (cause === undefined ? '' : ` Cause: ${cause}.`),
     handoff: {
       workerId,
       assignment: input
@@ -496,7 +521,17 @@ async function unavailableHandIn(state: AdmissionState, workerId: string, advice
             ? { source: 'workspace-checkpoint', ...captured.tree }
             : filesUnsaved !== undefined
               ? { status: 'record-lost', reason: filesUnsaved }
-              : { status: 'no-archived-workspace' },
+              : unpublished !== undefined
+                ? {
+                    status: 'not-published',
+                    reason: unpublished,
+                    detail:
+                      (deleted
+                        ? 'Runtime deleted the sandbox.'
+                        : 'Runtime has no confirmation that the sandbox was deleted.') +
+                      ' The provider may still hold the declared files.',
+                  }
+                : { status: 'no-archived-workspace' },
       transcript: settled?.harnessTranscript ?? { status: 'unavailable' },
     },
   }

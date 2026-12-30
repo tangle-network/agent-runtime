@@ -233,12 +233,13 @@ async function settleExecuted<C>(
   if (park && !childAbort.signal.aborted) {
     live.parking = (async () => {
       try {
-        await park(childAbort.signal)
+        // Its own limit ends it, not an abort: the work is done, and its files may still be stored.
+        await park()
       } finally {
         const held = executor.heldForContinuation?.()
         const grace = opts.shutdown ?? successfulShutdownGrace()
         if (held?.handIn && !childAbort.signal.aborted) live.held = { continuation: held }
-        // The worker's place waits for this answer, so an unlimited grace is bounded here.
+        // The run's end waits for this answer, so an unlimited grace is bounded here.
         else await attempt.teardown(grace === 'infinity' ? RETAINED_RELEASE_TIMEOUT_MS : grace)
       }
     })().catch((error: unknown) => {

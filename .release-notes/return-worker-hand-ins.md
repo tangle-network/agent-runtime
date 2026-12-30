@@ -6,6 +6,8 @@ Managers can return a supported worker's hand-in with `steer_agent` and read eac
 
 A `continuity: 'resume'` graph route and a declared resume default work as before without `backend.reviewSandbox`: the target gets a new environment and the earlier session, or starts fresh when this process holds no session. The ledger row's `reason` or the spawn reply now says what was not kept. Set `onResumeUnavailable: 'refuse'` on a route to end the flow instead.
 
-A sandbox whose stop and delete both go unconfirmed no longer holds its worker slot for the rest of the run. The stop is given two minutes before Runtime deletes the sandbox instead. `workerCapacity.unconfirmed` and `teardownUnconfirmed` name one that is left. A run that parks first deletes the sandboxes it holds for a return.
+A sandbox whose stop and delete both go unconfirmed no longer holds its worker slot for the rest of the run. The slot waits two minutes for the stop (`hand-in-stop-seconds`), and the stop itself goes on to the Sandbox SDK's snapshot limit, so a slow machine still stores the declared files. Runtime deletes the sandbox only after that. `workerCapacity.unconfirmed` and `teardownUnconfirmed` name one that is left. A run that parks first deletes the sandboxes it holds for a return.
+
+When the declared files were not published, the handoff's `files` status is `not-published` with the reason, and says whether the sandbox was deleted.
 
 A failed write of a cleanup record is retried twice, then reported through the `agent.record` hook. The finished results stand, and `teardownUnconfirmed` names the worker if the record is still missing at the end.

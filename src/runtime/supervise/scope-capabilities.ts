@@ -12,6 +12,7 @@ import type { LiveChild } from './scope-contract'
 import type { ScopeOwnerMeter } from './scope-owner-meter'
 import type {
   HeldEnvironment,
+  HeldRelease,
   ProviderModelExecutionEvidence,
   Scope,
   SpawnEvent,
@@ -66,7 +67,7 @@ export const driverAttemptRecorders = new WeakMap<
 export const driverHistoryReaders = new WeakMap<object, () => Promise<DriverRetryHistory>>()
 export const recoveryStarters = new WeakMap<object, () => Promise<void>>()
 export const retainedReleasers = new WeakMap<object, () => Promise<void>>()
-export const heldReleasers = new WeakMap<object, () => Promise<void>>()
+export const heldReleasers = new WeakMap<object, (reason: HeldRelease) => Promise<void>>()
 export const childDrains = new WeakMap<object, () => Promise<void>>()
 export const retainedSlotClosers = new WeakMap<object, () => Promise<void>>()
 export const teardownRetriers = new WeakMap<object, () => Promise<void>>()
@@ -135,7 +136,9 @@ export function unconfirmedTeardownOf(child: LiveChild, releasing: boolean): Unc
   const kept: HeldEnvironment[] = []
   try {
     for (const environment of child.readHeldEnvironments?.() ?? []) {
-      const keptFor = environment.keptFor ?? (keptForResume ? 'resume' : undefined)
+      // A sweeper must not delete a sandbox whose files are still being stored.
+      const stopping = child.parking && !child.parkingFinished ? 'evidence' : undefined
+      const keptFor = environment.keptFor ?? (keptForResume ? 'resume' : stopping)
       const named = Object.freeze({
         provider: environment.provider,
         environmentId: environment.environmentId,
@@ -167,10 +170,14 @@ export const DEFAULT_BUDGET_STOP_HOLD_MS = 600_000
 /**
  * @internal Release every environment this scope's settled children still hold after a budget
  * stop, at the join barrier: no later spawn of this scope can continue them. Each release journals
- * an `environment-teardown` with `heldRelease: 'scope-join'`. Never rejects.
+ * an `environment-teardown` with that `heldRelease`. A run about to park does the same with
+ * `'run-park'`. Never rejects.
  */
-export async function releaseHeldEnvironments(scope: Scope<unknown>): Promise<void> {
-  await heldReleasers.get(scope)?.()
+export async function releaseHeldEnvironments(
+  scope: Scope<unknown>,
+  reason: HeldRelease = 'scope-join',
+): Promise<void> {
+  await heldReleasers.get(scope)?.(reason)
 }
 
 /** @internal Admit original children before the parent acts; do not wait for their results. */

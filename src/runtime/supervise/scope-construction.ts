@@ -144,7 +144,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
               (child) =>
                 isTerminalNodeStatus(child.status) &&
                 !child.cleanupConfirmed &&
-                (!child.parking || child.parkingFinished === true) &&
+                (!child.parking || child.parkingFinished || child.parkingOverdue) &&
                 !child.held?.continuation.handIn,
             )
             .map((child) => unconfirmedTeardownOf(child, releasingScopes.has(scope))),
@@ -171,6 +171,9 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
       return loadNodeEvents(args.journal, args.root, id)
     },
     handInFilesUnsaved: (id) => children.get(id)?.handInFilesUnsaved,
+    get handInStopping() {
+      return [...children.values()].some((child) => child.parking && !child.parkingFinished)
+    },
     get childCount() {
       return children.size
     },
@@ -193,8 +196,8 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
   admissionSeals.set(scope as Scope<unknown>, () => {
     admissionClosed = true
   })
-  heldReleasers.set(scope, async () => {
-    await Promise.all([...children.values()].map((child) => releaseHeld(child, 'scope-join')))
+  heldReleasers.set(scope, async (reason) => {
+    await Promise.all([...children.values()].map((child) => releaseHeld(child, reason)))
     await Promise.allSettled([...heldReleases])
   })
   subtreeReaders.set(scope as Scope<unknown>, () => summarizeTeam(children.values()))

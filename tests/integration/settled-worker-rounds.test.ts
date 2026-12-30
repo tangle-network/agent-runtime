@@ -16,7 +16,9 @@ import { recordValue } from '../../src/record-value'
 import {
   createFileRunContext,
   createSupervisor,
+  type SuperviseOptions,
   supervise,
+  withRuntimeLimits,
   workerFromBackend,
 } from '../../src/runtime/index'
 import type { ExecutorConfig } from '../../src/runtime/supervise/executor-config'
@@ -587,7 +589,7 @@ async function settleTwoWorkers(
   control: object,
   loses?: (event: SpawnEvent) => boolean,
   tries = everyTry,
-  after?: (coordination: Coordination, first: string) => Promise<void>,
+  after?: (coordination: Coordination, first: string, fixture: ProcessFixture) => Promise<void>,
 ) {
   const { fixture, backend } = await startSandboxes(control)
   const runId = 'worker-cleanup'
@@ -641,7 +643,7 @@ async function settleTwoWorkers(
           })
         }
         unconfirmed = scope.workerCapacity.unconfirmed
-        await after?.(coordination, ids[0]!)
+        await after?.(coordination, ids[0]!, fixture)
         return 'collected'
       },
     },
@@ -787,68 +789,6 @@ it('keeps a finished run and says so when the record of its hand-in files is los
   ])
 }, 120_000)
 
-it('deletes a sandbox it holds for a return before the run parks', async () => {
-  const { fixture, backend } = await startSandboxes({})
-  const runDir = join(fixture.directory, 'run')
-  const context = createFileRunContext(runDir)
-  let drives = 0
-  const parked = supervise(
-    testAgentProfile('editor', { tools: runtimeToolDeclarations('spawn_worker') }),
-    'Collect a document.',
-    {
-      runId: 'parked-hand-in',
-      runDir,
-      parking: { afterMs: 30 },
-      driverRetry: { pauseRootStops: true, maxAttempts: 1, transientOutageMs: 0 },
-      budget: { maxIterations: 8, maxTokens: 4000, deadlineMs: 3_600_000 },
-      perWorker: { maxIterations: 2, maxTokens: 1000 },
-      makeWorkerAgent: workerFromBackend(backend),
-      driveHarness: async ({ coordinationMcpUrl, coordinationMcpHeaders }) => {
-        if (++drives === 1) {
-          const response = await fetch(coordinationMcpUrl, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json', ...coordinationMcpHeaders },
-            body: JSON.stringify({
-              jsonrpc: '2.0',
-              id: 'spawn',
-              method: 'tools/call',
-              params: {
-                name: 'spawn_worker',
-                arguments: {
-                  profile: {
-                    name: 'author',
-                    harness: 'codex',
-                    model: { provider: 'offline', default: 'fixture-model' },
-                  },
-                  task: `Draft the document. Remember brief-${randomUUID()}.`,
-                },
-              },
-            }),
-          })
-          expect(await response.text()).toContain('workerId')
-        }
-        // The worker finishes and is stopped for a return while the root sits out this failure.
-        throw new BackendTransportError('editor', 'transient failure', { status: 500 })
-      },
-      signal: AbortSignal.timeout(60_000),
-    },
-  )
-  await expect(parked).rejects.toMatchObject({ name: 'RunParkedError' })
-  const state = await fixture.state()
-  expect(state.failures).toEqual([])
-  expect(state.boxes).toHaveLength(1)
-  // The parked process is gone, so only a box it deleted itself is sure to go.
-  expect(state.lost).toEqual([state.boxes[0]!.id])
-  const events = (await context.journal.loadTree('parked-hand-in')) ?? []
-  const settled = events.findIndex((event) => event.kind === 'settled' && event.status === 'done')
-  const released = events.findIndex(
-    (event) => event.kind === 'environment-teardown' && event.destroyed,
-  )
-  expect(settled).toBeGreaterThanOrEqual(0)
-  expect(released).toBeGreaterThan(settled)
-  expect(events.findIndex((event) => event.kind === 'run-parked')).toBeGreaterThan(released)
-}, 120_000)
-
 const offlineAuthor = {
   name: 'author',
   harness: 'codex',
@@ -856,6 +796,183 @@ const offlineAuthor = {
 }
 
 type CallTool = (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>
+
+/** A supervised root that delegates one document and fails once its box is stopped for a return.
+ *  `run` starts a process of that run, whose later drives do what `next` says. */
+async function delegateOneDocument(
+  control: object,
+  policy: Pick<SuperviseOptions, 'parking' | 'driverRetry'>,
+) {
+  const { fixture, backend } = await startSandboxes(control)
+  const runId = 'parked-hand-in'
+  const runDir = join(fixture.directory, 'run')
+  const events = async () => (await createFileRunContext(runDir).journal.loadTree(runId)) ?? []
+  let workerId: string | undefined
+  const run = (next: (call: CallTool, workerId: string) => Promise<void>, laterMs = 0) =>
+    supervise(
+      testAgentProfile('editor', { tools: runtimeToolDeclarations('spawn_worker', 'steer_agent') }),
+      'Collect a document.',
+      {
+        ...policy,
+        runId,
+        runDir,
+        now: () => Date.now() + laterMs,
+        budget: { maxIterations: 8, maxTokens: 4000, deadlineMs: 3_600_000 },
+        perWorker: { maxIterations: 2, maxTokens: 1000 },
+        makeWorkerAgent: workerFromBackend(backend),
+        finalizer: () => 'done',
+        driveHarness: async ({ coordinationMcpUrl, coordinationMcpHeaders }) => {
+          const call: CallTool = async (name, args) => {
+            const response = await fetch(coordinationMcpUrl, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json', ...coordinationMcpHeaders },
+              body: JSON.stringify({
+                jsonrpc: '2.0',
+                id: name,
+                method: 'tools/call',
+                params: { name, arguments: args },
+              }),
+            })
+            const reply = recordValue(await response.json())
+            const output = recordValue(recordValue(reply?.result)?.structuredContent)
+            if (!output) throw new Error(JSON.stringify(reply))
+            return output
+          }
+          if (workerId !== undefined) return await next(call, workerId)
+          const spawned = await call('spawn_worker', {
+            profile: offlineAuthor,
+            task: `Draft the document. Remember brief-${randomUUID()}.`,
+          })
+          workerId = String(spawned.workerId)
+          await fixture.wait('the journal says the box was stopped', async () =>
+            (await events()).some(
+              (event) => event.kind === 'environment-teardown' && event.stopped,
+            ),
+          )
+          throw new BackendTransportError('editor', 'transient failure', { status: 500 })
+        },
+        signal: AbortSignal.timeout(60_000),
+      },
+    )
+  return { fixture, events, run }
+}
+
+/** The root waits five minutes after its first failure, so a run that parks this soon does. */
+const parkAtOnce = {
+  parking: { afterMs: 30 },
+  driverRetry: { pauseRootStops: true, maxAttempts: 1, transientOutageMs: 0 },
+}
+
+it('deletes a sandbox it holds for a return before the run parks', async () => {
+  const { fixture, events: read, run } = await delegateOneDocument({}, parkAtOnce)
+  await expect(run(async () => {})).rejects.toMatchObject({ name: 'RunParkedError' })
+  const state = await fixture.state()
+  expect(state.failures).toEqual([])
+  expect(state.boxes).toHaveLength(1)
+  // The parked process is gone, so only a box it deleted itself is sure to go.
+  expect(state.lost).toEqual([state.boxes[0]!.id])
+  const events = await read()
+  const settled = events.findIndex((event) => event.kind === 'settled' && event.status === 'done')
+  const released = events.findIndex(
+    (event) => event.kind === 'environment-teardown' && event.destroyed,
+  )
+  expect(settled).toBeGreaterThanOrEqual(0)
+  expect(released).toBeGreaterThan(settled)
+  expect(events[released]).toMatchObject({ heldRelease: 'run-park' })
+  expect(events.findIndex((event) => event.kind === 'run-parked')).toBeGreaterThan(released)
+}, 120_000)
+
+it('still returns a worker after a root pause that was too short to park', async () => {
+  // The jittered pause is always between one and two thresholds: long enough to look idle, and
+  // too short once it does.
+  const { fixture, events, run } = await delegateOneDocument(
+    {},
+    { parking: { afterMs: 2_000 }, driverRetry: { initialBackoffMs: 4_000, maxBackoffMs: 4_000 } },
+  )
+  let returned: Record<string, unknown> | undefined
+  await run(async (call, workerId) => {
+    if (returned !== undefined) return
+    returned = await call('steer_agent', {
+      workerId,
+      instruction: `Reader finding repair-${randomUUID()}. The legend uses the wrong symbol.`,
+    })
+    if (returned.outcome !== 'continuation-admitted') return
+    await fixture.wait(
+      'the returned round settled',
+      async () => (await events()).filter((event) => event.kind === 'settled').length > 1,
+    )
+  })
+  expect(returned).toMatchObject({ outcome: 'continuation-admitted' })
+  const state = await fixture.state()
+  expect(state.failures).toEqual([])
+  expect(state.boxes).toHaveLength(1)
+  expect(state.runs).toHaveLength(2)
+  expect((await events()).filter((event) => event.kind === 'run-parked')).toEqual([])
+}, 120_000)
+
+it('tells a manager that resumes a parked run why the declared files were not published', async () => {
+  const { fixture, run } = await delegateOneDocument(
+    { refuseFirstBoxCleanup: ['publish'] },
+    parkAtOnce,
+  )
+  await expect(run(async () => {})).rejects.toMatchObject({ name: 'RunParkedError' })
+  expect((await fixture.state()).lost).toHaveLength(1)
+  let refused: Record<string, unknown> | undefined
+  await run(async (call) => {
+    refused ??= await call('spawn_worker', {
+      profile: offlineAuthor,
+      task: 'Add a legend.',
+      continuity: 'resume',
+    })
+  }, 600_000)
+  expect(refused).toMatchObject({
+    error: 'resume-unavailable',
+    reason: expect.stringContaining('deleted the sandbox it held so that the run could park'),
+    handoff: {
+      files: {
+        status: 'not-published',
+        reason: expect.stringContaining('draft.json does not exist'),
+        detail: expect.stringContaining('Runtime deleted the sandbox.'),
+      },
+    },
+  })
+}, 120_000)
+
+it('stores files that take longer than the place waits, while the next worker runs', async () => {
+  let refused: Record<string, unknown> | undefined
+  const run = await withRuntimeLimits({ 'hand-in-stop-seconds': 0.5 }, () =>
+    settleTwoWorkers(
+      { holdFirstPublication: true },
+      undefined,
+      0,
+      async (coordination, workerId, fixture) => {
+        const call = async (name: string, args: object) =>
+          recordValue(await coordination.tools.find((tool) => tool.name === name)!.handler(args))
+        // Both workers have settled on the only place, and the first box is still publishing. Even
+        // a cancel waits for that before the box goes.
+        const cancelled = call('cancel_worker', { workerId })
+        expect((await fixture.state()).lost).toEqual([])
+        await fixture.control({ releaseFirstPublication: true })
+        expect(await cancelled).toMatchObject({ released: true })
+        refused = await call('steer_agent', { workerId, instruction: 'Add a legend.' })
+      },
+    ),
+  )
+  const box = run.state.boxes[0]!.id
+  expect(run.unconfirmed).toMatchObject([
+    {
+      id: run.ids[0],
+      kept: [{ environmentId: box, keptFor: 'evidence' }],
+      detail: expect.stringContaining('still stopping or storing its files'),
+    },
+  ])
+  expect(refused).toMatchObject({
+    error: 'resume-unavailable',
+    handoff: { files: { source: 'sandbox-publication' } },
+  })
+  expect(run.result.teardownUnconfirmed ?? []).toEqual([])
+  expect(run.state.lost.toSorted()).toEqual(run.state.boxes.map((row) => row.id).toSorted())
+}, 120_000)
 
 /** A Bridge worker that finished one round, then what `next` does with it. `row` answers a read of
  *  the session table after that many turns; without an answer the read stays open. */

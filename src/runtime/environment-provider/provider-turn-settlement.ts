@@ -2,9 +2,9 @@ import type { AgentEnvironment } from '@tangle-network/agent-interface/environme
 import { retainedSessionReplaced } from '../retained-run-binding'
 import type { SandboxOutcomeCarrier } from '../sandbox-outcome'
 import { CheckUnavailableError } from '../supervise/completion-gate'
-import { errorText } from '../supervise/error-message'
+import { errMessage, errorText } from '../supervise/error-message'
 import { contentRef, turnFailureOf } from '../supervise/executor-outcome'
-import { RetainedExecutionPendingError } from '../supervise/retained-executor'
+import { type HandInEvidence, RetainedExecutionPendingError } from '../supervise/retained-executor'
 import { subscriptionUsageLimitSignal } from '../supervise/seat-chain'
 import type { ExecutorResult, UsageEvent } from '../supervise/types'
 import { unavailableSignalOfFailure } from '../supervise/upstream-unavailable'
@@ -334,41 +334,46 @@ export class ProviderTurnSettlement {
     if (reviewable) {
       // A command judgement still needs the live box. Scope parks it after its last read,
       // or destroys it on an aborted or failed settlement before that point.
-      const check = deferPark(async (signal) => {
+      const check = deferPark(async () => {
+        // The result and judgement already exist, so no diagnostic below revokes either, even one
+        // that cannot be persisted.
+        const record = async (out: unknown, purpose: HandInEvidence) => {
+          await args.retention?.onEvidence?.(out, purpose).catch(() => undefined)
+        }
+        let filesDecided = paths.length === 0
+        const unpublished = async (cause: unknown) => {
+          if (filesDecided) return
+          filesDecided = true
+          await record(
+            { kind: 'hand-in-files-unpublished', reason: errMessage(cause) },
+            'hand-in-files-unpublished',
+          )
+        }
         try {
           const handIn = await parkReviewSandbox(
             reviewSandbox,
             this.environment,
             previous,
-            signal,
             paths,
             async (publication) => {
-              await args.retention
-                ?.onEvidence?.(
-                  {
-                    kind: 'worker-hand-in-files',
-                    version: 1,
-                    controlRef: previous,
-                    publication,
-                  },
-                  'hand-in-files',
-                )
-                .catch(() => undefined)
+              filesDecided = true
+              await record(
+                { kind: 'worker-hand-in-files', version: 1, controlRef: previous, publication },
+                'hand-in-files',
+              )
             },
+            unpublished,
           )
           if (returnable) {
             args.scope.state.handIn = handIn
             args.scope.state.holdingForContinuation = true
           }
         } catch (error) {
-          // The result and judgement already exist. A missing optional stop receipt does
-          // not revoke either, even if its own diagnostic cannot be persisted.
-          await args.retention
-            ?.onEvidence?.(
-              { kind: 'hand-in-unavailable', reason: errorText(error) },
-              'hand-in-unavailable',
-            )
-            .catch(() => undefined)
+          await unpublished(error)
+          await record(
+            { kind: 'hand-in-unavailable', reason: errMessage(error) },
+            'hand-in-unavailable',
+          )
         }
       })
       if (returnable) review?.onReviewable?.(previous, check)

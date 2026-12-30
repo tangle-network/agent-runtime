@@ -213,6 +213,8 @@ export const scopeNodeReaders = new WeakMap<
     readonly handInEvents?: (id: NodeId) => Promise<SpawnEvent[]>
     /** Why the record of a worker's published files is missing, when it is. */
     readonly handInFilesUnsaved?: (id: NodeId) => string | undefined
+    /** Whether a finished worker's sandbox is still stopping or publishing its files. */
+    readonly handInStopping?: boolean
     readonly childCount: number
     readonly counts: { readonly live: number; readonly queued: number }
     readonly freeSlots: number | null

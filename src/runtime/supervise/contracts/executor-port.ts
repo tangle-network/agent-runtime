@@ -375,9 +375,10 @@ export interface HeldForContinuation {
   handOver(): void
 }
 
-/** Why a held budget-stop environment was released: its hold ceiling ran out, its manager
- *  cancelled the worker, or the scope reached its join barrier. Journaled on `environment-teardown`. */
-export type HeldRelease = 'hold-ceiling' | 'cancel-worker' | 'scope-join'
+/** Why a held environment was released: its hold ceiling ran out, its manager cancelled the worker,
+ *  the scope reached its join barrier, or the run was about to park. Journaled on
+ *  `environment-teardown`. */
+export type HeldRelease = 'hold-ceiling' | 'cancel-worker' | 'scope-join' | 'run-park'
 
 /**
  * The receipt for one provider environment an executor held for a RETAINED execution and was

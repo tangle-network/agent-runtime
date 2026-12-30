@@ -222,12 +222,14 @@ export interface LiveChild {
   /** The environment a settled budget-stopped turn kept for a same-key continuation, until it is
    *  released or handed to the successor node. */
   held?: { readonly continuation: HeldForContinuation; clearCeiling?: () => void }
-  parkHandIn?: (signal: AbortSignal) => Promise<void>
-  /** Judgement is complete. Custody and the worker slot stay here until parking settles: its stop
-   *  and its fallback delete are both bounded, and it never rejects. */
+  parkHandIn?: () => Promise<void>
+  /** Judgement is complete. Custody stays here until parking settles: its stop and its fallback
+   *  delete are both bounded, and it never rejects. */
   parking?: Promise<void>
   parkingFinished?: true
-  /** Why the record of this worker's published files is missing; the files themselves exist. */
+  /** Parking outlasted `hand-in-stop-seconds`: the worker's place is free, its sandbox named. */
+  parkingOverdue?: boolean
+  /** Why the record of what became of this worker's declared files is missing. */
   handInFilesUnsaved?: string
   /** The environment admission of this child's current invocation: what a continuation reuses. */
   readEnvironmentAdmission?: () => RetainedRunEnvironmentAdmission | undefined

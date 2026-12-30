@@ -1,5 +1,9 @@
 import { HARNESS_TRANSCRIPT_DENY } from '@tangle-network/harness-sessions'
-import type { RetainedWorkspacePublication, SandboxInstance } from '@tangle-network/sandbox'
+import {
+  type RetainedWorkspacePublication,
+  type SandboxInstance,
+  SDK_TIMEOUTS,
+} from '@tangle-network/sandbox'
 import { ValidationError } from '../../errors'
 import { environmentLookupDeadline } from '../retained-interactive-lifecycle'
 import { runAbortable } from '../supervise/abortable'
@@ -20,21 +24,19 @@ export function handInFilePaths(paths: readonly string[] = []): string[] {
   ]
 }
 
-/** A finished worker's place waits for its stop, so the stop and the publication of its files get
- *  two minutes together, not a snapshot's ten. Past that the caller deletes the sandbox instead. */
-const HAND_IN_STOP_TIMEOUT_MS = 120_000
-
 /** Stop the exact filesystem while a manager reviews the hand-in. Cold reconstruction with a
- * different incarnation cannot prove that the native conversation store survived. */
+ * different incarnation cannot prove that the native conversation store survived. Only the SDK's
+ * own limit cuts the stop short, so a slow machine still stores the declared files.
+ * `onUnpublished` learns why a publication of them was not confirmed. */
 export async function parkReviewSandbox(
   client: NonNullable<ProviderSeam['reviewSandbox']>,
   source: StoppedWorkerHandIn['source'],
   previousRun: StoppedWorkerHandIn['previousRun'],
-  parentSignal: AbortSignal,
   paths: string[],
-  onPublication?: (publication: RetainedWorkspacePublication) => Promise<void>,
+  onPublication: (publication: RetainedWorkspacePublication) => Promise<void>,
+  onUnpublished: (cause: unknown) => Promise<void>,
 ): Promise<StoppedWorkerHandIn> {
-  const signal = AbortSignal.any([parentSignal, AbortSignal.timeout(HAND_IN_STOP_TIMEOUT_MS)])
+  const signal = AbortSignal.timeout(SDK_TIMEOUTS.snapshot)
   const lookup = (id: string, signal: AbortSignal) => {
     const bound = AbortSignal.any([signal, environmentLookupDeadline()])
     return runAbortable(
@@ -93,7 +95,12 @@ export async function parkReviewSandbox(
         new Set(receipt.files.map((file) => file.sourcePath)).size === paths.length
       )
         publication = receipt
+      else
+        await onUnpublished(
+          new ValidationError('the provider confirmed other files than the declared ones'),
+        )
     } catch (error) {
+      await onUnpublished(error)
       signal.throwIfAborted()
       // A missing file or lost publication acknowledgement is not a lost workspace.
       // Observe the original source before asking for a plain stop; never recapture.
@@ -112,7 +119,7 @@ export async function parkReviewSandbox(
   }
   // A read of the stopped source can fail after the provider published the actual files.
   // Retain their immutable addresses even when the worker cannot be offered for another turn.
-  if (publication) await onPublication?.(publication)
+  if (publication) await onPublication(publication)
   const stopped = async (signal: AbortSignal) => {
     const found = await lookup(box.id, signal)
     signal.throwIfAborted()

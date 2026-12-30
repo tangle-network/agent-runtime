@@ -54,16 +54,15 @@ export class WorkerHandInUnavailableError extends Error {}
 /** No session of the earlier worker can be reopened, so the resume may only start it over. */
 export class NoSessionToReopenError extends WorkerHandInUnavailableError {}
 
-/** What a settled worker's stop left behind: its published files, or why it cannot return. */
-export type HandInEvidence = 'hand-in-files' | 'hand-in-unavailable'
+/** What a settled worker's stop left behind: its published files, why its declared files were not
+ *  published, or why it cannot return. */
+export type HandInEvidence = 'hand-in-files' | 'hand-in-files-unpublished' | 'hand-in-unavailable'
 
 export interface RetainedExecutorContext {
   readonly handIn?: StoppedWorkerHandIn
   readonly reviewSandbox?: ProviderSeam['reviewSandbox']
   /** Scope invokes this after live judgements, traces, and the result's spend have settled. */
-  readonly onHandInReady?: (
-    park: (signal: AbortSignal) => Promise<void>,
-  ) => (signal: AbortSignal) => Promise<void>
+  readonly onHandInReady?: (park: () => Promise<void>) => (signal: AbortSignal) => Promise<void>
   /** PeerMailbox stores each accepted envelope behind this worker's Runtime-issued read_mail URL. */
   readonly peerMailboxMounted?: true
   readonly onReviewable?: (

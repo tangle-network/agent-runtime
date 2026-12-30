@@ -99,7 +99,9 @@ const reviewIncarnations = new Map<string, string>()
 const stoppedBoxes = new Set<string>()
 let reviewStop: ReturnType<typeof Promise.withResolvers<void>> | undefined
 let refuseOneReviewResume = false
-/** Operations the first box refuses for as long as they are listed: `stop`, `delete`. */
+/** Set while the first box's publication of its files is held. */
+let firstPublication: ReturnType<typeof Promise.withResolvers<void>> | undefined
+/** Operations the first box refuses for as long as they are listed: `stop`, `delete`, `publish`. */
 let refusedFirstBoxCleanup: unknown[] = []
 const holds = new Set<ServerResponse>()
 const subscriptionClosed = Promise.withResolvers<void>()
@@ -140,7 +142,7 @@ function json(response: ServerResponse, status: number, body: unknown): void {
 }
 function refusesFirstBoxCleanup(
   response: ServerResponse,
-  operation: 'stop' | 'delete',
+  operation: 'stop' | 'delete' | 'publish',
   environmentId: string,
 ): boolean {
   if (state.boxes[0]?.id !== environmentId || !refusedFirstBoxCleanup.includes(operation))
@@ -148,7 +150,10 @@ function refusesFirstBoxCleanup(
   note(`${operation}-refused`, { environmentId })
   jsonError(response, 500, {
     code: 'CONFIGURATION_ERROR',
-    message: `This host cannot ${operation} the sandbox.`,
+    message:
+      operation === 'publish'
+        ? 'The declared path draft.json does not exist.'
+        : `This host cannot ${operation} the sandbox.`,
     retryable: false,
   })
   return true
@@ -1212,6 +1217,8 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     }
     if (control.holdRevisedHandIn === true) reviewStop = Promise.withResolvers<void>()
     if (control.releaseRevisedHandIn === true) reviewStop?.resolve()
+    if (control.holdFirstPublication === true) firstPublication = Promise.withResolvers<void>()
+    if (control.releaseFirstPublication === true) firstPublication?.resolve()
     if (control.refuseFirstReviewResume === true) refuseOneReviewResume = true
     if (Array.isArray(control.refuseFirstBoxCleanup))
       refusedFirstBoxCleanup = control.refuseFirstBoxCleanup
@@ -1320,7 +1327,16 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
           reviewStop = undefined
         }
       }
-      if (retain !== undefined) retainedPublication = publishReviewDraft(id!, retain)
+      if (retain !== undefined) {
+        if (refusesFirstBoxCleanup(response, 'publish', id!)) return
+        if (firstPublication && state.boxes[0]?.id === id) {
+          // As above, a broken test is released boundedly.
+          const bound = setTimeout(firstPublication.resolve, 40_000)
+          await firstPublication.promise
+          clearTimeout(bound)
+        }
+        retainedPublication = publishReviewDraft(id!, retain)
+      }
       stoppedBoxes.add(id!)
     } else {
       if (refuseOneReviewResume) {
