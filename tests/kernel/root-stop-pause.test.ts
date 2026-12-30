@@ -153,9 +153,7 @@ describe('an opted-in root pauses where it used to stop', () => {
           writeWorkerSteer(dir, runId, runId, { operationId: 'steer-budget', message: 'raise it' })
         } else if (rows.length === 2) {
           acks.push(readWorkerSteerAcknowledgement(supervisorRunDir(dir, runId), 'steer-budget'))
-          // The worker ends and returns its reservation; the clock then jumps over the pause.
           releaseWorker()
-          setTimeout(() => vi.advanceTimersByTime(event.pauseMs), 200)
         }
       }
     }
@@ -176,6 +174,14 @@ describe('an opted-in root pauses where it used to stop', () => {
         perWorker: { maxIterations: 10, maxTokens: 9_000 },
         makeWorkerAgent: () => poolHolder(workerHeld),
         teardownConfirmMs: 0,
+        hooks: {
+          onEvent(event) {
+            // The pool gets the reservation back before the worker's settlement is durable. Its
+            // settled event marks both done, so only then does the clock jump over the pause.
+            if (event.target === 'agent.child' && event.phase === 'after')
+              vi.advanceTimersByTime(rows[1]!.pauseMs)
+          },
+        },
         driveHarness: async ({ coordinationMcpUrl, scope, task }) => {
           tasks.push(String(task))
           if (tasks.length === 1) {
