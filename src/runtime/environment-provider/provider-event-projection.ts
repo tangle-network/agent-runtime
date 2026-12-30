@@ -171,6 +171,8 @@ export function createProviderFailureLedger(): {
   observe(event: AgentEnvironmentEvent, sandboxEvent: SandboxEvent): void
   /** The run finished and the end of its answer, with its use, did not arrive. */
   answerCut(): boolean
+  /** The provider reported that the run finished its work. */
+  succeeded(): boolean
   finish():
     | (AgentRunOutcome & {
         failure?: AgentTurnFailure
@@ -184,6 +186,7 @@ export function createProviderFailureLedger(): {
   let cut = false
   return {
     answerCut: () => cut,
+    succeeded: () => succeeded,
     observe(event, sandboxEvent) {
       const { data, type } = sandboxEvent
       const end = type === 'done' || type === 'result'

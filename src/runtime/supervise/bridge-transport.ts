@@ -71,7 +71,7 @@ function isBridgeSilence(error: unknown): boolean {
 const routedModels = new Map<string, Map<string, BridgeModelRoute>>()
 
 /** What a bridge's `GET /v1/capabilities?model=` says about the backend that serves a model. */
-interface BridgeModelRoute {
+export interface BridgeModelRoute {
   /** The backend's stream reports each tool call when it starts and again when it ends, the
    *  facts `modelSilenceMs` needs to tell model silence from a running tool. */
   readonly toolCallSpans: boolean
@@ -598,7 +598,7 @@ export async function assertBridgeExecutionCapabilities(
   seam: ResolvedBridgeSeam,
   signal: AbortSignal,
   requiresRuntimeAttachments: boolean,
-): Promise<void> {
+): Promise<BridgeModelRoute> {
   const response = await bridgeGet(seam, '/', 0, signal)
   if (response.status < 200 || response.status >= 300) {
     throw bridgeUpstreamError(
@@ -652,6 +652,8 @@ export async function assertBridgeExecutionCapabilities(
       providerDispatch: 'not_started',
     })
   }
+  const base = seam.bridgeUrl.replace(/\/$/, '')
+  return routedModels.get(base)?.get(seam.model) ?? { toolCallSpans: false }
 }
 
 /** The subset of `Response` `streamBridgeSession` consumes: status gate, an error

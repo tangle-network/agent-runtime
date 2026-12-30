@@ -210,6 +210,9 @@ export interface DriveHarness {
    * call (`Executor.takesNotes`). Runtime then sends short notes about finished, failed and stuck
    * workers into the turn. Without it the manager hears of them at its next wake. */
   takesNotes?(): boolean
+  /** Optional: whether a steer handed to `deliver` now reaches the running execution
+   * (`Executor.steersLive`). Runtime then hands it the steers that arrived before it was live. */
+  steersLive?(): boolean
   /** Optional live evidence from the harness execution currently being driven. */
   traceSource?(): TraceSource | undefined
   /** Optional live progress from the harness execution currently being driven. */

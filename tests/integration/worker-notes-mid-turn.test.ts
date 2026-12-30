@@ -12,6 +12,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { expect, it, onTestFinished } from 'vitest'
+import {
+  readWorkerSteerAcknowledgement,
+  supervisorRunDir,
+  writeWorkerSteer,
+} from '../../src/runtime'
 import type { CloudState, CoordinatorInput, NoteScenario } from './fixtures/worker-notes-protocol'
 
 function start(script: string, argument: string) {
@@ -61,12 +66,26 @@ async function run(scenario: NoteScenario, options: Partial<CoordinatorInput> = 
     await once(coordinator.child, 'exit')
     coordinator = start('worker-notes-coordinator.ts', input)
   }
+  if (scenario === 'parked') await steerBeforeLive(runDir, cloud!, read)
   const printed = await coordinator.line
   const state = await read()
   expect(state.failures, JSON.stringify(state.steers, null, 1)).toEqual([])
   expect(printed, coordinator.errors()).toBeDefined()
   expect(JSON.parse(printed!)).toMatchObject({ kind: 'winner', out: { answer: 'assembled' } })
   return { ...state, runDir }
+}
+
+const STEER = { operationId: 'steer-1', message: 'Use the metric drawing.', interrupt: false }
+
+/** Send a root steer while the turn is accepted and not live, and let the turn start after it waits. */
+async function steerBeforeLive(runDir: string, cloud: string, read: () => Promise<CloudState>) {
+  const said = () =>
+    readWorkerSteerAcknowledgement(supervisorRunDir(runDir, 'parked'), STEER.operationId)?.detail
+  await expect.poll(async () => (await read()).awaitingSteer, { timeout: 40_000 }).toBe(true)
+  writeWorkerSteer(runDir, 'parked', 'parked', STEER)
+  await expect.poll(said, { timeout: 20_000 }).toContain('it takes no message yet')
+  await fetch(`${cloud}/fixture/steer-parked`)
+  await expect.poll(said, { timeout: 20_000, interval: 20 }).toContain('returned not_live')
 }
 
 const timeout = 90_000
@@ -161,4 +180,41 @@ it('carries on after its coordinator is killed, and tells the running turn only 
     expect.arrayContaining(['restart:s1']),
   ])
   expect(steers[1]?.message).not.toContain('restart:s0')
+})
+
+it('hands a steer that arrived before the turn was live to that turn, and says why it waited', {
+  timeout,
+}, async () => {
+  const { prompts, steers, heard, runDir } = await run('parked')
+  // The refused operation keeps its answer, so the second offer has an id of its own.
+  expect(steers.map(({ operationId, answer }) => [operationId, answer])).toEqual([
+    ['steer-1', 'not_live'],
+    ['steer-1#2', 'queued'],
+  ])
+  expect(heard).toMatchObject([
+    { turn: 1, step: 2, message: expect.stringContaining(STEER.message) },
+  ])
+  expect(prompts).toHaveLength(1)
+  expect(
+    readWorkerSteerAcknowledgement(supervisorRunDir(runDir, 'parked'), STEER.operationId),
+  ).toMatchObject({ effect: 'delivered', deliveryStage: 'queued', messageId: 'steer-1#2' })
+})
+
+it('continues a worker whose model went silent, in its session, and waits for its long quiet tool', {
+  timeout,
+}, async () => {
+  const { cancels, runs, prompts } = await run('silent-worker', { modelSilenceSeconds: 1.5 })
+  const hull = runs.filter(({ name }) => name === 'hull')
+  expect(cancels).toEqual(['hull'])
+  expect(hull).toEqual([hull[0], hull[0]])
+  expect(prompts).toHaveLength(1)
+})
+
+it('drives a lead again when its model went silent, and never cuts a stream that hides its tools', {
+  timeout,
+}, async () => {
+  const { cancels, runs, prompts } = await run('silent-lead', { modelSilenceSeconds: 1.5 })
+  expect(cancels).toEqual(['root'])
+  expect(prompts).toHaveLength(2)
+  expect(new Set(runs.map(({ session }) => session)).size).toBe(1)
 })
