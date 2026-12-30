@@ -106,7 +106,9 @@ then, with a `runDir`, writes the bounded `parking.json` projection through the 
 writer; a SQL run's journal event is its only record. The caller
 receives `RunParkedError` with `runId` and `parking`, catches it, and lets its process exit.
 `supervisePursuit` releases the directory lock and writes neither `failure.json` nor `result.json`
-for this outcome. No parking timer or watcher survives the call.
+for this outcome. No parking timer or watcher survives the call. A sandbox the run stopped for a
+manager's return is deleted before `run-parked` is written; a run that cannot confirm that keeps
+running.
 
 The caller's existing keeper reads `readRunParking(runDir)` from `/durable`, defers ordinary
 resume until `wakeAt`, and invokes its existing resume path with the same directory, run id,

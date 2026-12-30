@@ -6,7 +6,7 @@ import { sleep } from '../util'
 import { writeAtomicDurableFile } from './durable-file'
 import { isLiveNodeStatus } from './node-status'
 import { owners, scopeOwnerLiabilities } from './retained-owner-state'
-import { closeScopeAdmission } from './scope-capabilities'
+import { closeScopeAdmission, releaseHeldEnvironments } from './scope-capabilities'
 import type { Scope, SpawnEvent, SpawnJournal } from './types'
 
 /** Release a durable coordinator after it has only waited this long. The caller's keeper owns wakeup. */
@@ -281,6 +281,9 @@ export async function sleepScopeWait(
         continue
       }
       if (context.now() - idleSince < context.afterMs) continue
+      // A parked run leaves no process to delete or name the sandboxes it stopped for a return. One
+      // it cannot confirm gone keeps the run here, as any unconfirmed cleanup does.
+      for (const held of heldScopes(context)) await releaseHeldEnvironments(held)
       const events = (await context.journal.loadTree(context.runId)) ?? []
       if (signal.aborted) return
       // An uncertain retained invocation can still be computing. It is not an idle run.

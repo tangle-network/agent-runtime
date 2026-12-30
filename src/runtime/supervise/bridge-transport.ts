@@ -205,6 +205,8 @@ export function bridgeWorkerHandInCheck(args: {
   harness: string
   prior?: BridgeWorkerHandIn
   onReviewable: (handIn: BridgeWorkerHandIn, check: (signal: AbortSignal) => Promise<void>) => void
+  /** Record why a returned round that ran cannot be returned again. Its result stands. */
+  onUnavailable: (reason: string) => Promise<void>
 }) {
   const { seam, sessionId, harness, prior } = args
   const read = (signal: AbortSignal) =>
@@ -226,11 +228,11 @@ export function bridgeWorkerHandInCheck(args: {
       return
     }
     const current = await read(signal)
-    // No answer proves nothing: the finished round stands and cannot be returned again. An answer
-    // that names another conversation or workspace proves the round did not continue this one.
-    if (prior && current && (!sameMapping(current, prior) || current.turns <= prior.turns))
-      throw new ValidationError(
-        'Bridge did not confirm the original native conversation after the round',
+    if (prior && (!current || !sameMapping(current, prior) || current.turns <= prior.turns))
+      return await args.onUnavailable(
+        current
+          ? 'Bridge named another native conversation or workspace after this round'
+          : 'Bridge did not answer for the native conversation after this round',
       )
     if (current) args.onReviewable(current, (checkSignal) => confirm(current, checkSignal))
   }

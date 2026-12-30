@@ -27,6 +27,8 @@ export interface FakeBridge {
 
 export async function startFakeBridge(
   turn: (body: FakeBridgeTurn, res: ServerResponse) => void | Promise<void>,
+  /** Answers a read of the bridge's session table. Without it the bridge has no such route. */
+  sessions?: (query: URLSearchParams, res: ServerResponse) => void,
 ): Promise<FakeBridge> {
   const cancelled: string[] = []
   const server: Server = createServer((req, res) => {
@@ -54,6 +56,8 @@ export async function startFakeBridge(
       return json(res, { backend: 'fake' })
     }
     if (req.method === 'GET' && url === '/health') return json(res, { status: 'ok' })
+    if (sessions && req.method === 'GET' && url.startsWith('/v1/sessions?'))
+      return sessions(new URL(url, 'http://bridge').searchParams, res)
     const cancel = url.match(/^\/v1\/runs\/([^/?]+)\/cancel/u)?.[1]
     if (cancel !== undefined) {
       const runId = decodeURIComponent(cancel)

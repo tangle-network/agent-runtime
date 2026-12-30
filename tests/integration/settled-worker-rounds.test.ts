@@ -10,8 +10,14 @@ import { createTangleProvider } from '@tangle-network/agent-provider-tangle'
 import { type RetainedWorkspacePublication, Sandbox } from '@tangle-network/sandbox'
 import { expect, it, onTestFinished } from 'vitest'
 import { createCoordinationTools } from '../../src/mcp/tools/coordination-manager'
+import { BackendTransportError } from '../../src/index'
 import { recordValue } from '../../src/record-value'
-import { createFileRunContext, createSupervisor, workerFromBackend } from '../../src/runtime/index'
+import {
+  createFileRunContext,
+  createSupervisor,
+  supervise,
+  workerFromBackend,
+} from '../../src/runtime/index'
 import type { ExecutorConfig } from '../../src/runtime/supervise/executor-config'
 import type { JudgeWorker } from '../../src/runtime/supervise/judgement'
 import type {
@@ -20,6 +26,8 @@ import type {
   UnconfirmedTeardown,
 } from '../../src/runtime/supervise/types'
 import type { RuntimeHookEvent } from '../../src/runtime-hooks'
+import { type FakeBridgeTurn, startFakeBridge, streamTurn } from '../helpers/fake-cli-bridge'
+import { runtimeToolDeclarations, testAgentProfile } from '../kernel/test-agent-profile'
 import { ProcessFixture, prepareExecutables } from './fixtures/uncertain-create-harness'
 
 const bridgeEntry = process.env.RUNTIME_BRIDGE_PACKAGE_ENTRY
@@ -701,5 +709,181 @@ it('keeps a finished run and reports it when the record of its hand-in files is 
         error: 'the disk refused this record',
       },
     },
+  ])
+}, 120_000)
+
+it('deletes a sandbox it holds for a return before the run parks', async () => {
+  const { fixture, backend } = await startSandboxes({})
+  const runDir = join(fixture.directory, 'run')
+  const context = createFileRunContext(runDir)
+  let drives = 0
+  const parked = supervise(
+    testAgentProfile('editor', { tools: runtimeToolDeclarations('spawn_worker') }),
+    'Collect a document.',
+    {
+      runId: 'parked-hand-in',
+      runDir,
+      parking: { afterMs: 30 },
+      driverRetry: { pauseRootStops: true, maxAttempts: 1, transientOutageMs: 0 },
+      budget: { maxIterations: 8, maxTokens: 4000, deadlineMs: 3_600_000 },
+      perWorker: { maxIterations: 2, maxTokens: 1000 },
+      makeWorkerAgent: workerFromBackend(backend),
+      driveHarness: async ({ coordinationMcpUrl, coordinationMcpHeaders }) => {
+        if (++drives === 1) {
+          const response = await fetch(coordinationMcpUrl, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', ...coordinationMcpHeaders },
+            body: JSON.stringify({
+              jsonrpc: '2.0',
+              id: 'spawn',
+              method: 'tools/call',
+              params: {
+                name: 'spawn_worker',
+                arguments: {
+                  profile: {
+                    name: 'author',
+                    harness: 'codex',
+                    model: { provider: 'offline', default: 'fixture-model' },
+                  },
+                  task: `Draft the document. Remember brief-${randomUUID()}.`,
+                },
+              },
+            }),
+          })
+          expect(await response.text()).toContain('workerId')
+        }
+        // The worker finishes and is stopped for a return while the root sits out this failure.
+        throw new BackendTransportError('editor', 'transient failure', { status: 500 })
+      },
+      signal: AbortSignal.timeout(60_000),
+    },
+  )
+  await expect(parked).rejects.toMatchObject({ name: 'RunParkedError' })
+  const state = await fixture.state()
+  expect(state.failures).toEqual([])
+  expect(state.boxes).toHaveLength(1)
+  // The parked process is gone, so only a box it deleted itself is sure to go.
+  expect(state.lost).toEqual([state.boxes[0]!.id])
+  const events = (await context.journal.loadTree('parked-hand-in')) ?? []
+  const settled = events.findIndex((event) => event.kind === 'settled' && event.status === 'done')
+  const released = events.findIndex(
+    (event) => event.kind === 'environment-teardown' && event.destroyed,
+  )
+  expect(settled).toBeGreaterThanOrEqual(0)
+  expect(released).toBeGreaterThan(settled)
+  expect(events.findIndex((event) => event.kind === 'run-parked')).toBeGreaterThan(released)
+}, 120_000)
+
+type CallTool = (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>
+
+/** A Bridge worker that finished one round, then what `next` does with it. `row` answers a read of
+ *  the session table after that many turns; without an answer the read stays open. */
+async function afterBridgeRound(
+  row: (turns: number) => { internalId: string } | undefined,
+  next: (call: CallTool, workerId: string) => Promise<void>,
+) {
+  const directory = await mkdtemp(join(tmpdir(), 'returned-worker-stand-in-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const turns: FakeBridgeTurn[] = []
+  const bridge = await startFakeBridge(
+    (body, res) => {
+      turns.push(body)
+      streamTurn(res, body, `answer ${turns.length}`)
+    },
+    (query, res) => {
+      const known = row(turns.length)
+      if (known === undefined) return
+      res.writeHead(200, { 'content-type': 'application/json' })
+      const session = {
+        externalId: query.get('session_id'),
+        backend: query.get('backend'),
+        cwd: directory,
+        createdAt: 1,
+        turns: turns.length,
+      }
+      res.end(JSON.stringify({ data: [{ ...session, ...known }] }))
+    },
+  )
+  onTestFinished(() => bridge.close())
+  const context = createFileRunContext(join(directory, 'run'))
+  const task = 'Collect an answer.'
+  const outputs: unknown[] = []
+  const result = await createSupervisor().run(
+    {
+      name: 'editor',
+      async act(_input, scope) {
+        const coordination = createCoordinationTools({
+          scope,
+          blobs: context.blobs,
+          makeWorkerAgent: workerFromBackend({
+            backend: 'bridge',
+            bridgeUrl: bridge.url,
+            bridgeBearer: 'test',
+            cwd: directory,
+          }),
+          perWorker: { maxIterations: 2, maxTokens: 1000 },
+        })
+        await coordination.ready()
+        /** Call a tool. When it started a worker, wait for that worker and keep its result. */
+        const call: CallTool = async (name, args) => {
+          const tool = coordination.tools.find((entry) => entry.name === name)!
+          const report = recordValue(await tool.handler(args)) ?? {}
+          if (typeof report.workerId === 'string' && report.error === undefined) {
+            const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(20_000)])
+            await coordination.awaitSettlement([report.workerId], signal)
+            const settled = coordination.settled().find((entry) => entry.id === report.workerId)
+            expect(settled, JSON.stringify(settled)).toMatchObject({ status: 'done' })
+            outputs.push(await context.blobs.get(settled!.outRef!))
+          }
+          return report
+        }
+        const first = await call('spawn_worker', { profile: bridgeWorker, task: 'First question.' })
+        await next(call, String(first.workerId))
+        return 'collected'
+      },
+    },
+    task,
+    {
+      ...context,
+      runId: 'bridge-return',
+      rootIdentity: {
+        profileDigest: canonicalCandidateDigest({ name: 'editor' }),
+        taskDigest: canonicalCandidateDigest(task),
+      },
+      budget: { maxIterations: 8, maxTokens: 4000 },
+      signal: AbortSignal.timeout(60_000),
+    },
+  )
+  expect(result, JSON.stringify(result)).toMatchObject({ kind: 'winner', out: 'collected' })
+  return { turns, outputs }
+}
+
+const bridgeWorker = {
+  name: 'author',
+  harness: 'codex',
+  model: { provider: 'offline', default: 'fixture-model' },
+}
+
+it('keeps the result of a returned Bridge round it cannot confirm, and returns it no more', async () => {
+  // After the second turn Bridge names another native conversation for the same session.
+  const { turns, outputs } = await afterBridgeRound(
+    (count) => ({ internalId: count < 2 ? 'native-1' : 'native-2' }),
+    async (call, workerId) => {
+      const returned = await call('steer_agent', { workerId, instruction: 'Second question.' })
+      expect(returned).toMatchObject({ workerId: expect.any(String) })
+      const again = await call('steer_agent', {
+        workerId: returned.workerId,
+        instruction: 'Third question.',
+      })
+      expect(again).toMatchObject({
+        error: 'resume-unavailable',
+        reason: expect.stringContaining('another native conversation'),
+      })
+    },
+  )
+  expect(turns.map((turn) => turn.session_id)).toEqual(Array(2).fill(turns[0]!.session_id))
+  expect(outputs).toEqual([
+    expect.objectContaining({ content: 'answer 1' }),
+    expect.objectContaining({ content: 'answer 2' }),
   ])
 }, 120_000)

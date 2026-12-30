@@ -1,6 +1,7 @@
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { ResourceRequestSchema } from '@tangle-network/agent-interface'
 import { ValidationError } from '../../errors'
+import { recordValue } from '../../record-value'
 import type { Budget, Handle, Scope, Settled } from '../../runtime'
 import { type GoodWhen, goodWhenOf } from '../../runtime/supervise/judgement'
 import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
@@ -474,6 +475,13 @@ async function unavailableHandIn(state: AdmissionState, workerId: string) {
   const publication = latestFirst.find(
     (event) => event.kind === 'execution-evidence' && event.purpose === 'hand-in-files',
   )
+  const lost = latestFirst.find(
+    (event) => event.kind === 'execution-evidence' && event.purpose === 'hand-in-unavailable',
+  )
+  const cause =
+    lost?.kind === 'execution-evidence'
+      ? recordValue(await state.opts.blobs.get(lost.outRef))?.reason
+      : undefined
   const read = state.readWorkerOutput
   const readRef = (outRef: string, outputPath: string[] = []) => {
     state.allowHandoffRef(outRef)
@@ -483,7 +491,8 @@ async function unavailableHandIn(state: AdmissionState, workerId: string) {
   return {
     error: 'resume-unavailable',
     reason:
-      'Could not verify the original workspace and conversation. No new worker started. Use this handoff to brief a fresh helper.',
+      'Could not verify the original workspace and conversation. No new worker started. Use this handoff to brief a fresh helper.' +
+      (typeof cause === 'string' ? ` Cause: ${cause}.` : ''),
     handoff: {
       workerId,
       assignment: input

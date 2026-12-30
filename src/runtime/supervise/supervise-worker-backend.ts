@@ -234,6 +234,10 @@ export function workerWithDeliverable(
           harness: profile.harness,
           prior: prior?.bridge,
           onReviewable: (bridge, check) => register({ sessionId: boundSessionId, bridge }, check),
+          onUnavailable: async (reason) => {
+            const evidence = { kind: 'hand-in-unavailable', reason }
+            await retained.onEvidence?.(evidence, 'hand-in-unavailable').catch(() => undefined)
+          },
         })
         return baseFactory(spec, {
           ...childContext,
