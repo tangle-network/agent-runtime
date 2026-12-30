@@ -424,9 +424,9 @@ test('Router canonical records preserve user messages and tool pairs without a n
     ).toBe('partial')
     // A run folder that lost one transcript file still shows that worker's task and result.
     const other = `${runId}:s0`
-    const lost = (
-      (await (await fetch(`${web.url}api/top`)).json()) as TopSnapshotFrame
-    ).snapshots[0]!.supervisors[0]!.workers.find((entry) => entry.id === other)!.harnessTranscript
+    const current = (await (await fetch(`${web.url}api/top`)).json()) as TopSnapshotFrame
+    const { workers } = current.snapshots[0]!.supervisors[0]!
+    const lost = workers.find((entry) => entry.id === other)?.harnessTranscript
     if (lost?.status !== 'available') throw new Error('Recorded worker lacks its transcript')
     await rm(join(runs, runId, 'blobs', `${lost.transcriptRef.replace(':', '-')}.json`))
     const lostUrl = `${web.url}api/top/agents/0/${runId}/${encodeURIComponent(other)}`
