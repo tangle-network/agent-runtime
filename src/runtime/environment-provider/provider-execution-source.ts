@@ -37,6 +37,7 @@ import {
   assertRuntimeMcpAttachments,
   hasRuntimeMcpAttachments,
   nativeCredentialTurnProfile,
+  profileOnModel,
 } from './provider-turn-input'
 
 type Retention = NonNullable<StreamProviderExecutorArgs['retention']>
@@ -143,7 +144,9 @@ function assertReplayMaterial(
     forms.push({
       environment: { ...environment, profile: args.scope.createProfile },
       turn:
-        selectedTurn === turn ? sent : { ...sent, profile: boundTurnProfile(args, args.scope) },
+        selectedTurn === turn
+          ? sent
+          : { ...sent, profile: turn.profile ?? boundTurnProfile(args, args.scope) },
     })
   const conflicts: unknown[] = []
   for (const form of forms) {
@@ -373,7 +376,13 @@ export async function providerExecutionSource(
   // A continued conversation, and an execution being recovered, already have their machine.
   if (args.retention?.priorSession === undefined && !args.recovering)
     executorObservation(args.scope.ctx)?.machine({ state: 'acquiring' })
-  const selectedTurn = nativeCredentialTurnProfile(turn, boundTurnProfile(args, args))
+  const model = args.retention?.modelSelection?.request.modelChange.model
+  const selectedTurn = nativeCredentialTurnProfile(
+    model === undefined || turn.profile === undefined
+      ? turn
+      : { ...turn, profile: profileOnModel(turn.profile, model) },
+    boundTurnProfile(args, args),
+  )
   AgentTurnInputSchema.parse(selectedTurn)
   const needsMcp = hasRuntimeMcpAttachments(args.options.defaults)
   const expectedBudget = modelSendBudgetDigest(args.options.defaults)

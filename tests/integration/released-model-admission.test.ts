@@ -11,6 +11,7 @@ import { type AgentProfile, canonicalCandidateDigest } from '@tangle-network/age
 import type {
   AgentEnvironment,
   AgentEnvironmentProvider,
+  AgentTurnInput,
 } from '@tangle-network/agent-interface/environment-provider'
 import { expect, it, onTestFinished } from 'vitest'
 import { FileResultBlobStore, FileSpawnJournal, type SpawnEvent } from '../../src/runtime'
@@ -31,6 +32,7 @@ import { durableRetainedProvider } from '../helpers/durable-retained-provider'
 
 const ROOT = 'root'
 const OWNER = 'owner'
+const REGISTERED = 'fixture/registered-model'
 const CHOSEN = 'fixture/chosen-model'
 type Dispatch = Parameters<NonNullable<AgentEnvironment['dispatch']>>[0]
 
@@ -85,7 +87,7 @@ function startAsReleased(
   provider: AgentEnvironmentProvider,
   profile: AgentProfile,
   context: RetainedExecutorContext,
-  prompt: string,
+  mapped: AgentTurnInput,
 ) {
   const { priorSession, modelSelection, previousRun } = context
   if (!priorSession || !modelSelection || !previousRun)
@@ -97,7 +99,7 @@ function startAsReleased(
     provider,
     environment: { profile, idempotencyKey },
     turn: {
-      prompt,
+      ...mapped,
       model: modelSelection.request.modelChange.model,
       previousRun,
       turnId,
@@ -112,13 +114,15 @@ function startAsReleased(
 }
 
 it.each([
-  ['intent', undefined],
-  ['dispatched', undefined],
-  ['intent', 'free'],
-  ['dispatched', 'free'],
+  ['intent', undefined, 'default'],
+  ['dispatched', undefined, 'default'],
+  ['intent', 'free', 'default'],
+  ['dispatched', 'free', 'default'],
+  ['dispatched', undefined, 'profile'],
+  ['dispatched', 'free', 'profile'],
 ] as const)(
-  'rejoins a turn on a chosen model that an earlier release admitted up to its %s (credential: %s)',
-  async (lastPhase, credentialSource) => {
+  'rejoins a turn on a chosen model that an earlier release admitted up to its %s (credential: %s, %s mapping)',
+  async (lastPhase, credentialSource, mapping) => {
     const directory = await mkdtemp(join(tmpdir(), 'released-model-admission-'))
     onTestFinished(() => rm(directory, { recursive: true, force: true }))
     const profile: AgentProfile = {
@@ -126,10 +130,15 @@ it.each([
       harness: 'opencode',
       model: {
         provider: 'fixture',
-        default: 'fixture/registered-model',
+        default: REGISTERED,
         ...(credentialSource && { metadata: { credentialSource } }),
       },
     }
+    // A caller's own mapping may put anything of the registered profile into the turn.
+    const taskToTurn = (task: unknown): AgentTurnInput =>
+      mapping === 'default'
+        ? { prompt: String(task) }
+        : { prompt: `${String(task)}, registered on ${REGISTERED}`, profile }
     const path = join(directory, 'spawn-journal.jsonl')
     const at = new Date(0).toISOString()
     const seed = new FileSpawnJournal(path)
@@ -181,7 +190,13 @@ it.each([
         },
         prepare: (task: string) => prepareScopeRetainedOwnerTask(scope, task),
         async run(task: unknown) {
-          const executor = providerAsExecutor(provider, { destroyOnSettle: false })(
+          const executor = providerAsExecutor(provider, {
+            destroyOnSettle: false,
+            taskToTurn: (input, registered) => {
+              expect(registered.model?.default).toBe(REGISTERED)
+              return taskToTurn(input)
+            },
+          })(
             { profile, harness: 'opencode' },
             {
               signal,
@@ -213,7 +228,7 @@ it.each([
     const second = await released.prepare('do the second part')
     released.dieAtLastPhase()
     await expect(
-      startAsReleased(released.provider, profile, released.context, String(second)),
+      startAsReleased(released.provider, profile, released.context, taskToTurn(second)),
     ).rejects.toThrow()
     const written = await intents()
     expect(written).toHaveLength(2)
@@ -231,12 +246,24 @@ it.each([
     // One dispatch of the open turn in all, with the request the earlier release admitted.
     expect(dispatched).toHaveLength(2)
     expect(dispatched[1]).toMatchObject({
-      prompt: 'do the second part',
+      prompt: taskToTurn('do the second part').prompt,
       model: CHOSEN,
       executionId: written[1]?.executionId,
     })
     expect(dispatched[1]?.profile?.model?.default).toBe(
-      credentialSource && 'fixture/registered-model',
+      credentialSource || mapping === 'profile' ? REGISTERED : undefined,
+    )
+
+    // A later turn is this release's own: the mapping still reads the registered profile, and the
+    // chosen model goes on the turn it returns.
+    await upgraded.run(await upgraded.prepare('do the third part'))
+    expect(dispatched).toHaveLength(3)
+    expect(dispatched[2]).toMatchObject({
+      prompt: taskToTurn('do the third part').prompt,
+      model: CHOSEN,
+    })
+    expect(dispatched[2]?.profile?.model?.default).toBe(
+      credentialSource || mapping === 'profile' ? CHOSEN : undefined,
     )
   },
 )

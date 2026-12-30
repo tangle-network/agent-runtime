@@ -1,4 +1,3 @@
-import type { AgentProfile } from '@tangle-network/agent-interface'
 import type { AgentEnvironment } from '@tangle-network/agent-interface/environment-provider'
 import { harnessTranscriptUnavailable } from '../harness-transcript'
 import { freezeControlRef } from '../retained-run-binding'
@@ -24,6 +23,7 @@ import {
   type StreamProviderExecutorArgs,
   streamProviderExecutor,
 } from './provider-invocation'
+import { profileOnModel } from './provider-turn-input'
 import { ValidationError } from './provider-validation-error'
 
 interface Invocation {
@@ -123,15 +123,11 @@ function invocationArgs(
 ): StreamProviderExecutorArgs {
   const { state, options, provider, node, nativeControl } = scope
   const selected = invocation.retention?.modelSelection?.request.modelChange.model
-  const onSelected = (profile: AgentProfile): AgentProfile =>
-    selected === undefined
-      ? profile
-      : { ...profile, model: { ...profile.model, default: selected } }
   return {
     provider,
     scope,
-    profile: onSelected(scope.profile),
-    createProfile: onSelected(scope.createProfile),
+    profile: profileOnModel(scope.profile, selected),
+    createProfile: profileOnModel(scope.createProfile, selected),
     task: invocation.task,
     signal,
     ...(node === undefined ? {} : { node }),
