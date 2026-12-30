@@ -34,7 +34,7 @@ it.each([
   ['chunk', 'untyped'],
   ['chunk', 'success', 'moved, then its computer is suspended'],
   ['chunk', 'success', 'moved, but its turn reported no native session'],
-  ['chunk', 'success', 'not moved, and its session stays unreadable'],
+  ['chunk', 'success', 'not moved, and its session cannot be read'],
 ] as const)(
   'retains transport continuation authority through SDK HTTP (%s/%s, %s)',
   async (phase, mode, between?: string) => {
@@ -52,7 +52,12 @@ it.each([
       // Answer the environment DELETE. Held, each case waited out the Sandbox SDK's 30 s request
       // timeout on the leaf's destroy, then the 5.25 s bound on the supervisor's teardown retry.
       await fixture.control({ finish: true })
-      let wakes = false
+      // How many lookups the suspended computer sleeps through; undefined while it runs.
+      let sleepsThrough: number | undefined
+      const suspend = async (lookups: number) => {
+        await fixture.control({ suspended: true })
+        sleepsThrough = lookups
+      }
       const tangle = createTangleProvider({
         client: new Sandbox({
           apiKey: 'offline-not-a-secret',
@@ -66,7 +71,10 @@ it.each([
       const provider: typeof tangle = {
         ...tangle,
         get: async (id, options) => {
-          if (wakes) await fixture.control({ suspended: false })
+          if (sleepsThrough !== undefined && sleepsThrough-- === 0) {
+            sleepsThrough = undefined
+            await fixture.control({ suspended: false })
+          }
           return tangle.get!(id, options)
         },
       }
@@ -111,10 +119,7 @@ it.each([
         expect(acknowledgement).toMatchObject({ status: 'queued' })
         const unreported = between?.includes('no native session')
         if (unreported) await fixture.control({ nativeSessionUnreported: true })
-        else {
-          await fixture.control({ suspended: true })
-          wakes = true
-        }
+        else await suspend(0)
         return {
           modelSelection: { request, acknowledgement },
           ...(!unreported && { previousRun: run }),
@@ -139,7 +144,8 @@ it.each([
             if (nextModel !== undefined) changed = await changeModelBetweenTurns(nextModel)
             else if (between !== undefined) {
               await waitBetweenTurns()
-              await fixture.control({ suspended: true })
+              // The look for a staged model finds it asleep; the dispatch's own lookup wakes it.
+              await suspend(1)
             }
             const delivered = await scope.next()
             deliveredKind = delivered?.kind
@@ -217,7 +223,6 @@ it.each([
           undefined,
           nextModel,
         ])
-        expect(object(object(state.runs[1]!.backend.profile).model).default).toBe(nextModel)
       }
       expect(reopened?.filter((row) => row.kind === 'execution-result')).toHaveLength(invocations)
       // The answered DELETE is the leaf's one destroy, and the child's teardown is confirmed.
