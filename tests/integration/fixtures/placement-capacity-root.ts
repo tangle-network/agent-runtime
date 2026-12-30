@@ -34,11 +34,12 @@ const placementTiming =
  * 503 body and Retry-After, through the real SDK and Tangle provider, until its room returns
  * after several complete SDK create budgets or the run reaches its own deadline. `capacity` says
  * no host has room; `keyed` says the key's existence probe failed, then that its recovery is in
- * progress.
+ * progress. `starting` says that no host is known yet, that one or the controller restarts, or that no
+ * spare capacity is free.
  */
 export async function runPlacementCapacityRoot(
   end: 'success' | 'deadline',
-  refusal: 'capacity' | 'keyed' = 'capacity',
+  refusal: 'capacity' | 'keyed' | 'starting' = 'capacity',
   finished?: typeof onTestFinished,
 ) {
   const { bundle, executables } = await prepareExecutables()
