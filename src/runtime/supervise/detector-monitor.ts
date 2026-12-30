@@ -17,7 +17,7 @@ import {
   repeatedActionDetector,
   type StreamingDetector,
   type ToolSpan,
-} from '@tangle-network/agent-eval'
+} from '@tangle-network/agent-eval/traces'
 import type { TraceSource } from './trace-source'
 
 export interface WatchTraceOptions {

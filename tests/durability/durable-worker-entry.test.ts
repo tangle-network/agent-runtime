@@ -2,9 +2,8 @@
  * What `@tangle-network/agent-runtime/durable` costs a host at load. A Cloudflare Worker must finish
  * its global scope within one second, and everything its bundle keeps runs there. The first case
  * bundles a chat route with wrangler, from outside this package, and answers a turn in workerd. The
- * second loads the entry in Node, which drops nothing: it still loads agent-eval's root, and must
- * leave the campaign files the root does not share to a version chain. Reads the `dist/` that
- * `pnpm build` wrote.
+ * second loads the entry in Node, which drops nothing, so the entry itself must reach neither
+ * agent-eval's root nor its campaign code. Reads the `dist/` that `pnpm build` wrote.
  */
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -106,7 +105,7 @@ it('answers a chat turn in a Worker whose bundle holds no agent-eval', async () 
   })
 }, 120_000)
 
-it('leaves campaign files only a version chain runs unloaded in Node', async () => {
+it('leaves the agent-eval root and its campaign code unloaded in Node', async () => {
   const host = await consumer('durable-load')
   writeFileSync(
     join(host, 'load.mjs'),
@@ -132,6 +131,7 @@ process.stdout.write(JSON.stringify({ durable, later: [...loaded].slice(durable.
   expect(child.status, child.stderr).toBe(0)
   const { durable, later } = JSON.parse(child.stdout) as Record<'durable' | 'later', string[]>
   expect(durable.some((url) => url.endsWith('/dist/durable.js'))).toBe(true)
+  expect(durable.filter((url) => url.endsWith('/agent-eval/dist/index.js'))).toEqual([])
   const deferred = later.filter((url) => url.includes('/agent-eval/dist/'))
   expect(deferred.some((url) => url.endsWith('/dist/campaign/index.js'))).toBe(true)
   // The entry alone would be a file of re-exports: its own code has to stay unloaded too.

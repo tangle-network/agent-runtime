@@ -1,4 +1,4 @@
-import { modelHasSnapshot } from '@tangle-network/agent-eval'
+import { modelHasSnapshot } from '@tangle-network/agent-eval/model-identity'
 import { harnessTypeSchema } from '@tangle-network/agent-interface'
 
 const SNAPSHOT_TOKEN = /^[A-Za-z0-9._-]+$/u

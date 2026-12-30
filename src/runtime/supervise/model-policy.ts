@@ -4,7 +4,7 @@
  * model at resolve time, so a run that names a model outside the allowed set throws before
  * any compute is spent — never silently swapped or silently allowed.
  */
-import { HARNESS_NATIVE_MODEL } from '@tangle-network/agent-eval'
+import { HARNESS_NATIVE_MODEL } from '@tangle-network/agent-eval/model-identity'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { ConfigError } from '../../errors'
 import { agentHarness } from '../harness-role'
