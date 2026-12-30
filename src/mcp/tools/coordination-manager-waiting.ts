@@ -91,16 +91,15 @@ function hasOpenWork(env: WaitingEnv, options?: { readonly includeSettled?: bool
 }
 
 // Every live worker reports progress and none is stalled; unknown progress counts as stalled. One
-// without a machine makes none, so its manager is still woken to reconsider it.
-function liveWorkersProgressing({ workers }: WaitingEnv): boolean {
+// without a machine makes none, so its manager is still woken to reconsider it. An open gate with no
+// worker beside it is a quiet wait: only a person can move it.
+function openWorkProgressing({ routes, workers }: WaitingEnv): boolean {
   const running = workers.openWork().running
-  return (
-    running.length > 0 &&
-    running.every((node) => {
-      const progress = workers.readProgress(node.id)
-      return progress?.stalled === false && progress.machineWait === undefined
-    })
-  )
+  if (running.length === 0) return routes.isDeciding()
+  return running.every((node) => {
+    const progress = workers.readProgress(node.id)
+    return progress?.stalled === false && progress.machineWait === undefined
+  })
 }
 
 // Child questions wake the manager; its own ask_parent is record-only.
@@ -251,7 +250,7 @@ async function waitForWakeCondition(
         !input.signal.aborted &&
         Date.now() >= heartbeatAt &&
         Date.now() < deadlineAt &&
-        (env.routes.isDeciding() || liveWorkersProgressing(env))
+        openWorkProgressing(env)
       ) {
         quietHeartbeats += 1
         heartbeatAt = Date.now() + input.heartbeatMs

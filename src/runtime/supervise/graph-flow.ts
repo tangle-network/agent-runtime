@@ -911,17 +911,18 @@ export function journaledGateDecider(
   }
 }
 
-/** When the run first reached this gate visit: its arrivals are the delivered routes rows into the
- *  gate, and a resumed run journals each one again under the same source and traversal. */
+/** When the run first reached this gate visit: its nth arrival is the nth delivered routes row into
+ *  the gate. A resumed run journals its rows again from `seq` 0, so the count starts over there. */
 function reachedAt(events: ReadonlyArray<SpawnEvent>, request: GateRequest): number | undefined {
-  const arrivals = new Map<string, number>()
+  let arrivals = 0
   for (const event of events) {
-    if (event.kind !== 'edge' || event.graph !== undefined || event.gate !== undefined) continue
+    if (event.kind !== 'edge' || event.graph !== undefined) continue
+    if (event.seq === 0) arrivals = 0
     if (event.edge.to !== request.gate || event.outcome !== 'delivered') continue
-    const key = `${event.traversal}:${event.edge.from}`
-    if (!arrivals.has(key)) arrivals.set(key, Date.parse(event.at))
+    arrivals += 1
+    if (arrivals === request.visit) return Date.parse(event.at)
   }
-  return [...arrivals.values()][request.visit - 1]
+  return undefined
 }
 
 /** A subtask's flow: inside a maps item, every `{ item: true }` entry task becomes the item. */

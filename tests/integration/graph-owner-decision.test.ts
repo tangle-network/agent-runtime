@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, it, onTestFinished } from 'vitest'
+import { InMemorySpawnJournal } from '../../src/durable/in-memory-spawn-stores'
 import { readRunState } from '../../src/durable/run-state'
 import { superviseGraphPursuit } from '../../src/durable/supervise-pursuit'
 import type { OtelSpan } from '../../src/otel-export'
@@ -18,7 +19,10 @@ import {
 } from '../../src/runtime/supervise/graph-decisions'
 import { loadGraphFile } from '../../src/runtime/supervise/graph-file'
 import { graphFromStored } from '../../src/runtime/supervise/graph-registry'
-import { createFileRunContext } from '../../src/runtime/supervise/run-context'
+import {
+  createFileRunContext,
+  createInMemoryRunContext,
+} from '../../src/runtime/supervise/run-context'
 import { echoAgents, runOwnerFlow, stepsRun } from './fixtures/owner-decision-flow'
 
 const agent = (id: string): string =>
@@ -501,4 +505,57 @@ check: { node: ship, pointer: /name, equals: ship }
   expect(stopped?.reason).toBe('unsafe')
   expect(steps).not.toContain('ship')
   expect(ledger.map(({ to }) => to)).not.toContain('ship')
+}, 30_000)
+
+it('keeps a default due when a second route first reached the gate, on a journal with no run directory', async () => {
+  const graph = await load(`
+nodes:
+${['build', 'ship'].map(agent).join('\n')}
+gates:
+  - { id: owner, question: 'Ship it?', choices: [ship, again], default: { choice: ship, afterMs: 60000 } }
+entry: [build]
+edges:
+  - { kind: routes, from: build, to: owner, when: { counter: settles, equals: 1 }, ${directive} }
+  - { kind: routes, from: build, to: owner, ${directive} }
+  - { kind: routes, from: owner, to: build, when: { pointer: /choice, equals: again }, maxTraversals: 2, ${directive} }
+  - { kind: routes, from: owner, to: ship, when: { pointer: /choice, equals: ship }, ${directive} }
+budget: { maxIterations: 60 }
+check: { node: ship, pointer: /name, equals: ship }
+`)
+  const runId = 'second-route'
+  const { journal, blobs } = createInMemoryRunContext()
+  const dueAt: Array<[number, string | undefined]> = []
+  // What a process killed while the second visit waited leaves behind.
+  const killed = new InMemorySpawnJournal()
+  await killed.beginTree(runId, new Date().toISOString())
+  const makeLeafAgent = echoAgents((name) => ({ name }))
+  const live = await runGraph(graph, {
+    runId,
+    journal,
+    blobs,
+    makeLeafAgent,
+    decideGate: async ({ visit, default: fallback }) => {
+      dueAt.push([visit, fallback?.at])
+      if (visit === 1) return { kind: 'choose', choice: 'again', by: 'owner' }
+      for (const event of (await journal.loadTree(runId)) ?? [])
+        await killed.appendEvent(runId, event)
+      return { kind: 'choose', choice: 'ship', by: 'owner' }
+    },
+  })
+  expect(live.result.kind).toBe('winner')
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  const resumed = await runGraph(graph, {
+    runId,
+    journal: killed,
+    blobs,
+    resume: true,
+    makeLeafAgent,
+    decideGate: async ({ visit, default: fallback }) => {
+      dueAt.push([visit, fallback?.at])
+      return { kind: 'choose', choice: 'ship', by: 'owner' }
+    },
+  })
+  expect(resumed.result.kind).toBe('winner')
+  expect(dueAt.map(([visit]) => visit)).toEqual([1, 2, 2])
+  expect(dueAt[2]).toEqual(dueAt[1])
 }, 30_000)
