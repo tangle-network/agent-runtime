@@ -9,7 +9,7 @@
  *    and a cut-off last fence never falls back to an earlier one: both are refused.
  * 3. With no ```json fence, an unlabelled fence or a line-start object that ends the message.
  *
- * cli-bridge `src/runs/final-output.ts` holds the same function for the runs it settles itself.
+ * cli-bridge `src/runs/final-json.ts` holds the same function for the runs it settles itself.
  * `pnpm run verify:runtime-bridge` settles one set of messages through both and fails if they differ.
  */
 export function finalJson(message: string): unknown {
