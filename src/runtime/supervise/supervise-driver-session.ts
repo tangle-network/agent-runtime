@@ -16,6 +16,7 @@ import {
   runtimeOwnedExecutorMaterialization,
 } from './materialization'
 import { type ReentryContinuity, UNPROVEN_CONTINUITY } from './reentry'
+import { releaseRetiredScopeOwnerEnvironments } from './retained-owner-seat-switch'
 import {
   bindScopeRetainedOwnerEnvironmentId,
   bindScopeRetainedOwnerProvider,
@@ -209,10 +210,10 @@ async function bindDriveRetainedOwner(
       state.boundBackend.provider,
       state.boundBackend.registry,
     )
-    bindScopeRetainedOwnerProvider(
-      scope,
-      scopeEnvironmentPlace(scope)?.provider(provider) ?? provider,
-    )
+    const place = scopeEnvironmentPlace(scope)
+    if (place !== undefined)
+      place.releaseRetired = () => releaseRetiredScopeOwnerEnvironments(scope)
+    bindScopeRetainedOwnerProvider(scope, place?.provider(provider) ?? provider)
     bindScopeRetainedOwnerEnvironmentId(scope, () => {
       if (state.activeExecutor === undefined) return undefined
       const execution = runtimeOwnedExecutorMaterialization(state.activeExecutor)?.execution

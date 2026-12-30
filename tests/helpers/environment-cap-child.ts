@@ -17,14 +17,16 @@ import { durableRetainedProvider } from './durable-retained-provider'
  * environment of a provider whose whole state is on disk. `fault` strikes the first create or
  * delete of one role, once per directory: the provider commits it and its answer is lost (`lost`),
  * this process dies before it hears the answer (`crash`), the provider refuses it (`refused`), or it
- * answers a delete that an agent may still be running (`unproven`). Two faults last: the provider
+ * answers a delete that an agent may still be running (`unproven`). `crash` `undeleted` dies as the
+ * delete is asked for, before the provider does it. `expired` ends the target's environment in its
+ * second turn; the provider still answers for it. Two faults last: the provider
  * refuses every checkpoint (`full`), or cannot create from one at all (`rigid`).
  */
 const [directory, bound, fault, operation, target] = process.argv.slice(2) as [
   string,
   'one' | 'two' | 'none',
-  'no' | 'lost' | 'crash' | 'refused' | 'unproven' | 'full' | 'rigid',
-  'create' | 'delete',
+  'no' | 'lost' | 'crash' | 'refused' | 'unproven' | 'expired' | 'full' | 'rigid',
+  'create' | 'delete' | 'undeleted' | 'turn',
   string,
 ]
 const runId = 'environment-cap'
@@ -34,6 +36,7 @@ interface Box {
   readonly url: string
   readonly token: string
   readonly files: Record<string, string>
+  expired?: boolean
 }
 interface Fleet {
   readonly boxes: Record<string, Box>
@@ -138,8 +141,10 @@ const wrap = (environment: AgentEnvironment): AgentEnvironment => {
   const { id } = environment
   const box = read().boxes[id]
   if (box === undefined) throw new Error(`environment ${id} has no box`)
+  const expired = () => read().boxes[id]?.expired === true
   return {
     ...environment,
+    status: async () => (expired() ? 'expired' : environment.status()),
     read: async (path) => {
       const value = read().boxes[id]?.files[path]
       if (value === undefined) throw new Error('absent workspace file')
@@ -153,11 +158,29 @@ const wrap = (environment: AgentEnvironment): AgentEnvironment => {
     async dispatch(turn: AgentTurnInput) {
       const admitted = await environment.dispatch!(turn)
       note('dispatch', box.role, id)
+      if (read().hired[box.role] !== undefined && strikes('turn', box.role)) {
+        change((fleet) => {
+          fleet.boxes[id]!.expired = true
+        })
+        note('expired', box.role, id)
+        return admitted
+      }
       if (hires[box.role] !== undefined) await leadTurn(box)
       return admitted
     },
     session(sessionId, options) {
       const session = environment.session!(sessionId, options)
+      if (expired())
+        return {
+          ...session,
+          async *events() {
+            yield* []
+            throw new Error('Sandbox expired')
+          },
+          result: async () => {
+            throw new Error('Sandbox expired')
+          },
+        }
       return {
         ...session,
         result: async () => {
@@ -172,7 +195,7 @@ const wrap = (environment: AgentEnvironment): AgentEnvironment => {
       ...forbiddenCheckpointForks,
       checkpoint: async (request) => {
         const checkpointId = request.idempotencyKey
-        if (fault === 'full') {
+        if (fault === 'full' || expired()) {
           note('checkpoint-refused', box.role, id)
           return {
             status: 'unknown',
@@ -206,6 +229,7 @@ const wrap = (environment: AgentEnvironment): AgentEnvironment => {
         note('delete-refused', box.role, id)
         throw Object.assign(new Error('503: try again'), { name: 'ServerError', status: 503 })
       }
+      if (strikes('undeleted', box.role)) unanswered()
       await environment.destroy!()
       change((fleet) => {
         delete fleet.boxes[id]

@@ -10,6 +10,8 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, expect, it, onTestFinished } from 'vitest'
+import { loadSpawnForest } from '../../src/durable/spawn-journal/spawn-forest'
+import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import { compileFixture } from '../helpers/compile-fixture'
 
 let fixture: Awaited<ReturnType<typeof compileFixture>>
@@ -61,7 +63,11 @@ async function team(...scenario: string[]) {
   }
   const left = async () =>
     Object.keys(JSON.parse(await readFile(join(directory, 'provider.json'), 'utf8')).environments)
-  return { run, moments, left }
+  const journal = async () => {
+    const { journal } = createFileRunContext(join(directory, 'run'))
+    return (await loadSpawnForest(journal, 'environment-cap')).trees.flatMap((tree) => tree.events)
+  }
+  return { run, moments, left, journal }
 }
 
 const faults = [
@@ -109,6 +115,88 @@ it.concurrent.for(faults)(
     expect(await left(), story).toEqual([])
   },
 )
+
+it('a manager whose environment expires continues from its checkpoint at a bound of one', {
+  timeout: 90_000,
+}, async () => {
+  const { run, moments, left, journal } = await team('one', 'expired', 'turn', 'manager')
+  const ended = await run()
+  const seen = await moments()
+  const events = await journal()
+  // What a manager that is refused a second place ends on.
+  expect(
+    events
+      .filter(({ kind }) => kind === 'driver-attempt' || kind === 'settled')
+      .map((event) => JSON.stringify(event))
+      .filter((row) => row.includes('every place is held by')),
+  ).toEqual([])
+  const story = `${ended.err}${ended.out}\n${seen.map((moment) => JSON.stringify(moment)).join('\n')}`
+  expect(ended.code, story).toBe(0)
+  expect(JSON.parse(ended.out.trim()), story).toMatchObject({ kind: 'winner', open: 0, waiting: 0 })
+  expect(Math.max(...seen.map((moment) => moment.open)), story).toBe(1)
+  for (const moment of seen) expect(moment.counted, story).toBeGreaterThanOrEqual(moment.open)
+  const at = seen.findIndex(({ what }) => what === 'expired')
+  const { environmentId } = seen[at]!
+  const later = seen.slice(at + 1)
+  // The expired one is deleted first, and only then is the next one created.
+  expect(later[0], story).toMatchObject({ what: 'delete', role: 'manager', environmentId })
+  const next = later.find(({ what, role }) => what === 'create' && role === 'manager')
+  expect(next, story).toBeDefined()
+  expect(events).toContainEqual(
+    expect.objectContaining({ kind: 'environment-terminal', environmentId, status: 'expired' }),
+  )
+  expect(events).toContainEqual(
+    expect.objectContaining({ kind: 'environment-teardown', environmentId, destroyed: true }),
+  )
+  expect(events).toContainEqual(
+    expect.objectContaining({
+      kind: 'workspace-restored',
+      environmentId: next!.environmentId,
+      verified: true,
+    }),
+  )
+  for (const worker of ['worker-a', 'worker-b'])
+    expect(
+      seen.filter(({ what, role }) => what === 'dispatch' && role === worker),
+      story,
+    ).toHaveLength(1)
+  expect(await left(), story).toEqual([])
+})
+
+it('a restart may delete the environment of a result that is saved but not settled, and loses nothing', {
+  timeout: 150_000,
+}, async () => {
+  const { run, moments, left, journal } = await team('one', 'crash', 'undeleted', 'worker-a')
+  expect((await run()).signal).toBe('SIGKILL')
+  const environmentId = (await moments()).find(
+    ({ what, role }) => what === 'dispatch' && role === 'worker-a',
+  )!.environmentId
+  expect(await left()).toContain(environmentId)
+  const before = await journal()
+  const worker = before.find(
+    (event) =>
+      event.kind === 'execution-admitted' &&
+      event.admission.phase === 'environment' &&
+      event.admission.environmentId === environmentId,
+  )!.id
+  const saved = before.find((event) => event.kind === 'execution-result' && event.id === worker)
+  if (saved?.kind !== 'execution-result') throw new Error('the worker saved no result')
+  const settled = { kind: 'settled', id: worker, status: 'done', outRef: saved.outRef }
+  expect(before).not.toContainEqual(expect.objectContaining({ kind: 'settled', id: worker }))
+  const ended = await run()
+  const seen = await moments()
+  const story = `${ended.err}${ended.out}\n${seen.map((moment) => JSON.stringify(moment)).join('\n')}`
+  expect(ended.code, story).toBe(0)
+  expect(JSON.parse(ended.out.trim()), story).toMatchObject({ kind: 'winner', open: 0, waiting: 0 })
+  expect(Math.max(...seen.map((moment) => moment.open)), story).toBe(1)
+  // It is settled by the result it saved, and its work is not done again.
+  expect(await journal()).toContainEqual(expect.objectContaining(settled))
+  expect(
+    seen.filter(({ what, role }) => what === 'dispatch' && role === 'worker-a'),
+    story,
+  ).toHaveLength(1)
+  expect(await left(), story).toEqual([])
+})
 
 it('a run without the option keeps a waiting manager open beside its workers', {
   timeout: 90_000,

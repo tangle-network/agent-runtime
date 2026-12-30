@@ -11,7 +11,8 @@
  * A worker past the bound waits. While one waits, a settled worker whose environment is not
  * confirmed gone is released again with growing pauses, and a manager that is idle until its
  * children report checkpoints its workspace and gives its environment back, to restore it for its
- * next turn. So a team of any depth finishes with one place.
+ * next turn. So a team of any depth finishes with one place. A manager whose environment failed or
+ * expired has it deleted for the new one it continues in.
  *
  * An environment that cannot be given back only holds its place. Those who wait fail with an
  * {@link EnvironmentPlaceError} once every place is held that way, because no other can come free.
@@ -308,6 +309,9 @@ const wrappedBy = new WeakMap<EnvironmentPlace, WeakMap<object, AgentEnvironment
 export class EnvironmentPlace {
   /** Set by an executor that will open an environment, so its place is taken before its clock. */
   expected = false
+  /** Set for a manager: delete the environments its journal calls terminal or retired, in which no
+   *  turn of it runs again. Answers why one has to stay, and throws when a later try may do. */
+  releaseRetired?: () => Promise<string | undefined>
   depth = 0
   private readonly entries = new Map<string, Entry>()
   private reserved = false
@@ -355,9 +359,13 @@ export class EnvironmentPlace {
     else if (this.reserved) this.reserved = false
     else if (this.entries.size === 0) await acquire(this.state, this.depth, signal)
     else {
-      // The node replaces an environment that is not confirmed gone, so it needs a second place.
-      const lent = this.lend(() =>
-        this.releaseUnnamed('an earlier environment of the same worker is not confirmed gone'),
+      // The node replaces an environment that is not confirmed gone, so it needs a second place,
+      // or the first one back.
+      const lent = this.lend(async () =>
+        this.releaseUnnamed(
+          (await this.releaseRetired?.()) ??
+            'an earlier environment of the same worker is not confirmed gone',
+        ),
       )
       try {
         await acquire(this.state, this.depth, signal)
@@ -493,7 +501,14 @@ export class EnvironmentPlace {
   lend(release: () => Promise<EnvironmentRelease>): { withdraw(): Promise<void> } {
     if (this.held === 0) return { withdraw: async () => {} }
     // A place taken for an environment that does not exist yet needs nothing given back.
-    const offer = this.offer(async () => (this.dropUnused() ? 'released' : release()), true)
+    const offer = this.offer(async () => {
+      if (this.dropUnused()) return 'released'
+      const outcome = await release()
+      if (outcome !== 'released' || this.held === 0) return outcome
+      // An earlier environment of the node can still be open beside the one it gave back.
+      const kept = await this.releaseRetired?.()
+      return kept === undefined ? outcome : { kept }
+    }, true)
     return {
       withdraw: async () => {
         this.state.offers.delete(offer)

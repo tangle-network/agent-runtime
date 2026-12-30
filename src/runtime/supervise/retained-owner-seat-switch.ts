@@ -1,13 +1,17 @@
 import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 import { ValidationError } from '../../errors'
 import { assertNoUnprovenClose, assertProvenClose } from '../environment-close-answer'
+import { describeRetainedNativeStops, stopRetainedNativeExecution } from '../retained-native-stop'
 import { runAbortable } from './abortable'
 import type { EnvironmentRelease } from './environment-places'
+import { errMessage } from './error-message'
 import { checkpointOwnerWorkspace } from './retained-owner-checkpoint-rotation'
 import {
   ownerWorkspaceRetentionFailures,
   reconcileOwnerWorkspaceBeforeReuse,
+  unusableEnvironmentIds,
 } from './retained-owner-evidence'
+import { retentionHoldRefusal, unsettledOwnerRuns } from './retained-owner-release'
 import { type OwnerState, owners } from './retained-owner-state'
 import { scopeRetainedOwnerTurnEnded } from './retained-owner-turn-lifecycle'
 import type { Scope, SpawnEvent } from './types'
@@ -102,6 +106,54 @@ export async function giveBackScopeRetainedOwnerEnvironment(
   )
 }
 
+/**
+ * Delete the environments this owner's journal already calls terminal or retired, so that the one it
+ * continues in can have their place. No turn runs in them again, and the end of the run would delete
+ * them under the same check of their workspace. Answers why one stays. A failed delete throws, so
+ * that it is tried again.
+ */
+export async function releaseRetiredScopeOwnerEnvironments(
+  scope: Scope<unknown>,
+): Promise<string | undefined> {
+  const state = owners.get(scope)
+  if (state?.provider === undefined) return undefined
+  const { provider, args } = state
+  await state.checkpointing
+  const owned = await loadNodeEvents(args.journal, args.rootId, args.nodeId)
+  const gone = new Set(
+    owned.flatMap((event) =>
+      event.kind === 'environment-teardown' && event.destroyed ? [event.environmentId] : [],
+    ),
+  )
+  let kept: string | undefined
+  for (const environmentId of unusableEnvironmentIds(owned)) {
+    if (gone.has(environmentId)) continue
+    // Nothing runs in a terminal environment. One that only could not be confirmed may still work.
+    const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(30_000)])
+    const stops = await Promise.all(
+      unsettledOwnerRuns(owned, args.nodeId, provider.name, environmentId).map((controlRef) =>
+        stopRetainedNativeExecution({ provider, controlRef, signal, now: args.now }),
+      ),
+    )
+    if (stops.some(({ effect }) => effect !== 'cancelled' && effect !== 'not_live'))
+      throw new Error(describeRetainedNativeStops(stops))
+    try {
+      const evidence = await retireCheckpointed(
+        scope,
+        state,
+        owned,
+        { environmentId },
+        'deleted for the environment its manager continues in',
+      )
+      kept ??= evidence
+    } catch (error) {
+      if (!retentionHoldRefusal(error)) throw error
+      kept ??= `its provider refuses deletion under a retention hold: ${errMessage(error)}`
+    }
+  }
+  return kept
+}
+
 async function checkpointOwner(scope: Scope<unknown>, state: OwnerState): Promise<SpawnEvent[]> {
   await scopeRetainedOwnerTurnEnded(scope)
   await reconcileOwnerWorkspaceBeforeReuse(state, scope.signal)
@@ -110,8 +162,8 @@ async function checkpointOwner(scope: Scope<unknown>, state: OwnerState): Promis
   return loadNodeEvents(state.args.journal, state.args.rootId, state.args.nodeId)
 }
 
-/** Retire a checkpointed environment whose capture is complete, and commit the teardown so
- * recovery never tries its old session; the next one receives fresh create-time credentials.
+/** Retire a checkpointed or unusable environment whose capture is complete, and commit the teardown
+ * so recovery never tries its old session; the next one receives fresh create-time credentials.
  * Answers why an environment stays when its source is still evidence. */
 async function retireCheckpointed(
   scope: Scope<unknown>,
