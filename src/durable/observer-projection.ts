@@ -1,6 +1,7 @@
 import { recordValue } from '../record-value'
 import { type RuntimeFailureCause, runtimeFailureCauseSchema } from '../runtime/failure-cause'
 import type { SeatSegment } from '../runtime/supervise/seat-chain'
+import { nestedDriverTreeRoot } from '../runtime/supervise/tree-key'
 import type {
   BudgetOverspend,
   BudgetViolation,
@@ -170,7 +171,8 @@ export interface PursuitNodeProjection {
   readonly settledAt?: number
   /** The child work this node reported at settlement. Absent until a terminal record lands. */
   readonly spent?: Spend
-  /** This node's OWN inference, re-homed from its nested tree. Absent when it drove no turns. */
+  /** The inference this node's scope metered: its own turns, plus those of every driver below it
+   *  when it owns a nested tree. Absent when nothing was metered. */
   readonly ownInference?: Spend
   /** Absent until a spend record lands; the run's `spendGaps` then names the node. */
   readonly usage?: PursuitNodeUsage
@@ -255,7 +257,7 @@ type MutableRun = {
   targets: Record<string, number>
   decisions: Record<string, number>
   /** Inference the run root drove itself, attributable to no spawned node. */
-  rootInference?: Spend
+  ownInference?: Spend
 }
 
 type MutableNode = {
@@ -335,6 +337,8 @@ export function projectPursuit(records: readonly ObserverRecord[]): PursuitProje
   const verified = verifyObserverRecords(records, pursuitId)
   const attempts = new Map<string, MutableRun[]>()
   const nodes = new Map<string, MutableNode>()
+  /** The driver node that owns each nested run, by the nested run's id. */
+  const drivers = new Map<string, MutableNode>()
   let eventCount = 0
   let decisionCount = 0
 
@@ -350,16 +354,18 @@ export function projectPursuit(records: readonly ObserverRecord[]): PursuitProje
       run.eventCount += 1
       increment(run.targets, record.event.target)
       projectRunActivity(run, record)
-      projectSpawnNode(nodes, record, run.attemptIndex)
+      projectSpawnNode(nodes, drivers, record, run.attemptIndex)
       projectNodeActivity(nodes, record)
       projectSeat(run, nodes, record)
-      projectTurn(run, nodes, record)
+      projectTurn(run, nodes, drivers, record)
     } else if (record.decision) {
       decisionCount += 1
       run.decisionCount += 1
       increment(run.decisions, record.decision.kind)
     }
   }
+
+  rehomeNestedInference(attempts, nodes, drivers)
 
   const byAttempt = new Map<string, MutableNode[]>()
   for (const node of nodes.values()) {
@@ -509,6 +515,7 @@ function nodeKey(runId: string, nodeId: string): string {
 
 function projectSpawnNode(
   nodes: Map<string, MutableNode>,
+  drivers: Map<string, MutableNode>,
   record: ObserverRecord,
   attemptIndex: number,
 ): void {
@@ -532,7 +539,7 @@ function projectSpawnNode(
   const successorOf = stringField(payload, 'successorOf')
   const attemptId = stringField(payload, 'attemptId')
   const startedAt = numberField(payload, 'startedAt')
-  nodes.set(key, {
+  const node: MutableNode = {
     id: childId,
     ...(event.parentId ? { parentId: event.parentId } : {}),
     runId: event.runId,
@@ -556,7 +563,9 @@ function projectSpawnNode(
     lastObservedAt: record.observedAt,
     eventCount: 1,
     turnCount: 0,
-  })
+  }
+  nodes.set(key, node)
+  drivers.set(nestedDriverTreeRoot(event.runId, childId), node)
 }
 
 function projectNodeActivity(nodes: Map<string, MutableNode>, record: ObserverRecord): void {
@@ -659,12 +668,14 @@ function attachSettlementEvidence(
 /**
  * Fold one metered turn onto whoever drove it. `agent.turn` names its subject in `parentId` — the
  * node making the call — not in the payload, because the caller IS the subject. A turn the run
- * root drove belongs to no spawned node and lands on the run instead, so the run's totals stay
- * complete without inventing a node for the root.
+ * root drove belongs to no spawned node of that run and lands on the run instead, so the run's
+ * totals stay complete without inventing a node for the root. When the run is a nested driver's own
+ * tree, the turn is also that driver's activity; {@link rehomeNestedInference} carries its spend up.
  */
 function projectTurn(
   run: MutableRun,
   nodes: Map<string, MutableNode>,
+  drivers: ReadonlyMap<string, MutableNode>,
   record: ObserverRecord,
 ): void {
   const event = record.event
@@ -673,19 +684,15 @@ function projectTurn(
   const spend = spendField(payload, 'spend')
   const subject = event.parentId
   if (subject === undefined) return
-  const node = nodes.get(nodeKey(event.runId, subject))
-  if (!node) {
-    if (!spend) return
-    run.rootInference = run.rootInference ? addSpend(run.rootInference, spend) : spend
-    return
-  }
+  const spawned = nodes.get(nodeKey(event.runId, subject))
+  const meter = spawned ?? run
+  if (spend) meter.ownInference = meter.ownInference ? addSpend(meter.ownInference, spend) : spend
+  const node = spawned ?? drivers.get(event.runId)
+  if (!node) return
   node.turnCount += 1
   node.lastSequence = record.sequence
   node.lastObservedAt = record.observedAt
-  if (spend) {
-    node.ownInference = node.ownInference ? addSpend(node.ownInference, spend) : spend
-    node.firstOutputAt ??= record.observedAt
-  }
+  if (spend) node.firstOutputAt ??= record.observedAt
   const reasoning = numberField(payload, 'reasoningTokens')
   if (reasoning !== undefined) node.reasoningTokens = (node.reasoningTokens ?? 0) + reasoning
   const firstTokenAt = numberField(payload, 'firstTokenAt')
@@ -694,6 +701,37 @@ function projectTurn(
   if (model) node.model ??= model
   const callId = stringField(payload, 'callId')
   if (callId && !node.modelCalls.includes(callId)) node.modelCalls.push(callId)
+}
+
+/**
+ * Charge each nested driver with every turn metered in the tree it owns, its sub-drivers included.
+ *
+ * Runtime moves nested inference into the parent journal while the driver runs, so a settlement's
+ * `metered` holds only the part not moved yet, and is usually zero. The turns themselves are all in
+ * this history under the nested run's id. Summing those gives a driver one figure whether it is
+ * running, was killed or has settled, and leaves `metered` for history that retained no turns.
+ */
+function rehomeNestedInference(
+  attempts: ReadonlyMap<string, readonly MutableRun[]>,
+  nodes: ReadonlyMap<string, MutableNode>,
+  drivers: ReadonlyMap<string, MutableNode>,
+): void {
+  const byRun = new Map<string, MutableNode[]>()
+  for (const node of nodes.values()) {
+    const siblings = byRun.get(node.runId)
+    if (siblings) siblings.push(node)
+    else byRun.set(node.runId, [node])
+  }
+  // A nested run's id extends its owner's, so the longest ids are the deepest trees.
+  const nested = [...attempts.keys()]
+    .filter((runId) => drivers.has(runId))
+    .sort((a, b) => b.length - a.length)
+  for (const runId of nested) {
+    const metered = [...(attempts.get(runId) ?? []), ...(byRun.get(runId) ?? [])]
+      .map((meter) => meter.ownInference)
+      .filter((spend) => spend !== undefined)
+    if (metered.length > 0) drivers.get(runId)!.ownInference = metered.reduce(addSpend)
+  }
 }
 
 /**
@@ -727,8 +765,8 @@ function runTotals(run: MutableRun, nodes: readonly MutableNode[]): PursuitRunTo
     else children.set(node.parentId, [node])
   }
   const exclusiveByNode: Record<string, Spend> = {}
-  let inclusive = run.rootInference ? cloneSpend(run.rootInference) : zeroSpend()
-  if (run.rootInference) exclusiveByNode[run.runId] = cloneSpend(run.rootInference)
+  let inclusive = run.ownInference ? cloneSpend(run.ownInference) : zeroSpend()
+  if (run.ownInference) exclusiveByNode[run.runId] = cloneSpend(run.ownInference)
   for (const node of nodes) {
     const total = nodeTotal(node)
     if (total === undefined) continue
@@ -860,7 +898,7 @@ function timingOf(node: MutableNode): PursuitNodeTiming | undefined {
 
 function freezeRun(run: MutableRun, nodes: readonly MutableNode[]): PursuitRunProjection {
   const gaps = runSpendGaps(nodes)
-  const { rootInference: _rootInference, started: _started, segments, ...rest } = run
+  const { ownInference: _ownInference, started: _started, segments, ...rest } = run
   return Object.freeze({
     ...rest,
     ...(segments?.length

@@ -5,7 +5,10 @@ import { describe, expect, it } from 'vitest'
 import { FileObserverJournal } from '../../src/durable/observer-journal'
 import { projectPursuit } from '../../src/durable/observer-projection'
 import { supervisePursuit } from '../../src/durable/supervise-pursuit'
-import type { DriveHarness } from '../../src/runtime/supervise/supervisor-agent'
+import type {
+  DriveHarness,
+  DriveHarnessOwnerContext,
+} from '../../src/runtime/supervise/supervisor-agent'
 import type {
   Agent,
   AgentSpec,
@@ -179,6 +182,93 @@ describe('pursuit projection usage and totals', () => {
         10,
       )
       expect(run?.spendGaps).toBeUndefined()
+    } finally {
+      await rm(runDir, { recursive: true, force: true })
+    }
+  })
+  it('charges nested leads with their own turns exactly as the settle record does', async () => {
+    const runDir = await mkdtemp(join(tmpdir(), 'pursuit-nested-'))
+    const identity = { pursuitId: 'pursuit:nested-usage', runId: 'run:nested-usage:1' }
+    // One metered turn per level: the root, the lead it hires, and the lead that one hires.
+    const turns = [
+      { input: 1_000, output: 100, usd: 0.01 },
+      { input: 700, output: 70, usd: 0.007 },
+      { input: 300, output: 30, usd: 0.003 },
+    ]
+    const leads = ['lead', 'sub-lead']
+    const resolveDriveHarness = ({ depth }: DriveHarnessOwnerContext): DriveHarness => {
+      let drives = 0
+      return async ({ coordinationMcpUrl, scope }) => {
+        drives += 1
+        if (drives > 1) return
+        const { usd, ...tokens } = turns[depth]!
+        await scope.meter({ iterations: 1, tokens, usd, ms: 1 })
+        const label = leads[depth]
+        if (label === undefined) return
+        await jsonRpc(coordinationMcpUrl, 'tools/call', {
+          name: 'spawn_worker',
+          arguments: {
+            profile: testAgentProfile(label, {
+              tools: runtimeToolDeclarations('spawn_worker', 'stop'),
+            }),
+            task: `lead as ${label}`,
+            label,
+          },
+        })
+      }
+    }
+    try {
+      const executed = await supervisePursuit(
+        testAgentProfile('nested-root', {
+          prompt: { systemPrompt: 'Delegate once, wait, then stop.' },
+          tools: runtimeToolDeclarations('spawn_worker', 'stop'),
+        }),
+        'measure two nested leads exactly once',
+        {
+          ...identity,
+          runDir,
+          budget,
+          perWorker: { maxIterations: 40, maxTokens: 10_000 },
+          resolveDriveHarness,
+          backend: {
+            backend: 'router',
+            routerBaseUrl: 'http://unused.invalid',
+            routerKey: 'unused',
+            model: 'unused/model',
+          },
+        },
+      )
+      const records = await new FileObserverJournal(
+        executed.observerPath,
+        identity.pursuitId,
+      ).read()
+      const pursuit = projectPursuit(records)
+      const { result } = executed
+      expect(result.spentTotal.tokens).toMatchObject({ input: 2_000, output: 200 })
+
+      const total = pursuit.runs.find((run) => run.runId === identity.runId)?.totals.inclusive
+      expect(total?.tokens).toMatchObject({ input: 2_000, output: 200 })
+      expect(total?.usd).toBeCloseTo(result.spentTotal.usd, 10)
+
+      const lead = pursuit.nodes.find((node) => node.label === 'lead')!
+      const subLead = pursuit.nodes.find((node) => node.label === 'sub-lead')!
+      const settledLead = result.tree.nodes.find((node) => node.id === lead.id)
+      expect(lead.usage).toMatchObject({ input: 1_000, output: 100 })
+      expect(settledLead?.spent.tokens).toMatchObject({ input: 1_000, output: 100 })
+      expect(subLead.usage).toMatchObject({ input: 300, output: 30 })
+      expect([lead.turnCount, subLead.turnCount]).toEqual([1, 1])
+
+      // A process killed before either lead settled leaves this prefix. The same turns are charged.
+      const killed = projectPursuit(
+        records.slice(
+          0,
+          records.findIndex((record) => record.event?.target === 'agent.child'),
+        ),
+      )
+      expect(killed.nodes.find((node) => node.id === lead.id)).toMatchObject({
+        status: 'running',
+        usage: { input: 1_000, output: 100 },
+      })
     } finally {
       await rm(runDir, { recursive: true, force: true })
     }
