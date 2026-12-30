@@ -128,6 +128,8 @@ for meta, row in zip(metas, scored):
         'correct': row.get('judge_correct', ''),
         'judge_error': bool(row.get('judge_error')),
         'response_chars': len(row.get('response', '')),
+        'usage': meta.get('usage') or {},
+        'latency_ms': meta.get('latency_ms'),
     })
 with open(out, 'w', encoding='utf-8') as handle:
     json.dump({'judges': [path.stem for path in judges], 'examples': examples}, handle, indent=2)

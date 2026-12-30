@@ -264,7 +264,7 @@ describe('enumeration omissions are reported, never folded into no-transcript', 
   })
 })
 
-describe('opencode subagent sessions in a Tangle box', () => {
+describe('native opencode sessions in a Tangle box', () => {
   it('names each subagent session the export could not write, and carries the ones it did', async () => {
     const commands: string[] = []
     const evidence = await captureHarnessTranscript(
@@ -304,10 +304,10 @@ describe('opencode subagent sessions in a Tangle box', () => {
     if (evidence.status !== 'captured') return
     expect(evidence.fileCount).toBe(3)
     expect(evidence.artifact.skipped).toEqual([
-      { path: '~/.local/share/opencode/export/ses_three.json', reason: 'subagent-export-failed' },
+      { path: '~/.local/share/opencode/export/ses_three.json', reason: 'session-export-failed' },
       {
         path: '~/.local/share/opencode/export/ses_four.json',
-        reason: 'subagent-export-over-bound',
+        reason: 'session-export-over-bound',
       },
     ])
     expect(evidence.skippedCount).toBe(2)
@@ -334,16 +334,16 @@ describe('opencode subagent sessions in a Tangle box', () => {
     expect(evidence.status).toBe('captured')
     if (evidence.status !== 'captured') return
     expect(evidence.artifact.skipped).toEqual([
-      { path: '~/.local/share/opencode/export', reason: 'subagent-export-incomplete' },
+      { path: '~/.local/share/opencode/export', reason: 'session-export-incomplete' },
     ])
   })
 
   // The script runs for real under /bin/sh, against a sidecar's layout and a stub `opencode`.
   // The listing uses GNU find's -printf, as in a Tangle box, so this needs Linux.
   it.skipIf(process.platform !== 'linux')(
-    'exports each subagent session a sidecar record names, from the runtime home it names',
+    'exports the agent and subagent sessions a sidecar record names, from the runtime home it names',
     async () => {
-      const root = mkdtempSync(join(tmpdir(), 'subagent-export-'))
+      const root = mkdtempSync(join(tmpdir(), 'session-export-'))
       const home = join(root, 'home')
       const runtimeHome = join(home, '.sidecar/cli-runtime-homes/opencode/abc')
       const bin = join(root, 'bin')
@@ -389,7 +389,7 @@ describe('opencode subagent sessions in a Tangle box', () => {
           '#!/bin/sh',
           'echo "$2" >> "$STUB_CALLS"',
           '[ "$1" = export ] || exit 2',
-          '[ "$2" = ses_child1 ] || { echo "Session not found: $2" >&2; exit 1; }',
+          '[ "$2" != ses_child2 ] || { echo "Session not found: $2" >&2; exit 1; }',
           'printf \'{"info":{"id":"%s","parentID":"ses_parent"},"home":"%s","data":"%s","messages":[{"parts":[{"type":"text","text":"subagent step"}]}]}\' "$2" "$HOME" "$XDG_DATA_HOME"',
         ].join('\n'),
       )
@@ -414,6 +414,7 @@ describe('opencode subagent sessions in a Tangle box', () => {
       expect(readFileSync(calls, 'utf8').split('\n').filter(Boolean).sort()).toEqual([
         'ses_child1',
         'ses_child2',
+        'ses_parent',
       ])
       expect(first.status).toBe('captured')
       if (first.status !== 'captured') return
@@ -427,11 +428,11 @@ describe('opencode subagent sessions in a Tangle box', () => {
       expect(first.artifact.skipped).toEqual([
         {
           path: '~/.local/share/opencode/export/ses_child2.json',
-          reason: 'subagent-export-failed',
+          reason: 'session-export-failed',
         },
       ])
-      // The parent's own session is the sidecar's record, never exported again.
-      expect(existsSync(join(home, '.local/share/opencode/export/ses_parent.json'))).toBe(false)
+      // The agent's own native session, which the sidecar's record only summarizes.
+      expect(existsSync(join(home, '.local/share/opencode/export/ses_parent.json'))).toBe(true)
 
       // The next turn's capture exports again: a later turn can continue a subagent.
       writeFileSync(calls, '')
@@ -439,6 +440,7 @@ describe('opencode subagent sessions in a Tangle box', () => {
       expect(readFileSync(calls, 'utf8').split('\n').filter(Boolean).sort()).toEqual([
         'ses_child1',
         'ses_child2',
+        'ses_parent',
       ])
     },
   )
