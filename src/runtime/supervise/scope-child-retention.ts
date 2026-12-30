@@ -131,6 +131,8 @@ export function createChildRetention({
       )
       readLive().recoveryPending = false
       readLive().readPendingSpend = undefined
+      // Nothing of the recovered execution is left to read. A later deadline stops what follows it.
+      if (admission.readBack?.decided === undefined) delete admission.readBack
     })
   const onPause: NonNullable<RetainedExecutorContext['onPause']> = (pause) =>
     retainedWrite(async () => {

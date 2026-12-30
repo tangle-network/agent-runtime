@@ -192,8 +192,9 @@ export type SpawnEvent =
       /**
        * The driver ended here instead of starting a new invocation, for `stop`, because the
        * provider confirmed the create key spent (`refusal`). Written before the driver's own stop
-       * record, so a coordinator that takes over ends the same way and creates nothing. A recorded
-       * operator reopen starts a new invocation.
+       * record, so a coordinator that takes over ends the same way and creates nothing. Absent
+       * when the node stays open because its tree still holds work in doubt; its recovery then
+       * starts a new invocation. On a run's root, a recorded operator reopen does too.
        */
       final?: { stop: DriverAttemptStop; refusal: SpentKeyRefusal }
       /** The provider's answer to the stop Runtime requested, when the invocation had dispatched. */
