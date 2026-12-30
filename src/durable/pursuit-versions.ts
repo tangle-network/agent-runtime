@@ -11,20 +11,16 @@
  */
 
 import { resolve } from 'node:path'
-import {
-  developmentClaim,
-  incumbent,
-  openSearchLedger,
-  runSearch,
-  type SearchArtifactCodec,
-  type SearchAudit,
-  type SearchCloseReason,
-  type SearchExecutor,
-  type SearchHistoryReceipt,
-  type SearchProposerPort,
+import type {
+  SearchArtifactCodec,
+  SearchAudit,
+  SearchCloseReason,
+  SearchExecutor,
+  SearchHistoryReceipt,
+  SearchLedger,
+  SearchProposerPort,
   SearchRecorder,
-  type SearchSourceRef,
-  uniform,
+  SearchSourceRef,
 } from '@tangle-network/agent-eval/campaign'
 import {
   type AgentProfile,
@@ -333,14 +329,16 @@ export async function runPursuitVersions(
       : applyExactAgentProfileDiff(profile, firstFork.change, 'supervisePursuit versions'),
   )
   const taskRevision = pursuitValueDigest(task, 'task')
-  const ledger = openSearchLedger({ path: ledgerPath, searchId })
+  // Loaded when a chain runs: it is most of Eval, and every other caller of `/durable` starts without it.
+  const campaign = await import('@tangle-network/agent-eval/campaign')
+  const ledger = campaign.openSearchLedger({ path: ledgerPath, searchId })
   const deadline = await chainDeadline((await ledger.state()).header, now, runDir, stop)
-  const policy = incumbent({
+  const policy = campaign.incumbent({
     patience: stop.patience,
     ...(stop.minImprovement === undefined ? {} : { minImprovement: stop.minImprovement }),
   })
-  const allocation = uniform()
-  const recorder = await openVersionRecorder({
+  const allocation = campaign.uniform()
+  const recorder = await openVersionRecorder(campaign, {
     ledger,
     now,
     pursuitId,
@@ -372,7 +370,7 @@ export async function runPursuitVersions(
   })
   const failureLimit = stop.identicalFailures ?? DEFAULT_IDENTICAL_FAILURES
   try {
-    const closed = await runSearch({
+    const closed = await campaign.runSearch({
       recorder,
       root: { profile: firstProfile, refusal: null },
       codec: versionCodec,
@@ -418,7 +416,7 @@ export async function runPursuitVersions(
 }
 
 interface VersionRecorderInput {
-  ledger: ReturnType<typeof openSearchLedger>
+  ledger: SearchLedger
   now: () => number
   pursuitId: string
   taskRevision: string
@@ -431,9 +429,12 @@ interface VersionRecorderInput {
 }
 
 /** Open the chain's search recorder: its subject, process revision, splits, policy and budget. */
-function openVersionRecorder(input: VersionRecorderInput): Promise<SearchRecorder> {
+function openVersionRecorder(
+  campaign: typeof import('@tangle-network/agent-eval/campaign'),
+  input: VersionRecorderInput,
+): Promise<SearchRecorder> {
   const { ledger, now, pursuitId, taskRevision, judge, stop, policy, allocation, deadline } = input
-  return SearchRecorder.open(
+  return campaign.SearchRecorder.open(
     { ledger, now },
     {
       subject: pursuitId,
@@ -452,7 +453,7 @@ function openVersionRecorder(input: VersionRecorderInput): Promise<SearchRecorde
         metric: 'version-judge-score',
         direction: 'maximize',
         judge: { uri: 'agent-runtime:version-judge', revision: judge.digest },
-        claim: developmentClaim(pursuitId),
+        claim: campaign.developmentClaim(pursuitId),
       },
       splits: {
         train: [

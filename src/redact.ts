@@ -1,6 +1,6 @@
 /**
  * Redaction for values that may leave the Runtime process. The built-in
- * redactor is agent-eval's redaction core (`@tangle-network/agent-eval/traces`,
+ * redactor is agent-eval's redaction core (`@tangle-network/agent-eval/redaction`,
  * default profile): credentials found by field name or value shape are
  * replaced whole, email, card, SSN and phone values in place, and token counts
  * such as `inputTokens` or `max_tokens` are kept. A customer with
@@ -13,7 +13,7 @@
  * @experimental
  */
 
-import { REDACTION_VERSION, redact } from '@tangle-network/agent-eval/traces'
+import { REDACTION_VERSION, redact } from '@tangle-network/agent-eval/redaction'
 
 /** A redactor maps an arbitrary trace value to a safe-to-export value. Pure;
  *  must not throw on cyclic input (the default tolerates cycles). */

@@ -1,4 +1,4 @@
-import { redact } from '@tangle-network/agent-eval/traces'
+import { redact } from '@tangle-network/agent-eval/redaction'
 import {
   type AgentProfile,
   agentProfileSchema,

@@ -1,4 +1,4 @@
-import { mulberry32 } from '@tangle-network/agent-eval'
+import { mulberry32 } from '@tangle-network/agent-eval/statistics'
 import { contentAddress } from '../../durable/content-address'
 import type { RouteMatch } from './coordination-route-contracts'
 
