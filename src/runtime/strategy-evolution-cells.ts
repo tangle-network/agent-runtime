@@ -94,6 +94,7 @@ async function runStrategyCell(
         task,
         strategy,
         budget: plan.budget,
+        scoring: 'final',
         ...(cfg.hooks ? { hooks: cfg.hooks } : {}),
       }),
     receipt: (run) => ({

@@ -10,7 +10,9 @@
  *   refine  — attempt → a critic reads the trace → steer the next → repeat. (iterate-with-feedback)
  *
  * Both run at equal budget through the Supervisor's conserved pool; the headline is the
- * paired lift of refine over sample. Author your own strategy with `defineStrategy`.
+ * paired lift of refine over sample. Author your own strategy with `defineStrategy`. Every
+ * strategy is scored on the artifacts it leaves (`scoring: 'final'`), so none gains from
+ * having been checked more often. Equal budget is equal shots, not equal tokens: docs/strategies.md.
  */
 
 import { pairedBootstrap, paretoFrontier } from '@tangle-network/agent-eval'
@@ -22,6 +24,8 @@ import {
   type AgenticTask,
   refine,
   runAgentic,
+  type StrategyScoring,
+  type StrategyStop,
   sample,
 } from './strategy'
 import type { Strategy } from './strategy-author'
@@ -85,6 +89,12 @@ export interface BenchmarkCell {
   ms: number
   tokens: { input: number; output: number }
   tokensKnown: boolean
+  /** Shots as the strategy counts them; fewer than the budget when it stopped early. */
+  shots?: number
+  /** What `score` counts; absent when a hand-written driver does not say, or the cell failed. */
+  scoring?: StrategyScoring
+  /** Why the strategy stopped, when it says. */
+  stopped?: StrategyStop
 }
 
 export interface BenchmarkTaskRow {
@@ -256,6 +266,7 @@ export async function runBenchmark(cfg: BenchmarkConfig): Promise<BenchmarkRepor
             task,
             strategy: s,
             budget,
+            scoring: 'final',
             ...(cfg.hooks ? { hooks: cfg.hooks } : {}),
           })
           cells[s.name] = {
@@ -267,6 +278,9 @@ export async function runBenchmark(cfg: BenchmarkConfig): Promise<BenchmarkRepor
             ms: r.ms,
             tokens: r.tokens,
             tokensKnown: r.tokensKnown,
+            shots: r.shots,
+            ...(r.scoring ? { scoring: r.scoring } : {}),
+            ...(r.stopped ? { stopped: r.stopped } : {}),
           }
         } catch (e) {
           errors[s.name] = e instanceof Error ? e.message.slice(0, 300) : String(e)
@@ -357,6 +371,13 @@ export function printBenchmarkReport(report: BenchmarkReport): void {
   if (report.pareto.length) console.log(`  * = on the (score, $) Pareto frontier`)
   for (const row of report.perTask)
     if (row.error) console.log(`  ⚠ ${row.taskId}: ${row.error.slice(0, 120)}`)
+  for (const name of Object.keys(report.perStrategy)) {
+    const cells = report.perTask.flatMap((row) => row.cells?.[name] ?? [])
+    const early = cells.filter((cell) => cell.stopped === 'reviewer').length
+    if (early > 0) console.log(`  ${name}: its reviewer ended ${early}/${cells.length} runs early`)
+    if (cells.some((cell) => cell.shots !== undefined && cell.scoring !== 'final'))
+      console.log(`  ⚠ ${name}: not scored on the state it left, so not comparable`)
+  }
   const l = report.refineVsSample
   if (l) {
     const sig = l.low > 0 ? 'SIGNIF +' : l.high < 0 ? 'SIGNIF -' : 'n.s.'

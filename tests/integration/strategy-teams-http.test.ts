@@ -3,10 +3,13 @@ import type { AgentProfile } from '@tangle-network/agent-interface'
 import { expect, it, onTestFinished } from 'vitest'
 import {
   type AgenticSurface,
+  adaptiveRefine,
   board,
   defineStrategy,
+  refine,
   relay,
   runAgentic,
+  runBenchmark,
   type Strategy,
   type StrategyShotResult,
 } from '../../src/runtime'
@@ -33,18 +36,35 @@ interface Request {
   tools?: unknown[]
 }
 
+interface FixtureOptions {
+  /** Which worker is slow. */
+  delayMs?: (request: Request) => number
+  needed?: number
+  /** Checks passed for this many lines, at the nth check of the run. Default: one per line. */
+  passes?: (lines: number, check: number) => number
+  /** What a reviewer of `refine` finds. */
+  findings?: unknown[]
+  /** What a note or handoff says. Default: `note` and the number of the request. */
+  note?: string
+}
+
+const unfinished = {
+  area: 'process',
+  severity: 'high',
+  claim: 'A line is missing.',
+  recommended_action: 'Append one more line.',
+  audience: 'agent',
+  confidence: 0.9,
+}
+
 /**
  * A loopback protocol fixture answers the worker and the analyst; fetch, the tool loop, the
- * artifacts, the scorer and the Supervisor run normally. `delayMs` decides which worker is slow.
+ * artifacts, the scorer and the Supervisor run normally.
  */
-async function run(
-  strategy: Strategy,
-  budget: number,
-  options: { delayMs?: (request: Request) => number; needed?: number } = {},
-) {
+async function serve(options: FixtureOptions = {}) {
   const requests: Request[] = []
   let answering = 0
-  let mostAtOnce = 0
+  const seen = { mostAtOnce: 0, checks: 0 }
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = []
     for await (const chunk of request) chunks.push(Buffer.from(chunk))
@@ -53,11 +73,14 @@ async function run(
     const number = requests.length
     const worker = (body.tools?.length ?? 0) > 0
     answering += 1
-    mostAtOnce = Math.max(mostAtOnce, answering)
+    seen.mostAtOnce = Math.max(seen.mostAtOnce, answering)
     await new Promise((resolve) => setTimeout(resolve, options.delayMs?.(body) ?? 0))
     answering -= 1
+    const findings = JSON.stringify({ findings: options.findings ?? [unfinished] })
+    const note = options.note ?? `note ${number}`
+    const reviewer = body.messages.at(-1)!.content?.includes('OUTCOME:')
     const message = !worker
-      ? { role: 'assistant', content: `note ${number}` }
+      ? { role: 'assistant', content: reviewer ? findings : note }
       : body.messages.at(-1)!.role === 'tool'
         ? { role: 'assistant', content: 'DONE' }
         : {
@@ -110,29 +133,36 @@ async function run(
       return `appended ${line}`
     },
     async score(_task, handle) {
+      seen.checks += 1
       const total = options.needed ?? 10
-      const passes = Math.min(total, (handle.ctx as { lines: number[] }).lines.length)
+      const { length } = (handle.ctx as { lines: number[] }).lines
+      const passes = Math.min(total, options.passes?.(length, seen.checks) ?? length)
+      await new Promise((resolve) => setTimeout(resolve, 5))
       return { passes, total, errored: 0 }
     },
     async close(handle) {
       ;(handle.ctx as { closed: boolean }).closed = true
     },
   }
-  const result = await runAgentic({
+  const worker = {
     routerBaseUrl: `http://127.0.0.1:${address.port}/v1`,
     routerKey: 'local-protocol-fixture',
     workerProfile: profile,
-    strategy,
-    budget,
-    surface,
-    task: { id: 'lines', userPrompt: 'Append lines.' },
-  })
+  }
+  return { worker, surface, requests, artifacts, seen }
+}
+
+const task = { id: 'lines', userPrompt: 'Append lines.' }
+
+async function run(strategy: Strategy, budget: number, options: FixtureOptions = {}) {
+  const { worker, surface, requests, artifacts, seen } = await serve(options)
+  const result = await runAgentic({ ...worker, strategy, budget, surface, task })
   const text = ({ messages }: Request) => messages.map(({ content }) => content ?? '').join('\n')
   /** The first request of each shot: the conversation a worker started or resumed with. */
   const starts = requests.filter(
     ({ messages, tools }) => (tools?.length ?? 0) > 0 && messages.at(-1)!.role !== 'tool',
   )
-  return { result, requests, starts: starts.map(text), artifacts, mostAtOnce }
+  return { result, requests, starts: starts.map(text), artifacts, mostAtOnce: seen.mostAtOnce }
 }
 
 it('returns each of several shots at once to the call that asked for it', async () => {
@@ -176,7 +206,7 @@ it('relays one artifact to a new worker with the handoff and without the convers
 })
 
 it('runs members on separate artifacts who read each other and not themselves', async () => {
-  const { result, requests, starts, artifacts, mostAtOnce } = await run(board, 5, {
+  const { result, requests, starts, artifacts, mostAtOnce } = await run(board(), 5, {
     delayMs: () => 20,
   })
   expect(mostAtOnce).toBe(3)
@@ -185,7 +215,7 @@ it('runs members on separate artifacts who read each other and not themselves', 
     [2, true],
     [1, true],
   ])
-  expect(result).toMatchObject({ mode: 'board', shots: 5, score: 0.2, completions: 13 })
+  expect(result).toMatchObject({ mode: 'board-3', shots: 5, score: 0.2, completions: 13 })
   const notes = requests.flatMap(({ tools }, index) =>
     (tools?.length ?? 0) > 0 ? [] : [`note ${index + 1}`],
   )
@@ -199,4 +229,95 @@ it('runs members on separate artifacts who read each other and not themselves', 
   }
   expect([first, second].filter((start) => start!.includes('Member 1:'))).toHaveLength(1)
   expect([first, second].filter((start) => start!.includes('Member 2:'))).toHaveLength(1)
+})
+
+/** Six checks after one line, eight after two, two after three: the last shot does damage. */
+const damagedByTheThird = (lines: number) => [0, 6, 8, 2][lines]!
+
+it.each([refine, relay])('scores $name on the artifact it leaves', async (strategy) => {
+  const damaged = await run(strategy, 3, { passes: damagedByTheThird })
+  expect(damaged.result.progression).toEqual([0.6, 0.8, 0.2])
+  expect(damaged.result.score).toBe(0.2)
+  expect(damaged.result.scoring).toBe('final')
+  expect(damaged.result).toMatchObject({ resolved: false, shots: 3, stopped: 'budget' })
+  // A check that passes once by luck ends the work, and does not decide the score.
+  const lucky = await run(strategy, 3, { passes: (_lines, check) => (check === 1 ? 10 : 6) })
+  expect(lucky.result.progression).toEqual([1])
+  expect(lucky.result).toMatchObject({ score: 0.6, resolved: false, stopped: 'solved' })
+})
+
+it('says when a reviewer ended the work with shots left', async () => {
+  const { result, starts } = await run(refine, 3, { findings: [] })
+  expect(starts).toHaveLength(1)
+  expect(result.stopped).toBe('reviewer')
+  expect(result).toMatchObject({ shots: 1, score: 0.1 })
+  // The shot that solved the task is counted too.
+  expect((await run(adaptiveRefine, 3, { needed: 1 })).result.shots).toBe(1)
+})
+
+it('compares every strategy on the artifacts it left', async () => {
+  const peak = (name: string, leave: 'open' | 'closing') =>
+    defineStrategy(name, async ({ surface, task: t, budget, shot }) => {
+      const handle = await surface.open(t)
+      const progression: number[] = []
+      for (let i = 0; i < budget; i += 1) progression.push((await shot({ handle }))!.score)
+      if (leave === 'closing') void surface.close(handle)
+      return { score: 1, resolved: true, completions: 0, progression, shots: budget }
+    })
+  const strategies = [peak('leaves-open', 'open'), peak('no-wait', 'closing'), relay, refine]
+  const { worker, surface } = await serve({ passes: damagedByTheThird })
+  const report = await runBenchmark({
+    environment: surface,
+    tasks: [task],
+    worker,
+    strategies,
+    budget: 3,
+    modelPreflight: false,
+  })
+  expect(report.perTask[0]!.errors).toBeUndefined()
+  for (const { name } of strategies) {
+    const cell = report.perTask[0]!.cells![name]!
+    expect(cell.score, name).toBe(0.2)
+    expect(cell, name).toMatchObject({ resolved: false, scoring: 'final', shots: 3 })
+    expect(cell.progression, name).toEqual([0.6, 0.8, 0.2])
+  }
+  // On its own it keeps the rule it declared, and says so.
+  const alone = await run(strategies[0]!, 3, { passes: damagedByTheThird })
+  expect(alone.result).toMatchObject({ score: 0.8, scoring: 'best' })
+})
+
+it('has a control in which only the notes differ', async () => {
+  const delayMs = () => 20
+  const shape = ({ starts, artifacts }: Awaited<ReturnType<typeof run>>) => ({
+    lines: artifacts.map(({ lines }) => lines.length),
+    starts: starts
+      .map((start) => start.replace(/Notes from teammates[\s\S]*?(?=Continue the task)/, ''))
+      .map((start) => start.replace(/\d+/g, 'N'))
+      .sort(),
+  })
+  const talking = await run(board(), 5, { delayMs })
+  const control = await run(board({ notes: false }), 5, { delayMs })
+  expect(control.result).toMatchObject({ mode: 'board-3-no-notes', shots: 5, completions: 10 })
+  expect(control.requests.every(({ tools }) => (tools?.length ?? 0) > 0)).toBe(true)
+  expect(control.starts.join('\n')).not.toContain('Notes from teammates')
+  expect(talking.starts.join('\n')).toContain('Notes from teammates')
+  for (const start of control.starts.slice(3)) {
+    expect(start.endsWith('Continue the task on your own copy.')).toBe(true)
+  }
+  expect(shape(control)).toEqual(shape(talking))
+  // A round in which every note failed still ends on a message for the member.
+  expect(shape(await run(board(), 5, { delayMs, note: '' }))).toEqual(shape(control))
+})
+
+it('takes the number of members and refuses one that leaves nobody a second shot', async () => {
+  const { result, artifacts, mostAtOnce } = await run(board({ members: 2 }), 5, {
+    delayMs: () => 20,
+  })
+  expect(mostAtOnce).toBe(2)
+  expect(artifacts.map(({ lines }) => lines.length)).toEqual([3, 2])
+  expect(result).toMatchObject({ mode: 'board-2', shots: 5 })
+  for (const members of [0, 1, 2.5, Number.NaN]) {
+    expect(() => board({ members })).toThrow('members must be an integer from 2')
+  }
+  await expect(run(board(), 3)).rejects.toThrow('3 members need a budget above 3')
 })

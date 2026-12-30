@@ -110,7 +110,26 @@ export interface AgenticOptions {
   /** In-context learning: when set, query `corpus` before each depth shot and inject
    *  the top trace-derived facts as guidance for the active run. No corpus means no read-back. */
   corpusReadback?: CorpusReadbackOptions
+  /** Count every `defineStrategy` strategy by the state it leaves, whatever rule it declares.
+   *  `runBenchmark` and `runStrategyEvolution` always do; set it to compare your own runs. */
+  scoring?: 'final'
 }
+
+/**
+ * What a strategy's score counts.
+ * - `final`: each artifact as the strategy left it, checked once more after the last shot. The
+ *   best artifact is the result. `refine`, `relay`, `sample` and `board` count this way.
+ * - `best`: the highest check after any shot, even when a later shot damaged the artifact. More
+ *   shots on one artifact are more chances, so it does not compare fairly with `final`.
+ */
+export type StrategyScoring = 'final' | 'best'
+
+/**
+ * Why a strategy stopped. `solved`: a shot passed the check. `budget`: every shot was used.
+ * `reviewer`: the reviewer found nothing left to do, with shots unused. `failed`: a shot or the
+ * reviewer went down, or the pool refused one.
+ */
+export type StrategyStop = 'solved' | 'budget' | 'reviewer' | 'failed'
 
 export interface CorpusReadbackOptions {
   /** Minimum confidence for a fact to be injected. Default 0.7. */
@@ -652,6 +671,10 @@ export interface AgenticRunResult {
   /** DEPTH: score after each shot — the progress-over-rounds curve. BREADTH: best-so-far per rollout. */
   progression: number[]
   shots: number
+  /** What `score` counts. Absent when a hand-written driver does not say. */
+  scoring?: StrategyScoring
+  /** Why it stopped, when the strategy says. */
+  stopped?: StrategyStop
   /** Observed billed subtotal. `usdKnown:false` means it is incomplete, never a measured zero. */
   usd: number
   usdKnown: boolean
@@ -688,6 +711,7 @@ export function depthStrategy(
       let messages: StrategyMessage[] | undefined
       let completions = 0
       let shots = 0
+      let stopped: StrategyStop = 'failed'
       try {
         for (shots = 0; shots < cfg.maxShots; shots += 1) {
           const child = createStrategyLeaf(
@@ -712,7 +736,10 @@ export function depthStrategy(
           messages = out.messages
           completions += out.completions
           progression.push(out.score)
-          if (out.score >= 1 || shots === cfg.maxShots - 1) break
+          if (out.score >= 1 || shots === cfg.maxShots - 1) {
+            stopped = out.score >= 1 ? 'solved' : 'budget'
+            break
+          }
           // Analyst reads the trajectory (firewalled) → steer the resumed session.
           const aChild = createStrategyLeaf(
             `analyst:${shots}`,
@@ -731,7 +758,10 @@ export function depthStrategy(
           completions += 1
           if (aSettled.kind === 'down') break
           const findings = aSettled.out as unknown as string
-          if (/^\s*COMPLETE\b/i.test(findings)) break
+          if (/^\s*COMPLETE\b/i.test(findings)) {
+            stopped = 'reviewer'
+            break
+          }
           pendingSteer = `A reviewer flagged unfinished items:\n${findings}\n\nAddress each with the tools, verify they took, then continue.`
         }
         const final = await surface.score(task, handle)
@@ -745,6 +775,8 @@ export function depthStrategy(
             completions,
             progression,
             shots: shots + 1,
+            scoring: 'final',
+            stopped,
           },
         }
       } finally {
@@ -800,6 +832,7 @@ export function breadthStrategy(
           completions,
           progression,
           shots: opened,
+          scoring: 'final',
         },
       }
     },

@@ -10,6 +10,7 @@ import {
   profileTurnLimit,
   type ShotTask,
   type StrategyMessage,
+  type StrategyScoring,
   type StrategyShotResult,
 } from './strategy'
 import type { Agent, Scope, Settled } from './supervise/types'
@@ -91,8 +92,9 @@ Rules:
 - For a FRESH attempt OMIT \`messages\` entirely (never pass \`[]\` — an empty array is a
   fresh conversation too, but be explicit). To CONTINUE, pass the previous
   ShotResult.messages unchanged.
-- Return { score, resolved, completions, progression, shots } — score = the BEST checkpoint
-  you reached (keep-best, never final-state), progression = score after each shot.
+- Return { score, resolved, completions, progression, shots } — progression = score after each
+  shot. The harness computes score and resolved itself: a comparison checks every artifact as you
+  LEFT it and counts the best one, so never leave your best artifact worse than you had it.
 - The module must be EXACTLY this shape (no other imports, no commentary outside code):
 
 import { defineStrategy } from '@tangle-network/agent-runtime/kernel'
@@ -336,10 +338,12 @@ export interface StrategyCtx {
   listTools(handle: ArtifactHandle): Promise<Array<{ name: string; description?: string }>>
 }
 
-/** Author a Strategy from the composable steps — the open, compact way. */
+/** Author a Strategy from the composable steps — the open, compact way. `scoring` is what its
+ *  score counts; the default `best` is keep-best, and the result names the rule that was used. */
 export function defineStrategy<Result extends StrategyResult>(
   name: string,
   run: (ctx: StrategyCtx) => Promise<Result>,
+  options: { scoring?: StrategyScoring } = {},
 ): Strategy<Result> {
   return {
     name,
@@ -350,14 +354,28 @@ export function defineStrategy<Result extends StrategyResult>(
         // HARNESS-VERIFIED scoring: the deliverable score is computed HERE from the shots
         // the harness actually brokered + scored via surface.score() — NEVER the value the
         // (possibly authored / adversarial) body returns. An authored strategy cannot
-        // fabricate a win; it can only report what its real shots achieved. Keep-best.
-        let verifiedBest = 0
+        // fabricate a win; it can only report what its real shots achieved.
+        const scoring = opts.scoring ?? options.scoring ?? 'best'
+        let verifiedScore = 0
         let verifiedResolved = false
+        const count = ({ passes, total }: { passes: number; total: number }) => {
+          if (total <= 0) return
+          verifiedScore = Math.max(verifiedScore, passes / total)
+          if (passes === total) verifiedResolved = true
+        }
+        // `final` checks an artifact again when the body is done with it, as `refine` does. The
+        // check after a shot is not reused: a body may have stopped because that one was lucky.
+        const finalChecks: Array<Promise<void>> = []
+        const checkFinal = (handle: ArtifactHandle): Promise<void> => {
+          const checked = surface.score(task, handle).then(count)
+          finalChecks.push(checked)
+          return checked
+        }
         // Close is IDEMPOTENT by construction for the body: authored code double-closes
         // (often as a floating promise inside a finally), and a second close must be a
         // no-op rather than a domain error that escapes as an unhandled rejection and
         // kills the whole benchmark run. A close failure on a LIVE handle still throws.
-        const openHandles = new Set<string>()
+        const openHandles = new Map<string, ArtifactHandle>()
         // The scope delivers settlements in the order children finish. A body that runs several
         // steps at once must get each result back at the call that asked for it.
         const arrived = new Map<string, Settled<Outcome<unknown>>>()
@@ -385,13 +403,17 @@ export function defineStrategy<Result extends StrategyResult>(
             name: surface.name,
             open: async (t) => {
               const h = await surface.open(t)
-              openHandles.add(h.id)
+              openHandles.set(h.id, h)
               return h
             },
             close: async (h) => {
               if (!h || !openHandles.has(h.id)) return
               openHandles.delete(h.id)
-              await surface.close(h)
+              try {
+                if (scoring === 'final') await checkFinal(h)
+              } finally {
+                await surface.close(h)
+              }
             },
           },
           task,
@@ -419,8 +441,8 @@ export function defineStrategy<Result extends StrategyResult>(
             const settled = await settlementOf(res.handle.id)
             if (settled.kind === 'down') return null
             const out = settled.out as unknown as StrategyShotResult
-            if (out.score > verifiedBest) verifiedBest = out.score
-            if (out.total > 0 && out.passes === out.total) verifiedResolved = true
+            // A shot without a handle opened and closed its own artifact, so this check is final.
+            if (scoring === 'best' || !spec?.handle) count(out)
             return out
           },
           async listTools(handle) {
@@ -471,6 +493,11 @@ export function defineStrategy<Result extends StrategyResult>(
           },
         }
         const r = await run(ctx)
+        // Artifacts the body left open, and closes it did not wait for.
+        if (scoring === 'final') {
+          for (const handle of openHandles.values()) void checkFinal(handle)
+        }
+        await Promise.all(finalChecks)
         // Override the body's self-reported score/resolved with the harness-verified
         // values. The body's progression/completions/shots are advisory (display only) —
         // but NORMALIZED: an authored body that omits them must not poison downstream
@@ -483,8 +510,9 @@ export function defineStrategy<Result extends StrategyResult>(
             progression: Array.isArray(r.progression) ? r.progression : [],
             completions: typeof r.completions === 'number' ? r.completions : 0,
             shots: typeof r.shots === 'number' ? r.shots : 0,
-            score: verifiedBest,
+            score: verifiedScore,
             resolved: verifiedResolved,
+            scoring,
           },
         }
       },
@@ -494,9 +522,10 @@ export function defineStrategy<Result extends StrategyResult>(
 
 /** A NEW strategy, authored from the steps (~20 lines): refine, but when a steered shot
  *  fails to improve the score it ABANDONS that line and restarts fresh (branch-when-stuck)
- *  — the widen/MCTS idea the depth-stuck failure motivated. Scored keep-best (the best
- *  checkpoint across all lines), the deployable metric. This is the "experts build BETTER
- *  optimizations" path: a new technique, compact, with zero Supervisor ceremony. */
+ *  — the widen/MCTS idea the depth-stuck failure motivated. On its own it is scored `best`
+ *  (the best check across all lines); a comparison scores the lines as it left them. This is the
+ *  "experts build BETTER optimizations" path: a new technique, compact, with zero Supervisor
+ *  ceremony. */
 export const adaptiveRefine = defineStrategy(
   'adaptiveRefine',
   async ({ surface, task, budget, shot, critique }) => {
@@ -506,9 +535,8 @@ export const adaptiveRefine = defineStrategy(
     let steer: string | undefined
     let completions = 0
     let best = -1
-    let shots = 0
     try {
-      for (shots = 0; shots < budget; shots += 1) {
+      for (let i = 0; i < budget; i += 1) {
         const out = await shot({ handle, messages, steer })
         if (!out) break
         completions += out.completions
@@ -530,7 +558,7 @@ export const adaptiveRefine = defineStrategy(
         steer = `A reviewer flagged unfinished items:\n${findings}\n\nAddress each with the tools, verify they took, then continue.`
       }
       const score = progression.length ? Math.max(...progression) : 0
-      return { score, resolved: score >= 1, completions, progression, shots }
+      return { score, resolved: score >= 1, completions, progression, shots: progression.length }
     } finally {
       await surface.close(handle)
     }

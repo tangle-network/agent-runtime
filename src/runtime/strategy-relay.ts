@@ -1,3 +1,4 @@
+import type { StrategyStop } from './strategy'
 import { defineStrategy } from './strategy-author'
 
 const HANDOFF =
@@ -7,9 +8,11 @@ const HANDOFF =
 
 /**
  * One artifact, a new worker every leg. Each leg starts a fresh conversation on the work its
- * predecessors left, with a written handoff instead of their history. `refine` is the same work
- * kept in one conversation, so comparing the two asks whether a fresh context pays for what the
- * handoff loses. A leg that fails leaves the artifact and the last handoff to the next.
+ * predecessors left, with a written handoff instead of their history. `refine` keeps the work in
+ * one conversation. Both are scored on the artifact they leave, but `refine` may stop when its
+ * reviewer is satisfied and its reviewer steers, where a handoff reports: docs/strategies.md says
+ * what the comparison can answer. A leg that fails leaves the artifact and the last handoff to
+ * the next.
  */
 export const relay = defineStrategy(
   'relay',
@@ -18,23 +21,31 @@ export const relay = defineStrategy(
     const progression: number[] = []
     let completions = 0
     let steer: string | undefined
+    let shots = 0
+    let stopped: StrategyStop = 'budget'
     try {
-      for (let leg = 1; leg <= budget; leg += 1) {
+      while (shots < budget) {
+        shots += 1
         const out = await shot({ handle, ...(steer ? { steer } : {}) })
         if (!out) continue
         completions += out.completions
         progression.push(out.score)
-        if (out.score >= 1 || leg === budget) break
+        if (out.score >= 1) {
+          stopped = 'solved'
+          break
+        }
+        if (shots === budget) break
         const note = await consult(out.messages, HANDOFF)
         completions += 1
         steer =
           'Another worker has already worked on this artifact. Inspect its current state before you ' +
           `change it.${note ? `\n\nTheir handoff:\n${note}` : ' They left no handoff.'}`
       }
-      const score = Math.max(0, ...progression)
-      return { score, resolved: score >= 1, completions, progression, shots: progression.length }
+      const score = progression.at(-1) ?? 0
+      return { score, resolved: score >= 1, completions, progression, shots, stopped }
     } finally {
       await surface.close(handle)
     }
   },
+  { scoring: 'final' },
 )

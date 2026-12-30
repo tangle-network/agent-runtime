@@ -462,7 +462,9 @@ export {
   refine,
   runAgentic,
   type StrategyMessage,
+  type StrategyScoring,
   type StrategyShotResult,
+  type StrategyStop,
   type SurfaceScore,
   sample,
 } from './strategy'
@@ -482,7 +484,7 @@ export {
   strategyAuthorContract,
   strategyAuthorSystemPrompt,
 } from './strategy-author'
-export { board } from './strategy-board'
+export { type BoardOptions, board } from './strategy-board'
 export * from './strategy-evolution'
 export { relay } from './strategy-relay'
 export {
