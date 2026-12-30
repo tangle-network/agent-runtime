@@ -107,6 +107,7 @@ for example in result.metadata['example_level_metadata']:
         'positive_met': sum(1 for item in items if item['points'] > 0 and item['criteria_met']),
         'positive_total': sum(1 for item in items if item['points'] > 0),
         'negative_met': sum(1 for item in items if item['points'] < 0 and item['criteria_met']),
+        'usage': example.get('usage'),
     })
 with open(out, 'w', encoding='utf-8') as handle:
     json.dump({'score': result.score, 'metrics': result.metrics, 'examples': examples}, handle, indent=2)

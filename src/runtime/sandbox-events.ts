@@ -27,7 +27,7 @@ import {
 import type { SandboxEvent } from '@tangle-network/sandbox'
 import { recordValue as plainRecord } from '../record-value'
 import type { RuntimeStreamEvent } from '../types'
-import { decodeHarnessUsage, type HarnessUsage } from './harness-usage'
+import { claudeAssistantUsageFrame, decodeHarnessUsage, type HarnessUsage } from './harness-usage'
 import { partSnapshotText, partTextKey, sandboxPart } from './sandbox-part-text'
 import type { LoopTokenUsage } from './types'
 import { addTokenUsage, cloneTokenUsage, promptCacheTokenClasses, zeroTokenUsage } from './util'
@@ -285,6 +285,16 @@ function canonicalUsageData(event: SandboxEvent): Record<string, unknown> | unde
  * {@link SandboxUsageLedger.settleTurn} once at the turn boundary; settling also resets the
  * ledger for the next turn, so one ledger serves a whole multi-turn session.
  *
+ * A usage event that arrives while the turn is still running is a running count, not a total:
+ * Claude Code opens a response with a few output tokens and reports what it wrote only when that
+ * response closes. The turn is counted when its terminal event carries counts, or when the harness
+ * reports its own turn receipt; a terminal event without counts says nothing about them. A turn
+ * that ends uncounted keeps its last running count as a floor, marked `tokensKnown: false`.
+ *
+ * The Sandbox sidecar's own running count (`{ usageMode: 'cumulative', tokenUsage }`) is held, not
+ * answered: it restates the turn so far, so a stream that published it would count the turn again
+ * at its end. It is credited at the turn boundary, and only when nothing better arrived.
+ *
  * The ledger never throws on a receipt it cannot read: `observe` returns a receipt with
  * `tokensKnown: false` and `tokensUnknownReason`, so one policy serves every consumer.
  */
@@ -300,7 +310,8 @@ export interface SandboxUsageLedger {
     event: SandboxEvent,
     agentRunName: string,
   ): (RuntimeStreamEvent & { type: 'llm_call' }) | undefined
-  /** End the turn. Returns the held harness-native receipt when no canonical usage arrived. */
+  /** End the turn. Returns the held harness-native receipt when no canonical usage arrived, or,
+   *  for a turn that ended uncounted, what its last running count adds, marked unknown. */
   settleTurn(agentRunName: string): (RuntimeStreamEvent & { type: 'llm_call' }) | undefined
 }
 
@@ -315,6 +326,10 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
   let turnTokens = zeroTokenUsage()
   let turnUsageUnknown = false
   let settledUsage: TokenUsage | undefined
+  // Whether credited counts are still running, and whether the turn itself reported its total.
+  let running = false
+  let final = false
+  let sidecarCount: SandboxEvent | undefined
   return {
     settledUsage: () => (settledUsage === undefined ? undefined : { ...settledUsage }),
     tokenUsage() {
@@ -323,7 +338,9 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
       return total
     },
     observe(event, agentRunName) {
+      let perResponse = false
       try {
+        perResponse = claudeAssistantUsageFrame(event) !== undefined
         event = sandboxRequestUsage(event, harness, credited) ?? event
       } catch (error) {
         turnUsageUnknown = true
@@ -345,8 +362,16 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
         if (receipt?.tokensKnown === false) {
           turnTokens.tokensKnown = false
           turnUsageUnknown = true
+        } else if (call.tokensIn !== undefined && call.tokensOut !== undefined) {
+          // A failure that carries counts reports the turn's total, as its terminal event would.
+          if (event.type === 'error' || isSandboxTerminalEvent(event.type)) final = true
+          else if (perResponse || canonicalSandboxUsageMode(event) === 'cumulative') running = true
         }
         return receipt
+      }
+      if (sidecarRunningCount(event)) {
+        sidecarCount = event
+        return undefined
       }
       let usage: HarnessUsage | undefined
       try {
@@ -368,7 +393,10 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
       }
       // Every report of the turn is kept: a stream carrying more than one is more than one
       // charge, and keeping only the last would drop tokens the provider billed.
-      if (usage) held.push(usage)
+      if (usage) {
+        held.push(usage)
+        final = true
+      }
       return undefined
     },
     settleTurn(agentRunName) {
@@ -376,9 +404,34 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
       const canonical = sawCanonical
       held = []
       sawCanonical = false
-      const receipt =
-        !canonical && reports.length > 0 ? harnessUsageLlmCall(reports, agentRunName) : undefined
-      if (receipt) {
+      const count = final ? undefined : sidecarCount
+      const uncounted = count !== undefined || (running && !final && !turnUsageUnknown)
+      running = false
+      final = false
+      sidecarCount = undefined
+      let receipt: LlmCallEvent | undefined
+      if (uncounted) {
+        const usage = count && { usageMode: 'cumulative', usage: plainRecord(count.data)?.tokenUsage }
+        const floor = usage && ({ ...count, data: usage } as SandboxEvent)
+        const call = floor && extractLlmCallEvent(floor, agentRunName)
+        const credit =
+          floor &&
+          call &&
+          creditCanonicalUsage(floor, call, credited, receipts, (part, mode) =>
+            refineCanonicalTokens(turnTokens, call, part, mode),
+          )
+        receipt = {
+          ...(credit ?? { type: 'llm_call', model: agentRunName }),
+          tokensKnown: false,
+          usdKnown: false,
+          tokensUnknownReason: 'the turn ended before its harness reported a final count',
+        }
+        turnTokens.tokensKnown = false
+        turnUsageUnknown = true
+      } else if (!canonical && reports.length > 0) {
+        receipt = harnessUsageLlmCall(reports, agentRunName)
+      }
+      if (receipt && !uncounted) {
         creditCanonicalUsage(
           { type: 'llm_call', data: {} },
           receipt,
@@ -414,6 +467,15 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
       return receipt
     },
   }
+}
+
+/** The Sandbox sidecar's running total of one turn, which no canonical decoder reads. */
+function sidecarRunningCount(event: SandboxEvent): boolean {
+  return (
+    event.type === 'usage' &&
+    canonicalSandboxUsageMode(event) === 'cumulative' &&
+    plainRecord(plainRecord(event.data)?.tokenUsage) !== undefined
+  )
 }
 
 /** Project the harness's own request updates onto the same ledger as terminal totals. */
