@@ -110,9 +110,9 @@ test('AutomationBench: the publisher\'s grader passes the gold tool call and fai
     assert.equal(row.outcome.raw.publisherInputTokens, publisher.input_tokens)
     assert.equal(row.outcome.raw.publisherOutputTokens, publisher.output_tokens)
     assert.equal(row.outcome.raw.publisherEstimatedCostUsd, publisher.cost)
-    // The publisher's own counters, complete because the endpoint's answers account for every one of them.
-    assert.deepEqual(row.tokenUsage, { input: publisher.input_tokens, output: publisher.output_tokens })
-    assert.equal(row.tokenUsage.input, 10 * gold.requests.length)
+    // The endpoint's own count. The publisher adds a turn's usage only when it runs that turn's tools, so it leaves out the closing answer.
+    assert.deepEqual(row.tokenUsage, { input: 10 * gold.requests.length, output: 5 * gold.requests.length })
+    assert.deepEqual([publisher.input_tokens, publisher.output_tokens], [10 * (gold.requests.length - 1), 5 * (gold.requests.length - 1)])
     assert.equal(row.wallMs, (publisher.model_time_s + publisher.tool_time_s) * 1_000)
 
     const none = await run(false, cacheDir)

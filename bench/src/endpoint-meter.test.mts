@@ -32,9 +32,12 @@ async function endpoint() {
   return { server, seen, cancelled, baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1` }
 }
 
-const ask = (base: string, say: string, model = 'target', signal?: AbortSignal) => fetch(`${base}/chat/completions?trace=1`, {
-  method: 'POST', headers: { authorization: 'Bearer caller-key', 'content-type': 'application/json' }, body: JSON.stringify({ model, say }), signal,
-})
+const ask = (base: string, say: string, model = 'target', signal?: AbortSignal) => {
+  const { port, pathname } = new URL(base)
+  return fetch(`http://127.0.0.1:${port}/${pathname.slice(1)}/chat/completions?trace=1`, {
+    method: 'POST', headers: { authorization: 'Bearer caller-key', 'content-type': 'application/json' }, body: JSON.stringify({ model, say }), signal,
+  })
+}
 
 test('counts the target\'s own answers, streamed or whole, per task and over the run', async () => {
   const { server, seen, baseUrl } = await endpoint()
