@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { AgentEvalError, BackendTransportError } from '../errors'
 import { ReservationWaitRefused } from './supervise/budget'
 import { isCredentialRefusal } from './supervise/credential-refusal'
+import { firstOf } from './supervise/cut-text'
 import {
   causeChain,
   errMessage,
@@ -232,7 +233,7 @@ export function runtimeFailureCause(
   error: unknown,
   context: RuntimeFailureContext = {},
 ): RuntimeFailureCause {
-  const cause = errMessage(error).slice(0, MAX_CAUSE_CHARS)
+  const cause = firstOf(errMessage(error), MAX_CAUSE_CHARS)
   const caller = context.signal?.aborted
     ? 'aborted'
     : context.deadlineExpired
@@ -370,7 +371,7 @@ export function settlementFailureCause(down: {
   readonly retainedPendingCause?: RetainedPendingCause
   readonly failure?: RuntimeFailureCause
 }): RuntimeFailureCause {
-  const cause = errMessage(down.reason).slice(0, MAX_CAUSE_CHARS)
+  const cause = firstOf(errMessage(down.reason), MAX_CAUSE_CHARS)
   const providerEvidence = {
     ...(down.failure?.providerCode === undefined
       ? {}

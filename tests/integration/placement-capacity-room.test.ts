@@ -4,7 +4,7 @@ import { capacityTimeline } from './fixtures/uncertain-create-protocol'
 
 // Each case starts its own service, provider and run directory; they wait out the same windows
 // together rather than one after the other, each closing only its own fixture.
-it.concurrent.for(['capacity', 'keyed'] as const)(
+it.concurrent.for(['capacity', 'keyed', 'starting'] as const)(
   'waits out successive %s create refusals on one drive and completes when room returns',
   async (refusal, { expect, onTestFinished }) => {
     const { result, records, state } = await runPlacementCapacityRoot(
