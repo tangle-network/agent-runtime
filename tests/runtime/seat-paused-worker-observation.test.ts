@@ -127,7 +127,7 @@ describe('a worker held at the seat gate', () => {
     })
   })
 
-  it('says the worker will run when the seat reopens after its time box, before it is stopped', () => {
+  it('says the worker will run when the seat reopens before it is stopped', () => {
     expect(
       admissionWaitReport({
         gate: 'seat',
