@@ -447,8 +447,9 @@ async function executeRoot<Out>(root: RootExecution): Promise<RootSettled<Out>> 
  * The deadline stops the root's turn, not work already handed in: the root's own accepted result
  * first, then what its workers finished. A worker settles `done` after the deadline only when its
  * result was accepted, its work had ended before it, or it finished while no supervisor ran and was
- * read back (`FinishedReadBack`). Every such row counts, and the root's own check decides. That check gets the time an accepted turn gets to end. When it gives no answer the
- * run still ends on its deadline, with the reason beside it.
+ * read back (`FinishedReadBack`). Every such row counts, and the root's own check decides. That
+ * check gets the time an accepted turn gets to end. When it gives no answer the run still ends on
+ * its deadline, with the reason beside it.
  */
 async function finishStoppedRoot<Out>(
   settled: RootSettled<Out>,
