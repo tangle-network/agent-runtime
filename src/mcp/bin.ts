@@ -224,8 +224,8 @@ function sandboxApiKey(env: NodeJS.ProcessEnv): string | undefined {
 }
 
 async function loadSandboxClient(apiKey: string | undefined): Promise<SandboxClient> {
-  // Diagnostic mode: AGENT_RUNTIME_MCP_ALLOW_NO_KEY=1 enables tools/list + the
-  // queue-bound tools (status / history / feedback) without sandbox creds.
+  // Diagnostic mode: AGENT_RUNTIME_MCP_ALLOW_NO_KEY=1 enables tools/list without
+  // sandbox creds, and with a delegation state file status / history / feedback too.
   // `delegate` requires a real client; the stub fails loud at create() so the
   // agent observes the cause instead of silent success.
   if (!apiKey) {
