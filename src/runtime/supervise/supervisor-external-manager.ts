@@ -1,6 +1,8 @@
 import { ValidationError } from '../../errors'
+import { acceptedSubmission } from '../../mcp/tools/coordination-manager-state'
 import { errorMessage } from '../util'
 import type { CoordinationMcpHandle } from './coordination-mcp'
+import { settledResult } from './finalizer'
 import { attestRuntimeOwnedScopeOwner, runtimeOwnedScopeOwnerRuntime } from './materialization'
 import { providerVisibleProfile } from './provider-visible-profile'
 import { owners } from './retained-owner-state'
@@ -61,6 +63,12 @@ export function externalSupervisorAgent(build: ExternalManagerBuild): Agent<unkn
       return live.inbox?.(message) ?? false
     },
     resultAccepted: () => Boolean(live.coordinator?.submittedResult()),
+    // A run resumed past its deadline never starts `act`, so its accepted result is only on record.
+    ...settledResult(deps, () =>
+      live.coordinator === undefined
+        ? acceptedSubmission(deps.priorCoordination?.records)
+        : live.coordinator.submittedResult(),
+    ),
     traceSource: () => driveHarness.traceSource?.(),
     progress: () => {
       const harnessProgress = driveHarness.progress?.()
