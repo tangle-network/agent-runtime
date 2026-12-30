@@ -1,7 +1,7 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { cp, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, expect, it } from 'vitest'
+import { afterAll, expect, it, vi } from 'vitest'
 import type {
   Agent,
   AgentSpec,
@@ -11,25 +11,33 @@ import type {
   UsageEvent,
 } from '../../src/runtime'
 import { FileSpawnJournal } from '../../src/runtime'
+import { createFileRunContext } from '../../src/runtime/supervise/run-context'
+import { createRootHandle } from '../../src/runtime/supervise/supervisor'
 import { testContinuation } from '../helpers/continuation'
 import { jsonRpc } from '../helpers/coordination-http'
-import { superviseForTest } from '../helpers/runtime-with-test-brain'
+import { runGraphForTest, superviseForTest } from '../helpers/runtime-with-test-brain'
 import { runtimeToolDeclarations, testAgentProfile } from '../kernel/test-agent-profile'
 
 /*
  * A worker finishes, and the root is still in its first turn when the run's deadline stops it. The
- * root never reads the result. Only its own check may still turn that result into the run's answer.
+ * root never reads the result. Only its own check may still turn that result into the run's answer,
+ * and never over an answer that check has already accepted from the root.
  */
 
 const DEADLINE_MS = 4_000
 const ANSWER = { answer: 42 }
 const isAnswer = (out: unknown) => JSON.stringify(out) === JSON.stringify(ANSWER)
 
-function finishedWorker(name: string, out: unknown): Agent<unknown, unknown> {
+/** A worker that finishes at once, or one that works until its run stops it. */
+function testWorker(name: string, out: unknown, endless = false): Agent<unknown, unknown> {
   const spent = { iterations: 1, tokens: { input: 5, output: 5 }, usd: 0, ms: 0 }
   const executor: Executor<unknown> = {
     runtime: 'router',
-    async *execute() {
+    async *execute(_task: unknown, signal: AbortSignal) {
+      if (endless)
+        await new Promise((_, reject) =>
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
+        )
       yield { kind: 'iteration' } as UsageEvent
       yield { kind: 'tokens', input: 5, output: 5 } as UsageEvent
       yield { kind: 'cost', usd: 0, usdKnown: true, provenance: 'provider-receipt' } as UsageEvent
@@ -66,7 +74,10 @@ afterAll(async () => {
 async function busyRoot(
   arm: 'harness' | 'router',
   work: unknown,
-  options: Pick<SuperviseOptions, 'deliverable' | 'finalizer' | 'signal' | 'runtimeLimits'>,
+  options: Pick<
+    SuperviseOptions,
+    'deliverable' | 'finalizer' | 'signal' | 'rootHandle' | 'runtimeLimits'
+  >,
 ) {
   const directory = await mkdtemp(join(tmpdir(), 'deadline-finished-work-'))
   directories.push(directory)
@@ -100,7 +111,7 @@ async function busyRoot(
       journal,
       budget: { maxIterations: 20, maxTokens: 1_000, deadlineMs: DEADLINE_MS },
       perWorker: { maxIterations: 4, maxTokens: 100 },
-      makeLeafAgent: () => finishedWorker('worker', work),
+      makeLeafAgent: () => testWorker('worker', work),
       ...(arm === 'harness' ? { driveHarness, continuation: testContinuation() } : { brain }),
       ...options,
     },
@@ -182,17 +193,96 @@ for (const arm of ['harness', 'router'] as const) {
   })
 }
 
-it.concurrent('a cancel during that check ends the run without an answer', async () => {
+it.concurrent.each([
+  { by: 'its signal', root: undefined },
+  { by: 'its root handle', root: createRootHandle<unknown>() },
+])('a cancel through $by during that check ends the run without an answer', async ({ root }) => {
   const operator = new AbortController()
   const result = await busyRoot('harness', ANSWER, {
-    signal: operator.signal,
+    ...(root === undefined ? { signal: operator.signal } : { rootHandle: root }),
     deliverable: {
       check: () => {
-        operator.abort(new Error('an operator stopped it'))
+        if (root === undefined) operator.abort(new Error('an operator stopped it'))
+        else root.abort('an operator stopped it')
         return new Promise<boolean>(() => undefined)
       },
     },
   })
   expect(result).toMatchObject(endedOnDeadline)
   expect(result).not.toHaveProperty('finalCheckError')
+})
+
+it.concurrent("keeps the root's accepted answer over a worker's draft", async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'deadline-accepted-answer-'))
+  directories.push(directory)
+  const at = (name: string) => join(directory, name)
+  const accepted = { ...ANSWER, by: 'root' }
+  let endTurn!: () => void
+  const turnEnds = new Promise<void>((resolve) => {
+    endTurn = resolve
+  })
+  let turns = 0
+  const driveHarness: DriveHarness = async ({ coordinationMcpUrl }) => {
+    turns += 1
+    const call = (name: string, args: object) =>
+      jsonRpc(coordinationMcpUrl, 'tools/call', { name, arguments: args })
+    await call('spawn_worker', spawn)
+    const { journal } = createFileRunContext(at('run'))
+    await vi.waitFor(async () =>
+      expect((await journal.loadTree('accepted'))?.map((event) => event.kind)).toContain('settled'),
+    )
+    await call('submit_result', { result: accepted })
+    // What a process leaves that dies here. A lock belongs to the directory it was taken in.
+    await cp(at('run'), at('died'), {
+      recursive: true,
+      filter: (path) => !path.endsWith('supervise.lock') && !path.endsWith('.tmp'),
+    })
+    await turnEnds
+  }
+  const start = (name: string) =>
+    superviseForTest(
+      testAgentProfile('root', {
+        harness: 'pi',
+        tools: runtimeToolDeclarations('spawn_worker', 'submit_result'),
+      }),
+      'Delegate, improve the draft, then deliver the answer.',
+      {
+        runId: 'accepted',
+        runDir: at(name),
+        budget: { maxIterations: 20, maxTokens: 1_000, deadlineMs: DEADLINE_MS },
+        perWorker: { maxIterations: 4, maxTokens: 100 },
+        makeLeafAgent: () => testWorker('worker', { ...ANSWER, by: 'worker' }),
+        driveHarness,
+        continuation: testContinuation(),
+        deliverable: { check: (out) => (out as { answer?: unknown }).answer === ANSWER.answer },
+        runtimeLimits: { 'accepted-result-silence-seconds': 0.3 },
+      },
+    )
+  // The submitting turn goes silent, so the deadline stops it.
+  expect(await start('run').finally(endTurn)).toMatchObject({ kind: 'winner', out: accepted })
+  // Resumed after its deadline, the run gives its root no turn at all.
+  expect(await start('died')).toMatchObject({ kind: 'winner', out: accepted })
+  expect(turns).toBe(1)
+})
+
+it.concurrent('a flow stopped before all its parts are done has no answer', async () => {
+  const node = (id: string) => ({ id, profile: testAgentProfile(id, { harness: 'cli-base' }) })
+  const { result } = await runGraphForTest(
+    {
+      nodes: [node('fast'), node('slow')],
+      entry: [
+        { node: 'fast', task: 'one half' },
+        { node: 'slow', task: 'the other half' },
+      ],
+      edges: [],
+      deliverable: { describe: 'both halves', check: () => true },
+      budget: { maxIterations: 200, maxTokens: 1_000_000, deadlineMs: DEADLINE_MS },
+    },
+    {
+      runId: 'half-flow',
+      makeLeafAgent: (profile) =>
+        testWorker(profile.name ?? 'leaf', { did: profile.name }, profile.name === 'slow'),
+    },
+  )
+  expect(result).toMatchObject({ kind: 'no-winner', reason: 'deadline' })
 })

@@ -65,9 +65,9 @@ export interface Agent<Task, Out> {
    */
   resultAccepted?(): boolean
   /**
-   * The result this agent's settled workers already support, decided without another turn;
-   * `undefined` when they support none. A supervisor asks its root once the run's deadline has
-   * stopped `act` and every worker has settled.
+   * The result this agent already holds, decided without another turn: the one its own check
+   * accepted, else what its settled workers support; `undefined` when neither exists. A supervisor
+   * asks its root once the run's deadline has stopped `act` and every worker has settled.
    */
   resultFromSettled?(
     settled: ReadonlyArray<FinalizerSettled>,
