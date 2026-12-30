@@ -522,7 +522,8 @@ async function runtime(
   if (path === '/agents/run/cancel') {
     const run = object(input.run)
     const current = runs.find((candidate) => candidate.executionId === run.executionId)
-    if (current && !current.ended) {
+    const live = current !== undefined && !current.ended
+    if (live) {
       state.cancels.push(nameOf(current))
       finish(current, { error: 'cancelled' })
     }
@@ -531,7 +532,7 @@ async function runtime(
       requestDigest: input.requestDigest,
       run,
       status: 'accepted',
-      effect: current ? 'cancelled' : 'not_live',
+      effect: live ? 'cancelled' : 'not_live',
     })
   }
   // This service keeps no files, snapshots or measurements.

@@ -666,6 +666,9 @@ class ScopeSpawner<Out> {
     const { args, now } = this.deps
     const rootDeadline = args.rootDeadlineAtMs ?? args.pool.readout().deadlineMs
     const timeBox = !(rootDeadline > 0 && deadlineAtMs >= rootDeadline)
+    // A child that is told at its time box goes on after it while it progresses.
+    const goesOn = timeBox && args.deadlineCheckIn !== false
+    child.admission.stopAtMs = goesOn ? rootDeadline || undefined : deadlineAtMs
     let clearCheckIn: (() => void) | undefined
     const remainingMs = Math.max(0, deadlineAtMs - now())
     // A tool-free leaf hands in by finishing its answer. A reminder on a retained

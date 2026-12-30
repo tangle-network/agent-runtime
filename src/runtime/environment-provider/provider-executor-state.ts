@@ -19,6 +19,7 @@ import type {
 import type { ProviderExecutorOptions } from './provider-executor-admission'
 import type { ProviderFileOutput } from './provider-file-output'
 import type { providerMaterialization } from './provider-materialization'
+import type { ToolCallReports } from './provider-model-silence'
 import type { createProviderNativeControl } from './provider-retention-lifecycle'
 
 /** Everything one provider executor knows about its environment, capture generation and release. */
@@ -30,6 +31,7 @@ export class ProviderExecutorState {
   environment: AgentEnvironment | undefined
   /** When the last provider event of this execution arrived (epoch ms). */
   lastEventAt: number | undefined
+  readonly toolCallReports: ToolCallReports = { starts: false, endsOnly: new Set() }
   artifact: ExecutorResult<unknown> | undefined
   retained: RetainedRunHandle | undefined
   pending = false

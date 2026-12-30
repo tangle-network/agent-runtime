@@ -212,6 +212,7 @@ export class RetainedObservation {
   // The awaiting mark starts the next bounded liveness check, never a native deadline.
   private silenceHandledAt: number | undefined
   private exactResult: Promise<AgentTurnResult> | undefined
+  private startResultRead = (): void => {}
   /** Usage from the bound result read, even if cancellation won the observation race. */
   exactUsage: AgentTurnResult['usage']
   // A final result-read failure survives the stream failure reset between replay attempts.
@@ -474,7 +475,7 @@ export class RetainedObservation {
           async () => {
             // The handle validates the result's session, run and execution. Keep only its
             // counters for teardown. The answer still has to win the abort race below.
-            const result = await this.handle.result()
+            const result = await this.handleResult()
             this.exactUsage = result.usage
             return result
           },
@@ -510,6 +511,25 @@ export class RetainedObservation {
       }, settle)
     }
     return this.exactResult
+  }
+
+  /** One read of the handle's result. {@link readResultAgain} may start another beside it. */
+  private handleResult(): Promise<AgentTurnResult> {
+    return new Promise((resolve, reject) => {
+      this.startResultRead = () =>
+        void Promise.resolve()
+          .then(() => this.handle.result())
+          .then(resolve, reject)
+      this.startResultRead()
+    })
+  }
+
+  /**
+   * The provider says that this execution has ended. A result read that began while it ran can hang
+   * on a dead connection, so ask once more beside it: the first answer counts for both.
+   */
+  readResultAgain(): void {
+    if (!this.exactResultSettled && !this.signal.aborted) this.startResultRead()
   }
 
   // The result reader can reach the end of a retained execution before its independent

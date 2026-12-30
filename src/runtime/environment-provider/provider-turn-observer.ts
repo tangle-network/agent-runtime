@@ -59,8 +59,8 @@ export class ProviderTurnObserver {
     // Read the limit here, in the run's own scope.
     this.silence = new ProviderModelSilence(
       retained &&
-        (() =>
-          stopRetainedNativeExecution({
+        (async () => {
+          const stop = await stopRetainedNativeExecution({
             now: args.retention?.now,
             provider: args.provider,
             controlRef: retained.handle.controlRef,
@@ -69,7 +69,11 @@ export class ProviderTurnObserver {
               args.signal,
               limitTimeoutSignal(runtimeLimitMs('native-stop-seconds')),
             ]),
-          })),
+          })
+          if (stop.effect === 'not_live') retained.readResultAgain()
+          return stop
+        }),
+      args.scope.state.toolCallReports,
     )
     this.archive = createTurnEventArchive(args.retention?.openList)
     this.launchModel = turnModel ?? concreteProfileModel(args.profile)

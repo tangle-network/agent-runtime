@@ -176,8 +176,8 @@ export interface ProviderInvocationEnd {
     readonly failure?: AgentTurnFailure
     /** The producer's dated reset, when it gave one outside `failure` (a legacy outcome). */
     readonly resetAt?: string
-    /** Runtime ended the turn because its model went silent. */
-    readonly silent?: true
+    /** Runtime ended the turn because its model went silent, after some work or none. */
+    readonly silent?: { readonly worked: boolean }
   }
   /** The execution's spend so far, this invocation included. */
   readonly spent?: Spend

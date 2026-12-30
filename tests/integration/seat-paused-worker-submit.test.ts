@@ -18,10 +18,31 @@ import { testAgentProfile } from '../kernel/test-agent-profile'
 const MINUTE = 60_000
 const DEADLINE = 10 * MINUTE
 
-it.each([
-  ['reopens within its deadline', MINUTE],
-  ['reopens after its deadline', 60 * MINUTE],
-])('a worker whose seat %s', { timeout: 60_000 }, async (_when, reopensInMs) => {
+interface Case {
+  readonly reopensInMs: number
+  /** The worker's own time box, when it is shorter than the run. */
+  readonly timeBoxMs?: number
+  /** The time box stops the worker rather than telling it. */
+  readonly stops?: true
+  /** The seat really reopens, and the worker works on. */
+  readonly works?: true
+  /** The manager may not finish without it. */
+  readonly open: boolean
+}
+
+it.each<[string, Case]>([
+  ['reopens within its deadline', { reopensInMs: MINUTE, open: true }],
+  ['reopens after its deadline', { reopensInMs: 60 * MINUTE, open: false }],
+  [
+    'reopens after its own time box and before the deadline',
+    { reopensInMs: 3_000, timeBoxMs: 500, works: true, open: true },
+  ],
+  [
+    'reopens after the time box that stops it',
+    { reopensInMs: 2 * MINUTE, timeBoxMs: MINUTE, stops: true, open: false },
+  ],
+])('a worker whose seat %s', { timeout: 60_000 }, async (_when, expected) => {
+  const { reopensInMs, timeBoxMs, stops, works, open } = expected
   const directory = await mkdtemp(join(tmpdir(), 'seat-submit-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const context = createFileRunContext(directory, { withDriver: true })
@@ -34,34 +55,44 @@ it.each([
     seats: [{ ...seat, selector: { kind: 'all-eligible' } }],
   })
   const paused = Promise.withResolvers<void>()
+  const worked = Promise.withResolvers<number>()
   const worker = driverChild(
     profile,
     {
       name: 'seat-worker',
+      // It takes the message at its time box, as a real manager does.
+      deliver: () => true,
       async act(task, scope) {
-        await new ManagerDriveSession({ backend: 'provider', provider }, 'seat-run').selectSeat(
-          {
-            profile,
-            authoredProfile: profile,
-            scope,
-            task,
-            coordinationMcpUrl: 'http://127.0.0.1/unused',
-            coordinationTools: [],
-          },
-          {
-            journal: context.journal,
-            rootId: 'root',
-            select: async () => {
-              throw new SeatPauseError(resumeAt)
+        const session = new ManagerDriveSession({ backend: 'provider', provider }, 'seat-run')
+        try {
+          await session.selectSeat(
+            {
+              profile,
+              authoredProfile: profile,
+              scope,
+              task,
+              coordinationMcpUrl: 'http://127.0.0.1/unused',
+              coordinationTools: [],
             },
-            onPause: async (_id, _at, phase) => {
-              if (phase === 'paused') paused.resolve()
+            {
+              journal: context.journal,
+              rootId: 'root',
+              select: async () => {
+                if (!works || Date.now() < Date.parse(resumeAt)) throw new SeatPauseError(resumeAt)
+                return { seat: 'local-seat', backend: { backend: 'provider', provider } }
+              },
+              onPause: async (_id, _at, phase) => {
+                if (phase === 'paused') paused.resolve()
+              },
+              onSegment: async () => {},
             },
-            onSegment: async () => {},
-          },
-          'seat-run',
-          Date.now,
-        )
+            'seat-run',
+            Date.now,
+          )
+          worked.resolve(Date.now())
+        } finally {
+          await session.closeSeatSegment('completed')
+        }
       },
     },
     context.journal,
@@ -75,17 +106,22 @@ it.each([
           scope,
           blobs: context.blobs,
           makeWorkerAgent: () => worker,
-          perWorker: { maxTokens: 50, maxIterations: 5 },
+          perWorker: {
+            maxTokens: 50,
+            maxIterations: 5,
+            ...(timeBoxMs === undefined ? {} : { deadlineMs: timeBoxMs }),
+          },
           deliverable: { check: () => true },
         })
         const call = (name: string, args: object) =>
           tools.find((tool) => tool.name === name)!.handler(args)
+        const spawnedAt = Date.now()
         const spawned = await call('spawn_worker', { profile, task: 'wait for a seat' })
         expect(spawned).toMatchObject({ workerId: expect.any(String) })
         const { workerId } = spawned as { workerId: string }
         await paused.promise
         const submitted = await call('submit_result', { result: 'done' })
-        if (reopensInMs > DEADLINE) {
+        if (!open) {
           expect(submitted).toMatchObject({ accepted: true })
         } else {
           expect(submitted).toMatchObject({
@@ -97,8 +133,13 @@ it.each([
           expect(reason).toContain(`${workerId} waits on the seat gate until ${resumeAt}`)
           expect(reason).not.toContain('still running')
         }
-        // The advice in the refusal is a way out.
-        expect(await call('cancel_worker', { workerId })).not.toHaveProperty('error')
+        if (works) {
+          // The refusal was right: the worker works on after its time box.
+          expect(await worked.promise).toBeGreaterThan(spawnedAt + timeBoxMs!)
+        } else {
+          // The advice in the refusal is a way out.
+          expect(await call('cancel_worker', { workerId })).not.toHaveProperty('error')
+        }
         await scope.next()
         observed = true
         return 'done'
@@ -114,6 +155,7 @@ it.each([
       },
       budget: { maxTokens: 100, maxIterations: 10, deadlineMs: DEADLINE },
       workerSlots: 1,
+      ...(stops ? { deadlineCheckIn: false } : {}),
     },
   )
   expect(observed, JSON.stringify(result)).toBe(true)

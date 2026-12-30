@@ -24,6 +24,12 @@ import {
 } from './provider-invocation'
 import { ValidationError } from './provider-validation-error'
 
+/** Turns in a row that ended without work: refused for capacity or silent, and silent alone. */
+interface IdleTurns {
+  readonly refused: number
+  readonly silent: number
+}
+
 interface Invocation {
   task: unknown
   retention: RetainedExecutorContext | undefined
@@ -209,7 +215,7 @@ export async function* runProviderExecution(
     const executionStartedAt = Date.now() - (retention?.priorSpent?.ms ?? 0)
     let invocation: Invocation = { task, retention, executionId: scope.executionId, recovering }
     let carried: Spend | undefined = retention?.priorSpent
-    let refusalsInARow = 0
+    let idle: IdleTurns = { refused: 0, silent: 0 }
     for (let attempt = 1; ; attempt += 1) {
       const continued = attempt > 1
       state.transcriptTask = invocation.task
@@ -264,11 +270,11 @@ export async function* runProviderExecution(
         invocation,
         ended,
         attempt,
-        refusalsInARow,
+        idle,
         linked.signal,
       )
       if (next === undefined) return
-      refusalsInARow = next.refusalsInARow
+      idle = next.idle
       carried = ended.spent
       invocation = next.invocation
     }
@@ -285,9 +291,9 @@ async function pauseForContinuation(
   invocation: Invocation,
   ended: ProviderInvocationEnd,
   attempt: number,
-  refusalsBefore: number,
+  before: IdleTurns,
   signal: AbortSignal,
-): Promise<{ invocation: Invocation; refusalsInARow: number } | undefined> {
+): Promise<{ invocation: Invocation; idle: IdleTurns } | undefined> {
   const { state, options, provider } = scope
   const refusal = ended.unavailable
   const continueInvocation = invocation.retention?.continueInvocation
@@ -299,14 +305,20 @@ async function pauseForContinuation(
     return undefined
   }
   // The same pause rule a driver follows: doubling per refusal in a row, restarting after a
-  // refused turn that still did work. Only the deadline, cancellation and budget end it.
-  const refusalsInARow = ended.madeProgress ? 1 : refusalsBefore + 1
-  if (refusal.silent && refusalsInARow >= runtimeLimitCount('same-cause-attempts')) return undefined
+  // refused turn that still did work. Only the deadline, cancellation and budget end it, and too
+  // many silent turns in a row. A stopped turn often reports no usage, so what it did counts too; a
+  // refusal between two silent turns says nothing about the model.
+  const madeProgress = ended.madeProgress || refusal.silent?.worked === true
+  const idle: IdleTurns = {
+    refused: madeProgress ? 1 : before.refused + 1,
+    silent: (madeProgress ? 0 : before.silent) + (refusal.silent === undefined ? 0 : 1),
+  }
+  if (refusal.silent && idle.silent >= runtimeLimitCount('same-cause-attempts')) return undefined
   const now = Date.now()
   const reset = unavailableResumeAt(reportedResetAt(refusal, now), now)
   const pauseMs =
     reset === undefined
-      ? unavailablePauseMs(refusalsInARow, options.unavailablePause || {})
+      ? unavailablePauseMs(idle.refused, options.unavailablePause || {})
       : Math.max(1_000, reset - now)
   await invocation.retention?.onPause?.({
     attempt,
@@ -314,7 +326,7 @@ async function pauseForContinuation(
     cause: refusal.cause,
     attemptMs: ended.durationMs,
     pauseMs,
-    madeProgress: ended.madeProgress,
+    madeProgress,
   })
   await sleep(pauseMs, signal)
   // Cancelled or past its deadline during the pause: the refused turn's committed result is
@@ -327,7 +339,7 @@ async function pauseForContinuation(
     )
   }
   return {
-    refusalsInARow,
+    idle,
     invocation: {
       task: scope.continuationTask,
       retention: next,

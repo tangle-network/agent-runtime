@@ -229,6 +229,7 @@ export function nodeSnapshot(root: NodeId, c: LiveChild): NodeSnapshot {
           ...(c.admission.deadlineAtMs === undefined
             ? {}
             : { deadlineAt: c.admission.deadlineAtMs }),
+          ...(c.admission.stopAtMs === undefined ? {} : { stopAt: c.admission.stopAtMs }),
         }
       : {}),
     ...(c.machineWait && isLiveNodeStatus(c.status)

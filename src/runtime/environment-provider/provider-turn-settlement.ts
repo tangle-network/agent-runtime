@@ -216,7 +216,7 @@ export class ProviderTurnSettlement {
           cause: errorText(nativeFailure.error ?? ''),
           ...(failure ? { failure } : {}),
           ...(resetAt === undefined ? {} : { resetAt }),
-          ...(cut === undefined ? {} : { silent: true as const }),
+          ...(cut === undefined ? {} : { silent: { worked: this.observer.silence.worked } }),
         }
     }
     const controls = args.scope.state.retained?.capabilities.retainedControl

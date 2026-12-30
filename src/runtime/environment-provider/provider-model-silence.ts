@@ -10,19 +10,21 @@ import type { ExecutorProgressEvent } from '../supervise/types'
  * A model stream can stay open and send nothing. The provider still reports the execution running, so
  * nothing else ends it: one root waited 127 minutes in the middle of its reasoning
  * (agent-runtime#3241). After `model-silence-seconds` without output the exact execution is stopped,
- * and the turn ends as a lost connection, which continues in the same session.
+ * and once the provider confirms that stop the turn ends as a lost connection, which continues in
+ * the same session. An execution that had already ended by itself is not a silent turn: its result
+ * decides, and nothing it did is asked for again.
  *
- * A quiet tool is not a silent model. The bound runs only while this stream has shown that it reports
- * a tool call when the call starts, and while no call, subagent or question is open. A stream that
- * reports a call only once it has ended, as OpenCode's does in a Sandbox, is never cut.
+ * A quiet tool is not a silent model. The bound runs only once this worker's streams have shown
+ * that they report a tool call when the call starts, and while no call, subagent or question is
+ * open. A stream that reports a call only once it has ended, as OpenCode's does in a Sandbox, is
+ * never cut.
  */
 export class ProviderModelSilence {
   private readonly silenceMs = runtimeLimitMs('model-silence-seconds')
   /** Calls and subagents that have started and not ended. */
   private readonly open = new Set<string>()
-  /** Tools whose last call was reported only at its end: silence may be one of them. */
-  private readonly endsOnly = new Set<string>()
-  private reportsStarts = false
+  /** Whether this turn's model said something or called a tool. */
+  worked = false
   private asked = false
   private ended = false
   private heardAt = Date.now()
@@ -30,12 +32,16 @@ export class ProviderModelSilence {
   private stopping: Promise<void> | undefined
   private cut: string | undefined
 
-  constructor(private readonly stop: (() => Promise<RetainedNativeStop>) | undefined) {}
+  constructor(
+    private readonly stop: (() => Promise<RetainedNativeStop>) | undefined,
+    /** What the turns of this worker have shown so far, this one included. */
+    private readonly reports: ToolCallReports,
+  ) {}
 
-  /** Pass a stream through. The clock stands while its consumer works on an event. */
+  /** Pass a stream through. The clock starts at its first event and stands while its consumer works
+   *  on one. */
   async *watch<Item extends object>(events: AsyncIterable<Item>): AsyncGenerator<Item> {
     try {
-      this.listen()
       for await (const item of events) {
         this.clear()
         yield item
@@ -54,6 +60,7 @@ export class ProviderModelSilence {
       progress.flatMap((event) => (event.kind === 'tool_result' ? [callKey(event)] : [])),
     )
     for (const event of progress) {
+      this.worked ||= event.kind === 'text_delta' || event.kind === 'tool_call'
       if (event.kind === 'interaction') this.asked = true
       else if (event.kind === 'text_delta' || event.kind === 'reasoning_delta') this.asked = false
       else if (event.kind === 'tool_result') this.open.delete(callKey(event))
@@ -63,17 +70,17 @@ export class ProviderModelSilence {
         else this.open.delete(`child:${childId}`)
       } else if (event.kind === 'tool_call') {
         this.asked = false
-        if (ends.has(callKey(event))) this.endsOnly.add(event.toolName)
+        if (ends.has(callKey(event))) this.reports.endsOnly.add(event.toolName)
         else {
-          this.reportsStarts = true
-          this.endsOnly.delete(event.toolName)
+          this.reports.starts = true
+          this.reports.endsOnly.delete(event.toolName)
           this.open.add(callKey(event))
         }
       }
     }
   }
 
-  /** Why this turn was cut, once the provider confirmed that its execution ended. */
+  /** Why this turn was cut, once the provider confirmed that it stopped the execution. */
   async settled(): Promise<string | undefined> {
     await this.stopping
     return this.cut
@@ -86,10 +93,10 @@ export class ProviderModelSilence {
       this.stopping !== undefined ||
       this.ended ||
       !Number.isFinite(this.silenceMs) ||
-      !this.reportsStarts ||
+      !this.reports.starts ||
       this.asked ||
       this.open.size > 0 ||
-      this.endsOnly.size > 0
+      this.reports.endsOnly.size > 0
     )
       return
     this.clear = armDeadlineTimer(Math.max(0, this.heardAt + this.silenceMs - Date.now()), () => {
@@ -99,7 +106,9 @@ export class ProviderModelSilence {
 
   private async end(): Promise<void> {
     const { effect } = await this.stop!()
-    if (effect === 'cancelled' || effect === 'not_live') {
+    // It had ended by itself. Its result is due, and the observation settles the turn with it.
+    if (effect === 'not_live') return
+    if (effect === 'cancelled') {
       // The limit, not the measured time: the retry loop counts one cause by its text.
       this.cut = `the model sent nothing for ${this.silenceMs} ms with no tool call open; its execution was stopped`
       return
@@ -109,6 +118,14 @@ export class ProviderModelSilence {
     this.heardAt = Date.now()
     this.listen()
   }
+}
+
+/** How a worker's harness reports its tool calls, learned across its turns. */
+export interface ToolCallReports {
+  /** It has reported a call when the call started. */
+  starts: boolean
+  /** Tools whose last call was reported only at its end: silence may be one of them. */
+  readonly endsOnly: Set<string>
 }
 
 function callKey(event: { readonly toolName: string; readonly toolCallId?: string }): string {
