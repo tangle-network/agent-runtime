@@ -73,6 +73,9 @@ export interface RouteGate {
   readonly id: string
   readonly question: string
   readonly choices: ReadonlyArray<string>
+  /** The choice the run takes when nobody has answered `afterMs` after the gate was first reached.
+   *  Omit = the gate waits until the run's own deadline. */
+  readonly default?: { readonly choice: string; readonly afterMs: number }
 }
 
 /** What a gate asks its caller. `visit` is the 1-based count of times this run reached the gate;
@@ -83,22 +86,38 @@ export interface GateRequest {
   readonly question: string
   readonly choices: ReadonlyArray<string>
   readonly evidence: Readonly<Record<string, unknown>>
+  /** The choice an unanswered gate takes, and the ISO instant it takes it. */
+  readonly default?: { readonly choice: string; readonly at: string }
 }
 
-/** The caller's answer to one gate visit: route on a choice, or end the run. `by` names who
- *  decided and rides the decision's ledger row. */
+/** The answer to one gate visit: route on a choice, or end the run. `by` names who decided and
+ *  rides the decision's ledger row. `note` is that person's feedback: it is journaled with the
+ *  decision, and a choice hands it to the next node as `/note`. */
 export type GateDecision =
-  | { readonly kind: 'choose'; readonly choice: string; readonly by: string }
-  | { readonly kind: 'stop'; readonly reason: string; readonly by: string }
+  | {
+      readonly kind: 'choose'
+      readonly choice: string
+      readonly by: string
+      readonly note?: string
+      /** Nobody answered in time: Runtime took the gate's default. */
+      readonly defaulted?: true
+    }
+  | { readonly kind: 'stop'; readonly reason: string; readonly by: string; readonly note?: string }
 
 /** The coordination layer's gate decider: the caller's decision, marked `replayed` when it came
  *  from the run journal instead of the caller, so its ledger row is not journaled twice. */
 export type DecideGate = (
   request: GateRequest,
+  /** Aborted once the flow no longer waits for this answer. */
+  signal?: AbortSignal,
 ) => Promise<GateDecision & { readonly replayed?: boolean }>
 
 /** A decision's facts on its ledger row and journal twin. */
-export type GateDecisionRecord = { readonly by: string } & (
+export type GateDecisionRecord = {
+  readonly by: string
+  readonly note?: string
+  readonly defaulted?: true
+} & (
   | { readonly choice: string }
   | { readonly stop: string }
 )

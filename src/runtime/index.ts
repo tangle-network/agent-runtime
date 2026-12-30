@@ -625,6 +625,13 @@ export {
   type FinalizerSettled,
   type SupervisorFinalizer,
 } from './supervise/finalizer'
+export {
+  type AskedGate,
+  answerGate,
+  type GateAnswer,
+  loopLessons,
+  readGateDecisions,
+} from './supervise/graph-decisions'
 // Agent graphs: profiles as nodes, registry-backed prompt directives as typed edges, every
 // traversal ledgered. An interpretation layer over `supervise()` (the execution core), never a
 // second scheduler — driver↔worker is the 2-node cyclic instance.

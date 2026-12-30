@@ -1,0 +1,129 @@
+# incident-loop — diagnose, prove it with a failing test, fix until the test passes, then ask the
+# owner. Every run reaches the owner, a failed one too, and an unanswered question takes its default.
+# The alert and the lessons of earlier runs are run data: bind them per run with
+# graphFromStored(graph, { trigger: { alert, lessons } }). The check nodes need a run directory
+# outside the workspace (RunGraphOptions.runDir), and any process answers the gate with
+# answerGate(runDir, { gate: decide, visit: 1 }, { kind: choose, choice, by, note }).
+graph: incident-loop
+describe: One alert goes from diagnosis to a proven fix, the owner decides whether it ships, and the run writes down what the next one should know.
+params:
+  # Exits 0 when the incident's test passes.
+  test: { type: string }
+  release: { type: string }
+  # Exits 0 when the released change works for a real caller.
+  live: { type: string }
+  # How many times the fix goes back after its first failed test.
+  rounds: { type: integer, default: 3 }
+  answerWithinMs: { type: integer, default: 14400000 }
+nodes:
+  - id: diagnose
+    profile:
+      harness: cli-base
+      model: { provider: offline, default: offline/local-process }
+      prompt: { systemPrompt: "Find the cause of the alert in task.alert. Read task.lessons first: they are what the owner and earlier runs of this loop said. Settle { cause, evidence }." }
+  - id: reproduce
+    profile:
+      harness: cli-base
+      model: { provider: offline, default: offline/local-process }
+      prompt: { systemPrompt: "Write the smallest test that fails because of the cause you were given. Change no product code. Settle { test }." }
+  # Failing test first: this step passes only when the test fails.
+  - id: proven
+    check: { command: "if (${params.test}); then echo 'the test passes without a fix'; exit 1; fi" }
+  - id: fix
+    profile:
+      harness: cli-base
+      model: { provider: offline, default: offline/local-process }
+      prompt: { systemPrompt: "Fix the cause. When verify is in your evidence its test still fails: read its output and correct your own change. Settle { change }." }
+  - id: verify
+    check: { command: "${params.test}" }
+  - id: brief
+    profile:
+      harness: cli-base
+      model: { provider: offline, default: offline/local-process }
+      prompt: { systemPrompt: "Write the owner's brief from your evidence: what broke, what was changed, whether the test passes, what each choice costs and which one you recommend. Name links and images by URL. Settle { summary, recommend, links }." }
+  - id: release
+    check: { command: "${params.release}" }
+  - id: live
+    check: { command: "${params.live}" }
+  - id: reflect
+    profile:
+      harness: cli-base
+      model: { provider: offline, default: offline/local-process }
+      prompt: { systemPrompt: "Read what happened and the owner's note in evidence.decide. Settle { outcome, lessons: [<one sentence the next run should act on>] }." }
+gates:
+  - id: decide
+    question: Release this fix?
+    choices: [release, hold]
+    default: { choice: hold, afterMs: "${params.answerWithinMs}" }
+entry:
+  - node: diagnose
+    task: { alert: "${trigger.alert}", lessons: "${trigger.lessons}" }
+edges:
+  - { kind: routes, from: diagnose, to: reproduce, directive: { surface: delegates/worker-brief, version: 1 } }
+  - { kind: routes, from: reproduce, to: proven, directive: { surface: delegates/worker-brief, version: 1 } }
+  - kind: routes
+    from: proven
+    to: fix
+    when: { pointer: /pass, equals: true }
+    evidence: [diagnose, reproduce]
+    directive: { surface: delegates/worker-brief, version: 1 }
+  # Nothing reproduced it: the owner hears that instead of a fix.
+  - kind: routes
+    from: proven
+    to: brief
+    evidence: [diagnose, reproduce]
+    directive: { surface: delegates/worker-brief, version: 1 }
+  - { kind: routes, from: fix, to: verify, directive: { surface: delegates/worker-brief, version: 1 } }
+  # Until the check passes, the same session goes again, at most `rounds` times.
+  - kind: routes
+    from: verify
+    to: fix
+    when: { pointer: /pass, equals: false }
+    continuity: resume
+    maxTraversals: "${params.rounds}"
+    evidence: [diagnose, reproduce, verify]
+    directive: { surface: delegates/worker-brief, version: 1 }
+  - kind: routes
+    from: verify
+    to: brief
+    evidence: [diagnose, reproduce, fix, verify]
+    directive: { surface: delegates/worker-brief, version: 1 }
+  - kind: routes
+    from: brief
+    to: decide
+    evidence: [verify]
+    directive: { surface: delegates/worker-brief, version: 1 }
+  - kind: routes
+    from: decide
+    to: release
+    when: { pointer: /choice, equals: release }
+    directive: { surface: delegates/worker-brief, version: 1 }
+  - kind: routes
+    from: decide
+    to: reflect
+    when: { pointer: /choice, equals: hold }
+    evidence: [diagnose, brief, decide]
+    directive: { surface: delegates/worker-brief, version: 1 }
+  - kind: routes
+    from: release
+    to: live
+    when: { pointer: /pass, equals: true }
+    directive: { surface: delegates/worker-brief, version: 1 }
+  - kind: routes
+    from: release
+    to: reflect
+    evidence: [diagnose, brief, decide]
+    directive: { surface: delegates/worker-brief, version: 1 }
+  - kind: routes
+    from: live
+    to: reflect
+    evidence: [diagnose, brief, decide]
+    directive: { surface: delegates/worker-brief, version: 1 }
+budget:
+  maxIterations: 80
+  maxTokens: 400000
+check:
+  describe: a run that ended with its outcome and lessons written down
+  node: reflect
+  pointer: /outcome
+  exists: true

@@ -1,0 +1,3 @@
+type: patch
+---
+A graph gate is now a durable question that any process can answer. With a `runDir`, Runtime writes the question and its evidence to the run directory; `answerGate` records the answer, `readGateDecisions` and `readRunState().awaitingGates` list what is open, and the first answer stands. A gate may declare `default: { choice, afterMs }`, which a restart does not extend. An answer may carry a `note`, later nodes may read a gate as `evidence`, and `loopLessons` turns decisions and notes into corpus records the next run reads. Each decision is an `agent.decision` hook event and trace span. An open gate no longer holds up the flow's other branches. `examples/graphs/incident-loop.graph.yaml` is a whole loop in one file.
