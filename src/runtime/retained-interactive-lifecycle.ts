@@ -2,6 +2,7 @@ import type {
   AgentEnvironment,
   AgentEnvironmentProvider,
 } from '@tangle-network/agent-interface/environment-provider'
+import { assertProvenClose, unprovenCloseOf } from './environment-close-answer'
 import { awaitAbortable } from './retained-run-binding'
 import { limitTimeoutSignal, runtimeLimitMs } from './runtime-limits'
 import { abortError } from './util'
@@ -21,9 +22,20 @@ export function environmentLookupDeadline(): AbortSignal {
  * retry that only re-sends the delete then never confirms, and names for a sweeper an environment
  * that no longer exists. The provider's lookup is the confirmation left: `get` answering `null`
  * means the environment is gone, the same rule a retained release applies. A lookup that fails,
- * times out or finds the environment confirms nothing.
+ * times out or finds the environment confirms nothing. Nor does `null` after a close that left an
+ * agent unproven: the environment is gone, its agent may not be.
  */
 export async function environmentGone(
+  provider: Pick<AgentEnvironmentProvider, 'get' | 'name'>,
+  environmentId: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (unprovenCloseOf({ provider: provider.name, id: environmentId }) !== undefined) return false
+  return await environmentMissing(provider, environmentId, signal)
+}
+
+/** Whether the provider's lookup says it no longer holds the environment, whatever its agent does. */
+export async function environmentMissing(
   provider: Pick<AgentEnvironmentProvider, 'get'>,
   environmentId: string,
   signal?: AbortSignal,
@@ -130,9 +142,9 @@ export async function destroyInteractiveEnvironment(environment: AgentEnvironmen
   const controller = new AbortController()
   const timeout = new Error('interactive environment cleanup timed out')
   let timer: ReturnType<typeof setTimeout> | undefined
-  const destruction = Promise.resolve().then(() =>
-    environment.destroy?.({ signal: controller.signal }),
-  )
+  const destruction = Promise.resolve()
+    .then(() => environment.destroy?.({ signal: controller.signal }))
+    .then((answer) => assertProvenClose(environment, answer))
   void destruction.catch(() => undefined)
   try {
     await Promise.race([
