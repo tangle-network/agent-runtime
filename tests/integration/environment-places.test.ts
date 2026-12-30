@@ -136,25 +136,23 @@ async function team(
   return { kind: result.kind, ended, openAtStart }
 }
 
-it.each([
-  'keep',
-  'release',
-] as const)('a create refused for good frees its place for the next worker (%s)', async (retainedAtSettlement) => {
-  const { provider, creates, standing } = await service({
-    refuse: (name) => {
-      if (name === 'bad') throw failure(400, 'no such image')
-    },
-  })
-  const places = createEnvironmentPlaces(1)
-  const { kind, ended } = await team(['bad', 'good'], provider, places, {
-    retainedAtSettlement,
-  })
-  expect([kind, ended.good], JSON.stringify(ended)).toEqual(['winner', 'done'])
-  expect(ended.bad).toContain('down')
-  // The second ask, under the same key, is what proves that nothing stands.
-  expect(creates).toEqual(['bad', 'bad', 'good'])
-  expect([places.open, await standing()]).toEqual([0, []])
-})
+it.each(['keep', 'release'] as const)(
+  'under retainedAtSettlement %s a create refused for good frees its place for the next worker',
+  async (retainedAtSettlement) => {
+    const { provider, creates, standing } = await service({
+      refuse: (name) => {
+        if (name === 'bad') throw failure(400, 'no such image')
+      },
+    })
+    const places = createEnvironmentPlaces(1)
+    const { kind, ended } = await team(['bad', 'good'], provider, places, { retainedAtSettlement })
+    expect([kind, ended.good], JSON.stringify(ended)).toEqual(['winner', 'done'])
+    expect(ended.bad).toContain('down')
+    // The second ask, under the same key, is what proves that nothing stands.
+    expect(creates).toEqual(['bad', 'bad', 'good'])
+    expect([places.open, await standing()]).toEqual([0, []])
+  },
+)
 
 it.each(['keep', 'release'] as const)(
   'under retainedAtSettlement %s an execution in doubt keeps its environment only for a resume',
