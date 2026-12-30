@@ -1,5 +1,35 @@
 ## 17.0.3
 
+A manager no longer ends between two turns because its next prompt holds half a character, such as an emoji cut in two by a length limit. The half becomes `�`, and the turn runs. Before, the run failed with "candidate document must be finite, acyclic RFC 8785 JSON" and its workers' results stayed unread. Comparing two attempts of which only one names platform attachments also says what changed now instead of failing with that sentence.
+
+A manager or worker now waits for its computer, within its deadline, when Sandbox says that no host is registered yet, that a host agent or the controller is restarting, or that no spare capacity is free. Before, three such answers in a row ended it. A computer already at work still gets three minutes for a restarting host agent. `streamAgentTurn` also accepts a prompt that holds half a character and sends `�` in its place.
+
+A worker whose computer Sandbox refused, with proof that nothing was created, now settles at a known zero cost as `request-rejected`, owned by the platform. Before, any 503 counted as an unknown cost, and in a run with a dollar limit that stopped every later worker. A refusal without the proof still counts as unknown.
+
+A run whose result holds half a character, such as a failure text cut inside an emoji, keeps its `result.json`. The half becomes `�`. Before, the run settled and its record could not be written: "candidate document must be finite, acyclic RFC 8785 JSON".
+
+Runtime now reads what a provider answers when it closes an environment. When the provider says that an agent may still be running, the receipt says `destroyed: false` with that reason and the run ids, and a later release asks again. Once the agent has had 15 seconds to stop, an answer that still proves nothing is the last: the end of the run records the environment as unconfirmed instead of asking for its whole confirm window. A lost connection is no answer, so it is asked again. Before, any close that did not fail counted as destroyed. A provider that answers nothing is read as before.
+
+Runtime remembers such an answer for as long as its process runs: that the environment is no longer found, or answers nothing when it is looked up again, does not turn it into destroyed. Still open: after a restart Runtime does not read the earlier teardown record (`destroyed: false`, with the runs) before it releases, so a missing environment counts as destroyed there.
+
+A transcript read from a retained Sandbox names its native session. When the run has ended and the box's own record names the opencode session, the capture exports that session with its subagents, and `source` carries `nativeSessionId` and `coverageComplete: true` beside the exact node, environment, session and execution Runtime dispatched, so `readVerifiedHarnessTranscript` accepts it. The capture then holds that session's files only. A running session, a missing subagent or a record for another session stays incomplete, as before. Each capture of an opencode Sandbox turn now also exports the agent's own session, about 2 s.
+
+A run whose deadline stops the root in mid-turn no longer loses finished work. It settles `winner` with the result the root's `deliverable` had already accepted, else with a result its workers had finished that passes that check. Before, it settled `no-winner`. A flow graph stopped before its last node still settles `no-winner`. If the check throws or gives no answer, the run settles `no-winner` with reason `deadline`, and `finalCheckError` says why.
+
+Runtime now counts a provider's answer to a close that comes after Runtime stopped waiting for it. When that answer says that an agent may still be running, a later release keeps the environment at `destroyed: false`, also when the provider no longer finds it. Before, the late answer was lost, and the later release could report `destroyed: true`.
+
+A length limit no longer cuts an emoji in two. Error messages, notes to a manager, answer excerpts, test output tails and trace details now end or start at a whole character, so the text an agent reads holds no damaged one.
+
+A manager no longer ends when news of a worker holds half a character, such as an emoji cut in two before Runtime received it. The half becomes `�` and the news arrives. Before, the run failed with "candidate document must be finite, acyclic RFC 8785 JSON" while it recorded the news, and its workers' results stayed unread. News with nothing to replace arrives unchanged, also when it contains itself or is deeply nested.
+
+`firstPlacementWait: 'until-placed'` on a provider backend lets an execution of a run without a deadline wait for its first machine for as long as the provider has no room. It asks again under the same create key with growing pauses until the run is cancelled or the worker withdrawn. Every other wait keeps its bound, and without the setting nothing changes.
+
+A Codex conversation that cannot be reopened in time arrives in two spellings, which now count as one failure. A lead that makes no progress is then tried once more, stops and says why. Before, the two spellings counted as two failures and the tries could go on.
+
+Model prices are read again from the Router catalog of 2026-12-30 (c8dc9fe946). No price changed since the copy in 17.0.2.
+
+A turn that ends before its harness reports a final count no longer reads as measured. Its last running count is kept as a floor with `tokensKnown: false`, on direct Sandbox streams as well as through a provider, and a terminal event that carries no counts does not make a running count final. The running count is never published as a call of its own, so a stream's `llm_call` events still add up to the turn.
+
 A worker whose sandbox is refused because no host has room now says so after one create, with the reason, instead of ending as a timeout after three. Its lead can use agents in its own sandbox. One create may take three minutes, and an unanswered create is asked for once more with the same key, not twice.
 
 ## 17.0.2
