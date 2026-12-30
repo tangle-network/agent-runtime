@@ -86,7 +86,12 @@ export class ScopeOwnerMeter {
         phase: 'after',
         timestamp: now(),
         parentId: args.parentId,
-        payload: { spend, ...(detail ?? {}), attemptId: this.attemptId() },
+        payload: {
+          spend,
+          ...(detail ?? {}),
+          ...(accountingOnly ? { accountingOnly: true } : {}),
+          attemptId: this.attemptId(),
+        },
       },
       { signal: args.signal },
     )
