@@ -7,14 +7,13 @@
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import {
-  parseSearchLedgerLine,
-  type SearchCellResult,
-  type SearchCellSettledEvent,
-  type SearchCellWork,
-  type SearchExecutionIdentity,
-  type SearchRecorder,
-  type SearchTaskOutcome,
+import type {
+  SearchCellResult,
+  SearchCellSettledEvent,
+  SearchCellWork,
+  SearchExecutionIdentity,
+  SearchRecorder,
+  SearchTaskOutcome,
 } from '@tangle-network/agent-eval/campaign'
 import {
   type AgentProfile,
@@ -392,6 +391,7 @@ export class VersionChainRun {
       cellId: state.cells({ nodeId: node.nodeId })[0]?.cellId,
       diff: node.edgeIds[0] === undefined ? undefined : state.edge(node.edgeIds[0])?.diffs[0],
     }))
+    const { parseSearchLedgerLine } = await import('@tangle-network/agent-eval/campaign')
     const settledCells = new Map<string, SearchCellSettledEvent>()
     const text = await readFile(ledgerPath, 'utf8')
     for (const [index, line] of text.split('\n').entries()) {

@@ -14,7 +14,7 @@ import {
   type SearchExecutor,
   type SearchLane,
 } from '@tangle-network/agent-eval/campaign'
-import { redact } from '@tangle-network/agent-eval/traces'
+import { redact } from '@tangle-network/agent-eval/redaction'
 import {
   dedicatedLane,
   reconcileInterruptedSearchCalls,
