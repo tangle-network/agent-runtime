@@ -358,11 +358,10 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
         if (receipt?.tokensKnown === false) {
           turnTokens.tokensKnown = false
           turnUsageUnknown = true
-        } else if (
-          (receipt?.tokensIn || receipt?.tokensOut) &&
-          (perResponse || canonicalSandboxUsageMode(event) === 'cumulative')
-        ) {
-          running = true
+        } else if (receipt?.tokensIn || receipt?.tokensOut) {
+          // A failure that carries counts reports the turn's total, as its terminal event would.
+          if (event.type === 'error') final = true
+          else if (perResponse || canonicalSandboxUsageMode(event) === 'cumulative') running = true
         }
         return receipt
       }
