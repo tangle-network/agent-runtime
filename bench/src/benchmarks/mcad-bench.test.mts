@@ -366,6 +366,7 @@ describe.runIf(LIVE)('mcad judge, live openscad', () => {
         const s = await a.evaluate(t!, gold as string)
         const failed = JSON.parse(s.notes ?? '{}').failed ?? []
         expect(failed, `failed checks: ${JSON.stringify(failed)}`).toEqual([])
+        expect(s.raw).toMatchObject({ openscad: expect.stringMatching(/^\d{4}\./) })
         expect(s.score).toBe(1)
         expect(s.passed).toBe(true)
       },
@@ -440,6 +441,7 @@ describe.runIf(LIVE)('mcad judge, live openscad', () => {
       expect(s.passed).toBe(false)
       expect(s.score).toBe(0)
       expect(s.notes).toMatch(/compile failed/)
+      expect(s.raw).toMatchObject({ openscad: expect.stringMatching(/^\d{4}\./) })
     },
     JUDGE_TIMEOUT,
   )

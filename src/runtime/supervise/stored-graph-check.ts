@@ -35,6 +35,7 @@ import {
 import type { CompletionCheckContext } from './completion-gate'
 import { runtimeCheckFactory } from './flow-brain'
 import type { AgentGraph, GraphTopology, RunGraphOptions } from './graph'
+import { type GraphRunFacts, graphRunFacts } from './graph-run-facts'
 import { holdsCheckNode, parseGraphSubtaskTopology } from './graph-topology'
 import {
   attestRuntimeOwnedNoProviderDispatch,
@@ -447,6 +448,7 @@ async function writeEvidence(
   directory: string,
   task: unknown,
   trigger: RunGraphOptions['trigger'],
+  run: GraphRunFacts | undefined,
 ): Promise<void> {
   await mkdir(directory, { recursive: true })
   for (const [id, result] of evidenceOf(task)) {
@@ -459,6 +461,7 @@ async function writeEvidence(
     canonicalCandidateBytes({
       task,
       ...(trigger === undefined ? {} : { trigger }),
+      ...(run === undefined ? {} : { run }),
     }),
   )
 }
@@ -753,7 +756,7 @@ const nestedCheckKey = (id: string, check: GraphCheckNode): string => contentAdd
  */
 export function bindGraphCheckNodes(
   graph: AgentGraph,
-  options: RunGraphOptions,
+  options: RunGraphOptions & Required<Pick<RunGraphOptions, 'journal' | 'runId'>>,
 ): (GraphCheckNodes & { recoverExecutor?: ExecutorFactory<unknown> }) | undefined {
   const checks = new Map(
     graph.nodes.flatMap((node) => (node.check === undefined ? [] : [[node.id, node.check]])),
@@ -823,7 +826,8 @@ export function bindGraphCheckNodes(
   const context = local || options.runDir ? undefined : options.runContext
   const runDir = context ? undefined : (local?.runDir ?? driverRunDir(options, workspace))
   const file = runDir === undefined ? undefined : join(runDir, 'command-checks.jsonl')
-  const runId = options.runId ?? options.runContext?.runId
+  const { runId } = options
+  const derived = new Set(graph.nodes.flatMap((node) => (node.derive ? [node.id] : [])))
   const commandLeaf = (
     id: string,
     check: GraphCheckNode,
@@ -910,7 +914,7 @@ export function bindGraphCheckNodes(
         const taskDigest = contentAddress(task)
         const prior = file
           ? await replayCheckReceipt(file, binding, checkDigest, taskDigest)
-          : await replayContextReceipt(context!, runId!, binding, checkDigest, taskDigest)
+          : await replayContextReceipt(context!, runId, binding, checkDigest, taskDigest)
         // A later attempt can commit a receipt without replacing the node's unknown profile.
         // Its binding has the same authority to prevent a second command.
         const digest = prior && contentAddress(prior)
@@ -958,7 +962,12 @@ export function bindGraphCheckNodes(
             'graph-evidence',
             contentAddress(attempt).slice('sha256:'.length, 'sha256:'.length + 24),
           )
-          await writeEvidence(evidence, task, options.trigger)
+          // A derive node's result replays in other runs, so its command never sees this one.
+          const run =
+            judges === 'assignment' && derived.has(id)
+              ? undefined
+              : await graphRunFacts(options.journal, options.runId, node)
+          await writeEvidence(evidence, task, options.trigger, run)
           ran = local
             ? await runLocalCheck(
                 check,

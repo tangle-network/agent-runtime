@@ -132,7 +132,7 @@ Import from `@tangle-network/agent-runtime` — 242 exports.
 | `PersonaDriver` | type | A persona that drives the conversation: either a full driver `AgentProfile` |
 | `ReadonlyAgentProfile` | type | Complete immutable profile value used during measured execution. |
 | `ReflectiveProposerChat` | type | One chat completion, made by the caller's client. |
-| `RetryableErrorPredicate` | type | Pure judgment of whether an error is worth retrying. Defaults: TimeoutError, AbortError, fetch-level network errors. |
+| `RetryableErrorPredicate` | type | Pure judgment of whether an error is worth retrying. Defaults: TimeoutError, AbortError, fetch-level network errors, and an HTTP status that says to ask again. |
 | `RetryBackoff` | type | Backoff between attempts. Constant ms, or `(attempt: 1-indexed) => ms`. |
 | `RuntimeCanonicalStreamEvent` | type | Agent Interface events that do not belong to Runtime's task vocabulary. |
 | `RuntimeFailureCause` | type | A terminal failure as values, carried on final and settled events beside their existing |
