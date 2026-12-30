@@ -15,8 +15,9 @@ export interface ActiveRetainedNodeControl {
   readonly treeRoot: NodeId
   readonly nodeId: NodeId
   readonly controlRef: AgentExactRunControlRef
-  /** This execution's turn has a recorded result, and nothing has replaced it: the node waits out a
-   *  pause, or waits for its next turn. Its session can still take a model for that turn. */
+  /** Only with `betweenTurns`: this execution's turn has a recorded result and nothing has replaced
+   *  it. The node waits out a pause or waits for its next turn, and its session can still take a
+   *  model for that turn. */
   readonly turnEnded?: true
   readonly profileRef?: string
   readonly materialization?: ProfileMaterializationReceipt
@@ -26,13 +27,15 @@ export interface ActiveRetainedNodeControl {
 }
 
 /** Read the dispatch currently owned by a node, following only recorded supervision ownership.
- * Between two turns that is the last one, marked `turnEnded`.
+ * A node between two turns has no dispatch, so the answer is null. `betweenTurns` asks for its last
+ * one instead, marked `turnEnded`.
  * Reconnect using the returned reference and pin that same reference on a mutation or retry.
  * This journal observation cannot attest provider liveness or the model served. @stable */
 export async function readActiveRetainedNodeControl(options: {
   readonly journal: SpawnJournal
   readonly runId: NodeId
   readonly nodeId: NodeId
+  readonly betweenTurns?: boolean
 }): Promise<ActiveRetainedNodeControl | null> {
   const { journal, runId, nodeId } = options
   const forest = await loadSpawnForest(journal, runId)
@@ -88,7 +91,8 @@ export async function readActiveRetainedNodeControl(options: {
         controlRef = undefined
         break
       case 'execution-result':
-        turnEnded = true
+        if (options.betweenTurns) turnEnded = true
+        else controlRef = undefined
         break
       case 'execution-abandoned':
       case 'settled':

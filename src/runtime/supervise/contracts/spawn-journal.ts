@@ -137,7 +137,8 @@ export type SpawnEvent =
        *  accepted mid-turn (that receipt's boundary is `next_model_request`), else the one its
        *  predecessor ran on. */
       modelSelection?: AgentRunModelChangeCapability['selection']
-      /** Immediate supervised predecessor this turn is authorized to continue. */
+      /** Immediate supervised predecessor the provider verifies before this turn. A choice carried
+       *  past a turn that left no native session identity names none. */
       previousRun?: AgentExactRunControlRef
       /** @internal Whether this owner must preserve an unreceipted provider workspace on resume. */
       workspaceRetention?: boolean

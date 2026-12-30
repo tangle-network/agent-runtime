@@ -3,8 +3,8 @@ import {
   AgentRunModelChangeCapabilitySchema,
   sameAgentRunControlRef,
 } from '@tangle-network/agent-interface'
+import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
 import { exactSession } from '../retained-run-binding'
-import type { RetainedRunHandle } from '../retained-run-types'
 import type { AcceptedModelChange, CarriedModelSelection } from './retained-executor'
 import type { OwnerState } from './retained-owner-state'
 import type { SpawnEvent } from './types'
@@ -14,11 +14,12 @@ import type { SpawnEvent } from './types'
  * choice staged for the next turn wins: the provider refuses a successor that names another model.
  * Then the last model the harness accepted during the turn, then the choice that turn itself ran
  * on. An accepted choice whose session can no longer be read is an error, never a silent return to
- * the registered model.
+ * the registered model. A turn that left no native session identity keeps the choice, without the
+ * predecessor the provider could not verify.
  */
 export async function carriedModelSelection(turn: {
   readonly run: AgentExactRunControlRef
-  readonly session: Pick<RetainedRunHandle, 'modelChangeCapability'> | undefined
+  readonly provider: Pick<AgentEnvironmentProvider, 'get'>
   /** What the harness accepted during that turn, in order. */
   readonly accepted: readonly AcceptedModelChange[] | undefined
   /** The choice that turn ran on. */
@@ -27,7 +28,11 @@ export async function carriedModelSelection(turn: {
 }): Promise<CarriedModelSelection | undefined> {
   const { run, signal } = turn
   const latest = turn.accepted?.at(-1) ?? turn.inherited
-  const observed = await turn.session?.modelChangeCapability?.(run, { signal })
+  // Look the environment up first: that is where a provider wakes a suspended computer, which a
+  // session read cannot do.
+  const environment = await turn.provider.get?.(run.environmentId, { signal })
+  const session = environment ? exactSession(environment, run).session : undefined
+  const observed = await session?.modelChangeCapability?.(run, { signal })
   signal.throwIfAborted()
   if (observed === undefined) {
     if (latest !== undefined)
@@ -38,7 +43,10 @@ export async function carriedModelSelection(turn: {
   if (!sameAgentRunControlRef(capability.run, run))
     throw new Error('provider returned a model selection for another execution')
   const modelSelection = capability.selection ?? latest
-  return modelSelection ? { modelSelection, previousRun: run } : undefined
+  if (!modelSelection) return undefined
+  return capability.boundary === 'unsupported'
+    ? { modelSelection }
+    : { modelSelection, previousRun: run }
 }
 
 /** The prior exact session owns its accepted selection until the ordinary supervisor drive seals
@@ -74,10 +82,9 @@ export async function nextNativeModelSelection(
     )
   )
     return undefined
-  const environment = await state.provider.get(run.environmentId, { signal })
   return carriedModelSelection({
+    provider: state.provider,
     run,
-    session: environment ? exactSession(environment, run).session : undefined,
     accepted: result.modelChanges,
     inherited: priorInput.modelSelection,
     signal,

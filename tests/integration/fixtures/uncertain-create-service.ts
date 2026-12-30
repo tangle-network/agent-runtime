@@ -54,6 +54,10 @@ const outageSince: Partial<Record<CapacityPhase, number>> = {}
 const probedKeys = new Set<string>()
 let observationStreamed = false
 let rootReadOutage = false
+/** The computer is suspended: a session read answers 503 until something wakes it. */
+let suspended = false
+/** The settled turn reported no native session id, so no successor can name it. */
+let nativeSessionUnreported = false
 let rootStartup:
   | {
       seatGranted: boolean
@@ -696,6 +700,11 @@ async function runtime(
     note('stream-http-request', { environmentId, executionId, input, bodyDigest: digest(input) })
     const existing = state.runs.find((candidate) => candidate.executionId === executionId)
     if (input.previousRun !== undefined && !existing) {
+      if (nativeSessionUnreported)
+        return jsonError(response, 409, {
+          code: 'NATIVE_PREDECESSOR_UNVERIFIED',
+          message: 'Previous execution has no retained native session identity',
+        })
       const previous = state.runs
         .filter(
           (entry) => entry.environmentId === environmentId && entry.sessionId === input.sessionId,
@@ -784,6 +793,7 @@ async function runtime(
       ...(typeof input.turnId === 'string' ? { turnId: input.turnId } : {}),
     }
     state.runs.push(run)
+    suspended = false
     if (
       scenario.startsWith('create-') ||
       scenario === 'accepted' ||
@@ -958,6 +968,13 @@ async function runtime(
       return
     }
     if (rootReadUnavailable(run, response)) return
+    if (sessionMatch && suspended) {
+      note('suspended-session-read', { environmentId, executionId: run.executionId })
+      return jsonError(response, 503, {
+        code: 'project_suspended',
+        message: 'Sandbox is suspended',
+      })
+    }
     if (sessionMatch) {
       return json(response, 200, {
         id: run.sessionId,
@@ -967,7 +984,11 @@ async function runtime(
         ...((selectsNextTurn || scenario === 'overlapping-model-selection') && {
           modelChange: {
             run: run.runControlRef,
-            boundary: selectsNextTurn ? 'next_turn' : 'next_model_request',
+            boundary: nativeSessionUnreported
+              ? 'unsupported'
+              : selectsNextTurn
+                ? 'next_turn'
+                : 'next_model_request',
             selection: staged.get(run.executionId),
           },
         }),
@@ -1060,6 +1081,8 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     if (control.releasePlacement === true) rootStartup?.placement.resolve()
     if (control.grantSeat === true && rootStartup) rootStartup.seatGranted = true
     if (typeof control.rootReadOutage === 'boolean') rootReadOutage = control.rootReadOutage
+    if (typeof control.suspended === 'boolean') suspended = control.suspended
+    if (control.nativeSessionUnreported === true) nativeSessionUnreported = true
     if (typeof control.nativeExactResultObserved === 'string') {
       const result = observedResults.get(control.nativeExactResultObserved)
       if (!result) throw new Error('exact result acknowledgement requires admitted SQL execution')

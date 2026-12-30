@@ -32,10 +32,13 @@ it.each([
   ['header', 'success'],
   ['header', 'caller'],
   ['chunk', 'untyped'],
-  ['chunk', 'success', 'offline-next-model'],
+  ['chunk', 'success', 'moved, then its computer is suspended'],
+  ['chunk', 'success', 'moved, but its turn reported no native session'],
+  ['chunk', 'success', 'not moved, and its session stays unreadable'],
 ] as const)(
-  'retains transport continuation authority through SDK HTTP (%s/%s, model %s)',
-  async (phase, mode, nextModel?: string) => {
+  'retains transport continuation authority through SDK HTTP (%s/%s, %s)',
+  async (phase, mode, between?: string) => {
+    const nextModel = between?.startsWith('moved') ? 'offline-next-model' : undefined
     const continues = mode === 'success'
     const invocations = continues ? 2 : 1
     // This fixture proves the Runtime boundary using a real HTTP peer and work
@@ -49,7 +52,8 @@ it.each([
       // Answer the environment DELETE. Held, each case waited out the Sandbox SDK's 30 s request
       // timeout on the leaf's destroy, then the 5.25 s bound on the supervisor's teardown retry.
       await fixture.control({ finish: true })
-      const provider = createTangleProvider({
+      let wakes = false
+      const tangle = createTangleProvider({
         client: new Sandbox({
           apiKey: 'offline-not-a-secret',
           baseUrl: fixture.url,
@@ -58,12 +62,21 @@ it.each([
           directExec: false,
         }),
       })
+      // Tangle wakes a suspended computer when it is looked up, and never on a session read.
+      const provider: typeof tangle = {
+        ...tangle,
+        get: async (id, options) => {
+          if (wakes) await fixture.control({ suspended: false })
+          return tangle.get!(id, options)
+        },
+      }
       // Long enough for an operator to reach the worker between its two turns.
-      const pauseMs = nextModel === undefined ? 1 : 5_000
+      const pauseMs = between === undefined ? 1 : 5_000
       const executorFactory = createExecutor({
         backend: 'provider',
         provider,
         unavailablePause: { unavailablePauseMs: pauseMs, maxUnavailablePauseMs: pauseMs },
+        ...(between?.startsWith('not moved') && { capacityRetryWindowMs: 100 }),
       })
       const profile = {
         name: 'fetch-pr',
@@ -75,13 +88,19 @@ it.each([
       const context = createFileRunContext(join(fixture.directory, 'run'))
       const runId = `transport-${phase}-${mode}`
       let changed: Awaited<ReturnType<typeof changeModelBetweenTurns>> | undefined
-      const changeModelBetweenTurns = async (model: string) => {
+      const waitBetweenTurns = async () => {
         const target = { journal: context.journal, runId, nodeId: `${runId}:s0` }
+        const lastTurn = { ...target, betweenTurns: true }
         await fixture.wait(
           'the refused worker waits between turns',
-          async () => (await readActiveRetainedNodeControl(target))?.turnEnded === true,
+          async () => (await readActiveRetainedNodeControl(lastTurn))?.turnEnded === true,
         )
-        const run = (await readActiveRetainedNodeControl(target))!.controlRef
+        // A reader that does not ask still sees no dispatch in flight.
+        expect(await readActiveRetainedNodeControl(target)).toBeNull()
+        return (await readActiveRetainedNodeControl(lastTurn))!.controlRef
+      }
+      const changeModelBetweenTurns = async (model: string) => {
+        const run = await waitBetweenTurns()
         const handle = await reconnectRetainedRun({ provider, controlRef: run })
         const request = {
           operationId: 'move-the-refused-worker',
@@ -90,7 +109,16 @@ it.each([
         }
         const acknowledgement = await handle?.changeModel?.(request)
         expect(acknowledgement).toMatchObject({ status: 'queued' })
-        return { modelSelection: { request, acknowledgement }, previousRun: run }
+        const unreported = between?.includes('no native session')
+        if (unreported) await fixture.control({ nativeSessionUnreported: true })
+        else {
+          await fixture.control({ suspended: true })
+          wakes = true
+        }
+        return {
+          modelSelection: { request, acknowledgement },
+          ...(!unreported && { previousRun: run }),
+        }
       }
       await createSupervisor().run(
         {
@@ -109,6 +137,10 @@ it.each([
             )
             expect(spawned.ok).toBe(true)
             if (nextModel !== undefined) changed = await changeModelBetweenTurns(nextModel)
+            else if (between !== undefined) {
+              await waitBetweenTurns()
+              await fixture.control({ suspended: true })
+            }
             const delivered = await scope.next()
             deliveredKind = delivered?.kind
             committedTokens = scope.budget.committedTokens
@@ -174,8 +206,13 @@ it.each([
       if (continues) expect(pauses[0]).toMatchObject({ signal: 'TRANSPORT_LOST' })
       const inputs = reopened?.filter((row) => row.kind === 'execution-input') ?? []
       expect(inputs).toHaveLength(invocations)
+      if (between !== undefined)
+        expect(state.requests.some((row) => row.kind === 'suspended-session-read')).toBe(
+          nextModel === undefined,
+        )
       if (changed !== undefined) {
         expect(inputs[1]).toMatchObject(changed)
+        expect(Object.hasOwn(inputs[1]!, 'previousRun')).toBe('previousRun' in changed)
         expect(state.runs.map((run) => object(run.backend.model ?? {}).model)).toEqual([
           undefined,
           nextModel,

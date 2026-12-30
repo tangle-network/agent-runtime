@@ -41,10 +41,12 @@ export const retainedExecutorSeamKey = 'runtime.retainedExecutor'
 /** @internal One accepted model choice, with the provider's receipt for it. */
 export type AcceptedModelChange = NonNullable<AgentRunModelChangeCapability['selection']>
 
-/** @internal The model choice a continued turn runs on, and the exact run it continues. */
+/** @internal The model choice a continued turn runs on. */
 export interface CarriedModelSelection {
   readonly modelSelection: AcceptedModelChange
-  readonly previousRun: AgentExactRunControlRef
+  /** The exact run it continues, for the provider to verify. Absent when that run left no native
+   *  session identity: the provider refuses a turn that names such a predecessor. */
+  readonly previousRun?: AgentExactRunControlRef
 }
 
 export interface RetainedExecutorContext extends Partial<CarriedModelSelection> {
