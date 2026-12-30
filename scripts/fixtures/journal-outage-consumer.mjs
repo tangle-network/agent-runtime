@@ -21,10 +21,14 @@ const profile = {
 }
 const runId = 'journal-outage'
 // A deadline that passes while no controller runs. The worker finished before the run's deadline or
-// after it, only the worker's own time box passed, the worker still runs, or its provider reports
-// the end but cannot return the result.
+// after it, only the worker's own time box passed, the worker still runs, its provider reports the
+// end but cannot return the result, or an operator cancels while that result is being read.
 const late = process.env.RUNTIME_OUTAGE_LATE
 const runDeadlineMs = 30000
+// The root is stopped by its deadline in these cases, so its own check decides about the result.
+const checked = late !== undefined && late !== 'time-box'
+const operator = new AbortController()
+let cancelledAt
 const rootProfile = { ...profile, name: 'local-controller' }
 const controllerProfile = {
   ...rootProfile,
@@ -100,7 +104,12 @@ if (mode === 'controller') {
       async *events() {
         for (const event of await rpc('events')) yield event
       },
-      result: () => rpc('result'),
+      result: () => {
+        if (late !== 'cancelled' || phase !== 'resume') return rpc('result')
+        cancelledAt ??= Date.now()
+        operator.abort(new Error('an operator stopped it'))
+        return new Promise(() => {})
+      },
       prompt: async () => {
         throw new Error('no new prompt is authorized during recovery')
       },
@@ -118,7 +127,10 @@ if (mode === 'controller') {
     get: async (id) => ((await rpc('get', id)) ? environment() : null),
     list: () => rpc('list'),
   }
-  const factory = kernel.providerAsExecutor(provider, { destroyOnSettle: false })
+  const factory = kernel.providerAsExecutor(provider, {
+    destroyOnSettle: false,
+    ...(checked ? { validator: { validate: async () => ({ valid: true, score: 1 }) } } : {}),
+  })
   const worker = () => ({
     name: profile.name,
     act: async () => {
@@ -154,6 +166,12 @@ if (mode === 'controller') {
         budget: { maxIterations: 20, maxTokens: 1000, deadlineMs: runDeadlineMs },
         ...(late === 'unreadable'
           ? { runtimeLimits: { 'finished-result-read-seconds': 5 } }
+          : {}),
+        ...(late === 'cancelled'
+          ? { signal: operator.signal, runtimeLimits: { 'finished-result-read-seconds': 30 } }
+          : {}),
+        ...(checked
+          ? { deliverable: { describe: 'the answer', check: (out) => out?.answer === 42 } }
           : {}),
         perWorker: { maxIterations: 2, maxTokens: 100, deadlineMs: 20000 },
         ...(rootOwner
@@ -207,7 +225,11 @@ if (mode === 'controller') {
         },
       },
     )
-    outcome = { status: 'settled', kind: result.result.kind }
+    outcome = {
+      status: 'settled',
+      kind: result.result.kind,
+      ...(cancelledAt === undefined ? {} : { settledAfterCancelMs: Date.now() - cancelledAt }),
+    }
   } catch (error) {
     const errorCodes = []
     const collect = (cause) => {
@@ -479,7 +501,7 @@ if (mode === 'controller') {
       const granted = before.find((event) => event.kind === 'admission-granted')
       const runDeadlineAt = startedAt + runDeadlineMs
       const passes = late === 'time-box' ? Date.parse(granted.deadlineAt) : runDeadlineAt
-      if (late === 'finished-before' || late === 'unreadable')
+      if (late === 'finished-before' || late === 'unreadable' || late === 'cancelled')
         assert.ok(Date.now() < runDeadlineAt, 'the worker finished before the run deadline')
       await delay(Math.max(0, passes - Date.now()) + 100)
       receipt.deadlineAt = new Date(passes).toISOString()
@@ -496,7 +518,7 @@ if (mode === 'controller') {
     receipt.finalStarts = starts
     receipt.finalNativeAlive = alive
     receipt.finalDestroys = destroys
-    if (late === 'running' || late === 'unreadable') {
+    if (late === 'running' || late === 'unreadable' || late === 'cancelled') {
       const reasons = after.flatMap((event) => (event.reason === undefined ? [] : [event.reason]))
       const said = reasons.filter((reason) =>
         reason.startsWith(
@@ -504,7 +526,7 @@ if (mode === 'controller') {
         ),
       )
       receipt.reasons = reasons
-      if (late === 'unreadable') assert.ok(said.length > 0, 'the settlement names the unread result')
+      if (late !== 'running') assert.ok(said.length > 0, 'the settlement names the unread result')
       else {
         assert.equal(said.length, 0)
         assert.ok(reasons.includes('root budget deadline exceeded'))

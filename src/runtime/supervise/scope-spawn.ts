@@ -663,7 +663,7 @@ class ScopeSpawner<Out> {
       recovery.spawned.ownedTreeRoot === undefined &&
       recovery.admissions.some((admission) => admission.phase !== 'intent')
     ) {
-      const readBack = new FinishedReadBack(controller, executor)
+      const readBack = new FinishedReadBack(controller, executor, args.runCancelled)
       child.admission.readBack = readBack
       cleanup.closeReadBack = () => readBack.close()
     }

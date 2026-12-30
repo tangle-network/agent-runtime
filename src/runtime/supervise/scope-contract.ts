@@ -94,6 +94,9 @@ export interface ScopeArgs {
   readonly judgeWorker?: JudgeWorker
   /** Abort signal for this scope; an abort cascades into every live child's executor. */
   readonly signal: AbortSignal
+  /** Aborts when someone cancels the run, also after a deadline has aborted `signal`. Nested scopes
+   *  inherit it. */
+  readonly runCancelled?: AbortSignal
   /** Injected clock — keeps the journal `at` timestamp deterministic in tests. */
   readonly now?: () => number
   /** Lifecycle stream sink. `spawn` emits `agent.spawn`, `next` emits `agent.child` — the

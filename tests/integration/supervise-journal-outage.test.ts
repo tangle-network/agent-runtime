@@ -97,7 +97,11 @@ describe.skipIf(process.platform !== 'linux')(
       'reads a finished result back once after its deadline (%s, %s)',
       async (fault, late) => {
         const { directory, receipt } = await outage(fault, late)
-        expect(receipt, `retained ${directory}`).toMatchObject(recovered)
+        expect(receipt, `retained ${directory}`).toMatchObject({
+          ...recovered,
+          // The run's deadline had stopped its root, whose check accepts what the worker finished.
+          ...(late === 'time-box' ? {} : { second: { ...recovered.second, kind: 'winner' } }),
+        })
         roots.push(directory)
       },
       150_000,
@@ -106,16 +110,20 @@ describe.skipIf(process.platform !== 'linux')(
     it.concurrent.each([
       ['dispatch', 'running'],
       ['result', 'unreadable'],
+      ['result', 'cancelled'],
     ])(
       'stops at the deadline without a new turn when no result can be read (%s, %s)',
       async (fault, late) => {
         const { directory, receipt } = await outage(fault, late)
         expect(receipt, `retained ${directory}`).toMatchObject({
           passed: true,
-          second: { status: 'settled' },
+          second: { status: 'settled', kind: 'no-winner' },
           finalCreates: 1,
           finalStarts: 1,
         })
+        // This read may take 30 s and never answers. A cancel during it ends the run at once.
+        if (late === 'cancelled')
+          expect(receipt.second.settledAfterCancelMs, directory).toBeLessThan(20_000)
         roots.push(directory)
       },
       150_000,

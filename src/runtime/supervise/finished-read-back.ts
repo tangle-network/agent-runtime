@@ -11,18 +11,20 @@ import type { Executor } from './types'
  * the provider once whether that exact execution ended by itself. If it did, the child's ordinary
  * recovery reads the result back, inside `finished-result-read-seconds`, and no new turn may
  * start. If it still runs or was stopped, the deadline stops the child as it would any other.
- * A cancellation is never held.
+ * A cancellation is never held: it stops the child before the deadline and during the read.
  */
 export class FinishedReadBack {
   private reason: unknown
   private asked: Promise<void> | undefined
   /** Why a finished result may still be at the provider, unread; absent when it is known not to. */
   private unread: string | undefined
-  private clearLimit: (() => void) | undefined
+  private release: (() => void) | undefined
 
   constructor(
     private readonly controller: AbortController,
     private readonly executor: () => Pick<Executor<unknown>, 'executionEnded'>,
+    /** The run's cancellation: a scope signal that a deadline aborted cannot carry it any more. */
+    private readonly cancelled: AbortSignal | undefined,
   ) {}
 
   /** The provider's answer once a deadline asked for it; the controller then holds the decision. */
@@ -32,13 +34,23 @@ export class FinishedReadBack {
 
   /** Enforce a deadline. Asks once: a later deadline neither asks again nor extends the read. */
   enforce(reason: unknown): void {
-    const { controller } = this
+    const { controller, cancelled } = this
     if (this.asked !== undefined || controller.signal.aborted) return
+    const cancel = () => controller.abort(cancelled?.reason)
+    if (cancelled?.aborted) {
+      cancel()
+      return
+    }
     this.reason = reason
-    this.clearLimit = setLimitTimeout(
+    cancelled?.addEventListener('abort', cancel, { once: true })
+    const clearLimit = setLimitTimeout(
       () => controller.abort(reason),
       runtimeLimitMs('finished-result-read-seconds'),
     )
+    this.release = () => {
+      clearLimit()
+      cancelled?.removeEventListener('abort', cancel)
+    }
     // The executor is built after its deadline is armed, so ask on the next microtask.
     this.asked = Promise.resolve().then(async () => {
       try {
@@ -64,9 +76,9 @@ export class FinishedReadBack {
     if (this.asked !== undefined) this.controller.abort(this.reason)
   }
 
-  /** The child settled: its limit must not outlive it. */
+  /** The child settled: what the read armed must not outlive it. */
   close(): void {
-    this.clearLimit?.()
+    this.release?.()
   }
 
   /** What the settlement says when the deadline ended this child without its result. */

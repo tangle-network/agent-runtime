@@ -85,7 +85,7 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
       // failure without intercepting `scope.next()`. Tripping aborts the same controller.
       const breaker = createIntensityBreaker(opts, () => cascade.abort('intensity breaker tripped'))
       const journal = wrapJournalForBreaker(opts.journal, breaker)
-      const scope = createRootScope<Out>(intake, opened, journal, now)
+      const scope = createRootScope<Out>(intake, opened, journal, now, cascade.cancelled)
       // The supervisor never `spawn`s on it, so the readout and join barrier are `Out`-agnostic.
       const openScope = scope as unknown as Scope<unknown>
       const ownerControl = runtimeOwnedScopeOwnerControl(root)
@@ -227,6 +227,7 @@ function createRootScope<Out>(
   opened: OpenedRunTree,
   journal: ReturnType<typeof wrapJournalForBreaker>,
   now: () => number,
+  runCancelled: AbortSignal,
 ): Scope<Out> {
   const { opts } = intake
   // The root's latest materialization: its first, or a later segment's (a seat, or a root segment).
@@ -255,6 +256,7 @@ function createRootScope<Out>(
     ...(intake.budgetStopHoldMs === undefined ? {} : { budgetStopHoldMs: intake.budgetStopHoldMs }),
     ...(opts.judgeWorker === undefined ? {} : { judgeWorker: opts.judgeWorker }),
     signal: intake.controller.signal,
+    runCancelled,
     now,
     hooks: opts.hooks,
     ...(opts.retainedResume ? { retainedResume: opts.retainedResume } : {}),
