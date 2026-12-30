@@ -17,6 +17,7 @@ import type {
   DownMessageEvent,
   SteerExpectation,
 } from './coordination-messages'
+import { messageActed, type WorkerActions } from './coordination-worker-actions'
 
 /** Whether this worker's executor EXPOSES an inbox at all (`Scope.progress().steerable`). Guarded
  *  because the coordination tools may be bound to an older or hand-rolled scope that implements no
@@ -51,10 +52,12 @@ interface HeldMessage {
 export function createDownMessages({
   opts,
   bus,
+  actions,
   lifetime,
 }: {
   readonly opts: CoordinationToolsOptions
   readonly bus: EventBus<CoordinationEvent>
+  readonly actions: WorkerActions
   readonly lifetime: AbortSignal | undefined
 }) {
   // The down-leg: record a parent→child message on the bus for the audit trail (history +
@@ -255,12 +258,14 @@ export function createDownMessages({
       outcome = 'runtime-error'
       error = cause instanceof Error ? cause.message : String(cause)
     }
-    const down = await recordDown(instruction, origin, {
+    const result = {
       delivered,
       outcome,
       ...(canHold && hold && outcome === 'not-started' ? { held: true as const } : {}),
       ...(error !== undefined ? { error } : {}),
-    })
+    }
+    if (messageActed(result)) actions.record(instruction.toWorker, instruction.receiptId)
+    const down = await recordDown(instruction, origin, result)
     if (error !== undefined) throw new Error(`coordination tools: delivery failed: ${error}`)
     return down
   }

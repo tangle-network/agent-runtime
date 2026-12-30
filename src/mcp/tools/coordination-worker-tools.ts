@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { agentProfileSchema } from '@tangle-network/agent-interface'
 import { inheritedExecutionFields } from '../../runtime/supervise/inherited-execution'
 import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
@@ -20,6 +21,7 @@ import {
 } from './coordination-profile-schema'
 import type { createSpawnAdmission } from './coordination-spawn-admission'
 import { idArg } from './coordination-worker-argument'
+import type { WorkerActions } from './coordination-worker-actions'
 import type { createWorkerObservation } from './coordination-worker-observation'
 import { admissionWaitReport } from './coordination-worker-observation'
 import {
@@ -34,6 +36,7 @@ type WorkerToolsCtx = {
   readonly opts: CoordinationToolsOptions
   readonly profileTable: CoordinationToolsOptions['profiles']
   readonly spawn: ReturnType<typeof createSpawnAdmission>
+  readonly actions: WorkerActions
   readonly workers: ReturnType<typeof createWorkerObservation>
   readonly descendantOutRefs: ReadonlySet<string>
   readonly redactJournalEvent: (value: unknown) => unknown
@@ -612,7 +615,7 @@ function steerAgentTool({ workers, steerWorker }: WorkerToolsCtx): McpToolDescri
   }
 }
 
-function cancelWorkerTool({ opts, spawn, workers }: WorkerToolsCtx): McpToolDescriptor {
+function cancelWorkerTool({ opts, spawn, actions, workers }: WorkerToolsCtx): McpToolDescriptor {
   return {
     name: 'cancel_worker',
     description:
@@ -639,7 +642,7 @@ function cancelWorkerTool({ opts, spawn, workers }: WorkerToolsCtx): McpToolDesc
       const a = obj(raw)
       const workerId = str(a.workerId, 'workerId')
       const reason = a.reason === undefined ? undefined : str(a.reason, 'reason')
-      const ended = await cancelWorker({ opts, spawn }, workerId, reason)
+      const ended = await cancelWorker({ opts, spawn, actions }, workerId, reason)
       const counts = { live: workers.liveWorkerCount(), queued: workers.queuedWorkerCount() }
       if (ended === undefined) {
         return {
@@ -662,21 +665,21 @@ export type CancelledWorker =
 
 /** End one of this manager's workers. `current` is read in the same step as the abort. */
 export async function cancelWorker(
-  { opts, spawn }: Pick<WorkerToolsCtx, 'opts' | 'spawn'>,
+  { opts, spawn, actions }: Pick<WorkerToolsCtx, 'opts' | 'spawn' | 'actions'>,
   workerId: string,
   reason = 'cancelled by its manager',
-  current: () => boolean = () => true,
+  operation?: { readonly id: string; readonly current: () => boolean },
 ): Promise<CancelledWorker> {
-  if (!current()) return undefined
+  if (operation?.current() === false) return undefined
   // Exact ids only: a label or profile name could name a sibling the manager did not mean.
   const { nodes, root } = opts.scope.view
   const worker = nodes.find((node) => node.id === workerId)
   if (worker && isLiveNodeStatus(worker.status)) {
-    const cancelled = spawn.abortWorker(workerId, reason)
+    const cancelled = spawn.abortWorker(workerId, reason, operation?.id)
     if (cancelled !== undefined) return cancelled
   }
-  return worker?.parent === root &&
-    (await opts.scope.releaseHeld?.(workerId, 'cancel-worker')) === true
-    ? { released: true }
-    : undefined
+  if (worker?.parent !== root) return undefined
+  if ((await opts.scope.releaseHeld?.(workerId, 'cancel-worker')) !== true) return undefined
+  actions.record(workerId, operation?.id ?? randomUUID())
+  return { released: true }
 }

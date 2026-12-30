@@ -9,6 +9,7 @@ import type { CoordinationEvent } from './coordination-events'
 import { obj, steerExpectationOf, str } from './coordination-input'
 import type { DownMessageDeliveryOutcome, DownMessageEvent } from './coordination-messages'
 import type { createQuestionLedger } from './coordination-question-ledger'
+import type { WorkerActions } from './coordination-worker-actions'
 import type { CancelledWorker } from './coordination-worker-tools'
 
 /**
@@ -46,12 +47,6 @@ export interface OperatorOperationRecord extends OperatorReceipt {
   readonly requestDigest: string
 }
 
-interface Operation {
-  readonly record: OperatorOperationRecord
-  /** It took effect, or may have: whoever decided on the worker as it was before is declined. */
-  readonly acted: boolean
-}
-
 const OPERATION_ID = /^[\w.:@-]{1,180}$/u
 
 const operationArgs = {
@@ -66,7 +61,7 @@ const operationArgs = {
     type: 'string',
     description:
       'The `revision` observe_agent showed for this worker. The operation is declined when the ' +
-      'worker has changed since. Needs `operationId`.',
+      'worker has changed since, or anyone has steered or cancelled it. Needs `operationId`.',
   },
 } as const
 
@@ -86,35 +81,37 @@ const steerReceipt = (
 export function createOperatorOperations(deps: {
   readonly opts: CoordinationToolsOptions
   readonly bus: EventBus<CoordinationEvent>
+  readonly actions: WorkerActions
   readonly questions: ReturnType<typeof createQuestionLedger>['questions']
   readonly steerWorker: ReturnType<typeof createDownMessages>['steerWorker']
   readonly cancelWorker: (
     workerId: string,
     reason: string | undefined,
-    current: () => boolean,
+    operation: { readonly id: string; readonly current: () => boolean },
   ) => Promise<CancelledWorker>
   /** Records how long a call took, as every coordination tool does. */
   readonly timed: (tool: McpToolDescriptor) => McpToolDescriptor
 }) {
-  const { opts, bus, questions } = deps
-  const operations = new Map<string, Operation>()
+  const { opts, bus, actions, questions } = deps
+  const operations = new Map<string, OperatorOperationRecord>()
   const running = new Map<string, Promise<void>>()
   for (const { event } of opts.priorJournal ?? []) {
     if (event.type !== 'operation') continue
     const { operation } = event
     // A message held for a worker that had not started was lost with the process that held it, or
     // was sent just before that process ended.
-    const record: OperatorOperationRecord =
+    operations.set(
+      operation.operationId,
       operation.state === 'held'
         ? { ...operation, state: 'unknown', outcome: 'not-recorded' }
-        : operation
-    operations.set(record.operationId, { record, acted: record.state !== 'refused' })
+        : operation,
+    )
   }
 
   const receiptOf = (operationId: string): OperatorReceipt | undefined => {
     const known = operations.get(operationId)
     if (known === undefined) return undefined
-    const { requestDigest: _digest, ...receipt } = known.record
+    const { requestDigest: _digest, ...receipt } = known
     return receipt
   }
   const publish = (operation: OperatorOperationRecord) =>
@@ -124,8 +121,8 @@ export function createOperatorOperations(deps: {
     operationId: string,
     outcome: Pick<OperatorReceipt, 'state' | 'outcome'>,
   ): Promise<void> => {
-    const record = { ...operations.get(operationId)!.record, ...outcome, at: Date.now() }
-    operations.set(operationId, { record, acted: record.state !== 'refused' })
+    const record = { ...operations.get(operationId)!, ...outcome, at: Date.now() }
+    operations.set(operationId, record)
     await publish(record).catch(() => undefined)
   }
   // A held message is delivered, or dropped, at any time after its first steer event.
@@ -133,7 +130,7 @@ export function createOperatorOperations(deps: {
     if (event.type !== 'steer') return
     const known = operations.get(event.down.receiptId)
     const outcome = steerReceipt(event.down)
-    if (known !== undefined && known.record.outcome !== outcome.outcome)
+    if (known !== undefined && known.outcome !== outcome.outcome)
       void settle(event.down.receiptId, outcome)
   })
 
@@ -156,9 +153,7 @@ export function createOperatorOperations(deps: {
           questions
             .filter((question) => question.from === node.id)
             .map(({ id, status }) => [id, status]),
-          [...operations.values()]
-            .filter(({ record, acted }) => acted && record.workerId === node.id)
-            .map(({ record }) => record.operationId),
+          actions.of(node.id),
         ]),
       )
       .digest('hex')
@@ -179,10 +174,9 @@ export function createOperatorOperations(deps: {
     // Compared again in the same synchronous step as the effect, after every durable write.
     const current = () => {
       decided = matches()
-      if (decided)
-        operations.set(operationId, { record: operations.get(operationId)!.record, acted: true })
       return decided
     }
+    const operation = { id: operationId, current }
     const changed = { state: 'refused', outcome: 'revision-changed' } as const
     if (!matches()) return changed
     try {
@@ -192,18 +186,19 @@ export function createOperatorOperations(deps: {
           await deps.steerWorker(workerId, str(args.instruction, 'instruction'), {
             interrupt: args.interrupt === true,
             ...(expect === undefined ? {} : { expect }),
-            operation: { id: operationId, current },
+            operation,
           }),
         )
       }
       const reason = args.reason === undefined ? undefined : str(args.reason, 'reason')
-      const ended = await deps.cancelWorker(workerId, reason, current)
+      const ended = await deps.cancelWorker(workerId, reason, operation)
       if (ended !== undefined)
         return { state: 'applied', outcome: 'released' in ended ? 'released' : 'cancelled' }
       return decided === false ? changed : { state: 'refused', outcome: 'not-live' }
     } catch (error) {
       // An authorizer or a journal that refuses throws before the last comparison.
       if (decided !== true) throw error
+      actions.record(workerId, operationId)
       return { state: 'unknown', outcome: 'runtime-error' }
     }
   }
@@ -223,7 +218,7 @@ export function createOperatorOperations(deps: {
     const requestDigest = canonicalCandidateDigest([kind, ifRevision ?? null, args])
     const known = operations.get(operationId)
     if (known !== undefined) {
-      if (known.record.requestDigest !== requestDigest)
+      if (known.requestDigest !== requestDigest)
         throw new Error(
           `coordination tools: operation ${JSON.stringify(operationId)} already names a different request`,
         )
@@ -239,13 +234,13 @@ export function createOperatorOperations(deps: {
       outcome: 'not-recorded',
       at: Date.now(),
     }
-    operations.set(operationId, { record, acted: false })
+    operations.set(operationId, record)
     const effect = (async () => {
       try {
         await publish(record)
         const outcome = await apply(record, args, ifRevision)
         // The steer event recorded its own outcome, and a held message may be past it by now.
-        if (operations.get(operationId)!.record.outcome === 'not-recorded')
+        if (operations.get(operationId)!.outcome === 'not-recorded')
           await settle(operationId, outcome)
       } catch (error) {
         // Nothing was attempted, so this process lets the same id be used again.

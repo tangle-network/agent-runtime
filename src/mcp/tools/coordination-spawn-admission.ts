@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { ResourceRequestSchema } from '@tangle-network/agent-interface'
 import { ValidationError } from '../../errors'
@@ -21,10 +22,12 @@ import type {
 } from './coordination-contracts'
 import type { ContinuityMode } from './coordination-messages'
 import { modelSubstitutionReport } from './coordination-model-attribution'
+import type { WorkerActions } from './coordination-worker-actions'
 import { admissionWaitReport } from './coordination-worker-observation'
 
 type AdmissionDeps = {
   readonly opts: CoordinationToolsOptions
+  readonly actions: WorkerActions
   readonly ledger: ReadonlyArray<SettledWorker>
   readonly liveWorkerCount: () => number
   readonly freeWorkerSlots: () => number | null
@@ -543,9 +546,10 @@ function refusedSpawnReport(state: AdmissionState, res: Extract<SpawnResult, { o
 // (profile name before label) with the exact workerId first; only LIVE workers resolve, so an
 // already-settled or unknown reference returns `undefined` instead of a false "aborted".
 function abortWorker(
-  { opts, profileNameByWorker, liveHandles }: AdmissionState,
+  { opts, actions, profileNameByWorker, liveHandles }: AdmissionState,
   ref: string,
   reason?: string,
+  operationId: string = randomUUID(),
 ): { readonly id: string; readonly label: string } | undefined {
   const live = opts.scope.view.nodes.filter((node) => isLiveNodeStatus(node.status))
   const target =
@@ -556,6 +560,7 @@ function abortWorker(
   const handle = liveHandles.get(target.id)
   if (handle === undefined) return undefined
   handle.abort(reason)
+  actions.record(target.id, operationId)
   return { id: target.id, label: target.label }
 }
 

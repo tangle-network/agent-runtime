@@ -60,7 +60,8 @@ export interface RemoteSupervisorAgent {
   readonly runtime: string
   readonly failure?: RuntimeFailureCause
   /** Changes when an operator would decide differently: the worker's status, wait, failure or
-   * questions, or another operator's instruction. Absent from a Runtime without operations. */
+   * questions, or any steer, answer or cancel for it, by an operator or its manager, with or without
+   * an operation id. Absent from a Runtime without operations. */
   readonly revision?: string
 }
 

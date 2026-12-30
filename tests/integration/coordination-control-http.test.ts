@@ -19,6 +19,7 @@ import {
   type CoordinationMcpHandle,
   serveCoordinationMcpForManager,
 } from '../../src/runtime/supervise/coordination-mcp'
+import { executorObservation } from '../../src/runtime/supervise/executor-observation'
 import { connectRemoteSupervisorControl } from '../../src/runtime/supervise/remote-supervisor'
 import { createExecutorRegistry } from '../../src/runtime/supervise/runtime'
 import { createSupervisor } from '../../src/runtime/supervise/supervisor'
@@ -26,6 +27,7 @@ import type {
   Agent,
   AgentSpec,
   Executor,
+  ExecutorFactory,
   ExecutorResult,
   Scope,
 } from '../../src/runtime/supervise/types'
@@ -45,9 +47,15 @@ async function rpc(
   return { status: response.status, body: await response.json() }
 }
 
+/** Keeps a worker without a machine until `placed`, and its teardown open until `ended`. */
+interface WorkerHold {
+  readonly placed: Promise<void>
+  readonly ended: Promise<void>
+}
+
 /** An actual OS process admitted through the public custom worker seam. No model or native
  * profile-materialization claim is made. Without `inbox` it honestly has no steering inbox. */
-function processWorker(directory: string, inbox = false): MakeWorkerAgent {
+function processWorker(directory: string, inbox = false, hold?: WorkerHold): MakeWorkerAgent {
   return (profile) => {
     const stop = new AbortController()
     let pending: Promise<ExecutorResult<unknown>> | undefined
@@ -127,7 +135,30 @@ function processWorker(directory: string, inbox = false): MakeWorkerAgent {
         return artifact
       },
     }
-    const executorSpec: AgentSpec = { profile, harness: null, executor }
+    const heldWorker: ExecutorFactory<unknown> = (_spec, context) => ({
+      ...executor,
+      async execute(task, signal) {
+        const observation = executorObservation(context)
+        observation?.machine({
+          state: 'refused',
+          refusal: new Error('No host has room for this worker now.'),
+          nextAttemptAt: Date.now() + 60_000,
+        })
+        await hold?.placed
+        signal.throwIfAborted()
+        observation?.machine({ state: 'ready' })
+        return (await executor.execute(task, signal)) as ExecutorResult<unknown>
+      },
+      async teardown(grace) {
+        await hold?.ended
+        return await executor.teardown(grace)
+      },
+    })
+    const executorSpec: AgentSpec = {
+      profile,
+      harness: null,
+      ...(hold === undefined ? { executor } : { executorFactory: heldWorker }),
+    }
     return {
       name: profile.name,
       act: async () => {
@@ -161,7 +192,13 @@ async function withControl(
     journal: InMemorySpawnJournal
     audits: CoordinationHttpAudit[]
   }) => Promise<void>,
-  options: { signed?: boolean; ttlMs?: number; lifetime?: AbortSignal; inbox?: boolean } = {},
+  options: {
+    signed?: boolean
+    ttlMs?: number
+    lifetime?: AbortSignal
+    inbox?: boolean
+    hold?: WorkerHold
+  } = {},
 ) {
   const directory = await mkdtemp(join(tmpdir(), 'coordination-control-http-'))
   const blobs = new InMemoryResultBlobStore()
@@ -178,7 +215,7 @@ async function withControl(
         {
           scope,
           blobs,
-          makeWorkerAgent: processWorker(directory, options.inbox),
+          makeWorkerAgent: processWorker(directory, options.inbox, options.hold),
           perWorker: { maxIterations: 2, maxTokens: 1000 },
           toolNames: ['spawn_worker', 'read_journal'],
           authentication: {
@@ -446,40 +483,76 @@ it('expires the separate operator capability at its actual TTL and revokes on sc
   )
 })
 
+/** The messages the worker's inbox accepted, one JSON line each. */
+async function inboxOf(directory: string): Promise<string[]> {
+  const text = await readFile(join(directory, 'inbox.ndjson'), 'utf8').catch(() => '')
+  return text.split('\n').filter(Boolean)
+}
+
+async function spawnProcess(mcp: CoordinationMcpHandle): Promise<string> {
+  const spawned = await rpc(mcp.url, mcp.headers, 'tools/call', {
+    name: 'spawn_worker',
+    arguments: {
+      profile: {
+        name: 'real-process',
+        harness: 'cli-base',
+        model: { provider: 'offline', default: 'offline/local-process' },
+      },
+      task: 'Remain live until the operator cancels this process.',
+    },
+  })
+  return String(toolOutput(spawned).workerId)
+}
+
+async function connectOperator(access: CoordinationControlAccess, workerId: string) {
+  const operator = await connectRemoteSupervisorControl(access)
+  if (operator.operations === undefined) throw new Error('operations were not offered')
+  const { operations } = operator
+  const revision = async () => {
+    const node = (await operator.tree()).nodes.find(({ id }) => id === workerId)
+    expect((await operator.observe(workerId)).agent.revision).toBe(node?.revision)
+    if (node?.revision === undefined) throw new Error('the worker has no revision')
+    return node.revision
+  }
+  return { operator, operations, revision, close: () => operator.close() }
+}
+
+/** A Runtime process that reopens the run holds only what the journal recorded. */
+async function reopenRuntime(
+  {
+    mcp,
+    scope,
+    directory,
+  }: { mcp: CoordinationMcpHandle; scope: Scope<unknown>; directory: string },
+  workerId: string,
+) {
+  const { handle } = await serveCoordinationMcpForManager({
+    scope,
+    blobs: new InMemoryResultBlobStore(),
+    makeWorkerAgent: processWorker(directory, true),
+    perWorker: { maxIterations: 2, maxTokens: 1000 },
+    toolNames: ['read_journal'],
+    authentication: true,
+    identity: { runId: 'control-http', actorId: scope.view.root },
+    priorJournal: JSON.parse(JSON.stringify(mcp.history())),
+  })
+  const client = await connectOperator(handle.control, workerId)
+  return {
+    ...client,
+    async close() {
+      await client.close()
+      await handle.close()
+    },
+  }
+}
+
 it('applies an operator operation once across lost answers, clients and Runtime restarts', async () => {
   await withControl(
     async ({ mcp, access, scope, directory }) => {
-      const inbox = async () =>
-        (await readFile(join(directory, 'inbox.ndjson'), 'utf8').catch(() => ''))
-          .split('\n')
-          .filter(Boolean)
-      const spawned = toolOutput(
-        await rpc(mcp.url, mcp.headers, 'tools/call', {
-          name: 'spawn_worker',
-          arguments: {
-            profile: {
-              name: 'real-process',
-              harness: 'cli-base',
-              model: { provider: 'offline', default: 'offline/local-process' },
-            },
-            task: 'Remain live until the operator cancels this process.',
-          },
-        }),
-      )
-      const workerId = String(spawned.workerId)
+      const inbox = () => inboxOf(directory)
+      const workerId = await spawnProcess(mcp)
       const pid = await workerPid(directory)
-      const connect = async (to = access) => {
-        const operator = await connectRemoteSupervisorControl(to)
-        if (operator.operations === undefined) throw new Error('operations were not offered')
-        const { operations } = operator
-        const revision = async () => {
-          const node = (await operator.tree()).nodes.find(({ id }) => id === workerId)
-          expect((await operator.observe(workerId)).agent.revision).toBe(node?.revision)
-          if (node?.revision === undefined) throw new Error('the worker has no revision')
-          return node.revision
-        }
-        return { operations, revision, close: () => operator.close() }
-      }
+      const connect = () => connectOperator(access, workerId)
 
       const first = await connect()
       const observed = await first.revision()
@@ -533,27 +606,7 @@ it('applies an operator operation once across lost answers, clients and Runtime 
         ])
         expect(await inbox()).toHaveLength(2)
 
-        // A Runtime process that reopens the run holds only what the journal recorded.
-        const reopen = async () => {
-          const { handle } = await serveCoordinationMcpForManager({
-            scope,
-            blobs: new InMemoryResultBlobStore(),
-            makeWorkerAgent: processWorker(directory, true),
-            perWorker: { maxIterations: 2, maxTokens: 1000 },
-            toolNames: ['read_journal'],
-            authentication: true,
-            identity: { runId: 'control-http', actorId: scope.view.root },
-            priorJournal: JSON.parse(JSON.stringify(mcp.history())),
-          })
-          const client = await connect(handle.control)
-          return {
-            ...client,
-            async close() {
-              await client.close()
-              await handle.close()
-            },
-          }
-        }
+        const reopen = () => reopenRuntime({ mcp, scope, directory }, workerId)
         const latest = await second.revision()
         const third = await reopen()
         try {
@@ -602,6 +655,97 @@ it('applies an operator operation once across lost answers, clients and Runtime 
       }
     },
     { inbox: true },
+  )
+})
+
+it.each([
+  ['a steer with no operation id', 'steer'],
+  ['a steer from the process that hosts the run', 'host'],
+  ['a steer held until the worker has a machine', 'held'],
+  ['a cancel with no operation id', 'cancel'],
+] as const)('declines an operation decided before %s', async (_name, action) => {
+  const placed = Promise.withResolvers<void>()
+  const ended = Promise.withResolvers<void>()
+  if (action !== 'held') placed.resolve()
+  // The cancelled worker is still listed as running while it ends: only the cancel has changed.
+  if (action !== 'cancel') ended.resolve()
+  await withControl(
+    async ({ mcp, controls, access, scope, directory }) => {
+      const workerId = await spawnProcess(mcp)
+      const worker = () => scope.view.nodes.find(({ id }) => id === workerId)
+      if (action === 'held') await expect.poll(() => worker()?.machineWait?.refusals).toBe(1)
+      else await workerPid(directory)
+      const client = await connectOperator(access, workerId)
+      try {
+        const observed = await client.revision()
+        const status = worker()?.status
+        const instruction = 'Stop after the second table.'
+        if (action === 'steer')
+          expect(await client.operator.steer(workerId, instruction)).toMatchObject({
+            delivered: true,
+          })
+        if (action === 'host')
+          expect(await controls.steerWorker(workerId, instruction)).toMatchObject({
+            delivered: true,
+          })
+        if (action === 'held')
+          expect(await client.operator.steer(workerId, instruction)).toMatchObject({
+            delivered: false,
+            outcome: 'not-started',
+          })
+        if (action === 'cancel')
+          expect(await client.operator.cancel(workerId)).toMatchObject({ cancelled: true })
+        expect(worker()?.status).toBe(status)
+
+        const stale = {
+          kind: 'steer',
+          workerId,
+          ifRevision: observed,
+          instruction: 'Finish all four tables.',
+        } as const
+        const declined = { state: 'refused', outcome: 'revision-changed' }
+        expect(
+          await client.operations.apply({ ...stale, operationId: 'stale-steer' }),
+        ).toMatchObject(declined)
+        expect(
+          await client.operations.apply({
+            kind: 'cancel',
+            operationId: 'stale-cancel',
+            workerId,
+            ifRevision: observed,
+          }),
+        ).toMatchObject(declined)
+        expect((await inboxOf(directory)).join()).not.toContain(stale.instruction)
+        const now = await client.revision()
+        expect(now).not.toBe(observed)
+        if (action === 'cancel') return
+
+        // The journal carries the message, so a restart neither forgets it nor counts it twice.
+        const reopened = await reopenRuntime({ mcp, scope, directory }, workerId)
+        try {
+          expect(await reopened.revision()).toBe(now)
+          expect(
+            await reopened.operations.apply({ ...stale, operationId: 'late-steer' }),
+          ).toMatchObject(declined)
+        } finally {
+          await reopened.close()
+        }
+        // An operator who has seen it is not declined.
+        expect(
+          await client.operations.apply({
+            kind: 'cancel',
+            operationId: 'informed-cancel',
+            workerId,
+            ifRevision: now,
+          }),
+        ).toMatchObject({ state: 'applied', outcome: 'cancelled' })
+      } finally {
+        placed.resolve()
+        ended.resolve()
+        await client.close()
+      }
+    },
+    { inbox: true, hold: { placed: placed.promise, ended: ended.promise } },
   )
 })
 

@@ -39,6 +39,7 @@ import { createResultTools } from './coordination-result-tools'
 import { createRouteRouting } from './coordination-route-routing'
 import { createSettlementDrain } from './coordination-settlement-drain'
 import { createSpawnAdmission } from './coordination-spawn-admission'
+import { createWorkerActions, type WorkerActions } from './coordination-worker-actions'
 import { createWorkerObservation } from './coordination-worker-observation'
 import { tellWorkerReach } from './coordination-worker-reach'
 import { createWorkerSettlement } from './coordination-worker-settlement'
@@ -77,8 +78,10 @@ export function createCoordinationToolsForManager(
   const state = createManagerState(opts)
   const ledger: SettledWorker[] = []
 
+  const actions = createWorkerActions(opts.priorJournal)
   const spawnAdmission = createSpawnAdmission({
     opts,
+    actions,
     ledger,
     liveWorkerCount: () => liveWorkerCount(),
     freeWorkerSlots: () => freeWorkerSlots(),
@@ -156,7 +159,7 @@ export function createCoordinationToolsForManager(
     workerRouteNames,
     projectSettled,
   })
-  const messages = createDownMessages({ opts, bus, lifetime })
+  const messages = createDownMessages({ opts, bus, actions, lifetime })
   const peerMail = createPeerMail(opts, bus)
   registerChildQuestionInbox(opts, questionLedger, workerByAssignment, nodeForWorker)
   const workers = createWorkerObservation({
@@ -197,6 +200,7 @@ export function createCoordinationToolsForManager(
   const parts: ManagerParts = {
     opts,
     bus,
+    actions,
     state,
     ledger,
     questionLedger,
@@ -220,10 +224,11 @@ export function createCoordinationToolsForManager(
   const { operatorTool } = createOperatorOperations({
     opts,
     bus,
+    actions,
     questions: questionLedger.questions,
     steerWorker: messages.steerWorker,
-    cancelWorker: (workerId, reason, current) =>
-      cancelWorker({ opts, spawn: spawnAdmission }, workerId, reason, current),
+    cancelWorker: (workerId, reason, operation) =>
+      cancelWorker({ opts, spawn: spawnAdmission, actions }, workerId, reason, operation),
     timed: (tool) => timeCoordinationTool(bus, tool),
   })
   const externalTools = tools.map((tool) =>
@@ -253,6 +258,7 @@ export function createCoordinationToolsForManager(
 type ManagerParts = {
   readonly opts: CoordinationToolsOptions
   readonly bus: EventBus<CoordinationEvent>
+  readonly actions: WorkerActions
   readonly state: ManagerState
   readonly ledger: SettledWorker[]
   readonly questionLedger: ReturnType<typeof createQuestionLedger>
@@ -277,6 +283,7 @@ function assembleTools(parts: ManagerParts): McpToolDescriptor[] {
   const {
     opts,
     bus,
+    actions,
     state,
     ledger,
     questionLedger,
@@ -296,6 +303,7 @@ function assembleTools(parts: ManagerParts): McpToolDescriptor[] {
       opts,
       profileTable,
       spawn: spawnAdmission,
+      actions,
       workers,
       descendantOutRefs,
       readWorkerOutput,
