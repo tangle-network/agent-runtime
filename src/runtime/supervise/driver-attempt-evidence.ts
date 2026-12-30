@@ -1,3 +1,4 @@
+import type { AgentRunModelChangeCapability } from '@tangle-network/agent-interface'
 import type { AgentTurnFailure } from '@tangle-network/agent-interface/environment-provider'
 import { AgentEvalError, BackendTransportError, RuntimeRunStateError } from '../../errors'
 import type { BlockedToolReport } from '../../mcp/tools/coordination-contracts'
@@ -124,7 +125,12 @@ export interface DriverAttemptRecord {
   /** The completion check's verdict after this attempt. Absent when the caller declares none. */
   readonly contract?: DriverContractState
   /** How far its retained execution's events were read; a later reconcile subscribes after it. */
-  readonly observed?: { readonly executionId: string; readonly replayPosition: string }
+  readonly observed?: {
+    readonly executionId: string
+    readonly replayPosition: string
+    /** The model changes read before that position, which a later subscription does not repeat. */
+    readonly modelChanges?: readonly NonNullable<AgentRunModelChangeCapability['selection']>[]
+  }
   /** True when this COMPLETED attempt's unmet contract sent the loop back with a continuation. */
   readonly reprompted?: boolean
   /** With `reprompted`: the pause taken before that continuation because the barren streak had

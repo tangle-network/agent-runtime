@@ -20,6 +20,7 @@ import {
   recordRuntimeOwnedProviderModel,
 } from '../supervise/materialization'
 import { concreteProfileModel } from '../supervise/model-policy'
+import type { AcceptedModelChange } from '../supervise/retained-executor'
 import { withToolBinaryStored } from '../supervise/stored-binary-text'
 import { decodeBoxPart } from '../supervise/trace-source'
 import type { UsageEvent } from '../supervise/types'
@@ -55,6 +56,14 @@ export class ProviderTurnObserver {
     this.archive = createTurnEventArchive(args.retention?.openList)
     this.launchModel = turnModel ?? concreteProfileModel(args.profile)
     this.declaredModel = this.launchModel
+    // A reattached stream resumes after its recorded position and does not repeat these.
+    for (const change of args.retention?.modelChanges ?? []) this.selectModel(change)
+  }
+
+  private selectModel({ request, acknowledgement }: AcceptedModelChange): void {
+    const { model } = request.modelChange
+    this.acceptedChanges.set(request.operationId, { model, digest: acknowledgement.requestDigest })
+    this.usage.selectModel(model)
   }
 
   private acceptModelChange(event: AgentEnvironmentEvent): void {
@@ -80,11 +89,9 @@ export class ProviderTurnObserver {
         throw new Error('provider reused a model change operation for another request')
       return
     }
-    this.acceptedChanges.set(request.operationId, {
-      model: request.modelChange.model,
-      digest: ack.requestDigest,
-    })
-    this.usage.selectModel(request.modelChange.model)
+    const change = { request, acknowledgement: ack }
+    this.selectModel(change)
+    this.args.retention?.modelChanges?.push(change)
   }
 
   // A response for an already running call can follow a newer selection. Group observed

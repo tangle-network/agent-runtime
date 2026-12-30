@@ -142,9 +142,9 @@ export function gateFactoryOnDeliverable(
       ...(source.continueInvocation === undefined
         ? {}
         : {
-            continueInvocation: async (task: unknown) => {
+            continueInvocation: async (task, selection) => {
               processing.current?.continueInvocation()
-              return checkedRetention(await source.continueInvocation!(task))
+              return checkedRetention(await source.continueInvocation!(task, selection))
             },
           }),
     })

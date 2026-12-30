@@ -956,7 +956,10 @@ describe('accepted native recovery and historical identities', () => {
     )
   }, 120_000)
 
-  it('applies a staged model to ordinary successor turns of the same native session', async () => {
+  it.each([
+    'next_turn',
+    'next_model_request',
+  ] as const)('keeps a model accepted at %s for every later turn of the same native session', async (boundary) => {
     await withFixture('model-selection', executables, async (fixture) => {
       const journal = new FileSpawnJournal(join(fixture.directory, 'run', 'spawn-journal.jsonl'))
       const target = { journal, runId: rootId, nodeId: rootId }
@@ -978,7 +981,7 @@ describe('accepted native recovery and historical identities', () => {
       const request = {
         operationId: 'select-second-model',
         run,
-        modelChange: { model: 'fixture-next-model', boundary: 'next_turn' as const },
+        modelChange: { model: 'fixture-next-model', boundary },
       }
       const acknowledgement = await handle?.changeModel?.(request)
       expect(acknowledgement).toMatchObject({ status: 'queued', modelChange: request.modelChange })
@@ -1045,6 +1048,15 @@ describe('accepted native recovery and historical identities', () => {
         undefined,
         { request, acknowledgement },
         { request, acknowledgement },
+      ])
+      // The turn that accepted a live change records it; a choice staged for the next turn is that
+      // turn's own input.
+      expect(
+        executionResults(await fixture.events(), rootId).map((result) => result.modelChanges),
+      ).toEqual([
+        boundary === 'next_model_request' ? [{ request, acknowledgement }] : undefined,
+        undefined,
+        undefined,
       ])
       expect(await readActiveRetainedNodeControl(target)).toBeNull()
     })

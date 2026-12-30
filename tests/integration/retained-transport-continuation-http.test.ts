@@ -4,13 +4,19 @@ import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import { createTangleProvider } from '@tangle-network/agent-provider-tangle'
 import { Sandbox } from '@tangle-network/sandbox'
 import { afterAll, beforeAll, expect, it } from 'vitest'
-import { createExecutor, createFileRunContext, createSupervisor } from '../../src/runtime'
+import {
+  createExecutor,
+  createFileRunContext,
+  createSupervisor,
+  readActiveRetainedNodeControl,
+  reconnectRetainedRun,
+} from '../../src/runtime'
 import {
   type Executables,
   ProcessFixture,
   prepareExecutables,
 } from './fixtures/uncertain-create-harness'
-import { readRecords } from './fixtures/uncertain-create-protocol'
+import { object, readRecords } from './fixtures/uncertain-create-protocol'
 
 let bundle: string
 let executables: Executables
@@ -26,9 +32,10 @@ it.each([
   ['header', 'success'],
   ['header', 'caller'],
   ['chunk', 'untyped'],
+  ['chunk', 'success', 'offline-next-model'],
 ] as const)(
-  'retains transport continuation authority through SDK HTTP (%s/%s)',
-  async (phase, mode) => {
+  'retains transport continuation authority through SDK HTTP (%s/%s, model %s)',
+  async (phase, mode, nextModel?: string) => {
     const continues = mode === 'success'
     const invocations = continues ? 2 : 1
     // This fixture proves the Runtime boundary using a real HTTP peer and work
@@ -51,10 +58,12 @@ it.each([
           directExec: false,
         }),
       })
+      // Long enough for an operator to reach the worker between its two turns.
+      const pauseMs = nextModel === undefined ? 1 : 5_000
       const executorFactory = createExecutor({
         backend: 'provider',
         provider,
-        unavailablePause: { unavailablePauseMs: 1, maxUnavailablePauseMs: 1 },
+        unavailablePause: { unavailablePauseMs: pauseMs, maxUnavailablePauseMs: pauseMs },
       })
       const profile = {
         name: 'fetch-pr',
@@ -64,6 +73,25 @@ it.each([
       let deliveredKind: string | undefined
       let committedTokens: number | undefined
       const context = createFileRunContext(join(fixture.directory, 'run'))
+      const runId = `transport-${phase}-${mode}`
+      let changed: Awaited<ReturnType<typeof changeModelBetweenTurns>> | undefined
+      const changeModelBetweenTurns = async (model: string) => {
+        const target = { journal: context.journal, runId, nodeId: `${runId}:s0` }
+        await fixture.wait(
+          'the refused worker waits between turns',
+          async () => (await readActiveRetainedNodeControl(target))?.turnEnded === true,
+        )
+        const run = (await readActiveRetainedNodeControl(target))!.controlRef
+        const handle = await reconnectRetainedRun({ provider, controlRef: run })
+        const request = {
+          operationId: 'move-the-refused-worker',
+          run,
+          modelChange: { model, boundary: 'next_turn' as const },
+        }
+        const acknowledgement = await handle?.changeModel?.(request)
+        expect(acknowledgement).toMatchObject({ status: 'queued' })
+        return { modelSelection: { request, acknowledgement }, previousRun: run }
+      }
       await createSupervisor().run(
         {
           name: 'root',
@@ -80,6 +108,7 @@ it.each([
               { budget: { maxIterations: 2, maxTokens: 100 } },
             )
             expect(spawned.ok).toBe(true)
+            if (nextModel !== undefined) changed = await changeModelBetweenTurns(nextModel)
             const delivered = await scope.next()
             deliveredKind = delivered?.kind
             committedTokens = scope.budget.committedTokens
@@ -143,7 +172,16 @@ it.each([
       const pauses = reopened?.filter((row) => row.kind === 'paused') ?? []
       expect(pauses).toHaveLength(continues ? 1 : 0)
       if (continues) expect(pauses[0]).toMatchObject({ signal: 'TRANSPORT_LOST' })
-      expect(reopened?.filter((row) => row.kind === 'execution-input')).toHaveLength(invocations)
+      const inputs = reopened?.filter((row) => row.kind === 'execution-input') ?? []
+      expect(inputs).toHaveLength(invocations)
+      if (changed !== undefined) {
+        expect(inputs[1]).toMatchObject(changed)
+        expect(state.runs.map((run) => object(run.backend.model ?? {}).model)).toEqual([
+          undefined,
+          nextModel,
+        ])
+        expect(object(object(state.runs[1]!.backend.profile).model).default).toBe(nextModel)
+      }
       expect(reopened?.filter((row) => row.kind === 'execution-result')).toHaveLength(invocations)
       // The answered DELETE is the leaf's one destroy, and the child's teardown is confirmed.
       expect(state.requests.filter((row) => row.kind === 'delete')).toHaveLength(1)

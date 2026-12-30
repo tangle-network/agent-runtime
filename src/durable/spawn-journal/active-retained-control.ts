@@ -15,6 +15,9 @@ export interface ActiveRetainedNodeControl {
   readonly treeRoot: NodeId
   readonly nodeId: NodeId
   readonly controlRef: AgentExactRunControlRef
+  /** This execution's turn has a recorded result, and nothing has replaced it: the node waits out a
+   *  pause, or waits for its next turn. Its session can still take a model for that turn. */
+  readonly turnEnded?: true
   readonly profileRef?: string
   readonly materialization?: ProfileMaterializationReceipt
   readonly seat?: Extract<SpawnEvent, { kind: 'seat-segment' }>
@@ -23,6 +26,7 @@ export interface ActiveRetainedNodeControl {
 }
 
 /** Read the dispatch currently owned by a node, following only recorded supervision ownership.
+ * Between two turns that is the last one, marked `turnEnded`.
  * Reconnect using the returned reference and pin that same reference on a mutation or retry.
  * This journal observation cannot attest provider liveness or the model served. @stable */
 export async function readActiveRetainedNodeControl(options: {
@@ -64,6 +68,7 @@ export async function readActiveRetainedNodeControl(options: {
   let seat: ActiveRetainedNodeControl['seat']
   let rootSegment: RootSegment | undefined
   let modelSelection: ActiveRetainedNodeControl['modelSelection']
+  let turnEnded = false
   for (const event of tree.events) {
     if (event.id !== nodeId) {
       if (
@@ -76,12 +81,15 @@ export async function readActiveRetainedNodeControl(options: {
     switch (event.kind) {
       case 'execution-admitted':
         controlRef = event.admission.phase === 'dispatched' ? event.admission.controlRef : undefined
+        turnEnded = false
         break
       case 'execution-input':
         modelSelection = event.modelSelection
         controlRef = undefined
         break
       case 'execution-result':
+        turnEnded = true
+        break
       case 'execution-abandoned':
       case 'settled':
       case 'cancelled':
@@ -112,6 +120,7 @@ export async function readActiveRetainedNodeControl(options: {
     nodeId,
     treeRoot: tree.root,
     controlRef,
+    ...(turnEnded && { turnEnded: true as const }),
     ...(spawn?.kind === 'spawned' && spawn.profileRef && { profileRef: spawn.profileRef }),
     ...(seat && { seat }),
     ...(modelSelection && { modelSelection }),

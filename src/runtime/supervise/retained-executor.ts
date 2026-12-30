@@ -38,10 +38,19 @@ import { UNAVAILABLE_CODES } from './upstream-unavailable'
 /** Scope owns the durable writer; provider executors only publish sanitized admissions. */
 export const retainedExecutorSeamKey = 'runtime.retainedExecutor'
 
-export interface RetainedExecutorContext {
-  /** Selection sealed in this input before its normal native dispatch. */
-  readonly modelSelection?: AgentRunModelChangeCapability['selection']
-  readonly previousRun?: AgentExactRunControlRef
+/** @internal One accepted model choice, with the provider's receipt for it. */
+export type AcceptedModelChange = NonNullable<AgentRunModelChangeCapability['selection']>
+
+/** @internal The model choice a continued turn runs on, and the exact run it continues. */
+export interface CarriedModelSelection {
+  readonly modelSelection: AcceptedModelChange
+  readonly previousRun: AgentExactRunControlRef
+}
+
+export interface RetainedExecutorContext extends Partial<CarriedModelSelection> {
+  /** What this invocation's harness accepted for its next request, in order. The observer appends
+   *  each one as it reads it; the scope records them with the invocation's result. */
+  readonly modelChanges?: AcceptedModelChange[]
   /** The supervising run’s clock for durable native-stop evidence. */
   readonly now?: () => number
   /** Stable across recovery; distinct for deliberate later invocations of one owner. */
@@ -94,7 +103,10 @@ export interface RetainedExecutorContext {
   /** Start this node's next invocation in its last one's environment and session, once that one
    *  committed its result: the scope journals `task` as the next `execution-input` and answers the
    *  new invocation's context. A Scope leaf has it; an owner's driver re-enters instead. */
-  readonly continueInvocation?: (task: unknown) => Promise<RetainedExecutorContext>
+  readonly continueInvocation?: (
+    task: unknown,
+    selection?: CarriedModelSelection,
+  ) => Promise<RetainedExecutorContext>
   /** Journal a pause of this node on an unavailable upstream: infrastructure time. */
   readonly onPause?: (pause: RetainedExecutorPause) => Promise<void>
   /** Take over a stopped manager's end-of-turn workspace capture, run after the turn's result
@@ -611,7 +623,7 @@ export interface RetainedChildRecovery {
 
 /** @internal A leaf's later invocation: its own task, input and execution identity, and the
  *  environment admission of the invocation it continues. */
-export interface RetainedLeafContinuation {
+export interface RetainedLeafContinuation extends Partial<CarriedModelSelection> {
   readonly task: unknown
   readonly inputSeq: number
   readonly executionId: string

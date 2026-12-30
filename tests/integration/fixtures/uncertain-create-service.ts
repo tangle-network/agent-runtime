@@ -63,6 +63,8 @@ let rootStartup:
   | undefined
 const ledger = join(directory, 'service-ledger.jsonl')
 const stopping = new AbortController()
+/** The scenarios whose service takes a model for the next turn, and fences that turn's predecessor. */
+const selectsNextTurn = scenario === 'model-selection' || scenario.includes('-transport-')
 const staged = new Map<string, NonNullable<AgentRunModelChangeCapability['selection']>>()
 
 let releaseSteeredRun!: () => void
@@ -613,7 +615,7 @@ async function runtime(
     if (scenario.startsWith('dispatch-')) note('required-capture-capabilities', { environmentId })
     return json(response, 200, {
       ...runtimeCapabilities,
-      ...(scenario === 'model-selection' && {
+      ...(selectsNextTurn && {
         dispatch: { ...runtimeCapabilities.dispatch, previousRun: true },
       }),
       ...(scenario.startsWith('dispatch-')
@@ -853,12 +855,18 @@ async function runtime(
     )
       return jsonError(response, 409, { message: 'steer does not match the active execution' })
     // The Sidecar acknowledges that the exact execution has stopped instead of failing the request.
-    const status = current.status === 'running' ? 'queued' : 'not_live'
+    // A model for the next turn is also taken between turns, while the session still has this run.
+    const boundary =
+      'modelChange' in instruction ? instruction.modelChange.boundary : 'next_model_request'
+    const latest = state.runs.filter((run) => run.sessionId === sessionId).at(-1) === current
+    const status =
+      current.status === 'running' || (boundary === 'next_turn' && latest) ? 'queued' : 'not_live'
     if ('modelChange' in instruction) {
-      const live = scenario === 'overlapping-model-selection'
+      const live = boundary === 'next_model_request'
       if (
-        (!live && scenario !== 'model-selection') ||
-        instruction.modelChange.boundary !== (live ? 'next_model_request' : 'next_turn')
+        live
+          ? scenario !== 'overlapping-model-selection' && scenario !== 'model-selection'
+          : !selectsNextTurn
       )
         throw new Error('unexpected model selection for this service')
       const acknowledgement = {
@@ -956,10 +964,10 @@ async function runtime(
         status: run.status,
         activeExecutionId: run.executionId,
         latestExecutionId: run.executionId,
-        ...((scenario === 'model-selection' || scenario === 'overlapping-model-selection') && {
+        ...((selectsNextTurn || scenario === 'overlapping-model-selection') && {
           modelChange: {
             run: run.runControlRef,
-            boundary: scenario === 'model-selection' ? 'next_turn' : 'next_model_request',
+            boundary: selectsNextTurn ? 'next_turn' : 'next_model_request',
             selection: staged.get(run.executionId),
           },
         }),
