@@ -311,6 +311,13 @@ describe('supervisePursuit durable terminal records', () => {
     ])
   })
 
+  it('records a result whose text holds half a character', () => {
+    const cut = { kind: 'no-winner', tree: { root: 'r' }, reason: 'could not delete \ud83c' }
+    const whole = { ...cut, reason: 'could not delete \ufffd' }
+    expect(settleRecordJson(cut)).toBe(canonicalCandidateJson(whole))
+    expect(settleRecordDigest(cut)).toBe(settleRecordDigest(whole))
+  })
+
   it('releases the environment a retained child holds before recording the settle', async () => {
     // The Discovery Lab path the leak was measured on (2026-09-11): a pursuit whose child failed with
     // its retained execution unreconciled settled `no-winner`, recorded result.json, and kept the

@@ -92,8 +92,11 @@ async function attemptDestroy(
   const isLastAsk = unprovenCloseIsFinal(name)
   try {
     const owner = releaseTarget(state.retained, target)
-    const answer: unknown = await awaitAbortable(Promise.resolve(owner.destroy?.()), cleanupSignal)
-    assertProvenClose(name, answer)
+    // Taken inside the awaited work: an answer that comes after this wait was cut short still counts.
+    const closed = Promise.resolve(owner.destroy?.()).then((answer: unknown) =>
+      assertProvenClose(name, answer),
+    )
+    await awaitAbortable(closed, cleanupSignal)
     state.destroyed = true
     return { destroyed: true }
   } catch (error) {
