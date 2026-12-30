@@ -10,6 +10,7 @@
 import { randomUUID } from 'node:crypto'
 import type { LeadMessage } from '../../mcp/tools/coordination-events'
 import { sleep } from '../util'
+import { errMessage } from './error-message'
 import { INBOX_RECEIPT_KEY, type InboxReceipt } from './inbox'
 
 /** The wait before a parked message is offered. It doubles while the execution refuses. */
@@ -152,16 +153,17 @@ function answered(
       resolve(receipt)
     }
     // An offer can cross the end of its turn. Its answer still comes, or the outcome is unknown.
+    const unconfirmed = (reason: string): void =>
+      settle({ status: 'failed', messageId, cause: 'unconfirmed', reason })
     const ended = (): void =>
       void sleep(LAST_ANSWER_MS, settled.signal).then(() =>
-        settle({
-          status: 'failed',
-          messageId,
-          cause: 'unconfirmed',
-          reason: 'the turn ended before the execution answered',
-        }),
+        unconfirmed('the turn ended before the execution answered'),
       )
     signal.addEventListener('abort', ended, { once: true })
-    if (!send(settle)) settle(undefined)
+    try {
+      if (!send(settle)) settle(undefined)
+    } catch (error) {
+      unconfirmed(`the execution failed on it: ${errMessage(error)}`)
+    }
   })
 }

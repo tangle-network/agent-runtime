@@ -87,7 +87,9 @@ export interface WorkerSteerAcknowledgement {
   readonly requestedAt: string
   readonly observedAt: string
   readonly detail: string
-  /** The child coordination instruction id or the root operation id, for correlation with the recipient. */
+  /** The id the recipient saw, which its own `supervisor_input_observed` event names: the child
+   *  coordination instruction id, or the root operation id. A root steer that a running turn refused
+   *  is offered again as `<operationId>#2`, so join the recipient's events on this id. */
   readonly messageId?: string
   /** Evidence available at acknowledgement time. Older records do not distinguish these stages. */
   readonly deliveryStage?: 'queued' | 'offered' | 'consumed'

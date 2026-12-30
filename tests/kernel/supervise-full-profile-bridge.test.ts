@@ -1267,7 +1267,10 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
     expect(cancels).toEqual([chats[0]])
   })
 
-  it('continues a worker in its session when its model goes silent past the run limit', async () => {
+  it.each([
+    ['continues in its session', undefined],
+    ['fails when it has no turn left', 1],
+  ])('a worker whose model goes silent past the run limit %s', async (_then, maxTurns) => {
     const chats: BridgeRequest[] = []
     const cancels: string[] = []
     server = createBridgeServer(
@@ -1301,13 +1304,34 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
       backend: 'bridge',
       bridgeUrl: `http://127.0.0.1:${port}`,
       bridgeBearer: 'test-token',
-    })({ profile: codexTestProfile('worker'), harness: null }, { signal })
-    await withRuntimeLimits({ 'model-silence-seconds': 0.3 }, async () => {
+    })(
+      {
+        profile: {
+          ...codexTestProfile('worker'),
+          model: {
+            provider: 'openai',
+            default: 'test',
+            ...(maxTurns === undefined ? {} : { metadata: { maxTurns } }),
+          },
+        },
+        harness: null,
+      },
+      { signal },
+    )
+    const worked = withRuntimeLimits({ 'model-silence-seconds': 0.3 }, async () => {
       for await (const _event of executor.execute(
         'Do the work.',
         signal,
       ) as AsyncIterable<unknown>);
     })
+    if (maxTurns !== undefined) {
+      // An unfinished turn is no result: the worker must not settle as done with an empty answer.
+      await expect(worked).rejects.toThrow('sent nothing for 300 ms with no tool call open')
+      expect(cancels).toEqual(chats.map(({ run_id }) => run_id))
+      expect(chats).toHaveLength(1)
+      return
+    }
+    await worked
     expect(chats.map(({ messages }) => messages.at(-1)?.content)).toEqual([
       'Do the work.',
       LEAF_CONTINUATION_TASK,
