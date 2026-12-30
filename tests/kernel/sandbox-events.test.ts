@@ -184,6 +184,27 @@ describe('sumSandboxUsage — meter an openSandboxRun turn', () => {
     })
   })
 
+  it('doubts a bill below the cost the running count had already reported', () => {
+    const running = (cost: number): SandboxEvent => ({
+      type: 'usage',
+      data: { usageMode: 'cumulative', tokenUsage: { inputTokens: 90, outputTokens: 1, cost } },
+    })
+    const billed: SandboxEvent = { type: 'done', data: { totalCostUsd: 0.25 } }
+    const floor = {
+      input: 90,
+      output: 1,
+      tokensKnown: false,
+      tokensUnknownReason: 'the turn ended before its harness reported a final count',
+    }
+    expect(sumSandboxUsage([running(0.5), billed])).toEqual({
+      ...floor,
+      costUsd: 0.5,
+      usdKnown: false,
+    })
+    // A running cost below the bill is only an earlier reading of it.
+    expect(sumSandboxUsage([running(0.125), billed])).toEqual({ ...floor, costUsd: 0.25 })
+  })
+
   it('doubts tokens and dollars apart when a cumulative receipt regresses in one of them', () => {
     const call: SandboxEvent = {
       type: 'llm_call',

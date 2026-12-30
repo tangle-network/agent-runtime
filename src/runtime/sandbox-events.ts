@@ -433,8 +433,9 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
           usdKnown: false,
           tokensUnknownReason: 'the turn ended before its harness reported a final count',
         }
-        if (billed) {
-          // The bill is already credited, so this count adds tokens and no dollars.
+        // The bill is already credited, so this count adds tokens and no dollars. A running cost
+        // above the bill contradicts it: the difference stays, and the price is unknown.
+        if (billed && !receipt.costUsd) {
           receipt.costUsd = 0
           delete receipt.usdKnown
         }
