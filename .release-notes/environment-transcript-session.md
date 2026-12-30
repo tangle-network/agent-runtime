@@ -1,0 +1,3 @@
+type: patch
+---
+A transcript read from a retained Sandbox names its native session. When the run has ended and the box's own record names the opencode session, the capture exports that session with its subagents, and `source` carries `nativeSessionId` and `coverageComplete: true` beside the exact node, environment, session and execution Runtime dispatched, so `readVerifiedHarnessTranscript` accepts it. The capture then holds that session's files only. A running session, a missing subagent or a record for another session stays incomplete, as before. Each capture of an opencode Sandbox turn now also exports the agent's own session, about 2 s.
