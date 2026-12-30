@@ -657,8 +657,9 @@ class ScopeSpawner<Out> {
     const { args } = this.deps
     const controller = new AbortController()
     const { recovery } = child
-    // A recovered manager is stopped at its deadline without asking, and with it every worker below
-    // it: its tree is restored only after this deadline is enforced (agent-runtime#3311).
+    // A recovered manager is stopped at its deadline without asking. When the deadline passed while
+    // the run was down, every worker below it goes with it unasked: its tree is restored only after
+    // this deadline is enforced. In a live run a recovered leaf below it is asked (agent-runtime#3311).
     if (
       recovery !== undefined &&
       recovery.spawned.ownedTreeRoot === undefined &&
