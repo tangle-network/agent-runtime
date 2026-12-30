@@ -427,7 +427,13 @@ export class EnvironmentPlace {
   handOver(to: EnvironmentPlace): void {
     for (const [key, entry] of this.entries) to.entries.set(key, entry)
     this.entries.clear()
-    if (this.offer !== undefined) this.state.offers.delete(this.offer)
+    this.dropOffers()
+  }
+
+  /** Also an offer whose lender ended before it could withdraw it. */
+  private dropOffers(): void {
+    for (const offer of this.state.offers) if (offer.place === this) this.state.offers.delete(offer)
+    this.offer = undefined
   }
 
   /** Offer this node's environment to whoever waits for a place, until `withdraw`. `signal` aborts
@@ -470,7 +476,7 @@ export class EnvironmentPlace {
   /** The node ended. A place with nothing in it is free; any other waits for `release`. */
   settle(release: () => Promise<EnvironmentRelease>): void {
     this.dropUnused()
-    if (this.offer !== undefined) this.state.offers.delete(this.offer)
+    this.dropOffers()
     this.state.kept.delete(this)
     if (this.entries.size > 0) {
       this.offer = { place: this, release, retryAt: 0, failures: 0 }

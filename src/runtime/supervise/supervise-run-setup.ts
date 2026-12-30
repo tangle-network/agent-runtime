@@ -347,6 +347,7 @@ function assertEnvironmentPlaces(options: SuperviseOptions): void {
       "supervise: environmentPlaces cannot count the environments of a 'sandbox' driverBackend; use a 'provider' backend",
     )
 }
+
 function assertWorkerSeams(options: SuperviseOptions): void {
   assertEnvironmentPlaces(options)
   if (options.makeWorkerAgent && options.authorizeSpawn) {
