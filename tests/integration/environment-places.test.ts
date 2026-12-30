@@ -43,7 +43,6 @@ async function service(faults: Faults) {
   const names = new Map<string, string>()
   const wrap = (environment: Environment): Environment => ({
     ...environment,
-    metadata: environment.metadata,
     session: (...args) => {
       const session = environment.session!(...args)
       return {
@@ -134,14 +133,19 @@ async function team(
   return { kind: result.kind, ended, openAtStart }
 }
 
-it('a create the provider refuses for good frees its place for the next worker', async () => {
+it.each([
+  'keep',
+  'release',
+] as const)('a create refused for good frees its place for the next worker (%s)', async (retainedAtSettlement) => {
   const { provider, creates, standing } = await service({
     refuse: (name) => {
       if (name === 'bad') throw failure(400, 'no such image')
     },
   })
   const places = createEnvironmentPlaces(1)
-  const { kind, ended } = await team(['bad', 'good'], provider, places)
+  const { kind, ended } = await team(['bad', 'good'], provider, places, {
+    retainedAtSettlement,
+  })
   expect({ kind, good: ended.good }, JSON.stringify(ended)).toEqual({ kind: 'winner', good: 'done' })
   expect(ended.bad).toContain('down')
   // The second ask, under the same key, is what proves that nothing stands.

@@ -221,7 +221,8 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
  * step is the one its own settlement or the run's end uses: the hold of a budget stop, a finished
  * manager's environment, a failed delete, a retained execution its manager already heard end. What
  * is left is a create whose answer was lost, which only its place can still name. An execution that
- * may still finish is no one's to end in a run whose resume recovers it.
+ * may still finish is no one's to end in a run whose resume recovers it. One whose create never
+ * named an environment did not start, so its create is settled in every run.
  */
 async function releaseSettledEnvironment<Out>(
   scope: Scope<Out>,
@@ -231,9 +232,17 @@ async function releaseSettledEnvironment<Out>(
 ): Promise<EnvironmentRelease> {
   const run = args.environmentPlaces!
   const place = run.of(child.id, args.depth + 1)
+  // Until the settlement is published, neither the release sweep nor the retries see this child.
+  if (!isTerminalNodeStatus(child.status)) return 'wait'
   const pending = child.recoveryPending === true
+  const named = (environmentId?: string) =>
+    (child.readHeldEnvironments?.() ?? []).some(
+      (held) => environmentId === undefined || held.environmentId === environmentId,
+    )
   if (pending && run.keeps)
-    return { kept: 'its execution may still finish, and a resume of this run recovers it' }
+    return child.ownedTreeRoot === undefined && !named()
+      ? place.releaseUnnamed(undefined, named)
+      : { kept: 'its execution may still finish, and a resume of this run recovers it' }
   const steps = [
     () => releaseHeld(child, 'hold-ceiling'),
     async () => {
@@ -247,14 +256,11 @@ async function releaseSettledEnvironment<Out>(
     await step()
     if (place.held === 0) return 'released'
   }
-  const named = new Set(
-    (child.readHeldEnvironments?.() ?? []).map((environment) => environment.environmentId),
-  )
   return place.releaseUnnamed(
-    child.teardownPermanent === true && named.size > 0
+    child.teardownPermanent === true && named()
       ? (child.teardownDetail ?? 'its environment is kept as evidence')
       : undefined,
-    (environmentId) => named.has(environmentId),
+    named,
   )
 }
 
