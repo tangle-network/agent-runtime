@@ -1,4 +1,5 @@
 import type { AgentEnvironment } from '@tangle-network/agent-interface/environment-provider'
+import { unprovenClose } from '../environment-close-answer'
 import { environmentGone } from '../retained-interactive-lifecycle'
 import { awaitAbortable } from '../retained-run-binding'
 import { releaseTarget } from '../retained-run-start'
@@ -66,6 +67,14 @@ async function attemptDestroy(
   const target = state.environment
   if (target === undefined) return { destroyed: true }
   await state.fileOutput?.settled()
+  // `sourcePreservationRequired` covers the transcript debts too, so the narrower one answers first.
+  if (state.transcriptPreservationRequired || state.transcriptPersistenceFailed) {
+    return {
+      destroyed: false,
+      detail: 'provider native transcript retention is incomplete; source environment preserved',
+      permanent: true,
+    }
+  }
   if (state.sourcePreservationRequired) {
     return {
       destroyed: false,
@@ -73,17 +82,13 @@ async function attemptDestroy(
       permanent: true,
     }
   }
-  if (state.sourcePreservationRequired) {
-    return {
-      destroyed: false,
-      detail: 'provider native transcript retention is incomplete; source environment preserved',
-      permanent: true,
-    }
-  }
   if (state.destroyed) return { destroyed: true }
   try {
     const owner = releaseTarget(state.retained, target)
-    await awaitAbortable(Promise.resolve(owner.destroy?.()), cleanupSignal)
+    const answer: unknown = await awaitAbortable(Promise.resolve(owner.destroy?.()), cleanupSignal)
+    const unproven = unprovenClose(answer)
+    // Not permanent, and `state.destroyed` stays false: a later caller may ask again.
+    if (unproven !== undefined) return { destroyed: false, detail: unproven }
     state.destroyed = true
     return { destroyed: true }
   } catch (error) {

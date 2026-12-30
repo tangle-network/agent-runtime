@@ -1,11 +1,8 @@
 import type { AgentExactRunControlRef } from '@tangle-network/agent-interface'
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
 import { contentAddress } from '../../durable/content-address'
-import {
-  describeRetainedNativeStops,
-  NATIVE_STOP_UNCONFIRMED,
-  stopRetainedNativeExecution,
-} from '../retained-native-stop'
+import { assertProvenClose, NATIVE_STOP_UNCONFIRMED } from '../environment-close-answer'
+import { describeRetainedNativeStops, stopRetainedNativeExecution } from '../retained-native-stop'
 import { limitTimeoutSignal, RUNTIME_LIMIT_DEFAULTS, runtimeLimitMs } from '../runtime-limits'
 import { runAbortable } from './abortable'
 import { armSilenceTimer } from './deadline'
@@ -467,7 +464,7 @@ function ownerEnvironmentDestroy(
       throw new PermanentReleaseRefusal('provider returned another retained environment')
     if (!environment.destroy)
       throw new PermanentReleaseRefusal('provider cannot destroy the retained environment')
-    await environment.destroy()
+    assertProvenClose(await environment.destroy())
   })()
   const entry = { destroy, since: Date.now() }
   destroys.set(environmentId, entry)

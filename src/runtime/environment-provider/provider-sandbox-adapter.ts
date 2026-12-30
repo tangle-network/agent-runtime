@@ -35,6 +35,7 @@ import type {
   SandboxEvent,
   SandboxInstance,
 } from '@tangle-network/sandbox'
+import { assertProvenClose } from '../environment-close-answer'
 import { sameControlCoordinates } from '../retained-run-binding'
 import {
   modelSendBudgetDigest,
@@ -401,7 +402,7 @@ export function environmentAsSandboxInstance(
         }
       : {}),
     async delete(): Promise<void> {
-      await environment.destroy?.()
+      assertProvenClose(await environment.destroy?.())
     },
   }
   return box as unknown as SandboxInstance
