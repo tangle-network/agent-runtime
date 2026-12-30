@@ -28,7 +28,7 @@ if (scenario.kind === 'abort') {
   setInterval(() => {}, 100)
 } else {
   if (scenario.kind !== 'auth') {
-    const result = JSON.stringify({
+    const result = scenario.result ?? JSON.stringify({
       delivered: true,
       failure: {
         code: 'credential-refused',

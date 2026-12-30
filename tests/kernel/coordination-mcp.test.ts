@@ -91,13 +91,10 @@ describe('coordination MCP over a live Scope — the real keystone (HTTP → MCP
           toolNames: ['spawn_worker', 'observe_agent'],
           authentication: true,
         })
+        const request = (name: string, args: unknown) =>
+          jsonRpc(mcp.url, 'tools/call', { name, arguments: args }, mcp.headers)
         const call = async (name: string, args: unknown) => {
-          const response = await jsonRpc(
-            mcp.url,
-            'tools/call',
-            { name, arguments: args },
-            mcp.headers,
-          )
+          const response = await request(name, args)
           expect(response.error).toBeUndefined()
           return JSON.parse(response.result.content[0].text)
         }
@@ -117,9 +114,30 @@ describe('coordination MCP over a live Scope — the real keystone (HTTP → MCP
               outputOffset,
             })
             expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(64 * 1024)
-            chunks.push(page.outputPage.text)
-            outputOffset = page.outputPage.nextOffset
+            const { text, nextOffset, totalChars } = page.outputPage
+            // Every page but the last is full, and the last ends where the retained text does.
+            expect(text).toHaveLength(Math.min(16_384, totalChars - outputOffset))
+            chunks.push(text)
+            outputOffset = nextOffset
           } while (outputOffset !== null)
+          const total = chunks.join('').length
+          const read = { workerId, outputPath: ['content'] }
+          const part = await call('observe_agent', { ...read, outputOffset: 16_380, outputLimit: 9 })
+          expect(part.outputPage).toMatchObject({
+            text: chunks.join('').slice(16_380, 16_389),
+            offset: 16_380,
+            nextOffset: 16_389,
+            totalChars: total,
+          })
+          for (const [bound, refusal] of [
+            [{ outputLimit: 16_385 }, /outputLimit must be an integer from 1 to 16384/],
+            [{ outputLimit: 0 }, /outputLimit must be an integer from 1 to 16384/],
+            [{ outputOffset: -1 }, /outputOffset must be a nonnegative safe integer/],
+            [{ outputOffset: total + 1 }, /outputOffset exceeds the retained output/],
+          ] as const)
+            expect(JSON.stringify(await request('observe_agent', { ...read, ...bound }))).toMatch(
+              refusal,
+            )
           reconstructed = JSON.parse(chunks.join(''))
           expect(await blobs.get(settled.outRef)).toEqual(output)
           const direct = await call('observe_agent', { outRef: settled.outRef })

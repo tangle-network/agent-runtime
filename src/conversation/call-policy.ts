@@ -14,7 +14,9 @@
  * @stable
  */
 
-/** Pure judgment of whether an error is worth retrying. Defaults: TimeoutError, AbortError, fetch-level network errors. */
+import { BackendTransportError } from '../errors'
+
+/** Pure judgment of whether an error is worth retrying. Defaults: TimeoutError, AbortError, fetch-level network errors, and an HTTP status that says to ask again. */
 export type RetryableErrorPredicate = (err: unknown) => boolean
 
 /** Backoff between attempts. Constant ms, or `(attempt: 1-indexed) => ms`. */
@@ -58,12 +60,15 @@ export class DeadlineExceededError extends Error {
 }
 
 /**
- * Default retryable classification — network/timeout class errors. Errors
+ * Default retryable classification — network/timeout class errors, and a transport error by its
+ * HTTP status (408, 429, 5xx). Errors
  * a model deliberately throws (validation, refusal, 4xx) are not retried;
  * those represent real outcomes, not transient infrastructure faults.
  */
 export const defaultIsRetryable: RetryableErrorPredicate = (err) => {
   if (err instanceof DeadlineExceededError) return true
+  if (err instanceof BackendTransportError && err.status !== undefined)
+    return err.status === 408 || err.status === 429 || err.status >= 500
   if (err instanceof Error) {
     const name = err.name
     const message = err.message.toLowerCase()
