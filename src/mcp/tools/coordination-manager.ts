@@ -229,6 +229,8 @@ export function createCoordinationToolsForManager(
     steerWorker: messages.steerWorker,
     cancelWorker: (workerId, reason, operation) =>
       cancelWorker({ opts, spawn: spawnAdmission, actions }, workerId, reason, operation),
+    abortWorker: spawnAdmission.abortWorker,
+    nodeForWorker,
     timed: (tool) => timeCoordinationTool(bus, tool),
   })
   const externalTools = tools.map((tool) =>

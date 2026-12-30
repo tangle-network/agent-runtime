@@ -209,6 +209,8 @@ export const scopeNodeReaders = new WeakMap<
   {
     readonly root: NodeId
     readonly read: (id: NodeId) => NodeSnapshot | undefined
+    /** Abort one child, also one this process recovered and never spawned. False: no such child. */
+    readonly abort: (id: NodeId, reason?: string) => boolean
     readonly childCount: number
     readonly counts: { readonly live: number; readonly queued: number }
     readonly freeSlots: number | null

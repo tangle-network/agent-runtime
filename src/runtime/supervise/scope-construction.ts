@@ -1,6 +1,7 @@
 import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 import { ValidationError } from '../../errors'
 import { notifyRuntimeHookEvent } from '../../runtime-hooks'
+import { RunCancellationReason } from './abortable'
 import { checkInIdleMs } from './deadline'
 import { freeSlots } from './dispatch'
 import { driverRetryHistory } from './driver-retry-history'
@@ -159,6 +160,11 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
     read(id) {
       const child = children.get(id)
       return child === undefined ? undefined : nodeSnapshot(args.parentId, child)
+    },
+    abort(id, reason) {
+      const child = children.get(id)
+      child?.abortChild(new RunCancellationReason('worker-handle', reason ?? 'worker cancelled'))
+      return child !== undefined
     },
   })
   childDrains.set(scope, async () => {
