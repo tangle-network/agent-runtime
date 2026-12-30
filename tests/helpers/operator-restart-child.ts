@@ -106,11 +106,7 @@ const operate = async (scope: Scope<unknown>): Promise<never> => {
     scope,
     blobs: context.blobs,
     makeWorkerAgent: (profile) => {
-      const executorSpec: AgentSpec = {
-        profile,
-        harness: profile.harness ?? null,
-        executorFactory: cloudWorker,
-      }
+      const executorSpec: AgentSpec = { profile, harness: null, executorFactory: cloudWorker }
       return {
         name: 'worker',
         act: async () => {
