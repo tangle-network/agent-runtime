@@ -2,11 +2,11 @@
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { expect, it, onTestFinished } from 'vitest'
+import { defineConversation } from '../../src/conversation/index'
 import {
   type AgentExecutionBackend,
   BackendTransportError,
   createIterableBackend,
-  defineConversation,
   type RuntimeStreamEvent,
   runConversation,
 } from '../../src/index'

@@ -15,12 +15,11 @@ const BRIDGE = {
   repository: 'https://github.com/drewstone/cli-bridge.git',
   commit: '8a13224648c44e56ae12dc10252247ff282bb162',
 }
-const CLAUDE = {
-  archive:
-    'https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.358.tgz',
-  integrity:
-    'sha512-hJzq7K+oWwLZAe6VlpCAvk2WE3ZQKybzSveBE3a+9VD5ICQHkoc+J5wu1aiabJuTafMImHES9i9CQYI6LfF1KA==',
-}
+// Two plain strings: check-model-execution-boundary has to read where a fetch goes.
+const CLAUDE_ARCHIVE =
+  'https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.358.tgz'
+const CLAUDE_INTEGRITY =
+  'sha512-hJzq7K+oWwLZAe6VlpCAvk2WE3ZQKybzSveBE3a+9VD5ICQHkoc+J5wu1aiabJuTafMImHES9i9CQYI6LfF1KA=='
 const TESTS = ['tests/integration/runtime-failure-bridge.test.ts']
 
 if (process.platform !== 'linux' || process.arch !== 'x64')
@@ -64,12 +63,12 @@ async function installBridge() {
 }
 
 async function installClaude() {
-  const response = await fetch(CLAUDE.archive, { signal: stop.signal })
-  if (!response.ok) throw new Error(`${CLAUDE.archive} answered ${response.status}`)
+  const response = await fetch(CLAUDE_ARCHIVE, { signal: stop.signal })
+  if (!response.ok) throw new Error(`${CLAUDE_ARCHIVE} answered ${response.status}`)
   const bytes = Buffer.from(await response.arrayBuffer())
   const integrity = `sha512-${createHash('sha512').update(bytes).digest('base64')}`
-  if (integrity !== CLAUDE.integrity)
-    throw new Error(`${CLAUDE.archive} is ${integrity}, not ${CLAUDE.integrity}`)
+  if (integrity !== CLAUDE_INTEGRITY)
+    throw new Error(`${CLAUDE_ARCHIVE} is ${integrity}, not ${CLAUDE_INTEGRITY}`)
   const archive = join(scratch, 'claude.tgz')
   writeFileSync(archive, bytes)
   await run('tar', ['-xzf', archive, 'package/claude'])
