@@ -105,12 +105,13 @@ export type GateDecision =
   | { readonly kind: 'stop'; readonly reason: string; readonly by: string; readonly note?: string }
 
 /** The coordination layer's gate decider: the caller's decision, marked `replayed` when it came
- *  from the run journal instead of the caller, so its ledger row is not journaled twice. */
+ *  from the run journal instead of the caller, so its ledger row is not journaled twice. It settles
+ *  once `signal` aborts: with undefined, or with an answer that was recorded just in time. */
 export type DecideGate = (
   request: GateRequest,
   /** Aborted once the flow no longer waits for this answer. */
   signal?: AbortSignal,
-) => Promise<GateDecision & { readonly replayed?: boolean }>
+) => Promise<(GateDecision & { readonly replayed?: boolean }) | undefined>
 
 /** A decision's facts on its ledger row and journal twin. */
 export type GateDecisionRecord = {

@@ -1,5 +1,5 @@
 import type { RuntimeFailureCause } from '../runtime/failure-cause'
-import { type AskedGate, readGateDecisions } from '../runtime/supervise/graph-decisions'
+import { type AskedGate, openGates } from '../runtime/supervise/graph-decisions'
 import { type RunCancelRequest, readRunCancelRequest } from '../runtime/supervise/run-cancellation'
 import { readRunParking } from '../runtime/supervise/run-parking'
 import type { SupervisedResult } from '../runtime/supervise/types'
@@ -15,7 +15,8 @@ export interface RunState {
   readonly failureCode?: RuntimeFailureCause['code']
   readonly settle?: SupervisedResult<unknown>
   readonly cancelRequest?: RunCancelRequest
-  /** Gate visits an unsettled run has asked and nobody has answered: what it needs from a person. */
+  /** Gate visits the directory's latest run has asked and nobody has answered, until it settles:
+   *  what it needs from a person. */
   readonly awaitingGates?: readonly AskedGate[]
   /** Absent when holder liveness is unknown. This is advisory, never ownership authorization. */
   readonly holderLive?: boolean
@@ -81,9 +82,8 @@ export async function readRunState(runDir: string): Promise<RunState | undefined
     observe(node.spawnedAt)
     observe(node.settledAt)
   }
-  const awaitingGates = settle
-    ? []
-    : readGateDecisions(runDir).filter(({ answer }) => answer === undefined)
+  const runId = journal.records.at(-1)?.root ?? holder.holder?.runId
+  const awaitingGates = settle ? [] : openGates(runDir, runId)
   const lastActivityAt = latest === undefined ? undefined : new Date(latest).toISOString()
   return {
     ...(phase === undefined ? {} : { phase }),

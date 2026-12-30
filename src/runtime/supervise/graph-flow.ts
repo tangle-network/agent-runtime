@@ -880,7 +880,11 @@ export function routeLedgerEntry(
  * with the instant the journal first shows it reached, so a restart never extends a default.
  */
 export function journaledGateDecider(
-  ask: (request: GateRequest, askedAt: number, signal?: AbortSignal) => Promise<GateDecision>,
+  ask: (
+    request: GateRequest,
+    askedAt: number,
+    signal?: AbortSignal,
+  ) => Promise<GateDecision | undefined>,
   journal: SpawnJournal,
   runId: string,
   now: () => number = Date.now,

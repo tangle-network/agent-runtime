@@ -654,6 +654,8 @@ export {
   type AskedGate,
   answerGate,
   type GateAnswer,
+  type GateOutcome,
+  type GateVisit,
   loopLessons,
   readGateDecisions,
 } from './supervise/graph-decisions'

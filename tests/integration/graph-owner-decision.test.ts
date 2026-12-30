@@ -10,6 +10,7 @@ import { readRunState } from '../../src/durable/run-state'
 import { superviseGraphPursuit } from '../../src/durable/supervise-pursuit'
 import type { OtelSpan } from '../../src/otel-export'
 import { FileCorpus } from '../../src/runtime/personify/corpus'
+import { runGraph } from '../../src/runtime/supervise/graph'
 import {
   answerGate,
   loopLessons,
@@ -57,6 +58,9 @@ async function until(what: string, holds: () => boolean | Promise<boolean>): Pro
   }
 }
 
+const load = async (yaml: string) =>
+  graphFromStored((await loadGraphFile('flow.yaml', { source: yaml })).graph)
+
 const asked = (directory: string) => readGateDecisions(join(directory, 'run'))
 const journaled = async (directory: string) =>
   (await createFileRunContext(join(directory, 'run')).journal.loadTree('owner-decision')) ?? []
@@ -100,7 +104,7 @@ it('runs the branches that do not need the answer, and follows one written while
   child.kill('SIGKILL')
   expect(await exited).toBe('SIGKILL')
 
-  const visit = { gate: 'owner', visit: 1 }
+  const visit = { runId: 'owner-decision', gate: 'owner', visit: 1 }
   const run = join(directory, 'run')
   await expect(
     answerGate(run, visit, { kind: 'choose', choice: 'maybe', by: 'owner' }),
@@ -125,9 +129,9 @@ it('runs the branches that do not need the answer, and follows one written while
   expect((await answerGate(run, visit, yes)).accepted).toBe(true)
 
   let notified = 0
-  const { result } = await runOwnerFlow(directory, () => {
+  const { result } = await runOwnerFlow(directory, async () => {
     notified += 1
-    return new Promise(() => undefined)
+    return undefined
   })
   expect(result.result.kind, JSON.stringify(result.stopped)).toBe('winner')
   // The recorded answer is followed without asking anyone again, and no settled step ran twice.
@@ -159,6 +163,11 @@ it('takes the default at its first deadline, however often the run restarts, and
   await until('the gate is asked', () => asked(directory).length === 1)
   stopped.abort()
   await first
+  const visit = { runId: 'owner-decision', gate: 'owner', visit: 1 }
+  const hold = { kind: 'choose', choice: 'hold', by: 'owner' } as const
+  // The run ended, so nobody is told that an answer took effect. Reopening it asks again.
+  const between = await answerGate(run, visit, hold)
+  expect(between).toEqual({ accepted: false, closedAt: expect.any(String) })
   const askedAt = Date.parse(asked(directory)[0]?.askedAt ?? '')
   await new Promise((resolve) => setTimeout(resolve, 2_000))
 
@@ -177,21 +186,12 @@ it('takes the default at its first deadline, however often the run restarts, and
   // Restarting the clock at the reopen would have taken at least 5 s.
   expect(Date.parse(answer?.at ?? '') - askedAt).toBeLessThan(5_000)
   expect(await gateRows(directory)).toEqual([taken])
-  const late = await answerGate(
-    run,
-    { gate: 'owner', visit: 1 },
-    { kind: 'choose', choice: 'hold', by: 'owner' },
-  )
+  const late = await answerGate(run, visit, hold)
   expect(late.accepted).toBe(false)
   expect(late.answer).toEqual(answer)
 }, 60_000)
 
 it('refuses, before any work, a gate nobody can answer and a default the run would never reach', async () => {
-  const load = async (yaml: string) =>
-    graphFromStored(
-      (await loadGraphFile(join(await place(yaml), 'flow.yaml'), { source: yaml })).graph,
-    )
-  const { runGraph } = await import('../../src/runtime/supervise/graph')
   const makeLeafAgent = echoAgents(() => {
     throw new Error('no node may run')
   })
@@ -206,7 +206,7 @@ it('refuses, before any work, a gate nobody can answer and a default the run wou
   ).rejects.toThrow('needs a default of')
 })
 
-it('runs the incident loop twice: proof before fix, repair until the test passes, and the owner’s note reaches the next diagnosis', async () => {
+it('runs the incident loop: proof before fix, repair until the test passes, the owner’s note reaches the next diagnosis, and no release of an unproven fix', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'incident-loop-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const corpus = new FileCorpus(join(directory, 'lessons.jsonl'))
@@ -214,7 +214,7 @@ it('runs the incident loop twice: proof before fix, repair until the test passes
     fileURLToPath(new URL('../../examples/graphs/incident-loop.graph.yaml', import.meta.url)),
     { params: { test: 'grep -q fixed app', release: 'cp app live', live: 'grep -q fixed live' } },
   )
-  const cycle = async (runId: string, choice: 'release' | 'hold', note: string) => {
+  const cycle = async (runId: string, choice?: 'release' | 'hold', note?: string) => {
     const workspacePath = join(directory, runId, 'work')
     const runDir = join(directory, runId, 'run')
     await mkdir(workspacePath, { recursive: true })
@@ -244,19 +244,22 @@ it('runs the incident loop twice: proof before fix, repair until the test passes
         if (name !== 'fix')
           return { name, outcome: 'closed', lessons: [`${runId}: check the config first`] }
         fixes += 1
-        // The first fix is wrong, so the check sends the same node back once.
-        const change = fixes === 1 ? 'still broken\n' : 'fixed\n'
+        // The first fix is wrong, so the check sends the same node back. Without a choice to make,
+        // every fix is.
+        const change = fixes === 1 || choice === undefined ? 'still broken\n' : 'fixed\n'
         return appendFile(join(workspacePath, 'app'), change).then(() => ({ change }))
       }),
     })
-    await until('the owner is asked', () => readGateDecisions(runDir).length === 1)
-    const [open] = readGateDecisions(runDir)
-    expect(open?.request.evidence).toMatchObject({ verify: { pass: true } })
-    await answerGate(
-      runDir,
-      { gate: 'decide', visit: 1 },
-      { kind: 'choose', choice, by: 'owner', note },
-    )
+    if (choice !== undefined) {
+      await until('the owner is asked', () => readGateDecisions(runDir).length === 1)
+      const [open] = readGateDecisions(runDir)
+      expect(open?.request.evidence).toMatchObject({ verify: { pass: true } })
+      await answerGate(
+        runDir,
+        { runId, gate: 'decide', visit: 1 },
+        { kind: 'choose', choice, by: 'owner', note },
+      )
+    }
     const { result } = await running
     expect(result.result.kind, JSON.stringify(result.stopped)).toBe('winner')
     const { reflect } = (result.result as { out: { reflect: { lessons: string[] } } }).out
@@ -269,7 +272,7 @@ it('runs the incident loop twice: proof before fix, repair until the test passes
       learned: reflect.lessons,
     }))
       expect(await corpus.append(record)).toEqual({ succeeded: true })
-    return { tasks, spans, workspacePath, result }
+    return { tasks, spans, workspacePath, runDir }
   }
 
   const first = await cycle('one', 'hold', 'Never release on a Friday.')
@@ -315,4 +318,187 @@ it('runs the incident loop twice: proof before fix, repair until the test passes
   expect(new Set(second.spans.map(({ traceId }) => traceId)).size).toBe(1)
   expect(JSON.stringify(decisions)).toContain('"release"')
   expect(JSON.stringify(second.spans)).not.toContain('Good, release.')
-}, 90_000)
+
+  // A fix that never passes its test is not offered for release.
+  const third = await cycle('three')
+  expect(third.tasks.map(([name]) => name).slice(-3)).toEqual(['fix', 'brief', 'reflect'])
+  expect(readGateDecisions(third.runDir)).toEqual([])
+  await expect(readFile(join(third.workspacePath, 'live'), 'utf8')).rejects.toThrow('ENOENT')
+}, 120_000)
+
+/** One gate after one step; `ship` runs only on the owner's word. */
+const shipYaml = (rest = ''): string => `
+nodes:
+${['build', 'ship'].map(agent).join('\n')}
+gates:
+  - { id: owner, question: 'Ship it?', choices: [ship, hold] }
+entry: [build]
+edges:
+  - { kind: routes, from: build, to: owner, ${directive} }
+  - { kind: routes, from: owner, to: ship, when: { pointer: /choice, equals: ship }, ${directive} }
+  - { kind: routes, from: owner, to: { stop: held }, when: { pointer: /choice, equals: hold }, ${directive} }
+budget: { maxIterations: 60${rest} }
+check: { node: ship, pointer: /name, equals: ship }
+`
+
+it('never takes one run’s answer for another run’s, or an answer to a run that has ended', async () => {
+  const runDir = await place('')
+  const visit = { gate: 'owner', visit: 1 }
+  const ship = { kind: 'choose', choice: 'ship', by: 'owner' } as const
+  const steps: string[] = []
+  const makeLeafAgent = echoAgents((name) => {
+    steps.push(name)
+    return { name }
+  })
+  const monday = runGraph(await load(shipYaml()), { runDir, runId: 'monday', makeLeafAgent })
+  await until('monday asks', () => readGateDecisions(runDir).length === 1)
+  expect((await answerGate(runDir, { runId: 'monday', ...visit }, ship)).accepted).toBe(true)
+  expect((await monday).result.kind).toBe('winner')
+  expect(steps.splice(0)).toEqual(['build', 'ship'])
+
+  const askedOf: string[] = []
+  const tuesday = await runGraph(await load(shipYaml()), {
+    runDir,
+    runId: 'tuesday',
+    makeLeafAgent,
+    decideGate: async ({ gate }) => {
+      askedOf.push(gate)
+      return { kind: 'choose', choice: 'hold', by: 'owner' }
+    },
+  })
+  expect(askedOf).toEqual(['owner'])
+  expect(tuesday.stopped?.reason).toBe('held')
+  expect(steps.splice(0)).toEqual(['build'])
+
+  const runId = 'wednesday'
+  const ended = await runGraph(await load(shipYaml(', deadlineMs: 1500')), {
+    runDir,
+    runId,
+    makeLeafAgent,
+  })
+  expect(ended.result.kind).toBe('no-winner')
+  const late = await answerGate(runDir, { runId, ...visit }, ship)
+  expect(late).toEqual({ accepted: false, closedAt: expect.any(String) })
+  const asked = readGateDecisions(runDir)
+  expect(asked.map(({ runId: by, answer }) => [by, answer?.decision.kind])).toEqual([
+    ['monday', 'choose'],
+    ['tuesday', 'choose'],
+    ['wednesday', undefined],
+  ])
+  const settledAt = new Date().toISOString()
+  expect(loopLessons({ loop: 'ship', runId, settledAt, asked })).toEqual([])
+  expect(loopLessons({ loop: 'ship', runId: 'tuesday', settledAt, asked })).toHaveLength(1)
+}, 60_000)
+
+it('prompts the caller for one gate at a time, and closes a prompt that another channel answered', async () => {
+  const runDir = await place('')
+  const runId = 'two-gates'
+  const graph = await load(`
+nodes:
+${['build', 'left', 'right', 'done'].map(agent).join('\n')}
+gates:
+  - { id: first, question: 'Left?', choices: [go, no] }
+  - { id: second, question: 'Right?', choices: [go, no] }
+entry: [build]
+edges:
+  - { kind: routes, from: build, to: [left, right], ${directive} }
+  - { kind: routes, from: left, to: first, ${directive} }
+  - { kind: routes, from: right, to: second, ${directive} }
+  - { kind: routes, from: first, to: { finish: left }, when: { pointer: /choice, equals: go }, ${directive} }
+  - { kind: routes, from: first, to: { stop: held }, when: { pointer: /choice, equals: no }, ${directive} }
+  - { kind: routes, from: second, to: done, when: { pointer: /choice, equals: go }, ${directive} }
+  - { kind: routes, from: second, to: { stop: held }, when: { pointer: /choice, equals: no }, ${directive} }
+budget: { maxIterations: 60 }
+check: { node: done, pointer: /name, equals: done }
+`)
+  const prompts: Array<{ gate: string; type: (choice: string) => void }> = []
+  const open = new Set<string>()
+  const closed: string[] = []
+  const running = runGraph(graph, {
+    runDir,
+    runId,
+    makeLeafAgent: echoAgents((name) => ({ name })),
+    decideGate: ({ gate }, signal) =>
+      new Promise((resolve) => {
+        open.add(gate)
+        expect(open.size).toBe(1)
+        prompts.push({
+          gate,
+          type: (choice) => {
+            open.delete(gate)
+            resolve({ kind: 'choose', choice, by: 'terminal' })
+          },
+        })
+        signal.addEventListener('abort', () => {
+          if (open.delete(gate)) closed.push(gate)
+        })
+      }),
+  })
+  await until('both gates are asked', () => readGateDecisions(runDir).length === 2)
+  await until('one prompt is open', () => prompts.length === 1)
+  const shown = prompts[0]?.gate as string
+  await answerGate(
+    runDir,
+    { runId, gate: shown, visit: 1 },
+    { kind: 'choose', choice: 'go', by: 'phone' },
+  )
+  await until('the other gate prompts', () => prompts.length === 2)
+  expect(closed).toEqual([shown])
+  prompts[1]?.type('go')
+  const { result } = await running
+  expect(result.kind).toBe('winner')
+  expect(
+    readGateDecisions(runDir)
+      .map(({ answer }) => answer?.decision.by)
+      .sort(),
+  ).toEqual(['phone', 'terminal'])
+}, 60_000)
+
+it('starts nothing for an answer once another branch has stopped the flow', async () => {
+  const steps: string[] = []
+  let letDocsEnd: () => void = () => undefined
+  const docsMayEnd = new Promise<void>((resolve) => {
+    letDocsEnd = resolve
+  })
+  let sayStopped: () => void = () => undefined
+  const flowStopped = new Promise<void>((resolve) => {
+    sayStopped = resolve
+  })
+  const { result, stopped, ledger } = await runGraph(
+    await load(`
+nodes:
+${['build', 'brief', 'docs', 'ship'].map(agent).join('\n')}
+gates:
+  - { id: owner, question: 'Ship it?', choices: [ship, hold] }
+entry: [build]
+edges:
+  - { kind: routes, from: build, to: [brief, docs], ${directive} }
+  - { kind: routes, from: docs, to: { stop: unsafe }, ${directive} }
+  - { kind: routes, from: brief, to: owner, ${directive} }
+  - { kind: routes, from: owner, to: ship, when: { pointer: /choice, equals: ship }, ${directive} }
+  - { kind: routes, from: owner, to: { stop: held }, when: { pointer: /choice, equals: hold }, ${directive} }
+budget: { maxIterations: 60 }
+check: { node: ship, pointer: /name, equals: ship }
+`),
+    {
+      decideGate: async () => ({ kind: 'choose', choice: 'ship', by: 'owner' }),
+      // The decision row is slow to commit, and the other branch stops the flow meanwhile.
+      onCoordinationEvent: async (_context, _id, { event }) => {
+        if (event.type !== 'route') return
+        if (event.route.kind === 'stopped') sayStopped()
+        if (event.route.kind !== 'traversal' || event.route.gate === undefined) return
+        letDocsEnd()
+        await flowStopped
+      },
+      makeLeafAgent: echoAgents(async (name) => {
+        steps.push(name)
+        if (name === 'docs') await docsMayEnd
+        return { name }
+      }),
+    },
+  )
+  expect(result.kind).toBe('no-winner')
+  expect(stopped?.reason).toBe('unsafe')
+  expect(steps).not.toContain('ship')
+  expect(ledger.map(({ to }) => to)).not.toContain('ship')
+}, 30_000)

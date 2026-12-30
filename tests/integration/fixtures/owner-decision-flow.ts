@@ -38,7 +38,7 @@ export function echoAgents(onRun: (name: string, task: unknown) => unknown): Mak
   }
 }
 
-export async function runOwnerFlow(directory: string, decideGate?: () => Promise<never>) {
+export async function runOwnerFlow(directory: string, decideGate?: () => Promise<undefined>) {
   const { graph } = await loadGraphFile(join(directory, 'flow.yaml'))
   return superviseGraphPursuit(graphFromStored(graph), {
     pursuitId: 'owner-decision',

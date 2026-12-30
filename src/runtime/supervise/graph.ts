@@ -43,7 +43,7 @@ import {
 } from './continuation-data'
 import { runtimeFlowBrain } from './flow-brain'
 import { graphExecutionOptions } from './graph-backend'
-import { gateAsker } from './graph-decisions'
+import { closeGates, gateAsker } from './graph-decisions'
 import { bindGraphDeriveNodes, type GraphNodeDerive } from './graph-derive'
 import {
   createFlowRun,
@@ -294,7 +294,7 @@ export interface AgentGraph {
    *  per choice leaves it, matching `{ pointer: '/choice', equals: <choice> }`. The answer comes
    *  from the run directory (`answerGate`), `RunGraphOptions.decideGate` or the gate's `default`,
    *  whichever is first; the flow's other branches keep running meanwhile. A `finish` leaving a gate
-   *  outputs `{ [gate]: { choice, by, note? } }`. */
+   *  outputs `{ [gate]: { choice, by, note?, defaulted? } }`. */
   readonly gates?: ReadonlyArray<RouteGate>
   /** Where nodes run: `cwd` (default) is the run's working directory; `fresh` is a new empty
    *  directory the run owns, which the host creates and passes as that working directory
@@ -670,9 +670,14 @@ export interface RunGraphOptions extends Pick<SuperviseOptions, GraphInheritedSu
   readonly analysts?: AnalystRegistry
   /** Answers a flow gate while the process holds the run; the wait counts against its deadline.
    *  ENVIRONMENT, like `analysts`. With `runDir`, any process may answer first through
-   *  `answerGate`; a gate with a `default` answers itself when that is due. A callback that only
-   *  tells a person returns a promise that never settles. */
-  readonly decideGate?: (request: GateRequest) => Promise<GateDecision>
+   *  `answerGate`; a gate with a `default` answers itself when that is due. Called for one gate at a
+   *  time, so two open gates never prompt together; `signal` aborts once this answer is no longer
+   *  wanted. A callback that only tells a person returns undefined, which leaves the answer to the
+   *  other channels. */
+  readonly decideGate?: (
+    request: GateRequest,
+    signal: AbortSignal,
+  ) => Promise<GateDecision | undefined>
   /** Directive registry. Default: the seeded kernel registry (`kernelPromptRegistry()`).
    *
    *  NOT `SuperviseOptions.registry`, which is the `SuperviseRegistry` name→value table for
@@ -977,6 +982,10 @@ export function superviseAgentGraph(
       : (graph.deliverable.describe ?? 'Runtime runs this flow graph from its entries.')
   const task = trigger === undefined ? description : { task: description, trigger }
 
+  const closeOpenGates = async (): Promise<void> => {
+    if (graph.gates !== undefined && opts.runDir !== undefined) await closeGates(opts.runDir, runId)
+  }
+
   // Every configuration fault above throws SYNCHRONOUSLY (matching `supervise()`'s own
   // contract); only the run itself is asynchronous.
   const onCoordinationEvent: NonNullable<SuperviseOptions['onCoordinationEvent']> = async (
@@ -989,6 +998,10 @@ export function superviseAgentGraph(
     if (record.event.type === 'route' && context.depth !== 0) return
     overlay.onCoordinationEvent(record.event)
     flow?.observe(record.event)
+    if (record.event.type !== 'route') return
+    // A stopped flow follows no answer, however long its agents take to wind down.
+    if (record.event.route.kind === 'stopped' || record.event.route.kind === 'unrouted')
+      await closeOpenGates()
   }
 
   const start = async (): Promise<GraphResult> => {
@@ -1037,6 +1050,7 @@ export function superviseAgentGraph(
                   gates: graph.gates,
                   decideGate: opts.decideGate,
                   runDir: opts.runDir,
+                  runId,
                   now,
                 }),
                 journal,
@@ -1054,6 +1068,8 @@ export function superviseAgentGraph(
       rootBrain === undefined
         ? await supervise(rootProfile, task, superviseOptions)
         : await superviseWithTestBrain(rootProfile, task, { ...superviseOptions, brain: rootBrain })
+    // A run that throws, a parked one included, resumes under the same id, so its questions stay open.
+    await closeOpenGates()
 
     const { ledger, exhaustedEdges, exhaustedDelegates } = await overlay.settle()
     const concluded = flow?.conclude(supervised)

@@ -120,7 +120,7 @@ Scenario coverage lives in `tests/kernel/graph.test.ts` (`run_graph`),
 - A gate is a vertex that is not an agent. Reaching it asks for a decision while the process holds the
   run, and every branch that does not wait on the gate goes on; the request carries the visit
   (1-based, per gate per run) and the reaching edge's evidence with its source's result. Exactly one
-  answer stands per visit: the first of `answerGate` in the run directory, the top-level run's
+  answer stands per visit of one run: the first of `answerGate` in the run directory, the top-level run's
   `decideGate`, and the gate's `default`, due from the instant the visit was first asked. A choice routes on its one leaving edge, whose
   `when` matches `/choice`; a `stop` decision ends the run as a `stop` edge does, with
   `stopped.edge` `gate:<id>`, and its `by` lives only on its ledger row.

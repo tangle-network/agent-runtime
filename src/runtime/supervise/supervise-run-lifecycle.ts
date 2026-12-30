@@ -455,6 +455,8 @@ function observedGate(
       })
     event('before', request.default ? { default: request.default } : {})
     const decision = await decide(request, signal)
+    // The run ended first: there is no decision to report.
+    if (decision === undefined) return undefined
     event('after', {
       startedAt,
       endedAt: now(),

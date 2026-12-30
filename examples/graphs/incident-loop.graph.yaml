@@ -1,9 +1,10 @@
 # incident-loop — diagnose, prove it with a failing test, fix until the test passes, then ask the
-# owner. Every run reaches the owner, a failed one too, and an unanswered question takes its default.
+# owner whether it ships. Without a fix whose test passes there is no question to ask, and the run
+# only writes down what it learned. An unanswered question takes its default.
 # The alert and the lessons of earlier runs are run data: bind them per run with
 # graphFromStored(graph, { trigger: { alert, lessons } }). The check nodes need a run directory
 # outside the workspace (RunGraphOptions.runDir), and any process answers the gate with
-# answerGate(runDir, { gate: decide, visit: 1 }, { kind: choose, choice, by, note }).
+# answerGate(runDir, { runId, gate: decide, visit: 1 }, { kind: choose, choice, by, note }).
 graph: incident-loop
 describe: One alert goes from diagnosis to a proven fix, the owner decides whether it ships, and the run writes down what the next one should know.
 params:
@@ -40,7 +41,7 @@ nodes:
     profile:
       harness: cli-base
       model: { provider: offline, default: offline/local-process }
-      prompt: { systemPrompt: "Write the owner's brief from your evidence: what broke, what was changed, whether the test passes, what each choice costs and which one you recommend. Name links and images by URL. Settle { summary, recommend, links }." }
+      prompt: { systemPrompt: "Write the owner's brief from your evidence: what broke, what was changed, whether the test passes, what each choice costs and which one you recommend. When verify did not pass there is nothing to release: say what is known and what is missing. Name links and images by URL. Settle { summary, recommend, links }." }
   - id: release
     check: { command: "${params.release}" }
   - id: live
@@ -49,7 +50,7 @@ nodes:
     profile:
       harness: cli-base
       model: { provider: offline, default: offline/local-process }
-      prompt: { systemPrompt: "Read what happened and the owner's note in evidence.decide. Settle { outcome, lessons: [<one sentence the next run should act on>] }." }
+      prompt: { systemPrompt: "Read what happened. evidence.decide, when it is there, is the owner's choice and note; defaulted means nobody answered. Settle { outcome, lessons: [<one sentence the next run should act on>] }." }
 gates:
   - id: decide
     question: Release this fix?
@@ -67,7 +68,7 @@ edges:
     when: { pointer: /pass, equals: true }
     evidence: [diagnose, reproduce]
     directive: { surface: delegates/worker-brief, version: 1 }
-  # Nothing reproduced it: the owner hears that instead of a fix.
+  # Nothing reproduced it: the brief says that instead of offering a fix.
   - kind: routes
     from: proven
     to: brief
@@ -91,7 +92,14 @@ edges:
   - kind: routes
     from: brief
     to: decide
+    when: { node: verify, pointer: /pass, equals: true }
     evidence: [verify]
+    directive: { surface: delegates/worker-brief, version: 1 }
+  # Only a fix whose test passes can be released, so nothing else is offered to the owner.
+  - kind: routes
+    from: brief
+    to: reflect
+    evidence: [diagnose, verify]
     directive: { surface: delegates/worker-brief, version: 1 }
   - kind: routes
     from: decide
