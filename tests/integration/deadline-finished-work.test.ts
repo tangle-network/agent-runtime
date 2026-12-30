@@ -1,7 +1,7 @@
 import { cp, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, expect, it, vi } from 'vitest'
+import { afterAll, expect, it } from 'vitest'
 import type {
   Agent,
   AgentSpec,
@@ -11,7 +11,6 @@ import type {
   UsageEvent,
 } from '../../src/runtime'
 import { FileSpawnJournal } from '../../src/runtime'
-import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import { createRootHandle } from '../../src/runtime/supervise/supervisor'
 import { testContinuation } from '../helpers/continuation'
 import { jsonRpc } from '../helpers/coordination-http'
@@ -222,16 +221,15 @@ it.concurrent("keeps the root's accepted answer over a worker's draft", async ()
     endTurn = resolve
   })
   let turns = 0
+  let submission = ''
   const driveHarness: DriveHarness = async ({ coordinationMcpUrl }) => {
     turns += 1
-    const call = (name: string, args: object) =>
-      jsonRpc(coordinationMcpUrl, 'tools/call', { name, arguments: args })
-    await call('spawn_worker', spawn)
-    const { journal } = createFileRunContext(at('run'))
-    await vi.waitFor(async () =>
-      expect((await journal.loadTree('accepted'))?.map((event) => event.kind)).toContain('settled'),
-    )
-    await call('submit_result', { result: accepted })
+    // The first turn delegates and ends. The worker's draft wakes the second.
+    const [name, args] =
+      turns === 1 ? ['spawn_worker', spawn] : ['submit_result', { result: accepted }]
+    const reply = await jsonRpc(coordinationMcpUrl, 'tools/call', { name, arguments: args })
+    if (turns === 1) return
+    submission = JSON.stringify(reply)
     // What a process leaves that dies here. A lock belongs to the directory it was taken in.
     await cp(at('run'), at('died'), {
       recursive: true,
@@ -253,16 +251,19 @@ it.concurrent("keeps the root's accepted answer over a worker's draft", async ()
         perWorker: { maxIterations: 4, maxTokens: 100 },
         makeLeafAgent: () => testWorker('worker', { ...ANSWER, by: 'worker' }),
         driveHarness,
+        wake: { debounceMs: 0 },
         continuation: testContinuation(),
         deliverable: { check: (out) => (out as { answer?: unknown }).answer === ANSWER.answer },
         runtimeLimits: { 'accepted-result-silence-seconds': 0.3 },
       },
     )
   // The submitting turn goes silent, so the deadline stops it.
-  expect(await start('run').finally(endTurn)).toMatchObject({ kind: 'winner', out: accepted })
+  const result = await start('run').finally(endTurn)
+  expect(submission).toMatch(/accepted\\?": ?true/u)
+  expect(result).toMatchObject({ kind: 'winner', out: accepted })
   // Resumed after its deadline, the run gives its root no turn at all.
   expect(await start('died')).toMatchObject({ kind: 'winner', out: accepted })
-  expect(turns).toBe(1)
+  expect(turns).toBe(2)
 })
 
 it.concurrent('a flow stopped before all its parts are done has no answer', async () => {
