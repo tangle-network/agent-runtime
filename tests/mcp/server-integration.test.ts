@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { FileDelegationStore } from '../../src/mcp/delegation-store'
+import { InMemoryFeedbackStore } from '../../src/mcp/feedback-store'
 import {
   createInProcessTransport,
   createMcpServer,
@@ -92,6 +93,24 @@ describe('createMcpServer — JSON-RPC surface', () => {
       await rm(directory, { recursive: true, force: true })
     }
   })
+
+  it('stores a rating of an artifact with only a feedback store', async () => {
+    const feedbackStore = new InMemoryFeedbackStore()
+    const server = createMcpServer({ feedbackStore })
+    expect([...server.tools.keys()]).toEqual(['delegate_feedback'])
+    const call = await rpcCall(server, 'tools/call', {
+      name: 'delegate_feedback',
+      arguments: {
+        refersTo: { kind: 'artifact', ref: 'report.md' },
+        rating: { score: 0.4, notes: 'no sources' },
+        by: 'user',
+      },
+    })
+    expect(call?.error).toBeUndefined()
+    expect(await feedbackStore.list()).toEqual([
+      expect.objectContaining({ refersTo: { kind: 'artifact', ref: 'report.md' }, by: 'user' }),
+    ])
+  })
 })
 
 describe('createMcpServer — stdio transport', () => {
@@ -106,7 +125,7 @@ describe('createMcpServer — stdio transport', () => {
     const responses = await readServer()
     expect(responses.length).toBeGreaterThanOrEqual(2)
     const list = responses.find((r) => r.id === 2)
-    // Without a queue nothing could hold a delegation, so no tool offers to read one.
+    // Without a queue or a feedback store there is no delegation to read and no rating to keep.
     expect(requireJsonRpcResult<{ tools: unknown[] }>(list).tools).toEqual([])
     clientClose()
     await servePromise
