@@ -1,5 +1,11 @@
 import type { AgentEnvironment } from '@tangle-network/agent-interface/environment-provider'
-import { environmentGone } from '../retained-interactive-lifecycle'
+import {
+  assertProvenClose,
+  UnprovenCloseError,
+  unprovenCloseIsFinal,
+  unprovenCloseOf,
+} from '../environment-close-answer'
+import { environmentGone, environmentMissing } from '../retained-interactive-lifecycle'
 import { awaitAbortable } from '../retained-run-binding'
 import { releaseTarget } from '../retained-run-start'
 import type { TeardownAnswer } from '../supervise/deadline'
@@ -66,6 +72,14 @@ async function attemptDestroy(
   const target = state.environment
   if (target === undefined) return { destroyed: true }
   await state.fileOutput?.settled()
+  // `sourcePreservationRequired` covers the transcript debts too, so the narrower one answers first.
+  if (state.transcriptPreservationRequired || state.transcriptPersistenceFailed) {
+    return {
+      destroyed: false,
+      detail: 'provider native transcript retention is incomplete; source environment preserved',
+      permanent: true,
+    }
+  }
   if (state.sourcePreservationRequired) {
     return {
       destroyed: false,
@@ -73,20 +87,26 @@ async function attemptDestroy(
       permanent: true,
     }
   }
-  if (state.sourcePreservationRequired) {
-    return {
-      destroyed: false,
-      detail: 'provider native transcript retention is incomplete; source environment preserved',
-      permanent: true,
-    }
-  }
   if (state.destroyed) return { destroyed: true }
+  const name = { provider: provider.name, id: target.id }
+  const isLastAsk = unprovenCloseIsFinal(name)
   try {
     const owner = releaseTarget(state.retained, target)
-    await awaitAbortable(Promise.resolve(owner.destroy?.()), cleanupSignal)
+    const answer: unknown = await awaitAbortable(Promise.resolve(owner.destroy?.()), cleanupSignal)
+    assertProvenClose(name, answer)
     state.destroyed = true
     return { destroyed: true }
   } catch (error) {
+    // Closed, or no longer found, with its agent unproven. An agent that had its time to stop is
+    // not asked for again, unless this ask got no answer: a lost connection settles nothing.
+    const unproven = unprovenCloseOf(name)
+    if (unproven !== undefined) {
+      const permanent =
+        isLastAsk &&
+        (error instanceof UnprovenCloseError ||
+          (await environmentMissing(provider, target.id, cleanupSignal)))
+      return { destroyed: false, detail: unproven, ...(permanent ? { permanent } : {}) }
+    }
     // An earlier delete may have run on the server with its answer lost; every later delete
     // then fails not-found, so the provider's own lookup is what confirms the environment gone.
     if (await environmentGone(provider, target.id, cleanupSignal)) {
