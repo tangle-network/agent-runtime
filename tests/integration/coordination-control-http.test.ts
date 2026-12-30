@@ -515,9 +515,9 @@ it('applies an operator operation once across lost answers, clients and Runtime 
         )
 
         // The first instruction changed what a second operator would decide on.
-        expect(
-          await second.operations.apply({ ...steer, operationId: 'console-2' }),
-        ).toMatchObject({ state: 'refused', outcome: 'revision-changed' })
+        expect(await second.operations.apply({ ...steer, operationId: 'console-2' })).toMatchObject(
+          { state: 'refused', outcome: 'revision-changed' },
+        )
         const now = await second.revision()
         expect(now).not.toBe(observed)
         // A refusal changes nothing, so the observation it was refused against still holds.

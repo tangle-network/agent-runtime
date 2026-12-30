@@ -211,7 +211,9 @@ export function createOperatorOperations(deps: {
     const { operationId: id, ifRevision: revision, ...args } = raw
     const operationId = str(id, 'operationId')
     if (!OPERATION_ID.test(operationId))
-      throw new Error('coordination tools: "operationId" may hold 1 to 180 of A-Z a-z 0-9 _ . : @ -')
+      throw new Error(
+        'coordination tools: "operationId" may hold 1 to 180 of A-Z a-z 0-9 _ . : @ -',
+      )
     const ifRevision = revision === undefined ? undefined : str(revision, 'ifRevision')
     const workerId = str(args.workerId, 'workerId')
     const requestDigest = canonicalCandidateDigest([kind, ifRevision ?? null, args])

@@ -7718,8 +7718,9 @@ and nothing local can say, including a 4xx, not-found, or client deadline after 
 any plain `Error`. `provider-contract` is an answer the provider's contract forbids, or an event
 bound to another run. `request-rejected` is a refusal before the request ran: schema, admission
 4xx, admission capacity code, unsupported credential route, a session owned by another
-execution, or a box that could not be provisioned for the turn, including Sandbox's partial
-provision at 502. `transport` is any other HTTP 5xx, a socket error, or a platform server error.
+execution, a create Sandbox proved made nothing, or a box that could not be provisioned for the
+turn, including Sandbox's partial provision at 502. `transport` is any other HTTP 5xx, a socket
+error, or a platform server error.
 `nested-recovery` is stated by the thrower. Classification reads class, `code`, HTTP `status`,
 and a Zod issue list, plus two untyped Sandbox refusal strings, never other message text. A
 `RetainedRunProviderContractError` for `RETAINED_RESULT_READ_FAILED` or
