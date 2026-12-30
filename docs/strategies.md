@@ -57,6 +57,7 @@ It is not equal spending: the unused shots are neither worked nor given to anyon
 
 ## Limits of every comparison here
 
-- A note, handoff or review is written from the start of the trajectory. After a long first round, a member's later work is cut off, so its next note can repeat the first.
+- A handoff or note is written from the first 7,000 characters it covers: one leg of `relay`, or what a member of `board` did since its last note. Work past that length in one leg or round is not reported.
+- The reviewer of `refine` reads the first 1,200 characters of the whole conversation, so after a long first shot it does not see the later ones.
 - Models and checks vary. Repeat each task, and compare the strategies task by task.
 - A failed worker call lowers a strategy's score. `errors` in the report shows only runs that failed as a whole.

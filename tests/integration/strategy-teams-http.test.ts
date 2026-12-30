@@ -1,4 +1,7 @@
+import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { join } from 'node:path'
+import { uniform } from '@tangle-network/agent-eval/campaign'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { expect, it, onTestFinished } from 'vitest'
 import {
@@ -10,6 +13,7 @@ import {
   relay,
   runAgentic,
   runBenchmark,
+  runStrategyEvolution,
   type Strategy,
   type StrategyShotResult,
 } from '../../src/runtime'
@@ -41,11 +45,15 @@ interface FixtureOptions {
   delayMs?: (request: Request) => number
   needed?: number
   /** Checks passed for this many lines, at the nth check of the run. Default: one per line. */
-  passes?: (lines: number, check: number) => number
+  passes?: (lines: number, check: number, taskId: string) => number
   /** What a reviewer of `refine` finds. */
   findings?: unknown[]
   /** What a note or handoff says. Default: `note` and the number of the request. */
   note?: string
+  /** The strategy an author writes. */
+  module?: string
+  /** Characters a worker writes beside each line. */
+  padding?: number
 }
 
 const unfinished = {
@@ -78,9 +86,15 @@ async function serve(options: FixtureOptions = {}) {
     answering -= 1
     const findings = JSON.stringify({ findings: options.findings ?? [unfinished] })
     const note = options.note ?? `note ${number}`
-    const reviewer = body.messages.at(-1)!.content?.includes('OUTCOME:')
+    const asked = body.messages.at(-1)!.content ?? ''
+    const reply = asked.includes('Author ONE new strategy')
+      ? options.module
+      : asked.includes('OUTCOME:')
+        ? findings
+        : note
+    const line = JSON.stringify({ line: number, padding: 'x'.repeat(options.padding ?? 0) })
     const message = !worker
-      ? { role: 'assistant', content: reviewer ? findings : note }
+      ? { role: 'assistant', content: reply }
       : body.messages.at(-1)!.role === 'tool'
         ? { role: 'assistant', content: 'DONE' }
         : {
@@ -90,11 +104,14 @@ async function serve(options: FixtureOptions = {}) {
               {
                 id: `append-${number}`,
                 type: 'function',
-                function: { name: 'append_line', arguments: JSON.stringify({ line: number }) },
+                function: { name: 'append_line', arguments: line },
               },
             ],
           }
-    response.writeHead(200, { 'content-type': 'application/json' })
+    response.writeHead(200, {
+      'content-type': 'application/json',
+      'x-tangle-cost-usd': '0.0001',
+    })
     response.end(
       JSON.stringify({
         model,
@@ -132,11 +149,11 @@ async function serve(options: FixtureOptions = {}) {
       ;(handle.ctx as { lines: number[] }).lines.push(line as number)
       return `appended ${line}`
     },
-    async score(_task, handle) {
+    async score({ id }, handle) {
       seen.checks += 1
       const total = options.needed ?? 10
       const { length } = (handle.ctx as { lines: number[] }).lines
-      const passes = Math.min(total, options.passes?.(length, seen.checks) ?? length)
+      const passes = Math.min(total, options.passes?.(length, seen.checks, id) ?? length)
       await new Promise((resolve) => setTimeout(resolve, 5))
       return { passes, total, errored: 0 }
     },
@@ -286,6 +303,65 @@ it('compares every strategy on the artifacts it left', async () => {
   expect(alone.result).toMatchObject({ score: 0.8, scoring: 'best' })
 })
 
+it('keeps an incumbent that ends better than a candidate that peaked earlier', async () => {
+  const module = `import { defineStrategy } from '@tangle-network/agent-runtime/kernel'
+export default defineStrategy('peaks-early', async ({ surface, task, budget, shot }) => {
+  const handle = await surface.open(task)
+  const progression: number[] = []
+  try {
+    for (let i = 0; i < budget; i += 1) progression.push((await shot({ handle }))!.score)
+  } finally {
+    await surface.close(handle)
+  }
+  return { score: 1, resolved: true, completions: 0, progression, shots: budget }
+})`
+  // The reviewer of the incumbent, refine, ends it after one line: 0.6 or 0.5 by task. The
+  // candidate goes on to 0.8, and to the 0.2 it leaves.
+  const { worker, surface } = await serve({
+    findings: [],
+    module: `\`\`\`ts\n${module}\n\`\`\``,
+    passes: (lines, _check, id) => [0, 6 - (Number(id.split('-')[1]) % 2), 8, 2][lines]!,
+  })
+  const tasks = (split: string, count: number) =>
+    Array.from({ length: count }, (_, i) => ({ ...task, id: `${split}-${i}` }))
+  // Inside the project, where the authored module finds the package it imports.
+  const outDir = await mkdtemp(join(process.cwd(), '.evolution-test-'))
+  onTestFinished(() => rm(outDir, { recursive: true, force: true }))
+  const report = await runStrategyEvolution({
+    environment: surface,
+    train: tasks('train', 2),
+    selection: tasks('selection', 12),
+    test: tasks('test', 24),
+    claim: {
+      use: 'comparison',
+      population: { id: 'lines', description: 'tasks that a third line damages' },
+      samplingFrame: 'every generated task',
+      independentUnit: 'id',
+      generalization: 'new-units',
+      minimumEffect: 0.1,
+    },
+    executionRef: `sha256:${'0'.repeat(64)}`,
+    worker,
+    author: {
+      profile: { ...profile, name: 'strategy-author' },
+      executor: {
+        backend: 'router',
+        routerBaseUrl: worker.routerBaseUrl,
+        routerKey: worker.routerKey,
+      },
+    },
+    maxExpansions: 1,
+    allocation: uniform(),
+    outDir,
+    modelPreflight: false,
+  })
+  const { refine: incumbent, 'peaks-early': candidate } = report.tournament.selection.perStrategy
+  expect(report.selected.name).toBe('refine')
+  expect(report.decision).toBe('hold')
+  expect(incumbent).toMatchObject({ scored: 12, score: expect.closeTo(0.55) })
+  expect(candidate).toMatchObject({ scored: 12, score: expect.closeTo(0.2) })
+})
+
 it('has a control in which only the notes differ', async () => {
   const delayMs = () => 20
   const shape = ({ starts, artifacts }: Awaited<ReturnType<typeof run>>) => ({
@@ -320,4 +396,13 @@ it('takes the number of members and refuses one that leaves nobody a second shot
     expect(() => board({ members })).toThrow('members must be an integer from 2')
   }
   await expect(run(board(), 3)).rejects.toThrow('3 members need a budget above 3')
+})
+
+it('writes each note from what the member did since its last one', async () => {
+  // One line is longer than a note writer reads, so the first would hide every later one.
+  const { requests } = await run(board({ members: 2 }), 5, { padding: 8_000 })
+  const asked = requests.filter(({ tools }) => (tools?.length ?? 0) === 0)
+  const lines = asked.map(({ messages }) => /"line":(\d+)/.exec(messages.at(-1)!.content!)![1])
+  expect(asked).toHaveLength(4)
+  expect(new Set(lines).size).toBe(4)
 })

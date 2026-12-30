@@ -37,13 +37,17 @@ export function board(options: BoardOptions = {}): Strategy {
         handle: ArtifactHandle
         messages?: StrategyMessage[]
         note?: string
+        /** Messages its notes already cover. */
+        noted: number
       }> = []
       const progression: number[] = []
       let completions = 0
       let left = budget
       let stopped: StrategyStop = 'budget'
       try {
-        for (let i = 0; i < size; i += 1) members.push({ handle: await surface.open(task) })
+        for (let i = 0; i < size; i += 1) {
+          members.push({ handle: await surface.open(task), noted: 0 })
+        }
         while (left > 0) {
           const first = left === budget
           const round = members.slice(0, left)
@@ -78,9 +82,14 @@ export function board(options: BoardOptions = {}): Strategy {
           await Promise.all(
             outs.map(async (out, index) => {
               if (!out) return
-              const note = await consult(out.messages, NOTE)
+              const member = round[index]!
+              // The note writer reads a limited length from the start, so it gets only what is
+              // new: the whole conversation would repeat a long first round in every note.
+              const note = await consult(out.messages.slice(member.noted), NOTE)
               completions += 1
-              if (note) round[index]!.note = note
+              if (!note) return
+              member.note = note
+              member.noted = out.messages.length
             }),
           )
         }
