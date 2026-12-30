@@ -445,7 +445,7 @@ export { ROUTER_CLIENT_HEADER, sharedBoxRefusal, sharedWorkerClientName } from '
 // verifier and the live consumers) + the profile.mcp materializer.
 export * from './stdio-mcp-client'
 // The optimization suite: a domain = an Environment (5 hooks); a Strategy = how the
-// budget is spent to beat its check. Built-ins `sample`/`refine`; author your own with
+// budget is spent to beat its check. Built-ins `sample`/`refine`/`relay`/`board`; author your own with
 // `defineStrategy` (compose shot() + critique(), zero Supervisor ceremony); compare
 // with runBenchmark. The depth/breadth drivers are the reference implementations.
 export {
@@ -482,7 +482,9 @@ export {
   strategyAuthorContract,
   strategyAuthorSystemPrompt,
 } from './strategy-author'
+export { board } from './strategy-board'
 export * from './strategy-evolution'
+export { relay } from './strategy-relay'
 export {
   type AgentTurnBackend,
   type AgentTurnInput,

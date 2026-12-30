@@ -12,7 +12,7 @@ import {
   type StrategyMessage,
   type StrategyShotResult,
 } from './strategy'
-import type { Agent, Scope } from './supervise/types'
+import type { Agent, Scope, Settled } from './supervise/types'
 /**
  * authorStrategy — the agent-authored layer as a package primitive (software-3.0): an
  * LLM reads a benchmark's per-task LOSSES + the defineStrategy contract and writes a NEW
@@ -85,6 +85,8 @@ spend a compute budget to beat a task's deployable check. You compose exactly tw
 Rules:
 - ALWAYS await every shot/critique/surface call — a floating promise that rejects
   crashes the whole benchmark run.
+- Shots on SEPARATE artifacts may run at once with Promise.all; each returns its own result.
+  Never run two shots on one handle at the same time.
 - Stay within ~budget total shots; every shot/critique spends from a conserved pool.
 - For a FRESH attempt OMIT \`messages\` entirely (never pass \`[]\` — an empty array is a
   fresh conversation too, but be explicit). To CONTINUE, pass the previous
@@ -318,7 +320,8 @@ export interface StrategyCtx {
   readonly opts: AgenticOptions
   readonly budget: number
   readonly scope: Scope<Outcome<unknown>>
-  /** Run ONE worker shot; its harness-scored result, or null if it went down. */
+  /** Run ONE worker shot; its harness-scored result, or null if it went down. Shots on separate
+   *  artifacts may run at once: `Promise.all` gives each caller its own result. */
   shot(spec?: ShotSpec): Promise<StrategyShotResult | null>
   /** The firewalled critic reads the trajectory → a steer string, or null on COMPLETE/down. */
   critique(messages: StrategyMessage[]): Promise<string | null>
@@ -355,6 +358,27 @@ export function defineStrategy<Result extends StrategyResult>(
         // no-op rather than a domain error that escapes as an unhandled rejection and
         // kills the whole benchmark run. A close failure on a LIVE handle still throws.
         const openHandles = new Set<string>()
+        // The scope delivers settlements in the order children finish. A body that runs several
+        // steps at once must get each result back at the call that asked for it.
+        const arrived = new Map<string, Settled<Outcome<unknown>>>()
+        let arriving: Promise<void> | undefined
+        const settlementOf = async (id: string): Promise<Settled<Outcome<unknown>>> => {
+          for (;;) {
+            const settled = arrived.get(id)
+            if (settled) {
+              arrived.delete(id)
+              return settled
+            }
+            arriving ??= drainOne(scope)
+              .then((next) => {
+                arrived.set(next.handle.id, next)
+              })
+              .finally(() => {
+                arriving = undefined
+              })
+            await arriving
+          }
+        }
         const ctx: StrategyCtx = {
           // Narrowed to open/close — the body gets no raw call()/score() access.
           surface: {
@@ -392,7 +416,7 @@ export function defineStrategy<Result extends StrategyResult>(
               { budget: perChild(innerTurns), label: child.name },
             )
             if (!res.ok) return null
-            const settled = await drainOne(scope)
+            const settled = await settlementOf(res.handle.id)
             if (settled.kind === 'down') return null
             const out = settled.out as unknown as StrategyShotResult
             if (out.score > verifiedBest) verifiedBest = out.score
@@ -421,7 +445,7 @@ export function defineStrategy<Result extends StrategyResult>(
               { budget: perChild(1), label: child.name },
             )
             if (!res.ok) return null
-            const settled = await drainOne(scope)
+            const settled = await settlementOf(res.handle.id)
             if (settled.kind === 'down') return null
             const findings = settled.out as unknown as string
             return /^\s*COMPLETE\b/i.test(findings) ? null : findings
@@ -441,7 +465,7 @@ export function defineStrategy<Result extends StrategyResult>(
               { budget: perChild(1), label: child.name },
             )
             if (!res.ok) return null
-            const settled = await drainOne(scope)
+            const settled = await settlementOf(res.handle.id)
             if (settled.kind === 'down') return null
             return settled.out as unknown as string
           },
