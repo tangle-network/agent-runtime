@@ -1,13 +1,11 @@
-// A flow gate as a durable question to a person: real run directories, files and processes. No model.
+// A flow gate as a durable question to a person: real run directories and files. No model.
 
-import { spawn } from 'node:child_process'
 import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, it, onTestFinished } from 'vitest'
 import { InMemorySpawnJournal } from '../../src/durable/in-memory-spawn-stores'
-import { readRunState } from '../../src/durable/run-state'
 import { superviseGraphPursuit } from '../../src/durable/supervise-pursuit'
 import type { OtelSpan } from '../../src/otel-export'
 import { FileCorpus } from '../../src/runtime/personify/corpus'
@@ -19,134 +17,20 @@ import {
 } from '../../src/runtime/supervise/graph-decisions'
 import { loadGraphFile } from '../../src/runtime/supervise/graph-file'
 import { graphFromStored } from '../../src/runtime/supervise/graph-registry'
+import { createInMemoryRunContext } from '../../src/runtime/supervise/run-context'
+import { echoAgents } from './fixtures/owner-decision-flow'
 import {
-  createFileRunContext,
-  createInMemoryRunContext,
-} from '../../src/runtime/supervise/run-context'
-import { echoAgents, runOwnerFlow, stepsRun } from './fixtures/owner-decision-flow'
-
-const agent = (id: string): string =>
-  `  - { id: ${id}, profile: { harness: cli-base, model: { provider: offline, default: offline/${id} } } }`
-const directive = 'directive: { surface: delegates/worker-brief, version: 1 }'
-
-/** build forks: one branch asks the owner, the other goes on without them. */
-const flowYaml = (gateDefault = '', rest = ''): string => `
-nodes:
-${['build', 'brief', 'docs', 'index', 'ship', 'tell'].map(agent).join('\n')}
-gates:
-  - { id: owner, question: 'Ship it?', choices: [ship, hold]${gateDefault} }
-entry: [build]
-edges:
-  - { kind: routes, from: build, to: [brief, docs], ${directive} }
-  - { kind: routes, from: docs, to: index, ${directive} }
-  - { kind: routes, from: brief, to: owner, evidence: [build], ${directive} }
-  - { kind: routes, from: owner, to: ship, when: { pointer: /choice, equals: ship }, ${directive} }
-  - { kind: routes, from: owner, to: { stop: held }, when: { pointer: /choice, equals: hold }, ${directive} }
-  - { kind: routes, from: ship, to: tell, evidence: [owner], ${directive} }
-budget: { maxIterations: 60${rest} }
-check: { node: tell, pointer: /task/evidence/owner/choice, equals: ship }
-`
-
-async function place(yaml: string): Promise<string> {
-  const directory = await mkdtemp(join(tmpdir(), 'owner-decision-'))
-  onTestFinished(() => rm(directory, { recursive: true, force: true }))
-  await writeFile(join(directory, 'flow.yaml'), yaml)
-  return directory
-}
-
-async function until(what: string, holds: () => boolean | Promise<boolean>): Promise<void> {
-  const giveUp = Date.now() + 45_000
-  while (!(await holds())) {
-    if (Date.now() > giveUp) throw new Error(`timed out waiting until ${what}`)
-    await new Promise((resolve) => setTimeout(resolve, 25))
-  }
-}
+  agent,
+  asked,
+  directive,
+  flowYaml,
+  gateRows,
+  place,
+  until,
+} from './fixtures/owner-decision-helpers'
 
 const load = async (yaml: string) =>
   graphFromStored((await loadGraphFile('flow.yaml', { source: yaml })).graph)
-
-const asked = (directory: string) => readGateDecisions(join(directory, 'run'))
-const journaled = async (directory: string) =>
-  (await createFileRunContext(join(directory, 'run')).journal.loadTree('owner-decision')) ?? []
-const gateRows = async (directory: string) =>
-  (await journaled(directory)).flatMap((event) =>
-    event.kind === 'edge' && event.gate ? [event.gate] : [],
-  )
-
-it('runs the branches that do not need the answer, and follows one written while no process ran', async () => {
-  const directory = await place(flowYaml())
-  const child = spawn(
-    process.execPath,
-    [
-      '--import',
-      'tsx',
-      fileURLToPath(new URL('./fixtures/owner-decision-flow.ts', import.meta.url)),
-      'hold',
-      directory,
-    ],
-    { stdio: ['ignore', 'inherit', 'inherit'] },
-  )
-  const exited = new Promise((resolve) => child.once('exit', (_code, signal) => resolve(signal)))
-  onTestFinished(() => void child.kill('SIGKILL'))
-  // `index` waits for `docs`, so it runs only if the open gate does not hold the other branch.
-  await until('the other branch settled beside the open gate', async () => {
-    const events = await journaled(directory)
-    const index = events.find((event) => event.kind === 'spawned' && event.label === 'index')
-    return (
-      asked(directory).length === 1 &&
-      events.some((event) => event.kind === 'settled' && event.id === index?.id)
-    )
-  })
-  const [open] = asked(directory)
-  expect(open).toMatchObject({
-    request: { gate: 'owner', visit: 1, question: 'Ship it?', choices: ['ship', 'hold'] },
-  })
-  expect(Object.keys(open?.request.evidence ?? {}).sort()).toEqual(['brief', 'build'])
-  expect((await readRunState(join(directory, 'run')))?.awaitingGates).toEqual([open])
-  const before = stepsRun(directory).sort()
-  expect(before).toEqual(['brief', 'build', 'docs', 'index'])
-  child.kill('SIGKILL')
-  expect(await exited).toBe('SIGKILL')
-
-  const visit = { runId: 'owner-decision', gate: 'owner', visit: 1 }
-  const run = join(directory, 'run')
-  await expect(
-    answerGate(run, visit, { kind: 'choose', choice: 'maybe', by: 'owner' }),
-  ).rejects.toThrow('choice is not one of ship, hold')
-  await expect(
-    answerGate(run, { ...visit, visit: 2 }, { kind: 'choose', choice: 'ship', by: 'owner' }),
-  ).rejects.toThrow('has not asked')
-  const yes = {
-    kind: 'choose',
-    choice: 'ship',
-    by: 'owner',
-    note: 'Ship, and tell support first.',
-  } as const
-  // Two channels deliver answers at once: one stands, and both senders learn which.
-  const answers = await Promise.all([
-    answerGate(run, visit, yes),
-    answerGate(run, visit, { kind: 'choose', choice: 'hold', by: 'someone else' }),
-  ])
-  expect(answers.filter(({ accepted }) => accepted)).toHaveLength(1)
-  expect(answers[0].answer).toEqual(answers[1].answer)
-  expect(answers[0].answer.decision).toEqual(yes)
-  expect((await answerGate(run, visit, yes)).accepted).toBe(true)
-
-  let notified = 0
-  const { result } = await runOwnerFlow(directory, async () => {
-    notified += 1
-    return undefined
-  })
-  expect(result.result.kind, JSON.stringify(result.stopped)).toBe('winner')
-  // The recorded answer is followed without asking anyone again, and no settled step ran twice.
-  expect(notified).toBe(0)
-  expect(stepsRun(directory).sort()).toEqual([...before, 'ship', 'tell'].sort())
-  const said = { choice: 'ship', by: 'owner', note: 'Ship, and tell support first.' }
-  if (result.result.kind === 'winner')
-    expect(result.result.out).toMatchObject({ tell: { task: { evidence: { owner: said } } } })
-  expect(await gateRows(directory)).toEqual([said])
-  expect((await readRunState(run))?.awaitingGates).toBeUndefined()
-}, 120_000)
 
 it('takes the default at its first deadline, however often the run restarts, and refuses a late answer', async () => {
   const directory = await place(flowYaml(', default: { choice: ship, afterMs: 3000 }'))
