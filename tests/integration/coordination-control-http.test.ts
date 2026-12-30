@@ -594,7 +594,9 @@ it('applies an operator operation once across lost answers, clients and Runtime 
           await fourth.close()
         }
         const recorded = mcp.history().filter(({ event }) => event.type === 'operation')
-        expect(JSON.stringify([stopped, recorded])).not.toMatch(/operator is done|smaller of the two/)
+        expect(JSON.stringify([stopped, recorded])).not.toMatch(
+          /operator is done|smaller of the two/,
+        )
       } finally {
         await second.close()
       }

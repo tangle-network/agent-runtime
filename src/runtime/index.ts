@@ -123,7 +123,11 @@ export type {
   SteerExpectation,
   WorkerResumeContext,
 } from '../mcp/tools/coordination-messages'
-export type { OperatorOutcome, OperatorReceipt } from '../mcp/tools/coordination-operations'
+export type {
+  OperatorOperationRecord,
+  OperatorOutcome,
+  OperatorReceipt,
+} from '../mcp/tools/coordination-operations'
 export type {
   QuestionDecision,
   QuestionEscalationRecord,

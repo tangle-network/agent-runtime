@@ -3393,45 +3393,6 @@ What the sender said this steer should change. Absent: the sender named nothing.
 
 ***
 
-### OperatorReceipt
-
-What became of one operator operation. It names the request by digest and never repeats the
-instruction or the reason, so a client may keep it as recovery evidence.
-
-`applied`: the effect happened. `held`: Runtime keeps the message and delivers it when the worker
-starts; the receipt then becomes `applied`. `refused`: nothing happened. `unknown`: the effect may
-have happened, so the same request is never sent again.
-
-#### Properties
-
-##### operationId
-
-> `readonly` **operationId**: `string`
-
-##### kind
-
-> `readonly` **kind**: `"steer"` \| `"cancel"`
-
-##### workerId
-
-> `readonly` **workerId**: `string`
-
-##### state
-
-> `readonly` **state**: `"refused"` \| `"unknown"` \| `"held"` \| `"applied"`
-
-##### outcome
-
-> `readonly` **outcome**: [`OperatorOutcome`](#operatoroutcome)
-
-##### at
-
-> `readonly` **at**: `number`
-
-Epoch ms of the last change to this receipt.
-
-***
-
 ### QuestionRecord
 
 #### Extends
@@ -8685,7 +8646,7 @@ The scope analyst (selector≠judge firewall) the combinator steers from. Absent
 
 ##### spawnChild()
 
-> **spawnChild**(`name`, `spec`): [`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-4)\<`D`\>\>
+> **spawnChild**(`name`, `spec`): [`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-3)\<`D`\>\>
 
 Wrap an `AgentSpec` into a leaf `Agent` carrying it as `executorSpec`, so the shape can
 `scope.spawn(spawnChild(spec), task, opts)`. `name` labels the child for traces. The
@@ -8704,7 +8665,7 @@ spec drives the resolved `Executor`; `act` exists only to satisfy the `Agent` sh
 
 ###### Returns
 
-[`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-4)\<`D`\>\>
+[`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-3)\<`D`\>\>
 
 ##### childSpec()
 
@@ -8912,7 +8873,7 @@ the recorded root.
 
 ##### handle?
 
-> `readonly` `optional` **handle?**: [`RootHandle`](#roothandle)\<[`Outcome`](#outcome-4)\<`D`\>\>
+> `readonly` `optional` **handle?**: [`RootHandle`](#roothandle)\<[`Outcome`](#outcome-3)\<`D`\>\>
 
 A live root handle to attach (view/signal/abort) before the run starts.
 
@@ -9007,7 +8968,7 @@ Derive this stage's task from the prior stage's deliverable (or the root task fo
 
 ##### collect()
 
-> **collect**(`settled`): [`Outcome`](#outcome-4)\<`StepOut`\>
+> **collect**(`settled`): [`Outcome`](#outcome-3)\<`StepOut`\>
 
 Read this stage's settled child output into the typed `StepOut` the next stage feeds on.
  Fail loud (return a `blocked`) when the child produced nothing usable for the next stage.
@@ -9016,11 +8977,11 @@ Read this stage's settled child output into the typed `StepOut` the next stage f
 
 ###### settled
 
-[`Settled`](#settled-4)\<[`Outcome`](#outcome-4)\<`StepOut`\>\>
+[`Settled`](#settled-4)\<[`Outcome`](#outcome-3)\<`StepOut`\>\>
 
 ###### Returns
 
-[`Outcome`](#outcome-4)\<`StepOut`\>
+[`Outcome`](#outcome-3)\<`StepOut`\>
 
 ***
 
@@ -9180,7 +9141,7 @@ How a fanout's synthesis child is built + read. `synthesisTask` projects the dra
 
 ###### gathered
 
-readonly [`Settled`](#settled-4)\<[`Outcome`](#outcome-4)\<`D`\>\>[]
+readonly [`Settled`](#settled-4)\<[`Outcome`](#outcome-3)\<`D`\>\>[]
 
 ###### ctx
 
@@ -9192,17 +9153,17 @@ readonly [`Settled`](#settled-4)\<[`Outcome`](#outcome-4)\<`D`\>\>[]
 
 ##### collect()
 
-> **collect**(`settled`): [`Outcome`](#outcome-4)\<`D`\>
+> **collect**(`settled`): [`Outcome`](#outcome-3)\<`D`\>
 
 ###### Parameters
 
 ###### settled
 
-[`Settled`](#settled-4)\<[`Outcome`](#outcome-4)\<`D`\>\>
+[`Settled`](#settled-4)\<[`Outcome`](#outcome-3)\<`D`\>\>
 
 ###### Returns
 
-[`Outcome`](#outcome-4)\<`D`\>
+[`Outcome`](#outcome-3)\<`D`\>
 
 ***
 
@@ -9271,7 +9232,7 @@ Fold one settled step into the accumulated state (the loop's running deliverable
 
 ###### settled
 
-[`Settled`](#settled-4)\<[`Outcome`](#outcome-4)\<`D`\>\>
+[`Settled`](#settled-4)\<[`Outcome`](#outcome-3)\<`D`\>\>
 
 ###### Returns
 
@@ -9279,7 +9240,7 @@ Fold one settled step into the accumulated state (the loop's running deliverable
 
 ##### until()
 
-> **until**(`state`, `findings`): [`Outcome`](#outcome-4)\<`D`\> \| `null`
+> **until**(`state`, `findings`): [`Outcome`](#outcome-3)\<`D`\> \| `null`
 
 The satisfiability gate: given the accumulated state + the round's trace findings, has the
 goal been reached? Returns the terminal deliverable when satisfied, or `null` to keep going.
@@ -9297,7 +9258,7 @@ readonly `AnalystFinding`[]
 
 ###### Returns
 
-[`Outcome`](#outcome-4)\<`D`\> \| `null`
+[`Outcome`](#outcome-3)\<`D`\> \| `null`
 
 ##### label()?
 
@@ -9399,7 +9360,7 @@ Build one judge child's task from the shared artifact under review + the judge d
 
 ##### merge()
 
-> **merge**(`verdicts`, `artifact`): [`Outcome`](#outcome-4)\<`D`\>
+> **merge**(`verdicts`, `artifact`): [`Outcome`](#outcome-3)\<`D`\>
 
 Write-only merge: fold the M settled judge verdicts into the panel's terminal `Outcome<D>`.
 Pure over the drained settlements — it MUST NOT spawn, re-judge, or feed one verdict into
@@ -9417,7 +9378,7 @@ readonly [`PanelVerdict`](#panelverdict)[]
 
 ###### Returns
 
-[`Outcome`](#outcome-4)\<`D`\>
+[`Outcome`](#outcome-3)\<`D`\>
 
 ***
 
@@ -9539,7 +9500,7 @@ Build the verifier child's task from the implement child's settled candidate.
 
 ###### candidate
 
-[`Settled`](#settled-4)\<[`Outcome`](#outcome-4)\<`Candidate`\>\>
+[`Settled`](#settled-4)\<[`Outcome`](#outcome-3)\<`Candidate`\>\>
 
 ###### ctx
 
@@ -9551,7 +9512,7 @@ Build the verifier child's task from the implement child's settled candidate.
 
 ##### collect()
 
-> **collect**(`candidate`, `verdict`): [`Outcome`](#outcome-4)\<`D`\>
+> **collect**(`candidate`, `verdict`): [`Outcome`](#outcome-3)\<`D`\>
 
 Project the gated (verifier-`valid`) candidate into the terminal deliverable.
 
@@ -9559,7 +9520,7 @@ Project the gated (verifier-`valid`) candidate into the terminal deliverable.
 
 ###### candidate
 
-[`Settled`](#settled-4)\<[`Outcome`](#outcome-4)\<`Candidate`\>\>
+[`Settled`](#settled-4)\<[`Outcome`](#outcome-3)\<`Candidate`\>\>
 
 ###### verdict
 
@@ -9567,7 +9528,7 @@ Project the gated (verifier-`valid`) candidate into the terminal deliverable.
 
 ###### Returns
 
-[`Outcome`](#outcome-4)\<`D`\>
+[`Outcome`](#outcome-3)\<`D`\>
 
 ***
 
@@ -9658,7 +9619,7 @@ Build the widened child's task from the lineage the gate chose to extend.
 
 ##### synthesize()
 
-> **synthesize**(`gathered`, `ctx`): [`Outcome`](#outcome-4)\<`D`\>
+> **synthesize**(`gathered`, `ctx`): [`Outcome`](#outcome-3)\<`D`\>
 
 Synthesize the terminal deliverable from every settled lineage (selector≠judge: the
  single-sourced selector over the gathered children, never a re-judge).
@@ -9667,7 +9628,7 @@ Synthesize the terminal deliverable from every settled lineage (selector≠judge
 
 ###### gathered
 
-readonly [`Settled`](#settled-4)\<[`Outcome`](#outcome-4)\<`D`\>\>[]
+readonly [`Settled`](#settled-4)\<[`Outcome`](#outcome-3)\<`D`\>\>[]
 
 ###### ctx
 
@@ -9675,7 +9636,7 @@ readonly [`Settled`](#settled-4)\<[`Outcome`](#outcome-4)\<`D`\>\>[]
 
 ###### Returns
 
-[`Outcome`](#outcome-4)\<`D`\>
+[`Outcome`](#outcome-3)\<`D`\>
 
 ***
 
@@ -9711,7 +9672,7 @@ When true, `decide` may read `settled.verdict` directly — collides with the st
 
 ###### settled
 
-[`Settled`](#settled-4)\<[`Outcome`](#outcome-4)\<`D`\>\>
+[`Settled`](#settled-4)\<[`Outcome`](#outcome-3)\<`D`\>\>
 
 ###### findings
 
@@ -9750,11 +9711,11 @@ A lineage the gate may widen toward — the settled child that looked promising 
 
 ###### handle
 
-> **handle**: [`Handle`](#handle-3)\<[`Outcome`](#outcome-4)\<`D`\>\>
+> **handle**: [`Handle`](#handle-3)\<[`Outcome`](#outcome-3)\<`D`\>\>
 
 ###### out
 
-> **out**: [`Outcome`](#outcome-4)
+> **out**: [`Outcome`](#outcome-3)
 
 ###### outRef
 
@@ -9886,7 +9847,7 @@ Opaque root-task framing (whatever the combinator was invoked with).
 
 ##### settledSoFar
 
-> `readonly` **settledSoFar**: readonly [`Settled`](#settled-4)\<[`Outcome`](#outcome-4)\<`D`\>\>[]
+> `readonly` **settledSoFar**: readonly [`Settled`](#settled-4)\<[`Outcome`](#outcome-3)\<`D`\>\>[]
 
 The children this combinator has drained off `scope.next()`, in cursor order.
 
@@ -9921,7 +9882,7 @@ explicitly NOT for steering — reading it to steer is the coupling the architec
 
 ##### settledSoFar
 
-> `readonly` **settledSoFar**: readonly [`Settled`](#settled-4)\<[`Outcome`](#outcome-4)\<`D`\>\>[]
+> `readonly` **settledSoFar**: readonly [`Settled`](#settled-4)\<[`Outcome`](#outcome-3)\<`D`\>\>[]
 
 ##### lastValidScore?
 
@@ -14783,7 +14744,7 @@ Where the authored module file is written (created if missing).
 
 ##### driver()
 
-> **driver**(`surface`, `task`, `opts`, `budget`): [`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-4)\<`unknown`\>\>
+> **driver**(`surface`, `task`, `opts`, `budget`): [`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-3)\<`unknown`\>\>
 
 ###### Parameters
 
@@ -14805,7 +14766,7 @@ Where the authored module file is written (created if missing).
 
 ###### Returns
 
-[`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-4)\<`unknown`\>\>
+[`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-3)\<`unknown`\>\>
 
 ***
 
@@ -14942,7 +14903,7 @@ Open/close artifacts the body manages itself (e.g. one persistent handle for dep
 
 ##### scope
 
-> `readonly` **scope**: [`Scope`](#scope-2)\<[`Outcome`](#outcome-4)\<`unknown`\>\>
+> `readonly` **scope**: [`Scope`](#scope-2)\<[`Outcome`](#outcome-3)\<`unknown`\>\>
 
 #### Methods
 
@@ -27642,13 +27603,6 @@ Minimal agent identity and topology returned by the protected reader.
 
 > `readonly` `optional` **failure?**: `Readonly`\<\{ `code`: `"unknown"` \| `"aborted"` \| `"budget-exhausted"` \| `"provider-contract"` \| `"request-rejected"` \| `"transport"` \| `"nested-recovery"` \| `"deadline-exceeded"` \| `"credential-refused"` \| `"upstream-unavailable"` \| `"retained-unobservable"` \| `"platform"` \| `"work-failed"`; `owner`: `"provider"` \| `"runtime"` \| `"unknown"` \| `"caller"` \| `"work"` \| `"platform"`; `cause`: `string`; `providerCode?`: `string`; `providerTraceId?`: `string`; `providerStatus?`: `number`; `retryAfterMs?`: `number`; `remediation?`: `Readonly`\<\{ `cause`: `"api_key_selected"` \| `"provider_unresolved"` \| `"subscription_unverified"` \| `"not_authenticated"`; `fix`: `string`; `harness`: `string`; `provider`: `string` \| `null`; \}\>; \}\>
 
-##### revision?
-
-> `readonly` `optional` **revision?**: `string`
-
-Changes when an operator would decide differently: the worker's status, wait, failure or
-questions, or another operator's instruction. Absent from a Runtime without operations.
-
 ***
 
 ### RemoteSupervisorTree
@@ -27717,46 +27671,6 @@ The existing coordination transport, restricted to reading the owned tree and wo
 
 ***
 
-### RemoteSupervisorOperations
-
-Operations that survive a lost answer and the loss of the client that sent them.
-
-#### Methods
-
-##### apply()
-
-> **apply**(`operation`): `Promise`\<[`OperatorReceipt`](#operatorreceipt)\>
-
-Applied at most once per `operationId`; a repeat returns the first receipt.
-
-###### Parameters
-
-###### operation
-
-[`RemoteSupervisorOperation`](#remotesupervisoroperation)
-
-###### Returns
-
-`Promise`\<[`OperatorReceipt`](#operatorreceipt)\>
-
-##### receipt()
-
-> **receipt**(`operationId`): `Promise`\<[`OperatorReceipt`](#operatorreceipt) \| `undefined`\>
-
-The receipt of an earlier operation, or undefined when this Runtime never admitted it.
-
-###### Parameters
-
-###### operationId
-
-`string`
-
-###### Returns
-
-`Promise`\<[`OperatorReceipt`](#operatorreceipt) \| `undefined`\>
-
-***
-
 ### RemoteSupervisorControl
 
 A separate capability for the same manager's owned workers, without manager tool grants.
@@ -27764,15 +27678,6 @@ A separate capability for the same manager's owned workers, without manager tool
 #### Extends
 
 - [`RemoteSupervisorReader`](#remotesupervisorreader)
-
-#### Properties
-
-##### operations?
-
-> `readonly` `optional` **operations?**: [`RemoteSupervisorOperations`](#remotesupervisoroperations)
-
-Absent when the connected Runtime predates it: `steer` and `cancel` are then never safe to
-repeat.
 
 #### Methods
 
@@ -36133,12 +36038,6 @@ The exact result of one parent→child delivery attempt.
 
 ***
 
-### OperatorOutcome
-
-> **OperatorOutcome** = [`DownMessageDeliveryOutcome`](#downmessagedeliveryoutcome) \| `"held"` \| `"cancelled"` \| `"released"` \| `"not-live"` \| `"revision-changed"` \| `"not-recorded"`
-
-***
-
 ### questionEscalationTargets
 
 > **questionEscalationTargets** = readonly \[`"parent"`, `"user"`\]
@@ -37090,7 +36989,7 @@ Builds a frozen `Persona`, failing loud on the executors-supplied invariant (nei
 
 ### LoopShape
 
-> **LoopShape**\<`Task`, `D`\> = (`ctx`) => [`Agent`](#agent)\<`Task`, [`Outcome`](#outcome-4)\<`D`\>\>
+> **LoopShape**\<`Task`, `D`\> = (`ctx`) => [`Agent`](#agent)\<`Task`, [`Outcome`](#outcome-3)\<`D`\>\>
 
 A reusable act-body factory. Given the persona's content + seams (`ShapeContext`), it
 returns the root `Agent<Task, Outcome<D>>` whose `act` decomposes the task, fans out
@@ -37116,13 +37015,13 @@ synthesizes the terminal `Outcome<D>`. The shape is STRUCTURE; the persona is CO
 
 #### Returns
 
-[`Agent`](#agent)\<`Task`, [`Outcome`](#outcome-4)\<`D`\>\>
+[`Agent`](#agent)\<`Task`, [`Outcome`](#outcome-3)\<`D`\>\>
 
 ***
 
 ### RunPersonified
 
-> **RunPersonified** = \<`Task`, `D`\>(`options`) => `Promise`\<[`SupervisedResult`](#supervisedresult)\<[`Outcome`](#outcome-4)\<`D`\>\>\>
+> **RunPersonified** = \<`Task`, `D`\>(`options`) => `Promise`\<[`SupervisedResult`](#supervisedresult)\<[`Outcome`](#outcome-3)\<`D`\>\>\>
 
 The composed run signature.
 
@@ -37144,7 +37043,7 @@ The composed run signature.
 
 #### Returns
 
-`Promise`\<[`SupervisedResult`](#supervisedresult)\<[`Outcome`](#outcome-4)\<`D`\>\>\>
+`Promise`\<[`SupervisedResult`](#supervisedresult)\<[`Outcome`](#outcome-3)\<`D`\>\>\>
 
 ***
 
@@ -37173,7 +37072,7 @@ the persona carries the domain.
 
 ### FanoutWinnerSelector
 
-> **FanoutWinnerSelector**\<`D`\> = (`iterations`) => \{ `output?`: [`Outcome`](#outcome-4)\<`D`\>; \} \| `undefined`
+> **FanoutWinnerSelector**\<`D`\> = (`iterations`) => \{ `output?`: [`Outcome`](#outcome-3)\<`D`\>; \} \| `undefined`
 
 A winner-selection strategy: argmax/sort over the gathered child iterations (each output is the
  child's `Outcome<D>`), returning the chosen iteration or `undefined` when none qualifies.
@@ -37188,11 +37087,11 @@ A winner-selection strategy: argmax/sort over the gathered child iterations (eac
 
 ##### iterations
 
-[`Iteration`](#iteration-1)\<`unknown`, [`Outcome`](#outcome-4)\<`D`\>\>[]
+[`Iteration`](#iteration-1)\<`unknown`, [`Outcome`](#outcome-3)\<`D`\>\>[]
 
 #### Returns
 
-\{ `output?`: [`Outcome`](#outcome-4)\<`D`\>; \} \| `undefined`
+\{ `output?`: [`Outcome`](#outcome-3)\<`D`\>; \} \| `undefined`
 
 ***
 
@@ -42219,30 +42118,6 @@ Actual handler outcomes; queue admission never stands in for delivered steering.
 
 ***
 
-### RemoteSupervisorOperation
-
-> **RemoteSupervisorOperation** = `object` & (\{ `kind`: `"steer"`; `instruction`: `string`; `interrupt?`: `boolean`; \} \| \{ `kind`: `"cancel"`; `reason?`: `string`; \})
-
-One steer or cancel under an id its caller keeps. Repeat it unchanged after a lost answer.
-
-#### Type Declaration
-
-##### operationId
-
-> `readonly` **operationId**: `string`
-
-##### workerId
-
-> `readonly` **workerId**: `string`
-
-##### ifRevision?
-
-> `readonly` `optional` **ifRevision?**: `string`
-
-The `revision` the operator decided on; the operation is declined once it has changed.
-
-***
-
 ### RunContext
 
 > **RunContext** = [`InMemoryRunContext`](#inmemoryruncontext)
@@ -44950,7 +44825,7 @@ Fail loud (no silent empty findings):
 
 ##### scope
 
-[`Scope`](#scope-2)\<[`Outcome`](#outcome-4)\<`D`\>\>
+[`Scope`](#scope-2)\<[`Outcome`](#outcome-3)\<`D`\>\>
 
 ##### options
 
@@ -45027,7 +44902,7 @@ readonly `AnalystFinding`[]
 
 ##### settledSoFar
 
-readonly [`Settled`](#settled-4)\<[`Outcome`](#outcome-4)\<`D`\>\>[]
+readonly [`Settled`](#settled-4)\<[`Outcome`](#outcome-3)\<`D`\>\>[]
 
 #### Returns
 
@@ -45396,7 +45271,7 @@ unrunnable — refuse it at definition time, not at the first spawn. Pure; no I/
 
 ### runPersonified()
 
-> **runPersonified**\<`Task`, `D`\>(`options`): `Promise`\<[`SupervisedResult`](#supervisedresult)\<[`Outcome`](#outcome-4)\<`D`\>\>\>
+> **runPersonified**\<`Task`, `D`\>(`options`): `Promise`\<[`SupervisedResult`](#supervisedresult)\<[`Outcome`](#outcome-3)\<`D`\>\>\>
 
 **`Stable`**
 
@@ -45424,7 +45299,7 @@ default-shape fallback.
 
 #### Returns
 
-`Promise`\<[`SupervisedResult`](#supervisedresult)\<[`Outcome`](#outcome-4)\<`D`\>\>\>
+`Promise`\<[`SupervisedResult`](#supervisedresult)\<[`Outcome`](#outcome-3)\<`D`\>\>\>
 
 ***
 
@@ -46690,7 +46565,7 @@ by task and repeat, keyed by strategy name. `names` maps node ids to report name
 
 ### depthStrategy()
 
-> **depthStrategy**(`surface`, `task`, `opts`, `cfg`): [`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-4)\<`unknown`\>\>
+> **depthStrategy**(`surface`, `task`, `opts`, `cfg`): [`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-3)\<`unknown`\>\>
 
 DEPTH: one persistent artifact, carried across analyst-steered shots.
 
@@ -46716,13 +46591,13 @@ DEPTH: one persistent artifact, carried across analyst-steered shots.
 
 #### Returns
 
-[`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-4)\<`unknown`\>\>
+[`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-3)\<`unknown`\>\>
 
 ***
 
 ### breadthStrategy()
 
-> **breadthStrategy**(`_surface`, `task`, `opts`, `cfg`): [`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-4)\<`unknown`\>\>
+> **breadthStrategy**(`_surface`, `task`, `opts`, `cfg`): [`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-3)\<`unknown`\>\>
 
 BREADTH: K independent rollouts (each own artifact), verifier picks the best.
 
@@ -46748,7 +46623,7 @@ BREADTH: K independent rollouts (each own artifact), verifier picks the best.
 
 #### Returns
 
-[`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-4)\<`unknown`\>\>
+[`Agent`](#agent)\<`unknown`, [`Outcome`](#outcome-3)\<`unknown`\>\>
 
 ***
 
