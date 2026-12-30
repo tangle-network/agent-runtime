@@ -17,6 +17,7 @@ import type {
 } from '@tangle-network/agent-interface/environment-provider'
 import { contentAddress } from '../../durable/content-address'
 import type { WorkerSpawnContext } from '../../mcp/tools/coordination-contracts'
+import { UnprovenCloseError } from '../environment-close-answer'
 import { startRetainedInteractiveRun } from '../retained-interactive'
 import { claimRetainedInteractiveControl } from '../retained-interactive-control'
 import { destroyInteractiveEnvironment, environmentGone } from '../retained-interactive-lifecycle'
@@ -539,7 +540,8 @@ async function destroyConfirmed(
   } catch (error) {
     // A delete whose answer was lost fails not-found on every later attempt; the provider's
     // lookup confirming the environment gone is the destroy's confirmation.
-    if (!(await environmentGone(provider, environment.id))) throw error
+    if (error instanceof UnprovenCloseError || !(await environmentGone(provider, environment.id)))
+      throw error
   }
 }
 

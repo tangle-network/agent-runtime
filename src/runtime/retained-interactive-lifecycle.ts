@@ -2,6 +2,7 @@ import type {
   AgentEnvironment,
   AgentEnvironmentProvider,
 } from '@tangle-network/agent-interface/environment-provider'
+import { assertProvenClose } from './environment-close-answer'
 import { awaitAbortable } from './retained-run-binding'
 import { limitTimeoutSignal, runtimeLimitMs } from './runtime-limits'
 import { abortError } from './util'
@@ -130,9 +131,9 @@ export async function destroyInteractiveEnvironment(environment: AgentEnvironmen
   const controller = new AbortController()
   const timeout = new Error('interactive environment cleanup timed out')
   let timer: ReturnType<typeof setTimeout> | undefined
-  const destruction = Promise.resolve().then(() =>
-    environment.destroy?.({ signal: controller.signal }),
-  )
+  const destruction = Promise.resolve()
+    .then(() => environment.destroy?.({ signal: controller.signal }))
+    .then(assertProvenClose)
   void destruction.catch(() => undefined)
   try {
     await Promise.race([
