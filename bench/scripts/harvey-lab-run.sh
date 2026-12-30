@@ -56,6 +56,8 @@ harness() {
 for task in $list; do
   run="agent-bench-$$-$(echo "$task" | tr '/' '_')"
   printf '%s\t%s\n' "$run" "$task" >> "$out/tasks.tsv"
+  # agent-bench counts each task's calls apart from the others' at a base URL of its own.
+  [ -z "${AGENT_BENCH_TASK_BASE_URL:-}" ] || BASETEN_BASE_URL=$(echo "$AGENT_BENCH_TASK_BASE_URL" | sed "s|{task}|$(echo "$task" | tr '/' '_')|")
   # A harness or grading failure leaves the task without scores, which the parser counts as failed.
   if ! harness; then
     if [ -e "results/$run/transcript.jsonl" ]; then
