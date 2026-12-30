@@ -441,9 +441,9 @@ describe('provider evidence on the spawn journal', () => {
     expect(settled.providerModel?.attempts[0]?.providerReportedModels).toBeUndefined()
   })
 
-  // Counts of a recorded Claude Code 2.1.358 turn with a subagent (agent-sdk
-  // harness-sessions fixture claude-stream/agent.jsonl). A response opens with a few output tokens
-  // and the turn's result carries what was written, the subagent's responses included.
+  // Counts of the recorded Claude Code turn in agent-sdk's harness-sessions fixture
+  // claude-stream/agent.jsonl: what its responses had opened with after the first and the third,
+  // and the turn's result, which carries what they wrote, the subagent's included.
   const claudeProfile = testAgentProfile('claude-worker', {
     harness: 'claude-code',
     model: { provider: 'anthropic', default: 'claude-sonnet-5-5' },
@@ -458,8 +458,8 @@ describe('provider evidence on the spawn journal', () => {
   })
   const claudeTurn = [
     { type: 'execution.started', data: { executionId: 'exec-1' } },
-    claudeUsage(23_369, 2),
-    claudeUsage(56_001, 5),
+    claudeUsage(23_456, 16),
+    claudeUsage(66_965, 48),
     { type: 'text', data: { text: 'claude answer' } },
   ] as AgentEnvironmentEvent[]
 
@@ -490,7 +490,7 @@ describe('provider evidence on the spawn journal', () => {
       claudeProfile,
     )
     expect(settled.spent).toMatchObject({
-      tokens: { input: 56_001, output: 5 },
+      tokens: { input: 66_965, output: 48 },
       tokensKnown: false,
       usdKnown: false,
     })

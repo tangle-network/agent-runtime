@@ -129,10 +129,10 @@ describe('sumSandboxUsage — meter an openSandboxRun turn', () => {
       type: 'usage',
       data: { usageMode: 'cumulative', tokenUsage: { inputTokens, outputTokens } },
     })
-    const cutOff = [running(23_369, 2), running(56_001, 5)]
+    const cutOff = [running(23_456, 16), running(66_965, 48)]
     expect(sumSandboxUsage(cutOff)).toMatchObject({
-      input: 56_001,
-      output: 5,
+      input: 66_965,
+      output: 48,
       tokensKnown: false,
       tokensUnknownReason: 'the turn was cut off before its harness reported a final count',
     })
