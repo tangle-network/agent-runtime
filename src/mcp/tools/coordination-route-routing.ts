@@ -712,11 +712,7 @@ function untilDeadline<T>(
 
 // Route steps run on the settlement path, which they must never take down; a step that throws
 // ends the flow loudly instead of leaving the manager waiting on a spawn that never happens.
-const route = (
-  state: FlowState,
-  settled: Settled<unknown>,
-  worker: SettledWorker,
-): Promise<void> =>
+const route = (state: FlowState, settled: Settled<unknown>, worker: SettledWorker): Promise<void> =>
   guarded(state, state.nodeOf(worker.id) ?? worker.id, worker.id, () =>
     routeSettle(state, settled, worker),
   )

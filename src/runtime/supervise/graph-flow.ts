@@ -28,13 +28,7 @@ import type {
 } from '../../mcp/tools/coordination-route-contracts'
 import { routeTestKeys } from '../../mcp/tools/coordination-route-match'
 import type { SupervisorFinalizer } from './finalizer'
-import type {
-  AgentGraph,
-  EdgeTraversal,
-  GraphEdge,
-  GraphNode,
-  GraphResult,
-} from './graph'
+import type { AgentGraph, EdgeTraversal, GraphEdge, GraphNode, GraphResult } from './graph'
 import {
   type AnalyzesEdge,
   defaultEdgeTraversalCap,
@@ -241,13 +235,7 @@ export function validateFlowGraph(
   }
   const pendingTrigger = (graph.triggerBindings?.length ?? 0) > 0
   for (const edge of routes) {
-    validateRoutesEdge(
-      edge,
-      idOf.get(edge) as string,
-      requireVertex,
-      gates,
-      pendingTrigger,
-    )
+    validateRoutesEdge(edge, idOf.get(edge) as string, requireVertex, gates, pendingTrigger)
   }
   for (const gate of gates.values()) validateGateExits(gate, routesFrom.get(gate.id) ?? [], idOf)
   for (const [from, leaving] of routesFrom) {
@@ -905,7 +893,13 @@ export function journaledGateDecider(
       if (event.edge.from !== request.gate || event.traversal !== request.visit) continue
       if ('stop' in event.gate) {
         const { stop, by, note } = event.gate
-        return { kind: 'stop', reason: stop, by, ...(note === undefined ? {} : { note }), replayed: true }
+        return {
+          kind: 'stop',
+          reason: stop,
+          by,
+          ...(note === undefined ? {} : { note }),
+          replayed: true,
+        }
       }
       return { kind: 'choose', ...event.gate, replayed: true }
     }

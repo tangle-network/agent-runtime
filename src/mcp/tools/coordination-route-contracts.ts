@@ -117,10 +117,7 @@ export type GateDecisionRecord = {
   readonly by: string
   readonly note?: string
   readonly defaulted?: true
-} & (
-  | { readonly choice: string }
-  | { readonly stop: string }
-)
+} & ({ readonly choice: string } | { readonly stop: string })
 
 /** A draw's facts on its ledger row and journal twin: everything `routeDrawIndex` needs beside the
  *  edge id, so one row verifies its own draw. */

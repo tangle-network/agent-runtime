@@ -252,7 +252,11 @@ it('runs the incident loop twice: proof before fix, repair until the test passes
     await until('the owner is asked', () => readGateDecisions(runDir).length === 1)
     const [open] = readGateDecisions(runDir)
     expect(open?.request.evidence).toMatchObject({ verify: { pass: true } })
-    await answerGate(runDir, { gate: 'decide', visit: 1 }, { kind: 'choose', choice, by: 'owner', note })
+    await answerGate(
+      runDir,
+      { gate: 'decide', visit: 1 },
+      { kind: 'choose', choice, by: 'owner', note },
+    )
     const { result } = await running
     expect(result.result.kind, JSON.stringify(result.stopped)).toBe('winner')
     const { reflect } = (result.result as { out: { reflect: { lessons: string[] } } }).out

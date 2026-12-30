@@ -625,13 +625,6 @@ export {
   type FinalizerSettled,
   type SupervisorFinalizer,
 } from './supervise/finalizer'
-export {
-  type AskedGate,
-  answerGate,
-  type GateAnswer,
-  loopLessons,
-  readGateDecisions,
-} from './supervise/graph-decisions'
 // Agent graphs: profiles as nodes, registry-backed prompt directives as typed edges, every
 // traversal ledgered. An interpretation layer over `supervise()` (the execution core), never a
 // second scheduler — driver↔worker is the 2-node cyclic instance.
@@ -657,6 +650,13 @@ export {
   runGraph,
   type TraversalContinuity,
 } from './supervise/graph'
+export {
+  type AskedGate,
+  answerGate,
+  type GateAnswer,
+  loopLessons,
+  readGateDecisions,
+} from './supervise/graph-decisions'
 export type { GraphDeriveNodes, GraphNodeDerive } from './supervise/graph-derive'
 export * from './supervise/graph-file'
 export { projectAuthoredGraphTopology } from './supervise/graph-file-macros'

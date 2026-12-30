@@ -132,9 +132,7 @@ export function gateAsker({
     const { gate, visit, choices } = bare
     const name = visitName(gate, visit)
     const prior =
-      runDir === undefined
-        ? undefined
-        : readRecord<AskedGate>(runDir, `${name}${REQUEST_SUFFIX}`)
+      runDir === undefined ? undefined : readRecord<AskedGate>(runDir, `${name}${REQUEST_SUFFIX}`)
     const askedAt = prior?.askedAt ?? new Date(reachedAt).toISOString()
     const fallback = gates.find(({ id }) => id === gate)?.default
     const dueAt =

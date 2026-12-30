@@ -869,7 +869,7 @@ function assertGatesAnswerable(graph: AgentGraph, opts: RunGraphOptions): void {
   for (const { id, default: fallback } of graph.gates ?? []) {
     if (fallback === undefined && opts.decideGate === undefined && opts.runDir === undefined)
       throw new ValidationError(
-        "runGraph: graph.gates needs opts.decideGate, opts.runDir (any process answers through " +
+        'runGraph: graph.gates needs opts.decideGate, opts.runDir (any process answers through ' +
           `answerGate) or a default on gate '${id}' — nobody could answer it`,
       )
     const deadlineMs = graph.budget.deadlineMs ?? 0
@@ -1033,7 +1033,12 @@ export function superviseAgentGraph(
             routeFlow: routeFlowOf(validated),
             ...(graph.gates && {
               decideGate: journaledGateDecider(
-                gateAsker({ gates: graph.gates, decideGate: opts.decideGate, runDir: opts.runDir, now }),
+                gateAsker({
+                  gates: graph.gates,
+                  decideGate: opts.decideGate,
+                  runDir: opts.runDir,
+                  now,
+                }),
                 journal,
                 runId,
                 now,
