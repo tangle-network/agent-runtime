@@ -35,7 +35,7 @@ import type {
   AgentEnvironment,
   AgentEnvironmentProvider,
 } from '@tangle-network/agent-interface/environment-provider'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   InMemoryResultBlobStore,
   InMemorySpawnJournal,
@@ -1132,6 +1132,75 @@ describe('retained environments at root settlement', () => {
       releasedUnrecovered: 0,
       releaseUnconfirmed: 1,
     })
+  })
+
+  it('counts a close answer that comes after the release stopped waiting for it', async () => {
+    // The provider still works on the close when the release runs out of time, then says that an
+    // agent may still be running. The environment is no longer found after that, which proves
+    // nothing about the agent.
+    const fleet = retainedProvider(directory)
+    let answerLate!: () => void
+    const late = new Promise<void>((resolve) => {
+      answerLate = resolve
+    })
+    let closes = 0
+    const wrap = (environment: AgentEnvironment): AgentEnvironment => ({
+      ...environment,
+      destroy: async () => {
+        closes += 1
+        if (closes > 1) throw new Error('HTTP 404: environment not found')
+        await late
+        await environment.destroy!()
+        return { agentMayStillBeRunning: [{ runId: 'run-7' }] } as never
+      },
+    })
+    const base = fleet.provider()
+    const factory = providerAsExecutor({
+      ...base,
+      create: async (input) => wrap(await base.create(input)),
+      get: async (id) => {
+        const environment = await base.get!(id)
+        return environment ? wrap(environment) : null
+      },
+    })
+    let executor: Executor<unknown> | undefined
+    let first: unknown
+    let second: unknown
+    const result = await createSupervisor<unknown, unknown>().run(
+      {
+        name: 'root',
+        async act(_task, scope) {
+          const worker = retainedWorker((spec, ctx) => {
+            executor = factory(spec, ctx)
+            return executor
+          })
+          await spawnAndAwait(scope, worker)
+          const wait = new AbortController()
+          const cut = executor!.releaseRetained!(wait.signal)
+          await vi.waitFor(() => expect(closes).toBe(1))
+          wait.abort(new Error('the release ran out of time'))
+          first = await cut
+          answerLate()
+          await vi.waitFor(() => expect(fleet.environments()).toEqual([]))
+          await new Promise((resolve) => setImmediate(resolve))
+          second = await executor!.releaseRetained!(new AbortController().signal)
+          return 'finished'
+        },
+      },
+      'task',
+      {
+        ...createInMemoryRunContext(),
+        runId: 'late-answer',
+        budget: { maxIterations: 2, maxTokens: 20 },
+        teardownConfirmMs: 0,
+      },
+    )
+    expect(result.kind, JSON.stringify(result)).toBe('winner')
+    expect(first).toMatchObject([{ destroyed: false }])
+    expect(second).toMatchObject([
+      { destroyed: false, detail: expect.stringMatching(/run-7.*it may still be running/) },
+    ])
+    expect(result.teardownUnconfirmed?.map((node) => node.id)).toEqual(['late-answer:s0'])
   })
 
   it('closes the slot of a retained child whose create never answered, naming no environment', async () => {
