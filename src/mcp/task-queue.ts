@@ -28,7 +28,6 @@
 
 import { ValidationError } from '../errors'
 import type { LoopTraceEmitter } from '../runtime/types'
-import { fnv1a32Hex } from '../runtime/util'
 import {
   DelegationPersistenceError,
   type DelegationStore,
@@ -44,7 +43,6 @@ import type { TraceContext } from './trace-propagation'
 import type {
   DelegateCodeArgs,
   DelegateResearchArgs,
-  DelegateUiAuditArgs,
   DelegationError,
   DelegationFeedbackSnapshot,
   DelegationHistoryArgs,
@@ -57,7 +55,7 @@ import type {
 } from './types'
 
 /** Arguments accepted by the durable delegation queue. @stable */
-export type DelegationArgs = DelegateCodeArgs | DelegateResearchArgs | DelegateUiAuditArgs
+export type DelegationArgs = DelegateCodeArgs | DelegateResearchArgs
 
 /**
  * Must be JSON-safe end to end (`args`, `result`, `error`, `feedback`) —
@@ -69,7 +67,8 @@ export interface DelegationRecord {
   taskId: string
   profile: DelegationProfile
   namespace?: string
-  args: DelegationArgs
+  /** A retired profile's record keeps the arguments it was written with. */
+  args: DelegationHistoryEntry['args']
   status: DelegationStatus
   progress?: DelegationProgress
   result?: DelegationResultPayload
@@ -110,7 +109,7 @@ export interface DelegationRecord {
 
 /** @stable */
 export interface SubmitInput<Args extends DelegationArgs> {
-  profile: DelegationProfile
+  profile: Exclude<DelegationProfile, 'ui-auditor'>
   args: Args
   namespace?: string
   idempotencyKey?: string
@@ -799,38 +798,9 @@ function randomTaskId(): string {
   return `dlg-${t}-${r}`
 }
 
-/**
- * Best-effort stable hash for use as `idempotencyKey`. Not cryptographic;
- * collisions only affect dedupe, never correctness.
- *
- * @stable
- */
-export function hashIdempotencyInput(value: unknown): string {
-  let str: string
-  try {
-    str = JSON.stringify(canonicalize(value))
-  } catch {
-    str = String(value)
-  }
-  return fnv1a32Hex(str)
-}
-
-function canonicalize(value: unknown): unknown {
-  if (value === null || typeof value !== 'object') return value
-  if (Array.isArray(value)) return value.map(canonicalize)
-  const entries = Object.entries(value as Record<string, unknown>)
-    .filter(([, v]) => v !== undefined)
-    .sort(([a], [b]) => a.localeCompare(b))
-  const out: Record<string, unknown> = {}
-  for (const [k, v] of entries) out[k] = canonicalize(v)
-  return out
-}
-
 // Re-exports re-used by the feedback-store + handler glue. Kept local so
 // consumers of the queue don't have to import from `./types` separately.
 export type {
-  DelegateUiAuditArgs,
-  DelegateUiAuditResult,
   DelegationError,
   DelegationFeedbackSnapshot,
   DelegationHistoryArgs,

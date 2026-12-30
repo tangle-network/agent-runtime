@@ -1,6 +1,9 @@
 // AgentProfile.mcp + agent-runtime-mcp stdio smoke. See README.md.
 
 import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -42,7 +45,7 @@ function buildDelegationMcpEntry(opts: {
       enabled: true,
       metadata: {
         surface: 'delegation:dispatch',
-        tools: ['delegate', 'delegate_feedback', 'delegation_status', 'delegation_history'],
+        tools: ['delegate'],
       },
     },
   }
@@ -62,8 +65,6 @@ export function composeAgentProfileWithDelegation(opts: {
     prompt: { systemPrompt: 'You are a demo agent. Delegate when work would block this chat.' },
     permissions: {
       'delegation:dispatch': 'allow',
-      'delegation:status': 'allow',
-      'delegation:feedback': 'allow',
     },
     tools: { bash: true, fs: true },
     mcp: buildDelegationMcpEntry(opts),
@@ -72,11 +73,11 @@ export function composeAgentProfileWithDelegation(opts: {
 
 // ── 2. SMOKE ─────────────────────────────────────────────────────────────
 //
-// Spawn `agent-runtime-mcp` and verify the always-on queue-bound tools show
-// up. The child is the same bin a sandbox-side agent would launch when the
+// Spawn `agent-runtime-mcp` over a delegation state file and verify the tools
+// that read it show up. The child is the same bin a sandbox-side agent would launch when the
 // profile mounts the MCP entry above. The generic `delegate` verb registers
 // only when MCP_ENABLE_DELEGATE=1 AND a real sandbox key resolves, so the
-// diagnostic (no-key) smoke asserts only the always-on trio.
+// diagnostic (no-key) smoke asserts only those three.
 
 const EXPECTED_TOOLS = ['delegate_feedback', 'delegation_history', 'delegation_status']
 
@@ -95,6 +96,9 @@ async function smokeMcpToolsList(): Promise<void> {
     // no key is available.
     env.AGENT_RUNTIME_MCP_ALLOW_NO_KEY = '1'
   }
+
+  const stateDirectory = await mkdtemp(path.join(tmpdir(), 'mcp-delegation-'))
+  env.AGENT_RUNTIME_DELEGATION_STATE_FILE = path.join(stateDirectory, 'delegations.json')
 
   // The repo's local bin: dist/mcp/bin.js. Built by `pnpm build` so this
   // example exercises the freshly-built code rather than a published copy.
@@ -174,9 +178,12 @@ async function smokeMcpToolsList(): Promise<void> {
     if (missing.length > 0) {
       throw new Error(`agent-runtime-mcp is missing tools: ${missing.join(', ')}`)
     }
-    console.log('OK — the always-on queue-bound delegation tools are exposed.')
+    console.log('OK — the tools that read recorded delegations are exposed.')
   } finally {
+    const exited = once(child, 'exit')
     child.kill('SIGINT')
+    await exited
+    await rm(stateDirectory, { recursive: true, force: true })
   }
 }
 

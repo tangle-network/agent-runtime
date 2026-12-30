@@ -46,12 +46,7 @@ import {
   runDetachedTurn,
 } from './detached-turn'
 import { createSiblingSandboxExecutor, type DelegationExecutor } from './executor'
-import type {
-  DelegateCodeArgs,
-  DelegateUiAuditArgs,
-  DelegationProgress,
-  UiAuditorDelegationOutput,
-} from './types'
+import type { DelegateCodeArgs, DelegationProgress } from './types'
 
 /** @experimental */
 export interface DelegateRunCtx {
@@ -79,18 +74,6 @@ export interface DelegateRunCtx {
  *  sandbox-session coder path to a validated `CoderOutput`. `detachedSessionDelegate` is the
  *  built-in implementation; the queue invokes one of these per coder delegation. */
 export type CoderDelegate = (args: DelegateCodeArgs, ctx: DelegateRunCtx) => Promise<CoderOutput>
-
-/**
- * UI-auditor delegate — fully consumer-injected. agent-runtime ships no
- * default factory because execution belongs to a caller-supplied exact
- * agent profile and Runtime executor.
- *
- * @experimental
- */
-export type UiAuditorDelegate = (
-  args: DelegateUiAuditArgs,
-  ctx: DelegateRunCtx,
-) => Promise<UiAuditorDelegationOutput>
 
 /** @experimental Structured review verdict over a coder candidate. */
 export interface CoderReview {

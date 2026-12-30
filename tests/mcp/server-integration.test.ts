@@ -1,18 +1,35 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import type { UiAuditorDelegate } from '../../src/mcp/delegates'
+import { FileDelegationStore } from '../../src/mcp/delegation-store'
 import {
   createInProcessTransport,
   createMcpServer,
   type JsonRpcResponse,
 } from '../../src/mcp/server'
+import { DelegationTaskQueue } from '../../src/mcp/task-queue'
 import { requireJsonRpcResult } from '../../src/mcp/test-helpers'
 
-const uiAuditorStub: UiAuditorDelegate = async (args) => ({
-  workspaceDir: args.workspaceDir,
-  indexFile: 'index.md',
-  findings: [],
-  iterations: 0,
-})
+/** A state file as 17.x wrote it for one finished `delegate_ui_audit`. */
+const retiredAudit = {
+  taskId: 'dlg-17-audit',
+  profile: 'ui-auditor',
+  namespace: 'tenant-a',
+  args: {
+    workspaceDir: '/tmp/audits/y',
+    routes: [{ name: 'home', url: 'https://example.com' }],
+    namespace: 'tenant-a',
+  },
+  status: 'completed',
+  result: {
+    profile: 'ui-auditor',
+    output: { workspaceDir: '/tmp/audits/y', indexFile: 'index.md', findings: [], iterations: 3 },
+  },
+  startedAt: '2026-12-01T00:00:00.000Z',
+  completedAt: '2026-12-01T00:05:00.000Z',
+  feedback: [],
+}
 
 async function rpcCall(
   server: ReturnType<typeof createMcpServer>,
@@ -25,61 +42,55 @@ async function rpcCall(
 
 describe('createMcpServer — JSON-RPC surface', () => {
   it('returns -32602 on validation failures', async () => {
-    const server = createMcpServer({ uiAuditorDelegate: uiAuditorStub })
+    const server = createMcpServer({ queue: new DelegationTaskQueue() })
     const call = await rpcCall(server, 'tools/call', {
-      name: 'delegate_ui_audit',
-      arguments: { workspaceDir: '/tmp/x', routes: [] },
+      name: 'delegation_status',
+      arguments: { taskId: '' },
     })
     expect(call?.error?.code).toBe(-32602)
   })
 
-  it('drives the full lifecycle end-to-end: delegate_ui_audit → status → feedback → history', async () => {
-    const server = createMcpServer({ uiAuditorDelegate: uiAuditorStub })
-    const created = await rpcCall(server, 'tools/call', {
-      name: 'delegate_ui_audit',
-      arguments: {
-        workspaceDir: '/tmp/audits/y',
-        routes: [{ name: 'home', url: 'https://example.com' }],
-        namespace: 'tenant-a',
-      },
-    })
-    const taskId = requireJsonRpcResult<{ structuredContent: { taskId: string } }>(created)
-      .structuredContent.taskId
+  it('reads, rates and lists an audit recorded before delegate_ui_audit was removed', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'retired-delegation-'))
+    try {
+      const filePath = join(directory, 'delegations.json')
+      await writeFile(filePath, JSON.stringify({ version: 1, records: [retiredAudit] }))
+      const queue = await DelegationTaskQueue.restore({
+        store: new FileDelegationStore({ filePath }),
+      })
+      const server = createMcpServer({ queue })
+      expect([...server.tools.keys()]).not.toContain('delegate_ui_audit')
+      const call = async <T>(name: string, args: Record<string, unknown>) =>
+        requireJsonRpcResult<{ structuredContent: T }>(
+          await rpcCall(server, 'tools/call', { name, arguments: args }),
+        ).structuredContent
 
-    // Wait for the async run to settle.
-    for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r))
-
-    const status = await rpcCall(server, 'tools/call', {
-      name: 'delegation_status',
-      arguments: { taskId },
-    })
-    expect(
-      requireJsonRpcResult<{ structuredContent: { status: string } }>(status).structuredContent
-        .status,
-    ).toBe('completed')
-
-    const feedback = await rpcCall(server, 'tools/call', {
-      name: 'delegate_feedback',
-      arguments: {
-        refersTo: { kind: 'delegation', ref: taskId },
+      expect(await call('delegation_status', { taskId: retiredAudit.taskId })).toMatchObject({
+        profile: 'ui-auditor',
+        status: 'completed',
+        result: retiredAudit.result,
+      })
+      await call('delegate_feedback', {
+        refersTo: { kind: 'delegation', ref: retiredAudit.taskId },
         rating: { score: 0.85, label: 'good', notes: 'clean audit' },
         by: 'agent',
         namespace: 'tenant-a',
-      },
-    })
-    expect(
-      requireJsonRpcResult<{ structuredContent: { recorded: true; id: string } }>(feedback)
-        .structuredContent.recorded,
-    ).toBe(true)
-
-    const history = await rpcCall(server, 'tools/call', {
-      name: 'delegation_history',
-      arguments: { namespace: 'tenant-a' },
-    })
-    const entries = requireJsonRpcResult<{
-      structuredContent: { delegations: Array<{ taskId: string; feedback?: unknown[] }> }
-    }>(history).structuredContent.delegations
-    expect(entries.find((e) => e.taskId === taskId)?.feedback?.length).toBe(1)
+      })
+      const history = await call<{ delegations: unknown[] }>('delegation_history', {
+        namespace: 'tenant-a',
+        profile: 'ui-auditor',
+      })
+      expect(history.delegations).toEqual([
+        expect.objectContaining({
+          taskId: retiredAudit.taskId,
+          args: retiredAudit.args,
+          feedback: [expect.objectContaining({ score: 0.85, notes: 'clean audit' })],
+        }),
+      ])
+      await queue.flush()
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
   })
 })
 
@@ -95,8 +106,8 @@ describe('createMcpServer — stdio transport', () => {
     const responses = await readServer()
     expect(responses.length).toBeGreaterThanOrEqual(2)
     const list = responses.find((r) => r.id === 2)
-    // Always-on: delegate_feedback, delegation_status, delegation_history.
-    expect(requireJsonRpcResult<{ tools: unknown[] }>(list).tools.length).toBe(3)
+    // Without a queue nothing could hold a delegation, so no tool offers to read one.
+    expect(requireJsonRpcResult<{ tools: unknown[] }>(list).tools).toEqual([])
     clientClose()
     await servePromise
   })
