@@ -43,27 +43,28 @@ export interface ManagerState {
   deadlineNoticeDelivered: boolean
 }
 
+/**
+ * The result a manager's check accepted, from its recorded coordination. An accepted direct result
+ * is a terminal fact, not an in-process callback. A durable observer appends the `submission` record
+ * before the tool responds, so a fresh manager can restore it after a crash in the
+ * response-to-driver window.
+ */
+export function acceptedSubmission(
+  prior: ReadonlyArray<BusRecord<CoordinationEvent>> | undefined,
+): ManagerState['submitted'] {
+  for (const { event } of prior ?? [])
+    if (event.type === 'submission') return detachedFrozen({ result: event.result })
+  return undefined
+}
+
 export function createManagerState(opts: CoordinationToolsOptions): ManagerState {
-  // An accepted direct result is a terminal fact, not an in-process callback. A durable observer
-  // appends the `submission` record before the tool responds, so a fresh manager can restore it
-  // after a crash in the response-to-driver window.
-  const priorSubmission =
-    opts.deliverable === undefined
-      ? undefined
-      : opts.priorJournal?.find(
-          (
-            record,
-          ): record is BusRecord<Extract<CoordinationEvent, { readonly type: 'submission' }>> =>
-            record.event.type === 'submission',
-        )
+  const submitted =
+    opts.deliverable === undefined ? undefined : acceptedSubmission(opts.priorJournal)
   return {
-    stopped: priorSubmission !== undefined,
-    reason: priorSubmission === undefined ? undefined : 'result-accepted',
+    stopped: submitted !== undefined,
+    reason: submitted === undefined ? undefined : 'result-accepted',
     stopNotified: false,
-    submitted:
-      priorSubmission === undefined
-        ? undefined
-        : detachedFrozen({ result: priorSubmission.event.result }),
+    submitted,
     submissionInFlight: undefined,
     blockedReports: [],
     deliveries: [],
