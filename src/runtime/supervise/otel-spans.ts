@@ -627,10 +627,16 @@ function rootAttrs(
     if (result.kind === 'no-winner') {
       attrs['tangle.supervise.reason'] = result.reason
       attrs['tangle.supervise.down_count'] = result.downCount
-      if (result.reason === 'driver-failed') {
-        attrs['error.type'] = result.error.name
-        assignFailure(attrs, result.error.failure)
-        if (telemetry.includeEvalDetails) attrs['error.message'] = truncate(result.error.message)
+      const error =
+        result.reason === 'driver-failed'
+          ? result.error
+          : 'finalCheckError' in result
+            ? result.finalCheckError
+            : undefined
+      if (error !== undefined) {
+        attrs['error.type'] = error.name
+        assignFailure(attrs, error.failure)
+        if (telemetry.includeEvalDetails) attrs['error.message'] = truncate(error.message)
       }
     }
     assignSpend(attrs, result.spentTotal)

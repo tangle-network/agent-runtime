@@ -3,6 +3,7 @@ import { normalizeAnalyzeOnSettle } from '../../mcp/tools/coordination-analysts'
 import type { CoordinationTools } from '../../mcp/tools/coordination-contracts'
 import { coordinationVerbNames } from '../../mcp/tools/coordination-events'
 import { safeJsonText } from '../../mcp/tools/coordination-json'
+import { acceptedSubmission } from '../../mcp/tools/coordination-manager-state'
 import { runBrainLoop, type ToolLoopMessageRecord } from '../tool-loop'
 import { errorMessage } from '../util'
 import type { PriorCoordination } from './coordination-log'
@@ -11,7 +12,7 @@ import { DriverBrainTurns, type DriverControlPasses } from './driver-brain-turns
 import { createCancelAcknowledger, createSteerAcknowledger } from './driver-control-acknowledgers'
 import { hasPriorCoordination, priorCoordinationBrief, resumeBrief } from './driver-prompt-context'
 import { openDriverToolSurface } from './driver-tool-surface'
-import { bestDelivered, runFinalizer, runTree } from './finalizer'
+import { bestDelivered, runFinalizer, runTree, settledResult } from './finalizer'
 import { isRuntimeFlowBrain } from './flow-brain'
 import { createInbox, type Inbox } from './inbox'
 import { createRouterTranscript } from './router-transcript'
@@ -37,6 +38,7 @@ export function driverAgent(opts: DriverAgentOptions): Agent<unknown, unknown> {
   const now = opts.now ?? Date.now
   const inbox = opts.inbox ?? createInbox()
   const transcript = opts.transcript ?? createRouterTranscript()
+  let live: CoordinationTools | undefined
 
   return {
     name: opts.name,
@@ -45,9 +47,18 @@ export function driverAgent(opts: DriverAgentOptions): Agent<unknown, unknown> {
     },
     // The conversation this agent had, read at settle so it settles like a harness leaf (#1377).
     harnessTranscript: () => transcript.capture(),
+    // A flow is finished by its routes: stopped half way, its settled nodes are only a part.
+    ...(runtimeScheduled
+      ? {}
+      : settledResult(opts, () =>
+          live === undefined
+            ? acceptedSubmission(opts.priorCoordination?.records)
+            : live.submittedResult(),
+        )),
     async act(task, scope: Scope<unknown>): Promise<unknown> {
       const surface = await openDriverToolSurface(opts, scope)
       const { coord } = surface
+      live = coord
       const controls = driverControlPasses(opts, coord, scope, inbox, now)
       const system =
         typeof opts.systemPrompt === 'function' ? opts.systemPrompt(task) : opts.systemPrompt
