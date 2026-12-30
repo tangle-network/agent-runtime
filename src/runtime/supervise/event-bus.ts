@@ -77,6 +77,43 @@ export interface EventBus<E extends BusEvent> {
   stats(): BusStats
 }
 
+/** The same value with every half character in its text replaced by `�`; the value itself when there is none. An event's
+ *  text comes from workers, tools and providers, and the digest that identifies an event refuses half a character. */
+function wholeCharacters<T>(value: T): T {
+  // One copy for each object, so a cycle or a shared object keeps its shape. The map is also the worklist: walking it
+  // reaches what is added on the way, and a deeply nested outcome cannot end the stack.
+  const copies = new Map<object, object>()
+  let cut = false
+  const whole = (part: unknown): unknown => {
+    if (typeof part === 'string') {
+      if (part.isWellFormed()) return part
+      cut = true
+      return part.toWellFormed()
+    }
+    if (part === null || typeof part !== 'object') return part
+    const kind = Object.getPrototypeOf(part)
+    if (kind !== Array.prototype && kind !== Object.prototype && kind !== null) return part
+    const known = copies.get(part)
+    if (known) return known
+    const copy: object = Array.isArray(part) ? new Array(part.length) : Object.create(kind)
+    copies.set(part, copy)
+    return copy
+  }
+  const root = whole(value)
+  for (const [source, copy] of copies) {
+    for (const [key, part] of Object.entries(source)) {
+      // Defined, not assigned: assigning `__proto__` would change the prototype.
+      Object.defineProperty(copy, key, {
+        value: whole(part),
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      })
+    }
+  }
+  return cut ? (root as T) : value
+}
+
 /** Create the child→parent coordination bus: one typed pipe for settled outputs, questions, and analyst findings, with a priority-ordered pull queue and a pass-through subscribe lane.
  * @experimental In-process queue; durability is a transport swap that does not exist yet. */
 export function createEventBus<E extends BusEvent>(now: () => number = Date.now): EventBus<E> {
@@ -123,7 +160,12 @@ export function createEventBus<E extends BusEvent>(now: () => number = Date.now)
     async publish(event, opts) {
       const record =
         staged.get(event) ??
-        ({ seq: seq++, at: now(), priority: opts?.priority ?? 0, event } satisfies BusRecord<E>)
+        ({
+          seq: seq++,
+          at: now(),
+          priority: opts?.priority ?? 0,
+          event: wholeCharacters(event),
+        } satisfies BusRecord<E>)
       staged.set(event, record)
       // Sequential, not Promise.all: transaction observers must see causal order. Nothing enters
       // the pull queue or successful history until all observers acknowledge the record.

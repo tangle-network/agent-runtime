@@ -626,7 +626,10 @@ function changedRunIdentityFields(
   const [before, after] = [runIdentity(prior), runIdentity(next)] as const
   const names = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort()
   return names.filter(
-    (name) => canonicalCandidateDigest(before[name]) !== canonicalCandidateDigest(after[name]),
+    // Attachments are optional: absent on one side, the digest would refuse to read them.
+    (name) =>
+      canonicalCandidateDigest(before[name] ?? null) !==
+      canonicalCandidateDigest(after[name] ?? null),
   )
 }
 

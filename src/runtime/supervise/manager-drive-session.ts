@@ -2,6 +2,7 @@ import type { AgentProfile } from '@tangle-network/agent-interface'
 import { ValidationError } from '../../errors'
 import { resolveAgentEnvironmentProvider } from '../environment-provider/provider-registry'
 import type { HarnessTranscriptCapture } from '../harness-transcript'
+import { lastOf } from './cut-text'
 import { harnessTurnFailure } from './driver-execution-attempt'
 import { errorText } from './error-message'
 import { createActivityLog, type ExecutorProgress } from './progress'
@@ -90,7 +91,7 @@ export function committedTranscriptDigest(artifact: ExecutorResult<unknown> | un
     const kind = (event as { type?: unknown }).type
     return typeof kind === 'string' ? [kind.slice(0, 80)] : []
   })
-  const content = typeof record.content === 'string' ? record.content.slice(-4_000) : ''
+  const content = typeof record.content === 'string' ? lastOf(record.content, 4_000) : ''
   return [
     `Prior committed transcript ref: ${artifact.outRef}; ${events.length} events captured.`,
     ...(kinds.length > 0 ? [`Recent event kinds: ${kinds.join(', ')}.`] : []),
