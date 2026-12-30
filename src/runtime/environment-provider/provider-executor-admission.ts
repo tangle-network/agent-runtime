@@ -227,7 +227,8 @@ export interface ProviderExecutorOptions {
    * pauses that double from 1 s to 5 min and honor Retry-After. Cancelling the run or withdrawing
    * the worker ends the wait. Every other wait keeps its own bound: rate limits, reads, restarts,
    * paced creates, and the replacement of an environment the execution once had. A run's deadline
-   * still bounds a placement in a run that has one.
+   * still bounds a placement in a run that has one. It holds for every execution of the backend that
+   * sets it, a root's included. A provider without retained control refuses `until-placed`.
    */
   firstPlacementWait?: 'bounded' | 'until-placed'
 }

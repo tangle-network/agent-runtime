@@ -199,7 +199,7 @@ it.each(['worker', 'run'] as const)(
           // Well past the bounded window, so only the cancellation can end the wait.
           await vi.waitFor(() => expect(asked.length).toBeGreaterThanOrEqual(9), {
             timeout: 30_000 * SPEED,
-            interval: 20 * SPEED,
+            interval: 20,
           })
           if (cancelled === 'worker') spawned.handle.abort('withdrawn')
           else controller.abort(new Error('cancelled'))

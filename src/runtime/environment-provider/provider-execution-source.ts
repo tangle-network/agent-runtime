@@ -396,6 +396,9 @@ export async function providerExecutionSource(
   }
   if (args.recovering)
     throw new Error(`provider ${args.provider.name} cannot recover retained executions`)
+  // Only a retained create keeps its key, so only it can ask again for the same execution.
+  if (args.options.firstPlacementWait === 'until-placed')
+    throw new Error("firstPlacementWait 'until-placed' requires exact retained provider support")
   const environment = await args.provider.create({
     ...args.options.defaults,
     profile: args.createProfile,
