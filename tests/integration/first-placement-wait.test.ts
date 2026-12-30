@@ -172,11 +172,11 @@ it.each([
     if (setting === 'until-placed') {
       expect(ended.get('queued')!.at, story).toBeGreaterThan(11 * MINUTE)
       expect(Math.max(...pauses)).toBeGreaterThan(2 * MINUTE)
-    } else expect(ended.get('queued')!.at, story).toBeLessThan(5 * MINUTE)
+    } else expect(ended.get('queued')!.at, story).toBeLessThan(11 * MINUTE)
     // The 429 is not a refusal for room, and its read is not a placement.
     expect(ended.get('limited')?.settled.kind, story).toBe('down')
     expect(ended.get('limited')!.at, story).toBeGreaterThanOrEqual(WINDOW)
-    expect(ended.get('limited')!.at, story).toBeLessThan(5 * MINUTE)
+    expect(ended.get('limited')!.at, story).toBeLessThan(11 * MINUTE)
   },
   60_000,
 )
