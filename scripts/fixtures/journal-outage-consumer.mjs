@@ -22,11 +22,13 @@ const profile = {
 const runId = 'journal-outage'
 // A deadline that passes while no controller runs. The worker finished before the run's deadline or
 // after it, only the worker's own time box passed, the worker still runs, its provider reports the
-// end but cannot return the result, or an operator cancels while that result is being read.
+// end but cannot return the result, or an operator cancels while that result is being read. In
+// `check-in` the run resumes before the time box: the worker is told at its time box, stays silent
+// on connections that hang, and is stopped for that.
 const late = process.env.RUNTIME_OUTAGE_LATE
 const runDeadlineMs = 30000
 // The root is stopped by its deadline in these cases, so its own check decides about the result.
-const checked = late !== undefined && late !== 'time-box'
+const checked = late !== undefined && late !== 'time-box' && late !== 'check-in'
 const operator = new AbortController()
 let cancelledAt
 const rootProfile = { ...profile, name: 'local-controller' }
@@ -78,6 +80,7 @@ if (mode === 'controller') {
   const phase = fault.split(':')[0]
   const faultPoint = fault.split(':')[1]
   const rootOwner = fault.split(':')[2] === 'root'
+  const hangs = late === 'check-in' && phase === 'resume'
   // A process-scoped kernel capacity limit is armed by the parent over the provider boundary.
   // Keep the controller alive to report EFBIG and release its claim after the failed write.
   process.on('SIGXFSZ', () => {})
@@ -102,9 +105,11 @@ if (mode === 'controller') {
       controlRef: options?.controlRef,
       status: () => rpc('status'),
       async *events() {
+        if (hangs) await new Promise(() => {})
         for (const event of await rpc('events')) yield event
       },
       result: () => {
+        if (hangs) return new Promise(() => {})
         if (late !== 'cancelled' || phase !== 'resume') return rpc('result')
         cancelledAt ??= Date.now()
         operator.abort(new Error('an operator stopped it'))
@@ -114,6 +119,17 @@ if (mode === 'controller') {
         throw new Error('no new prompt is authorized during recovery')
       },
       cancelRun: (request) => rpc('cancel', request),
+      ...(late === 'check-in'
+        ? {
+            // It has ended, so it takes no message.
+            steerRun: async (request) => ({
+              operationId: request.operationId,
+              run: request.run,
+              requestDigest: canonicalCandidateDigest(request),
+              status: 'not_live',
+            }),
+          }
+        : {}),
     }),
     destroy: () => rpc('destroy'),
   })
@@ -164,6 +180,12 @@ if (mode === 'controller') {
         runId,
         runDir: directory,
         budget: { maxIterations: 20, maxTokens: 1000, deadlineMs: runDeadlineMs },
+        ...(late === 'check-in'
+          ? {
+              deadlineCheckIn: { idleMs: 1000 },
+              runtimeLimits: { 'finished-result-read-seconds': 3 },
+            }
+          : {}),
         ...(late === 'unreadable'
           ? { runtimeLimits: { 'finished-result-read-seconds': 5 } }
           : {}),
@@ -496,7 +518,10 @@ if (mode === 'controller') {
       receipt.nativeEndedAt = new Date().toISOString()
     }
     if (late !== 'finished-after' && late !== 'running') await finish()
-    if (late) {
+    if (late === 'check-in') {
+      const granted = before.find((event) => event.kind === 'admission-granted')
+      assert.ok(Date.now() < Date.parse(granted.deadlineAt), 'the run resumes before the time box')
+    } else if (late) {
       const startedAt = Date.parse(before.find((event) => event.kind === 'spawned' && !event.parent).at)
       const granted = before.find((event) => event.kind === 'admission-granted')
       const runDeadlineAt = startedAt + runDeadlineMs
@@ -518,18 +543,20 @@ if (mode === 'controller') {
     receipt.finalStarts = starts
     receipt.finalNativeAlive = alive
     receipt.finalDestroys = destroys
-    if (late === 'running' || late === 'unreadable' || late === 'cancelled') {
+    if (['running', 'unreadable', 'cancelled', 'check-in'].includes(late)) {
+      const deadline =
+        late === 'check-in' ? 'child deadline exceeded' : 'root budget deadline exceeded'
       const reasons = after.flatMap((event) => (event.reason === undefined ? [] : [event.reason]))
       const said = reasons.filter((reason) =>
         reason.startsWith(
-          'root budget deadline exceeded; the provider may hold a finished result that was not read back',
+          `${deadline}; the provider may hold a finished result that was not read back`,
         ),
       )
       receipt.reasons = reasons
       if (late !== 'running') assert.ok(said.length > 0, 'the settlement names the unread result')
       else {
         assert.equal(said.length, 0)
-        assert.ok(reasons.includes('root budget deadline exceeded'))
+        assert.ok(reasons.includes(deadline))
       }
       assert.equal(receipt.second.status, 'settled')
       assert.equal(creates, 1)

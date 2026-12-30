@@ -128,5 +128,20 @@ describe.skipIf(process.platform !== 'linux')(
       },
       150_000,
     )
+
+    it.concurrent(
+      'asks for a finished result when a worker told at its time box stays silent',
+      async () => {
+        const { directory, receipt } = await outage('dispatch', 'check-in')
+        expect(receipt, `retained ${directory}`).toMatchObject({
+          passed: true,
+          second: { status: 'settled' },
+          finalCreates: 1,
+          finalStarts: 1,
+        })
+        roots.push(directory)
+      },
+      150_000,
+    )
   },
 )

@@ -76,7 +76,7 @@ interface ScopeSpawnerDeps {
   ownerFloor: { tokens: number; iterations: number; usd?: number } | undefined
   now: () => number
   isAdmissionClosed: () => boolean
-  checkInAtTimeBox: (id: NodeId, controller: AbortController) => (() => void) | undefined
+  checkInAtTimeBox: (id: NodeId, signal: AbortSignal, stop: () => void) => (() => void) | undefined
   handInBeforeTimeBox: (id: NodeId, msLeft: number) => boolean
   tellReach: (reach: WorkerReach) => void
   releaseHeld: (child: LiveChild, reason: HeldRelease) => Promise<boolean>
@@ -657,7 +657,8 @@ class ScopeSpawner<Out> {
     const { args } = this.deps
     const controller = new AbortController()
     const { recovery } = child
-    // A manager's result lives in its own tree, which its own recovery reads.
+    // A recovered manager is stopped at its deadline without asking, and with it every worker below
+    // it: its tree is restored only after this deadline is enforced (agent-runtime#3311).
     if (
       recovery !== undefined &&
       recovery.spawned.ownedTreeRoot === undefined &&
@@ -719,9 +720,12 @@ class ScopeSpawner<Out> {
             this.deps.handInBeforeTimeBox(child.id, Math.max(0, deadlineAtMs - now()))
           })
         : undefined
+    const stop = () => this.stopChild(child, controller, CHILD_DEADLINE_REASON)
     const clear = armDeadlineTimer(remainingMs, () => {
-      clearCheckIn = timeBox ? this.deps.checkInAtTimeBox(child.id, controller) : undefined
-      if (clearCheckIn === undefined) this.stopChild(child, controller, CHILD_DEADLINE_REASON)
+      clearCheckIn = timeBox
+        ? this.deps.checkInAtTimeBox(child.id, controller.signal, stop)
+        : undefined
+      if (clearCheckIn === undefined) stop()
     })
     cleanup.clearChildDeadline = () => {
       clearHandIn?.()
