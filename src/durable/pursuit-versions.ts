@@ -329,8 +329,7 @@ export async function runPursuitVersions(
       : applyExactAgentProfileDiff(profile, firstFork.change, 'supervisePursuit versions'),
   )
   const taskRevision = pursuitValueDigest(task, 'task')
-  // Loaded only when a chain runs, so no other caller of `/durable` starts Eval's campaign code.
-  const campaign = await import('@tangle-network/agent-eval/campaign')
+  const campaign = await import('./pursuit-version-campaign')
   const ledger = campaign.openSearchLedger({ path: ledgerPath, searchId })
   const deadline = await chainDeadline((await ledger.state()).header, now, runDir, stop)
   const policy = campaign.incumbent({
@@ -430,7 +429,7 @@ interface VersionRecorderInput {
 
 /** Open the chain's search recorder: its subject, process revision, splits, policy and budget. */
 function openVersionRecorder(
-  campaign: typeof import('@tangle-network/agent-eval/campaign'),
+  campaign: typeof import('./pursuit-version-campaign'),
   input: VersionRecorderInput,
 ): Promise<SearchRecorder> {
   const { ledger, now, pursuitId, taskRevision, judge, stop, policy, allocation, deadline } = input

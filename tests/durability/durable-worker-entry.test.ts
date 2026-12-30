@@ -2,7 +2,8 @@
  * What `@tangle-network/agent-runtime/durable` costs a host at load. A Cloudflare Worker must finish
  * its global scope within one second, and everything its bundle keeps runs there. The first case
  * bundles a chat route with wrangler, from outside this package, and answers a turn in workerd. The
- * second loads the entry in Node, which has no bundler to drop anything. Reads the `dist/` that
+ * second loads the entry in Node, which drops nothing: it still loads agent-eval's root, and must
+ * leave the campaign files the root does not share to a version chain. Reads the `dist/` that
  * `pnpm build` wrote.
  */
 import { spawnSync } from 'node:child_process'
@@ -21,8 +22,11 @@ const compatibility = {
 async function consumer(name: string) {
   const host = await mkdtemp(join(tmpdir(), `${name}-`))
   onTestFinished(() => rm(host, { recursive: true, force: true }))
-  mkdirSync(join(host, 'node_modules', '@tangle-network'), { recursive: true })
-  symlinkSync(resolve('.'), join(host, 'node_modules', '@tangle-network', 'agent-runtime'), 'dir')
+  const packages = join(host, 'node_modules', '@tangle-network')
+  mkdirSync(packages, { recursive: true })
+  symlinkSync(resolve('.'), join(packages, 'agent-runtime'), 'dir')
+  const evaluation = resolve('node_modules/@tangle-network/agent-eval')
+  symlinkSync(evaluation, join(packages, 'agent-eval'), 'dir')
   return host
 }
 
@@ -102,21 +106,23 @@ it('answers a chat turn in a Worker whose bundle holds no agent-eval', async () 
   })
 }, 120_000)
 
-it('loads durable in Node without the campaign code only a version chain runs', async () => {
+it('leaves campaign files only a version chain runs unloaded in Node', async () => {
   const host = await consumer('durable-load')
   writeFileSync(
     join(host, 'load.mjs'),
     `import { registerHooks } from 'node:module'
-const loaded = []
+const loaded = new Set()
 registerHooks({
   resolve(specifier, context, next) {
     const resolved = next(specifier, context)
-    loaded.push(resolved.url)
+    loaded.add(resolved.url)
     return resolved
   },
 })
 await import('@tangle-network/agent-runtime/durable')
-process.stdout.write(JSON.stringify(loaded))`,
+const durable = [...loaded]
+await import('@tangle-network/agent-eval/campaign')
+process.stdout.write(JSON.stringify({ durable, later: [...loaded].slice(durable.length) }))`,
   )
   const child = spawnSync(process.execPath, ['load.mjs'], {
     cwd: host,
@@ -124,7 +130,10 @@ process.stdout.write(JSON.stringify(loaded))`,
     maxBuffer: 16 * 1024 * 1024,
   })
   expect(child.status, child.stderr).toBe(0)
-  const loaded = JSON.parse(child.stdout) as string[]
-  expect(loaded.some((url) => url.endsWith('/dist/durable.js'))).toBe(true)
-  expect(loaded.filter((url) => url.endsWith('/agent-eval/dist/campaign/index.js'))).toEqual([])
+  const { durable, later } = JSON.parse(child.stdout) as Record<'durable' | 'later', string[]>
+  expect(durable.some((url) => url.endsWith('/dist/durable.js'))).toBe(true)
+  const deferred = later.filter((url) => url.includes('/agent-eval/dist/'))
+  expect(deferred.some((url) => url.endsWith('/dist/campaign/index.js'))).toBe(true)
+  // The entry alone would be a file of re-exports: its own code has to stay unloaded too.
+  expect(deferred.length).toBeGreaterThan(1)
 }, 60_000)

@@ -391,7 +391,7 @@ export class VersionChainRun {
       cellId: state.cells({ nodeId: node.nodeId })[0]?.cellId,
       diff: node.edgeIds[0] === undefined ? undefined : state.edge(node.edgeIds[0])?.diffs[0],
     }))
-    const { parseSearchLedgerLine } = await import('@tangle-network/agent-eval/campaign')
+    const { parseSearchLedgerLine } = await import('./pursuit-version-campaign')
     const settledCells = new Map<string, SearchCellSettledEvent>()
     const text = await readFile(ledgerPath, 'utf8')
     for (const [index, line] of text.split('\n').entries()) {
