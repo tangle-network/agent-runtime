@@ -1,5 +1,6 @@
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import type { Settled } from '../../runtime'
+import { armDeadlineTimer } from '../../runtime/supervise/deadline'
 import { errMessage } from '../../runtime/supervise/error-message'
 import type { EventBus } from '../../runtime/supervise/event-bus'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
@@ -11,11 +12,9 @@ import type {
 } from './coordination-contracts'
 import type { CoordinationEvent } from './coordination-events'
 import { createFlowAnalysis } from './coordination-flow-analysis'
-import { safeJsonText } from './coordination-json'
 import { resolveJsonPointer, textBytes, workerSettlement } from './coordination-map-routing'
 import type { ContinuityMode } from './coordination-messages'
 import type {
-  GateDecision,
   RouteDrawRecord,
   RouteFlow,
   RouteFlowEvent,
@@ -26,7 +25,7 @@ import type {
   RouteSpawnMarker,
   RouteWhen,
 } from './coordination-route-contracts'
-import { routeDrawIndex, routeTestHolds } from './coordination-route-match'
+import { checkedGateDecision, routeDrawIndex, routeTestHolds } from './coordination-route-match'
 import { admitRuntimeSpawn, type RuntimeSpawnOutcome } from './coordination-runtime-spawn'
 
 /**
@@ -35,7 +34,8 @@ import { admitRuntimeSpawn, type RuntimeSpawnOutcome } from './coordination-runt
  * the manager's first turn, so a manager that makes no tool call still has open work. `route` runs
  * on each settle beside the map expansion and fires at most one edge leaving the settled node; that
  * edge may start several nodes at once (a fork), or wait for several sources (a join). An edge into
- * a gate awaits `decideGate`, and the decision `{ choice, by }` is routed as the gate's result.
+ * a gate asks `decideGate` beside the settlement path, so work that does not depend on the answer goes
+ * on, and the decision `{ choice, by, note? }` is routed as the gate's result.
  *
  * Every spawn is keyed, so a restarted manager replays the flow from its spawn journal by walking
  * it again from its entries: a key whose done settlement is on disk comes back committed, and its
@@ -75,6 +75,7 @@ export function createRouteRouting(deps: RouteDeps) {
     // The latest settled worker of each flow node, live or replayed from the journal: the
     // predecessor a routes edge names when it spawns that node again.
     settledWorker: new Map(),
+    deciding: new Set(),
     ended: false,
     started: undefined,
   }
@@ -83,6 +84,9 @@ export function createRouteRouting(deps: RouteDeps) {
     route: route.bind(null, state),
     endInDoubt: endInDoubt.bind(null, state),
     isEnded: () => state.ended,
+    isDeciding: () => state.deciding.size > 0,
+    /** The next open gate to be decided and routed; it never settles when none is open. */
+    nextDecision: () => Promise.race([new Promise<never>(() => undefined), ...state.deciding]),
   }
 }
 
@@ -118,6 +122,8 @@ type FlowState = RouteDeps & {
   readonly joined: Map<string, Set<string>>
   readonly live: Map<string, Set<string>>
   readonly settledWorker: Map<string, string>
+  /** Gates asked and not yet routed: open work that no worker holds. */
+  readonly deciding: Set<Promise<void>>
   ended: boolean
   started: Promise<void> | undefined
 }
@@ -338,7 +344,7 @@ async function fire(
       continuity: 'fresh',
       bytes: textBytes(reached),
     })
-    await decide(state, edge.to.gate, reached)
+    openGate(state, edge.to.gate, reached)
     return
   }
   await fireNodes(state, edge, { node, source, result }, edge.to.nodes, traversal, evidence, worker)
@@ -371,6 +377,9 @@ async function fireNodes(
     )
     return
   }
+  // A gate routes its answer beside the settlement path, so hold each target before the first await.
+  const hold = `${edge.edge}#${traversal}`
+  for (const target of targets) setLive(state, target.node, hold)
   // A join's task names every member in declared order, never the member that happened to
   // settle last: a resume replays members in another order and must derive the same task.
   const task =
@@ -459,6 +468,7 @@ async function fireNodes(
       },
       source,
     )
+    state.live.get(target.node)?.delete(hold)
     if (state.ended) return
     if ('workerId' in spawned && spawned.committed) {
       committed.push({ workerId: spawned.workerId, node: target.node })
@@ -594,12 +604,27 @@ async function select(
   )
 }
 
-// Ask the caller for one gate visit while the process holds the run, then route the decision as
-// the gate's result. The wait counts against the run's deadline: an undecided gate at the
+// A gate waits beside the settlement path: awaited there, it would hold every other branch of the
+// flow until a person answered.
+function openGate(state: FlowState, id: string, evidence: Record<string, unknown>): void {
+  const visit = (state.visits.get(id) ?? 0) + 1
+  state.visits.set(id, visit)
+  const step = guarded(state, id, `gate:${id}#${visit}`, () => decide(state, id, visit, evidence))
+  state.deciding.add(step)
+  // A step whose journal write failed stays, so the manager's next wait fails with it.
+  step.then(
+    () => state.deciding.delete(step),
+    () => undefined,
+  )
+}
+
+// Ask for one gate visit while the process holds the run, then route the decision as the gate's
+// result. The wait counts against the run's deadline: an undecided gate at the
 // deadline ends the flow as a timed-out node does, and an aborted run records nothing.
 async function decide(
   state: FlowState,
   id: string,
+  visit: number,
   evidence: Record<string, unknown>,
 ): Promise<void> {
   const { opts } = state
@@ -607,28 +632,27 @@ async function decide(
   if (gate === undefined || opts.decideGate === undefined) {
     throw new Error(`gate '${id}' has no decideGate to ask`)
   }
-  const visit = (state.visits.get(id) ?? 0) + 1
-  state.visits.set(id, visit)
   const source = `gate:${id}#${visit}`
-  const asked = opts.decideGate({
-    gate: id,
-    visit,
-    question: gate.question,
-    choices: gate.choices,
-    evidence,
-  })
-  const answer = await untilDeadline(opts, asked)
+  const waiting = new AbortController()
+  const asked = opts.decideGate(
+    { gate: id, visit, question: gate.question, choices: gate.choices, evidence },
+    waiting.signal,
+  )
+  const answer = await untilDeadline(opts, asked).finally(() => waiting.abort())
   if (state.ended || answer === 'aborted') return
   if (answer === 'deadline') {
     const reason = `deadline: gate '${id}' visit ${visit} was not decided`
     await end(state, { kind: 'stopped', at: id, workerId: source, reason }, `flow ${reason}`)
     return
   }
-  const decision = gateDecision(answer, gate.choices)
+  const decision = checkedGateDecision(answer, gate.choices)
   if (typeof decision === 'string') {
     throw new Error(`decideGate answered gate '${id}' visit ${visit} with ${decision}`)
   }
-  const replayed = answer.replayed === true ? { replayed: true } : {}
+  const said = {
+    by: decision.by,
+    ...(decision.note === undefined ? {} : { note: decision.note }),
+  }
   await publish(state, {
     kind: 'traversal',
     edge: `gate:${id}`,
@@ -637,10 +661,13 @@ async function decide(
     outcome: 'delivered',
     continuity: 'fresh',
     bytes: textBytes(decision),
-    gate:
-      decision.kind === 'choose'
-        ? { by: decision.by, choice: decision.choice, ...replayed }
-        : { by: decision.by, stop: decision.reason, ...replayed },
+    gate: {
+      ...said,
+      ...(decision.kind === 'choose'
+        ? { choice: decision.choice, ...(decision.defaulted ? { defaulted: true as const } : {}) }
+        : { stop: decision.reason }),
+      ...(answer.replayed === true ? { replayed: true } : {}),
+    },
   })
   if (decision.kind === 'stop') {
     await end(
@@ -650,7 +677,7 @@ async function decide(
     )
     return
   }
-  const result = { choice: decision.choice, by: decision.by }
+  const result = { choice: decision.choice, ...said }
   recordResult(state, id, result)
   await select(state, id, source, result)
 }
@@ -664,16 +691,16 @@ function untilDeadline<T>(
   if (signal.aborted) return Promise.resolve('aborted')
   const deadlineMs = opts.scope.budget.deadlineMs
   return new Promise((resolve, reject) => {
-    let timer: ReturnType<typeof setTimeout> | undefined
+    let clearTimer: (() => void) | undefined
     const onAbort = (): void => settle(() => resolve('aborted'))
     const settle = (done: () => void): void => {
-      clearTimeout(timer)
+      clearTimer?.()
       signal.removeEventListener('abort', onAbort)
       done()
     }
     if (deadlineMs > 0) {
       const left = Math.max(0, deadlineMs - Date.now())
-      timer = setTimeout(() => settle(() => resolve('deadline')), left)
+      clearTimer = armDeadlineTimer(left, () => settle(() => resolve('deadline')), true)
     }
     signal.addEventListener('abort', onAbort, { once: true })
     asked.then(
@@ -685,43 +712,30 @@ function untilDeadline<T>(
 
 // Route steps run on the settlement path, which they must never take down; a step that throws
 // ends the flow loudly instead of leaving the manager waiting on a spawn that never happens.
-async function route(
+const route = (state: FlowState, settled: Settled<unknown>, worker: SettledWorker): Promise<void> =>
+  guarded(state, state.nodeOf(worker.id) ?? worker.id, worker.id, () =>
+    routeSettle(state, settled, worker),
+  )
+
+async function guarded(
   state: FlowState,
-  settled: Settled<unknown>,
-  worker: SettledWorker,
+  at: string,
+  workerId: string,
+  step: () => Promise<void>,
 ): Promise<void> {
   try {
-    await routeSettle(state, settled, worker)
+    await step()
   } catch (error) {
     if (state.ended) return
     await end(
       state,
       {
         kind: 'stopped',
-        at: state.nodeOf(worker.id) ?? worker.id,
-        workerId: worker.id,
+        at,
+        workerId,
         reason: `route-step-failed: ${errMessage(error)}`,
       },
       `flow route step failed: ${errMessage(error)}`,
     )
   }
-}
-
-/** The caller's decision, checked against the gate's choices, or why it is not one. */
-function gateDecision(answer: unknown, choices: ReadonlyArray<string>): GateDecision | string {
-  const value = answer as Partial<{ kind: unknown; choice: unknown; reason: unknown; by: unknown }>
-  const shown = safeJsonText(answer)
-  if (typeof value !== 'object' || value === null || typeof value.by !== 'string' || !value.by) {
-    return `${shown} — a decision names who decided in a non-empty by`
-  }
-  if (value.kind === 'choose' && typeof value.choice === 'string') {
-    if (choices.includes(value.choice)) {
-      return { kind: 'choose', choice: value.choice, by: value.by }
-    }
-    return `${shown} — choice is not one of ${choices.join(', ')}`
-  }
-  if (value.kind === 'stop' && typeof value.reason === 'string' && value.reason.length > 0) {
-    return { kind: 'stop', reason: value.reason, by: value.by }
-  }
-  return `${shown} — expected { kind: 'choose', choice, by } or { kind: 'stop', reason, by }`
 }

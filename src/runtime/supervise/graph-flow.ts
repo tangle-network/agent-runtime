@@ -16,6 +16,9 @@ import type { AnalystRegistry } from '../../mcp/tools/coordination-analysts'
 import type { CoordinationEvent } from '../../mcp/tools/coordination-events'
 import type {
   DecideGate,
+  GateDecision,
+  GateDecisionRecord,
+  GateRequest,
   JsonScalar,
   RouteFlow,
   RouteFlowEvent,
@@ -25,14 +28,7 @@ import type {
 } from '../../mcp/tools/coordination-route-contracts'
 import { routeTestKeys } from '../../mcp/tools/coordination-route-match'
 import type { SupervisorFinalizer } from './finalizer'
-import type {
-  AgentGraph,
-  EdgeTraversal,
-  GraphEdge,
-  GraphNode,
-  GraphResult,
-  RunGraphOptions,
-} from './graph'
+import type { AgentGraph, EdgeTraversal, GraphEdge, GraphNode, GraphResult } from './graph'
 import {
   type AnalyzesEdge,
   defaultEdgeTraversalCap,
@@ -44,7 +40,7 @@ import {
 } from './graph-topology'
 import { formatPromptHandle, type PromptRegistry } from './prompt-registry'
 import { coordinationProfileToolPrefix } from './provider-visible-profile'
-import type { NodeId, SpawnJournal, SupervisedResult } from './types'
+import type { NodeId, SpawnEvent, SpawnJournal, SupervisedResult } from './types'
 
 type RoutesEdge = Extract<GraphEdge, { kind: 'routes' }>
 type MapsEdge = Extract<GraphEdge, { kind: 'maps' }>
@@ -239,14 +235,7 @@ export function validateFlowGraph(
   }
   const pendingTrigger = (graph.triggerBindings?.length ?? 0) > 0
   for (const edge of routes) {
-    validateRoutesEdge(
-      edge,
-      idOf.get(edge) as string,
-      requireNode,
-      requireVertex,
-      gates,
-      pendingTrigger,
-    )
+    validateRoutesEdge(edge, idOf.get(edge) as string, requireVertex, gates, pendingTrigger)
   }
   for (const gate of gates.values()) validateGateExits(gate, routesFrom.get(gate.id) ?? [], idOf)
   for (const [from, leaving] of routesFrom) {
@@ -490,7 +479,26 @@ function validateGates(
           'choice asks nothing',
       )
     }
-    gates.set(id, { id, question: gate.question, choices: [...choices] as string[] })
+    const fallback = gate.default
+    if (
+      fallback !== undefined &&
+      (fallback === null ||
+        !choices.includes(fallback.choice) ||
+        !Number.isSafeInteger(fallback.afterMs) ||
+        fallback.afterMs <= 0)
+    ) {
+      throw new ValidationError(
+        `${where} ('${id}') needs a default of { choice: <one of its choices>, afterMs: <positive integer> }`,
+      )
+    }
+    gates.set(id, {
+      id,
+      question: gate.question,
+      choices: [...choices] as string[],
+      ...(fallback === undefined
+        ? {}
+        : { default: { choice: fallback.choice, afterMs: fallback.afterMs } }),
+    })
   }
   return gates
 }
@@ -581,7 +589,6 @@ function validateRouteEnds(
 function validateRoutesEdge(
   edge: RoutesEdge,
   id: string,
-  requireNode: (id: unknown, where: string) => GraphNode,
   requireVertex: (id: unknown, where: string) => void,
   gates: ReadonlyMap<NodeId, RouteGate>,
   pendingTrigger: boolean,
@@ -628,11 +635,11 @@ function validateRoutesEdge(
   }
   const evidence = edge.evidence ?? []
   if (!Array.isArray(evidence)) refuse('needs evidence as an array of node ids')
-  for (const node of evidence) requireNode(node, `${id} evidence`)
+  for (const node of evidence) requireVertex(node, `${id} evidence`)
   // A match or a draw reads the edge's source, a member of its join, or a node it lists as evidence.
   const sources = routeSources(edge.from)
   const requireRead = (node: unknown, what: string): void => {
-    requireNode(node, `${id} ${what}`)
+    requireVertex(node, `${id} ${what}`)
     if (!sources.includes(node as NodeId) && !evidence.includes(node as NodeId)) {
       refuse(
         `reads ${what} '${node}', which is not in its evidence — it reads the edge's source or ` +
@@ -843,7 +850,7 @@ export function routeLedgerEntry(
   kind: 'routes' | 'analyzes' = 'routes',
 ): Omit<EdgeTraversal, 'traversal'> {
   const source = step.workerId ?? step.sourceWorker
-  const gate = step.gate
+  const { replayed: _replayed, ...gate } = step.gate ?? {}
   return {
     edge: step.edge,
     kind,
@@ -862,39 +869,55 @@ export function routeLedgerEntry(
     ...(source !== undefined ? { workerId: source } : {}),
     ...(step.sourceWorkers && step.workerId ? { sourceWorkers: step.sourceWorkers } : {}),
     ...(step.draw === undefined ? {} : { draw: step.draw }),
-    ...(gate === undefined
-      ? {}
-      : {
-          gate:
-            'choice' in gate
-              ? { by: gate.by, choice: gate.choice }
-              : { by: gate.by, stop: gate.stop },
-        }),
+    ...(step.gate === undefined ? {} : { gate: gate as GateDecisionRecord }),
   }
 }
 
 /**
- * The caller's `decideGate` behind the run journal. A decision the journal already holds for this
- * gate visit is replayed without asking the caller, and marked so its ledger row is not journaled
- * a second time. A visit with no journaled decision is asked again, under the same visit number.
+ * Whoever answers gates, behind the run journal. A decision the journal already holds for this
+ * gate visit is replayed without asking, and marked so its ledger row is not journaled
+ * a second time. A visit with no journaled decision is asked again, under the same visit number and
+ * with the instant the journal first shows it reached, so a restart never extends a default.
  */
 export function journaledGateDecider(
-  decideGate: NonNullable<RunGraphOptions['decideGate']>,
+  ask: (request: GateRequest, askedAt: number, signal?: AbortSignal) => Promise<GateDecision>,
   journal: SpawnJournal,
   runId: string,
+  now: () => number = Date.now,
 ): DecideGate {
-  return async (request) => {
-    for (const event of (await journal.loadTree(runId)) ?? []) {
+  return async (request, signal) => {
+    const events = (await journal.loadTree(runId)) ?? []
+    for (const event of events) {
       // The run's own graph journals without `graph`; a gate decision's row leaves the gate.
       if (event.kind !== 'edge' || event.graph !== undefined || event.gate === undefined) continue
       if (event.edge.from !== request.gate || event.traversal !== request.visit) continue
-      const { by } = event.gate
-      return 'choice' in event.gate
-        ? { kind: 'choose', choice: event.gate.choice, by, replayed: true }
-        : { kind: 'stop', reason: event.gate.stop, by, replayed: true }
+      if ('stop' in event.gate) {
+        const { stop, by, note } = event.gate
+        return {
+          kind: 'stop',
+          reason: stop,
+          by,
+          ...(note === undefined ? {} : { note }),
+          replayed: true,
+        }
+      }
+      return { kind: 'choose', ...event.gate, replayed: true }
     }
-    return decideGate(request)
+    return ask(request, reachedAt(events, request) ?? now(), signal)
   }
+}
+
+/** When the run first reached this gate visit: its arrivals are the delivered routes rows into the
+ *  gate, and a resumed run journals each one again under the same source and traversal. */
+function reachedAt(events: ReadonlyArray<SpawnEvent>, request: GateRequest): number | undefined {
+  const arrivals = new Map<string, number>()
+  for (const event of events) {
+    if (event.kind !== 'edge' || event.graph !== undefined || event.gate !== undefined) continue
+    if (event.edge.to !== request.gate || event.outcome !== 'delivered') continue
+    const key = `${event.traversal}:${event.edge.from}`
+    if (!arrivals.has(key)) arrivals.set(key, Date.parse(event.at))
+  }
+  return [...arrivals.values()][request.visit - 1]
 }
 
 /** A subtask's flow: inside a maps item, every `{ item: true }` entry task becomes the item. */
