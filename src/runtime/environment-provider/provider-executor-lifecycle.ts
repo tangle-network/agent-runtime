@@ -8,7 +8,8 @@ import {
 } from '@tangle-network/agent-interface'
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
 import type { HarnessTranscriptCapture } from '../harness-transcript'
-import { sameControlCoordinates } from '../retained-run-binding'
+import { exactSession, sameControlCoordinates } from '../retained-run-binding'
+import { mintRetainedIdentity } from '../retained-run-start'
 import type { RetainedRunHandle } from '../retained-run-types'
 import { bridgeStopSignalKey } from '../supervise/bridge-config'
 import type { TeardownAnswer } from '../supervise/deadline'
@@ -258,6 +259,7 @@ export function createProviderExecutor(
     },
     execute: run,
     recover: (task, signal) => run(task, signal, true),
+    executionEnded: (signal) => executionEnded(scope, signal),
     cancel: (request) => cancelExecution(scope, request),
     teardown: (_grace) => teardownExecution(scope),
     heldEnvironments: () => heldEnvironments(scope),
@@ -283,6 +285,35 @@ export function createProviderExecutor(
     materialization.plannedDeclaration,
     materialization.plannedBinding,
   )
+}
+
+/**
+ * Whether the admitted execution a recovery would reattach ended by itself. A dispatch whose reply
+ * was never journaled left no control reference, but its session was minted for that one turn, so
+ * the session's status is the execution's. Nothing is dispatched before the environment admission.
+ */
+async function executionEnded(
+  { provider, retention }: ProviderExecutorScope,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const admitted = retention?.admissions.find((admission) => admission.phase === 'environment')
+  if (admitted?.phase !== 'environment') return false
+  const controlRef = admittedControlRef(retention)
+  const minted = mintRetainedIdentity(admitted.idempotencyKey, admitted.turnId)
+  if (
+    controlRef === undefined &&
+    (minted.sessionId !== admitted.sessionId || minted.executionId !== admitted.executionId)
+  )
+    throw new Error('its dispatch was not confirmed, and its session also serves other turns')
+  const environment = await provider.get?.(admitted.environmentId, { signal })
+  if (!environment) throw new Error('retained provider environment is unavailable')
+  const session = controlRef
+    ? exactSession(environment, controlRef).session
+    : environment.session?.(admitted.sessionId, { signal })
+  const status = await session?.status({ signal })
+  if (status === undefined || status === null || status === 'unknown')
+    throw new Error('the provider could not report the execution status')
+  return status === 'completed' || status === 'failed' || status === 'expired'
 }
 
 /** The steering call of the execution that runs now, or undefined while none can be reached. */

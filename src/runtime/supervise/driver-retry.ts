@@ -33,7 +33,7 @@
 import { ValidationError } from '../../errors'
 import type { ContextHandoffVerdict, ContextOverflow, ContextTransition } from './context-overflow'
 import type { ContinuationContext } from './continuation'
-import type { DriverAttemptRecord } from './driver-attempt-evidence'
+import type { DriverAttemptRecord, DriverAttemptStop } from './driver-attempt-evidence'
 import type { DriverRetryHistory } from './driver-retry-history'
 import { DriverRetryLoop, driverRetryLimits } from './driver-retry-loop'
 import type { RetainedExecutionPendingError } from './retained-executor'
@@ -257,11 +257,15 @@ export interface DriverRetryRun {
    * Asked when it failed reconciliation with the same cause twice in a row or would otherwise end
    * the run (terraform-dc-tokens-20261006d repeated one on 20 drives over 16 minutes), or at once
    * when the provider refused its create key as spent. Only an `unobservable` or
-   * `nested-recovery` pending, or a spent create key, is offered. Omit = never.
+   * `nested-recovery` pending, or a spent create key, is offered. Omit = never. `finalStop` is
+   * given when the loop ends here whatever the answer: a confirmed retirement is then recorded with
+   * that stop before the loop throws, so a process that takes over does not create again. A node that
+   * stays open for other work in doubt records the retirement without it.
    */
   readonly resolvePending?: (
     failure: RetainedExecutionPendingError,
     failures: number,
+    finalStop?: DriverAttemptStop,
   ) => Promise<boolean>
   /**
    * Verify the retained handoff a new conversation would start from after the provider refused the

@@ -20,6 +20,15 @@ const profile = {
   model: { provider: 'offline', default: 'offline-process' },
 }
 const runId = 'journal-outage'
+// A deadline that passes while no controller runs. The worker finished before the run's deadline or
+// after it, only the worker's own time box passed, the worker still runs, its provider reports the
+// end but cannot return the result, or an operator cancels while that result is being read.
+const late = process.env.RUNTIME_OUTAGE_LATE
+const runDeadlineMs = 30000
+// The root is stopped by its deadline in these cases, so its own check decides about the result.
+const checked = late !== undefined && late !== 'time-box'
+const operator = new AbortController()
+let cancelledAt
 const rootProfile = { ...profile, name: 'local-controller' }
 const controllerProfile = {
   ...rootProfile,
@@ -95,7 +104,12 @@ if (mode === 'controller') {
       async *events() {
         for (const event of await rpc('events')) yield event
       },
-      result: () => rpc('result'),
+      result: () => {
+        if (late !== 'cancelled' || phase !== 'resume') return rpc('result')
+        cancelledAt ??= Date.now()
+        operator.abort(new Error('an operator stopped it'))
+        return new Promise(() => {})
+      },
       prompt: async () => {
         throw new Error('no new prompt is authorized during recovery')
       },
@@ -113,7 +127,10 @@ if (mode === 'controller') {
     get: async (id) => ((await rpc('get', id)) ? environment() : null),
     list: () => rpc('list'),
   }
-  const factory = kernel.providerAsExecutor(provider, { destroyOnSettle: false })
+  const factory = kernel.providerAsExecutor(provider, {
+    destroyOnSettle: false,
+    ...(checked ? { validator: { validate: async () => ({ valid: true, score: 1 }) } } : {}),
+  })
   const worker = () => ({
     name: profile.name,
     act: async () => {
@@ -146,7 +163,16 @@ if (mode === 'controller') {
         pursuitId: 'local-journal-outage',
         runId,
         runDir: directory,
-        budget: { maxIterations: 20, maxTokens: 1000, deadlineMs: 30000 },
+        budget: { maxIterations: 20, maxTokens: 1000, deadlineMs: runDeadlineMs },
+        ...(late === 'unreadable'
+          ? { runtimeLimits: { 'finished-result-read-seconds': 5 } }
+          : {}),
+        ...(late === 'cancelled'
+          ? { signal: operator.signal, runtimeLimits: { 'finished-result-read-seconds': 30 } }
+          : {}),
+        ...(checked
+          ? { deliverable: { describe: 'the answer', check: (out) => out?.answer === 42 } }
+          : {}),
         perWorker: { maxIterations: 2, maxTokens: 100, deadlineMs: 20000 },
         ...(rootOwner
           ? {
@@ -199,7 +225,11 @@ if (mode === 'controller') {
         },
       },
     )
-    outcome = { status: 'settled', kind: result.result.kind }
+    outcome = {
+      status: 'settled',
+      kind: result.result.kind,
+      ...(cancelledAt === undefined ? {} : { settledAfterCancelMs: Date.now() - cancelledAt }),
+    }
   } catch (error) {
     const errorCodes = []
     const collect = (cause) => {
@@ -331,7 +361,7 @@ if (mode === 'controller') {
             requestDigest: canonicalCandidateDigest({ prompt: input.prompt, turnId: input.turnId }),
           }
           await fs.writeFile(join(root, 'native-control.json'), JSON.stringify(controlRef))
-          const code = `const fs=require('node:fs'); const root=process.argv[1]; let ticks=0; const timer=setInterval(()=>{ fs.writeFileSync(root+'/heartbeat',String(++ticks)); if(fs.existsSync(root+'/complete')) { fs.writeFileSync(root+'/native-result.json',JSON.stringify({answer:21+21,pid:process.pid,ticks})); clearInterval(timer); } },25); setTimeout(()=>{clearInterval(timer);process.exit(2)},15000).unref()`
+          const code = `const fs=require('node:fs'); const root=process.argv[1]; let ticks=0; const timer=setInterval(()=>{ fs.writeFileSync(root+'/heartbeat',String(++ticks)); if(fs.existsSync(root+'/complete')) { fs.writeFileSync(root+'/native-result.json',JSON.stringify({answer:21+21,pid:process.pid,ticks})); clearInterval(timer); } },25); setTimeout(()=>{clearInterval(timer);process.exit(2)},${late ? 120000 : 15000}).unref()`
           worker = spawn(process.execPath, ['-e', code, root], { stdio: 'ignore' })
           nativeStartedAt = new Date().toISOString()
           alive = true
@@ -360,6 +390,8 @@ if (mode === 'controller') {
           await resultFaultAttempted
           if (resultFaultError !== undefined) throw resultFaultError
         }
+      } else if (method === 'result' && late === 'unreadable' && controllerPhase === 'resume') {
+        throw new Error('the result store is offline')
       } else if (method === 'result') {
         // The exact result waits for native completion independently of event observation.
         if (alive) await completed
@@ -458,8 +490,24 @@ if (mode === 'controller') {
       receipt.pendingAdmissions.find((entry) => entry.phase === 'environment').executionId,
       controlRef.executionId,
     )
-    await fs.writeFile(join(root, 'complete'), '')
-    assert.equal(await completed, 0)
+    const finish = async () => {
+      await fs.writeFile(join(root, 'complete'), '')
+      assert.equal(await completed, 0)
+      receipt.nativeEndedAt = new Date().toISOString()
+    }
+    if (late !== 'finished-after' && late !== 'running') await finish()
+    if (late) {
+      const startedAt = Date.parse(before.find((event) => event.kind === 'spawned' && !event.parent).at)
+      const granted = before.find((event) => event.kind === 'admission-granted')
+      const runDeadlineAt = startedAt + runDeadlineMs
+      const passes = late === 'time-box' ? Date.parse(granted.deadlineAt) : runDeadlineAt
+      if (late === 'finished-before' || late === 'unreadable' || late === 'cancelled')
+        assert.ok(Date.now() < runDeadlineAt, 'the worker finished before the run deadline')
+      await delay(Math.max(0, passes - Date.now()) + 100)
+      receipt.deadlineAt = new Date(passes).toISOString()
+      if (late === 'finished-after') await finish()
+    }
+    const dispatchesBeforeResume = dispatchCalls
     receipt.stage = 'resume-controller'
     receipt.second = await phase('resume')
     receipt.stage = 'verify-recovery'
@@ -470,24 +518,47 @@ if (mode === 'controller') {
     receipt.finalStarts = starts
     receipt.finalNativeAlive = alive
     receipt.finalDestroys = destroys
-    receipt.nativeResult = JSON.parse(await fs.readFile(join(root, 'native-result.json'), 'utf8'))
-    assert.equal(receipt.second.status, 'settled')
-    assert.equal(receipt.second.resultExists, true)
-    assert.equal(receipt.nativeResult.answer, 42)
-    assert.equal(creates, 1)
-    assert.equal(starts, 1)
-    assert.equal(receipt.settlements.length, rootOwner ? 0 : 1)
-    if (!rootOwner) assert.equal(receipt.settlements[0].status, 'done')
-    const finalBytes = await fs.readFile(join(root, 'spawn-journal.jsonl'))
-    assert.ok(finalBytes.subarray(0, committedPrefix.length).equals(committedPrefix))
-    assert.deepEqual(
-      after.filter((event) => event.kind === 'spawned'),
-      before.filter((event) => event.kind === 'spawned'),
-    )
-    assert.equal(after.filter((event) => event.kind === 'execution-input').length, 1)
-    assert.equal(after.filter((event) => event.kind === 'execution-result').length, 1)
-    receipt.originalIdentityAndDeadlinePreserved = true
-    receipt.committedPrefixPreserved = true
+    if (late === 'running' || late === 'unreadable' || late === 'cancelled') {
+      const reasons = after.flatMap((event) => (event.reason === undefined ? [] : [event.reason]))
+      const said = reasons.filter((reason) =>
+        reason.startsWith(
+          'root budget deadline exceeded; the provider may hold a finished result that was not read back',
+        ),
+      )
+      receipt.reasons = reasons
+      if (late !== 'running') assert.ok(said.length > 0, 'the settlement names the unread result')
+      else {
+        assert.equal(said.length, 0)
+        assert.ok(reasons.includes('root budget deadline exceeded'))
+      }
+      assert.equal(receipt.second.status, 'settled')
+      assert.equal(creates, 1)
+      assert.equal(starts, 1)
+      if (late === 'running' || faultPoint === 'result')
+        assert.equal(dispatchCalls, dispatchesBeforeResume)
+      assert.equal(after.filter((event) => event.kind === 'execution-result').length, 0)
+    } else {
+      receipt.nativeResult = JSON.parse(await fs.readFile(join(root, 'native-result.json'), 'utf8'))
+      assert.equal(receipt.second.status, 'settled')
+      assert.equal(receipt.second.resultExists, true)
+      assert.equal(receipt.nativeResult.answer, 42)
+      assert.equal(creates, 1)
+      assert.equal(starts, 1)
+      // A dispatch whose reply was journaled is read back, never sent again.
+      if (faultPoint === 'result') assert.equal(dispatchCalls, dispatchesBeforeResume)
+      assert.equal(receipt.settlements.length, rootOwner ? 0 : 1)
+      if (!rootOwner) assert.equal(receipt.settlements[0].status, 'done')
+      const finalBytes = await fs.readFile(join(root, 'spawn-journal.jsonl'))
+      assert.ok(finalBytes.subarray(0, committedPrefix.length).equals(committedPrefix))
+      assert.deepEqual(
+        after.filter((event) => event.kind === 'spawned'),
+        before.filter((event) => event.kind === 'spawned'),
+      )
+      assert.equal(after.filter((event) => event.kind === 'execution-input').length, 1)
+      assert.equal(after.filter((event) => event.kind === 'execution-result').length, 1)
+      receipt.originalIdentityAndDeadlinePreserved = true
+      receipt.committedPrefixPreserved = true
+    }
     receipt.passed = true
   } catch (error) {
     receipt.passed = false

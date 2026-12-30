@@ -135,9 +135,13 @@ export function createChildRetention({
       )
       readLive().recoveryPending = false
       readLive().readPendingSpend = undefined
+      // Nothing of the recovered execution is left to read. A later deadline stops what follows it.
+      if (admission.readBack?.decided === undefined) delete admission.readBack
     })
   const onPause: NonNullable<RetainedExecutorContext['onPause']> = (pause) =>
     retainedWrite(async () => {
+      admission.readBack?.refuseNewTurn()
+      controller.signal.throwIfAborted()
       await args.journal.appendEvent(args.root, {
         kind: 'paused',
         id,
@@ -229,6 +233,7 @@ export function createChildRetention({
     },
     onPause,
     continueInvocation: async (nextTask, selection) => {
+      admission.readBack?.refuseNewTurn()
       controller.signal.throwIfAborted()
       const live = readLive()
       // An input after a committed result starts a new invocation; before one, it would pay

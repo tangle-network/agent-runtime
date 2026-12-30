@@ -80,6 +80,7 @@ export function makeNestedScopeSeam(
       ...(args.budgetStopHoldMs === undefined ? {} : { budgetStopHoldMs: args.budgetStopHoldMs }),
       ...(args.judgeWorker === undefined ? {} : { judgeWorker: args.judgeWorker }),
       signal,
+      ...(args.runCancelled === undefined ? {} : { runCancelled: args.runCancelled }),
       ...(restored ? { resumeFrom: restored.resumeFrom } : {}),
       ...(args.now ? { now: args.now } : {}),
       ...(args.hooks ? { hooks: args.hooks } : {}),

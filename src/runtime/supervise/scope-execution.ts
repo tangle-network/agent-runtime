@@ -274,6 +274,10 @@ async function settleThrown<C>(
     live.recoveryPending = false
     return await settleCrashed(attempt, err, executionEvidence)
   }
+  // A recovered manager starts pending too. Its executor wraps every failure that leaves work of
+  // its own in doubt, so a bare refusal before it ran is its end, not an execution to keep open.
+  if (live.ownedTreeRoot !== undefined && !(err instanceof RetainedExecutionPendingError))
+    live.recoveryPending &&= !refusedBeforeItRan(err)
   if (err instanceof RetainedExecutionPendingError || live.recoveryPending) {
     return await settleRetainedPending(attempt, err)
   }
@@ -360,7 +364,7 @@ async function settleRetainedPending<C>(
   live.budgetViolation = undefined
   return {
     ...downRecord(
-      errMessage(err),
+      live.admission.readBack?.describe(err) ?? errMessage(err),
       true,
       trace,
       executor.metered?.(),

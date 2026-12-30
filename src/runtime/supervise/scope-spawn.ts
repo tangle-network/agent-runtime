@@ -14,9 +14,11 @@ import {
   boundedChildDeadlineAt,
   CHILD_DEADLINE_REASON,
   deadlineHandInLeadMs,
+  isDeadlineAbortReason,
   recoveredChildDeadlineAt,
 } from './deadline'
 import { executableAgentSpecSnapshot } from './executable-spec'
+import { FinishedReadBack } from './finished-read-back'
 import { applyMachineReport, type WorkerReach } from './machine-wait'
 import { newExecutionAttemptId } from './materialization'
 import { isLiveNodeStatus } from './node-status'
@@ -118,6 +120,7 @@ interface ResolvedExecutor<C> {
 interface StartCleanup {
   cascadeAbort?: () => void
   clearChildDeadline?: () => void
+  closeReadBack?: () => void
 }
 
 /** Own child admission, keyed identity and executor startup. */
@@ -350,7 +353,7 @@ class ScopeSpawner<Out> {
     const child = this.admit(request, reuse, ticket)
     child.admission.reservation = budgetLeases.get(args.pool)?.reservation(ticket)
     const { id, continuing } = child
-    const controller = this.armChildAbort(child, cleanup)
+    const controller = this.armChildAbort(child, cleanup, () => executor)
     const deferredOwner: DeferredOwnerSlot = {}
     // Resolved per spawn: the spawning node's span is opened by the `agent.spawn` hook, so lazy
     // reading assumes no hook ordering. No resolver (untraced) means no seam.
@@ -462,6 +465,17 @@ class ScopeSpawner<Out> {
     if (!recovery) notifyChildSpawned(args, child, executor, now)
     if (continuing !== undefined) handOverContinuation(continuing)
 
+    // A child whose deadline passed while the run was down starts from what its last settlement
+    // recorded, unless its result is read back.
+    const reopenedSpend =
+      args.signal.aborted && recovery !== undefined
+        ? args.resumeFrom?.events
+            ?.flatMap((event) =>
+              event.id === id && event.kind === 'reconciled' ? [event.spent] : [],
+            )
+            .at(-1)
+        : undefined
+    const readBack = child.admission.readBack?.decided !== undefined
     // A thrown executor (or a real abort) is TYPED into a `down` record by `runChild`, never
     // re-thrown, so one failing child never rejects the cursor.
     const childRun = runChild(
@@ -490,15 +504,12 @@ class ScopeSpawner<Out> {
       retention.closeRetainedWrites,
       budgetGranted,
       permit.ready,
-      args.signal.aborted && recovery !== undefined
-        ? (args.resumeFrom?.events
-            ?.flatMap((event) =>
-              event.id === id && event.kind === 'reconciled' ? [event.spent] : [],
-            )
-            .at(-1) ?? recovery.continuation?.priorSpent)
-        : recovery?.continuation?.priorSpent,
+      // The provider's usage counts from this execution's start, so a read-back adds it to none.
+      (readBack ? undefined : reopenedSpend) ?? recovery?.continuation?.priorSpent,
       child.startedAt,
     )
+    if (readBack && reopenedSpend !== undefined)
+      live.spent = detachedSnapshot(reopenedSpend, 'prior committed usage')
     // A manager's own turns join in its driver loop. A worker is at work from its machine to its end.
     if (ownedTreeRoot === undefined) {
       const leave = treeMoney(this.deps.workerSlots).join(
@@ -569,6 +580,7 @@ class ScopeSpawner<Out> {
   /** Free what a start armed: its worker slot, its deadline watch, and its abort cascade. */
   private releaseStart(permit: SlotPermit, cleanup: StartCleanup): void {
     permit.release()
+    cleanup.closeReadBack?.()
     cleanup.clearChildDeadline?.()
     if (cleanup.cascadeAbort) {
       this.deps.args.signal.removeEventListener('abort', cleanup.cascadeAbort)
@@ -637,12 +649,29 @@ class ScopeSpawner<Out> {
   /**
    * Cancellation and the parent's cutoff apply while queued; the child's time box starts at grant.
    */
-  private armChildAbort(child: AdmittedChild, cleanup: StartCleanup): AbortController {
+  private armChildAbort(
+    child: AdmittedChild,
+    cleanup: StartCleanup,
+    executor: () => Executor<unknown>,
+  ): AbortController {
     const { args } = this.deps
     const controller = new AbortController()
+    const { recovery } = child
+    // A manager's result lives in its own tree, which its own recovery reads.
+    if (
+      recovery !== undefined &&
+      recovery.spawned.ownedTreeRoot === undefined &&
+      recovery.admissions.some((admission) => admission.phase !== 'intent')
+    ) {
+      const readBack = new FinishedReadBack(controller, executor, args.runCancelled)
+      child.admission.readBack = readBack
+      cleanup.closeReadBack = () => readBack.close()
+    }
     // Bound to the run's limits: the child's teardown starts in whatever context aborts the parent.
-    cleanup.cascadeAbort = bindRuntimeLimits(() => controller.abort(args.signal.reason))
-    if (args.signal.aborted) controller.abort(args.signal.reason)
+    cleanup.cascadeAbort = bindRuntimeLimits(() =>
+      this.stopChild(child, controller, args.signal.reason),
+    )
+    if (args.signal.aborted) this.stopChild(child, controller, args.signal.reason)
     else args.signal.addEventListener('abort', cleanup.cascadeAbort, { once: true })
     this.armDeadline(
       child,
@@ -654,6 +683,13 @@ class ScopeSpawner<Out> {
     return controller
   }
 
+  /** Stop a child: a deadline first asks for a finished result, and a cancellation never waits. */
+  private stopChild(child: AdmittedChild, controller: AbortController, reason: unknown): void {
+    const { readBack } = child.admission
+    if (readBack !== undefined && isDeadlineAbortReason(reason)) readBack.enforce(reason)
+    else controller.abort(reason)
+  }
+
   private armDeadline(
     child: AdmittedChild,
     controller: AbortController,
@@ -661,7 +697,8 @@ class ScopeSpawner<Out> {
     deadlineAtMs: number | undefined,
   ): void {
     cleanup.clearChildDeadline?.()
-    if (deadlineAtMs === undefined) return
+    // A deadline that already asked for a finished result has nothing left to enforce or tell.
+    if (deadlineAtMs === undefined || child.admission.readBack?.decided !== undefined) return
     child.admission.rearmDeadline = (later) => this.armDeadline(child, controller, cleanup, later)
     const { args, now } = this.deps
     const rootDeadline = args.rootDeadlineAtMs ?? args.pool.readout().deadlineMs
@@ -684,7 +721,7 @@ class ScopeSpawner<Out> {
         : undefined
     const clear = armDeadlineTimer(remainingMs, () => {
       clearCheckIn = timeBox ? this.deps.checkInAtTimeBox(child.id, controller) : undefined
-      if (clearCheckIn === undefined) controller.abort(CHILD_DEADLINE_REASON)
+      if (clearCheckIn === undefined) this.stopChild(child, controller, CHILD_DEADLINE_REASON)
     })
     cleanup.clearChildDeadline = () => {
       clearHandIn?.()
@@ -754,7 +791,9 @@ class ScopeSpawner<Out> {
       at: new Date(now()).toISOString(),
     })
     if (child.admission.deadlineAtMs !== undefined && now() >= child.admission.deadlineAtMs)
-      controller.abort(CHILD_DEADLINE_REASON)
+      this.stopChild(child, controller, CHILD_DEADLINE_REASON)
+    // An execution that still runs is not reattached past its deadline.
+    await child.admission.readBack?.decided
     controller.signal.throwIfAborted()
     live.status = 'acquiring'
     this.armDeadline(child, controller, cleanup, child.admission.deadlineAtMs)
