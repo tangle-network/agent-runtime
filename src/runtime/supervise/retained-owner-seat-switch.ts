@@ -1,5 +1,6 @@
 import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 import { ValidationError } from '../../errors'
+import { assertNoUnprovenClose, assertProvenClose } from '../environment-close-answer'
 import { runAbortable } from './abortable'
 import type { EnvironmentRelease } from './environment-places'
 import { checkpointOwnerWorkspace } from './retained-owner-checkpoint-rotation'
@@ -132,7 +133,9 @@ async function retireCheckpointed(
     signal,
     'seat change environment lookup timed out',
   )
-  if (environment !== null) {
+  const name = { provider: provider.name, id: environmentId }
+  if (environment === null) assertNoUnprovenClose(name)
+  else {
     if (
       environment.id !== environmentId ||
       environment.provider !== provider.name ||
@@ -140,7 +143,12 @@ async function retireCheckpointed(
     ) {
       throw new ValidationError('seat change cannot retire the exact source environment')
     }
-    await runAbortable(() => environment.destroy!(), signal, 'seat change retirement timed out')
+    const answer: unknown = await runAbortable(
+      () => environment.destroy!(),
+      signal,
+      'seat change retirement timed out',
+    )
+    assertProvenClose(name, answer)
   }
   await args.journal.appendEvent(args.rootId, {
     kind: 'environment-teardown',

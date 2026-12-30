@@ -16,12 +16,13 @@ import { durableRetainedProvider } from './durable-retained-provider'
  * One process of a nested team: a root that hires a manager that hires two workers, every one in an
  * environment of a provider whose whole state is on disk. `fault` strikes the first create or
  * delete of one role, once per directory: the provider commits it and its answer is lost (`lost`),
- * this process dies before it hears the answer (`crash`), or the provider refuses it (`refused`).
+ * this process dies before it hears the answer (`crash`), the provider refuses it (`refused`), or it
+ * answers a delete that an agent may still be running (`unproven`).
  */
 const [directory, bound, fault, operation, target] = process.argv.slice(2) as [
   string,
   'one' | 'none',
-  'no' | 'lost' | 'crash' | 'refused',
+  'no' | 'lost' | 'crash' | 'refused' | 'unproven',
   'create' | 'delete',
   string,
 ]
@@ -198,7 +199,9 @@ const wrap = (environment: AgentEnvironment): AgentEnvironment => {
         delete fleet.boxes[id]
       })
       note('delete', box.role, id)
-      if (strikes('delete', box.role)) unanswered()
+      if (!strikes('delete', box.role)) return
+      if (fault === 'unproven') return { agentMayStillBeRunning: [{ runId: 'run-1' }] } as never
+      unanswered()
     },
   }
 }

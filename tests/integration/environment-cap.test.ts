@@ -126,3 +126,18 @@ it('a run without the option keeps a waiting manager open beside its workers', {
   ).toHaveLength(1)
   expect(await left(), story).toEqual([])
 })
+
+it('a close that leaves an agent in doubt keeps its place, and the run ends', {
+  timeout: 90_000,
+}, async () => {
+  const { run, moments } = await team('one', 'unproven', 'delete', 'worker-a')
+  const ended = await run()
+  const seen = await moments()
+  const story = `${ended.err}${ended.out}\n${seen.map((moment) => JSON.stringify(moment)).join('\n')}`
+  expect(ended.code, story).toBe(0)
+  expect(JSON.parse(ended.out.trim()), story).toMatchObject({ open: 1, waiting: 0 })
+  expect(
+    seen.filter(({ role }) => role === 'worker-b'),
+    story,
+  ).toEqual([])
+})

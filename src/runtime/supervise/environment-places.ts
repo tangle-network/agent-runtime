@@ -27,6 +27,13 @@ import type {
 import { closesCursorSlot } from '../../durable/spawn-journal/event-index'
 import type { SpawnForest } from '../../durable/spawn-journal/spawn-forest'
 import { ValidationError } from '../../errors'
+import {
+  assertNoUnprovenClose,
+  assertProvenClose,
+  unprovenClose,
+  unprovenCloseIsFinal,
+  unprovenCloseOf,
+} from '../environment-close-answer'
 import { causeChain, errMessage } from './error-message'
 import {
   classifyRetainedPendingCause,
@@ -363,7 +370,7 @@ export class EnvironmentPlace {
         : {
             get: async (...args: Parameters<NonNullable<AgentEnvironmentProvider['get']>>) => {
               const environment = await provider.get!(...args)
-              if (environment === null) this.gone(args[0])
+              if (environment === null) this.missing(provider.name, args[0])
               else this.found(environment.id, provider.name)
               return environment && this.environment(environment)
             },
@@ -378,10 +385,18 @@ export class EnvironmentPlace {
     if (environment.destroy === undefined) return environment
     return replacing(environment, {
       destroy: async (...args: Parameters<NonNullable<AgentEnvironment['destroy']>>) => {
-        await environment.destroy!(...args)
-        this.gone(environment.id)
+        const answer: unknown = await environment.destroy!(...args)
+        // Whoever asked judges the answer. Only one that leaves no agent in doubt frees the place.
+        if (unprovenClose(answer) === undefined && (answer || !unprovenCloseOf(environment)))
+          this.gone(environment.id)
+        return answer as Awaited<ReturnType<NonNullable<AgentEnvironment['destroy']>>>
       },
     })
+  }
+
+  /** A lookup found no such environment, which proves it gone unless its agent was left in doubt. */
+  private missing(provider: string, id: string): void {
+    if (unprovenCloseOf({ provider, id }) === undefined) this.gone(id)
   }
 
   /** The provider confirmed that it no longer holds this environment. */
@@ -513,8 +528,11 @@ export class EnvironmentPlace {
       const provider = entry.create?.provider ?? this.providers.get(entry.providerName ?? '')
       if (entry.environmentId !== undefined) {
         const environment = await provider?.get?.(entry.environmentId, { signal })
-        if (environment === null) this.gone(entry.environmentId)
-        else if (environment !== undefined && entry.create && !named(entry.environmentId))
+        if (environment === null) {
+          const name = { provider: provider!.name, id: entry.environmentId }
+          this.missing(name.provider, name.id)
+          if (unprovenCloseIsFinal(name)) return { kept: unprovenCloseOf(name)! }
+        } else if (environment !== undefined && entry.create && !named(entry.environmentId))
           await this.destroyExact(environment, entry.create.provider)
         continue
       }
@@ -548,7 +566,10 @@ export class EnvironmentPlace {
       }
       for (const environmentId of ids) {
         const environment = await provider.get(environmentId, { signal })
-        if (environment === null) continue
+        if (environment === null) {
+          assertNoUnprovenClose({ provider: provider.name, id: environmentId })
+          continue
+        }
         const kept = await evidence(environmentId)
         if (kept !== undefined) return { kept }
         await this.destroyExact(environment, provider)
@@ -566,8 +587,9 @@ export class EnvironmentPlace {
     const signal = AbortSignal.timeout(LOOKUP_MS)
     try {
       if (environment.destroy === undefined) throw new Error('the environment cannot be destroyed')
-      await environment.destroy({ signal })
+      assertProvenClose(environment, await environment.destroy({ signal }))
     } catch (error) {
+      if (unprovenCloseOf(environment) !== undefined) throw error
       if ((await provider.get?.(environment.id, { signal })) !== null) throw error
     }
     this.gone(environment.id)
