@@ -62,6 +62,7 @@ export function observeWorkerControls(options: {
   /** Root's existing inbox only; omitted for every nested manager. */
   deliverRoot?: (message: RootSteer) => boolean
   rootPause?: () => WorkerSteerAcknowledgement['pausedOn']
+  rootRefusal?: (messageId: string) => string | undefined
   onError: (error: unknown) => void
 }): {
   pass(): Promise<void>
@@ -81,6 +82,7 @@ export function observeWorkerControls(options: {
           dir: steerDir,
           deliverRoot: options.deliverRoot,
           rootPause: options.rootPause,
+          rootRefusal: options.rootRefusal,
         })
   const cancellations = dir === undefined ? undefined : createCancelAcknowledger({ ...deps, dir })
   let active = true

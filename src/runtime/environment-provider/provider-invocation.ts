@@ -108,7 +108,7 @@ export async function* streamProviderExecutor(
   const retained = source.retained
   if (retained)
     args.retention?.onPendingSpend?.(() => usage.interruptedSpend(started, retained.exactUsage))
-  const observer = new ProviderTurnObserver(args, usage, retained !== undefined, turn.model)
+  const observer = new ProviderTurnObserver(args, usage, retained, turn.model)
   const settlement = new ProviderTurnSettlement(
     args,
     environment,
@@ -118,7 +118,12 @@ export async function* streamProviderExecutor(
     started,
   )
   try {
-    yield* observer.consume(source.events)
+    try {
+      yield* observer.consume(source.events)
+    } catch (error) {
+      // A stopped execution may end its stream without a result. Its confirmed stop is the ending.
+      if ((await observer.silence.settled()) === undefined) throw error
+    }
     yield* settlement.settle()
   } catch (error) {
     yield* settlement.fail(error)
@@ -169,6 +174,8 @@ export interface ProviderInvocationEnd {
     readonly failure?: AgentTurnFailure
     /** The producer's dated reset, when it gave one outside `failure` (a legacy outcome). */
     readonly resetAt?: string
+    /** Runtime ended the turn because its model went silent. */
+    readonly silent?: true
   }
   /** The execution's spend so far, this invocation included. */
   readonly spent?: Spend

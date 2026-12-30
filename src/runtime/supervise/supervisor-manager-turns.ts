@@ -23,6 +23,7 @@ import { harnessProcessDied } from './executor-outcome'
 import { bestDelivered, runFinalizer, runTree } from './finalizer'
 import type { InboxLease } from './inbox'
 import { isLiveNodeStatus } from './node-status'
+import { relayParkedMessages } from './parked-messages'
 import { composeReentryTask, type ReentryContinuity, UNPROVEN_CONTINUITY } from './reentry'
 import { verifyScopeContextHandoff } from './retained-owner-context-handoff'
 import { owners } from './retained-owner-state'
@@ -561,6 +562,18 @@ async function invokeManagerHarness(
   let completed = false
   const steps = createTurnSteps()
   const turnEnded = new AbortController()
+  const turnSignal = AbortSignal.any([turnEnded.signal, scope.signal, state.stopController.signal])
+  const steered =
+    config.deliver === undefined || driveHarness.steersLive === undefined
+      ? undefined
+      : relayParkedMessages({
+          lease: controls.leaseLeadMessages,
+          arrival: controls.awaitLeadMessage,
+          steersLive: () => driveHarness.steersLive?.() ?? false,
+          deliver: config.deliver,
+          refusals: state.refusals,
+          signal: turnSignal,
+        }).catch(() => undefined)
   const told =
     config.deliver === undefined || driveHarness.takesNotes === undefined
       ? undefined
@@ -570,7 +583,7 @@ async function invokeManagerHarness(
           takesNotes: () => driveHarness.takesNotes?.() ?? false,
           steps,
           policy: config.wakePolicy,
-          signal: AbortSignal.any([turnEnded.signal, scope.signal, state.stopController.signal]),
+          signal: turnSignal,
         }).catch(() => undefined)
   try {
     if (driveHarness.withFileOutput) {
@@ -615,7 +628,7 @@ async function invokeManagerHarness(
     } else carried.release()
     state.harnessInvocationActive = false
     turnEnded.abort()
-    await told
+    await Promise.all([told, steered])
     // Record the attempt before the retry decision reads the run.
     if (completed) await controls.endDriverAttempt('completed')
     else await controls.endDriverAttempt('failed').catch(() => undefined)

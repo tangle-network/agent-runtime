@@ -2,6 +2,7 @@ import type { AgentProfile } from '@tangle-network/agent-interface'
 import type { AgentEnvironment } from '@tangle-network/agent-interface/environment-provider'
 import { harnessTranscriptUnavailable } from '../harness-transcript'
 import { freezeControlRef } from '../retained-run-binding'
+import { runtimeLimitCount } from '../runtime-limits'
 import { linkAbort } from '../supervise/abortable'
 import { HOST_RESTART_WINDOW_MS, hostRestartReconnect } from '../supervise/host-restart'
 import {
@@ -351,6 +352,7 @@ async function pauseForContinuation(
   // The same pause rule a driver follows: doubling per refusal in a row, restarting after a
   // refused turn that still did work. Only the deadline, cancellation and budget end it.
   const refusalsInARow = ended.madeProgress ? 1 : refusalsBefore + 1
+  if (refusal.silent && refusalsInARow >= runtimeLimitCount('same-cause-attempts')) return undefined
   const now = Date.now()
   const reset = unavailableResumeAt(reportedResetAt(refusal, now), now)
   const pauseMs =

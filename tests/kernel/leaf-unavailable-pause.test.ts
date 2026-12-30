@@ -13,7 +13,6 @@ import {
   type ProviderExecutorOptions,
   providerAsExecutor,
 } from '../../src/runtime/environment-provider/provider-executor-admission'
-import { LEAF_CONTINUATION_TASK } from '../../src/runtime/environment-provider/provider-executor-lifecycle'
 import {
   type BoundHarnessSession,
   captureBoundHarnessTranscript,
@@ -21,6 +20,7 @@ import {
   harnessTranscriptArtifact,
 } from '../../src/runtime/harness-transcript'
 import { readHarnessTranscriptSessions } from '../../src/runtime/harness-transcript-sessions'
+import { LEAF_CONTINUATION_TASK } from '../../src/runtime/supervise/leaf-continuation'
 import { BUDGET_CONTINUATION_TASK } from '../../src/runtime/supervise/retained-executor'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import { createExecutor } from '../../src/runtime/supervise/runtime'

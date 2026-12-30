@@ -7,6 +7,9 @@ export type NoteScenario =
   | 'silent'
   | 'interrupting'
   | 'restart'
+  | 'parked'
+  | 'silent-worker'
+  | 'silent-lead'
 
 export interface CloudState {
   /** The input of each turn the lead was given. */
@@ -33,6 +36,12 @@ export interface CloudState {
   coordinatorStarts: number
   /** The lead's turn runs on, and the test ends the coordinator's process now. */
   awaitingRestart: boolean
+  /** The lead's turn is accepted and does not take a steer yet: the test sends one now. */
+  awaitingSteer: boolean
+  /** The executions the coordinator stopped. */
+  readonly cancels: string[]
+  /** Each execution's box and session, in dispatch order. */
+  readonly runs: Array<{ readonly name: string; readonly box: string; readonly session: string }>
   readonly failures: string[]
 }
 
@@ -45,4 +54,5 @@ export interface CoordinatorInput {
   readonly debounceMs?: number
   readonly heartbeatMs?: number
   readonly stallAfterMs?: number
+  readonly modelSilenceSeconds?: number
 }

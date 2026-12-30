@@ -76,6 +76,19 @@ export const RUNTIME_LIMITS = Object.freeze([
       'caller set, and the run ends with that result.',
   ),
   spec(
+    'model-silence-seconds',
+    'seconds',
+    'silence',
+    1800,
+    'How long a running turn may go without output from its model while no tool call, subagent or ' +
+      'question is open. Applies only where the stream reports a tool call when the call starts, ' +
+      'so a long quiet tool is never cut. Reached: the exact execution is stopped, and after the ' +
+      'provider confirms the stop the turn goes on in the same session: a worker continues, up to ' +
+      '`same-cause-attempts` silent turns in a row without progress, and a manager is driven ' +
+      "again. A stop the provider does not confirm is asked for again. A Bridge backend's " +
+      '`modelSilenceMs` takes precedence.',
+  ),
+  spec(
     'retained-status-read-seconds',
     'seconds',
     'total',
@@ -186,7 +199,7 @@ export const RUNTIME_LIMITS = Object.freeze([
     'count',
     3,
     'Driver attempts in a row that fail with one unchanged cause and no progress, when the run ' +
-      'authors no driverRetry.maxCauseFailures; also the timed-out acquires of one sandbox that ' +
+      'authors no driverRetry.maxCauseFailures; also silent turns of one worker, and the timed-out acquires of one sandbox that ' +
       'never appeared. Reached: the node stops repeated-failure (an opted-in root pauses instead). ' +
       'A subscription usage limit never counts: it waits for its seat. A rate limit or placement ' +
       'refusal on a run with a deadline never counts.',

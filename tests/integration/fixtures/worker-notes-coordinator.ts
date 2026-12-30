@@ -23,6 +23,7 @@ const provider = createTangleProvider({
   requireNativeSessionCapture: false,
 })
 const backend = { backend: 'provider' as const, provider }
+const workerBackend = { ...backend, unavailablePause: { unavailablePauseMs: 10 } }
 const { result } = await supervisePursuit(
   {
     name: 'root',
@@ -35,7 +36,7 @@ const { result } = await supervisePursuit(
     pursuitId: input.runId,
     runId: input.runId,
     runDir: input.runDir,
-    backend,
+    backend: workerBackend,
     driverBackend: backend,
     budget: { maxIterations: 200, maxTokens: 100_000, deadlineMs: 80_000 },
     perWorker: { maxIterations: 2, maxTokens: 1_000 },
@@ -47,6 +48,9 @@ const { result } = await supervisePursuit(
       ...(input.heartbeatMs === undefined ? {} : { heartbeatMs: input.heartbeatMs }),
     },
     ...(input.stallAfterMs === undefined ? {} : { stallAfterMs: input.stallAfterMs }),
+    ...(input.modelSilenceSeconds === undefined
+      ? {}
+      : { runtimeLimits: { 'model-silence-seconds': input.modelSilenceSeconds } }),
     // An observed run publishes its earlier settlements again after a restart.
     onCoordinationEvent: () => undefined,
     retainedAtSettlement: 'release',

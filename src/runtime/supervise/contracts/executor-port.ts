@@ -69,6 +69,11 @@ export interface Executor<Out> {
    */
   takesNotes?(): boolean
   /**
+   * True while a steer handed to `deliver` reaches the native execution that runs now, instead of
+   * waiting for its next turn. Runtime then hands a manager's waiting steers to that execution.
+   */
+  steersLive?(): boolean
+  /**
    * Optional LIVE progress: what this worker is doing RIGHT NOW, read synchronously and
    * cheaply while `execute` is still streaming. The scope already derives activity timing,
    * turns, and spend from the metered usage stream for EVERY executor; this adds only what

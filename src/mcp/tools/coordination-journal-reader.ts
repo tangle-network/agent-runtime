@@ -1,7 +1,8 @@
 import { recordValue } from '../../record-value'
 import { resolveRedactor } from '../../redact'
 import type { BusRecord, EventBus } from '../../runtime/supervise/event-bus'
-import { supervisorOperationText } from '../../runtime/supervise/inbox'
+import { type InboxReceipt, supervisorOperationText } from '../../runtime/supervise/inbox'
+import type { ParkedMessage } from '../../runtime/supervise/parked-messages'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
 import type { CoordinationToolsOptions } from './coordination-contracts'
 import {
@@ -20,11 +21,14 @@ export function createJournalReader({
   opts,
   bus,
   readSteer,
+  answerSteer,
 }: {
   readonly opts: CoordinationToolsOptions
   readonly bus: EventBus<CoordinationEvent>
   /** A lead message of this process the manager's own read returned in full, by bus `seq`. */
   readonly readSteer: (seq: number, stage?: 'offered', inputExecutionId?: string) => void
+  /** A queued lead message a running execution answered for, by bus `seq`. */
+  readonly answerSteer: (seq: number, receipt: InboxReceipt) => void
 }) {
   let journalReadTo = 0
 
@@ -202,6 +206,23 @@ export function createJournalReader({
     }
     return messages
   }
+  /** Lease every waiting lead message for the turn that runs now. */
+  function leaseLeadMessages(): ParkedMessage[] {
+    return bus.queued(['lead-message']).flatMap(({ seq, event }) => {
+      if (event.type !== 'lead-message' || reserved.has(seq)) return []
+      reserved.add(seq)
+      return [
+        {
+          message: event.message,
+          answer: (receipt: InboxReceipt) => {
+            reserved.delete(seq)
+            answerSteer(seq, receipt)
+          },
+          release: () => void reserved.delete(seq),
+        },
+      ]
+    })
+  }
   function attachLeadMessages(append: (text: string) => void) {
     const messages = reserveLeadMessages()
     if (!messages.length) return undefined
@@ -253,6 +274,7 @@ export function createJournalReader({
     reserveManagerInput,
     offerManagerInput,
     attachLeadMessages,
+    leaseLeadMessages,
     priorJournal,
     redactJournalEvent,
     readTo: () => journalReadTo,
