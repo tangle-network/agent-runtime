@@ -2,9 +2,9 @@
  *
  * Stdio JSON-RPC MCP server exposing the delegation tools to sandbox
  * coding-harness agents (claude-code, codex, opencode, ...): the generic
- * `delegate` verb and, when a `queue` is wired, `delegate_feedback`,
- * `delegation_status`, and `delegation_history`, which read what that queue
- * submitted and what earlier versions recorded.
+ * `delegate` verb; `delegation_status` and `delegation_history` when a `queue`
+ * is wired, which read what that queue submitted and what earlier versions
+ * recorded; and `delegate_feedback` when a `queue` or a `feedbackStore` is.
  *
  * The server is transport-bound but topology-free: tool execution is
  * delegated to handler functions composed from a queue, a feedback
@@ -74,10 +74,11 @@ export interface McpServerOptions {
   eventSource?: McpEventSource
   /** Optional durable subscription store for the `events_*` tools. Default in-memory. */
   eventSubscriptionStore?: EventSubscriptionStore
-  /** Override the default in-memory feedback store. */
+  /** Where `delegate_feedback` stores ratings. With one, or with a `queue`, that tool is served.
+   *  Default with only a `queue`: in memory. */
   feedbackStore?: FeedbackStore
-  /** The delegations `delegation_status`, `delegation_history` and `delegate_feedback` read. Those
-   *  tools are served only with one. */
+  /** The delegations `delegation_status` and `delegation_history` read. Those tools are served only
+   *  with one. `delegate_feedback` also attaches a rating to the delegation it names here. */
   queue?: DelegationTaskQueue
   /**
    * Extra tools to serve alongside the delegation tools, for example
@@ -117,7 +118,7 @@ const DEFAULT_SERVER_NAME = 'agent-runtime-mcp'
 const DEFAULT_SERVER_VERSION = '0.22.0'
 
 /**
- * Stdio JSON-RPC MCP server exposing the generic `delegate` verb, and `delegate_feedback`, `delegation_status` and `delegation_history` over a caller's `queue`, to sandbox coding-harness agents.
+ * Stdio JSON-RPC MCP server exposing the generic `delegate` verb, `delegation_status` and `delegation_history` over a caller's `queue`, and `delegate_feedback` over a `queue` or `feedbackStore`, to sandbox coding-harness agents.
  *
  * @experimental
  */
@@ -141,15 +142,18 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
       handler: createDelegateHandler(options.delegateSupervisor),
     })
   }
-  // Nothing served here starts queued work, so without a caller's queue these three could only ever
-  // answer that there is none.
-  if (options.queue) {
+  // Ratings of artifacts and outcomes need a store, not a queue.
+  if (options.queue || options.feedbackStore) {
     tools.set(DELEGATE_FEEDBACK_TOOL_NAME, {
       name: DELEGATE_FEEDBACK_TOOL_NAME,
       description: DELEGATE_FEEDBACK_DESCRIPTION,
       inputSchema: DELEGATE_FEEDBACK_INPUT_SCHEMA as unknown as Record<string, unknown>,
       handler: createDelegateFeedbackHandler({ queue, store: feedbackStore }),
     })
+  }
+  // Nothing served here starts queued work, so without a caller's queue these two could only ever
+  // answer that there is none.
+  if (options.queue) {
     tools.set(DELEGATION_STATUS_TOOL_NAME, {
       name: DELEGATION_STATUS_TOOL_NAME,
       description: DELEGATION_STATUS_DESCRIPTION,
