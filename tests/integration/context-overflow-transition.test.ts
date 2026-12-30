@@ -47,6 +47,8 @@ interface RunOptions {
   readonly forget?: boolean
   /** Whether the check passes, from the turns each session served. */
   readonly done?: (servedIn: (session: number) => number) => boolean
+  /** The answer text of every served turn. */
+  readonly answer?: string
   /** The authored `driverRetry.maxCauseFailures`. */
   readonly maxCauseFailures?: number
 }
@@ -70,7 +72,7 @@ interface Control {
 function overflowingProvider(
   directory: string,
   overflows: Overflows,
-  { typed = false, forget = false }: RunOptions,
+  { typed = false, forget = false, answer }: RunOptions,
 ) {
   const native = nativeSeatProvider(directory, { recordOutput: true })
   const sessions: string[] = []
@@ -101,7 +103,8 @@ function overflowingProvider(
             if (refuse && forget) forgotten.add(environment.id)
             if (!refuse) served.set(sessionId, (served.get(sessionId) ?? 0) + 1)
           }
-          if (!refused.get(executionId)) return settled
+          if (!refused.get(executionId))
+            return answer === undefined ? settled : { ...settled, text: answer }
           return {
             ...settled,
             usage: { inputTokens: 0, outputTokens: 0 },
@@ -411,3 +414,22 @@ it('an authored maxCauseFailures counts the overflows an earlier process journal
   expect(reopened.failed[0]?.cause).toBe(cause)
   expect(reopened.failed[1]).toMatchObject({ stop: 'repeated-failure', causeFailures: 3, cause })
 }, 180_000)
+
+/** agent-runtime#3339: the request digest refuses half a character. A prompt that quoted one, here from the last
+ *  answer, ended its manager between two turns with the work unread. */
+it('a prompt that quotes half a character still reaches the next turn', async () => {
+  const { result, failed, prompt } = await lastPrompt('half-character', 'cut \uD83D here')
+  expect(result.kind, JSON.stringify(result)).toBe('winner')
+  expect(failed.map((record) => record.error)).toEqual([expect.stringContaining('1261')])
+  expect(prompt).toContain('cut \uFFFD here')
+})
+
+/** The prompt of the turn that follows `answer` in a new conversation. */
+async function lastPrompt(name: string, answer: string) {
+  const settled = await run(name, (session, served) => session === 0 && served >= 1, {
+    answer,
+    done: (servedIn) => servedIn(1) >= 1,
+  })
+  const { executionId } = settled.dispatches.at(-1)!
+  return { ...settled, ...(settled.dispatchInputs.get(executionId) as { prompt: string }) }
+}
