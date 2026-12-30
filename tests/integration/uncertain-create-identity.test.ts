@@ -957,9 +957,10 @@ describe('accepted native recovery and historical identities', () => {
   }, 120_000)
 
   it.each([
-    'next_turn',
-    'next_model_request',
-  ] as const)('keeps a model accepted at %s for every later turn of the same native session', async (boundary) => {
+    ['next_turn'],
+    ['next_model_request'],
+    ['next_model_request', 'its owner restarts'],
+  ] as const)('keeps a model accepted at %s for every later turn of the same native session (%s)', async (boundary, restart?: string) => {
     await withFixture('model-selection', executables, async (fixture) => {
       const journal = new FileSpawnJournal(join(fixture.directory, 'run', 'spawn-journal.jsonl'))
       const target = { journal, runId: rootId, nodeId: rootId }
@@ -999,6 +1000,10 @@ describe('accepted native recovery and historical identities', () => {
       ).rejects.toThrow(/predecessor|previousRun|previous run/i)
 
       expect((await fixture.state()).runs).toHaveLength(1)
+      if (restart !== undefined) {
+        await fixture.killCoordinator()
+        await fixture.resume()
+      }
       await fixture.control({ finish: true })
       await fixture.wait('native third turn submitted', async () =>
         fixture.outcomes().some((row) => row.kind === 'settled'),
