@@ -43,7 +43,7 @@ export interface ExternalManagerLive {
   waitingOn: number | undefined
   /** The coordinator of the running `act`. Its submission is set only once the accepted result is
    *  durable, so it is what `resultAccepted` reads. */
-  coordinator: { submittedResult(): unknown } | undefined
+  coordinator: Pick<CoordinationMcpHandle, 'submittedResult'> | undefined
 }
 
 /** The build-time values of an external-harness manager, fixed before its first `act`. */
