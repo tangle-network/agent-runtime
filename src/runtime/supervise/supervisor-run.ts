@@ -83,6 +83,9 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
     // one live route, so concurrent runs must not overwrite and later detach each other.
     const rootLease = attached?.acquire()
     let ended = false
+    // A run that parked, failed to start or lost its journal is continued by a later one.
+    const closePlaces = async () =>
+      intake.environmentPlaces?.close(!ended || intake.persistence.failed || keepsRetained(opts))
     try {
       const opened = await openRunTree(opts, now)
       if (intake.environmentPlaces !== undefined && opened.resumeFrom !== undefined)
@@ -126,6 +129,9 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
           deadline,
           now,
         })
+        ended = true
+        // Nothing opens an environment from here on, so no other run waits for the check below.
+        await closePlaces()
         // The run's tree, not this process's: a resumed run carries the prior process's committed
         // nodes, so `tree` covers the work `spentTotal` bills for.
         intake.persistence.assertAvailable()
@@ -147,7 +153,6 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
         cascade.detach()
         rootLease?.release()
       })
-      ended = true
       return await settleRootResult<Out>({
         ...decided,
         controller: intake.controller,
@@ -160,10 +165,7 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
         runEpochMs: opened.runEpochMs,
       })
     } finally {
-      // A run that parked, failed to start or lost its journal is continued by a later one.
-      await intake.environmentPlaces?.close(
-        !ended || intake.persistence.failed || keepsRetained(opts),
-      )
+      await closePlaces()
       rootLease?.release()
     }
   }

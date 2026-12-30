@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
-import { expect, it, onTestFinished } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { providerAsExecutor } from '../../src/runtime/environment-provider/provider-executor-admission'
 import {
   createEnvironmentPlaces,
@@ -53,7 +53,7 @@ async function service(faults: Faults) {
       }
     },
     destroy: async () => {
-      const answer = faults.destroy?.()
+      const answer = await faults.destroy?.()
       await environment.destroy!()
       return answer as undefined
     },
@@ -91,18 +91,29 @@ const worker = (name: string, provider: AgentEnvironmentProvider): Agent<unknown
     },
   )
 
+/** A root that stays in its turn until its run's deadline stops it, and what its check then says. */
+interface Busy extends Required<Pick<Agent<unknown, unknown>, 'resultFromSettled'>> {
+  readonly onStop?: () => void
+}
+const deadline = (): Partial<SupervisorOpts> => ({
+  budget: { maxIterations: 9, maxTokens: 1_000, deadlineMs: 3_000 },
+  signal: AbortSignal.timeout(50_000),
+})
+
 /** Run one worker per name, at most ten seconds. */
 async function team(
   names: readonly string[],
   provider: AgentEnvironmentProvider,
   environmentPlaces: EnvironmentPlaces,
   options: Partial<SupervisorOpts> = {},
+  busy?: Busy,
 ) {
   const ended: Record<string, string> = {}
   let openAtStart = 0
   const result = await createSupervisor<unknown, unknown>().run(
     {
       name: 'root',
+      ...(busy === undefined ? {} : { resultFromSettled: busy.resultFromSettled }),
       async act(_task, scope) {
         openAtStart = environmentPlaces.open
         for (const name of names)
@@ -115,6 +126,13 @@ async function team(
           ).toBe(true)
         for (let next = await scope.next(); next !== null; next = await scope.next())
           ended[next.handle.label] = next.kind === 'down' ? `down: ${next.reason}` : next.kind
+        if (busy !== undefined)
+          await new Promise((_, reject) =>
+            scope.signal.addEventListener('abort', () => {
+              busy.onStop?.()
+              reject(scope.signal.reason)
+            }),
+          )
         return 'finished'
       },
     },
@@ -133,7 +151,12 @@ async function team(
       ...options,
     },
   )
-  return { kind: result.kind, ended, openAtStart }
+  return {
+    kind: result.kind,
+    out: result.kind === 'winner' ? result.out : undefined,
+    ended,
+    openAtStart,
+  }
 }
 
 it.each(['keep', 'release'] as const)(
@@ -202,6 +225,51 @@ it('the next run on a shared bound fails while an environment cannot be freed, a
   const freed = await team(['third'], next, places)
   expect(freed.ended.third, JSON.stringify(freed)).toBe('done')
   expect(places.open).toBe(0)
+})
+
+it("a run stopped by its deadline frees its place before its root's last check answers", async () => {
+  const { base, provider, standing } = await service({
+    destroy: () => {
+      throw failure(503, 'try again')
+    },
+  })
+  const next = (await service({})).provider
+  const places = createEnvironmentPlaces(1)
+  let second: Awaited<ReturnType<typeof team>> | undefined
+  const first = await team(['first'], provider, places, deadline(), {
+    async resultFromSettled(settled) {
+      for (const id of await standing()) await (await base.get!(id))!.destroy!()
+      second = await team(['second'], next, places)
+      return settled.map(({ status }) => status).join()
+    },
+  })
+  expect(second?.ended.second, JSON.stringify([first, second])).toBe('done')
+  expect([first.kind, first.out, places.open]).toEqual(['winner', 'done', 0])
+})
+
+it('a worker of another run waits while a run that its deadline stopped still deletes', async () => {
+  const places = createEnvironmentPlaces(1)
+  const next = (await service({})).provider
+  let second: ReturnType<typeof team> | undefined
+  let answered = false
+  const { provider, standing } = await service({
+    destroy: async () => {
+      if (second === undefined) throw failure(503, 'try again')
+      await vi.waitUntil(() => answered || places.waiting > 0, { timeout: 5_000 })
+    },
+  })
+  const first = await team(['first'], provider, places, deadline(), {
+    onStop: () => {
+      second = team(['second'], next, places).finally(() => {
+        answered = true
+      })
+    },
+    resultFromSettled: async () => 'answer',
+  })
+  const { ended } = await second!
+  expect(ended.second, JSON.stringify([first, ended])).toBe('done')
+  expect([first.kind, first.out, places.open]).toEqual(['winner', 'answer', 0])
+  expect(await standing()).toEqual([])
 })
 
 it('after a restart only the environment of the lost create is deleted, whatever the provider lists', async () => {

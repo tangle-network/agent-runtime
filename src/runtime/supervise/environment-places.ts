@@ -528,6 +528,7 @@ export class EnvironmentPlace {
    * resume or a sweeper owns those.
    */
   async close(resumable: boolean): Promise<void> {
+    if (this.ended) return
     const running = [...this.state.offers].flatMap((offer) =>
       offer.place === this && offer.running !== undefined ? [offer.running] : [],
     )
@@ -857,11 +858,13 @@ export class RunEnvironmentPlaces {
   }
 
   async unlessInterrupted(release: () => Promise<EnvironmentRelease>): Promise<EnvironmentRelease> {
-    if (this.signal.aborted) return { kept: 'the run was interrupted and its resume recovers it' }
+    // A run that keeps nothing asks once more as it ends, so until then its place is only busy.
+    if (this.signal.aborted)
+      return this.keeps ? { kept: 'the run was interrupted and its resume recovers it' } : 'wait'
     return release()
   }
 
-  /** The run ended. `resumable`: a later one may continue it. */
+  /** The run ended. `resumable`: a later one may continue it. A second call changes nothing. */
   async close(resumable: boolean): Promise<void> {
     await Promise.all([...this.nodes.values()].map((place) => place.close(resumable)))
   }
