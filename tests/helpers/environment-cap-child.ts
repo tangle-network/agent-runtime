@@ -1,8 +1,11 @@
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import type {
   AgentEnvironment,
+  AgentEnvironmentEvent,
   AgentEnvironmentProvider,
+  AgentSession,
   AgentTurnInput,
 } from '@tangle-network/agent-interface/environment-provider'
 import { createEnvironmentPlaces } from '../../src/runtime/supervise/environment-places'
@@ -18,12 +21,13 @@ import { durableRetainedProvider } from './durable-retained-provider'
  * delete of one role, once per directory: the provider commits it and its answer is lost (`lost`),
  * this process dies before it hears the answer (`crash`), the provider refuses it (`refused`), or it
  * answers a delete that an agent may still be running (`unproven`). Two faults last: the provider
- * refuses every checkpoint (`full`), or cannot create from one at all (`rigid`).
+ * refuses every checkpoint (`full`), or cannot create from one at all (`rigid`). `moved` is no fault:
+ * an operator's model change reaches the manager while its turn runs.
  */
 const [directory, bound, fault, operation, target] = process.argv.slice(2) as [
   string,
   'one' | 'two' | 'none',
-  'no' | 'lost' | 'crash' | 'refused' | 'unproven' | 'full' | 'rigid',
+  'no' | 'lost' | 'crash' | 'refused' | 'unproven' | 'full' | 'rigid' | 'moved',
   'create' | 'delete',
   string,
 ]
@@ -52,11 +56,11 @@ const change = (edit: (fleet: Fleet) => void): void => {
   writeFileSync(fleetFile, JSON.stringify(fleet))
 }
 const places = createEnvironmentPlaces({ one: 1, two: 2, none: undefined }[bound])
-const note = (what: string, role: string, environmentId: string): void => {
+const note = (what: string, role: string, environmentId: string, model?: string): void => {
   const open = Object.values(read().boxes).filter((box) => box.role !== 'root').length
   appendFileSync(
     join(directory, 'moments.jsonl'),
-    `${JSON.stringify({ what, role, environmentId, open, counted: places.open })}\n`,
+    `${JSON.stringify({ what, role, environmentId, open, counted: places.open, model })}\n`,
   )
 }
 /** Whether the fault strikes now; it is spent on disk first, so a restart does not meet it again. */
@@ -133,6 +137,32 @@ const leadTurn = async (box: Box): Promise<void> => {
     await call(box, 'stop', {})
 }
 
+/** The session's events, after the receipt of a model its harness accepted for its next request. */
+async function* afterModelChange(
+  session: AgentSession,
+  options: Parameters<AgentSession['events']>[0],
+): AsyncGenerator<AgentEnvironmentEvent> {
+  const run = session.controlRef!
+  const request = {
+    operationId: 'move-the-manager',
+    run,
+    modelChange: { model: 'operator-model', boundary: 'next_model_request' },
+  }
+  const requestDigest = canonicalCandidateDigest(request)
+  const { sessionId, executionId } = run
+  if (options?.since === undefined)
+    yield {
+      type: 'session.model_change',
+      data: {
+        sessionId,
+        executionId,
+        request,
+        acknowledgement: { ...request, status: 'queued', requestDigest },
+      },
+    }
+  yield* session.events(options)
+}
+
 const base = durableRetainedProvider(join(directory, 'provider.json'))
 const wrap = (environment: AgentEnvironment): AgentEnvironment => {
   const { id } = environment
@@ -160,6 +190,10 @@ const wrap = (environment: AgentEnvironment): AgentEnvironment => {
       const session = environment.session!(sessionId, options)
       return {
         ...session,
+        events: (from) =>
+          fault === 'moved' && box.role === 'manager'
+            ? afterModelChange(session, from)
+            : session.events(from),
         result: async () => {
           // Long enough for the second worker to wait while the first one works.
           if (fault === 'full' && box.role.startsWith('worker'))
@@ -238,7 +272,8 @@ const provider: AgentEnvironmentProvider = {
         files: { ...(checkpoint ? fleet.snapshots[checkpoint.checkpointId] : {}) },
       }
     })
-    note(resent ? 'create-resent' : 'create', role, environment.id)
+    const model = typeof input.profile === 'string' ? undefined : input.profile.model?.default
+    note(resent ? 'create-resent' : 'create', role, environment.id, model)
     if (strikes('create', role)) unanswered()
     return wrap(environment)
   },

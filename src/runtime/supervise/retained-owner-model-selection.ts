@@ -50,7 +50,9 @@ export async function carriedModelSelection(turn: {
 }
 
 /** The prior exact session owns its accepted selection until the ordinary supervisor drive seals
- * the next input. A replay reads that sealed input. It never asks a newer execution to choose. */
+ * the next input. A replay reads that sealed input. It never asks a newer execution to choose.
+ * When the environment was given back between the two turns its session is gone too, so the journal
+ * alone answers, and the next turn names no predecessor. */
 export async function nextNativeModelSelection(
   state: OwnerState,
   owned: readonly SpawnEvent[],
@@ -58,7 +60,7 @@ export async function nextNativeModelSelection(
   signal: AbortSignal,
 ): Promise<CarriedModelSelection | undefined> {
   const prior = state.priorSession
-  if (!prior || state.freshSessions || !priorInput || !state.provider?.get) return undefined
+  if (state.freshSessions || !priorInput || !state.provider?.get) return undefined
   const attempt = owned.slice(owned.indexOf(priorInput) + 1)
   const dispatch = attempt.find(
     (event) => event.kind === 'execution-admitted' && event.admission.phase === 'dispatched',
@@ -70,9 +72,6 @@ export async function nextNativeModelSelection(
   const result = tail.find((row) => row.kind === 'execution-result')
   if (
     run.provider !== state.provider.name ||
-    run.environmentId !== prior.environmentId ||
-    run.sessionId !== prior.sessionId ||
-    run.executionId !== prior.executionId ||
     result?.kind !== 'execution-result' ||
     tail.some(
       (row) =>
@@ -80,6 +79,22 @@ export async function nextNativeModelSelection(
         row.kind === 'seat-segment' ||
         row.kind === 'root-segment',
     )
+  )
+    return undefined
+  if (prior === undefined) {
+    const modelSelection = result.modelChanges?.at(-1) ?? priorInput.modelSelection
+    const givenBack = tail.some(
+      (row) =>
+        row.kind === 'environment-teardown' &&
+        row.destroyed &&
+        row.environmentId === run.environmentId,
+    )
+    return givenBack && modelSelection ? { modelSelection } : undefined
+  }
+  if (
+    run.environmentId !== prior.environmentId ||
+    run.sessionId !== prior.sessionId ||
+    run.executionId !== prior.executionId
   )
     return undefined
   return carriedModelSelection({
