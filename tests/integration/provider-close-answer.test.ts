@@ -12,7 +12,7 @@ import type {
   AgentEnvironmentEvent,
   AgentEnvironmentProvider,
 } from '@tangle-network/agent-interface/environment-provider'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   InMemoryResultBlobStore,
   InMemorySpawnJournal,
@@ -75,6 +75,17 @@ async function settled(provider: AgentEnvironmentProvider) {
   return { executor, artifact: await executor.resultArtifact() }
 }
 
+/** Let the time pass that an agent gets to stop after its first unproven close. */
+function passStopTime() {
+  const now = Date.now()
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(now + 15_000)
+}
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
 describe('the answer to a close', () => {
   it('keeps an agent that may still be running out of "destroyed", and lets a later caller ask again', async () => {
     const { provider, closes } = streamingProvider([
@@ -91,8 +102,8 @@ describe('the answer to a close', () => {
     const again = await executor.teardown('brutalKill')
     expect(again.destroyed).toBe(false)
     expect(again.detail).toMatch(/run-7.*it may still be running/)
-    // Asked twice without proof: a run's end stops asking, and a caller still may.
-    expect(again.permanent).toBe(true)
+    // Asked again at once: the agent may only need some seconds to stop.
+    expect(again.permanent).toBeUndefined()
 
     expect(await executor.teardown('brutalKill')).toEqual({ destroyed: true })
     expect(closes).toHaveLength(3)
@@ -106,6 +117,31 @@ describe('the answer to a close', () => {
     const again = await executor.teardown('brutalKill')
     expect(again.destroyed).toBe(false)
     expect(again.detail).toMatch(/run-7.*it may still be running/)
+  })
+
+  it.each([
+    ['repeats its answer', MAY_RUN],
+    ['is no longer found', new Error('HTTP 404: environment not found')],
+  ])('is final once the agent had its time to stop and it %s', async (_name, answer) => {
+    const { executor } = await settled(streamingProvider([MAY_RUN, answer]).provider)
+    passStopTime()
+    const last = await executor.teardown('brutalKill')
+    expect(last).toMatchObject({ destroyed: false, permanent: true })
+  })
+
+  it('is asked for again after a lost connection, however late', async () => {
+    const { provider, environment, closes } = streamingProvider([
+      MAY_RUN,
+      new Error('fetch failed: ECONNRESET'),
+      { agentMayStillBeRunning: [] },
+    ])
+    const { executor } = await settled({ ...provider, get: async () => environment })
+    passStopTime()
+    const lost = await executor.teardown('brutalKill')
+    expect(lost.destroyed).toBe(false)
+    expect(lost.permanent).toBeUndefined()
+    expect(await executor.teardown('brutalKill')).toEqual({ destroyed: true })
+    expect(closes).toHaveLength(3)
   })
 
   it('keeps a manager environment unconfirmed when a later release no longer finds it', async () => {
@@ -144,6 +180,7 @@ describe('the answer to a close', () => {
               executionId: `${root}-execution`,
             })
             releases.push(await releaseScopeRetainedOwnerEnvironment(scope))
+            passStopTime()
             releases.push(await releaseScopeRetainedOwnerEnvironment(scope))
           } catch (error) {
             failure = error

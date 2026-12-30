@@ -30,8 +30,17 @@ export async function environmentGone(
   environmentId: string,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  if (provider.get === undefined) return false
   if (unprovenCloseOf({ provider: provider.name, id: environmentId }) !== undefined) return false
+  return await environmentMissing(provider, environmentId, signal)
+}
+
+/** Whether the provider's lookup says it no longer holds the environment, whatever its agent does. */
+export async function environmentMissing(
+  provider: Pick<AgentEnvironmentProvider, 'get'>,
+  environmentId: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (provider.get === undefined) return false
   const bound = environmentLookupDeadline()
   try {
     const found = await awaitAbortable(

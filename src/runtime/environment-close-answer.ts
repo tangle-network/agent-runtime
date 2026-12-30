@@ -39,12 +39,21 @@ type EnvironmentName = { readonly provider: string; readonly id: string }
  * builds the environment again from its id no longer knows which runs were in it, so it answers
  * nothing. Neither clears the entry; only an answer that says no run is left does.
  */
-const unprovenCloses = new Map<string, string>()
+const unprovenCloses = new Map<string, { readonly reason: string; readonly since: number }>()
 const nameKey = ({ provider, id }: EnvironmentName): string => `${provider}\0${id}`
 
 /** Why this environment's agent is still unproven after an earlier close, or undefined. */
 export function unprovenCloseOf(environment: EnvironmentName): string | undefined {
-  return unprovenCloses.get(nameKey(environment))
+  return unprovenCloses.get(nameKey(environment))?.reason
+}
+
+/** How long an agent gets to stop after its first unproven close: a run's end asks again at once. */
+const UNPROVEN_STOP_GRACE_MS = 15_000
+
+/** Whether the first unproven close is old enough that one more unproven answer is the last word. */
+export function unprovenCloseIsFinal(environment: EnvironmentName): boolean {
+  const since = unprovenCloses.get(nameKey(environment))?.since
+  return since !== undefined && Date.now() - since >= UNPROVEN_STOP_GRACE_MS
 }
 
 /** Before a missing environment is read as gone: its last close must not have left an agent unproven. */
@@ -56,7 +65,9 @@ export function assertNoUnprovenClose(environment: EnvironmentName): void {
 /** Take a provider's answer to one close. It returns when the environment and its agents are gone. */
 export function assertProvenClose(environment: EnvironmentName, answer: unknown): void {
   const reason = unprovenClose(answer)
-  if (reason !== undefined) unprovenCloses.set(nameKey(environment), reason)
-  else if (answer !== undefined && answer !== null) unprovenCloses.delete(nameKey(environment))
+  const key = nameKey(environment)
+  if (reason !== undefined)
+    unprovenCloses.set(key, { reason, since: unprovenCloses.get(key)?.since ?? Date.now() })
+  else if (answer !== undefined && answer !== null) unprovenCloses.delete(key)
   assertNoUnprovenClose(environment)
 }

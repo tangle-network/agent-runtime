@@ -1,6 +1,11 @@
 import type { AgentEnvironment } from '@tangle-network/agent-interface/environment-provider'
-import { assertProvenClose, unprovenCloseOf } from '../environment-close-answer'
-import { environmentGone } from '../retained-interactive-lifecycle'
+import {
+  assertProvenClose,
+  UnprovenCloseError,
+  unprovenCloseIsFinal,
+  unprovenCloseOf,
+} from '../environment-close-answer'
+import { environmentGone, environmentMissing } from '../retained-interactive-lifecycle'
 import { awaitAbortable } from '../retained-run-binding'
 import { releaseTarget } from '../retained-run-start'
 import type { TeardownAnswer } from '../supervise/deadline'
@@ -84,7 +89,7 @@ async function attemptDestroy(
   }
   if (state.destroyed) return { destroyed: true }
   const name = { provider: provider.name, id: target.id }
-  const wasUnproven = unprovenCloseOf(name) !== undefined
+  const isLastAsk = unprovenCloseIsFinal(name)
   try {
     const owner = releaseTarget(state.retained, target)
     const answer: unknown = await awaitAbortable(Promise.resolve(owner.destroy?.()), cleanupSignal)
@@ -92,11 +97,16 @@ async function attemptDestroy(
     state.destroyed = true
     return { destroyed: true }
   } catch (error) {
-    // Closed, or no longer found, with its agent unproven. One more ask may prove it; when that
-    // one does not, the run's end stops asking instead of repeating it for its whole window.
+    // Closed, or no longer found, with its agent unproven. An agent that had its time to stop is
+    // not asked for again, unless this ask got no answer: a lost connection settles nothing.
     const unproven = unprovenCloseOf(name)
-    if (unproven !== undefined)
-      return { destroyed: false, detail: unproven, ...(wasUnproven ? { permanent: true } : {}) }
+    if (unproven !== undefined) {
+      const permanent =
+        isLastAsk &&
+        (error instanceof UnprovenCloseError ||
+          (await environmentMissing(provider, target.id, cleanupSignal)))
+      return { destroyed: false, detail: unproven, ...(permanent ? { permanent } : {}) }
+    }
     // An earlier delete may have run on the server with its answer lost; every later delete
     // then fails not-found, so the provider's own lookup is what confirms the environment gone.
     if (await environmentGone(provider, target.id, cleanupSignal)) {

@@ -6,7 +6,7 @@ import {
   assertProvenClose,
   NATIVE_STOP_UNCONFIRMED,
   UnprovenCloseError,
-  unprovenCloseOf,
+  unprovenCloseIsFinal,
 } from '../environment-close-answer'
 import { describeRetainedNativeStops, stopRetainedNativeExecution } from '../retained-native-stop'
 import { limitTimeoutSignal, RUNTIME_LIMIT_DEFAULTS, runtimeLimitMs } from '../runtime-limits'
@@ -451,8 +451,8 @@ const RELEASE_DESTROY_ABANDONED_MS = 15 * 60_000
  * The environment's one destroy, joined by this process's later releases instead of a reconnect to
  * a box being removed, which a native-capture provider refuses while its sidecar deprovisions. A
  * failed or abandoned destroy is forgotten: the next release asks again, and absence confirms it,
- * unless its last close left an agent unproven. One more ask may prove that agent stopped; when it
- * does not, no later one is worth the run's wait.
+ * unless its last close left an agent unproven. That agent gets some seconds to stop; an ask after
+ * them that proves nothing is the last.
  */
 function ownerEnvironmentDestroy(
   state: OwnerState,
@@ -464,7 +464,7 @@ function ownerEnvironmentDestroy(
   if (joined !== undefined && Date.now() - joined.since < RELEASE_DESTROY_ABANDONED_MS)
     return joined.destroy
   const name = { provider: provider.name, id: environmentId }
-  const wasUnproven = unprovenCloseOf(name) !== undefined
+  const isLastAsk = unprovenCloseIsFinal(name)
   const destroy = (async () => {
     if (!provider.get)
       throw new PermanentReleaseRefusal('provider cannot reconstruct the retained environment')
@@ -476,7 +476,7 @@ function ownerEnvironmentDestroy(
       throw new PermanentReleaseRefusal('provider cannot destroy the retained environment')
     assertProvenClose(name, await environment.destroy())
   })().catch((error: unknown) => {
-    if (wasUnproven && error instanceof UnprovenCloseError)
+    if (isLastAsk && error instanceof UnprovenCloseError)
       throw new PermanentReleaseRefusal(error.message)
     throw error
   })
