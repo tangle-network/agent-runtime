@@ -37,6 +37,8 @@ interface DownMessageOrigin {
   readonly analyst?: string
   /** Called when a message that was held reaches its worker. */
   readonly onDelivered?: () => void
+  /** Read in the same step as the send: false declines it. Not asked again once held. */
+  readonly current?: () => boolean
 }
 
 /** One authorized message, kept while its worker has not started. */
@@ -82,6 +84,7 @@ export function createDownMessages({
     interrupt: boolean,
     questionId?: string,
     expect?: SteerExpectation,
+    receiptId: string = randomUUID(),
   ): ContinuationInstruction => {
     const workerIdentity = opts.scope.view.nodes.find((node) => node.id === workerId)?.identity
     let authorizedInstruction = instruction
@@ -115,7 +118,7 @@ export function createDownMessages({
       authorizedInstruction = decision.instruction
     }
     return detachedFrozen({
-      receiptId: randomUUID(),
+      receiptId,
       kind,
       toWorker: workerId,
       instruction: authorizedInstruction,
@@ -215,7 +218,11 @@ export function createDownMessages({
     const sent = { instruction, message, origin }
     const down = await dispatch(sent, !startedNow(instruction.toWorker))
     if (down.held) {
-      held.set(instruction.toWorker, [...(held.get(instruction.toWorker) ?? []), sent])
+      const { current: _decided, ...kept } = origin
+      held.set(instruction.toWorker, [
+        ...(held.get(instruction.toWorker) ?? []),
+        { ...sent, origin: kept },
+      ])
       // It may have started while the refusal was recorded.
       if (startedNow(instruction.toWorker)) void deliverHeld(instruction.toWorker)
     }
@@ -234,6 +241,9 @@ export function createDownMessages({
     try {
       if (lifetime?.aborted) {
         outcome = 'scope-stopped'
+      } else if (origin.current?.() === false) {
+        outcome = 'runtime-error'
+        error = 'not sent: the worker changed after the operator observed it'
       } else {
         delivered = opts.scope.send(instruction.toWorker, {
           ...message,
@@ -319,7 +329,12 @@ export function createDownMessages({
   const steerWorker = async (
     workerId: string,
     instruction: string,
-    options: { readonly interrupt?: boolean; readonly expect?: SteerExpectation } = {},
+    options: {
+      readonly interrupt?: boolean
+      readonly expect?: SteerExpectation
+      /** An operator's own id for this steer, used as its receipt id. */
+      readonly operation?: { readonly id: string; readonly current: () => boolean }
+    } = {},
   ): Promise<DownMessageEvent> => {
     const interrupt = options.interrupt === true
     const authorized = authorizeInstruction(
@@ -329,12 +344,14 @@ export function createDownMessages({
       interrupt,
       undefined,
       options.expect,
+      options.operation?.id,
     )
     await recordInstruction(authorized)
-    return await attemptDelivery(authorized, {
-      steer: authorized.instruction,
-      interrupt,
-    })
+    return await attemptDelivery(
+      authorized,
+      { steer: authorized.instruction, interrupt },
+      options.operation === undefined ? {} : { current: options.operation.current },
+    )
   }
 
   return {
