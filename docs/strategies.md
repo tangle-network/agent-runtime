@@ -39,8 +39,25 @@ For your own runs, pass `scoring: 'final'` to `runAgentic`.
 The result and each benchmark cell name the rule in `scoring`.
 A driver written by hand decides its own score, and `printBenchmarkReport` warns when it does not name `final`.
 
+The score comes from the environment's check, never from the strategy.
+An authored module must default-export what `defineStrategy` returned, or a built-in strategy; a module with a driver of its own is refused.
+A strategy's body gets a name for each artifact, not the artifact's `ctx`, and no surface in `opts`.
+This is not a sandbox: authored code runs in the same process and could replace JavaScript's own functions, so run code you do not trust in isolation.
+
 With several artifacts, both rules let the check choose the best.
 `structuralRollout` therefore reports its best candidate, not the one its own visible checks selected.
+
+## Choosing tasks for a comparison
+
+`final` is only as strict as the environment's `score`.
+`createVerifierEnvironment` counts the best of all submissions by default, so every submission is a guess, `final` changes nothing, and a strategy with more turns guesses more often.
+Set `counts: 'last'` when you compare strategies on answer tasks.
+The default suits a check that a wrong answer cannot pass, such as a proof checker, where another try is work and not luck.
+
+A check that fails is a fault of the environment, not of the agent.
+`runBenchmark` then gives that strategy no cell, names the fault in `faults`, and leaves the task out for every strategy, so all means cover the same tasks.
+It does not try again; `runStrategyEvolution` does.
+A strategy with more artifacts is checked more often, so a checker that often fails removes more tasks when such a strategy takes part. Read `excluded` before the scores.
 
 ## Equal budget is not equal tokens
 

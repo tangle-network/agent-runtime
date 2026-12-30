@@ -20,7 +20,7 @@ import {
   reconcileInterruptedSearchCalls,
   searchExecutor,
 } from '../improvement/search-executor'
-import type { Environment } from './run-benchmark'
+import { faultRecording } from './run-benchmark'
 import { runAgentic } from './strategy'
 import type { Strategy } from './strategy-author'
 import type { StrategyEvolutionConfig } from './strategy-evolution'
@@ -142,36 +142,12 @@ async function runStrategyCell(
   }
 }
 
-/** The environment as one attempt sees it, recording each throw from `open`, `tools`,
- * `score` or `close`: those are the environment's faults. A `call` that throws is a tool
- * error the agent's loop handles. */
-function faultRecording(environment: Environment, faults: string[]): Environment {
-  const recorded =
-    <A extends unknown[], R>(name: string, method: (...args: A) => Promise<R>) =>
-    async (...args: A): Promise<R> => {
-      try {
-        return await method(...args)
-      } catch (error) {
-        faults.push(`${name}: ${shareText(error)}`)
-        throw error
-      }
-    }
-  return {
-    name: environment.name,
-    open: recorded('open', (task) => environment.open(task)),
-    tools: recorded('tools', (task, handle) => environment.tools(task, handle)),
-    call: (handle, name, args) => environment.call(handle, name, args),
-    score: recorded('score', (task, handle) => environment.score(task, handle)),
-    close: recorded('close', (handle) => environment.close(handle)),
-  }
-}
-
 function environmentFault(faults: string[]): Pick<SearchCellResult, 'outcome'> {
   return {
     outcome: {
       status: 'errored',
       metrics: {},
-      error: { code: 'environment-fault', message: faults[0]!, retryable: true },
+      error: { code: 'environment-fault', message: shareText(faults[0]), retryable: true },
     },
   }
 }

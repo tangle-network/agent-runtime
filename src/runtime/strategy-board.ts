@@ -1,6 +1,6 @@
 import { ValidationError } from '../errors'
 import type { ArtifactHandle, StrategyMessage, StrategyStop } from './strategy'
-import { defineStrategy, type Strategy } from './strategy-author'
+import { defineStrategy, harnessScoredStrategy, type Strategy } from './strategy-author'
 
 const NOTE =
   'Write a short note to teammates who work on the same task in separate copies: what you ' +
@@ -102,7 +102,7 @@ export function board(options: BoardOptions = {}): Strategy {
     },
     { scoring: 'final' },
   )
-  return {
+  return harnessScoredStrategy({
     ...strategy,
     driver(surface, task, opts, budget) {
       if (!(budget > size)) {
@@ -112,5 +112,5 @@ export function board(options: BoardOptions = {}): Strategy {
       }
       return strategy.driver(surface, task, opts, budget)
     },
-  }
+  })
 }

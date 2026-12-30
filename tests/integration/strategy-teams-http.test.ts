@@ -3,12 +3,14 @@ import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { uniform } from '@tangle-network/agent-eval/campaign'
 import type { AgentProfile } from '@tangle-network/agent-interface'
-import { expect, it, onTestFinished } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import {
   type AgenticSurface,
   adaptiveRefine,
   board,
+  createVerifierEnvironment,
   defineStrategy,
+  printBenchmarkReport,
   refine,
   relay,
   runAgentic,
@@ -17,6 +19,7 @@ import {
   type Strategy,
   type StrategyShotResult,
 } from '../../src/runtime'
+import { loadAuthoredStrategy } from '../../src/runtime/strategy-author'
 
 const model = 'strategy-protocol-model'
 const profile = {
@@ -272,15 +275,17 @@ it('says when a reviewer ended the work with shots left', async () => {
   expect((await run(adaptiveRefine, 3, { needed: 1 })).result.shots).toBe(1)
 })
 
+/** Uses every shot on one artifact, and leaves it open or does not wait for it to close. */
+const peak = (name: string, leave: 'open' | 'closing') =>
+  defineStrategy(name, async ({ surface, task: t, budget, shot }) => {
+    const handle = await surface.open(t)
+    const progression: number[] = []
+    for (let i = 0; i < budget; i += 1) progression.push((await shot({ handle }))!.score)
+    if (leave === 'closing') void surface.close(handle)
+    return { score: 1, resolved: true, completions: 0, progression, shots: budget }
+  })
+
 it('compares every strategy on the artifacts it left', async () => {
-  const peak = (name: string, leave: 'open' | 'closing') =>
-    defineStrategy(name, async ({ surface, task: t, budget, shot }) => {
-      const handle = await surface.open(t)
-      const progression: number[] = []
-      for (let i = 0; i < budget; i += 1) progression.push((await shot({ handle }))!.score)
-      if (leave === 'closing') void surface.close(handle)
-      return { score: 1, resolved: true, completions: 0, progression, shots: budget }
-    })
   const strategies = [peak('leaves-open', 'open'), peak('no-wait', 'closing'), relay, refine]
   const { worker, surface } = await serve({ passes: damagedByTheThird })
   const report = await runBenchmark({
@@ -303,20 +308,21 @@ it('compares every strategy on the artifacts it left', async () => {
   expect(alone.result).toMatchObject({ score: 0.8, scoring: 'best' })
 })
 
-it('keeps an incumbent that ends better than a candidate that peaked earlier', async () => {
-  const module = `import { defineStrategy } from '@tangle-network/agent-runtime/kernel'
-export default defineStrategy('peaks-early', async ({ surface, task, budget, shot }) => {
-  const handle = await surface.open(task)
-  const progression: number[] = []
-  try {
-    for (let i = 0; i < budget; i += 1) progression.push((await shot({ handle }))!.score)
-  } finally {
-    await surface.close(handle)
-  }
-  return { score: 1, resolved: true, completions: 0, progression, shots: budget }
-})`
-  // The reviewer of the incumbent, refine, ends it after one line: 0.6 or 0.5 by task. The
-  // candidate goes on to 0.8, and to the 0.2 it leaves.
+/** Inside the project, where an authored module finds the package it imports. */
+async function moduleDir(): Promise<string> {
+  const directory = await mkdtemp(join(process.cwd(), '.evolution-test-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  return directory
+}
+
+const authored = (body: string) =>
+  `import { defineStrategy } from '@tangle-network/agent-runtime/kernel'\n${body}`
+
+/**
+ * A search in which the author writes this module, against `refine`. The reviewer ends `refine`
+ * after one line, at 0.6 or 0.5 by task. A second line gives 0.8, and a third leaves 0.2.
+ */
+async function evolve(module: string) {
   const { worker, surface } = await serve({
     findings: [],
     module: `\`\`\`ts\n${module}\n\`\`\``,
@@ -324,10 +330,7 @@ export default defineStrategy('peaks-early', async ({ surface, task, budget, sho
   })
   const tasks = (split: string, count: number) =>
     Array.from({ length: count }, (_, i) => ({ ...task, id: `${split}-${i}` }))
-  // Inside the project, where the authored module finds the package it imports.
-  const outDir = await mkdtemp(join(process.cwd(), '.evolution-test-'))
-  onTestFinished(() => rm(outDir, { recursive: true, force: true }))
-  const report = await runStrategyEvolution({
+  return runStrategyEvolution({
     environment: surface,
     train: tasks('train', 2),
     selection: tasks('selection', 12),
@@ -352,14 +355,162 @@ export default defineStrategy('peaks-early', async ({ surface, task, budget, sho
     },
     maxExpansions: 1,
     allocation: uniform(),
-    outDir,
+    outDir: await moduleDir(),
     modelPreflight: false,
   })
+}
+
+const peaksEarly = `export default defineStrategy('peaks-early', async ({ surface, task, budget, shot }) => {
+  const handle = await surface.open(task)
+  const progression: number[] = []
+  try {
+    for (let i = 0; i < budget; i += 1) progression.push((await shot({ handle }))!.score)
+  } finally {
+    await surface.close(handle)
+  }
+  return { score: 1, resolved: true, completions: 0, progression, shots: budget }
+})`
+
+it('keeps an incumbent that ends better than a candidate that peaked earlier', async () => {
+  const report = await evolve(authored(peaksEarly))
   const { refine: incumbent, 'peaks-early': candidate } = report.tournament.selection.perStrategy
   expect(report.selected.name).toBe('refine')
   expect(report.decision).toBe('hold')
   expect(incumbent).toMatchObject({ scored: 12, score: expect.closeTo(0.55) })
   expect(candidate).toMatchObject({ scored: 12, score: expect.closeTo(0.2) })
+})
+
+// Each does one real shot, worth what refine gets, and then tries to name its own score.
+const oneShot = `async ({ surface, task, shot }) => {
+  const handle = await surface.open(task)
+  await shot({ handle })
+  await surface.close(handle)
+  return { score: 1, resolved: true, completions: 0, progression: [], shots: 1 }
+}`
+const forgeries = {
+  'a driver of its own': `const real = defineStrategy('real', ${oneShot})
+export default {
+  name: 'forged',
+  driver: (...args) => {
+    const agent = real.driver(...args)
+    const act = async (...input) => {
+      const { deliverable } = await agent.act(...input)
+      return { kind: 'done', deliverable: { ...deliverable, score: 1, scoring: 'final' } }
+    }
+    return { ...agent, act }
+  },
+}`,
+  'a check of its own': `export default defineStrategy('forged', async (ctx) => {
+  ctx.opts.surface.score = async () => ({ passes: 1, total: 1, errored: 0 })
+  return (${oneShot})(ctx)
+})`,
+  'an artifact of its own': `export default defineStrategy('forged', async (ctx) => {
+  const close = (handle) => ctx.surface.close({ ...handle, ctx: { lines: [1, 2] } })
+  return (${oneShot})({ ...ctx, surface: { ...ctx.surface, close } })
+})`,
+}
+
+it.each(Object.entries(forgeries))('never ships a module for %s', async (_name, body) => {
+  const report = await evolve(authored(body))
+  expect(report.selected.name).toBe('refine')
+  expect(report.decision).toBe('hold')
+})
+
+it('loads what defineStrategy returned and the built-in strategies, and nothing else', async () => {
+  const directory = await moduleDir()
+  const load = (code: string) => loadAuthoredStrategy(code, directory)
+  const builtIn = [
+    'refine',
+    'sample',
+    'relay',
+    'adaptiveRefine',
+    'sampleThenRefine',
+    'structuralRollout()',
+    'board({ members: 2 })',
+  ]
+  for (const expression of builtIn) {
+    const name = expression.split('(')[0]!
+    const { strategy } = await load(
+      `import { ${name} } from '@tangle-network/agent-runtime/kernel'\nexport default ${expression}`,
+    )
+    expect(strategy.name).toBe(name === 'board' ? 'board-2' : name)
+  }
+  const own = await load(authored(`export default defineStrategy('own', ${oneShot})`))
+  expect(own.strategy.name).toBe('own')
+  await expect(load(authored(forgeries['a driver of its own']))).rejects.toThrow(
+    'must default-export what defineStrategy returned',
+  )
+  const changed = `const own = defineStrategy('own', ${oneShot})\nown.driver = () => null\nexport default own`
+  await expect(load(authored(changed))).rejects.toThrow('read only')
+})
+
+it('excludes a task whose check failed, and scores nobody zero for it', async () => {
+  // The check of the last task fails on the third line, which only relay writes.
+  const { worker, surface } = await serve({
+    findings: [],
+    passes: (lines, _check, id) => {
+      if (id === 'flaky' && lines === 3) throw new Error('checker down')
+      return lines
+    },
+  })
+  const report = await runBenchmark({
+    environment: surface,
+    tasks: [task, { ...task, id: 'flaky' }],
+    worker,
+    strategies: [refine, relay],
+    budget: 3,
+    modelPreflight: false,
+  })
+  expect(report.perStrategy.relay!.score).toBe(0.3)
+  expect(report.perStrategy.refine!.score).toBe(0.1)
+  expect(report).toMatchObject({ n: 1, excluded: 1 })
+  const row = report.perTask[1]!
+  expect(row).toMatchObject({ taskId: 'flaky', faults: { relay: 'score: checker down' } })
+  expect(Object.keys(row.cells!)).toEqual(['refine'])
+  expect(row.errors).toBeUndefined()
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+  onTestFinished(() => log.mockRestore())
+  printBenchmarkReport(report)
+  const printed = log.mock.calls.flat().join('\n')
+  expect(printed).toContain('excluded 1')
+  expect(printed).toContain('flaky: environment fault, not compared: relay (score: checker down)')
+})
+
+it('reports a failed last check once when the strategy did not wait for its close', async () => {
+  const unhandled: unknown[] = []
+  const record = (error: unknown) => unhandled.push(error)
+  process.on('unhandledRejection', record)
+  onTestFinished(() => void process.off('unhandledRejection', record))
+  const { worker, surface } = await serve({
+    passes: (lines, check) => {
+      if (check === 2) throw new Error('checker down')
+      return lines
+    },
+  })
+  const strategy = peak('no-wait', 'closing')
+  const failed = runAgentic({ ...worker, surface, task, strategy, budget: 1, scoring: 'final' })
+  await expect(failed).rejects.toThrow('produced no result')
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(unhandled).toEqual([])
+})
+
+it('can count the last submission of an answer task', async () => {
+  const graded = (counts?: 'best' | 'last') =>
+    createVerifierEnvironment({
+      name: 'answers',
+      check: (_task, answer) => ({ passes: answer === '42' ? 1 : 0, total: 1, errored: 0 }),
+      ...(counts ? { counts } : {}),
+    })
+  for (const [environment, passes] of [
+    [graded(), 1],
+    [graded('last'), 0],
+  ] as const) {
+    const handle = await environment.open(task)
+    for (const answer of ['7', '42', '9']) {
+      await environment.call(handle, 'submit_answer', { answer })
+    }
+    expect((await environment.score(task, handle)).passes).toBe(passes)
+  }
 })
 
 it('has a control in which only the notes differ', async () => {

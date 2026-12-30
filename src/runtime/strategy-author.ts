@@ -8,10 +8,12 @@ import {
   drainOne,
   perChild,
   profileTurnLimit,
+  refine,
   type ShotTask,
   type StrategyMessage,
   type StrategyScoring,
   type StrategyShotResult,
+  sample,
 } from './strategy'
 import type { Agent, Scope, Settled } from './supervise/types'
 /**
@@ -34,6 +36,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { sha256Bytes } from '../candidate-execution/digest'
+import { ValidationError } from '../errors'
 import { strategyAuthorMethod } from '../improvement/optimizer-prompt'
 import { assertAuthoredCode } from './authored-code'
 import { profileChatClient } from './profile-chat-client'
@@ -217,9 +220,26 @@ export async function requestStrategySource(opts: AuthorStrategyOptions): Promis
   return { code: await attempt(opts.fallbackProfile), turns }
 }
 
+// The strategies whose score the harness computes. An authored module runs in this process, so the
+// two methods are bound before one can load and replace them on the prototype.
+const harnessScored = new WeakSet<object>()
+const markHarnessScored = harnessScored.add.bind(harnessScored)
+const isHarnessScored = harnessScored.has.bind(harnessScored)
+
+/** @internal Mark a strategy whose score comes from the environment's check, and fix its driver.
+ *  Not exported from the package: a module that could call it could name its own score. */
+export function harnessScoredStrategy<Result extends StrategyResult>(
+  strategy: Strategy<Result>,
+): Strategy<Result> {
+  Object.freeze(strategy)
+  markHarnessScored(strategy)
+  return strategy
+}
+
 /** Lint an authored module, write it under `outDir` at a name its content fixes, and import
  *  its default Strategy. The same source always loads from the same file. Throws when the
- *  module breaks the contract or exports no Strategy. */
+ *  module breaks the contract, or exports anything but a built-in strategy or one that
+ *  `defineStrategy` returned: a driver of its own could report any score. */
 export async function loadAuthoredStrategy(
   code: string,
   outDir: string,
@@ -233,11 +253,13 @@ export async function loadAuthoredStrategy(
     writeFileSync(partial, code)
     renameSync(partial, file)
   }
-  const mod = (await import(pathToFileURL(file).href)) as { default?: Strategy }
-  if (!mod.default || typeof mod.default.driver !== 'function' || !mod.default.name) {
-    throw new Error(`authorStrategy: ${file} does not export a default Strategy`)
+  const strategy = ((await import(pathToFileURL(file).href)) as { default?: Strategy }).default
+  if (!strategy || !isHarnessScored(strategy)) {
+    throw new ValidationError(
+      `authorStrategy: ${file} must default-export what defineStrategy returned, from the same installed @tangle-network/agent-runtime`,
+    )
   }
-  return { strategy: mod.default, file }
+  return { strategy, file }
 }
 
 /** Author + load a strategy from losses. Throws when the author emits no loadable module;
@@ -345,7 +367,7 @@ export function defineStrategy<Result extends StrategyResult>(
   run: (ctx: StrategyCtx) => Promise<Result>,
   options: { scoring?: StrategyScoring } = {},
 ): Strategy<Result> {
-  return {
+  return harnessScoredStrategy<Result>({
     name,
     driver: (surface, task, opts, budget) => ({
       name,
@@ -367,7 +389,7 @@ export function defineStrategy<Result extends StrategyResult>(
         // check after a shot is not reused: a body may have stopped because that one was lucky.
         const finalChecks: Array<Promise<void>> = []
         const checkFinal = (handle: ArtifactHandle): Promise<void> => {
-          const checked = surface.score(task, handle).then(count)
+          const checked = (async () => count(await surface.score(task, handle)))()
           finalChecks.push(checked)
           return checked
         }
@@ -375,7 +397,9 @@ export function defineStrategy<Result extends StrategyResult>(
         // (often as a floating promise inside a finally), and a second close must be a
         // no-op rather than a domain error that escapes as an unhandled rejection and
         // kills the whole benchmark run. A close failure on a LIVE handle still throws.
-        const openHandles = new Map<string, ArtifactHandle>()
+        // The body holds a name for each artifact, the key here. The artifact's context stays
+        // with the harness, so a body cannot have a state checked that no shot made.
+        const openHandles = new Map<ArtifactHandle, ArtifactHandle>()
         // The scope delivers settlements in the order children finish. A body that runs several
         // steps at once must get each result back at the call that asked for it.
         const arrived = new Map<string, Settled<Outcome<unknown>>>()
@@ -401,19 +425,20 @@ export function defineStrategy<Result extends StrategyResult>(
           // Narrowed to open/close — the body gets no raw call()/score() access.
           surface: {
             name: surface.name,
-            open: async (t) => {
-              const h = await surface.open(t)
-              openHandles.set(h.id, h)
+            open: async () => {
+              const artifact = await surface.open(task)
+              const h = { id: artifact.id, surface: artifact.surface }
+              openHandles.set(h, artifact)
               return h
             },
             close: async (h) => {
-              if (!h || !openHandles.has(h.id)) return
-              openHandles.delete(h.id)
-              try {
-                if (scoring === 'final') await checkFinal(h)
-              } finally {
-                await surface.close(h)
-              }
+              const artifact = openHandles.get(h)
+              if (!artifact) return
+              openHandles.delete(h)
+              // A failed check is thrown once the body is done, from `finalChecks`. Thrown here as
+              // well, it would be an unhandled rejection in a body that does not wait for close.
+              if (scoring === 'final') await checkFinal(artifact).catch(() => {})
+              await surface.close(artifact)
             },
           },
           task,
@@ -421,6 +446,10 @@ export function defineStrategy<Result extends StrategyResult>(
           budget,
           scope,
           async shot(spec) {
+            // An artifact that is closed or was never opened is the body's mistake, so the
+            // environment is not asked and does not count as faulty.
+            const handle = spec?.handle && openHandles.get(spec.handle)
+            if (spec?.handle && !handle) return null
             const profile = spec?.profile ?? opts.workerProfile
             const innerTurns = profileTurnLimit(profile, 'authored strategy shot')
             const child = createStrategyLeaf(`shot:${seq}`, 'shot', profile, surface, opts)
@@ -429,7 +458,7 @@ export function defineStrategy<Result extends StrategyResult>(
               child,
               {
                 task,
-                handle: spec?.handle,
+                handle,
                 messages: spec?.messages,
                 steer: spec?.steer,
                 profile,
@@ -442,11 +471,13 @@ export function defineStrategy<Result extends StrategyResult>(
             if (settled.kind === 'down') return null
             const out = settled.out as unknown as StrategyShotResult
             // A shot without a handle opened and closed its own artifact, so this check is final.
-            if (scoring === 'best' || !spec?.handle) count(out)
+            if (scoring === 'best' || !handle) count(out)
             return out
           },
           async listTools(handle) {
-            const tools = await surface.tools(task, handle)
+            const artifact = openHandles.get(handle)
+            if (!artifact) throw new ValidationError('listTools: the artifact is not open')
+            const tools = await surface.tools(task, artifact)
             return tools.map((t) => ({
               name: t.function.name,
               ...(t.function.description ? { description: t.function.description } : {}),
@@ -517,8 +548,11 @@ export function defineStrategy<Result extends StrategyResult>(
         }
       },
     }),
-  }
+  })
 }
+
+harnessScoredStrategy(sample)
+harnessScoredStrategy(refine)
 
 /** A NEW strategy, authored from the steps (~20 lines): refine, but when a steered shot
  *  fails to improve the score it ABANDONS that line and restarts fresh (branch-when-stuck)

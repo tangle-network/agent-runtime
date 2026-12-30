@@ -880,13 +880,11 @@ export async function runAgentic<Result extends StrategyResult = StrategyResult>
     'runAgentic analyst',
   )
   requiredProfileModel(analystProfile, 'runAgentic analyst')
-  const exactOpts: RunAgenticOptions<Result> = {
-    ...opts,
-    workerProfile,
-    analystProfile,
-  }
+  // A strategy's body reads these. The surface is not among them: its check stays with the harness.
+  const { surface, ...agentic } = opts
+  const exactOpts: AgenticOptions = { ...agentic, workerProfile, analystProfile }
   const strategy: Strategy = opts.strategy ?? (opts.mode === 'breadth' ? sample : refine)
-  const driver = strategy.driver(opts.surface, opts.task, exactOpts, opts.budget)
+  const driver = strategy.driver(surface, opts.task, exactOpts, opts.budget)
   const supervisor = createSupervisor<unknown, Outcome<unknown>>()
   const rootTurnLimit = profileTurnLimit(workerProfile, 'runAgentic worker')
   const root: Budget = opts.rootBudget ?? {
