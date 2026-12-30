@@ -26,10 +26,12 @@ import {
   streamDurableBridgeRun,
 } from './bridge-transport'
 import { BridgeTurnSignals } from './bridge-turn-signals'
+import { armSilenceTimer } from './deadline'
 import { HarnessTurnFailedError } from './driver-attempt-evidence'
 import type { Inbox, InboxLease } from './inbox'
 import { LEAF_CONTINUATION_TASK } from './leaf-continuation'
 import { describeToolArgs } from './progress'
+import { RetainedExecutionPendingError } from './retained-executor'
 import { recordSubscriptionUsage } from './subscription-usage'
 import { taskToPrompt } from './task-prompt'
 import type { createToolTraceRecorder } from './trace-source'
@@ -312,7 +314,8 @@ interface BridgeTurn {
 }
 
 /** Stream one durable bridge run for this turn. Say whether a forceful steer interrupted it, and give
- *  the failure of a silent model that the same session can go on from. */
+ *  the failure of a silent model that the same session can go on from. A run that had already ended
+ *  when its silence was noticed is read to its end instead. */
 async function* streamBridgeTurn(
   args: StreamBridgeArgs,
   turn: BridgeTurn,
@@ -369,20 +372,23 @@ async function* streamBridgeTurn(
       profileMaterializationPublished = true
     }
   }
-  try {
+  const read = async function* (
+    signal: AbortSignal,
+    heard: (chunk: BridgeStreamChunk) => void,
+  ): AsyncGenerator<UsageEvent> {
     for await (const chunk of streamDurableBridgeRun({
       seam,
       initialModelCredential: turn.initialModelCredential,
       profile: args.profile,
       sessionId: args.sessionId,
       body: requestBody,
-      signal: signals.controller.signal,
+      signal,
       run: activeRun,
       maxReconnects: args.maxReconnects,
       traceHeaders: args.traceHeaders,
     })) {
       accept()
-      signals.noteChunk(chunk)
+      heard(chunk)
       observeChunkIdentity(chunk, ledger, args)
       yield* chunkProgress(chunk, ledger, args, trace)
       if (args.profile.model?.metadata?.credentialSource === 'subscription') {
@@ -405,13 +411,42 @@ async function* streamBridgeTurn(
     }
     accept()
     publishProfileMaterialization()
+  }
+  // The same run id after the last frame read: the bridge sends the rest and starts nothing.
+  const readEnd = async function* (): AsyncGenerator<UsageEvent> {
+    const tail = linkAbort(turn.external)
+    let heardAt = Date.now()
+    const clearSilence = armSilenceTimer(
+      runtimeLimitMs('retained-tail-replay-silence-seconds'),
+      () => heardAt,
+      () => tail.abort(new Error('the replay sent no frame within its silence bound')),
+    )
+    try {
+      yield* read(tail.signal, () => {
+        heardAt = Date.now()
+      })
+    } catch (failure) {
+      publishProfileMaterialization()
+      const ownFailure = activeRun.endedAs === 'error' && failure === activeRun.upstreamError
+      if (ownFailure || turn.external.aborted) throw failure
+      throw pendingBridgeRun(activeRun, 'its result could not be read', failure)
+    } finally {
+      clearSilence()
+      tail.release()
+    }
+  }
+  try {
+    yield* read(signals.controller.signal, (chunk) => signals.noteChunk(chunk))
   } catch (error) {
     publishProfileMaterialization()
     if (isTrustedPreProviderRejection(error)) {
       args.onProviderDispatchNotStarted()
     }
     try {
-      silence = await settleFailedTurn(error, args, signals, activeRun, turn.external)
+      const failed = await settleFailedTurn(error, args, signals, activeRun, turn.external)
+      if (failed.kind === 'ended') yield* readEnd()
+      else if (failed.kind === 'silent') silence = failed.silence
+      else interrupted = true
     } catch (failure) {
       if (
         args.profile.harness === 'codex' &&
@@ -422,7 +457,6 @@ async function* streamBridgeTurn(
       }
       throw failure
     }
-    interrupted = silence === undefined
   } finally {
     ledger.transportAttempts += activeRun.transportAttempts
     signals.cleanup()
@@ -434,15 +468,22 @@ async function* streamBridgeTurn(
   return { activeRun, interrupted, ...(silence === undefined ? {} : { silence }) }
 }
 
-/** Return once the run is terminal and its session can go on: nothing after a forceful steer, and the
- *  failure after a worker's silent model. Anything else throws. */
+type FailedBridgeTurn =
+  /** A forceful steer cancelled the run. */
+  | { readonly kind: 'interrupted' }
+  /** The run was cancelled for its silent model, and its worker goes on in the same session. */
+  | { readonly kind: 'silent'; readonly silence: HarnessTurnFailedError }
+  /** The run had ended by itself; what it still has to say settles the turn. */
+  | { readonly kind: 'ended' }
+
+/** Return once the run is terminal and say how the turn goes on. Anything else throws. */
 async function settleFailedTurn(
   error: unknown,
   args: StreamBridgeArgs,
   signals: BridgeTurnSignals,
   activeRun: ActiveBridgeRun,
   external: AbortSignal,
-): Promise<HarnessTurnFailedError | undefined> {
+): Promise<FailedBridgeTurn> {
   const { seam } = args
   // Wait for terminal proof before resume, or two processes share one session.
   const interruptAbort =
@@ -454,20 +495,32 @@ async function settleFailedTurn(
         `bridgeExecutor: interrupted run ${activeRun.id} did not reach terminal state`,
       )
     }
-    return undefined
+    return { kind: 'interrupted' }
   }
   // A per-turn timeout is owned here, not by the socket: request cancellation before surfacing it.
-  if (signals.silent && !signals.timedOut) {
+  if (signals.silent && !signals.timedOut && error !== activeRun.upstreamError) {
     // Silence is the same accident as a deadline, found sooner. The next turn uses this session, so
     // this one must have ended first: only the run's own end stops this wait.
-    const terminal = await cancelBridgeRunToTerminal(seam, activeRun, 'infinity', external)
+    let terminal: boolean
+    try {
+      terminal = await cancelBridgeRunToTerminal(seam, activeRun, 'infinity', external)
+    } catch (failure) {
+      if (external.aborted) throw failure
+      throw pendingBridgeRun(activeRun, 'its cancellation could not be confirmed', failure)
+    }
+    // The run can end between its last frame and the cancel. Its work is paid: never run it again.
+    if (terminal && activeRun.endedAs !== 'cancelled') {
+      if (activeRun.endedAs === 'done' || activeRun.endedAs === 'error') return { kind: 'ended' }
+      const end = activeRun.endedAs ?? 'none'
+      throw pendingBridgeRun(activeRun, `the bridge gives its end as ${end}`)
+    }
     const silence = new HarnessTurnFailedError('bridge', {
       error: `the model sent nothing for ${signals.silenceMs} ms with no tool call open; bridge run ${activeRun.id} ${terminal ? 'was cancelled' : 'did not confirm its cancellation'}`,
       errorCode: 'timeout',
     })
     // A driver counts its own attempts. A worker has nobody to run it again.
     const isWorker = args.stopSignal === undefined
-    if (terminal && isWorker && !external.aborted) return silence
+    if (terminal && isWorker && !external.aborted) return { kind: 'silent', silence }
     throw silence
   }
   if (signals.timedOut) {
@@ -479,6 +532,19 @@ async function settleFailedTurn(
     })
   }
   throw error
+}
+
+/** A run whose end is not known here. Not retryable: a driver that enters again runs it twice. */
+function pendingBridgeRun(
+  run: ActiveBridgeRun,
+  why: string,
+  cause?: unknown,
+): RetainedExecutionPendingError {
+  const unread = new Error(
+    `bridgeExecutor: the model went silent and bridge run ${run.id} may have finished: ${why}`,
+    { cause },
+  )
+  return new RetainedExecutionPendingError(Object.assign(unread, { retryable: false }))
 }
 
 /** Hold the served model and system fingerprint a chunk names to the profile and to each other. */

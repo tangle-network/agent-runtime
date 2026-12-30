@@ -29,6 +29,7 @@ import type { BridgeSeam } from '../../src/runtime/supervise/bridge-config'
 import type { DriverAttemptRecord } from '../../src/runtime/supervise/driver-attempt-evidence'
 import { LEAF_CONTINUATION_TASK } from '../../src/runtime/supervise/leaf-continuation'
 import { cancelRun, readRunCancellation } from '../../src/runtime/supervise/run-cancellation'
+import { RetainedExecutionPendingError } from '../../src/runtime/supervise/retained-executor'
 import { createExecutor, type ExecutorConfig } from '../../src/runtime/supervise/runtime'
 import { createRootHandle } from '../../src/runtime/supervise/supervisor'
 import type { NodeId, SpawnEvent, SpawnJournal } from '../../src/runtime/supervise/types'
@@ -202,8 +203,8 @@ function createBridgeServer(
   })
 }
 
-function numberSseDataFrames(body: string): string {
-  let seq = 0
+function numberSseDataFrames(body: string, afterEventId = 0): string {
+  let seq = afterEventId
   return body.replace(/^data: (?!\[DONE\])/gmu, () => `id: ${++seq}\ndata: `)
 }
 
@@ -245,6 +246,7 @@ function respondWithBridgeStream(
   request: BridgeRequest,
   stream: string,
   withInference = false,
+  afterEventId = 0,
 ): void {
   res.writeHead(200, {
     'content-type': 'text/event-stream',
@@ -295,7 +297,7 @@ function respondWithBridgeStream(
     },
   })}`
   const withReceipt = normalized.replace('data: [DONE]', `${receipt}\n\ndata: [DONE]`)
-  res.end(numberSseDataFrames(withReceipt))
+  res.end(numberSseDataFrames(withReceipt, afterEventId))
 }
 
 function cancelledRunId(url: string | undefined): string | undefined {
@@ -303,7 +305,12 @@ function cancelledRunId(url: string | undefined): string | undefined {
   return match?.[1] ? decodeURIComponent(match[1]) : undefined
 }
 
-function respondWithTerminalCancellation(res: ServerResponse, runId: string): void {
+/** `status` is how the run ended: a cancel that arrives after its end answers with that end. */
+function respondWithTerminalCancellation(
+  res: ServerResponse,
+  runId: string,
+  status: 'cancelled' | 'done' | 'error' | 'unknown' = 'cancelled',
+): void {
   res.writeHead(200, {
     'content-type': 'application/json',
     'x-run-id': runId,
@@ -316,9 +323,57 @@ function respondWithTerminalCancellation(res: ServerResponse, runId: string): vo
         id: runId,
         requestDigest: TEST_RUN_DIGEST,
         terminal: true,
+        status,
       },
     }),
   )
+}
+
+/**
+ * A bridge whose first run sends one frame, falls silent and is `status` by the time the cancel
+ * arrives. The same run id with a cursor reads the rest of it, or 410 when `expired`; a new run id
+ * is a second paid run, which succeeds.
+ */
+async function serveRunEndedInSilence(status: 'done' | 'unknown', expired = false) {
+  const chats: Array<{ runId: string; after: string | undefined }> = []
+  server = createBridgeServer(
+    async (req, res) => {
+      const cancelled = cancelledRunId(req.url)
+      if (cancelled !== undefined) return respondWithTerminalCancellation(res, cancelled, status)
+      if (req.method !== 'POST' || !req.url?.startsWith('/v1/chat/completions')) {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end('{}')
+        return
+      }
+      const body = await readJson(req)
+      const after = req.headers['last-event-id'] as string | undefined
+      const first = chats.length === 0
+      chats.push({ runId: body.run_id, after })
+      const headers = { 'x-run-id': body.run_id, 'x-run-request-digest': TEST_RUN_DIGEST }
+      if (first) {
+        res.writeHead(200, { 'content-type': 'text/event-stream', ...headers })
+        const delta = { choices: [{ delta: { content: 'The answer ' } }] }
+        res.write(numberSseDataFrames(`data: ${JSON.stringify(delta)}\n\n`))
+        return
+      }
+      if (after !== undefined && expired) {
+        res.writeHead(410, { 'content-type': 'application/json', ...headers })
+        res.end(JSON.stringify({ error: { message: 'replay expired', type: 'replay_expired' } }))
+        return
+      }
+      respondWithBridgeStream(res, body, successStream('is 42'), false, Number(after ?? 0))
+    },
+    { toolCallSpans: true },
+  )
+  await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address() as AddressInfo
+  const bridge = {
+    backend: 'bridge' as const,
+    bridgeUrl: `http://127.0.0.1:${port}`,
+    bridgeBearer: 'test-token',
+    modelSilenceMs: 300,
+  }
+  return { bridge, chats }
 }
 
 async function readJson(req: AsyncIterable<Uint8Array>): Promise<BridgeRequest> {
@@ -1339,6 +1394,51 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
     expect(chats[1]?.session_id).toBe(chats[0]?.session_id)
     expect(cancels).toEqual([chats[0]?.run_id])
     expect(JSON.stringify(executor.resultArtifact())).toContain('finished after the silent call')
+  })
+
+  it.each([
+    ['settles with the result that run finished with', 'done', false],
+    ['stays pending when that result cannot be read', 'done', true],
+    ['stays pending when the bridge cannot say how the run ended', 'unknown', false],
+  ] as const)('a worker whose run ended before the cut %s', async (_then, status, expired) => {
+    const { bridge, chats } = await serveRunEndedInSilence(status, expired)
+    const { signal } = new AbortController()
+    const executor = createExecutor(bridge)(
+      { profile: codexTestProfile('worker'), harness: null },
+      { signal },
+    )
+    const failure = await (async () => {
+      const events = executor.execute('Do the work.', signal) as AsyncIterable<unknown>
+      for await (const _event of events);
+    })().then(
+      () => undefined,
+      (error: unknown) => error,
+    )
+    const runs = new Set(chats.map(({ runId }) => runId))
+    expect(runs.size, 'runs paid for one finished turn').toBe(1)
+    if (status === 'done') expect(chats.map(({ after }) => after)).toEqual([undefined, '1'])
+    if (status === 'done' && !expired) {
+      expect(failure).toBeUndefined()
+      expect(JSON.stringify(executor.resultArtifact())).toContain('The answer is 42')
+      return
+    }
+    expect(failure).toBeInstanceOf(RetainedExecutionPendingError)
+  })
+
+  it('a manager is not driven again while its finished run cannot be read', async () => {
+    const { bridge, chats } = await serveRunEndedInSilence('done', true)
+    const attempts: DriverAttemptRecord[] = []
+    const result = await supervise(codexTestProfile('bridge-root', 'Lead.'), 'Choose.', {
+      backend: bridge,
+      budget: { maxIterations: 4, maxTokens: 10_000 },
+      driverRetry: { initialBackoffMs: 1 },
+      onDriverAttempt: (attempt) => void attempts.push(attempt),
+    })
+    const runs = new Set(chats.map(({ runId }) => runId))
+    expect(runs.size, 'runs paid for one finished turn').toBe(1)
+    expect(attempts.map((attempt) => attempt.stop)).toEqual(['terminal-error'])
+    expect(attempts[0]?.pendingCause).toBe('unobservable')
+    expect(result.kind === 'no-winner' ? result.reason : 'winner').toBe('driver-failed')
   })
 
   it('keeps a turn whose tool call stays open longer than modelSilenceMs', async () => {
