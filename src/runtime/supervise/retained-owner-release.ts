@@ -1,7 +1,11 @@
 import type { AgentExactRunControlRef } from '@tangle-network/agent-interface'
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
 import { contentAddress } from '../../durable/content-address'
-import { assertProvenClose, NATIVE_STOP_UNCONFIRMED } from '../environment-close-answer'
+import {
+  assertNoUnprovenClose,
+  assertProvenClose,
+  NATIVE_STOP_UNCONFIRMED,
+} from '../environment-close-answer'
 import { describeRetainedNativeStops, stopRetainedNativeExecution } from '../retained-native-stop'
 import { limitTimeoutSignal, RUNTIME_LIMIT_DEFAULTS, runtimeLimitMs } from '../runtime-limits'
 import { runAbortable } from './abortable'
@@ -444,7 +448,8 @@ const RELEASE_DESTROY_ABANDONED_MS = 15 * 60_000
 /**
  * The environment's one destroy, joined by this process's later releases instead of a reconnect to
  * a box being removed, which a native-capture provider refuses while its sidecar deprovisions. A
- * failed or abandoned destroy is forgotten: the next release asks again, and absence confirms it.
+ * failed or abandoned destroy is forgotten: the next release asks again, and absence confirms it,
+ * unless its last close left an agent unproven.
  */
 function ownerEnvironmentDestroy(
   state: OwnerState,
@@ -459,12 +464,13 @@ function ownerEnvironmentDestroy(
     if (!provider.get)
       throw new PermanentReleaseRefusal('provider cannot reconstruct the retained environment')
     const environment = await provider.get(environmentId)
-    if (environment === null) return
+    if (environment === null)
+      return assertNoUnprovenClose({ provider: provider.name, id: environmentId })
     if (environment.id !== environmentId || environment.provider !== provider.name)
       throw new PermanentReleaseRefusal('provider returned another retained environment')
     if (!environment.destroy)
       throw new PermanentReleaseRefusal('provider cannot destroy the retained environment')
-    assertProvenClose(await environment.destroy())
+    assertProvenClose(environment, await environment.destroy())
   })()
   const entry = { destroy, since: Date.now() }
   destroys.set(environmentId, entry)

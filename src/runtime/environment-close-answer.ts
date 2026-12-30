@@ -25,13 +25,38 @@ export function unprovenClose(answer: unknown): string | undefined {
   return `the provider closed the environment without proof that its agent stopped (${ids.join(', ')}); ${NATIVE_STOP_UNCONFIRMED}`
 }
 
-/** Thrown where a close can only succeed or fail: the environment answered, its agent is unproven. */
+/** Thrown for a close that answered: the environment is closed, its agent is unproven. */
 export class UnprovenCloseError extends Error {
   override readonly name = 'UnprovenCloseError'
 }
 
-/** For callers whose own contract has no third answer. */
-export function assertProvenClose(answer: unknown): void {
-  const reason = unprovenClose(answer)
+/** What names an environment. A lookup builds a new object for the same one. */
+type EnvironmentName = { readonly provider: string; readonly id: string }
+
+/**
+ * The environments of this process whose last word was "an agent may still be running". That an
+ * environment can no longer be found does not prove that its agent stopped, and a provider that
+ * builds the environment again from its id no longer knows which runs were in it, so it answers
+ * nothing. Neither clears the entry; only an answer that says no run is left does.
+ */
+const unprovenCloses = new Map<string, string>()
+const nameKey = ({ provider, id }: EnvironmentName): string => `${provider}\0${id}`
+
+/** Why this environment's agent is still unproven after an earlier close, or undefined. */
+export function unprovenCloseOf(environment: EnvironmentName): string | undefined {
+  return unprovenCloses.get(nameKey(environment))
+}
+
+/** Before a missing environment is read as gone: its last close must not have left an agent unproven. */
+export function assertNoUnprovenClose(environment: EnvironmentName): void {
+  const reason = unprovenCloseOf(environment)
   if (reason !== undefined) throw new UnprovenCloseError(reason)
+}
+
+/** Take a provider's answer to one close. It returns when the environment and its agents are gone. */
+export function assertProvenClose(environment: EnvironmentName, answer: unknown): void {
+  const reason = unprovenClose(answer)
+  if (reason !== undefined) unprovenCloses.set(nameKey(environment), reason)
+  else if (answer !== undefined && answer !== null) unprovenCloses.delete(nameKey(environment))
+  assertNoUnprovenClose(environment)
 }

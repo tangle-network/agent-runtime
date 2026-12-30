@@ -13,24 +13,39 @@ import type {
   AgentEnvironmentProvider,
 } from '@tangle-network/agent-interface/environment-provider'
 import { describe, expect, it } from 'vitest'
+import {
+  InMemoryResultBlobStore,
+  InMemorySpawnJournal,
+} from '../../src/durable/in-memory-spawn-stores'
 import { UnprovenCloseError } from '../../src/runtime/environment-close-answer'
 import { destroyInteractiveEnvironment } from '../../src/runtime/retained-interactive-lifecycle'
-import { createExecutor } from '../../src/runtime/supervise/runtime'
+import {
+  bindScopeRetainedOwnerProvider,
+  registerScopeRetainedOwner,
+  releaseScopeRetainedOwnerEnvironment,
+  scopeRetainedOwnerContext,
+} from '../../src/runtime/supervise/retained-scope-owner'
+import { createExecutor, createExecutorRegistry } from '../../src/runtime/supervise/runtime'
+import { createSupervisor } from '../../src/runtime/supervise/supervisor'
+import type { SpawnEvent } from '../../src/runtime/supervise/types'
 import { testAgentProfile } from '../kernel/test-agent-profile'
 
 const MAY_RUN = { agentMayStillBeRunning: [{ runId: 'run-7' }] }
 
-/** A provider whose turn only streams, answering each close with the next of `answers`. */
+let environments = 0
+
+/** A provider whose turn only streams, answering each close with the next of `answers`; an Error is thrown. */
 function streamingProvider(answers: readonly unknown[]) {
   const left = [...answers]
   const closes: unknown[] = []
   const environment = {
-    id: 'env-1',
+    id: `env-${++environments}`,
     provider: 'streaming-stand-in',
     status: async () => 'running',
     destroy: async () => {
       const answer = left.shift()
       closes.push(answer)
+      if (answer instanceof Error) throw answer
       return answer
     },
     async *stream(): AsyncGenerator<AgentEnvironmentEvent> {
@@ -42,6 +57,8 @@ function streamingProvider(answers: readonly unknown[]) {
     name: 'streaming-stand-in',
     capabilities: () => ({}) as AgentEnvironmentCapabilities,
     create: async () => environment,
+    // Closed once, it is no longer found.
+    get: async () => (closes.length === 0 ? environment : null),
   }
   return { provider, environment, closes }
 }
@@ -60,7 +77,11 @@ async function settled(provider: AgentEnvironmentProvider) {
 
 describe('the answer to a close', () => {
   it('keeps an agent that may still be running out of "destroyed", and lets a later caller ask again', async () => {
-    const { provider, closes } = streamingProvider([MAY_RUN, MAY_RUN, undefined])
+    const { provider, closes } = streamingProvider([
+      MAY_RUN,
+      MAY_RUN,
+      { agentMayStillBeRunning: [] },
+    ])
     const { executor, artifact } = await settled(provider)
 
     expect(artifact.out).toMatchObject({ content: 'done' })
@@ -74,6 +95,81 @@ describe('the answer to a close', () => {
 
     expect(await executor.teardown('brutalKill')).toEqual({ destroyed: true })
     expect(closes).toHaveLength(3)
+  })
+
+  it.each([
+    ['is no longer found', new Error('HTTP 404: environment not found')],
+    ['was built again and answers nothing', undefined],
+  ])('keeps the agent unproven when the environment then %s', async (_name, answer) => {
+    const { executor } = await settled(streamingProvider([MAY_RUN, answer]).provider)
+    const again = await executor.teardown('brutalKill')
+    expect(again.destroyed).toBe(false)
+    expect(again.detail).toMatch(/run-7.*it may still be running/)
+  })
+
+  it('keeps a manager environment unconfirmed when a later release no longer finds it', async () => {
+    const { provider, environment, closes } = streamingProvider([MAY_RUN])
+    const root = 'unproven-owner'
+    const events: SpawnEvent[] = []
+    const releases: Array<readonly unknown[]> = []
+    let failure: unknown
+    await createSupervisor<unknown, unknown>().run(
+      {
+        name: root,
+        async act(_task, scope) {
+          try {
+            registerScopeRetainedOwner(scope, {
+              rootId: root,
+              nodeId: root,
+              blobs: new InMemoryResultBlobStore(),
+              priorEvents: [],
+              now: () => 0,
+              journal: {
+                loadTree: async () => [...events],
+                beginTree: async () => {},
+                appendEvent: async (_root, event) => {
+                  events.push(event)
+                },
+              },
+            })
+            bindScopeRetainedOwnerProvider(scope, provider)
+            await scopeRetainedOwnerContext(scope)!.onAdmission({
+              phase: 'environment',
+              provider: provider.name,
+              environmentId: environment.id,
+              idempotencyKey: `${root}-key`,
+              turnId: `${root}-turn`,
+              sessionId: `${root}-session`,
+              executionId: `${root}-execution`,
+            })
+            releases.push(await releaseScopeRetainedOwnerEnvironment(scope))
+            releases.push(await releaseScopeRetainedOwnerEnvironment(scope))
+          } catch (error) {
+            failure = error
+          }
+        },
+      },
+      'test',
+      {
+        runId: root,
+        budget: { maxIterations: 2, maxTokens: 10 },
+        journal: new InMemorySpawnJournal(),
+        blobs: new InMemoryResultBlobStore(),
+        executors: createExecutorRegistry(),
+      },
+    )
+    if (failure) throw failure
+    const unconfirmed = [
+      expect.objectContaining({
+        environments: [{ provider: provider.name, environmentId: environment.id }],
+        detail: expect.stringMatching(/run-7.*it may still be running/),
+      }),
+    ]
+    expect(releases).toEqual([unconfirmed, unconfirmed])
+    expect(closes).toHaveLength(1)
+    expect(
+      events.flatMap((event) => (event.kind === 'environment-teardown' ? [event.destroyed] : [])),
+    ).toEqual([false, false])
   })
 
   it.each([

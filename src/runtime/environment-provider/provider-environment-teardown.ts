@@ -1,5 +1,5 @@
 import type { AgentEnvironment } from '@tangle-network/agent-interface/environment-provider'
-import { unprovenClose } from '../environment-close-answer'
+import { assertProvenClose, unprovenCloseOf } from '../environment-close-answer'
 import { environmentGone } from '../retained-interactive-lifecycle'
 import { awaitAbortable } from '../retained-run-binding'
 import { releaseTarget } from '../retained-run-start'
@@ -86,12 +86,14 @@ async function attemptDestroy(
   try {
     const owner = releaseTarget(state.retained, target)
     const answer: unknown = await awaitAbortable(Promise.resolve(owner.destroy?.()), cleanupSignal)
-    const unproven = unprovenClose(answer)
-    // Not permanent, and `state.destroyed` stays false: a later caller may ask again.
-    if (unproven !== undefined) return { destroyed: false, detail: unproven }
+    assertProvenClose({ provider: provider.name, id: target.id }, answer)
     state.destroyed = true
     return { destroyed: true }
   } catch (error) {
+    // Closed, or no longer found, with its agent unproven. Not permanent, and `state.destroyed`
+    // stays false: a later caller may ask again.
+    const unproven = unprovenCloseOf({ provider: provider.name, id: target.id })
+    if (unproven !== undefined) return { destroyed: false, detail: unproven }
     // An earlier delete may have run on the server with its answer lost; every later delete
     // then fails not-found, so the provider's own lookup is what confirms the environment gone.
     if (await environmentGone(provider, target.id, cleanupSignal)) {

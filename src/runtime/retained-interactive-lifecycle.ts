@@ -2,7 +2,7 @@ import type {
   AgentEnvironment,
   AgentEnvironmentProvider,
 } from '@tangle-network/agent-interface/environment-provider'
-import { assertProvenClose } from './environment-close-answer'
+import { assertProvenClose, unprovenCloseOf } from './environment-close-answer'
 import { awaitAbortable } from './retained-run-binding'
 import { limitTimeoutSignal, runtimeLimitMs } from './runtime-limits'
 import { abortError } from './util'
@@ -22,14 +22,16 @@ export function environmentLookupDeadline(): AbortSignal {
  * retry that only re-sends the delete then never confirms, and names for a sweeper an environment
  * that no longer exists. The provider's lookup is the confirmation left: `get` answering `null`
  * means the environment is gone, the same rule a retained release applies. A lookup that fails,
- * times out or finds the environment confirms nothing.
+ * times out or finds the environment confirms nothing. Nor does `null` after a close that left an
+ * agent unproven: the environment is gone, its agent may not be.
  */
 export async function environmentGone(
-  provider: Pick<AgentEnvironmentProvider, 'get'>,
+  provider: Pick<AgentEnvironmentProvider, 'get' | 'name'>,
   environmentId: string,
   signal?: AbortSignal,
 ): Promise<boolean> {
   if (provider.get === undefined) return false
+  if (unprovenCloseOf({ provider: provider.name, id: environmentId }) !== undefined) return false
   const bound = environmentLookupDeadline()
   try {
     const found = await awaitAbortable(
@@ -133,7 +135,7 @@ export async function destroyInteractiveEnvironment(environment: AgentEnvironmen
   let timer: ReturnType<typeof setTimeout> | undefined
   const destruction = Promise.resolve()
     .then(() => environment.destroy?.({ signal: controller.signal }))
-    .then(assertProvenClose)
+    .then((answer) => assertProvenClose(environment, answer))
   void destruction.catch(() => undefined)
   try {
     await Promise.race([

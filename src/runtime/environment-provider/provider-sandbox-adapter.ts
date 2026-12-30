@@ -402,7 +402,7 @@ export function environmentAsSandboxInstance(
         }
       : {}),
     async delete(): Promise<void> {
-      assertProvenClose(await environment.destroy?.())
+      assertProvenClose(environment, await environment.destroy?.())
     },
   }
   return box as unknown as SandboxInstance
