@@ -8,6 +8,7 @@
  */
 
 import { defaultRedactor } from '../../redact'
+import { firstOf } from './cut-text'
 import { errMessage } from './error-message'
 import { isLiveNodeStatus } from './node-status'
 import type { MachineWait } from './progress'
@@ -52,7 +53,7 @@ const REASON_CHARS = 300
 function refusalReason(refusal: object): string {
   const text = errMessage(refusal)
   const shown = defaultRedactor({ text }) as { text?: unknown }
-  return String(shown.text ?? '').slice(0, REASON_CHARS)
+  return firstOf(String(shown.text ?? ''), REASON_CHARS)
 }
 
 /** Fold one report into the child it is about and tell the scope's listeners what changed. */

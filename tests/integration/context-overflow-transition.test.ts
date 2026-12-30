@@ -424,6 +424,13 @@ it('a prompt that quotes half a character still reaches the next turn', async ()
   expect(prompt).toContain('cut \uFFFD here')
 })
 
+/** The excerpt keeps an answer's last 4,000 units, and here the first of them is half an emoji. */
+it('an answer cut to its last 4,000 units loses the split character and nothing else', async () => {
+  const { prompt } = await lastPrompt('split-character', `\u{1F600}${'x'.repeat(3_999)}`)
+  expect(prompt).toContain(`\n\n${'x'.repeat(3_999)}`)
+  expect(prompt).not.toContain('\uFFFD')
+})
+
 /** The prompt of the turn that follows `answer` in a new conversation. */
 async function lastPrompt(name: string, answer: string) {
   const settled = await run(name, (session, served) => session === 0 && served >= 1, {
