@@ -2,7 +2,12 @@ import { sleep } from '../util'
 import { isCredentialCapacityRefusal } from './credential-refusal'
 import { causeChain } from './error-message'
 import { classifyRetainedPendingCause } from './retained-executor'
-import { cappedDoublingMs, placementRefusal, RATE_LIMIT_SIGNALS } from './upstream-unavailable'
+import {
+  cappedDoublingMs,
+  placementRefusal,
+  RATE_LIMIT_SIGNALS,
+  refusedForRoom,
+} from './upstream-unavailable'
 
 /**
  * A provider rate limit (HTTP 429 or a {@link RATE_LIMIT_SIGNALS} code) in the observation cause
@@ -28,6 +33,8 @@ export function rateLimitRefusal(error: unknown): object | undefined {
 export const HOST_RESTART_WINDOW_MS = 3 * 60_000
 /** The default `ProviderExecutorOptions.capacityRetryWindowMs`. */
 export const CAPACITY_RETRY_WINDOW_MS = 10 * 60_000
+/** The longest pause between asks of a first placement that waits without limit. */
+const FIRST_PLACEMENT_PAUSE_MS = 5 * 60_000
 /** How long a run without a deadline goes on reading an admitted execution it cannot reach. */
 export const UNREACHABLE_READ_WINDOW_MS = 24 * 60 * 60_000
 
@@ -61,6 +68,11 @@ export const UNREACHABLE_READ_WINDOW_MS = 24 * 60 * 60_000
  * otherwise lost to its manager while it worked on. A provider rate limit (429 / rate-limit codes)
  * waits the same way (#2787) so observation does not settle `RETAINED_RESULT_READ_FAILED`.
  * Terminal refusals and mismatched sessions fail.
+ *
+ * `waitsForRoom` answers whether this admission is a first placement whose caller set
+ * `ProviderExecutorOptions.firstPlacementWait`. Without a run deadline, a refusal for room and
+ * nothing else then has no window: only `signal` ends it. It opens no window for any other wait
+ * either, so what follows it is still bounded from its own first failure.
  */
 export function hostRestartReconnect(
   signal: AbortSignal,
@@ -68,11 +80,28 @@ export function hostRestartReconnect(
   capacityWindowMs?: number,
   /** Told of each wait for a machine the provider refused, before it begins. */
   onPlacementWait?: (refusal: object, nextAttemptAt: number) => void,
+  waitsForRoom?: () => boolean,
 ) {
   let since: number | undefined
   let contactAt = 0
   let waits = 0
+  let roomWaits = 0
   let refused: object | undefined
+  /** Pause before asking for room again under the same key; false once the signal ends the wait. */
+  async function awaitRoom(error: unknown, refusal: object): Promise<boolean> {
+    since = undefined
+    refused = refusal
+    const now = Date.now()
+    const { retryAfterMs, retryUntil } = advice(error)
+    const until = Math.max(
+      now + retryAfterMs,
+      retryUntil,
+      now + cappedDoublingMs(++roomWaits, 1_000, FIRST_PLACEMENT_PAUSE_MS),
+    )
+    onPlacementWait?.(refusal, until)
+    while (!signal.aborted && Date.now() < until) await sleep(until - Date.now(), signal)
+    return !signal.aborted
+  }
   function advice(error: unknown) {
     let retryAfterMs = 0
     let retryUntil = 0
@@ -114,6 +143,14 @@ export function hostRestartReconnect(
     const lost =
       operation === 'read' && classifyRetainedPendingCause(error, 'execution') === 'transport'
     if ((!capacity && !rateLimit && !busy && !restarting && !lost) || signal.aborted) return false
+    if (
+      capacity !== undefined &&
+      operation === 'admission' &&
+      deadlineMs <= 0 &&
+      refusedForRoom(error) &&
+      waitsForRoom?.() === true
+    )
+      return awaitRoom(error, capacity)
     const now = Date.now()
     since ??= now
     const deadline = deadlineMs > 0 ? deadlineMs : Number.POSITIVE_INFINITY
@@ -198,6 +235,7 @@ export function hostRestartReconnect(
     settled(): void {
       since = undefined
       waits = 0
+      roomWaits = 0
       refused = undefined
     },
   }
