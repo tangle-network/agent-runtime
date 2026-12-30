@@ -17,12 +17,13 @@ import { durableRetainedProvider } from './durable-retained-provider'
  * environment of a provider whose whole state is on disk. `fault` strikes the first create or
  * delete of one role, once per directory: the provider commits it and its answer is lost (`lost`),
  * this process dies before it hears the answer (`crash`), the provider refuses it (`refused`), or it
- * answers a delete that an agent may still be running (`unproven`).
+ * answers a delete that an agent may still be running (`unproven`). Two faults last: the provider
+ * refuses every checkpoint (`full`), or cannot create from one at all (`rigid`).
  */
 const [directory, bound, fault, operation, target] = process.argv.slice(2) as [
   string,
-  'one' | 'none',
-  'no' | 'lost' | 'crash' | 'refused' | 'unproven',
+  'one' | 'two' | 'none',
+  'no' | 'lost' | 'crash' | 'refused' | 'unproven' | 'full' | 'rigid',
   'create' | 'delete',
   string,
 ]
@@ -50,7 +51,7 @@ const change = (edit: (fleet: Fleet) => void): void => {
   edit(fleet)
   writeFileSync(fleetFile, JSON.stringify(fleet))
 }
-const places = createEnvironmentPlaces(bound === 'one' ? 1 : undefined)
+const places = createEnvironmentPlaces({ one: 1, two: 2, none: undefined }[bound])
 const note = (what: string, role: string, environmentId: string): void => {
   const open = Object.values(read().boxes).filter((box) => box.role !== 'root').length
   appendFileSync(
@@ -159,16 +160,27 @@ const wrap = (environment: AgentEnvironment): AgentEnvironment => {
       const session = environment.session!(sessionId, options)
       return {
         ...session,
-        result: async () => ({
-          ...(await session.result()),
-          usage: { inputTokens: 3, outputTokens: 2 },
-        }),
+        result: async () => {
+          // Long enough for the second worker to wait while the first one works.
+          if (fault === 'full' && box.role.startsWith('worker'))
+            await new Promise((resolve) => setTimeout(resolve, 2_000))
+          return { ...(await session.result()), usage: { inputTokens: 3, outputTokens: 2 } }
+        },
       }
     },
     workspaceBranching: {
       ...forbiddenCheckpointForks,
       checkpoint: async (request) => {
         const checkpointId = request.idempotencyKey
+        if (fault === 'full') {
+          note('checkpoint-refused', box.role, id)
+          return {
+            status: 'unknown',
+            idempotencyKey: request.idempotencyKey,
+            requestDigest: request.requestDigest,
+            message: 'the snapshot limit is reached',
+          }
+        }
         change((fleet) => {
           fleet.snapshots[checkpointId] = { ...fleet.boxes[id]!.files }
         })
@@ -209,7 +221,7 @@ const provider: AgentEnvironmentProvider = {
   ...base,
   capabilities: async () => ({
     ...(await base.capabilities()),
-    create: { runtimeAttachments: { mcp: true }, workspaceCheckpoint: true },
+    create: { runtimeAttachments: { mcp: true }, workspaceCheckpoint: fault !== 'rigid' },
     usage: true,
   }),
   create: async (input) => {
@@ -253,7 +265,7 @@ const result = await supervise(
     budget: { maxIterations: 60, maxTokens: 10_000 },
     perWorker: { maxIterations: 20, maxTokens: 2_000 },
     maxDepth: 3,
-    ...(bound === 'one' ? { environmentPlaces: places } : {}),
+    ...(bound === 'none' ? {} : { environmentPlaces: places }),
     driverRetry: { initialBackoffMs: 10, maxBackoffMs: 20 },
     wake: { heartbeatMs: 60_000, deadlineWarningMs: 0, debounceMs: 10 },
     retainedAtSettlement: 'release',

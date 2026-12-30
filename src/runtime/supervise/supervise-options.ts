@@ -419,7 +419,12 @@ export interface SuperviseOptions {
    *  back and continues in a new one, so a team of any depth finishes with one. A place is free
    *  only once the provider confirms the environment gone, across a restart too: pass the same
    *  bound on `resume`. Requires `backend: 'provider'` without shared boxes; a manager needs a
-   *  provider that creates from a checkpoint (`create.workspaceCheckpoint`). Omit = no bound. */
+   *  provider that creates from a checkpoint (`create.workspaceCheckpoint`).
+   *  When every place is held by an environment that cannot be given back, each worker that waits
+   *  ends `down` with an `EnvironmentPlaceError` that names them. One such environment is that of an
+   *  execution still in doubt under `retainedAtSettlement: 'keep'`, which only a resume may end.
+   *  An in-process `awaitSettlement` is refused in a turn that holds an environment.
+   *  Omit = no bound. */
   readonly environmentPlaces?: number | EnvironmentPlaces
   /** Analyst lenses available to the driver. Required for `analyzeOnSettle`. Unset → status quo
    *  (the driver receives settled worker outputs, no analyst findings). A `string` names an entry in

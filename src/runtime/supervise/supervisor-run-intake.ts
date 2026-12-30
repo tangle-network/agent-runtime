@@ -22,6 +22,10 @@ export interface SupervisorRunIntake<Task> {
 
 /** Read every caller-owned field once, then detach and freeze all decision data before the first
  *  await; stateful collaborators stay live by reference, but later opts mutation cannot redirect the run. */
+/** Whether settlement leaves retained executions for a resume. The default follows `resume`. */
+export const keepsRetained = (opts: SupervisorOpts): boolean =>
+  (opts.retainedAtSettlement ?? (opts.resume === true ? 'keep' : 'release')) === 'keep'
+
 export function admitSupervisorRun<Task>(
   task: Task,
   opts: SupervisorOpts,
@@ -139,7 +143,11 @@ export function admitSupervisorRun<Task>(
     opts: admitted,
     slots,
     environmentPlaces:
-      places === undefined ? undefined : new RunEnvironmentPlaces(places, controller.signal),
+      places === undefined ? undefined : new RunEnvironmentPlaces(
+            places,
+            controller.signal,
+            keepsRetained(admitted),
+          ),
     controller,
     persistence,
     deadlineCheckIn,

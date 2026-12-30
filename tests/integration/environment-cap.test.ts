@@ -141,3 +141,38 @@ it('a close that leaves an agent in doubt keeps its place, and the run ends', {
     story,
   ).toEqual([])
 })
+
+it('with a second place a manager that cannot be checkpointed keeps its own, and its team finishes', {
+  timeout: 90_000,
+}, async () => {
+  const { run, moments, left } = await team('two', 'full', 'create', 'none')
+  const ended = await run()
+  const seen = await moments()
+  const story = `${ended.err}${ended.out}\n${seen.map((moment) => JSON.stringify(moment)).join('\n')}`
+  expect(ended.code, story).toBe(0)
+  expect(JSON.parse(ended.out.trim()), story).toMatchObject({ kind: 'winner', open: 0, waiting: 0 })
+  expect(Math.max(...seen.map((moment) => moment.open)), story).toBe(2)
+  const times = (what: string, role: string) =>
+    seen.filter((moment) => moment.what === what && moment.role === role).length
+  expect(times('checkpoint-refused', 'manager'), story).toBeGreaterThan(0)
+  expect(times('create', 'manager'), story).toBe(1)
+  expect([times('dispatch', 'worker-a'), times('dispatch', 'worker-b')], story).toEqual([1, 1])
+  expect(await left(), story).toEqual([])
+})
+
+it('a manager whose provider cannot restore it hears that its workers could not start, and ends', {
+  timeout: 90_000,
+}, async () => {
+  const { run, moments, left } = await team('one', 'rigid', 'create', 'none')
+  const ended = await run()
+  const seen = await moments()
+  const story = `${ended.err}${ended.out}\n${seen.map((moment) => JSON.stringify(moment)).join('\n')}`
+  expect(ended.code, story).toBe(0)
+  expect(JSON.parse(ended.out.trim()), story).toMatchObject({ kind: 'winner', open: 0, waiting: 0 })
+  expect(seen.filter(({ role }) => role.startsWith('worker')), story).toEqual([])
+  expect(
+    seen.filter(({ what, role }) => what === 'dispatch' && role === 'manager').length,
+    story,
+  ).toBeGreaterThan(1)
+  expect(await left(), story).toEqual([])
+})

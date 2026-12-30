@@ -39,7 +39,7 @@ import {
 } from './supervisor-result'
 import { assertRootIdentity } from './supervisor-root-contract'
 import { pushRootSignal, type RootControl, rootControls } from './supervisor-root-handle'
-import { admitSupervisorRun, type SupervisorRunIntake } from './supervisor-run-intake'
+import { admitSupervisorRun, keepsRetained, type SupervisorRunIntake } from './supervisor-run-intake'
 import { joinRunChildren, type RunJoin } from './supervisor-run-join'
 import { type OpenedRunTree, openRunTree, restoreEnvironmentPlaces } from './supervisor-run-tree'
 import type {
@@ -77,6 +77,7 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
     // Reserve the attached control synchronously, before the first journal access: a handle is
     // one live route, so concurrent runs must not overwrite and later detach each other.
     const rootLease = attached?.acquire()
+    let ended = false
     try {
       const opened = await openRunTree(opts, now)
       if (intake.environmentPlaces !== undefined && opened.resumeFrom !== undefined)
@@ -120,6 +121,7 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
         now,
         rootLease,
       })
+      ended = true
 
       // The run's tree, not this process's: a resumed run carries the prior process's committed
       // nodes, so `tree` covers the work `spentTotal` bills for.
@@ -143,6 +145,10 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
         leakedReservations,
       })
     } finally {
+      // A run that parked, failed to start or lost its journal is continued by a later one.
+      await intake.environmentPlaces?.close(
+        !ended || intake.persistence.failed || keepsRetained(opts),
+      )
       rootLease?.release()
     }
   }
@@ -346,7 +352,7 @@ async function executeRoot<Out>(root: RootExecution): Promise<RootSettled<Out>> 
     opts,
     now,
     persistence,
-    retainedAtSettlement: opts.retainedAtSettlement ?? (opts.resume === true ? 'keep' : 'release'),
+    retainedAtSettlement: keepsRetained(opts) ? 'keep' : 'release',
     resumeFrom: root.opened.resumeFrom,
     teardownUnconfirmed: [],
     teardownSeq: 0,
@@ -402,7 +408,6 @@ async function executeRoot<Out>(root: RootExecution): Promise<RootSettled<Out>> 
       } catch (error) {
         if (actOutcome?.ok !== false) actOutcome = { ok: false, error }
       }
-      await intake.environmentPlaces?.close()
       if (rootStarted && !persistence.failed) {
         try {
           await finalizeScopeOwnerMaterialization(scope)

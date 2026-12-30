@@ -92,12 +92,14 @@ export async function giveBackScopeRetainedOwnerEnvironment(
     .slice(at + 1)
     .reverse()
     .find((event) => event.kind === 'workspace-checkpoint-refused')
-  return {
-    kept: `no checkpoint of its last turn: ${
-      state.checkpointsUnavailable ??
-      (refusal?.kind === 'workspace-checkpoint-refused' ? refusal.message : 'none was taken')
+  if (state.checkpointsUnavailable !== undefined)
+    return { kept: `no checkpoint of its last turn: ${state.checkpointsUnavailable}` }
+  // A refusal such as a snapshot limit can lift, so a later try may still get one.
+  throw new Error(
+    `no checkpoint of its last turn: ${
+      refusal?.kind === 'workspace-checkpoint-refused' ? refusal.message : 'none was taken'
     }`,
-  }
+  )
 }
 
 async function checkpointOwner(scope: Scope<unknown>, state: OwnerState): Promise<SpawnEvent[]> {

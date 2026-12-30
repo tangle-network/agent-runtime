@@ -649,17 +649,12 @@ async function wakeManager(
     const wake = await session.controls.awaitWake({
       attempt: nextAttempt,
       quietWhileProgressing: true,
-      signal: AbortSignal.any([
-        scope.signal,
-        stopController.signal,
-        ...(lent === undefined ? [] : [lent.signal]),
-      ]),
+      signal: AbortSignal.any([scope.signal, stopController.signal]),
       heartbeatMs: config.wakePolicy.heartbeatMs,
       alsoWakeOn: nextTurnInbox.pending() > 0 ? Promise.resolve() : nextTurnInbox.nextDelivery(),
       debounceMs: config.wakePolicy.debounceMs,
       ...(warnAt === undefined ? {} : { deadlineAt: warnAt }),
     })
-    if (lent?.signal.aborted) throw lent.signal.reason
     if (wake === undefined || stopController.signal.aborted) return undefined
     if (wake.reason === 'deadline') loop.deadlineWarned = true
     loop.pendingWake = { attempt: nextAttempt, wake, at: Date.now() }

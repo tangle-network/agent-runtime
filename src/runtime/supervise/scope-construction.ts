@@ -21,7 +21,7 @@ import {
   liveTeamReaders,
   pauseRecorders,
   recoveryStarters,
-  releaseRetainedEnvironments,
+  releaseFinishedManager,
   releasingScopes,
   retainedReleasers,
   retryUnconfirmedTeardowns,
@@ -218,9 +218,10 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
 
 /**
  * Give back what one settled child still holds, because another worker waits for its place. Each
- * step is the one its own settlement or the run's end uses: the hold of a budget stop, a manager's
- * tree and environment, a failed delete, a retained execution its manager already heard end. What
- * is left is a create whose answer was lost, which only its place can still name.
+ * step is the one its own settlement or the run's end uses: the hold of a budget stop, a finished
+ * manager's environment, a failed delete, a retained execution its manager already heard end. What
+ * is left is a create whose answer was lost, which only its place can still name. An execution that
+ * may still finish is no one's to end in a run whose resume recovers it.
  */
 async function releaseSettledEnvironment<Out>(
   scope: Scope<Out>,
@@ -228,15 +229,19 @@ async function releaseSettledEnvironment<Out>(
   child: LiveChild,
   releaseHeld: (child: LiveChild, reason: 'hold-ceiling') => Promise<boolean>,
 ): Promise<EnvironmentRelease> {
-  const place = args.environmentPlaces!.of(child.id, args.depth + 1)
+  const run = args.environmentPlaces!
+  const place = run.of(child.id, args.depth + 1)
+  const pending = child.recoveryPending === true
+  if (pending && run.keeps)
+    return { kept: 'its execution may still finish, and a resume of this run recovers it' }
   const steps = [
     () => releaseHeld(child, 'hold-ceiling'),
     async () => {
       const nested = child.readNestedScope?.()
-      if (nested !== undefined) await releaseRetainedEnvironments(nested)
+      if (nested !== undefined && !pending) await releaseFinishedManager(nested)
     },
     () => retryUnconfirmedTeardowns(scope as Scope<unknown>),
-    async () => retainedReleasers.get(scope)?.(),
+    async () => retainedReleasers.get(scope)?.(child),
   ]
   for (const step of steps) {
     await step()

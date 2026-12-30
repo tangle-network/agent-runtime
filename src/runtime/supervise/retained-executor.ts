@@ -265,7 +265,7 @@ export const isPartialProvision = (value: object): boolean => refusedAs(PARTIAL_
  * failed, in which case the handle is on an `AggregateError` around the failure. Runtime marks the
  * error it rethrows when it keeps the environment or its destroy fails (`markBoxStanding`).
  */
-function holdsBox(value: object): boolean {
+export function holdsBox(value: object): boolean {
   if (leavesBoxStanding(value)) return true
   try {
     return Reflect.get(value, 'cleanupHandle') !== undefined
