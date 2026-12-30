@@ -358,6 +358,7 @@ describe('provider evidence on the spawn journal', () => {
     events: AgentEnvironmentEvent[],
     executorOptions: Parameters<typeof providerAsExecutor>[1] = {},
     observedResources?: unknown,
+    leafProfile = servedProfile,
   ): Promise<{
     settled: Extract<SpawnEvent, { kind: 'settled' }>
     materialized: Extract<SpawnEvent, { kind: 'materialized' }> | undefined
@@ -387,8 +388,8 @@ describe('provider evidence on the spawn journal', () => {
       { name: 'leaf', act: async () => 'unused' },
       {
         executorSpec: {
-          profile: servedProfile,
-          harness: servedProfile.harness,
+          profile: leafProfile,
+          harness: leafProfile.harness,
           executorFactory: providerAsExecutor(provider, {
             destroyOnSettle: true,
             ...executorOptions,
@@ -438,6 +439,61 @@ describe('provider evidence on the spawn journal', () => {
     expect(settled.spent.tokensKnown).not.toBe(false)
     expect(settled.providerModel).toMatchObject({ status: 'known', models: ['gpt-6.1-sol'] })
     expect(settled.providerModel?.attempts[0]?.providerReportedModels).toBeUndefined()
+  })
+
+  // Counts of a recorded Claude Code 2.1.358 turn with a subagent (agent-sdk
+  // harness-sessions fixture claude-stream/agent.jsonl). A response opens with a few output tokens
+  // and the turn's result carries what was written, the subagent's responses included.
+  const claudeProfile = testAgentProfile('claude-worker', {
+    harness: 'claude-code',
+    model: { provider: 'anthropic', default: 'claude-sonnet-5-5' },
+  })
+  const claudeUsage = (inputTokens: number, outputTokens: number): AgentEnvironmentEvent => ({
+    type: 'usage',
+    data: {
+      usageMode: 'cumulative',
+      tokenUsage: { inputTokens, outputTokens },
+    },
+    usage: { inputTokens, outputTokens },
+  })
+  const claudeTurn = [
+    { type: 'execution.started', data: { executionId: 'exec-1' } },
+    claudeUsage(23_369, 2),
+    claudeUsage(56_001, 5),
+    { type: 'text', data: { text: 'claude answer' } },
+  ] as AgentEnvironmentEvent[]
+
+  it('settles a Claude turn on what its responses wrote, not on what they opened with', async () => {
+    const { settled } = await settledLeaf(
+      [
+        ...claudeTurn,
+        {
+          type: 'done',
+          data: { outcome: { type: 'completed' } },
+          usage: { inputTokens: 111_890, outputTokens: 1_081 },
+          usageMode: 'cumulative',
+        } as AgentEnvironmentEvent,
+      ],
+      {},
+      undefined,
+      claudeProfile,
+    )
+    expect(settled.spent.tokens).toMatchObject({ input: 111_890, output: 1_081 })
+    expect(settled.spent.tokensKnown).not.toBe(false)
+  })
+
+  it('keeps the count of a Claude turn that was cut off as a floor', async () => {
+    const { settled } = await settledLeaf(
+      claudeTurn,
+      { requireTerminalEvent: false },
+      undefined,
+      claudeProfile,
+    )
+    expect(settled.spent).toMatchObject({
+      tokens: { input: 56_001, output: 5 },
+      tokensKnown: false,
+      usdKnown: false,
+    })
   })
 
   it('keeps a reported reroute even when the provider later reports the requested model', async () => {

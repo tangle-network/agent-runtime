@@ -124,6 +124,24 @@ describe('sumSandboxUsage — meter an openSandboxRun turn', () => {
     expect(sumSandboxUsage(events)).toEqual({ input: 150, output: 60, costUsd: 0.015 })
   })
 
+  it('reads the sidecar running count as a floor until the turn reports its total', () => {
+    const running = (inputTokens: number, outputTokens: number): SandboxEvent => ({
+      type: 'usage',
+      data: { usageMode: 'cumulative', tokenUsage: { inputTokens, outputTokens } },
+    })
+    const cutOff = [running(23_369, 2), running(56_001, 5)]
+    expect(sumSandboxUsage(cutOff)).toMatchObject({
+      input: 56_001,
+      output: 5,
+      tokensKnown: false,
+      tokensUnknownReason: 'the turn was cut off before its harness reported a final count',
+    })
+    const total = { inputTokens: 111_890, outputTokens: 1_081 }
+    const settled = sumSandboxUsage([...cutOff, { type: 'done', data: { tokenUsage: total } }])
+    expect(settled).toMatchObject({ input: 111_890, output: 1_081 })
+    expect(settled.tokensKnown).toBeUndefined()
+  })
+
   it('does not charge a replayed per-call receipt twice', () => {
     const event: SandboxEvent = {
       type: 'llm_call',
