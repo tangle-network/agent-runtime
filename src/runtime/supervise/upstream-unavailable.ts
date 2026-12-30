@@ -37,6 +37,25 @@ export const placementRefusal = (error: unknown): object | undefined =>
     PLACEMENT_SIGNALS.has(String(Reflect.get(cause, 'code')).toLowerCase()),
   )
 
+/** The placement refusals that say only that no machine has room now. The others name a restart, a
+ *  paced or paused create, or an attempt still reconciling. */
+const ROOM_SIGNALS: ReadonlySet<string> = new Set([
+  'capacity_exhausted',
+  'host_pressure',
+  'host_slot_unavailable',
+  'no_hosts',
+  'placement_warming',
+  'spare_capacity_unavailable',
+])
+
+/** Whether `error` is a placement refusal for room and nothing else. */
+export const refusedForRoom = (error: unknown): boolean => {
+  const refusal = placementRefusal(error)
+  return (
+    refusal !== undefined && ROOM_SIGNALS.has(String(Reflect.get(refusal, 'code')).toLowerCase())
+  )
+}
+
 /** Legacy capacity codes for producers without the canonical failure contract. */
 export const UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
   'provider_quota_exhausted', // router: the upstream account has no remaining quota (429)

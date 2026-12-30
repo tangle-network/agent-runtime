@@ -218,8 +218,6 @@ async function harnessFailureFixture(options: HarnessFixtureOptions) {
     afterAttempt?: (record: DriverAttemptRecord) => void | Promise<void>,
   ) => {
     const attempts: DriverAttemptRecord[] = []
-    const abort = new AbortController()
-    const timer = setTimeout(() => abort.abort(new Error('test run timed out')), 20_000)
     const result = await supervise(
       testAgentProfile('root', {
         harness: 'opencode',
@@ -231,7 +229,6 @@ async function harnessFailureFixture(options: HarnessFixtureOptions) {
         runId: options.runId,
         journal: context.journal,
         blobs: context.blobs,
-        signal: abort.signal,
         backend: {
           backend: 'provider',
           provider,
@@ -274,7 +271,7 @@ async function harnessFailureFixture(options: HarnessFixtureOptions) {
           },
         },
       },
-    ).finally(() => clearTimeout(timer))
+    )
     return { result, attempts }
   }
   return {

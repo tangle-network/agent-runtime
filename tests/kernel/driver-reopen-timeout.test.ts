@@ -1,0 +1,69 @@
+import { expect, it } from 'vitest'
+import {
+  type DriverAttemptRecord,
+  DriverAttemptsExhaustedError,
+  HarnessTurnFailedError,
+} from '../../src/runtime/supervise/driver-attempt-evidence'
+import { runDriverWithRetry } from '../../src/runtime/supervise/driver-retry'
+
+const REOPEN = 'RpcBridge request "thread/resume" timed out after 600000ms'
+/** The two spellings in which one failure reached a lead, one attempt after the other. */
+const twoSpellings = (text: string) => [`codex execution failed: ${text}`, text]
+
+/** Drive a lead whose attempts fail with `errors` in turn while `workers` spend beside it. The run's
+ *  check is unmet, so their spend is no progress toward it. */
+async function drive(errors: readonly string[], workers = 0) {
+  const attempts: DriverAttemptRecord[] = []
+  let poolTokensSpent = 0
+  let settledCount = 0
+  const run = runDriverWithRetry({
+    drive: async (attempt) => {
+      if (attempt > 6) return
+      poolTokensSpent += 100 * workers
+      settledCount += workers
+      const error = errors[(attempt - 1) % errors.length] as string
+      throw new HarnessTurnFailedError('tangle-sandbox', { error })
+    },
+    progress: () => ({ poolTokensSpent, settledCount, submitted: false, contract: 'unmet' }),
+    budget: () => ({ tokensLeft: 1_000_000, iterationsLeft: 1_000, deadlineMs: 0 }) as never,
+    signal: new AbortController().signal,
+    policy: { maxConsecutiveFailures: 40, initialBackoffMs: 0, maxBackoffMs: 0 },
+    onAttempt: (record) => {
+      attempts.push(record)
+    },
+  })
+  const error = await run.then(
+    () => undefined,
+    (thrown: unknown) => thrown,
+  )
+  return { attempts: attempts.filter((record) => record.error !== undefined), error }
+}
+
+it.each([0, 3])(
+  'tries a conversation that could not be reopened once more, then stops and says so (%i workers at work)',
+  async (workers) => {
+    const { attempts, error } = await drive(twoSpellings(REOPEN), workers)
+    expect(attempts).toHaveLength(2)
+    expect(attempts.at(-1)).toMatchObject({
+      stop: 'repeated-failure',
+      failureKind: 'deterministic',
+      madeProgress: false,
+    })
+    expect(error).toBeInstanceOf(DriverAttemptsExhaustedError)
+    expect((error as Error).message).toContain('request "thread/resume" timed out after 600000ms')
+  },
+)
+
+it('keeps two failures apart that begin alike or differ in one word', async () => {
+  for (const errors of [
+    ['codex execution failed: the first kind', 'codex execution failed: the second kind'],
+    // Only a known harness's name, and only where its own text starts, is framing.
+    ['deploy execution failed: the disk is full', 'the disk is full'],
+    ['step 2: codex execution failed: the disk is full', 'step 2: the disk is full'],
+    ['cannot read /work/a/report.md', 'cannot read /work/b/report.md'],
+  ]) {
+    const { attempts, error } = await drive(errors)
+    expect(error, errors[0]).toBeUndefined()
+    expect(attempts, errors[0]).toHaveLength(6)
+  }
+})

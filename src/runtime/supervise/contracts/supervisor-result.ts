@@ -130,6 +130,9 @@ export type SupervisedResult<Out> =
             | 'budget-exhausted'
             | 'deadline'
             | 'aborted'
+          /** What the root's check of its workers' finished results threw after the deadline had
+           *  stopped the root. Absent when that check answered, or had no result to read. */
+          readonly finalCheckError?: NoWinnerError
         }
       | {
           reason: 'cancelled'

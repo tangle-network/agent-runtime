@@ -208,6 +208,12 @@ async function retainedExecution(
     capacityRetryWindowMs,
     (refusal, nextAttemptAt) =>
       executorObservation(args.scope.ctx)?.machine({ state: 'refused', refusal, nextAttemptAt }),
+    // The first placement: no environment was ever admitted, here or by an earlier invocation.
+    () =>
+      args.options.firstPlacementWait === 'until-placed' &&
+      retention.priorSession === undefined &&
+      retention.restoreWorkspace === undefined &&
+      admissions.every((admission) => admission.phase === 'intent'),
   )
   let reattach = false
   const onAdmission = async (admission: RetentionAdmission) => {
@@ -387,6 +393,9 @@ export async function providerExecutionSource(
   }
   if (args.recovering)
     throw new Error(`provider ${args.provider.name} cannot recover retained executions`)
+  // Only a retained create keeps its key, so only it can ask again for the same execution.
+  if (args.options.firstPlacementWait === 'until-placed')
+    throw new Error("firstPlacementWait 'until-placed' requires exact retained provider support")
   const environment = await args.provider.create({
     ...args.options.defaults,
     profile: args.createProfile,
