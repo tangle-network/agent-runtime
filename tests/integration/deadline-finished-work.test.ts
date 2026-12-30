@@ -35,7 +35,12 @@ function finishedWorker(name: string, out: unknown): Agent<unknown, unknown> {
       yield { kind: 'cost', usd: 0, usdKnown: true, provenance: 'provider-receipt' } as UsageEvent
     },
     teardown: async () => ({ destroyed: true }),
-    resultArtifact: () => ({ outRef: `work:${name}`, out, verdict: { valid: true, score: 1 }, spent }),
+    resultArtifact: () => ({
+      outRef: `work:${name}`,
+      out,
+      verdict: { valid: true, score: 1 },
+      spent,
+    }),
   }
   const executorSpec: AgentSpec = { profile: testAgentProfile(name), harness: null, executor }
   return Object.assign({ name, act: async () => out }, { executorSpec })
@@ -88,7 +93,10 @@ async function busyRoot(
   ).finally(endTurn)
   // The worker's result was committed while the root was still in its turn.
   const settled = (await journal.loadTree('busy-root'))?.find((event) => event.kind === 'settled')
-  expect(settled).toMatchObject({ status: 'done', verdict: { valid: true } })
+  expect(settled, JSON.stringify(settled)).toMatchObject({
+    status: 'done',
+    verdict: { valid: true },
+  })
   expect(Date.parse(settled!.at)).toBeLessThan(startedAt + DEADLINE_MS)
   expect(Date.now()).toBeGreaterThanOrEqual(startedAt + DEADLINE_MS)
   return result
