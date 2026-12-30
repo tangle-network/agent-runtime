@@ -9,7 +9,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -17,6 +17,13 @@ import { validateRunRecord } from '@tangle-network/agent-eval'
 import { runPublished, PUBLISHED_BENCHMARKS, type PublishedRun } from './published'
 
 const TASK = 'simple.email_sf_contact_phone_update'
+const SERVED = 'stand-in-model-2026-12-01'
+
+/** The run's only RunRecord, valid by agent-eval's own validator. */
+async function onlyRow(result: PublishedRun) {
+  return validateRunRecord(JSON.parse((await readFile(result.runRecords, 'utf8')).trim()))
+}
+
 let uv = true
 try { execFileSync('uv', ['--version'], { stdio: 'ignore' }) } catch { uv = false }
 
@@ -39,18 +46,20 @@ function standIn(gold: boolean) {
       : { role: 'assistant', content: 'Done.' }
     const choice = { index: 0, message, finish_reason: message.tool_calls ? 'tool_calls' : 'stop' }
     const usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
+    // As the Router answers: the snapshot that served, and the call's price in a header.
+    res.setHeader('x-tangle-cost-usd', '0.25')
     if (body.stream) {
       res.writeHead(200, { 'content-type': 'text/event-stream' })
       const delta = message.tool_calls
         ? { role: 'assistant', tool_calls: message.tool_calls.map((call, index) => ({ index, ...call })) }
         : { role: 'assistant', content: message.content }
-      res.write(`data: ${JSON.stringify({ id: 'chatcmpl-stand-in', object: 'chat.completion.chunk', model: body.model, choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`)
-      res.write(`data: ${JSON.stringify({ id: 'chatcmpl-stand-in', object: 'chat.completion.chunk', model: body.model, choices: [{ index: 0, delta: {}, finish_reason: choice.finish_reason }], usage })}\n\n`)
+      res.write(`data: ${JSON.stringify({ id: 'chatcmpl-stand-in', object: 'chat.completion.chunk', model: SERVED, choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`)
+      res.write(`data: ${JSON.stringify({ id: 'chatcmpl-stand-in', object: 'chat.completion.chunk', model: SERVED, choices: [{ index: 0, delta: {}, finish_reason: choice.finish_reason }], usage })}\n\n`)
       res.end('data: [DONE]\n\n')
       return
     }
     res.writeHead(200, { 'content-type': 'application/json' })
-    res.end(JSON.stringify({ id: 'chatcmpl-stand-in', object: 'chat.completion', created: 0, model: body.model, choices: [choice], usage }))
+    res.end(JSON.stringify({ id: 'chatcmpl-stand-in', object: 'chat.completion', created: 0, model: SERVED, choices: [choice], usage }))
   })
   return { server, requests }
 }
@@ -85,21 +94,26 @@ test('AutomationBench: the publisher\'s grader passes the gold tool call and fai
     assert.equal(gold.result.ref, PUBLISHED_BENCHMARKS.automationbench!.ref)
     assert.ok(gold.requests.some((request) => request.tools > 0), 'the publisher runner offered its tools to the endpoint')
     assert.equal(gold.record.passed, 1)
-    // One agent-eval RunRecord per task, valid by agent-eval's own validator. The stand-in reports no served snapshot,
-    // so the row records the model as unknown rather than inventing one, and keeps the target as its candidate.
+    // One agent-eval RunRecord per task, valid by agent-eval's own validator. It names the snapshot the endpoint served
+    // and what the endpoint charged, and keeps the target as its candidate.
     assert.equal(gold.runRecords.length, 1)
     const row = validateRunRecord(gold.runRecords[0])
     assert.equal(row.scenarioId, `automationbench:${TASK}`)
     assert.equal(row.outcome.holdoutScore, 1)
     assert.equal(row.outcome.raw.passed, 1)
     assert.equal(row.candidateId, 'model:stand-in-model')
-    assert.deepEqual([row.model, row.terminalOutcome, row.costUsd], ['unknown', 'unknown', null])
+    assert.deepEqual([row.model, row.terminalOutcome], [SERVED, 'succeeded'])
+    assert.equal(row.costUsd, 0.25 * gold.requests.length)
+    assert.deepEqual(row.costProvenance, { kind: 'observed', usd: row.costUsd })
     const publisher = gold.publisher.tasks[0]
     assert.ok(publisher.input_tokens > 0 && publisher.output_tokens > 0)
     assert.equal(row.outcome.raw.publisherInputTokens, publisher.input_tokens)
     assert.equal(row.outcome.raw.publisherOutputTokens, publisher.output_tokens)
     assert.equal(row.outcome.raw.publisherEstimatedCostUsd, publisher.cost)
-    assert.equal(row.tokenUsage.tokensKnown, false)
+    // The endpoint's own count. The publisher adds a turn's usage only when it runs that turn's tools, so it leaves out the closing answer.
+    assert.deepEqual(row.tokenUsage, { input: 10 * gold.requests.length, output: 5 * gold.requests.length })
+    assert.deepEqual([publisher.input_tokens, publisher.output_tokens], [10 * (gold.requests.length - 1), 5 * (gold.requests.length - 1)])
+    assert.equal(row.wallMs, (publisher.model_time_s + publisher.tool_time_s) * 1_000)
 
     const none = await run(false, cacheDir)
     assert.equal(none.result.tasks, 1)
@@ -203,6 +217,9 @@ test('AutomationBench on profile and app targets: its runner drives a harness lo
     const [publisherTask] = JSON.parse(await readFile(result.resultPath, 'utf8')).tasks
     assert.equal(result.taskScores[0]?.raw?.publisherInputTokens, publisherTask.input_tokens)
     assert.equal(result.taskScores[0]?.raw?.publisherOutputTokens, publisherTask.output_tokens)
+    // This harness reports no usage, so the publisher's character estimate never becomes the row's tokens.
+    const row = await onlyRow(result)
+    assert.deepEqual([row.tokenUsage, row.costUsd, row.model], [{ input: 0, output: 0, tokensKnown: false }, null, 'unknown'])
 
     const apps = JSON.stringify({ 'bench-app': `http://127.0.0.1:${(appServer.address() as AddressInfo).port}/api/tools/profile?definition` })
     const app = await runPublished('automationbench', 'app:bench-app@claude-code/app-peer', { ...options, env: { ...options.env, AGENT_BENCH_APPS: apps }, out: path.join(out, 'app') })
@@ -280,6 +297,12 @@ test('EnterpriseOps-Gym: the publisher\'s SQL verifiers pass the gold calls and 
       assert.equal(result.taskScores[0]!.id, EOG_TASK)
       assert.equal(result.taskScores[0]!.passed, gold, JSON.stringify(result.taskScores[0]))
       assert.equal(result.measured, 'model-shaped')
+      const [publisher] = await Promise.all((await readdir(path.join(result.resultPath, 'run_1'))).filter((file) => file.startsWith('results_'))
+        .map(async (file) => JSON.parse(await readFile(path.join(result.resultPath, 'run_1', file), 'utf8'))))
+      const { tokenUsage, wallMs } = await onlyRow(result)
+      const answers = publisher.runs[0].conversation_flow.filter((entry: { type: string }) => entry.type === 'ai_message').length
+      assert.deepEqual(tokenUsage, { input: 10 * answers, output: 5 * answers })
+      assert.equal(wallMs, publisher.runs[0].execution_time_ms)
     } finally {
       server.closeAllConnections()
       server.close()
@@ -318,8 +341,8 @@ function harveyStandIn(gold: boolean) {
       seen.answerJudged ||= prompt.includes(HARVEY_ANSWER)
       message = { role: 'assistant', content: JSON.stringify({ reasoning: 'stand-in judge', verdict: prompt.includes(HARVEY_ANSWER) ? 'pass' : 'fail' }) }
     }
-    res.writeHead(200, { 'content-type': 'application/json' })
-    res.end(JSON.stringify({ id: 'chatcmpl-harvey', object: 'chat.completion', created: 0, model: body.model,
+    res.writeHead(200, { 'content-type': 'application/json', 'x-tangle-cost-usd': '0.25' })
+    res.end(JSON.stringify({ id: 'chatcmpl-harvey', object: 'chat.completion', created: 0, model: body.tools?.length ? SERVED : body.model,
       choices: [{ index: 0, message, finish_reason: 'tool_calls' in message ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } }))
   })
   return { server, seen }
@@ -354,11 +377,11 @@ test('Harvey LAB: the publisher\'s harness and rubric grader, with a substituted
       assert.ok(runId)
       const metrics = JSON.parse(await readFile(path.join(result.resultPath, runId, 'metrics.json'), 'utf8'))
       assert.ok(metrics.input_tokens > 0 && metrics.output_tokens > 0)
-      assert.deepEqual(row.tokenUsage, {
-        input: metrics.input_tokens, output: metrics.output_tokens, tokensKnown: false,
-      })
+      assert.deepEqual(row.tokenUsage, { input: metrics.input_tokens, output: metrics.output_tokens })
       assert.equal(row.outcome.raw.publisherAgentWallMs, metrics.wall_clock_seconds * 1_000)
-      assert.equal(row.costUsd, null)
+      assert.equal(row.wallMs, metrics.wall_clock_seconds * 1_000)
+      // The target's calls alone: the judge's are priced the same and are not the task's.
+      assert.deepEqual([row.model, row.costUsd], [SERVED, 0.25 * seen.target])
     } finally {
       server.closeAllConnections()
       server.close()
@@ -415,6 +438,8 @@ test('PRBench: the publisher\'s rubric grader, with a substituted judge, scores 
         assert.equal(result.publisherJudge, PUBLISHED_BENCHMARKS.prbench!.judge)
         assert.ok(seen.target === 1 && seen.judge > 1, JSON.stringify(seen))
         scores.push(result.taskScores[0]!.score)
+        // PRBench keeps no usage, so the target's one answer supplies it; the judge's many calls are left out.
+        assert.deepEqual((await onlyRow(result)).tokenUsage, { input: 10, output: 5 })
       } finally {
         server.closeAllConnections()
         server.close()
@@ -477,6 +502,9 @@ test('HealthBench Professional: the publisher\'s rubric grader, with a substitut
         assert.ok(seen.target === 1 && seen.judge >= 1, JSON.stringify(seen))
         const [row] = (await readFile(result.runRecords, 'utf8')).trim().split('\n').map((line) => JSON.parse(line) as { scenarioId: string })
         assert.equal(row!.scenarioId, `healthbench-professional:${result.taskScores[0]!.id}`)
+        const [example] = JSON.parse(await readFile(path.join(result.resultPath, 'result.json'), 'utf8')).examples
+        assert.deepEqual([example.usage.input_tokens, example.usage.output_tokens], [10, 5])
+        assert.deepEqual((await onlyRow(result)).tokenUsage, { input: 10, output: 5 })
         scores.push(result.taskScores[0]!)
       } finally {
         server.closeAllConnections()
@@ -537,6 +565,10 @@ test('MLCR: the publisher\'s runner and scorer, with a substituted judge, pass t
         assert.ok(seen.target === 1 && seen.judge === 3, `a substituted jury has three members: ${JSON.stringify(seen)}`)
         const [row] = (await readFile(result.runRecords, 'utf8')).trim().split('\n').map((line) => JSON.parse(line) as { scenarioId: string })
         assert.equal(row!.scenarioId, `mlcr:${result.taskScores[0]!.id}`)
+        const [example] = JSON.parse(await readFile(path.join(result.resultPath, 'result.json'), 'utf8')).examples
+        assert.deepEqual(example.usage, { prompt_tokens: 10, completion_tokens: 5 })
+        const { tokenUsage, wallMs } = await onlyRow(result)
+        assert.deepEqual([tokenUsage, wallMs], [{ input: 10, output: 5 }, example.latency_ms])
         verdicts.push(result.taskScores[0]!)
       } finally {
         server.closeAllConnections()

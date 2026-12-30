@@ -25,6 +25,7 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { canonicalJson, RunRecordValidationError, UNKNOWN_MODEL, validateRunRecord, type RunRecord } from '@tangle-network/agent-eval'
+import { meterEndpoint, type EndpointMeter, type EndpointUsage } from './endpoint-meter'
 
 export type Measured = 'model-shaped' | 'own-loop'
 
@@ -102,8 +103,27 @@ export interface PublishedTaskScore {
   score: number
   notes?: string
   raw?: Record<string, number>
-  /** Observed provider counters retained by the publisher. A subtotal keeps tokensKnown false. */
+  /**
+   * The task's tokens. A parser returns what the publisher kept, as a subtotal (`tokensKnown: false`); the run then drops
+   * that mark only when the endpoint's own answers account for the same tokens.
+   */
   tokenUsage?: RunRecord['tokenUsage']
+  /** The publisher counts characters when a model reports no usage, so its counters are evidence only once the endpoint confirms them. */
+  tokensMayBeEstimated?: true
+  /** How long the agent worked on this task, as the publisher timed it. */
+  wallMs?: number
+  /** What the Router charged for this task's calls. */
+  costUsd?: number
+  /** The models the endpoint reported serving this task. */
+  servedModels?: string[]
+}
+
+/** The publisher's per-task counters as a subtotal, or nothing when it kept none. */
+function publisherTokens(input: unknown, output: unknown, detail: { cached?: unknown; reasoning?: unknown } = {}): Pick<PublishedTaskScore, 'tokenUsage'> {
+  const [i, o, cached, reasoning] = [input, output, detail.cached, detail.reasoning].map(nonnegativeCounter)
+  return i === undefined || o === undefined || i + o === 0 ? {} : {
+    tokenUsage: { input: i, output: o, ...(cached !== undefined && { cached }), ...(reasoning !== undefined && { reasoning }), tokensKnown: false },
+  }
 }
 
 function nonnegativeCounter(value: unknown): number | undefined {
@@ -161,6 +181,8 @@ export interface PublishedRun {
   /** Mean task score, 0..1, as the publisher's grader reports it. */
   score: number
   taskScores: PublishedTaskScore[]
+  /** What the target endpoint answered over the whole run, judge calls left out; absent when it was not counted. */
+  endpointUsage?: EndpointUsage
   resultPath: string
   /** One agent-eval RunRecord per task (JSON lines), for the ledgers, dashboards and promotion gates every other run feeds. */
   runRecords: string
@@ -213,8 +235,12 @@ export const PUBLISHED_BENCHMARKS: Readonly<Record<string, PublishedBenchmark>> 
         }
         const estimate = nonnegativeMeasurement(task.cost)
         if (estimate !== undefined) raw.publisherEstimatedCostUsd = estimate
+        const [model, tool] = [task.model_time_s, task.tool_time_s].map(nonnegativeMeasurement)
         return {
           id: task.name, passed: task.passed, score: task.score,
+          ...publisherTokens(task.input_tokens, task.output_tokens, { cached: task.cached_input_tokens, reasoning: task.reasoning_tokens }),
+          tokensMayBeEstimated: true as const,
+          ...(model !== undefined && tool !== undefined && { wallMs: (model + tool) * 1_000 }),
           ...(Object.keys(raw).length && { raw }),
         }
       })
@@ -245,15 +271,23 @@ export const PUBLISHED_BENCHMARKS: Readonly<Record<string, PublishedBenchmark>> 
       if (!files.length) throw new Error(`EnterpriseOps-Gym wrote no task results under ${folder}`)
       return Promise.all(files.map(async (file) => {
         const result = JSON.parse(await readFile(path.join(folder, file), 'utf8')) as {
-          statistics?: { overall_success_rate?: unknown; verifier_level_pass_rate?: unknown }; runs?: Array<{ error?: unknown }>
+          statistics?: { overall_success_rate?: unknown; verifier_level_pass_rate?: unknown }; runs?: Array<{
+            error?: unknown; execution_time_ms?: unknown
+            conversation_flow?: Array<{ type?: unknown; usage_metadata?: { input_tokens?: unknown; output_tokens?: unknown } | null }>
+          }>
         }
         const success = result.statistics?.overall_success_rate
         const verifiers = result.statistics?.verifier_level_pass_rate
         if (typeof success !== 'number') throw new Error(`EnterpriseOps-Gym result ${file} has no statistics.overall_success_rate`)
         const error = result.runs?.find((run) => run.error)?.error
+        const answers = (result.runs ?? []).flatMap((run) => run.conversation_flow ?? []).filter((entry) => entry.type === 'ai_message')
+        const count = (key: 'input_tokens' | 'output_tokens') => answers.reduce((sum, { usage_metadata: usage }) => sum + (nonnegativeCounter(usage?.[key]) ?? 0), 0)
+        const times = (result.runs ?? []).map((run) => nonnegativeMeasurement(run.execution_time_ms))
         return {
           id: file.slice('results_'.length, -'.json'.length).split('__').pop()!, passed: success === 1, score: success,
           notes: `verifier pass rate ${typeof verifiers === 'number' ? verifiers : 'unknown'}${error ? `; runner error: ${String(error).slice(0, 200)}` : ''}`,
+          ...publisherTokens(count('input_tokens'), count('output_tokens')),
+          ...(times.length && times.every((time) => time !== undefined) && { wallMs: times.reduce((sum, time) => sum + time, 0) }),
         }
       }))
     },
@@ -297,16 +331,11 @@ export const PUBLISHED_BENCHMARKS: Readonly<Record<string, PublishedBenchmark>> 
         }
         const read = (file: string) => readFile(path.join(resultPath, run, file), 'utf8').then((text) => JSON.parse(text) as Record<string, unknown>, () => null)
         const metrics = await read('metrics.json')
-        const input = nonnegativeCounter(metrics?.input_tokens)
-        const output = nonnegativeCounter(metrics?.output_tokens)
         const agentSeconds = nonnegativeMeasurement(metrics?.wall_clock_seconds)
         const raw = agentSeconds === undefined ? undefined : { publisherAgentWallMs: agentSeconds * 1_000 }
-        // The publisher retains supported response counters, without a per-call completeness flag.
-        const telemetry: Pick<PublishedTaskScore, 'tokenUsage' | 'raw'> = {
-          ...(raw && { raw }),
-          ...(input !== undefined && output !== undefined && {
-            tokenUsage: { input, output, tokensKnown: false },
-          }),
+        const telemetry: Pick<PublishedTaskScore, 'tokenUsage' | 'raw' | 'wallMs'> = {
+          ...(raw && { raw, wallMs: raw.publisherAgentWallMs }),
+          ...publisherTokens(metrics?.input_tokens, metrics?.output_tokens),
         }
         const dual = await read('scores_dual.json')
         if (dual) return recorded({ id: task, passed: dual.all_pass === true, score: Number(dual.dual_all_pass_rate), notes: `dual-judge criterion pass ${String(dual.dual_criterion_pass)}`, ...telemetry })
@@ -386,7 +415,8 @@ export const PUBLISHED_BENCHMARKS: Readonly<Record<string, PublishedBenchmark>> 
     // Passed: every positive criterion met and no negative one.
     parse: async (resultPath) => {
       const result = JSON.parse(await readFile(path.join(resultPath, 'result.json'), 'utf8')) as {
-        examples?: Array<{ prompt_id: string; overall_score: number; length_adjusted: number; response_chars: number; positive_met: number; positive_total: number; negative_met: number }>
+        examples?: Array<{ prompt_id: string; overall_score: number; length_adjusted: number; response_chars: number; positive_met: number; positive_total: number; negative_met: number
+          usage?: { input_tokens?: unknown; output_tokens?: unknown; input_cached_tokens?: unknown; output_reasoning_tokens?: unknown } | null }>
       }
       if (!result.examples?.length) throw new Error(`HealthBench Professional wrote no examples under ${resultPath}`)
       return result.examples.map((example) => ({
@@ -398,6 +428,7 @@ export const PUBLISHED_BENCHMARKS: Readonly<Record<string, PublishedBenchmark>> 
           overall_score: example.overall_score, length_adjusted: example.length_adjusted, response_chars: example.response_chars,
           positive_met: example.positive_met, positive_total: example.positive_total, negative_met: example.negative_met,
         },
+        ...publisherTokens(example.usage?.input_tokens, example.usage?.output_tokens, { cached: example.usage?.input_cached_tokens, reasoning: example.usage?.output_reasoning_tokens }),
       }))
     },
   },
@@ -424,7 +455,8 @@ export const PUBLISHED_BENCHMARKS: Readonly<Record<string, PublishedBenchmark>> 
     // Per row, the jury's verdict: correct (complete and accurate by majority) after the conciseness gate.
     parse: async (resultPath) => {
       const result = JSON.parse(await readFile(path.join(resultPath, 'result.json'), 'utf8')) as {
-        examples?: Array<{ id: string; concise: string; complete: string; accurate: string; correct: string; judge_error: boolean; response_chars: number }>
+        examples?: Array<{ id: string; concise: string; complete: string; accurate: string; correct: string; judge_error: boolean; response_chars: number
+          usage?: { prompt_tokens?: unknown; completion_tokens?: unknown }; latency_ms?: unknown }>
       }
       if (!result.examples?.length) throw new Error(`MLCR wrote no scored rows under ${resultPath}`)
       const verdict = (value: string) => (value === '' ? undefined : Number(value))
@@ -436,6 +468,8 @@ export const PUBLISHED_BENCHMARKS: Readonly<Record<string, PublishedBenchmark>> 
           id: example.id, passed: example.correct === '1', score: example.correct === '1' ? 1 : 0,
           notes: `concise ${example.concise || '-'}, complete ${example.complete || '-'}, accurate ${example.accurate || '-'}; ${example.response_chars} characters`,
           raw: { ...raw, response_chars: example.response_chars },
+          ...publisherTokens(example.usage?.prompt_tokens, example.usage?.completion_tokens),
+          ...(nonnegativeMeasurement(example.latency_ms) !== undefined && { wallMs: Number(example.latency_ms) }),
         }
       })
     },
@@ -503,9 +537,22 @@ export async function runPublished(name: string, target: string, options: Publis
   await mkdir(options.out, { recursive: true })
   const resultPath = path.resolve(options.out, `${benchmark.name}-result${benchmark.resultIsFolder ? '' : '.json'}`)
   const startedAt = new Date().toISOString()
-  const [command, ...args] = benchmark.run(endpoint, options, resultPath)
-  await execute(command!, args, checkout, env)
-  const taskScores = await benchmark.parse(resultPath)
+  // A host that reaches the endpoint only through an HTTP proxy keeps calling it directly, uncounted.
+  const loopback = /^(?:127\.|localhost$|\[::1\]$)/.test(new URL(endpoint.baseUrl).hostname)
+  const meter = !loopback && (env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy) ? undefined : await meterEndpoint(endpoint)
+  if (meter) env.AGENT_BENCH_TASK_BASE_URL = meter.taskBaseUrl
+  let taskScores: PublishedTaskScore[]
+  let endpointUsage: EndpointUsage | undefined
+  try {
+    const [command, ...args] = benchmark.run({ ...endpoint, ...(meter && { baseUrl: meter.baseUrl }) }, options, resultPath)
+    await execute(command!, args, checkout, env)
+    // The publisher's own judge can be the target's model on the target's endpoint, and then a count is not the target's alone.
+    const judged = options.judge === undefined && benchmark.judge?.includes(endpoint.model.split('/').pop()!)
+    endpointUsage = judged ? undefined : meter?.usage()
+    taskScores = settleTasks(await benchmark.parse(resultPath), endpointUsage, meter)
+  } finally {
+    await meter?.close()
+  }
   const run: PublishedRun = {
     benchmark: benchmark.name, version: benchmark.version, ref: benchmark.ref, target, model: endpoint.model,
     measured: endpoint.measured, judge: options.judge ?? benchmark.judge, publisherJudge: benchmark.judge,
@@ -514,7 +561,7 @@ export async function runPublished(name: string, target: string, options: Publis
     ...(endpoint.app ? { app: endpoint.app } : {}),
     tasks: taskScores.length, passed: taskScores.filter((task) => task.passed).length,
     score: taskScores.length ? taskScores.reduce((sum, task) => sum + task.score, 0) / taskScores.length : 0,
-    taskScores, resultPath, runRecords: path.resolve(options.out, `${benchmark.name}-runrecords.jsonl`),
+    taskScores, ...(endpointUsage && { endpointUsage }), resultPath, runRecords: path.resolve(options.out, `${benchmark.name}-runrecords.jsonl`),
     license: benchmark.license, terms: benchmark.terms, startedAt, finishedAt: new Date().toISOString(),
   }
   await writeFile(run.runRecords, runRecords(run, options).map((record) => JSON.stringify(record)).join('\n') + '\n')
@@ -523,23 +570,57 @@ export async function runPublished(name: string, target: string, options: Publis
 }
 
 /**
+ * Join each task with what the endpoint answered for it: its own calls when the runner kept them apart, the run's when it
+ * had one task. In a run of several tasks the publisher divides the tokens, and they are complete when they add up to what
+ * the endpoint reported; the price of one task among several is then unknown, and the run keeps the total.
+ */
+function settleTasks(tasks: PublishedTaskScore[], run: EndpointUsage | undefined, meter: EndpointMeter | undefined): PublishedTaskScore[] {
+  const sum = (field: 'input' | 'output') => tasks.reduce((value, task) => value + (task.tokenUsage?.[field] ?? 0), 0)
+  const addsUp = run !== undefined && run.tokenUsage.tokensKnown !== false && tasks.every((task) => task.tokenUsage) &&
+    sum('input') === run.tokenUsage.input && sum('output') === run.tokenUsage.output
+  return tasks.map(({ tokensMayBeEstimated, tokenUsage, ...task }) => {
+    const own = meter?.usage(taskKey(task.id)) ?? (tasks.length === 1 ? run : undefined)
+    const servedModels = own?.servedModels ?? (run?.servedModels.length === 1 ? run.servedModels : [])
+    // A publisher writes zero for a cache or reasoning count the endpoint never reported.
+    const detail = (field: 'cached' | 'reasoning') => run?.tokenUsage[field] === undefined || tokenUsage?.[field] === undefined ? {} : { [field]: tokenUsage[field] }
+    const tokens = own && own.tokenUsage.tokensKnown !== false ? own.tokenUsage
+      : addsUp ? { input: tokenUsage!.input, output: tokenUsage!.output, ...detail('cached'), ...detail('reasoning') }
+      : tokensMayBeEstimated ? own?.tokenUsage : tokenUsage ?? own?.tokenUsage
+    return {
+      ...task,
+      ...(tokens && { tokenUsage: tokens }),
+      ...(own && own.costUsd !== null && { costUsd: own.costUsd }),
+      ...(servedModels.length > 0 && { servedModels }),
+    }
+  })
+}
+
+/** The path segment harvey-lab-run.sh gives a task's own calls. */
+const taskKey = (id: string) => id.replaceAll('/', '_')
+
+/**
  * One agent-eval RunRecord per task, validated by agent-eval's own validator. Preserve an observed publisher subtotal
- * and leave missing provider bills unknown. A RunRecord's model must name a served snapshot; a subscription harness
+ * and leave missing provider bills unknown. `wallMs` is the publisher's time for the task, or the run's when it keeps none. A RunRecord's model must name a served snapshot; a subscription harness
  * reports none, and a snapshot invented from the date would be false, so such rows record `unknown` with terminal outcome
- * `unknown` and keep the requested model in `candidateId`. A pinned model id (a Router snapshot) is recorded as served.
+ * `unknown` and keep the requested model in `candidateId`. A row names the model the endpoint reported serving; where it
+ * reported none, a pinned model id (a Router snapshot) is recorded as served.
  */
 function runRecords(run: PublishedRun, options: PublishedRunOptions): RunRecord[] {
   const split = options.record?.splitTag ?? 'holdout'
   const sha = (value: string) => `sha256:${createHash('sha256').update(value).digest('hex')}`
   const configHash = sha(canonicalJson({ benchmark: run.benchmark, ref: run.ref, target: run.target, judge: run.judge, args: options.args ?? [] }))
   return run.taskScores.map((task) => {
+    const served = task.servedModels ?? []
     const row = {
       runId: randomUUID(), experimentId: options.record?.experimentId ?? `${run.benchmark}@${run.ref}`,
-      candidateId: options.record?.candidateId ?? run.target, seed: 0, model: run.model,
+      candidateId: options.record?.candidateId ?? run.target, seed: 0,
+      // Eval 3.0.5 and later keep several snapshots on one row; an earlier validator refuses them and the row reads unknown.
+      ...(served.length > 1 ? { model: 'mixed', servedModels: served } : { model: served[0] ?? run.model }),
       // The publisher owns the prompt; an app run's prompt is its profile.
       promptHash: run.app?.profileDigest ?? sha(run.target), configHash, commitSha: run.ref,
-      wallMs: Math.max(0, Date.parse(run.finishedAt) - Date.parse(run.startedAt)),
-      costUsd: null, costProvenance: { kind: 'uncaptured', usd: null },
+      wallMs: task.wallMs ?? Math.max(0, Date.parse(run.finishedAt) - Date.parse(run.startedAt)),
+      costUsd: task.costUsd ?? null,
+      costProvenance: task.costUsd === undefined ? { kind: 'uncaptured', usd: null } : { kind: 'observed', usd: task.costUsd },
       tokenUsage: task.tokenUsage ?? { input: 0, output: 0, tokensKnown: false },
       terminalOutcome: 'succeeded',
       outcome: { [split === 'holdout' ? 'holdoutScore' : 'searchScore']: task.score, raw: { passed: task.passed ? 1 : 0, ...task.raw } },
@@ -548,8 +629,8 @@ function runRecords(run: PublishedRun, options: PublishedRunOptions): RunRecord[
     try {
       return validateRunRecord(row)
     } catch (error) {
-      if (!(error instanceof RunRecordValidationError) || error.path !== 'model') throw error
-      return validateRunRecord({ ...row, model: UNKNOWN_MODEL, terminalOutcome: 'unknown' })
+      if (!(error instanceof RunRecordValidationError) || (error.path !== 'model' && error.path !== 'servedModels')) throw error
+      return validateRunRecord({ ...row, model: UNKNOWN_MODEL, servedModels: undefined, terminalOutcome: 'unknown' })
     }
   })
 }
