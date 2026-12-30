@@ -259,7 +259,8 @@ export interface DriverRetryRun {
    * when the provider refused its create key as spent. Only an `unobservable` or
    * `nested-recovery` pending, or a spent create key, is offered. Omit = never. `finalStop` is
    * given when the loop ends here whatever the answer: a confirmed retirement is then recorded with
-   * that stop before the loop throws, so a process that takes over does not create again.
+   * that stop before the loop throws, so a process that takes over does not create again. A node that
+   * stays open for other work in doubt records the retirement without it.
    */
   readonly resolvePending?: (
     failure: RetainedExecutionPendingError,
