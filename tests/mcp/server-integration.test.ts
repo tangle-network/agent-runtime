@@ -42,7 +42,8 @@ async function rpcCall(
 
 describe('createMcpServer — JSON-RPC surface', () => {
   it('returns -32602 on validation failures', async () => {
-    const call = await rpcCall(createMcpServer({ queue: new DelegationTaskQueue() }), 'tools/call', {
+    const server = createMcpServer({ queue: new DelegationTaskQueue() })
+    const call = await rpcCall(server, 'tools/call', {
       name: 'delegation_status',
       arguments: { taskId: '' },
     })

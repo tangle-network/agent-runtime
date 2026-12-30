@@ -76,7 +76,8 @@ export interface McpServerOptions {
   eventSubscriptionStore?: EventSubscriptionStore
   /** Override the default in-memory feedback store. */
   feedbackStore?: FeedbackStore
-  /** Override the default in-memory task queue. */
+  /** The delegations `delegation_status`, `delegation_history` and `delegate_feedback` read. Those
+   *  tools are served only with one. */
   queue?: DelegationTaskQueue
   /**
    * Extra tools to serve alongside the delegation tools, for example
