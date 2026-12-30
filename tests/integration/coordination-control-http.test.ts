@@ -1,11 +1,14 @@
-import { appendFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { appendFileSync, existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { expect, it } from 'vitest'
+import { expect, it, onTestFinished } from 'vitest'
 import { contentAddress } from '../../src/durable/content-address'
 import {
   InMemoryResultBlobStore,
@@ -19,6 +22,7 @@ import {
   type CoordinationMcpHandle,
   serveCoordinationMcpForManager,
 } from '../../src/runtime/supervise/coordination-mcp'
+import { driverChild, withDriverExecutor } from '../../src/runtime/supervise/driver-executor'
 import { executorObservation } from '../../src/runtime/supervise/executor-observation'
 import { connectRemoteSupervisorControl } from '../../src/runtime/supervise/remote-supervisor'
 import { createExecutorRegistry } from '../../src/runtime/supervise/runtime'
@@ -31,6 +35,7 @@ import type {
   ExecutorResult,
   Scope,
 } from '../../src/runtime/supervise/types'
+import { testAgentProfile } from '../kernel/test-agent-profile'
 
 async function rpc(
   url: string,
@@ -51,6 +56,8 @@ async function rpc(
 interface WorkerHold {
   readonly placed: Promise<void>
   readonly ended: Promise<void>
+  /** The worker's process does its work and exits, instead of running until it is stopped. */
+  readonly finishes?: boolean
 }
 
 /** An actual OS process admitted through the public custom worker seam. No model or native
@@ -79,7 +86,7 @@ function processWorker(directory: string, inbox = false, hold?: WorkerHold): Mak
           command: process.execPath,
           args: [
             '-e',
-            "require('node:fs').writeFileSync('worker.pid',String(process.pid));setInterval(()=>{},100)",
+            `require('node:fs').writeFileSync('worker.pid',String(process.pid));${hold?.finishes ? '' : 'setInterval(()=>{},100)'}`,
           ],
           cwd: directory,
           timeoutMs: 10000,
@@ -270,7 +277,7 @@ async function withControl(
         runId: 'control-http',
         journal,
         blobs,
-        executors: createExecutorRegistry(),
+        executors: withDriverExecutor(createExecutorRegistry()),
         signal: scopeStop.signal,
       },
     )
@@ -636,9 +643,13 @@ it('applies an operator operation once across lost answers, clients and Runtime 
         ).toMatchObject({ state: 'refused', outcome: 'revision-changed' })
         process.kill(pid, 0)
         const stop = { ...cancel, operationId: 'stop-2', ifRevision: latest }
+        const asked = await second.operations.apply(stop)
+        expect(asked).toMatchObject({ state: 'requested', outcome: 'cancel-requested' })
+        await expect
+          .poll(() => second.operations.receipt('stop-2'), { timeout: 5000 })
+          .toMatchObject({ state: 'applied', outcome: 'cancelled' })
+        expect(() => process.kill(pid, 0)).toThrow()
         const stopped = await second.operations.apply(stop)
-        expect(stopped).toMatchObject({ state: 'applied', outcome: 'cancelled' })
-        expect(await second.operations.apply(stop)).toEqual(stopped)
         const fourth = await reopen()
         try {
           expect(await fourth.operations.receipt('stop-2')).toEqual(stopped)
@@ -738,7 +749,7 @@ it.each([
             workerId,
             ifRevision: now,
           }),
-        ).toMatchObject({ state: 'applied', outcome: 'cancelled' })
+        ).toMatchObject({ state: 'requested', outcome: 'cancel-requested' })
       } finally {
         placed.resolve()
         ended.resolve()
@@ -748,6 +759,179 @@ it.each([
     { inbox: true, hold: { placed: placed.promise, ended: ended.promise } },
   )
 })
+
+it('does not call a worker cancelled that had finished its work first', async () => {
+  const ended = Promise.withResolvers<void>()
+  await withControl(
+    async ({ mcp, access, scope, directory }) => {
+      const workerId = await spawnProcess(mcp)
+      await workerPid(directory)
+      // Its result is in, and its machine is still being released.
+      await expect.poll(() => scope.progress(workerId)?.steerable, { timeout: 5000 }).toBe(false)
+      const client = await connectOperator(access, workerId)
+      try {
+        const cancel = { kind: 'cancel', operationId: 'too-late', workerId } as const
+        const asked = await client.operations.apply(cancel)
+        ended.resolve()
+        await expect
+          .poll(() => scope.view.nodes.find(({ id }) => id === workerId)?.status, { timeout: 5000 })
+          .toBe('done')
+        expect({ asked, after: await client.operations.apply(cancel) }).toMatchObject({
+          asked: { state: 'requested', outcome: 'cancel-requested' },
+          after: { state: 'refused', outcome: 'not-live' },
+        })
+      } finally {
+        ended.resolve()
+        await client.close()
+      }
+    },
+    { inbox: true, hold: { placed: Promise.resolve(), ended: ended.promise, finishes: true } },
+  )
+})
+
+it('shows a revision only for the workers an operator can act on', async () => {
+  await withControl(async ({ mcp, access, scope, directory, journal }) => {
+    const budget = { maxIterations: 2, maxTokens: 100 }
+    const led = Promise.withResolvers<string>()
+    const lead = scope.spawn(
+      driverChild(
+        testAgentProfile('lead'),
+        {
+          name: 'lead',
+          async act(_task, own) {
+            const worker = processWorker(directory)(testAgentProfile('nested'))
+            const spawned = own.spawn(worker, 'Stay live.', { budget, label: 'nested' })
+            led.resolve(spawned.ok ? spawned.handle.id : spawned.reason)
+            await once(own.signal, 'abort')
+          },
+        },
+        journal,
+      ),
+      'Lead one worker.',
+      { budget: { maxIterations: 6, maxTokens: 1000 }, label: 'lead' },
+    )
+    if (!lead.ok) throw new Error(lead.reason)
+    const nested = await led.promise
+    const workerId = await spawnProcess(mcp)
+    const operator = await connectRemoteSupervisorControl(access)
+    try {
+      const { nodes } = await operator.tree()
+      expect(
+        Object.fromEntries(nodes.map(({ id, revision }) => [id, revision !== undefined])),
+      ).toMatchObject({ [workerId]: true, [lead.handle.id]: true, [nested]: false })
+      // It is not refused in silence: the operator reads that this endpoint does not reach it.
+      expect(
+        await operator.operations?.apply({
+          kind: 'cancel',
+          operationId: 'not-mine',
+          workerId: nested,
+        }),
+      ).toMatchObject({ state: 'refused', outcome: 'not-live' })
+      await operator.cancel(workerId)
+      await operator.cancel(lead.handle.id)
+    } finally {
+      await operator.close()
+    }
+  })
+})
+
+/** One Runtime process over the run's directory. It lives until it is killed. */
+async function runtimeProcess(directory: string, phase: 'first' | 'restarted') {
+  const script = new URL('../helpers/operator-restart-child.ts', import.meta.url).pathname
+  const runtime = spawn(process.execPath, ['--import', 'tsx', script, directory, phase], {
+    stdio: ['ignore', 'pipe', 'inherit'],
+  })
+  const kill = async () => {
+    if (runtime.exitCode !== null || runtime.signalCode !== null) return
+    runtime.kill('SIGKILL')
+    await once(runtime, 'exit')
+  }
+  onTestFinished(kill)
+  const [line] = await once(createInterface({ input: runtime.stdout }), 'line', {
+    signal: AbortSignal.timeout(30_000),
+  })
+  const { access, workerId } = JSON.parse(line) as {
+    access: CoordinationControlAccess
+    workerId: string
+  }
+  return { ...(await connectOperator(access, workerId)), workerId, kill }
+}
+
+/** What `read` answers once it is `wanted`, or whatever it still answers after 10 seconds. */
+async function eventually<T>(read: () => T | Promise<T>, wanted: T): Promise<T | undefined> {
+  let value: T | undefined
+  for (const until = Date.now() + 10_000; Date.now() < until; await sleep(50)) {
+    try {
+      value = await read()
+    } catch {
+      value = undefined
+    }
+    if (value === wanted) break
+  }
+  return value
+}
+
+it.each(['cancelled before', 'cancelled after'] as const)(
+  'stops a worker %s its Runtime was killed',
+  async (when) => {
+    const directory = await mkdtemp(join(tmpdir(), 'operator-restart-'))
+    onTestFinished(async () => {
+      const pid = Number(await readFile(join(directory, 'worker.pid'), 'utf8').catch(() => ''))
+      try {
+        if (pid > 0 && !existsSync(join(directory, 'worker.ended'))) process.kill(pid, 'SIGKILL')
+      } finally {
+        await rm(directory, { recursive: true, force: true })
+      }
+    })
+    const workerEnded = () => existsSync(join(directory, 'worker.ended'))
+    const first = await runtimeProcess(directory, 'first')
+    const { workerId } = first
+    const steer = {
+      kind: 'steer',
+      operationId: 'steer-1',
+      workerId,
+      instruction: 'Use the smaller mesh.',
+    } as const
+    const steered = await first.operations.apply(steer)
+    expect(steered).toMatchObject({ state: 'applied', outcome: 'delivered' })
+    const revision = await first.revision()
+    const cancel = { kind: 'cancel', operationId: 'stop-1', workerId } as const
+
+    if (when === 'cancelled before') {
+      const asked = await first.operations.apply(cancel)
+      // The worker has been told to stop and still runs when its Runtime dies.
+      await first.kill()
+      expect(workerEnded()).toBe(false)
+      const second = await runtimeProcess(directory, 'restarted')
+      const ended = await eventually(workerEnded, true)
+      const after = await second.operations.receipt('stop-1')
+      const requested = { state: 'requested', outcome: 'cancel-requested' }
+      // Runtime does not call it cancelled before the worker's machine is confirmed gone.
+      expect({ asked, ended, after }).toMatchObject({
+        asked: requested,
+        ended: true,
+        after: requested,
+      })
+      return
+    }
+
+    await first.kill()
+    const second = await runtimeProcess(directory, 'restarted')
+    const receipt = await second.operations.apply(steer)
+    // Neither the restart nor the question deferred before it makes this another worker.
+    const seen = await eventually(second.revision, revision)
+    const asked = await second.operations.apply(cancel)
+    const ended = await eventually(workerEnded, true)
+    expect({ receipt, seen, asked, ended }).toMatchObject({
+      receipt: steered,
+      seen: revision,
+      asked: { state: 'requested', outcome: 'cancel-requested' },
+      ended: true,
+    })
+    expect(await inboxOf(directory)).toHaveLength(1)
+  },
+  90_000,
+)
 
 it('offers no operations to a client of a Runtime that ignores operation ids', async () => {
   await withControl(async ({ access }) => {
