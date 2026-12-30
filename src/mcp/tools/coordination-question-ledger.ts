@@ -102,6 +102,15 @@ export function createQuestionLedger({
     questions[idx] = next
     return next
   }
+  /** Record a decision that sends the worker nothing, so a restarted manager still knows it. */
+  const recordDecision = async (
+    questionId: string,
+    decision: QuestionDecision,
+  ): Promise<QuestionRecord> => {
+    const question = decideQuestion(questionId, decision)
+    await bus.publish({ type: 'question', question }, { queue: false })
+    return question
+  }
   // ── ask_parent, and the honest answer when nothing is above ───────────────────
   //
   // A manager that escalates a BLOCKING question and reads a bare receipt waits for an answer. When
@@ -159,6 +168,7 @@ export function createQuestionLedger({
     emitNewQuestion,
     unknownQuestion,
     decideQuestion,
+    recordDecision,
     escalations,
     escalate,
     blockingQuestionsForStop,

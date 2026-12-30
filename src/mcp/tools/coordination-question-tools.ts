@@ -90,12 +90,12 @@ export function createQuestionTools({
         if (typeof a.deferReason === 'string' && a.deferReason.length > 0) {
           if (!questionLedger.questions.some((question) => question.id === questionId))
             return Promise.resolve(questionLedger.unknownQuestion(questionId))
-          return Promise.resolve({
-            question: questionLedger.decideQuestion(questionId, {
+          return {
+            question: await questionLedger.recordDecision(questionId, {
               kind: 'defer',
               reason: a.deferReason,
             }),
-          })
+          }
         }
         if (typeof a.escalateTo === 'string' && a.escalateTo.length > 0) {
           if (!isQuestionEscalationTarget(a.escalateTo)) {
@@ -110,7 +110,7 @@ export function createQuestionTools({
             typeof a.escalateReason === 'string' && a.escalateReason.length > 0
               ? a.escalateReason
               : 'driver escalated'
-          const decided = questionLedger.decideQuestion(questionId, {
+          const decided = await questionLedger.recordDecision(questionId, {
             kind: 'escalate',
             to: a.escalateTo,
             reason: escalateReason,
