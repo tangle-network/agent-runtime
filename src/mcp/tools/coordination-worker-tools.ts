@@ -638,39 +638,45 @@ function cancelWorkerTool({ opts, spawn, workers }: WorkerToolsCtx): McpToolDesc
     handler: async (raw) => {
       const a = obj(raw)
       const workerId = str(a.workerId, 'workerId')
-      const why = a.reason === undefined ? 'cancelled by its manager' : str(a.reason, 'reason')
-      // Exact ids only: a label or profile name could name a sibling the manager did not mean.
-      const { nodes, root } = opts.scope.view
-      const worker = nodes.find((node) => node.id === workerId)
-      const cancelled =
-        worker && isLiveNodeStatus(worker.status) ? spawn.abortWorker(workerId, why) : undefined
-      if (
-        cancelled === undefined &&
-        worker?.parent === root &&
-        (await opts.scope.releaseHeld?.(workerId, 'cancel-worker')) === true
-      ) {
-        return {
-          released: true,
-          workerId,
-          live: workers.liveWorkerCount(),
-          queued: workers.queuedWorkerCount(),
-        }
-      }
-      if (cancelled === undefined) {
+      const reason = a.reason === undefined ? undefined : str(a.reason, 'reason')
+      const ended = await cancelWorker({ opts, spawn }, workerId, reason)
+      const counts = { live: workers.liveWorkerCount(), queued: workers.queuedWorkerCount() }
+      if (ended === undefined) {
         return {
           error: 'not-live' as const,
           reason: `'${workerId}' is not a live worker you spawned; only your own running or queued workers can be cancelled`,
-          live: workers.liveWorkerCount(),
-          queued: workers.queuedWorkerCount(),
+          ...counts,
         }
       }
-      return {
-        cancelled: true,
-        workerId: cancelled.id,
-        label: cancelled.label,
-        live: workers.liveWorkerCount(),
-        queued: workers.queuedWorkerCount(),
-      }
+      if ('released' in ended) return { released: true, workerId, ...counts }
+      return { cancelled: true, workerId: ended.id, label: ended.label, ...counts }
     },
   }
+}
+
+/** What ended: a live worker, a settled one that still held its session, or nothing. */
+export type CancelledWorker =
+  | { readonly id: string; readonly label: string }
+  | { readonly released: true }
+  | undefined
+
+/** End one of this manager's workers. `current` is read in the same step as the abort. */
+export async function cancelWorker(
+  { opts, spawn }: Pick<WorkerToolsCtx, 'opts' | 'spawn'>,
+  workerId: string,
+  reason = 'cancelled by its manager',
+  current: () => boolean = () => true,
+): Promise<CancelledWorker> {
+  if (!current()) return undefined
+  // Exact ids only: a label or profile name could name a sibling the manager did not mean.
+  const { nodes, root } = opts.scope.view
+  const worker = nodes.find((node) => node.id === workerId)
+  if (worker && isLiveNodeStatus(worker.status)) {
+    const cancelled = spawn.abortWorker(workerId, reason)
+    if (cancelled !== undefined) return cancelled
+  }
+  return worker?.parent === root &&
+    (await opts.scope.releaseHeld?.(workerId, 'cancel-worker')) === true
+    ? { released: true }
+    : undefined
 }

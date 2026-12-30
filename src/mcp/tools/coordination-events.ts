@@ -14,6 +14,7 @@ import type {
   DownMessageDeliveryAttempt,
   DownMessageEvent,
 } from './coordination-messages'
+import type { OperatorOperationRecord } from './coordination-operations'
 import type { QuestionEscalationRecord, QuestionRecord } from './coordination-questions'
 import type { RouteFlowEvent } from './coordination-route-contracts'
 
@@ -41,6 +42,9 @@ export type CoordinationEvent =
   | { readonly type: 'answer'; readonly down: DownMessageEvent; readonly questionId: string }
   | { readonly type: 'instruction'; readonly instruction: ContinuationInstruction }
   | { readonly type: 'delivery-attempt'; readonly attempt: DownMessageDeliveryAttempt }
+  /** One operator steer or cancel, by its caller's id. Record-only; it never holds the instruction
+   *  or the reason. The last row of an id is its receipt. */
+  | { readonly type: 'operation'; readonly operation: OperatorOperationRecord }
   | { readonly type: 'mail'; readonly mail: PeerMailEvent }
   /** A question left this manager through `ask_parent`, and what became of it. Record-only: the
    *  asker already holds the outcome, and an escalation is evidence for the operator, not an item
@@ -308,6 +312,7 @@ export const journalEventKinds = [
   'answer',
   'instruction',
   'delivery-attempt',
+  'operation',
   'mail',
   'escalation',
   'analyst-defined',

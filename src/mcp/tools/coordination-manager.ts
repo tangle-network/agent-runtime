@@ -32,6 +32,7 @@ import {
 } from './coordination-manager-state'
 import { createManagerWaiting } from './coordination-manager-waiting'
 import { createMapRouting } from './coordination-map-routing'
+import { createOperatorOperations } from './coordination-operations'
 import { createQuestionLedger } from './coordination-question-ledger'
 import { createQuestionTools } from './coordination-question-tools'
 import { createResultTools } from './coordination-result-tools'
@@ -41,7 +42,7 @@ import { createSpawnAdmission } from './coordination-spawn-admission'
 import { createWorkerObservation } from './coordination-worker-observation'
 import { tellWorkerReach } from './coordination-worker-reach'
 import { createWorkerSettlement } from './coordination-worker-settlement'
-import { createWorkerTools } from './coordination-worker-tools'
+import { cancelWorker, createWorkerTools } from './coordination-worker-tools'
 import { createWorkerOutputReader } from './worker-output'
 
 /** Build the driver's MCP tools over a live scope. */
@@ -216,6 +217,15 @@ export function createCoordinationToolsForManager(
   }
   const tools = assembleTools(parts)
   const inspectJournal = async (raw: unknown) => journal.readJournal(raw, false)
+  const { operatorTool } = createOperatorOperations({
+    opts,
+    bus,
+    questions: questionLedger.questions,
+    steerWorker: messages.steerWorker,
+    cancelWorker: (workerId, reason, current) =>
+      cancelWorker({ opts, spawn: spawnAdmission }, workerId, reason, current),
+    timed: (tool) => timeCoordinationTool(bus, tool),
+  })
   const externalTools = tools.map((tool) =>
     tool.name === 'read_journal'
       ? timeCoordinationTool(bus, {
@@ -224,7 +234,7 @@ export function createCoordinationToolsForManager(
             ? withPeerRead(opts.peerAudit, 'read_journal', inspectJournal)
             : inspectJournal,
         })
-      : tool,
+      : operatorTool(tool),
   )
   return {
     ...managerSurface(parts, tools),
