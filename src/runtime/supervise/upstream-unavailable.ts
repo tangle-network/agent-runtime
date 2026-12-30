@@ -9,12 +9,17 @@ import { turnFailureOf, turnFailurePolicy } from './executor-outcome'
  *  transfer (the SDK re-POSTs this whole family for its 150 s deploy window only); or an earlier
  *  attempt under the key is still reconciling, which Sandbox answers until its reconciler's grace
  *  ends and the SDK never retries. Acquisition and the driver both wait on these under the same
- *  key, within the run's deadline. */
+ *  key, within the run's deadline.
+ *  Codes and their meaning: agent-container packages/runtime-contracts/src/error-catalog.ts. */
 export const PLACEMENT_SIGNALS: ReadonlySet<string> = new Set([
   'capacity_exhausted',
   'host_pressure',
   'placement_warming',
   'provisioning_paused',
+  'spare_capacity_unavailable',
+  'no_hosts',
+  'host_agent_restarting',
+  'controller_restarting',
   'internal_create_paced',
   'internal_create_pacing_unavailable',
   'idempotent_create_probe_failed',

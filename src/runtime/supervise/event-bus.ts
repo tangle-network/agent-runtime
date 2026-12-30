@@ -77,6 +77,18 @@ export interface EventBus<E extends BusEvent> {
   stats(): BusStats
 }
 
+/** The same value with every half character in its text replaced by `�`; the value itself when there is none. An event's
+ *  text comes from workers, tools and providers, and the digest that identifies an event refuses half a character. */
+function wholeCharacters<T>(value: T): T {
+  if (typeof value === 'string') return value.toWellFormed() as T
+  if (value === null || typeof value !== 'object') return value
+  const kind = Object.getPrototypeOf(value)
+  if (kind !== Array.prototype && kind !== Object.prototype && kind !== null) return value
+  const whole = Object.entries(value).map(([key, part]) => [key, wholeCharacters(part)] as const)
+  if (whole.every(([key, part]) => part === (value as Record<string, unknown>)[key])) return value
+  return (Array.isArray(value) ? whole.map(([, part]) => part) : Object.fromEntries(whole)) as T
+}
+
 /** Create the child→parent coordination bus: one typed pipe for settled outputs, questions, and analyst findings, with a priority-ordered pull queue and a pass-through subscribe lane.
  * @experimental In-process queue; durability is a transport swap that does not exist yet. */
 export function createEventBus<E extends BusEvent>(now: () => number = Date.now): EventBus<E> {
@@ -123,7 +135,12 @@ export function createEventBus<E extends BusEvent>(now: () => number = Date.now)
     async publish(event, opts) {
       const record =
         staged.get(event) ??
-        ({ seq: seq++, at: now(), priority: opts?.priority ?? 0, event } satisfies BusRecord<E>)
+        ({
+          seq: seq++,
+          at: now(),
+          priority: opts?.priority ?? 0,
+          event: wholeCharacters(event),
+        } satisfies BusRecord<E>)
       staged.set(event, record)
       // Sequential, not Promise.all: transaction observers must see causal order. Nothing enters
       // the pull queue or successful history until all observers acknowledge the record.
