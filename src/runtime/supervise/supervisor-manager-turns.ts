@@ -562,11 +562,7 @@ async function invokeManagerHarness(
   let completed = false
   const steps = createTurnSteps()
   const turnEnded = new AbortController()
-  const turnSignal = AbortSignal.any([
-    turnEnded.signal,
-    scope.signal,
-    state.stopController.signal,
-  ])
+  const turnSignal = AbortSignal.any([turnEnded.signal, scope.signal, state.stopController.signal])
   const steered =
     config.deliver === undefined || driveHarness.steersLive === undefined
       ? undefined

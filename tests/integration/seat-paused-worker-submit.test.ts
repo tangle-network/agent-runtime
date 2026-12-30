@@ -71,20 +71,19 @@ it.each([
     {
       name: 'root',
       async act(_task, scope) {
-        const spawned = scope.spawn(worker, 'wait for a seat', {
-          budget: { maxTokens: 50, maxIterations: 5 },
-        })
-        if (!spawned.ok) throw new Error('the worker was refused')
-        await paused.promise
         const { tools } = createCoordinationTools({
           scope,
           blobs: context.blobs,
           makeWorkerAgent: () => worker,
-          perWorker: { maxTokens: 10, maxIterations: 1 },
+          perWorker: { maxTokens: 50, maxIterations: 5 },
           deliverable: { check: () => true },
         })
         const call = (name: string, args: object) =>
           tools.find((tool) => tool.name === name)!.handler(args)
+        const spawned = await call('spawn_worker', { profile, task: 'wait for a seat' })
+        expect(spawned).toMatchObject({ workerId: expect.any(String) })
+        const { workerId } = spawned as { workerId: string }
+        await paused.promise
         const submitted = await call('submit_result', { result: 'done' })
         if (reopensInMs > DEADLINE) {
           expect(submitted).toMatchObject({ accepted: true })
@@ -92,17 +91,16 @@ it.each([
           expect(submitted).toMatchObject({
             accepted: false,
             error: 'open-work',
-            running: [{ id: spawned.handle.id, gate: 'seat', resumeAt, willRunInThisRun: true }],
+            running: [{ id: workerId, gate: 'seat', resumeAt, willRunInThisRun: true }],
           })
           const { reason } = submitted as { reason: string }
-          expect(reason).toContain(`${spawned.handle.id} waits on the seat gate until ${resumeAt}`)
+          expect(reason).toContain(`${workerId} waits on the seat gate until ${resumeAt}`)
           expect(reason).not.toContain('still running')
-          // The advice in the refusal is a way out.
-          await call('cancel_worker', { workerId: spawned.handle.id })
-          await scope.next()
         }
+        // The advice in the refusal is a way out.
+        expect(await call('cancel_worker', { workerId })).not.toHaveProperty('error')
+        await scope.next()
         observed = true
-        spawned.handle.abort('the manager is done')
         return 'done'
       },
     },

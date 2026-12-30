@@ -1303,7 +1303,10 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
       bridgeBearer: 'test-token',
     })({ profile: codexTestProfile('worker'), harness: null }, { signal })
     await withRuntimeLimits({ 'model-silence-seconds': 0.3 }, async () => {
-      for await (const _event of executor.execute('Do the work.', signal) as AsyncIterable<unknown>);
+      for await (const _event of executor.execute(
+        'Do the work.',
+        signal,
+      ) as AsyncIterable<unknown>);
     })
     expect(chats.map(({ messages }) => messages.at(-1)?.content)).toEqual([
       'Do the work.',

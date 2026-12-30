@@ -9,7 +9,6 @@ import type { SandboxEvent } from '@tangle-network/sandbox'
 import { claudeAssistantUsageFrame, modelsCalled } from '../harness-usage'
 import { observedModelMatchesDeclared, reportedServedModel } from '../model-identity'
 import { stopRetainedNativeExecution } from '../retained-native-stop'
-import type { RetainedRunHandle } from '../retained-run-types'
 import { limitTimeoutSignal, runtimeLimitMs } from '../runtime-limits'
 import {
   sameModelId,
@@ -36,7 +35,7 @@ import {
 } from './provider-event-projection'
 import type { StreamProviderExecutorArgs } from './provider-invocation'
 import { ProviderModelSilence } from './provider-model-silence'
-import type { RetainedAwaitingResult } from './provider-retained-observation'
+import type { RetainedAwaitingResult, RetainedObservation } from './provider-retained-observation'
 import type { ProviderUsageAccount } from './provider-usage-account'
 
 /** Reads one turn's provider events into archive, text, failures, trace steps, progress and usage. */
@@ -54,7 +53,7 @@ export class ProviderTurnObserver {
   constructor(
     private readonly args: StreamProviderExecutorArgs,
     private readonly usage: ProviderUsageAccount,
-    private readonly retained: RetainedRunHandle | undefined,
+    private readonly retained: RetainedObservation | undefined,
     turnModel: string | undefined,
   ) {
     // Read the limit here, in the run's own scope.
@@ -64,8 +63,8 @@ export class ProviderTurnObserver {
           stopRetainedNativeExecution({
             now: args.retention?.now,
             provider: args.provider,
-            controlRef: retained.controlRef,
-            handle: retained,
+            controlRef: retained.handle.controlRef,
+            handle: retained.handle,
             signal: AbortSignal.any([
               args.signal,
               limitTimeoutSignal(runtimeLimitMs('native-stop-seconds')),

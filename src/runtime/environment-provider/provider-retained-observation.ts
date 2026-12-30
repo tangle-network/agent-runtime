@@ -233,7 +233,7 @@ export class RetainedObservation {
   private readonly statusRestart: ReturnType<typeof hostRestartReconnect>
 
   constructor(
-    private readonly handle: RetainedRunHandle,
+    readonly handle: RetainedRunHandle,
     private readonly signal: AbortSignal,
     private readonly position?: ObservedPosition,
     private readonly quietMs = RETAINED_AWAITING_RESULT_AFTER_MS,
