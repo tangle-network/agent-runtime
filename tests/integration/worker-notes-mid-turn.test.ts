@@ -213,8 +213,12 @@ it('continues a worker whose model went silent, in its session, and waits for it
 it('drives a lead again when its model went silent, and never cuts a stream that hides its tools', {
   timeout,
 }, async () => {
-  const { cancels, runs, prompts } = await run('silent-lead', { modelSilenceSeconds: 1.5 })
+  const { cancels, runs, prompts, runDir } = await run('silent-lead', { modelSilenceSeconds: 1.5 })
   expect(cancels).toEqual(['root'])
   expect(prompts).toHaveLength(2)
   expect(new Set(runs.map(({ session }) => session)).size).toBe(1)
+  // The retry loop counts a cause by its text, so the text holds the limit and no measured time.
+  expect(await readFile(join(runDir, 'spawn-journal.jsonl'), 'utf8')).toContain(
+    'the model sent nothing for 1500 ms with no tool call open',
+  )
 })

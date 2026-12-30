@@ -98,10 +98,10 @@ export class ProviderModelSilence {
   }
 
   private async end(): Promise<void> {
-    const silentMs = Date.now() - this.heardAt
     const { effect } = await this.stop!()
     if (effect === 'cancelled' || effect === 'not_live') {
-      this.cut = `the model sent nothing for ${silentMs} ms with no tool call open; its execution was stopped`
+      // The limit, not the measured time: the retry loop counts one cause by its text.
+      this.cut = `the model sent nothing for ${this.silenceMs} ms with no tool call open; its execution was stopped`
       return
     }
     // It may still run. A second turn beside it would do its work twice, so wait and ask again.
