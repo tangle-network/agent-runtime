@@ -84,7 +84,8 @@ const PLAIN_PROTOTYPES = new Set<unknown>([Object.prototype, Array.prototype, nu
  * The JSON value of a result, or a throw naming the first member JSON would misstate. An
  * `undefined` member and a function are dropped, exactly as any JSON consumer drops them; a Map,
  * a Set, a Date, a typed array, or a class instance would be rewritten to `{}` or a string and
- * so is refused.
+ * so is refused. Half a character, which a cut text can hold and canonical JSON refuses, becomes `�`:
+ * a run that ended keeps its record.
  */
 function jsonValue(result: unknown): unknown {
   const seen: unknown[] = []
@@ -109,7 +110,9 @@ function jsonValue(result: unknown): unknown {
     seen.pop()
   }
   visit(result, '')
-  return JSON.parse(JSON.stringify(result))
+  return JSON.parse(JSON.stringify(result), (_key, item) =>
+    typeof item === 'string' ? item.toWellFormed() : item,
+  )
 }
 
 /**

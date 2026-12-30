@@ -44,6 +44,7 @@ import {
   type TurnAccumulator,
   throwTurnAbortReason,
 } from './agent-turn-backend-events'
+import { wholeCharacterTurn } from './environment-provider/provider-turn-input'
 import { runtimeFailureCause } from './failure-cause'
 import { awaitAbortable } from './retained-run-binding'
 import { projectSandboxOutcome } from './sandbox-outcome'
@@ -386,9 +387,10 @@ function assertTurnIdentity(value: string | undefined, field: string): void {
 
 async function* streamAgentTurnInternal(
   backend: AgentTurnBackend | ObservedAgentTurnBackend,
-  input: AgentTurnInput,
+  request: AgentTurnInput,
   opts: StreamAgentTurnOptions,
 ): AsyncGenerator<RuntimeStreamEvent> {
+  const input = wholeCharacterTurn(request)
   const label = backend.kind === 'chat' ? backend.backend.kind : backend.kind
   const profile =
     backend.kind === 'executor'

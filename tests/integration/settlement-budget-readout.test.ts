@@ -222,6 +222,8 @@ it.each([
       if (pool.openReservations().some((entry) => entry.ticketId === rootReservation.ticket.id)) {
         pool.reconcile(rootReservation.ticket, zeroSpend())
       }
+      // Settlement does not wait for observers: their owner drains them before removing the folder.
+      await observer.read()
       await rm(directory, { recursive: true, force: true })
     }
   },

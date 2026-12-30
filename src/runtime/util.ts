@@ -8,6 +8,7 @@
 
 import type { SandboxInstance } from '@tangle-network/sandbox'
 import { ValidationError } from '../errors'
+import { firstOf } from './supervise/cut-text'
 import { armDeadlineTimer } from './supervise/deadline'
 import { addResourceSpend } from './supervise/resources'
 import type { Spend, TokenUsageProvenance } from './supervise/types'
@@ -127,7 +128,7 @@ export function stringifySafe(value: unknown, opts: StringifyOptions = {}): stri
   } catch {
     s = String(value)
   }
-  if (opts.max !== undefined && s.length > opts.max) return `${s.slice(0, opts.max)}…`
+  if (opts.max !== undefined && s.length > opts.max) return `${firstOf(s, opts.max)}…`
   return s
 }
 
