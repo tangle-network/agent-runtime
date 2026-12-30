@@ -6,17 +6,16 @@
  * with a square through-channel. The fixtures are deliberately lattice-aligned,
  * because that is the case a naive axis-aligned ray-parity test gets wrong.
  *
- * LIVE (gated on `openscad` + `xvfb-run`): the real judge, in BOTH directions.
+ * LIVE (`MCAD_LIVE=1`; needs `openscad` + `xvfb-run`): the real judge, in BOTH directions.
  * Accept — every `calibrated: true` task scores 1.0 on its own gold. Reject — the
  * task-01 gold with its four holes deleted must fail the bore probes, and the same
  * gold scaled to 90 x 54 x 18 must fail all three bbox axes. A judge that has only
  * been shown passing inputs is not calibrated, so the reject direction is not
  * optional here.
  *
- *   npx vitest run src/benchmarks/mcad-bench.test.mts
+ *   MCAD_LIVE=1 npx vitest run src/benchmarks/mcad-bench.test.mts
  */
 
-import { execFileSync } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
 import {
   createMcadBenchAdapter,
@@ -329,16 +328,8 @@ describe('artifact handling', () => {
 // Live judge (needs openscad + xvfb-run)
 // ---------------------------------------------------------------------------
 
-function openscadPresent(): boolean {
-  try {
-    execFileSync('xvfb-run', ['-a', 'openscad', '--version'], { stdio: 'ignore', timeout: 60_000 })
-    return true
-  } catch {
-    return false
-  }
-}
-
-const OPENSCAD = openscadPresent()
+// OpenSCAD builds export the same part with slightly different vertices, so this runs when asked for, not wherever the program is installed.
+const LIVE = process.env.MCAD_LIVE === '1'
 const JUDGE_TIMEOUT = 300_000
 
 /** Task 01's gold with the four through-holes deleted — the geometry is otherwise identical. */
@@ -359,7 +350,7 @@ chamfered_block(100, 60, 20, 2);
  *  inside a module body — this keeps the fixture derived from the gold itself. */
 const BLOCK_SCALED_90 = `module gold() {\n${MCAD_GOLDS['calibration-block']}\n}\nscale([0.9, 0.9, 0.9]) gold();`
 
-describe.skipIf(!OPENSCAD)('mcad judge, live openscad', () => {
+describe.runIf(LIVE)('mcad judge, live openscad', () => {
   it('preflight passes when the toolchain is present', async () => {
     await expect(createMcadBenchAdapter().runtime.preflight!()).resolves.toBeUndefined()
   })

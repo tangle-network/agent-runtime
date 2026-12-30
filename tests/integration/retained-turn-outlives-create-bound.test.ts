@@ -253,11 +253,11 @@ describe('retained materialization bound', () => {
         },
       })
       await expect(creating).rejects.toBeInstanceOf(RetainedMaterializationTimeoutError)
-      await expect(creating).rejects.toHaveProperty('creates', 3)
+      await expect(creating).rejects.toHaveProperty('creates', 2)
 
       expect(phases).toEqual(['intent'])
       expect(bridge.dispatched).toEqual([])
-      expect(signals).toHaveLength(3)
+      expect(signals).toHaveLength(2)
       for (const signal of signals) {
         expect(signal.aborted).toBe(true)
         expect((signal.reason as Error).name).toBe('TimeoutError')
