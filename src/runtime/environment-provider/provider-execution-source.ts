@@ -1,4 +1,4 @@
-import { AgentTurnInputSchema } from '@tangle-network/agent-interface'
+import { type AgentProfile, AgentTurnInputSchema } from '@tangle-network/agent-interface'
 import type {
   AgentEnvironment,
   AgentEnvironmentEvent,
@@ -111,7 +111,21 @@ function retainedDispatchMaterial(
   return { material, restore, turnId }
 }
 
-/** A recovery replays only the intent's exact material; a new turn may carry the selected profile. */
+/** The profile a turn binds: the create-time one when Runtime publishes the turn's output. */
+function boundTurnProfile(
+  args: StreamProviderExecutorArgs,
+  from: Pick<StreamProviderExecutorArgs, 'profile' | 'createProfile'>,
+): AgentProfile {
+  return args.options.outputFile !== undefined || args.profile.outputText
+    ? from.createProfile
+    : from.profile
+}
+
+/**
+ * A recovery replays only the intent's exact material; a new turn may carry the selected profile.
+ * An admission an earlier release wrote replays as that release sent it, so an upgrade reattaches
+ * the execution it names instead of refusing it.
+ */
 function assertReplayMaterial(
   args: StreamProviderExecutorArgs,
   material: RetainedMaterial,
@@ -120,16 +134,29 @@ function assertReplayMaterial(
   selectedTurn: AgentTurnInput,
   turnId: string,
 ): void {
-  try {
-    assertRetainedRunReplayMaterial(args.provider, material, intent)
-  } catch (error) {
-    if (selectedTurn === turn) throw error
-    // An older admission may have relied on the create-time profile. Only
-    // its exact original material may replay; a new turn uses the profile.
-    const original = { ...material, turn: { ...turn, turnId } }
-    assertRetainedRunReplayMaterial(args.provider, original, intent)
-    material.turn = original.turn
+  const { environment, turn: sent } = material
+  const forms: Array<Pick<RetainedMaterial, 'environment' | 'turn'>> = [{ environment, turn: sent }]
+  // An older admission may have relied on the create-time profile, with none on its turn.
+  if (selectedTurn !== turn) forms.push({ environment, turn: { ...turn, turnId } })
+  // Runtime 15.0.9 to 17.0.2 put a chosen model on the turn alone and kept the registered profile.
+  if (args.retention?.modelSelection !== undefined)
+    forms.push({
+      environment: { ...environment, profile: args.scope.createProfile },
+      turn:
+        selectedTurn === turn ? sent : { ...sent, profile: boundTurnProfile(args, args.scope) },
+    })
+  const conflicts: unknown[] = []
+  for (const form of forms) {
+    try {
+      assertRetainedRunReplayMaterial(args.provider, { ...material, ...form }, intent)
+    } catch (error) {
+      conflicts.push(error)
+      continue
+    }
+    Object.assign(material, form)
+    return
   }
+  throw conflicts[0]
 }
 
 /** Reconnect, recover or start the retained run, whichever the journal's admissions call for. */
@@ -346,12 +373,7 @@ export async function providerExecutionSource(
   // A continued conversation, and an execution being recovered, already have their machine.
   if (args.retention?.priorSession === undefined && !args.recovering)
     executorObservation(args.scope.ctx)?.machine({ state: 'acquiring' })
-  const selectedTurn = nativeCredentialTurnProfile(
-    turn,
-    args.options.outputFile !== undefined || args.profile.outputText
-      ? args.createProfile
-      : args.profile,
-  )
+  const selectedTurn = nativeCredentialTurnProfile(turn, boundTurnProfile(args, args))
   AgentTurnInputSchema.parse(selectedTurn)
   const needsMcp = hasRuntimeMcpAttachments(args.options.defaults)
   const expectedBudget = modelSendBudgetDigest(args.options.defaults)

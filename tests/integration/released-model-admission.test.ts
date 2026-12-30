@@ -1,0 +1,242 @@
+/**
+ * Runtime 15.0.9 to 17.0.2 admitted a turn on a chosen model with that model on the turn alone. The
+ * environment, and the profile a credentialed turn binds, kept the registered model. A manager
+ * whose turn was in flight when its Runtime was upgraded must rejoin that execution. A refused
+ * admission is retried, then abandoned: its live execution is cancelled and the work is paid again.
+ */
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { type AgentProfile, canonicalCandidateDigest } from '@tangle-network/agent-interface'
+import type {
+  AgentEnvironment,
+  AgentEnvironmentProvider,
+} from '@tangle-network/agent-interface/environment-provider'
+import { expect, it, onTestFinished } from 'vitest'
+import { FileResultBlobStore, FileSpawnJournal, type SpawnEvent } from '../../src/runtime'
+import { providerAsExecutor } from '../../src/runtime/environment-provider/provider-executor-admission'
+import { mintRetainedIdentity, startRetainedRun } from '../../src/runtime/retained-run-start'
+import {
+  type RetainedExecutorContext,
+  retainedExecutorSeamKey,
+} from '../../src/runtime/supervise/retained-executor'
+import {
+  bindScopeRetainedOwnerProvider,
+  prepareScopeRetainedOwnerTask,
+  registerScopeRetainedOwner,
+  scopeRetainedOwnerContext,
+} from '../../src/runtime/supervise/retained-scope-owner'
+import type { Scope, SpawnJournal } from '../../src/runtime/supervise/types'
+import { durableRetainedProvider } from '../helpers/durable-retained-provider'
+
+const ROOT = 'root'
+const OWNER = 'owner'
+const CHOSEN = 'fixture/chosen-model'
+type Dispatch = Parameters<NonNullable<AgentEnvironment['dispatch']>>[0]
+
+/** The durable test provider, whose session holds the operator's choice for its next turn. */
+function selectingProvider(stateFile: string, dispatched: Dispatch[]): AgentEnvironmentProvider {
+  const base = durableRetainedProvider(stateFile)
+  const wrap = async (environment: AgentEnvironment): Promise<AgentEnvironment> => {
+    const declared = await base.capabilities()
+    return {
+      ...environment,
+      capabilities: {
+        ...declared,
+        retainedControl: { ...declared.retainedControl!, previousRun: true },
+      },
+      async dispatch(input) {
+        dispatched.push(input)
+        return environment.dispatch!(input)
+      },
+      session(id, options) {
+        return {
+          ...environment.session!(id, options),
+          async modelChangeCapability(run) {
+            const request = {
+              operationId: 'choose-model',
+              run,
+              modelChange: { model: CHOSEN, boundary: 'next_turn' as const },
+            }
+            const requestDigest = canonicalCandidateDigest(request)
+            const acknowledgement = { ...request, status: 'queued' as const, requestDigest }
+            return {
+              run,
+              boundary: 'next_turn' as const,
+              selection: { request, acknowledgement },
+            }
+          },
+        }
+      },
+    }
+  }
+  return {
+    ...base,
+    create: async (input) => wrap(await base.create(input)),
+    async get(id) {
+      const environment = await base.get!(id)
+      return environment ? wrap(environment) : null
+    },
+  }
+}
+
+/** The request those releases passed to the retained start for a turn that continues a session. */
+function startAsReleased(
+  provider: AgentEnvironmentProvider,
+  profile: AgentProfile,
+  context: RetainedExecutorContext,
+  prompt: string,
+) {
+  const { priorSession, modelSelection, previousRun } = context
+  if (!priorSession || !modelSelection || !previousRun)
+    throw new Error('the second turn did not seal the choice and its predecessor')
+  const { idempotencyKey, sessionId, environmentId } = priorSession
+  const turnId = `${context.executionId}:turn:0`
+  const { executionId } = mintRetainedIdentity(idempotencyKey, turnId)
+  return startRetainedRun({
+    provider,
+    environment: { profile, idempotencyKey },
+    turn: {
+      prompt,
+      model: modelSelection.request.modelChange.model,
+      previousRun,
+      turnId,
+      // Only a turn with a subscription or keyless credential carries its profile.
+      ...(profile.model?.metadata?.credentialSource === undefined ? {} : { profile }),
+    },
+    preserveEnvironment: true,
+    existingEnvironmentId: environmentId,
+    identity: { sessionId, executionId },
+    onAdmission: context.onAdmission,
+  })
+}
+
+it.each([
+  ['intent', undefined],
+  ['dispatched', undefined],
+  ['intent', 'free'],
+  ['dispatched', 'free'],
+] as const)(
+  'rejoins a turn on a chosen model that an earlier release admitted up to its %s (credential: %s)',
+  async (lastPhase, credentialSource) => {
+    const directory = await mkdtemp(join(tmpdir(), 'released-model-admission-'))
+    onTestFinished(() => rm(directory, { recursive: true, force: true }))
+    const profile: AgentProfile = {
+      name: 'manager',
+      harness: 'opencode',
+      model: {
+        provider: 'fixture',
+        default: 'fixture/registered-model',
+        ...(credentialSource && { metadata: { credentialSource } }),
+      },
+    }
+    const path = join(directory, 'spawn-journal.jsonl')
+    const at = new Date(0).toISOString()
+    const seed = new FileSpawnJournal(path)
+    await seed.beginTree(ROOT, at)
+    await seed.appendEvent(ROOT, {
+      kind: 'spawned',
+      id: OWNER,
+      parent: ROOT,
+      label: OWNER,
+      runtime: 'cli',
+      budget: { maxIterations: 1_000, maxTokens: 1_000_000 },
+      seq: 0,
+      at,
+    })
+    const dispatched: Dispatch[] = []
+
+    /** One Runtime process: it holds only what the journal, the blobs and the provider keep. */
+    const openProcess = async () => {
+      const journal = new FileSpawnJournal(path)
+      const blobs = new FileResultBlobStore(join(directory, 'blobs'))
+      const provider = selectingProvider(join(directory, 'provider.json'), dispatched)
+      const { signal } = new AbortController()
+      const scope = { signal } as unknown as Scope<unknown>
+      let dies = false
+      const durable: SpawnJournal = {
+        loadTree: (root) => journal.loadTree(root),
+        beginTree: (root, time) => journal.beginTree(root, time),
+        async appendEvent(root, event) {
+          await journal.appendEvent(root, event)
+          if (dies && event.kind === 'execution-admitted' && event.admission.phase === lastPhase)
+            throw new Error('the process ended here')
+        },
+      }
+      registerScopeRetainedOwner(scope, {
+        rootId: ROOT,
+        nodeId: OWNER,
+        journal: durable,
+        blobs,
+        priorEvents: (await journal.loadTree(ROOT)) ?? [],
+        now: () => 0,
+      })
+      bindScopeRetainedOwnerProvider(scope, provider)
+      const context = scopeRetainedOwnerContext(scope)!
+      return {
+        provider,
+        context,
+        dieAtLastPhase: () => {
+          dies = true
+        },
+        prepare: (task: string) => prepareScopeRetainedOwnerTask(scope, task),
+        async run(task: unknown) {
+          const executor = providerAsExecutor(provider, { destroyOnSettle: false })(
+            { profile, harness: 'opencode' },
+            {
+              signal,
+              node: { rootId: ROOT, parentId: OWNER, nodeId: OWNER },
+              seams: { [retainedExecutorSeamKey]: context },
+            },
+          )
+          const events =
+            context.admissions.length > 0
+              ? executor.recover!(task, signal)
+              : executor.execute(task, signal)
+          for await (const _event of events as AsyncIterable<unknown>) {
+            // Consume the production executor through its committed result or its failure.
+          }
+        },
+      }
+    }
+    const rows = async <K extends SpawnEvent['kind']>(kind: K) =>
+      ((await new FileSpawnJournal(path).loadTree(ROOT)) ?? []).filter(
+        (event): event is Extract<SpawnEvent, { kind: K }> => event.kind === kind,
+      )
+    const intents = async () =>
+      (await rows('execution-admitted')).flatMap(({ admission }) =>
+        admission.phase === 'intent' ? [admission] : [],
+      )
+
+    const released = await openProcess()
+    await released.run(await released.prepare('do the first part'))
+    const second = await released.prepare('do the second part')
+    released.dieAtLastPhase()
+    await expect(
+      startAsReleased(released.provider, profile, released.context, String(second)),
+    ).rejects.toThrow()
+    const written = await intents()
+    expect(written).toHaveLength(2)
+    // What separates it from an admission of this release: the environment's registered profile.
+    expect(written[1]?.requestedProfileDigest).toBe(written[0]?.requestedProfileDigest)
+    expect(dispatched).toHaveLength(lastPhase === 'intent' ? 1 : 2)
+
+    const upgraded = await openProcess()
+    await upgraded.run(await upgraded.prepare('a new instruction must not replace the open turn'))
+
+    expect(await intents()).toEqual(written)
+    expect(await rows('execution-input')).toHaveLength(2)
+    expect(await rows('execution-result')).toHaveLength(2)
+    expect(await rows('execution-abandoned')).toEqual([])
+    // One dispatch of the open turn in all, with the request the earlier release admitted.
+    expect(dispatched).toHaveLength(2)
+    expect(dispatched[1]).toMatchObject({
+      prompt: 'do the second part',
+      model: CHOSEN,
+      executionId: written[1]?.executionId,
+    })
+    expect(dispatched[1]?.profile?.model?.default).toBe(
+      credentialSource && 'fixture/registered-model',
+    )
+  },
+)
