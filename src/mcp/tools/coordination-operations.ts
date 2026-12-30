@@ -1,0 +1,330 @@
+import { createHash } from 'node:crypto'
+import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
+import type { EventBus } from '../../runtime/supervise/event-bus'
+import type { NodeSnapshot } from '../../runtime/supervise/types'
+import type { McpToolDescriptor } from '../server'
+import type { CoordinationToolsOptions } from './coordination-contracts'
+import type { createDownMessages } from './coordination-down-messages'
+import type { CoordinationEvent } from './coordination-events'
+import { obj, steerExpectationOf, str } from './coordination-input'
+import type { DownMessageDeliveryOutcome, DownMessageEvent } from './coordination-messages'
+import type { createQuestionLedger } from './coordination-question-ledger'
+import type { CancelledWorker } from './coordination-worker-tools'
+
+/**
+ * What became of one operator operation. It names the request by digest and never repeats the
+ * instruction or the reason, so a client may keep it as recovery evidence.
+ *
+ * `applied`: the effect happened. `held`: Runtime keeps the message in memory and delivers it when
+ * the worker starts; the receipt then becomes `applied`, or `unknown` if Runtime restarts first.
+ * `refused`: nothing happened. `unknown`: the effect may have happened, so the same request is never
+ * sent again.
+ */
+export interface OperatorReceipt {
+  readonly operationId: string
+  readonly kind: 'steer' | 'cancel'
+  readonly workerId: string
+  readonly state: 'applied' | 'held' | 'refused' | 'unknown'
+  readonly outcome: OperatorOutcome
+  /** Epoch ms of the last change to this receipt. */
+  readonly at: number
+}
+
+export type OperatorOutcome =
+  | DownMessageDeliveryOutcome
+  | 'held'
+  | 'cancelled'
+  | 'released'
+  | 'not-live'
+  /** The Runtime process that admitted it ended before it recorded what happened. */
+  | 'not-recorded'
+
+/** The journal row of one operator operation: written when it is admitted, and again whenever its
+ *  receipt changes. */
+export interface OperatorOperationRecord extends OperatorReceipt {
+  /** Tells a repeat of the request from another request under the same id. */
+  readonly requestDigest: string
+}
+
+interface Operation {
+  readonly record: OperatorOperationRecord
+  /** It took effect, or may have: whoever decided on the worker as it was before is declined. */
+  readonly acted: boolean
+}
+
+const OPERATION_ID = /^[\w.:@-]{1,180}$/u
+
+const operationArgs = {
+  operationId: {
+    type: 'string',
+    pattern: OPERATION_ID.source,
+    description:
+      'Your stable id for this one operation. A repeat with the same id and arguments returns the ' +
+      'first receipt and has no second effect; other arguments under a used id are refused.',
+  },
+  ifRevision: {
+    type: 'string',
+    description:
+      'The `revision` observe_agent showed for this worker. The operation is declined when the ' +
+      'worker has changed since. Needs `operationId`.',
+  },
+} as const
+
+const steerReceipt = (
+  down: Pick<DownMessageEvent, 'delivered' | 'held' | 'outcome'>,
+): Pick<OperatorReceipt, 'state' | 'outcome'> => {
+  if (down.delivered) return { state: 'applied', outcome: 'delivered' }
+  if (down.held) return { state: 'held', outcome: 'held' }
+  return { state: down.outcome === 'runtime-error' ? 'unknown' : 'refused', outcome: down.outcome }
+}
+
+/**
+ * Operator operations over one manager's workers: each has a caller-owned id, may carry the
+ * revision the operator decided on, and leaves a receipt that a later client can look up. The
+ * coordination journal holds every receipt, so they outlive the Runtime process.
+ */
+export function createOperatorOperations(deps: {
+  readonly opts: CoordinationToolsOptions
+  readonly bus: EventBus<CoordinationEvent>
+  readonly questions: ReturnType<typeof createQuestionLedger>['questions']
+  readonly steerWorker: ReturnType<typeof createDownMessages>['steerWorker']
+  readonly cancelWorker: (
+    workerId: string,
+    reason: string | undefined,
+    current: () => boolean,
+  ) => Promise<CancelledWorker>
+  /** Records how long a call took, as every coordination tool does. */
+  readonly timed: (tool: McpToolDescriptor) => McpToolDescriptor
+}) {
+  const { opts, bus, questions } = deps
+  const operations = new Map<string, Operation>()
+  const running = new Map<string, Promise<void>>()
+  for (const { event } of opts.priorJournal ?? []) {
+    if (event.type !== 'operation') continue
+    const { operation } = event
+    // A message held for a worker that had not started was lost with the process that held it, or
+    // was sent just before that process ended.
+    const record: OperatorOperationRecord =
+      operation.state === 'held'
+        ? { ...operation, state: 'unknown', outcome: 'not-recorded' }
+        : operation
+    operations.set(record.operationId, { record, acted: record.state !== 'refused' })
+  }
+
+  const receiptOf = (operationId: string): OperatorReceipt | undefined => {
+    const known = operations.get(operationId)
+    if (known === undefined) return undefined
+    const { requestDigest: _digest, ...receipt } = known.record
+    return receipt
+  }
+  const publish = (operation: OperatorOperationRecord) =>
+    bus.publish({ type: 'operation', operation }, { queue: false })
+  /** Settle a receipt. If the journal cannot take it, it keeps the truthful `unknown`. */
+  const settle = async (
+    operationId: string,
+    outcome: Pick<OperatorReceipt, 'state' | 'outcome'>,
+  ): Promise<void> => {
+    const record = { ...operations.get(operationId)!.record, ...outcome, at: Date.now() }
+    operations.set(operationId, { record, acted: record.state !== 'refused' })
+    await publish(record).catch(() => undefined)
+  }
+  // A held message is delivered, or dropped, at any time after its first steer event.
+  bus.subscribe(({ event }) => {
+    if (event.type !== 'steer') return
+    const known = operations.get(event.down.receiptId)
+    const outcome = steerReceipt(event.down)
+    if (known !== undefined && known.record.outcome !== outcome.outcome)
+      void settle(event.down.receiptId, outcome)
+  })
+
+  const nodes = () => (opts.scope.observeTree?.() ?? opts.scope.view).nodes
+  const revisionOf = (
+    node: Pick<
+      NodeSnapshot,
+      'id' | 'status' | 'gate' | 'machineWait' | 'failure' | 'settlementPending'
+    >,
+  ): string =>
+    createHash('sha256')
+      .update(
+        JSON.stringify([
+          node.id,
+          node.status,
+          node.gate ?? null,
+          node.machineWait !== undefined,
+          node.failure?.code ?? null,
+          node.settlementPending?.kind ?? null,
+          questions
+            .filter((question) => question.from === node.id)
+            .map(({ id, status }) => [id, status]),
+          [...operations.values()]
+            .filter(({ record, acted }) => acted && record.workerId === node.id)
+            .map(({ record }) => record.operationId),
+        ]),
+      )
+      .digest('hex')
+      .slice(0, 16)
+
+  /** Carry out one admitted operation. Throws only when nothing was attempted. */
+  async function apply(
+    { operationId, kind, workerId }: OperatorOperationRecord,
+    args: Record<string, unknown>,
+    ifRevision: string | undefined,
+  ): Promise<Pick<OperatorReceipt, 'state' | 'outcome'>> {
+    const matches = () => {
+      if (ifRevision === undefined) return true
+      const node = nodes().find((candidate) => candidate.id === workerId)
+      return node !== undefined && revisionOf(node) === ifRevision
+    }
+    let decided: boolean | undefined
+    // Compared again in the same synchronous step as the effect, after every durable write.
+    const current = () => {
+      decided = matches()
+      if (decided)
+        operations.set(operationId, { record: operations.get(operationId)!.record, acted: true })
+      return decided
+    }
+    const changed = { state: 'refused', outcome: 'revision-changed' } as const
+    if (!matches()) return changed
+    try {
+      if (kind === 'steer') {
+        const expect = steerExpectationOf(args.expect)
+        return steerReceipt(
+          await deps.steerWorker(workerId, str(args.instruction, 'instruction'), {
+            interrupt: args.interrupt === true,
+            ...(expect === undefined ? {} : { expect }),
+            operation: { id: operationId, current },
+          }),
+        )
+      }
+      const reason = args.reason === undefined ? undefined : str(args.reason, 'reason')
+      const ended = await deps.cancelWorker(workerId, reason, current)
+      if (ended !== undefined)
+        return { state: 'applied', outcome: 'released' in ended ? 'released' : 'cancelled' }
+      return decided === false ? changed : { state: 'refused', outcome: 'not-live' }
+    } catch (error) {
+      // An authorizer or a journal that refuses throws before the last comparison.
+      if (decided !== true) throw error
+      return { state: 'unknown', outcome: 'runtime-error' }
+    }
+  }
+
+  async function operate(
+    kind: OperatorReceipt['kind'],
+    raw: Record<string, unknown>,
+  ): Promise<OperatorReceipt> {
+    const { operationId: id, ifRevision: revision, ...args } = raw
+    const operationId = str(id, 'operationId')
+    if (!OPERATION_ID.test(operationId))
+      throw new Error(
+        'coordination tools: "operationId" may hold 1 to 180 of A-Z a-z 0-9 _ . : @ -',
+      )
+    const ifRevision = revision === undefined ? undefined : str(revision, 'ifRevision')
+    const workerId = str(args.workerId, 'workerId')
+    const requestDigest = canonicalCandidateDigest([kind, ifRevision ?? null, args])
+    const known = operations.get(operationId)
+    if (known !== undefined) {
+      if (known.record.requestDigest !== requestDigest)
+        throw new Error(
+          `coordination tools: operation ${JSON.stringify(operationId)} already names a different request`,
+        )
+      await running.get(operationId)
+      return receiptOf(operationId)!
+    }
+    const record: OperatorOperationRecord = {
+      operationId,
+      kind,
+      workerId,
+      requestDigest,
+      state: 'unknown',
+      outcome: 'not-recorded',
+      at: Date.now(),
+    }
+    operations.set(operationId, { record, acted: false })
+    const effect = (async () => {
+      try {
+        await publish(record)
+        const outcome = await apply(record, args, ifRevision)
+        // The steer event recorded its own outcome, and a held message may be past it by now.
+        if (operations.get(operationId)!.record.outcome === 'not-recorded')
+          await settle(operationId, outcome)
+      } catch (error) {
+        // Nothing was attempted, so this process lets the same id be used again.
+        operations.delete(operationId)
+        await publish({
+          ...record,
+          state: 'refused',
+          outcome: 'runtime-error',
+          at: Date.now(),
+        }).catch(() => undefined)
+        throw error
+      } finally {
+        running.delete(operationId)
+      }
+    })()
+    running.set(operationId, effect)
+    await effect
+    return receiptOf(operationId)!
+  }
+
+  /** The operator and reader face of the worker tools: revisions, receipts and safe repeats. */
+  const operatorTool = (tool: McpToolDescriptor): McpToolDescriptor => {
+    const extend = (
+      properties: Record<string, unknown>,
+      handler: McpToolDescriptor['handler'],
+    ): McpToolDescriptor => ({
+      ...tool,
+      inputSchema: {
+        ...tool.inputSchema,
+        properties: { ...obj(tool.inputSchema.properties), ...properties },
+      },
+      handler,
+    })
+    if (tool.name === 'steer_agent' || tool.name === 'cancel_worker') {
+      const kind = tool.name === 'steer_agent' ? 'steer' : 'cancel'
+      const operated = deps.timed({
+        ...tool,
+        handler: async (raw) => ({ operation: await operate(kind, obj(raw)) }),
+      })
+      return extend(operationArgs, async (raw) => {
+        const args = obj(raw)
+        if (args.operationId !== undefined) return operated.handler(raw)
+        if (args.ifRevision !== undefined)
+          throw new Error('coordination tools: "ifRevision" needs "operationId"')
+        return tool.handler(raw)
+      })
+    }
+    if (tool.name !== 'observe_agent') return tool
+    return extend(
+      {
+        operationId: {
+          type: 'string',
+          description: 'Instead of workerId: read the receipt of one operator operation.',
+        },
+      },
+      async (raw) => {
+        const args = obj(raw)
+        if (args.operationId !== undefined)
+          return { operation: receiptOf(str(args.operationId, 'operationId')) ?? null }
+        // Read before the observation: a change during it leaves an outdated revision, never a
+        // current revision beside outdated evidence.
+        const all = nodes()
+        const named = args.tree === true ? [] : all.filter((node) => node.id === args.workerId)
+        const revisions = new Map(
+          (named.length > 0 ? named : all).map((node) => [node.id, revisionOf(node)]),
+        )
+        const observed = obj(await tool.handler(raw))
+        const revised = <T extends Record<string, unknown>>(row: T): T => {
+          const revision = typeof row.id === 'string' ? revisions.get(row.id) : undefined
+          return revision === undefined ? row : { ...row, revision }
+        }
+        if (args.tree !== true) return revised(observed)
+        const tree = obj(observed.tree)
+        return {
+          ...observed,
+          tree: { ...tree, nodes: (tree.nodes as Array<Record<string, unknown>>).map(revised) },
+        }
+      },
+    )
+  }
+  return { operatorTool }
+}

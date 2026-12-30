@@ -1,4 +1,7 @@
+import { appendFileSync } from 'node:fs'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -43,8 +46,8 @@ async function rpc(
 }
 
 /** An actual OS process admitted through the public custom worker seam. No model or native
- * profile-materialization claim is made; this worker honestly has no steering inbox. */
-function processWorker(directory: string): MakeWorkerAgent {
+ * profile-materialization claim is made. Without `inbox` it honestly has no steering inbox. */
+function processWorker(directory: string, inbox = false): MakeWorkerAgent {
   return (profile) => {
     const stop = new AbortController()
     let pending: Promise<ExecutorResult<unknown>> | undefined
@@ -53,6 +56,14 @@ function processWorker(directory: string): MakeWorkerAgent {
     let started: number | undefined
     const executor: Executor<unknown> = {
       runtime: 'control-http-process',
+      ...(inbox
+        ? {
+            deliver(message: unknown) {
+              appendFileSync(join(directory, 'inbox.ndjson'), `${JSON.stringify(message)}\n`)
+              return true
+            },
+          }
+        : {}),
       execute(_task, signal) {
         started = performance.now()
         executionSignal = AbortSignal.any([signal, stop.signal])
@@ -150,7 +161,7 @@ async function withControl(
     journal: InMemorySpawnJournal
     audits: CoordinationHttpAudit[]
   }) => Promise<void>,
-  options: { signed?: boolean; ttlMs?: number; lifetime?: AbortSignal } = {},
+  options: { signed?: boolean; ttlMs?: number; lifetime?: AbortSignal; inbox?: boolean } = {},
 ) {
   const directory = await mkdtemp(join(tmpdir(), 'coordination-control-http-'))
   const blobs = new InMemoryResultBlobStore()
@@ -167,7 +178,7 @@ async function withControl(
         {
           scope,
           blobs,
-          makeWorkerAgent: processWorker(directory),
+          makeWorkerAgent: processWorker(directory, options.inbox),
           perWorker: { maxIterations: 2, maxTokens: 1000 },
           toolNames: ['spawn_worker', 'read_journal'],
           authentication: {
@@ -433,4 +444,193 @@ it('expires the separate operator capability at its actual TTL and revokes on sc
     },
     { ttlMs: 1000 },
   )
+})
+
+it('applies an operator operation once across lost answers, clients and Runtime restarts', async () => {
+  await withControl(
+    async ({ mcp, access, scope, directory }) => {
+      const inbox = async () =>
+        (await readFile(join(directory, 'inbox.ndjson'), 'utf8').catch(() => ''))
+          .split('\n')
+          .filter(Boolean)
+      const spawned = toolOutput(
+        await rpc(mcp.url, mcp.headers, 'tools/call', {
+          name: 'spawn_worker',
+          arguments: {
+            profile: {
+              name: 'real-process',
+              harness: 'cli-base',
+              model: { provider: 'offline', default: 'offline/local-process' },
+            },
+            task: 'Remain live until the operator cancels this process.',
+          },
+        }),
+      )
+      const workerId = String(spawned.workerId)
+      const pid = await workerPid(directory)
+      const connect = async (to = access) => {
+        const operator = await connectRemoteSupervisorControl(to)
+        if (operator.operations === undefined) throw new Error('operations were not offered')
+        const { operations } = operator
+        const revision = async () => {
+          const node = (await operator.tree()).nodes.find(({ id }) => id === workerId)
+          expect((await operator.observe(workerId)).agent.revision).toBe(node?.revision)
+          if (node?.revision === undefined) throw new Error('the worker has no revision')
+          return node.revision
+        }
+        return { operations, revision, close: () => operator.close() }
+      }
+
+      const first = await connect()
+      const observed = await first.revision()
+      expect(observed).toMatch(/^[0-9a-f]{16}$/)
+      const instruction = 'Prefer the smaller of the two fixes.'
+      const steer = {
+        kind: 'steer',
+        operationId: 'console-1',
+        workerId,
+        ifRevision: observed,
+        instruction,
+      } as const
+      // Two copies of one request in flight at once, then a console that never read its answer.
+      const [applied, copy] = await Promise.all([
+        first.operations.apply(steer),
+        first.operations.apply(steer),
+      ])
+      expect(applied).toMatchObject({ state: 'applied', outcome: 'delivered', workerId })
+      expect(copy).toEqual(applied)
+      await first.close()
+
+      const second = await connect()
+      try {
+        expect(await second.operations.receipt('console-1')).toEqual(applied)
+        expect(await second.operations.receipt('never-sent')).toBeUndefined()
+        expect(await second.operations.apply(steer)).toEqual(applied)
+        await expect(
+          second.operations.apply({ ...steer, instruction: 'Do something else.' }),
+        ).rejects.toThrow('already names a different request')
+        expect(await inbox()).toHaveLength(1)
+        expect(JSON.stringify(await second.operations.receipt('console-1'))).not.toContain(
+          instruction,
+        )
+
+        // The first instruction changed what a second operator would decide on.
+        expect(await second.operations.apply({ ...steer, operationId: 'console-2' })).toMatchObject(
+          { state: 'refused', outcome: 'revision-changed' },
+        )
+        const now = await second.revision()
+        expect(now).not.toBe(observed)
+        // A refusal changes nothing, so the observation it was refused against still holds.
+        expect(await second.revision()).toBe(now)
+        const rivals = await Promise.all(
+          ['rival-a', 'rival-b'].map((operationId) =>
+            second.operations.apply({ ...steer, operationId, ifRevision: now }),
+          ),
+        )
+        expect(rivals.map(({ outcome }) => outcome).sort()).toEqual([
+          'delivered',
+          'revision-changed',
+        ])
+        expect(await inbox()).toHaveLength(2)
+
+        // A Runtime process that reopens the run holds only what the journal recorded.
+        const reopen = async () => {
+          const { handle } = await serveCoordinationMcpForManager({
+            scope,
+            blobs: new InMemoryResultBlobStore(),
+            makeWorkerAgent: processWorker(directory, true),
+            perWorker: { maxIterations: 2, maxTokens: 1000 },
+            toolNames: ['read_journal'],
+            authentication: true,
+            identity: { runId: 'control-http', actorId: scope.view.root },
+            priorJournal: JSON.parse(JSON.stringify(mcp.history())),
+          })
+          const client = await connect(handle.control)
+          return {
+            ...client,
+            async close() {
+              await client.close()
+              await handle.close()
+            },
+          }
+        }
+        const latest = await second.revision()
+        const third = await reopen()
+        try {
+          expect(await third.operations.receipt('console-1')).toEqual(applied)
+          expect(await third.operations.apply(steer)).toEqual(applied)
+          await expect(
+            third.operations.apply({ ...steer, instruction: 'Do something else.' }),
+          ).rejects.toThrow('already names a different request')
+          // The restart moves no revision, so an observation from before it is judged as before it.
+          expect(await third.revision()).toBe(latest)
+          for (const ifRevision of [observed, now])
+            expect(
+              await third.operations.apply({
+                ...steer,
+                operationId: `late-${ifRevision}`,
+                ifRevision,
+              }),
+            ).toMatchObject({ state: 'refused', outcome: 'revision-changed' })
+          expect(await inbox()).toHaveLength(2)
+        } finally {
+          await third.close()
+        }
+
+        const cancel = { kind: 'cancel', workerId, reason: 'operator is done' } as const
+        expect(
+          await second.operations.apply({ ...cancel, operationId: 'stop-1', ifRevision: observed }),
+        ).toMatchObject({ state: 'refused', outcome: 'revision-changed' })
+        process.kill(pid, 0)
+        const stop = { ...cancel, operationId: 'stop-2', ifRevision: latest }
+        const stopped = await second.operations.apply(stop)
+        expect(stopped).toMatchObject({ state: 'applied', outcome: 'cancelled' })
+        expect(await second.operations.apply(stop)).toEqual(stopped)
+        const fourth = await reopen()
+        try {
+          expect(await fourth.operations.receipt('stop-2')).toEqual(stopped)
+          expect(await fourth.operations.apply(stop)).toEqual(stopped)
+        } finally {
+          await fourth.close()
+        }
+        const recorded = mcp.history().filter(({ event }) => event.type === 'operation')
+        expect(JSON.stringify([stopped, recorded])).not.toMatch(
+          /operator is done|smaller of the two/,
+        )
+      } finally {
+        await second.close()
+      }
+    },
+    { inbox: true },
+  )
+})
+
+it('offers no operations to a client of a Runtime that ignores operation ids', async () => {
+  await withControl(async ({ access }) => {
+    // The same server with the tool schemas an earlier release publishes.
+    const older = createServer(async (request, response) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of request) chunks.push(chunk as Buffer)
+      const answer = await fetch(access.url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...access.headers },
+        body: Buffer.concat(chunks),
+      })
+      const text = (await answer.text()).replaceAll('"operationId"', '"laterArgument"')
+      response.writeHead(answer.status, { 'content-type': 'application/json' }).end(text)
+    })
+    await new Promise<void>((resolve) => older.listen(0, '127.0.0.1', resolve))
+    try {
+      const { port } = older.address() as AddressInfo
+      const operator = await connectRemoteSupervisorControl({
+        ...access,
+        url: `http://127.0.0.1:${port}/`,
+      })
+      expect(operator.operations).toBeUndefined()
+      expect(await operator.cancel('not-owned')).toMatchObject({ error: 'not-live' })
+      await operator.close()
+    } finally {
+      await new Promise((resolve) => older.close(resolve))
+    }
+  })
 })

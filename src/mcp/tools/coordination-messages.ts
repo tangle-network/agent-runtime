@@ -20,6 +20,8 @@ export const downMessageRefusalReasons: Readonly<Record<DownMessageDeliveryOutco
     'runtime-has-no-inbox':
       'that worker runs on an executor with no inbox, so it can never receive a message — re-spawn it on a steerable executor if it must be corrected mid-run',
     'scope-stopped': 'this manager’s scope has stopped, so no further message may be sent from it',
+    'revision-changed':
+      'that worker changed after it was observed, so the message was not sent — read the worker again before deciding',
     'runtime-error':
       'the executor threw while accepting the message; the worker may or may not have received it',
   })
@@ -56,6 +58,8 @@ export type DownMessageDeliveryOutcome =
   | 'not-started'
   | 'runtime-has-no-inbox'
   | 'scope-stopped'
+  /** An operator's message, not sent: the worker is no longer what the operator observed. */
+  | 'revision-changed'
   | 'runtime-error'
 
 /** A durable marker written after authorization and immediately before Runtime calls `Scope.send`.

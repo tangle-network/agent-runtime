@@ -540,6 +540,8 @@ function steerAcknowledgementDetail(outcome: Pick<DownMessageEvent, 'outcome'>):
       return 'the exact worker is live but its inbox is not open at this moment; try again shortly, and read the worker first'
     case 'scope-stopped':
       return 'the owning manager stopped before delivery'
+    case 'revision-changed':
+      return 'the exact worker changed after it was observed, so the steer was not sent'
     case 'runtime-error':
       return 'delivery outcome is unknown after a runtime error'
   }
