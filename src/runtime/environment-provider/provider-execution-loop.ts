@@ -2,13 +2,12 @@ import type { AgentEnvironment } from '@tangle-network/agent-interface/environme
 import { harnessTranscriptUnavailable } from '../harness-transcript'
 import { freezeControlRef } from '../retained-run-binding'
 import { linkAbort } from '../supervise/abortable'
-import { HOST_RESTART_WINDOW_MS, hostRestartReconnect } from '../supervise/host-restart'
 import {
   finalizeRuntimeOwnedPendingExecutor,
   runtimeOwnedExecutorMaterialization,
 } from '../supervise/materialization'
 import type { CarriedModelSelection, RetainedExecutorContext } from '../supervise/retained-executor'
-import { carriedModelSelection } from '../supervise/retained-owner-model-selection'
+import { nextModelSelection } from '../supervise/retained-owner-model-selection'
 import type { MaterializedResources, Spend, UsageEvent } from '../supervise/types'
 import {
   reportedResetAt,
@@ -285,12 +284,7 @@ export async function* runProviderExecution(
   }
 }
 
-/**
- * The model a continued worker runs on: an operator's change holds for the rest of its session. A
- * change the worker already has waits for its session as every read does. With none, the read only
- * looks for one staged between the turns, so a session that stays unreadable for a host restart
- * continues on the model it has.
- */
+/** The model a continued worker runs on: an operator's change holds for the rest of its session. */
 async function nextInvocationModel(
   scope: ProviderExecutorScope,
   retention: RetainedExecutorContext | undefined,
@@ -299,30 +293,19 @@ async function nextInvocationModel(
   const run = scope.state.retained?.controlRef
   if (run === undefined) return undefined
   const { capacityRetryWindowMs } = scope.options
-  const known = retention?.modelSelection !== undefined || !!retention?.modelChanges?.length
-  const patience = Date.now() + Math.min(HOST_RESTART_WINDOW_MS, capacityRetryWindowMs ?? Infinity)
-  const deadlineMs = known
-    ? retention?.deadlineMs
-    : Math.min(patience, retention?.deadlineMs || Infinity)
-  try {
-    return await hostRestartReconnect(signal, deadlineMs, capacityRetryWindowMs).read(
-      'model-selection',
-      run.executionId,
-      retention?.onEvidence,
-      () =>
-        carriedModelSelection({
-          provider: scope.provider,
-          run,
-          accepted: retention?.modelChanges,
-          inherited: retention?.modelSelection,
-          signal,
-        }),
-    )
-  } catch (error) {
-    signal.throwIfAborted()
-    if (known) throw error
-    return undefined
-  }
+  return nextModelSelection(
+    {
+      run,
+      provider: scope.provider,
+      known: retention?.modelChanges?.at(-1) ?? retention?.modelSelection,
+      signal,
+    },
+    {
+      ...(retention?.deadlineMs === undefined ? {} : { deadlineMs: retention.deadlineMs }),
+      ...(capacityRetryWindowMs === undefined ? {} : { capacityRetryWindowMs }),
+      onEvidence: retention?.onEvidence,
+    },
+  )
 }
 
 /** After a refused turn, wait out the pause and open the continuation; undefined ends the execution. */

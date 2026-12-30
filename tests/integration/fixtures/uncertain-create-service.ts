@@ -56,6 +56,10 @@ let observationStreamed = false
 let rootReadOutage = false
 /** The computer is suspended: a session read answers 503 until something wakes it. */
 let suspended = false
+/** The capability request fails, so the provider cannot say what this deployment supports. */
+let discoveryUnavailable = false
+/** A turn that names a predecessor gets no answer and is not admitted. */
+let holdSuccessor = false
 /** The settled turn reported no native session id, so no successor can name it. */
 let nativeSessionUnreported = false
 let rootStartup:
@@ -616,6 +620,10 @@ async function runtime(
     return json(response, 503, { error: { message: 'fixture does not measure compute resources' } })
   }
   if (path === '/capabilities') {
+    if (discoveryUnavailable) {
+      note('capabilities-refused', { environmentId })
+      return jsonError(response, 503, { message: 'capabilities are unavailable' })
+    }
     if (scenario.startsWith('dispatch-')) note('required-capture-capabilities', { environmentId })
     return json(response, 200, {
       ...runtimeCapabilities,
@@ -700,6 +708,12 @@ async function runtime(
     note('stream-http-request', { environmentId, executionId, input, bodyDigest: digest(input) })
     const existing = state.runs.find((candidate) => candidate.executionId === executionId)
     if (input.previousRun !== undefined && !existing) {
+      if (holdSuccessor) {
+        note('successor-held', { environmentId, executionId })
+        holds.add(response)
+        response.once('close', () => holds.delete(response))
+        return
+      }
       if (nativeSessionUnreported)
         return jsonError(response, 409, {
           code: 'NATIVE_PREDECESSOR_UNVERIFIED',
@@ -1082,6 +1096,9 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     if (control.grantSeat === true && rootStartup) rootStartup.seatGranted = true
     if (typeof control.rootReadOutage === 'boolean') rootReadOutage = control.rootReadOutage
     if (typeof control.suspended === 'boolean') suspended = control.suspended
+    if (typeof control.discoveryUnavailable === 'boolean')
+      discoveryUnavailable = control.discoveryUnavailable
+    if (typeof control.holdSuccessor === 'boolean') holdSuccessor = control.holdSuccessor
     if (control.nativeSessionUnreported === true) nativeSessionUnreported = true
     if (typeof control.nativeExactResultObserved === 'string') {
       const result = observedResults.get(control.nativeExactResultObserved)

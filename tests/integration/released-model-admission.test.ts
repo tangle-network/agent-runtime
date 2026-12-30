@@ -1,5 +1,5 @@
 /**
- * Runtime 15.0.9 to 17.0.2 admitted a turn on a chosen model with that model on the turn alone. The
+ * Runtime 15.0.9 to 17.0.3 admitted a turn on a chosen model with that model on the turn alone. The
  * environment, and the profile a credentialed turn binds, kept the registered model. A manager
  * whose turn was in flight when its Runtime was upgraded must rejoin that execution. A refused
  * admission is retried, then abandoned: its live execution is cancelled and the work is paid again.
@@ -21,6 +21,7 @@ import {
   type RetainedExecutorContext,
   retainedExecutorSeamKey,
 } from '../../src/runtime/supervise/retained-executor'
+import { releaseScopeRetainedOwnerForSeatPause } from '../../src/runtime/supervise/retained-owner-seat-switch'
 import {
   bindScopeRetainedOwnerProvider,
   prepareScopeRetainedOwnerTask,
@@ -34,6 +35,7 @@ const ROOT = 'root'
 const OWNER = 'owner'
 const REGISTERED = 'fixture/registered-model'
 const CHOSEN = 'fixture/chosen-model'
+const at = new Date(0).toISOString()
 type Dispatch = Parameters<NonNullable<AgentEnvironment['dispatch']>>[0]
 
 /** The durable test provider, whose session holds the operator's choice for its next turn. */
@@ -113,6 +115,106 @@ function startAsReleased(
   })
 }
 
+/** A manager whose processes share one journal, one blob directory and one provider. */
+async function managerFixture(
+  credentialSource?: 'free',
+  taskToTurn: (task: unknown, profile: AgentProfile) => AgentTurnInput = (task) => ({
+    prompt: String(task),
+  }),
+) {
+  const directory = await mkdtemp(join(tmpdir(), 'released-model-admission-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const profile: AgentProfile = {
+    name: 'manager',
+    harness: 'opencode',
+    model: {
+      provider: 'fixture',
+      default: REGISTERED,
+      ...(credentialSource && { metadata: { credentialSource } }),
+    },
+  }
+  const path = join(directory, 'spawn-journal.jsonl')
+  const seed = new FileSpawnJournal(path)
+  await seed.beginTree(ROOT, at)
+  await seed.appendEvent(ROOT, {
+    kind: 'spawned',
+    id: OWNER,
+    parent: ROOT,
+    label: OWNER,
+    runtime: 'cli',
+    budget: { maxIterations: 1_000, maxTokens: 1_000_000 },
+    seq: 0,
+    at,
+  })
+  const dispatched: Dispatch[] = []
+
+  /** One Runtime process: it holds only what the journal, the blobs and the provider keep. */
+  const openProcess = async () => {
+    const journal = new FileSpawnJournal(path)
+    const blobs = new FileResultBlobStore(join(directory, 'blobs'))
+    const provider = selectingProvider(join(directory, 'provider.json'), dispatched)
+    const { signal } = new AbortController()
+    const scope = { signal } as unknown as Scope<unknown>
+    let diesAt: string | undefined
+    const durable: SpawnJournal = {
+      loadTree: (root) => journal.loadTree(root),
+      beginTree: (root, time) => journal.beginTree(root, time),
+      async appendEvent(root, event) {
+        await journal.appendEvent(root, event)
+        if (event.kind === 'execution-admitted' && event.admission.phase === diesAt)
+          throw new Error('the process ended here')
+      },
+    }
+    registerScopeRetainedOwner(scope, {
+      rootId: ROOT,
+      nodeId: OWNER,
+      journal: durable,
+      blobs,
+      priorEvents: (await journal.loadTree(ROOT)) ?? [],
+      now: () => 0,
+    })
+    bindScopeRetainedOwnerProvider(scope, provider)
+    const context = scopeRetainedOwnerContext(scope)!
+    return {
+      scope,
+      journal,
+      provider,
+      context,
+      dieAt: (phase: 'intent' | 'dispatched') => {
+        diesAt = phase
+      },
+      prepare: (task: string, session?: 'fresh') =>
+        prepareScopeRetainedOwnerTask(scope, task, session),
+      async run(task: unknown) {
+        const executor = providerAsExecutor(provider, { destroyOnSettle: false, taskToTurn })(
+          { profile, harness: 'opencode' },
+          {
+            signal,
+            node: { rootId: ROOT, parentId: OWNER, nodeId: OWNER },
+            seams: { [retainedExecutorSeamKey]: context },
+          },
+        )
+        const events =
+          context.admissions.length > 0
+            ? executor.recover!(task, signal)
+            : executor.execute(task, signal)
+        for await (const _event of events as AsyncIterable<unknown>) {
+          // Consume the production executor through its committed result or its failure.
+        }
+      },
+    }
+  }
+  const rows = async <K extends SpawnEvent['kind']>(kind: K) =>
+    ((await new FileSpawnJournal(path).loadTree(ROOT)) ?? []).filter(
+      (event): event is Extract<SpawnEvent, { kind: K }> => event.kind === kind,
+    )
+  const intents = async () =>
+    (await rows('execution-admitted')).flatMap(({ admission }) =>
+      admission.phase === 'intent' ? [admission] : [],
+    )
+  return { profile, dispatched, openProcess, rows, intents }
+}
+
 it.each([
   ['intent', undefined, 'default'],
   ['dispatched', undefined, 'default'],
@@ -123,112 +225,25 @@ it.each([
 ] as const)(
   'rejoins a turn on a chosen model that an earlier release admitted up to its %s (credential: %s, %s mapping)',
   async (lastPhase, credentialSource, mapping) => {
-    const directory = await mkdtemp(join(tmpdir(), 'released-model-admission-'))
-    onTestFinished(() => rm(directory, { recursive: true, force: true }))
-    const profile: AgentProfile = {
-      name: 'manager',
-      harness: 'opencode',
-      model: {
-        provider: 'fixture',
-        default: REGISTERED,
-        ...(credentialSource && { metadata: { credentialSource } }),
-      },
-    }
     // A caller's own mapping may put anything of the registered profile into the turn.
-    const taskToTurn = (task: unknown): AgentTurnInput =>
+    const taskToTurn = (task: unknown, registered: AgentProfile): AgentTurnInput =>
       mapping === 'default'
         ? { prompt: String(task) }
-        : { prompt: `${String(task)}, registered on ${REGISTERED}`, profile }
-    const path = join(directory, 'spawn-journal.jsonl')
-    const at = new Date(0).toISOString()
-    const seed = new FileSpawnJournal(path)
-    await seed.beginTree(ROOT, at)
-    await seed.appendEvent(ROOT, {
-      kind: 'spawned',
-      id: OWNER,
-      parent: ROOT,
-      label: OWNER,
-      runtime: 'cli',
-      budget: { maxIterations: 1_000, maxTokens: 1_000_000 },
-      seq: 0,
-      at,
-    })
-    const dispatched: Dispatch[] = []
-
-    /** One Runtime process: it holds only what the journal, the blobs and the provider keep. */
-    const openProcess = async () => {
-      const journal = new FileSpawnJournal(path)
-      const blobs = new FileResultBlobStore(join(directory, 'blobs'))
-      const provider = selectingProvider(join(directory, 'provider.json'), dispatched)
-      const { signal } = new AbortController()
-      const scope = { signal } as unknown as Scope<unknown>
-      let dies = false
-      const durable: SpawnJournal = {
-        loadTree: (root) => journal.loadTree(root),
-        beginTree: (root, time) => journal.beginTree(root, time),
-        async appendEvent(root, event) {
-          await journal.appendEvent(root, event)
-          if (dies && event.kind === 'execution-admitted' && event.admission.phase === lastPhase)
-            throw new Error('the process ended here')
-        },
-      }
-      registerScopeRetainedOwner(scope, {
-        rootId: ROOT,
-        nodeId: OWNER,
-        journal: durable,
-        blobs,
-        priorEvents: (await journal.loadTree(ROOT)) ?? [],
-        now: () => 0,
-      })
-      bindScopeRetainedOwnerProvider(scope, provider)
-      const context = scopeRetainedOwnerContext(scope)!
-      return {
-        provider,
-        context,
-        dieAtLastPhase: () => {
-          dies = true
-        },
-        prepare: (task: string) => prepareScopeRetainedOwnerTask(scope, task),
-        async run(task: unknown) {
-          const executor = providerAsExecutor(provider, {
-            destroyOnSettle: false,
-            taskToTurn: (input, registered) => {
-              expect(registered.model?.default).toBe(REGISTERED)
-              return taskToTurn(input)
-            },
-          })(
-            { profile, harness: 'opencode' },
-            {
-              signal,
-              node: { rootId: ROOT, parentId: OWNER, nodeId: OWNER },
-              seams: { [retainedExecutorSeamKey]: context },
-            },
-          )
-          const events =
-            context.admissions.length > 0
-              ? executor.recover!(task, signal)
-              : executor.execute(task, signal)
-          for await (const _event of events as AsyncIterable<unknown>) {
-            // Consume the production executor through its committed result or its failure.
+        : {
+            prompt: `${String(task)}, registered on ${registered.model?.default}`,
+            profile: registered,
           }
-        },
-      }
-    }
-    const rows = async <K extends SpawnEvent['kind']>(kind: K) =>
-      ((await new FileSpawnJournal(path).loadTree(ROOT)) ?? []).filter(
-        (event): event is Extract<SpawnEvent, { kind: K }> => event.kind === kind,
-      )
-    const intents = async () =>
-      (await rows('execution-admitted')).flatMap(({ admission }) =>
-        admission.phase === 'intent' ? [admission] : [],
-      )
+    const { profile, dispatched, openProcess, rows, intents } = await managerFixture(
+      credentialSource,
+      taskToTurn,
+    )
 
     const released = await openProcess()
     await released.run(await released.prepare('do the first part'))
     const second = await released.prepare('do the second part')
-    released.dieAtLastPhase()
+    released.dieAt(lastPhase)
     await expect(
-      startAsReleased(released.provider, profile, released.context, taskToTurn(second)),
+      startAsReleased(released.provider, profile, released.context, taskToTurn(second, profile)),
     ).rejects.toThrow()
     const written = await intents()
     expect(written).toHaveLength(2)
@@ -246,7 +261,7 @@ it.each([
     // One dispatch of the open turn in all, with the request the earlier release admitted.
     expect(dispatched).toHaveLength(2)
     expect(dispatched[1]).toMatchObject({
-      prompt: taskToTurn('do the second part').prompt,
+      prompt: taskToTurn('do the second part', profile).prompt,
       model: CHOSEN,
       executionId: written[1]?.executionId,
     })
@@ -259,11 +274,57 @@ it.each([
     await upgraded.run(await upgraded.prepare('do the third part'))
     expect(dispatched).toHaveLength(3)
     expect(dispatched[2]).toMatchObject({
-      prompt: taskToTurn('do the third part').prompt,
+      prompt: taskToTurn('do the third part', profile).prompt,
       model: CHOSEN,
     })
     expect(dispatched[2]?.profile?.model?.default).toBe(
       credentialSource || mapping === 'profile' ? CHOSEN : undefined,
     )
+  },
+)
+
+it.each(['given back', 'left for a fresh session'] as const)(
+  'keeps a model staged between two turns when the session it was staged in is %s',
+  async (how) => {
+    const { dispatched, openProcess, rows } = await managerFixture()
+    const manager = await openProcess()
+    await manager.run(await manager.prepare('do the first part'))
+    const [first] = (await rows('execution-admitted')).flatMap(({ admission }) =>
+      admission.phase === 'dispatched' ? [admission.controlRef] : [],
+    )
+    if (how === 'given back') {
+      // The newest checkpoint holds the environment, so a pause of the seat gives it back.
+      await manager.journal.appendEvent(ROOT, {
+        kind: 'workspace-checkpoint',
+        id: OWNER,
+        provider: manager.provider.name,
+        environmentId: first!.environmentId,
+        checkpoint: {
+          checkpointId: 'checkpoint-1',
+          provider: manager.provider.name,
+          source: first!,
+          idempotencyKey: 'checkpoint-key',
+          requestDigest: canonicalCandidateDigest({ checkpoint: 1 }),
+          createdAt: at,
+        },
+        seq: 1_000,
+        at,
+      })
+      await releaseScopeRetainedOwnerForSeatPause(manager.scope, at)
+      const [teardown] = await rows('environment-teardown')
+      expect(teardown).toMatchObject({ environmentId: first!.environmentId, destroyed: true })
+      expect(teardown?.modelSelection?.request.modelChange.model).toBe(CHOSEN)
+    }
+    const next = how === 'given back' ? await openProcess() : manager
+    await next.run(
+      await next.prepare('do the second part', how === 'given back' ? undefined : 'fresh'),
+    )
+
+    const input = (await rows('execution-input'))[1]
+    expect(input?.modelSelection?.request.modelChange.model).toBe(CHOSEN)
+    // The next turn does not continue the first one, so it names no predecessor.
+    expect(input).not.toHaveProperty('previousRun')
+    expect(dispatched[1]).toMatchObject({ model: CHOSEN })
+    expect(dispatched[1]?.sessionId).not.toBe(first!.sessionId)
   },
 )

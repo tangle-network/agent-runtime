@@ -6,6 +6,7 @@ import {
   ownerWorkspaceRetentionFailures,
   reconcileOwnerWorkspaceBeforeReuse,
 } from './retained-owner-evidence'
+import { stagedModelSelection } from './retained-owner-model-selection'
 import { type OwnerState, owners } from './retained-owner-state'
 import { scopeRetainedOwnerTurnEnded } from './retained-owner-turn-lifecycle'
 import type { Scope, SpawnEvent } from './types'
@@ -99,6 +100,8 @@ async function retireCheckpointed(
     event.environmentId === environmentId
   if (owned.some(unusable)) return
   const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(30_000)])
+  // Its session goes with the environment, and the choice an operator staged there must not.
+  const staged = await stagedModelSelection(provider, owned, environmentId, signal)
   const environment = await runAbortable(
     () => provider.get!(environmentId),
     signal,
@@ -120,7 +123,8 @@ async function retireCheckpointed(
     provider: provider.name,
     environmentId,
     destroyed: true,
-    detail,
+    detail: staged.unread ? `${detail}; a model staged in its session could not be read` : detail,
+    ...(staged.modelSelection && { modelSelection: staged.modelSelection }),
     seq: nextSequence(),
     at: new Date(args.now()).toISOString(),
   })

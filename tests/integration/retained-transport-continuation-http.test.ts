@@ -34,7 +34,9 @@ it.each([
   ['chunk', 'untyped'],
   ['chunk', 'success', 'moved, then its computer is suspended'],
   ['chunk', 'success', 'moved, but its turn reported no native session'],
+  ['chunk', 'success', 'moved, then its provider cannot be asked once'],
   ['chunk', 'success', 'not moved, and its session cannot be read'],
+  ['chunk', 'success', 'not moved, and its provider cannot be asked'],
 ] as const)(
   'retains transport continuation authority through SDK HTTP (%s/%s, %s)',
   async (phase, mode, between?: string) => {
@@ -54,8 +56,10 @@ it.each([
       await fixture.control({ finish: true })
       // How many lookups the suspended computer sleeps through; undefined while it runs.
       let sleepsThrough: number | undefined
+      // Tangle answers a failed capability request with an environment that controls no run.
+      const outage = between?.includes('cannot be asked') ? 'discoveryUnavailable' : 'suspended'
       const suspend = async (lookups: number) => {
-        await fixture.control({ suspended: true })
+        await fixture.control({ [outage]: true })
         sleepsThrough = lookups
       }
       const tangle = createTangleProvider({
@@ -73,7 +77,7 @@ it.each([
         get: async (id, options) => {
           if (sleepsThrough !== undefined && sleepsThrough-- === 0) {
             sleepsThrough = undefined
-            await fixture.control({ suspended: false })
+            await fixture.control({ [outage]: false })
           }
           return tangle.get!(id, options)
         },
@@ -119,7 +123,7 @@ it.each([
         expect(acknowledgement).toMatchObject({ status: 'queued' })
         const unreported = between?.includes('no native session')
         if (unreported) await fixture.control({ nativeSessionUnreported: true })
-        else await suspend(0)
+        else await suspend(outage === 'suspended' ? 0 : 1)
         return {
           modelSelection: { request, acknowledgement },
           ...(!unreported && { previousRun: run }),
@@ -212,10 +216,33 @@ it.each([
       if (continues) expect(pauses[0]).toMatchObject({ signal: 'TRANSPORT_LOST' })
       const inputs = reopened?.filter((row) => row.kind === 'execution-input') ?? []
       expect(inputs).toHaveLength(invocations)
-      if (between !== undefined)
-        expect(state.requests.some((row) => row.kind === 'suspended-session-read')).toBe(
-          nextModel === undefined,
+      if (between !== undefined) {
+        const refused = state.requests.map((row) => row.kind)
+        expect(refused.includes('suspended-session-read')).toBe(
+          nextModel === undefined && outage === 'suspended',
         )
+        expect(refused.includes('capabilities-refused')).toBe(outage === 'discoveryUnavailable')
+        // A worker that goes on without an answer says so in its journal.
+        const evidence = await Promise.all(
+          (reopened ?? []).flatMap((row) =>
+            row.kind === 'execution-evidence' ? [context.blobs.get(row.outRef)] : [],
+          ),
+        )
+        const unread = evidence.filter(
+          (row) => (row as { kind?: unknown } | undefined)?.kind === 'model-selection-unread',
+        )
+        expect(unread).toMatchObject(
+          nextModel === undefined
+            ? [
+                {
+                  kind: 'model-selection-unread',
+                  executionId: state.runs[0]!.executionId,
+                  reason: outage === 'suspended' ? 'failed' : 'unanswered',
+                },
+              ]
+            : [],
+        )
+      }
       if (changed !== undefined) {
         expect(inputs[1]).toMatchObject(changed)
         expect(Object.hasOwn(inputs[1]!, 'previousRun')).toBe('previousRun' in changed)

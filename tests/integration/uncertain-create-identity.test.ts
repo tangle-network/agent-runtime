@@ -932,6 +932,91 @@ describe('accepted native recovery and historical identities', () => {
     )
   }, 120_000)
 
+  /** Move the running root to another model, as an operator does. */
+  async function moveRoot(fixture: ProcessFixture, boundary: 'next_turn' | 'next_model_request') {
+    const journal = new FileSpawnJournal(join(fixture.directory, 'run', 'spawn-journal.jsonl'))
+    const target = { journal, runId: rootId, nodeId: rootId }
+    await fixture.wait(
+      'first dispatch committed',
+      async () => (await readActiveRetainedNodeControl(target)) !== null,
+    )
+    const run = (await readActiveRetainedNodeControl(target))!.controlRef
+    const provider = fixtureProvider(fixture, run.provider)
+    const handle = await reconnectRetainedRun({ provider, controlRef: run })
+    const request = {
+      operationId: 'select-second-model',
+      run,
+      modelChange: { model: 'fixture-next-model', boundary },
+    }
+    const acknowledgement = await handle?.changeModel?.(request)
+    expect(acknowledgement).toMatchObject({ status: 'queued' })
+    return { run, modelSelection: { request, acknowledgement } }
+  }
+
+  function modelsRun(state: ServiceState) {
+    return state.runs.map((native) => object(object(native.backend.profile).model).default)
+  }
+
+  it('keeps an accepted model when its owner is killed and the box is lost before the next turn starts', async () => {
+    await withFixture('model-selection', executables, async (fixture) => {
+      await fixture.control({ holdSuccessor: true })
+      const { modelSelection } = await moveRoot(fixture, 'next_model_request')
+      await fixture.control({ finish: true })
+      await fixture.wait('the second turn is sent and gets no answer', async () =>
+        requests(await fixture.state(), 'successor-held').length > 0,
+      )
+      await fixture.killCoordinator()
+      const [, sealed, ...more] = inputs(await fixture.events())
+      expect(sealed?.modelSelection).toEqual(modelSelection)
+      expect(more).toEqual([])
+      await fixture.control({ holdSuccessor: false, lost: ['box-1'] })
+      await fixture.resume()
+      await fixture.wait('the replacement turns settle the run', async () =>
+        fixture.outcomes().some((row) => row.kind === 'settled'),
+      )
+      const state = await fixture.state()
+      expect(state.runs.map((native) => native.environmentId)).toEqual(['box-1', 'box-2', 'box-2'])
+      expect(modelsRun(state)).toEqual([
+        'fixture-model',
+        'fixture-next-model',
+        'fixture-next-model',
+      ])
+      const replacement = inputs(await fixture.events())[2]
+      expect(replacement?.modelSelection).toEqual(modelSelection)
+      expect(replacement).not.toHaveProperty('previousRun')
+    })
+  }, 120_000)
+
+  it('waits for a staged model while the provider cannot say what its box supports', async () => {
+    await withFixture('model-selection', executables, async (fixture) => {
+      const { run, modelSelection } = await moveRoot(fixture, 'next_turn')
+      await fixture.control({ discoveryUnavailable: true, finish: true })
+      await fixture.wait('the read waits, or the next turn was sealed without it', async () => {
+        const events = await fixture.events()
+        if (inputs(events).length > 1) return true
+        const blobs = new FileResultBlobStore(join(fixture.directory, 'run', 'blobs'))
+        const evidence = await Promise.all(
+          events.flatMap((event) =>
+            event.kind === 'execution-evidence' ? [blobs.get(event.outRef)] : [],
+          ),
+        )
+        return evidence
+          .map(object)
+          .some((row) => row.kind === 'retained-read' && row.operation === 'model-selection')
+      })
+      await fixture.control({ discoveryUnavailable: false })
+      await fixture.wait('the run settles', async () =>
+        fixture.outcomes().some((row) => row.kind === 'settled'),
+      )
+      expect(inputs(await fixture.events())[1]).toMatchObject({ modelSelection, previousRun: run })
+      expect(modelsRun(await fixture.state())).toEqual([
+        'fixture-model',
+        'fixture-next-model',
+        'fixture-next-model',
+      ])
+    })
+  }, 120_000)
+
   it('stops repeated root gateway reads at the attempt limit when its caller allows no wait', async () => {
     await withFixture(
       'accepted',

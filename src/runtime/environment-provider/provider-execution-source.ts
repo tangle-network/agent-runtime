@@ -139,7 +139,7 @@ function assertReplayMaterial(
   const forms: Array<Pick<RetainedMaterial, 'environment' | 'turn'>> = [{ environment, turn: sent }]
   // An older admission may have relied on the create-time profile, with none on its turn.
   if (selectedTurn !== turn) forms.push({ environment, turn: { ...turn, turnId } })
-  // Runtime 15.0.9 to 17.0.2 put a chosen model on the turn alone and kept the registered profile.
+  // Runtime 15.0.9 to 17.0.3 put a chosen model on the turn alone and kept the registered profile.
   if (args.retention?.modelSelection !== undefined)
     forms.push({
       environment: { ...environment, profile: args.scope.createProfile },
