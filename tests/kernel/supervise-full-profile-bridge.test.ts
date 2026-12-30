@@ -24,10 +24,12 @@ import {
   type HarnessTranscriptEvidence,
   harnessTranscriptArtifact,
 } from '../../src/runtime/harness-transcript'
+import { withRuntimeLimits } from '../../src/runtime/runtime-limits'
 import type { BridgeSeam } from '../../src/runtime/supervise/bridge-config'
 import type { DriverAttemptRecord } from '../../src/runtime/supervise/driver-attempt-evidence'
+import { LEAF_CONTINUATION_TASK } from '../../src/runtime/supervise/leaf-continuation'
 import { cancelRun, readRunCancellation } from '../../src/runtime/supervise/run-cancellation'
-import type { ExecutorConfig } from '../../src/runtime/supervise/runtime'
+import { createExecutor, type ExecutorConfig } from '../../src/runtime/supervise/runtime'
 import { createRootHandle } from '../../src/runtime/supervise/supervisor'
 import type { NodeId, SpawnEvent, SpawnJournal } from '../../src/runtime/supervise/types'
 import { testContinuation } from '../helpers/continuation'
@@ -1263,6 +1265,53 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
     ])
     expect(attempts[0]?.error).toContain('sent nothing for 300 ms with no tool call open')
     expect(cancels).toEqual([chats[0]])
+  })
+
+  it('continues a worker in its session when its model goes silent past the run limit', async () => {
+    const chats: BridgeRequest[] = []
+    const cancels: string[] = []
+    server = createBridgeServer(
+      async (req, res) => {
+        const cancelled = cancelledRunId(req.url)
+        if (cancelled !== undefined) {
+          cancels.push(cancelled)
+          respondWithTerminalCancellation(res, cancelled)
+          return
+        }
+        const body = await readJson(req)
+        chats.push(body)
+        if (chats.length > 1) {
+          respondWithBridgeStream(res, body, successStream('finished after the silent call'))
+          return
+        }
+        res.writeHead(200, {
+          'content-type': 'text/event-stream',
+          'x-run-id': body.run_id,
+          'x-run-request-digest': TEST_RUN_DIGEST,
+        })
+        const delta = { choices: [{ delta: { content: 'I think about' } }] }
+        res.write(numberSseDataFrames(`data: ${JSON.stringify(delta)}\n\n`))
+      },
+      { toolCallSpans: true },
+    )
+    await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as AddressInfo
+    const { signal } = new AbortController()
+    const executor = createExecutor({
+      backend: 'bridge',
+      bridgeUrl: `http://127.0.0.1:${port}`,
+      bridgeBearer: 'test-token',
+    })({ profile: codexTestProfile('worker'), harness: null }, { signal })
+    await withRuntimeLimits({ 'model-silence-seconds': 0.3 }, async () => {
+      for await (const _event of executor.execute('Do the work.', signal) as AsyncIterable<unknown>);
+    })
+    expect(chats.map(({ messages }) => messages.at(-1)?.content)).toEqual([
+      'Do the work.',
+      LEAF_CONTINUATION_TASK,
+    ])
+    expect(chats[1]?.session_id).toBe(chats[0]?.session_id)
+    expect(cancels).toEqual([chats[0]?.run_id])
+    expect(JSON.stringify(executor.resultArtifact())).toContain('finished after the silent call')
   })
 
   it('keeps a turn whose tool call stays open longer than modelSilenceMs', async () => {

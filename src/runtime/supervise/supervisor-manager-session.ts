@@ -290,8 +290,12 @@ function managerInboxRoute(
           receipt.status === 'failed' &&
           ((receipt.cause === 'unavailable' && controls.receiveLeadMessage(message)) ||
             (receipt.cause === 'closed' && nextTurnInbox.deliver(message)))
-        if (receipt.status === 'failed' && receipt.cause === 'unavailable')
-          if (typeof messageId === 'string') state.refusals.refused(messageId, receipt.reason)
+        if (
+          receipt.status === 'failed' &&
+          receipt.cause === 'unavailable' &&
+          typeof messageId === 'string'
+        )
+          state.refusals.refused(messageId, receipt.reason)
         if (!queued && typeof original === 'function') original(receipt)
       },
     }
