@@ -1,7 +1,7 @@
 import { contentAddress } from '../../durable/content-address'
 import { RuntimeRunStateError } from '../../errors'
 import { bindRuntimeLimits } from '../runtime-limits'
-import { abortReason, RunCancellationReason, runAbortable } from './abortable'
+import { abortReason, linkAbort, RunCancellationReason, runAbortable } from './abortable'
 import type { BudgetPool } from './budget'
 import {
   armAcceptedResultGrace,
@@ -9,7 +9,7 @@ import {
   lastReportedActivityAt,
   ROOT_DEADLINE_REASON,
 } from './deadline'
-import { runTree } from './finalizer'
+import { type FinalizerSettled, runTree } from './finalizer'
 import { runtimeOwnedScopeOwnerControl } from './materialization'
 import {
   bindScopeRetainedOwnerProvider,
@@ -72,6 +72,7 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
     const rootAct = root.act.bind(root)
     const rootDeliver = root.deliver?.bind(root)
     const rootResultAccepted = root.resultAccepted?.bind(root)
+    const resultFromSettled = root.resultFromSettled?.bind(root)
     const now = opts.now ?? Date.now
     assertRootIdentity(opts)
     // Reserve the attached control synchronously, before the first journal access: a handle is
@@ -108,7 +109,7 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
       const deadline = armRootDeadline(opened.pool, opts, now, rootResultAccepted, cascade, () =>
         lastReportedActivityAt(root.progress?.()),
       )
-      const settled = await executeRoot<Out>({
+      const executed = await executeRoot<Out>({
         run: () => rootAct(task, scope),
         scope: openScope,
         intake,
@@ -127,6 +128,12 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
       // than return an untrustworthy `spentTotal`; a NO-winner run reports it as an integrity
       // finding, since discarding a whole pursuit over cleanup bookkeeping is worse (#1181).
       const leakedReservations = opened.pool.openReservations()
+      const settled =
+        resultFromSettled === undefined || leakedReservations.length > 0
+          ? executed
+          : await finishStoppedRoot(executed, deadline, opts, (workers) =>
+              resultFromSettled(workers, scope),
+            )
       return await settleRootResult<Out>({
         ...settled,
         controller: intake.controller,
@@ -325,6 +332,8 @@ interface RootSettled<Out> {
    *  own teardown turns healthy children `down` and misreported a crashed driver as `all-children-down`. */
   readonly allChildrenDownAtSettle: boolean
   readonly teardownUnconfirmed: ReadonlyArray<UnconfirmedTeardown>
+  /** The check of the finished workers' results threw (see `finishStoppedRoot`). */
+  readonly finalCheck?: DriverRejection
 }
 
 /** Run the root's `act`, then hold the join barrier over every child it left. */
@@ -426,6 +435,69 @@ async function executeRoot<Out>(root: RootExecution): Promise<RootSettled<Out>> 
     allChildrenDownAtSettle,
     teardownUnconfirmed: join.teardownUnconfirmed,
   }
+}
+
+/**
+ * The deadline stops the root's turn, not work already handed in. A worker settles `done` after it
+ * only when its result was accepted or its work had ended before it, so every such row counts, and
+ * the root's own check decides. That check gets the time an accepted turn gets to end. When it gives
+ * no answer the run still ends on its deadline, with the reason beside it.
+ */
+async function finishStoppedRoot<Out>(
+  settled: RootSettled<Out>,
+  deadline: RootDeadline,
+  opts: SupervisorOpts,
+  resultFrom: (workers: ReadonlyArray<FinalizerSettled>) => Promise<Out | undefined>,
+): Promise<RootSettled<Out>> {
+  const stopped = deadline.exceeded && (settled.executionAborted || !settled.actOutcome.ok)
+  if (!stopped || opts.signal?.aborted) return settled
+  const workers = settledWorkers((await opts.journal.loadTree(opts.runId)) ?? [], opts.runId)
+  if (!workers.some((worker) => worker.valid)) return settled
+  const limit = linkAbort(...(opts.signal ? [opts.signal] : []))
+  const clearLimit = armAcceptedResultGrace(
+    () => undefined,
+    () => limit.abort('the check of the finished results gave no answer in time'),
+  )
+  try {
+    const out = await runAbortable(() => resultFrom(workers), limit.signal, 'run cancelled')
+    return out === undefined
+      ? settled
+      : { ...settled, actOutcome: { ok: true, out }, executionAborted: false }
+  } catch (error) {
+    return opts.signal?.aborted ? settled : { ...settled, finalCheck: { error } }
+  } finally {
+    clearLimit()
+    limit.release()
+  }
+}
+
+/** The root's workers as its finalizer reads them. An analyst reviews work and delivers none, and
+ *  what settled before the latest reopen of a settled run is what the operator asked to go beyond. */
+function settledWorkers(
+  events: ReadonlyArray<SpawnEvent>,
+  runId: string,
+): ReadonlyArray<FinalizerSettled> {
+  const assigned = new Set<string>()
+  const workers = new Map<string, FinalizerSettled>()
+  for (const event of events) {
+    if (event.kind === 'spawned') {
+      if (event.parent === runId && !event.assignmentId?.startsWith('analyst:'))
+        assigned.add(event.id)
+    } else if (event.kind === 'reopened') {
+      if (event.id === runId && event.prior !== undefined) workers.clear()
+    } else if (event.kind === 'settled' && assigned.has(event.id)) {
+      workers.set(event.id, {
+        id: event.id,
+        status: event.status,
+        ...(event.verdict === undefined
+          ? {}
+          : { score: event.verdict.score, valid: event.verdict.valid }),
+        ...(event.outRef === undefined ? {} : { outRef: event.outRef }),
+        ...(event.reason === undefined ? {} : { reason: event.reason }),
+      })
+    }
+  }
+  return [...workers.values()]
 }
 
 interface RootSettlement<Out> extends RootSettled<Out> {
@@ -542,7 +614,15 @@ async function noWinner<Out>(
   // drops the driver's error from the record. A tripped breaker still owns the abort it raised.
   const driverThrew =
     rejection !== undefined && lifecycle === 'all-children-down' && !settled.breaker.tripped()
-  if (lifecycle !== undefined && !driverThrew) return { ...common, reason: lifecycle }
+  if (lifecycle !== undefined && !driverThrew) {
+    return {
+      ...common,
+      reason: lifecycle,
+      ...(settled.finalCheck === undefined
+        ? {}
+        : { finalCheckError: describeRejection(settled.finalCheck.error) }),
+    }
+  }
   // The driver threw and nothing above explains it: the driver is the fault (the only `error` arm).
   if (rejection !== undefined) {
     return { ...common, reason: 'driver-failed', error: describeRejection(rejection.error) }

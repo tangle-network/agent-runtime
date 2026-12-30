@@ -6,6 +6,7 @@ import type { ToolLoopChat } from '../tool-loop'
 import { admitContinuationPolicy } from './continuation'
 import type { PriorCoordination } from './coordination-log'
 import { driverAgent } from './driver-brain-agent'
+import { bestDelivered, runFinalizer, runTree } from './finalizer'
 import { isRuntimeFlowBrain, runtimeFlowAgent } from './flow-brain'
 import { createInbox } from './inbox'
 import { assertExecutableAgentProfile } from './model-policy'
@@ -116,9 +117,9 @@ export function buildSupervisorAgent(
       resolveTools,
       observeNodeEvent,
     })
-    return runtimeFlowAgent(agent, testBrain)
+    return withSettledResult(runtimeFlowAgent(agent, testBrain), deps)
   }
-  return externalSupervisorAgent({
+  const agent = externalSupervisorAgent({
     name,
     deps,
     profile: stableProfile,
@@ -131,6 +132,25 @@ export function buildSupervisorAgent(
     resolveTools,
     observeNodeEvent,
   })
+  return withSettledResult(agent, deps)
+}
+
+/** Only a declared check can tell a finished assignment from one worker's part of it, so a manager
+ *  without one has no result once its turn is stopped. Set in place: attestation is by identity. */
+function withSettledResult(
+  agent: Agent<unknown, unknown>,
+  { deliverable, finalizer, blobs }: SupervisorAgentDeps,
+): Agent<unknown, unknown> {
+  if (deliverable === undefined) return agent
+  agent.resultFromSettled = (settled, scope) =>
+    runFinalizer(finalizer ?? bestDelivered, {
+      settled,
+      blobs,
+      tree: runTree(scope),
+      budget: scope.budget,
+      deliverable,
+    })
+  return agent
 }
 
 /** Refuse a dependency that the profile's arm would silently ignore, before any compute. */
