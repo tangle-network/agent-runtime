@@ -85,7 +85,9 @@ export const RUNTIME_LIMITS = Object.freeze([
       'so a long quiet tool is never cut. Reached: the exact execution is stopped, and after the ' +
       'provider confirms the stop the turn goes on in the same session: a worker continues, up to ' +
       '`same-cause-attempts` silent turns in a row without text or a tool call, and a manager is ' +
-      'driven again. An execution that had already ended is settled by its result, never run ' +
+      'driven again. A worker that writes a little in every silent turn starts the count again, so ' +
+      "only the run's deadline or a cancel ends it. An execution that had already " +
+      'ended is settled by its result, never run ' +
       'again; a Bridge run whose result cannot be read stays pending. A stop the provider does ' +
       'not confirm is asked for again. A Bridge ' +
       "backend's `modelSilenceMs` takes precedence.",
