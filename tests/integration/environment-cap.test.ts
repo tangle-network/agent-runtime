@@ -163,6 +163,117 @@ it('a manager whose environment expires continues from its checkpoint at a bound
   expect(await left(), story).toEqual([])
 })
 
+it('at a bound of two, an expired environment gives its place although the current one cannot', {
+  timeout: 90_000,
+}, async () => {
+  const { run, moments, left, journal } = await team('two', 'expired', 'start', 'manager')
+  const ended = await run()
+  const seen = await moments()
+  // What a worker that is refused a place ends on.
+  expect(
+    (await journal())
+      .filter(({ kind }) => kind === 'settled')
+      .map((event) => JSON.stringify(event))
+      .filter((row) => row.includes('every place is held by')),
+  ).toEqual([])
+  const story = `${ended.err}${ended.out}\n${seen.map((moment) => JSON.stringify(moment)).join('\n')}`
+  expect(ended.code, story).toBe(0)
+  expect(JSON.parse(ended.out.trim()), story).toMatchObject({ kind: 'winner', open: 0, waiting: 0 })
+  expect(Math.max(...seen.map((moment) => moment.open)), story).toBe(2)
+  for (const moment of seen) expect(moment.counted, story).toBeGreaterThanOrEqual(moment.open)
+  const { environmentId } = seen.find(({ what }) => what === 'expired')!
+  const at = (found: (moment: Moment) => boolean) => seen.findIndex(found)
+  const freed = at((moment) => moment.what === 'delete' && moment.environmentId === environmentId)
+  expect(freed, story).toBeGreaterThan(0)
+  expect(freed, story).toBeLessThan(
+    at(({ what, role }) => what === 'create' && role.startsWith('worker')),
+  )
+  // The manager keeps the one it continues in, which no checkpoint can replace.
+  expect(
+    seen.filter(({ what, role }) => what === 'create' && role === 'manager'),
+    story,
+  ).toHaveLength(2)
+  for (const worker of ['worker-a', 'worker-b'])
+    expect(
+      seen.filter(({ what, role }) => what === 'dispatch' && role === worker),
+      story,
+    ).toHaveLength(1)
+  expect(await left(), story).toEqual([])
+})
+
+it('an environment that expires after its turn, while its manager waits, gives its place', {
+  timeout: 90_000,
+}, async () => {
+  const { run, moments, left, journal } = await team('one', 'expired', 'idle', 'manager')
+  const ended = await run()
+  const seen = await moments()
+  const events = await journal()
+  expect(
+    events
+      .filter(({ kind }) => kind === 'settled')
+      .map((event) => JSON.stringify(event))
+      .filter((row) => row.includes('every place is held by')),
+  ).toEqual([])
+  const story = `${ended.err}${ended.out}\n${seen.map((moment) => JSON.stringify(moment)).join('\n')}`
+  expect(ended.code, story).toBe(0)
+  expect(JSON.parse(ended.out.trim()), story).toMatchObject({ kind: 'winner', open: 0, waiting: 0 })
+  expect(Math.max(...seen.map((moment) => moment.open)), story).toBe(1)
+  for (const moment of seen) expect(moment.counted, story).toBeGreaterThanOrEqual(moment.open)
+  const at = seen.findIndex(({ what }) => what === 'expired')
+  const { environmentId } = seen[at]!
+  // It is deleted as it is, and only then does a worker start.
+  expect(seen.slice(at + 1, at + 3), story).toMatchObject([
+    { what: 'delete', role: 'manager', environmentId },
+    { what: 'create', role: 'worker-a' },
+  ])
+  expect(events).toContainEqual(
+    expect.objectContaining({ kind: 'environment-terminal', environmentId, status: 'expired' }),
+  )
+  for (const worker of ['worker-a', 'worker-b'])
+    expect(
+      seen.filter(({ what, role }) => what === 'dispatch' && role === worker),
+      story,
+    ).toHaveLength(1)
+  expect(await left(), story).toEqual([])
+})
+
+it('a restart keeps the environment that a continuation was started for but had not entered', {
+  timeout: 150_000,
+}, async () => {
+  const { run, moments, left, journal } = await team('one', 'crash', 'continuation', 'worker-a')
+  expect((await run()).signal).toBe('SIGKILL')
+  const before = await journal()
+  const next = before.find((event) => event.kind === 'spawned' && event.continues !== undefined)
+  if (next?.kind !== 'spawned') throw new Error('the key was not started again')
+  const { environmentId, ofWorker } = next.continues!
+  expect(before).toContainEqual(
+    expect.objectContaining({ kind: 'settled', id: ofWorker, status: 'done' }),
+  )
+  expect(before).not.toContainEqual(
+    expect.objectContaining({ kind: 'execution-admitted', id: next.id }),
+  )
+  expect(await left()).toContain(environmentId)
+  const crashed = (await moments()).length
+  const ended = await run()
+  const seen = await moments()
+  const story = `${ended.err}${ended.out}\n${seen.map((moment) => JSON.stringify(moment)).join('\n')}`
+  // The session goes on where it stopped, and only then is its environment deleted.
+  expect(
+    seen
+      .slice(crashed)
+      .filter((moment) => moment.environmentId === environmentId)
+      .map(({ what }) => what),
+    'what became of the environment the continuation needs',
+  ).toEqual(['dispatch', 'delete'])
+  expect(ended.code, story).toBe(0)
+  expect(JSON.parse(ended.out.trim()), story).toMatchObject({ kind: 'winner', open: 0, waiting: 0 })
+  expect(Math.max(...seen.map((moment) => moment.open)), story).toBe(1)
+  expect(await journal()).toContainEqual(
+    expect.objectContaining({ kind: 'settled', id: next.id, status: 'done' }),
+  )
+  expect(await left(), story).toEqual([])
+})
+
 it('a restart may delete the environment of a result that is saved but not settled, and loses nothing', {
   timeout: 150_000,
 }, async () => {

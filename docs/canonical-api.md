@@ -516,6 +516,9 @@ Each checkpoint is journaled as a `workspace-checkpoint` receipt, and Runtime ke
 Checkpoint receipts must match the exact request before Runtime journals or restores them.
 Missing results are reconciled through exact checkpoint lookup during release.
 An unresolved request preserves its source for later lookup and appears in the settle result.
+With `environmentPlaces`, Runtime deletes a manager's failed or expired environment while the run goes on, once its place is wanted.
+Files newer than that environment's last checkpoint are deleted with it, and all of its files when it has no checkpoint.
+The same rules keep it as at release: an unresolved checkpoint request, or a workspace receipt that is owed and not verified.
 Cleanup uses the source-scoped provider handle, even when that source is lost.
 A checkpoint a provider refuses is journaled as `workspace-checkpoint-refused`, and the previous one stays the restore point.
 A checkpoint is a restore point, not evidence: rotation deletes those beyond the newest protected ones, and release deletes the rest, each recorded with the exact provider acknowledgement.

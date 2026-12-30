@@ -1,11 +1,20 @@
 import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 import { ValidationError } from '../../errors'
-import { assertNoUnprovenClose, assertProvenClose } from '../environment-close-answer'
+import {
+  assertNoUnprovenClose,
+  assertProvenClose,
+  unprovenCloseOf,
+} from '../environment-close-answer'
 import { describeRetainedNativeStops, stopRetainedNativeExecution } from '../retained-native-stop'
 import { runAbortable } from './abortable'
-import type { EnvironmentRelease } from './environment-places'
+import { type EnvironmentRelease, scopeEnvironmentPlace } from './environment-places'
 import { errMessage } from './error-message'
+import { reconcileCheckpointRequests } from './retained-owner-checkpoint-requests'
 import { checkpointOwnerWorkspace } from './retained-owner-checkpoint-rotation'
+import {
+  continuedEnvironment,
+  reconcileScopeRetainedOwnerEnvironment,
+} from './retained-owner-environment-recovery'
 import {
   ownerWorkspaceRetentionFailures,
   reconcileOwnerWorkspaceBeforeReuse,
@@ -76,7 +85,9 @@ export async function releaseScopeRetainedOwnerForSeatPause(
  * Give an owner's environment back between two of its turns: checkpoint the workspace, then retire
  * the environment that checkpoint holds. The next drive starts a new one from the checkpoint. It
  * can be asked again after any failure. A lost answer to the delete is settled by the next try's
- * lookup, which finds the environment gone.
+ * lookup, which finds the environment gone. Under a bound on open environments, one that ended while
+ * its manager waited is deleted as it is: it takes no checkpoint, and the next drive would find the
+ * same loss.
  */
 export async function giveBackScopeRetainedOwnerEnvironment(
   scope: Scope<unknown>,
@@ -84,6 +95,11 @@ export async function giveBackScopeRetainedOwnerEnvironment(
 ): Promise<EnvironmentRelease> {
   const state = owners.get(scope)
   if (state?.provider === undefined) return 'released'
+  // Before a checkpoint is asked for: the request would stay unanswered and keep the environment.
+  if (scopeEnvironmentPlace(scope)?.bounded === true && (await endedWhileWaiting(scope, state))) {
+    const kept = await releaseRetiredScopeOwnerEnvironments(scope)
+    return kept === undefined ? 'released' : { kept }
+  }
   const owned = await checkpointOwner(scope, state)
   const at = owned.map((event) => event.kind).lastIndexOf('workspace-checkpoint')
   const checkpoint = owned[at]
@@ -106,11 +122,25 @@ export async function giveBackScopeRetainedOwnerEnvironment(
   )
 }
 
+/** Ask the provider whether the owner's environment ended after its last turn, and journal it. */
+async function endedWhileWaiting(scope: Scope<unknown>, state: OwnerState): Promise<boolean> {
+  const { args, provider } = state
+  await scopeRetainedOwnerTurnEnded(scope)
+  await state.checkpointing
+  const owned = await loadNodeEvents(args.journal, args.rootId, args.nodeId)
+  const id = continuedEnvironment(owned)?.admission.environmentId
+  // A delete that left its agent in doubt is judged by the next delete, never by a lookup.
+  if (id === undefined || unprovenCloseOf({ provider: provider!.name, id }) !== undefined)
+    return false
+  return (await reconcileScopeRetainedOwnerEnvironment(scope)).state === 'lost'
+}
+
 /**
  * Delete the environments this owner's journal already calls terminal or retired, so that the one it
  * continues in can have their place. No turn runs in them again, and the end of the run would delete
- * them under the same check of their workspace. Answers why one stays. A failed delete throws, so
- * that it is tried again.
+ * them under the same checks: a verified workspace receipt where one is owed, and no checkpoint
+ * request without an answer. Files newer than the last checkpoint go with them. Answers why one
+ * stays. What a later try may do throws, so that it is tried again.
  */
 export async function releaseRetiredScopeOwnerEnvironments(
   scope: Scope<unknown>,
@@ -125,9 +155,25 @@ export async function releaseRetiredScopeOwnerEnvironments(
       event.kind === 'environment-teardown' && event.destroyed ? [event.environmentId] : [],
     ),
   )
+  const open = [...unusableEnvironmentIds(owned)].filter((id) => !gone.has(id))
+  if (open.length === 0) return undefined
+  // An unanswered request may have made a snapshot that only its source can find and delete.
+  const checkpoints = owned.filter(
+    (event) =>
+      (event.kind === 'workspace-checkpoint' || event.kind === 'workspace-checkpoint-requested') &&
+      open.includes(event.environmentId),
+  )
+  const unanswered = await reconcileCheckpointRequests(state, checkpoints, scope.signal)
   let kept: string | undefined
-  for (const environmentId of unusableEnvironmentIds(owned)) {
-    if (gone.has(environmentId)) continue
+  let later: Error | undefined
+  for (const environmentId of open) {
+    const request = unanswered.find(({ event }) => event.environmentId === environmentId)
+    if (request !== undefined) {
+      later ??= new Error(
+        `a checkpoint request of environment ${environmentId} has no answer (${request.reason}), so its source stays`,
+      )
+      continue
+    }
     // Nothing runs in a terminal environment. One that only could not be confirmed may still work.
     const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(30_000)])
     const stops = await Promise.all(
@@ -151,6 +197,7 @@ export async function releaseRetiredScopeOwnerEnvironments(
       kept ??= `its provider refuses deletion under a retention hold: ${errMessage(error)}`
     }
   }
+  if (later !== undefined) throw later
   return kept
 }
 

@@ -5,9 +5,11 @@ import type {
   AgentEnvironmentProvider,
   AgentTurnInput,
 } from '@tangle-network/agent-interface/environment-provider'
+import { FileSpawnJournal } from '../../src/durable/spawn-journal/journal-store'
 import { createEnvironmentPlaces } from '../../src/runtime/supervise/environment-places'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import { supervise } from '../../src/runtime/supervise/supervise'
+import type { SpawnEvent } from '../../src/runtime/supervise/types'
 import { runtimeToolDeclarations, testAgentProfile } from '../kernel/test-agent-profile'
 import { forbiddenCheckpointForks } from './checkpoint-capture'
 import { durableRetainedProvider } from './durable-retained-provider'
@@ -18,15 +20,18 @@ import { durableRetainedProvider } from './durable-retained-provider'
  * delete of one role, once per directory: the provider commits it and its answer is lost (`lost`),
  * this process dies before it hears the answer (`crash`), the provider refuses it (`refused`), or it
  * answers a delete that an agent may still be running (`unproven`). `crash` `undeleted` dies as the
- * delete is asked for, before the provider does it. `expired` ends the target's environment in its
- * second turn; the provider still answers for it. Two faults last: the provider
- * refuses every checkpoint (`full`), or cannot create from one at all (`rigid`).
+ * delete is asked for, before the provider does it. `crash` `continuation`: the root starts the
+ * target with too small a budget and then its key again with a larger one, and this process dies
+ * once that second spawn is recorded. `expired` ends the target's environment in its second turn
+ * (`turn`), in its first one at a provider that cannot create from a checkpoint (`start`), or once
+ * the result of its first turn is recorded (`idle`); the provider still answers for it. Two faults
+ * last: the provider refuses every checkpoint (`full`), or cannot create from one at all (`rigid`).
  */
 const [directory, bound, fault, operation, target] = process.argv.slice(2) as [
   string,
   'one' | 'two' | 'none',
   'no' | 'lost' | 'crash' | 'refused' | 'unproven' | 'expired' | 'full' | 'rigid',
-  'create' | 'delete' | 'undeleted' | 'turn',
+  'create' | 'delete' | 'undeleted' | 'turn' | 'start' | 'idle' | 'continuation',
   string,
 ]
 const runId = 'environment-cap'
@@ -42,6 +47,7 @@ interface Fleet {
   readonly boxes: Record<string, Box>
   readonly snapshots: Record<string, Record<string, string>>
   readonly hired: Record<string, string[]>
+  raised?: boolean
   struck: boolean
 }
 const fleetFile = join(directory, 'fleet.json')
@@ -73,6 +79,35 @@ const strikes = (at: string, role: string): boolean => {
 const unanswered = (): never => {
   if (fault === 'crash') process.kill(process.pid, 'SIGKILL')
   throw Object.assign(new Error('502: Bad gateway'), { name: 'ServerError', status: 502 })
+}
+
+const expire = (environmentId: string): void => {
+  change((fleet) => {
+    fleet.boxes[environmentId]!.expired = true
+  })
+  note('expired', read().boxes[environmentId]!.role, environmentId)
+}
+/** Faults that strike once the journal holds a row, which no call to the provider marks. */
+const admittedIn = new Map<string, string>()
+const recorded = (event: SpawnEvent): void => {
+  if (event.kind === 'execution-admitted' && event.admission.phase === 'environment')
+    admittedIn.set(event.id, event.admission.environmentId)
+  if (event.kind === 'execution-result') {
+    const environmentId = admittedIn.get(event.id)
+    const role = environmentId === undefined ? undefined : read().boxes[environmentId]?.role
+    if (role !== undefined && strikes('idle', role)) expire(environmentId!)
+  }
+  if (event.kind === 'spawned' && event.continues !== undefined && strikes('continuation', target))
+    unanswered()
+}
+const { appendEvent, appendEvents } = FileSpawnJournal.prototype
+FileSpawnJournal.prototype.appendEvent = async function (root, event) {
+  await appendEvent.call(this, root, event)
+  recorded(event)
+}
+FileSpawnJournal.prototype.appendEvents = async function (root, events) {
+  await appendEvents.call(this, root, events)
+  events.forEach(recorded)
 }
 
 // Coordinators keep one address across processes, as a stable public URL gives them.
@@ -107,22 +142,26 @@ const manager = testAgentProfile('manager', {
   tools: runtimeToolDeclarations('spawn_worker', 'observe_agent', 'stop'),
 })
 const hires: Record<string, ReturnType<typeof testAgentProfile>[]> = {
-  root: [manager],
+  root: [operation === 'continuation' ? leaf(target) : manager],
   manager: [leaf('worker-a'), leaf('worker-b')],
+}
+const hire = async (box: Box, profile: (typeof hires)[string][number], maxTokens?: number) => {
+  const spawned = await call(box, 'spawn_worker', {
+    key: profile.name,
+    profile,
+    task: `Do ${profile.name}.`,
+    ...(maxTokens === undefined ? {} : { budget: { maxTokens } }),
+  })
+  return String(spawned.workerId)
 }
 /** A lead hires in its first turn, and stops in the turn that finds its hires finished. */
 const leadTurn = async (box: Box): Promise<void> => {
   let hired = read().hired[box.role]
   if (hired === undefined) {
     hired = []
-    for (const profile of hires[box.role]!) {
-      const spawned = await call(box, 'spawn_worker', {
-        key: profile.name,
-        profile,
-        task: `Do ${profile.name}.`,
-      })
-      hired.push(String(spawned.workerId))
-    }
+    // A turn uses five tokens.
+    for (const profile of hires[box.role]!)
+      hired.push(await hire(box, profile, operation === 'continuation' ? 1 : undefined))
     const ids = hired
     change((fleet) => {
       fleet.hired[box.role] = ids
@@ -132,8 +171,18 @@ const leadTurn = async (box: Box): Promise<void> => {
   const states = await Promise.all(
     hired.map((workerId) => call(box, 'observe_agent', { workerId })),
   )
-  if (states.every((state) => ['done', 'failed', 'cancelled'].includes(String(state.status))))
-    await call(box, 'stop', {})
+  if (!states.every((state) => ['done', 'failed', 'cancelled'].includes(String(state.status))))
+    return
+  if (operation === 'continuation' && read().raised !== true) {
+    const continued = await hire(box, hires[box.role]![0]!, 500)
+    change((fleet) => {
+      fleet.raised = true
+      fleet.hired[box.role] = [continued]
+    })
+    // After a restart it may be finished already.
+    return leadTurn(box)
+  }
+  await call(box, 'stop', {})
 }
 
 const base = durableRetainedProvider(join(directory, 'provider.json'))
@@ -158,11 +207,8 @@ const wrap = (environment: AgentEnvironment): AgentEnvironment => {
     async dispatch(turn: AgentTurnInput) {
       const admitted = await environment.dispatch!(turn)
       note('dispatch', box.role, id)
-      if (read().hired[box.role] !== undefined && strikes('turn', box.role)) {
-        change((fleet) => {
-          fleet.boxes[id]!.expired = true
-        })
-        note('expired', box.role, id)
+      if (strikes(read().hired[box.role] === undefined ? 'start' : 'turn', box.role)) {
+        expire(id)
         return admitted
       }
       if (hires[box.role] !== undefined) await leadTurn(box)
@@ -170,7 +216,8 @@ const wrap = (environment: AgentEnvironment): AgentEnvironment => {
     },
     session(sessionId, options) {
       const session = environment.session!(sessionId, options)
-      if (expired())
+      // One that ended after its turn has already answered for it.
+      if (expired() && operation !== 'idle')
         return {
           ...session,
           async *events() {
@@ -224,6 +271,8 @@ const wrap = (environment: AgentEnvironment): AgentEnvironment => {
       lookupCheckpoint: async (input) => ({ ...input, status: 'not_found' }),
       deleteCheckpoint: async (input) => ({ ...input, status: 'deleted' }),
     },
+    // One that ended offers no checkpoint.
+    ...(expired() ? { workspaceBranching: undefined } : {}),
     async destroy() {
       if (fault === 'refused' && strikes('delete', box.role)) {
         note('delete-refused', box.role, id)
@@ -245,7 +294,10 @@ const provider: AgentEnvironmentProvider = {
   ...base,
   capabilities: async () => ({
     ...(await base.capabilities()),
-    create: { runtimeAttachments: { mcp: true }, workspaceCheckpoint: fault !== 'rigid' },
+    create: {
+      runtimeAttachments: { mcp: true },
+      workspaceCheckpoint: fault !== 'rigid' && operation !== 'start',
+    },
     usage: true,
   }),
   create: async (input) => {

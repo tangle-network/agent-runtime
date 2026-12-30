@@ -361,11 +361,8 @@ export class EnvironmentPlace {
     else {
       // The node replaces an environment that is not confirmed gone, so it needs a second place,
       // or the first one back.
-      const lent = this.lend(async () =>
-        this.releaseUnnamed(
-          (await this.releaseRetired?.()) ??
-            'an earlier environment of the same worker is not confirmed gone',
-        ),
+      const lent = this.lend(() =>
+        this.releaseUnnamed('an earlier environment of the same worker is not confirmed gone'),
       )
       try {
         await acquire(this.state, this.depth, signal)
@@ -503,11 +500,19 @@ export class EnvironmentPlace {
     // A place taken for an environment that does not exist yet needs nothing given back.
     const offer = this.offer(async () => {
       if (this.dropUnused()) return 'released'
+      // An environment that ended goes first: its place may be enough, and the one the node
+      // continues in may have to stay. Whatever becomes of it, the other is still asked for.
+      const [retired] = await Promise.allSettled([this.releaseRetired?.()])
+      if (this.held === 0) return 'released'
+      if (this.state.waiters.length === 0) return 'wait'
       const outcome = await release()
-      if (outcome !== 'released' || this.held === 0) return outcome
-      // An earlier environment of the node can still be open beside the one it gave back.
-      const kept = await this.releaseRetired?.()
-      return kept === undefined ? outcome : { kept }
+      if (this.held === 0 || outcome === 'wait' || outcome === 'retry') return outcome
+      // `kept` ends the tries for both, so it waits until neither can still be freed.
+      if (retired.status === 'rejected') throw retired.reason
+      if (retired.value === undefined) return outcome
+      return {
+        kept: outcome === 'released' ? retired.value : `${outcome.kept}; ${retired.value}`,
+      }
     }, true)
     return {
       withdraw: async () => {
@@ -794,9 +799,15 @@ function note(
     environments: new Map<string, OpenEnvironment>(),
   }
   if (event.kind === 'teardown-confirmed') node.environments.clear()
-  if (event.kind === 'environment-teardown' && event.destroyed) {
-    for (const [key, open] of node.environments)
-      if (open.environmentId === event.environmentId) node.environments.delete(key)
+  if (event.kind === 'environment-teardown' && event.destroyed) take(nodes, event.environmentId)
+  if (event.kind === 'spawned' && event.continues !== undefined && !ended) {
+    // It continues in the environment of a worker that ended, so that one is still in use, also
+    // before the first admission says so. One that ended first leaves it to that worker, whose
+    // workspace receipt then decides.
+    const held = take(nodes, event.continues.environmentId)
+    if (held === undefined) return
+    node.environments.set(held.key, held)
+    nodes.set(event.id, node)
   }
   if (event.kind !== 'execution-admitted') return
   const { admission } = event
@@ -810,11 +821,7 @@ function note(
         ? { environmentId: admission.environmentId, provider: admission.provider }
         : { provider: admission.provider }
   // A keyed continuation runs in the environment of the node before it.
-  if ('environmentId' in at)
-    for (const other of nodes.values())
-      if (other !== node)
-        for (const [key, open] of other.environments)
-          if (open.environmentId === at.environmentId) other.environments.delete(key)
+  if ('environmentId' in at) take(nodes, at.environmentId, node)
   const known = node.environments.get(admission.idempotencyKey)
   node.environments.set(admission.idempotencyKey, {
     ...known,
@@ -822,6 +829,24 @@ function note(
     ...at,
   })
   nodes.set(event.id, node)
+}
+
+/** Take one environment from every node but `keep`. */
+function take(
+  nodes: ReadonlyMap<NodeId, LeftOpen>,
+  environmentId: string,
+  keep?: LeftOpen,
+): OpenEnvironment | undefined {
+  let taken: OpenEnvironment | undefined
+  for (const node of nodes.values()) {
+    if (node === keep) continue
+    for (const [key, open] of node.environments) {
+      if (open.environmentId !== environmentId) continue
+      node.environments.delete(key)
+      taken = open
+    }
+  }
+  return taken
 }
 
 /** @internal One run's nodes and their places. */
