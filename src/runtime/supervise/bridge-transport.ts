@@ -226,7 +226,9 @@ export function bridgeWorkerHandInCheck(args: {
       return
     }
     const current = await read(signal)
-    if (prior && (!current || !sameMapping(current, prior) || current.turns <= prior.turns))
+    // No answer proves nothing: the finished round stands and cannot be returned again. An answer
+    // that names another conversation or workspace proves the round did not continue this one.
+    if (prior && current && (!sameMapping(current, prior) || current.turns <= prior.turns))
       throw new ValidationError(
         'Bridge did not confirm the original native conversation after the round',
       )

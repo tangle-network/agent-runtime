@@ -829,7 +829,10 @@ it('judges a check that names a maps join by its settled output', async () => {
   }
 }, 60_000)
 
-it('resumes an entry node under the profile its session started with', async () => {
+it.each([
+  ['returned to its verified workspace', true],
+  ['resumed by a caller that verifies nothing', false],
+])('keeps the profile its session started with when an entry node is %s', async (_, verifies) => {
   // Graph runs 86e4c408 and e09645de (#2479): a resume route back into an entry node added the
   // route directive to the profile, so the bridge refused to rebind the entry session (409).
   const directory = await mkdtemp(join(tmpdir(), 'graph-file-resume-entry-'))
@@ -888,7 +891,8 @@ it('resumes an entry node under the profile its session started with', async () 
     }),
   })
   const handIns: { draft: string; turns: { task: unknown; reply: string }[] }[] = []
-  let verifiedWorkspace: string | undefined
+  // A caller that registers no hand-in still resumes its own session, as `resume` asks it to.
+  let verifiedWorkspace: string | undefined = verifies ? undefined : workspace
   const worker: unknown[] = []
   const admitted = new Map<string, unknown[]>()
   try {
@@ -900,10 +904,11 @@ it('resumes an entry node under the profile its session started with', async () 
         const resume = context?.continuity === 'resume'
         const cwd = resume ? verifiedWorkspace : workspace
         if (!cwd) throw new Error('The entry worker has no verified workspace and session')
-        verifiedWorkspace = undefined
+        if (verifies) verifiedWorkspace = undefined
         return processStages(cwd, workerScript(resume), undefined, (out) => {
           const handIn = out as (typeof handIns)[number]
           handIns.push(handIn)
+          if (!verifies) return
           context?.[reviewableWorker]?.(async (signal) => {
             const [session, draft] = await Promise.all([
               readFile(join(cwd, 'session.json'), { encoding: 'utf8', signal }),
@@ -967,6 +972,12 @@ it('resumes an entry node under the profile its session started with', async () 
       }
     }
     expect(traversals.some((item) => item.to === 'checker')).toBe(true)
+    const resumed = traversals.filter((item) => item.to === 'worker' && item.reason !== undefined)
+    if (verifies) expect(resumed).toEqual([])
+    else
+      expect(resumed).toMatchObject([
+        { continuity: 'resume', reason: expect.stringContaining('resume-unverified') },
+      ])
     expect(admitted.get('checker')?.[0]).not.toEqual(
       loaded.graph.nodes.find((item) => item.id === 'checker')?.profile,
     )

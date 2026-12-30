@@ -655,9 +655,20 @@ export interface BlockedToolReport {
   readonly at: string
 }
 
+/** What a requested resume does when Runtime cannot verify the earlier worker's workspace and
+ *  conversation: end there, start over, or let the backend reopen the earlier session by its id. */
+export type ResumeFallback = 'refuse' | 'fresh' | 'session'
+
 export type ResolvedContinuity =
-  | { readonly continuity: 'fresh' }
-  | { readonly continuity: 'resume'; readonly resume: WorkerResumeContext }
+  /** `note` says what was not kept or not verified, when the spawn asked to resume. */
+  | { readonly continuity: 'fresh'; readonly note?: string }
+  | {
+      readonly continuity: 'resume'
+      readonly resume: WorkerResumeContext
+      readonly note?: string
+      /** Absent when the caller demanded the resume, which then refuses. */
+      readonly fallback?: ResumeFallback
+    }
   | { readonly error: string; readonly hint: string; readonly priorWorkerId?: string }
 
 /** One spawn whose exact profile is decided. `spawn_worker` and `run_graph` both admit through

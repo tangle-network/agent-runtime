@@ -223,11 +223,10 @@ export interface LiveChild {
    *  released or handed to the successor node. */
   held?: { readonly continuation: HeldForContinuation; clearCeiling?: () => void }
   parkHandIn?: (signal: AbortSignal) => Promise<void>
-  /** Judgement is complete. Custody and the worker slot stay here until parking settles. */
+  /** Judgement is complete. Custody and the worker slot stay here until parking settles: its stop
+   *  and its fallback delete are both bounded, and it never rejects. */
   parking?: Promise<void>
   parkingFinished?: true
-  /** A stop and its fallback delete both lacked confirmation. Keep the permit until cleanup confirms. */
-  releaseParkingSlot?: () => void
   /** The environment admission of this child's current invocation: what a continuation reuses. */
   readEnvironmentAdmission?: () => RetainedRunEnvironmentAdmission | undefined
   acceptedResult?: ExecutorResult<unknown>

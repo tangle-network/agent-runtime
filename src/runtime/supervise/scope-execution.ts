@@ -17,6 +17,7 @@ import {
   refusedBeforeItRan,
   WorkerHandInUnavailableError,
 } from './retained-executor'
+import { RETAINED_RELEASE_TIMEOUT_MS } from './scope-capabilities'
 import { ChildExecutionAttempt } from './scope-child-attempt'
 import type { ChildAdmission, LiveChild, PreSeqSettled } from './scope-contract'
 import { detachedSnapshot } from './snapshot'
@@ -235,8 +236,10 @@ async function settleExecuted<C>(
         await park(childAbort.signal)
       } finally {
         const held = executor.heldForContinuation?.()
+        const grace = opts.shutdown ?? successfulShutdownGrace()
         if (held?.handIn && !childAbort.signal.aborted) live.held = { continuation: held }
-        else await attempt.teardown(opts.shutdown ?? successfulShutdownGrace())
+        // The worker's place waits for this answer, so an unlimited grace is bounded here.
+        else await attempt.teardown(grace === 'infinity' ? RETAINED_RELEASE_TIMEOUT_MS : grace)
       }
     })().catch((error: unknown) => {
       live.teardownDetail = errMessage(error)

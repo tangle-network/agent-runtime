@@ -42,7 +42,7 @@ A research director also carries the [research authoring reference](../profile-a
    Retain the actor, reason, cited evidence, prior profile digest, and successor identity through the existing change and execution records.
 6. After recovery, reconcile the journal, roster, settlements, questions, findings, and spend before creating replacements.
 
-Use `continuity: 'resume'` to continue the most recent settled worker with that profile name.
+Use `continuity: 'resume'` to continue the most recent settled worker with that profile name. Read `continuityNote` in the reply: it says when the earlier workspace or conversation was not verified.
 A resumed assignment is a new execution and cannot carry a run-once key.
 Completed keys resolve to committed results; an uncertain prior dispatch must be reconciled before replacement.
 Stop at checked success, an authorized resource limit, cancellation, or a demonstrated dead end.

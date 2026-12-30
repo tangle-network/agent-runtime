@@ -529,7 +529,7 @@ function createFlowRouting({
   readonly settleCommitted: (id: string) => Promise<void>
   readonly stop: (reason: string) => void
 }) {
-  const { profileNameByWorker, resolveContinuity, admitSpawn } = spawnAdmission
+  const { profileNameByWorker, resolveContinuity, isCommitted, admitSpawn } = spawnAdmission
   // Committed runtime spawns of a prior process, by node. They stay out of `profileNameByWorker`,
   // so they are never resume targets, but their replayed settles route and expand as live ones do.
   const committedNodes = new Map<string, string>()
@@ -551,6 +551,7 @@ function createFlowRouting({
     bus,
     admitSpawn: (input) => admitSpawn(input),
     resolveContinuity,
+    isCommitted,
     nodeOf,
     settleCommitted: settleNode,
     stop,

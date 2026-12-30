@@ -135,6 +135,12 @@ export interface RouteOnSettleEdge {
   /** How a node target continues: `'resume'` re-attaches to the target's latest settled session
    *  when it has one. */
   readonly continuity: ContinuityMode
+  /** With `'resume'`: what the edge does when Runtime cannot verify the target's earlier workspace
+   *  and conversation. `'refuse'` ends the flow with `resume-unavailable`; `'fresh'` starts the
+   *  target over. Absent, the backend may reopen the earlier session by its id in a new workspace,
+   *  and a target with no session in this process starts fresh. The traversal's `reason` says what
+   *  was not kept. */
+  readonly onResumeUnavailable?: 'refuse' | 'fresh'
   /** A seeded choice made on each traversal and handed to every node the edge starts. */
   readonly draw?: RouteDraw
 }
@@ -213,6 +219,7 @@ export type RouteFlowEvent =
       readonly continuity: ContinuityMode
       /** Bytes of the task that crossed, or of the result a stop or finish took. */
       readonly bytes: number
+      /** Why nothing was delivered, or what a delivered resume could not keep. */
       readonly reason?: string
       /** The spawned worker, when a node target started. */
       readonly workerId?: string

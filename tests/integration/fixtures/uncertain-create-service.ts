@@ -99,6 +99,8 @@ const reviewIncarnations = new Map<string, string>()
 const stoppedBoxes = new Set<string>()
 let reviewStop: ReturnType<typeof Promise.withResolvers<void>> | undefined
 let refuseOneReviewResume = false
+/** Operations the first box refuses for as long as they are listed: `stop`, `delete`. */
+let refusedFirstBoxCleanup: unknown[] = []
 const holds = new Set<ServerResponse>()
 const subscriptionClosed = Promise.withResolvers<void>()
 const pendingGrandchildCreates = new Map<ServerResponse, string>()
@@ -135,6 +137,21 @@ function note(kind: string, data: Record<string, unknown> = {}): void {
 function json(response: ServerResponse, status: number, body: unknown): void {
   response.writeHead(status, { 'content-type': 'application/json' })
   response.end(JSON.stringify(body))
+}
+function refusesFirstBoxCleanup(
+  response: ServerResponse,
+  operation: 'stop' | 'delete',
+  environmentId: string,
+): boolean {
+  if (state.boxes[0]?.id !== environmentId || !refusedFirstBoxCleanup.includes(operation))
+    return false
+  note(`${operation}-refused`, { environmentId })
+  jsonError(response, 500, {
+    code: 'CONFIGURATION_ERROR',
+    message: `This host cannot ${operation} the sandbox.`,
+    retryable: false,
+  })
+  return true
 }
 function jsonError(response: ServerResponse, status: number, error: object): void {
   json(response, status, { error })
@@ -1196,6 +1213,8 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     if (control.holdRevisedHandIn === true) reviewStop = Promise.withResolvers<void>()
     if (control.releaseRevisedHandIn === true) reviewStop?.resolve()
     if (control.refuseFirstReviewResume === true) refuseOneReviewResume = true
+    if (Array.isArray(control.refuseFirstBoxCleanup))
+      refusedFirstBoxCleanup = control.refuseFirstBoxCleanup
     if (typeof control.finish === 'boolean') state.finish = control.finish
     if (
       (control.finish === true &&
@@ -1285,6 +1304,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     if (operation === 'stop') {
       if (state.runs.some((run) => run.environmentId === id && run.status === 'running'))
         throw new Error('Attempted to stop a running hand-in')
+      if (refusesFirstBoxCleanup(response, 'stop', id!)) return
       if (reviewStop && state.runs.filter((run) => run.environmentId === id).length === 2) {
         note('review-stop-held', { environmentId: id })
         const gate = reviewStop
@@ -1335,6 +1355,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
         response.once('close', () => holds.delete(response))
         return
       }
+      if (refusesFirstBoxCleanup(response, 'delete', id)) return
       note('delete', { environmentId: id })
       state.lost.push(id)
       return json(response, 200, { id, outcome: 'destroyed', removal: 'complete' })

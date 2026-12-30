@@ -11,8 +11,8 @@ import { createFlowRun, flowOfSubtask, routeFlowOf } from './graph-flow'
 import { graphSubtaskOf } from './graph-topology'
 import { buildNestedManagerDeps, type ManagedChild, type OwnFlow } from './nested-manager-deps'
 import {
+  NoSessionToReopenError,
   registerRetainedExecutorPreparation,
-  WorkerHandInUnavailableError,
 } from './retained-executor'
 import { createExecutor } from './runtime'
 import {
@@ -54,8 +54,9 @@ export function recursiveWorkerFactoryFor(env: WorkerTreeEnv, seat: ParentSeat):
     const admitted = admitSpawn(env, seat, authoredProfile, spawnContext, recovering)
     if (admitted.workerKind === 'leaf')
       return leafWorker(env, seat, admitted, spawnContext, recovering)
-    if (spawnContext.continuity === 'resume')
-      throw new WorkerHandInUnavailableError(
+    // A recovered manager re-enters its own journaled execution, however that spawn was admitted.
+    if (!recovering && spawnContext.continuity === 'resume')
+      throw new NoSessionToReopenError(
         'a finished managed worker has no retained hand-in to resume',
       )
     // Only a leaf executor can be decided around; a derive node never runs unmemoized silently.

@@ -6,6 +6,7 @@ import { detachedFrozen } from '../../runtime/supervise/snapshot'
 import type {
   CoordinationToolsOptions,
   ResolvedContinuity,
+  ResumeFallback,
   SettledWorker,
   SpawnAdmission,
 } from './coordination-contracts'
@@ -94,7 +95,10 @@ type RouteDeps = {
     requested: ContinuityMode | undefined,
     profileName: string | undefined,
     key: string | undefined,
+    routeFallback?: ResumeFallback,
   ) => Promise<ResolvedContinuity>
+  /** Whether an earlier process settled this spawn key done, so admitting it runs nothing. */
+  readonly isCommitted: (key: string) => boolean
   /** The node a worker of this manager runs, by profile name. */
   readonly nodeOf: (workerId: string) => string | undefined
   /** Run a committed spawn's journaled settle through the live settle path. */
@@ -189,7 +193,13 @@ async function spawnNode(
     ...traversal,
     outcome: 'workerId' in spawned ? 'delivered' : 'unpropagated',
     bytes: 'workerId' in spawned ? textBytes(task) : 0,
-    ...('workerId' in spawned ? { workerId: spawned.workerId } : { reason: spawned.refused }),
+    ...('workerId' in spawned
+      ? {
+          workerId: spawned.workerId,
+          ...(spawned.continuity === undefined ? {} : { continuity: spawned.continuity }),
+          ...(spawned.note === undefined ? {} : { reason: spawned.note }),
+        }
+      : { reason: spawned.refused }),
   })
   if ('refused' in spawned)
     await end(
@@ -436,26 +446,38 @@ async function fireNodes(
   }
   const committed: CommittedStep[] = []
   for (const target of targets) {
+    const key = fork
+      ? `route:${edge.edge}#${traversal}:${target.node}`
+      : `route:${edge.edge}#${traversal}`
     // A resume edge re-attaches to the target's latest settled session; a target that never
-    // settled starts fresh, as a delegates edge's declared resume does.
-    const resolved =
-      edge.continuity === 'resume'
-        ? await state.resolveContinuity('resume', target.node, undefined)
-        : { continuity: 'fresh' as const }
-    const continuity =
+    // settled starts fresh, as a delegates edge's declared resume does. A committed key returns
+    // its result without running, so there is nothing for its replay to resume, and the row its own
+    // process wrote says what it kept.
+    const replayed = edge.continuity === 'resume' && state.isCommitted(key)
+    const resolved: ResolvedContinuity =
+      edge.continuity === 'resume' && !replayed
+        ? await state.resolveContinuity(
+            'resume',
+            target.node,
+            undefined,
+            edge.onResumeUnavailable ?? 'session',
+          )
+        : { continuity: 'fresh' }
+    const continuity: ResolvedContinuity =
       'error' in resolved && resolved.error === 'resume-no-prior'
-        ? { continuity: 'fresh' as const }
+        ? { continuity: 'fresh' }
         : resolved
     const spawned = await spawnNode(
       state,
       { edge: edge.edge, node: target.node },
       target,
       targetTask,
-      fork ? `route:${edge.edge}#${traversal}:${target.node}` : `route:${edge.edge}#${traversal}`,
+      key,
       continuity,
       {
         ...row,
-        continuity: 'continuity' in continuity ? continuity.continuity : edge.continuity,
+        continuity:
+          'continuity' in continuity && !replayed ? continuity.continuity : edge.continuity,
       },
       source,
     )

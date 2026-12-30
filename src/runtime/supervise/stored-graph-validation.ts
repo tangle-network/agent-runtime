@@ -108,6 +108,7 @@ const edge: z.ZodType<GraphEdge> = z.lazy(() =>
       evidence: z.array(name).optional(),
       maxTraversals: positiveInteger.optional(),
       continuity,
+      onResumeUnavailable: z.enum(['refuse', 'fresh']).optional(),
       // A seed still awaiting its trigger is a string until graphFromStored binds it.
       draw: (graphRouteDrawSchema as unknown as z.ZodType<RouteDraw>).optional(),
     }),

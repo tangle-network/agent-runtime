@@ -1,9 +1,11 @@
 import { contentAddress, contentAddressInSlices } from '../../durable/content-address'
 import { ValidationError } from '../../errors'
+import { notifyRuntimeHookEvent } from '../../runtime-hooks'
 import { persistHarnessTranscript } from '../harness-transcript'
 import type { RetainedRunEnvironmentAdmission } from '../retained-run-types'
 import { budgetUsd, chargedTokens, usdLimitHolds } from '../util'
 import { runAbortable } from './abortable'
+import { errMessage } from './error-message'
 import { notifyExecutionAdmitted } from './executor-observation'
 import { executorFailureReason } from './executor-outcome'
 import { recordHarnessTranscriptEvidence } from './harness-transcript-evidence'
@@ -153,6 +155,15 @@ export function createChildRetention({
           overBudget(opts.budget, spent) ||
           (admission.deadlineAtMs !== undefined && now() > admission.deadlineAtMs)
       : undefined
+  const writeEvidence = executorEvidenceWriter({
+    journal: args.journal,
+    blobs: args.blobs,
+    rootId: args.root,
+    nodeId: id,
+    nextSequence: () => ordinal,
+    now,
+    traceRoots,
+  })
   const retainedContext = (
     continuing:
       | {
@@ -207,15 +218,24 @@ export function createChildRetention({
     onPendingSpend: (read) => {
       readLive().readPendingSpend = read
     },
-    onEvidence: executorEvidenceWriter({
-      journal: args.journal,
-      blobs: args.blobs,
-      rootId: args.root,
-      nodeId: id,
-      nextSequence: () => ordinal,
-      now,
-      traceRoots,
-    }),
+    onEvidence: async (out, purpose) => {
+      try {
+        await writeEvidence(out, purpose)
+      } catch (error) {
+        // The settled result stands without its hand-in record, so only an observer can be told.
+        if (purpose !== undefined)
+          notifyRuntimeHookEvent(args.hooks, {
+            id: `${id}:${purpose}:unsaved`,
+            runId: args.root,
+            target: 'agent.record',
+            phase: 'error',
+            timestamp: now(),
+            parentId: args.parentId,
+            payload: { childId: id, record: purpose, error: errMessage(error) },
+          })
+        throw error
+      }
+    },
     storeBinaryText: binaryTextStore(args.blobs),
     ...(args.blobs.openList === undefined ? {} : { openList: () => args.blobs.openList!() }),
     onHarnessTranscript: async (task, capture, result, trace) => {

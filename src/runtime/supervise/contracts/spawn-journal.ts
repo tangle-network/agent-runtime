@@ -195,8 +195,9 @@ export type SpawnEvent =
       /** Capture output retained independently of terminal outcome, spend, and recovery state. */
       kind: 'execution-evidence'
       id: NodeId
-      /** Set only when Runtime verified a provider publication of declared hand-in files. */
-      purpose?: 'hand-in-files'
+      /** `hand-in-files`: Runtime verified a provider publication of declared hand-in files.
+       *  `hand-in-unavailable`: why a settled worker's workspace could not be kept for a return. */
+      purpose?: 'hand-in-files' | 'hand-in-unavailable'
       /** The exact attempt this evidence belongs to. Identity stays on the row so the cited blob
        *  holds content only and equal evidence keeps one content address. */
       attemptId?: string
@@ -775,7 +776,8 @@ export type SpawnEvent =
       continuity?: 'fresh' | 'resume' | 'steer'
       /** Bytes of directive + payload that actually crossed the edge (0 for `empty`). */
       bytes: number
-      /** Why a non-`delivered` outcome happened, when the runtime knows. */
+      /** Why a non-`delivered` outcome happened, when the runtime knows, or what a delivered
+       *  `continuity: 'resume'` route could not keep. */
       reason?: string
       seq: number
       at: string

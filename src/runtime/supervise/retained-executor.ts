@@ -14,6 +14,7 @@ import type {
 import { isCredentialRefusal } from './credential-refusal'
 import type { DriverAttemptRecord } from './driver-attempt-evidence'
 import { causeChain, errorProperty, leavesBoxStanding } from './error-message'
+import { finishedWorkRecord } from './run-persistence'
 import type { ProviderSeam } from './runtime-seams'
 import { evidenceSnapshot } from './snapshot'
 import type { BinaryTextStore } from './stored-binary-text'
@@ -50,6 +51,12 @@ export interface StoppedWorkerHandIn {
 /** Runtime refused a returned round before sending its first model request. */
 export class WorkerHandInUnavailableError extends Error {}
 
+/** This kind of worker keeps no session at all, so a resume that may fall back starts it fresh. */
+export class NoSessionToReopenError extends WorkerHandInUnavailableError {}
+
+/** What a settled worker's stop left behind: its published files, or why it cannot return. */
+export type HandInEvidence = 'hand-in-files' | 'hand-in-unavailable'
+
 export interface RetainedExecutorContext {
   readonly handIn?: StoppedWorkerHandIn
   readonly reviewSandbox?: ProviderSeam['reviewSandbox']
@@ -76,6 +83,10 @@ export interface RetainedExecutorContext {
   /** Reuse only `priorSession`'s environment and start a new harness session in it, under the
    *  identity minted from this invocation's own keys (`continuation.session: 'fresh'`). */
   readonly newSession?: boolean
+  /** A resume without the earlier workspace: this invocation's first turn runs in a new environment
+   *  but in this earlier worker's provider session, which a provider that keeps conversations by
+   *  session id reopens. */
+  readonly resumeSessionId?: string
   /** Cumulative committed spend before this invocation; restored without summing prior totals. */
   readonly priorSpent?: Spend
   /** Keep the retained provider environment alive across deliberate invocations. */
@@ -101,7 +112,7 @@ export interface RetainedExecutorContext {
   /** Register this invocation's synchronous usage read for an interrupted child. */
   readonly onPendingSpend?: (read: () => Spend | undefined) => void
   /** Retain failure evidence without accepting a result or changing recovery state. */
-  readonly onEvidence?: (out: unknown, purpose?: 'hand-in-files') => Promise<void>
+  readonly onEvidence?: (out: unknown, purpose?: HandInEvidence) => Promise<void>
   /** Keeps the pictures of a streamed turn in the run's blobs, so the turn holds only their names. */
   readonly storeBinaryText?: BinaryTextStore
   /** Keeps what a turn streams in the run's files until its result holds it. */
@@ -151,10 +162,13 @@ export function executorEvidenceWriter(args: {
   const traceRoots = args.traceRoots ?? traceRootWriter(args.blobs, args.nodeId)
   return async (out, purpose) => {
     const snapshot = await evidenceSnapshot(out)
+    // Hand-in evidence is written after the worker's result is decided.
+    if (purpose !== undefined && typeof snapshot === 'object' && snapshot !== null)
+      finishedWorkRecord(snapshot)
     const outRef = await contentAddressInSlices(snapshot)
     await args.blobs.put(outRef, snapshot)
     const traceRoot = await traceRoots.writeEvidence(outRef, snapshot)
-    await args.journal.appendEvent(args.rootId, {
+    const event: SpawnEvent = {
       kind: 'execution-evidence',
       id: args.nodeId,
       ...(purpose === undefined ? {} : { purpose }),
@@ -164,7 +178,11 @@ export function executorEvidenceWriter(args: {
       ...(traceRoot === undefined ? {} : { traceRoot }),
       seq: args.nextSequence(),
       at: new Date(args.now()).toISOString(),
-    })
+    }
+    await args.journal.appendEvent(
+      args.rootId,
+      purpose === undefined ? event : finishedWorkRecord(event),
+    )
   }
 }
 

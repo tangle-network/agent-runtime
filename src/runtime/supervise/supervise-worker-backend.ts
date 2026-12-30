@@ -48,10 +48,13 @@ import { WORKER_TRACE_PROPAGATION } from './worker-trace'
  * `supervise()` gives a traced run's workers their trace context without ordering the span recorder
  * ahead of the worker seam.
  *
- * A worker resume requires the exact session and workspace of a settled hand-in, checked
- * again before dispatch. Scope owns the stopped provider sandbox. A Bridge worker verifies
- * the external session's actual native mapping and working directory. These bindings expire
- * with the process that supervised the worker.
+ * A verified resume (`resume.handIn`) requires the exact session and workspace of a settled
+ * hand-in, checked again before dispatch. Scope owns the stopped provider sandbox. A Bridge worker
+ * verifies the external session's actual native mapping and working directory. Any other resume
+ * reopens the earlier worker's session by its id, unverified: a Bridge session id is the harness
+ * conversation key, and a provider worker gets a new environment, so a provider does it only for a
+ * route or a declared default (`resume.sessionOnly`), never for a demand to keep the work. These
+ * bindings expire with the process that supervised the worker.
  */
 export function workerFromBackend(
   backend: ExecutorConfig,
@@ -71,6 +74,7 @@ export function workerWithDeliverable(
   const unscopedNamespace = randomUUID()
   let unscopedOrdinal = 0
   const handIns = new Map<string, WorkerHandInBinding>()
+  const sessions = new Map<string, string>()
   return (
     rawProfile: AgentProfile,
     spawnContext: WorkerSpawnContext | undefined,
@@ -85,6 +89,8 @@ export function workerWithDeliverable(
     // Resolved BEFORE any worker exists, so a resume this seam cannot honor fails the spawn
     // itself and the kernel never ledgers a `continuity: 'resume'` stamp for it.
     const prior = priorWorkerHandIn(capturedBackend, spawnContext, handIns, digest)
+    const resumeSessionId =
+      prior === undefined ? reopenedSession(capturedBackend, spawnContext, sessions) : undefined
     assertBackendProfileMaterialization(profile, capturedBackend, 'workerFromBackend')
     assertBridgeProfileMaterializes(profile, capturedBackend, 'workerFromBackend')
     const name = profile.name ?? 'worker'
@@ -97,7 +103,7 @@ export function workerWithDeliverable(
     const executionScope = spawnContext?.parentNodeId
     const boundBackend = bindReusableExecutorExecutionId(
       capturedBackend,
-      (capturedBackend.backend === 'bridge' ? prior?.sessionId : undefined) ??
+      (capturedBackend.backend === 'bridge' ? (prior?.sessionId ?? resumeSessionId) : undefined) ??
         externalExecutionId('supervised-worker', {
           assignmentId,
           ...(executionScope === undefined ? {} : { scope: executionScope }),
@@ -181,6 +187,8 @@ export function workerWithDeliverable(
     // child signal/context, so a rejected or already-completed keyed spawn creates no executor.
     const executorFactory = (spec: AgentSpec, ctx: ExecutorContext) => {
       const workerId = ctx.node?.nodeId
+      if (boundSessionId !== undefined && workerId !== undefined)
+        sessions.set(workerId, boundSessionId)
       const register =
         workerId && onReviewable
           ? (
@@ -246,6 +254,8 @@ export function workerWithDeliverable(
                 register({ sessionId: previousRun.sessionId, previousRun }, check)
             : undefined,
           spawnContext?.peerMailUrl !== undefined,
+          resumeSessionId,
+          sessions,
         ),
       )
     }
@@ -275,6 +285,8 @@ function providerResumeContext(
   prior: WorkerHandInBinding | undefined,
   onReviewable: RetainedExecutorContext['onReviewable'],
   peerMail: boolean,
+  resumeSessionId: string | undefined,
+  sessions: Map<string, string>,
 ): ExecutorContext {
   if (backend.backend !== 'provider') return ctx
   const retention = retainedExecutorContext(ctx)
@@ -289,13 +301,20 @@ function providerResumeContext(
     throw new WorkerHandInUnavailableError(
       'the original worker no longer holds its stopped hand-in',
     )
-  if (retention === undefined || ctx.node === undefined) return ctx
+  const workerId = ctx.node?.nodeId
+  if (retention === undefined || workerId === undefined) return ctx
   return {
     ...ctx,
     seams: {
       ...ctx.seams,
       [retainedExecutorSeamKey]: {
         ...retention,
+        ...(resumeSessionId === undefined ? {} : { resumeSessionId }),
+        // A provider worker's session is known only once its environment is admitted.
+        onAdmission: async (admission: Parameters<typeof retention.onAdmission>[0]) => {
+          await retention.onAdmission(admission)
+          if (admission.phase === 'environment') sessions.set(workerId, admission.sessionId)
+        },
         ...(backend.reviewSandbox && peerMail ? { peerMailboxMounted: true } : {}),
         ...(backend.reviewSandbox ? { reviewSandbox: backend.reviewSandbox, onReviewable } : {}),
       },
@@ -309,15 +328,7 @@ function priorWorkerHandIn(
   handIns: ReadonlyMap<string, WorkerHandInBinding>,
   digest: string,
 ): WorkerHandInBinding | undefined {
-  if (context?.continuity !== 'resume') return undefined
-  if (backend.backend !== 'bridge' && backend.backend !== 'provider')
-    throw new WorkerHandInUnavailableError(
-      `workerFromBackend: the '${backend.backend}' backend cannot resume a worker hand-in`,
-    )
-  if (!context.resume?.handIn)
-    throw new WorkerHandInUnavailableError(
-      'workerFromBackend: worker resume requires a verified settled hand-in',
-    )
+  if (context?.continuity !== 'resume' || !context.resume?.handIn) return undefined
   const prior = handIns.get(context.resume.ofWorker)
   if (!prior || (backend.backend === 'bridge' && !prior.bridge))
     throw new WorkerHandInUnavailableError(
@@ -328,6 +339,34 @@ function priorWorkerHandIn(
       'the authorized profile differs from the original hand-in',
     )
   return prior
+}
+
+/**
+ * The earlier session an unverified resume reopens, or `undefined` for a fresh or verified spawn.
+ * Every refusal throws before a worker exists, so no spawn is recorded as a resume of a session
+ * this seam never bound.
+ */
+function reopenedSession(
+  backend: ExecutorConfig,
+  context: WorkerSpawnContext | undefined,
+  sessions: ReadonlyMap<string, string>,
+): string | undefined {
+  if (context?.continuity !== 'resume') return undefined
+  if (backend.backend !== 'bridge' && backend.backend !== 'provider')
+    throw new WorkerHandInUnavailableError(
+      `workerFromBackend: the '${backend.backend}' backend keeps no session a resume could reopen`,
+    )
+  // The earlier environment is gone or unverified, and only it is known to hold the conversation.
+  if (backend.backend === 'provider' && !context.resume?.sessionOnly)
+    throw new WorkerHandInUnavailableError(
+      'workerFromBackend: worker resume requires a verified settled hand-in',
+    )
+  const session = context.resume && sessions.get(context.resume.ofWorker)
+  if (session === undefined)
+    throw new WorkerHandInUnavailableError(
+      `workerFromBackend: this process bound no ${backend.backend} session for the earlier worker`,
+    )
+  return session
 }
 
 /**

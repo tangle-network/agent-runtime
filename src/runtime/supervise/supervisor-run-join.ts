@@ -17,7 +17,7 @@ import {
   settleManagerWork,
   unconfirmedTeardowns,
 } from './scope'
-import { appendTeardownConfirmation } from './scope-settlement'
+import { appendTeardownConfirmation, unsavedCleanup } from './scope-settlement'
 import {
   confirmSettledTeardowns,
   drainLiveChildren,
@@ -303,11 +303,19 @@ async function confirmRetriableTeardowns(
   const still = new Set(join.teardownUnconfirmed.map((node) => node.id))
   for (const node of pending) {
     if (still.has(node.id)) continue
-    await appendTeardownConfirmation(
-      opts.journal,
-      opts.runId,
-      node.id,
-      new Date(join.now()).toISOString(),
-    )
+    try {
+      await appendTeardownConfirmation(
+        opts.journal,
+        opts.runId,
+        node.id,
+        new Date(join.now()).toISOString(),
+        true,
+      )
+    } catch (error) {
+      join.teardownUnconfirmed = [
+        ...join.teardownUnconfirmed,
+        { ...node, detail: unsavedCleanup(error) },
+      ]
+    }
   }
 }

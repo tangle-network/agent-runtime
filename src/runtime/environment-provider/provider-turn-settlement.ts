@@ -364,10 +364,10 @@ export class ProviderTurnSettlement {
           // The result and judgement already exist. A missing optional stop receipt does
           // not revoke either, even if its own diagnostic cannot be persisted.
           await args.retention
-            ?.onEvidence?.({
-              kind: 'hand-in-unavailable',
-              reason: errorText(error),
-            })
+            ?.onEvidence?.(
+              { kind: 'hand-in-unavailable', reason: errorText(error) },
+              'hand-in-unavailable',
+            )
             .catch(() => undefined)
         }
       })

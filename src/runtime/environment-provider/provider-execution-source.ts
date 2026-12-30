@@ -89,7 +89,16 @@ function retainedDispatchMaterial(
     turn: { ...selectedTurn, turnId, ...(attachments ? { providerOptions } : {}) },
     preserveEnvironment: retention.preserveEnvironment,
     ...(priorSession === undefined
-      ? {}
+      ? retention.resumeSessionId === undefined
+        ? {}
+        : {
+            // The earlier worker's environment is not this one, so only a conversation that lives
+            // in the provider's session can continue in this turn.
+            identity: {
+              sessionId: retention.resumeSessionId,
+              executionId: mintRetainedIdentity(environmentKey, turnId).executionId,
+            },
+          }
       : {
           existingEnvironmentId: priorSession.environmentId,
           // A new session in the same environment is minted from this invocation's own keys,

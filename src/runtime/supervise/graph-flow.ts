@@ -626,6 +626,16 @@ function validateRoutesEdge(
     if (typeof to === 'string' && gates.has(to))
       refuse('carries continuity, but a gate is no agent')
   }
+  if (edge.onResumeUnavailable !== undefined) {
+    if (edge.onResumeUnavailable !== 'refuse' && edge.onResumeUnavailable !== 'fresh') {
+      refuse(
+        `has invalid onResumeUnavailable ${JSON.stringify(edge.onResumeUnavailable)} — it is ` +
+          "'refuse' or 'fresh'",
+      )
+    }
+    if (edge.continuity !== 'resume')
+      refuse("carries onResumeUnavailable, which needs continuity: 'resume'")
+  }
   const evidence = edge.evidence ?? []
   if (!Array.isArray(evidence)) refuse('needs evidence as an array of node ids')
   for (const node of evidence) requireNode(node, `${id} evidence`)
@@ -826,6 +836,9 @@ export function routeFlowOf(validated: ValidatedGraph): RouteFlow {
         evidence: route.evidence ?? [],
         maxTraversals: route.maxTraversals ?? defaultEdgeTraversalCap,
         continuity: route.continuity ?? 'fresh',
+        ...(route.onResumeUnavailable === undefined
+          ? {}
+          : { onResumeUnavailable: route.onResumeUnavailable }),
         ...(route.draw === undefined ? {} : { draw: route.draw }),
       }
     }),

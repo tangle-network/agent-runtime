@@ -16,7 +16,7 @@ import {
   unconfirmedTeardowns,
 } from './scope-capabilities'
 import type { LiveChild, ScopeArgs } from './scope-contract'
-import { appendEnvironmentTeardown } from './scope-settlement'
+import { appendEnvironmentTeardown, unsavedCleanup } from './scope-settlement'
 import { releasedChildPayload, terminalDownEvent } from './terminal-record'
 import type {
   EnvironmentTeardownReceipt,
@@ -33,7 +33,8 @@ export function createHeldChildRelease(args: ScopeArgs, now: () => number) {
   const heldReleases = new Set<Promise<boolean>>()
   /** Release the environment a settled child holds after a budget stop, once, and journal why. */
   async function releaseHeld(child: LiveChild, reason: HeldRelease): Promise<boolean> {
-    // Join, cancellation and an immediate steer all observe the same in-flight stop.
+    // Join, cancellation and an immediate steer all observe the same in-flight stop. It never
+    // rejects: what it could not confirm or save stays on the child, which the join names.
     if (child.parking) await child.parking
     const held = child.held
     if (held === undefined) return Promise.resolve(false)
@@ -62,7 +63,13 @@ export function createHeldChildRelease(args: ScopeArgs, now: () => number) {
         },
         new Date(now()).toISOString(),
         reason,
-      ).catch(() => undefined)
+      ).catch((error: unknown) => {
+        // The join asks this executor again, records the answer, and names the child if it cannot.
+        if (answer.destroyed) {
+          child.cleanupConfirmed = false
+          child.teardownDetail = unsavedCleanup(error)
+        }
+      })
       return true
     })()
     heldReleases.add(release)
@@ -146,7 +153,6 @@ export function bindChildTeardown<Out>(
             const receipt = await child.askTeardown!('brutalKill')
             if (receipt.destroyed) {
               child.cleanupConfirmed = true
-              child.releaseParkingSlot?.()
               child.teardownDetail = undefined
             } else {
               child.teardownDetail = `executor teardown reported destroyed=false${

@@ -43,6 +43,10 @@ export type ContinuityMode = 'fresh' | 'resume'
 export interface WorkerResumeContext {
   /** The new assignment must reopen the predecessor's workspace as well as its conversation. */
   readonly handIn?: true
+  /** A route or a declared default asked to resume, and Runtime has no verified hand-in. The seam
+   *  may reopen the predecessor's session by its id in a new workspace. Without this and without
+   *  `handIn`, the caller demanded the predecessor's work: a seam that cannot keep it refuses. */
+  readonly sessionOnly?: true
   /** The prior SETTLED worker whose session the new worker continues. */
   readonly ofWorker: string
   /** 1-based position of the NEW worker in the node's continuity chain: a node spawned once and

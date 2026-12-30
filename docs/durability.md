@@ -333,7 +333,7 @@ A gate decision journaled before the kill is replayed without calling `decideGat
 Limits:
 - Replayed traversal rows are journaled again by the resumed process. Gate decision rows are the exception: a replayed decision rides the result ledger only.
 - A join target journaled before its task named the members (`{ from: { node, result } }`, Runtime 0.338.0 and earlier) conflicts on resume whenever a different member completes the join; the target is refused `key-conflict`.
-- A replayed committed step is never a resume target. A `continuity: 'resume'` edge whose prior node settled in a dead process starts its target fresh.
+- A replayed committed step is never a resume target. A `continuity: 'resume'` edge whose prior node settled in a dead process starts its target fresh, and the row's `reason` says so. With `onResumeUnavailable: 'refuse'` the flow ends there instead.
 - A journal written before map spawns were keyed holds unkeyed map rows. They match no key, so a flow resumed from such a journal runs those map items again.
 
 `tests/durability/graph-kill-resume.test.ts` proves this in real OS processes with `tests/helpers/durability/flow-conformance-graph.ts`: entry, a two-item map and its join, a builder–review repair loop, a gate, and a terminal verifier. Each case is SIGKILLed at a mid-step instant or a settle boundary of the reference run, or inside the gate's decision. Then:

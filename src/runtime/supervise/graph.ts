@@ -246,6 +246,12 @@ export type GraphEdge =
       /** `'resume'` re-attaches each spawn of the target to its latest settled session. Omit =
        *  `'fresh'`. */
       readonly continuity?: ContinuityMode
+      /** Only with `continuity: 'resume'`: what the edge does when Runtime cannot verify the
+       *  target's earlier workspace and conversation. `'refuse'` ends the flow with
+       *  `resume-unavailable`; `'fresh'` starts the target over. Omit it and the backend may reopen
+       *  the earlier session by its id in a new workspace, while a target with no session left in
+       *  this process starts fresh. Either way the traversal's `reason` says what was not kept. */
+      readonly onResumeUnavailable?: 'refuse' | 'fresh'
       /** A seeded uniform choice among the elements of a settled list, made each time the edge
        *  fires and handed to its target as `task.draw = { seed, firing, index, count, item }`. The
        *  index is a pure function of the seed, the edge id and which firing of the edge it is
@@ -337,6 +343,7 @@ export interface EdgeTraversal {
   readonly continuity: TraversalContinuity
   /** Bytes of directive + payload that actually crossed the edge. */
   readonly bytes: number
+  /** Why nothing was delivered, or what a delivered `continuity: 'resume'` route could not keep. */
   readonly reason?: string
   /** Settled attempts that fired this route, in the order declared by the graph. */
   readonly sourceWorkers?: readonly string[]

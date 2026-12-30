@@ -1,10 +1,17 @@
 import { errMessage } from '../../runtime/supervise/error-message'
 import type { SpawnAdmission } from './coordination-contracts'
+import type { ContinuityMode } from './coordination-messages'
 
 /** What a keyed runtime spawn (a flow's entry or route, a map's item or join) became. */
 export type RuntimeSpawnOutcome =
   /** `committed`: the key already has a durable done result; no new execution ran. */
-  | { readonly workerId: string; readonly committed: boolean }
+  | {
+      readonly workerId: string
+      readonly committed: boolean
+      /** How a started worker continued, and what a requested resume could not keep. */
+      readonly continuity?: ContinuityMode
+      readonly note?: string
+    }
   /** The key and its one replacement both have a prior worker started without a terminal receipt. */
   | { readonly inDoubt: true }
   | { readonly refused: string; readonly code?: string }
@@ -26,10 +33,16 @@ export async function admitRuntimeSpawn(
       return { refused: errMessage(error) }
     }
     const started = response as Partial<
-      Record<'workerId' | 'resumed' | 'error' | 'reason', unknown>
+      Record<'workerId' | 'resumed' | 'error' | 'reason' | 'continuity' | 'continuityNote', unknown>
     >
     if (typeof started.workerId === 'string') {
-      return { workerId: started.workerId, committed: started.resumed === 'completed' }
+      const { continuity, continuityNote } = started
+      return {
+        workerId: started.workerId,
+        committed: started.resumed === 'completed',
+        ...(continuity === 'fresh' || continuity === 'resume' ? { continuity } : {}),
+        ...(typeof continuityNote === 'string' ? { note: continuityNote } : {}),
+      }
     }
     if (started.error !== 'in-doubt') {
       return {

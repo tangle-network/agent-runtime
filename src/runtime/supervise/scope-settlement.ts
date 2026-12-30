@@ -3,6 +3,8 @@ import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 import { notifyRuntimeHookEvent } from '../../runtime-hooks'
 import { settlementFailureCause } from '../failure-cause'
 import { budgetLeases, refreshBudgetLease } from './budget'
+import { errMessage } from './error-message'
+import { finishedWorkRecord } from './run-persistence'
 import { releaseManagerEnvironment, subtreeSummaryOf } from './scope-capabilities'
 import type { LiveChild, PreSeqSettled, ScopeArgs } from './scope-contract'
 import { frozenHandle } from './scope-observation'
@@ -78,7 +80,7 @@ export async function appendEnvironmentTeardown(
   heldRelease?: HeldRelease,
 ): Promise<void> {
   const seq = await nextPerNodeSeq(journal, root, 'environment-teardown', id)
-  await journal.appendEvent(root, {
+  const event: SpawnEvent = {
     kind: 'environment-teardown',
     id,
     provider: receipt.provider,
@@ -88,7 +90,9 @@ export async function appendEnvironmentTeardown(
     ...(heldRelease === undefined ? {} : { heldRelease }),
     seq,
     at,
-  })
+  }
+  // Only a settled child's environment is ever held.
+  await journal.appendEvent(root, heldRelease === undefined ? event : finishedWorkRecord(event))
 }
 
 async function nextPerNodeSeq(
@@ -103,15 +107,23 @@ async function nextPerNodeSeq(
   )
 }
 
-/** An executor's acknowledged cleanup, including a child cancelled before it ran. */
+/** An executor's acknowledged cleanup, including a child cancelled before it ran. `settled` says
+ *  the child's result is already decided, so a failed write must not end the run. */
 export async function appendTeardownConfirmation(
   journal: SpawnJournal,
   root: NodeId,
   id: NodeId,
   at: string,
+  settled = false,
 ): Promise<void> {
   const seq = await nextPerNodeSeq(journal, root, 'teardown-confirmed', id)
-  await journal.appendEvent(root, { kind: 'teardown-confirmed', id, seq, at })
+  const event: SpawnEvent = { kind: 'teardown-confirmed', id, seq, at }
+  await journal.appendEvent(root, settled ? finishedWorkRecord(event) : event)
+}
+
+/** Why a child whose sandbox is confirmed gone is still named: its record is missing. */
+export function unsavedCleanup(error: unknown): string {
+  return `sandbox destroyed, but the record of it could not be saved: ${errMessage(error)}`
 }
 
 export async function appendAcknowledged(
