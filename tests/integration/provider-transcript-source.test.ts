@@ -14,15 +14,18 @@ import type {
   AgentEnvironmentEvent,
   AgentEnvironmentProvider,
 } from '@tangle-network/agent-interface/environment-provider'
+import { readOpenCodeSessionExport } from '@tangle-network/harness-sessions'
 import { expect, it } from 'vitest'
 import { sha256 } from '../../src/content-digest'
 import { createFileRunContext, createSupervisor } from '../../src/runtime'
 import { providerAsExecutor } from '../../src/runtime/environment-provider/provider-executor-admission'
 import {
   captureBoundHarnessTranscript,
+  type HarnessTranscriptArtifact,
   type HarnessTranscriptEvidence,
   harnessTranscriptArtifact,
 } from '../../src/runtime/harness-transcript'
+import { readHarnessTranscriptSessions } from '../../src/runtime/harness-transcript-sessions'
 import { serveTopWeb } from '../../src/tui/top-web'
 import { durableRetainedProvider } from '../helpers/durable-retained-provider'
 import { testAgentProfile } from '../kernel/test-agent-profile'
@@ -31,19 +34,28 @@ const execute = promisify(execFile)
 
 // The portable provider runs a real native process and reads its durable files. No model,
 // remote allocation, mocked filesystem, or scripted executor stands in for execution.
+// `family` is a Tangle box's own layout: the sidecar's session record and an `opencode` whose store
+// holds the agent's session and its subagents'.
 it.each([
-  [0, false, false, false],
-  [7, false, false, false],
-  [0, true, false, false],
-  [0, false, true, false],
-  [0, false, false, true],
+  [0, false, false, false, 'none'],
+  [7, false, false, false, 'none'],
+  [0, true, false, false, 'none'],
+  [0, false, true, false, 'none'],
+  [0, false, false, true, 'none'],
+  [0, false, false, false, 'whole'],
+  [7, false, false, false, 'whole'],
+  [0, false, false, false, 'subagent missing'],
+  [0, false, false, false, 'subagent unrecorded'],
 ] as const)(
-  'retains exact dispatch provenance after native exit %i (repair: %s, trusted capture: %s, keyless: %s)',
-  async (exitCode, repairCapture, trustedCapture, keyless) => {
+  'retains exact dispatch provenance after native exit %i (repair: %s, trusted capture: %s, keyless: %s, native family: %s)',
+  async (exitCode, repairCapture, trustedCapture, keyless, family) => {
     const directory = await mkdtemp(join(tmpdir(), 'provider-transcript-source-'))
     try {
       const home = join(directory, 'home')
+      const bin = join(directory, 'bin')
       await mkdir(home)
+      await mkdir(bin)
+      const path = `${bin}:${process.env.PATH}`
       const worker = join(directory, 'worker.cjs')
       await writeFile(
         worker,
@@ -54,10 +66,32 @@ const code = Number(process.argv[3]);
 const root = path.join(process.env.HOME, '.opencode/sessions');
 fs.mkdirSync(root, {recursive:true});
 fs.writeFileSync(path.join(root, 'native.json'), JSON.stringify({id:'native-proof', text:'stored native work'}));
+const family = process.argv[4];
+if (family !== 'none') {
+  const runtimeHome = path.join(process.env.HOME, '.sidecar/homes/abc');
+  const store = path.join(runtimeHome, '.local/share/opencode');
+  fs.mkdirSync(store, {recursive:true});
+  fs.writeFileSync(path.join(store, 'opencode.db'), 'sqlite');
+  fs.writeFileSync(path.join(root, ref.sessionId+'.json'), JSON.stringify({id:ref.sessionId, providerSessionId:'ses_root', providerSessionHome:runtimeHome}, null, 2));
+  const messages = path.join(process.env.HOME, '.opencode/messages', ref.sessionId);
+  fs.mkdirSync(messages, {recursive:true});
+  fs.writeFileSync(path.join(messages, 'm1.json'), JSON.stringify({error:'Subagent failed (task_id: ses_child)'}));
+  const session = (id, parentID, part) => fs.writeFileSync(path.join(store, id+'.json'), JSON.stringify({info:{id, ...(parentID ? {parentID} : {}), directory:process.cwd(), time:{created:1, updated:2}}, messages:[{info:{id:'msg_'+id, sessionID:id, role:'assistant', providerID:'native', modelID:'native-model', time:{created:1, completed:2}}, parts:[{id:'prt_'+id, sessionID:id, messageID:'msg_'+id, ...part}]}]}));
+  const recorded = family !== 'subagent unrecorded';
+  session('ses_root', undefined, recorded
+    ? {type:'tool', tool:'task', callID:'call_1', state:{status:'completed', input:{}, output:'delegated', title:'task', metadata:{sessionId:'ses_child'}, time:{start:1, end:2}}}
+    : {type:'text', text:'root native work'});
+  if (family !== 'subagent missing') session('ses_child', 'ses_root', {type:'text', text:'subagent native work'});
+}
 const event = {id:'native-result', type:'result', data:{...ref, sequence:1, occurredAt:new Date().toISOString(), success:code===0, finalText:'native work', ...(code ? {error:'native exit '+code, errorCode:'NATIVE_EXIT'} : {})}};
 fs.writeFileSync('events.json', JSON.stringify([event]));
 process.exitCode = code;
 `,
+      )
+      await writeFile(
+        join(bin, 'opencode'),
+        '#!/bin/sh\n[ "$1" = export ] && exec cat "$XDG_DATA_HOME/opencode/$2.json"\nexit 2\n',
+        { mode: 0o755 },
       )
       let controlRef: AgentExactRunControlRef | undefined
       let nativeExit: number | undefined
@@ -111,10 +145,10 @@ process.exitCode = code;
           try {
             await execute(
               process.execPath,
-              [worker, JSON.stringify(controlRef), String(exitCode)],
+              [worker, JSON.stringify(controlRef), String(exitCode), family],
               {
                 cwd: directory,
-                env: { PATH: process.env.PATH, HOME: home },
+                env: { PATH: path, HOME: home },
               },
             )
             nativeExit = 0
@@ -167,7 +201,7 @@ process.exitCode = code;
         async exec(command) {
           const { stdout, stderr } = await execute('/bin/sh', ['-c', command], {
             cwd: directory,
-            env: { PATH: process.env.PATH, HOME: home },
+            env: { PATH: path, HOME: home },
           })
           return { stdout, stderr, exitCode: 0 }
         },
@@ -366,6 +400,54 @@ process.exitCode = code;
         } finally {
           await web.close()
         }
+        return
+      }
+      if (family === 'whole') {
+        // The journal's dispatch and the artifact name the same node, session and execution, so a
+        // reader needs only the artifact, and another node's reader is refused.
+        const attempt = journal.flatMap((event) =>
+          event.kind === 'execution-bound' && event.id === terminal.id
+            ? [event.binding.attemptId]
+            : event.kind === 'spawned' && event.id === terminal.id
+              ? [event.attemptId]
+              : [],
+        )
+        const node = { rootId: runId, nodeId: `${runId}:s0`, attemptId: String(attempt.at(-1)) }
+        const expected = {
+          node,
+          controlRef,
+          profileDigest: canonicalAgentProfileDigest(profile),
+          readSessions: async (artifact: HarnessTranscriptArtifact) =>
+            artifact.files.map((file) =>
+              readOpenCodeSessionExport(file.content, {
+                nativeSessionId: file.path.replace('.json', ''),
+              }),
+            ),
+        }
+        const read = await readHarnessTranscriptSessions(receipt, context.blobs, expected)
+        if (!read.succeeded) throw new Error(read.error)
+        expect(read.value.sessions.map((session) => session.nativeSessionId)).toEqual([
+          'ses_root',
+          'ses_child',
+        ])
+        expect(JSON.stringify(read.value.sessions)).toContain('subagent native work')
+        const bound = await harnessTranscriptArtifact(receipt, context.blobs)
+        expect(bound?.source).toBeUndefined()
+        expect(bound?.binding).toMatchObject({
+          kind: 'environment',
+          controlRef,
+          node,
+          sessionId: controlRef!.sessionId,
+          nativeSessionId: 'ses_root',
+          runs: [{ runId: controlRef!.runId, requestDigest: controlRef!.requestDigest }],
+        })
+        for (const other of [
+          { node: { ...node, nodeId: `${runId}:s1` } },
+          { controlRef: { ...controlRef!, executionId: 'another-execution' } },
+        ])
+          expect(
+            await readHarnessTranscriptSessions(receipt, context.blobs, { ...expected, ...other }),
+          ).toMatchObject({ succeeded: false })
         return
       }
       expect(receipt).not.toMatchObject({ coverageComplete: true })

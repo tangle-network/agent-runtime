@@ -1,4 +1,5 @@
 import {
+  type AgentExactRunControlRef,
   AgentExactRunControlRefSchema,
   canonicalAgentProfileDigest,
   canonicalCandidateDigest,
@@ -8,16 +9,31 @@ import {
 import type { AgentEnvironment } from '@tangle-network/agent-interface/environment-provider'
 import { agentHarness } from '../harness-role'
 import {
+  bindEnvironmentHarnessTranscript,
   captureHarnessTranscript,
   type HarnessTranscriptCapture,
   harnessTranscriptSettleMs,
 } from '../harness-transcript'
+import type { RetainedRunHandle } from '../retained-run-types'
 import { limitTimeoutSignal } from '../runtime-limits'
 import { runAbortable } from '../supervise/abortable'
 import type { RetainedExecutorContext } from '../supervise/retained-executor'
 import { detachedSnapshot } from '../supervise/snapshot'
 import type { ExecutorResult } from '../supervise/types'
 import type { ProviderExecutorScope } from './provider-executor-state'
+
+/** Whether the provider proves that this exact run ended, so its native session is whole. */
+async function exactRunEnded(
+  handle: RetainedRunHandle,
+  control: AgentExactRunControlRef,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const terminal = await handle.status(signal ? { signal } : {})
+  return (
+    ['completed', 'failed', 'cancelled'].includes(terminal.status ?? '') &&
+    canonicalCandidateDigest(terminal.controlRef) === canonicalCandidateDigest(control)
+  )
+}
 
 /** Without a trusted port, read the environment and bind it to the exact admitted dispatch. */
 async function readEnvironmentHarnessTranscript(
@@ -32,6 +48,14 @@ async function readEnvironmentHarnessTranscript(
   const signal = sourceSignal?.aborted
     ? limitTimeoutSignal(harnessTranscriptSettleMs())
     : sourceSignal
+  const handle = scope.state.retained
+  const control = AgentExactRunControlRefSchema.safeParse(scope.state.workspaceControlRef)
+  // Before the read: a session still being written is evidence, but not a whole one to bind.
+  const ended =
+    handle !== undefined &&
+    control.success &&
+    scope.profile.harness === 'opencode' &&
+    (await exactRunEnded(handle, control.data, signal).catch(() => false))
   const fallback = await captureHarnessTranscript(
     environment as Parameters<typeof captureHarnessTranscript>[0],
     scope.profile.harness,
@@ -40,7 +64,17 @@ async function readEnvironmentHarnessTranscript(
   const controlRef = scope.state.workspaceControlRef
   if (fallback.status !== 'captured' || !scope.node || controlRef?.environmentId !== environment.id)
     return fallback
-  // Environment-wide bytes have exact dispatch provenance, but no native-session attestation.
+  const profileDigest = canonicalAgentProfileDigest(scope.createProfile)
+  const bound =
+    ended && control.success
+      ? await bindEnvironmentHarnessTranscript(
+          fallback,
+          { controlRef: control.data, node: scope.node, profileDigest },
+          signal,
+        )
+      : undefined
+  if (bound) return bound
+  // Environment-wide bytes have exact dispatch provenance, but name no native session.
   return detachedSnapshot(
     {
       ...fallback,
@@ -51,7 +85,7 @@ async function readEnvironmentHarnessTranscript(
           controlRef,
           node: scope.node,
           environmentId: environment.id,
-          profileDigest: canonicalAgentProfileDigest(scope.createProfile),
+          profileDigest,
           providerSessionId: controlRef.sessionId,
           nativeSessionId: null,
           coverageComplete: false,
@@ -101,11 +135,7 @@ async function readProviderHarnessTranscript(
   try {
     return await runAbortable(
       async () => {
-        const terminal = await handle.status({ signal })
-        if (
-          !['completed', 'failed', 'cancelled'].includes(terminal.status ?? '') ||
-          canonicalCandidateDigest(terminal.controlRef) !== canonicalCandidateDigest(control.data)
-        )
+        if (!(await exactRunEnded(handle, control.data, signal)))
           return refused('Native capture requires exact terminal provider proof')
         const cwd = workspaceCwdPathForBase(
           scope.options.defaults?.workspace?.cwd,

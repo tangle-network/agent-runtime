@@ -6,10 +6,11 @@
  * Readers request metadata without archive I/O, or explicitly resolve bounded text content.
  */
 import type { AgentExactRunControlRef } from '@tangle-network/agent-interface'
-import { maybeReaderFor } from '@tangle-network/harness-sessions'
+import { maybeReaderFor, readOpenCodeSessionExport } from '@tangle-network/harness-sessions'
 import { deepFreezeCandidate } from '../candidate-execution/digest'
 import { contentAddress } from '../durable/content-address'
 import { ValidationError } from '../errors'
+import { recordValue } from '../record-value'
 import {
   type BoundHarnessSession,
   HARNESS_TRANSCRIPT_DENY as DENY,
@@ -47,9 +48,9 @@ export {
 /**
  * Files a capture carries beside a harness's session stores: history and todo files, and for
  * opencode, whose store is SQLite that a text capture cannot carry, the sidecar's own per-session
- * records under `.opencode` and the JSON exports a shared-box worker writes under `export`
- * (`exportSubagentSessions`). The sidecar's records come first, so a subagent's export can never
- * push the agent's own record out of the byte budget.
+ * records under `.opencode` and the JSON exports written under `export` (`exportNativeSessions`,
+ * and a shared-box worker). The sidecar's records come first, so an export can never push the
+ * agent's own record out of the byte budget.
  */
 const CAPTURE_ONLY_PATHS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   'claude-code': Object.freeze(['.claude/history.jsonl', '.claude/todos']),
@@ -82,10 +83,16 @@ export interface HarnessTranscriptFile {
   readonly attribution?: HarnessTranscriptMetadata['files'][number]['attribution']
 }
 
-/** Exact execution coordinates supplied by the trusted Bridge or provider capture owner. */
+/** Exact execution coordinates of a native capture: the node, session and request it belongs to. */
 export interface HarnessTranscriptBinding {
-  readonly kind: 'bridge' | 'provider'
-  /** Required for provider captures; identifies the exact admitted native run. */
+  /**
+   * Who named the native session. A trusted Bridge or provider capture port did for `bridge` and
+   * `provider`. For `environment`, the retained environment's own session record did, so the node,
+   * environment, session and execution are the ones Runtime dispatched, and the native session id
+   * is what the environment reported for them.
+   */
+  readonly kind: 'bridge' | 'provider' | 'environment'
+  /** Required for provider and environment captures; identifies the exact admitted native run. */
   readonly controlRef?: AgentExactRunControlRef
   readonly node?: ExecutorNodeContext
   readonly sessionId: string
@@ -287,44 +294,49 @@ export function readHarnessTranscript(executor: {
 }
 
 /**
- * Bounds on the subagent export, per capture. The capture runs after every turn and again at
+ * Bounds on the session export, per capture. The capture runs after every turn and again at
  * release, so they bound how long a turn's end or a teardown can wait on it; each session they
  * leave out is named in `skipped`.
  */
-const MAX_SUBAGENT_EXPORTS = 32
-const SUBAGENT_EXPORT_SECONDS = 120
-/** The script starts no export after SUBAGENT_EXPORT_SECONDS and bounds each one at 30 s, so it
+const MAX_SESSION_EXPORTS = 32
+const SESSION_EXPORT_SECONDS = 120
+/** The script starts no export after SESSION_EXPORT_SECONDS and bounds each one at 30 s, so it
  *  ends inside this. It is passed to `exec`, because the Sandbox SDK's default is 30 s. */
-const SUBAGENT_EXPORT_EXEC_MS = (SUBAGENT_EXPORT_SECONDS + 60) * 1000
-const SUBAGENT_EXPORT_DIR = '~/.local/share/opencode/export'
+const SESSION_EXPORT_EXEC_MS = (SESSION_EXPORT_SECONDS + 60) * 1000
+const SESSION_EXPORT_DIR = '~/.local/share/opencode/export'
 
 /**
- * The export, run in the box. For each sidecar record it reads the runtime home and the parent
- * session, collects the subagent sessions its messages name, and writes `opencode export` of each
- * one under `export`, where the capture reads it. It prints one `<state> <sessionId>` line per
- * subagent: `exported`, `failed`, or `unexported` (over a bound), then `done`. Every capture exports again,
- * because a later turn can continue a subagent and the store changes with every turn; an export
- * takes about 2 s in a Tangle box. Each export goes to a temporary file first, so a failed or
- * interrupted export never leaves a partial file for the capture to read.
+ * The export, run in the box. For each sidecar record it reads the runtime home and the agent's own
+ * session, and writes `opencode export` of that session and of every subagent session under it to
+ * `export`, where the capture reads them. The sidecar's messages name the direct subagents, and
+ * each export names the subagents of its session. It prints one `<state> <sessionId>` line per
+ * session: `exported`, `failed`, or `unexported` (over a bound), then `done`. Every capture exports
+ * again, because a later turn can continue a session and the store changes with every turn; an
+ * export takes about 2 s in a Tangle box. Each export goes to a temporary file first, so a failed
+ * or interrupted export never leaves a partial file for the capture to read.
  */
-const SUBAGENT_EXPORT_SCRIPT = String.raw`cd "$HOME" 2>/dev/null || exit 0
+const SESSION_EXPORT_SCRIPT = String.raw`cd "$HOME" 2>/dev/null || exit 0
 out="$HOME/.local/share/opencode/export"
 t=""; command -v timeout >/dev/null 2>&1 && t="timeout 30"
 start=$(date +%s); n=0
 for rec in .opencode/sessions/*.json; do
   [ -f "$rec" ] || continue
   h=$(sed -n 's/.*"providerSessionHome"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$rec" | head -n 1)
-  p=$(sed -n 's/.*"providerSessionId"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$rec" | head -n 1)
+  p=$(sed -n 's/.*"providerSessionId"[[:space:]]*:[[:space:]]*"\(ses_[A-Za-z0-9]*\)".*/\1/p' "$rec" | head -n 1)
   db="$h/.local/share/opencode/opencode.db"
   case "$h" in /*) [ -f "$db" ] || continue ;; *) continue ;; esac
   ids=$(grep -rhoE '<task id=\\?"ses_[A-Za-z0-9]+|task_id: ses_[A-Za-z0-9]+|"sessionId"[[:space:]]*:[[:space:]]*"ses_[A-Za-z0-9]+' ".opencode/messages/$(basename "$rec" .json)" 2>/dev/null | grep -oE 'ses_[A-Za-z0-9]+' | sort -u)
-  for id in $ids; do
-    [ "$id" = "$p" ] && continue
+  queue="$p $ids"; seen=" "
+  while set -- $queue; [ $# -gt 0 ]; do
+    id=$1; shift; queue="$*"
+    case "$seen" in *" $id "*) continue ;; esac
+    seen="$seen$id "
     n=$((n + 1))
-    if [ "$n" -gt ${MAX_SUBAGENT_EXPORTS} ] || [ $(($(date +%s) - start)) -ge ${SUBAGENT_EXPORT_SECONDS} ]; then echo "unexported $id"; continue; fi
+    if [ "$n" -gt ${MAX_SESSION_EXPORTS} ] || [ $(($(date +%s) - start)) -ge ${SESSION_EXPORT_SECONDS} ]; then echo "unexported $id"; continue; fi
     mkdir -p "$out" && tmp=$(mktemp) || { echo "failed $id"; continue; }
     if HOME="$h" XDG_DATA_HOME="$h/.local/share" XDG_CONFIG_HOME="$h/.config" XDG_STATE_HOME="$h/.local/state" XDG_CACHE_HOME="$h/.cache" OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_MODELS_FETCH=1 $t opencode export "$id" > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
       mv "$tmp" "$out/$id.json" && echo "exported $id"
+      queue="$queue $(grep -oE '"sessionId"[[:space:]]*:[[:space:]]*"ses_[A-Za-z0-9]+' "$out/$id.json" | grep -oE 'ses_[A-Za-z0-9]+' | sort -u | tr '\n' ' ')"
     else
       rm -f "$tmp"; echo "failed $id"
     fi
@@ -333,35 +345,34 @@ done
 echo done`
 
 /**
- * Export each opencode subagent session a Tangle box's sidecar names, so the capture carries the
- * subagent's own steps (#1264).
+ * Export the native opencode sessions a Tangle box's sidecar names: the agent's own, and each
+ * subagent's, so the capture carries every step (#1264) in the harness's own records (#2568).
  *
- * The sidecar runs opencode under a private runtime home and records the parent session under
- * `.opencode/sessions` and `.opencode/messages`. A `task` subagent runs in a child session, and
- * those records name it only in the tool's result (`<task id="ses_…">`, or `task_id: ses_…` on a
- * failure). Its steps are only in the runtime home's `opencode.db`, which a text capture cannot
- * carry. Each sidecar record names that home as `providerSessionHome`, so `opencode export` reads
- * the child from there. A shared-box worker exports its own subagents after each turn (#1371) and
- * keeps no sidecar record, so the export finds nothing to do for it.
+ * The sidecar runs opencode under a private runtime home and records the session under
+ * `.opencode/sessions` and `.opencode/messages`. The native conversations are only in the runtime
+ * home's `opencode.db`, which a text capture cannot carry. Each sidecar record names that home as
+ * `providerSessionHome`, so `opencode export` reads the sessions from there. A shared-box worker
+ * exports its own subagents after each turn (#1371) and keeps no sidecar record, so the export
+ * finds nothing to do for it.
  *
  * Returns the sessions it could not export, as `skipped` entries. An export that did not run, or
- * stopped before its `done` line, is named once, because the subagents it did not reach are
+ * stopped before its `done` line, is named once, because the sessions it did not reach are
  * unknown.
  */
-async function exportSubagentSessions(
+async function exportNativeSessions(
   environment: ReadableEnvironment,
   signal?: AbortSignal,
 ): Promise<{ readonly path: string; readonly reason: string }[]> {
   if (!environment.exec || signal?.aborted) return []
   let stdout: string
   try {
-    const result = await environment.exec(SUBAGENT_EXPORT_SCRIPT, {
-      timeoutMs: SUBAGENT_EXPORT_EXEC_MS,
+    const result = await environment.exec(SESSION_EXPORT_SCRIPT, {
+      timeoutMs: SESSION_EXPORT_EXEC_MS,
       ...(signal ? { signal } : {}),
     })
     stdout = result.stdout ?? ''
   } catch {
-    return [{ path: SUBAGENT_EXPORT_DIR, reason: 'subagent-export-did-not-run' }]
+    return [{ path: SESSION_EXPORT_DIR, reason: 'session-export-did-not-run' }]
   }
   const lines = stdout.split('\n').map((line) => line.trim())
   const gaps: { path: string; reason: string }[] = []
@@ -369,14 +380,82 @@ async function exportSubagentSessions(
     const match = /^(failed|unexported) (ses_[A-Za-z0-9]+)$/u.exec(line)
     if (match === null) continue
     gaps.push({
-      path: `${SUBAGENT_EXPORT_DIR}/${match[2]}.json`,
-      reason: match[1] === 'failed' ? 'subagent-export-failed' : 'subagent-export-over-bound',
+      path: `${SESSION_EXPORT_DIR}/${match[2]}.json`,
+      reason: match[1] === 'failed' ? 'session-export-failed' : 'session-export-over-bound',
     })
   }
   if (!lines.includes('done')) {
-    gaps.push({ path: SUBAGENT_EXPORT_DIR, reason: 'subagent-export-incomplete' })
+    gaps.push({ path: SESSION_EXPORT_DIR, reason: 'session-export-incomplete' })
   }
   return gaps
+}
+
+/**
+ * Bind an environment's captured bytes to the native session its own record names for one exact
+ * dispatch, or answer `undefined` when they do not prove one.
+ *
+ * `.opencode/sessions/<sessionId>.json` pairs the session Runtime dispatched with the native
+ * session that answered it, and the export beside it holds that native session and its subagents.
+ * The shared family reader checks every session's identity, integrity and parent, so a missing
+ * subagent, a failed export or a record for another session leaves the capture unbound.
+ */
+export async function bindEnvironmentHarnessTranscript(
+  capture: HarnessTranscriptCapture,
+  identity: Pick<HarnessTranscriptBinding, 'node' | 'profileDigest'> & {
+    readonly controlRef: AgentExactRunControlRef
+  },
+  signal?: AbortSignal,
+): Promise<HarnessTranscriptCapture | undefined> {
+  if (capture.status !== 'captured' || capture.artifact.harness !== 'opencode') return undefined
+  const { files, skipped } = capture.artifact
+  // An export that failed can leave an earlier turn's file behind.
+  if (skipped.some(({ path }) => path.startsWith(SESSION_EXPORT_DIR))) return undefined
+  const { sessionId, runId, requestDigest } = identity.controlRef
+  const record = files.find(({ path }) => path.endsWith(`/.opencode/sessions/${sessionId}.json`))
+  const exports = new Map<string, HarnessTranscriptFile>()
+  for (const file of files) {
+    const id = /\/\.local\/share\/opencode\/export\/(ses_[A-Za-z0-9]+)\.json$/u.exec(file.path)?.[1]
+    if (id !== undefined) exports.set(`${id}.json`, file)
+  }
+  if (!record || exports.size === 0) return undefined
+  try {
+    const named = recordValue(JSON.parse(record.content))
+    const nativeSessionId = named?.id === sessionId ? named.providerSessionId : undefined
+    if (typeof nativeSessionId !== 'string' || !exports.has(`${nativeSessionId}.json`))
+      return undefined
+    const bound = await captureBoundHarnessTranscript({
+      harness: capture.artifact.harness,
+      nativeSessionId,
+      binding: {
+        kind: 'environment',
+        controlRef: identity.controlRef,
+        node: identity.node,
+        sessionId,
+        nativeSessionId,
+        profileDigest: identity.profileDigest,
+        runs: [{ runId, requestDigest }],
+      },
+      files: [...exports.keys()].map((path) => ({
+        path,
+        nativeSessionId: path.slice(0, -'.json'.length),
+      })),
+      read: async ({ path }) => Buffer.from(exports.get(path)!.content),
+      parse: (text, file) =>
+        readOpenCodeSessionExport(text, { nativeSessionId: file.nativeSessionId }),
+      ...(signal ? { signal } : {}),
+    })
+    if (bound.status !== 'captured') return undefined
+    // A subagent its parent never recorded, as after a failed task, is still part of the family.
+    // The unbound capture carries it, so the bound one may not drop it.
+    const family = new Set(bound.artifact.files.map(({ path }) => path))
+    const dropped = [...exports].some(([path, file]) => {
+      const info = recordValue(recordValue(JSON.parse(file.content))?.info)
+      return !family.has(path) && family.has(`${String(info?.parentID)}.json`)
+    })
+    return dropped ? undefined : bound
+  } catch {
+    return undefined
+  }
 }
 
 interface Enumeration {
@@ -459,8 +538,8 @@ export async function captureHarnessTranscript(
   const roots = harnessRoots(harness)
   if (roots.length === 0) return unavailable('unknown-harness')
 
-  // Before the listing, so the subagent sessions it exports are listed with the rest.
-  const unexported = harness === 'opencode' ? await exportSubagentSessions(environment, signal) : []
+  // Before the listing, so the sessions it exports are listed with the rest.
+  const unexported = harness === 'opencode' ? await exportNativeSessions(environment, signal) : []
   const enumerated = await enumerate(environment, roots, signal)
   if (enumerated === undefined) return unavailable('enumeration-failed')
   const { paths } = enumerated

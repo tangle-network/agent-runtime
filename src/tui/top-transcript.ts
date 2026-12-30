@@ -262,11 +262,11 @@ function inspectionBinding(metadata: HarnessTranscriptMetadata, worker: WorkerVi
     if (source.profileDigest !== materialization.effectiveProfileDigest)
       mismatch.push('Capture profile does not match selected materialization')
     const execution = materialization.execution
-    const provider = metadata.binding?.kind === 'provider'
-    const kind = metadata.source || provider ? 'environment' : 'session'
+    const inEnvironment = metadata.binding !== undefined && metadata.binding.kind !== 'bridge'
+    const kind = metadata.source || inEnvironment ? 'environment' : 'session'
     const id =
       metadata.source?.environmentId ??
-      (provider
+      (inEnvironment
         ? recordValue(metadata.binding?.controlRef)?.environmentId
         : metadata.binding?.sessionId)
     if (execution.kind !== kind || execution.id !== id)
@@ -277,7 +277,7 @@ function inspectionBinding(metadata: HarnessTranscriptMetadata, worker: WorkerVi
     (!metadata.binding.nativeSessionId ||
       !metadata.binding.sessionId ||
       (metadata.binding.kind !== 'bridge' &&
-        (metadata.binding.kind !== 'provider' ||
+        ((metadata.binding.kind !== 'provider' && metadata.binding.kind !== 'environment') ||
           AgentExactRunControlRefSchema.safeParse(metadata.binding.controlRef).data?.sessionId !==
             metadata.binding.sessionId)))
   )
