@@ -26,10 +26,12 @@ belong to the consumer.
 ## The model
 
 `runEvidence(runDir)` reads bounded node evidence through `projectPursuit`.
-Its token counters include the node's settled descendant work and its own inference.
-An unreported subtotal carries `tokensKnown: false`; absent usage stays absent, and measured zero stays zero.
+Its token counters include the node's own inference and everything its team used, settled or not.
+A subtotal that is only a floor carries `tokensKnown: false`: a count is missing, or the node or one below it has not settled.
+Absent usage stays absent, and measured zero stays zero.
 Fresh-input counts and cache-breakdown completeness follow the same canonical token accounting.
-Nested nodes overlap, so use a run's `totals.inclusive` or `totals.exclusiveByNode` for run-wide totals.
+Nested nodes overlap, so use the root run's `totals.inclusive` or `totals.exclusiveByNode` for run-wide totals.
+`exclusiveByNode` holds every node's own share at any depth. A nested lead's row restates part of the root's row, so never add rows.
 
 Durable work breaks into six separate questions. Each has one owner.
 

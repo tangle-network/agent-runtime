@@ -1436,7 +1436,8 @@ describe('retained environments at root settlement', () => {
     expect(result.fleetYield.done + result.fleetYield.down).toBe(2)
     // The settled record names the nested grandchild too: tree and spendGaps read the forest (#1189).
     expect(result.tree.nodes.map((node) => node.id).sort()).toEqual(['root:s0', 'root:s0:s0'])
-    expect(result.spendGaps?.map((gap) => gap.id)).toEqual(['root:s0:s0'])
+    // The manager settled with its grandchild's floor, so its own total is one too.
+    expect(result.spendGaps?.map((gap) => gap.id)).toEqual(['root:s0', 'root:s0:s0'])
   })
 
   it('closes a local retained-pending manager after confirming its owned descendants', async () => {
