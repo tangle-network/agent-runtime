@@ -70,7 +70,7 @@ function readAnswer(text: string, streamed: boolean, costHeader: unknown, router
     cached: measured(prompt?.cached_tokens),
     reasoning: measured(completion?.reasoning_tokens),
     // The Router sets this header only for an exact charge. The `usage.cost` of a body can be the provider's own figure
-    // (always so for a cached answer, charged 0), and a subscription harness's is not a bill, so neither is read.
+    // (a cached answer charged 0 still holds it), and a subscription harness's is not a bill, so neither is read.
     costUsd: router && typeof costHeader === 'string' && costHeader ? measured(Number(costHeader)) : undefined,
     models: [...models],
   }
