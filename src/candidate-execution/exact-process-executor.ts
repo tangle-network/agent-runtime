@@ -16,6 +16,7 @@ import type {
   AgentExactProcessResources,
   AgentExactProcessStatus,
 } from '@tangle-network/agent-interface/environment-provider'
+import { assertProvenClose, unprovenCloseOf } from '../runtime/environment-close-answer'
 import {
   canonicalCandidateBytes,
   canonicalCandidateDigest,
@@ -177,7 +178,7 @@ class ExactProcessAgentCandidateExecutor implements ProtectedCandidateExecutor {
       assertExecutionEnvironment(environment, metadata, this.options.provider.name)
     } catch (error) {
       try {
-        await environment.destroy()
+        assertProvenClose(environment, await environment.destroy())
       } catch (cleanupError) {
         throw new AggregateError(
           [error, cleanupError],
@@ -337,12 +338,12 @@ class ExactProcessAgentCandidateExecutor implements ProtectedCandidateExecutor {
     if (!environment) return { disposed: true }
     let destroyError: unknown
     try {
-      await environment.destroy()
+      assertProvenClose(environment, await environment.destroy())
     } catch (error) {
       destroyError = error
     }
     const remaining = await this.exactProcess.get(environment.id)
-    if (remaining) {
+    if (remaining || unprovenCloseOf(environment) !== undefined) {
       throw new Error('exact process environment disposal is not proven', { cause: destroyError })
     }
     context.signal.throwIfAborted()
