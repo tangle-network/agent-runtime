@@ -12,10 +12,6 @@ import { type AgentProfile, canonicalCandidateDigest } from '@tangle-network/age
 import { describe, expect, it } from 'vitest'
 import { createProfileImprovementHarness } from './profile-improvement-harness'
 import type { ReadonlyAgentProfile } from './profile-types'
-import {
-  PROMPT_INSTRUCTION_COMPONENT_PREFIX,
-  promptInstructionsProfileComponents,
-} from './prompt-instructions-profile-components'
 
 interface FixtureScenario extends Scenario {
   kind: 'fixture'
@@ -108,33 +104,6 @@ function runOptions() {
     confidence: 0.95,
   }
 }
-
-describe('promptInstructionsProfileComponents', () => {
-  it('maps ordered instructions to stable labels and changes no unrelated profile field', () => {
-    const profile = baselineProfile()
-    const components = promptInstructionsProfileComponents.read(profile)
-
-    expect(components).toEqual({
-      [`${PROMPT_INSTRUCTION_COMPONENT_PREFIX}000000`]: 'Inspect the evidence.',
-      [`${PROMPT_INSTRUCTION_COMPONENT_PREFIX}000001`]: 'State uncertainty explicitly.',
-    })
-
-    const candidate = promptInstructionsProfileComponents.apply(profile, {
-      [`${PROMPT_INSTRUCTION_COMPONENT_PREFIX}000000`]: 'Inspect every cited artifact.',
-      [`${PROMPT_INSTRUCTION_COMPONENT_PREFIX}000001`]: 'Report calibrated uncertainty.',
-    })
-
-    expect(candidate.prompt).toEqual({
-      systemPrompt: 'Keep this system prompt unchanged.',
-      instructions: ['Inspect every cited artifact.', 'Report calibrated uncertainty.'],
-    })
-    expect(candidate.metadata).toEqual({ owner: 'test' })
-    expect(profile.prompt?.instructions).toEqual([
-      'Inspect the evidence.',
-      'State uncertainty explicitly.',
-    ])
-  })
-})
 
 describe('createProfileImprovementHarness', () => {
   it('runs the exact bound profile, executor, and run-level validator', async () => {

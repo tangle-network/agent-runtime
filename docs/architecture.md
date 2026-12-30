@@ -695,8 +695,7 @@ out of the recursion, so there is no "driver-of-driver" special case.
   across layers.
 - **REAL** — the analysis itself is substrate- and harness-agnostic: `TraceSource` turns a
   rollout's tool calls into agent-eval `ToolSpan`s from EITHER an owned loop OR a sandbox
-  box; online `watchTrace` and on-settle `analyzeTrace` both fold them
-  (`src/runtime/supervise/trace-source.ts`, `src/runtime/supervise/trajectory-recorder.ts`).
+  box; online `watchTrace` folds them (`src/runtime/supervise/trace-source.ts`).
 - **GAP** — `analyzeOnSettle` firing at the *driver* and *loop* settle (not only worker
   settle) is not yet uniform. The atom supports it; the wiring should be made uniform so
   "ANY LAYER, ANY SUBLOOP" is literally one rule.

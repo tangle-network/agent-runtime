@@ -1,23 +1,11 @@
-export type { CoderTask } from '../profiles/coder'
 export type { CheckRead } from '../runtime/supervise/continuation'
-export type {
-  CoderDelegate,
-  CoderReview,
-  CoderReviewer,
-  DelegateRunCtx,
-  DetachedSessionDelegateOptions,
-  DetachedWinnerSelection,
-} from './delegates'
-export { detachedSessionDelegate } from './delegates'
 export type {
   DelegationPersistenceError,
   DelegationStore,
   FileDelegationStoreOptions,
 } from './delegation-store'
 export { FileDelegationStore } from './delegation-store'
-export { composeLoopTraceEmitters, type DelegationTraceSpan } from './delegation-trace'
-export type { CoderOutput } from './detached-coder'
-export { type DetachedTurn, type RunDetachedTurnOptions, runDetachedTurn } from './detached-turn'
+export type { DelegationTraceSpan } from './delegation-trace'
 export type {
   DelegationExecutor,
   FleetHandle,
@@ -27,7 +15,6 @@ export type {
 export { createFleetWorkspaceExecutor, createSiblingSandboxExecutor } from './executor'
 export type { FeedbackEvent, FeedbackStore } from './feedback-store'
 export { collidesWithHarnessNativeTool, harnessNativeToolNames } from './harness-native-tools'
-export { createInProcessExecutor, type InProcessExecutorOptions } from './in-process-executor'
 export {
   type CreateKbGateOptions,
   createKbGate,
@@ -112,6 +99,7 @@ export {
   type TraceContext,
 } from './trace-propagation'
 export type {
+  CoderOutput,
   DelegateCodeArgs,
   DelegateCodeConfig,
   DelegateResearchArgs,

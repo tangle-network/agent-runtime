@@ -47,26 +47,14 @@ Most of the machinery a "host Prime properly" plan calls for is built. Reuse it.
 
 ## 3. What Runtime adopts
 
-### 3.1 Surface-diff harvest (built — `harvestSurfaceDiffs`, `/kernel`)
+### 3.1 Self-edits during a run
 
-The harness-agnostic generalization of Prime's `/refine` observation, and the read-back
-dual of the mount manifest: `RunProvenance.mounts` records what the substrate placed into
-a run (instructions, skills, memory); `harvestSurfaceDiffs({ mounts, read })` re-hashes
-those surfaces at settle and reports what the agent itself changed
-(`src/runtime/surface-diff.ts`). Every harness self-mutates this way — claude-code edits
-CLAUDE.md/memory files, opencode edits AGENTS.md, Prime edits its continual harness — and
-today that evidence evaporates at box teardown.
+`RunProvenance.mounts` records what the substrate placed into a run (instructions, skills,
+memory). Every harness changes such files itself: claude-code edits CLAUDE.md and memory
+files, opencode edits AGENTS.md, Prime edits its continual harness. The helper that hashed
+those files again at settle was removed in 18.0, because nothing called it.
 
-The harvest is **caller-invoked at settle by the same caller that recorded the mounts**
-(the kernel never reads workspace contents itself — same law as `recordMount`). Two
-shipped readers join it to real substrates: `boxSurfaceReader` rides the same
-`box.fs.read` seam `openSandboxRun` reads deliverables through; `fsSurfaceReader`
-covers worktree/local workers. Surfaces the agent *created* (a new memory file — the
-common `/refine` outcome) are covered by `watch` entries: the caller enumerates the
-harness-state paths it cares about (e.g. via the box file tree) and never-mounted
-paths that now exist report as `created`.
-
-The scope law it feeds (Prime's `/refine` scopes, generalized to any harness):
+The scope law for such edits (Prime's `/refine` scopes, generalized to any harness):
 
 - **Session-scoped self-edits are observations.** They applied during the run, they are
   recorded (path, mounted/settled hashes, source), they promote nothing.

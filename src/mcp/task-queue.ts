@@ -147,10 +147,8 @@ export interface DelegationRunContext {
    * Per-delegation loop-trace sink, always provided by the queue. Events
    * emitted here are journaled onto the record as a compact span tree
    * (`record.trace`) when each loop run ends and at the delegation's
-   * terminal transition. Delegates forward it into their `runAgentRounds` ctx,
-   * composed with any process-wide OTEL emitter
-   * (`composeLoopTraceEmitters`). Optional in the type so consumer-built
-   * contexts stay source-compatible.
+   * terminal transition. Forward it into the `runAgentRounds` ctx. Optional in
+   * the type so consumer-built contexts stay source-compatible.
    */
   traceEmitter?: LoopTraceEmitter
 }

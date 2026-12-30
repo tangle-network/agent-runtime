@@ -493,16 +493,14 @@ function withRestores(
  * resource its bytes make. Returns the profile unchanged (same reference) when nothing names a
  * path, so callers pay nothing on the common case.
  *
- * `source` is a host directory (a string, kept for the existing call sites), a
- * {@link SpawnResourceReader}, or `undefined` when the manager has neither — in which case a path
- * is refused with the reason and what to do instead.
+ * `reader` is `undefined` when the manager has no workspace to read, in which case a path is refused
+ * with the reason and what to do instead.
  */
 export async function resolveSpawnResourcePaths(
   profile: unknown,
-  source: string | SpawnResourceReader | undefined,
+  reader: SpawnResourceReader | undefined,
 ): Promise<ResolveSpawnResourcePathsResult> {
   if (!isRecord(profile) || !isRecord(profile.resources)) return { ok: true, profile, resolved: [] }
-  const reader = typeof source === 'string' ? hostDirectoryReader(source) : source
   const resources = profile.resources
   const resolved: ResolvedSpawnResourcePath[] = []
   const issues: SpawnResourcePathIssue[] = []

@@ -1,8 +1,6 @@
 /**
  * On-disk supervisor run layout: `<root>/.agent/supervisor/<id>`. `@tangle-network/traces` reads it
- * via `traces analyze --supervisor-run-dir`. Older writers used `.loops/supervisor/<id>`; readers
- * keep that fallback and this writer never creates `.loops`. Layout, relative to
- * `supervisorRunDir(root, id)`:
+ * via `traces analyze --supervisor-run-dir`. Layout, relative to `supervisorRunDir(root, id)`:
  *
  *   steers/requests/<hash>.json    one exact, caller-idempotent {@link WorkerSteerRequest}
  *   steers/acks/<hash>.json        runtime acknowledgement for that steer operation
@@ -184,23 +182,6 @@ export function supervisorRunsRoot(rootDir: string): string {
 /** The run directory every artifact of one supervisor run lives under. */
 export function supervisorRunDir(rootDir: string, id: string): string {
   return join(supervisorRunsRoot(rootDir), id)
-}
-
-/**
- * Where a pre-rename writer put the same run (`<root>/.loops/supervisor/<id>`). Readers that must
- * see historical runs check {@link supervisorRunDir} first and fall back to this; nothing writes
- * here anymore.
- */
-export function legacySupervisorRunDir(rootDir: string, id: string): string {
-  return join(legacySupervisorRunsRoot(rootDir), id)
-}
-
-/**
- * The pre-rename runs root (`<root>/.loops/supervisor`). Only readers that ENUMERATE historical
- * runs need this — the per-id form is {@link legacySupervisorRunDir}. Nothing writes here.
- */
-export function legacySupervisorRunsRoot(rootDir: string): string {
-  return join(resolve(rootDir), '.loops', 'supervisor')
 }
 
 /** A worker label reduced to a safe filename stem. Empty labels get a stable fallback. */

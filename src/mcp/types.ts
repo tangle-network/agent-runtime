@@ -15,7 +15,6 @@
 
 import type { ResearchSource } from '../profiles/researcher'
 import type { DelegationTraceSpan } from './delegation-trace'
-import type { CoderOutput } from './detached-coder'
 
 /**
  * Every delegation profile a queued record can carry. One owner: the tool schemas and validators
@@ -31,14 +30,7 @@ export type DelegationProfile = (typeof delegationProfiles)[number]
 /** @experimental */
 export type DelegationStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled'
 
-/**
- * Minimal `CoderTask` overrides exposed over the MCP wire. The full
- * `CoderTask` carries fields the kernel synthesizes from `goal` +
- * `repoRoot` — the agent only edits the few that materially gate
- * validator behavior.
- *
- * @experimental
- */
+/** @experimental The checks and limits a `coder` record ran under. */
 export interface DelegateCodeConfig {
   testCmd?: string
   typecheckCmd?: string
@@ -54,10 +46,7 @@ export interface DelegateCodeArgs {
   repoRoot: string
   /** Optional free-form context the agent surfaces in the prompt prelude. */
   contextHint?: string
-  /**
-   * When > 1, dispatches `multiHarnessCoderFanout` across the delegate's configured exact profiles
-   * and picks the highest-scoring passing patch. Default 1.
-   */
+  /** How many profiles wrote a patch for this task. Default 1. */
   variants?: number
   /** Validator + prompt overrides the agent knows for this repo. */
   config?: DelegateCodeConfig
@@ -235,10 +224,15 @@ export interface DelegationHistoryResult {
   delegations: DelegationHistoryEntry[]
 }
 
-/**
- * Re-export `CoderTask` so callers wiring custom delegates don't have to
- * import from `./profiles` themselves.
- *
- * @experimental
- */
-export type { CoderOutput }
+/** @experimental The result a `coder` record holds. */
+export interface CoderOutput {
+  /** Branch the agent wrote the patch on. */
+  branch: string
+  /** Unified diff (`git diff <base>..HEAD`). */
+  patch: string
+  testResult: { passed: boolean; output: string }
+  typecheckResult: { passed: boolean; output: string }
+  diffStats: { filesChanged: number; insertions: number; deletions: number }
+  /** Optional reviewer commentary surfaced by the agent. */
+  reviewerNotes?: string
+}

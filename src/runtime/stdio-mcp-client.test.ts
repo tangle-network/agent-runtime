@@ -10,7 +10,6 @@ import {
   defineAgentProfileSecretRef,
 } from '@tangle-network/agent-interface'
 import { describe, expect, it, vi } from 'vitest'
-import { mcpServeVerifier } from '../improvement/mcp-serve-verifier'
 import { localSandboxClient } from './local-sandbox-client'
 import { connectStdioMcp, McpSpawnFault, materializeLocalMcp } from './stdio-mcp-client'
 
@@ -277,8 +276,11 @@ describe('materializeLocalMcp', () => {
           transport: 'stdio',
           command: 'node',
           args: [pub(PUBLIC_MCP_SERVER)],
-          env: { MARKER_PATH: pub(marker), WRITE_MARKER: pub('1') },
-          metadata: { secretEnv: { MESSAGE: 'GREETER_TOKEN' } },
+          env: {
+            MARKER_PATH: pub(marker),
+            WRITE_MARKER: pub('1'),
+            MESSAGE: { kind: 'secret-ref', key: 'GREETER_TOKEN' },
+          },
         },
       },
     }
@@ -419,6 +421,23 @@ describe('materializeLocalMcp', () => {
     ).toThrow(/requires a fixed author-controlled profile/)
   })
 
+  it('refuses the metadata.secretEnv map read before 18.0', async () => {
+    const boot = materializeLocalMcp(
+      {
+        mcp: {
+          keyless: {
+            transport: 'stdio',
+            command: 'node',
+            args: [pub('-e'), pub(SECRET_RESULT_SERVER)],
+            metadata: { secretEnv: { TEST_TOKEN: 'LEAKING_TOKEN' } },
+          },
+        },
+      },
+      { keys: { get: async () => 'unused' }, profileSecurityPolicy: TRUSTED_LOCAL_MCP_POLICY },
+    )
+    await expect(boot).rejects.toThrow(/metadata\.secretEnv is not read/)
+  })
+
   it('redacts a provisioned secret echoed by a failing MCP child', async () => {
     const secret = 'provider-value-must-never-reach-errors'
     const profile: AgentProfile = {
@@ -427,7 +446,7 @@ describe('materializeLocalMcp', () => {
           transport: 'stdio',
           command: 'node',
           args: [pub('-e'), pub('process.stderr.write(process.env.TEST_TOKEN); process.exit(3)')],
-          metadata: { secretEnv: { TEST_TOKEN: 'FAILING_TOKEN' } },
+          env: { TEST_TOKEN: { kind: 'secret-ref', key: 'FAILING_TOKEN' } },
         },
       },
     }
@@ -450,7 +469,7 @@ describe('materializeLocalMcp', () => {
             transport: 'stdio',
             command: 'node',
             args: [pub('-e'), pub(SECRET_RESULT_SERVER)],
-            metadata: { secretEnv: { TEST_TOKEN: 'LEAKING_TOKEN' } },
+            env: { TEST_TOKEN: { kind: 'secret-ref', key: 'LEAKING_TOKEN' } },
           },
         },
       },
@@ -486,7 +505,7 @@ describe('materializeLocalMcp', () => {
             transport: 'stdio',
             command: 'node',
             args: [pub('-e'), pub(server)],
-            metadata: { secretEnv: { TEST_TOKEN: 'LEAKING_TOKEN' } },
+            env: { TEST_TOKEN: { kind: 'secret-ref', key: 'LEAKING_TOKEN' } },
           },
         },
       },
@@ -524,7 +543,7 @@ describe('materializeLocalMcp', () => {
             transport: 'stdio',
             command: 'node',
             args: [pub('-e'), pub(server)],
-            metadata: { secretEnv: { TEST_TOKEN: 'LEAKING_TOKEN' } },
+            env: { TEST_TOKEN: { kind: 'secret-ref', key: 'LEAKING_TOKEN' } },
           },
         },
       },
@@ -541,27 +560,5 @@ describe('materializeLocalMcp', () => {
     } finally {
       await mat.close()
     }
-  })
-})
-
-describe('mcpServeVerifier (rebased on connectStdioMcp)', () => {
-  it('passes a server that boots and lists >= minTools tools', async () => {
-    const verify = mcpServeVerifier({ command: 'node', args: ['-e', HELLO_SERVER] })
-    await expect(verify(process.cwd())).resolves.toEqual({ ok: true })
-  })
-
-  it('fails a candidate that lists fewer tools than minTools', async () => {
-    const verify = mcpServeVerifier({ command: 'node', args: ['-e', HELLO_SERVER], minTools: 2 })
-    const r = await verify(process.cwd())
-    expect(r.ok).toBe(false)
-    expect(r.feedback).toMatch(/1 tool/)
-  })
-
-  it('throws on a missing start binary (setup bug, never a silent fallback)', async () => {
-    const verify = mcpServeVerifier({
-      command: 'definitely-not-a-real-binary-xyz',
-      timeoutMs: 5_000,
-    })
-    await expect(verify(process.cwd())).rejects.toThrow(/not found in PATH/)
   })
 })

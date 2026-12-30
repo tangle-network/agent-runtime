@@ -151,7 +151,7 @@ export function assertCoordinationTransport(options: CoordinationTransportOption
   const host = options.host ?? '127.0.0.1'
   if (!isLoopbackHost(host) && !options.authentication) {
     throw new ConfigError(
-      'coordination non-loopback address requires authentication; allowUnauthenticatedRemote is no longer supported',
+      'coordination non-loopback address requires authentication',
     )
   }
   if (
