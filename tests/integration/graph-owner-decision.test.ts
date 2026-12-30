@@ -443,3 +443,48 @@ check: { node: ship, pointer: /name, equals: ship }
   expect(dueAt.map(([visit]) => visit)).toEqual([1, 2, 2])
   expect(dueAt[2]).toEqual(dueAt[1])
 }, 30_000)
+
+it('lets a worker an answer started route back to itself while its own start is still being written', async () => {
+  const steps: string[] = []
+  let sayAgain: () => void = () => undefined
+  const again = new Promise<void>((resolve) => {
+    sayAgain = resolve
+  })
+  let builds = 0
+  const { result, stopped } = await runGraph(
+    await load(`
+nodes:
+${['brief', 'build', 'review', 'done'].map(agent).join('\n')}
+gates:
+  - { id: owner, question: 'Build it?', choices: [go, no] }
+entry: [brief]
+edges:
+  - { kind: routes, from: brief, to: owner, ${directive} }
+  - { kind: routes, from: owner, to: build, when: { pointer: /choice, equals: go }, ${directive} }
+  - { kind: routes, from: owner, to: { stop: held }, when: { pointer: /choice, equals: no }, ${directive} }
+  - { kind: routes, from: build, to: review, ${directive} }
+  - { kind: routes, from: review, to: build, when: { counter: settles, equals: 1 }, maxTraversals: 1, ${directive} }
+  - { kind: routes, from: review, to: done, ${directive} }
+budget: { maxIterations: 60 }
+check: { node: done, pointer: /name, equals: done }
+`),
+    {
+      decideGate: async () => ({ kind: 'choose', choice: 'go', by: 'owner' }),
+      // The row of the first build is slow to commit: it waits for whatever the repair becomes.
+      onCoordinationEvent: async (_context, _id, { event }) => {
+        if (event.type !== 'route') return
+        if (event.route.kind === 'unrouted') sayAgain()
+        if (event.route.kind !== 'traversal' || event.route.to !== 'build') return
+        builds += 1
+        if (builds === 1) await again
+        else sayAgain()
+      },
+      makeLeafAgent: echoAgents((name) => {
+        steps.push(name)
+        return { name }
+      }),
+    },
+  )
+  expect(result.kind, JSON.stringify(stopped)).toBe('winner')
+  expect(steps).toEqual(['brief', 'build', 'review', 'build', 'review', 'done'])
+}, 30_000)

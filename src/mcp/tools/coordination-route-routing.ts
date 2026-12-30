@@ -188,6 +188,9 @@ async function spawnNode(
           defaultLabel: marker.node,
           route: Object.freeze({ ...marker }),
         })
+  // The worker takes over the hold on its node here: it may settle, and its result may route back
+  // to this node, while the row below is still being written.
+  state.live.get(marker.node)?.delete(key)
   if ('inDoubt' in spawned) {
     await endInDoubt(state, marker.node, source)
     return spawned
@@ -384,8 +387,10 @@ async function fireNodes(
     return
   }
   // A gate routes its answer beside the settlement path, so hold each target before the first await.
-  const hold = `${edge.edge}#${traversal}`
-  for (const target of targets) setLive(state, target.node, hold)
+  const fork = targets.length > 1
+  const keyOf = (target: { readonly node: string }): string =>
+    `route:${edge.edge}#${traversal}${fork ? `:${target.node}` : ''}`
+  for (const target of targets) setLive(state, target.node, keyOf(target))
   // A join's task names every member in declared order, never the member that happened to
   // settle last: a resume replays members in another order and must derive the same task.
   const task =
@@ -441,7 +446,6 @@ async function fireNodes(
     }
     targetTask = { ...(targetTask as object), analysis: outcome.analysis }
   }
-  const fork = targets.length > 1
   // Freeze the inputs before spawning any fork target. A gate decision has no worker.
   const sourceWorkers = edge.from.flatMap((id) => state.settledWorker.get(id) ?? [])
   const row = {
@@ -468,7 +472,7 @@ async function fireNodes(
       { edge: edge.edge, node: target.node },
       target,
       targetTask,
-      fork ? `route:${edge.edge}#${traversal}:${target.node}` : `route:${edge.edge}#${traversal}`,
+      keyOf(target),
       continuity,
       {
         ...row,
@@ -476,7 +480,6 @@ async function fireNodes(
       },
       source,
     )
-    state.live.get(target.node)?.delete(hold)
     if ('workerId' in spawned && spawned.committed) {
       committed.push({ workerId: spawned.workerId, node: target.node })
     }
