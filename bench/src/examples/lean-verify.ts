@@ -62,7 +62,8 @@ export function ensureLeanImage(): Promise<void> {
 
 /**
  * Compile `${header} := ${proof}` with real Lean. Returns `{ passed, error }` — `error` is the
- * Lean output on failure (empty on pass), suitable to feed straight back to the prover.
+ * Lean output on failure (empty on pass), suitable to feed straight back to the prover. Throws when
+ * Lean could not run.
  */
 export async function leanCheck(header: string, proof: string): Promise<LeanResult> {
   const body = proof.trim()
@@ -85,8 +86,12 @@ export async function leanCheck(header: string, proof: string): Promise<LeanResu
       }
       return { passed: true, error: '' }
     } catch (e) {
-      const r = e as { stdout?: string; stderr?: string; killed?: boolean }
+      const r = e as { stdout?: string; stderr?: string; killed?: boolean; code?: number | string }
       if (r.killed) return { passed: false, error: 'Lean timed out (90s) — the proof did not compile in time' }
+      // Docker did not start Lean (125 to 127, or no exit code), so nothing judged the proof.
+      if (typeof r.code !== 'number' || (r.code >= 125 && r.code <= 127)) {
+        throw new Error(`the Lean verifier did not run: ${(r.stderr || String(e)).slice(0, 500)}`)
+      }
       return { passed: false, error: (r.stderr || r.stdout || String(e)).slice(0, 2500) }
     }
   } finally {

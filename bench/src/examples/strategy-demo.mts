@@ -50,8 +50,8 @@ const counterEnv: Environment = {
   // The deployable CHECK: exact hits toward the target. score = passes/total.
   async score(_task, handle) {
     const c = counters.get(handle.id)
-    const count = c?.count ?? 0
-    return { passes: Math.min(count, target), total: target, errored: 0 }
+    if (!c) throw new Error(`counter ${handle.id} is closed or unknown`) // not scored, not a zero
+    return { passes: Math.min(c.count, target), total: target, errored: 0 }
   },
   async close(handle) {
     counters.delete(handle.id)

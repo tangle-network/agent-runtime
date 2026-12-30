@@ -41,7 +41,14 @@ A driver written by hand decides its own score, and `printBenchmarkReport` warns
 
 The score comes from the environment's check, never from the strategy.
 An authored module must default-export what `defineStrategy` returned, or a built-in strategy; a module with a driver of its own is refused.
-A strategy's body gets a name for each artifact, not the artifact's `ctx`, and no surface in `opts`.
+Everything a strategy's body gets is a frozen copy or a result of its own, so changing it changes no score, count or budget:
+
+- `task` is what the task says to a worker: `id`, `userPrompt`, and the keys of `meta` listed in `shownMeta` (by default `visibleChecks` and `entryPoint`). An answer kept in `meta` stays with the environment.
+- `opts` holds the worker's and the analyst's profile.
+- An artifact is a name, without the environment's `ctx`. It is checked and closed after every shot on it is done, and only if a shot worked on it.
+- `shot` starts at most `budget` shots, then returns null. `shots`, `completions` and `progression` are the harness's own counts.
+
+A body still decides what a shot is: its messages, instructions, tools and profile, so also its model. A strategy that names a stronger model wins by that model; look at `usd` beside the score.
 This is not a sandbox: authored code runs in the same process and could replace JavaScript's own functions, so run code you do not trust in isolation.
 
 With several artifacts, both rules let the check choose the best.
@@ -54,10 +61,11 @@ With several artifacts, both rules let the check choose the best.
 Set `counts: 'last'` when you compare strategies on answer tasks.
 The default suits a check that a wrong answer cannot pass, such as a proof checker, where another try is work and not luck.
 
-A check that fails is a fault of the environment, not of the agent.
+An environment says "not scored" in one way: its `score` throws. `passes: 0` is a zero the agent earned, and `total: 0` is taken as a throw because no check was left. The SWE-bench environment and the other environments in `bench/` follow this.
 `runBenchmark` then gives that strategy no cell, names the fault in `faults`, and leaves the task out for every strategy, so all means cover the same tasks.
 It does not try again; `runStrategyEvolution` does.
 A strategy with more artifacts is checked more often, so a checker that often fails removes more tasks when such a strategy takes part. Read `excluded` before the scores.
+Leaving a task out is fair only when the fault has nothing to do with the work. A strategy whose own work breaks the check is spared its zeros: on SWE-bench, for example, a patch that makes the tests hang can end as an evaluator error. `faults` counts the failures per strategy, and `printBenchmarkReport` warns when the counts differ; then read the excluded tasks before you compare.
 
 ## Equal budget is not equal tokens
 

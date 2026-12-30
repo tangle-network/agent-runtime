@@ -107,7 +107,7 @@ export interface BenchmarkTaskRow {
    *  generation's author can see WHY a candidate died. */
   errors?: Record<string, string>
   /** Per-strategy environment faults on this task: its own `open`, `tools`, `score` or `close`
-   *  threw. That says nothing about the agent, so there is no cell and no zero. */
+   *  threw, or its check scored nothing. There is no cell and no zero. */
   faults?: Record<string, string>
   /** Why the task was excluded (infra/setup failure) — never silently dropped. One strategy's
    *  environment fault excludes the task for all, so the means stay over the same tasks. */
@@ -130,6 +130,10 @@ export interface BenchmarkStrategySummary {
 export interface BenchmarkReport {
   n: number
   excluded: number
+  /** Tasks on which the environment failed, per strategy; absent when it never did. Every one is
+   *  excluded for all. Different counts can mean that one strategy's own work breaks the check,
+   *  and then the exclusion spares it zeros. */
+  faults?: Record<string, number>
   /** Per-strategy means (keyed by strategy.name). Empty when every task was excluded. */
   perStrategy: Record<string, BenchmarkStrategySummary>
   /** The full per-task × per-strategy table — the LOSSES an optimizer (GEPA, a
@@ -245,8 +249,8 @@ export async function preflightModels(
 }
 
 /** @internal The environment as one run sees it, recording each throw from `open`, `tools`,
- * `score` or `close`: those are the environment's faults. A `call` that throws is a tool
- * error the agent's loop handles. */
+ * `score` or `close`: those are the environment's faults. A check that left nothing to score is
+ * one too. A `call` that throws is a tool error the agent's loop handles. */
 export function faultRecording(environment: Environment, faults: string[]): Environment {
   const recorded =
     <A extends unknown[], R>(name: string, method: (...args: A) => Promise<R>) =>
@@ -263,7 +267,12 @@ export function faultRecording(environment: Environment, faults: string[]): Envi
     open: recorded('open', (task) => environment.open(task)),
     tools: recorded('tools', (task, handle) => environment.tools(task, handle)),
     call: (handle, name, args) => environment.call(handle, name, args),
-    score: recorded('score', (task, handle) => environment.score(task, handle)),
+    score: recorded('score', async (task, handle) => {
+      const scored = await environment.score(task, handle)
+      if (!(scored.total > 0 && scored.passes >= 0))
+        throw new Error(`nothing was scored (passes ${scored.passes}, total ${scored.total})`)
+      return scored
+    }),
     close: recorded('close', (handle) => environment.close(handle)),
   }
 }
@@ -377,9 +386,13 @@ export async function runBenchmark(cfg: BenchmarkConfig): Promise<BenchmarkRepor
     ],
   ).frontier.map((c) => c.name)
 
+  const faults = strategies.map(
+    ({ name }) => [name, perTask.filter((row) => row.faults?.[name] !== undefined).length] as const,
+  )
   const report: BenchmarkReport = {
     n: ok.length,
     excluded: perTask.length - ok.length,
+    ...(faults.some(([, count]) => count > 0) ? { faults: Object.fromEntries(faults) } : {}),
     perStrategy,
     perTask,
     pareto: frontier,
@@ -413,6 +426,13 @@ export function printBenchmarkReport(report: BenchmarkReport): void {
   if (report.n === 0) console.log('  no task was measured, so nothing was compared')
   for (const row of report.perTask)
     if (row.error) console.log(`  ⚠ ${row.taskId}: ${row.error.slice(0, 120)}`)
+  const faults = Object.entries(report.faults ?? {})
+  if (faults.length > 0)
+    console.log(`  environment faults: ${faults.map(([s, count]) => `${s} ${count}`).join(', ')}`)
+  if (new Set(faults.map(([, count]) => count)).size > 1)
+    console.log(
+      '  ⚠ the faults differ between strategies: one whose own work breaks the check is spared its zeros, so these scores may favour it',
+    )
   const measured = report.perTask.filter((row) => !row.error)
   for (const name of Object.keys(report.perStrategy)) {
     const cells = measured.flatMap((row) => row.cells?.[name] ?? [])
@@ -424,6 +444,8 @@ export function printBenchmarkReport(report: BenchmarkReport): void {
   const l = report.refineVsSample
   if (l) {
     const sig = l.low > 0 ? 'SIGNIF +' : l.high < 0 ? 'SIGNIF -' : 'n.s.'
-    console.log(`  refine − sample: ${pp(l.mean)}  CI [${pp(l.low)}, ${pp(l.high)}]  (${sig})`)
+    console.log(
+      `  refine − sample: ${pp(l.mean)}  CI [${pp(l.low)}, ${pp(l.high)}]  n=${l.n}  (${sig})`,
+    )
   }
 }

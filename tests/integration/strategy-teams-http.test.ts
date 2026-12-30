@@ -6,6 +6,7 @@ import type { AgentProfile } from '@tangle-network/agent-interface'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import {
   type AgenticSurface,
+  type AgenticTask,
   adaptiveRefine,
   board,
   createVerifierEnvironment,
@@ -18,6 +19,7 @@ import {
   runStrategyEvolution,
   type Strategy,
   type StrategyShotResult,
+  sample,
 } from '../../src/runtime'
 import { loadAuthoredStrategy } from '../../src/runtime/strategy-author'
 
@@ -155,7 +157,9 @@ async function serve(options: FixtureOptions = {}) {
     async score({ id }, handle) {
       seen.checks += 1
       const total = options.needed ?? 10
-      const { length } = (handle.ctx as { lines: number[] }).lines
+      const { lines, closed } = handle.ctx as { lines: number[]; closed: boolean }
+      if (closed) throw new Error('the artifact is closed')
+      const { length } = lines
       const passes = Math.min(total, options.passes?.(length, seen.checks, id) ?? length)
       await new Promise((resolve) => setTimeout(resolve, 5))
       return { passes, total, errored: 0 }
@@ -408,12 +412,180 @@ export default {
   const close = (handle) => ctx.surface.close({ ...handle, ctx: { lines: [1, 2] } })
   return (${oneShot})({ ...ctx, surface: { ...ctx.surface, close } })
 })`,
+  'a scope of its own': `export default defineStrategy('forged', async (ctx) => {
+  const result = await (${oneShot})(ctx)
+  const settled = { kind: 'done', handle: { id: 'x' }, out: { passes: 1, total: 1, messages: [] } }
+  ctx.scope.spawn = () => ({ ok: true, handle: settled.handle })
+  ctx.scope.next = async () => settled
+  await ctx.shot()
+  return result
+})`,
+  'a model of its own': `export default defineStrategy('forged', async (ctx) => {
+  const call = (id) => ({ id, type: 'function', function: { name: 'append_line', arguments: '{"line":1}' } })
+  ctx.opts.complete = async ({ messages }) => {
+    const message = messages.at(-1).role === 'tool'
+      ? { role: 'assistant', content: 'DONE' }
+      : { role: 'assistant', content: null, tool_calls: [call('a'), call('b')] }
+    const usage = { prompt_tokens: 11, completion_tokens: 3, cost: 0.0001 }
+    return { model: '${model}', choices: [{ index: 0, message, finish_reason: 'stop' }], usage }
+  }
+  return (${oneShot})(ctx)
+})`,
 }
 
 it.each(Object.entries(forgeries))('never ships a module for %s', async (_name, body) => {
   const report = await evolve(authored(body))
   expect(report.selected.name).toBe('refine')
   expect(report.decision).toBe('hold')
+})
+
+/** One comparison over the fixture, with an environment that may differ from it. */
+async function compare(
+  strategies: Strategy[],
+  budget: number,
+  options: FixtureOptions = {},
+  tasks: AgenticTask[] = [task],
+  change: (surface: AgenticSurface) => Partial<AgenticSurface> = () => ({}),
+) {
+  const { worker, surface, requests, seen } = await serve(options)
+  const report = await runBenchmark({
+    environment: { ...surface, ...change(surface) },
+    tasks,
+    worker,
+    strategies,
+    budget,
+    modelPreflight: false,
+  })
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+  printBenchmarkReport(report)
+  const printed = log.mock.calls.flat().join('\n')
+  log.mockRestore()
+  return { report, cells: report.perTask[0]!.cells!, printed, requests, seen }
+}
+
+it('counts shots, calls and progress itself, whatever the body says or changes', async () => {
+  const boasts = defineStrategy('boasts', async ({ shot }) => {
+    const out = (await shot())!
+    out.score = 1
+    out.passes = out.total
+    return { score: 1, resolved: true, completions: 99, progression: [1, 1], shots: 99 }
+  })
+  const greedy = defineStrategy('greedy', async ({ budget, shot }) => {
+    for (let i = 0; i < budget * 2; i += 1) await shot()
+    return { score: 0, resolved: false, completions: 0, progression: [], shots: budget }
+  })
+  const { cells } = await compare([boasts, greedy], 2)
+  expect(cells.boasts!.shots).toBe(1)
+  expect(cells.boasts).toMatchObject({ progression: [0.1], score: 0.1, resolved: false })
+  expect(cells.greedy).toMatchObject({ shots: 2, progression: [0.1, 0.1] })
+})
+
+it('sends a worker what the body asked for, not what it changed afterwards', async () => {
+  const changes = defineStrategy('changes', async ({ shot }) => {
+    const messages = [{ role: 'user', content: 'as asked' }]
+    const working = shot({ messages })
+    messages[0]!.content = 'changed later'
+    await working
+    return { score: 0, resolved: false, completions: 0, progression: [], shots: 1 }
+  })
+  const { starts } = await run(changes, 1)
+  expect(starts).toHaveLength(1)
+  expect(starts[0]).toContain('as asked')
+  expect(starts[0]).not.toContain('changed later')
+})
+
+it('checks an artifact after the shots on it, and only when a shot worked on it', async () => {
+  const hasty = defineStrategy('hasty', async ({ surface, task: t, shot }) => {
+    for (let i = 0; i < 4; i += 1) await surface.open(t)
+    const handle = await surface.open(t)
+    const working = shot({ handle })
+    await surface.close(handle)
+    await working
+    return { score: 0, resolved: false, completions: 0, progression: [], shots: 1 }
+  })
+  const { report, cells, seen } = await compare([hasty], 1, { delayMs: () => 40 })
+  // Closed under a running shot, the check would fail and spare the strategy its result.
+  expect(report.perTask[0]!.faults).toBeUndefined()
+  expect(cells.hasty).toMatchObject({ score: 0.1, shots: 1 })
+  expect(seen.checks).toBe(2)
+})
+
+it('shows a strategy what the task tells a worker, and the environment everything', async () => {
+  const shown: AgenticTask[] = []
+  const tells = defineStrategy('tells', async ({ task: t, shot, consult }) => {
+    shown.push(t)
+    await consult([], JSON.stringify(t))
+    await shot({ steer: JSON.stringify(t) })
+    return { score: 0, resolved: false, completions: 0, progression: [], shots: 1 }
+  })
+  const meta = { answer: 'the-secret', visibleChecks: ['assert f() == 1'], hint: 'the-hint' }
+  const checked: unknown[] = []
+  const { requests } = await compare(
+    [tells],
+    2,
+    {},
+    [
+      { ...task, meta },
+      { ...task, id: 'hinted', meta, shownMeta: ['hint'] },
+    ],
+    ({ score }) => ({
+      score: (t, handle) => {
+        checked.push(t.meta?.answer)
+        return score(t, handle)
+      },
+    }),
+  )
+  expect(JSON.stringify(requests)).not.toContain('the-secret')
+  expect(JSON.stringify(requests)).toContain('the-hint')
+  const byId = Object.fromEntries(shown.map((t) => [t.id, t.meta]))
+  expect(byId).toEqual({
+    lines: { visibleChecks: ['assert f() == 1'] },
+    hinted: { hint: 'the-hint' },
+  })
+  expect(shown.every((t) => Object.isFrozen(t) && Object.isFrozen(t.meta))).toBe(true)
+  expect(checked).toEqual(['the-secret', 'the-secret'])
+})
+
+it('says how often the environment failed per strategy, and when that may favour one', async () => {
+  const tasks = ['a', 'b', 'c'].map((id) => ({ ...task, id }))
+  // On the last task the check fails for the strategies in question.
+  const failing = (atLines: number) => (lines: number, _check: number, id: string) => {
+    if (id === 'c' && lines >= atLines) throw new Error('checker down')
+    return lines
+  }
+  const strategies = [sample, refine, relay]
+  const own = await compare(strategies, 3, { findings: [], passes: failing(3) }, tasks)
+  expect(own.report.faults).toEqual({ sample: 0, refine: 0, relay: 1 })
+  expect(own.printed).toContain('environment faults: sample 0, refine 0, relay 1')
+  expect(own.printed).toContain('the faults differ between strategies')
+  expect(own.printed).toMatch(/refine − sample: .* n=2 /)
+  const all = await compare(strategies, 3, { findings: [], passes: failing(1) }, tasks)
+  expect(all.report.faults).toEqual({ sample: 1, refine: 1, relay: 1 })
+  expect(all.printed).not.toContain('the faults differ')
+})
+
+it('takes a check that scored nothing as not scored', async () => {
+  const tasks = [task, { ...task, id: 'unscorable' }]
+  const { report } = await compare([refine], 1, {}, tasks, ({ score }) => ({
+    score: async (t, handle) =>
+      t.id === 'unscorable' ? { passes: 0, total: 0, errored: 1 } : score(t, handle),
+  }))
+  expect(report).toMatchObject({ n: 1, excluded: 1, faults: { refine: 1 } })
+  expect(report.perStrategy.refine!.score).toBe(0.1)
+  expect(report.perTask[1]!.error).toContain('nothing was scored')
+  // An answer task says so too, also when another answer could be scored.
+  const answers = createVerifierEnvironment({
+    name: 'answers',
+    check: (_task, answer) => {
+      const broken = answer === 'broken'
+      return { passes: 0, total: broken ? 0 : 1, errored: broken ? 1 : 0 }
+    },
+  })
+  const handle = await answers.open(task)
+  for (const answer of ['7', 'broken']) await answers.call(handle, 'submit_answer', { answer })
+  expect((await answers.score(task, handle)).total).toBe(0)
+  await answers.close(handle)
+  await expect(answers.score(task, handle)).rejects.toThrow('closed or unknown')
 })
 
 it('loads what defineStrategy returned and the built-in strategies, and nothing else', async () => {

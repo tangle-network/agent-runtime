@@ -55,8 +55,12 @@ import type {
 export interface AgenticTask {
   readonly id: string
   readonly userPrompt: string
-  /** Opaque domain payload the surface reads (EOPS: servers/verifiers/tools). Drivers never read it. */
+  /** Opaque domain payload the surface reads (EOPS: servers/verifiers/tools), answers included. A
+   *  `defineStrategy` strategy gets only the keys in `shownMeta`. */
   readonly meta?: Record<string, unknown>
+  /** The keys of `meta` that a worker may know. Never list one that holds an answer or a hidden
+   *  check. Default: `visibleChecks` and `entryPoint`, which `structuralRollout` reads. */
+  readonly shownMeta?: readonly string[]
 }
 
 export interface ArtifactHandle {
@@ -74,7 +78,8 @@ export interface AgenticTool {
 export interface SurfaceScore {
   passes: number
   total: number
-  /** Checks excluded as malformed (data defect, not the agent). `total === 0` ⇒ unscoreable. */
+  /** Checks left out of `total` because they are malformed (data defect, not the agent). For
+   *  information: to say that nothing was scored, `AgenticSurface.score` throws. */
   errored: number
 }
 
@@ -84,6 +89,12 @@ export interface AgenticSurface {
   open(task: AgenticTask): Promise<ArtifactHandle>
   tools(task: AgenticTask, handle: ArtifactHandle): Promise<AgenticTool[]>
   call(handle: ArtifactHandle, name: string, args: Record<string, unknown>): Promise<string>
+  /**
+   * Check the artifact. A score says the check ran: `passes: 0` is a zero the agent earned.
+   * When the check could not run (a grader that is down, a missing workspace), throw. That is the
+   * one way to say "not scored", and a comparison then counts no zero. A `total` of 0 is taken as
+   * the same, because no check was left.
+   */
   score(task: AgenticTask, handle: ArtifactHandle): Promise<SurfaceScore>
   close(handle: ArtifactHandle): Promise<void>
 }

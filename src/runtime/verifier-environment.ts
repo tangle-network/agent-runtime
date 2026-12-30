@@ -34,7 +34,8 @@ import type { AgenticTask, AgenticTool, ArtifactHandle, SurfaceScore } from './s
 
 export interface VerifierEnvironmentOptions {
   name: string
-  /** The deployable check over a submitted answer. Graded via passes/total. */
+  /** The deployable check over a submitted answer. Graded via passes/total. Throw when it could
+   *  not run; a wrong answer is `passes: 0`. */
   check(task: AgenticTask, answer: string): Promise<SurfaceScore> | SurfaceScore
   /** Which submission counts. Default `best`, which rewards submitting often. With `last`, an
    *  artifact is worth the answer it was left with, as `scoring: 'final'` means elsewhere. */
@@ -111,11 +112,14 @@ export function createVerifierEnvironment(opts: VerifierEnvironmentOptions): Env
 
     async score(task, handle) {
       const state = states.get(handle.id)
-      if (!state || state.submissions.length === 0) return { passes: 0, total: 1, errored: 0 }
+      if (!state) throw new Error(`${opts.name}: score() on a closed or unknown ${handle.id}`)
+      if (state.submissions.length === 0) return { passes: 0, total: 1, errored: 0 }
       let best: SurfaceScore = { passes: 0, total: 1, errored: 0 }
       const ratio = (s: SurfaceScore) => (s.total > 0 ? s.passes / s.total : 0)
       for (const answer of counts === 'last' ? state.submissions.slice(-1) : state.submissions) {
         const s = await opts.check(task, answer)
+        // One answer that could not be scored leaves the best of them unknown.
+        if (!(s.total > 0)) return s
         if (ratio(s) > ratio(best)) best = s
       }
       return best

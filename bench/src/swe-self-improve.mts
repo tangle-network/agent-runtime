@@ -75,6 +75,7 @@ async function main(): Promise<void> {
     const ts = await tasks(0, n)
     console.log(`═══ SWE-bench CALIBRATION — ${workerModel}, baseline=refine, ${n} real bugs ═══`)
     let resolved = 0
+    let unscored = 0
     for (const t of ts) {
       const t0 = Date.now()
       const r = await runAgentic({
@@ -85,12 +86,20 @@ async function main(): Promise<void> {
         routerKey,
         workerProfile,
         budget: 1,
+      }).catch((error: unknown) => {
+        console.log(`  ${t.id.padEnd(32)} NOT SCORED: ${error instanceof Error ? error.message : String(error)}`)
+        return null
       })
+      if (!r) {
+        unscored++
+        continue
+      }
       if (r.resolved) resolved++
       console.log(`  ${t.id.padEnd(32)} resolved=${r.resolved} completions=${r.completions} shots=${r.shots} (${Math.round((Date.now() - t0) / 1000)}s)`)
     }
-    const band = resolved > 0 && resolved < n
-    console.log(`\n>>> baseline resolved ${resolved}/${n}. ${band ? 'HEADROOM — the loop has room to improve. PROCEED.' : resolved === 0 ? 'TOO HARD / env issue — inspect before the loop.' : 'saturated at this small n — raise N.'}`)
+    const scored = n - unscored
+    const band = resolved > 0 && resolved < scored
+    console.log(`\n>>> baseline resolved ${resolved}/${scored} scored, ${unscored} not scored. ${band ? 'HEADROOM — the loop has room to improve. PROCEED.' : resolved === 0 ? 'TOO HARD / env issue — inspect before the loop.' : 'saturated at this small n — raise N.'}`)
     return
   }
 

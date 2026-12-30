@@ -507,22 +507,13 @@ export async function createSweBenchEnvironment(
       return `ERROR: unknown tool ${name}`
     },
     async score(_task, handle): Promise<SurfaceScore> {
+      // A missing workspace, an unreadable diff or a failed grader throws: not scored, not a zero.
       const ws = workspaces.get(handle.id)
-      if (!ws) return { passes: 0, total: 1, errored: 1 }
-      let patch = ''
-      try {
-        const r = await exec('git', ['-C', ws.dir, 'diff'], { maxBuffer: 20_000_000, timeout: 60_000 })
-        patch = r.stdout
-      } catch {
-        patch = ''
-      }
+      if (!ws) throw new Error(`swe-bench-env: no workspace ${handle.id} to score`)
+      const { stdout: patch } = await exec('git', ['-C', ws.dir, 'diff'], { maxBuffer: 20_000_000, timeout: 60_000 })
       if (!patch.trim()) return { passes: 0, total: 1, errored: 0 }
-      try {
-        const s = await adapter.evaluate(ws.task, patch)
-        return { passes: s.passed ? 1 : 0, total: 1, errored: 0 }
-      } catch {
-        return { passes: 0, total: 1, errored: 1 }
-      }
+      const s = await adapter.evaluate(ws.task, patch)
+      return { passes: s.passed ? 1 : 0, total: 1, errored: 0 }
     },
     async close(handle) {
       const ws = workspaces.get(handle.id)
