@@ -1,5 +1,7 @@
 import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import { describe, expect, it } from 'vitest'
+import type { CoordinationEvent } from '../../src/mcp/tools/coordination-events'
+import { createLeadIntake } from '../../src/mcp/tools/coordination-lead-intake'
 import { type BusRecord, createEventBus } from '../../src/runtime'
 
 type E =
@@ -47,5 +49,50 @@ describe('event bus', () => {
     await bus.publish({ type: 'question', q: 'Which one? \ud83c' })
     expect(bus.pull()).toEqual({ type: 'question', q: 'Which one? \ufffd' })
     expect(digests).toHaveLength(1)
+  })
+
+  it('keeps cycles and shared objects, and changes only an event that holds half a character', async () => {
+    const payload = (text: string) => {
+      const shared = { text }
+      const held: Record<string, unknown> = { first: shared, list: [shared, 1], when: new Date(0) }
+      held.self = held
+      return { type: 'question' as const, q: 'Which one?', held }
+    }
+    const bus = createEventBus(fakeClock())
+    const intact = payload('whole 🏁')
+    await bus.publish(intact)
+    expect(bus.pull()).toBe(intact)
+
+    const cut = payload('cut \ud83c')
+    await bus.publish(cut)
+    const { held } = bus.pull() as typeof cut
+    expect(held.self).toBe(held)
+    expect(held.first).toEqual({ text: 'cut \ufffd' })
+    expect((held.list as unknown[])[0]).toBe(held.first)
+    expect(held.when).toBe(cut.held.when)
+    expect(cut.held.first).toEqual({ text: 'cut \ud83c' })
+  })
+
+  it('delivers an event nested deeper than the stack', async () => {
+    let nested: object = { text: 'cut \ud83c' }
+    for (let depth = 0; depth < 100_000; depth++) nested = { nested }
+    const bus = createEventBus(fakeClock())
+    await bus.publish({ type: 'question', nested })
+    let at = bus.pull() as { nested?: object; text?: string }
+    while (at.nested) at = at.nested
+    expect(at.text).toBe('cut \ufffd')
+  })
+
+  it('delivers the outcome of a tool whose value contains itself', async () => {
+    const bus = createEventBus<CoordinationEvent>(fakeClock())
+    const intake = createLeadIntake({ opts: {} as never, bus, leadReceipts: new Map() })
+    const value: Record<string, unknown> = { note: 'done' }
+    value.self = value
+    await intake.settleToolReceipt(intake.openToolReceipt('look'), { ok: true, value })
+    const event = bus.pull(['tool-outcome']) as Extract<CoordinationEvent, { type: 'tool-outcome' }>
+    const got = (event.outcome as { value: Record<string, unknown> }).value
+    expect(got.note).toBe('done')
+    expect(got.self).toBe(got)
+    expect(intake.openReceiptCount()).toBe(0)
   })
 })
