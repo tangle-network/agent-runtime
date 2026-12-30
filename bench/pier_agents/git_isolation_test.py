@@ -61,7 +61,8 @@ def _write_candidate_probes(task_root):
 
 
 def _run_isolated_case():
-    with tempfile.TemporaryDirectory() as directory:
+    # The candidate user must be able to reach this folder; TMPDIR can lie inside one that only its owner opens.
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
         root = Path(directory)
         root.chmod(0o755)
         with mock.patch.dict(os.environ, _CLEAN_GIT_ENV):
