@@ -118,7 +118,8 @@ export function hostRestartReconnect(
     since ??= now
     const deadline = deadlineMs > 0 ? deadlineMs : Number.POSITIVE_INFINITY
     const end =
-      restarting && !capacity && !rateLimit && !busy && !lost
+      // A create waits for its host like any placement. A computer already at work gets this window.
+      restarting && operation !== 'admission' && !rateLimit && !busy && !lost
         ? Math.min(deadline, since + HOST_RESTART_WINDOW_MS)
         : deadlineMs > 0
           ? deadlineMs

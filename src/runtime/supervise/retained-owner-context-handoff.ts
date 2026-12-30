@@ -1,6 +1,7 @@
 import { contentAddress } from '../../durable/content-address'
 import { loadNodeEvents } from '../../durable/spawn-journal/journal-store'
 import type { ContextHandoffVerdict } from './context-overflow'
+import { firstOf, lastOf } from './cut-text'
 import { errMessage } from './error-message'
 import { executorFailureReason } from './executor-outcome'
 import { reconcileScopeRetainedOwnerEnvironment } from './retained-owner-environment-recovery'
@@ -67,7 +68,7 @@ export async function verifyScopeContextHandoff(
     held = await reconcileScopeRetainedOwnerEnvironment(scope)
   } catch (error) {
     scope.signal.throwIfAborted()
-    const why = errMessage(error).slice(0, 300)
+    const why = firstOf(errMessage(error), 300)
     return { refused: `the provider could not confirm environment ${environmentId}: ${why}` }
   }
   if (held.state !== 'live' || held.environmentId !== environmentId) {
@@ -102,7 +103,7 @@ export async function verifyScopeContextHandoff(
 function lastTurnExcerpt(event: Result, out: unknown): string {
   const field = out !== null && typeof out === 'object' ? Reflect.get(out, 'content') : undefined
   const content = typeof field === 'string' ? field : ''
-  const tail = content.slice(-LAST_TURN_EXCERPT_CHARS)
+  const tail = lastOf(content, LAST_TURN_EXCERPT_CHARS)
   return [
     `Your last committed turn ended at ${event.at} (result ${event.outRef}).`,
     tail.length === 0

@@ -14,6 +14,7 @@ import { recordValue } from '../../record-value'
 import { defaultRedactor } from '../../redact'
 import { runtimeFailureRemediationSchema, runtimeProviderCode } from '../failure-cause'
 import { agentHarness } from '../harness-role'
+import { firstOf } from './cut-text'
 import { providerResetAtSchema } from './executor-outcome'
 import { detachedSnapshot } from './snapshot'
 import { decodeOpenAiPart, type ToolStepInput } from './trace-source'
@@ -141,14 +142,14 @@ export function bridgeUpstreamError(
   // The bridge names capacity refusals (`executor_saturated`) so Runtime does not read a
   // full host semaphore as a provider failure (#1186).
   const capacity = raw.capacity === true ? 'bridge executor at capacity: ' : ''
-  return new BackendTransportError('bridge', `${prefix}: ${capacity}${message}`.slice(0, 512), {
+  return new BackendTransportError('bridge', firstOf(`${prefix}: ${capacity}${message}`, 512), {
     status,
     upstreamCode,
     ...(resetAt?.success ? { cause: { resetAt: resetAt.data } } : {}),
     ...(capacity ? { capacity: true } : {}),
     ...(raw.provider_dispatch === 'not_started' ? { providerDispatch: 'not_started' } : {}),
     ...(remedy?.success ? { remediation: remedy.data } : {}),
-    ...(typeof redacted.body === 'string' ? { body: redacted.body.slice(0, 2_048) } : {}),
+    ...(typeof redacted.body === 'string' ? { body: firstOf(redacted.body, 2_048) } : {}),
   })
 }
 

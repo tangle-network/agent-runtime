@@ -14,6 +14,7 @@ import { createOtelExporter, generateSpanId } from '../../otel-export'
 import { defaultRedactor } from '../../redact'
 import type { RuntimeHookEvent, RuntimeHooks } from '../../runtime-hooks'
 import type { RuntimeTelemetryOptions } from '../../sanitize'
+import { firstOf } from './cut-text'
 import { turnFailureOf, turnFailurePolicy } from './executor-outcome'
 import type { Budget, Spend, SupervisedResult } from './types'
 import type { TraceContext, WorkerTraceResolver } from './worker-trace'
@@ -730,5 +731,5 @@ function str(value: unknown): string | undefined {
 
 function truncate(value: string): string {
   value = String(defaultRedactor(value))
-  return value.length > MAX_DETAIL_CHARS ? `${value.slice(0, MAX_DETAIL_CHARS)}…` : value
+  return value.length > MAX_DETAIL_CHARS ? `${firstOf(value, MAX_DETAIL_CHARS)}…` : value
 }
