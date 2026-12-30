@@ -14,7 +14,7 @@ import {
   type SearchUnknown,
   searchNodeId,
 } from '@tangle-network/agent-eval/campaign'
-import { redact } from '@tangle-network/agent-eval/traces'
+import { redact } from '@tangle-network/agent-eval/redaction'
 import {
   type AgentProfile,
   type AgentProfileDiff,

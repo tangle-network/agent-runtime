@@ -15,7 +15,7 @@ import {
   type ToolSpan,
   type TraceAnalysisStore,
   toolSpansToTraceAnalysisStore,
-} from '@tangle-network/agent-eval'
+} from '@tangle-network/agent-eval/traces'
 import { contentAddressInSlices } from '../../durable/content-address'
 import { ValidationError } from '../../errors'
 import { detachedCopy } from './snapshot'
