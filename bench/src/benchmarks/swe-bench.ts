@@ -12,6 +12,7 @@
  * predictions-file → run_evaluation argv → report-shape mapping.
  */
 
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { OutputAdapter } from '@tangle-network/agent-runtime/kernel'
 import {
@@ -54,6 +55,8 @@ export const swePatchOutput: OutputAdapter<string> = {
 }
 
 const DATASET = 'princeton-nlp/SWE-bench_Verified'
+/** The name our predictions carry. The harness names its report and its log directory after it. */
+const MODEL_NAME = 'agent-runtime-bench'
 export type SweBenchCacheLevel = 'none' | 'base' | 'env' | 'instance'
 
 export interface SweBenchArtifactCaptureContext {
@@ -64,6 +67,8 @@ export interface SweBenchArtifactCaptureContext {
 }
 
 export interface SweBenchAdapterOptions {
+  /** Limit for the whole evaluator process. Keep it well above the harness's own limit for one test
+   *  run (1,800 seconds): past ours nothing is scored, past the harness's the patch failed. */
   readonly timeoutMs?: number
   readonly cacheLevel?: SweBenchCacheLevel
   /**
@@ -84,16 +89,24 @@ function scorerNamespace(): 'swebench' | 'none' {
   }
   return namespace
 }
-const TEST_FILE_EXCLUDES = [
-  "':(exclude,glob)**/tests/**'",
-  "':(exclude,glob)**/test/**'",
-  "':(exclude,glob)test_*.py'",
-  "':(exclude,glob)**/test_*.py'",
-  "':(exclude,glob)*_test.py'",
-  "':(exclude,glob)**/*_test.py'",
-  "':(exclude,glob)conftest.py'",
-  "':(exclude,glob)**/conftest.py'",
-].join(' ')
+/** Paths left out of a graded patch. The judge applies the gold `test_patch` itself, so an edit to a
+ *  test would collide with it. Build output is not work, and a binary file in a text patch makes the
+ *  whole patch fail to apply. */
+export const SWE_PATCH_EXCLUDES: readonly string[] = [
+  '**/tests/**',
+  '**/test/**',
+  'test_*.py',
+  '**/test_*.py',
+  '*_test.py',
+  '**/*_test.py',
+  'conftest.py',
+  '**/conftest.py',
+  '**/__pycache__/**',
+  '**/*.pyc',
+  '**/*.so',
+  '**/*.egg-info/**',
+  '**/.pytest_cache/**',
+].map((path) => `:(exclude,glob)${path}`)
 
 interface SweReport {
   resolved_instances?: number
@@ -115,8 +128,29 @@ function stringIds(report: Record<string, unknown>, key: keyof SweReport): strin
   return value
 }
 
-/** Convert one official report into a score without turning evaluator failures into agent failures. */
-export function scoreSweReport(taskId: string, value: unknown): BenchEvaluation {
+/** The two messages of the harness's `EvaluationError` that say the patch failed, as swebench 4.1.0
+ *  and 5.0.2 write them in `run_evaluation.py`. SWE-bench counts both as failures. */
+const PATCH_FAILURES = [/^Test timed out after \d+ seconds\.$/, /^>>>>> Patch Apply Failed:$/]
+
+/** What `EvaluationError` said, from the instance's `run_instance.log`. The log ends each traceback
+ *  with `swebench.harness.utils.EvaluationError: <id>: <message>` in 4.1.0, and with
+ *  `Error in evaluation for ` before the id in 5.0.2. In 4.1.0, printing the error logs it again
+ *  until Python gives up, so some lines have no message. */
+function evaluationErrors(taskId: string, log: string): string[] {
+  const lines = [...log.matchAll(/^swebench\.harness\.utils\.EvaluationError: (.*)$/gm)]
+    .map((match) => (match[1] ?? '').replace(/^Error in evaluation for /, ''))
+    .filter((line) => line !== '<exception str() failed>')
+    .map((line) => (line.startsWith(`${taskId}: `) ? line.slice(taskId.length + 2) : line))
+  return [...new Set(lines)]
+}
+
+/**
+ * Convert one official report into a score without turning evaluator failures into agent failures.
+ * The report lists an instance under `error_ids` for both, so its log decides: a patch that does not
+ * apply or makes the tests run past the limit failed. Every other error throws, also one this code
+ * does not know and one without a log.
+ */
+export function scoreSweReport(taskId: string, value: unknown, instanceLog = ''): BenchEvaluation {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('swe-bench: report must be an object')
   }
@@ -138,7 +172,18 @@ export function scoreSweReport(taskId: string, value: unknown): BenchEvaluation 
     throw new Error(`swe-bench: report identity mismatch for ${taskId}`)
   }
   if (statusIds.error.includes(taskId) || statusIds.incomplete.includes(taskId)) {
-    throw new Error(`swe-bench: evaluator failed for ${taskId}`)
+    const errors = evaluationErrors(taskId, instanceLog)
+    const failure = errors.length === 1 ? errors[0] : undefined
+    if (
+      failure === undefined
+      || !statusIds.error.includes(taskId)
+      || !PATCH_FAILURES.some((known) => known.test(failure))
+    ) {
+      const said = errors.length > 0 ? errors.join('; ') : 'no EvaluationError in its log'
+      throw new Error(`swe-bench: evaluator failed for ${taskId}: ${said}`)
+    }
+    const notes = JSON.stringify({ ...report, patch_failure: failure })
+    return { passed: false, score: 0, notes, raw: report }
   }
   const outcomes = [
     statusIds.resolved.includes(taskId),
@@ -282,7 +327,7 @@ print(json.dumps(out))
           await stageFile(
             join(dir, 'preds.json'),
             JSON.stringify([
-              { instance_id: task.id, model_name_or_path: 'agent-runtime-bench', model_patch: artifact },
+              { instance_id: task.id, model_name_or_path: MODEL_NAME, model_patch: artifact },
             ]),
           )
         },
@@ -296,9 +341,10 @@ print(json.dumps(out))
           namespace: scorerNamespace(),
         }, useLegacyFlags),
         async parseReport(dir) {
-          // Report file: agent-runtime-bench.<run_id>.json
-          const report = await readJsonReport<SweReport>(join(dir, `agent-runtime-bench.${runId}.json`))
-          return scoreSweReport(task.id, report)
+          const report = await readJsonReport<SweReport>(join(dir, `${MODEL_NAME}.${runId}.json`))
+          const logDir = join(dir, 'logs', 'run_evaluation', runId, MODEL_NAME, task.id)
+          const log = await readFile(join(logDir, 'run_instance.log'), 'utf8').catch(() => '')
+          return scoreSweReport(task.id, report, log)
         },
       })
     },
@@ -308,8 +354,7 @@ print(json.dumps(out))
 
       // Extract the patch from repo STATE, not printed text: stage every edit the
       // agent made in the cloned repo and diff it against the checked-out
-      // base_commit (`HEAD`). Test files are excluded — the judge applies the gold
-      // `test_patch` itself, so an agent edit to a test would collide on apply. The
+      // base_commit (`HEAD`), without `SWE_PATCH_EXCLUDES`. The
       // paths come out `a/<repo-relative>` (cwd = repo root), matching the gold
       // patch format the swebench judge's `git apply` expects.
       // Pre-stage: clone the instance repo at base_commit into SWE_REPO_DIR so the
@@ -323,7 +368,7 @@ print(json.dumps(out))
       },
       workspaceExtract() {
         return {
-          command: `git -C ${shellQuote(SWE_REPO_DIR)} add -A && git -C ${shellQuote(SWE_REPO_DIR)} diff --cached -- . ${TEST_FILE_EXCLUDES}`,
+          command: `git -C ${shellQuote(SWE_REPO_DIR)} add -A && git -C ${shellQuote(SWE_REPO_DIR)} diff --cached -- . ${SWE_PATCH_EXCLUDES.map(shellQuote).join(' ')}`,
         }
       },
 

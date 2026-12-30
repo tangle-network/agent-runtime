@@ -67,7 +67,7 @@ An environment says "not scored" in one way: its `score` throws. `passes: 0` is 
 `runBenchmark` then gives that strategy no cell, names the fault in `faults`, and leaves the task out for every strategy, so all means cover the same tasks.
 It does not try again; `runStrategyEvolution` does.
 A strategy with more artifacts is checked more often, so a checker that often fails removes more tasks when such a strategy takes part. Read `excluded` before the scores.
-Leaving a task out is fair only when the fault has nothing to do with the work. A strategy whose own work breaks the check is spared its zeros: on SWE-bench, for example, a patch that makes the tests hang can end as an evaluator error. `faults` counts the failures per strategy, and `printBenchmarkReport` warns when the counts differ; then read the excluded tasks before you compare.
+Leaving a task out is fair only when the fault has nothing to do with the work. A strategy whose own work breaks the check would be spared its zeros. On SWE-bench, a patch that does not apply or makes the tests run past the time limit scores zero, as SWE-bench itself counts it; any other evaluator error is not scored. A slow machine can look like such a patch, so run each task's reference patch once on the same machine first, and use only tasks that finish well inside the limit. `faults` counts the failures per strategy, and `printBenchmarkReport` warns when the counts differ; then read the excluded tasks before you compare.
 
 ## Equal budget is not equal tokens
 
