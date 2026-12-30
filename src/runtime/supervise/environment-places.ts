@@ -292,7 +292,10 @@ interface Entry {
   environmentId?: string
   providerName?: string
   /** The create as it was sent, to ask again for the environment a lost answer would have named. */
-  create?: { readonly provider: AgentEnvironmentProvider; readonly input: CreateAgentEnvironmentInput }
+  create?: {
+    readonly provider: AgentEnvironmentProvider
+    readonly input: CreateAgentEnvironmentInput
+  }
   /** Every ask under the key so far was refused outright. */
   refused?: boolean
   /** When this process took over a create that a dead one had sent. */
@@ -598,7 +601,10 @@ export class EnvironmentPlace {
       if (entry.environmentId === undefined) {
         if (provider.list === undefined)
           return { kept: `provider ${provider.name} cannot list what create ${key} opened` }
-        const listed = await provider.list({ metadata: { retainedIdempotencyKey: key } }, { signal })
+        const listed = await provider.list(
+          { metadata: { retainedIdempotencyKey: key } },
+          { signal },
+        )
         for (const { id } of listed) {
           const environment = await provider.get(id, { signal })
           // A provider may apply the filter loosely, and only this key's environment is ours.
@@ -780,7 +786,10 @@ function note(
   const { admission } = event
   const at =
     admission.phase === 'dispatched'
-      ? { environmentId: admission.controlRef.environmentId, provider: admission.controlRef.provider }
+      ? {
+          environmentId: admission.controlRef.environmentId,
+          provider: admission.controlRef.provider,
+        }
       : admission.phase === 'environment'
         ? { environmentId: admission.environmentId, provider: admission.provider }
         : { provider: admission.provider }
@@ -818,8 +827,7 @@ export class RunEnvironmentPlaces {
 
   /** The places of one spawned node, with what a prior process left open under it. */
   of(nodeId: NodeId, depth: number): EnvironmentPlace {
-    const place =
-      this.nodes.get(nodeId) ?? new EnvironmentPlace(this.state, nodeId, this.providers)
+    const place = this.nodes.get(nodeId) ?? new EnvironmentPlace(this.state, nodeId, this.providers)
     this.nodes.set(nodeId, place)
     this.unclaimed.delete(nodeId)
     place.depth = depth
@@ -843,16 +851,12 @@ export class RunEnvironmentPlaces {
   recovered(): void {
     for (const nodeId of this.unclaimed) {
       const place = this.nodes.get(nodeId)!
-      place.settle(() =>
-        place.releaseUnnamed('its worker is in doubt and cannot be recovered'),
-      )
+      place.settle(() => place.releaseUnnamed('its worker is in doubt and cannot be recovered'))
     }
     this.unclaimed.clear()
   }
 
-  async unlessInterrupted(
-    release: () => Promise<EnvironmentRelease>,
-  ): Promise<EnvironmentRelease> {
+  async unlessInterrupted(release: () => Promise<EnvironmentRelease>): Promise<EnvironmentRelease> {
     if (this.signal.aborted) return { kept: 'the run was interrupted and its resume recovers it' }
     return release()
   }

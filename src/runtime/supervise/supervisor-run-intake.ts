@@ -143,11 +143,9 @@ export function admitSupervisorRun<Task>(
     opts: admitted,
     slots,
     environmentPlaces:
-      places === undefined ? undefined : new RunEnvironmentPlaces(
-            places,
-            controller.signal,
-            keepsRetained(admitted),
-          ),
+      places === undefined
+        ? undefined
+        : new RunEnvironmentPlaces(places, controller.signal, keepsRetained(admitted)),
     controller,
     persistence,
     deadlineCheckIn,

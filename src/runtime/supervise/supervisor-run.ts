@@ -39,7 +39,11 @@ import {
 } from './supervisor-result'
 import { assertRootIdentity } from './supervisor-root-contract'
 import { pushRootSignal, type RootControl, rootControls } from './supervisor-root-handle'
-import { admitSupervisorRun, keepsRetained, type SupervisorRunIntake } from './supervisor-run-intake'
+import {
+  admitSupervisorRun,
+  keepsRetained,
+  type SupervisorRunIntake,
+} from './supervisor-run-intake'
 import { joinRunChildren, type RunJoin } from './supervisor-run-join'
 import { type OpenedRunTree, openRunTree, restoreEnvironmentPlaces } from './supervisor-run-tree'
 import type {

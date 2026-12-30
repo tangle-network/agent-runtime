@@ -5,6 +5,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
 import { expect, it, onTestFinished } from 'vitest'
 import { providerAsExecutor } from '../../src/runtime/environment-provider/provider-executor-admission'
@@ -18,9 +19,7 @@ import type { Agent, SupervisorOpts } from '../../src/runtime/supervise/types'
 import { durableRetainedProvider } from '../helpers/durable-retained-provider'
 import { testAgentProfile } from '../kernel/test-agent-profile'
 
-type Environment = NonNullable<
-  Awaited<ReturnType<NonNullable<AgentEnvironmentProvider['get']>>>
->
+type Environment = NonNullable<Awaited<ReturnType<NonNullable<AgentEnvironmentProvider['get']>>>>
 interface Faults {
   /** Before the provider creates. */
   readonly refuse?: (name: string) => void
@@ -123,6 +122,10 @@ async function team(
     {
       ...createInMemoryRunContext(),
       runId: 'environment-places',
+      rootIdentity: {
+        profileDigest: canonicalCandidateDigest({ name: 'root' }),
+        taskDigest: canonicalCandidateDigest('task'),
+      },
       budget: { maxIterations: 9, maxTokens: 1_000 },
       teardownConfirmMs: 500,
       signal: AbortSignal.timeout(10_000),
@@ -146,7 +149,7 @@ it.each([
   const { kind, ended } = await team(['bad', 'good'], provider, places, {
     retainedAtSettlement,
   })
-  expect({ kind, good: ended.good }, JSON.stringify(ended)).toEqual({ kind: 'winner', good: 'done' })
+  expect([kind, ended.good], JSON.stringify(ended)).toEqual(['winner', 'done'])
   expect(ended.bad).toContain('down')
   // The second ask, under the same key, is what proves that nothing stands.
   expect(creates).toEqual(['bad', 'bad', 'good'])

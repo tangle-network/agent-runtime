@@ -67,7 +67,11 @@ export function createProviderExecutor(
       'providerAsExecutor: capacityRetryWindowMs must be a non-negative number',
     )
   const placementWait = options.firstPlacementWait
-  if (placementWait !== undefined && placementWait !== 'bounded' && placementWait !== 'until-placed')
+  if (
+    placementWait !== undefined &&
+    placementWait !== 'bounded' &&
+    placementWait !== 'until-placed'
+  )
     throw new ValidationError(
       "providerAsExecutor: firstPlacementWait must be 'bounded' or 'until-placed'",
     )

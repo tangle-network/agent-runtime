@@ -169,7 +169,10 @@ it('a manager whose provider cannot restore it hears that its workers could not 
   const story = `${ended.err}${ended.out}\n${seen.map((moment) => JSON.stringify(moment)).join('\n')}`
   expect(ended.code, story).toBe(0)
   expect(JSON.parse(ended.out.trim()), story).toMatchObject({ kind: 'winner', open: 0, waiting: 0 })
-  expect(seen.filter(({ role }) => role.startsWith('worker')), story).toEqual([])
+  expect(
+    seen.filter(({ role }) => role.startsWith('worker')),
+    story,
+  ).toEqual([])
   expect(
     seen.filter(({ what, role }) => what === 'dispatch' && role === 'manager').length,
     story,

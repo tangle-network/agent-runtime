@@ -53,7 +53,9 @@ async function service(roomAfter: number, now: () => number) {
     const url = new URL(request.url!, 'http://service')
     const name = url.searchParams.get('name')
     const answer = (status: number, code: string) =>
-      response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify({ code }))
+      response
+        .writeHead(status, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ code }))
     if (url.pathname === '/create' && name === 'queued') {
       asked.push({ at: now(), key: url.searchParams.get('key')! })
       if (now() - opened < roomAfter) return void answer(503, 'CAPACITY_EXHAUSTED')
@@ -147,8 +149,11 @@ it.each([
         async act(_task, scope) {
           for (const name of ['queued', 'limited'])
             expect(
-              scope.spawn(worker(name, provider, setting), 'task', { key: name, label: name, budget })
-                .ok,
+              scope.spawn(worker(name, provider, setting), 'task', {
+                key: name,
+                label: name,
+                budget,
+              }).ok,
             ).toBe(true)
           for (let next = await scope.next(); next !== null; next = await scope.next())
             ended.set(next.handle.label, { at: now() - opened, settled: next })

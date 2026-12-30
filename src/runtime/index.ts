@@ -605,6 +605,11 @@ export type {
   DriverReentry,
   DriverRetryPolicy,
 } from './supervise/driver-retry'
+export {
+  createEnvironmentPlaces,
+  EnvironmentPlaceError,
+  type EnvironmentPlaces,
+} from './supervise/environment-places'
 // One create or resume call's answer: status, code, request id and Retry-After, as journaled.
 export type { BoundaryAttempt } from './supervise/error-message'
 // The child→parent message bus: the one typed pipe carrying settled outputs, questions, and
@@ -911,11 +916,6 @@ export {
   type WorkerInteractiveBinding,
   type WorkerInteractiveProviderSource,
 } from './supervise/worker-interactive'
-export {
-  createEnvironmentPlaces,
-  EnvironmentPlaceError,
-  type EnvironmentPlaces,
-} from './supervise/environment-places'
 export { createWorkerSlots } from './supervise/worker-slots'
 export type { WorkerTraceResolver } from './supervise/worker-trace'
 // The worktree-CLI leaf executor: a supervisor-authored AgentProfile (systemPrompt + model)
