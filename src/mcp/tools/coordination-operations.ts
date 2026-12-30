@@ -305,11 +305,17 @@ export function createOperatorOperations(deps: {
         const args = obj(raw)
         if (args.operationId !== undefined)
           return { operation: receiptOf(str(args.operationId, 'operationId')) ?? null }
+        // Read before the observation: a change during it leaves an outdated revision, never a
+        // current revision beside outdated evidence.
+        const all = nodes()
+        const named = args.tree === true ? [] : all.filter((node) => node.id === args.workerId)
+        const revisions = new Map(
+          (named.length > 0 ? named : all).map((node) => [node.id, revisionOf(node)]),
+        )
         const observed = obj(await tool.handler(raw))
-        const live = new Map(nodes().map((node) => [node.id, node]))
         const revised = <T extends Record<string, unknown>>(row: T): T => {
-          const node = typeof row.id === 'string' ? live.get(row.id) : undefined
-          return node === undefined ? row : { ...row, revision: revisionOf(node) }
+          const revision = typeof row.id === 'string' ? revisions.get(row.id) : undefined
+          return revision === undefined ? row : { ...row, revision }
         }
         if (args.tree !== true) return revised(observed)
         const tree = obj(observed.tree)
