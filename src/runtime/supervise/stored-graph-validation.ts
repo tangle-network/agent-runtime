@@ -50,7 +50,14 @@ const entry = z
     }),
   )
   .min(1)
-const gates = z.array(z.strictObject({ id: name, question: name, choices: z.array(name).min(1) }))
+const gates = z.array(
+  z.strictObject({
+    id: name,
+    question: name,
+    choices: z.array(name).min(1),
+    default: z.strictObject({ choice: name, afterMs: positiveInteger }).optional(),
+  }),
+)
 const continuity = z.enum(['fresh', 'resume']).optional()
 // These shapes close unknown structural keys; the existing topology owner below decides graph
 // semantics, reachability, directives, analyst bindings, flow cycles and map restrictions.

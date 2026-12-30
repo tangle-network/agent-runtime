@@ -1,5 +1,6 @@
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import type { Settled } from '../../runtime'
+import { armDeadlineTimer } from '../../runtime/supervise/deadline'
 import { errMessage } from '../../runtime/supervise/error-message'
 import type { EventBus } from '../../runtime/supervise/event-bus'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
@@ -11,11 +12,9 @@ import type {
 } from './coordination-contracts'
 import type { CoordinationEvent } from './coordination-events'
 import { createFlowAnalysis } from './coordination-flow-analysis'
-import { safeJsonText } from './coordination-json'
 import { resolveJsonPointer, textBytes, workerSettlement } from './coordination-map-routing'
 import type { ContinuityMode } from './coordination-messages'
 import type {
-  GateDecision,
   RouteDrawRecord,
   RouteFlow,
   RouteFlowEvent,
@@ -26,7 +25,7 @@ import type {
   RouteSpawnMarker,
   RouteWhen,
 } from './coordination-route-contracts'
-import { routeDrawIndex, routeTestHolds } from './coordination-route-match'
+import { checkedGateDecision, routeDrawIndex, routeTestHolds } from './coordination-route-match'
 import { admitRuntimeSpawn, type RuntimeSpawnOutcome } from './coordination-runtime-spawn'
 
 /**
@@ -35,7 +34,8 @@ import { admitRuntimeSpawn, type RuntimeSpawnOutcome } from './coordination-runt
  * the manager's first turn, so a manager that makes no tool call still has open work. `route` runs
  * on each settle beside the map expansion and fires at most one edge leaving the settled node; that
  * edge may start several nodes at once (a fork), or wait for several sources (a join). An edge into
- * a gate awaits `decideGate`, and the decision `{ choice, by }` is routed as the gate's result.
+ * a gate asks `decideGate` beside the settlement path, so work that does not depend on the answer goes
+ * on, and the decision `{ choice, by, note? }` is routed as the gate's result.
  *
  * Every spawn is keyed, so a restarted manager replays the flow from its spawn journal by walking
  * it again from its entries: a key whose done settlement is on disk comes back committed, and its
@@ -75,14 +75,18 @@ export function createRouteRouting(deps: RouteDeps) {
     // The latest settled worker of each flow node, live or replayed from the journal: the
     // predecessor a routes edge names when it spawns that node again.
     settledWorker: new Map(),
-    ended: false,
+    deciding: new Set(),
+    over: new AbortController(),
     started: undefined,
   }
   return {
     start: start.bind(null, state),
     route: route.bind(null, state),
     endInDoubt: endInDoubt.bind(null, state),
-    isEnded: () => state.ended,
+    isEnded: () => hasEnded(state),
+    isDeciding: () => state.deciding.size > 0,
+    /** The next open gate to be decided and routed; it never settles when none is open. */
+    nextDecision: () => Promise.race([new Promise<never>(() => undefined), ...state.deciding]),
   }
 }
 
@@ -118,7 +122,10 @@ type FlowState = RouteDeps & {
   readonly joined: Map<string, Set<string>>
   readonly live: Map<string, Set<string>>
   readonly settledWorker: Map<string, string>
-  ended: boolean
+  /** Gates asked and not yet routed: open work that no worker holds. */
+  readonly deciding: Set<Promise<void>>
+  /** Aborted by the first thing that ends the flow, which releases every open gate. */
+  readonly over: AbortController
   started: Promise<void> | undefined
 }
 
@@ -140,8 +147,12 @@ const publish = ({ bus }: FlowState, event: RouteFlowEvent): Promise<void> =>
     .publish(detachedFrozen<CoordinationEvent>({ type: 'route', route: event }), { queue: false })
     .then(() => undefined)
 
+const hasEnded = ({ over }: FlowState): boolean => over.signal.aborted
+
+// The first ending stands. Branches run beside open gates, so two can reach one together.
 async function end(state: FlowState, event: RouteFlowEvent, reason: string): Promise<void> {
-  state.ended = true
+  if (hasEnded(state)) return
+  state.over.abort()
   await publish(state, event)
   state.stop(reason)
 }
@@ -177,6 +188,9 @@ async function spawnNode(
           defaultLabel: marker.node,
           route: Object.freeze({ ...marker }),
         })
+  // The worker takes over the hold on its node here: it may settle, and its result may route back
+  // to this node, while the row below is still being written.
+  state.live.get(marker.node)?.delete(key)
   if ('inDoubt' in spawned) {
     await endInDoubt(state, marker.node, source)
     return spawned
@@ -210,7 +224,7 @@ async function spawnNode(
 // A spawn whose key is in doubt twice: the flow cannot tell whether that step is still running,
 // so it ends. A manager with no flow (a map of a root-driven graph) records the refusal only.
 async function endInDoubt(state: FlowState, node: string, source: string): Promise<void> {
-  if (state.flow === undefined || state.ended) return
+  if (state.flow === undefined) return
   await end(
     state,
     { kind: 'stopped', at: node, workerId: source, reason: `in-doubt:${node}` },
@@ -224,7 +238,7 @@ async function settleCommittedSteps(
   committed: ReadonlyArray<CommittedStep>,
 ): Promise<void> {
   for (const step of committed) {
-    if (state.ended) return
+    if (hasEnded(state)) return
     await state.settleCommitted(step.workerId, step.node)
   }
 }
@@ -245,7 +259,7 @@ function start(state: FlowState): Promise<void> {
         { from: 'entry', continuity: 'fresh' },
         'entry',
       )
-      if (state.ended) return
+      if (hasEnded(state)) return
       if ('workerId' in spawned && spawned.committed) {
         committed.push({ workerId: spawned.workerId, node: entry.node })
       }
@@ -321,6 +335,7 @@ async function fire(
       continuity: 'fresh',
       bytes: textBytes(result),
     })
+    if (hasEnded(state)) return
     await publish(state, { kind: 'output', node, workerId: source, result, edge: edge.edge })
     return
   }
@@ -338,7 +353,7 @@ async function fire(
       continuity: 'fresh',
       bytes: textBytes(reached),
     })
-    await decide(state, edge.to.gate, reached)
+    if (!hasEnded(state)) openGate(state, edge.to.gate, reached)
     return
   }
   await fireNodes(state, edge, { node, source, result }, edge.to.nodes, traversal, evidence, worker)
@@ -371,6 +386,11 @@ async function fireNodes(
     )
     return
   }
+  // A gate routes its answer beside the settlement path, so hold each target before the first await.
+  const fork = targets.length > 1
+  const keyOf = (target: { readonly node: string }): string =>
+    `route:${edge.edge}#${traversal}${fork ? `:${target.node}` : ''}`
+  for (const target of targets) setLive(state, target.node, keyOf(target))
   // A join's task names every member in declared order, never the member that happened to
   // settle last: a resume replays members in another order and must derive the same task.
   const task =
@@ -426,7 +446,6 @@ async function fireNodes(
     }
     targetTask = { ...(targetTask as object), analysis: outcome.analysis }
   }
-  const fork = targets.length > 1
   // Freeze the inputs before spawning any fork target. A gate decision has no worker.
   const sourceWorkers = edge.from.flatMap((id) => state.settledWorker.get(id) ?? [])
   const row = {
@@ -436,6 +455,8 @@ async function fireNodes(
   }
   const committed: CommittedStep[] = []
   for (const target of targets) {
+    // Another branch may have ended the flow during any wait since this edge fired.
+    if (hasEnded(state)) return
     // A resume edge re-attaches to the target's latest settled session; a target that never
     // settled starts fresh, as a delegates edge's declared resume does.
     const resolved =
@@ -451,7 +472,7 @@ async function fireNodes(
       { edge: edge.edge, node: target.node },
       target,
       targetTask,
-      fork ? `route:${edge.edge}#${traversal}:${target.node}` : `route:${edge.edge}#${traversal}`,
+      keyOf(target),
       continuity,
       {
         ...row,
@@ -459,7 +480,6 @@ async function fireNodes(
       },
       source,
     )
-    if (state.ended) return
     if ('workerId' in spawned && spawned.committed) {
       committed.push({ workerId: spawned.workerId, node: target.node })
     }
@@ -513,7 +533,7 @@ async function routeSettle(
   settled: Settled<unknown>,
   worker: SettledWorker,
 ): Promise<void> {
-  if (state.ended) return
+  if (hasEnded(state)) return
   const node = state.nodeOf(worker.id)
   if (node === undefined || !state.flowNodes.has(node)) return
   state.live.get(node)?.delete(worker.id)
@@ -550,6 +570,7 @@ async function select(
   result: unknown,
   worker?: SettledWorker,
 ): Promise<void> {
+  if (hasEnded(state)) return
   const edges = state.routesFrom.get(node) ?? []
   for (const edge of edges) {
     if (!holds(state, edge.when, node)) continue
@@ -594,12 +615,27 @@ async function select(
   )
 }
 
-// Ask the caller for one gate visit while the process holds the run, then route the decision as
-// the gate's result. The wait counts against the run's deadline: an undecided gate at the
+// A gate waits beside the settlement path: awaited there, it would hold every other branch of the
+// flow until a person answered.
+function openGate(state: FlowState, id: string, evidence: Record<string, unknown>): void {
+  const visit = (state.visits.get(id) ?? 0) + 1
+  state.visits.set(id, visit)
+  const step = guarded(state, id, `gate:${id}#${visit}`, () => decide(state, id, visit, evidence))
+  state.deciding.add(step)
+  // A step whose journal write failed stays, so the manager's next wait fails with it.
+  step.then(
+    () => state.deciding.delete(step),
+    () => undefined,
+  )
+}
+
+// Ask for one gate visit while the process holds the run, then route the decision as the gate's
+// result. The wait counts against the run's deadline: an undecided gate at the
 // deadline ends the flow as a timed-out node does, and an aborted run records nothing.
 async function decide(
   state: FlowState,
   id: string,
+  visit: number,
   evidence: Record<string, unknown>,
 ): Promise<void> {
   const { opts } = state
@@ -607,28 +643,29 @@ async function decide(
   if (gate === undefined || opts.decideGate === undefined) {
     throw new Error(`gate '${id}' has no decideGate to ask`)
   }
-  const visit = (state.visits.get(id) ?? 0) + 1
-  state.visits.set(id, visit)
   const source = `gate:${id}#${visit}`
-  const asked = opts.decideGate({
-    gate: id,
-    visit,
-    question: gate.question,
-    choices: gate.choices,
-    evidence,
-  })
-  const answer = await untilDeadline(opts, asked)
-  if (state.ended || answer === 'aborted') return
-  if (answer === 'deadline') {
+  const { budget, signal } = opts.scope
+  const late = new AbortController()
+  const clearDeadline =
+    budget.deadlineMs > 0
+      ? armDeadlineTimer(Math.max(0, budget.deadlineMs - Date.now()), () => late.abort(), true)
+      : undefined
+  const answer = await opts
+    .decideGate(
+      { gate: id, visit, question: gate.question, choices: gate.choices, evidence },
+      AbortSignal.any([signal, state.over.signal, late.signal]),
+    )
+    .finally(clearDeadline)
+  if (answer === undefined && late.signal.aborted) {
     const reason = `deadline: gate '${id}' visit ${visit} was not decided`
     await end(state, { kind: 'stopped', at: id, workerId: source, reason }, `flow ${reason}`)
     return
   }
-  const decision = gateDecision(answer, gate.choices)
+  if (hasEnded(state) || signal.aborted) return
+  const decision = checkedGateDecision(answer, gate.choices)
   if (typeof decision === 'string') {
     throw new Error(`decideGate answered gate '${id}' visit ${visit} with ${decision}`)
   }
-  const replayed = answer.replayed === true ? { replayed: true } : {}
   await publish(state, {
     kind: 'traversal',
     edge: `gate:${id}`,
@@ -637,10 +674,14 @@ async function decide(
     outcome: 'delivered',
     continuity: 'fresh',
     bytes: textBytes(decision),
-    gate:
-      decision.kind === 'choose'
-        ? { by: decision.by, choice: decision.choice, ...replayed }
-        : { by: decision.by, stop: decision.reason, ...replayed },
+    gate: {
+      by: decision.by,
+      ...(decision.note === undefined ? {} : { note: decision.note }),
+      ...(decision.kind === 'choose'
+        ? { choice: decision.choice, ...(decision.defaulted ? { defaulted: true as const } : {}) }
+        : { stop: decision.reason }),
+      ...(answer?.replayed === true ? { replayed: true } : {}),
+    },
   })
   if (decision.kind === 'stop') {
     await end(
@@ -650,78 +691,36 @@ async function decide(
     )
     return
   }
-  const result = { choice: decision.choice, by: decision.by }
-  recordResult(state, id, result)
-  await select(state, id, source, result)
-}
-
-// A gate wait ends with the run: its abort signal, or its absolute deadline when it has one.
-function untilDeadline<T>(
-  opts: CoordinationToolsOptions,
-  asked: Promise<T>,
-): Promise<T | 'aborted' | 'deadline'> {
-  const signal = opts.scope.signal
-  if (signal.aborted) return Promise.resolve('aborted')
-  const deadlineMs = opts.scope.budget.deadlineMs
-  return new Promise((resolve, reject) => {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const onAbort = (): void => settle(() => resolve('aborted'))
-    const settle = (done: () => void): void => {
-      clearTimeout(timer)
-      signal.removeEventListener('abort', onAbort)
-      done()
-    }
-    if (deadlineMs > 0) {
-      const left = Math.max(0, deadlineMs - Date.now())
-      timer = setTimeout(() => settle(() => resolve('deadline')), left)
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
-    asked.then(
-      (value) => settle(() => resolve(value)),
-      (error: unknown) => settle(() => reject(error)),
-    )
-  })
+  const { kind: _kind, ...said } = decision
+  recordResult(state, id, said)
+  await select(state, id, source, said)
 }
 
 // Route steps run on the settlement path, which they must never take down; a step that throws
 // ends the flow loudly instead of leaving the manager waiting on a spawn that never happens.
-async function route(
+const route = (state: FlowState, settled: Settled<unknown>, worker: SettledWorker): Promise<void> =>
+  guarded(state, state.nodeOf(worker.id) ?? worker.id, worker.id, () =>
+    routeSettle(state, settled, worker),
+  )
+
+async function guarded(
   state: FlowState,
-  settled: Settled<unknown>,
-  worker: SettledWorker,
+  at: string,
+  workerId: string,
+  step: () => Promise<void>,
 ): Promise<void> {
   try {
-    await routeSettle(state, settled, worker)
+    await step()
   } catch (error) {
-    if (state.ended) return
     await end(
       state,
       {
         kind: 'stopped',
-        at: state.nodeOf(worker.id) ?? worker.id,
-        workerId: worker.id,
+        at,
+        workerId,
         reason: `route-step-failed: ${errMessage(error)}`,
       },
       `flow route step failed: ${errMessage(error)}`,
     )
   }
-}
-
-/** The caller's decision, checked against the gate's choices, or why it is not one. */
-function gateDecision(answer: unknown, choices: ReadonlyArray<string>): GateDecision | string {
-  const value = answer as Partial<{ kind: unknown; choice: unknown; reason: unknown; by: unknown }>
-  const shown = safeJsonText(answer)
-  if (typeof value !== 'object' || value === null || typeof value.by !== 'string' || !value.by) {
-    return `${shown} — a decision names who decided in a non-empty by`
-  }
-  if (value.kind === 'choose' && typeof value.choice === 'string') {
-    if (choices.includes(value.choice)) {
-      return { kind: 'choose', choice: value.choice, by: value.by }
-    }
-    return `${shown} — choice is not one of ${choices.join(', ')}`
-  }
-  if (value.kind === 'stop' && typeof value.reason === 'string' && value.reason.length > 0) {
-    return { kind: 'stop', reason: value.reason, by: value.by }
-  }
-  return `${shown} — expected { kind: 'choose', choice, by } or { kind: 'stop', reason, by }`
 }

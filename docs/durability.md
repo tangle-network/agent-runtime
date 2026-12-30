@@ -328,7 +328,7 @@ Each keyed spawn resolves in one of four ways:
 
 A key is admitted again only for the same profile and task. A join target's task is `{ from: { nodes }, evidence }`, with the members in declared order and each one's latest result in `evidence`, so the member a replay settles last does not change it. A route spawn's `successorOf` names the node's latest settled worker, a replayed one included, and is not part of that identity.
 
-A gate decision journaled before the kill is replayed without calling `decideGate`. A gate that was reached but not decided is asked again under the same visit number.
+A gate decision journaled before the kill is replayed without calling `decideGate`. So is an answer recorded in the run directory (`answerGate`) before or after the kill. A gate that was reached and has neither is asked again under the same visit number, and its default stays due when it first was. A gate still open when its run ends is closed, and resuming that run opens it again.
 
 Limits:
 - Replayed traversal rows are journaled again by the resumed process. Gate decision rows are the exception: a replayed decision rides the result ledger only.

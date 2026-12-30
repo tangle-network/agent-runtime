@@ -305,8 +305,8 @@ export interface CoordinationToolsOptions {
    *  coordination opens and routes every settle of a flow node. Set only by `runGraph` for a graph
    *  with `entry`, whose manager makes no decision of its own. Omit = none. */
   readonly routeFlow?: RouteFlow
-  /** Answers each visit to a gate of `routeFlow`. The route step awaits it, bounded by the run's
-   *  deadline and abort signal. Set by `runGraph` from `RunGraphOptions.decideGate`. */
+  /** Answers each visit to a gate of `routeFlow`. The flow's other branches go on meanwhile; the
+   *  wait ends with the flow, the run's deadline or its abort signal. Set by `runGraph` from `RunGraphOptions.decideGate`. */
   readonly decideGate?: DecideGate
   /**
    * OPT-IN: run the ONLINE detector panel over each spawned worker's live tool trace and raise a

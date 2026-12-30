@@ -177,6 +177,7 @@ export function createCoordinationToolsForManager(
     ledger,
     workers,
     settlements,
+    routes,
     ready,
     nodeForWorker,
     leadPublishing: () => intake.leadPublishing(),
@@ -189,6 +190,7 @@ export function createCoordinationToolsForManager(
     intake.retryToolOutcomes,
     () =>
       !settlements.isBusy() &&
+      !routes.isDeciding() &&
       intake.openReceiptCount() === 0 &&
       bus.pending(['tool-outcome']) === 0 &&
       intake.leadPublishing() === 0,
