@@ -72,8 +72,8 @@ export const RUNTIME_LIMITS = Object.freeze([
     300,
     'How long a manager whose result was accepted may go without turn activity (its events, ' +
       'tool calls and output) while it ends its submitting turn. Reached: the harness is ' +
-      "cancelled; the accepted result stands. At the root this grace only defers the run's own " +
-      'deadline, so reaching it there ends the run at the deadline its caller set.',
+      'cancelled; the accepted result stands. At the root the grace starts at the deadline its ' +
+      'caller set, and the run ends with that result.',
   ),
   spec(
     'retained-status-read-seconds',

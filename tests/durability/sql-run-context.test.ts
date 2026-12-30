@@ -143,7 +143,7 @@ async function start(scope: Scope, shared: string, cwd: string, mode = 'run', ch
   })
   const exit = new Promise<{ code: number | null; signal: string | null }>((resolve, reject) => {
     child.once('error', reject)
-    child.once('exit', (code, signal) => {
+    child.once('close', (code, signal) => {
       scope.children.delete(child)
       resolve({ code, signal })
     })

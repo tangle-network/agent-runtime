@@ -21,7 +21,7 @@
 import { ValidationError } from '../../errors'
 import { CheckUnavailableError, type DeliverableSpec } from './completion-gate'
 import { checkVerdictOf } from './continuation'
-import type { ResultBlobStore, Scope, TreeView } from './types'
+import type { Agent, ResultBlobStore, Scope, TreeView } from './types'
 
 /** One settled worker as the finalizer sees it — the ledger row (structural fields only). */
 export interface FinalizerSettled {
@@ -183,6 +183,37 @@ export async function runFinalizer(
     budget: args.budget,
   })
   return (await accepted(candidate)) ? candidate : undefined
+}
+
+/**
+ * What a manager's work supports once its turn is stopped: the result its check already accepted,
+ * else what the finalizer makes of its delivered workers. Absent without a declared check, since
+ * nothing else tells a finished assignment from one worker's part of it.
+ */
+export function settledResult(
+  args: {
+    readonly deliverable?: DeliverableSpec
+    readonly finalizer?: SupervisorFinalizer
+    readonly blobs: ResultBlobStore
+  },
+  accepted: () => { readonly result: unknown } | undefined,
+): Pick<Agent<unknown, unknown>, 'resultFromSettled'> {
+  const { deliverable, finalizer, blobs } = args
+  if (deliverable === undefined) return {}
+  return {
+    async resultFromSettled(settled, scope) {
+      const own = accepted()
+      if (own !== undefined) return own.result
+      if (!settled.some((worker) => worker.status === 'done' && worker.valid)) return undefined
+      return runFinalizer(finalizer ?? bestDelivered, {
+        settled,
+        blobs,
+        tree: runTree(scope),
+        budget: scope.budget,
+        deliverable,
+      })
+    },
+  }
 }
 
 /** Keep-best finalize under the completion-oracle: return the highest-scoring DELIVERED child's

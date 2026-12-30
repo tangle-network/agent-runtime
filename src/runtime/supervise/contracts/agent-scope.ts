@@ -1,5 +1,6 @@
 import type { HarnessTranscriptCapture } from '../../harness-transcript'
 import type { ReservationShortfall } from '../budget'
+import type { FinalizerSettled } from '../finalizer'
 import type { ExecutorProgress, WorkerProgress } from '../progress'
 import type { TraceSource } from '../trace-source'
 import type { Spend } from './accounting'
@@ -63,6 +64,15 @@ export interface Agent<Task, Out> {
    * instead of discarding it (see `Executor.resultAccepted`).
    */
   resultAccepted?(): boolean
+  /**
+   * The result this agent already holds, decided without another turn: the one its own check
+   * accepted, else what its settled workers support; `undefined` when neither exists. A supervisor
+   * asks its root once the run's deadline has stopped `act` and every worker has settled.
+   */
+  resultFromSettled?(
+    settled: ReadonlyArray<FinalizerSettled>,
+    scope: Scope<Out>,
+  ): Promise<Out | undefined>
 }
 
 /**
