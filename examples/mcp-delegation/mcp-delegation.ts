@@ -112,6 +112,8 @@ async function smokeMcpToolsList(): Promise<void> {
     env,
     stdio: ['pipe', 'pipe', 'pipe'],
   })
+  // Listen from the start: a child that fails at startup has already exited when cleanup waits.
+  const exited = once(child, 'exit')
 
   let buffer = ''
   const pending = new Map<number, (msg: JsonRpcResponse) => void>()
@@ -180,7 +182,6 @@ async function smokeMcpToolsList(): Promise<void> {
     }
     console.log('OK — the tools that read recorded delegations are exposed.')
   } finally {
-    const exited = once(child, 'exit')
     child.kill('SIGINT')
     await exited
     await rm(stateDirectory, { recursive: true, force: true })
