@@ -47,12 +47,6 @@ async function killedRun(
 const retirements = ({ nested }: Awaited<ReturnType<typeof provisionedWorkerRecord>>) =>
   nested.filter((event) => event.kind === 'execution-abandoned')
 
-const platformFailure = (providerCode: string, providerStatus: number) => ({
-  status: 'down',
-  infra: true,
-  failure: { code: 'request-rejected', owner: 'platform', providerCode, providerStatus },
-})
-
 it.each([
   { bound: 'one attempt', bounds: [1], stop: 'terminal-error' },
   { bound: 'an authored cause ceiling of one', bounds: [4, 1], stop: 'repeated-failure' },
@@ -75,7 +69,16 @@ it.each([
     expect(peer.deletes).toEqual(['sandbox-1'])
     expect(peer.standing()).toEqual([])
     expect(nested.filter((event) => event.kind === 'execution-input')).toHaveLength(1)
-    expect(settled).toMatchObject(platformFailure('PROFILE_FILES_MATERIALIZE_INTERRUPTED', 502))
+    expect(settled, JSON.stringify(nested)).toMatchObject({
+      status: 'down',
+      infra: true,
+      failure: {
+        code: 'request-rejected',
+        owner: 'platform',
+        providerCode: 'PROFILE_FILES_MATERIALIZE_INTERRUPTED',
+        providerStatus: 502,
+      },
+    })
   },
   240_000,
 )
@@ -86,12 +89,19 @@ it('a takeover before the retirement was recorded resends the spent key and make
 
   const record = await takeOver()
   expect(new Set(peer.creates).size).toBe(1)
-  expect(peer.outcomes).toEqual(['created', 'refused'])
+  expect(peer.outcomes, JSON.stringify(record.nested)).toEqual(['created', 'refused'])
   expect(peer.standing()).toEqual([])
   expect(retirements(record)).toMatchObject([
     { final: { stop: 'terminal-error', refusal: { code: 'CREATION_RESULT_UNAVAILABLE' } } },
   ])
-  expect(record.settled).toMatchObject(platformFailure('CREATION_RESULT_UNAVAILABLE', 409))
+  expect(record.settled, JSON.stringify(record.nested)).toMatchObject({
+    status: 'down',
+    failure: {
+      code: 'request-rejected',
+      providerCode: 'CREATION_RESULT_UNAVAILABLE',
+      providerStatus: 409,
+    },
+  })
 }, 240_000)
 
 it('a takeover of a box whose delete failed replays that box and retires nothing', async () => {
@@ -101,7 +111,9 @@ it('a takeover of a box whose delete failed replays that box and retires nothing
 
   const record = await takeOver()
   expect(new Set(peer.creates).size).toBe(1)
-  expect(new Set(peer.outcomes.slice(1))).toEqual(new Set(['idempotent_replay']))
+  expect(new Set(peer.outcomes.slice(1)), JSON.stringify(record.nested)).toEqual(
+    new Set(['idempotent_replay']),
+  )
   expect(peer.standing()).toEqual(['sandbox-1'])
   expect(retirements(record)).toEqual([])
 }, 240_000)

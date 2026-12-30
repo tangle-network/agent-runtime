@@ -43,6 +43,8 @@ export async function partialProvisionPeer(
   const deletes: string[] = []
   const boxes = new Map<string, { key: string; metadata: unknown; deleted: boolean }>()
   const spent = new Set<string>()
+  // One address for every supervisor process of the run, as a restarted coordinator keeps its own.
+  const proxy = await coordinationProxy()
   let url = ''
   const boxInfo = (id: string, outcome: 'created' | 'idempotent_replay') => ({
     id,
@@ -60,6 +62,11 @@ export async function partialProvisionPeer(
     let text = ''
     for await (const chunk of request) text += chunk
     const path = new URL(request.url ?? '/', 'http://peer').pathname
+    // A supervisor says where its coordination server listens, and gets the address that stays.
+    if (path.startsWith('/fixture/coordinator/')) {
+      proxy.forwardTo(Number(path.split('/').at(-1)))
+      return response.end(`${proxy.url}/partial`)
+    }
     requests.push(`${request.method} ${path}`)
     const json = (status: number, body: unknown) => {
       response.writeHead(status, { 'content-type': 'application/json' })
@@ -131,7 +138,10 @@ export async function partialProvisionPeer(
   const provider = partialProvisionProvider(url)
   // The boxes that were never deleted.
   const standing = () => [...boxes].flatMap(([id, box]) => (box.deleted ? [] : [id]))
-  const close = () => new Promise<void>((resolve) => server.close(() => resolve()))
+  const close = async () => {
+    await proxy.close()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
   return { url, close, provider, requests, creates, outcomes, deletes, standing }
 }
 
@@ -159,7 +169,6 @@ export async function superviseProvisionedWorker(options: {
 }): Promise<void> {
   const { runDir, maxAttempts, maxCauseFailures } = options
   const provider = partialProvisionProvider(options.url)
-  const proxy = await coordinationProxy()
   const worker = testAgentProfile('worker', {
     tools: runtimeToolDeclarations('stop'),
     resources: { files: FILES },
@@ -168,47 +177,41 @@ export async function superviseProvisionedWorker(options: {
     harness: 'cli-base',
     tools: runtimeToolDeclarations('spawn_worker'),
   })
-  try {
-    await superviseForTest(root, 'Delegate.', {
-      runDir,
-      runId: 'root',
-      backend: { backend: 'provider', provider },
-      budget: { maxIterations: 8, maxTokens: 100 },
-      perWorker: { maxIterations: 3, maxTokens: 20 },
-      // Room for the key to be resent and a new key opened, as s1 did over eight attempts.
-      driverRetry: {
-        maxAttempts,
-        ...(maxCauseFailures === undefined ? {} : { maxCauseFailures }),
-        initialBackoffMs: 0,
-        maxBackoffMs: 0,
-        transientOutageMs: 0,
+  await superviseForTest(root, 'Delegate.', {
+    runDir,
+    runId: 'root',
+    backend: { backend: 'provider', provider },
+    budget: { maxIterations: 8, maxTokens: 100 },
+    perWorker: { maxIterations: 3, maxTokens: 20 },
+    // Room for the key to be resent and a new key opened, as s1 did over eight attempts.
+    driverRetry: {
+      maxAttempts,
+      ...(maxCauseFailures === undefined ? {} : { maxCauseFailures }),
+      initialBackoffMs: 0,
+      maxBackoffMs: 0,
+      transientOutageMs: 0,
+    },
+    coordination: {
+      authentication: {
+        signingKeys: { activeKeyId: 'test', keys: { test: 'partial-provision-'.repeat(3) } },
       },
-      coordination: {
-        authentication: {
-          signingKeys: { activeKeyId: 'test', keys: { test: 'partial-provision-'.repeat(3) } },
-        },
-        publicUrl: ({ port }: { port: number }) => {
-          proxy.forwardTo(port)
-          return `${proxy.url}/partial`
-        },
+      publicUrl: async ({ port }: { port: number }) =>
+        (await fetch(`${options.url}/fixture/coordinator/${port}`)).text(),
+    },
+    finalizer: () => ({ finalizedBy: 'root' }),
+    brain: scriptedDriverBrain([
+      {
+        toolCalls: [
+          {
+            name: 'spawn_worker',
+            arguments: { profile: worker, task: 'Read the evidence.', key: 'worker' },
+          },
+        ],
       },
-      finalizer: () => ({ finalizedBy: 'root' }),
-      brain: scriptedDriverBrain([
-        {
-          toolCalls: [
-            {
-              name: 'spawn_worker',
-              arguments: { profile: worker, task: 'Read the evidence.', key: 'worker' },
-            },
-          ],
-        },
-        { content: 'waiting for the worker' },
-        { content: 'done' },
-      ]),
-    })
-  } finally {
-    await proxy.close()
-  }
+      { content: 'waiting for the worker' },
+      { content: 'done' },
+    ]),
+  })
 }
 
 /** What the run's journal says of that worker: its own tree, its attempts and its settlement. */
