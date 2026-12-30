@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, it, onTestFinished } from 'vitest'
+import { afterAll, expect, it } from 'vitest'
 import type {
   Agent,
   AgentSpec,
@@ -55,6 +55,13 @@ const spawn = {
   task: 'Find the answer.',
 }
 
+// The stopped turn returns after its run settles and records that attempt then, so directories go last.
+const directories: string[] = []
+afterAll(async () => {
+  for (const directory of directories)
+    await rm(directory, { recursive: true, force: true, maxRetries: 10 })
+})
+
 /** Run one root that spawns a worker and stays in that turn until the run settles. */
 async function busyRoot(
   arm: 'harness' | 'router',
@@ -62,8 +69,7 @@ async function busyRoot(
   options: Pick<SuperviseOptions, 'deliverable' | 'finalizer' | 'signal' | 'runtimeLimits'>,
 ) {
   const directory = await mkdtemp(join(tmpdir(), 'deadline-finished-work-'))
-  // The stopped turn returns after the run settles, and its loop records that attempt then.
-  onTestFinished(() => rm(directory, { recursive: true, force: true, maxRetries: 10 }))
+  directories.push(directory)
   const journal = new FileSpawnJournal(join(directory, 'spawn-journal.jsonl'))
   let endTurn!: () => void
   const turnEnds = new Promise<void>((resolve) => {
