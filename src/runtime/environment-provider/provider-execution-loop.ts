@@ -1,12 +1,15 @@
+import type { AgentProfile } from '@tangle-network/agent-interface'
 import type { AgentEnvironment } from '@tangle-network/agent-interface/environment-provider'
 import { harnessTranscriptUnavailable } from '../harness-transcript'
 import { freezeControlRef } from '../retained-run-binding'
 import { linkAbort } from '../supervise/abortable'
+import { HOST_RESTART_WINDOW_MS, hostRestartReconnect } from '../supervise/host-restart'
 import {
   finalizeRuntimeOwnedPendingExecutor,
   runtimeOwnedExecutorMaterialization,
 } from '../supervise/materialization'
-import type { RetainedExecutorContext } from '../supervise/retained-executor'
+import type { CarriedModelSelection, RetainedExecutorContext } from '../supervise/retained-executor'
+import { carriedModelSelection } from '../supervise/retained-owner-model-selection'
 import type { MaterializedResources, Spend, UsageEvent } from '../supervise/types'
 import {
   reportedResetAt,
@@ -119,11 +122,16 @@ function invocationArgs(
   continued: boolean,
 ): StreamProviderExecutorArgs {
   const { state, options, provider, node, nativeControl } = scope
+  const selected = invocation.retention?.modelSelection?.request.modelChange.model
+  const onSelected = (profile: AgentProfile): AgentProfile =>
+    selected === undefined
+      ? profile
+      : { ...profile, model: { ...profile.model, default: selected } }
   return {
     provider,
     scope,
-    profile: scope.profile,
-    createProfile: scope.createProfile,
+    profile: onSelected(scope.profile),
+    createProfile: onSelected(scope.createProfile),
     task: invocation.task,
     signal,
     ...(node === undefined ? {} : { node }),
@@ -238,7 +246,10 @@ export async function* runProviderExecution(
       ) {
         linked.signal.throwIfAborted()
         const correction = formatCorrection(invocation.task, ended.formatError)
-        const next = await invocation.retention.continueInvocation(correction)
+        const next = await invocation.retention.continueInvocation(
+          correction,
+          await nextInvocationModel(scope, invocation.retention, linked.signal),
+        )
         if (
           !next.executionId ||
           next.priorSession?.sessionId !== state.retained?.controlRef.sessionId ||
@@ -275,6 +286,46 @@ export async function* runProviderExecution(
     linked.release()
     state.workspaceRunActive = false
     state.settleTranscript()
+  }
+}
+
+/**
+ * The model a continued worker runs on: an operator's change holds for the rest of its session. A
+ * change the worker already has waits for its session as every read does. With none, the read only
+ * looks for one staged between the turns, so a session that stays unreadable for a host restart
+ * continues on the model it has.
+ */
+async function nextInvocationModel(
+  scope: ProviderExecutorScope,
+  retention: RetainedExecutorContext | undefined,
+  signal: AbortSignal,
+): Promise<CarriedModelSelection | undefined> {
+  const run = scope.state.retained?.controlRef
+  if (run === undefined) return undefined
+  const { capacityRetryWindowMs } = scope.options
+  const known = retention?.modelSelection !== undefined || !!retention?.modelChanges?.length
+  const patience = Date.now() + Math.min(HOST_RESTART_WINDOW_MS, capacityRetryWindowMs ?? Infinity)
+  const deadlineMs = known
+    ? retention?.deadlineMs
+    : Math.min(patience, retention?.deadlineMs || Infinity)
+  try {
+    return await hostRestartReconnect(signal, deadlineMs, capacityRetryWindowMs).read(
+      'model-selection',
+      run.executionId,
+      retention?.onEvidence,
+      () =>
+        carriedModelSelection({
+          provider: scope.provider,
+          run,
+          accepted: retention?.modelChanges,
+          inherited: retention?.modelSelection,
+          signal,
+        }),
+    )
+  } catch (error) {
+    signal.throwIfAborted()
+    if (known) throw error
+    return undefined
   }
 }
 
@@ -318,7 +369,10 @@ async function pauseForContinuation(
   // Cancelled or past its deadline during the pause: the refused turn's committed result is
   // the execution's outcome, and the kept environment is released by teardown.
   signal.throwIfAborted()
-  const next = await continueInvocation(scope.continuationTask)
+  const next = await continueInvocation(
+    scope.continuationTask,
+    await nextInvocationModel(scope, invocation.retention, signal),
+  )
   if (next.executionId === undefined) {
     throw new ValidationError(
       `providerAsExecutor(${provider.name}): a continuation has no execution id of its own`,

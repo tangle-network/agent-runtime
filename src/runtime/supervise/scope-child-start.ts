@@ -156,11 +156,7 @@ export function childExecutorContext(
       [executorObservationSeamKey]: observation,
       [retainedExecutorSeamKey]: seams.retainedContext(
         recovery?.continuation !== undefined
-          ? {
-              executionId: recovery.continuation.executionId,
-              priorSession: recovery.continuation.priorSession,
-              priorSpent: recovery.continuation.priorSpent,
-            }
+          ? recovery.continuation
           : continuing !== undefined
             ? // The successor's first invocation runs in the held environment and session.
               { executionId: id, priorSession: continuing.admission }

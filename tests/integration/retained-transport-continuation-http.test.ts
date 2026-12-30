@@ -4,13 +4,19 @@ import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import { createTangleProvider } from '@tangle-network/agent-provider-tangle'
 import { Sandbox } from '@tangle-network/sandbox'
 import { afterAll, beforeAll, expect, it } from 'vitest'
-import { createExecutor, createFileRunContext, createSupervisor } from '../../src/runtime'
+import {
+  createExecutor,
+  createFileRunContext,
+  createSupervisor,
+  readActiveRetainedNodeControl,
+  reconnectRetainedRun,
+} from '../../src/runtime'
 import {
   type Executables,
   ProcessFixture,
   prepareExecutables,
 } from './fixtures/uncertain-create-harness'
-import { readRecords } from './fixtures/uncertain-create-protocol'
+import { object, readRecords } from './fixtures/uncertain-create-protocol'
 
 let bundle: string
 let executables: Executables
@@ -26,9 +32,13 @@ it.each([
   ['header', 'success'],
   ['header', 'caller'],
   ['chunk', 'untyped'],
+  ['chunk', 'success', 'moved, then its computer is suspended'],
+  ['chunk', 'success', 'moved, but its turn reported no native session'],
+  ['chunk', 'success', 'not moved, and its session cannot be read'],
 ] as const)(
-  'retains transport continuation authority through SDK HTTP (%s/%s)',
-  async (phase, mode) => {
+  'retains transport continuation authority through SDK HTTP (%s/%s, %s)',
+  async (phase, mode, between?: string) => {
+    const nextModel = between?.startsWith('moved') ? 'offline-next-model' : undefined
     const continues = mode === 'success'
     const invocations = continues ? 2 : 1
     // This fixture proves the Runtime boundary using a real HTTP peer and work
@@ -42,7 +52,13 @@ it.each([
       // Answer the environment DELETE. Held, each case waited out the Sandbox SDK's 30 s request
       // timeout on the leaf's destroy, then the 5.25 s bound on the supervisor's teardown retry.
       await fixture.control({ finish: true })
-      const provider = createTangleProvider({
+      // How many lookups the suspended computer sleeps through; undefined while it runs.
+      let sleepsThrough: number | undefined
+      const suspend = async (lookups: number) => {
+        await fixture.control({ suspended: true })
+        sleepsThrough = lookups
+      }
+      const tangle = createTangleProvider({
         client: new Sandbox({
           apiKey: 'offline-not-a-secret',
           baseUrl: fixture.url,
@@ -51,10 +67,24 @@ it.each([
           directExec: false,
         }),
       })
+      // Tangle wakes a suspended computer when it is looked up, and never on a session read.
+      const provider: typeof tangle = {
+        ...tangle,
+        get: async (id, options) => {
+          if (sleepsThrough !== undefined && sleepsThrough-- === 0) {
+            sleepsThrough = undefined
+            await fixture.control({ suspended: false })
+          }
+          return tangle.get!(id, options)
+        },
+      }
+      // Long enough for an operator to reach the worker between its two turns.
+      const pauseMs = between === undefined ? 1 : 5_000
       const executorFactory = createExecutor({
         backend: 'provider',
         provider,
-        unavailablePause: { unavailablePauseMs: 1, maxUnavailablePauseMs: 1 },
+        unavailablePause: { unavailablePauseMs: pauseMs, maxUnavailablePauseMs: pauseMs },
+        ...(between?.startsWith('not moved') && { capacityRetryWindowMs: 100 }),
       })
       const profile = {
         name: 'fetch-pr',
@@ -64,6 +94,37 @@ it.each([
       let deliveredKind: string | undefined
       let committedTokens: number | undefined
       const context = createFileRunContext(join(fixture.directory, 'run'))
+      const runId = `transport-${phase}-${mode}`
+      let changed: Awaited<ReturnType<typeof changeModelBetweenTurns>> | undefined
+      const waitBetweenTurns = async () => {
+        const target = { journal: context.journal, runId, nodeId: `${runId}:s0` }
+        const lastTurn = { ...target, betweenTurns: true }
+        await fixture.wait(
+          'the refused worker waits between turns',
+          async () => (await readActiveRetainedNodeControl(lastTurn))?.turnEnded === true,
+        )
+        // A reader that does not ask still sees no dispatch in flight.
+        expect(await readActiveRetainedNodeControl(target)).toBeNull()
+        return (await readActiveRetainedNodeControl(lastTurn))!.controlRef
+      }
+      const changeModelBetweenTurns = async (model: string) => {
+        const run = await waitBetweenTurns()
+        const handle = await reconnectRetainedRun({ provider, controlRef: run })
+        const request = {
+          operationId: 'move-the-refused-worker',
+          run,
+          modelChange: { model, boundary: 'next_turn' as const },
+        }
+        const acknowledgement = await handle?.changeModel?.(request)
+        expect(acknowledgement).toMatchObject({ status: 'queued' })
+        const unreported = between?.includes('no native session')
+        if (unreported) await fixture.control({ nativeSessionUnreported: true })
+        else await suspend(0)
+        return {
+          modelSelection: { request, acknowledgement },
+          ...(!unreported && { previousRun: run }),
+        }
+      }
       await createSupervisor().run(
         {
           name: 'root',
@@ -80,6 +141,12 @@ it.each([
               { budget: { maxIterations: 2, maxTokens: 100 } },
             )
             expect(spawned.ok).toBe(true)
+            if (nextModel !== undefined) changed = await changeModelBetweenTurns(nextModel)
+            else if (between !== undefined) {
+              await waitBetweenTurns()
+              // The look for a staged model finds it asleep; the dispatch's own lookup wakes it.
+              await suspend(1)
+            }
             const delivered = await scope.next()
             deliveredKind = delivered?.kind
             committedTokens = scope.budget.committedTokens
@@ -143,7 +210,20 @@ it.each([
       const pauses = reopened?.filter((row) => row.kind === 'paused') ?? []
       expect(pauses).toHaveLength(continues ? 1 : 0)
       if (continues) expect(pauses[0]).toMatchObject({ signal: 'TRANSPORT_LOST' })
-      expect(reopened?.filter((row) => row.kind === 'execution-input')).toHaveLength(invocations)
+      const inputs = reopened?.filter((row) => row.kind === 'execution-input') ?? []
+      expect(inputs).toHaveLength(invocations)
+      if (between !== undefined)
+        expect(state.requests.some((row) => row.kind === 'suspended-session-read')).toBe(
+          nextModel === undefined,
+        )
+      if (changed !== undefined) {
+        expect(inputs[1]).toMatchObject(changed)
+        expect(Object.hasOwn(inputs[1]!, 'previousRun')).toBe('previousRun' in changed)
+        expect(state.runs.map((run) => object(run.backend.model ?? {}).model)).toEqual([
+          undefined,
+          nextModel,
+        ])
+      }
       expect(reopened?.filter((row) => row.kind === 'execution-result')).toHaveLength(invocations)
       // The answered DELETE is the leaf's one destroy, and the child's teardown is confirmed.
       expect(state.requests.filter((row) => row.kind === 'delete')).toHaveLength(1)

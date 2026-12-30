@@ -77,13 +77,11 @@ export async function* streamProviderExecutor(
   if (authoredTurn.previousRun !== undefined)
     throw new ValidationError('provider task mapping cannot replace the retained predecessor')
   const selection = args.retention?.modelSelection
-  if (selection && !args.retention?.previousRun)
-    throw new ValidationError('a sealed native model selection lacks its immediate predecessor')
   const turn = selection
     ? {
         ...authoredTurn,
         model: selection.request.modelChange.model,
-        previousRun: args.retention?.previousRun,
+        ...(args.retention?.previousRun && { previousRun: args.retention.previousRun }),
       }
     : authoredTurn
   if (
