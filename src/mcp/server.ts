@@ -3,8 +3,8 @@
  * Stdio JSON-RPC MCP server exposing the delegation tools to sandbox
  * coding-harness agents (claude-code, codex, opencode, ...): the generic
  * `delegate` verb plus the queue-bound `delegate_feedback`,
- * `delegation_status`, and `delegation_history`. `delegate_ui_audit` is served
- * when a `uiAuditorDelegate` is wired.
+ * `delegation_status`, and `delegation_history`, which read what a consumer's
+ * own `queue` submitted and what earlier versions recorded.
  *
  * The server is transport-bound but topology-free: tool execution is
  * delegated to handler functions composed from a queue, a feedback
@@ -22,7 +22,6 @@
 
 import { Readable, Writable } from 'node:stream'
 import { ValidationError } from '../errors'
-import type { UiAuditorDelegate } from './delegates'
 import { type FeedbackStore, InMemoryFeedbackStore } from './feedback-store'
 import type { JsonRpcMessage, JsonRpcResponse, McpToolDescriptor, McpTransport } from './protocol'
 import { DelegationTaskQueue } from './task-queue'
@@ -40,12 +39,6 @@ import {
   DELEGATE_FEEDBACK_INPUT_SCHEMA,
   DELEGATE_FEEDBACK_TOOL_NAME,
 } from './tools/delegate-feedback'
-import {
-  createDelegateUiAuditHandler,
-  DELEGATE_UI_AUDIT_DESCRIPTION,
-  DELEGATE_UI_AUDIT_INPUT_SCHEMA,
-  DELEGATE_UI_AUDIT_TOOL_NAME,
-} from './tools/delegate-ui-audit'
 import {
   createDelegationHistoryHandler,
   DELEGATION_HISTORY_DESCRIPTION,
@@ -72,11 +65,6 @@ export interface McpServerOptions {
    * wire here.
    */
   delegateSupervisor?: DelegateHandlerOptions
-  /**
-   * Required to enable delegate_ui_audit. Wire one that executes an exact
-   * agent profile through Runtime and returns the provider-neutral UI audit result.
-   */
-  uiAuditorDelegate?: UiAuditorDelegate
   /**
    * Required to enable the `events_*` subscription tools — the runtime-owned
    * piece of the agent-inbox event track: expose the native event journal with
@@ -128,7 +116,7 @@ const DEFAULT_SERVER_NAME = 'agent-runtime-mcp'
 const DEFAULT_SERVER_VERSION = '0.22.0'
 
 /**
- * Stdio JSON-RPC MCP server exposing the delegation tools (`delegate`, `delegate_feedback`, `delegation_status`, `delegation_history`, optional `delegate_ui_audit`) to sandbox coding-harness agents.
+ * Stdio JSON-RPC MCP server exposing the delegation tools (`delegate`, `delegate_feedback`, `delegation_status`, `delegation_history`) to sandbox coding-harness agents.
  *
  * @experimental
  */
@@ -150,14 +138,6 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
       description: DELEGATE_DESCRIPTION,
       inputSchema: DELEGATE_INPUT_SCHEMA as unknown as Record<string, unknown>,
       handler: createDelegateHandler(options.delegateSupervisor),
-    })
-  }
-  if (options.uiAuditorDelegate) {
-    tools.set(DELEGATE_UI_AUDIT_TOOL_NAME, {
-      name: DELEGATE_UI_AUDIT_TOOL_NAME,
-      description: DELEGATE_UI_AUDIT_DESCRIPTION,
-      inputSchema: DELEGATE_UI_AUDIT_INPUT_SCHEMA as unknown as Record<string, unknown>,
-      handler: createDelegateUiAuditHandler({ queue, delegate: options.uiAuditorDelegate }),
     })
   }
   tools.set(DELEGATE_FEEDBACK_TOOL_NAME, {

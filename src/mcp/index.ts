@@ -7,7 +7,6 @@ export type {
   DelegateRunCtx,
   DetachedSessionDelegateOptions,
   DetachedWinnerSelection,
-  UiAuditorDelegate,
 } from './delegates'
 export { detachedSessionDelegate } from './delegates'
 export type {
@@ -117,9 +116,6 @@ export type {
   DelegateCodeConfig,
   DelegateResearchArgs,
   DelegateResearchConfig,
-  DelegateUiAuditArgs,
-  DelegateUiAuditConfig,
-  DelegateUiAuditRoute,
   DelegationError,
   DelegationFeedbackSnapshot,
   DelegationHistoryArgs,
@@ -131,6 +127,4 @@ export type {
   FeedbackRating,
   FeedbackRefersTo,
   ResearchOutputShape,
-  UiAuditLensFilter,
-  UiAuditorDelegationOutput,
 } from './types'

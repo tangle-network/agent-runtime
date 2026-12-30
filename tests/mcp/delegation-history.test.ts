@@ -14,8 +14,8 @@ function settleTwice(): Promise<void> {
 
 describe('validateDelegationHistoryArgs', () => {
   it('accepts every profile a delegation record can carry', () => {
-    // `delegate_ui_audit` is the only tool in the product that submits to the queue, and it
-    // submits `ui-auditor`. A filter that refuses it cannot read the only history that exists.
+    // Records written before 18.0 carry `ui-auditor`, and `delegate_ui_audit` was the only tool that
+    // submitted to the queue. A filter that refuses it cannot read the history that exists.
     for (const profile of delegationProfiles) {
       expect(validateDelegationHistoryArgs({ profile })).toEqual({ profile })
     }
