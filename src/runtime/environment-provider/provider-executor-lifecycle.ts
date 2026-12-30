@@ -12,6 +12,7 @@ import { sameControlCoordinates } from '../retained-run-binding'
 import type { RetainedRunHandle } from '../retained-run-types'
 import { bridgeStopSignalKey } from '../supervise/bridge-config'
 import type { TeardownAnswer } from '../supervise/deadline'
+import { environmentPlaceOf } from '../supervise/environment-places'
 import { readOptionalAbortSignal } from '../supervise/executor-seams'
 import {
   INBOX_RECEIPT_KEY,
@@ -55,10 +56,20 @@ export function createProviderExecutor(
   options: ProviderExecutorOptions,
   placement?: { id: string; digest: string },
 ): Executor<unknown> {
+  const place = environmentPlaceOf(ctx)
+  if (place !== undefined) {
+    place.expected = true
+    provider = place.provider(provider)
+  }
   const windowMs = options.capacityRetryWindowMs
   if (windowMs !== undefined && !(typeof windowMs === 'number' && windowMs >= 0))
     throw new ValidationError(
       'providerAsExecutor: capacityRetryWindowMs must be a non-negative number',
+    )
+  const placementWait = options.firstPlacementWait
+  if (placementWait !== undefined && placementWait !== 'bounded' && placementWait !== 'until-placed')
+    throw new ValidationError(
+      "providerAsExecutor: firstPlacementWait must be 'bounded' or 'until-placed'",
     )
   options = { ...options, ...providerOutputOptions(profile, options) }
   if (profile.outputText) {

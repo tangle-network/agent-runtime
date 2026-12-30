@@ -102,6 +102,7 @@ const superviseOptionKeys = [
   'watchWorkers',
   'continuation',
   'workerSlots',
+  'environmentPlaces',
   'recoverExecutor',
 ] as const
 
@@ -291,6 +292,7 @@ const superviseReferenceOptionKeys: ReadonlySet<string> = new Set<keyof Supervis
   'runContext',
   'signal',
   'workerSlots',
+  'environmentPlaces',
 ])
 
 /**

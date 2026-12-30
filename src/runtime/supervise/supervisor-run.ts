@@ -41,7 +41,7 @@ import { assertRootIdentity } from './supervisor-root-contract'
 import { pushRootSignal, type RootControl, rootControls } from './supervisor-root-handle'
 import { admitSupervisorRun, type SupervisorRunIntake } from './supervisor-run-intake'
 import { joinRunChildren, type RunJoin } from './supervisor-run-join'
-import { type OpenedRunTree, openRunTree } from './supervisor-run-tree'
+import { type OpenedRunTree, openRunTree, restoreEnvironmentPlaces } from './supervisor-run-tree'
 import type {
   Agent,
   RootHandle,
@@ -79,6 +79,8 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
     const rootLease = attached?.acquire()
     try {
       const opened = await openRunTree(opts, now)
+      if (intake.environmentPlaces !== undefined && opened.resumeFrom !== undefined)
+        await restoreEnvironmentPlaces(intake.environmentPlaces, opts, now)
       const cascade = rootCascade(intake.controller, opts)
       // The breaker counts `down` settlements via a journal decorator, so it sees every child
       // failure without intercepting `scope.next()`. Tripping aborts the same controller.
@@ -232,6 +234,9 @@ function createRootScope<Out>(
     depth: 0,
     maxDepth: opts.maxDepth ?? DEFAULT_MAX_DEPTH,
     workerSlots: intake.slots,
+    ...(intake.environmentPlaces === undefined
+      ? {}
+      : { environmentPlaces: intake.environmentPlaces }),
     ...(opts.reservationPolicy
       ? { reservationPolicy: opts.reservationPolicy, ownerBudget: opts.budget }
       : {}),
@@ -352,6 +357,7 @@ async function executeRoot<Out>(root: RootExecution): Promise<RootSettled<Out>> 
   let rootStarted = false
   try {
     await startScopeRecoveries(scope)
+    intake.environmentPlaces?.recovered()
     const out = (await runAbortable(
       () => {
         rootStarted = true
@@ -396,6 +402,7 @@ async function executeRoot<Out>(root: RootExecution): Promise<RootSettled<Out>> 
       } catch (error) {
         if (actOutcome?.ok !== false) actOutcome = { ok: false, error }
       }
+      await intake.environmentPlaces?.close()
       if (rootStarted && !persistence.failed) {
         try {
           await finalizeScopeOwnerMaterialization(scope)

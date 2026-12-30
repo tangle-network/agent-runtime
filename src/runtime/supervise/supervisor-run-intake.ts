@@ -1,4 +1,5 @@
 import { ValidationError } from '../../errors'
+import { RunEnvironmentPlaces, resolveEnvironmentPlaces } from './environment-places'
 import { guardRunPersistence } from './run-persistence'
 import { assertRecursiveReservationPolicy } from './scope'
 import { detachedSnapshot } from './snapshot'
@@ -11,6 +12,7 @@ export interface SupervisorRunIntake<Task> {
   /** Frozen: decision data detached, live collaborators by reference, persistence guarded. */
   readonly opts: SupervisorOpts
   readonly slots: ReturnType<typeof resolveWorkerSlots>
+  readonly environmentPlaces: RunEnvironmentPlaces | undefined
   /** The root scope's one abort source; a persistence failure aborts it. */
   readonly controller: AbortController
   readonly persistence: ReturnType<typeof guardRunPersistence>
@@ -37,6 +39,7 @@ export function admitSupervisorRun<Task>(
     recoverExecutor,
     maxDepth,
     workerSlots,
+    environmentPlaces,
     reservationPolicy,
     deadlineCheckIn,
     budgetStopHoldMs,
@@ -87,6 +90,7 @@ export function admitSupervisorRun<Task>(
   assertRecursiveReservationPolicy(reservationPolicy)
   // A shared allocator is a live collaborator, not decision data: it stays by reference.
   const slots = resolveWorkerSlots(workerSlots)
+  const places = resolveEnvironmentPlaces(environmentPlaces)
   if (
     teardownConfirmMs !== undefined &&
     (typeof teardownConfirmMs !== 'number' ||
@@ -134,6 +138,8 @@ export function admitSupervisorRun<Task>(
     task: input.task,
     opts: admitted,
     slots,
+    environmentPlaces:
+      places === undefined ? undefined : new RunEnvironmentPlaces(places, controller.signal),
     controller,
     persistence,
     deadlineCheckIn,

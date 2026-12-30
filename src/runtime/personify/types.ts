@@ -244,6 +244,9 @@ export interface RunPersonifiedOptions<Task, D> {
   /** Forwarded to `SupervisorOpts.workerSlots`: the tree-wide bound on simultaneously working
    *  agents; spawns past it queue. Omit to bound concurrency by the budget alone. */
   readonly workerSlots?: number | import('../supervise/worker-slots').WorkerSlots
+  /** Forwarded to `SupervisorOpts.environmentPlaces`: the bound on worker environments open at
+   *  once. Omit for no bound. */
+  readonly environmentPlaces?: number | import('../supervise/environment-places').EnvironmentPlaces
   /**
    * Forwarded to `SupervisorOpts.resume`: replay the journaled tree for `runId` before beginning
    * fresh work (keyed spawns that already settled `done` return their committed result and spend

@@ -218,4 +218,16 @@ export interface ProviderExecutorOptions {
    * executor's construction with a `ValidationError`.
    */
   capacityRetryWindowMs?: number
+  /**
+   * How long an execution of a run without a deadline waits for its FIRST machine while the
+   * provider refuses it for room (`CAPACITY_EXHAUSTED`, `HOST_PRESSURE`, `NO_HOSTS`,
+   * `PLACEMENT_WARMING`, `SPARE_CAPACITY_UNAVAILABLE`, `HOST_SLOT_UNAVAILABLE`). `bounded`, the
+   * default, is `capacityRetryWindowMs`. `until-placed` waits without limit, so queued work starts
+   * whenever room returns: the same execution is asked for again under the same create key, after
+   * pauses that double from 1 s to 5 min and honor Retry-After. Cancelling the run or withdrawing
+   * the worker ends the wait. Every other wait keeps its own bound: rate limits, reads, restarts,
+   * paced creates, and the replacement of an environment the execution once had. A run's deadline
+   * still bounds a placement in a run that has one.
+   */
+  firstPlacementWait?: 'bounded' | 'until-placed'
 }

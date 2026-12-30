@@ -220,6 +220,9 @@ function pendingCancellationRun(profile: SupervisorProfile, task: unknown, opts:
         ? {}
         : { reservationPolicy: options.reservationPolicy }),
       ...(options.workerSlots === undefined ? {} : { workerSlots: options.workerSlots }),
+      ...(options.environmentPlaces === undefined
+        ? {}
+        : { environmentPlaces: options.environmentPlaces }),
       ...(options.teardownConfirmMs === undefined
         ? {}
         : { teardownConfirmMs: options.teardownConfirmMs }),
@@ -542,6 +545,9 @@ function rootRunOptions(
       ? { retainRestorePoint: options.retainRestorePoint }
       : {}),
     ...(options.workerSlots !== undefined ? { workerSlots: options.workerSlots } : {}),
+    ...(options.environmentPlaces === undefined
+      ? {}
+      : { environmentPlaces: options.environmentPlaces }),
     ...(options.reservationPolicy ? { reservationPolicy: options.reservationPolicy } : {}),
     ...(options.deadlineCheckIn === undefined ? {} : { deadlineCheckIn: options.deadlineCheckIn }),
     ...(options.budgetStopHoldMs === undefined

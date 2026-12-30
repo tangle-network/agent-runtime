@@ -4,6 +4,7 @@ import { notifyRuntimeHookEvent } from '../../runtime-hooks'
 import { checkInIdleMs } from './deadline'
 import { freeSlots } from './dispatch'
 import { driverRetryHistory } from './driver-retry-history'
+import { bindScopeEnvironmentPlace, type EnvironmentRelease } from './environment-places'
 import { errorText } from './error-message'
 import { type WorkerReach, workerReachListeners } from './machine-wait'
 import { isTerminalNodeStatus } from './node-status'
@@ -20,7 +21,10 @@ import {
   liveTeamReaders,
   pauseRecorders,
   recoveryStarters,
+  releaseRetainedEnvironments,
   releasingScopes,
+  retainedReleasers,
+  retryUnconfirmedTeardowns,
   runtimeOwnedProviderMeters,
   subtreeReaders,
   unconfirmedTeardownOf,
@@ -90,6 +94,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
       for (const listener of reachListeners) listener(reach)
     },
     releaseHeld,
+    releaseEnvironment: (child) => releaseSettledEnvironment(scope, args, child, releaseHeld),
     watchSettlement: (child): void => cursor.watch(child),
     publishSettlement: (child, settlement): Promise<unknown> => cursor.publish(child, settlement),
   })
@@ -136,6 +141,9 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
         working: workerSlots.working,
         queued: workerSlots.queued,
         freeSlots: available(),
+        ...(args.environmentPlaces === undefined
+          ? {}
+          : { environments: args.environmentPlaces.places }),
         // Settled nodes whose teardown was never acknowledged, each scope naming its OWN children.
         unconfirmed: Object.freeze(
           [...children.values()]
@@ -146,6 +154,8 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
     },
   }
   bindRunMoney(scope, workerSlots)
+  if (args.ownerPlace !== undefined)
+    bindScopeEnvironmentPlace(scope as Scope<unknown>, args.ownerPlace)
   workerReachListeners.set(scope, reachListeners)
   scopeNodeReaders.set(scope, {
     counts,
@@ -204,6 +214,43 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
     now,
   })
   return scope
+}
+
+/**
+ * Give back what one settled child still holds, because another worker waits for its place. Each
+ * step is the one its own settlement or the run's end uses: the hold of a budget stop, a manager's
+ * tree and environment, a failed delete, a retained execution its manager already heard end. What
+ * is left is a create whose answer was lost, which only its place can still name.
+ */
+async function releaseSettledEnvironment<Out>(
+  scope: Scope<Out>,
+  args: ScopeArgs,
+  child: LiveChild,
+  releaseHeld: (child: LiveChild, reason: 'hold-ceiling') => Promise<boolean>,
+): Promise<EnvironmentRelease> {
+  const place = args.environmentPlaces!.of(child.id, args.depth + 1)
+  const steps = [
+    () => releaseHeld(child, 'hold-ceiling'),
+    async () => {
+      const nested = child.readNestedScope?.()
+      if (nested !== undefined) await releaseRetainedEnvironments(nested)
+    },
+    () => retryUnconfirmedTeardowns(scope as Scope<unknown>),
+    async () => retainedReleasers.get(scope)?.(),
+  ]
+  for (const step of steps) {
+    await step()
+    if (place.held === 0) return 'released'
+  }
+  const named = new Set(
+    (child.readHeldEnvironments?.() ?? []).map((environment) => environment.environmentId),
+  )
+  return place.releaseUnnamed(
+    child.teardownPermanent === true && named.size > 0
+      ? (child.teardownDetail ?? 'its environment is kept as evidence')
+      : undefined,
+    (environmentId) => named.has(environmentId),
+  )
 }
 
 /** The owner's reserved share of its own budget, which child admission must leave free. */

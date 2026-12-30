@@ -911,6 +911,11 @@ export {
   type WorkerInteractiveBinding,
   type WorkerInteractiveProviderSource,
 } from './supervise/worker-interactive'
+export {
+  createEnvironmentPlaces,
+  EnvironmentPlaceError,
+  type EnvironmentPlaces,
+} from './supervise/environment-places'
 export { createWorkerSlots } from './supervise/worker-slots'
 export type { WorkerTraceResolver } from './supervise/worker-trace'
 // The worktree-CLI leaf executor: a supervisor-authored AgentProfile (systemPrompt + model)
