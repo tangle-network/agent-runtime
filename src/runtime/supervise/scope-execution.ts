@@ -360,7 +360,7 @@ async function settleRetainedPending<C>(
   live.budgetViolation = undefined
   return {
     ...downRecord(
-      errMessage(err),
+      live.admission.readBack?.describe(err) ?? errMessage(err),
       true,
       trace,
       executor.metered?.(),

@@ -7,6 +7,7 @@ import type { RunCancellationReason } from './abortable'
 import type { BudgetPool, ReservationTicket } from './budget'
 import type { RetainedResumeSettings } from './contracts/supervisor-port'
 import type { DeadlineCheckIn, TeardownAnswer } from './deadline'
+import type { FinishedReadBack } from './finished-read-back'
 import type { JudgeWorker, WorkJudgement } from './judgement'
 import type { LiveMachineWait } from './machine-wait'
 import type { ExecutorProgress } from './progress'
@@ -183,6 +184,8 @@ export interface ChildAdmission {
   gate?: 'budget' | 'slot' | 'seat'
   /** ISO 8601 reopen time for a `seat` gate, when the seat chain declares one. */
   resumeAt?: string
+  /** How a deadline treats a recovered worker the provider may have finished. */
+  readBack?: FinishedReadBack
   /** Re-arm the parent's deadline timer (and its hand-in) at a later `deadlineAtMs`. */
   rearmDeadline?: (deadlineAtMs: number) => void
 }

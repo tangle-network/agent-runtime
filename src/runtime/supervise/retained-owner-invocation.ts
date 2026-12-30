@@ -7,7 +7,7 @@ import { stopRetainedNativeExecution } from '../retained-native-stop'
 import type { RetainedRunAdmission, RetainedRunEnvironmentAdmission } from '../retained-run-types'
 import { addSpend, zeroSpend } from '../util'
 import { runAbortable } from './abortable'
-import { spentCreateKey } from './driver-attempt-evidence'
+import { type DriverAttemptStop, spentCreateKey } from './driver-attempt-evidence'
 import { errMessage, errorText } from './error-message'
 import { notifyExecutionAdmitted } from './executor-observation'
 import { executorFailureReason } from './executor-outcome'
@@ -18,6 +18,7 @@ import {
   type RetainedWorkspaceRestore,
   type RetainedWorkspaceRestoreReceipt,
   SeatCheckpointProofError,
+  spentKeyRefusalOf,
 } from './retained-executor'
 import { ownerProviderCapabilities, restoreBefore } from './retained-owner-environment-recovery'
 import {
@@ -291,11 +292,13 @@ async function releaseDeadRetainedExecution(
   })
 }
 
-/** Abandon only after a confirmed stop. Without one, journal nothing. */
+/** Abandon only after a confirmed stop. Without one, journal nothing. `finalStop` says the driver
+ *  ends here, so the record also keeps a later process from starting another invocation. */
 export async function abandonScopeRetainedOwnerInvocation(
   scope: Scope<unknown>,
   failure: RetainedExecutionPendingError,
   failures: number,
+  finalStop?: DriverAttemptStop,
 ): Promise<boolean> {
   const state = owners.get(scope)
   if (state === undefined || state.inputSequence === undefined) return false
@@ -362,6 +365,7 @@ export async function abandonScopeRetainedOwnerInvocation(
   const keySpent = dispatched === undefined && spentCreateKey(failure)
   // A timeout cannot prove the keyed create ended. Do not open a new key beside it.
   if (!stopped && !keySpent) return false
+  const refusal = finalStop === undefined ? undefined : spentKeyRefusalOf(failure.cause)
   await args.journal.appendEvent(args.rootId, {
     kind: 'execution-abandoned',
     id: args.nodeId,
@@ -370,6 +374,9 @@ export async function abandonScopeRetainedOwnerInvocation(
     failures,
     detail: errorText(errMessage(failure)).slice(0, 2_048),
     outcome: 'stopped',
+    ...(finalStop === undefined || refusal === undefined
+      ? {}
+      : { final: { stop: finalStop, refusal } }),
     ...(stop === undefined
       ? {}
       : {

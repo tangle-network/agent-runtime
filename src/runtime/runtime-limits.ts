@@ -84,6 +84,15 @@ export const RUNTIME_LIMITS = Object.freeze([
       'Reached: the observation records the stop as pending; a later reconciliation resumes it.',
   ),
   spec(
+    'finished-result-read-seconds',
+    'seconds',
+    'total',
+    120,
+    "After a deadline: asking the provider whether a recovered worker's execution already " +
+      'ended, then reading back and checking the result it finished with. Reached: the worker ' +
+      'settles at its deadline, and the settlement says a finished result may exist.',
+  ),
+  spec(
     'retained-tail-replay-silence-seconds',
     'seconds',
     'silence',

@@ -1,4 +1,5 @@
-import type { DriverAttemptRecord } from './driver-attempt-evidence'
+import type { DriverAttemptRecord, DriverAttemptStop } from './driver-attempt-evidence'
+import type { SpentKeyRefusal } from './retained-executor'
 import type { SpawnEvent } from './types'
 import { RATE_LIMIT_SIGNALS } from './upstream-unavailable'
 
@@ -6,9 +7,12 @@ export interface DriverRetryHistory {
   readonly counts: ReadonlyMap<string, number>
   readonly lastAttempt?: DriverAttemptRecord
   readonly stopped?: {
-    readonly cause: string
+    /** The allowance an operator reopen renews; absent when the process died before it was charged. */
+    readonly cause?: string
     readonly error: string
-    readonly stop: 'repeated-failure' | 'pending-unresolved'
+    readonly stop: DriverAttemptStop
+    /** The confirmed spent create key this driver ended on, which every later process honors. */
+    readonly refusal?: SpentKeyRefusal
   }
 }
 
@@ -37,8 +41,12 @@ export function driverRetryHistory(
     if (event.kind === 'reopened') {
       if (!event.operator || !event.operationId || reopens.has(event.operationId)) continue
       reopens.add(event.operationId)
-      if (stopped) counts.delete(stopped.cause)
+      if (stopped?.cause !== undefined) counts.delete(stopped.cause)
       stopped = undefined
+    }
+    if (event.kind === 'execution-abandoned' && event.final !== undefined) {
+      const { stop, refusal } = event.final
+      stopped = { error: refusal.error, stop, refusal }
     }
     if (event.kind !== 'driver-attempt') continue
     const record = event.record
@@ -52,7 +60,7 @@ export function driverRetryHistory(
       record.causeFailures !== undefined &&
       (record.stop === 'repeated-failure' || record.stop === 'pending-unresolved')
     ) {
-      stopped = { cause, error: record.error, stop: record.stop }
+      stopped = { ...stopped, cause, error: record.error, stop: record.stop }
     }
   }
   return { counts, lastAttempt, stopped }

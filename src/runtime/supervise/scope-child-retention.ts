@@ -134,6 +134,8 @@ export function createChildRetention({
     })
   const onPause: NonNullable<RetainedExecutorContext['onPause']> = (pause) =>
     retainedWrite(async () => {
+      admission.readBack?.refuseNewTurn()
+      controller.signal.throwIfAborted()
       await args.journal.appendEvent(args.root, {
         kind: 'paused',
         id,
@@ -222,6 +224,7 @@ export function createChildRetention({
     },
     onPause,
     continueInvocation: async (nextTask) => {
+      admission.readBack?.refuseNewTurn()
       controller.signal.throwIfAborted()
       const live = readLive()
       // An input after a committed result starts a new invocation; before one, it would pay

@@ -212,8 +212,8 @@ export async function driveManagerTurns(inputs: ManagerTurnInputs): Promise<unkn
         config.driveHarness.hasSeatPlan?.(config.profile) ??
         (config.driveHarness.seatChain === true &&
           authoredSeatStages(config.profile) !== undefined),
-      resolvePending: (failure, failures) =>
-        abandonScopeRetainedOwnerInvocation(scope, failure, failures),
+      resolvePending: (failure, failures, finalStop) =>
+        abandonScopeRetainedOwnerInvocation(scope, failure, failures, finalStop),
       // A conversation refused as too long continues as a new one in its environment.
       contextTransition: () =>
         verifyScopeContextHandoff(scope, {
