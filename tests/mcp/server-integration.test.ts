@@ -54,7 +54,9 @@ describe('createMcpServer — JSON-RPC surface', () => {
     try {
       const filePath = join(directory, 'delegations.json')
       await writeFile(filePath, JSON.stringify({ version: 1, records: [retiredAudit] }))
-      const queue = await DelegationTaskQueue.restore({ store: new FileDelegationStore({ filePath }) })
+      const queue = await DelegationTaskQueue.restore({
+        store: new FileDelegationStore({ filePath }),
+      })
       const server = createMcpServer({ queue })
       expect([...server.tools.keys()]).not.toContain('delegate_ui_audit')
       const call = async <T>(name: string, args: Record<string, unknown>) =>
@@ -62,9 +64,11 @@ describe('createMcpServer — JSON-RPC surface', () => {
           await rpcCall(server, 'tools/call', { name, arguments: args }),
         ).structuredContent
 
-      expect(
-        await call('delegation_status', { taskId: retiredAudit.taskId }),
-      ).toMatchObject({ profile: 'ui-auditor', status: 'completed', result: retiredAudit.result })
+      expect(await call('delegation_status', { taskId: retiredAudit.taskId })).toMatchObject({
+        profile: 'ui-auditor',
+        status: 'completed',
+        result: retiredAudit.result,
+      })
       await call('delegate_feedback', {
         refersTo: { kind: 'delegation', ref: retiredAudit.taskId },
         rating: { score: 0.85, label: 'good', notes: 'clean audit' },
