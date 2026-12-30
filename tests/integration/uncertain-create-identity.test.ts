@@ -962,8 +962,9 @@ describe('accepted native recovery and historical identities', () => {
       await fixture.control({ holdSuccessor: true })
       const { modelSelection } = await moveRoot(fixture, 'next_model_request')
       await fixture.control({ finish: true })
-      await fixture.wait('the second turn is sent and gets no answer', async () =>
-        requests(await fixture.state(), 'successor-held').length > 0,
+      await fixture.wait(
+        'the second turn is sent and gets no answer',
+        async () => requests(await fixture.state(), 'successor-held').length > 0,
       )
       await fixture.killCoordinator()
       const [, sealed, ...more] = inputs(await fixture.events())

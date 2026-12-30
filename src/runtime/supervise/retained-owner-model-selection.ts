@@ -120,9 +120,7 @@ export async function nextModelSelection(
     known !== undefined && !callerRetries
       ? wait.deadlineMs
       : Math.min(patience, wait.deadlineMs || Infinity)
-  const read = async (): Promise<
-    { readonly selection: CarriedModelSelection | undefined } | { readonly refused: unknown }
-  > => {
+  const read = async (): Promise<{ selection?: CarriedModelSelection } | { refused: unknown }> => {
     try {
       return { selection: await carriedModelSelection(turn) }
     } catch (error) {
