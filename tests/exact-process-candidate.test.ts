@@ -906,6 +906,51 @@ process.stdout.write(JSON.stringify({
     expect(destroyed()).toBe(true)
   })
 
+  it('does not dispose an environment whose close leaves an agent unproven, found again or not', async () => {
+    const executionPlanDigest = candidateSha('a')
+    let closes = 0
+    const environment = exactEnvironment({
+      id: 'environment-unproven',
+      metadata: {
+        kind: 'agent-candidate-execution',
+        provider: 'test-exact',
+        executionId: 'unproven-execution',
+        executionPlanDigest,
+        createInputDigest: candidateSha('b'),
+        outputMaxBytes: 64,
+      },
+      process: completedProcess(''),
+      status: () => stoppedStatus(0),
+      spawned: () => true,
+      destroy: (async () => {
+        closes += 1
+        if (closes > 1) throw new Error('environment not found')
+        return { agentMayStillBeRunning: [{ runId: 'run-7' }] }
+      }) as unknown as AgentExactProcessEnvironment['destroy'],
+    })
+    const adapter = createExactProcessCandidateExperimentExecutor({
+      provider: environmentProvider(
+        exactProvider({
+          create: vi.fn(async () => environment),
+          environment,
+          destroyed: () => closes > 0,
+        }),
+      ),
+      resources: TEST_RESOURCES,
+      ports: {} as never,
+      grader: {} as never,
+      outputArtifacts: {} as never,
+      traceStore: new InMemoryTraceStore(),
+      claimStore: new InMemoryAgentCandidateExecutionClaimStore(),
+    })
+    const request = { executionId: 'unproven-execution', executionPlanDigest }
+    const signal = new AbortController().signal
+
+    await expect(adapter.executor.dispose?.(request, { signal })).rejects.toThrow(/not proven/)
+    await expect(adapter.executor.dispose?.(request, { signal })).rejects.toThrow(/not proven/)
+    expect(closes).toBe(2)
+  })
+
   it('fails before durable success when environment destruction is not proven', async () => {
     const fixture = createCandidateOutputExecutionFixture('application/json', 32)
     const experiment = candidateExperiment(fixture)
