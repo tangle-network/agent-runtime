@@ -120,7 +120,7 @@ it('settles an exact HTTP SSE turn with observed usage and cancels an unfinished
       collectAgentTurn(
         streamAgentTurn(
           { kind: 'executor', factory, profile },
-          { prompt: 'report the result' },
+          { prompt: 'report the result \ud83d' },
           { callId: 'completed-turn', correlationId: 'loopback-proof', timeoutMs: 2_000 },
         ),
       ),
@@ -175,6 +175,8 @@ it('settles an exact HTTP SSE turn with observed usage and cancels an unfinished
         stream_options: { include_usage: true },
       },
     })
+    // Half an emoji, as a length limit leaves it, reaches the model as the replacement character.
+    expect(JSON.stringify(requests[0]?.body.messages)).toContain('report the result \ufffd')
 
     const interrupted = bounded(
       collectAgentTurn(

@@ -27,6 +27,7 @@ import { causeChain, errMessage } from '../supervise/error-message'
 import { executorObservation } from '../supervise/executor-observation'
 import { hostRestartReconnect } from '../supervise/host-restart'
 import {
+  provesNothingCreated,
   RetainedExecutionPendingError,
   SeatCheckpointProofError,
   WorkerHandInUnavailableError,
@@ -267,6 +268,8 @@ async function retainedExecution(
     selectedTurn,
     signal,
   )
+  // Sandbox proves one create at a time, and a recovered request may have sent others before.
+  let nothingCreated = !args.recovering
   for (;;) {
     try {
       const recovering = args.recovering || (reattach && admissions.length > 0)
@@ -325,6 +328,7 @@ async function retainedExecution(
         signal.throwIfAborted()
         throw refused
       }
+      nothingCreated &&= provesNothingCreated(thrown)
       // The same execution id is resent or reattached, never a second run.
       reattach = await restart.retry(thrown, 'admission')
       if (reattach) continue
@@ -338,6 +342,7 @@ async function retainedExecution(
         throw new RetainedExecutionPendingError(
           error,
           proof.executionAdmitted ? 'execution' : 'admission',
+          nothingCreated,
         )
       throw error
     }

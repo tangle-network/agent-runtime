@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { AgentEvalError, BackendTransportError } from '../errors'
 import { ReservationWaitRefused } from './supervise/budget'
 import { isCredentialRefusal } from './supervise/credential-refusal'
+import { firstOf } from './supervise/cut-text'
 import {
   causeChain,
   errMessage,
@@ -19,6 +20,7 @@ import {
   classifyRetainedPendingCause,
   isPartialProvision,
   isPlatformPredispatchRefusal,
+  provesNothingCreated,
   RetainedExecutionPendingError,
   type RetainedPendingCause,
   TRANSPORT_ERROR_CODES,
@@ -231,7 +233,7 @@ export function runtimeFailureCause(
   error: unknown,
   context: RuntimeFailureContext = {},
 ): RuntimeFailureCause {
-  const cause = errMessage(error).slice(0, MAX_CAUSE_CHARS)
+  const cause = firstOf(errMessage(error), MAX_CAUSE_CHARS)
   const caller = context.signal?.aborted
     ? 'aborted'
     : context.deadlineExpired
@@ -305,11 +307,16 @@ export function runtimeFailureCause(
           read(rejected, 'providerDispatch') === 'not_started'
         )
           return failure({ code: 'credential-refused', owner: 'caller' })
-        // A named platform refusal before dispatch, or a box the platform could not finish
-        // provisioning: nothing ran, and the platform must act.
+        // A named platform refusal before dispatch, a box the platform could not finish
+        // provisioning, or one it proved it never made: nothing ran, and the platform must act.
         if (
           link.pendingCause === 'request-rejected' &&
-          links.some((each) => isPlatformPredispatchRefusal(each) || isPartialProvision(each))
+          links.some(
+            (each) =>
+              isPlatformPredispatchRefusal(each) ||
+              isPartialProvision(each) ||
+              (provesNothingCreated(each) && Number(read(each, 'status')) >= 500),
+          )
         )
           return failure({ code: 'request-rejected', owner: 'platform' })
         return failure(retainedFailures[link.pendingCause])
@@ -364,7 +371,7 @@ export function settlementFailureCause(down: {
   readonly retainedPendingCause?: RetainedPendingCause
   readonly failure?: RuntimeFailureCause
 }): RuntimeFailureCause {
-  const cause = errMessage(down.reason).slice(0, MAX_CAUSE_CHARS)
+  const cause = firstOf(errMessage(down.reason), MAX_CAUSE_CHARS)
   const providerEvidence = {
     ...(down.failure?.providerCode === undefined
       ? {}

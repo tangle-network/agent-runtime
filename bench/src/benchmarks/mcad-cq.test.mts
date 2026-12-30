@@ -8,7 +8,7 @@
  * fail-loud install message; the ASCII-STL gate; the extra `stepEmitted` check;
  * and `stripCodeFence`, reused from v1.
  *
- * LIVE (gated on the CadQuery interpreter existing): the real judge in BOTH
+ * LIVE (`MCAD_LIVE=1`; needs the CadQuery interpreter): the real judge in BOTH
  * directions. Accept — every calibrated task scores 1.0 on its own gold, STEP
  * included. Reject — four separate failure modes, each isolated so it fails for
  * exactly one reason: one bore deleted (the named probes fail and NOTHING else),
@@ -16,10 +16,9 @@
  * (which must cost exactly one check). A judge that has only been shown passing
  * inputs is not calibrated, and a new scored check nobody made fail is not tested.
  *
- *   npx vitest run src/benchmarks/mcad-cq.test.mts
+ *   MCAD_LIVE=1 npx vitest run src/benchmarks/mcad-cq.test.mts
  */
 
-import { existsSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { stripCodeFence } from './mcad-bench'
 import {
@@ -215,15 +214,7 @@ describe('mcad-cq task loading', () => {
 // Live judge (needs the CadQuery interpreter)
 // ---------------------------------------------------------------------------
 
-function cadqueryPresent(): boolean {
-  try {
-    return existsSync(resolveCadqueryPython())
-  } catch {
-    return false
-  }
-}
-
-const CADQUERY = cadqueryPresent()
+const LIVE = process.env.MCAD_LIVE === '1'
 const JUDGE_TIMEOUT = 300_000
 
 /** The task-01 gold with ONE of its four bores deleted; everything else identical. */
@@ -250,7 +241,7 @@ cq.exporters.export(result, "part.stl", exportType="STL", tolerance=0.01, angula
 /** The task-01 gold with only the STEP export removed. */
 const NO_STEP_EXPORT = MCAD_CQ_GOLDS['calibration-block']!.replace('cq.exporters.export(result, "part.step")\n', '')
 
-describe.skipIf(!CADQUERY)('mcad-cq judge, live cadquery', () => {
+describe.runIf(LIVE)('mcad-cq judge, live cadquery', () => {
   it('preflight passes when the interpreter is present', async () => {
     await expect(createMcadCqAdapter().runtime.preflight!()).resolves.toBeUndefined()
   }, JUDGE_TIMEOUT)

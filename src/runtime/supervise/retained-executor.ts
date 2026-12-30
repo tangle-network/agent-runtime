@@ -209,8 +209,9 @@ export function retainedExecutorContext(ctx: ExecutorContext): RetainedExecutorC
  * any plain `Error`. `provider-contract` is an answer the provider's contract forbids, or an event
  * bound to another run. `request-rejected` is a refusal before the request ran: schema, admission
  * 4xx, admission capacity code, unsupported credential route, a session owned by another
- * execution, or a box that could not be provisioned for the turn, including Sandbox's partial
- * provision at 502. `transport` is any other HTTP 5xx, a socket error, or a platform server error.
+ * execution, a create Sandbox proved made nothing, or a box that could not be provisioned for the
+ * turn, including Sandbox's partial provision at 502. `transport` is any other HTTP 5xx, a socket
+ * error, or a platform server error.
  * `nested-recovery` is stated by the thrower. Classification reads class, `code`, HTTP `status`,
  * and a Zod issue list, plus two untyped Sandbox refusal strings, never other message text. A
  * `RetainedRunProviderContractError` for `RETAINED_RESULT_READ_FAILED` or
@@ -368,6 +369,25 @@ const PLATFORM_PREDISPATCH_REFUSALS: ReadonlyMap<string, number> = new Map([
 /** True for an error that is itself a named platform refusal of a dispatch (see above). */
 export const isPlatformPredispatchRefusal = (value: object): boolean =>
   refusedAs(PLATFORM_PREDISPATCH_REFUSALS, value)
+
+/**
+ * True when Sandbox proved that the create call which threw `error` made no sandbox: the SDK's own
+ * `createFailureDisposition`, read only on that error. Without it the outcome is unknown, whatever
+ * the code or status says. `rolled-back` is no such proof: that sandbox existed until its removal.
+ * The proof covers one call, so an earlier create of the same request (`createAttempts`) voids it.
+ */
+export function provesNothingCreated(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  try {
+    const disposition: unknown = Reflect.get(error, 'createFailureDisposition')
+    return (
+      (disposition === 'never-created' || disposition === 'not-admitted') &&
+      Reflect.get(error, 'createAttempts') === undefined
+    )
+  } catch {
+    return false
+  }
+}
 
 /** True when `value` carries one of `refusals`' codes at the status that code is sent with. */
 function refusedAs(refusals: ReadonlyMap<string, number>, value: object): boolean {
@@ -566,14 +586,18 @@ export class RetainedExecutionPendingError extends Error {
   constructor(
     cause: unknown,
     pendingCause: RetainedPendingCause | RetainedPendingPhase = 'execution',
+    /** Every create of this request carried Sandbox's proof ({@link provesNothingCreated}). */
+    nothingCreated = false,
   ) {
     let credentialRefused = false
     const resolved =
-      pendingCause === 'admission' || pendingCause === 'execution'
-        ? classifyRetainedPendingCause(cause, pendingCause, () => {
-            credentialRefused = true
-          })
-        : pendingCause
+      nothingCreated && pendingCause === 'admission'
+        ? 'request-rejected'
+        : pendingCause === 'admission' || pendingCause === 'execution'
+          ? classifyRetainedPendingCause(cause, pendingCause, () => {
+              credentialRefused = true
+            })
+          : pendingCause
     super(causeMessages[resolved], { cause })
     this.name = 'RetainedExecutionPendingError'
     this.pendingCause = resolved

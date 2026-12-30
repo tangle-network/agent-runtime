@@ -39,8 +39,16 @@ const steerAcceptedChild = scenario === 'accepted' && process.argv[4] === '--ste
 type CapacityPhase = 'acquisition' | 'observation'
 // `capacity` refuses a create because no host has room. `keyed` answers the way Sandbox answers a
 // key whose existence probe failed: that probe's refusal first, then "recovery in progress" while
-// the reconciler holds the key.
-type CreateRefusal = 'capacity' | 'keyed'
+// the reconciler holds the key. `starting` says in turn that no host is registered yet, that a host's
+// agent or the controller restarts, and that no spare capacity is free.
+type CreateRefusal = 'capacity' | 'keyed' | 'starting'
+const startingCodes = [
+  'NO_HOSTS',
+  'HOST_AGENT_RESTARTING',
+  'CONTROLLER_RESTARTING',
+  'SPARE_CAPACITY_UNAVAILABLE',
+]
+let startingRefusals = 0
 let capacityOutage:
   | { ms: number; retryAfterSeconds: number; phases: CapacityPhase[]; refusal: CreateRefusal }
   | undefined
@@ -548,6 +556,11 @@ async function create(request: IncomingMessage, response: ServerResponse): Promi
     const since = (outageSince.acquisition ??= Date.now())
     if (scenario.endsWith('-deadline') || Date.now() - since < capacityOutage.ms) {
       response.setHeader('Retry-After', String(capacityOutage.retryAfterSeconds))
+      if (capacityOutage.refusal === 'starting') {
+        const code = startingCodes[startingRefusals++ % startingCodes.length]
+        note('capacity-create-refused', { key, status: 503, code })
+        return jsonError(response, 503, { code, message: 'No sandbox was created.' })
+      }
       if (capacityOutage.refusal === 'capacity') {
         note('capacity-create-refused', { key, status: 503, code: 'CAPACITY_EXHAUSTED' })
         return jsonError(response, 503, {
@@ -1195,7 +1208,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       if (
         !(Number(ms) > 0 && Number(retryAfterSeconds) > 0 && Array.isArray(phases)) ||
         !phases.every((phase) => phase === 'acquisition' || phase === 'observation') ||
-        (refusal !== 'capacity' && refusal !== 'keyed')
+        (refusal !== 'capacity' && refusal !== 'keyed' && refusal !== 'starting')
       )
         throw new Error(
           'a capacity outage needs a positive length, Retry-After, phases and a refusal',

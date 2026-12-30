@@ -68,6 +68,26 @@ export function providerTurnWithDefaults(
   }
 }
 
+/**
+ * Text cut at a length can end in half an emoji, and a tool or another agent can hand one over. The
+ * request digest refuses half a character, which ended a manager between two turns with its work
+ * unread (agent-runtime#3339). No wire can carry one either: here it becomes `\uFFFD`, as UTF-8
+ * would make it, so what is digested, sent and replayed is the same text.
+ */
+export function wholeCharacterTurn(turn: AgentTurnInput): AgentTurnInput {
+  return {
+    ...turn,
+    ...(turn.prompt === undefined ? {} : { prompt: turn.prompt.toWellFormed() }),
+    ...(turn.parts === undefined
+      ? {}
+      : {
+          parts: turn.parts.map((part) =>
+            part.type === 'text' ? { ...part, text: part.text.toWellFormed() } : part,
+          ),
+        }),
+  }
+}
+
 /** Native model admission needs its complete profile and an identity for each fresh turn. */
 export function nativeCredentialTurnProfile(
   turn: AgentTurnInput,

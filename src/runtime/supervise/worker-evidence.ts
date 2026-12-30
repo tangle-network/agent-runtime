@@ -1,3 +1,4 @@
+import { firstOf, lastOf } from './cut-text'
 /**
  * Evidence-rich worker settlement.
  *
@@ -47,16 +48,16 @@ export function composeWorkerEvidence(input: WorkerEvidenceInput): string {
   sections.push(
     input.passed ? 'verify PASSED' : `verify FAILED (${failures.join(', ') || 'gate not passed'})`,
   )
-  const testTail = input.testOutput.trim().slice(-VERIFY_TAIL_CHARS)
+  const testTail = lastOf(input.testOutput.trim(), VERIFY_TAIL_CHARS)
   if (testTail) sections.push(`--- verify output (tail) ---\n${testTail}`)
   if (!input.typecheckPassed) {
-    const typecheckTail = input.typecheckOutput.trim().slice(-TYPECHECK_TAIL_CHARS)
+    const typecheckTail = lastOf(input.typecheckOutput.trim(), TYPECHECK_TAIL_CHARS)
     if (typecheckTail) sections.push(`--- typecheck output (tail) ---\n${typecheckTail}`)
   }
   sections.push(diffSummary(input.patch))
   const note = input.reviewerNotes?.trim()
-  if (note) sections.push(`--- worker note ---\n${note.slice(0, NOTE_MAX_CHARS)}`)
-  return sections.join('\n').slice(0, EVIDENCE_MAX_CHARS)
+  if (note) sections.push(`--- worker note ---\n${firstOf(note, NOTE_MAX_CHARS)}`)
+  return firstOf(sections.join('\n'), EVIDENCE_MAX_CHARS)
 }
 
 /**

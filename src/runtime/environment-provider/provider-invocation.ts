@@ -25,6 +25,7 @@ import {
   providerTurnDefaults,
   providerTurnWithDefaults,
   taskToTurnInput,
+  wholeCharacterTurn,
 } from './provider-turn-input'
 import { ProviderTurnObserver } from './provider-turn-observer'
 import { ProviderTurnSettlement } from './provider-turn-settlement'
@@ -50,9 +51,11 @@ function invocationTurn(args: StreamProviderExecutorArgs) {
   // Preserve the profile, route and turn defaults that were bound to the work. The
   // journaled correction supplies the entire new message, including after reattachment.
   const { parts: _parts, ...withoutParts } = mapped
-  const turn = correction
-    ? { ...withoutParts, prompt: correction.prompt, toolChoice: 'none' as const }
-    : mapped
+  const turn = wholeCharacterTurn(
+    correction
+      ? { ...withoutParts, prompt: correction.prompt, toolChoice: 'none' as const }
+      : mapped,
+  )
   if (args.options.defaults?.metadata?.runtimeProviderPlacement === undefined) return turn
   if (turn.model !== undefined && turn.model !== concreteProfileModel(args.profile)) {
     throw new ValidationError('provider placement: taskToTurn cannot replace the profile model')

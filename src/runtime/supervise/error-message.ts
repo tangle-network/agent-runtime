@@ -1,4 +1,5 @@
 import { defaultRedactor } from '../../redact'
+import { firstOf } from './cut-text'
 
 const maxCauseDepth = 4
 const maxMessageLength = 32_768
@@ -14,7 +15,7 @@ export function errorText(value: unknown): string {
     text = '[unprintable rejection]'
   }
   const lines = text.split('\n').map((line) => String(defaultRedactor(line)))
-  return lines.join('\n').slice(0, maxMessageLength)
+  return firstOf(lines.join('\n'), maxMessageLength)
 }
 
 export function errorProperty(
@@ -25,7 +26,7 @@ export function errorProperty(
     const value = error[field]
     return value === undefined
       ? undefined
-      : errorText(value).slice(0, field === 'name' ? 256 : maxMessageLength)
+      : firstOf(errorText(value), field === 'name' ? 256 : maxMessageLength)
   } catch {
     return `[unreadable error ${field}]`
   }
@@ -118,7 +119,7 @@ export function boundaryAttempt(
     ...(code === undefined ? {} : { code }),
     ...(requestId === undefined ? {} : { requestId }),
     ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
-    ...(cause === undefined ? {} : { error: errMessage(cause).slice(0, maxPartLength) }),
+    ...(cause === undefined ? {} : { error: firstOf(errMessage(cause), maxPartLength) }),
   }
 }
 
@@ -144,7 +145,7 @@ export function errMessage(error: unknown): string {
   for (let depth = 0; depth <= maxCauseDepth; depth += 1) {
     try {
       if (!(current instanceof Error)) {
-        parts.push(errorText(current).slice(0, maxPartLength))
+        parts.push(firstOf(errorText(current), maxPartLength))
         break
       }
       if (seen.has(current)) {
@@ -164,7 +165,7 @@ export function errMessage(error: unknown): string {
         ? ` [${members.map((m) => (m instanceof Error ? `${errorProperty(m, 'name')}: ${errorProperty(m, 'message')}` : errorText(m))).join('; ')}]`
         : ''
       const part = depth === 0 ? message : `${errorProperty(current, 'name')}: ${message}`
-      parts.push(`${part}${named}`.slice(0, maxPartLength))
+      parts.push(firstOf(`${part}${named}`, maxPartLength))
       current = current.cause
       if (current === undefined || current === null) break
       if (depth === maxCauseDepth) parts.push('[cause chain truncated]')
@@ -173,7 +174,7 @@ export function errMessage(error: unknown): string {
       break
     }
   }
-  return parts.join(': caused by ').slice(0, maxMessageLength)
+  return firstOf(parts.join(': caused by '), maxMessageLength)
 }
 
 /** The error and its causes (`cause`, and `errors` members), bounded and cycle-safe. */
