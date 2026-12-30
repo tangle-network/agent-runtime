@@ -46,7 +46,14 @@ function finishedWorker(name: string, out: unknown): Agent<unknown, unknown> {
   return Object.assign({ name, act: async () => out }, { executorSpec })
 }
 
-const spawn = { profile: testAgentProfile('worker'), task: 'Find the answer.' }
+// A worker whose profile names no Runtime tool inherits the root's spawn right, and then a harness
+// root's worker is a manager that would itself drive the busy harness. This one only works.
+const spawn = {
+  profile: testAgentProfile('worker', {
+    tools: { agent_runtime_coordination_spawn_worker: false },
+  }),
+  task: 'Find the answer.',
+}
 
 /** Run one root that spawns a worker and stays in that turn until the run settles. */
 async function busyRoot(
@@ -55,7 +62,8 @@ async function busyRoot(
   options: Pick<SuperviseOptions, 'deliverable' | 'finalizer' | 'signal' | 'runtimeLimits'>,
 ) {
   const directory = await mkdtemp(join(tmpdir(), 'deadline-finished-work-'))
-  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  // The stopped turn returns after the run settles, and its loop records that attempt then.
+  onTestFinished(() => rm(directory, { recursive: true, force: true, maxRetries: 10 }))
   const journal = new FileSpawnJournal(join(directory, 'spawn-journal.jsonl'))
   let endTurn!: () => void
   const turnEnds = new Promise<void>((resolve) => {
