@@ -11,6 +11,7 @@ import type {
   CreateAgentEnvironmentInput,
 } from '@tangle-network/agent-interface/environment-provider'
 import { recordValue } from '../record-value'
+import { assertProvenClose } from './environment-close-answer'
 import { markBoxStanding } from './supervise/error-message'
 import { peerMailMcpAlias } from './supervise/supervise-runtime-attachments'
 import { promptOptionsFromAgentTurnInput } from './turn-input'
@@ -60,7 +61,7 @@ export async function rejectUnusedEnvironment(
     throw markBoxStanding(cause)
   try {
     if (options.destroy) await options.destroy(environment)
-    else await environment.destroy()
+    else assertProvenClose(environment, await environment.destroy())
   } catch (cleanupError) {
     throw markBoxStanding(
       new AggregateError([cause, cleanupError], 'Environment setup and cleanup both failed'),
