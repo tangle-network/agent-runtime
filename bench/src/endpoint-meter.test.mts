@@ -26,7 +26,7 @@ async function endpoint() {
       return void res.end(`data: ${JSON.stringify({ model: 'served-2026-12-01', choices: [], usage: { ...usage, cost: 0.5 } })}\n\ndata: [DONE]\n\n`)
     }
     res.writeHead(200, { 'content-type': 'application/json', 'x-tangle-cost-usd': '0.25' })
-    res.end(JSON.stringify({ model: model === 'judge' ? 'judge-2026-12-01' : 'served-2026-12-01', provider_model: 'glm-5.3-2026-11-01', ...(say === 'silent' ? {} : { usage: { ...usage, cost: 0.9 } }) }))
+    res.end(JSON.stringify({ model: model === 'judge' ? 'judge-2026-12-01' : 'served-2026-12-01', provider_model: 'glm-5.3-2026-11-01', ...(say === 'silent' ? {} : { usage: say === 'half' ? { prompt_tokens: 100 } : { ...usage, cost: 0.9 } }) }))
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   return { server, seen, cancelled, baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1` }
@@ -59,8 +59,8 @@ test('counts the target\'s own answers, streamed or whole, per task and over the
   }
 })
 
-test('keeps a run\'s totals unknown when one answer reported no usage or was cut off, and stops the call upstream', async () => {
-  for (const say of ['silent', 'hang']) {
+test('keeps a run\'s totals unknown when one answer reported no usage, only half of it, or was cut off, and stops the call upstream', async () => {
+  for (const say of ['silent', 'half', 'hang']) {
     const { server, cancelled, baseUrl } = await endpoint()
     const meter = await meterEndpoint({ target: 'model:target', model: 'target', baseUrl })
     try {
@@ -73,7 +73,7 @@ test('keeps a run\'s totals unknown when one answer reported no usage or was cut
         while (!cancelled.length && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10))
         assert.deepEqual(cancelled, ['hang'])
       } else await answer.text()
-      assert.deepEqual(meter.usage(), { requests: 2, tokenUsage: { input: 100, output: 7, cached: 40, tokensKnown: false }, costUsd: null, servedModels: ['served-2026-12-01'] })
+      assert.deepEqual(meter.usage(), { requests: 2, tokenUsage: { ...(say === 'half' ? { input: 200, output: 7 } : { input: 100, output: 7, cached: 40 }), tokensKnown: false }, costUsd: null, servedModels: ['served-2026-12-01'] })
     } finally {
       await meter.close()
       server.closeAllConnections()

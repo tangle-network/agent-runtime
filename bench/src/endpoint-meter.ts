@@ -33,8 +33,8 @@ export interface EndpointMeter {
 }
 
 interface Answer {
-  input: number
-  output: number
+  input?: number
+  output?: number
   cached?: number
   reasoning?: number
   costUsd?: number
@@ -65,8 +65,8 @@ function readAnswer(text: string, streamed: boolean, costHeader: unknown, router
   const prompt = object(usage?.prompt_tokens_details) ?? object(usage?.input_tokens_details)
   const completion = object(usage?.completion_tokens_details) ?? object(usage?.output_tokens_details)
   return {
-    input: measured(usage?.prompt_tokens) ?? measured(usage?.input_tokens) ?? 0,
-    output: measured(usage?.completion_tokens) ?? measured(usage?.output_tokens) ?? 0,
+    input: measured(usage?.prompt_tokens) ?? measured(usage?.input_tokens),
+    output: measured(usage?.completion_tokens) ?? measured(usage?.output_tokens),
     cached: measured(prompt?.cached_tokens),
     reasoning: measured(completion?.reasoning_tokens),
     // The Router sets this header only for an exact charge. The `usage.cost` of a body can be the provider's own figure
@@ -76,12 +76,12 @@ function readAnswer(text: string, streamed: boolean, costHeader: unknown, router
   }
 }
 
-/** `undefined` marks a call whose use is unknown: cut off, failed upstream, or answered without usage. */
+/** `undefined` marks a call that was cut off or failed upstream. An answer that names one counter adds it, and stays incomplete. */
 function total(answers: Array<Answer | undefined>): EndpointUsage {
-  const known = answers.filter((answer): answer is Answer => answer !== undefined && answer.input + answer.output > 0)
+  const known = answers.filter((answer): answer is Answer => answer !== undefined && (answer.input ?? 0) + (answer.output ?? 0) > 0)
   const sum = (field: 'input' | 'output' | 'cached' | 'reasoning' | 'costUsd') => known.reduce((value, answer) => value + (answer[field] ?? 0), 0)
-  const every = (field: 'cached' | 'reasoning' | 'costUsd') => known.length > 0 && known.every((answer) => answer[field] !== undefined)
-  const complete = known.length === answers.length
+  const every = (field: 'input' | 'output' | 'cached' | 'reasoning' | 'costUsd') => known.length > 0 && known.every((answer) => answer[field] !== undefined)
+  const complete = known.length === answers.length && every('input') && every('output')
   return {
     requests: answers.length,
     tokenUsage: {
