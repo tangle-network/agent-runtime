@@ -298,6 +298,8 @@ const SESSION_EXPORT_SECONDS = 120
  *  ends inside this. It is passed to `exec`, because the Sandbox SDK's default is 30 s. */
 const SESSION_EXPORT_EXEC_MS = (SESSION_EXPORT_SECONDS + 60) * 1000
 const SESSION_EXPORT_DIR = '~/.local/share/opencode/export'
+/** The reason of the entry that says a listing was cut. What it left out has no name to give. */
+const LISTING_TRUNCATED = 'enumeration-truncated'
 
 /**
  * The export, run in the box. For each sidecar record it reads the runtime home and the agent's own
@@ -407,9 +409,11 @@ export async function environmentNativeSession(
   const own = (path: string): boolean =>
     path.endsWith(recordPath) || path.includes(`/.opencode/messages/${sessionId}/`)
   // An export that failed can leave an earlier turn's file behind, and one that was not carried
-  // may be a subagent its parent never recorded.
+  // may be a subagent its parent never recorded. A cut listing may have left out either.
   const exported = SESSION_EXPORT_DIR.slice(1)
-  if (artifact.skipped.some(({ path }) => path.includes(exported) || own(path))) return undefined
+  const gap = ({ path, reason }: { path: string; reason: string }): boolean =>
+    path.includes(exported) || own(path) || reason.startsWith(LISTING_TRUNCATED)
+  if (artifact.skipped.some(gap)) return undefined
   const sessions = artifact.files.flatMap((file) => {
     const id = /\/export\/(ses_[A-Za-z0-9]+)\.json$/u.exec(file.path)?.[1]
     return id !== undefined && file.path.includes(exported)
@@ -500,7 +504,7 @@ async function enumerate(
       paths.push(path)
     }
     if (lines.length > MAX_FILES) {
-      omitted.push({ path: roots.join(' '), reason: `enumeration-truncated-at-${MAX_FILES}` })
+      omitted.push({ path: roots.join(' '), reason: `${LISTING_TRUNCATED}-at-${MAX_FILES}` })
     }
     return { paths, omitted }
   } catch {

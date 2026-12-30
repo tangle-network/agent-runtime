@@ -496,6 +496,32 @@ describe('provider evidence on the spawn journal', () => {
     })
   })
 
+  it('keeps the bill of a Claude turn that ended without its count', async () => {
+    const { settled } = await settledLeaf(
+      [
+        ...claudeTurn,
+        {
+          type: 'done',
+          data: {
+            outcome: { type: 'completed' },
+            totalCostUsd: 0.5,
+            costProvenance: 'provider-receipt',
+          },
+          usageMode: 'cumulative',
+        } as AgentEnvironmentEvent,
+      ],
+      {},
+      undefined,
+      claudeProfile,
+    )
+    expect(settled.spent).toMatchObject({
+      tokens: { input: 66_965, output: 48 },
+      tokensKnown: false,
+      usd: 0.5,
+    })
+    expect(settled.spent.usdKnown).not.toBe(false)
+  })
+
   it('keeps a reported reroute even when the provider later reports the requested model', async () => {
     const model = 'gpt-6.1-sol'
     const reroute = 'claude-sonnet-4-6-20260309'

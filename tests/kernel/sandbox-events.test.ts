@@ -152,6 +152,62 @@ describe('sumSandboxUsage — meter an openSandboxRun turn', () => {
     ).toEqual({ input: 111_890, output: 1_081, costUsd: 0.5 })
   })
 
+  it('keeps the price of a turn whose bill is complete and whose count is not', () => {
+    const running: SandboxEvent = {
+      type: 'usage',
+      data: { usageMode: 'cumulative', tokenUsage: { inputTokens: 90, outputTokens: 1 } },
+    }
+    // What the Sandbox sends for a turn it continued after an empty answer.
+    const billed: SandboxEvent = {
+      type: 'done',
+      data: {
+        usageMode: 'cumulative',
+        tokensKnown: false,
+        tokenUsage: { inputTokens: 100, outputTokens: 40, tokensKnown: false },
+        totalCostUsd: 0.5,
+      },
+    }
+    const floor = {
+      input: 100,
+      output: 40,
+      costUsd: 0.5,
+      tokensKnown: false,
+      tokensUnknownReason: 'the turn ended before its harness reported a final count',
+    }
+    expect(sumSandboxUsage([running, billed])).toEqual(floor)
+    // The same turn without a bill has no price to keep.
+    const { totalCostUsd: _bill, ...unbilled } = billed.data
+    expect(sumSandboxUsage([running, { type: 'done', data: unbilled }])).toEqual({
+      ...floor,
+      costUsd: 0,
+      usdKnown: false,
+    })
+  })
+
+  it('doubts tokens and dollars apart when a cumulative receipt regresses in one of them', () => {
+    const call: SandboxEvent = {
+      type: 'llm_call',
+      data: { tokensIn: 100, tokensOut: 40, costUsd: 0.25 },
+    }
+    const done = (inputTokens: number, outputTokens: number, totalCostUsd: number) => ({
+      type: 'done',
+      data: { tokenUsage: { inputTokens, outputTokens }, totalCostUsd },
+    })
+    expect(sumSandboxUsage([call, done(50, 20, 0.5)])).toEqual({
+      input: 100,
+      output: 40,
+      costUsd: 0.5,
+      tokensKnown: false,
+      tokensUnknownReason: 'cumulative usage tokensOut is below already credited usage',
+    })
+    expect(sumSandboxUsage([call, done(150, 60, 0.125)])).toEqual({
+      input: 150,
+      output: 60,
+      costUsd: 0.25,
+      usdKnown: false,
+    })
+  })
+
   it('does not charge a replayed per-call receipt twice', () => {
     const event: SandboxEvent = {
       type: 'llm_call',

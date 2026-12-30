@@ -95,6 +95,32 @@ describe('streamAgentTurn: box backend', () => {
     expect(calls.reduce((sum, call) => sum + (call.tokensIn ?? 0), 0)).toBe(100)
     expect(calls.reduce((sum, call) => sum + (call.tokensOut ?? 0), 0)).toBe(40)
   })
+
+  it('reports the price of a turn whose bill is complete and whose count is not', async () => {
+    const box = await makeBox([
+      {
+        type: 'usage',
+        data: { usageMode: 'cumulative', tokenUsage: { inputTokens: 90, outputTokens: 1 } },
+      },
+      doneEvent({
+        usageMode: 'cumulative',
+        tokensKnown: false,
+        tokenUsage: { inputTokens: 100, outputTokens: 40, tokensKnown: false },
+        totalCostUsd: 0.5,
+      }),
+    ] as SandboxEvent[])
+
+    const turn = await collectAgentTurn(
+      streamObservedAgentTurn({ kind: 'box', box }, { prompt: 'answer' }),
+    )
+    const { metadata } = finalOf(turn.events)
+    expect(metadata).toMatchObject({
+      tokenUsage: { input: 100, output: 40 },
+      tokensKnown: false,
+      costUsd: 0.5,
+    })
+    expect(metadata).not.toHaveProperty('usdKnown')
+  })
 })
 
 describe('streamAgentTurn: Sandbox outcome contract', () => {
