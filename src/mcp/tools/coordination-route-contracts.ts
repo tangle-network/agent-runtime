@@ -239,8 +239,8 @@ export type RouteFlowEvent =
       readonly sourceWorkers?: readonly string[]
       /** A gate decision: who decided and what. `replayed` decisions are already journaled. */
       readonly gate?: GateDecisionRecord & { readonly replayed?: boolean }
-      /** Beside `gate`: the worker whose result was the last one routed before this decision. */
-      readonly after?: string
+      /** Beside `gate`: the decision's number, and the worker whose result was routed last before. */
+      readonly followed?: { readonly nth: number; readonly after: string }
       /** The seeded choice this traversal made: the edge's seed, the index drawn and the list's
        *  length. */
       readonly draw?: RouteDrawRecord

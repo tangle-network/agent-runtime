@@ -13,6 +13,16 @@ export function nestedDriverTreeRoot(parentTreeRoot: NodeId, driverNodeId: NodeI
   return `${parentTreeRoot}/${driverNodeId}`
 }
 
+/** The run whose journal holds this tree. A driver's node id starts with the tree it was spawned in,
+ *  which tells the separator from a `/` in the run id itself. */
+export function runOfTree(treeRoot: NodeId): NodeId {
+  for (let at = treeRoot.indexOf('/'); at !== -1; at = treeRoot.indexOf('/', at + 1)) {
+    const run = treeRoot.slice(0, at)
+    if (treeRoot.startsWith(`${run}:s`, at + 1)) return run
+  }
+  return treeRoot
+}
+
 /** Privately mark the exact recursive executor that will create a nested journal tree. */
 export function attestNestedDriverTreeOwner<T extends object>(owner: T): T {
   nestedDriverTreeOwners.add(owner)

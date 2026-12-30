@@ -870,7 +870,7 @@ export function routeLedgerEntry(
     ...(step.sourceWorkers && step.workerId ? { sourceWorkers: step.sourceWorkers } : {}),
     ...(step.draw === undefined ? {} : { draw: step.draw }),
     ...(step.gate === undefined ? {} : { gate: gate as GateDecisionRecord }),
-    ...(step.after === undefined ? {} : { after: step.after }),
+    ...(step.followed === undefined ? {} : { followed: step.followed }),
   }
 }
 

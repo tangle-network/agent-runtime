@@ -5,12 +5,13 @@ import type { NodeId, SpawnEvent } from './types'
 export interface RecordedOrder {
   /** Every settled worker, in the order its result was acted on. */
   readonly workers: ReadonlyArray<NodeId>
-  /** Every gate decision, in the order the flow followed them. `after` names the worker whose result
-   *  was the last one routed before it. Runtime 17 followed a decision at the gate itself, before any
-   *  other result, and wrote none. */
+  /** Every gate decision, by its number `nth` in the order the flow followed them. `after` names the
+   *  worker whose result was the last one routed before it. Runtime 17 followed a decision at the
+   *  gate itself, before any other result, and wrote neither. */
   readonly decisions: ReadonlyArray<{
     readonly gate: string
     readonly visit: number
+    readonly nth: number
     readonly after?: NodeId
   }>
 }
@@ -38,10 +39,10 @@ export function recordedOrder(events: ReadonlyArray<SpawnEvent>): RecordedOrder 
     if (event.seq === 0 || walks.length === 0) walks.push({ routed: new Set(), refused: false })
     const walk = walks.at(-1) as (typeof walks)[number]
     if (event.gate !== undefined) {
-      const { traversal: visit, after } = event
+      const { traversal: visit, followed } = event
       const gate = event.edge.from
       if (!decisions.some((known) => known.gate === gate && known.visit === visit))
-        decisions.push({ gate, visit, ...(after === undefined ? {} : { after }) })
+        decisions.push({ gate, visit, ...(followed ?? { nth: decisions.length + 1 }) })
       continue
     }
     if (event.reason?.startsWith(keyConflictReason) === true) walk.refused = true
@@ -59,7 +60,7 @@ export function recordedOrder(events: ReadonlyArray<SpawnEvent>): RecordedOrder 
     const next = workers.findIndex((other) => (settledAt.get(other) as number) > seq)
     workers.splice(next === -1 ? workers.length : next, 0, id)
   }
-  return { workers, decisions }
+  return { workers, decisions: decisions.sort((a, b) => a.nth - b.nth) }
 }
 
 /** The worker whose result produced this row. A join's row names every member and not which settled

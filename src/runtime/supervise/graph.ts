@@ -349,8 +349,8 @@ export interface EdgeTraversal {
   readonly map?: { readonly phase: 'expand' | 'item' | 'join'; readonly index?: number }
   /** Present on a gate's decision row (`gate:<id>`, `traversal` = visit): who decided, and what. */
   readonly gate?: GateDecisionRecord
-  /** Beside `gate`: the worker whose result was the last one routed before this decision. */
-  readonly after?: string
+  /** Beside `gate`: the decision's number, and the worker whose result was routed last before. */
+  readonly followed?: { readonly nth: number; readonly after: string }
   /** Present on a routes row whose edge draws: the seed, which firing of the edge drew, the index
    *  drawn and the list's length. */
   readonly draw?: RouteDrawRecord

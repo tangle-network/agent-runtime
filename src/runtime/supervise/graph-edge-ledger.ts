@@ -140,7 +140,7 @@ export class GraphEdgeLedger {
       ...(entry.reason !== undefined ? { reason: entry.reason } : {}),
       ...(entry.map !== undefined ? { map: entry.map } : {}),
       ...(entry.gate !== undefined ? { gate: entry.gate } : {}),
-      ...(entry.after !== undefined ? { after: entry.after } : {}),
+      ...(entry.followed !== undefined ? { followed: entry.followed } : {}),
       ...(entry.draw !== undefined ? { draw: entry.draw } : {}),
       seq: this.ledgerSeq++,
       at: new Date(this.now()).toISOString(),

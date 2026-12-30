@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { readRunState } from '../../src/durable/run-state'
 import { answerGate } from '../../src/runtime/supervise/graph-decisions'
-import { runOwnerFlow, stepsRun } from '../integration/fixtures/owner-decision-flow'
+import { gatesDecided, runOwnerFlow, stepsRun } from '../integration/fixtures/owner-decision-flow'
 import {
   agent,
   asked,
@@ -71,6 +71,35 @@ edges:
 budget: { maxIterations: 200 }
 check: { node: tell, pointer: /task/from/node, equals: next }
 `
+
+/** Two gates open together. The step after `legal` reads what `budget` decided. */
+const twoGates = `
+nodes:
+${['build', 'a', 'b', 'ship', 'tell'].map(agent).join('\n')}
+gates:
+  - { id: budget, question: 'Within budget?', choices: [ok, ask-legal] }
+  - { id: legal, question: 'Ship it?', choices: [ship, hold] }
+entry: [build]
+edges:
+  - { kind: routes, from: build, to: [a, b], ${directive} }
+  - { kind: routes, from: a, to: budget, ${directive} }
+  - { kind: routes, from: b, to: legal, ${directive} }
+  - { kind: routes, from: budget, to: { finish: budget }, when: { pointer: /choice, equals: ok }, ${directive} }
+  - { kind: routes, from: budget, to: legal, when: { pointer: /choice, equals: ask-legal }, ${directive} }
+  - { kind: routes, from: legal, to: ship, when: { pointer: /choice, equals: ship }, evidence: [budget], ${directive} }
+  - { kind: routes, from: legal, to: { stop: held }, when: { pointer: /choice, equals: hold }, ${directive} }
+  - { kind: routes, from: ship, to: tell, ${directive} }
+budget: { maxIterations: 200 }
+check: { node: tell, pointer: /task/from/node, equals: ship }
+`
+
+/** Answer one of the two gates, and wait until the flow follows it: its row may still be held. */
+async function decide(directory: string, gate: string, choice: string): Promise<void> {
+  await answerGate(join(directory, 'run'), { ...owner, gate }, { ...ship, choice })
+  await until(`the flow follows ${gate}`, () => gatesDecided(directory).includes(gate))
+}
+const choicesJournaled = async (directory: string) =>
+  (await gateRows(directory)).map((row) => ('choice' in row ? row.choice : row.stop))
 
 /** Resume the killed run in this process: it wins, runs only `tell` again, and `tell` is handed what
  *  the first process gave the step before it. */
@@ -155,6 +184,47 @@ it('settles the branches of a fork in the order they first settled, not in graph
   await resumesWith(directory, ['right'])
 }, 120_000)
 
+it('repeats the order of two decisions whose rows were written in the other order', async () => {
+  const directory = await place(twoGates)
+  await hold(directory, 'row-budget')
+  await hold(directory, 'tell')
+  const flow = startFlow(directory)
+  await until('both gates are asked', () => asked(directory).length === 2)
+  await decide(directory, 'budget', 'ok')
+  await decide(directory, 'legal', 'ship')
+  await until('the later decision is journaled first', async () => {
+    return (await choicesJournaled(directory)).length === 1
+  })
+  expect(await choicesJournaled(directory)).toEqual(['ship'])
+  // The step that reads the first decision waits for its row.
+  expect(stepsRun(directory)).not.toContain('ship')
+  await release(directory, 'row-budget')
+  await untilTellRuns(directory, 'budget')
+  expect(await flow.kill()).toBe('SIGKILL')
+  expect(await choicesJournaled(directory)).toEqual(['ship', 'ok'])
+  await resumesWith(directory, ['budget'])
+}, 120_000)
+
+it('lets a later decision through while the hook hangs on an earlier one', async () => {
+  const directory = await place(twoGates)
+  await hold(directory, 'row-legal')
+  const flow = startFlow(directory)
+  await until('both gates are asked', () => asked(directory).length === 2)
+  await decide(directory, 'legal', 'ship')
+  await decide(directory, 'budget', 'ok')
+  await until('the later decision is journaled and routed', () => finished(directory, 'budget'))
+  expect(await choicesJournaled(directory)).toEqual(['ok'])
+  expect(await flow.kill()).toBe('SIGKILL')
+  // The answer whose row was never written is followed from the run directory.
+  const before = stepsRun(directory)
+  expect(before).not.toContain('ship')
+  await release(directory, 'row-legal')
+  const { result } = await runOwnerFlow(directory)
+  expect(result.result.kind, JSON.stringify(result.stopped)).toBe('winner')
+  expect(stepsRun(directory)).toEqual([...before, 'ship', 'tell'])
+  expect(await choicesJournaled(directory)).toEqual(['ok', 'ship'])
+}, 120_000)
+
 it('lists an open gate when a nested graph wrote the last row of the journal', async () => {
   const directory = await place(`
 nodes:
@@ -202,7 +272,20 @@ check: { node: ship, pointer: /task/from/node, equals: owner }
   expect((await readRunState(run))?.awaitingGates).toEqual([open])
   // A run that ended without its lock file names no holder either.
   await rm(join(run, 'supervise.lock'))
-  expect((await readRunState(run))?.awaitingGates).toEqual([open])
+  const down = await readRunState(run)
+  expect(down?.awaitingGates).toEqual([open])
+  expect(down?.runId).toBe('owner-decision')
+  // Another run settles in the directory. The question stays, and says that it is not that run's.
+  await release(directory, 'inner')
+  await runOwnerFlow(directory, {
+    runId: 'second',
+    decideGate: async () => ({ ...ship, choice: 'hold' }),
+  })
+  expect(await readRunState(run)).toMatchObject({
+    runId: 'second',
+    phase: 'settled',
+    awaitingGates: [{ runId: 'owner-decision' }],
+  })
 }, 120_000)
 
 // A checkout of a released Runtime 17, with this file's fixture and `node_modules` in place.

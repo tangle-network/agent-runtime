@@ -127,7 +127,7 @@ Scenario coverage lives in `tests/kernel/graph.test.ts` (`run_graph`),
 - Each gate decision is exactly one `routes` ledger row `gate:<id>` whose traversal is the visit and
   whose `gate` carries `by`, the choice or stop reason, the note and whether it was the default,
   plus its journal twin. A visit the journal
-  already holds is replayed without asking the caller, at its place among the results (`after`), and
+  already holds is replayed without asking the caller, at its place among the results (`followed`), and
   is not journaled again; a visit reached
   but undecided is asked again under the same visit number.
 - A decision outside the gate's choices, or a `decideGate` that throws, fails the run with no

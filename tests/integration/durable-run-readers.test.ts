@@ -189,6 +189,7 @@ describe('public Runtime run state from durable evidence', () => {
     try {
       await new FileSpawnJournal(path).beginTree('root', at)
       expect(await readRunState(runDir)).toEqual({
+        runId: 'root',
         phase: 'running',
         holderLive: true,
         lastActivityAt: at,
@@ -197,6 +198,7 @@ describe('public Runtime run state from durable evidence', () => {
       await lock.release()
     }
     expect(await readRunState(runDir)).toEqual({
+      runId: 'root',
       phase: 'down',
       holderLive: false,
       lastActivityAt: at,
@@ -209,7 +211,7 @@ describe('public Runtime run state from durable evidence', () => {
       JSON.stringify({ pid: process.pid, runId: 'root', startedAt: at }),
     )
     expect(await runDirectoryHolderIsLive(runDir)).toMatchObject({ live: true, unknown: true })
-    expect(await readRunState(runDir)).toEqual({ lastActivityAt: at })
+    expect(await readRunState(runDir)).toEqual({ runId: 'root', lastActivityAt: at })
     await expect(acquireRunDirectoryLock(runDir, 'contender')).rejects.toThrow('held by pid')
   })
 
@@ -280,6 +282,7 @@ describe('public Runtime run state from durable evidence', () => {
   it('tolerates older settlements without node timing and does not hide corrupt owned records', async () => {
     await writeSettleRecord(runDir, { kind: 'winner', tree: { root: 'root' } })
     expect(await readRunState(runDir)).toEqual({
+      runId: 'root',
       phase: 'settled',
       holderLive: false,
       settle: { kind: 'winner', tree: { root: 'root' } },

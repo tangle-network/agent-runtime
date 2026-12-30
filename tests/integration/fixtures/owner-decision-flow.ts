@@ -41,10 +41,16 @@ export function echoAgents(onRun: (name: string, task: unknown) => unknown): Mak
   }
 }
 
-/** Run `flow.yaml` of the directory. A step settles once no `hold-<step>` file is there. */
+const whileHeld = async (directory: string, name: string): Promise<void> => {
+  while (existsSync(join(directory, `hold-${name}`)))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+}
+
+/** Run `flow.yaml` of the directory. A step settles once no `hold-<step>` file is there, and the
+ *  caller's hook lets the row of a gate's decision through once no `hold-row-<gate>` file is. */
 export async function runOwnerFlow(
   directory: string,
-  options: Pick<SuperviseGraphPursuitOptions, 'decideGate' | 'reopen'> = {},
+  options: Pick<SuperviseGraphPursuitOptions, 'decideGate' | 'reopen' | 'runId'> = {},
 ) {
   const { graph } = await loadGraphFile(join(directory, 'flow.yaml'))
   return superviseGraphPursuit(graphFromStored(graph), {
@@ -52,11 +58,16 @@ export async function runOwnerFlow(
     runDir: join(directory, 'run'),
     runId: 'owner-decision',
     driverRetry: { enabled: false },
+    onCoordinationEvent: async (_context, _id, { event }) => {
+      if (event.type !== 'route' || event.route.kind !== 'traversal') return
+      if (event.route.gate === undefined) return
+      appendFileSync(join(directory, 'decided.log'), `${event.route.from}\n`)
+      await whileHeld(directory, `row-${event.route.from}`)
+    },
     ...options,
     makeLeafAgent: echoAgents(async (name, task) => {
       appendFileSync(join(directory, 'steps.log'), `${name}\n`)
-      while (existsSync(join(directory, `hold-${name}`)))
-        await new Promise((resolve) => setTimeout(resolve, 20))
+      await whileHeld(directory, name)
       return { task }
     }),
   })
@@ -64,6 +75,11 @@ export async function runOwnerFlow(
 
 export const stepsRun = (directory: string): string[] =>
   readFileSync(join(directory, 'steps.log'), 'utf8').trim().split('\n')
+/** The gates whose decision the flow has followed, in that order, written to the journal or not. */
+export const gatesDecided = (directory: string): string[] =>
+  existsSync(join(directory, 'decided.log'))
+    ? readFileSync(join(directory, 'decided.log'), 'utf8').trim().split('\n')
+    : []
 
 // As a process of its own: `own-process <directory> [<choice its decideGate always gives>]`.
 if (process.argv[2] === 'own-process') {

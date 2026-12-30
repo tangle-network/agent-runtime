@@ -80,6 +80,7 @@ export function createRouteRouting(deps: RouteDeps) {
     settledWorker: new Map(),
     deciding: new Set(),
     lastRouted: undefined,
+    decided: deps.opts.scope.resume?.order?.decisions.at(-1)?.nth ?? 0,
     writing: new Map(),
     over: new AbortController(),
     started: undefined,
@@ -132,6 +133,8 @@ type FlowState = RouteDeps & {
   readonly deciding: Set<Promise<void>>
   /** The worker whose result was routed last: where among the results a gate decision falls. */
   lastRouted: string | undefined
+  /** How many gate decisions the run has followed: the number each one's row carries. */
+  decided: number
   /** The row of each gate's latest decision, settled once it is written. */
   readonly writing: Map<string, Promise<void>>
   /** Aborted by the first thing that ends the flow, which releases every open gate. */
@@ -711,8 +714,11 @@ async function decide(
     throw new Error(`decideGate answered gate '${id}' visit ${visit} with ${decision}`)
   }
   const { kind: _kind, ...said } = decision
-  // The decision falls here among the results. One routed while its row is written comes after it.
+  // The decision falls here, whenever its row is written: that waits for the caller's hook, and the
+  // row of a later decision does not wait with it.
   const { lastRouted: after } = state
+  if (!replayed) state.decided += 1
+  const { decided: nth } = state
   if (decision.kind === 'choose') recordResult(state, id, said)
   const step = decision.kind === 'choose' ? planStep(state, id) : undefined
   const row = publish(state, {
@@ -731,7 +737,7 @@ async function decide(
         : { stop: decision.reason }),
       ...(answer?.replayed === true ? { replayed: true } : {}),
     },
-    ...(after === undefined ? {} : { after }),
+    ...(replayed || after === undefined ? {} : { followed: { nth, after } }),
   })
   state.writing.set(id, row)
   await row
