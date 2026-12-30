@@ -1,5 +1,6 @@
 import { loadSpawnForest } from '../../durable/spawn-journal/spawn-forest'
 import { RunCancellationReason } from './abortable'
+import { errMessage } from './error-message'
 import type { ScopeResumeState } from './recover-executors'
 import {
   keepScopeRetainedOwnerRestorePoint,
@@ -7,7 +8,7 @@ import {
   releaseDestroyMs,
 } from './retained-owner-release'
 import type { ReleaseClock } from './retained-owner-state'
-import type { guardRunPersistence } from './run-persistence'
+import { appendNonFatal, type guardRunPersistence, reportLostRecord } from './run-persistence'
 import {
   boundRetainedReleases,
   closeRetainedSlots,
@@ -17,13 +18,20 @@ import {
   settleManagerWork,
   unconfirmedTeardowns,
 } from './scope'
-import { appendTeardownConfirmation, unsavedCleanup } from './scope-settlement'
+import { nextPerNodeSeq, unsavedCleanup } from './scope-settlement'
 import {
   confirmSettledTeardowns,
   drainLiveChildren,
   unconfirmedRecord,
 } from './supervisor-child-join'
-import type { HeldEnvironment, Scope, SupervisorOpts, UnconfirmedTeardown } from './types'
+import type {
+  HeldEnvironment,
+  NodeId,
+  Scope,
+  SpawnJournal,
+  SupervisorOpts,
+  UnconfirmedTeardown,
+} from './types'
 
 /** The join barrier of one run: what it reads, and the teardown evidence it leaves. */
 export interface RunJoin {
@@ -88,18 +96,49 @@ export async function joinRunChildren(
   join.teardownUnconfirmed = await unrecoveredRetainedChildren(join)
   // The leak must surface: journaled per node (durable evidence, naming the environment ids a
   // sweeper deletes) without voiding the run's outcome.
+  const named: UnconfirmedTeardown[] = []
   for (const node of join.teardownUnconfirmed) {
-    await join.opts.journal.appendEvent(join.opts.runId, {
-      kind: 'teardown-unconfirmed',
-      ...unconfirmedRecord(node),
-      seq: join.teardownSeq++,
-      at: new Date(join.now()).toISOString(),
-    })
+    const lost = await recordUnconfirmed(join, 'teardown-unconfirmed', node)
+    const detail = `${node.detail ?? 'teardown unconfirmed'}; its record is missing: ${lost}`
+    named.push(lost === undefined ? node : { ...node, detail })
   }
+  join.teardownUnconfirmed = named
   // A released run never resumes its children (a reopen continues the root's owner alone), so a
   // retained child whose release the retries could not confirm is final: its slot closes now as
   // `release-unconfirmed` (#1301), the leak named above.
   if (releasing) await closeRetainedSlots(scope)
+}
+
+function recordUnconfirmed(
+  join: RunJoin,
+  kind: 'teardown-pending' | 'teardown-unconfirmed',
+  node: UnconfirmedTeardown,
+): Promise<string | undefined> {
+  return saveRecord(join, node.id, kind, (journal) =>
+    journal.appendEvent(join.opts.runId, {
+      kind,
+      ...unconfirmedRecord(node),
+      seq: join.teardownSeq++,
+      at: new Date(join.now()).toISOString(),
+    }),
+  )
+}
+
+/** Write one of the barrier's records. A lost one never voids the run: this answers why it was
+ *  lost, and the result goes on naming the node. */
+async function saveRecord(
+  { opts, now }: RunJoin,
+  id: NodeId,
+  kind: string,
+  append: (journal: SpawnJournal) => Promise<void>,
+): Promise<string | undefined> {
+  try {
+    await appendNonFatal(opts.journal, append)
+    return undefined
+  } catch (error) {
+    reportLostRecord({ hooks: opts.hooks, root: opts.runId }, id, kind, error, now())
+    return errMessage(error)
+  }
 }
 
 /** Retained custody absent from the live scope, including a cold cancellation without ports. */
@@ -286,14 +325,7 @@ async function confirmRetriableTeardowns(
   }
   // A process dying inside this window must not lose the environment ids: durable before the first retry.
   const pending = join.teardownUnconfirmed
-  for (const node of pending) {
-    await opts.journal.appendEvent(opts.runId, {
-      kind: 'teardown-pending',
-      ...unconfirmedRecord(node),
-      seq: join.teardownSeq++,
-      at: new Date(join.now()).toISOString(),
-    })
-  }
+  for (const node of pending) await recordUnconfirmed(join, 'teardown-pending', node)
   join.teardownUnconfirmed = await confirmSettledTeardowns(
     scope,
     confirmWindowMs,
@@ -303,19 +335,15 @@ async function confirmRetriableTeardowns(
   const still = new Set(join.teardownUnconfirmed.map((node) => node.id))
   for (const node of pending) {
     if (still.has(node.id)) continue
-    try {
-      await appendTeardownConfirmation(
-        opts.journal,
-        opts.runId,
-        node.id,
-        new Date(join.now()).toISOString(),
-        true,
-      )
-    } catch (error) {
+    const lost = await saveRecord(join, node.id, 'teardown-confirmed', async (journal) => {
+      const seq = await nextPerNodeSeq(journal, opts.runId, 'teardown-confirmed', node.id)
+      const at = new Date(join.now()).toISOString()
+      await journal.appendEvent(opts.runId, { kind: 'teardown-confirmed', id: node.id, seq, at })
+    })
+    if (lost !== undefined)
       join.teardownUnconfirmed = [
         ...join.teardownUnconfirmed,
-        { ...node, detail: unsavedCleanup(error) },
+        { ...node, detail: unsavedCleanup(lost) },
       ]
-    }
   }
 }

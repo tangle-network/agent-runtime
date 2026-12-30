@@ -16,7 +16,7 @@ import {
   unconfirmedTeardowns,
 } from './scope-capabilities'
 import type { LiveChild, ScopeArgs } from './scope-contract'
-import { appendEnvironmentTeardown, unsavedCleanup } from './scope-settlement'
+import { recordEnvironmentTeardown } from './scope-settlement'
 import { releasedChildPayload, terminalDownEvent } from './terminal-record'
 import type {
   EnvironmentTeardownReceipt,
@@ -51,25 +51,9 @@ export function createHeldChildRelease(args: ScopeArgs, now: () => number) {
         .catch((error: unknown) => ({ destroyed: false, detail: errMessage(error) }))
       if (answer.destroyed) child.cleanupConfirmed = true
       else if (answer.detail !== undefined) child.teardownDetail = answer.detail
-      await appendEnvironmentTeardown(
-        args.journal,
-        args.root,
-        child.id,
-        {
-          provider: held.continuation.provider,
-          environmentId: held.continuation.environmentId,
-          destroyed: answer.destroyed,
-          ...(answer.detail === undefined ? {} : { detail: answer.detail }),
-        },
-        new Date(now()).toISOString(),
-        reason,
-      ).catch((error: unknown) => {
-        // The join asks this executor again, records the answer, and names the child if it cannot.
-        if (answer.destroyed) {
-          child.cleanupConfirmed = false
-          child.teardownDetail = unsavedCleanup(error)
-        }
-      })
+      const { provider, environmentId } = held.continuation
+      const receipt = { provider, environmentId, ...answer }
+      await recordEnvironmentTeardown(args, child, receipt, now(), reason)
       return true
     })()
     heldReleases.add(release)
@@ -109,7 +93,7 @@ export function bindChildTeardown<Out>(
         child.held?.continuation.handIn ||
         child.recoveryPending === true ||
         child.teardownPermanent === true ||
-        child.askTeardown === undefined
+        (child.askTeardown === undefined && !child.cleanupUnsaved)
       ) {
         return false
       }
@@ -148,6 +132,11 @@ export function bindChildTeardown<Out>(
             // Descendants first: a manager's teardown confirms only once its own tree has.
             const nested = child.readNestedScope?.()
             if (nested !== undefined) await retryUnconfirmedTeardowns(nested)
+            if (child.cleanupUnsaved) {
+              child.cleanupConfirmed = true
+              child.teardownDetail = undefined
+              return
+            }
             // A settlement request that missed its acknowledgement window is still this child's
             // request in flight; the asker hands it back rather than sending another beside it.
             const receipt = await child.askTeardown!('brutalKill')
@@ -233,15 +222,11 @@ export function bindChildTeardown<Out>(
     // Snapshot duplicate guards once for the whole sweep.
     const prior = released.length > 0 ? ((await args.journal.loadTree(args.root)) ?? []) : []
     for (const { child, receipts } of released) {
-      for (const receipt of receipts) {
-        await appendEnvironmentTeardown(
-          args.journal,
-          args.root,
-          child.id,
-          receipt,
-          new Date(now()).toISOString(),
-        )
-      }
+      let saved = true
+      for (const receipt of receipts)
+        saved = (await recordEnvironmentTeardown(args, child, receipt, now())) && saved
+      // The next pass asks again and records the answer.
+      if (!saved) continue
       // Only acknowledged native receipts may reduce a paused child's remaining backing.
       await child.admission.prepareAccounting?.()
       // Close only after this pass's release and confirmation acknowledgements. A manager

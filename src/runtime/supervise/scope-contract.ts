@@ -227,6 +227,8 @@ export interface LiveChild {
    *  and its fallback delete are both bounded, and it never rejects. */
   parking?: Promise<void>
   parkingFinished?: true
+  /** Why the record of this worker's published files is missing; the files themselves exist. */
+  handInFilesUnsaved?: string
   /** The environment admission of this child's current invocation: what a continuation reuses. */
   readEnvironmentAdmission?: () => RetainedRunEnvironmentAdmission | undefined
   acceptedResult?: ExecutorResult<unknown>
@@ -262,6 +264,8 @@ export interface LiveChild {
   /** True only after executor teardown returned `{ destroyed: true }`. A failed/unknown cleanup
    * retains the shared capacity slot so replacement work cannot exceed the physical live count. */
   cleanupConfirmed: boolean
+  /** The environment is confirmed gone and only the record of it is missing: write, never ask. */
+  cleanupUnsaved?: true
   /** True once `next()` has yielded this child's settlement. */
   delivered: boolean
   /** The executor's out-of-band inbox, captured at spawn — backs `scope.send`. */

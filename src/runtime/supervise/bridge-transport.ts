@@ -204,8 +204,11 @@ export function bridgeWorkerHandInCheck(args: {
   sessionId: string
   harness: string
   prior?: BridgeWorkerHandIn
+  /** The manager returned work to this exact worker, so an unconfirmed start is refused. Any other
+   *  resume reopens the session as it is. */
+  steered: boolean
   onReviewable: (handIn: BridgeWorkerHandIn, check: (signal: AbortSignal) => Promise<void>) => void
-  /** Record why a returned round that ran cannot be returned again. Its result stands. */
+  /** Record what a returned round could not confirm. The round and its result stand. */
   onUnavailable: (reason: string) => Promise<void>
 }) {
   const { seam, sessionId, harness, prior } = args
@@ -224,7 +227,7 @@ export function bridgeWorkerHandInCheck(args: {
   }
   return async (signal: AbortSignal, stage: 'start' | 'finish'): Promise<void> => {
     if (stage === 'start') {
-      if (prior) await confirm(prior, signal)
+      if (prior && args.steered) await confirm(prior, signal)
       return
     }
     const current = await read(signal)

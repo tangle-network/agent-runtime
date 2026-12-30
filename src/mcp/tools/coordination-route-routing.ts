@@ -6,7 +6,6 @@ import { detachedFrozen } from '../../runtime/supervise/snapshot'
 import type {
   CoordinationToolsOptions,
   ResolvedContinuity,
-  ResumeFallback,
   SettledWorker,
   SpawnAdmission,
 } from './coordination-contracts'
@@ -95,7 +94,7 @@ type RouteDeps = {
     requested: ContinuityMode | undefined,
     profileName: string | undefined,
     key: string | undefined,
-    routeFallback?: ResumeFallback,
+    route?: Pick<RouteOnSettleEdge, 'onResumeUnavailable'>,
   ) => Promise<ResolvedContinuity>
   /** Whether an earlier process settled this spawn key done, so admitting it runs nothing. */
   readonly isCommitted: (key: string) => boolean
@@ -456,12 +455,7 @@ async function fireNodes(
     const replayed = edge.continuity === 'resume' && state.isCommitted(key)
     const resolved: ResolvedContinuity =
       edge.continuity === 'resume' && !replayed
-        ? await state.resolveContinuity(
-            'resume',
-            target.node,
-            undefined,
-            edge.onResumeUnavailable ?? 'session',
-          )
+        ? await state.resolveContinuity('resume', target.node, undefined, edge)
         : { continuity: 'fresh' }
     const continuity: ResolvedContinuity =
       'error' in resolved && resolved.error === 'resume-no-prior'

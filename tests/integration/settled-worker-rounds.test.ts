@@ -9,8 +9,9 @@ import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import { createTangleProvider } from '@tangle-network/agent-provider-tangle'
 import { type RetainedWorkspacePublication, Sandbox } from '@tangle-network/sandbox'
 import { expect, it, onTestFinished } from 'vitest'
-import { createCoordinationTools } from '../../src/mcp/tools/coordination-manager'
 import { BackendTransportError } from '../../src/index'
+import type { MakeWorkerAgent } from '../../src/mcp/tools/coordination-contracts'
+import { createCoordinationTools } from '../../src/mcp/tools/coordination-manager'
 import { recordValue } from '../../src/record-value'
 import {
   createFileRunContext,
@@ -20,7 +21,14 @@ import {
 } from '../../src/runtime/index'
 import type { ExecutorConfig } from '../../src/runtime/supervise/executor-config'
 import type { JudgeWorker } from '../../src/runtime/supervise/judgement'
+import {
+  retainedExecutorContext,
+  retainedExecutorSeamKey,
+} from '../../src/runtime/supervise/retained-executor'
 import type {
+  AgentSpec,
+  ExecutorFactory,
+  ExecutorResult,
   SpawnEvent,
   SpawnJournal,
   UnconfirmedTeardown,
@@ -568,18 +576,30 @@ it('returns three hand-ins through the Sandbox SDK and releases the box between 
   expect(state.lost.toSorted()).toEqual(state.boxes.map((box) => box.id).toSorted())
 }, 90_000)
 
-/** Two workers in turn on one place, each in a box of its own. `loses` fails one journal write. */
-async function settleTwoWorkers(control: object, loses?: (event: SpawnEvent) => boolean) {
+/** One cleanup write and its two retries. */
+const everyTry = 3
+
+type Coordination = ReturnType<typeof createCoordinationTools>
+
+/** Two workers in turn on one place, each in a box of its own. `loses` picks a worker's journal
+ *  writes to fail, the first `tries` of them. `after` acts once both workers have settled. */
+async function settleTwoWorkers(
+  control: object,
+  loses?: (event: SpawnEvent) => boolean,
+  tries = everyTry,
+  after?: (coordination: Coordination, first: string) => Promise<void>,
+) {
   const { fixture, backend } = await startSandboxes(control)
   const runId = 'worker-cleanup'
   const context = createFileRunContext(join(fixture.directory, 'run'))
-  let lost: SpawnEvent | undefined
+  const lost: SpawnEvent[] = []
   const journal: SpawnJournal = {
     loadTree: (root, hint) => context.journal.loadTree(root, hint),
     beginTree: (root, at) => context.journal.beginTree(root, at),
     async appendEvent(root, event) {
-      if (lost === undefined && loses?.(event)) {
-        lost = event
+      const { id } = lost[0] ?? event
+      if (lost.length < tries && event.id === id && loses?.(event)) {
+        lost.push(event)
         throw new Error('the disk refused this record')
       }
       await context.journal.appendEvent(root, event)
@@ -621,6 +641,7 @@ async function settleTwoWorkers(control: object, loses?: (event: SpawnEvent) => 
           })
         }
         unconfirmed = scope.workerCapacity.unconfirmed
+        await after?.(coordination, ids[0]!)
         return 'collected'
       },
     },
@@ -652,7 +673,7 @@ async function settleTwoWorkers(control: object, loses?: (event: SpawnEvent) => 
   expect(state.runs).toHaveLength(2)
   expect(new Set(state.runs.map((run) => run.environmentId)).size).toBe(2)
   const events = (await context.journal.loadTree(runId)) ?? []
-  return { result, state, events, ids, unconfirmed, reported, lost: () => lost }
+  return { result, state, events, ids, unconfirmed, reported, lost }
 }
 
 it('gives the next worker the only place and names a box it could not stop or delete', async () => {
@@ -679,32 +700,86 @@ it.each<[string, object, (event: SpawnEvent) => boolean]>([
     { refuseFirstBoxCleanup: ['stop'] },
     (event) => event.kind === 'teardown-confirmed',
   ],
-  ['a stopped box released at the end', {}, (event) => event.kind === 'environment-teardown'],
+  [
+    'a stopped box released at the end',
+    {},
+    (event) => event.kind === 'environment-teardown' && event.destroyed,
+  ],
 ])('keeps a finished run and reports it when the record of %s is lost', async (_, control, loses) => {
   const run = await settleTwoWorkers(control, loses)
-  const lost = run.lost()
-  expect(lost).toBeDefined()
+  const { id, kind } = run.lost[0]!
+  expect(run.lost).toHaveLength(everyTry)
+  expect(run.lost).toEqual(Array(everyTry).fill(expect.objectContaining({ id, kind })))
   expect(
-    run.events.filter((event) => event.kind === 'teardown-pending' && event.id === lost!.id),
+    run.events.filter((event) => event.kind === 'teardown-pending' && event.id === id),
   ).toMatchObject([{ detail: expect.stringContaining('the disk refused this record') }])
-  // The join asked again and saved the answer, so nothing is left to name.
+  expect(run.reported.filter((event) => event.target === 'agent.record')).toMatchObject([
+    { phase: 'error', payload: { childId: id, record: kind } },
+  ])
+  // The join saved what it knew, so nothing is left to name.
   expect(
-    run.events.filter((event) => event.kind === 'teardown-confirmed' && event.id === lost!.id),
+    run.events.filter((event) => event.kind === 'teardown-confirmed' && event.id === id),
   ).toHaveLength(1)
   expect(run.result.teardownUnconfirmed ?? []).toEqual([])
   expect(run.state.lost.toSorted()).toEqual(run.state.boxes.map((box) => box.id).toSorted())
 }, 120_000)
 
-it('keeps a finished run and reports it when the record of its hand-in files is lost', async () => {
+it('writes a cleanup record again before calling it lost', async () => {
+  const run = await settleTwoWorkers(
+    { refuseFirstBoxCleanup: ['stop'] },
+    (event) => event.kind === 'teardown-confirmed',
+    1,
+  )
+  expect(run.lost).toHaveLength(1)
+  expect(run.events).toContainEqual(run.lost[0])
+  expect(run.reported.filter((event) => event.target === 'agent.record')).toEqual([])
+  expect(run.events.filter((event) => event.kind === 'teardown-pending')).toEqual([])
+}, 120_000)
+
+it('keeps a finished run and names its box when the join cannot record that either', async () => {
+  const run = await settleTwoWorkers(
+    { refuseFirstBoxCleanup: ['stop', 'delete'] },
+    (event) => event.kind === 'teardown-pending' || event.kind === 'teardown-unconfirmed',
+    2 * everyTry,
+  )
+  expect(run.lost.map((event) => event.kind)).toEqual([
+    ...Array(everyTry).fill('teardown-pending'),
+    ...Array(everyTry).fill('teardown-unconfirmed'),
+  ])
+  expect(run.result.teardownUnconfirmed).toMatchObject([
+    {
+      id: run.ids[0],
+      environments: [{ environmentId: run.state.boxes[0]!.id }],
+      detail: expect.stringContaining('the disk refused this record'),
+    },
+  ])
+  expect(
+    run.reported.flatMap((event) => (event.target === 'agent.record' ? [event.payload] : [])),
+  ).toMatchObject([{ record: 'teardown-pending' }, { record: 'teardown-unconfirmed' }])
+}, 120_000)
+
+it('keeps a finished run and says so when the record of its hand-in files is lost', async () => {
+  let refused: Record<string, unknown> | undefined
   const run = await settleTwoWorkers(
     {},
     (event) => event.kind === 'execution-evidence' && event.purpose === 'hand-in-files',
+    1,
+    async (coordination, workerId) => {
+      const call = (name: string, args: object) =>
+        coordination.tools.find((tool) => tool.name === name)!.handler(args)
+      await call('cancel_worker', { workerId })
+      refused = recordValue(await call('steer_agent', { workerId, instruction: 'Add a legend.' }))
+    },
   )
+  expect(refused).toMatchObject({
+    error: 'resume-unavailable',
+    handoff: { files: { status: 'record-lost', reason: 'the disk refused this record' } },
+  })
   expect(run.reported.filter((event) => event.target === 'agent.record')).toMatchObject([
     {
       phase: 'error',
       payload: {
-        childId: run.lost()!.id,
+        childId: run.lost[0]!.id,
         record: 'hand-in-files',
         error: 'the disk refused this record',
       },
@@ -774,6 +849,12 @@ it('deletes a sandbox it holds for a return before the run parks', async () => {
   expect(events.findIndex((event) => event.kind === 'run-parked')).toBeGreaterThan(released)
 }, 120_000)
 
+const offlineAuthor = {
+  name: 'author',
+  harness: 'codex',
+  model: { provider: 'offline', default: 'fixture-model' },
+}
+
 type CallTool = (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>
 
 /** A Bridge worker that finished one round, then what `next` does with it. `row` answers a read of
@@ -837,7 +918,8 @@ async function afterBridgeRound(
           }
           return report
         }
-        const first = await call('spawn_worker', { profile: bridgeWorker, task: 'First question.' })
+        const assignment = { profile: offlineAuthor, task: 'First question.' }
+        const first = await call('spawn_worker', assignment)
         await next(call, String(first.workerId))
         return 'collected'
       },
@@ -856,12 +938,6 @@ async function afterBridgeRound(
   )
   expect(result, JSON.stringify(result)).toMatchObject({ kind: 'winner', out: 'collected' })
   return { turns, outputs }
-}
-
-const bridgeWorker = {
-  name: 'author',
-  harness: 'codex',
-  model: { provider: 'offline', default: 'fixture-model' },
 }
 
 it('keeps the result of a returned Bridge round it cannot confirm, and returns it no more', async () => {
@@ -886,4 +962,133 @@ it('keeps the result of a returned Bridge round it cannot confirm, and returns i
     expect.objectContaining({ content: 'answer 1' }),
     expect.objectContaining({ content: 'answer 2' }),
   ])
+}, 120_000)
+
+it('runs a resume by name although Bridge is slow to say which conversation it holds', async () => {
+  // Bridge answers the read after the first round and leaves every later one open.
+  let reads = 0
+  const { turns, outputs } = await afterBridgeRound(
+    () => (++reads === 1 ? { internalId: 'native-1' } : undefined),
+    async (call, workerId) => {
+      const steered = await call('steer_agent', { workerId, instruction: 'Second question.' })
+      expect(steered).toMatchObject({ error: 'resume-unavailable' })
+      const resumed = await call('spawn_worker', {
+        profile: offlineAuthor,
+        task: 'Second question.',
+        continuity: 'resume',
+      })
+      expect(resumed).toMatchObject({
+        continuity: 'resume-pending',
+        continuityNote: expect.stringContaining('resume-unverified'),
+      })
+    },
+  )
+  expect(turns.map((turn) => turn.session_id)).toEqual(Array(2).fill(turns[0]!.session_id))
+  expect(outputs).toHaveLength(2)
+}, 120_000)
+
+/** The same workers, each reporting that it used none of the places it was granted. */
+function reportingPlaces(make: MakeWorkerAgent): MakeWorkerAgent {
+  const measured = (result: ExecutorResult<unknown>): ExecutorResult<unknown> => ({
+    ...result,
+    spent: { ...result.spent, resources: { places: { unit: 'place', amount: 0, known: true } } },
+  })
+  return (profile, context) => {
+    const worker = make(profile, context) as ReturnType<MakeWorkerAgent> & {
+      executorSpec: AgentSpec
+    }
+    const factory = worker.executorSpec.executorFactory!
+    const executorFactory: ExecutorFactory<unknown> = (spec, ctx) => {
+      const retained = retainedExecutorContext(ctx)!
+      const executor = factory(spec, {
+        ...ctx,
+        seams: {
+          ...ctx.seams,
+          [retainedExecutorSeamKey]: {
+            ...retained,
+            onResult: (result: ExecutorResult<unknown>) => retained.onResult(measured(result)),
+          },
+        },
+      })
+      const artifact = executor.resultArtifact.bind(executor)
+      executor.resultArtifact = () => measured(artifact())
+      return executor
+    }
+    return Object.assign(worker, { executorSpec: { ...worker.executorSpec, executorFactory } })
+  }
+}
+
+it('gives back what a stopped worker was granted, also to the process that resumes the run', async () => {
+  const { fixture, backend } = await startSandboxes({})
+  const runDir = join(fixture.directory, 'run')
+  const task = 'Collect a document.'
+  const grant = (limit: number) => ({ places: { unit: 'place', limit } })
+  const options = {
+    runId: 'stopped-grant',
+    rootIdentity: {
+      profileDigest: canonicalCandidateDigest({ name: 'editor' }),
+      taskDigest: canonicalCandidateDigest(task),
+    },
+    budget: { maxIterations: 8, maxTokens: 4000, resources: grant(2) },
+    signal: AbortSignal.timeout(60_000),
+  }
+  const context = createFileRunContext(runDir)
+  const stopped = Promise.withResolvers<void>()
+  let down = false
+  const journal: SpawnJournal = {
+    loadTree: (root, hint) => context.journal.loadTree(root, hint),
+    beginTree: (root, at) => context.journal.beginTree(root, at),
+    async appendEvent(root, event) {
+      if (down) throw new Error('the disk is gone')
+      await context.journal.appendEvent(root, event)
+      if (event.kind === 'environment-teardown' && event.stopped) stopped.resolve()
+    },
+  }
+  const first = createSupervisor().run(
+    {
+      name: 'editor',
+      async act(_input, scope) {
+        const coordination = createCoordinationTools({
+          scope,
+          blobs: context.blobs,
+          makeWorkerAgent: reportingPlaces(workerFromBackend(backend)),
+          perWorker: { maxIterations: 2, maxTokens: 1000, resources: grant(1) },
+        })
+        await coordination.ready()
+        const spawn = coordination.tools.find((tool) => tool.name === 'spawn_worker')!
+        const assignment = {
+          profile: offlineAuthor,
+          task: `Draft the document. Remember brief-${randomUUID()}.`,
+        }
+        const workerId = String(recordValue(await spawn.handler(assignment))?.workerId)
+        await coordination.awaitSettlement([workerId], scope.signal)
+        await bounded('the journal says the box was stopped', stopped.promise, 20_000)
+        // The process loses its storage before the join could write anything more.
+        down = true
+        await spawn.handler(assignment)
+      },
+    },
+    task,
+    { ...context, ...options, journal },
+  )
+  await expect(first).rejects.toThrow('durable state unavailable')
+  const events = (await context.journal.loadTree(options.runId)) ?? []
+  // The stop is on record, and it does not claim that the box is gone.
+  expect(events.filter((event) => event.kind === 'environment-teardown')).toMatchObject([
+    { stopped: true, destroyed: false },
+  ])
+  expect(events.filter((event) => event.kind === 'teardown-confirmed')).toEqual([])
+
+  let places: unknown
+  await createSupervisor().run(
+    {
+      name: 'editor',
+      async act(_input, scope) {
+        places = scope.budget.resources?.places
+      },
+    },
+    task,
+    { ...createFileRunContext(runDir), ...options },
+  )
+  expect(places).toMatchObject({ reserved: 0, committed: 0, known: true })
 }, 120_000)

@@ -47,7 +47,7 @@ import {
   sameNodeExecutionIdentity,
 } from './scope-identity'
 import { ScopeKeyRegistry } from './scope-key-registry'
-import { appendTeardownConfirmation, unsavedCleanup } from './scope-settlement'
+import { recordEnvironmentTeardown, recordTeardownConfirmed } from './scope-settlement'
 import { detachedSnapshot } from './snapshot'
 import { traceRootWriter } from './trace-root'
 import { runtimeOwnedNestedDriverTreeRoot } from './tree-key'
@@ -563,28 +563,21 @@ class ScopeSpawner<Out> {
           // attached through the asynchronous stop; the judged task's own deadline has ended.
           cleanup.clearChildDeadline?.()
           live.parking = live.parking.then(async () => {
+            const { args, now } = this.deps
+            const stopped = live.held?.continuation
+            if (live.cleanupConfirmed) await recordTeardownConfirmed(args, live, now())
+            else if (stopped?.handIn) {
+              // A stopped box no longer runs on what this worker was granted; its files remain.
+              const { provider, environmentId } = stopped
+              const receipt = { provider, environmentId, destroyed: false }
+              if (await recordEnvironmentTeardown(args, live, receipt, now(), 'stopped'))
+                budgetLeases.get(args.pool)?.acknowledgeTeardown(live.admission.ticket)
+            }
             // A sandbox whose stop and delete both went unconfirmed never blocks the next worker,
             // which always gets an environment of its own: only a confirmed stop is handed on.
             // `workerCapacity.unconfirmed` and the join name what may still be running.
             this.releaseStart(permit, cleanup)
-            if (live.cleanupConfirmed || live.held?.continuation.handIn)
-              budgetLeases.get(this.deps.args.pool)?.acknowledgeTeardown(live.admission.ticket)
             live.parkingFinished = true
-            if (!live.cleanupConfirmed) return
-            try {
-              await appendTeardownConfirmation(
-                this.deps.args.journal,
-                this.deps.args.root,
-                live.id,
-                new Date(this.deps.now()).toISOString(),
-                true,
-              )
-            } catch (error) {
-              // The join asks this executor again, records the answer, and names the child if it
-              // cannot.
-              live.cleanupConfirmed = false
-              live.teardownDetail = unsavedCleanup(error)
-            }
           })
         } else this.releaseStart(permit, cleanup)
       })

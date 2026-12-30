@@ -14,6 +14,7 @@ import { type BridgeWorkerHandIn, bridgeWorkerHandInCheck } from './bridge-trans
 import { type DeliverableSpec, gateFactoryOnDeliverable } from './completion-gate'
 import { profileBridgeWireModel, profileProviderModel } from './model-policy'
 import {
+  NoSessionToReopenError,
   type RetainedExecutorContext,
   retainedExecutorContext,
   retainedExecutorSeamKey,
@@ -49,12 +50,12 @@ import { WORKER_TRACE_PROPAGATION } from './worker-trace'
  * ahead of the worker seam.
  *
  * A verified resume (`resume.handIn`) requires the exact session and workspace of a settled
- * hand-in, checked again before dispatch. Scope owns the stopped provider sandbox. A Bridge worker
- * verifies the external session's actual native mapping and working directory. Any other resume
- * reopens the earlier worker's session by its id, unverified: a Bridge session id is the harness
- * conversation key, and a provider worker gets a new environment, so a provider does it only for a
- * route or a declared default (`resume.sessionOnly`), never for a demand to keep the work. These
- * bindings expire with the process that supervised the worker.
+ * hand-in. Scope owns the stopped provider sandbox. A Bridge worker verifies the external session's
+ * actual native mapping and working directory, once more before a steered round starts. Any other
+ * resume reopens the earlier worker's session by its id, unverified: a Bridge session id is the
+ * harness conversation key, and a provider worker gets a new environment, so a provider refuses it
+ * to a manager that asked by name (`resume.demand`). These bindings expire with the process that
+ * supervised the worker.
  */
 export function workerFromBackend(
   backend: ExecutorConfig,
@@ -233,6 +234,7 @@ export function workerWithDeliverable(
           sessionId: boundSessionId,
           harness: profile.harness,
           prior: prior?.bridge,
+          steered: spawnContext?.resume?.demand === 'steer',
           onReviewable: (bridge, check) => register({ sessionId: boundSessionId, bridge }, check),
           onUnavailable: async (reason) => {
             const evidence = { kind: 'hand-in-unavailable', reason }
@@ -356,22 +358,25 @@ function reopenedSession(
   sessions: ReadonlyMap<string, string>,
 ): string | undefined {
   if (context?.continuity !== 'resume') return undefined
-  if (backend.backend !== 'bridge' && backend.backend !== 'provider')
-    throw new WorkerHandInUnavailableError(
-      `workerFromBackend: the '${backend.backend}' backend keeps no session a resume could reopen`,
-    )
-  // The earlier environment is gone or unverified, and only it is known to hold the conversation.
-  if (backend.backend === 'provider' && !context.resume?.sessionOnly)
-    throw new WorkerHandInUnavailableError(
-      'workerFromBackend: worker resume requires a verified settled hand-in',
-    )
-  const session = context.resume && sessions.get(context.resume.ofWorker)
-  if (session === undefined)
-    throw new WorkerHandInUnavailableError(
-      `workerFromBackend: this process bound no ${backend.backend} session for the earlier worker`,
-    )
-  return session
+  const { resume } = context
+  if (resume?.demand && backend.backend === 'provider')
+    throw new WorkerHandInUnavailableError(providerResumeRefusal)
+  const session = resume && sessions.get(resume.ofWorker)
+  if (session !== undefined) return session
+  const Refusal = resume?.demand ? WorkerHandInUnavailableError : NoSessionToReopenError
+  throw new Refusal(
+    `This process holds no ${backend.backend} session of the earlier worker. ` +
+      'Start a fresh worker and give it what it needs from this handoff.',
+  )
 }
+
+/** Why a provider refuses to resume by name, and what the manager can do. */
+export const providerResumeRefusal =
+  "The earlier worker's files ended with its environment, so a reopened session would start " +
+  'without them. Start a fresh worker instead: omit continuity, and put the assignment, result ' +
+  'and files this handoff names in its task or in profile.resources.files. steer_agent can ' +
+  'return work to the same files only while Runtime still holds the finished worker, which ' +
+  'needs a host that sets backend.reviewSandbox.'
 
 /**
  * The `trace-unpropagated` declaration for a worker backend, or `undefined` when the backend HAS a

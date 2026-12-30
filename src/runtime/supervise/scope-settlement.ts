@@ -4,7 +4,7 @@ import { notifyRuntimeHookEvent } from '../../runtime-hooks'
 import { settlementFailureCause } from '../failure-cause'
 import { budgetLeases, refreshBudgetLease } from './budget'
 import { errMessage } from './error-message'
-import { finishedWorkRecord } from './run-persistence'
+import { appendNonFatal, reportLostRecord } from './run-persistence'
 import { releaseManagerEnvironment, subtreeSummaryOf } from './scope-capabilities'
 import type { LiveChild, PreSeqSettled, ScopeArgs } from './scope-contract'
 import { frozenHandle } from './scope-observation'
@@ -69,33 +69,75 @@ async function appendReconciledFloor(
   })
 }
 
-/** A release receipt has the same per-child sequence discipline: outside the cursor namespace and
- *  monotonic per node, so a run released in two processes keeps its receipts ordered. */
-export async function appendEnvironmentTeardown(
-  journal: SpawnJournal,
-  root: NodeId,
-  id: NodeId,
+/** Journal what became of a settled child's environment. A lost record never ends the run. One that
+ *  said the environment is gone leaves the child unconfirmed, so the join records it again or names
+ *  the child. The sequence is per node, so a run released in two processes keeps its receipts
+ *  ordered. Answers whether the record was saved. */
+export async function recordEnvironmentTeardown(
+  args: ScopeArgs,
+  child: LiveChild,
   receipt: EnvironmentTeardownReceipt,
-  at: string,
-  heldRelease?: HeldRelease,
-): Promise<void> {
-  const seq = await nextPerNodeSeq(journal, root, 'environment-teardown', id)
-  const event: SpawnEvent = {
+  now: number,
+  why?: HeldRelease | 'stopped',
+): Promise<boolean> {
+  const reason = why === 'stopped' ? { stopped: true as const } : { heldRelease: why }
+  return await saveCleanup(args, child, 'environment-teardown', now, (seq) => ({
     kind: 'environment-teardown',
-    id,
+    id: child.id,
     provider: receipt.provider,
     environmentId: receipt.environmentId,
     destroyed: receipt.destroyed,
     ...(receipt.detail === undefined ? {} : { detail: receipt.detail }),
-    ...(heldRelease === undefined ? {} : { heldRelease }),
+    ...(why === undefined ? {} : reason),
     seq,
-    at,
-  }
-  // Only a settled child's environment is ever held.
-  await journal.appendEvent(root, heldRelease === undefined ? event : finishedWorkRecord(event))
+    at: new Date(now).toISOString(),
+  }))
 }
 
-async function nextPerNodeSeq(
+/** Journal that a settled child's executor confirmed its cleanup; the budget its environment backed
+ *  returns only once that is saved. */
+export async function recordTeardownConfirmed(
+  args: ScopeArgs,
+  child: LiveChild,
+  now: number,
+): Promise<void> {
+  const at = new Date(now).toISOString()
+  if (
+    await saveCleanup(args, child, 'teardown-confirmed', now, (seq) => ({
+      kind: 'teardown-confirmed',
+      id: child.id,
+      seq,
+      at,
+    }))
+  )
+    budgetLeases.get(args.pool)?.acknowledgeTeardown(child.admission.ticket)
+}
+
+async function saveCleanup(
+  args: ScopeArgs,
+  child: LiveChild,
+  kind: 'environment-teardown' | 'teardown-confirmed',
+  now: number,
+  event: (seq: number) => SpawnEvent,
+): Promise<boolean> {
+  try {
+    await appendNonFatal(args.journal, async (journal) => {
+      const seq = await nextPerNodeSeq(journal, args.root, kind, child.id)
+      await journal.appendEvent(args.root, event(seq))
+    })
+    return true
+  } catch (error) {
+    if (child.cleanupConfirmed) {
+      child.cleanupConfirmed = false
+      child.cleanupUnsaved = true
+      child.teardownDetail = unsavedCleanup(errMessage(error))
+    }
+    reportLostRecord(args, child.id, kind, error, now)
+    return false
+  }
+}
+
+export async function nextPerNodeSeq(
   journal: SpawnJournal,
   root: NodeId,
   kind: 'metered' | 'reconciled' | 'environment-teardown' | 'teardown-confirmed',
@@ -107,23 +149,9 @@ async function nextPerNodeSeq(
   )
 }
 
-/** An executor's acknowledged cleanup, including a child cancelled before it ran. `settled` says
- *  the child's result is already decided, so a failed write must not end the run. */
-export async function appendTeardownConfirmation(
-  journal: SpawnJournal,
-  root: NodeId,
-  id: NodeId,
-  at: string,
-  settled = false,
-): Promise<void> {
-  const seq = await nextPerNodeSeq(journal, root, 'teardown-confirmed', id)
-  const event: SpawnEvent = { kind: 'teardown-confirmed', id, seq, at }
-  await journal.appendEvent(root, settled ? finishedWorkRecord(event) : event)
-}
-
 /** Why a child whose sandbox is confirmed gone is still named: its record is missing. */
-export function unsavedCleanup(error: unknown): string {
-  return `sandbox destroyed, but the record of it could not be saved: ${errMessage(error)}`
+export function unsavedCleanup(why: string): string {
+  return `sandbox destroyed, but the record of it could not be saved: ${why}`
 }
 
 export async function appendAcknowledged(
@@ -164,10 +192,8 @@ export async function finalizeSettlement<Out>(
     !child.recoveryPending &&
     child.held === undefined &&
     nestedScope === undefined
-  ) {
-    await appendTeardownConfirmation(args.journal, args.root, child.id, at)
-    budgetLeases.get(args.pool)?.acknowledgeTeardown(child.admission.ticket)
-  }
+  )
+    await recordTeardownConfirmed(args, child, settledAt)
   // A terminal cursor must never hide inference that has not reached the parent journal.
   if (settlement.metered) {
     await appendSettlementMetering(args.journal, args.root, child.id, settlement.metered, at)

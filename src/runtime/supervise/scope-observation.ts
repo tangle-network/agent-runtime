@@ -211,6 +211,8 @@ export const scopeNodeReaders = new WeakMap<
     readonly root: NodeId
     readonly read: (id: NodeId) => NodeSnapshot | undefined
     readonly handInEvents?: (id: NodeId) => Promise<SpawnEvent[]>
+    /** Why the record of a worker's published files is missing, when it is. */
+    readonly handInFilesUnsaved?: (id: NodeId) => string | undefined
     readonly childCount: number
     readonly counts: { readonly live: number; readonly queued: number }
     readonly freeSlots: number | null

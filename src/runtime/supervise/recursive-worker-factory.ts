@@ -13,6 +13,7 @@ import { buildNestedManagerDeps, type ManagedChild, type OwnFlow } from './neste
 import {
   NoSessionToReopenError,
   registerRetainedExecutorPreparation,
+  WorkerHandInUnavailableError,
 } from './retained-executor'
 import { createExecutor } from './runtime'
 import {
@@ -32,7 +33,7 @@ import {
   assertProfileContract,
   isExternalSupervisor,
 } from './supervise-profile-admission'
-import { withModelSubstitution } from './supervise-worker-backend'
+import { providerResumeRefusal, withModelSubstitution } from './supervise-worker-backend'
 import {
   ownSubmissionDeliverable,
   providerVisibleProfile,
@@ -55,10 +56,11 @@ export function recursiveWorkerFactoryFor(env: WorkerTreeEnv, seat: ParentSeat):
     if (admitted.workerKind === 'leaf')
       return leafWorker(env, seat, admitted, spawnContext, recovering)
     // A recovered manager re-enters its own journaled execution, however that spawn was admitted.
-    if (!recovering && spawnContext.continuity === 'resume')
-      throw new NoSessionToReopenError(
-        'a finished managed worker has no retained hand-in to resume',
-      )
+    if (!recovering && spawnContext.continuity === 'resume') {
+      if (spawnContext.resume?.demand && env.setup.options.backend?.backend === 'provider')
+        throw new WorkerHandInUnavailableError(providerResumeRefusal)
+      throw new NoSessionToReopenError('a finished manager keeps no session to reopen')
+    }
     // Only a leaf executor can be decided around; a derive node never runs unmemoized silently.
     const name = admitted.authorized.name ?? ''
     if (seat.depth === 1 && env.setup.options.deriveNodes?.names.includes(name))

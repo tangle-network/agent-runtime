@@ -1,9 +1,5 @@
 import { HARNESS_TRANSCRIPT_DENY } from '@tangle-network/harness-sessions'
-import {
-  type RetainedWorkspacePublication,
-  type SandboxInstance,
-  SDK_TIMEOUTS,
-} from '@tangle-network/sandbox'
+import type { RetainedWorkspacePublication, SandboxInstance } from '@tangle-network/sandbox'
 import { ValidationError } from '../../errors'
 import { environmentLookupDeadline } from '../retained-interactive-lifecycle'
 import { runAbortable } from '../supervise/abortable'
@@ -24,6 +20,10 @@ export function handInFilePaths(paths: readonly string[] = []): string[] {
   ]
 }
 
+/** A finished worker's place waits for its stop, so the stop and the publication of its files get
+ *  two minutes together, not a snapshot's ten. Past that the caller deletes the sandbox instead. */
+const HAND_IN_STOP_TIMEOUT_MS = 120_000
+
 /** Stop the exact filesystem while a manager reviews the hand-in. Cold reconstruction with a
  * different incarnation cannot prove that the native conversation store survived. */
 export async function parkReviewSandbox(
@@ -34,7 +34,7 @@ export async function parkReviewSandbox(
   paths: string[],
   onPublication?: (publication: RetainedWorkspacePublication) => Promise<void>,
 ): Promise<StoppedWorkerHandIn> {
-  const signal = AbortSignal.any([parentSignal, AbortSignal.timeout(SDK_TIMEOUTS.snapshot)])
+  const signal = AbortSignal.any([parentSignal, AbortSignal.timeout(HAND_IN_STOP_TIMEOUT_MS)])
   const lookup = (id: string, signal: AbortSignal) => {
     const bound = AbortSignal.any([signal, environmentLookupDeadline()])
     return runAbortable(

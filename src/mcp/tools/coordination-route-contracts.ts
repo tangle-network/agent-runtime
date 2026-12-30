@@ -136,11 +136,10 @@ export interface RouteOnSettleEdge {
    *  when it has one. */
   readonly continuity: ContinuityMode
   /** With `'resume'`: what the edge does when Runtime cannot verify the target's earlier workspace
-   *  and conversation. `'refuse'` ends the flow with `resume-unavailable`; `'fresh'` starts the
-   *  target over. Absent, the backend may reopen the earlier session by its id in a new workspace,
-   *  and a target with no session in this process starts fresh. The traversal's `reason` says what
-   *  was not kept. */
-  readonly onResumeUnavailable?: 'refuse' | 'fresh'
+   *  and conversation. `'refuse'` ends the flow with `resume-unavailable`. Absent, the backend
+   *  reopens the earlier session by its id, on a provider in a new workspace, and a target with no
+   *  session in this process starts fresh. The traversal's `reason` says what was not kept. */
+  readonly onResumeUnavailable?: 'refuse'
   /** A seeded choice made on each traversal and handed to every node the edge starts. */
   readonly draw?: RouteDraw
 }

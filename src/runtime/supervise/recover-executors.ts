@@ -624,7 +624,13 @@ function heldSpawnBudgets(
       )
       const cleanupConfirmed =
         closed.retainedExecution === 'released' ||
-        owned.some((event, index) => event.kind === 'teardown-confirmed' && index > lastAdmission)
+        owned.some(
+          (event, index) =>
+            index > lastAdmission &&
+            (event.kind === 'teardown-confirmed' ||
+              (event.kind === 'environment-teardown' &&
+                (event.stopped || (event.destroyed && event.heldRelease !== undefined)))),
+        )
       reservation = completedLeafBacking(
         reservation,
         closed.spent,

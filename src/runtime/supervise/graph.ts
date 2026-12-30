@@ -248,10 +248,10 @@ export type GraphEdge =
       readonly continuity?: ContinuityMode
       /** Only with `continuity: 'resume'`: what the edge does when Runtime cannot verify the
        *  target's earlier workspace and conversation. `'refuse'` ends the flow with
-       *  `resume-unavailable`; `'fresh'` starts the target over. Omit it and the backend may reopen
-       *  the earlier session by its id in a new workspace, while a target with no session left in
-       *  this process starts fresh. Either way the traversal's `reason` says what was not kept. */
-      readonly onResumeUnavailable?: 'refuse' | 'fresh'
+       *  `resume-unavailable`. Omit it and the backend reopens the earlier session by its id, on a
+       *  provider in a new workspace, while a target with no session left in this process starts
+       *  fresh. Either way the traversal's `reason` says what was not kept. */
+      readonly onResumeUnavailable?: 'refuse'
       /** A seeded uniform choice among the elements of a settled list, made each time the edge
        *  fires and handed to its target as `task.draw = { seed, firing, index, count, item }`. The
        *  index is a pure function of the seed, the edge id and which firing of the edge it is

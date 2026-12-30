@@ -529,8 +529,12 @@ export type SpawnEvent =
       environmentId: string
       destroyed: boolean
       detail?: string
-      /** Present when the environment was held after a budget stop: why the hold ended. */
+      /** Present when a settled worker's environment was held for its continuation: why the hold
+       *  ended. */
       heldRelease?: HeldRelease
+      /** The settled worker's environment was confirmed stopped and is held for a return, so what
+       *  the worker was granted is free again. Its files still exist: `destroyed` stays false. */
+      stopped?: true
       /** Runtime stopped continuing in this environment without destroying it, outside any
        *  release: its release was already receipted unconfirmed, or a seat change needed it
        *  running, and the provider did not confirm it running (`detail` says what it answered).

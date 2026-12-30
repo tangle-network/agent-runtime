@@ -1,6 +1,5 @@
 import { contentAddress, contentAddressInSlices } from '../../durable/content-address'
 import { ValidationError } from '../../errors'
-import { notifyRuntimeHookEvent } from '../../runtime-hooks'
 import { persistHarnessTranscript } from '../harness-transcript'
 import type { RetainedRunEnvironmentAdmission } from '../retained-run-types'
 import { budgetUsd, chargedTokens, usdLimitHolds } from '../util'
@@ -16,6 +15,7 @@ import {
   type RetainedExecutorContext,
   WorkerHandInUnavailableError,
 } from './retained-executor'
+import { reportLostRecord } from './run-persistence'
 import { DEFAULT_BUDGET_STOP_HOLD_MS } from './scope-capabilities'
 import { childNode } from './scope-child-start'
 import type { ChildAdmission, LiveChild, ScopeArgs } from './scope-contract'
@@ -222,17 +222,9 @@ export function createChildRetention({
       try {
         await writeEvidence(out, purpose)
       } catch (error) {
-        // The settled result stands without its hand-in record, so only an observer can be told.
-        if (purpose !== undefined)
-          notifyRuntimeHookEvent(args.hooks, {
-            id: `${id}:${purpose}:unsaved`,
-            runId: args.root,
-            target: 'agent.record',
-            phase: 'error',
-            timestamp: now(),
-            parentId: args.parentId,
-            payload: { childId: id, record: purpose, error: errMessage(error) },
-          })
+        // The settled result stands without its hand-in record.
+        if (purpose !== undefined) reportLostRecord(args, id, purpose, error, now())
+        if (purpose === 'hand-in-files') readLive().handInFilesUnsaved = errMessage(error)
         throw error
       }
     },

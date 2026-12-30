@@ -14,7 +14,7 @@ import type {
 import { isCredentialRefusal } from './credential-refusal'
 import type { DriverAttemptRecord } from './driver-attempt-evidence'
 import { causeChain, errorProperty, leavesBoxStanding } from './error-message'
-import { finishedWorkRecord } from './run-persistence'
+import { nonFatal } from './run-persistence'
 import type { ProviderSeam } from './runtime-seams'
 import { evidenceSnapshot } from './snapshot'
 import type { BinaryTextStore } from './stored-binary-text'
@@ -51,7 +51,7 @@ export interface StoppedWorkerHandIn {
 /** Runtime refused a returned round before sending its first model request. */
 export class WorkerHandInUnavailableError extends Error {}
 
-/** This kind of worker keeps no session at all, so a resume that may fall back starts it fresh. */
+/** No session of the earlier worker can be reopened, so the resume may only start it over. */
 export class NoSessionToReopenError extends WorkerHandInUnavailableError {}
 
 /** What a settled worker's stop left behind: its published files, or why it cannot return. */
@@ -161,12 +161,12 @@ export function executorEvidenceWriter(args: {
 }): NonNullable<RetainedExecutorContext['onEvidence']> {
   const traceRoots = args.traceRoots ?? traceRootWriter(args.blobs, args.nodeId)
   return async (out, purpose) => {
-    const snapshot = await evidenceSnapshot(out)
     // Hand-in evidence is written after the worker's result is decided.
-    if (purpose !== undefined && typeof snapshot === 'object' && snapshot !== null)
-      finishedWorkRecord(snapshot)
+    const blobs = purpose === undefined ? args.blobs : nonFatal(args.blobs)
+    const journal = purpose === undefined ? args.journal : nonFatal(args.journal)
+    const snapshot = await evidenceSnapshot(out)
     const outRef = await contentAddressInSlices(snapshot)
-    await args.blobs.put(outRef, snapshot)
+    await blobs.put(outRef, snapshot)
     const traceRoot = await traceRoots.writeEvidence(outRef, snapshot)
     const event: SpawnEvent = {
       kind: 'execution-evidence',
@@ -179,10 +179,7 @@ export function executorEvidenceWriter(args: {
       seq: args.nextSequence(),
       at: new Date(args.now()).toISOString(),
     }
-    await args.journal.appendEvent(
-      args.rootId,
-      purpose === undefined ? event : finishedWorkRecord(event),
-    )
+    await journal.appendEvent(args.rootId, event)
   }
 }
 

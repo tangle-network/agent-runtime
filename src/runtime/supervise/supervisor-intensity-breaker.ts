@@ -1,3 +1,4 @@
+import { wrappedJournal } from './run-persistence'
 import type { SpawnEvent, SpawnJournal, SupervisorOpts } from './types'
 
 /**
@@ -61,21 +62,24 @@ export function wrapJournalForBreaker(
       breaker.recordDown(Date.parse(ev.at))
     }
   }
-  return {
-    loadTree: (root, hint) => journal.loadTree(root, hint),
-    beginTree: (root, at) => journal.beginTree(root, at),
-    ...(journal.appendEvents === undefined
-      ? {}
-      : {
-          appendEvents: (root: string, events: ReadonlyArray<SpawnEvent>) => {
-            for (const event of events) recordDown(event)
-            const batch = journal.appendEvents?.(root, events) ?? Promise.resolve()
-            return batch
-          },
-        }),
-    appendEvent: (root, ev: SpawnEvent) => {
-      recordDown(ev)
-      return journal.appendEvent(root, ev)
+  return wrappedJournal(
+    {
+      loadTree: (root, hint) => journal.loadTree(root, hint),
+      beginTree: (root, at) => journal.beginTree(root, at),
+      ...(journal.appendEvents === undefined
+        ? {}
+        : {
+            appendEvents: (root: string, events: ReadonlyArray<SpawnEvent>) => {
+              for (const event of events) recordDown(event)
+              const batch = journal.appendEvents?.(root, events) ?? Promise.resolve()
+              return batch
+            },
+          }),
+      appendEvent: (root, ev: SpawnEvent) => {
+        recordDown(ev)
+        return journal.appendEvent(root, ev)
+      },
     },
-  }
+    journal,
+  )
 }

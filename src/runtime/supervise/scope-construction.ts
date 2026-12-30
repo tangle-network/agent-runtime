@@ -170,6 +170,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
         )
       return loadNodeEvents(args.journal, args.root, id)
     },
+    handInFilesUnsaved: (id) => children.get(id)?.handInFilesUnsaved,
     get childCount() {
       return children.size
     },

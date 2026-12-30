@@ -12,6 +12,7 @@ import {
   WorkerHandInUnavailableError,
 } from '../../runtime/supervise/retained-executor'
 import { scopeRetainedOwnerDepth } from '../../runtime/supervise/retained-owner-state'
+import { nonFatal } from '../../runtime/supervise/run-persistence'
 import { scopeNodeReaders } from '../../runtime/supervise/scope-observation'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
 import { emptyPreflightCounts, spawnRefusalReason } from './coordination-budget'
@@ -20,14 +21,14 @@ import type {
   CoordinationToolsOptions,
   ResolvedContinuity,
   ResourceRequest,
-  ResumeFallback,
   SettledWorker,
   SpawnAdmission,
   WorkerSpawnContext,
 } from './coordination-contracts'
 import { reviewableWorker } from './coordination-contracts'
-import type { ContinuityMode, WorkerResumeContext } from './coordination-messages'
+import type { ContinuityMode } from './coordination-messages'
 import { modelSubstitutionReport } from './coordination-model-attribution'
+import type { RouteOnSettleEdge } from './coordination-route-contracts'
 import { admissionWaitReport } from './coordination-worker-observation'
 import type { createWorkerOutputReader } from './worker-output'
 
@@ -131,7 +132,7 @@ export function createSpawnAdmission(deps: AdmissionDeps) {
         key: undefined,
         continuity: {
           continuity: 'resume',
-          resume: { ofWorker: workerId, sequence: prior.sequence, handIn: true },
+          resume: { ofWorker: workerId, sequence: prior.sequence, demand: 'steer' },
         },
         successorOf: workerId,
         resourcesFromPath: [],
@@ -210,22 +211,22 @@ function nodeSpawnCount({ profileNameByWorker }: AdmissionState, name: string): 
  *     that is what steer is for, and the error says so;
  *   - resume under a semantic `key` refuses (`resume-with-key`) — a key makes an assignment
  *     run-once, resume explicitly runs the node again;
- *   - with no verified hand-in, a route or the DECLARED default takes its `fallback` and carries a
- *     note of what was not kept. An explicit demand goes to the worker seam, which resumes its own
- *     session or refuses (`resume-unavailable`).
+ *   - a prior worker only an earlier process knew refuses an explicit demand and a `refuse` route
+ *     (`resume-unavailable`); any other route or the DECLARED default starts fresh and says so.
  */
 async function resolveContinuity(
   state: AdmissionState,
   requested: ContinuityMode | undefined,
   profileName: string | undefined,
   key: string | undefined,
-  routeFallback?: ResumeFallback,
+  route?: Pick<RouteOnSettleEdge, 'onResumeUnavailable'>,
 ): Promise<ResolvedContinuity> {
   const declared =
     profileName === undefined ? 'fresh' : (state.opts.continuityByProfile?.[profileName] ?? 'fresh')
   const wantsResume = requested === 'resume' || (requested === undefined && declared === 'resume')
   if (!wantsResume) return { continuity: 'fresh' }
-  const fallback = routeFallback ?? (requested === undefined ? 'session' : undefined)
+  const demand = requested === 'resume' && route === undefined ? ('spawn' as const) : undefined
+  const onUnavailable = route?.onResumeUnavailable
   if (profileName === undefined || profileName.length === 0) {
     return {
       error: 'resume-unnamed-profile',
@@ -257,8 +258,7 @@ async function resolveContinuity(
   if (prior === undefined) {
     const cold = await coldWorkerForNode(state, profileName)
     if (cold !== undefined) {
-      if (fallback === 'session' || fallback === 'fresh')
-        return { continuity: 'fresh', note: STARTED_FRESH }
+      if (!demand && !onUnavailable) return { continuity: 'fresh', note: STARTED_FRESH }
       return {
         error: 'resume-unavailable',
         priorWorkerId: cold,
@@ -276,35 +276,11 @@ async function resolveContinuity(
         "pass 'fresh').",
     }
   }
-  const resume = { ofWorker: prior, sequence: nodeSpawnCount(state, profileName) + 1 }
-  if (state.handIns.has(prior)) {
-    return {
-      continuity: 'resume',
-      resume: { ...resume, handIn: true },
-      ...(fallback === undefined ? {} : { fallback }),
-    }
-  }
-  if (fallback === undefined) return { continuity: 'resume', resume, note: SESSION_ONLY }
-  return (
-    unverifiedContinuity(resume, fallback) ?? {
-      error: 'resume-unavailable',
-      priorWorkerId: prior,
-      hint: 'The most recent worker did not leave a verified workspace and conversation.',
-    }
-  )
-}
-
-/** The continuity a fallback allows without a verified hand-in; `undefined` when it must refuse. */
-function unverifiedContinuity(
-  { ofWorker, sequence }: WorkerResumeContext,
-  fallback: ResumeFallback | undefined,
-): SpawnAdmission['continuity'] | undefined {
-  if (fallback === 'fresh') return { continuity: 'fresh', note: STARTED_FRESH }
-  if (fallback !== 'session') return undefined
+  const sequence = nodeSpawnCount(state, profileName) + 1
   return {
     continuity: 'resume',
-    resume: { ofWorker, sequence, sessionOnly: true },
-    note: SESSION_ONLY,
+    resume: { ofWorker: prior, sequence, ...(demand ? { demand } : {}) },
+    ...(onUnavailable ? { onUnavailable } : {}),
   }
 }
 
@@ -391,9 +367,12 @@ async function preflightRefusal(
 
 type SpawnResult = ReturnType<Scope<unknown>['spawn']>
 
+/** Admit one spawn. A resume is a verified return when the hand-in verifies. Otherwise a steer and
+ *  a `refuse` route end here, and every other resume reopens the session unverified. */
 async function admitSpawn(state: AdmissionState, input: SpawnAdmission): Promise<RoundReport> {
-  if (input.continuity.continuity !== 'resume') return await spawnRound(state, input)
-  const { resume, fallback } = input.continuity
+  const { continuity } = input
+  if (continuity.continuity !== 'resume') return await spawnRound(state, input)
+  const { resume } = continuity
   const prior = resume.ofWorker
   if (state.continuing.has(prior) || state.continuedBy.has(prior)) {
     return {
@@ -401,20 +380,20 @@ async function admitSpawn(state: AdmissionState, input: SpawnAdmission): Promise
       reason: 'A continuation of this worker has already been admitted or is being admitted.',
     }
   }
-  if (!resume.handIn) return await spawnUnverified(state, input, prior)
   state.continuing.add(prior)
   try {
-    let verified = false
-    try {
-      const handIn = state.handIns.get(prior)
-      await handIn?.verify(state.opts.scope.signal)
-      verified = handIn !== undefined
-    } catch {
-      // Unverified for any reason: the fallback below decides.
-    }
+    const handIn = state.handIns.get(prior)
+    const verified = await handIn?.verify(state.opts.scope.signal).then(
+      () => true,
+      () => false,
+    )
     if (verified) {
       try {
-        const result = await spawnRound(state, { ...input, successorOf: prior })
+        const result = await spawnRound(state, {
+          ...input,
+          continuity: { ...continuity, resume: { ...resume, handIn: true } },
+          successorOf: prior,
+        })
         if ('workerId' in result && typeof result.workerId === 'string') {
           state.continuedBy.set(prior, result.workerId)
           state.handIns.delete(prior)
@@ -424,42 +403,29 @@ async function admitSpawn(state: AdmissionState, input: SpawnAdmission): Promise
         if (!(error instanceof WorkerHandInUnavailableError)) throw error
       }
     }
-    const continuity = unverifiedContinuity(resume, fallback)
-    return continuity === undefined
-      ? await unavailableHandIn(state, prior)
-      : await spawnUnverified(state, { ...input, continuity }, prior)
+    if (resume.demand === 'steer' || continuity.onUnavailable)
+      return await unavailableHandIn(state, prior)
+    try {
+      const unverified = { ...continuity, note: SESSION_ONLY }
+      return await spawnRound(state, { ...input, continuity: unverified })
+    } catch (error) {
+      if (error instanceof NoSessionToReopenError)
+        return await spawnRound(state, {
+          ...input,
+          continuity: { continuity: 'fresh', note: STARTED_FRESH },
+        })
+      if (error instanceof WorkerHandInUnavailableError)
+        return await unavailableHandIn(state, prior, error.message)
+      throw error
+    }
   } finally {
     state.continuing.delete(prior)
   }
 }
 
-/** Spawn without a verified hand-in. The seam reopens the earlier session itself or refuses. */
-async function spawnUnverified(
-  state: AdmissionState,
-  input: SpawnAdmission,
-  prior: string,
-): Promise<RoundReport> {
-  try {
-    return await spawnRound(state, input)
-  } catch (error) {
-    if (!(error instanceof WorkerHandInUnavailableError)) throw error
-    // A manager keeps no session, so a route or declared default into one starts it over.
-    if (
-      error instanceof NoSessionToReopenError &&
-      input.continuity.continuity === 'resume' &&
-      input.continuity.resume.sessionOnly
-    )
-      return await spawnRound(state, {
-        ...input,
-        continuity: { continuity: 'fresh', note: STARTED_FRESH },
-      })
-    return await unavailableHandIn(state, prior)
-  }
-}
-
 /** Return the manager's own public assignment, result and archived file references. A capture
  * that was never made cannot be reconstructed from the old session's name. */
-async function unavailableHandIn(state: AdmissionState, workerId: string) {
+async function unavailableHandIn(state: AdmissionState, workerId: string, advice?: string) {
   const { scope } = state.opts
   const reader = scopeNodeReaders.get(scope)
   const node = nodeForWorker(state, workerId)
@@ -478,10 +444,13 @@ async function unavailableHandIn(state: AdmissionState, workerId: string) {
   const lost = latestFirst.find(
     (event) => event.kind === 'execution-evidence' && event.purpose === 'hand-in-unavailable',
   )
+  // Explanation only: a read of it that fails must not end the run.
+  const ownReads = nonFatal(state.opts.blobs)
   const cause =
     lost?.kind === 'execution-evidence'
-      ? recordValue(await state.opts.blobs.get(lost.outRef))?.reason
+      ? recordValue(await ownReads.get(lost.outRef).catch(() => undefined))?.reason
       : undefined
+  const filesUnsaved = reader?.handInFilesUnsaved?.(workerId)
   const read = state.readWorkerOutput
   const readRef = (outRef: string, outputPath: string[] = []) => {
     state.allowHandoffRef(outRef)
@@ -491,7 +460,8 @@ async function unavailableHandIn(state: AdmissionState, workerId: string) {
   return {
     error: 'resume-unavailable',
     reason:
-      'Could not verify the original workspace and conversation. No new worker started. Use this handoff to brief a fresh helper.' +
+      'Could not verify the original workspace and conversation. No new worker started. ' +
+      (advice ?? 'Use this handoff to brief a fresh helper.') +
       (typeof cause === 'string' ? ` Cause: ${cause}.` : ''),
     handoff: {
       workerId,
@@ -524,7 +494,9 @@ async function unavailableHandIn(state: AdmissionState, workerId: string) {
             }
           : captured
             ? { source: 'workspace-checkpoint', ...captured.tree }
-            : { status: 'no-archived-workspace' },
+            : filesUnsaved !== undefined
+              ? { status: 'record-lost', reason: filesUnsaved }
+              : { status: 'no-archived-workspace' },
       transcript: settled?.harnessTranscript ?? { status: 'unavailable' },
     },
   }

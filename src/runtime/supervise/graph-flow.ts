@@ -627,10 +627,10 @@ function validateRoutesEdge(
       refuse('carries continuity, but a gate is no agent')
   }
   if (edge.onResumeUnavailable !== undefined) {
-    if (edge.onResumeUnavailable !== 'refuse' && edge.onResumeUnavailable !== 'fresh') {
+    if (edge.onResumeUnavailable !== 'refuse') {
       refuse(
         `has invalid onResumeUnavailable ${JSON.stringify(edge.onResumeUnavailable)} — it is ` +
-          "'refuse' or 'fresh'",
+          "'refuse' or omitted",
       )
     }
     if (edge.continuity !== 'resume')
