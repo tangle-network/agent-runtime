@@ -1,6 +1,6 @@
 import { once } from 'node:events'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
-import { createServer, type ServerResponse } from 'node:http'
+import { createServer, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,6 +10,7 @@ import { projectPursuit } from '../../src/durable/observer-projection'
 import { supervisePursuit } from '../../src/durable/supervise-pursuit'
 import { createSupervisor } from '../../src/runtime'
 import { driverChild } from '../../src/runtime/supervise/driver-executor'
+import { finalizeBestDelivered } from '../../src/runtime/supervise/finalizer'
 import { RetainedExecutionPendingError } from '../../src/runtime/supervise/retained-executor'
 import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import type {
@@ -23,6 +24,7 @@ import type {
   Executor,
   ExecutorResult,
   Scope,
+  Settled,
   Spend,
   UsageEvent,
 } from '../../src/runtime/supervise/types'
@@ -86,7 +88,7 @@ const inputTokens = (input: number): Spend => ({ ...zeroSpend(), tokens: { input
 
 /** A worker whose usage arrives over HTTP. `/lost` answers a count, then the connection drops
  *  before the result, which leaves the worker retained pending with that count as its floor. */
-function httpLeaf(name: string, url: string): Agent<unknown, unknown> {
+function httpLeaf(name: string, url: string, usd = 0): Agent<unknown, unknown> {
   let spent = zeroSpend()
   const executor: Executor<unknown> = {
     runtime: 'http-test-worker',
@@ -100,7 +102,8 @@ function httpLeaf(name: string, url: string): Agent<unknown, unknown> {
       } catch (error) {
         throw new RetainedExecutionPendingError(error, 'transport')
       }
-      return { outRef: `http:${name}`, out: name, spent }
+      spent = { ...spent, usd }
+      return { outRef: `http:${name}`, out: name, verdict: { valid: true, score: 1 }, spent }
     },
     accounting: () => ({ reported: spent, reservation: spent }),
     teardown: async () => ({ destroyed: true }),
@@ -109,6 +112,36 @@ function httpLeaf(name: string, url: string): Agent<unknown, unknown> {
   return { name, act: async () => name, executorSpec: spec } as Agent<unknown, unknown> & {
     executorSpec: AgentSpec
   }
+}
+
+/** Serves `httpLeaf`: `/counted` answers whole, `/lost` drops once its count has been read. */
+async function usageServer(): Promise<{ server: Server; url: string }> {
+  let held: ServerResponse | undefined
+  const server = createServer((request, response) => {
+    if (request.url === '/counted') response.end('5000')
+    else if (request.url === '/lost') {
+      held = response
+      response.write('60')
+    } else {
+      // The client has read the count, so the drop loses only the result.
+      if (request.url === '/read/lost') held?.destroy()
+      response.end()
+    }
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  return { server, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` }
+}
+
+async function hire(
+  scope: Scope<unknown>,
+  agent: Agent<unknown, unknown>,
+  label: string,
+  limits: Budget,
+): Promise<Settled<unknown> | null> {
+  const child = scope.spawn(agent, null, { label, budget: limits })
+  if (!child.ok) throw new Error(child.reason)
+  return await scope.next()
 }
 
 async function jsonRpc(url: string, method: string, params: unknown): Promise<void> {
@@ -318,28 +351,11 @@ describe('pursuit projection usage and totals', () => {
 
   it('says at any depth what a node and its team used, and which figure is only a floor', async () => {
     const runDir = await mkdtemp(join(tmpdir(), 'pursuit-floor-'))
-    let held: ServerResponse | undefined
-    const server = createServer((request, response) => {
-      if (request.url === '/counted') response.end('5000')
-      else if (request.url === '/lost') {
-        held = response
-        response.write('60')
-      } else {
-        // The client has read the count, so the drop loses only the result.
-        if (request.url === '/read/lost') held?.destroy()
-        response.end()
-      }
-    })
-    server.listen(0, '127.0.0.1')
-    await once(server, 'listening')
-    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    const { server, url } = await usageServer()
     const context = createFileRunContext(runDir, { withDriver: true })
     const observer = new FileObserverJournal(join(runDir, 'observer.jsonl'), 'pursuit:floor')
-    const run = async (scope: Scope<unknown>, agent: Agent<unknown, unknown>, label: string) => {
-      const child = scope.spawn(agent, null, { label, budget: { maxTokens: 20_000 } })
-      if (!child.ok) throw new Error(child.reason)
-      return await scope.next()
-    }
+    const run = (scope: Scope<unknown>, agent: Agent<unknown, unknown>, label: string) =>
+      hire(scope, agent, label, { maxTokens: 20_000 })
     const lead = (name: string, act: (scope: Scope<unknown>) => Promise<unknown>) =>
       driverChild(
         testAgentProfile(name),
@@ -456,6 +472,63 @@ describe('pursuit projection usage and totals', () => {
       })
       const leads = projectPursuit(records).nodes.filter((node) => node.label?.endsWith('lead'))
       expect(leads.map((node) => node.turnCount)).toEqual([1, 1])
+    } finally {
+      server.close()
+      server.closeAllConnections()
+      await rm(runDir, { recursive: true, force: true })
+    }
+  })
+
+  it("keeps a lead's answer above a worker nobody can price, and funds nothing more", async () => {
+    const runDir = await mkdtemp(join(tmpdir(), 'pursuit-unpriced-'))
+    const { server, url } = await usageServer()
+    const context = createFileRunContext(runDir, { withDriver: true })
+    let answered: Settled<unknown> | null = null
+    let next: ReturnType<Scope<unknown>['spawn']> | undefined
+    try {
+      const result = await createSupervisor<unknown, unknown>().run(
+        {
+          name: 'root',
+          async act(_task, scope) {
+            const act = async (_brief: unknown, team: Scope<unknown>) => {
+              await hire(team, httpLeaf('counted', url, 2.5), 'counted', { maxUsd: 5 })
+              await hire(team, httpLeaf('lost', url), 'lost', { maxUsd: 1 })
+              return 'the answer'
+            }
+            const lead = driverChild(
+              testAgentProfile('lead'),
+              { name: 'lead', act },
+              context.journal,
+            )
+            answered = await hire(scope, lead, 'lead', { maxUsd: 10 })
+            next = scope.spawn(httpLeaf('counted', url), null, {
+              label: 'next',
+              budget: { maxUsd: 1 },
+            })
+            if (answered?.kind !== 'done') return undefined
+            const { kind: status, verdict, outRef } = answered
+            return await finalizeBestDelivered(
+              [{ status, valid: verdict?.valid, outRef }],
+              context.blobs,
+            )
+          },
+        },
+        null,
+        { ...context, resume: false, runId: 'unpriced', budget: { maxUsd: 20 }, maxDepth: 4 },
+      )
+      const settled = answered as Settled<unknown> | null
+      expect(settled?.kind === 'down' ? settled.reason : settled?.kind).toBe('done')
+      expect(result).toMatchObject({
+        kind: 'winner',
+        out: 'the answer',
+        spentTotal: { tokens: { input: 5_060 }, usd: 2.5, tokensKnown: false, usdKnown: false },
+      })
+      // The unknown price still closes the limit to new work.
+      expect(next).toMatchObject({
+        ok: false,
+        reason: 'budget-exhausted',
+        shortfalls: [{ channel: 'usd', closedByUnknownSpend: true }],
+      })
     } finally {
       server.close()
       server.closeAllConnections()

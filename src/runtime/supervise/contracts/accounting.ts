@@ -102,7 +102,7 @@ export interface BudgetOverspend {
   readonly spent: number
 }
 
-/** Measured spend past the reservation. The child stays done or down; unverifiable spend fails closed. */
+/** Measured spend past the reservation. The child stays done or down. */
 export interface BudgetViolation {
   /** Every overspent channel, in the order tokens, iterations, usd, then resources. Never empty. */
   readonly overspent: ReadonlyArray<BudgetOverspend>

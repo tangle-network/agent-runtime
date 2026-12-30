@@ -366,10 +366,10 @@ export function ledgerTake(l: BudgetLedger, b: Budget): void {
 
 /**
  * The overspends a settlement of `spent` against `held` decides, before any balance moves. An
- * OVERSPEND is measured spend above the reservation; unknown dollars under a dollar cap (a fault
- * the caller reports) are flagged `unknownUnderCap`. `usdBudgeted` is whether the child declared a
- * dollar ceiling: without `maxUsd` it reserved NO dollars, so under a capped root its dollars are
- * OBSERVED spend, committed and debited from `free` like `observe`d inference.
+ * OVERSPEND is measured spend above the reservation; unknown dollars under a dollar cap are flagged
+ * `unknownUnderCap`, on which `ledgerSettle` closes dollar admission. `usdBudgeted` is whether the
+ * child declared a dollar ceiling: without `maxUsd` it reserved NO dollars, so under a capped root
+ * its dollars are OBSERVED spend, committed and debited from `free` like `observe`d inference.
  */
 export function ledgerClassifyOverspend(
   l: BudgetLedger,

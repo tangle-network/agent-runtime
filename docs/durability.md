@@ -30,8 +30,13 @@ Its token counters include the node's own inference and everything its team used
 A subtotal that is only a floor carries `tokensKnown: false`: a count is missing, or the node or one below it has not settled.
 Absent usage stays absent, and measured zero stays zero.
 Fresh-input counts and cache-breakdown completeness follow the same canonical token accounting.
-Nested nodes overlap, so use the root run's `totals.inclusive` or `totals.exclusiveByNode` for run-wide totals.
-`exclusiveByNode` holds every node's own share at any depth. A nested lead's row restates part of the root's row, so never add rows.
+Nested nodes overlap, so read a run's total with `pursuitRunTotals(pursuit, runId)` and the root's `runId`.
+Its `totals.inclusive` counts the run once over all its attempts, and `totals.exclusiveByNode` holds every node's own share at any depth.
+In `pursuit.runs`, the rows with the root's `runId` are its attempts. A failed run that was retried, or a settled one that was reopened, has several, and its total is their sum.
+Every other row is a nested lead's tree. It restates part of the root's rows, so do not add it.
+
+`readSettleRecord(runDir, { recount: true })` answers with the spend summed again from the run's journal.
+Use it for a record written before 7.0.0. Its `spentTotal` can hold a worker's whole budget in tokens, dollars and iterations as if it were used, and neither the record nor the journal names the version that wrote it.
 
 Durable work breaks into six separate questions. Each has one owner.
 

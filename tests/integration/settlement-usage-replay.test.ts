@@ -67,6 +67,21 @@ it.each(['incomplete', 'partial', 'complete', 'undispatched'])(
         (await readSettleRecord(dir, { usage: true, requestedProfile: profile }))?.usage,
       ).toEqual(result.usage)
       expect((await readSettleRecord(dir))?.usage).toBeUndefined()
+      // What the old writer sealed stays readable, and a recount replaces it: the incomplete run's
+      // two unfinished drivers were sealed at their whole budget, in tokens and iterations alike.
+      const old = JSON.stringify({
+        kind: 'no-winner',
+        tree: { root: saved.runId, nodes: [] },
+        spentTotal: saved.spentTotal,
+      })
+      await writeFile(join(dir, 'result.json'), old)
+      expect((await readSettleRecord(dir))?.spentTotal).toEqual(saved.spentTotal)
+      expect(await readSettleRecord(dir, { recount: true })).toMatchObject({
+        spentTotal: result.spentTotal,
+        spentSplit: result.spentSplit,
+        spendGaps: result.gaps,
+      })
+      expect(await readFile(join(dir, 'result.json'), 'utf8')).toBe(old)
       await expect(writeSettleRecord(dir, result)).rejects.toThrow('already exists')
       expect(await readFile(path)).toEqual(bytes)
     } finally {

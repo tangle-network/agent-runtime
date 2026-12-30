@@ -436,7 +436,9 @@ The priced part is carried in `Spend.usdEstimated`, so `usd - usdEstimated` is w
 An unpriced model contributes no dollars and leaves the turn unknown rather than free.
 Cache reads and writes bill at the Router's cached and cache-write rates when the Router lists them and the turn reports the split; otherwise every prompt token bills at the input rate, which overstates rather than invents a discount.
 A per-request tier (a higher rate past a prompt size) is not applied, because a run total does not keep each request's prompt size.
-A dollar cap is unaffected — `observe` and `reconcile` still refuse unknown dollars under a `maxUsd` root, and an estimate rides `usdKnown: false`.
+An estimate rides `usdKnown: false`, so it does not satisfy a dollar cap.
+Under a `maxUsd` root, `observe` refuses unknown dollars, and `reconcile` records them and refuses every later reservation.
+The finished worker or lead keeps its result.
 
 Two facts make this the whole game:
 - `spawn` **reserves** from one root total and refunds the unspent remainder on settle.

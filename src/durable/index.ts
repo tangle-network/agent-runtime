@@ -159,6 +159,7 @@ export {
   type PursuitRunTotals,
   type PursuitStatus,
   projectPursuit,
+  pursuitRunTotals,
 } from './observer-projection'
 export type { PursuitObserverDelivery } from './pursuit-observer-delivery'
 export {

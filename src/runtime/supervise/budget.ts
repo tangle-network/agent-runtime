@@ -43,7 +43,8 @@ import { assertValidBudget, assertValidSpend } from './spend-validation'
 import type { Budget, BudgetViolation, Spend, UsageEvent } from './types'
 import { foldUsage } from './usage-metering'
 
-/** A reconciliation whose spend the pool cannot verify, thrown after the reservation settled.
+/** Named-resource use the pool cannot verify, thrown after the reservation settled. An unknown
+ *  dollar cost is no fault: it closes dollar admission, and the finished work keeps its result.
  *  `budgetViolation` carries any measured overspend on the same settlement. */
 export class BudgetReconcileFault extends Error {
   readonly budgetViolation?: BudgetViolation
@@ -211,7 +212,8 @@ export interface BudgetPool {
    *  settled or unknown ticket is ignored: attribution is leak EVIDENCE, never a lifecycle guard. */
   attribute(ticket: ReservationTicket, holder: ReservationHolder): void
   /** Close the ticket, commit actual cost and refund unused capacity. Unknown/double
-   * tickets throw. Overspend is returned after commit; unverifiable capped usage throws.
+   * tickets throw. Overspend is returned after commit. An unknown dollar cost under a dollar cap
+   * refuses every later reservation; unverifiable capped resource usage throws.
    * Scope-owned custody backing survives execution until its acknowledged release. */
   reconcile(ticket: ReservationTicket, spent: Spend): BudgetViolation | undefined
   /** Fold a normalized `UsageEvent` stream (or array) into a `Spend`; `ms` is left zero. */
@@ -411,14 +413,10 @@ export function createBudgetPool(
       spent,
       heldNothing && adjustment === undefined ? { maxTokens: 0, maxIterations: 0 } : ticket.limits,
     )
-    let fault = unknownUnderCap
-      ? `ticket ${ticket.id} reported unknown dollar cost under a dollar-capped budget`
-      : undefined
 
     // Settlement: unconditional, and the only place the ticket closes.
     open.delete(ticket.id)
-    const resourceSettlement = ledgerSettle(ledger, held, charge, unknownUnderCap)
-    fault ??= resourceSettlement.fault
+    const { fault } = ledgerSettle(ledger, held, charge, unknownUnderCap)
     // The refund may cover waiting tickets, and a settlement that leaves nothing held ends the
     // wait of any ticket that cannot fit.
     ledgerTokensChanged(ledger)

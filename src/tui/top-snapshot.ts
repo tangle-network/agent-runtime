@@ -11,6 +11,7 @@ import {
   type PursuitProjection,
   type PursuitRunProjection,
   projectPursuit,
+  pursuitRunTotals,
 } from '../durable/observer-projection'
 import { readFailureRecord, readSettleRecord } from '../durable/settle-record'
 import { FileSpawnJournal } from '../durable/spawn-journal/journal-store'
@@ -252,7 +253,9 @@ async function loadDurableTopSnapshot(
     path = 'coordination-log.jsonl'
     const supervisors = await Promise.all(
       ids.map(async (id) => {
-        const accounting = latest.get(id)
+        const attempt = latest.get(id)
+        // Status and times are the latest attempt's. What the run used is every attempt's.
+        const accounting = attempt && pursuit && { ...attempt, ...pursuitRunTotals(pursuit, id) }
         const binding = discovery.roots.indexOf(id)
         // Retained admissions can predate the spawn journal. An existing journal must bind the root.
         if (binding < 0 && existsSync(discovery.spawnJournalPath))

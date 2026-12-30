@@ -100,12 +100,12 @@ type PursuitNodePlacement = Readonly<Record<string, string | number | boolean | 
 /**
  * One run's spend counted once, and each node's own share of it. `inclusive` and the entries of
  * `exclusiveByNode` are the two views a client needs to show a tree without double counting.
- * A nested driver's tree is also a run of its own, whose row restates that part of the root's row:
- * read one row, never the sum of the rows. A figure that is only a floor says `tokensKnown: false`
- * or `usdKnown: false`, as every figure does before its run or node settles.
+ * On a run's row they cover that one attempt; `pursuitRunTotals` covers all of them. A figure that
+ * is only a floor says `tokensKnown: false` or `usdKnown: false`, as every figure does before its
+ * run or node settles.
  */
 export interface PursuitRunTotals {
-  /** The whole run counted once: the root's own turns and the team of each node it spawned. */
+  /** Everything counted once: the root's own turns and the team of each node it spawned. */
   readonly inclusive: Spend
   /**
    * Each node's own share, at any depth: a driver's own turns without its team, a worker's reported
@@ -150,6 +150,33 @@ export interface PursuitRunProjection {
   readonly totals: PursuitRunTotals
   /** The nodes, at any depth, whose own accounting is incomplete. Absent when there are none. */
   readonly spendGaps?: ReadonlyArray<SpendGap>
+}
+
+/**
+ * What a run used over all its attempts, or `undefined` when the projection has no such run. Pass
+ * the root's `runId`. A failed run that was retried, or a settled one that was reopened, has one
+ * row per attempt, and each row holds only the work that attempt started. The other rows are nested
+ * drivers' trees. They restate parts of the root's rows, so do not add them.
+ */
+export function pursuitRunTotals(
+  pursuit: Pick<PursuitProjection, 'runs'>,
+  runId: string,
+): Pick<PursuitRunProjection, 'totals' | 'spendGaps'> | undefined {
+  const attempts = pursuit.runs.filter((run) => run.runId === runId)
+  const inclusive = sumSpend(attempts.map((run) => run.totals.inclusive))
+  if (inclusive === undefined) return undefined
+  const exclusiveByNode: Record<string, Spend> = {}
+  for (const { totals } of attempts) {
+    for (const [id, share] of Object.entries(totals.exclusiveByNode)) {
+      const earlier = exclusiveByNode[id]
+      exclusiveByNode[id] = earlier ? addSpend(earlier, share) : share
+    }
+  }
+  const spendGaps = attempts.flatMap((run) => run.spendGaps ?? [])
+  return {
+    totals: { inclusive, exclusiveByNode },
+    ...(spendGaps.length > 0 ? { spendGaps } : {}),
+  }
 }
 
 export interface PursuitNodeProjection {

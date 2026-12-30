@@ -152,20 +152,39 @@ export async function writeFailureRecord(
  * Read the settle record a run directory holds, or `undefined` when it holds none. A file that
  * is present but is not a settle record is corruption and fails loud. `usage` annotates legacy
  * results by replay without changing their sealed fields; recorded usage always wins.
+ *
+ * `recount` sums the run's journal again and answers with that spend in place of the sealed one.
+ * Use it for a record written before 7.0.0: its `spentTotal` can hold the whole budget (tokens,
+ * dollars and iterations) of a worker that never settled, or that was still held, as if it were
+ * used, and nothing in the record says so. The file is not changed.
  */
 export async function readSettleRecord(
   runDir: string,
-  options: { readonly usage?: boolean; readonly requestedProfile?: AgentProfile } = {},
+  options: {
+    readonly usage?: boolean
+    readonly recount?: boolean
+    readonly requestedProfile?: AgentProfile
+  } = {},
 ): Promise<SupervisedResult<unknown> | undefined> {
   const recorded = await readTerminalFile(runDir, SETTLE_RECORD_FILE, parseSettleRecord)
-  if (!recorded || !options.usage || recorded.usage) return recorded
-  const { usage } = await terminalAccounting(
+  if (!recorded || !(options.recount || (options.usage && !recorded.usage))) return recorded
+  const counted = await terminalAccounting(
     new FileSpawnJournal(resolve(runDir, 'spawn-journal.jsonl')),
     recorded.tree.root,
     recorded.spentTotal.ms,
     options.requestedProfile,
   )
-  return { ...recorded, usage }
+  const usage = recorded.usage ?? counted.usage
+  if (!options.recount) return { ...recorded, usage }
+  const { spentTotal, spentSplit, gaps, driverInference, childWork } = counted
+  return {
+    ...recorded,
+    usage,
+    spentTotal,
+    spentSplit,
+    spendGaps: gaps,
+    ...('spentBreakdown' in recorded ? { spentBreakdown: { driverInference, childWork } } : {}),
+  }
 }
 
 async function readTerminalFile<T>(
