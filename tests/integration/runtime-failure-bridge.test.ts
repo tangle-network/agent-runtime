@@ -1063,6 +1063,12 @@ it('exposes fixed identities without a new public snapshot kind and rejects a mo
   expect(canonicalObservedModelParts('openai/-2024-08-06')).toBeUndefined()
 })
 
+/** One attempt whose stream named the model that served it. */
+const reportedBy = (model: string) => ({
+  observations: [model],
+  providerReportedModels: [model],
+})
+
 describe.skipIf(!bridgeEntry)(
   'provider served-model evidence through an installed real Bridge server',
   () => {
@@ -1146,7 +1152,7 @@ describe.skipIf(!bridgeEntry)(
           if (verdict === 'known') {
             expect(leaf.providerModel).toEqual({
               status: 'known',
-              attempts: [{ observations: [served] }],
+              attempts: [reportedBy(served!)],
               models: [served],
             })
             expect(aggregate).toMatchObject({ status: 'known', models: [served] })
@@ -1254,7 +1260,7 @@ describe.skipIf(!bridgeEntry)(
           expect(children?.map((event) => event.providerModel)).toEqual(
             models.map((model) => ({
               status: 'known',
-              attempts: [{ observations: [model] }],
+              attempts: [reportedBy(model)],
               models: [model],
             })),
           )
@@ -1264,7 +1270,7 @@ describe.skipIf(!bridgeEntry)(
           expect(aggregate).toEqual({
             status: verdict === 'known' ? 'known' : 'unknown',
             ...(verdict === 'conflict' ? { reason: 'provider-model-conflict' } : {}),
-            attempts: models.map((model) => ({ observations: [model] })),
+            attempts: models.map(reportedBy),
             models,
           })
           expect(
@@ -1284,7 +1290,7 @@ describe.skipIf(!bridgeEntry)(
             attempts: children?.map(({ id }, index) => ({
               treeRoot: runId,
               nodeId: id,
-              observations: [models[index]],
+              ...reportedBy(models[index]!),
             })),
             models,
           })
