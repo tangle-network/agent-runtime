@@ -494,6 +494,7 @@ const GRAPH_FORWARDED_SUPERVISE_OPTIONS = [
   'budgetStopHoldMs',
   'judgeWorker',
   'workerSlots',
+  'environmentPlaces',
   'watchWorkers',
   'stallAfterMs',
   'wake',

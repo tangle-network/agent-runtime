@@ -7,6 +7,7 @@ import type { RunCancellationReason } from './abortable'
 import type { BudgetPool, ReservationTicket } from './budget'
 import type { RetainedResumeSettings } from './contracts/supervisor-port'
 import type { DeadlineCheckIn, TeardownAnswer } from './deadline'
+import type { EnvironmentPlace, RunEnvironmentPlaces } from './environment-places'
 import type { FinishedReadBack } from './finished-read-back'
 import type { JudgeWorker, WorkJudgement } from './judgement'
 import type { LiveMachineWait } from './machine-wait'
@@ -79,6 +80,12 @@ export interface ScopeArgs {
   /** @internal The slot this scope's own manager holds in its parent scope. A nested scope's first
    *  running child works on it while the manager waits. Absent on a root scope. */
   readonly slotOwner?: SlotPermit
+  /** @internal The bound on open worker environments, shared by every scope of the run. Absent: no
+   *  environment waits, and every settlement and wait keeps its ordinary path. */
+  readonly environmentPlaces?: RunEnvironmentPlaces
+  /** @internal The place of this scope's own manager. Absent on a root scope, whose environment is
+   *  not a worker's. */
+  readonly ownerPlace?: EnvironmentPlace
   /** Optional policy that keeps part of each manager's budget for its own inference. */
   readonly reservationPolicy?: RecursiveReservationPolicy
   /** The budget from which this scope's owner-share floor is derived. */

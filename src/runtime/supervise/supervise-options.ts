@@ -29,6 +29,7 @@ import type { ContinuationPolicy } from './continuation'
 import type { DeadlineCheckIn } from './deadline'
 import type { DriverAttemptRecord } from './driver-attempt-evidence'
 import type { DriverRetryPolicy } from './driver-retry'
+import type { EnvironmentPlaces } from './environment-places'
 import type { BusRecord } from './event-bus'
 import type { SupervisorFinalizer } from './finalizer'
 import type { GraphDeriveNodes } from './graph-derive'
@@ -411,6 +412,20 @@ export interface SuperviseOptions {
    *  lends its slot to its first running child, so nested waits cannot deadlock. The root holds no
    *  slot. Omit/`<= 0` = no bound (the conserved pool stays the only bound). */
   readonly workerSlots?: number | WorkerSlots
+  /** Opt-in bound on worker environments OPEN at once across the whole recursive tree, the root's
+   *  own not counted: a number, or a `createEnvironmentPlaces` allocator, whose `open` and `waiting`
+   *  a host can read. `workerSlots` bounds working agents, and a manager that waits keeps its
+   *  environment past it. Here a waiting manager checkpoints its workspace, gives its environment
+   *  back and continues in a new one, so a team of any depth finishes with one. A place is free
+   *  only once the provider confirms the environment gone, across a restart too: pass the same
+   *  bound on `resume`. Requires `backend: 'provider'` without shared boxes; a manager needs a
+   *  provider that creates from a checkpoint (`create.workspaceCheckpoint`).
+   *  When every place is held by an environment that cannot be given back, each worker that waits
+   *  ends `down` with an `EnvironmentPlaceError` that names them. One such environment is that of an
+   *  execution still in doubt under `retainedAtSettlement: 'keep'`, which only a resume may end.
+   *  An in-process `awaitSettlement` is refused in a turn that holds an environment.
+   *  Omit = no bound. */
+  readonly environmentPlaces?: number | EnvironmentPlaces
   /** Analyst lenses available to the driver. Required for `analyzeOnSettle`. Unset → status quo
    *  (the driver receives settled worker outputs, no analyst findings). A `string` names an entry in
    *  `registry.analysts`. */

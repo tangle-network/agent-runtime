@@ -1,9 +1,13 @@
 import { appendSpawnEvents } from '../../durable/spawn-journal/journal-store'
+import { loadSpawnForest } from '../../durable/spawn-journal/spawn-forest'
 import { RuntimeRunStateError } from '../../errors'
 import { RunCancellationReason } from './abortable'
 import { type BudgetPool, createBudgetPool } from './budget'
+import { environmentsLeftOpen, type RunEnvironmentPlaces } from './environment-places'
 import { newExecutionAttemptId } from './materialization'
 import { prepareScopeResume, type ScopeResumeState } from './recover-executors'
+import { ownerWorkspaceRetentionFailures } from './retained-owner-evidence'
+import { appendEnvironmentTeardown } from './scope-settlement'
 import {
   assertResumeContract,
   changesRootProfile,
@@ -155,4 +159,42 @@ async function beginRunTree(
     pool,
     runEpochMs: runStartedAtMs,
   }
+}
+
+/**
+ * Hold a place for every worker environment the journal does not prove gone, before this process
+ * admits anything. A recovered node takes its own over. One whose node ended is looked up and
+ * deleted when its place is wanted, unless its workspace is still the only copy of its work.
+ */
+export async function restoreEnvironmentPlaces(
+  places: RunEnvironmentPlaces,
+  opts: SupervisorOpts,
+  now: () => number,
+): Promise<void> {
+  const { journal, blobs } = opts
+  places.restore(
+    environmentsLeftOpen(await loadSpawnForest(journal, opts.runId)),
+    async ({ nodeId, treeRoot }, place) => {
+      const events = (await journal.loadTree(treeRoot)) ?? []
+      const evidence = await ownerWorkspaceRetentionFailures(events, {
+        rootId: treeRoot,
+        nodeId,
+        journal,
+        blobs,
+        priorEvents: events,
+        now,
+      })
+      return place.releaseLeft(
+        async (environmentId) => evidence.get(environmentId),
+        (receipt) =>
+          appendEnvironmentTeardown(
+            journal,
+            treeRoot,
+            nodeId,
+            { ...receipt, destroyed: true, detail: 'left open by an earlier process' },
+            new Date(now()).toISOString(),
+          ),
+      )
+    },
+  )
 }

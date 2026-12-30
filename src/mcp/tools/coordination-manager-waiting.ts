@@ -1,5 +1,7 @@
+import { ValidationError } from '../../errors'
 import type { Scope } from '../../runtime'
 import { armDeadlineTimer } from '../../runtime/supervise/deadline'
+import { scopeEnvironmentPlace } from '../../runtime/supervise/environment-places'
 import type { BusRecord, EventBus } from '../../runtime/supervise/event-bus'
 import type { InboxReceipt } from '../../runtime/supervise/inbox'
 import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
@@ -302,6 +304,11 @@ async function awaitSettlement(
   signal?: AbortSignal,
 ): Promise<ReadonlyArray<string>> {
   const { opts, ledger } = env
+  const place = scopeEnvironmentPlace(opts.scope)
+  if (place?.bounded && place.held > 0)
+    throw new ValidationError(
+      'awaitSettlement: this run bounds open environments (environmentPlaces), and this turn holds one that the awaited worker may need; end the turn, and its settlement starts the next one',
+    )
   const wanted = new Set(workerIds)
   const settledIds = () => ledger.filter((worker) => wanted.has(worker.id)).map((w) => w.id)
   await env.ready()

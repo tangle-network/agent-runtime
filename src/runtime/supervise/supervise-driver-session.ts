@@ -3,6 +3,7 @@ import { resolveAgentEnvironmentProvider } from '../environment-provider/provide
 import { ContextTransitionRefusedError } from './context-overflow'
 import { recordedFailure } from './driver-attempt-evidence'
 import { harnessTurnFailure } from './driver-execution-attempt'
+import { scopeEnvironmentPlace } from './environment-places'
 import { machineBoundDrives } from './machine-wait'
 import {
   committedTranscriptDigest,
@@ -205,9 +206,13 @@ async function bindDriveRetainedOwner(
   const retainedOwner =
     state.boundBackend.backend === 'provider' ? scopeRetainedOwnerContext(scope) : undefined
   if (retainedOwner && state.boundBackend.backend === 'provider') {
+    const provider = resolveAgentEnvironmentProvider(
+      state.boundBackend.provider,
+      state.boundBackend.registry,
+    )
     bindScopeRetainedOwnerProvider(
       scope,
-      resolveAgentEnvironmentProvider(state.boundBackend.provider, state.boundBackend.registry),
+      scopeEnvironmentPlace(scope)?.provider(provider) ?? provider,
     )
     bindScopeRetainedOwnerEnvironmentId(scope, () => {
       if (state.activeExecutor === undefined) return undefined

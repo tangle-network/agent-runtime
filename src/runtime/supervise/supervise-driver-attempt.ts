@@ -16,6 +16,7 @@ import {
 import { isAsyncIterable, zeroSpend } from '../util'
 import { coordinationBindingHost } from './coordination-mcp'
 import { type DriverAttemptIdentity, DriverExecutionAttempt } from './driver-execution-attempt'
+import { environmentPlaceSeamKey, scopeEnvironmentPlace } from './environment-places'
 import { executorObservationSeamKey } from './executor-observation'
 import { seatProviderProfile } from './manager-drive-session'
 import { runtimeOwnedPendingExecutorMaterialization } from './materialization'
@@ -130,6 +131,9 @@ export async function executeDriverAttempt(input: DriverAttemptInput): Promise<v
     node: scopeOwnerExecutorNodeContext(scope),
     seams: {
       [executorObservationSeamKey]: observation,
+      ...(scopeEnvironmentPlace(scope) === undefined
+        ? {}
+        : { [environmentPlaceSeamKey]: scopeEnvironmentPlace(scope) }),
       ...retainedOwnerSeam(
         retainedOwner && { ...retainedOwner, deadlineMs: retainedDeadline },
         async (result) => attempt.commitOwnerResult(result),

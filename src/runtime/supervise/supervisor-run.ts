@@ -39,9 +39,13 @@ import {
 } from './supervisor-result'
 import { assertRootIdentity } from './supervisor-root-contract'
 import { pushRootSignal, type RootControl, rootControls } from './supervisor-root-handle'
-import { admitSupervisorRun, type SupervisorRunIntake } from './supervisor-run-intake'
+import {
+  admitSupervisorRun,
+  keepsRetained,
+  type SupervisorRunIntake,
+} from './supervisor-run-intake'
 import { joinRunChildren, type RunJoin } from './supervisor-run-join'
-import { type OpenedRunTree, openRunTree } from './supervisor-run-tree'
+import { type OpenedRunTree, openRunTree, restoreEnvironmentPlaces } from './supervisor-run-tree'
 import type {
   Agent,
   RootHandle,
@@ -78,8 +82,14 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
     // Reserve the attached control synchronously, before the first journal access: a handle is
     // one live route, so concurrent runs must not overwrite and later detach each other.
     const rootLease = attached?.acquire()
+    let ended = false
+    // A run that parked, failed to start or lost its journal is continued by a later one.
+    const closePlaces = async () =>
+      intake.environmentPlaces?.close(!ended || intake.persistence.failed || keepsRetained(opts))
     try {
       const opened = await openRunTree(opts, now)
+      if (intake.environmentPlaces !== undefined && opened.resumeFrom !== undefined)
+        await restoreEnvironmentPlaces(intake.environmentPlaces, opts, now)
       const cascade = rootCascade(intake.controller, opts)
       // The breaker counts `down` settlements via a journal decorator, so it sees every child
       // failure without intercepting `scope.next()`. Tripping aborts the same controller.
@@ -119,6 +129,9 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
           deadline,
           now,
         })
+        ended = true
+        // Nothing opens an environment from here on, so no other run waits for the check below.
+        await closePlaces()
         // The run's tree, not this process's: a resumed run carries the prior process's committed
         // nodes, so `tree` covers the work `spentTotal` bills for.
         intake.persistence.assertAvailable()
@@ -152,6 +165,7 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
         runEpochMs: opened.runEpochMs,
       })
     } finally {
+      await closePlaces()
       rootLease?.release()
     }
   }
@@ -249,6 +263,9 @@ function createRootScope<Out>(
     depth: 0,
     maxDepth: opts.maxDepth ?? DEFAULT_MAX_DEPTH,
     workerSlots: intake.slots,
+    ...(intake.environmentPlaces === undefined
+      ? {}
+      : { environmentPlaces: intake.environmentPlaces }),
     ...(opts.reservationPolicy
       ? { reservationPolicy: opts.reservationPolicy, ownerBudget: opts.budget }
       : {}),
@@ -360,7 +377,7 @@ async function executeRoot<Out>(root: RootExecution): Promise<RootSettled<Out>> 
     opts,
     now,
     persistence,
-    retainedAtSettlement: opts.retainedAtSettlement ?? (opts.resume === true ? 'keep' : 'release'),
+    retainedAtSettlement: keepsRetained(opts) ? 'keep' : 'release',
     resumeFrom: root.opened.resumeFrom,
     teardownUnconfirmed: [],
     teardownSeq: 0,
@@ -371,6 +388,7 @@ async function executeRoot<Out>(root: RootExecution): Promise<RootSettled<Out>> 
   let rootStarted = false
   try {
     await startScopeRecoveries(scope)
+    intake.environmentPlaces?.recovered()
     const out = (await runAbortable(
       () => {
         rootStarted = true

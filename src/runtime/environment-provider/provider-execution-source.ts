@@ -22,6 +22,7 @@ import {
 } from '../retained-run-start'
 import type { RetainedRunHandle } from '../retained-run-types'
 import { runAbortable } from '../supervise/abortable'
+import { environmentPlaceOf } from '../supervise/environment-places'
 import { causeChain, errMessage } from '../supervise/error-message'
 import { executorObservation } from '../supervise/executor-observation'
 import { hostRestartReconnect } from '../supervise/host-restart'
@@ -264,6 +265,8 @@ async function retainedExecution(
     selectedTurn,
     signal,
   )
+  // Outside the create, whose own time limit would cut the wait.
+  await environmentPlaceOf(args.scope.ctx)?.enter(material.environment.idempotencyKey, signal)
   // Sandbox proves one create at a time, and a recovered request may have sent others before.
   let nothingCreated = !args.recovering
   for (;;) {

@@ -15,7 +15,9 @@ import { runAbortable } from './abortable'
 import { type DeliverableSpec, gateFactoryOnDeliverable } from './completion-gate'
 import { armAcceptedResultGrace, lastReportedActivityAt } from './deadline'
 import { driverWorkInDoubt } from './driver-in-doubt'
+import { environmentPlaceOf } from './environment-places'
 import { executableAgentSpecSnapshot } from './executable-spec'
+import { machineBoundDrives } from './machine-wait'
 import {
   attestRuntimeOwnedDeferredExecutor,
   runtimeOwnedScopeOwnerRuntime,
@@ -200,6 +202,8 @@ export const driverExecutorFactory: ExecutorFactory<unknown> = (rawSpec, ctx) =>
   const deliver = driver.deliver?.bind(driver)
   const journal = spec.journal
   const seam = readNestedScopeSeam(ctx)
+  const place = environmentPlaceOf(ctx)
+  if (place !== undefined && machineBoundDrives.has(driver)) place.expected = true
 
   let artifact: ExecutorResult<unknown> | undefined
   // The nested subtree's driver INFERENCE, cached so the parent re-homes it on settle. Computed
