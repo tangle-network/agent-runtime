@@ -422,6 +422,24 @@ test('Router canonical records preserve user messages and tool pairs without a n
     expect(
       (await (await fetch(`${web.url}api/top/agents/0/${runId}/${worker}`)).json()).coverage.status,
     ).toBe('partial')
+    // A run folder that lost one transcript file still shows that worker's task and result.
+    const other = `${runId}:s0`
+    const lost = (
+      (await (await fetch(`${web.url}api/top`)).json()) as TopSnapshotFrame
+    ).snapshots[0]!.supervisors[0]!.workers.find((entry) => entry.id === other)!.harnessTranscript
+    if (lost?.status !== 'available') throw new Error('Recorded worker lacks its transcript')
+    await rm(join(runs, runId, 'blobs', `${lost.transcriptRef.replace(':', '-')}.json`))
+    const lostUrl = `${web.url}api/top/agents/0/${runId}/${encodeURIComponent(other)}`
+    const metadata = await fetch(lostUrl)
+    expect(metadata.status).toBe(200)
+    expect(await metadata.json()).toMatchObject({
+      coverage: { status: 'missing', reason: expect.stringContaining(lost.transcriptRef) },
+      context: [{ event: { provenance: 'delegated-input' } }],
+    })
+    const packets = await (await fetch(`${lostUrl}/stream`)).text()
+    expect(packets).not.toContain('event: unavailable')
+    expect(packets).toContain('"recorded-result"')
+    expect(packets).toContain('event: end')
     // A later attempt must not inherit the old result, transcript or completion time.
     const journal = new FileSpawnJournal(join(runs, runId, 'spawn-journal.jsonl'))
     const prior = (await journal.loadTree(runId))!
