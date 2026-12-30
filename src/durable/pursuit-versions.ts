@@ -329,7 +329,7 @@ export async function runPursuitVersions(
       : applyExactAgentProfileDiff(profile, firstFork.change, 'supervisePursuit versions'),
   )
   const taskRevision = pursuitValueDigest(task, 'task')
-  // Loaded when a chain runs: it is most of Eval, and every other caller of `/durable` starts without it.
+  // Loaded only when a chain runs, so no other caller of `/durable` starts Eval's campaign code.
   const campaign = await import('@tangle-network/agent-eval/campaign')
   const ledger = campaign.openSearchLedger({ path: ledgerPath, searchId })
   const deadline = await chainDeadline((await ledger.state()).header, now, runDir, stop)

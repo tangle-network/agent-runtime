@@ -54,7 +54,7 @@ export default {
 }
 `
 
-it('answers a chat turn in a Worker whose bundle holds no supervision and no agent-eval', async () => {
+it('answers a chat turn in a Worker whose bundle holds no agent-eval', async () => {
   const host = await consumer('durable-worker')
   writeFileSync(join(host, 'worker.js'), worker)
   writeFileSync(
@@ -81,7 +81,8 @@ it('answers a chat turn in a Worker whose bundle holds no supervision and no age
     .filter(([, input]) => input.bytesInOutput > 0)
     .map(([file]) => file)
   expect(kept.some((file) => file.includes('/dist/'))).toBe(true)
-  expect(kept.filter((file) => /node_modules\/.*agent-(eval|interface|core)/.test(file))).toEqual([])
+  const unused = /node_modules\/.*agent-(eval|interface|core)/
+  expect(kept.filter((file) => unused.test(file))).toEqual([])
 
   const script = readdirSync(out).find((file) => file.endsWith('.js'))
   const miniflare = new Miniflare({
