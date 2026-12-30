@@ -21,16 +21,16 @@ The example has two blocks:
    the toolkit via `npx -y @tangle-network/agent-runtime mcp` and passes it env vars. That's the whole
    integration — copy the printed block.
 2. **Smoke test** — spawns the locally-built server (the `pnpm build` output for the `mcp` bin, under `dist/`), asks it to list its tools over
-   stdio, and asserts the always-on ones are present.
+   stdio, and asserts the ones that read a delegation state file are present.
 
 The tools it exposes:
 
 - `delegate` — the one generic verb: an agent that authors and drives its own worker, then returns the
   worker's output plus what it really spent. Only registers when `MCP_ENABLE_DELEGATE=1` **and** a real
   sandbox key resolves.
-- `delegate_feedback` — rate a past delegation (always on).
-- `delegation_status` — poll a job: pending / running / completed (always on).
-- `delegation_history` — read past delegations, newest first (always on).
+- `delegate_feedback`, `delegation_status` and `delegation_history`: rate, look up and list recorded
+  delegations. Only registered when `AGENT_RUNTIME_DELEGATION_STATE_FILE` names a state file. `delegate`
+  answers in its own call and records nothing there.
 
 ## See it work — no API key needed
 
@@ -51,7 +51,7 @@ profile.mcp[agent-runtime-delegation]:
 — SMOKE ———————————————————————————————————
 server: agent-runtime-mcp@<version>
 tools: [delegate_feedback, delegation_history, delegation_status]
-OK — the always-on queue-bound delegation tools are exposed.
+OK — the tools that read recorded delegations are exposed.
 ```
 
 The generic `delegate` verb is absent here on purpose — it needs a live sandbox key.
@@ -77,6 +77,6 @@ Set these in the mounted entry's `env`, then pass your profile to
 
 A platform key serves one product, so a caller with a Router key and a separate Sandbox key passes
 each under its own name. Neither key is forwarded into a worker box. The agent then sees the delegation tools
-mid-turn and can fan work out without blocking the chat. Omit `MCP_ENABLE_DELEGATE` and only the
-always-on trio is exposed. For the multi-machine variant where delegations dispatch into a shared
+mid-turn and can fan work out without blocking the chat. Omit `MCP_ENABLE_DELEGATE` and
+it is not exposed. For the multi-machine variant where delegations dispatch into a shared
 workspace, see `../fleet-delegation/`.

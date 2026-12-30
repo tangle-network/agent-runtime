@@ -8,7 +8,8 @@
  * supervisor that authors + drives its own worker over `supervise()`, returning the delivered output
  * with its cost. The supervisor brain runs on the router; authored workers run as sub-sandboxes
  * through the `SandboxClient` the bin loads from the sandbox key. The queue-bound tools
- * (`delegate_feedback`, `delegation_status`, `delegation_history`) are always served.
+ * (`delegate_feedback`, `delegation_status`, `delegation_history`) are served over a recorded state file
+ * (`AGENT_RUNTIME_DELEGATION_STATE_FILE`).
  *
  * A platform key serves one product, so the Sandbox API key and the router key are separate
  * variables: the sandbox key only constructs the Sandbox client, and the router key only reaches
@@ -72,14 +73,14 @@ async function main(): Promise<void> {
   const wantDelegate = delegateEnabled(process.env)
 
   // The generic `delegate` verb needs the sandbox client: its authored workers run as sub-sandboxes
-  // (the `sandbox` backend). When `delegate` is not opted in, the server runs the queue-only subset
-  // (feedback + status + history) with no sandbox.
+  // (the `sandbox` backend). When `delegate` is not opted in, the server runs without
+  // a sandbox and serves only what the other variables turn on.
   let sandboxClient: SandboxClient | undefined
   if (wantDelegate) {
     const apiKey = sandboxApiKey(process.env)
     if (!apiKey && !process.env.AGENT_RUNTIME_MCP_ALLOW_NO_KEY) {
       process.stderr.write(
-        'agent-runtime-mcp: a Sandbox API key is required to serve `delegate`: set TANGLE_SANDBOX_API_KEY (or TANGLE_API_KEY when that key serves the Sandbox API). Set AGENT_RUNTIME_MCP_ALLOW_NO_KEY=1 to run without it for diagnostics, or unset MCP_ENABLE_DELEGATE to run the queue-only subset.\n',
+        'agent-runtime-mcp: a Sandbox API key is required to serve `delegate`: set TANGLE_SANDBOX_API_KEY (or TANGLE_API_KEY when that key serves the Sandbox API). Set AGENT_RUNTIME_MCP_ALLOW_NO_KEY=1 to run without it for diagnostics, or unset MCP_ENABLE_DELEGATE to serve the other tools.\n',
       )
       process.exit(2)
     }

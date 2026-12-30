@@ -42,7 +42,7 @@ async function rpcCall(
 
 describe('createMcpServer — JSON-RPC surface', () => {
   it('returns -32602 on validation failures', async () => {
-    const call = await rpcCall(createMcpServer(), 'tools/call', {
+    const call = await rpcCall(createMcpServer({ queue: new DelegationTaskQueue() }), 'tools/call', {
       name: 'delegation_status',
       arguments: { taskId: '' },
     })
@@ -105,8 +105,8 @@ describe('createMcpServer — stdio transport', () => {
     const responses = await readServer()
     expect(responses.length).toBeGreaterThanOrEqual(2)
     const list = responses.find((r) => r.id === 2)
-    // Always-on: delegate_feedback, delegation_status, delegation_history.
-    expect(requireJsonRpcResult<{ tools: unknown[] }>(list).tools.length).toBe(3)
+    // Without a queue nothing could hold a delegation, so no tool offers to read one.
+    expect(requireJsonRpcResult<{ tools: unknown[] }>(list).tools).toEqual([])
     clientClose()
     await servePromise
   })

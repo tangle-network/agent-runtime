@@ -2,9 +2,9 @@
  *
  * Stdio JSON-RPC MCP server exposing the delegation tools to sandbox
  * coding-harness agents (claude-code, codex, opencode, ...): the generic
- * `delegate` verb plus the queue-bound `delegate_feedback`,
- * `delegation_status`, and `delegation_history`, which read what a consumer's
- * own `queue` submitted and what earlier versions recorded.
+ * `delegate` verb and, when a `queue` is wired, `delegate_feedback`,
+ * `delegation_status`, and `delegation_history`, which read what that queue
+ * submitted and what earlier versions recorded.
  *
  * The server is transport-bound but topology-free: tool execution is
  * delegated to handler functions composed from a queue, a feedback
@@ -116,7 +116,7 @@ const DEFAULT_SERVER_NAME = 'agent-runtime-mcp'
 const DEFAULT_SERVER_VERSION = '0.22.0'
 
 /**
- * Stdio JSON-RPC MCP server exposing the delegation tools (`delegate`, `delegate_feedback`, `delegation_status`, `delegation_history`) to sandbox coding-harness agents.
+ * Stdio JSON-RPC MCP server exposing the generic `delegate` verb, and `delegate_feedback`, `delegation_status` and `delegation_history` over a caller's `queue`, to sandbox coding-harness agents.
  *
  * @experimental
  */
@@ -140,18 +140,28 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
       handler: createDelegateHandler(options.delegateSupervisor),
     })
   }
-  tools.set(DELEGATE_FEEDBACK_TOOL_NAME, {
-    name: DELEGATE_FEEDBACK_TOOL_NAME,
-    description: DELEGATE_FEEDBACK_DESCRIPTION,
-    inputSchema: DELEGATE_FEEDBACK_INPUT_SCHEMA as unknown as Record<string, unknown>,
-    handler: createDelegateFeedbackHandler({ queue, store: feedbackStore }),
-  })
-  tools.set(DELEGATION_STATUS_TOOL_NAME, {
-    name: DELEGATION_STATUS_TOOL_NAME,
-    description: DELEGATION_STATUS_DESCRIPTION,
-    inputSchema: DELEGATION_STATUS_INPUT_SCHEMA as unknown as Record<string, unknown>,
-    handler: createDelegationStatusHandler({ queue }),
-  })
+  // Nothing served here starts queued work, so without a caller's queue these three could only ever
+  // answer that there is none.
+  if (options.queue) {
+    tools.set(DELEGATE_FEEDBACK_TOOL_NAME, {
+      name: DELEGATE_FEEDBACK_TOOL_NAME,
+      description: DELEGATE_FEEDBACK_DESCRIPTION,
+      inputSchema: DELEGATE_FEEDBACK_INPUT_SCHEMA as unknown as Record<string, unknown>,
+      handler: createDelegateFeedbackHandler({ queue, store: feedbackStore }),
+    })
+    tools.set(DELEGATION_STATUS_TOOL_NAME, {
+      name: DELEGATION_STATUS_TOOL_NAME,
+      description: DELEGATION_STATUS_DESCRIPTION,
+      inputSchema: DELEGATION_STATUS_INPUT_SCHEMA as unknown as Record<string, unknown>,
+      handler: createDelegationStatusHandler({ queue }),
+    })
+    tools.set(DELEGATION_HISTORY_TOOL_NAME, {
+      name: DELEGATION_HISTORY_TOOL_NAME,
+      description: DELEGATION_HISTORY_DESCRIPTION,
+      inputSchema: DELEGATION_HISTORY_INPUT_SCHEMA as unknown as Record<string, unknown>,
+      handler: createDelegationHistoryHandler({ queue }),
+    })
+  }
   if (options.eventSource) {
     const events = createEventsTools({
       eventSource: options.eventSource,
@@ -164,12 +174,6 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
     tools.set(events.ackTool.name, events.ackTool)
     tools.set(events.unsubscribeTool.name, events.unsubscribeTool)
   }
-  tools.set(DELEGATION_HISTORY_TOOL_NAME, {
-    name: DELEGATION_HISTORY_TOOL_NAME,
-    description: DELEGATION_HISTORY_DESCRIPTION,
-    inputSchema: DELEGATION_HISTORY_INPUT_SCHEMA as unknown as Record<string, unknown>,
-    handler: createDelegationHistoryHandler({ queue }),
-  })
   for (const tool of options.extraTools ?? []) {
     if (tools.has(tool.name)) {
       throw new ValidationError(
