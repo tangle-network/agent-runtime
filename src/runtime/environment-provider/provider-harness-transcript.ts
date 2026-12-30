@@ -1,4 +1,5 @@
 import {
+  type AgentExactRunControlRef,
   AgentExactRunControlRefSchema,
   canonicalAgentProfileDigest,
   canonicalCandidateDigest,
@@ -9,15 +10,30 @@ import type { AgentEnvironment } from '@tangle-network/agent-interface/environme
 import { agentHarness } from '../harness-role'
 import {
   captureHarnessTranscript,
+  environmentNativeSession,
   type HarnessTranscriptCapture,
   harnessTranscriptSettleMs,
 } from '../harness-transcript'
-import { limitTimeoutSignal } from '../runtime-limits'
+import type { RetainedRunHandle } from '../retained-run-types'
+import { limitTimeoutSignal, runtimeLimitMs } from '../runtime-limits'
 import { runAbortable } from '../supervise/abortable'
 import type { RetainedExecutorContext } from '../supervise/retained-executor'
 import { detachedSnapshot } from '../supervise/snapshot'
 import type { ExecutorResult } from '../supervise/types'
 import type { ProviderExecutorScope } from './provider-executor-state'
+
+/** Whether the provider proves that this exact run ended, so its native session is whole. */
+async function exactRunEnded(
+  handle: RetainedRunHandle,
+  control: AgentExactRunControlRef,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const terminal = await handle.status({ signal })
+  return (
+    ['completed', 'failed', 'cancelled'].includes(terminal.status ?? '') &&
+    canonicalCandidateDigest(terminal.controlRef) === canonicalCandidateDigest(control)
+  )
+}
 
 /** Without a trusted port, read the environment and bind it to the exact admitted dispatch. */
 async function readEnvironmentHarnessTranscript(
@@ -32,6 +48,19 @@ async function readEnvironmentHarnessTranscript(
   const signal = sourceSignal?.aborted
     ? limitTimeoutSignal(harnessTranscriptSettleMs())
     : sourceSignal
+  const handle = scope.state.retained
+  const control = AgentExactRunControlRefSchema.safeParse(scope.state.workspaceControlRef)
+  // Before the read: a session still being written is evidence, but not a whole one to name.
+  const settle = limitTimeoutSignal(runtimeLimitMs('retained-status-read-seconds'))
+  const ended =
+    handle !== undefined &&
+    control.success &&
+    scope.profile.harness === 'opencode' &&
+    (await runAbortable(
+      () => exactRunEnded(handle, control.data, settle),
+      settle,
+      'Provider run status read stopped',
+    ).catch(() => false))
   const fallback = await captureHarnessTranscript(
     environment as Parameters<typeof captureHarnessTranscript>[0],
     scope.profile.harness,
@@ -40,12 +69,17 @@ async function readEnvironmentHarnessTranscript(
   const controlRef = scope.state.workspaceControlRef
   if (fallback.status !== 'captured' || !scope.node || controlRef?.environmentId !== environment.id)
     return fallback
-  // Environment-wide bytes have exact dispatch provenance, but no native-session attestation.
+  // Environment-wide bytes have exact dispatch provenance. They name a native session only when the
+  // environment's own record does and the whole of it was read.
+  const native = ended
+    ? await environmentNativeSession(fallback.artifact, controlRef.sessionId, signal)
+    : undefined
+  const capture = native?.capture ?? fallback
   return detachedSnapshot(
     {
-      ...fallback,
+      ...capture,
       artifact: {
-        ...fallback.artifact,
+        ...capture.artifact,
         source: {
           executionId: scope.state.workspaceExecutionId,
           controlRef,
@@ -53,8 +87,8 @@ async function readEnvironmentHarnessTranscript(
           environmentId: environment.id,
           profileDigest: canonicalAgentProfileDigest(scope.createProfile),
           providerSessionId: controlRef.sessionId,
-          nativeSessionId: null,
-          coverageComplete: false,
+          nativeSessionId: native?.nativeSessionId ?? null,
+          coverageComplete: native !== undefined,
         },
       },
     },
@@ -101,11 +135,7 @@ async function readProviderHarnessTranscript(
   try {
     return await runAbortable(
       async () => {
-        const terminal = await handle.status({ signal })
-        if (
-          !['completed', 'failed', 'cancelled'].includes(terminal.status ?? '') ||
-          canonicalCandidateDigest(terminal.controlRef) !== canonicalCandidateDigest(control.data)
-        )
+        if (!(await exactRunEnded(handle, control.data, signal)))
           return refused('Native capture requires exact terminal provider proof')
         const cwd = workspaceCwdPathForBase(
           scope.options.defaults?.workspace?.cwd,
