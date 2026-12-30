@@ -98,6 +98,8 @@ it.each<[string, Case]>([
     context.journal,
   )
   let observed = false
+  let workerId = ''
+  let submitted: unknown
   const result = await createSupervisor().run(
     {
       name: 'root',
@@ -118,27 +120,15 @@ it.each<[string, Case]>([
         const spawnedAt = Date.now()
         const spawned = await call('spawn_worker', { profile, task: 'wait for a seat' })
         expect(spawned).toMatchObject({ workerId: expect.any(String) })
-        const { workerId } = spawned as { workerId: string }
+        workerId = (spawned as { workerId: string }).workerId
         await paused.promise
-        const submitted = await call('submit_result', { result: 'done' })
-        if (!open) {
-          expect(submitted).toMatchObject({ accepted: true })
-        } else {
-          expect(submitted).toMatchObject({
-            accepted: false,
-            error: 'open-work',
-            running: [{ id: workerId, gate: 'seat', resumeAt, willRunInThisRun: true }],
-          })
-          const { reason } = submitted as { reason: string }
-          expect(reason).toContain(`${workerId} waits on the seat gate until ${resumeAt}`)
-          expect(reason).not.toContain('still running')
-        }
-        if (works) {
-          // The refusal was right: the worker works on after its time box.
-          expect(await worked.promise).toBeGreaterThan(spawnedAt + timeBoxMs!)
-        } else {
+        submitted = await call('submit_result', { result: 'done' })
+        if (!works) {
           // The advice in the refusal is a way out.
           expect(await call('cancel_worker', { workerId })).not.toHaveProperty('error')
+        } else if (!(submitted as { accepted: boolean }).accepted) {
+          // The refusal was right: the worker works on after its time box.
+          expect(await worked.promise).toBeGreaterThan(spawnedAt + timeBoxMs!)
         }
         await scope.next()
         observed = true
@@ -159,4 +149,16 @@ it.each<[string, Case]>([
     },
   )
   expect(observed, JSON.stringify(result)).toBe(true)
+  if (!open) {
+    expect(submitted).toMatchObject({ accepted: true })
+    return
+  }
+  expect(submitted).toMatchObject({
+    accepted: false,
+    error: 'open-work',
+    running: [{ id: workerId, gate: 'seat', resumeAt, willRunInThisRun: true }],
+  })
+  const { reason } = submitted as { reason: string }
+  expect(reason).toContain(`${workerId} waits on the seat gate until ${resumeAt}`)
+  expect(reason).not.toContain('still running')
 })
