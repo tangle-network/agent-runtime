@@ -91,7 +91,8 @@ describe('the answer to a close', () => {
     const again = await executor.teardown('brutalKill')
     expect(again.destroyed).toBe(false)
     expect(again.detail).toMatch(/run-7.*it may still be running/)
-    expect(again.permanent).toBeUndefined()
+    // Asked twice without proof: a run's end stops asking, and a caller still may.
+    expect(again.permanent).toBe(true)
 
     expect(await executor.teardown('brutalKill')).toEqual({ destroyed: true })
     expect(closes).toHaveLength(3)
@@ -167,9 +168,11 @@ describe('the answer to a close', () => {
     ]
     expect(releases).toEqual([unconfirmed, unconfirmed])
     expect(closes).toHaveLength(1)
+    // Two releases above and one at the run's end, which then stops asking: repeating it for the
+    // whole confirm window would outlast this test.
     expect(
       events.flatMap((event) => (event.kind === 'environment-teardown' ? [event.destroyed] : [])),
-    ).toEqual([false, false])
+    ).toEqual([false, false, false])
   })
 
   it.each([

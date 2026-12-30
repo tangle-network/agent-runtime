@@ -83,17 +83,20 @@ async function attemptDestroy(
     }
   }
   if (state.destroyed) return { destroyed: true }
+  const name = { provider: provider.name, id: target.id }
+  const wasUnproven = unprovenCloseOf(name) !== undefined
   try {
     const owner = releaseTarget(state.retained, target)
     const answer: unknown = await awaitAbortable(Promise.resolve(owner.destroy?.()), cleanupSignal)
-    assertProvenClose({ provider: provider.name, id: target.id }, answer)
+    assertProvenClose(name, answer)
     state.destroyed = true
     return { destroyed: true }
   } catch (error) {
-    // Closed, or no longer found, with its agent unproven. Not permanent, and `state.destroyed`
-    // stays false: a later caller may ask again.
-    const unproven = unprovenCloseOf({ provider: provider.name, id: target.id })
-    if (unproven !== undefined) return { destroyed: false, detail: unproven }
+    // Closed, or no longer found, with its agent unproven. One more ask may prove it; when that
+    // one does not, the run's end stops asking instead of repeating it for its whole window.
+    const unproven = unprovenCloseOf(name)
+    if (unproven !== undefined)
+      return { destroyed: false, detail: unproven, ...(wasUnproven ? { permanent: true } : {}) }
     // An earlier delete may have run on the server with its answer lost; every later delete
     // then fails not-found, so the provider's own lookup is what confirms the environment gone.
     if (await environmentGone(provider, target.id, cleanupSignal)) {
