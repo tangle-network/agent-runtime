@@ -1,3 +1,4 @@
+import { harnessTypeSchema } from '@tangle-network/agent-interface'
 import { ValidationError } from '../../errors'
 import { RetainedIntentConflictError } from '../retained-run-intent'
 import { runtimeLimitCount } from '../runtime-limits'
@@ -206,6 +207,11 @@ function causeOf(error: unknown): FailureCause {
     }
   }
   const text = (code ? errMessage(root).replace(` (${code})`, '') : errMessage(root))
+    // One failure reaches here with and without `<harness> execution failed:`, attempt by attempt.
+    .replace(
+      /^(\S+ harness turn ended with a failed outcome: )(\S+) execution failed: /u,
+      (framed, start, name) => (harnessTypeSchema.safeParse(name).success ? start : framed),
+    )
     .replace(/\d{4}-\d\d-\d\dT[\d:.]+Z?/gu, '<time>')
     .replace(/\b(?=[\da-f-]*\d)[\da-f]{8,}(?:-[\da-f]{4,})*\b/giu, '<id>')
     .replace(/\d{6,}/gu, '<n>')
