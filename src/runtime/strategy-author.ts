@@ -3,6 +3,7 @@ import {
   type AgenticOptions,
   type AgenticSurface,
   type AgenticTask,
+  type AgenticTool,
   type ArtifactHandle,
   createStrategyLeaf,
   drainOne,
@@ -79,6 +80,7 @@ spend a compute budget to beat a task's deployable check. You compose exactly tw
 
   surface.open(task) / surface.close(handle)
     Open a persistent artifact you manage yourself (remember to close in a finally).
+    You can open at most \`budget\` artifacts in a run; one more throws.
     close is idempotent — closing an already-closed handle is a safe no-op.
 
   listTools(handle): Promise<Array<{ name, description? }>>
@@ -141,19 +143,19 @@ export const strategyAuthorSystemPrompt =
 
 /** Static CONTRACT lint over an authored strategy module — the module-boundary
  *  enforcement of the harness's two measurement invariants:
- *    - author blindness: the only import allowed is the kernel surface. A body that could
+ *    - author blindness: the only import allowed is `defineStrategy`. A body that could
  *      reach the filesystem, network, or process could read or mutate verifier/artifact
- *      state outside the brokered shots, and the harness-verified score would stop
- *      meaning "what the shots achieved".
+ *      state outside the brokered shots, and one that could reach the harness's own classes
+ *      could change how it counts. The harness-verified score would stop meaning "what the
+ *      shots achieved".
  *    - conserved dose: no out-of-band compute (fetch/require/eval) — every unit a
  *      strategy spends is metered by the Supervisor's pool, which is what makes
  *      equal-budget comparisons between strategies valid.
- *  A lint, not a sandbox: its job is keeping the benchmark numbers interpretable. */
+ *  A lint, not a security sandbox: it keeps the benchmark numbers interpretable. */
 export function assertStrategyContract(code: string): void {
-  // The shared authored-code lint, with this contract's one allowed import. Marginally looser
-  // than the pre-0.169.1 check on purpose: any import FORM of the kernel module passes (the lint
-  // gates which module, not the syntax), and the refusal is a ValidationError.
-  assertAuthoredCode(code, { allowedImports: ['@tangle-network/agent-runtime/kernel'] })
+  assertAuthoredCode(code, {
+    allowedImport: { name: 'defineStrategy', from: '@tangle-network/agent-runtime/kernel' },
+  })
 }
 
 export interface AuthoredStrategy {
@@ -240,8 +242,8 @@ export function harnessScoredStrategy<Result extends StrategyResult>(
 
 /** Lint an authored module, write it under `outDir` at a name its content fixes, and import
  *  its default Strategy. The same source always loads from the same file. Throws when the
- *  module breaks the contract, or exports anything but a built-in strategy or one that
- *  `defineStrategy` returned: a driver of its own could report any score. */
+ *  module breaks the contract, or exports anything but what `defineStrategy` returned: a driver
+ *  of its own could report any score. */
 export async function loadAuthoredStrategy(
   code: string,
   outDir: string,
@@ -383,6 +385,8 @@ interface OpenArtifact {
   artifact: ArtifactHandle
   /** A shot was started on it. Until then its state is not the strategy's work. */
   worked: boolean
+  /** What the environment offers on it, asked for once. */
+  tools?: Promise<AgenticTool[]>
   steps: Array<Promise<void>>
 }
 
@@ -395,6 +399,7 @@ export function defineStrategy<Result extends StrategyResult>(
   run: (ctx: StrategyCtx) => Promise<Result>,
   options: { scoring?: StrategyScoring } = {},
 ): Strategy<Result> {
+  if (typeof name !== 'string') throw new ValidationError('defineStrategy: name must be a string')
   const declared = options.scoring ?? 'best'
   return harnessScoredStrategy<Result>({
     name,
@@ -421,6 +426,7 @@ export function defineStrategy<Result extends StrategyResult>(
         const steps: Array<Promise<void>> = []
         const closing: Array<Promise<void>> = []
         const failures: unknown[] = []
+        let opens = 0
         /** The body returned. A step its loose code still asks for does nothing. */
         let ended = false
         // An artifact is checked and closed only after the steps that use it, and the run ends only
@@ -482,8 +488,10 @@ export function defineStrategy<Result extends StrategyResult>(
             await arriving
           }
         }
-        /** One analyst call over a copy of `messages`. */
+        // Copying a value runs the code it carries, such as a getter. So a step copies first and
+        // checks afterwards, and nothing of the body's runs between a check and what it allows.
         const ask = async (messages: StrategyMessage[], rawInstruction?: string) => {
+          const asked = { task, ...structuredClone({ messages, rawInstruction }) }
           if (ended) return null
           const child = createStrategyLeaf(
             `analyst:${seq}`,
@@ -493,7 +501,6 @@ export function defineStrategy<Result extends StrategyResult>(
             opts,
           )
           seq += 1
-          const asked = { task, messages: structuredClone(messages), rawInstruction }
           return during(undefined, async () => {
             const res = scope.spawn(child, asked, { budget: perChild(1), label: child.name })
             if (!res.ok) return null
@@ -509,6 +516,12 @@ export function defineStrategy<Result extends StrategyResult>(
             name: surface.name,
             open: async () => {
               if (ended) return { id: 'ended', surface: surface.name }
+              // The body's mistake, so the environment is not asked. Without a limit, a body that is
+              // losing could open artifacts until the environment fails and the task is left out.
+              if (opens >= budget) {
+                throw new ValidationError(`surface.open: at most ${budget} artifacts, one per shot`)
+              }
+              opens += 1
               return during(undefined, async () => {
                 const artifact = await surface.open(task)
                 const handle = Object.freeze({ id: artifact.id, surface: artifact.surface })
@@ -524,13 +537,16 @@ export function defineStrategy<Result extends StrategyResult>(
           ),
           budget,
           async shot({ handle, messages, steer, profile: own, tools } = {}) {
+            const { profile, ...asked } = structuredClone({
+              messages,
+              steer,
+              tools,
+              profile: own ?? workerProfile,
+            })
             // An artifact that is closed or was never opened is the body's mistake, so the
             // environment is not asked and does not count as faulty.
             const held = handle && opened.get(handle)
             if (ended || (handle && !held) || shotScores.length >= budget) return null
-            // Copied before the budget is reserved: a change after this call reaches no worker.
-            const asked = structuredClone({ messages, steer, tools })
-            const profile = structuredClone(own ?? workerProfile)
             const innerTurns = profileTurnLimit(profile, 'authored strategy shot')
             const child = createStrategyLeaf(`shot:${seq}`, 'shot', profile, surface, opts)
             seq += 1
@@ -556,8 +572,8 @@ export function defineStrategy<Result extends StrategyResult>(
           async listTools(handle) {
             const held = opened.get(handle)
             if (!held) throw new ValidationError('listTools: the artifact is not open')
-            const offered = await during(held, () => surface.tools(task, held.artifact))
-            return offered.map((t) => ({
+            held.tools ??= during(held, () => surface.tools(task, held.artifact))
+            return (await held.tools).map((t) => ({
               name: t.function.name,
               ...(t.function.description ? { description: t.function.description } : {}),
             }))

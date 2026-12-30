@@ -40,16 +40,18 @@ The result and each benchmark cell name the rule in `scoring`.
 A driver written by hand decides its own score, and `printBenchmarkReport` warns when it does not name `final`.
 
 The score comes from the environment's check, never from the strategy.
-An authored module must default-export what `defineStrategy` returned, or a built-in strategy; a module with a driver of its own is refused.
+An authored module must default-export what `defineStrategy` returned; a module with a driver of its own is refused. Its only import is `defineStrategy`, because the harness's own classes come from the same package.
 Everything a strategy's body gets is a frozen copy or a result of its own, so changing it changes no score, count or budget:
 
 - `task` is what the task says to a worker: `id`, `userPrompt`, and the keys of `meta` listed in `shownMeta` (by default `visibleChecks` and `entryPoint`). An answer kept in `meta` stays with the environment.
 - `opts` holds the worker's and the analyst's profile.
 - An artifact is a name, without the environment's `ctx`. It is checked and closed after every shot on it is done, and only if a shot worked on it.
+- What the body passes in is copied before anything is checked, so a value that runs code when it is read gains nothing.
+- The body can open at most `budget` artifacts. One more is its own error and scores zero; it does not count as a fault of the environment. The tools of an artifact are asked for once.
 - `shot` starts at most `budget` shots, then returns null. `shots`, `completions` and `progression` are the harness's own counts.
 
 A body still decides what a shot is: its messages, instructions, tools and profile, so also its model. A strategy that names a stronger model wins by that model; look at `usd` beside the score.
-This is not a sandbox: authored code runs in the same process and could replace JavaScript's own functions, so run code you do not trust in isolation.
+These checks guard a score against an authored body that games it. They are not a security sandbox: the import check reads text, and authored code runs in the same process, where it could replace JavaScript's own functions or build code from strings. Run code you do not trust in isolation.
 
 With several artifacts, both rules let the check choose the best.
 `structuralRollout` therefore reports its best candidate, not the one its own visible checks selected.

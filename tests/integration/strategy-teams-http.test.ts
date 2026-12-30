@@ -21,7 +21,7 @@ import {
   type StrategyShotResult,
   sample,
 } from '../../src/runtime'
-import { loadAuthoredStrategy } from '../../src/runtime/strategy-author'
+import { assertStrategyContract, loadAuthoredStrategy } from '../../src/runtime/strategy-author'
 
 const model = 'strategy-protocol-model'
 const profile = {
@@ -503,7 +503,7 @@ it('checks an artifact after the shots on it, and only when a shot worked on it'
     await working
     return { score: 0, resolved: false, completions: 0, progression: [], shots: 1 }
   })
-  const { report, cells, seen } = await compare([hasty], 1, { delayMs: () => 40 })
+  const { report, cells, seen } = await compare([hasty], 5, { delayMs: () => 40 })
   // Closed under a running shot, the check would fail and spare the strategy its result.
   expect(report.perTask[0]!.faults).toBeUndefined()
   expect(cells.hasty).toMatchObject({ score: 0.1, shots: 1 })
@@ -588,25 +588,9 @@ it('takes a check that scored nothing as not scored', async () => {
   await expect(answers.score(task, handle)).rejects.toThrow('closed or unknown')
 })
 
-it('loads what defineStrategy returned and the built-in strategies, and nothing else', async () => {
+it('loads only what defineStrategy returned', async () => {
   const directory = await moduleDir()
   const load = (code: string) => loadAuthoredStrategy(code, directory)
-  const builtIn = [
-    'refine',
-    'sample',
-    'relay',
-    'adaptiveRefine',
-    'sampleThenRefine',
-    'structuralRollout()',
-    'board({ members: 2 })',
-  ]
-  for (const expression of builtIn) {
-    const name = expression.split('(')[0]!
-    const { strategy } = await load(
-      `import { ${name} } from '@tangle-network/agent-runtime/kernel'\nexport default ${expression}`,
-    )
-    expect(strategy.name).toBe(name === 'board' ? 'board-2' : name)
-  }
   const own = await load(authored(`export default defineStrategy('own', ${oneShot})`))
   expect(own.strategy.name).toBe('own')
   await expect(load(authored(forgeries['a driver of its own']))).rejects.toThrow(
@@ -614,6 +598,110 @@ it('loads what defineStrategy returned and the built-in strategies, and nothing 
   )
   const changed = `const own = defineStrategy('own', ${oneShot})\nown.driver = () => null\nexport default own`
   await expect(load(authored(changed))).rejects.toThrow('read only')
+})
+
+const kernel = "'@tangle-network/agent-runtime/kernel'"
+const ownImport = `import { defineStrategy } from ${kernel}`
+
+it.each([
+  ['a second name', `import { defineStrategy, InMemorySpawnJournal } from ${kernel}`],
+  ['names on lines', `import {\n  defineStrategy,\n  InMemorySpawnJournal,\n} from ${kernel}`],
+  ['another name', `import { defineStrategy as define } from ${kernel}`],
+  ['a namespace', `${ownImport}\nimport * as kernel from ${kernel}`],
+  ['a default', `import kernel, { defineStrategy } from ${kernel}`],
+  ['no spaces', `${ownImport};import{InMemorySpawnJournal}from${kernel}`],
+  ['a comment between', `${ownImport}/*\n*/import/**/{ InMemorySpawnJournal } from ${kernel}`],
+  ['a bare import', `${ownImport}\nimport ${kernel}`],
+  ['a re-export', `${ownImport}\nexport { InMemorySpawnJournal } from ${kernel}`],
+  ['a full re-export', `${ownImport}\nexport * from ${kernel}`],
+  ['a dynamic import', `${ownImport}\nconst kernel = await import/**/(${kernel})`],
+  ['require', `${ownImport}\nconst kernel = require(${kernel})`],
+  // To the compiler, the back ticks end a string and the import between them is code.
+  [
+    'what looks like a comment',
+    `const a = \`\nimport /*\`;import * as kernel from ${kernel};\`*/ { defineStrategy } from ${kernel}\``,
+  ],
+])('refuses a module with %s in its imports', (_name, head) => {
+  expect(() => assertStrategyContract(`${head}\nexport default null`)).toThrow('rejected:')
+})
+
+it('accepts the module of the contract, whatever its instructions say', () => {
+  const says = "['Fix the missing import', `The import. See import errors, from the log.`]"
+  const code = `${ownImport};\nconst says = ${says}\nexport default defineStrategy('own', ${oneShot})`
+  expect(() => assertStrategyContract(code)).not.toThrow()
+})
+
+it('copies what a body passes in before it checks what the body may do', async () => {
+  // Reading a message starts another shot, each short enough for several to fit in the pool.
+  const nested = defineStrategy('nested', async ({ opts, shot }) => {
+    const { model: used, ...rest } = opts.workerProfile
+    const short = { ...rest, model: { ...used, metadata: { stream: false, maxTurns: 1 } } }
+    const started: Array<Promise<unknown>> = []
+    const start = (depth: number) => {
+      const message = {
+        role: 'user',
+        get content() {
+          if (depth < 8) start(depth + 1)
+          return 'Append a line.'
+        },
+      }
+      started.push(shot({ messages: [message], profile: short }))
+    }
+    start(0)
+    await Promise.all(started)
+    return { score: 0, resolved: false, completions: 0, progression: [], shots: 0 }
+  })
+  expect((await compare([nested], 2)).cells.nested!.shots).toBe(2)
+  // Reading a message closes the artifact that the shot is about to use.
+  const closes = defineStrategy('closes', async ({ surface, task: t, shot }) => {
+    const handle = await surface.open(t)
+    const message = {
+      role: 'user',
+      get content() {
+        void surface.close(handle)
+        return 'Append a line.'
+      },
+    }
+    await shot({ handle, messages: [message] })
+    return { score: 0, resolved: false, completions: 0, progression: [], shots: 0 }
+  })
+  const { report, cells } = await compare([closes], 1)
+  expect(report.perTask[0]!.faults).toBeUndefined()
+  expect(cells.closes).toMatchObject({ score: 0, shots: 0 })
+})
+
+it('does not let a body wear the environment out to have its task left out', async () => {
+  const nothing = { score: 0, resolved: false, completions: 0, progression: [], shots: 0 }
+  const hoards = defineStrategy('hoards', async ({ surface, task: t }) => {
+    for (let i = 0; i < 50; i += 1) await surface.open(t)
+    return nothing
+  })
+  const asks = defineStrategy('asks', async ({ surface, task: t, listTools }) => {
+    const handle = await surface.open(t)
+    for (let i = 0; i < 50; i += 1) await listTools(handle)
+    return nothing
+  })
+  const { report, cells } = await compare([hoards, asks], 3, {}, [task], ({ open, tools }) => {
+    let opened = 0
+    let asked = 0
+    return {
+      open: async (t) => {
+        opened += 1
+        if (opened > 20) throw new Error('no space left')
+        return open(t)
+      },
+      tools: async (t, handle) => {
+        asked += 1
+        if (asked > 20) throw new Error('too many requests')
+        return tools(t, handle)
+      },
+    }
+  })
+  expect(report.perTask[0]!.faults).toBeUndefined()
+  expect(Object.keys(report.perTask[0]!.errors!)).toEqual(['hoards'])
+  expect(cells.hoards!.score).toBe(0)
+  expect(cells.asks!.score).toBe(0)
+  expect(report).toMatchObject({ n: 1, excluded: 0 })
 })
 
 it('excludes a task whose check failed, and scores nobody zero for it', async () => {
