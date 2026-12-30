@@ -3,6 +3,7 @@ import {
   canonicalCandidateDigest,
 } from '@tangle-network/agent-interface'
 import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/environment-provider'
+import { NATIVE_STOP_UNCONFIRMED } from './environment-close-answer'
 import {
   awaitAbortable,
   isTerminalSessionStatus,
@@ -108,9 +109,6 @@ export async function stopRetainedNativeExecution(options: {
  * its last turn, so the receipt says so instead of letting a reader take the settled spend as
  * complete.
  */
-/** The phrase a stop description carries when the harness may still be running. */
-export const NATIVE_STOP_UNCONFIRMED = 'it may still be running'
-
 export function describeRetainedNativeStops(stops: ReadonlyArray<RetainedNativeStop>): string {
   return stops
     .map((stop) => {
