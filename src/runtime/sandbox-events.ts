@@ -330,6 +330,10 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
   let running = false
   let final = false
   let sidecarCount: SandboxEvent | undefined
+  const credit = (event: SandboxEvent, call: LlmCallEvent): LlmCallEvent | undefined =>
+    creditCanonicalUsage(event, call, credited, receipts, (receipt, mode) => {
+      refineCanonicalTokens(turnTokens, call, receipt, mode)
+    })
   return {
     settledUsage: () => (settledUsage === undefined ? undefined : { ...settledUsage }),
     tokenUsage() {
@@ -356,9 +360,7 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
       const call = extractLlmCallEvent(event, agentRunName)
       if (call) {
         sawCanonical = true
-        const receipt = creditCanonicalUsage(event, call, credited, receipts, (receipt, mode) => {
-          refineCanonicalTokens(turnTokens, call, receipt, mode)
-        })
+        const receipt = credit(event, call)
         if (receipt?.tokensKnown === false) {
           turnTokens.tokensKnown = false
           turnUsageUnknown = true
@@ -369,8 +371,9 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
         }
         return receipt
       }
-      if (sidecarRunningCount(event)) {
-        sidecarCount = event
+      const count = sidecarRunningCount(event)
+      if (count) {
+        sidecarCount = count
         return undefined
       }
       let usage: HarnessUsage | undefined
@@ -411,17 +414,12 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
       sidecarCount = undefined
       let receipt: LlmCallEvent | undefined
       if (uncounted) {
-        const usage = count && { usageMode: 'cumulative', usage: plainRecord(count.data)?.tokenUsage }
-        const floor = usage && ({ ...count, data: usage } as SandboxEvent)
-        const call = floor && extractLlmCallEvent(floor, agentRunName)
-        const credit =
-          floor &&
-          call &&
-          creditCanonicalUsage(floor, call, credited, receipts, (part, mode) =>
-            refineCanonicalTokens(turnTokens, call, part, mode),
-          )
+        const call = count && extractLlmCallEvent(count, agentRunName)
+        const floor = count && call && credit(count, call)
         receipt = {
-          ...(credit ?? { type: 'llm_call', model: agentRunName }),
+          ...floor,
+          type: 'llm_call',
+          model: floor?.model ?? agentRunName,
           tokensKnown: false,
           usdKnown: false,
           tokensUnknownReason: 'the turn ended before its harness reported a final count',
@@ -430,15 +428,7 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
         turnUsageUnknown = true
       } else if (!canonical && reports.length > 0) {
         receipt = harnessUsageLlmCall(reports, agentRunName)
-      }
-      if (receipt && !uncounted) {
-        creditCanonicalUsage(
-          { type: 'llm_call', data: {} },
-          receipt,
-          credited,
-          receipts,
-          (credit, mode) => refineCanonicalTokens(turnTokens, receipt, credit, mode),
-        )
+        if (receipt) credit({ type: 'llm_call', data: {} }, receipt)
       }
       // The same credit pass owns totals, presence, replay and mode semantics for this projection.
       settledUsage =
@@ -469,13 +459,11 @@ export function createSandboxUsageLedger(harness?: HarnessType): SandboxUsageLed
   }
 }
 
-/** The Sandbox sidecar's running total of one turn, which no canonical decoder reads. */
-function sidecarRunningCount(event: SandboxEvent): boolean {
-  return (
-    event.type === 'usage' &&
-    canonicalSandboxUsageMode(event) === 'cumulative' &&
-    plainRecord(plainRecord(event.data)?.tokenUsage) !== undefined
-  )
+/** The Sandbox sidecar's running total of one turn, in the shape the canonical decoder reads. */
+function sidecarRunningCount(event: SandboxEvent): SandboxEvent | undefined {
+  if (event.type !== 'usage' || canonicalSandboxUsageMode(event) !== 'cumulative') return undefined
+  const usage = plainRecord(plainRecord(event.data)?.tokenUsage)
+  return usage && { ...event, data: { usageMode: 'cumulative', usage } }
 }
 
 /** Project the harness's own request updates onto the same ledger as terminal totals. */
