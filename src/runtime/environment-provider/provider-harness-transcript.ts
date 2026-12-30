@@ -26,9 +26,9 @@ import type { ProviderExecutorScope } from './provider-executor-state'
 async function exactRunEnded(
   handle: RetainedRunHandle,
   control: AgentExactRunControlRef,
-  signal?: AbortSignal,
+  signal: AbortSignal,
 ): Promise<boolean> {
-  const terminal = await handle.status(signal ? { signal } : {})
+  const terminal = await handle.status({ signal })
   return (
     ['completed', 'failed', 'cancelled'].includes(terminal.status ?? '') &&
     canonicalCandidateDigest(terminal.controlRef) === canonicalCandidateDigest(control)
@@ -51,11 +51,16 @@ async function readEnvironmentHarnessTranscript(
   const handle = scope.state.retained
   const control = AgentExactRunControlRefSchema.safeParse(scope.state.workspaceControlRef)
   // Before the read: a session still being written is evidence, but not a whole one to bind.
+  const settle = limitTimeoutSignal(harnessTranscriptSettleMs())
   const ended =
     handle !== undefined &&
     control.success &&
     scope.profile.harness === 'opencode' &&
-    (await exactRunEnded(handle, control.data, signal).catch(() => false))
+    (await runAbortable(
+      () => exactRunEnded(handle, control.data, settle),
+      settle,
+      'Provider run status read stopped',
+    ).catch(() => false))
   const fallback = await captureHarnessTranscript(
     environment as Parameters<typeof captureHarnessTranscript>[0],
     scope.profile.harness,
