@@ -182,11 +182,21 @@ it('a worker whose box is partially provisioned settles down as infrastructure',
 }, 180_000)
 
 it.each([
-  { bound: 'worker attempts', maxAttempts: 2, maxCauseFailures: undefined },
-  { bound: 'authored cause ceiling', maxAttempts: 4, maxCauseFailures: 2 },
+  {
+    bound: 'worker attempts',
+    maxAttempts: 2,
+    maxCauseFailures: undefined,
+    stop: 'terminal-error',
+  },
+  {
+    bound: 'authored cause ceiling',
+    maxAttempts: 4,
+    maxCauseFailures: 2,
+    stop: 'repeated-failure',
+  },
 ])(
   'an identified and retired partial allocation is retried under a fresh key within the $bound',
-  async ({ maxAttempts, maxCauseFailures }) => {
+  async ({ maxAttempts, maxCauseFailures, stop }) => {
     const peer = await peerForTest()
     const { attempts, nested, settled } = await superviseWorker(
       peer,
@@ -205,9 +215,13 @@ it.each([
         : [],
     )
     expect(intents).toEqual(peer.creates)
-    expect(nested.filter((event) => event.kind === 'execution-abandoned')).toMatchObject([
+    // Both retirements are on file, and the one the driver may not follow also ends it.
+    const abandoned = nested.filter((event) => event.kind === 'execution-abandoned')
+    expect(abandoned).toMatchObject([
       { pendingCause: 'request-rejected', outcome: 'stopped' },
+      { pendingCause: 'request-rejected', outcome: 'stopped', final: { stop } },
     ])
+    expect(abandoned[0]).not.toHaveProperty('final')
     expect(attempts).toHaveLength(2)
     expect(settled).toMatchObject({
       status: 'down',
