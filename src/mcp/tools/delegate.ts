@@ -123,7 +123,11 @@ export interface DelegateHandlerOptions {
 function toDelegateResult(result: SupervisedResult<unknown>): DelegateResult {
   if (result.kind === 'no-winner') {
     // `stack` stays behind: an agent reads a cause, not a frame list.
-    const rejection = (result as { error?: { name?: unknown; message?: unknown } }).error
+    const { error: thrown, finalCheckError } = result as {
+      error?: { name?: unknown; message?: unknown }
+      finalCheckError?: { name?: unknown; message?: unknown }
+    }
+    const rejection = thrown ?? finalCheckError
     const error: DelegateError | undefined =
       typeof rejection?.name === 'string' && typeof rejection.message === 'string'
         ? { name: rejection.name, message: rejection.message }
