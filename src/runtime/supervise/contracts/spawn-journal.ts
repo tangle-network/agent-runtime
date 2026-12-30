@@ -764,6 +764,10 @@ export type SpawnEvent =
         | { choice: string }
         | { stop: string }
       )
+      /** Beside `gate`: the worker whose result was the last one routed when the flow followed this
+       *  decision. A replay follows it at the same place. Absent on Runtime 17's rows, which followed
+       *  a decision before any other result. */
+      after?: NodeId
       /** A routes edge's seeded draw: the edge's seed, which firing of the edge drew, the index
        *  drawn and the list's length. A replayed run derives the same index from the same values. */
       draw?: { seed: number; firing: number; index: number; count: number }

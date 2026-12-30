@@ -1,9 +1,7 @@
 // A gate answered after its process was killed: a real process, run directory and files. No model.
 
-import { spawn } from 'node:child_process'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { expect, it, onTestFinished } from 'vitest'
+import { expect, it } from 'vitest'
 import { readRunState } from '../../src/durable/run-state'
 import { answerGate } from '../../src/runtime/supervise/graph-decisions'
 import { runOwnerFlow, stepsRun } from '../integration/fixtures/owner-decision-flow'
@@ -13,24 +11,13 @@ import {
   gateRows,
   journaled,
   place,
+  startFlow,
   until,
 } from '../integration/fixtures/owner-decision-helpers'
 
 it('runs the branches that do not need the answer, and follows one written while no process ran', async () => {
   const directory = await place(flowYaml())
-  const child = spawn(
-    process.execPath,
-    [
-      '--import',
-      'tsx',
-      fileURLToPath(new URL('../integration/fixtures/owner-decision-flow.ts', import.meta.url)),
-      'hold',
-      directory,
-    ],
-    { stdio: ['ignore', 'inherit', 'inherit'] },
-  )
-  const exited = new Promise((resolve) => child.once('exit', (_code, signal) => resolve(signal)))
-  onTestFinished(() => void child.kill('SIGKILL'))
+  const flow = startFlow(directory)
   // `index` waits for `docs`, so it runs only if the open gate does not hold the other branch.
   await until('the other branch settled beside the open gate', async () => {
     const events = await journaled(directory)
@@ -48,8 +35,7 @@ it('runs the branches that do not need the answer, and follows one written while
   expect((await readRunState(join(directory, 'run')))?.awaitingGates).toEqual([open])
   const before = stepsRun(directory).sort()
   expect(before).toEqual(['brief', 'build', 'docs', 'index'])
-  child.kill('SIGKILL')
-  expect(await exited).toBe('SIGKILL')
+  expect(await flow.kill()).toBe('SIGKILL')
 
   const visit = { runId: 'owner-decision', gate: 'owner', visit: 1 }
   const run = join(directory, 'run')
@@ -76,9 +62,11 @@ it('runs the branches that do not need the answer, and follows one written while
   expect((await answerGate(run, visit, yes)).accepted).toBe(true)
 
   let notified = 0
-  const { result } = await runOwnerFlow(directory, async () => {
-    notified += 1
-    return undefined
+  const { result } = await runOwnerFlow(directory, {
+    decideGate: async () => {
+      notified += 1
+      return undefined
+    },
   })
   expect(result.result.kind, JSON.stringify(result.stopped)).toBe('winner')
   // The recorded answer is followed without asking anyone again, and no settled step ran twice.

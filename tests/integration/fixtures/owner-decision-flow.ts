@@ -1,6 +1,9 @@
-import { appendFileSync, readFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { superviseGraphPursuit } from '../../../src/durable/supervise-pursuit'
+import {
+  type SuperviseGraphPursuitOptions,
+  superviseGraphPursuit,
+} from '../../../src/durable/supervise-pursuit'
 import type { MakeWorkerAgent } from '../../../src/mcp/tools/coordination-contracts'
 import { loadGraphFile } from '../../../src/runtime/supervise/graph-file'
 import { graphFromStored } from '../../../src/runtime/supervise/graph-registry'
@@ -38,16 +41,22 @@ export function echoAgents(onRun: (name: string, task: unknown) => unknown): Mak
   }
 }
 
-export async function runOwnerFlow(directory: string, decideGate?: () => Promise<undefined>) {
+/** Run `flow.yaml` of the directory. A step settles once no `hold-<step>` file is there. */
+export async function runOwnerFlow(
+  directory: string,
+  options: Pick<SuperviseGraphPursuitOptions, 'decideGate' | 'reopen'> = {},
+) {
   const { graph } = await loadGraphFile(join(directory, 'flow.yaml'))
   return superviseGraphPursuit(graphFromStored(graph), {
     pursuitId: 'owner-decision',
     runDir: join(directory, 'run'),
     runId: 'owner-decision',
     driverRetry: { enabled: false },
-    ...(decideGate === undefined ? {} : { decideGate }),
-    makeLeafAgent: echoAgents((name, task) => {
+    ...options,
+    makeLeafAgent: echoAgents(async (name, task) => {
       appendFileSync(join(directory, 'steps.log'), `${name}\n`)
+      while (existsSync(join(directory, `hold-${name}`)))
+        await new Promise((resolve) => setTimeout(resolve, 20))
       return { task }
     }),
   })
@@ -56,8 +65,14 @@ export async function runOwnerFlow(directory: string, decideGate?: () => Promise
 export const stepsRun = (directory: string): string[] =>
   readFileSync(join(directory, 'steps.log'), 'utf8').trim().split('\n')
 
-if (process.argv[2] === 'hold') {
-  const directory = process.argv[3] as string
-  const { result } = await runOwnerFlow(directory)
-  console.log(JSON.stringify(result.result.kind))
+// As a process of its own: `own-process <directory> [<choice its decideGate always gives>]`.
+if (process.argv[2] === 'own-process') {
+  const [, , , directory, choice] = process.argv as string[]
+  const { result } = await runOwnerFlow(
+    directory as string,
+    choice === undefined
+      ? {}
+      : { decideGate: async () => ({ kind: 'choose', choice, by: 'owner' }) },
+  )
+  console.log(JSON.stringify(result.stopped ?? result.result.kind))
 }

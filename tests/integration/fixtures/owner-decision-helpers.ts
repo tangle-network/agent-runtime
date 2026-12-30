@@ -1,6 +1,8 @@
+import { spawn } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { onTestFinished } from 'vitest'
 import { readGateDecisions } from '../../../src/runtime/supervise/graph-decisions'
 import { createFileRunContext } from '../../../src/runtime/supervise/run-context'
@@ -39,6 +41,40 @@ export async function until(what: string, holds: () => boolean | Promise<boolean
   while (!(await holds())) {
     if (Date.now() > giveUp) throw new Error(`timed out waiting until ${what}`)
     await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+}
+
+/** The directory's flow in a process of its own, with this source or an older checkout's. */
+export function startFlow(
+  directory: string,
+  {
+    source = fileURLToPath(new URL('../../..', import.meta.url)),
+    choice,
+  }: { readonly source?: string; readonly choice?: string } = {},
+) {
+  const fixture = join(source, 'tests/integration/fixtures/owner-decision-flow.ts')
+  const child = spawn(
+    process.execPath,
+    [
+      '--import',
+      'tsx',
+      fixture,
+      'own-process',
+      directory,
+      ...(choice === undefined ? [] : [choice]),
+    ],
+    { stdio: ['ignore', 'inherit', 'inherit'] },
+  )
+  const exited = new Promise((resolve) =>
+    child.once('exit', (code, signal) => resolve(signal ?? code)),
+  )
+  onTestFinished(() => void child.kill('SIGKILL'))
+  return {
+    exited,
+    kill: () => {
+      child.kill('SIGKILL')
+      return exited
+    },
   }
 }
 

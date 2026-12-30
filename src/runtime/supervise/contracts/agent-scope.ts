@@ -2,6 +2,7 @@ import type { HarnessTranscriptCapture } from '../../harness-transcript'
 import type { ReservationShortfall } from '../budget'
 import type { FinalizerSettled } from '../finalizer'
 import type { ExecutorProgress, WorkerProgress } from '../progress'
+import type { RecordedOrder } from '../recorded-order'
 import type { TraceSource } from '../trace-source'
 import type { Spend } from './accounting'
 import type { NodeExecutionIdentity } from './execution-identity'
@@ -248,6 +249,8 @@ export interface UnconfirmedTeardown {
 export interface ResumedWork<Out> {
   readonly settled: ReadonlyArray<Settled<Out>>
   readonly view: TreeView
+  /** The order in which the prior processes acted on this work: a replay repeats it. */
+  readonly order?: RecordedOrder
   /**
    * Keyed assignments from the prior journal: `SpawnOpts.key` → what the journal proves about it.
    * `completed`/`down` carry the rehydrated settlement; `in-doubt` means the spawn was journaled

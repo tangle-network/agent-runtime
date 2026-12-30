@@ -42,8 +42,8 @@ type MapDeps = {
   readonly admitSpawn: (input: SpawnAdmission) => Promise<unknown>
   /** The node a worker of this manager runs, by profile name. */
   readonly nodeOf: (workerId: string) => string | undefined
-  /** Run a committed spawn's journaled settle through the live settle path. */
-  readonly settleCommitted: (workerId: string, node: string) => Promise<void>
+  /** Replay a committed spawn's journaled settle through the live settle path, at its place. */
+  readonly settleCommitted: (workerId: string, node: string) => void
   /** End a flow whose map spawn is in doubt twice, at the node and source worker named. */
   readonly endInDoubt: (node: string, source: string) => Promise<void>
 }
@@ -94,7 +94,7 @@ function workerSlotBound({ opts }: MapState): number | undefined {
 }
 
 // A started spawn is a map member until it settles. A committed one (its key's done settlement
-// is on disk from a prior process) settles at once through the live settle path, so a restarted
+// is on disk from a prior process) replays through the live settle path, so a restarted
 // manager re-expanding a map runs only the items with no done settlement, then the join once.
 // A spawn in doubt twice is refused, and ends a flow.
 async function startMapSpawn(
@@ -134,7 +134,7 @@ async function startMapSpawn(
     bytes: textBytes(task),
   })
   if (role === 'item') expansion.inFlight += 1
-  if (spawned.committed) await state.settleCommitted(spawned.workerId, name)
+  if (spawned.committed) state.settleCommitted(spawned.workerId, name)
   return { workerId: spawned.workerId }
 }
 
@@ -213,10 +213,7 @@ async function startMapItem(
     })
     expansion.inFlight += 1
     const name = 'profile' in resolved ? resolved.profile.name : undefined
-    await state.settleCommitted(
-      workerId,
-      typeof name === 'string' && name.length > 0 ? name : 'worker',
-    )
+    state.settleCommitted(workerId, typeof name === 'string' && name.length > 0 ? name : 'worker')
     return
   }
   const started =

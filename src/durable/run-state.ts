@@ -15,8 +15,9 @@ export interface RunState {
   readonly failureCode?: RuntimeFailureCause['code']
   readonly settle?: SupervisedResult<unknown>
   readonly cancelRequest?: RunCancelRequest
-  /** Gate visits the directory's latest run has asked and nobody has answered, until it settles:
-   *  what it needs from a person. */
+  /** Every gate visit asked in this directory that is still open, each with the run that asked it:
+   *  what needs a person. The question files say so, never the journal's latest row, which any
+   *  branch or nested graph may have written. */
   readonly awaitingGates?: readonly AskedGate[]
   /** Absent when holder liveness is unknown. This is advisory, never ownership authorization. */
   readonly holderLive?: boolean
@@ -82,8 +83,7 @@ export async function readRunState(runDir: string): Promise<RunState | undefined
     observe(node.spawnedAt)
     observe(node.settledAt)
   }
-  const runId = journal.records.at(-1)?.root ?? holder.holder?.runId
-  const awaitingGates = settle ? [] : openGates(runDir, runId)
+  const awaitingGates = openGates(runDir)
   const lastActivityAt = latest === undefined ? undefined : new Date(latest).toISOString()
   return {
     ...(phase === undefined ? {} : { phase }),

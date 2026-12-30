@@ -4,6 +4,7 @@ import { armDeadlineTimer } from '../../runtime/supervise/deadline'
 import { errMessage } from '../../runtime/supervise/error-message'
 import type { EventBus } from '../../runtime/supervise/event-bus'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
+import { keyConflictReason } from './coordination-budget'
 import type {
   CoordinationToolsOptions,
   ResolvedContinuity,
@@ -14,6 +15,7 @@ import type { CoordinationEvent } from './coordination-events'
 import { createFlowAnalysis } from './coordination-flow-analysis'
 import { resolveJsonPointer, textBytes, workerSettlement } from './coordination-map-routing'
 import type { ContinuityMode } from './coordination-messages'
+import type { JournalReplay } from './coordination-replay'
 import type {
   RouteDrawRecord,
   RouteFlow,
@@ -39,10 +41,11 @@ import { admitRuntimeSpawn, type RuntimeSpawnOutcome } from './coordination-runt
  *
  * Every spawn is keyed, so a restarted manager replays the flow from its spawn journal by walking
  * it again from its entries: a key whose done settlement is on disk comes back committed, and its
- * result takes the live settle path at once through `settleCommitted` (routes, maps, gates); an
+ * result takes the live settle path through `settleCommitted` (routes, maps, gates); an
  * in-doubt key is re-admitted once under `<key>#2`, and a second in-doubt ends the flow as
- * `in-doubt:<node>`. The walk re-derives every key a prior process used, because each one counts
- * traversals and settles that the replay repeats in the same order.
+ * `in-doubt:<node>`. The walk re-derives every key and task a prior process used, because `replay`
+ * hands it results and gate decisions in the order they were first acted on. What a result makes
+ * the flow do is planned at one instant, before any I/O (`planStep`), so that order decides it alone.
  */
 export function createRouteRouting(deps: RouteDeps) {
   const flow = deps.opts.routeFlow
@@ -76,6 +79,8 @@ export function createRouteRouting(deps: RouteDeps) {
     // predecessor a routes edge names when it spawns that node again.
     settledWorker: new Map(),
     deciding: new Set(),
+    lastRouted: undefined,
+    writing: new Map(),
     over: new AbortController(),
     started: undefined,
   }
@@ -101,8 +106,9 @@ type RouteDeps = {
   ) => ResolvedContinuity
   /** The node a worker of this manager runs, by profile name. */
   readonly nodeOf: (workerId: string) => string | undefined
-  /** Run a committed spawn's journaled settle through the live settle path. */
-  readonly settleCommitted: (workerId: string, node: string) => Promise<void>
+  /** Replay a committed spawn's journaled settle through the live settle path, at its place. */
+  readonly settleCommitted: (workerId: string, node: string) => void
+  readonly replay: JournalReplay
   /** End the manager: the flow spawns nothing more and the manager takes no further turn. */
   readonly stop: (reason: string) => void
 }
@@ -124,13 +130,35 @@ type FlowState = RouteDeps & {
   readonly settledWorker: Map<string, string>
   /** Gates asked and not yet routed: open work that no worker holds. */
   readonly deciding: Set<Promise<void>>
+  /** The worker whose result was routed last: where among the results a gate decision falls. */
+  lastRouted: string | undefined
+  /** The row of each gate's latest decision, settled once it is written. */
+  readonly writing: Map<string, Promise<void>>
   /** Aborted by the first thing that ends the flow, which releases every open gate. */
   readonly over: AbortController
   started: Promise<void> | undefined
 }
 
 type RouteTargets = Extract<RouteOnSettleEdge['to'], { readonly nodes: unknown }>['nodes']
-type CommittedStep = { readonly workerId: string; readonly node: string }
+
+/** What one result makes the flow do, from what the flow had seen at that instant. */
+type RouteStep = {
+  /** Edges that matched and had no traversal left. */
+  readonly capped: ReadonlyArray<RouteOnSettleEdge>
+  /** The edge that fires. */
+  readonly fired?: {
+    readonly edge: RouteOnSettleEdge
+    readonly traversal: number
+    readonly evidence: Record<string, unknown>
+    readonly drawn: ReturnType<typeof drawFor> | undefined
+    /** The visit this traversal is to the gate it reaches. */
+    readonly visit: number
+  }
+  /** Nothing fires and nothing is wrong: a join still waits, or only maps leave the node. */
+  readonly waits: boolean
+  /** Rows of the decisions this step read. A crash must not keep what it starts and lose those. */
+  readonly read: ReadonlyArray<Promise<void>>
+}
 
 /** A node's usable result: the latest one a match reads, and one more settle on its counter. */
 const recordResult = ({ latest, settles }: FlowState, node: string, result: unknown): void => {
@@ -169,8 +197,8 @@ async function spawnNode(
     'from' | 'continuity' | 'sourceWorker' | 'sourceWorkers' | 'draw'
   >,
   source: string,
-): Promise<RuntimeSpawnOutcome> {
-  const spawned: RuntimeSpawnOutcome =
+): Promise<void> {
+  const admitted: RuntimeSpawnOutcome =
     'error' in continuity
       ? { refused: `${continuity.error}: ${continuity.hint}` }
       : await admitRuntimeSpawn(state.admitSpawn, {
@@ -191,10 +219,14 @@ async function spawnNode(
   // The worker takes over the hold on its node here: it may settle, and its result may route back
   // to this node, while the row below is still being written.
   state.live.get(marker.node)?.delete(key)
-  if ('inDoubt' in spawned) {
+  if ('inDoubt' in admitted) {
     await endInDoubt(state, marker.node, source)
-    return spawned
+    return
   }
+  const spawned =
+    'code' in admitted && admitted.code === 'key-conflict'
+      ? { ...admitted, refused: conflictText(marker.node, key) }
+      : admitted
   if ('workerId' in spawned && !spawned.committed) setLive(state, marker.node, spawned.workerId)
   await publish(state, {
     kind: 'traversal',
@@ -205,6 +237,8 @@ async function spawnNode(
     bytes: 'workerId' in spawned ? textBytes(task) : 0,
     ...('workerId' in spawned ? { workerId: spawned.workerId } : { reason: spawned.refused }),
   })
+  if ('workerId' in spawned && spawned.committed)
+    state.settleCommitted(spawned.workerId, marker.node)
   if ('refused' in spawned)
     await end(
       state,
@@ -218,8 +252,14 @@ async function spawnNode(
       },
       `flow spawn refused: ${spawned.refused}`,
     )
-  return spawned
 }
+
+/** What a person can do about a step that a replay may not start again. */
+const conflictText = (node: string, key: string): string =>
+  `${keyConflictReason}. An earlier process started step '${node}' (${key}) from other inputs than ` +
+  'this one has: the graph, a profile or the trigger changed since, or a resume by an older Runtime ' +
+  'started the step from results in another order. Runtime will not run it a second time. Restore ' +
+  'what changed and resume, or start the graph under a new run id.'
 
 // A spawn whose key is in doubt twice: the flow cannot tell whether that step is still running,
 // so it ends. A manager with no flow (a map of a root-driven graph) records the refusal only.
@@ -232,24 +272,12 @@ async function endInDoubt(state: FlowState, node: string, source: string): Promi
   )
 }
 
-/** Settle the committed steps a spawn loop collected, stopping once the flow has ended. */
-async function settleCommittedSteps(
-  state: FlowState,
-  committed: ReadonlyArray<CommittedStep>,
-): Promise<void> {
-  for (const step of committed) {
-    if (hasEnded(state)) return
-    await state.settleCommitted(step.workerId, step.node)
-  }
-}
-
-// Every entry at once, each with its own task, under its own key. Committed entries settle once
-// every entry is spawned, the order in which their live settles would arrive at the earliest.
+// Every entry at once, each with its own task, under its own key. What the journal holds replays
+// once every entry is spawned, and an answer to an open gate waits until that is done.
 function start(state: FlowState): Promise<void> {
   state.started ??= (async () => {
-    const committed: CommittedStep[] = []
     for (const entry of state.flow?.entries ?? []) {
-      const spawned = await spawnNode(
+      await spawnNode(
         state,
         { edge: entry.edge, node: entry.node },
         entry,
@@ -260,11 +288,8 @@ function start(state: FlowState): Promise<void> {
         'entry',
       )
       if (hasEnded(state)) return
-      if ('workerId' in spawned && spawned.committed) {
-        committed.push({ workerId: spawned.workerId, node: entry.node })
-      }
     }
-    await settleCommittedSteps(state, committed)
+    await state.replay.run()
   })()
   return state.started
 }
@@ -300,17 +325,53 @@ const firedRow = (edge: RouteOnSettleEdge, sourceWorker: string) => ({
   sourceWorker,
 })
 
+/** Choose the first edge leaving `node` whose `when` holds over its latest result, and take
+ *  everything the choice and its target's task read. Nothing here waits. */
+function planStep(state: FlowState, node: string): RouteStep {
+  const { fired, joined, latest, visits, writing } = state
+  const edges = state.routesFrom.get(node) ?? []
+  const read = edges.flatMap((edge) => edge.evidence.flatMap((id) => writing.get(id) ?? []))
+  const capped: RouteOnSettleEdge[] = []
+  for (const edge of edges) {
+    if (!holds(state, edge.when, node)) continue
+    if (edge.from.length > 1) {
+      // A join is the only edge leaving its members: it fires once each has settled since it
+      // last fired, and until then this settle simply waits.
+      const settled = (joined.get(edge.edge) ?? new Set<string>()).add(node)
+      joined.set(edge.edge, settled)
+      if (settled.size < edge.from.length) return { capped, waits: true, read }
+      joined.delete(edge.edge)
+    }
+    const traversal = (fired.get(edge.edge) ?? 0) + 1
+    if (traversal > edge.maxTraversals) {
+      capped.push(edge)
+      continue
+    }
+    fired.set(edge.edge, traversal)
+    // The members of a join ride its evidence beside the nodes the edge lists.
+    const evidence: Record<string, unknown> = {}
+    for (const id of [...(edge.from.length > 1 ? edge.from : []), ...edge.evidence]) {
+      if (latest.has(id)) evidence[id] = latest.get(id)
+    }
+    const drawn = edge.draw === undefined ? undefined : drawFor(state, edge, node, traversal)
+    const visit = 'gate' in edge.to ? (visits.get(edge.to.gate) ?? 0) + 1 : 0
+    if ('gate' in edge.to) visits.set(edge.to.gate, visit)
+    return { capped, waits: false, read, fired: { edge, traversal, evidence, drawn, visit } }
+  }
+  // A node left only by maps edges is routed by its maps; one with routes edges must match one.
+  return { capped, waits: edges.length === 0, read }
+}
+
 // A node's settle names its worker; a gate's decision names `gate:<id>#<visit>`.
 async function fire(
   state: FlowState,
-  edge: RouteOnSettleEdge,
+  fired: NonNullable<RouteStep['fired']>,
   node: string,
   source: string,
   result: unknown,
   worker: SettledWorker | undefined,
 ): Promise<void> {
-  const traversal = (state.fired.get(edge.edge) ?? 0) + 1
-  state.fired.set(edge.edge, traversal)
+  const { edge, evidence } = fired
   const row = firedRow(edge, source)
   if ('stop' in edge.to) {
     await publish(state, {
@@ -339,11 +400,6 @@ async function fire(
     await publish(state, { kind: 'output', node, workerId: source, result, edge: edge.edge })
     return
   }
-  // The members of a join ride its evidence beside the nodes the edge lists.
-  const evidence: Record<string, unknown> = {}
-  for (const id of [...(edge.from.length > 1 ? edge.from : []), ...edge.evidence]) {
-    if (state.latest.has(id)) evidence[id] = state.latest.get(id)
-  }
   if ('gate' in edge.to) {
     const reached = { [node]: result, ...evidence }
     await publish(state, {
@@ -353,20 +409,18 @@ async function fire(
       continuity: 'fresh',
       bytes: textBytes(reached),
     })
-    if (!hasEnded(state)) openGate(state, edge.to.gate, reached)
+    if (!hasEnded(state)) openGate(state, edge.to.gate, fired.visit, reached)
     return
   }
-  await fireNodes(state, edge, { node, source, result }, edge.to.nodes, traversal, evidence, worker)
+  await fireNodes(state, fired, { node, source, result }, edge.to.nodes, worker)
 }
 
 /** Spawn the nodes a fired edge targets: one, or every branch of a fork. */
 async function fireNodes(
   state: FlowState,
-  edge: RouteOnSettleEdge,
+  { edge, traversal, evidence, drawn }: NonNullable<RouteStep['fired']>,
   { node, source, result }: { node: string; source: string; result: unknown },
   targets: RouteTargets,
-  traversal: number,
-  evidence: Record<string, unknown>,
   worker: SettledWorker | undefined,
 ): Promise<void> {
   // Converging branches use a join: a second spawn of a running node would race the first.
@@ -392,13 +446,12 @@ async function fireNodes(
     `route:${edge.edge}#${traversal}${fork ? `:${target.node}` : ''}`
   for (const target of targets) setLive(state, target.node, keyOf(target))
   // A join's task names every member in declared order, never the member that happened to
-  // settle last: a resume replays members in another order and must derive the same task.
+  // settle last.
   const task =
     edge.from.length > 1
       ? { from: { nodes: edge.from }, evidence }
       : { from: { node, result }, evidence }
   // The seeded choice is made before anything is spent: a list that is not there ends the flow.
-  const drawn = edge.draw === undefined ? undefined : drawFor(state, edge, node, traversal)
   if (drawn !== undefined && 'reason' in drawn) {
     await publish(state, {
       ...firedRow(edge, source),
@@ -453,7 +506,6 @@ async function fireNodes(
     ...(sourceWorkers.length === edge.from.length ? { sourceWorkers } : {}),
     ...(drawn === undefined ? {} : { draw: drawn.record }),
   }
-  const committed: CommittedStep[] = []
   for (const target of targets) {
     // Another branch may have ended the flow during any wait since this edge fired.
     if (hasEnded(state)) return
@@ -467,7 +519,7 @@ async function fireNodes(
       'error' in resolved && resolved.error === 'resume-no-prior'
         ? { continuity: 'fresh' as const }
         : resolved
-    const spawned = await spawnNode(
+    await spawnNode(
       state,
       { edge: edge.edge, node: target.node },
       target,
@@ -480,12 +532,7 @@ async function fireNodes(
       },
       source,
     )
-    if ('workerId' in spawned && spawned.committed) {
-      committed.push({ workerId: spawned.workerId, node: target.node })
-    }
   }
-  // A committed target settles after every target of a fork is spawned, as live settles would.
-  await settleCommittedSteps(state, committed)
 }
 
 /** One traversal's seeded draw: the element for the task and the facts for the ledger, or why the
@@ -538,6 +585,7 @@ async function routeSettle(
   if (node === undefined || !state.flowNodes.has(node)) return
   state.live.get(node)?.delete(worker.id)
   state.settledWorker.set(node, worker.id)
+  state.lastRouted = worker.id
   const settlement = workerSettlement(settled, worker)
   if (worker.status === 'down' || settled.kind !== 'done') {
     const reason = `down: ${settlement.reason ?? 'down'}`
@@ -559,48 +607,35 @@ async function routeSettle(
     await publish(state, { kind: 'output', node, workerId: worker.id, result })
     return
   }
-  await select(state, node, worker.id, result, worker)
+  await takeStep(state, planStep(state, node), node, worker.id, result, worker)
 }
 
-// Fire the first edge leaving `node` whose `when` holds over its latest result.
-async function select(
+// Carry out what `planStep` chose, with its rows and spawns.
+async function takeStep(
   state: FlowState,
+  { capped, fired, waits, read }: RouteStep,
   node: string,
   source: string,
   result: unknown,
   worker?: SettledWorker,
 ): Promise<void> {
+  await Promise.all(read)
   if (hasEnded(state)) return
-  const edges = state.routesFrom.get(node) ?? []
-  for (const edge of edges) {
-    if (!holds(state, edge.when, node)) continue
-    if (edge.from.length > 1) {
-      // A join is the only edge leaving its members: it fires once each has settled since it
-      // last fired, and until then this settle simply waits.
-      const settled = (state.joined.get(edge.edge) ?? new Set<string>()).add(node)
-      state.joined.set(edge.edge, settled)
-      if (settled.size < edge.from.length) return
-      state.joined.delete(edge.edge)
-    }
-    if ((state.fired.get(edge.edge) ?? 0) >= edge.maxTraversals) {
-      await publish(state, {
-        kind: 'traversal',
-        edge: edge.edge,
-        from: edge.from.join('+'),
-        to: targetName(edge.to),
-        outcome: 'unpropagated',
-        continuity: edge.continuity,
-        bytes: 0,
-        reason: `traversal-cap-exhausted (max ${edge.maxTraversals})`,
-        sourceWorker: source,
-      })
-      continue
-    }
-    await fire(state, edge, node, source, result, worker)
-    return
+  for (const edge of capped) {
+    await publish(state, {
+      kind: 'traversal',
+      edge: edge.edge,
+      from: edge.from.join('+'),
+      to: targetName(edge.to),
+      outcome: 'unpropagated',
+      continuity: edge.continuity,
+      bytes: 0,
+      reason: `traversal-cap-exhausted (max ${edge.maxTraversals})`,
+      sourceWorker: source,
+    })
   }
-  // A node left only by maps edges is routed by its maps; one with routes edges must match one.
-  if (edges.length === 0) return
+  if (fired !== undefined) return fire(state, fired, node, source, result, worker)
+  if (waits) return
   await end(
     state,
     {
@@ -616,11 +651,17 @@ async function select(
 }
 
 // A gate waits beside the settlement path: awaited there, it would hold every other branch of the
-// flow until a person answered.
-function openGate(state: FlowState, id: string, evidence: Record<string, unknown>): void {
-  const visit = (state.visits.get(id) ?? 0) + 1
-  state.visits.set(id, visit)
-  const step = guarded(state, id, `gate:${id}#${visit}`, () => decide(state, id, visit, evidence))
+// flow until a person answered. A decision the journal holds is followed at its place in the replay.
+function openGate(
+  state: FlowState,
+  id: string,
+  visit: number,
+  evidence: Record<string, unknown>,
+): void {
+  const run = (replayed: boolean): Promise<void> =>
+    guarded(state, id, `gate:${id}#${visit}`, () => decide(state, id, visit, evidence, replayed))
+  if (state.replay.decision(id, visit, () => run(true))) return
+  const step = run(false).then(() => state.replay.run())
   state.deciding.add(step)
   // A step whose journal write failed stays, so the manager's next wait fails with it.
   step.then(
@@ -637,6 +678,7 @@ async function decide(
   id: string,
   visit: number,
   evidence: Record<string, unknown>,
+  replayed: boolean,
 ): Promise<void> {
   const { opts } = state
   const gate = state.gates.get(id)
@@ -656,6 +698,8 @@ async function decide(
       AbortSignal.any([signal, state.over.signal, late.signal]),
     )
     .finally(clearDeadline)
+  // Every result the journal holds was routed before a decision that it does not hold.
+  if (!replayed) await state.started
   if (answer === undefined && late.signal.aborted) {
     const reason = `deadline: gate '${id}' visit ${visit} was not decided`
     await end(state, { kind: 'stopped', at: id, workerId: source, reason }, `flow ${reason}`)
@@ -666,7 +710,12 @@ async function decide(
   if (typeof decision === 'string') {
     throw new Error(`decideGate answered gate '${id}' visit ${visit} with ${decision}`)
   }
-  await publish(state, {
+  const { kind: _kind, ...said } = decision
+  // The decision falls here among the results. One routed while its row is written comes after it.
+  const { lastRouted: after } = state
+  if (decision.kind === 'choose') recordResult(state, id, said)
+  const step = decision.kind === 'choose' ? planStep(state, id) : undefined
+  const row = publish(state, {
     kind: 'traversal',
     edge: `gate:${id}`,
     from: id,
@@ -682,7 +731,10 @@ async function decide(
         : { stop: decision.reason }),
       ...(answer?.replayed === true ? { replayed: true } : {}),
     },
+    ...(after === undefined ? {} : { after }),
   })
+  state.writing.set(id, row)
+  await row
   if (decision.kind === 'stop') {
     await end(
       state,
@@ -691,9 +743,7 @@ async function decide(
     )
     return
   }
-  const { kind: _kind, ...said } = decision
-  recordResult(state, id, said)
-  await select(state, id, source, said)
+  if (step !== undefined) await takeStep(state, step, id, source, said)
 }
 
 // Route steps run on the settlement path, which they must never take down; a step that throws

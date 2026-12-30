@@ -9,6 +9,7 @@ import { type AnalystRunInFlight, canonicalFindingEvent } from './coordination-a
 import type { CoordinationToolsOptions, SettledWorker } from './coordination-contracts'
 import type { CoordinationEvent } from './coordination-events'
 import type { createMapRouting } from './coordination-map-routing'
+import type { JournalReplay } from './coordination-replay'
 import type { createRouteRouting } from './coordination-route-routing'
 
 export function createSettlementDrain({
@@ -19,6 +20,7 @@ export function createSettlementDrain({
   analysis,
   maps,
   routes,
+  replay,
   workerRouteNames,
   projectSettled,
 }: {
@@ -29,6 +31,7 @@ export function createSettlementDrain({
   readonly analysis: ReturnType<typeof createCoordinationAnalysis>
   readonly maps: ReturnType<typeof createMapRouting>
   readonly routes: ReturnType<typeof createRouteRouting>
+  readonly replay: JournalReplay
   readonly workerRouteNames: (workerId: string) => Set<string>
   readonly projectSettled: (settled: Settled<unknown>, resumed?: boolean) => SettledWorker
 }) {
@@ -144,27 +147,28 @@ export function createSettlementDrain({
         )
       }
     }
+    await replay.run()
     return true
   }
 
   // Current-process completions still have one cursor delivery; replayed completions do not.
-  const settleCommitted = async (workerId: string): Promise<void> => {
+  const settleCommitted = (workerId: string): void => {
     if (hooked.has(workerId) || opts.scope.view.nodes.some((node) => node.id === workerId)) return
     const settled = opts.scope.resume?.settled.find((s) => s.handle.id === workerId)
     if (settled === undefined) {
       throw new Error(`committed worker ${workerId} has no settlement in the resumed journal`)
     }
     hooked.add(workerId)
-    const worker = projectSettled(settled, true)
-    const advance = !analysis.isFinishing()
-    await maps.runMapStep(() => maps.settleMapMember(settled, worker, advance), worker)
-    if (!advance) return
-    // Committed map items can settle their join recursively. Record and route the source first
-    // so descendants read the same source evidence and derive the same task keys as the live run.
-    await routes.route(settled, worker)
-    if (!routes.isEnded() && !analysis.isFinishing()) {
-      await maps.runMapStep(() => maps.expandMaps(settled, worker), worker)
-    }
+    replay.settle(workerId, async () => {
+      const worker = projectSettled(settled, true)
+      const advance = !analysis.isFinishing()
+      await maps.runMapStep(() => maps.settleMapMember(settled, worker, advance), worker)
+      if (!advance) return
+      await routes.route(settled, worker)
+      if (!routes.isEnded() && !analysis.isFinishing()) {
+        await maps.runMapStep(() => maps.expandMaps(settled, worker), worker)
+      }
+    })
   }
 
   const prepareSettlement = (
