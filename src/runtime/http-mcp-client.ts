@@ -53,7 +53,8 @@ export class McpConnectFault extends Error {
 
 /**
  * Send one MCP request and repeat it unchanged where the server redirects it, as long as that stays
- * on the same origin or moves the same host from http to https. Any other redirect is refused.
+ * on the same origin or moves the same host from http to https on the standard ports. Any other
+ * redirect is refused.
  */
 export async function fetchMcp(
   fetchImpl: typeof fetch,
@@ -63,27 +64,31 @@ export async function fetchMcp(
   let from = new URL(url)
   for (let redirects = 0; ; redirects += 1) {
     const response = await fetchImpl(from.href, { ...init, redirect: 'manual' })
-    const location = response.headers.get('location')
-    if (![301, 302, 307, 308].includes(response.status) || location === null) return response
+    const { status } = response
+    // A browser hides where a redirect leads: its answer has this type, status 0 and no headers.
+    const hidden = response.type === 'opaqueredirect'
+    if (!hidden && ![301, 302, 303, 307, 308].includes(status)) return response
     await response.body?.cancel()
+    const refused = (what: string) =>
+      new McpConnectFault(
+        `the MCP server at ${from.origin} ${what}; set its address to the final one`,
+        hidden ? undefined : status,
+      )
+    // A 303 asks for a GET of another page, which cannot answer an MCP request.
+    if (status === 303) throw refused('answers with a redirect to another page (303)')
+    const location = response.headers.get('location')
+    if (location === null) throw refused('redirects without saying where')
     const to = new URL(location, from)
     const movesToHttps =
       from.protocol === 'http:' &&
+      from.port === '' &&
       to.protocol === 'https:' &&
-      to.hostname === from.hostname &&
-      to.port === ''
+      to.port === '' &&
+      to.hostname === from.hostname
     if (to.origin !== from.origin && !movesToHttps) {
-      throw new McpConnectFault(
-        `the MCP server at ${from.origin} redirects to another origin, ${to.origin}; set its address to the final one`,
-        response.status,
-      )
+      throw refused(`redirects to another origin, ${to.origin}`)
     }
-    if (redirects === 4) {
-      throw new McpConnectFault(
-        `the MCP server at ${from.origin} redirected more than 4 times`,
-        response.status,
-      )
-    }
+    if (redirects === 4) throw refused('redirected more than 4 times')
     from = to
   }
 }

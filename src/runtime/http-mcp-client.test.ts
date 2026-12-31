@@ -23,9 +23,10 @@ function startTestServer(): Promise<{
     req.on('data', (c) => chunks.push(c as Buffer))
     req.on('end', () => {
       state.requests += 1
-      const location = new URL(req.url ?? '/', 'http://localhost').searchParams.get('redirect')
+      const query = new URL(req.url ?? '/', 'http://localhost').searchParams
+      const location = query.get('redirect')
       if (location !== null) {
-        res.writeHead(308, { location }).end()
+        res.writeHead(Number(query.get('status') ?? 308), { location }).end()
         return
       }
       if (!req.url || !req.url.startsWith('/mcp')) {
@@ -212,6 +213,27 @@ describe('an MCP server that redirects', () => {
     }
     expect(await connectedTools('http://localhost/mcp', upgrading)).toEqual(['echo'])
     expect(asked.slice(0, 2)).toEqual(['http://localhost/mcp', 'https://localhost/mcp'])
+  })
+
+  it('is refused from a port of its own to https on the same host', async () => {
+    const moves = `${testServer.url}?redirect=${encodeURIComponent('https://127.0.0.1/mcp')}`
+    const refusal = /redirects to another origin, https:\/\/127\.0\.0\.1;/
+    await expect(environmentTools(moves)).rejects.toThrow(refusal)
+    await expect(connectedTools(moves)).rejects.toThrow(refusal)
+  })
+
+  it('is refused by name when it is a 303, and not read as a server without tools', async () => {
+    const page = `${testServer.url}?status=303&redirect=/mcp`
+    await expect(environmentTools(page)).rejects.toThrow(/redirect to another page \(303\)/)
+    await expect(connectedTools(page)).rejects.toThrow(/redirect to another page \(303\)/)
+  })
+
+  it('is refused with the same advice where a browser hides its target', async () => {
+    const hides: typeof fetch = async () =>
+      Object.defineProperty(Response.error(), 'type', { value: 'opaqueredirect' })
+    await expect(connectedTools(testServer.url, hides)).rejects.toThrow(
+      /redirects without saying where; set its address to the final one/,
+    )
   })
 })
 
