@@ -83,6 +83,7 @@ export type {
 } from './tools/events'
 export {
   environmentReader,
+  hostDirectoryReader,
   type ResolvedSpawnResourcePath,
   type ResolveSpawnResourcePathsResult,
   resolveSpawnResourcePaths,

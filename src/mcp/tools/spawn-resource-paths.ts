@@ -115,7 +115,8 @@ function deliver(requested: string, bytes: Buffer, readFrom?: string): SpawnReso
   }
 }
 
-/** The host-directory reader: a manager whose workspace is a directory this process can open. */
+/** The host-directory reader: a manager whose workspace is a directory this process can open. It
+ *  refuses a path that leaves `root`, also through a link, and a file over the size limit. */
 export function hostDirectoryReader(root: string): SpawnResourceReader {
   return {
     describe: `workspace root ${root}`,

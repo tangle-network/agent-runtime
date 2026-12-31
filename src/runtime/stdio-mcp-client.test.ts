@@ -76,6 +76,16 @@ const TRUSTED_LOCAL_MCP_POLICY = {
 const pub = defineAgentProfilePublicConfig
 
 describe('connectStdioMcp', () => {
+  it('gives up on a server that never answers the handshake', async () => {
+    await expect(
+      connectStdioMcp({
+        command: 'node',
+        args: ['-e', 'setInterval(() => {}, 1000)'],
+        timeoutMs: 800,
+      }),
+    ).rejects.toThrow(/did not complete the handshake within 800ms/)
+  })
+
   it('handshakes, lists tools, round-trips tools/call, closes', async () => {
     const conn = await connectStdioMcp({ command: 'node', args: ['-e', HELLO_SERVER] })
     try {
