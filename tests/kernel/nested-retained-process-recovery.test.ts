@@ -946,8 +946,7 @@ it.each([
           /may hold a finished result .* the last turn of root:s0:s0/,
         )
         expect(refusal, 'the root never started').toBeUndefined()
-      } else
-        expect(refusal, 'no new worker').toMatchObject({ ok: false, reason: 'scope-aborted' })
+      } else expect(refusal, 'no new worker').toMatchObject({ ok: false, reason: 'scope-aborted' })
       expect(turns, 'no new manager turn').toBe(1)
       expect(lenses, 'no analyst lens is called').toBe(0)
       if (read) expect(finals, 'the finalizer runs once').toBe(1)
