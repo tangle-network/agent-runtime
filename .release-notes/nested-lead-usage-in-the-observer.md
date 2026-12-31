@@ -4,7 +4,7 @@ type: patch
 
 A lead that finishes while a worker is still pending now settles with that worker's recorded floor, so the settle record and the parent's budget include it.
 
-An unknown dollar cost under a dollar limit no longer costs a finished worker its result, nor a lead above it, also after a pause or a restart. The cost stays marked unknown and nothing more starts under that limit, now including the hires of a lead without a limit of its own; before, the finished work settled `down` as an infrastructure failure. One case is unchanged: a manager under a dollar limit whose own turn has no price still fails and loses its answer. `BudgetPool.reconcile` therefore no longer throws for it: read `usdKnown` and `usdLeft` from `readout()`.
+An unknown dollar cost under a dollar limit no longer costs a finished worker its result, nor a lead above it, also after a pause or a restart. The cost stays marked unknown and no new reservation is taken from that limit, now including the hires of a lead without a limit of its own; before, the finished work settled `down` as an infrastructure failure. `BudgetPool.reconcile` therefore no longer throws for it: read `usdKnown` and `usdLeft` from `readout()`. One case is unchanged: a manager under a dollar limit whose own turn has no price still fails and loses its answer.
 
 `pursuitRunTotals(pursuit, runId)` gives a run's use over all its attempts, and the live page now shows that instead of the latest attempt alone. A row of `pursuit.runs` covers one attempt.
 

@@ -438,7 +438,7 @@ Cache reads and writes bill at the Router's cached and cache-write rates when th
 A per-request tier (a higher rate past a prompt size) is not applied, because a run total does not keep each request's prompt size.
 An estimate rides `usdKnown: false`, so it does not satisfy a dollar cap.
 Under a `maxUsd` limit, `reconcile` records the unknown dollars of a worker or lead that finished and refuses every later reservation. The finished work keeps its result, and so does a lead above it, also after a pause or a restart.
-A manager's own turn is different: `observe` records its unknown dollars and then refuses them, which ends that manager without its answer. Give a manager whose own turns have no price no `maxUsd`.
+A manager's own turn is different: `observe` refuses its unknown dollars; the turn is still written to the journal, and that manager ends without its answer. Give a manager whose own turns have no price no `maxUsd`.
 
 Two facts make this the whole game:
 - `spawn` **reserves** from one root total and refunds the unspent remainder on settle.
