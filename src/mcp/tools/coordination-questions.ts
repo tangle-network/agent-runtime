@@ -8,8 +8,12 @@ export interface QuestionOption {
 }
 
 export interface Question {
+  /** Names this one question in its run. Runtime draws it and never gives it to another. */
   readonly id: string
   readonly from: string
+  /** The asker's own id for it, when a worker that manages work of its own raised it. The answer
+   *  goes down under this id, the only one the asker knows. */
+  readonly askedAs?: string
   readonly level: QuestionLevel
   readonly question: string
   readonly reason: string
@@ -44,7 +48,7 @@ export interface QuestionRecord extends Question {
   readonly openedAt: number
 }
 
-export type QuestionInput = Omit<Question, 'id'> & { readonly id?: string }
+export type QuestionInput = Omit<Question, 'id'>
 
 export type QuestionPolicy = 'auto' | 'mustDecide' | 'bubble' | 'failClosed'
 

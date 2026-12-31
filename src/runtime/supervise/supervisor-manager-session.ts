@@ -116,7 +116,7 @@ export async function openManagerSession(
     config.resolveTools && context
       ? await bindSupervisorTools(config.resolveTools, context, scope.signal, slot)
       : undefined
-  const nodeObserver = bindSupervisorNodeObserver(context, config.observeNodeEvent, deps.onEvent)
+  const observers = bindSupervisorNodeObserver(context, config.observeNodeEvent, deps.onEvent)
   const state: ManagerActState = {
     task,
     scope,
@@ -137,7 +137,7 @@ export async function openManagerSession(
     context,
     priorCoordination,
     nodeTools,
-    progressStopObserver(deps, state, nodeObserver),
+    { ...observers, onEvent: progressStopObserver(deps, state, observers.onEvent) },
   )
   const { handle: mcp, controls } = served
   state.ledger = mcp
@@ -193,10 +193,23 @@ function serveManagerCoordination(
   context: SupervisorNodeContext | undefined,
   priorCoordination: PriorCoordination | undefined,
   nodeTools: Awaited<ReturnType<typeof bindSupervisorTools>> | undefined,
-  onEvent: SupervisorAgentDeps['onEvent'],
+  { onEvent, observeQuestion }: ReturnType<typeof bindSupervisorNodeObserver>,
 ): ReturnType<typeof serveCoordinationMcpForManager> {
   const { deps } = config
   const { scope, stopController, coordinationLifetime } = state
+  // Fence the awaited event transaction itself. Racing only the control poll would leave
+  // its late continuation able to deliver an instruction after the manager stopped.
+  const fenced =
+    (observer: typeof onEvent): NonNullable<typeof onEvent> =>
+    async (event, record) => {
+      await runAbortable(
+        async () => {
+          await observer?.(event, record)
+        },
+        coordinationLifetime.signal,
+        'supervisor coordination stopped',
+      )
+    }
   return serveCoordinationMcpForManager(
     {
       scope,
@@ -226,17 +239,8 @@ function serveManagerCoordination(
       },
       ...supervisorCoordinationObservers(deps),
       ...(deps.continuityByProfile ? { continuityByProfile: deps.continuityByProfile } : {}),
-      // Fence the awaited event transaction itself. Racing only the control poll would leave
-      // its late continuation able to deliver an instruction after the manager stopped.
-      onEvent: async (event, record) => {
-        await runAbortable(
-          async () => {
-            await onEvent?.(event, record)
-          },
-          coordinationLifetime.signal,
-          'supervisor coordination stopped',
-        )
-      },
+      onEvent: fenced(onEvent),
+      ...(observeQuestion ? { observeQuestion: fenced(observeQuestion) } : {}),
       ...(deps.replaySettlements ? { replaySettlements: true } : {}),
       ...(deps.preflightSpawn ? { preflightSpawn: deps.preflightSpawn } : {}),
       ...(deps.spawnCeilings ? { spawnCeilings: deps.spawnCeilings } : {}),

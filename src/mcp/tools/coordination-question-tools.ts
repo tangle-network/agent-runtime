@@ -26,6 +26,11 @@ export function createQuestionTools({
         type: 'object',
         properties: {
           questionId: { type: 'string' },
+          question: {
+            type: 'string',
+            description:
+              'The exact text of the question you decide, if you have it. Refused when the id names a question with another text.',
+          },
           answer: { type: 'string' },
           by: { type: 'string', description: 'Node id or "user".' },
           deferReason: { type: 'string' },
@@ -37,11 +42,17 @@ export function createQuestionTools({
       handler: async (raw) => {
         const a = obj(raw)
         const questionId = str(a.questionId, 'questionId')
+        const named = questionLedger.questions.find((question) => question.id === questionId)
+        const meant = typeof a.question === 'string' ? a.question.trim() : ''
+        if (named && meant.length > 0 && meant !== named.question.trim())
+          return {
+            error: 'question-mismatch' as const,
+            reason: `${JSON.stringify(questionId)} is the id of another question: ${JSON.stringify(named.question)}. Nothing was decided or sent; call list_questions for the id of yours`,
+            question: named,
+          }
         if (typeof a.answer === 'string' && a.answer.length > 0) {
           const answer = a.answer
-          const pendingQuestion = questionLedger.questions.find(
-            (question) => question.id === questionId,
-          )
+          const pendingQuestion = named
           if (pendingQuestion === undefined) return questionLedger.unknownQuestion(questionId)
           // Route the answer DOWN to the worker that asked, unparking it, and record the down-leg.
           // A blocking question parked the worker, so deliver forcefully — it should resume on the
@@ -64,7 +75,11 @@ export function createQuestionTools({
             })
           const delivery = await messages.attemptDelivery(
             authorized,
-            { answer: authorized.instruction, questionId, interrupt },
+            {
+              answer: authorized.instruction,
+              questionId: pendingQuestion.askedAs ?? questionId,
+              interrupt,
+            },
             { onDelivered: decide },
           )
           // Authorization is evidence of allowed bytes, not proof the blocked worker received them.
@@ -161,18 +176,15 @@ export function createQuestionTools({
       handler: async (raw) => {
         const a = obj(raw)
         const from = str(a.from, 'from')
-        const q = await questionLedger.emitNewQuestion(
-          questionLedger.addQuestion(
-            {
-              from,
-              level: level(a.level),
-              question: str(a.question, 'question'),
-              reason: str(a.reason, 'reason'),
-              urgency: urgency(a.urgency),
-            },
+        const q = await questionLedger.raiseQuestion(
+          {
             from,
-            { kind: 'escalate', to: 'parent', reason: 'asked parent' },
-          ),
+            level: level(a.level),
+            question: str(a.question, 'question'),
+            reason: str(a.reason, 'reason'),
+            urgency: urgency(a.urgency),
+          },
+          { kind: 'escalate', to: 'parent', reason: 'asked parent' },
         )
         const escalation = await questionLedger.escalate(q)
         return {

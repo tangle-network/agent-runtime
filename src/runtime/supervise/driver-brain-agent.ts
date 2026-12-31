@@ -6,6 +6,7 @@ import { safeJsonText } from '../../mcp/tools/coordination-json'
 import { acceptedSubmission } from '../../mcp/tools/coordination-manager-state'
 import { runBrainLoop, type ToolLoopMessageRecord } from '../tool-loop'
 import { errorMessage } from '../util'
+import { linkAbort } from './abortable'
 import type { PriorCoordination } from './coordination-log'
 import type { DriverAgentOptions } from './driver-agent-options'
 import { DriverBrainTurns, type DriverControlPasses } from './driver-brain-turns'
@@ -56,79 +57,84 @@ export function driverAgent(opts: DriverAgentOptions): Agent<unknown, unknown> {
             : live.submittedResult(),
         )),
     async act(task, scope: Scope<unknown>): Promise<unknown> {
-      const surface = await openDriverToolSurface(opts, scope)
-      const { coord } = surface
-      live = coord
-      const controls = driverControlPasses(opts, coord, scope, inbox, now)
-      const system =
-        typeof opts.systemPrompt === 'function' ? opts.systemPrompt(task) : opts.systemPrompt
-      const turns = new DriverBrainTurns({
-        opts,
-        scope,
-        surface,
-        inbox,
-        transcript,
-        controls,
-        runtimeScheduled,
-        now,
-      })
-      const compaction = turns.compaction()
-      const analysisFailed = async (error: unknown): Promise<never> => {
-        await coord.finishAnalysis({
-          status: 'down',
-          reason: errorMessage(error),
+      const lifetime = linkAbort(scope.signal)
+      try {
+        const surface = await openDriverToolSurface(opts, scope, lifetime.signal)
+        const { coord } = surface
+        live = coord
+        const controls = driverControlPasses(opts, coord, scope, inbox, now)
+        const system =
+          typeof opts.systemPrompt === 'function' ? opts.systemPrompt(task) : opts.systemPrompt
+        const turns = new DriverBrainTurns({
+          opts,
+          scope,
+          surface,
+          inbox,
+          transcript,
+          controls,
+          runtimeScheduled,
+          now,
         })
-        throw error
-      }
-      await runBrainLoop({
-        chat: turns.chat,
-        tools: surface.toolSpecs,
-        ...(compaction ? { compaction } : {}),
-        execute: (name, args) => turns.execute(name, args),
-        initialMessages: driverInitialMessages(opts, system, task, scope),
-        maxTurns,
-        hooks: {
-          beforeTurn: (_turn, messages) => turns.beforeTurn(messages),
-          afterFinal: () => turns.afterFinal(),
-          stopBefore: () => turns.stopBefore(),
-        },
-      })
-        .then(() => turns.awaitRunningWork())
-        .catch((error: unknown) => {
-          turns.releaseLeases()
-          // The run's park hands this root off; it settles nothing.
-          if (isRunParked(error, scope)) throw error
-          return analysisFailed(error)
+        const compaction = turns.compaction()
+        const analysisFailed = async (error: unknown): Promise<never> => {
+          await coord.finishAnalysis({
+            status: 'down',
+            reason: errorMessage(error),
+          })
+          throw error
+        }
+        await runBrainLoop({
+          chat: turns.chat,
+          tools: surface.toolSpecs,
+          ...(compaction ? { compaction } : {}),
+          execute: (name, args) => turns.execute(name, args),
+          initialMessages: driverInitialMessages(opts, system, task, scope),
+          maxTurns,
+          hooks: {
+            beforeTurn: (_turn, messages) => turns.beforeTurn(messages),
+            afterFinal: () => turns.afterFinal(),
+            stopBefore: () => turns.stopBefore(),
+          },
         })
-      // This manager takes no further turn: report anything still held as failed.
-      inbox.failPending('the manager finished before a model turn read the message')
-      // Drain every settled child the brain never pulled (a verified delivery must not be lost to
-      // pull discipline); non-blocking, live children are the supervisor's to tear down.
-      await coord.drainResolved()
-      // Final acknowledgement pass, so a cancellation whose worker settled after the last pass still
-      // records its effect, then expiry: run end closes every open owned request (`not_live` never
-      // applied, `unknown` issued-but-unproven), so no pending request aborts a later spawn by label.
-      await controls.steerAcknowledger?.pass('final')
-      controls.acknowledger?.pass('final')
-      controls.acknowledger?.finish()
-      // Direct work is eligible only through `submit_result`, after the same injected independent
-      // check workers face. Raw driver prose remains ineligible. The first passing submission wins;
-      // otherwise finalize over delivered children as before.
-      const submitted = coord.submittedResult()
-      if (submitted) {
-        opts.onAcceptedSubmission?.(submitted.result)
-        await coord.finishAnalysis({ status: 'done', output: submitted.result })
-        return submitted.result
+          .then(() => turns.awaitRunningWork())
+          .catch((error: unknown) => {
+            turns.releaseLeases()
+            // The run's park hands this root off; it settles nothing.
+            if (isRunParked(error, scope)) throw error
+            return analysisFailed(error)
+          })
+        // This manager takes no further turn: report anything still held as failed.
+        inbox.failPending('the manager finished before a model turn read the message')
+        // Drain every settled child the brain never pulled (a verified delivery must not be lost to
+        // pull discipline); non-blocking, live children are the supervisor's to tear down.
+        await coord.drainResolved()
+        // Final acknowledgement pass, so a cancellation whose worker settled after the last pass still
+        // records its effect, then expiry: run end closes every open owned request (`not_live` never
+        // applied, `unknown` issued-but-unproven), so no pending request aborts a later spawn by label.
+        await controls.steerAcknowledger?.pass('final')
+        controls.acknowledger?.pass('final')
+        controls.acknowledger?.finish()
+        // Direct work is eligible only through `submit_result`, after the same injected independent
+        // check workers face. Raw driver prose remains ineligible. The first passing submission wins;
+        // otherwise finalize over delivered children as before.
+        const submitted = coord.submittedResult()
+        if (submitted) {
+          opts.onAcceptedSubmission?.(submitted.result)
+          await coord.finishAnalysis({ status: 'done', output: submitted.result })
+          return submitted.result
+        }
+        const result = await runFinalizer(opts.finalizer ?? bestDelivered, {
+          settled: coord.settled(),
+          blobs: opts.blobs,
+          tree: runTree(scope),
+          budget: scope.budget,
+          ...(opts.deliverable ? { deliverable: opts.deliverable } : {}),
+        }).catch(analysisFailed)
+        await coord.finishAnalysis({ status: 'done', output: result })
+        return result
+      } finally {
+        lifetime.abort()
       }
-      const result = await runFinalizer(opts.finalizer ?? bestDelivered, {
-        settled: coord.settled(),
-        blobs: opts.blobs,
-        tree: runTree(scope),
-        budget: scope.budget,
-        ...(opts.deliverable ? { deliverable: opts.deliverable } : {}),
-      }).catch(analysisFailed)
-      await coord.finishAnalysis({ status: 'done', output: result })
-      return result
     },
   }
 }

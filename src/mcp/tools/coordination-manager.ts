@@ -1,5 +1,6 @@
 import type { Settled } from '../../runtime'
-import { createEventBus, type EventBus } from '../../runtime/supervise/event-bus'
+import { runAbortable } from '../../runtime/supervise/abortable'
+import { type BusRecord, createEventBus, type EventBus } from '../../runtime/supervise/event-bus'
 import type { InboxReceipt } from '../../runtime/supervise/inbox'
 import type { ParkedMessage } from '../../runtime/supervise/parked-messages'
 import { createPeerMailbox, type PeerMailbox } from '../../runtime/supervise/peer-mail'
@@ -112,14 +113,27 @@ export function createCoordinationToolsForManager(
     ready: () => ready(),
     ensureDrain: () => waiting.ensureDrain(),
   })
+  const repeatQuestions = createQuestionRepeats(opts, bus, lifetime)
   const replayResumeEvents = createResumeReplay({ opts, bus, ledger, analysis, projectSettled })
+  const listQuestion = ({ event }: BusRecord<CoordinationEvent>): void => {
+    if (event.type === 'question') questionLedger.listQuestion(event.question)
+  }
+  // A question is listed before the product's hook, which may answer while it is being called, and
+  // after the log. A caller with `onEvent` alone may answer there.
+  if (!opts.observeQuestion) bus.subscribe(listQuestion)
   if (opts.onEvent) {
     const cb = opts.onEvent
     bus.subscribe((rec) => cb(rec.event, rec))
   }
+  if (opts.observeQuestion) {
+    const cb = opts.observeQuestion
+    bus.subscribe(listQuestion)
+    bus.subscribe((rec) => (rec.event.type === 'question' ? cb(rec.event, rec) : undefined))
+  }
   // The flow start hook: a flow's entries are spawned once, when the coordination opens and
   // before the manager's first turn, after any replayed settlements are published.
   const ready = async (): Promise<void> => {
+    repeatQuestions()
     await replayResumeEvents()
     await intake.retryToolOutcomes()
     if (opts.routeFlow !== undefined) await routes.start()
@@ -619,7 +633,7 @@ function createPeerMail(
 // carried a child manager's question to the manager that spawned it.
 function registerChildQuestionInbox(
   opts: CoordinationToolsOptions,
-  { addQuestion, emitNewQuestion }: ReturnType<typeof createQuestionLedger>,
+  { raiseQuestion }: ReturnType<typeof createQuestionLedger>,
   workerByAssignment: ReadonlyMap<string, string>,
   nodeForWorker: (id: string) => unknown,
 ): void {
@@ -631,19 +645,15 @@ function registerChildQuestionInbox(
         reason: `the parent manager has no worker for assignment ${JSON.stringify(assignmentId)}`,
       }
     }
-    const record = await emitNewQuestion(
-      addQuestion(
-        {
-          from: workerId,
-          level: asked.level,
-          question: asked.question,
-          reason: asked.reason,
-          ...(asked.options ? { options: asked.options } : {}),
-          urgency: asked.urgency,
-        },
-        workerId,
-      ),
-    )
+    const record = await raiseQuestion({
+      from: workerId,
+      askedAs: asked.id,
+      level: asked.level,
+      question: asked.question,
+      reason: asked.reason,
+      ...(asked.options ? { options: asked.options } : {}),
+      urgency: asked.urgency,
+    })
     return { delivered: true, to: `parent manager question ${record.id}` }
   })
 }
@@ -763,4 +773,61 @@ function createResumeReplay({
     })
     return readyInFlight
   }
+}
+
+/**
+ * Call the product's hook again, once per process, for every undecided question a prior process
+ * logged: it may have died before the hook saw the question. The calls start in log order, and
+ * nothing waits for one or fails with it, because a hook may hold its call until a person answers.
+ * One that throws leaves its question undecided, and the next resume calls it again. One still open
+ * when the manager ends is left alone: the run may be settled, and its directory gone.
+ */
+function createQuestionRepeats(
+  opts: CoordinationToolsOptions,
+  bus: EventBus<CoordinationEvent>,
+  lifetime: AbortSignal | undefined,
+): () => void {
+  const { observeQuestion } = opts
+  const repeat = async (row: QuestionRow): Promise<void> => {
+    const ended = lifetime ?? opts.scope.signal
+    try {
+      await runAbortable(async () => observeQuestion?.(row.event, row), ended, 'the manager ended')
+    } catch (error) {
+      if (ended.aborted) return
+      const { id, from, urgency } = row.event.question
+      const reason = `the product's hook failed when a resumed run showed the question again: ${errorText(error)}`
+      const escalation = { questionId: id, from, urgency, delivered: false, reason, at: Date.now() }
+      await bus.publish({ type: 'escalation', escalation }, { queue: false }).catch(() => {
+        console.error('Runtime could not show a question again', { questionId: id, reason })
+      })
+    }
+  }
+  let rows = observeQuestion === undefined ? [] : undecidedQuestions(opts)
+  return () => {
+    const due = rows
+    rows = []
+    for (const row of due) void repeat(row)
+  }
+}
+
+type QuestionRow = BusRecord<Extract<CoordinationEvent, { type: 'question' }>>
+
+const isQuestionRow = (row: BusRecord<CoordinationEvent>): row is QuestionRow =>
+  row.event.type === 'question'
+
+/** The logged row of every question still undecided, with the event id its first call had. */
+function undecidedQuestions({
+  priorQuestions,
+  priorJournal,
+}: CoordinationToolsOptions): QuestionRow[] {
+  const undecided = new Set(
+    priorQuestions
+      ?.filter(({ status }) => status === 'open' || status === 'escalated')
+      .map(({ id }) => id),
+  )
+  const rows = new Map<string, QuestionRow>()
+  for (const row of priorJournal ?? [])
+    if (isQuestionRow(row) && undecided.has(row.event.question.id))
+      rows.set(row.event.question.id, row)
+  return [...rows.values()]
 }
