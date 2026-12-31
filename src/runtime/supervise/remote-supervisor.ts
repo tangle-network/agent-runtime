@@ -96,6 +96,8 @@ const steerSchema = z.discriminatedUnion('delivered', [
         value !== 'delivered' &&
         Object.hasOwn(downMessageRefusalReasons, value),
     ),
+    /** Runtime kept the message and gives it to the worker when it starts: do not send it again. */
+    held: z.literal(true).optional(),
     reason: z.string(),
     progress: z.record(z.string(), z.unknown()).nullable(),
   }),

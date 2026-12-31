@@ -40,6 +40,7 @@ import {
 import type { RetainedInteractiveRunHandle } from './retained-interactive-types'
 import {
   assertStableText,
+  assertWaitDuration,
   exactControlRef,
   exactSession,
   freezeControlRef,
@@ -72,6 +73,7 @@ import type {
   StartRetainedRunInEnvironmentOptions,
   StartRetainedRunOptions,
 } from './retained-run-types'
+import { runAbortable } from './supervise/abortable'
 import {
   type BoundaryAttempt,
   boundaryAttempt,
@@ -142,6 +144,16 @@ export class RetainedMaterializationTimeoutError extends Error {
       cause === undefined ? undefined : { cause },
     )
     this.name = 'RetainedMaterializationTimeoutError'
+  }
+}
+
+/** The provider did not answer the dispatch in time. The run may have started. */
+class RetainedRunDispatchTimeoutError extends Error {
+  constructor(limitMs: number) {
+    super(
+      `the provider did not answer the dispatch within ${limitMs} ms; the run may have started, so recover it from its environment admission`,
+    )
+    this.name = 'RetainedRunDispatchTimeoutError'
   }
 }
 
@@ -293,6 +305,8 @@ export async function startRetainedRun(
   if (typeof options.onAdmission !== 'function') {
     throw new Error('startRetainedRun requires an awaited onAdmission durability hook')
   }
+  if (options.dispatchTimeoutMs !== undefined)
+    assertWaitDuration(options.dispatchTimeoutMs, 'retained dispatch timeout')
   const onAdmission = journaledAdmissions(
     options.journalRoot,
     options.intent?.runId,
@@ -441,6 +455,7 @@ export async function startRetainedRun(
     onAdmission,
     capabilities,
     now: options.now,
+    dispatchTimeoutMs: options.dispatchTimeoutMs,
     preserveEnvironment: preserve,
   })
 }
@@ -551,6 +566,7 @@ interface DispatchRetainedRunOptions {
   readonly onAdmission: RetainedRunAdmissionHook
   readonly capabilities: AgentEnvironmentCapabilities
   readonly now?: () => number
+  readonly dispatchTimeoutMs?: number
 }
 
 // A fresh get() can read the same run without owning the dispatcher's local resources.
@@ -621,7 +637,16 @@ async function dispatchRetainedRun(
   // admission is now the recovery point even when this call originally created the box.
   let reference: AgentSessionRef
   try {
-    reference = await environment.dispatch!(input)
+    const limitMs = options.dispatchTimeoutMs
+    // The provider never sees this limit: it takes an aborted dispatch for a cancel.
+    reference =
+      limitMs === undefined
+        ? await environment.dispatch!(input)
+        : await runAbortable(
+            () => environment.dispatch!(input),
+            AbortSignal.timeout(limitMs),
+            () => new RetainedRunDispatchTimeoutError(limitMs),
+          )
   } catch (error) {
     throw markBoxStanding(error)
   }

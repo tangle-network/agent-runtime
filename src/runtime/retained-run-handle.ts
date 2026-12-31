@@ -21,6 +21,7 @@ import type {
   AgentEnvironmentCapabilities,
   AgentSession,
   AgentSessionStatus,
+  AgentTurnResult,
 } from '@tangle-network/agent-interface/environment-provider'
 import {
   assertBoundaryBinding,
@@ -53,6 +54,7 @@ import type {
   RetainedRunSnapshot,
 } from './retained-run-types'
 import { limitTimeoutSignal, runtimeLimitMs } from './runtime-limits'
+import { runAbortable } from './supervise/abortable'
 import { boundaryAttempt } from './supervise/error-message'
 import { cappedDoublingMs } from './supervise/upstream-unavailable'
 import { abortError, isAbortError } from './util'
@@ -146,6 +148,39 @@ async function retainedResult(control: RetainedRunControl) {
     )
   }
   return structuredClone(parsed.data)
+}
+
+/** The result, or the end of the run once the caller stops waiting for it. */
+async function retainedResultOrCancel(
+  control: RetainedRunControl,
+  clock: () => number,
+  { signal, cancelOperationId }: NonNullable<Parameters<RetainedRunHandle['result']>[0]>,
+): Promise<AgentTurnResult> {
+  assertStableText(cancelOperationId, 'retained cancellation operation id')
+  try {
+    return await runAbortable(
+      () => retainedResult(control),
+      signal,
+      () => signal.reason,
+    )
+  } catch (error) {
+    if (!signal.aborted) throw error
+  }
+  const unconfirmed = await cancelRetainedRun(control, clock, {
+    operationId: cancelOperationId,
+    signal: limitTimeoutSignal(runtimeLimitMs('native-stop-seconds')),
+  }).then(
+    ({ status, effect }) =>
+      status === 'conflict' || effect === 'unknown'
+        ? new Error(`the provider answered the cancellation ${status}, with its effect ${effect}`)
+        : undefined,
+    (cause: unknown) => cause ?? new Error('the provider refused the cancellation'),
+  )
+  if (unconfirmed === undefined) throw signal.reason
+  throw new AggregateError(
+    [signal.reason, unconfirmed],
+    'the wait for the retained result was aborted and the cancellation of its run was not confirmed',
+  )
 }
 
 async function respondToRetainedInteraction(
@@ -383,7 +418,10 @@ export function createRetainedRunHandle(
       control.sync()
       return retainedRunEvents(session, copyControlRef(control.current), options, clock)
     },
-    result: () => retainedResult(control),
+    result: (options) =>
+      options === undefined
+        ? retainedResult(control)
+        : retainedResultOrCancel(control, clock, options),
     respondToInteraction: (command, options) =>
       respondToRetainedInteraction(environment, control, measuredCapabilities, command, options),
     contextBoundary: (options) => retainedContextBoundary(control, options),

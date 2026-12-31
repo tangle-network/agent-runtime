@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { expect, it, onTestFinished } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { contentAddress } from '../../src/durable/content-address'
 import {
   InMemoryResultBlobStore,
@@ -763,6 +763,81 @@ it.each([
       }
     },
     { inbox: true, hold: { placed: placed.promise, ended: ended.promise } },
+  )
+})
+
+/** The last tool answer that crossed the socket, as the server sent it. */
+function lastAnswer(): () => Record<string, unknown> {
+  const send = globalThis.fetch
+  let last: Record<string, unknown> = {}
+  const recorded = vi.spyOn(globalThis, 'fetch').mockImplementation(async (...request) => {
+    const response = await send(...request)
+    const body = await response
+      .clone()
+      .json()
+      .catch(() => undefined)
+    const text: unknown = body?.result?.content?.[0]?.text
+    if (typeof text === 'string') last = JSON.parse(text)
+    return response
+  })
+  onTestFinished(() => recorded.mockRestore())
+  return () => last
+}
+
+/**
+ * The client reads each answer through a schema of its own, which drops a field it does not list.
+ * `held` was dropped so, and an operator could not tell a message that will arrive from one to send
+ * again. Every answer is compared whole with what the server sent: the fields need no list here.
+ */
+it('hands an operator every field the control server sends', async () => {
+  const sent = lastAnswer()
+  const placed = Promise.withResolvers<void>()
+  await withControl(
+    async ({ mcp, access, scope, directory }) => {
+      const workerId = await spawnProcess(mcp)
+      const refusals = () =>
+        scope.view.nodes.find(({ id }) => id === workerId)?.machineWait?.refusals
+      await expect.poll(refusals).toBe(1)
+      const { operator, operations, close } = await connectOperator(access, workerId)
+      const observed = async () => {
+        expect(await operator.tree()).toEqual(sent().tree)
+        const { agent, events } = await operator.observe(workerId)
+        expect({ ...agent, events }).toEqual(sent())
+      }
+      try {
+        await observed()
+        const held = await operator.steer(workerId, 'Read the second table first.')
+        expect(sent()).toMatchObject({ outcome: 'not-started', held: true })
+        expect(held).toEqual(sent())
+
+        placed.resolve()
+        await expect.poll(() => inboxOf(directory), { timeout: 5000 }).toHaveLength(1)
+        await observed()
+        const delivered = await operator.steer(workerId, 'Stop after it.')
+        expect(sent()).toMatchObject({ delivered: true })
+        expect(delivered).toEqual(sent())
+
+        const cancel = { kind: 'cancel', operationId: 'stop-1', workerId } as const
+        expect({ operation: await operations.apply(cancel) }).toEqual(sent())
+        await expect
+          .poll(() => operations.receipt('stop-1'), { timeout: 5000 })
+          .toMatchObject({ state: 'applied' })
+        expect({ operation: await operations.receipt('stop-1') }).toEqual(sent())
+        const late = await operator.cancel(workerId)
+        expect(sent()).toMatchObject({ error: 'not-live' })
+        expect(late).toEqual(sent())
+        await observed()
+
+        const another = await spawnProcess(mcp)
+        const cancelled = await operator.cancel(another)
+        expect(sent()).toMatchObject({ cancelled: true })
+        expect(cancelled).toEqual(sent())
+      } finally {
+        placed.resolve()
+        await close()
+      }
+    },
+    { inbox: true, hold: { placed: placed.promise, ended: Promise.resolve() } },
   )
 })
 

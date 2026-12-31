@@ -116,7 +116,13 @@ export interface RetainedRunHandle {
   ): Promise<AgentRunSteerAcknowledgement>
   status(options?: { waitMs?: number; signal?: AbortSignal }): Promise<RetainedRunSnapshot>
   events(options?: RetainedRunEventOptions): AsyncIterable<RuntimeEventEnvelope>
-  result(): Promise<AgentTurnResult>
+  /** With a `signal`, an abort cancels the run under `cancelOperationId`, waits for that answer and
+   * rejects with the signal's reason. When the cancellation is not confirmed it rejects with an
+   * `AggregateError` of that reason and why: the run may still be working. */
+  result(options?: {
+    readonly signal: AbortSignal
+    readonly cancelOperationId: string
+  }): Promise<AgentTurnResult>
   respondToInteraction(
     command: InteractionResponseCommand,
     options?: { signal?: AbortSignal },
@@ -246,6 +252,11 @@ export interface StartRetainedRunOptions extends RetainedRunStartMaterial {
   readonly now?: () => number
   /** How long create may take after intent is durable. Absent uses the retained materialization bound. */
   readonly materializationTimeoutMs?: number
+  /** How long the provider may take to answer the dispatch. After it the start rejects with an error
+   * named `RetainedRunDispatchTimeoutError`. The dispatch is left, not aborted, and the environment
+   * stays: the run may have started, so recover it from the `environment` admission. Absent waits
+   * until the provider answers. */
+  readonly dispatchTimeoutMs?: number
   /** Directory whose `<runId>/observer.jsonl` (intent run id) receives admissions for agent-runtime-top. */
   readonly journalRoot?: string
 }
