@@ -132,6 +132,7 @@ async function executeIteration<Task, Output>(args: ExecuteIterationArgs<Task, O
   // teardown branch below skips it.
   let lineageOwned = false
   let sawLlmCall = false
+  let prompted = false
   // One ledger for this iteration's single turn: it credits the canonical usage events as they
   // arrive and holds the harness's own usage receipt until the turn ends, so a turn that reports
   // both is charged once. Both live outside the try so a turn that ends mid-stream still credits
@@ -234,6 +235,7 @@ async function executeIteration<Task, Output>(args: ExecuteIterationArgs<Task, O
       ...(requestedModel !== undefined ? { model: requestedModel } : {}),
     }
     const outcomeTracker = createAgentRunOutcomeTracker()
+    prompted = true
     try {
       for await (const event of stream) {
         collector.push(event)
@@ -258,10 +260,6 @@ async function executeIteration<Task, Output>(args: ExecuteIterationArgs<Task, O
     if (harnessCall) creditLlmCall(harnessCall)
     const outcome = outcomeTracker.finish()
     slot.sandboxOutcome = outcome
-    if (!sawLlmCall) {
-      slot.tokenUsage.tokensKnown = false
-      slot.costUsdKnown = false
-    }
     slot.output = args.output.parse(slot.events)
     const projection = projectSandboxOutcome(outcome)
     if (projection.status === 'failed') {
@@ -284,6 +282,11 @@ async function executeIteration<Task, Output>(args: ExecuteIterationArgs<Task, O
     const abortedCall = usageLedger.settleTurn(slot.agentRunName)
     if (abortedCall) creditLlmCall(abortedCall)
   } finally {
+    // A prompt that was sent may have been charged, however it ended. Silence is not $0.
+    if (prompted && !sawLlmCall) {
+      slot.tokenUsage.tokensKnown = false
+      slot.costUsdKnown = false
+    }
     slot.endedAt = args.now()
     await emitTrace(args.ctx.traceEmitter, {
       kind: 'loop.iteration.ended',

@@ -919,9 +919,9 @@ function buildLlmCall(
   const promptCache = readPromptCacheUsage(data)
   const tokensKnown =
     explicitTokensKnown !== false && tokensIn !== undefined && outputTokens !== undefined
-  // Sandbox's canonical terminal `totalCostUsd` is already the provider-reported receipt. The
-  // current SDK carries no provenance tag, so absence means the canonical receipt rather than
-  // "unknown". Explicit estimates and explicit false-known markers remain unknown.
+  // A total without a provenance mark is the agent program's own figure, which it may have computed
+  // from token prices. It counts as known only because Sandbox does not mark its receipts yet.
+  // Explicit estimates and explicit false-known markers remain unknown.
   const usdKnown =
     explicitCostKnown !== false &&
     costUsd !== undefined &&

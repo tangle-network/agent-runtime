@@ -18349,6 +18349,10 @@ Explicit ceilings on a spawn or root. An omitted channel is uncapped and reserve
 
 > `readonly` `optional` **maxUsd?**: `number`
 
+Closes for good once a worker finishes whose cost nobody reported: no further worker starts.
+ Where workers report no cost, leave it out and set `maxIterations` or `deadlineMs`, or
+ `maxTokens` where they report tokens.
+
 ##### deadlineMs?
 
 > `readonly` `optional` **deadlineMs?**: `number`

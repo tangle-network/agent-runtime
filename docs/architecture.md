@@ -429,7 +429,8 @@ A counter the provider did not report stays absent.
 A zero would assert the provider measured no cache, which is a different fact from a provider that reported nothing.
 
 The dollar channel keeps a receipt and a price apart.
-A provider receipt is a dollar figure the provider billed; cli-bridge sends one only with `cost_known: true` and `provider-receipt` or `billing-receipt` provenance, and the claude harness reports one for the whole `claude -p` invocation.
+A provider receipt is a dollar figure the provider billed; cli-bridge sends one only with `cost_known: true` and `provider-receipt` or `billing-receipt` provenance.
+The total that Claude Code prints for a `claude -p` invocation is no receipt: it computes that figure itself from token prices.
 A turn that carries NO receipt is priced from the Router's catalog (`priceTokens` in `src/pricing/router-prices.ts`, a copy of the tangle-router researched provider price catalog that `scripts/sync-router-prices.mjs` generates) against that turn's own token counts, because a zero there reads as a measured free turn and made a fleet-wide dollar total report `$0` on runs that certainly spent money.
 Runtime keeps no other price table: a run's API-equivalent cost and the Router's charge for the same tokens use the same rates.
 The priced part is carried in `Spend.usdEstimated`, so `usd - usdEstimated` is what a provider is known to have billed, and it is admitted only with `usdKnown: false` — a catalog price approximates what a provider would bill and never measures what it did.

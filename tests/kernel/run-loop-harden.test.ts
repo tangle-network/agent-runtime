@@ -100,6 +100,44 @@ describe('runAgentRounds — fail-loud on abort mid-iteration (no soft-failure m
   })
 })
 
+describe('runAgentRounds — cost of a failed iteration', () => {
+  it('is unknown once the prompt was sent, and nothing when no box started', async () => {
+    const moves: ScriptedMove<Task>[] = [
+      { kind: 'refine', task: { goal: 'no box' } },
+      { kind: 'refine', task: { goal: 'silent' } },
+      { kind: 'stop' },
+    ]
+    let round = 0
+    let created = 0
+    const client = {
+      async create(): Promise<SandboxInstance> {
+        created += 1
+        if (created === 1) throw new Error('no box')
+        return {
+          async *streamPrompt() {
+            yield await Promise.reject(new Error('connection lost'))
+          },
+          async delete() {},
+        } as unknown as SandboxInstance
+      },
+    }
+    const result = await runAgentRounds({
+      driver: scriptedDriver<Task, Out>({ planner: () => moves[round++]! }),
+      agentRun: spec('w'),
+      output,
+      task: { goal: 'g' },
+      ctx: { sandboxClient: client },
+    })
+    expect(
+      result.iterations.map((iteration) => [iteration.error?.message, iteration.costUsdKnown]),
+    ).toEqual([
+      [expect.stringContaining('no box'), undefined],
+      ['connection lost', false],
+    ])
+    expect(result).toMatchObject({ costUsdKnown: false, tokenUsage: { tokensKnown: false } })
+  })
+})
+
 describe('runAgentRounds — teardown observability + parallelism', () => {
   it('emits loop.teardown.failed when a kept-alive worker box delete throws', async () => {
     const moves: ScriptedMove<Task>[] = [{ kind: 'refine', task: { goal: 'g' } }, { kind: 'stop' }]
