@@ -9,6 +9,7 @@ import type {
   QuestionEscalationRecord,
   QuestionInput,
   QuestionRecord,
+  SilentQuestionDecision,
 } from './coordination-questions'
 
 export function createQuestionLedger({
@@ -105,11 +106,10 @@ export function createQuestionLedger({
   /** Record a decision that sends the worker nothing, so a restarted manager still knows it. */
   const recordDecision = async (
     questionId: string,
-    decision: QuestionDecision,
+    decision: SilentQuestionDecision,
   ): Promise<QuestionRecord> => {
-    const question = decideQuestion(questionId, decision)
-    await bus.publish({ type: 'question', question }, { queue: false })
-    return question
+    await bus.publish({ type: 'question-decision', questionId, decision }, { queue: false })
+    return decideQuestion(questionId, decision)
   }
   // ── ask_parent, and the honest answer when nothing is above ───────────────────
   //

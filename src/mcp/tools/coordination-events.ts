@@ -15,7 +15,11 @@ import type {
   DownMessageEvent,
 } from './coordination-messages'
 import type { OperatorOperationRecord } from './coordination-operations'
-import type { QuestionEscalationRecord, QuestionRecord } from './coordination-questions'
+import type {
+  QuestionEscalationRecord,
+  QuestionRecord,
+  SilentQuestionDecision,
+} from './coordination-questions'
 import type { RouteFlowEvent } from './coordination-route-contracts'
 
 /** Every message on the one typed pipe. UP (child→parent): question / settled / finding — queued for
@@ -26,6 +30,13 @@ import type { RouteFlowEvent } from './coordination-route-contracts'
  *  Receipts are never auto-delivered on restart. New kinds are additive. */
 export type CoordinationEvent =
   | { readonly type: 'question'; readonly question: QuestionRecord }
+  /** A question was deferred or escalated. Record-only. Its own kind, so that whoever prompts a
+   *  person on `question` never asks twice; an answered question has an `answer` instead. */
+  | {
+      readonly type: 'question-decision'
+      readonly questionId: string
+      readonly decision: SilentQuestionDecision
+    }
   | { readonly type: 'settled'; readonly worker: SettledWorker }
   | { readonly type: 'finding'; readonly finding: AnalystFindingEvent }
   /** A direct manager result that passed its injected completion check. Record-only: the caller
@@ -305,6 +316,7 @@ export const JOURNAL_READ_BOUNDS = Object.freeze({
  *  JSON Schema AND filters on it, so the schema cannot promise a kind the filter drops. */
 export const journalEventKinds = [
   'question',
+  'question-decision',
   'settled',
   'finding',
   'submission',

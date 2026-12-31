@@ -29,6 +29,7 @@ const projectEvent = (ev: CoordinationEvent): Record<string, unknown> => {
     }
   }
   if (ev.type === 'question') return { type: 'question', question: ev.question }
+  if (ev.type === 'question-decision') return { ...ev }
   if (ev.type === 'finding') return { type: 'finding', ...ev.finding }
   if (ev.type === 'submission') return { type: 'submission', result: ev.result }
   if (ev.type === 'answer') return { type: 'answer', ...ev.down, questionId: ev.questionId }

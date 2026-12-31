@@ -957,6 +957,17 @@ it.each(['cancelled before', 'cancelled after'] as const)(
       ended: true,
     })
     expect(await inboxOf(directory)).toHaveLength(1)
+    // The deferral came back with the restart, and was never logged as another question: whoever
+    // prompts a person on `question` would have asked twice.
+    const log = await readFile(join(directory, 'run', 'coordination-log.jsonl'), 'utf8')
+    const kinds = log
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => String(JSON.parse(line).event?.type))
+    expect(kinds.filter((kind) => kind.startsWith('question'))).toEqual([
+      'question',
+      'question-decision',
+    ])
   },
   90_000,
 )

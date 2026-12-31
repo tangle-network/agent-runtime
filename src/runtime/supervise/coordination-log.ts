@@ -278,6 +278,11 @@ export async function foldCoordinationRecords(
     }
     if (ev.type === 'question') {
       byId.set(ev.question.id, ev.question)
+    } else if (ev.type === 'question-decision') {
+      const { questionId, decision } = ev
+      const prior = byId.get(questionId)
+      const status = decision.kind === 'defer' ? 'deferred' : 'escalated'
+      if (prior) byId.set(questionId, { ...prior, status, decision })
     } else if (ev.type === 'finding') {
       findings.push(ev.finding)
     } else if (ev.type === 'answer') {
