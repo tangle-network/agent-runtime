@@ -34,6 +34,8 @@ A turn that ends before its harness reports a final count no longer reads as mea
 
 A worker whose sandbox is refused because no host has room now says so after one create, with the reason, instead of ending as a timeout after three. Its lead can use agents in its own sandbox. One create may take three minutes, and an unanswered create is asked for once more with the same key, not twice.
 
+A run with a dollar limit now tells its manager, in the budget argument of `spawn_worker`, that the limit closes for good once a worker finishes whose cost nobody reported. When it has closed that way, the refusal says to run again without `maxUsd`, with `maxIterations` or `deadlineMs`, or with `maxTokens` where the workers report tokens. Before, it asked for a larger limit, which closes the same way.
+
 ## 17.0.2
 
 Runtime installs beside `@tangle-network/agent-eval` 4 as well as 2 and 3. Nothing Runtime uses changed in 4.0.0. `@tangle-network/agent-bench` stays on 3, because its stored results were measured there.

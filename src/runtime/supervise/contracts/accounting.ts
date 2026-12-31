@@ -43,6 +43,9 @@ export interface SubscriptionTurnPrice {
 export interface Budget {
   readonly maxIterations?: number
   readonly maxTokens?: number
+  /** Closes for good once a worker finishes whose cost nobody reported: no further worker starts.
+   *  Where workers report no cost, leave it out and set `maxIterations` or `deadlineMs`, or
+   *  `maxTokens` where they report tokens. */
   readonly maxUsd?: number
   readonly deadlineMs?: number
   readonly resources?: Readonly<Record<string, ResourceLimit>>
