@@ -313,7 +313,11 @@ describe('an environment closed without proof that its agent stopped, after a re
     expect(state.closes).toHaveLength(asked)
   }, 60_000)
 
-  it('stays unproven when the root looks for its environment, and when its run ends', async () => {
+  // A resumed run keeps what is retained unless it is told otherwise, and then releases nothing.
+  it.each([
+    ['keeps', {}],
+    ['releases', { retainedAtSettlement: 'release' }],
+  ] as const)('stays unproven when the root looks for it and its run %s', async (ends, policy) => {
     const { directory, provider, state } = await service()
     const environment = await provider.create({
       profile: testAgentProfile('root'),
@@ -367,7 +371,7 @@ describe('an environment closed without proof that its agent stopped, after a re
         },
       },
       'task',
-      { ...RUN, ...second.context, retainedAtSettlement: 'release' },
+      { ...RUN, ...second.context, ...policy },
     )
     expect(resumed).toMatchObject({
       kind: 'winner',
@@ -378,7 +382,7 @@ describe('an environment closed without proof that its agent stopped, after a re
     expect(closes).toMatchObject([
       { destroyed: false, stopUnproven: true },
       { destroyed: false, retired: true },
-      { destroyed: false, stopUnproven: true },
+      ...(ends === 'releases' ? [{ destroyed: false, stopUnproven: true }] : []),
     ])
     expect(state.closes).toHaveLength(1)
   }, 60_000)
