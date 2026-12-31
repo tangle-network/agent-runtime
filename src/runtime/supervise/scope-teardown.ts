@@ -1,4 +1,5 @@
 import { closesCursorSlot } from '../../durable/spawn-journal/event-index'
+import { loadSpawnForest } from '../../durable/spawn-journal/spawn-forest'
 import { ValidationError } from '../../errors'
 import { notifyRuntimeHookEvent } from '../../runtime-hooks'
 import { errMessage } from './error-message'
@@ -20,12 +21,32 @@ import { appendEnvironmentTeardown } from './scope-settlement'
 import { releasedChildPayload, terminalDownEvent } from './terminal-record'
 import type {
   EnvironmentTeardownReceipt,
+  HeldEnvironment,
   HeldRelease,
   NodeId,
   RetainedExecutionState,
   Scope,
   SpawnEvent,
+  SpawnJournal,
 } from './types'
+
+/** The machines that a manager's own tree admitted and never saw destroyed. */
+async function journaledEnvironments(
+  journal: SpawnJournal,
+  treeRoot: NodeId,
+): Promise<HeldEnvironment[]> {
+  const held = new Map<string, HeldEnvironment>()
+  const { trees } = await loadSpawnForest(journal, treeRoot)
+  for (const event of trees.flatMap((tree) => tree.events)) {
+    if (event.kind === 'execution-admitted' && event.admission.phase === 'environment') {
+      const { provider, environmentId } = event.admission
+      held.set(environmentId, { provider, environmentId })
+    } else if (event.kind === 'environment-teardown' && event.destroyed) {
+      held.delete(event.environmentId)
+    }
+  }
+  return [...held.values()]
+}
 
 /** Release settled child environments and close their retained journal slots. */
 export function createHeldChildRelease(args: ScopeArgs, now: () => number) {
@@ -173,6 +194,18 @@ export function bindChildTeardown<Out>(
           child,
         ): Promise<{ child: LiveChild; receipts: ReadonlyArray<EnvironmentTeardownReceipt> }> => {
           child.cleanupConfirmed = false
+          if (child.ownedTreeRoot !== undefined && child.readNestedScope?.() === undefined) {
+            // It ended before it took its workers back, so its executor knows of none: an empty
+            // answer from it is no release. Nothing here can reach them, now or on another sweep.
+            child.teardownPermanent = true
+            child.teardownDetail =
+              'the manager ended before it took its workers back; no machine was asked to stop'
+            child.unaskedEnvironments = await journaledEnvironments(
+              args.journal,
+              child.ownedTreeRoot,
+            ).catch(() => [])
+            return { child, receipts: [] }
+          }
           const bound = new AbortController()
           const timer = setTimeout(
             () =>

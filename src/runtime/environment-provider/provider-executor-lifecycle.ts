@@ -10,6 +10,7 @@ import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/e
 import type { HarnessTranscriptCapture } from '../harness-transcript'
 import { sameControlCoordinates } from '../retained-run-binding'
 import type { RetainedRunHandle } from '../retained-run-types'
+import { RunCancellationReason } from '../supervise/abortable'
 import { bridgeStopSignalKey } from '../supervise/bridge-config'
 import type { TeardownAnswer } from '../supervise/deadline'
 import { readOptionalAbortSignal } from '../supervise/executor-seams'
@@ -332,6 +333,22 @@ async function cancelExecution(
       observedAt: acknowledgement.snapshot.observedAt,
       evidence: { operationId: request.operationId, controlRef: target },
       ...(acknowledgement.reason ? { detail: acknowledgement.reason } : {}),
+    }
+  }
+  if (state.pending || state.retainedSuperseded) {
+    // The reason marks an explicit cancel: with it, the run is stopped once it is named.
+    scope.controller.abort(
+      new RunCancellationReason('scope', request.reason ?? 'cancelled', request.operationId),
+    )
+    return {
+      status: 'unknown',
+      effect: 'cancel_requested',
+      observedAt: new Date().toISOString(),
+      detail: `providerAsExecutor(${provider.name}): the provider has not named this turn's run yet, so nothing was asked of it; Runtime stops the run as soon as it is named`,
+      evidence: {
+        operationId: request.operationId,
+        ...(state.environment ? { environmentId: state.environment.id } : {}),
+      },
     }
   }
   // The provider streams a turn rather than dispatching a durable run, so this executor holds

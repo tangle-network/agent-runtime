@@ -134,7 +134,8 @@ export function unconfirmedTeardownOf(child: LiveChild, releasing: boolean): Unc
   const environments: HeldEnvironment[] = []
   const kept: HeldEnvironment[] = []
   try {
-    for (const environment of child.readHeldEnvironments?.() ?? []) {
+    const held = [...(child.readHeldEnvironments?.() ?? []), ...(child.unaskedEnvironments ?? [])]
+    for (const environment of held) {
       const keptFor = environment.keptFor ?? (keptForResume ? 'resume' : undefined)
       const named = Object.freeze({
         provider: environment.provider,

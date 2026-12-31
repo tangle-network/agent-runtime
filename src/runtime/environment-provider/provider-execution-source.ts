@@ -223,7 +223,7 @@ async function retainedExecution(
       const { state, nativeControl } = args.scope
       state.dispatchedRun = admission.controlRef
       state.harnessStopped = false
-      if (signal.aborted && state.cancelledExplicitly()) void nativeControl.stopNativeExecution()
+      if (signal.aborted) void nativeControl.stopEndedHarness(signal)
     }
     await retention.onAdmission(admission)
     admissions.push(admission)

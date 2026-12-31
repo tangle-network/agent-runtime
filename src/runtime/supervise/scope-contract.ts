@@ -290,6 +290,8 @@ export interface LiveChild {
   /** The executor's `heldEnvironments` read, captured at spawn: what a sweeper must delete when
    *  this child's teardown stays unconfirmed. */
   readonly readHeldEnvironments?: () => ReadonlyArray<HeldEnvironment>
+  /** Machines this child's own tree names, when it ended before it could ask them to stop. */
+  unaskedEnvironments?: ReadonlyArray<HeldEnvironment>
   /** The scope this child's recursive executor owns, once it has mounted one. */
   readonly readNestedScope?: () => Scope<unknown> | undefined
   /** Persist the executor's harness transcript as it stands now. A retained release may read a
