@@ -1708,6 +1708,126 @@ describe('retained environments at root settlement', () => {
     if (queued) expect(result.teardownUnconfirmed?.[0]?.detail).toContain('may still be running')
   })
 
+  it('tells a worker that waits why the place of a manager that never took its workers back is kept', async () => {
+    const fleet = retainedProvider(directory)
+    const context = createInMemoryRunContext({ withDriver: true })
+    let restarted = false
+    let opened!: () => void
+    const machineOpen = new Promise<void>((resolve) => {
+      opened = resolve
+    })
+    let release!: () => void
+    const holderMayEnd = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const manager = (name: string): Agent<unknown, unknown> =>
+      driverChild(
+        testAgentProfile(name),
+        {
+          name,
+          async act(task, scope) {
+            if (name === 'holder') {
+              if (!restarted) throw new RetainedExecutionPendingError(new Error('connection lost'))
+              // It holds the budget that the cancelled manager waits for.
+              await holderMayEnd
+              return 'held'
+            }
+            const provider = fleet.provider()
+            bindScopeRetainedOwnerProvider(scope, provider)
+            await prepareScopeRetainedOwnerTask(scope, task)
+            const owner = scopeRetainedOwnerContext(scope)!
+            await startRetainedRun({
+              provider,
+              environment: { profile: testAgentProfile(name), idempotencyKey: owner.executionId },
+              turn: { prompt: 'work until stopped', turnId: 'manager-turn' },
+              identity: { executionId: owner.executionId, sessionId: 'manager-session' },
+              journalRoot: directory,
+              onAdmission: owner.onAdmission,
+            })
+            opened()
+            return await new Promise<never>(() => {})
+          },
+        },
+        context.journal,
+        undefined,
+        undefined,
+        providerAsExecutor(fleet.provider()),
+      )
+    const options = {
+      ...context,
+      runId: 'root',
+      budget: { maxIterations: 20, maxTokens: 20 },
+      rootIdentity: {
+        profileDigest: canonicalCandidateDigest({ name: 'root' }),
+        taskDigest: canonicalCandidateDigest('task'),
+      },
+    }
+    await createSupervisor<unknown, unknown>().run(
+      {
+        name: 'root',
+        async act(_task, scope) {
+          for (const name of ['holder', 'cancelled']) {
+            const spawned = scope.spawn(manager(name), 'manage', {
+              key: name,
+              budget: { maxIterations: 4, maxTokens: 12 },
+            })
+            if (!spawned.ok) throw new Error(spawned.reason)
+            if (name === 'cancelled') {
+              await machineOpen
+              spawned.handle.abort('cancelled by an operator')
+            }
+            expect(await scope.next()).toMatchObject({ kind: 'down', retainedExecution: 'pending' })
+          }
+        },
+      },
+      'task',
+      { ...options, retainedAtSettlement: 'keep' },
+    )
+    const [machine] = fleet.environments()
+    expect(machine).toBeDefined()
+
+    restarted = true
+    let waiting: Settled<unknown> | null | undefined
+    const recoverExecutor = registerRetainedExecutorPreparation(
+      () => {
+        throw new Error('the root has no workers of its own')
+      },
+      ({ profile }) => ({
+        spec: (manager(profile.name!) as Agent<unknown, unknown> & { executorSpec: AgentSpec })
+          .executorSpec,
+        factory: driverExecutorFactory,
+      }),
+    )
+    const result = await createSupervisor<unknown, unknown>().run(
+      {
+        name: 'root',
+        async act(_task, scope) {
+          expect((await scope.next())?.handle.id).toBe('root:s1')
+          release()
+          await scope.next()
+          waiting = await spawnAndAwait(scope, retainedWorker(providerAsExecutor(fleet.provider())))
+          return 'finished'
+        },
+      },
+      'task',
+      {
+        ...options,
+        resume: true,
+        recoverExecutor,
+        retainedAtSettlement: 'release',
+        environmentPlaces: 1,
+        // Asking again until the tries are spent takes over a minute.
+        signal: AbortSignal.timeout(15_000),
+      },
+    )
+    const story = JSON.stringify([waiting, result])
+    expect(waiting?.kind, story).toBe('down')
+    expect(story).toContain(
+      `root:s1 environment ${machine}: the manager ended before it took its workers back`,
+    )
+    expect(fleet.environments(), story).toEqual([machine])
+  })
+
   // The worker's machine refuses its first close, so the manager settles with a doubt below it.
   it.each([
     ['releases the machine of a recovered manager that finishes', true],

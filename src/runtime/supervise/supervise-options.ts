@@ -428,14 +428,20 @@ export interface SuperviseOptions {
    *  checkpoint request has no answer first waits until the request counts as never made, ten times
    *  `workspace-checkpoint-seconds`; `waitsFor` of the allocator says so meanwhile. A place is free
    *  only once the provider confirms the environment gone, across a restart too: pass the same
-   *  bound on `resume`. Requires `backend: 'provider'` without shared boxes; a manager needs a
-   *  provider that creates from a checkpoint (`create.workspaceCheckpoint`).
+   *  bound on `resume`, and keep the provider's `name` until then: after a rename the place stays
+   *  held although the machine is deleted. Requires `backend: 'provider'` without shared boxes; a
+   *  manager needs a provider that creates from a checkpoint (`create.workspaceCheckpoint`).
    *  On an allocator that runs share, a place follows the `runtimeLimits` of the run that holds it,
    *  and an agent learns of the other runs' places only how many do not come free. Places are asked
    *  for one at a time, so a slow checkpoint delays every other release.
    *  When every place is held by an environment that cannot be given back, each worker that waits
    *  ends `down` with an `EnvironmentPlaceError` that names them. One such environment is that of an
    *  execution still in doubt under `retainedAtSettlement: 'keep'`, which only a resume may end.
+   *  Another is one that the provider closed without proof that its agent stopped: deleting it
+   *  frees nothing, and only a larger bound makes room.
+   *  A create that was cut off and then refused for room counts as never made after ten minutes in
+   *  which the provider lists nothing for it. A provider without `list` cannot show a machine that
+   *  it made after all, so there is a small risk that one runs on, uncounted.
    *  An in-process `awaitSettlement` is refused in a turn that holds an environment.
    *  Omit = no bound. */
   readonly environmentPlaces?: number | EnvironmentPlaces

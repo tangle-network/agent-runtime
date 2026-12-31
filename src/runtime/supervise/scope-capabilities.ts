@@ -133,6 +133,13 @@ export function subtreeSummaryOf(scope: Scope<unknown>): SubtreeSummary | undefi
 /** Per-child bound on a retained release: one remote destroy, answered or abandoned. */
 export const RETAINED_RELEASE_TIMEOUT_MS = 30_000
 
+/** @internal The environments this child may still hold: those its executor names, and those only
+ *  the journal of its own tree names, because it ended before it took its workers back. */
+export const heldEnvironmentsOf = (child: LiveChild): ReadonlyArray<HeldEnvironment> => [
+  ...(child.readHeldEnvironments?.() ?? []),
+  ...(child.unaskedEnvironments ?? []),
+]
+
 /**
  * One unconfirmed child as the run names it: the node, the environments its executor still
  * reports holding, and what the last teardown attempt answered.
@@ -148,8 +155,7 @@ export function unconfirmedTeardownOf(child: LiveChild, releasing: boolean): Unc
   const environments: HeldEnvironment[] = []
   const kept: HeldEnvironment[] = []
   try {
-    const held = [...(child.readHeldEnvironments?.() ?? []), ...(child.unaskedEnvironments ?? [])]
-    for (const environment of held) {
+    for (const environment of heldEnvironmentsOf(child)) {
       const keptFor = environment.keptFor ?? (keptForResume ? 'resume' : undefined)
       const named = Object.freeze({
         provider: environment.provider,
