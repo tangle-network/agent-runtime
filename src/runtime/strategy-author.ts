@@ -3,16 +3,20 @@ import {
   type AgenticOptions,
   type AgenticSurface,
   type AgenticTask,
+  type AgenticTool,
   type ArtifactHandle,
   createStrategyLeaf,
   drainOne,
   perChild,
   profileTurnLimit,
+  refine,
   type ShotTask,
   type StrategyMessage,
+  type StrategyScoring,
   type StrategyShotResult,
+  sample,
 } from './strategy'
-import type { Agent, Scope } from './supervise/types'
+import type { Agent, Settled } from './supervise/types'
 /**
  * authorStrategy — the agent-authored layer as a package primitive (software-3.0): an
  * LLM reads a benchmark's per-task LOSSES + the defineStrategy contract and writes a NEW
@@ -32,7 +36,8 @@ import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { AgentProfile } from '@tangle-network/agent-interface'
-import { sha256Bytes } from '../candidate-execution/digest'
+import { deepFreezeCandidate, sha256Bytes } from '../candidate-execution/digest'
+import { ValidationError } from '../errors'
 import { strategyAuthorMethod } from '../improvement/optimizer-prompt'
 import { assertAuthoredCode } from './authored-code'
 import { profileChatClient } from './profile-chat-client'
@@ -62,7 +67,7 @@ spend a compute budget to beat a task's deployable check. You compose exactly tw
       Restriction-only; unknown names make the shot fail. ALWAYS select from
       await listTools(handle) — never hardcode. Omitted => the shot sees every tool.
     ShotResult = { messages, score (0..1 on the task's check), passes, total, completions, toolErrors }
-    Returns null if the attempt failed infra-wise.
+    Returns null if the attempt failed infra-wise, or when all budget shots are started.
 
   critique(messages): Promise<string | null>
     A firewalled trace-analyst reads the attempt's trajectory and returns ONE corrective
@@ -75,6 +80,7 @@ spend a compute budget to beat a task's deployable check. You compose exactly tw
 
   surface.open(task) / surface.close(handle)
     Open a persistent artifact you manage yourself (remember to close in a finally).
+    You can open at most \`budget\` artifacts in a run; one more throws.
     close is idempotent — closing an already-closed handle is a safe no-op.
 
   listTools(handle): Promise<Array<{ name, description? }>>
@@ -85,12 +91,17 @@ spend a compute budget to beat a task's deployable check. You compose exactly tw
 Rules:
 - ALWAYS await every shot/critique/surface call — a floating promise that rejects
   crashes the whole benchmark run.
-- Stay within ~budget total shots; every shot/critique spends from a conserved pool.
+- Shots on SEPARATE artifacts may run at once with Promise.all; each returns its own result.
+  Never run two shots on one handle at the same time.
+- You get exactly \`budget\` shots; every shot/critique also spends from a conserved pool.
 - For a FRESH attempt OMIT \`messages\` entirely (never pass \`[]\` — an empty array is a
   fresh conversation too, but be explicit). To CONTINUE, pass the previous
   ShotResult.messages unchanged.
-- Return { score, resolved, completions, progression, shots } — score = the BEST checkpoint
-  you reached (keep-best, never final-state), progression = score after each shot.
+- Return { score, resolved, completions, progression, shots } — progression = score after each
+  shot. The harness computes all five itself: a comparison checks every artifact as you LEFT it
+  and counts the best one, so never leave your best artifact worse than you had it.
+- task and opts are read-only copies: task says what the worker is told, and opts holds only
+  workerProfile and analystProfile.
 - The module must be EXACTLY this shape (no other imports, no commentary outside code):
 
 import { defineStrategy } from '@tangle-network/agent-runtime/kernel'
@@ -132,19 +143,19 @@ export const strategyAuthorSystemPrompt =
 
 /** Static CONTRACT lint over an authored strategy module — the module-boundary
  *  enforcement of the harness's two measurement invariants:
- *    - author blindness: the only import allowed is the kernel surface. A body that could
+ *    - author blindness: the only import allowed is `defineStrategy`. A body that could
  *      reach the filesystem, network, or process could read or mutate verifier/artifact
- *      state outside the brokered shots, and the harness-verified score would stop
- *      meaning "what the shots achieved".
+ *      state outside the brokered shots, and one that could reach the harness's own classes
+ *      could change how it counts. The harness-verified score would stop meaning "what the
+ *      shots achieved".
  *    - conserved dose: no out-of-band compute (fetch/require/eval) — every unit a
  *      strategy spends is metered by the Supervisor's pool, which is what makes
  *      equal-budget comparisons between strategies valid.
- *  A lint, not a sandbox: its job is keeping the benchmark numbers interpretable. */
+ *  A lint, not a security sandbox: it keeps the benchmark numbers interpretable. */
 export function assertStrategyContract(code: string): void {
-  // The shared authored-code lint, with this contract's one allowed import. Marginally looser
-  // than the pre-0.169.1 check on purpose: any import FORM of the kernel module passes (the lint
-  // gates which module, not the syntax), and the refusal is a ValidationError.
-  assertAuthoredCode(code, { allowedImports: ['@tangle-network/agent-runtime/kernel'] })
+  assertAuthoredCode(code, {
+    allowedImport: { name: 'defineStrategy', from: '@tangle-network/agent-runtime/kernel' },
+  })
 }
 
 export interface AuthoredStrategy {
@@ -213,9 +224,26 @@ export async function requestStrategySource(opts: AuthorStrategyOptions): Promis
   return { code: await attempt(opts.fallbackProfile), turns }
 }
 
+// The strategies whose score the harness computes. An authored module runs in this process, so the
+// two methods are bound before one can load and replace them on the prototype.
+const harnessScored = new WeakSet<object>()
+const markHarnessScored = harnessScored.add.bind(harnessScored)
+const isHarnessScored = harnessScored.has.bind(harnessScored)
+
+/** @internal Mark a strategy whose score comes from the environment's check, and fix its driver.
+ *  Not exported from the package: a module that could call it could name its own score. */
+export function harnessScoredStrategy<Result extends StrategyResult>(
+  strategy: Strategy<Result>,
+): Strategy<Result> {
+  Object.freeze(strategy)
+  markHarnessScored(strategy)
+  return strategy
+}
+
 /** Lint an authored module, write it under `outDir` at a name its content fixes, and import
  *  its default Strategy. The same source always loads from the same file. Throws when the
- *  module breaks the contract or exports no Strategy. */
+ *  module breaks the contract, or exports anything but what `defineStrategy` returned: a driver
+ *  of its own could report any score. */
 export async function loadAuthoredStrategy(
   code: string,
   outDir: string,
@@ -229,11 +257,13 @@ export async function loadAuthoredStrategy(
     writeFileSync(partial, code)
     renameSync(partial, file)
   }
-  const mod = (await import(pathToFileURL(file).href)) as { default?: Strategy }
-  if (!mod.default || typeof mod.default.driver !== 'function' || !mod.default.name) {
-    throw new Error(`authorStrategy: ${file} does not export a default Strategy`)
+  const strategy = ((await import(pathToFileURL(file).href)) as { default?: Strategy }).default
+  if (!strategy || !isHarnessScored(strategy)) {
+    throw new ValidationError(
+      `authorStrategy: ${file} must default-export what defineStrategy returned, from the same installed @tangle-network/agent-runtime`,
+    )
   }
-  return { strategy: mod.default, file }
+  return { strategy, file }
 }
 
 /** Author + load a strategy from losses. Throws when the author emits no loadable module;
@@ -310,15 +340,22 @@ export interface StrategyArtifacts {
   close(handle: ArtifactHandle): Promise<void>
 }
 
-/** What a strategy body composes with: the artifact lifecycle, the budget, and the two steps. */
+/** What a strategy body composes with: the artifact lifecycle, the budget, and the two steps.
+ *  Every object here is a frozen copy, and every result a copy of its own, so nothing a body
+ *  changes reaches what the harness runs, checks or counts. */
 export interface StrategyCtx {
   /** Open/close artifacts the body manages itself (e.g. one persistent handle for depth). */
   readonly surface: StrategyArtifacts
+  /** What the task says to a worker: `id`, `userPrompt` and the shown keys of `meta`
+   *  (`AgenticTask.shownMeta`). The rest of `meta` stays with the environment. */
   readonly task: AgenticTask
-  readonly opts: AgenticOptions
+  /** The profiles a shot can build on. */
+  readonly opts: Readonly<Pick<AgenticOptions, 'workerProfile' | 'analystProfile'>>
+  /** The shots this run may start. */
   readonly budget: number
-  readonly scope: Scope<Outcome<unknown>>
-  /** Run ONE worker shot; its harness-scored result, or null if it went down. */
+  /** Run ONE worker shot; its harness-scored result, or null if it went down or the budget is
+   *  used. Shots on separate artifacts may run at once: `Promise.all` gives each caller its own
+   *  result. */
   shot(spec?: ShotSpec): Promise<StrategyShotResult | null>
   /** The firewalled critic reads the trajectory → a steer string, or null on COMPLETE/down. */
   critique(messages: StrategyMessage[]): Promise<string | null>
@@ -333,146 +370,260 @@ export interface StrategyCtx {
   listTools(handle: ArtifactHandle): Promise<Array<{ name: string; description?: string }>>
 }
 
-/** Author a Strategy from the composable steps — the open, compact way. */
+/** The `meta` a strategy may read when a task does not say: the check it shows, and what to name. */
+const SHOWN_META = ['visibleChecks', 'entryPoint']
+
+/** The task as a worker may know it. Answers and check settings in `meta` are not in it. */
+function shownTask({ id, userPrompt, meta = {}, shownMeta = SHOWN_META }: AgenticTask) {
+  const shown = Object.fromEntries(Object.entries(meta).filter(([key]) => shownMeta.includes(key)))
+  return deepFreezeCandidate(structuredClone({ id, userPrompt, meta: shown }))
+}
+
+/** One artifact of a strategy, and the steps that use it. */
+interface OpenArtifact {
+  /** The environment's handle. Its `ctx` never reaches the body. */
+  artifact: ArtifactHandle
+  /** A shot was started on it. Until then its state is not the strategy's work. */
+  worked: boolean
+  /** What the environment offers on it, asked for once. */
+  tools?: Promise<AgenticTool[]>
+  steps: Array<Promise<void>>
+}
+
+/** Author a Strategy from the composable steps — the open, compact way. `scoring` is what its
+ *  score counts; the default `best` is keep-best, and the result names the rule that was used.
+ *  The harness makes the result's score and counts itself; other fields the body returns, such as
+ *  `stopped`, are its own words. */
 export function defineStrategy<Result extends StrategyResult>(
   name: string,
   run: (ctx: StrategyCtx) => Promise<Result>,
+  options: { scoring?: StrategyScoring } = {},
 ): Strategy<Result> {
-  return {
+  if (typeof name !== 'string') throw new ValidationError('defineStrategy: name must be a string')
+  const declared = options.scoring ?? 'best'
+  return harnessScoredStrategy<Result>({
     name,
     driver: (surface, task, opts, budget) => ({
       name,
       async act(_t, scope): Promise<Outcome<unknown>> {
         let seq = 0
-        // HARNESS-VERIFIED scoring: the deliverable score is computed HERE from the shots
-        // the harness actually brokered + scored via surface.score() — NEVER the value the
-        // (possibly authored / adversarial) body returns. An authored strategy cannot
-        // fabricate a win; it can only report what its real shots achieved. Keep-best.
-        let verifiedBest = 0
+        // HARNESS-VERIFIED: score, shots, completions and progression are made HERE, from the shots
+        // the harness ran and the environment's check. The body's own numbers are not read.
+        const scoring = opts.scoring ?? declared
+        let verifiedScore = 0
         let verifiedResolved = false
-        // Close is IDEMPOTENT by construction for the body: authored code double-closes
-        // (often as a floating promise inside a finally), and a second close must be a
-        // no-op rather than a domain error that escapes as an unhandled rejection and
-        // kills the whole benchmark run. A close failure on a LIVE handle still throws.
-        const openHandles = new Set<string>()
+        let completions = 0
+        /** One entry per started shot, in the order they started; undefined when it went down. */
+        const shotScores: Array<number | undefined> = []
+        const count = ({ passes, total }: { passes: number; total: number }) => {
+          if (total <= 0) return
+          verifiedScore = Math.max(verifiedScore, passes / total)
+          if (passes === total) verifiedResolved = true
+        }
+        // The body holds a name for each artifact, the key here, so it cannot have a state checked
+        // that no shot made.
+        const opened = new Map<ArtifactHandle, OpenArtifact>()
+        const steps: Array<Promise<void>> = []
+        const closing: Array<Promise<void>> = []
+        const failures: unknown[] = []
+        let opens = 0
+        /** The body returned. A step its loose code still asks for does nothing. */
+        let ended = false
+        // An artifact is checked and closed only after the steps that use it, and the run ends only
+        // after every step, also when the body did not wait.
+        const during = <T>(held: OpenArtifact | undefined, step: () => Promise<T>): Promise<T> => {
+          const running = step()
+          const settled = running.then(
+            () => {},
+            () => {},
+          )
+          steps.push(settled)
+          held?.steps.push(settled)
+          return running
+        }
+        // Close is IDEMPOTENT for the body: authored code double-closes, often as a floating promise
+        // inside a finally. A failed check or close is thrown once the body is done, from `failures`:
+        // thrown here, it would be an unhandled rejection in a body that does not wait for close.
+        const close = (handle: ArtifactHandle): Promise<void> => {
+          const held = opened.get(handle)
+          if (!held) return Promise.resolve()
+          opened.delete(handle)
+          const closed = (async () => {
+            await Promise.all(held.steps)
+            // The check after a shot is not reused: a body may have stopped because it was lucky.
+            if (scoring === 'final' && held.worked) {
+              try {
+                count(await surface.score(task, held.artifact))
+              } catch (error) {
+                failures.push(error)
+              }
+            }
+            try {
+              await surface.close(held.artifact)
+            } catch (error) {
+              failures.push(error)
+            }
+          })()
+          closing.push(closed)
+          return closed
+        }
+        // The scope delivers settlements in the order children finish. A body that runs several
+        // steps at once must get each result back at the call that asked for it.
+        const arrived = new Map<string, Settled<Outcome<unknown>>>()
+        let arriving: Promise<void> | undefined
+        const settlementOf = async (id: string): Promise<Settled<Outcome<unknown>>> => {
+          for (;;) {
+            const settled = arrived.get(id)
+            if (settled) {
+              arrived.delete(id)
+              return settled
+            }
+            arriving ??= drainOne(scope)
+              .then((next) => {
+                arrived.set(next.handle.id, next)
+              })
+              .finally(() => {
+                arriving = undefined
+              })
+            await arriving
+          }
+        }
+        // Copying a value runs the code it carries, such as a getter. So a step copies first and
+        // checks afterwards, and nothing of the body's runs between a check and what it allows.
+        const ask = async (messages: StrategyMessage[], rawInstruction?: string) => {
+          const asked = { task, ...structuredClone({ messages, rawInstruction }) }
+          if (ended) return null
+          const child = createStrategyLeaf(
+            `analyst:${seq}`,
+            'analyst',
+            opts.analystProfile ?? opts.workerProfile,
+            surface,
+            opts,
+          )
+          seq += 1
+          return during(undefined, async () => {
+            const res = scope.spawn(child, asked, { budget: perChild(1), label: child.name })
+            if (!res.ok) return null
+            completions += 1
+            const settled = await settlementOf(res.handle.id)
+            return settled.kind === 'down' ? null : (settled.out as unknown as string)
+          })
+        }
+        const { workerProfile, analystProfile } = opts
         const ctx: StrategyCtx = {
           // Narrowed to open/close — the body gets no raw call()/score() access.
           surface: {
             name: surface.name,
-            open: async (t) => {
-              const h = await surface.open(t)
-              openHandles.add(h.id)
-              return h
+            open: async () => {
+              if (ended) return { id: 'ended', surface: surface.name }
+              // The body's mistake, so the environment is not asked. Without a limit, a body that is
+              // losing could open artifacts until the environment fails and the task is left out.
+              if (opens >= budget) {
+                throw new ValidationError(`surface.open: at most ${budget} artifacts, one per shot`)
+              }
+              opens += 1
+              return during(undefined, async () => {
+                const artifact = await surface.open(task)
+                const handle = Object.freeze({ id: artifact.id, surface: artifact.surface })
+                opened.set(handle, { artifact, worked: false, steps: [] })
+                return handle
+              })
             },
-            close: async (h) => {
-              if (!h || !openHandles.has(h.id)) return
-              openHandles.delete(h.id)
-              await surface.close(h)
-            },
+            close,
           },
-          task,
-          opts,
+          task: shownTask(task),
+          opts: deepFreezeCandidate(
+            structuredClone({ workerProfile, ...(analystProfile ? { analystProfile } : {}) }),
+          ),
           budget,
-          scope,
-          async shot(spec) {
-            const profile = spec?.profile ?? opts.workerProfile
+          async shot({ handle, messages, steer, profile: own, tools } = {}) {
+            const { profile, ...asked } = structuredClone({
+              messages,
+              steer,
+              tools,
+              profile: own ?? workerProfile,
+            })
+            // An artifact that is closed or was never opened is the body's mistake, so the
+            // environment is not asked and does not count as faulty.
+            const held = handle && opened.get(handle)
+            if (ended || (handle && !held) || shotScores.length >= budget) return null
             const innerTurns = profileTurnLimit(profile, 'authored strategy shot')
             const child = createStrategyLeaf(`shot:${seq}`, 'shot', profile, surface, opts)
             seq += 1
-            const res = scope.spawn(
-              child,
-              {
-                task,
-                handle: spec?.handle,
-                messages: spec?.messages,
-                steer: spec?.steer,
-                profile,
-                tools: spec?.tools,
-              } as ShotTask,
-              { budget: perChild(innerTurns), label: child.name },
-            )
-            if (!res.ok) return null
-            const settled = await drainOne(scope)
-            if (settled.kind === 'down') return null
-            const out = settled.out as unknown as StrategyShotResult
-            if (out.score > verifiedBest) verifiedBest = out.score
-            if (out.total > 0 && out.passes === out.total) verifiedResolved = true
-            return out
+            return during(held, async () => {
+              const res = scope.spawn(
+                child,
+                { task, handle: held?.artifact, ...asked, profile } as ShotTask,
+                { budget: perChild(innerTurns), label: child.name },
+              )
+              if (!res.ok) return null
+              const at = shotScores.push(undefined) - 1
+              if (held) held.worked = true
+              const settled = await settlementOf(res.handle.id)
+              if (settled.kind === 'down') return null
+              const out = settled.out as unknown as StrategyShotResult
+              shotScores[at] = out.score
+              completions += out.completions
+              // A shot without a handle opened and closed its own artifact, so this check is final.
+              if (scoring === 'best' || !held) count(out)
+              return structuredClone(out)
+            })
           },
           async listTools(handle) {
-            const tools = await surface.tools(task, handle)
-            return tools.map((t) => ({
+            const held = opened.get(handle)
+            if (!held) throw new ValidationError('listTools: the artifact is not open')
+            held.tools ??= during(held, () => surface.tools(task, held.artifact))
+            return (await held.tools).map((t) => ({
               name: t.function.name,
               ...(t.function.description ? { description: t.function.description } : {}),
             }))
           },
           async critique(messages) {
-            const child = createStrategyLeaf(
-              `analyst:${seq}`,
-              'analyst',
-              opts.analystProfile ?? opts.workerProfile,
-              surface,
-              opts,
-            )
-            seq += 1
-            const res = scope.spawn(
-              child,
-              { task, messages },
-              { budget: perChild(1), label: child.name },
-            )
-            if (!res.ok) return null
-            const settled = await drainOne(scope)
-            if (settled.kind === 'down') return null
-            const findings = settled.out as unknown as string
-            return /^\s*COMPLETE\b/i.test(findings) ? null : findings
+            const findings = await ask(messages)
+            return findings === null || /^\s*COMPLETE\b/i.test(findings) ? null : findings
           },
-          async consult(messages, instruction) {
-            const child = createStrategyLeaf(
-              `analyst:${seq}`,
-              'analyst',
-              opts.analystProfile ?? opts.workerProfile,
-              surface,
-              opts,
-            )
-            seq += 1
-            const res = scope.spawn(
-              child,
-              { task, messages, rawInstruction: instruction },
-              { budget: perChild(1), label: child.name },
-            )
-            if (!res.ok) return null
-            const settled = await drainOne(scope)
-            if (settled.kind === 'down') return null
-            return settled.out as unknown as string
-          },
+          consult: (messages, instruction) => ask(messages, instruction),
         }
-        const r = await run(ctx)
-        // Override the body's self-reported score/resolved with the harness-verified
-        // values. The body's progression/completions/shots are advisory (display only) —
-        // but NORMALIZED: an authored body that omits them must not poison downstream
-        // consumers (losses tables, anytime curves) with undefined.
+        Object.freeze(ctx.surface)
+        Object.freeze(ctx)
+        let result: Result
+        try {
+          result = await run(ctx)
+        } finally {
+          ended = true
+          await Promise.all(steps)
+          // Artifacts the body left open, and closes it did not wait for.
+          for (const handle of [...opened.keys()]) void close(handle)
+          await Promise.all(closing)
+        }
+        if (failures.length > 0) throw failures[0]
         return {
           kind: 'done',
           deliverable: {
+            ...result,
             mode: name,
-            ...r,
-            progression: Array.isArray(r.progression) ? r.progression : [],
-            completions: typeof r.completions === 'number' ? r.completions : 0,
-            shots: typeof r.shots === 'number' ? r.shots : 0,
-            score: verifiedBest,
+            progression: shotScores.filter((score): score is number => score !== undefined),
+            completions,
+            shots: shotScores.length,
+            score: verifiedScore,
             resolved: verifiedResolved,
+            scoring,
           },
         }
       },
     }),
-  }
+  })
 }
+
+harnessScoredStrategy(sample)
+harnessScoredStrategy(refine)
 
 /** A NEW strategy, authored from the steps (~20 lines): refine, but when a steered shot
  *  fails to improve the score it ABANDONS that line and restarts fresh (branch-when-stuck)
- *  — the widen/MCTS idea the depth-stuck failure motivated. Scored keep-best (the best
- *  checkpoint across all lines), the deployable metric. This is the "experts build BETTER
- *  optimizations" path: a new technique, compact, with zero Supervisor ceremony. */
+ *  — the widen/MCTS idea the depth-stuck failure motivated. On its own it is scored `best`
+ *  (the best check across all lines); a comparison scores the lines as it left them. This is the
+ *  "experts build BETTER optimizations" path: a new technique, compact, with zero Supervisor
+ *  ceremony. */
 export const adaptiveRefine = defineStrategy(
   'adaptiveRefine',
   async ({ surface, task, budget, shot, critique }) => {
@@ -482,9 +633,8 @@ export const adaptiveRefine = defineStrategy(
     let steer: string | undefined
     let completions = 0
     let best = -1
-    let shots = 0
     try {
-      for (shots = 0; shots < budget; shots += 1) {
+      for (let i = 0; i < budget; i += 1) {
         const out = await shot({ handle, messages, steer })
         if (!out) break
         completions += out.completions
@@ -506,7 +656,7 @@ export const adaptiveRefine = defineStrategy(
         steer = `A reviewer flagged unfinished items:\n${findings}\n\nAddress each with the tools, verify they took, then continue.`
       }
       const score = progression.length ? Math.max(...progression) : 0
-      return { score, resolved: score >= 1, completions, progression, shots }
+      return { score, resolved: score >= 1, completions, progression, shots: progression.length }
     } finally {
       await surface.close(handle)
     }

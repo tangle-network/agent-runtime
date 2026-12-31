@@ -82,6 +82,8 @@ on cheap evidence that specialized variants dominate one tuned agent on task sli
 | tool/harness augmentation | SimpleQA: you.com lifts cheap models +70pp to parity | the **largest single effect measured anywhere in this program** |
 | agent-authored strategies | feasible since `defineStrategy`; unmeasured | the skillification goal |
 
+The within-run depth result (+16.4pp) was scored by keep-best and has not been measured under final-state scoring, so do not quote it as a gain until it is: [the same data can flip sign between the two rules](./leapfrog-program.md).
+
 Reading of the map: the program has **over-sampled one cell** (within-run × prompt/strategy ×
 single-objective × itsm × in-process × human) and the cells the canon itself designates as
 the product (across-run, multi-objective, product-scope) are empty.

@@ -22,7 +22,8 @@ import {
 } from '@tangle-network/agent-runtime/kernel'
 import { benchRouterProfile } from '../router-turn'
 
-// GSM8K-style problems; meta.answer is the ground truth the deployable check compares to.
+// GSM8K-style problems; meta.answer is the ground truth the deployable check compares to. A strategy
+// never gets it: only the keys a task lists in `shownMeta` reach one.
 const problems: Array<{ q: string; answer: number }> = [
   {
     q: 'A bakery sells loaves for $4 each. On Monday it sold 23 loaves, on Tuesday twice as many as Monday, and on Wednesday 11 fewer than Tuesday. How many dollars did the bakery earn across the three days?',

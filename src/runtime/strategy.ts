@@ -55,8 +55,12 @@ import type {
 export interface AgenticTask {
   readonly id: string
   readonly userPrompt: string
-  /** Opaque domain payload the surface reads (EOPS: servers/verifiers/tools). Drivers never read it. */
+  /** Opaque domain payload the surface reads (EOPS: servers/verifiers/tools), answers included. A
+   *  `defineStrategy` strategy gets only the keys in `shownMeta`. */
   readonly meta?: Record<string, unknown>
+  /** The keys of `meta` that a worker may know. Never list one that holds an answer or a hidden
+   *  check. Default: `visibleChecks` and `entryPoint`, which `structuralRollout` reads. */
+  readonly shownMeta?: readonly string[]
 }
 
 export interface ArtifactHandle {
@@ -74,7 +78,8 @@ export interface AgenticTool {
 export interface SurfaceScore {
   passes: number
   total: number
-  /** Checks excluded as malformed (data defect, not the agent). `total === 0` ⇒ unscoreable. */
+  /** Checks left out of `total` because they are malformed (data defect, not the agent). For
+   *  information: to say that nothing was scored, `AgenticSurface.score` throws. */
   errored: number
 }
 
@@ -84,6 +89,12 @@ export interface AgenticSurface {
   open(task: AgenticTask): Promise<ArtifactHandle>
   tools(task: AgenticTask, handle: ArtifactHandle): Promise<AgenticTool[]>
   call(handle: ArtifactHandle, name: string, args: Record<string, unknown>): Promise<string>
+  /**
+   * Check the artifact. A score says the check ran: `passes: 0` is a zero the agent earned.
+   * When the check could not run (a grader that is down, a missing workspace), throw. That is the
+   * one way to say "not scored", and a comparison then counts no zero. A `total` of 0 is taken as
+   * the same, because no check was left.
+   */
   score(task: AgenticTask, handle: ArtifactHandle): Promise<SurfaceScore>
   close(handle: ArtifactHandle): Promise<void>
 }
@@ -110,7 +121,26 @@ export interface AgenticOptions {
   /** In-context learning: when set, query `corpus` before each depth shot and inject
    *  the top trace-derived facts as guidance for the active run. No corpus means no read-back. */
   corpusReadback?: CorpusReadbackOptions
+  /** Count every `defineStrategy` strategy by the state it leaves, whatever rule it declares.
+   *  `runBenchmark` and `runStrategyEvolution` always do; set it to compare your own runs. */
+  scoring?: 'final'
 }
+
+/**
+ * What a strategy's score counts.
+ * - `final`: each artifact as the strategy left it, checked once more after the last shot. The
+ *   best artifact is the result. `refine`, `relay`, `sample` and `board` count this way.
+ * - `best`: the highest check after any shot, even when a later shot damaged the artifact. More
+ *   shots on one artifact are more chances, so it does not compare fairly with `final`.
+ */
+export type StrategyScoring = 'final' | 'best'
+
+/**
+ * Why a strategy stopped. `solved`: a shot passed the check. `budget`: every shot was used.
+ * `reviewer`: the reviewer found nothing left to do, with shots unused. `failed`: a shot or the
+ * reviewer went down, or the pool refused one.
+ */
+export type StrategyStop = 'solved' | 'budget' | 'reviewer' | 'failed'
 
 export interface CorpusReadbackOptions {
   /** Minimum confidence for a fact to be injected. Default 0.7. */
@@ -652,6 +682,10 @@ export interface AgenticRunResult {
   /** DEPTH: score after each shot — the progress-over-rounds curve. BREADTH: best-so-far per rollout. */
   progression: number[]
   shots: number
+  /** What `score` counts. Absent when a hand-written driver does not say. */
+  scoring?: StrategyScoring
+  /** Why it stopped, when the strategy says. */
+  stopped?: StrategyStop
   /** Observed billed subtotal. `usdKnown:false` means it is incomplete, never a measured zero. */
   usd: number
   usdKnown: boolean
@@ -688,6 +722,7 @@ export function depthStrategy(
       let messages: StrategyMessage[] | undefined
       let completions = 0
       let shots = 0
+      let stopped: StrategyStop = 'failed'
       try {
         for (shots = 0; shots < cfg.maxShots; shots += 1) {
           const child = createStrategyLeaf(
@@ -712,7 +747,10 @@ export function depthStrategy(
           messages = out.messages
           completions += out.completions
           progression.push(out.score)
-          if (out.score >= 1 || shots === cfg.maxShots - 1) break
+          if (out.score >= 1 || shots === cfg.maxShots - 1) {
+            stopped = out.score >= 1 ? 'solved' : 'budget'
+            break
+          }
           // Analyst reads the trajectory (firewalled) → steer the resumed session.
           const aChild = createStrategyLeaf(
             `analyst:${shots}`,
@@ -731,7 +769,10 @@ export function depthStrategy(
           completions += 1
           if (aSettled.kind === 'down') break
           const findings = aSettled.out as unknown as string
-          if (/^\s*COMPLETE\b/i.test(findings)) break
+          if (/^\s*COMPLETE\b/i.test(findings)) {
+            stopped = 'reviewer'
+            break
+          }
           pendingSteer = `A reviewer flagged unfinished items:\n${findings}\n\nAddress each with the tools, verify they took, then continue.`
         }
         const final = await surface.score(task, handle)
@@ -745,6 +786,8 @@ export function depthStrategy(
             completions,
             progression,
             shots: shots + 1,
+            scoring: 'final',
+            stopped,
           },
         }
       } finally {
@@ -800,6 +843,7 @@ export function breadthStrategy(
           completions,
           progression,
           shots: opened,
+          scoring: 'final',
         },
       }
     },
@@ -847,13 +891,11 @@ export async function runAgentic<Result extends StrategyResult = StrategyResult>
     'runAgentic analyst',
   )
   requiredProfileModel(analystProfile, 'runAgentic analyst')
-  const exactOpts: RunAgenticOptions<Result> = {
-    ...opts,
-    workerProfile,
-    analystProfile,
-  }
+  // A strategy's body reads these. The surface is not among them: its check stays with the harness.
+  const { surface, ...agentic } = opts
+  const exactOpts: AgenticOptions = { ...agentic, workerProfile, analystProfile }
   const strategy: Strategy = opts.strategy ?? (opts.mode === 'breadth' ? sample : refine)
-  const driver = strategy.driver(opts.surface, opts.task, exactOpts, opts.budget)
+  const driver = strategy.driver(surface, opts.task, exactOpts, opts.budget)
   const supervisor = createSupervisor<unknown, Outcome<unknown>>()
   const rootTurnLimit = profileTurnLimit(workerProfile, 'runAgentic worker')
   const root: Budget = opts.rootBudget ?? {

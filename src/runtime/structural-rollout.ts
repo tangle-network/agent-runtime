@@ -162,7 +162,8 @@ export function modelAuthoredChecks(overrides: { count?: number } = {}): CheckSo
 }
 
 /** Official checks the surface stashed on the task (e.g. MBPP's shown assert). Reads
- *  `task.meta[key]` as a string array; anything else means no official checks. */
+ *  `task.meta[key]` as a string array; anything else means no official checks. In a strategy, a
+ *  key other than `visibleChecks` must be in the task's `shownMeta`. */
 export function officialChecksFromMeta(key = 'visibleChecks'): CheckSource {
   return {
     async generate(task): Promise<VisibleCheck[]> {
@@ -556,7 +557,8 @@ export interface StructuralRolloutConfig {
  * harness-verified and every shot is metered by the conserved pool.
  *
  * Budget note: `runAgentic`'s `budget` sizes the pool — pass at least
- * `k + repairRounds + 1` so the samples, repairs, and the check-author consult all admit.
+ * `k + repairRounds + 1` so the samples, repairs, and the check-author consult all admit. It is
+ * also the most shots that run: with less, later samples and repairs are left out.
  */
 export function structuralRollout(
   config: StructuralRolloutConfig = {},

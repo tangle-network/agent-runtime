@@ -12,36 +12,51 @@
 import { ValidationError } from '../errors'
 
 interface AuthoredCodeOptions {
-  /** Import specifiers an authored module may name. Empty (the default) bans every import. A
-   *  specifier admits ANY import form of that module (named, namespace, default) — the lint
-   *  gates WHICH module, not the syntax used to reach it. */
-  readonly allowedImports?: ReadonlyArray<string>
+  /** The one import an authored module may have: this name, from this module, and no more. The
+   *  default is no import at all. */
+  readonly allowedImport?: { readonly name: string; readonly from: string }
   /** Names the refusal, e.g. `code mode (node-1)`. Defaults to `authored code`. */
   readonly context?: string
 }
 
+/** White space and comments, which may stand between any two tokens. */
+const GAP = String.raw`(?:\s|/\*(?:[^*]|\*(?!/))*\*/|//[^\n\r\u2028\u2029]*(?=[\n\r\u2028\u2029]|$))*`
+/** Where a statement can begin. An import or export declaration stands nowhere else. */
+const START = String.raw`(?:^|[;}\n\r\u2028\u2029]|\*/)\s*`
+const IMPORT = new RegExp(String.raw`${START}(import\b[^\n]{0,120})`)
+const RE_EXPORT = new RegExp(
+  String.raw`${START}(export\b${GAP}(?:type\b${GAP})?(?:\*|\{[\s\S]*?\}${GAP}from\b${GAP}['"]))`,
+)
+
 /** Refuse the obvious escapes in authored source. See the module doc for what this is NOT. */
 export function assertAuthoredCode(code: string, options: AuthoredCodeOptions = {}): void {
   const context = options.context ?? 'authored code'
-  const allowed = options.allowedImports ?? []
-  for (const line of code.split('\n')) {
-    if (!/^\s*import\s/.test(line)) continue
-    const named = allowed.some(
-      (specifier) => line.includes(`'${specifier}'`) || line.includes(`"${specifier}"`),
-    )
-    if (!named) {
-      throw new ValidationError(
-        `${context} rejected: foreign import — ${line.trim().slice(0, 120)}${
-          allowed.length === 0
-            ? ' (no import is allowed here)'
-            : ` (allowed: ${allowed.join(', ')})`
-        }`,
+  const allowed = options.allowedImport
+  // The allowed import is recognized only as it is written in the contract, without comments: a
+  // comment could be read here and be code for the compiler. Every other one is looked for in the
+  // whole text, strings and comments included, so none can hide in what looks like one.
+  const rest = allowed
+    ? code.replace(
+        new RegExp(
+          String.raw`${START}import\s*\{\s*${allowed.name}\s*,?\s*\}\s*from\s*(['"])${allowed.from}\1`,
+        ),
+        ';',
       )
-    }
+    : code
+  const foreign = IMPORT.exec(rest) ?? RE_EXPORT.exec(rest)
+  if (foreign) {
+    throw new ValidationError(
+      `${context} rejected: foreign import — ${foreign[1]!.slice(0, 120)} (${
+        allowed
+          ? `the only import is { ${allowed.name} } from '${allowed.from}'`
+          : 'no import is allowed here'
+      })`,
+    )
   }
   const banned: ReadonlyArray<readonly [RegExp, string]> = [
-    [/\brequire\s*\(/, 'require()'],
-    [/\bimport\s*\(/, 'dynamic import()'],
+    [new RegExp(String.raw`\brequire\b${GAP}\(`), 'require()'],
+    [new RegExp(String.raw`\bimport\b${GAP}\(`), 'dynamic import()'],
+    [new RegExp(String.raw`\bimport\b${GAP}\.${GAP}(?:meta|source|defer)\b`), 'import.meta'],
     [/\beval\s*\(/, 'eval()'],
     [/new\s+Function\s*\(/, 'new Function()'],
     [/\bprocess\s*[.[]/, 'process access'],
