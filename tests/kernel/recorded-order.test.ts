@@ -4,6 +4,7 @@
 
 import { expect, it } from 'vitest'
 import { keyConflictReason } from '../../src/mcp/tools/coordination-budget'
+import { createGateVisits } from '../../src/mcp/tools/coordination-gate-visits'
 import { recordedOrder } from '../../src/runtime/supervise/recorded-order'
 import type { SpawnEvent } from '../../src/runtime/supervise/types'
 
@@ -58,4 +59,17 @@ it('repeats the latest walk that was not refused, and the cursor for what wrote 
     edge(3, 'next', ['left'], { outcome: 'unpropagated', reason: `${keyConflictReason}; use …` }),
   ]
   expect(order(refused).workers).toEqual(order(resumed).workers)
+})
+
+it('gives the decisions of Runtime 17, which name no question, their numbers in order', () => {
+  const decided = (seq: number, visit: number) =>
+    edge(seq, 'step', [], {
+      edge: { kind: 'routes', from: 'owner', to: 'choice:ship' },
+      traversal: visit,
+      gate: { by: 'owner', choice: 'ship' },
+    })
+  const asked = edge(2, 'owner', ['build'], { question: { visit: 3, digest: 'third' } })
+  const visits = createGateVisits(order([decided(0, 1), decided(1, 2), asked]))
+  const claimed = ['first', 'second', 'third', 'new'].map((digest) => visits.claim('owner', digest))
+  expect(claimed).toEqual([1, 2, 3, 4])
 })

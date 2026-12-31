@@ -348,10 +348,10 @@ it('sets a question aside, with its answer, when the run comes back to it change
   await hold(directory, 'b')
   const flow = startFlow(directory)
   await until('the first gate is asked', () => asked(directory).length === 1)
+  await decide(directory, 'budget', 'ok')
+  await until('its row is journaled', async () => (await gateRows(directory)).length === 1)
   expect(await flow.kill()).toBe('SIGKILL')
   const budgetVisit = { ...owner, gate: 'budget' }
-  const early = await answerGate(run, budgetVisit, { ...ship, choice: 'ok' })
-  expect(early.accepted).toBe(true)
   // The question now reads otherwise, so the answer was given to something else.
   const changed = twoGates.replace('Within budget?', 'Within the new budget?')
   await writeFile(join(directory, 'flow.yaml'), changed)
@@ -386,6 +386,18 @@ it('sets a question aside, with its answer, when the run comes back to it change
     runId: 'owner-decision',
     unusedSince: expect.any(String),
   })
+
+  // With the first wording back, the journaled answer is in use again.
+  await writeFile(join(directory, 'flow.yaml'), twoGates)
+  await runOwnerFlow(directory, {
+    reopen: { operator: 'test', reason: 'the first wording is back', operationId: 'reopen-1' },
+    decideGate: async ({ question }) => {
+      throw new Error(`asked again: ${question}`)
+    },
+  })
+  const first = asked(directory).find(({ request }) => request.question === 'Within budget?')
+  expect(first?.answer?.decision).toMatchObject({ choice: 'ok' })
+  expect(first?.unusedSince).toBeUndefined()
 }, 120_000)
 
 it('ends the run when the hook throws on a decision, once or from then on', async () => {

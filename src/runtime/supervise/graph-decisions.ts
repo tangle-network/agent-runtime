@@ -22,6 +22,7 @@ import {
   assertNoSymlinkDescendant,
   publishExclusiveDurableFileAsync,
   removeRunFileAsync,
+  writeAtomicDurableFileAsync,
 } from './durable-file'
 import type { RunGraphOptions } from './graph'
 
@@ -82,13 +83,14 @@ const readOutcome = (runDir: string, visit: GateVisit): GateOutcome | undefined 
 const readUnused = (runDir: string, visit: GateVisit): GateOutcome | undefined =>
   readRecord<GateOutcome>(runDir, unusedFile(visit))
 
+const recordText = (record: unknown): string => `${JSON.stringify(record, null, 2)}\n`
+
 /** Publish `record` unless one is already there, and return the one that stands. */
 async function publishFirst<T>(runDir: string, file: string, record: T): Promise<T> {
   const directory = decisionsDir(runDir)
   assertNoSymlinkDescendant(runDir, directory, 'gate decision')
   mkdirSync(directory, { recursive: true })
-  const text = `${JSON.stringify(record, null, 2)}\n`
-  await publishExclusiveDurableFileAsync(join(directory, file), text, { mode: 0o600 })
+  await publishExclusiveDurableFileAsync(join(directory, file), recordText(record), { mode: 0o600 })
   return readRecord<T>(runDir, file) as T
 }
 
@@ -135,6 +137,12 @@ export async function shelveGate(runDir: string, visit: GateVisit): Promise<void
   await publishFirst<GateOutcome>(runDir, unusedFile(visit), {
     unusedSince: new Date().toISOString(),
   })
+}
+
+/** Take a question up again that an earlier resume had set aside: the run came back to it. */
+export async function takeUpGate(runDir: string, visit: GateVisit): Promise<void> {
+  if (readUnused(runDir, visit) !== undefined)
+    await removeRunFileAsync(join(decisionsDir(runDir), unusedFile(visit)))
 }
 
 /**
@@ -218,13 +226,17 @@ export function gateAsker({
           `gate '${bare.gate}' visit ${bare.visit} of run '${runId}' was asked another question in ` +
             'this directory, so its answer cannot be used; start the graph under a new run id',
         )
-      // The run came back to a question it had set aside.
-      if (readUnused(runDir, visit) !== undefined)
-        await removeRunFileAsync(join(decisionsDir(runDir), unusedFile(visit)))
-      if (prior === undefined)
-        await publishFirst<AskedGate>(runDir, requestFile(visit), { runId, request, askedAt })
+      const asks: AskedGate = { runId, request, askedAt }
+      if (prior === undefined) await publishFirst(runDir, requestFile(visit), asks)
       const standing = readOutcome(runDir, visit)
       if (standing?.answer !== undefined) return standing.answer.decision
+      // The graph's default changed since: show the one this run will take, and when.
+      if (prior !== undefined && recordText(prior.request.default) !== recordText(request.default))
+        await writeAtomicDurableFileAsync(
+          join(decisionsDir(runDir), requestFile(visit)),
+          recordText(asks),
+          { mode: 0o600 },
+        )
       // The run is held again, so a question that an earlier end of it closed is open once more.
       if (standing !== undefined)
         await removeRunFileAsync(join(decisionsDir(runDir), outcomeFile(visit)))

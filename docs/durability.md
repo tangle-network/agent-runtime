@@ -337,6 +337,8 @@ A gate decision journaled before the kill is replayed without calling `decideGat
 
 An answer belongs to the question it was given to. The row into a gate names the visit and the question's digest: the edge and result that led to it, the question, the choices and the evidence. A resume gives a question its old visit number only when the digest is the same. Any other question gets a number that the run never journaled, so visit numbers may skip, and it is asked. A question that a resume does not come back to, because the graph or an input changed, is set aside: its request and answer stay in the run directory with `unusedSince`, the journal and the result ledger get a row with the reason `gate-question-not-reached`, and a later `answerGate` for it returns `accepted: false`.
 
+Do not edit a gate whose answer the run has already followed. The resume asks the person again, and the steps that followed the first answer have run: `hold` then stops a run that has already shipped, and `ship` with another note is refused with `key-conflict`. Changing only the gate's `default` is safe: the question stays the same, and an open one shows the new default, due from when it was first asked.
+
 Limits:
 - Replayed traversal rows are journaled again by the resumed process. Gate decision rows are the exception: a replayed decision rides the result ledger only.
 - A join target journaled before its task named the members (`{ from: { node, result } }`, Runtime 0.338.0 and earlier) conflicts on resume whenever a different member completes the join; the target is refused `key-conflict`.

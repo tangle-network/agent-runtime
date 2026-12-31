@@ -33,7 +33,7 @@ const load = async (yaml: string) =>
   graphFromStored((await loadGraphFile('flow.yaml', { source: yaml })).graph)
 
 it('takes the default at its first deadline, however often the run restarts, and refuses a late answer', async () => {
-  const directory = await place(flowYaml(', default: { choice: ship, afterMs: 3000 }'))
+  const directory = await place(flowYaml(', default: { choice: hold, afterMs: 3600000 }'))
   const run = join(directory, 'run')
   const stopped = new AbortController()
   const { graph } = await loadGraphFile(join(directory, 'flow.yaml'))
@@ -63,7 +63,13 @@ it('takes the default at its first deadline, however often the run restarts, and
   const askedAt = Date.parse(asked(directory)[0]?.askedAt ?? '')
   await new Promise((resolve) => setTimeout(resolve, 2_000))
 
-  const { result } = await superviseGraphPursuit(graphFromStored(graph), {
+  // The default changes while nobody answers: the person is shown the one that will be taken.
+  await writeFile(
+    join(directory, 'flow.yaml'),
+    flowYaml(', default: { choice: ship, afterMs: 3000 }'),
+  )
+  const changed = await loadGraphFile(join(directory, 'flow.yaml'))
+  const { result } = await superviseGraphPursuit(graphFromStored(changed.graph), {
     ...options,
     reopen: { operator: 'test', reason: 'continue', operationId: 'reopen-1' },
   })

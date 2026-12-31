@@ -44,7 +44,7 @@ import {
 } from './continuation-data'
 import { runtimeFlowBrain } from './flow-brain'
 import { graphExecutionOptions } from './graph-backend'
-import { closeGates, gateAsker, shelveGate } from './graph-decisions'
+import { closeGates, gateAsker, shelveGate, takeUpGate } from './graph-decisions'
 import { bindGraphDeriveNodes, type GraphNodeDerive } from './graph-derive'
 import {
   createFlowRun,
@@ -1005,11 +1005,12 @@ export function superviseAgentGraph(
     flow?.observe(record.event)
     if (record.event.type !== 'route') return
     const { route } = record.event
-    // The run did not come back to a question an earlier process asked: nobody is waiting for it.
-    if (route.kind === 'traversal' && route.question !== undefined) {
-      const { visit } = route.question
-      if (route.outcome !== 'delivered' && opts.runDir !== undefined)
-        await shelveGate(opts.runDir, { runId, gate: route.from, visit })
+    // A row that names a question and holds no decision: the run reached it, or did not come back
+    // to one an earlier process asked, and then nobody is waiting for it.
+    if (route.kind === 'traversal' && route.question !== undefined && route.gate === undefined) {
+      const visit = { runId, gate: route.to, visit: route.question.visit }
+      if (opts.runDir !== undefined)
+        await (route.outcome === 'delivered' ? takeUpGate : shelveGate)(opts.runDir, visit)
     }
     // A stopped flow follows no answer, however long its agents take to wind down.
     if (route.kind === 'stopped' || route.kind === 'unrouted') await closeOpenGates()

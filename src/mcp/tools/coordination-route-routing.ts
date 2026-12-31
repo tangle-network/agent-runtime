@@ -386,6 +386,8 @@ function askGate(
 ): Pick<NonNullable<RouteStep['fired']>, 'asks'> {
   const evidence = { [node]: latest.get(node), ...listed }
   const { question, choices } = gates.get(gate) ?? {}
+  // Journals keep this digest. A change to what it covers must add a version to the rows, and read
+  // those without one as this recipe; otherwise every open question of an old run is asked again.
   const digest = contentAddress({ gate, edge, source, question, choices, evidence })
   return { asks: { question: { visit: visits.claim(gate, digest), digest }, evidence } }
 }
