@@ -201,6 +201,7 @@ export function createProviderExecutor(
           },
         }
       : {}),
+    progress: () => (state.waitingNote === undefined ? undefined : { note: state.waitingNote }),
     takesNotes: () => liveSteer(state) !== undefined && harnessTakesNotes(createProfile.harness),
     deliver(message) {
       const steer = liveSteer(state)

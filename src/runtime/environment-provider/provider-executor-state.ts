@@ -32,6 +32,8 @@ export class ProviderExecutorState {
   lastEventAt: number | undefined
   artifact: ExecutorResult<unknown> | undefined
   retained: RetainedRunHandle | undefined
+  /** What the execution waits for between two turns; its lead reads it as `WorkerProgress.note`. */
+  waitingNote: string | undefined
   pending = false
   /**
    * The child's harness transcript, read out of the live environment. It is held HERE, not only in

@@ -50,8 +50,8 @@ async function carriedModelSelection(
   turn: ContinuedTurn,
 ): Promise<CarriedModelSelection | undefined> {
   const { run, provider, known, signal } = turn
-  // Look the environment up first: that is where a provider wakes a suspended computer, which a
-  // session read cannot do.
+  // The lookup says whether the environment still exists and what it supports. It need not wake a
+  // suspended computer: Tangle does so only for native capture or a retained output schema.
   const environment = await provider.get?.(run.environmentId, { signal })
   if (!environment) return known && { modelSelection: known }
   const retained = environment.capabilities?.retainedControl

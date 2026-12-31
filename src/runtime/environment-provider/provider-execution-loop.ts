@@ -293,19 +293,25 @@ async function nextInvocationModel(
   const run = scope.state.retained?.controlRef
   if (run === undefined) return undefined
   const { capacityRetryWindowMs } = scope.options
-  return nextModelSelection(
-    {
-      run,
-      provider: scope.provider,
-      known: retention?.modelChanges?.at(-1) ?? retention?.modelSelection,
-      signal,
-    },
-    {
-      ...(retention?.deadlineMs === undefined ? {} : { deadlineMs: retention.deadlineMs }),
-      ...(capacityRetryWindowMs === undefined ? {} : { capacityRetryWindowMs }),
-      onEvidence: retention?.onEvidence,
-    },
-  )
+  // A known choice can hold the worker here until its deadline, so its lead must see why.
+  scope.state.waitingNote = 'waiting for the provider to say which model the next turn runs on'
+  try {
+    return await nextModelSelection(
+      {
+        run,
+        provider: scope.provider,
+        known: retention?.modelChanges?.at(-1) ?? retention?.modelSelection,
+        signal,
+      },
+      {
+        ...(retention?.deadlineMs === undefined ? {} : { deadlineMs: retention.deadlineMs }),
+        ...(capacityRetryWindowMs === undefined ? {} : { capacityRetryWindowMs }),
+        onEvidence: retention?.onEvidence,
+      },
+    )
+  } finally {
+    scope.state.waitingNote = undefined
+  }
 }
 
 /** After a refused turn, wait out the pause and open the continuation; undefined ends the execution. */

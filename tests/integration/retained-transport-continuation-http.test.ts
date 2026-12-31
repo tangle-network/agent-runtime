@@ -1,5 +1,6 @@
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import { createTangleProvider } from '@tangle-network/agent-provider-tangle'
 import { Sandbox } from '@tangle-network/sandbox'
@@ -71,7 +72,7 @@ it.each([
           directExec: false,
         }),
       })
-      // Tangle wakes a suspended computer when it is looked up, and never on a session read.
+      // This provider wakes a suspended computer on a chosen lookup, and never on a session read.
       const provider: typeof tangle = {
         ...tangle,
         get: async (id, options) => {
@@ -97,6 +98,8 @@ it.each([
       }
       let deliveredKind: string | undefined
       let committedTokens: number | undefined
+      /** What the lead read about its waiting worker. */
+      const notes = new Set<string | undefined>()
       const context = createFileRunContext(join(fixture.directory, 'run'))
       const runId = `transport-${phase}-${mode}`
       let changed: Awaited<ReturnType<typeof changeModelBetweenTurns>> | undefined
@@ -151,7 +154,13 @@ it.each([
               // The look for a staged model finds it asleep; the dispatch's own lookup wakes it.
               await suspend(1)
             }
+            let settled = false
+            const watching = (async () => {
+              for (; !settled; await sleep(50)) notes.add(scope.progress(`${runId}:s0`)?.note)
+            })()
             const delivered = await scope.next()
+            settled = true
+            await watching
             deliveredKind = delivered?.kind
             committedTokens = scope.budget.committedTokens
             return 'observed'
@@ -250,6 +259,10 @@ it.each([
           undefined,
           nextModel,
         ])
+        if (outage === 'discoveryUnavailable')
+          expect([...notes]).toContain(
+            'waiting for the provider to say which model the next turn runs on',
+          )
       }
       expect(reopened?.filter((row) => row.kind === 'execution-result')).toHaveLength(invocations)
       // The answered DELETE is the leaf's one destroy, and the child's teardown is confirmed.
