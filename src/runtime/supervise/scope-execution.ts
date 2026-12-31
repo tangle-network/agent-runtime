@@ -5,7 +5,12 @@ import { retainedSessionReplaced } from '../retained-run-binding'
 import { cloneTokenUsage, isAsyncIterable } from '../util'
 import { runAbortable, signalAbortError } from './abortable'
 import type { BudgetPool, ReservationTicket } from './budget'
-import { isDeadlineAbortReason, successfulShutdownGrace, unprovenStopOf } from './deadline'
+import {
+  CHILD_DEADLINE_REASON,
+  isDeadlineAbortReason,
+  successfulShutdownGrace,
+  unprovenStopOf,
+} from './deadline'
 import { causeChain, errMessage } from './error-message'
 import { executorFailure, executorFailureInfra } from './executor-outcome'
 import { describeUnreadTurns } from './finished-read-back'
@@ -67,11 +72,14 @@ export async function runChild<C>(
   if (priorSpent !== undefined) live.spent = detachedSnapshot(priorSpent, 'prior committed usage')
   const resumedAtMs = now()
   const describeUnread = async (error: unknown): Promise<string | undefined> => {
-    const { reason } = childAbort.signal
     if (!recovering || live.ownedTreeRoot === undefined)
       return live.admission.readBack?.describe(error)
     // A manager that started again went on with its open turns: a deadline is then a plain timeout.
-    return !attempt.started && isDeadlineAbortReason(reason)
+    // In a read window it only read them, because the deadline had passed before it started.
+    const reading = admission.readUntilMs !== undefined
+    const { signal } = childAbort
+    const reason = signal.aborted || !reading ? signal.reason : CHILD_DEADLINE_REASON
+    return (reading || !attempt.started) && isDeadlineAbortReason(reason)
       ? describeUnreadTurns(journal, live.ownedTreeRoot, resumedAtMs, reason, error)
       : undefined
   }

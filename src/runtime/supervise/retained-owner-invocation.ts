@@ -32,7 +32,12 @@ import {
   unusableEnvironmentIds,
 } from './retained-owner-evidence'
 import { nextNativeModelSelection } from './retained-owner-model-selection'
-import { type OwnerRegistration, type OwnerState, owners } from './retained-owner-state'
+import {
+  type OwnerRegistration,
+  type OwnerState,
+  owners,
+  readWindows,
+} from './retained-owner-state'
 import { preemptRotationCaptures } from './retained-owner-turn-lifecycle'
 import {
   ownerMaterializationStates,
@@ -629,6 +634,9 @@ export async function prepareScopeRetainedOwnerTask(
     else state.restore = restore
     return original
   }
+  // The recorded turn turned out to be lost, so this would be a new one.
+  if (readWindows.has(scope))
+    throw new ValidationError('the deadline has passed: a finished turn is read, none is started')
   const restore = restoreFor(-1)
   if (restore === undefined) delete state.restore
   else state.restore = restore

@@ -38,7 +38,7 @@ import {
 import { providerEnvironmentCreateProfile } from './provider-visible-profile'
 import { addResourceSpend, resourceTelemetry, withBudgetResources } from './resources'
 import { refusedBeforeItRan } from './retained-executor'
-import { scopeRetainedOwnerDepth } from './retained-owner-state'
+import { scopeOwnerTurnBudget, scopeRetainedOwnerDepth } from './retained-owner-state'
 import type { scopeRetainedOwnerContext } from './retained-scope-owner'
 import {
   meterRuntimeOwnedAccounting,
@@ -197,7 +197,7 @@ export class DriverExecutionAttempt {
     private readonly stops: DriverAttemptStops,
     private readonly now: () => number,
   ) {
-    this.deadlineAtMs = scope.budget.deadlineMs || undefined
+    this.deadlineAtMs = scopeOwnerTurnBudget(scope).deadlineMs || undefined
     this.worker = (scopeRetainedOwnerDepth(scope) ?? 0) > 0
   }
 
@@ -260,7 +260,7 @@ export class DriverExecutionAttempt {
     // Stops a driver that would run past its budget or deadline; a stopped manager is already
     // ending this turn, and throwing would discard its committed result.
     if (this.stops.signal.aborted) return
-    const spent = exhaustedBudgetChannels(scope.budget, this.now())
+    const spent = exhaustedBudgetChannels(scopeOwnerTurnBudget(scope), this.now())
     if (spent === undefined) return
     this.stops.budgetStop.abort(`supervise: budget exhausted (${spent})`)
   }

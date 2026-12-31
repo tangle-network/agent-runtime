@@ -64,6 +64,7 @@ export function makeNestedScopeSeam(
       parentId: childNodeId,
       root: nestedRoot,
       rootDeadlineAtMs: args.rootDeadlineAtMs,
+      ...(args.readWindow === undefined ? {} : { readWindow: args.readWindow }),
       pool,
       journal: args.journal,
       blobs: args.blobs,

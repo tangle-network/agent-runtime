@@ -8,7 +8,7 @@ import type { BudgetPool, ReservationTicket } from './budget'
 import type { RetainedResumeSettings } from './contracts/supervisor-port'
 import type { DeadlineCheckIn, TeardownAnswer } from './deadline'
 import type { EnvironmentPlace, RunEnvironmentPlaces } from './environment-places'
-import type { FinishedReadBack } from './finished-read-back'
+import type { FinishedReadBack, ReadWindow } from './finished-read-back'
 import type { JudgeWorker, WorkJudgement } from './judgement'
 import type { LiveMachineWait } from './machine-wait'
 import type { ExecutorProgress } from './progress'
@@ -60,6 +60,8 @@ export interface ScopeArgs {
   /** Journal/blob root key the supervisor `beginTree`'d. */
   readonly root: NodeId
   readonly rootDeadlineAtMs?: number
+  /** Open while a run that was resumed after its deadline reads finished turns back. */
+  readonly readWindow?: ReadWindow
   /** The reservation pool for this scope: the root total or one nested allocated partition. */
   readonly pool: BudgetPool
   /** Append-only spawn journal; this scope writes `spawned` + `settled` records. */
@@ -192,6 +194,8 @@ export interface ChildAdmission {
   /** When Runtime stops this child for time, whatever it does: the run's deadline, or its own time
    *  box when check-ins are off. Absent when nothing does. */
   stopAtMs?: number
+  /** The end of the open read window this child was recovered in, also for its cleanup. */
+  readUntilMs?: number
   /** The admission gate this child currently waits on; absent once admitted. Mirrored onto the
    *  live tree so a manager can see WHY a queued worker has not started. */
   gate?: 'budget' | 'slot' | 'seat'

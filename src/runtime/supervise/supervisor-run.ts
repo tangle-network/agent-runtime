@@ -117,7 +117,7 @@ export function createSupervisor<Task, Out>(): Supervisor<Task, Out> {
         })
       }
 
-      const deadline = armRootDeadline(opened.pool, opts, now, rootResultAccepted, cascade, () =>
+      const deadline = armRootDeadline(opened, opts, now, rootResultAccepted, cascade, () =>
         lastReportedActivityAt(root.progress?.()),
       )
       const decide = async () => {
@@ -277,6 +277,7 @@ function createRootScope<Out>(
     ...(intake.budgetStopHoldMs === undefined ? {} : { budgetStopHoldMs: intake.budgetStopHoldMs }),
     ...(opts.judgeWorker === undefined ? {} : { judgeWorker: opts.judgeWorker }),
     signal: intake.controller.signal,
+    ...(opened.readWindow === undefined ? {} : { readWindow: opened.readWindow }),
     runCancelled,
     now,
     hooks: opts.hooks,
@@ -312,7 +313,7 @@ interface RootDeadline {
 /** A root whose result was already accepted gets a bounded grace at the deadline to return it;
  *  cascading now would discard accepted work. Children carry the cutoff on their own timers. */
 function armRootDeadline(
-  pool: BudgetPool,
+  { pool, readWindow }: Pick<OpenedRunTree, 'pool' | 'readWindow'>,
   opts: SupervisorOpts,
   now: () => number,
   rootResultAccepted: (() => boolean) | undefined,
@@ -338,11 +339,12 @@ function armRootDeadline(
     }
     deadline.exceeded = cascade.abort(ROOT_DEADLINE_REASON)
   }
-  if (deadline.atMs > 0 && now() >= deadline.atMs) reachRootDeadline()
+  const stopsAtMs = readWindow?.untilMs ?? deadline.atMs
+  if (stopsAtMs > 0 && now() >= stopsAtMs) reachRootDeadline()
   const clearRootDeadline =
     opts.budget.deadlineMs === undefined
       ? undefined
-      : armDeadlineTimer(Math.max(0, deadline.atMs - now()), reachRootDeadline)
+      : armDeadlineTimer(Math.max(0, stopsAtMs - now()), reachRootDeadline)
   return deadline
 }
 
@@ -429,9 +431,13 @@ async function executeRoot<Out>(root: RootExecution): Promise<RootSettled<Out>> 
     // turn when it stops speaking; 7 of 17 lead runs tore children down at zero
     // tokens). `drainLiveChildren` returns at once when nothing is live.
     if (!parked) {
-      const settleGraceMs = !controller.signal.aborted
-        ? boundedSettleGrace(opts.childSettleGraceMs, deadline.atMs, now)
-        : 0
+      // In a read window the children that still read get the rest of it, whatever grace is set.
+      const { readWindow } = root.opened
+      const settleGraceMs = controller.signal.aborted
+        ? 0
+        : readWindow !== undefined
+          ? Math.max(0, readWindow.untilMs - now())
+          : boundedSettleGrace(opts.childSettleGraceMs, deadline.atMs, now)
       try {
         await joinRunChildren(join, settleGraceMs)
       } catch (error) {
@@ -578,6 +584,9 @@ async function settleRootResult<Out>(settled: RootSettlement<Out>): Promise<Supe
         spentTotal: accounting.spentTotal,
         usage: accounting.usage,
         providerModel: accounting.providerModel,
+        ...(resumedPastDeadline(settled)
+          ? { resultAfterDeadline: new Date(settled.deadline.atMs).toISOString() }
+          : {}),
         ...(teardownUnconfirmed.length > 0 ? { teardownUnconfirmed } : {}),
         ...(accounting.gaps.length > 0 ? { spendGaps: accounting.gaps } : {}),
         fleetYield: accounting.fleetYield,
@@ -600,13 +609,21 @@ async function settleRootResult<Out>(settled: RootSettlement<Out>): Promise<Supe
   return noWinner(settled, { error: actOutcome.error })
 }
 
+/** Whether this process took the run over after its deadline, so it only read finished work. */
+function resumedPastDeadline({
+  deadline,
+  resumedAtMs,
+}: Pick<RootSettlement<unknown>, 'deadline' | 'resumedAtMs'>): boolean {
+  return resumedAtMs !== undefined && deadline.atMs > 0 && resumedAtMs >= deadline.atMs
+}
+
 /** The turns an earlier process sent that this run ended without reading back. A run resumed before
  *  its deadline went on with them, so its later deadline is a plain timeout. */
 async function unreadAtDeadline(
   settled: Pick<RootSettlement<unknown>, 'deadline' | 'journal' | 'opts' | 'resumedAtMs'>,
 ): Promise<DriverRejection | undefined> {
-  const { deadline, journal, opts, resumedAtMs } = settled
-  if (resumedAtMs === undefined || resumedAtMs < deadline.atMs) return undefined
+  const { journal, opts, resumedAtMs } = settled
+  if (resumedAtMs === undefined || !resumedPastDeadline(settled)) return undefined
   const unread = await describeUnreadTurns(journal, opts.runId, resumedAtMs, ROOT_DEADLINE_REASON)
   return unread === undefined ? undefined : { error: new RuntimeRunStateError(unread) }
 }

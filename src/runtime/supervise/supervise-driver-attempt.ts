@@ -23,7 +23,7 @@ import { runtimeOwnedPendingExecutorMaterialization } from './materialization'
 import { assertExecutableAgentProfile } from './model-policy'
 import { retainedExecutorSeamKey } from './retained-executor'
 import { assertRetainedOwnerCoordinationRekey } from './retained-owner-environment-recovery'
-import { scopeOwnerTurnDispatched } from './retained-owner-state'
+import { scopeOwnerTurnBudget, scopeOwnerTurnDispatched } from './retained-owner-state'
 import {
   beginScopeRetainedOwnerDrive,
   type scopeRetainedOwnerContext,
@@ -93,7 +93,7 @@ interface DriverAttemptInput extends Omit<Parameters<DriveHarness>[0], 'task' | 
 
 export async function executeDriverAttempt(input: DriverAttemptInput): Promise<void> {
   const { state, scope, retainedOwner, turnCap } = input
-  const localDeadline = scope.budget.deadlineMs
+  const localDeadline = scopeOwnerTurnBudget(scope).deadlineMs
   const retainedDeadline =
     localDeadline > 0
       ? Math.min(localDeadline, scope.rootDeadlineAtMs || localDeadline)
@@ -218,7 +218,7 @@ function assertTokenAllowance(scope: DriverAttemptInput['scope']): void {
  *  starts none while it has no child in flight. */
 function assertDriverBudget({ scope, now }: DriverAttemptInput): void {
   assertTokenAllowance(scope)
-  const { usdStop, ...budget } = scope.budget
+  const { usdStop, ...budget } = scopeOwnerTurnBudget(scope)
   if (usdStop !== undefined && !scopeOwnerTurnDispatched(scope))
     throw new ValidationError(
       `driveHarnessFromBackend: supervisor budget exhausted (usd: ${usdStop})`,

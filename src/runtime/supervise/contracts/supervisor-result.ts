@@ -84,6 +84,9 @@ export type SupervisedResult<Out> =
       kind: 'winner'
       out: Out
       outRef: string
+      /** The run's deadline (ISO 8601), when the run was resumed after it: the result was read back
+       *  from turns sent before the interruption, and no new turn was started. */
+      readonly resultAfterDeadline?: string
       verdict?: DefaultVerdict
       tree: TreeView
       spentTotal: Spend
