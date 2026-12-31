@@ -105,6 +105,8 @@ function retainedProvider(directory: string) {
     foreignEvent: false,
     observe: undefined as ((signal: AbortSignal | undefined) => Promise<void>) | undefined,
     destroyFailure: undefined as Error | undefined,
+    /** What a delete of this environment waits for before it answers. */
+    beforeDestroy: undefined as ((environmentId: string) => Promise<void>) | undefined,
     destroys: 0,
     /** A harness session file inside the box, readable only while `reachable`; absent = the box
      *  exposes no read, as the durable test provider itself does not. */
@@ -142,6 +144,7 @@ function retainedProvider(directory: string) {
       },
       destroy: async () => {
         state.destroys += 1
+        await state.beforeDestroy?.(environment.id)
         if (state.destroyFailure) throw state.destroyFailure
         await environment.destroy!()
       },
@@ -1448,9 +1451,10 @@ describe('retained environments at root settlement', () => {
 
   // The provider refuses the first delete. No resume goes back into a manager that finished.
   it.each([
-    ['asks again at its end for what a finished manager holds', true],
-    ['keeps the worker of a manager that broke off', false],
-  ])('a run that keeps for a resume %s', async (_name, finishes) => {
+    ['asks again at its end for what a finished manager holds', true, false],
+    ['asks again for a finished manager below one that broke off', true, true],
+    ['keeps the worker of a manager that broke off', false, false],
+  ])('a run that keeps for a resume %s', async (_name, finishes, below) => {
     const fleet = retainedProvider(directory)
     const refusal = new Error('409 Conflict: environment is still stopping')
     Object.defineProperty(fleet.state, 'destroyFailure', {
@@ -1469,10 +1473,25 @@ describe('retained environments at root settlement', () => {
       },
       context.journal,
     )
+    const managerId = below ? 'root:s0:s0' : 'root:s0'
+    const managerTree = below ? `root/root:s0/${managerId}` : `root/${managerId}`
     const receipts = async () =>
-      releaseReceipts((await context.journal.loadTree('root/root:s0')) ?? []).map(
+      releaseReceipts((await context.journal.loadTree(managerTree)) ?? []).map(
         ({ destroyed }) => destroyed,
       )
+    const brokeOff = driverChild(
+      testAgentProfile('broke-off'),
+      {
+        name: 'broke-off',
+        async act(_task, scope) {
+          const budget = { maxIterations: 2, maxTokens: 20 }
+          expect(scope.spawn(manager, 'manage', { budget }).ok).toBe(true)
+          expect((await scope.next())?.kind).toBe('done')
+          throw new RetainedExecutionPendingError(new Error('connection lost'))
+        },
+      },
+      context.journal,
+    )
     const named = (rows: SupervisedResult<unknown>['teardownUnconfirmed']) =>
       rows?.map(({ id, environments, kept }) => ({ id, environments, kept }))
     let whileRootActs: unknown
@@ -1480,11 +1499,11 @@ describe('retained environments at root settlement', () => {
       {
         name: 'root',
         async act(_task, scope) {
-          const budget = { maxIterations: 2, maxTokens: 20 }
-          expect(scope.spawn(manager, 'manage', { budget }).ok).toBe(true)
-          expect((await scope.next())?.kind).toBe(finishes ? 'done' : 'down')
+          const budget = { maxIterations: 3, maxTokens: 40 }
+          expect(scope.spawn(below ? brokeOff : manager, 'manage', { budget }).ok).toBe(true)
+          expect((await scope.next())?.kind).toBe(finishes && !below ? 'done' : 'down')
           if (finishes) await expect.poll(receipts, { interval: 20 }).toEqual([false])
-          whileRootActs = named(scope.workerCapacity.unconfirmed)
+          if (!below) whileRootActs = named(scope.workerCapacity.unconfirmed)
           return 'finished'
         },
       },
@@ -1498,8 +1517,8 @@ describe('retained environments at root settlement', () => {
       },
     )
     expect(result.kind, JSON.stringify(result)).toBe('winner')
-    const nested = (await context.journal.loadTree('root/root:s0')) ?? []
-    const environmentId = admittedEnvironmentId(nested, 'root:s0:s0')
+    const nested = (await context.journal.loadTree(managerTree)) ?? []
+    const environmentId = admittedEnvironmentId(nested, `${managerId}:s0`)
     const machine = { provider: 'durable-test', environmentId }
     const kept = { environments: undefined, kept: [{ ...machine, keptFor: 'resume' }] }
     expect({
@@ -1510,7 +1529,9 @@ describe('retained environments at root settlement', () => {
     }).toEqual(
       finishes
         ? {
-            whileRootActs: [{ id: 'root:s0', environments: [machine], kept: undefined }],
+            whileRootActs: below
+              ? undefined
+              : [{ id: 'root:s0', environments: [machine], kept: undefined }],
             atTheEnd: undefined,
             asked: [false, true],
             machines: [],
@@ -1526,6 +1547,87 @@ describe('retained environments at root settlement', () => {
           },
     )
     expect(fleet.state.destroys).toBe(finishes ? 2 : 0)
+  })
+
+  // The provider refuses each first delete and never answers the second.
+  it('a run that asks again under keep ends with its window when a delete hangs', async () => {
+    const fleet = retainedProvider(directory)
+    let letGo!: () => void
+    const hanging = new Promise<void>((resolve) => {
+      letGo = resolve
+    })
+    const asked = new Set<string>()
+    fleet.state.beforeDestroy = async (environmentId) => {
+      if (asked.has(environmentId)) return await hanging
+      asked.add(environmentId)
+      throw new Error('409 Conflict: environment is still stopping')
+    }
+    const context = createInMemoryRunContext({ withDriver: true })
+    const profile = testAgentProfile('manager')
+    const manager = driverChild(
+      profile,
+      {
+        name: 'manager',
+        async act(task, scope) {
+          const provider = fleet.provider()
+          bindScopeRetainedOwnerProvider(scope, provider)
+          await prepareScopeRetainedOwnerTask(scope, task)
+          const owner = scopeRetainedOwnerContext(scope)!
+          await startRetainedRun({
+            provider,
+            environment: { profile, idempotencyKey: owner.executionId },
+            turn: { prompt: 'manage', turnId: 'manager-turn' },
+            identity: { executionId: owner.executionId, sessionId: 'manager-session' },
+            journalRoot: directory,
+            onAdmission: owner.onAdmission,
+          })
+          await spawnAndAwait(scope, retainedWorker(providerAsExecutor(fleet.provider())))
+          return 'led'
+        },
+      },
+      context.journal,
+    )
+    const run = createSupervisor<unknown, unknown>().run(
+      {
+        name: 'root',
+        async act(_task, scope) {
+          const budget = { maxIterations: 2, maxTokens: 20 }
+          expect(scope.spawn(manager, 'manage', { budget }).ok).toBe(true)
+          expect((await scope.next())?.kind).toBe('done')
+          return 'finished'
+        },
+      },
+      'task',
+      {
+        ...context,
+        runId: 'root',
+        budget: { maxIterations: 4, maxTokens: 100 },
+        retainedAtSettlement: 'keep',
+        teardownConfirmMs: 2_000,
+      },
+    )
+    let timer: NodeJS.Timeout | undefined
+    try {
+      const ended = await Promise.race([
+        run,
+        new Promise<'still waiting for a delete'>((resolve) => {
+          timer = setTimeout(() => resolve('still waiting for a delete'), 15_000)
+        }),
+      ])
+      if (typeof ended === 'string') throw new Error(ended)
+      expect(ended.kind, JSON.stringify(ended)).toBe('winner')
+      const rows = ended.teardownUnconfirmed ?? []
+      const named = rows.flatMap(({ environments }) => environments ?? [])
+      expect(fleet.environments()).toHaveLength(2)
+      expect([...new Set(named.map(({ environmentId }) => environmentId))].sort()).toEqual(
+        fleet.environments().sort(),
+      )
+      expect(rows.flatMap(({ kept }) => kept ?? [])).toEqual([])
+    } finally {
+      clearTimeout(timer)
+      letGo()
+      await run
+    }
   })
 
   it('closes a local retained-pending manager after confirming its owned descendants', async () => {
