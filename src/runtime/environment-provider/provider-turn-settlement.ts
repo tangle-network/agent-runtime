@@ -19,6 +19,7 @@ import type { ProviderLeafOut } from './provider-executor-admission'
 import { isFormatCorrection } from './provider-format-correction'
 import {
   captureProviderHarnessTranscript,
+  holdsUnsavedWholeTranscript,
   persistProviderHarnessTranscript,
 } from './provider-harness-transcript'
 import type { ProviderInvocationEnd, StreamProviderExecutorArgs } from './provider-invocation'
@@ -274,7 +275,9 @@ export class ProviderTurnSettlement {
         : error
     this.failed = true
     await this.stopEndedHarness()
-    await this.readLiveTranscript()
+    // This turn's own whole copy, read before its commit, is saved again below.
+    if (!(this.commitStarted && holdsUnsavedWholeTranscript(args.scope)))
+      await this.readLiveTranscript()
     if (this.retained) {
       try {
         await persistProviderHarnessTranscript(

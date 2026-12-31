@@ -312,8 +312,8 @@ Runtime does not infer completeness from a projected tool event or a readable tr
 
 The provider backend accepts `harnessTranscript` as a live capture callback.
 Runtime reuses the Bridge capture request with the admitted `AgentExactRunControlRef`, host working directory, session and run, profile digest, and node, only after the exact run reports a terminal status.
-When the provider answers `unknown` instead, the agent may still be running: the request then carries `ending: 'unknown'`, and only the callback's own evidence decides.
-With `agentStopped: true` in its answer the record can be complete. Without it Runtime saves the record as incomplete (`agent-stop-unproven`) and keeps the source environment; a refused capture names the unknown ending in its reasons.
+When the provider answers `unknown` instead, the agent may still be running, or a status read of a live run failed: the request then carries `ending: 'unknown'`, and only the callback's own evidence decides.
+`agentStopped: true` needs proof that the whole process tree of the run is gone, for example a process scope that the Bridge emptied; a process's exit alone is not enough. With it the record can be complete. Without it, or with `agentStopped: false` after any ending, Runtime saves the record as incomplete (`agent-stop-unproven`) and keeps the source environment; a refused capture names the unknown ending in its reasons.
 Use the existing native export and `captureBoundHarnessTranscript`; the callback may keep the Bridge binding or return a provider binding with that exact control reference. Runtime stamps the verified provider control onto accepted evidence. Keep the native parser in its owning library.
 Runtime checks the returned control reference, profile, node, session and run bindings before accepting its capture.
 The callback has an independent bounded capture signal, so cancellation does not discard an already produced transcript.

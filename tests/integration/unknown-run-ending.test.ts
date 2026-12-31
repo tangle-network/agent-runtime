@@ -82,18 +82,28 @@ const nativeCopy = (request: CaptureRequest) =>
     signal: request.signal,
   })
 
-/** One worker runs to its result; its transcript receipt and what became of its environment. */
+const isTranscript = (value: unknown): boolean =>
+  typeof value === 'object' && value !== null && 'harness' in value && 'files' in value
+
+/** One worker runs to its result; its transcript receipt and what became of its environment. With
+ * `saveFails` no transcript can be stored until the worker has settled. */
 async function workerOn(
   status: AgentSessionStatus,
   host: (request: CaptureRequest) => Promise<HarnessTranscriptCapture>,
-  resultLost = false,
+  { resultLost = false, saveFails = false } = {},
 ) {
   const directory = await mkdtemp(join(tmpdir(), 'unknown-run-ending-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const provider = providerAnswering(join(directory, 'provider.json'), status, resultLost)
   const requests: CaptureRequest[] = []
-  const context = createInMemoryRunContext()
   let settled: Settled<unknown> | undefined
+  const context = createInMemoryRunContext()
+  const put = context.blobs.put.bind(context.blobs)
+  context.blobs.put = async (ref, value) => {
+    if (saveFails && settled === undefined && isTranscript(value))
+      throw new Error('transcript store is full')
+    await put(ref, value)
+  }
   await createSupervisor<unknown, unknown>().run(
     {
       name: 'root',
@@ -123,7 +133,7 @@ async function workerOn(
     {
       ...context,
       runId: 'unknown-ending',
-      retainedAtSettlement: resultLost ? 'release' : 'keep',
+      retainedAtSettlement: resultLost || saveFails ? 'release' : 'keep',
       budget: { maxIterations: 2, maxTokens: 200 },
     },
   )
@@ -169,7 +179,7 @@ it('closes the record with the whole copy that the release could read', async ()
       reads += 1
       return copy.status === 'captured' && reads > 1 ? { ...copy, agentStopped: true } : copy
     },
-    true,
+    { resultLost: true },
   )
   expect(receipt).toMatchObject({ status: 'available', coverageComplete: false })
   expect(closed.at(-1)).toMatchObject({ status: 'available', coverageComplete: true })
@@ -210,4 +220,38 @@ it('does not ask the host while the provider says that the run is still going', 
   })
   expect(requests).toEqual([])
   expect(kept).toBe(true)
+})
+
+it('keeps the environment after a proven ending when the host says that the agent still runs', async () => {
+  const { receipt, requests, kept } = await workerOn('completed', async (request) => {
+    const copy = await nativeCopy(request)
+    return copy.status === 'captured' ? { ...copy, agentStopped: false } : copy
+  })
+  expect(requests[0]).toBeDefined()
+  expect(requests[0]?.ending).toBeUndefined()
+  expect(receipt).toMatchObject({
+    status: 'available',
+    coverageComplete: false,
+    missing: ['agent-stop-unproven'],
+  })
+  expect(kept).toBe(true)
+})
+
+it('saves a whole copy again instead of replacing it with a later incomplete one', async () => {
+  let reads = 0
+  const { receipt, closed, kept } = await workerOn(
+    'completed',
+    async (request) => {
+      const copy = await nativeCopy(request)
+      reads += 1
+      return copy.status === 'captured' && reads > 1
+        ? { ...copy, coverageComplete: false, missing: ['child-session'] }
+        : copy
+    },
+    { saveFails: true },
+  )
+  expect(receipt).toMatchObject({ status: 'unavailable', reason: 'transcript-persistence-failed' })
+  expect(closed.at(-1)).toMatchObject({ status: 'available', coverageComplete: true, missing: [] })
+  expect(reads).toBe(1)
+  expect(kept).toBe(false)
 })

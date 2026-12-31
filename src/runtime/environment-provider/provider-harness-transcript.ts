@@ -199,9 +199,11 @@ async function readProviderHarnessTranscript(
           canonicalCandidateDigest(binding.runs) !== canonicalCandidateDigest(request.runs)
         )
           return refused('Native capture returned a different or unsupported execution binding')
-        // Only the host's word that the agent stopped makes this record whole. Without it the
-        // source environment is kept, as after a refused capture.
-        const agentMayRun = endingUnknown && result.agentStopped !== true
+        // After an unknown ending only the host's word that the agent stopped makes this record
+        // whole; its word that the agent did not stop counts after every ending. The source
+        // environment is then kept, as after a refused capture.
+        const agentMayRun =
+          result.agentStopped === false || (endingUnknown && result.agentStopped !== true)
         return detachedSnapshot(
           {
             ...result,
@@ -251,6 +253,16 @@ export async function captureProviderHarnessTranscript(
             capture.descriptor.missing.length > 0))
   }
   return capture
+}
+
+/** A whole copy that could not be saved only needs to be saved again. Another read could come back
+ *  incomplete, and must not replace it. */
+export function holdsUnsavedWholeTranscript({ state, options }: ProviderExecutorScope): boolean {
+  const held = state.harnessTranscript
+  if (!state.transcriptPersistenceFailed || held.status === 'unavailable') return false
+  return options.harnessTranscript
+    ? !state.transcriptPreservationRequired
+    : held.status === 'captured' && held.artifact.source?.coverageComplete === true
 }
 
 /** A repaired read repays evidence debt only after its exact invocation receipt is durable. */

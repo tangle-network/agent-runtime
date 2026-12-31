@@ -166,8 +166,10 @@ export type HarnessTranscriptCapture =
       readonly skippedCount: number
       readonly coverageComplete?: boolean
       readonly missing?: readonly string[]
-      /** The host's own evidence, such as the exit of every process of the run, proves that the
-       *  agent stopped. A capture asked for with `ending: 'unknown'` is complete only with it. */
+      /** `true`: the host has proof that the whole process tree of the run is gone, for example a
+       *  process scope that the Bridge emptied. A process's exit alone is not enough: its children
+       *  can outlive it. A capture asked for with `ending: 'unknown'` is complete only with `true`;
+       *  `false` keeps the source environment after every ending. */
       readonly agentStopped?: boolean
     }
   | HarnessTranscriptUnavailable
