@@ -112,6 +112,7 @@ describe.skipIf(process.platform !== 'linux')(
       ['result', 'unreadable'],
       ['result', 'cancelled'],
       ['root-dispatch', 'root-turn'],
+      ['root-result', 'watched'],
     ])(
       'stops at the deadline without a new turn when no result can be read (%s, %s)',
       async (fault, late) => {

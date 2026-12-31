@@ -68,9 +68,12 @@ export async function runChild<C>(
   const resumedAtMs = now()
   const describeUnread = async (error: unknown): Promise<string | undefined> => {
     const { reason } = childAbort.signal
-    return recovering && live.ownedTreeRoot !== undefined && isDeadlineAbortReason(reason)
+    if (!recovering || live.ownedTreeRoot === undefined)
+      return live.admission.readBack?.describe(error)
+    // A manager that started again went on with its open turns: a deadline is then a plain timeout.
+    return !attempt.started && isDeadlineAbortReason(reason)
       ? describeUnreadTurns(journal, live.ownedTreeRoot, resumedAtMs, reason, error)
-      : live.admission.readBack?.describe(error)
+      : undefined
   }
   const attempt = new ChildExecutionAttempt(
     live,

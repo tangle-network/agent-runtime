@@ -600,12 +600,13 @@ async function settleRootResult<Out>(settled: RootSettlement<Out>): Promise<Supe
   return noWinner(settled, { error: actOutcome.error })
 }
 
-/** The turns an earlier process sent that this run ended without reading back. */
+/** The turns an earlier process sent that this run ended without reading back. A run resumed before
+ *  its deadline went on with them, so its later deadline is a plain timeout. */
 async function unreadAtDeadline(
-  settled: Pick<RootSettlement<unknown>, 'journal' | 'opts' | 'resumedAtMs'>,
+  settled: Pick<RootSettlement<unknown>, 'deadline' | 'journal' | 'opts' | 'resumedAtMs'>,
 ): Promise<DriverRejection | undefined> {
-  const { journal, opts, resumedAtMs } = settled
-  if (resumedAtMs === undefined) return undefined
+  const { deadline, journal, opts, resumedAtMs } = settled
+  if (resumedAtMs === undefined || resumedAtMs < deadline.atMs) return undefined
   const unread = await describeUnreadTurns(journal, opts.runId, resumedAtMs, ROOT_DEADLINE_REASON)
   return unread === undefined ? undefined : { error: new RuntimeRunStateError(unread) }
 }
