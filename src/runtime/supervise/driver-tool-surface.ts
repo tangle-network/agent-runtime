@@ -1,7 +1,10 @@
 import { ValidationError } from '../../errors'
 import type { McpToolDescriptor } from '../../mcp/server'
-import type { CoordinationTools } from '../../mcp/tools/coordination-contracts'
-import { createCoordinationTools } from '../../mcp/tools/coordination-manager'
+import type {
+  CoordinationTools,
+  CoordinationToolsOptions,
+} from '../../mcp/tools/coordination-contracts'
+import { createCoordinationToolsForManager } from '../../mcp/tools/coordination-manager'
 import type { ToolSpec } from '../router-request-body'
 import { unservedToolsRefusal } from './coordination-mcp-tools'
 import type { DriverAgentOptions } from './driver-agent-options'
@@ -25,6 +28,8 @@ export interface DriverToolSurface {
 export async function openDriverToolSurface(
   opts: DriverAgentOptions,
   scope: Scope<unknown>,
+  /** Ends with the manager, before its scope may. */
+  lifetime: AbortSignal,
 ): Promise<DriverToolSurface> {
   // The manager's own environment serves a by-path spawn resource when no host directory does.
   // Every scope registers a retained owner, so the reader is derivable for root and nested managers
@@ -35,7 +40,7 @@ export async function openDriverToolSurface(
     opts.spawnResourceReader ??
     (opts.spawnResourceRoot === undefined ? scopeRetainedOwnerResourceReader(scope) : undefined)
   let probeableByName: ReadonlyMap<string, McpToolDescriptor> | undefined
-  const coord = createCoordinationTools({
+  const options: CoordinationToolsOptions = {
     scope,
     blobs: opts.blobs,
     makeWorkerAgent: opts.makeWorkerAgent,
@@ -79,7 +84,8 @@ export async function openDriverToolSurface(
       : {}),
     // `report_blocked` probes only what this manager was granted, under its own identity.
     resolveProbeTool: (name) => probeableByName?.get(name),
-  })
+  }
+  const coord = createCoordinationToolsForManager(options, lifetime)
   await coord.ready()
   const availableTools = [...coord.tools, ...(opts.nodeTools ?? [])]
   const availableByName = new Map(availableTools.map((tool) => [tool.name, tool]))

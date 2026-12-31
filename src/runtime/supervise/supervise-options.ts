@@ -362,8 +362,9 @@ export interface SuperviseOptions {
    * With a `runDir`, a question is in the coordination log before this is called with it. A resumed
    * run calls it again, with the same `eventId`, for each question the log does not show decided,
    * and does not wait: it may run beside other calls, and if it throws, the log gets an undelivered
-   * `escalation` and the next resume calls again. If you already have an answer, send it again. An
-   * answer sent as a steer or by a parent manager is not in that log, so its question comes again. */
+   * `escalation` and the next resume calls again. If you already have an answer, send it again,
+   * after `onControlReady`: the repeated call may come before the control address exists. An answer
+   * sent as a steer or by a parent manager is not in that log, so its question comes again. */
   readonly onCoordinationEvent?: (
     context: SupervisorNodeContext,
     eventId: Sha256Digest,

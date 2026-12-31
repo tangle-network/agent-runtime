@@ -239,9 +239,11 @@ function blockingQuestionsRefusal(
   // A question this manager escalated to nobody (`no-parent`) will never be answered from above,
   // so "wait for an answer" is not a strategy — the manager is the last decider and must answer or
   // defer it itself.
-  const unheard = blocking.filter((question) =>
-    escalations.some((record) => record.questionId === question.id && record.delivered === false),
-  )
+  // One that was delivered once did reach a parent, whatever a later try to show it says.
+  const unheard = blocking.filter((question) => {
+    const tries = escalations.filter(({ questionId }) => questionId === question.id)
+    return tries.length > 0 && !tries.some(({ delivered }) => delivered)
+  })
   return {
     stopped: false,
     error: 'unresolved-blocking-questions' as const,

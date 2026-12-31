@@ -36,12 +36,13 @@ async function killed(phase: 'shown' | 'unshown' | 'refused') {
   expect({ exitCode, stdout }, stderr).toEqual({ exitCode: null, stdout: '' })
 }
 
-async function resumed(phase: 'next' | 'old' | 'refused-again' | 'held') {
+async function resumed(phase: 'next' | 'old' | 'refused-again' | 'held' | 'late') {
   const { exitCode, stdout, stderr } = await start(phase)
   expect(exitCode, stderr).toBe(0)
   return JSON.parse(stdout.trim().split('\n').at(-1) ?? '') as {
     replies: Record<string, unknown>[]
     questions: QuestionRecord[]
+    rowsAfterEnd: number
   }
 }
 
@@ -122,7 +123,8 @@ it('runs to its end while the hook throws on a question, live and on the resume'
   await killed('refused')
   const { questions } = await resumed('refused-again')
 
-  // Nobody was shown it, so it stays undecided, the manager sees it, and the log says why.
+  // Nobody was shown it, so it stays undecided, the manager sees it, and the log says why, although
+  // the hook throws on that row too.
   expect(questions.map(({ question, status }) => [question, status])).toEqual([
     ['Drop the staging database?', 'escalated'],
   ])
@@ -142,4 +144,11 @@ it('starts a resumed run while its hook waits for the answer', async () => {
   expect(questions.map(({ question, status }) => [question, status])).toEqual([
     ['Drop the staging database?', 'deferred'],
   ])
+}, 150_000)
+
+it('leaves a finished run alone when a hook fails after it', async () => {
+  await killed('shown')
+  const { questions, rowsAfterEnd } = await resumed('late')
+  expect(questions).toHaveLength(1)
+  expect(rowsAfterEnd).toBe(0)
 }, 150_000)

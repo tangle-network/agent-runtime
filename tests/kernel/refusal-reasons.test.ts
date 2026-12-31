@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { Agent, ResultBlobStore, Scope, Spend } from '../../src/runtime'
 import { createCoordinationTools } from '../../src/mcp/tools/coordination-manager'
+import type { Agent, ResultBlobStore, Scope, Spend } from '../../src/runtime'
 import { serveCoordinationMcp } from '../../src/runtime/supervise/coordination-mcp'
 
 const zeroSpend = (): Spend => ({ iterations: 0, tokens: { input: 0, output: 0 }, usd: 0, ms: 0 })
@@ -130,6 +130,46 @@ describe('answer_question', () => {
     expect(replies).toMatchObject([
       { question: { question: 'Which API version?', status: 'deferred' } },
     ])
+  })
+})
+
+describe('stop, with a blocking question undecided', () => {
+  const id = 'w0:q-1'
+  const row = { questionId: id, from: 'w0', urgency: 'blocks-step' as const, at: 0 }
+  const heard = { ...row, delivered: true, to: 'the run operator' }
+  const unheard = { ...row, delivered: false, reason: 'the phone is unreachable' }
+
+  it.each([
+    ['one that was heard before a later try failed', [heard, unheard], undefined],
+    ['one that a later try delivered', [unheard, heard], undefined],
+    ['one that nobody ever received', [unheard, unheard], [id]],
+  ])('says who reached no parent: %s', async (_case, priorEscalations, ids) => {
+    const { tools } = createCoordinationTools({
+      scope: mockScope(),
+      blobs,
+      makeWorkerAgent,
+      perWorker,
+      questionPolicy: 'failClosed',
+      priorQuestions: [
+        {
+          id,
+          from: 'w0',
+          level: 'worker',
+          question: 'Which API version?',
+          reason: 'two supported versions',
+          urgency: 'blocks-step',
+          status: 'escalated',
+          openedAt: 0,
+        },
+      ],
+      priorEscalations,
+    })
+    const refused = (await tools.find(({ name }) => name === 'stop')?.handler({})) as {
+      error?: string
+      unheardQuestionIds?: string[]
+    }
+    expect(refused.error).toBe('unresolved-blocking-questions')
+    expect(refused.unheardQuestionIds).toEqual(ids)
   })
 })
 

@@ -182,7 +182,8 @@ export async function bindSupervisorTools(
 /**
  * The product's hook and the coordination log, in the order each event needs. A question is logged
  * first: an answer to one the log never held would find another question, or none, after a crash.
- * The hook waits for that write, as the asker always did. Every other event goes to the hook first.
+ * The hook waits for that write, as the asker always did. So is an escalation, which may say that
+ * this hook failed. Every other event goes to the hook first.
  */
 export function bindSupervisorNodeObserver(
   context: SupervisorNodeContext | undefined,
@@ -199,8 +200,10 @@ export function bindSupervisorNodeObserver(
   }
   return {
     onEvent: async (event, record) => {
-      if (event.type !== 'question') await observe(event, record)
+      const loggedFirst = event.type === 'question' || event.type === 'escalation'
+      if (!loggedFirst) await observe(event, record)
       await onEvent?.(event, record)
+      if (event.type === 'escalation') await observe(event, record)
     },
     observeQuestion: observe,
   }

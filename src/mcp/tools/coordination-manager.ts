@@ -1,4 +1,5 @@
 import type { Settled } from '../../runtime'
+import { runAbortable } from '../../runtime/supervise/abortable'
 import { type BusRecord, createEventBus, type EventBus } from '../../runtime/supervise/event-bus'
 import type { InboxReceipt } from '../../runtime/supervise/inbox'
 import { createPeerMailbox, type PeerMailbox } from '../../runtime/supervise/peer-mail'
@@ -730,7 +731,8 @@ function createResumeReplay({
  * Call the product's hook again, once per process, for every undecided question a prior process
  * logged: it may have died before the hook saw the question. The calls start in log order, and
  * nothing waits for one or fails with it, because a hook may hold its call until a person answers.
- * One that throws leaves its question undecided, and the next resume calls it again.
+ * One that throws leaves its question undecided, and the next resume calls it again. One still open
+ * when the manager ends is left alone: the run may be settled, and its directory gone.
  */
 function createQuestionRepeats(
   opts: CoordinationToolsOptions,
@@ -739,11 +741,11 @@ function createQuestionRepeats(
 ): () => void {
   const { observeQuestion } = opts
   const repeat = async (row: QuestionRow): Promise<void> => {
+    const ended = lifetime ?? opts.scope.signal
     try {
-      await observeQuestion?.(row.event, row)
+      await runAbortable(async () => observeQuestion?.(row.event, row), ended, 'the manager ended')
     } catch (error) {
-      // The manager stopped, which ends the call.
-      if (lifetime?.aborted || opts.scope.signal.aborted) return
+      if (ended.aborted) return
       const { id, from, urgency } = row.event.question
       const reason = `the product's hook failed when a resumed run showed the question again: ${errorText(error)}`
       const escalation = { questionId: id, from, urgency, delivered: false, reason, at: Date.now() }

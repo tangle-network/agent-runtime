@@ -7,8 +7,9 @@
  * `shown` dies inside the hook, after it showed the question. `unshown` dies there before it did.
  * `next` asks another question, and then gives the answer to the first one shown. `old` gives an
  * answer to `worker-7:q0`, first for another question and then for the one it names. In `refused`
- * and `refused-again` the hook throws, and the first of them dies on the turn after. In `held` the
- * hook does not return before the question is answered.
+ * and `refused-again` the hook throws, for the question and for the row that says so, and the first
+ * of them dies on the turn after. In `held` the hook does not return before the question is
+ * answered. In `late` it throws once the run has returned.
  */
 import { appendFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -58,6 +59,7 @@ const plans: Record<string, Array<() => ReturnType<typeof call>>> = {
   ],
   'refused-again': [],
   held: [decide(() => firstShown().id)],
+  late: [],
 }
 const steps = plans[phase]
 if (steps === undefined) throw new Error(`unknown phase ${phase}`)
@@ -67,6 +69,10 @@ let questions: QuestionRecord[] = []
 let answered = (): void => {}
 const answer = new Promise<void>((resolve) => {
   answered = resolve
+})
+let runReturned = (): void => {}
+const returned = new Promise<void>((resolve) => {
+  runReturned = resolve
 })
 let turn = 0
 const brain: ToolLoopChat = async (messages) => {
@@ -97,14 +103,24 @@ await superviseForTest(
     runDir: dir,
     runId: 'worker-question',
     onCoordinationEvent: async (_context, eventId, { event }) => {
+      if (phase.startsWith('refused') && ['question', 'escalation'].includes(event.type))
+        throw new Error('the phone is unreachable')
       if (event.type !== 'question') return
       if (phase === 'unshown') process.kill(process.pid, 'SIGKILL')
-      if (phase.startsWith('refused')) throw new Error('the phone is unreachable')
       const { id, question } = event.question
       appendFileSync(shownFile, `${JSON.stringify({ id, question, eventId })}\n`)
       if (phase === 'shown') process.kill(process.pid, 'SIGKILL')
       if (phase === 'held') await answer
+      if (phase === 'late') {
+        await returned
+        throw new Error('the phone is unreachable')
+      }
     },
   },
 )
-process.stdout.write(`${JSON.stringify({ replies, questions })}\n`)
+const logRows = () => readFileSync(join(dir, 'coordination-log.jsonl'), 'utf8').split('\n').length
+const rowsAtEnd = logRows()
+runReturned()
+if (phase === 'late') await new Promise((resolve) => setTimeout(resolve, 500))
+const rowsAfterEnd = logRows() - rowsAtEnd
+process.stdout.write(`${JSON.stringify({ replies, questions, rowsAfterEnd })}\n`)
