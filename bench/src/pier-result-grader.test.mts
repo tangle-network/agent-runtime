@@ -42,7 +42,7 @@ test('executes admitted Pier grader bytes over exact official result evidence', 
   assert.equal(output.binding.outputDigest, digest(resultBytes))
 })
 
-test('fails closed for missing official rewards and pre-aborted execution', async () => {
+test('refuses missing rewards, impossible counts and pre-aborted execution', async () => {
   const implementation = await readFile(new URL('./pier-result-grader.mjs', import.meta.url))
   const grader = createPierResultGrader({ name: 'pier-result', version: '1', artifact })
   const base = {
@@ -55,6 +55,15 @@ test('fails closed for missing official rewards and pre-aborted execution', asyn
   await assert.rejects(
     grader.run({ ...base, signal: new AbortController().signal }),
     /omitted verifier_result.rewards/,
+  )
+  const value = { verifier_result: { rewards: { reward: 1, f2p_passed: 2, f2p_total: 1 } } }
+  await assert.rejects(
+    grader.run({
+      ...base,
+      signal: new AbortController().signal,
+      officialResult: { value, bytes: Buffer.from(JSON.stringify(value)) },
+    }),
+    /f2p_passed exceeds f2p_total/,
   )
   const controller = new AbortController()
   controller.abort(new Error('deadline'))
