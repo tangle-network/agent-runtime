@@ -222,6 +222,11 @@ const budget = { maxIterations: 1, maxTokens: 50 }
 const until = async (met: () => boolean): Promise<void> => {
   while (!met()) await new Promise((resolve) => setTimeout(resolve, 2))
 }
+/** An answer that does not come before the run stops. */
+const unanswered = (signal?: AbortSignal): Promise<never> =>
+  new Promise((_, reject) => {
+    signal?.addEventListener('abort', () => reject(signal.reason))
+  })
 
 it('sleeps for hours, lets another worker use its place, and goes on where it stopped', async () => {
   const { seen, worker, run, pauses, wakes } = await service()
@@ -267,9 +272,9 @@ it('sleeps for hours, lets another worker use its place, and goes on where it st
   expect(rows.slice(0, 5).map((row) => row.keptEnvironment?.state)).toEqual([
     undefined,
     undefined,
-    'unsure',
+    undefined,
     'stopped',
-    'unsure',
+    undefined,
   ])
   expect(rows[3]!.note).toContain('Its computer sleeps with its files')
   expect(new Set(rows.map((row) => row.moneySince)).size).toBe(1)
@@ -413,6 +418,49 @@ it('ends after an hour where its computer cannot sleep, and deletes it', async (
   // The first refusal, and one at each third of the hour.
   expect(seen.turns.filter(({ name }) => name === 'poor')).toHaveLength(4)
   expect(left).toEqual([seen.turns[0]!.environmentId])
+})
+
+it('counts that hour on over a restart', async () => {
+  const { directory, seen, factory, worker, run, standing } = await service()
+  const process = new AbortController()
+  let asking = false
+  seen.pair = false
+  seen.chosen = 'offline/chosen-model'
+  seen.beforeModel = (signal) => {
+    asking = true
+    return unanswered(signal)
+  }
+  const before = run(
+    async (scope) => {
+      scope.spawn(worker('poor'), 'task', { budget })
+      await scope.next()
+      return 'finished'
+    },
+    { retainedAtSettlement: 'keep', signal: process.signal },
+  )
+  await until(() => asking)
+  const runDir = join(directory, 'killed')
+  await cp(join(directory, 'run'), runDir, { recursive: true })
+  process.abort(new Error('the process stops'))
+  await before.catch(() => undefined)
+  seen.chosen = undefined
+  seen.now += HOUR
+  let reason = ''
+  let left: string[] = []
+  await run(
+    async (scope) => {
+      const settled = await scope.next()
+      if (settled?.kind === 'down') reason = settled.reason
+      left = await standing()
+      return 'finished'
+    },
+    { resume: true, recoverExecutor: factory },
+    runDir,
+  )
+  expect(reason).toContain('waiting there costs money. Its computer and its files are deleted')
+  // The restart tries once more, and its hour is over.
+  expect(seen.turns).toHaveLength(2)
+  expect(left).toEqual([])
 })
 
 it('a cancel ends the wait at once and deletes the sleeping computer', async () => {
@@ -565,16 +613,29 @@ it.each([
 })
 
 it.each([
-  { stop: 'was not asked for yet', fails: false },
-  { stop: 'had failed', fails: true },
+  { stop: 'was not due yet', dies: 'model', error: undefined },
+  { stop: 'was not asked for yet', dies: 'sleep', error: undefined },
+  { stop: 'had failed', dies: 'wake', error: new Error('the provider could not stop it') },
+  {
+    stop: 'was refused for money',
+    dies: 'wake',
+    error: Object.assign(new Error('refused'), { status: 402, code: 'INSUFFICIENT_BALANCE' }),
+  },
 ])('frees no place of a computer that still runs after a restart: its stop $stop', async (row) => {
-  const { directory, seen, awake, factory, worker, run } = await service()
+  const { directory, seen, awake, factory, worker, run, pauses } = await service()
   const process = new AbortController()
   const never = () => new Promise(() => {})
+  let asking = 0
+  // The first short pause is over, and the process dies before the next turn's input is written.
+  if (row.dies === 'model') seen.chosen = 'offline/chosen-model'
+  seen.beforeModel = (signal) => {
+    asking += 1
+    return unanswered(signal)
+  }
   seen.beforeSleep = () => {
     // The row is written, and the process dies before the provider stops the computer.
-    if (!row.fails) return never()
-    throw new Error('the provider could not stop it')
+    if (row.error === undefined) return never()
+    throw row.error
   }
   seen.beforeWake = never
   const before = run(
@@ -585,17 +646,19 @@ it.each([
     },
     { retainedAtSettlement: 'keep', signal: process.signal },
   )
-  const last = row.fails ? 'wake' : 'sleep'
-  await until(() => seen.switches.filter((change) => change === last).length === 2)
+  await until(() => asking + seen.switches.filter((change) => change === row.dies).length === 2)
   const runDir = join(directory, 'killed')
   await cp(join(directory, 'run'), runDir, { recursive: true })
   process.abort(new Error('the process stops'))
   await before.catch(() => undefined)
   expect(awake.size).toBe(2)
+  // So no row says that a computer sleeps.
+  expect((await pauses(runDir)).filter((pause) => pause.keptEnvironment)).toEqual([])
   const environments = new Set(seen.turns.map((turn) => turn.environmentId))
   const asked = seen.switches.length
   seen.mostAwake = 0
   seen.money = () => true
+  seen.chosen = undefined
   seen.beforeSleep = () => undefined
   seen.beforeWake = () => undefined
   const ended: string[] = []
@@ -632,9 +695,7 @@ it.each([
   }
   seen.beforeModel = (signal) => {
     asking = true
-    return new Promise((_, reject) => {
-      signal?.addEventListener('abort', () => reject(signal.reason))
-    })
+    return unanswered(signal)
   }
   let runDir = join(directory, 'run')
   const before = run(
