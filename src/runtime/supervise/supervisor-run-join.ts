@@ -13,6 +13,7 @@ import {
   boundRetainedReleases,
   closeRetainedSlots,
   hasRetriableTeardowns,
+  oneRowPerNode,
   releaseHeldEnvironments,
   releaseRetainedEnvironments,
   settleManagerWork,
@@ -24,7 +25,14 @@ import {
   drainLiveChildren,
   unconfirmedRecord,
 } from './supervisor-child-join'
-import type { HeldEnvironment, Scope, SupervisorOpts, UnconfirmedTeardown } from './types'
+import type {
+  HeldEnvironment,
+  NodeId,
+  Scope,
+  SpawnEvent,
+  SupervisorOpts,
+  UnconfirmedTeardown,
+} from './types'
 
 /** The join barrier of one run: what it reads, and the teardown evidence it leaves. */
 export interface RunJoin {
@@ -138,9 +146,11 @@ async function unrecoveredRetainedChildren(join: RunJoin): Promise<UnconfirmedTe
         'Retained child was not recovered before settlement; source evidence and teardown remain unverified.',
     })
   }
-  const unconfirmed = new Map(
-    [...join.teardownUnconfirmed, ...unrecovered].map((node) => [node.id, node]),
-  )
+  const unconfirmed = oneRowPerNode([
+    ...join.teardownUnconfirmed,
+    ...unrecovered,
+    ...recordedUnprovenStops(resumeFrom?.events ?? []),
+  ])
   if (resumeFrom === undefined || !(join.opts.signal?.reason instanceof RunCancellationReason))
     return [...unconfirmed.values()]
   const forest = await loadSpawnForest(join.opts.journal, join.opts.runId)
@@ -148,6 +158,7 @@ async function unrecoveredRetainedChildren(join: RunJoin): Promise<UnconfirmedTe
   for (const [id, node] of unconfirmed) {
     if (
       node.attempts !== 0 ||
+      node.stopUnproven === true ||
       node.environments?.length ||
       !node.kept?.length ||
       custody.unknown.has(id)
@@ -179,7 +190,28 @@ async function unrecoveredRetainedChildren(join: RunJoin): Promise<UnconfirmedTe
         'Prior admitted execution has no confirmed teardown; source custody remains unverified.',
     })
   }
-  return [...unconfirmed.values()]
+  return [...oneRowPerNode([...unconfirmed.values()]).values()]
+}
+
+/** The stops an earlier process could not prove. Its workers are not in this process's scope, so
+ *  only the journal still names them. */
+function recordedUnprovenStops(events: ReadonlyArray<SpawnEvent>): UnconfirmedTeardown[] {
+  const stops = new Map<NodeId, UnconfirmedTeardown>()
+  for (const event of events) {
+    if (event.kind === 'teardown-confirmed') stops.delete(event.id)
+    if (event.kind !== 'teardown-pending' && event.kind !== 'teardown-unconfirmed') continue
+    if (event.stopUnproven !== true) continue
+    const { id, label, runtime, status, detail } = event
+    stops.set(id, {
+      id,
+      label,
+      runtime,
+      status,
+      stopUnproven: true,
+      ...(detail === undefined ? {} : { detail }),
+    })
+  }
+  return [...stops.values()]
 }
 
 /**

@@ -472,6 +472,9 @@ export type SpawnEvent =
       attempts?: number
       /** Why the last attempt did not confirm destruction. */
       detail?: string
+      /** See `UnconfirmedTeardown.stopUnproven`. Absent in a record of an older Runtime too, where
+       *  it says nothing about the stop. */
+      stopUnproven?: boolean
       seq: number
       at: string
     }
@@ -497,6 +500,8 @@ export type SpawnEvent =
       attempts?: number
       /** Why the last attempt before the window did not confirm destruction. */
       detail?: string
+      /** See `UnconfirmedTeardown.stopUnproven`. */
+      stopUnproven?: boolean
       seq: number
       at: string
     }

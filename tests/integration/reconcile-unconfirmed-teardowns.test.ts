@@ -1,7 +1,12 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type {
+  AgentEnvironment,
+  AgentEnvironmentProvider,
+} from '@tangle-network/agent-interface/environment-provider'
 import { afterEach, describe, expect, it } from 'vitest'
+import { canonicalCandidateDigest } from '../../src/candidate-execution/digest'
 import {
   type EnvironmentDeletion,
   type EnvironmentPresence,
@@ -15,6 +20,11 @@ import {
   runDirectoryHolderIsLive,
 } from '../../src/durable/run-lock'
 import { writeSettleRecord } from '../../src/durable/settle-record'
+import { bindScopeRetainedOwnerProvider } from '../../src/runtime/supervise/retained-scope-owner'
+import { createFileRunContext } from '../../src/runtime/supervise/run-context'
+import { createSupervisor } from '../../src/runtime/supervise/supervisor'
+import type { SpawnEvent } from '../../src/runtime/supervise/types'
+import { forbiddenCheckpointForks } from '../helpers/checkpoint-capture'
 
 const PROVIDER = 'tangle-sandbox'
 const dirs: string[] = []
@@ -69,7 +79,158 @@ function fixturePort(present: readonly string[]) {
   return port
 }
 
+/** A cloud root that leaves two environments: the first still has a checkpoint. */
+async function settleRootWithTwoEnvironments(dir: string) {
+  const runId = 'root'
+  const at = new Date(0).toISOString()
+  const environment = (id: string): AgentEnvironment => ({
+    id,
+    provider: PROVIDER,
+    status: async () => 'running',
+    async *stream() {},
+    destroy: async () => {
+      throw new Error('409 Conflict: environment is still stopping')
+    },
+    workspaceBranching: {
+      checkpoint: async () => {
+        throw new Error('not used')
+      },
+      lookupCheckpoint: async () => {
+        throw new Error('not used')
+      },
+      deleteCheckpoint: async (request) => ({
+        ...request,
+        status: 'unknown',
+        message: 'deletion not attested',
+        retryable: true,
+      }),
+      ...forbiddenCheckpointForks,
+    },
+  })
+  const provider: AgentEnvironmentProvider = {
+    name: PROVIDER,
+    capabilities: async () => ({}),
+    create: async () => {
+      throw new Error('not used')
+    },
+    get: async (id) => environment(id),
+  }
+  const { journal, ...context } = createFileRunContext(dir)
+  const digest = `sha256:${'a'.repeat(64)}` as const
+  const source = (environmentId: string) => ({
+    provider: PROVIDER,
+    environmentId,
+    sessionId: 'root-session',
+    executionId: `${environmentId}-execution`,
+  })
+  /** What the journal holds of one turn that got its environment. */
+  const turn = (environmentId: string, seq: number): SpawnEvent[] => {
+    const { environmentId: _created, ...identity } = source(environmentId)
+    const request = { idempotencyKey: `${environmentId}-key`, turnId: `${environmentId}-turn` }
+    return [
+      { kind: 'execution-input', id: runId, taskRef: digest, seq, at },
+      {
+        kind: 'execution-admitted',
+        id: runId,
+        admission: {
+          phase: 'intent',
+          ...identity,
+          ...request,
+          runId,
+          requestedProfileDigest: digest,
+          requestDigest: digest,
+        },
+        seq: seq + 1,
+        at,
+      },
+      {
+        kind: 'execution-admitted',
+        id: runId,
+        admission: { phase: 'environment', ...source(environmentId), ...request },
+        seq: seq + 2,
+        at,
+      },
+    ]
+  }
+  const first = 'env-checkpointed'
+  const recorded: SpawnEvent[] = [
+    ...turn(first, 1),
+    {
+      kind: 'workspace-checkpoint',
+      id: runId,
+      provider: PROVIDER,
+      environmentId: first,
+      checkpoint: {
+        checkpointId: 'checkpoint-1',
+        provider: PROVIDER,
+        source: { runId, ...source(first), requestDigest: digest },
+        idempotencyKey: 'checkpoint-1-key',
+        requestDigest: digest,
+        createdAt: at,
+      },
+      seq: 4,
+      at,
+    },
+    // The root goes on in a second environment once the first is retired.
+    {
+      kind: 'environment-teardown',
+      id: runId,
+      provider: PROVIDER,
+      environmentId: first,
+      destroyed: false,
+      retired: true,
+      seq: 5,
+      at,
+    },
+    ...turn('env-left', 6),
+  ]
+  const result = await createSupervisor<unknown, unknown>().run(
+    {
+      name: 'root',
+      async act(_task, scope) {
+        bindScopeRetainedOwnerProvider(scope, provider)
+        for (const event of recorded) await journal.appendEvent(runId, event)
+        return 'done'
+      },
+    },
+    'root task',
+    {
+      ...context,
+      journal,
+      runId,
+      rootIdentity: {
+        profileDigest: canonicalCandidateDigest({ name: 'root' }),
+        taskDigest: canonicalCandidateDigest('root task'),
+      },
+      budget: { maxIterations: 2, maxTokens: 10 },
+      retainedAtSettlement: 'release',
+      teardownConfirmMs: 0,
+    },
+  )
+  return { result, events: (await journal.loadTree(runId)) ?? [] }
+}
+
 describe('reconcileUnconfirmedTeardowns', () => {
+  it('finds the environment a cloud root left beside a checkpoint that was not deleted', async () => {
+    const dir = await runDir()
+    const { result, events } = await settleRootWithTwoEnvironments(dir)
+    // The root's release has one row for its environments and one for the checkpoint. Each names
+    // the same node, and the run names that node once, with everything.
+    const row = {
+      id: 'root',
+      environments: [target('env-left')],
+      kept: [{ ...target('env-checkpointed'), keptFor: 'evidence' }],
+      detail: expect.stringMatching(/still stopping; checkpoint cleanup unconfirmed: checkpoint-1/),
+    }
+    expect(result.teardownUnconfirmed).toMatchObject([row])
+    expect(events.filter((event) => event.kind === 'teardown-unconfirmed')).toMatchObject([row])
+    await writeSettleRecord(dir, result)
+    const port = fixturePort(['env-left', 'env-checkpointed'])
+    const swept = await reconcileUnconfirmedTeardowns(dir, port)
+    expect(swept.deleted).toEqual([{ nodeId: 'root', ...target('env-left') }])
+    expect(port.held).toEqual(new Set(['env-checkpointed']))
+  })
+
   it('refuses a live directory lock and does not read any environment', async () => {
     const dir = await runDir()
     await writeSettleRecord(dir, {

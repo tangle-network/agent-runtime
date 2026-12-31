@@ -67,6 +67,7 @@ export function unconfirmedRecord(node: UnconfirmedTeardown) {
     ...(node.kept === undefined ? {} : { kept: node.kept }),
     ...(node.attempts === undefined ? {} : { attempts: node.attempts }),
     ...(node.detail === undefined ? {} : { detail: node.detail }),
+    ...(node.stopUnproven === undefined ? {} : { stopUnproven: node.stopUnproven }),
   }
 }
 
