@@ -15,7 +15,7 @@ import { errorText } from './error-message'
 import { type WorkerReach, workerReachListeners } from './machine-wait'
 import { isTerminalNodeStatus } from './node-status'
 import { recordedOrder } from './recorded-order'
-import { owners } from './retained-owner-state'
+import { owners, readWindows } from './retained-owner-state'
 import { registerScopeRetainedOwner } from './retained-scope-owner'
 import { bindRunMoney } from './run-money'
 import {
@@ -73,7 +73,10 @@ import { createWorkerSlots, openSlotGroup } from './worker-slots'
 
 /** Create the reactive `Scope` a driver's `Agent.act` runs inside: spawn children on an atomically reserved conserved budget, settle via the `next()` cursor, journal for replay. */
 export function createScope<Out>(args: ScopeArgs): Scope<Out> {
-  if (args.depth === 0) args = { ...args, rootDeadlineAtMs: args.pool.readout().deadlineMs }
+  if (args.depth === 0) {
+    const { readWindow, pool } = args
+    args = { ...args, rootDeadlineAtMs: readWindow?.untilMs ?? pool.readout().deadlineMs }
+  }
   checkInIdleMs(args.deadlineCheckIn)
   const children = new Map<NodeId, LiveChild>()
   let admissionClosed = false
@@ -202,6 +205,7 @@ export function createScope<Out>(args: ScopeArgs): Scope<Out> {
       }),
     )
   })
+  if (args.readWindow !== undefined) readWindows.set(scope, args.readWindow)
   admissionSeals.set(scope as Scope<unknown>, () => {
     admissionClosed = true
   })

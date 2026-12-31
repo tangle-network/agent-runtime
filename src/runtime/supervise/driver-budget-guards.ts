@@ -1,3 +1,4 @@
+import { readWindows } from './retained-owner-state'
 import type { Budget, Scope } from './types'
 
 /** Spending already measured inside a reservation cannot return at settlement. */
@@ -20,6 +21,12 @@ export function budgetAdmissionStop(
     budget.usdStop !== undefined ||
     Object.values(budget.resources ?? {}).some((r) => !r.known || r.remaining <= 0)
   return exhausted ? 'budget-exhausted' : undefined
+}
+
+/** Why no analyst lens may start: a lens spends from its manager's pool with no reservation. A
+ *  deadline alone does not refuse one, because a manager can go on after its own time box. */
+export function lensStop(scope: Scope<unknown>): string | undefined {
+  return readWindows.has(scope) ? "the run's deadline has passed" : scope.budget?.usdStop
 }
 
 /** Stop when no work is in flight and a capped channel cannot fund another worker.

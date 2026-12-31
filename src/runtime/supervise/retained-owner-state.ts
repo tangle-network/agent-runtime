@@ -3,6 +3,7 @@ import type { AgentEnvironmentProvider } from '@tangle-network/agent-interface/e
 import type { RuntimeHooks } from '../../runtime-hooks'
 import type { RetainedRunAdmission, RetainedRunEnvironmentAdmission } from '../retained-run-types'
 import type { RetainedResumeSettings } from './contracts/supervisor-port'
+import type { ReadWindow } from './finished-read-back'
 import type {
   AcceptedModelChange,
   RetainedExecutorContext,
@@ -197,6 +198,18 @@ export function scopeOwnerTurnDispatched(scope: Scope<unknown>): boolean {
   const state = owners.get(scope)
   if (state === undefined || state.acceptedConsumed) return false
   return state.admissions.some((admission) => admission.phase === 'dispatched')
+}
+
+/** The open read window of a scope. `Scope.budget` keeps the recorded deadline meanwhile. */
+export const readWindows = new WeakMap<object, ReadWindow>()
+
+/** The budget this manager's own turn runs under. In a read window that is the window's end while a
+ *  dispatched turn is still unread; after it, and for a new turn, the passed deadline counts. */
+export function scopeOwnerTurnBudget(scope: Scope<unknown>): Scope<unknown>['budget'] {
+  const window = readWindows.get(scope)
+  return window !== undefined && scopeOwnerTurnDispatched(scope)
+    ? { ...scope.budget, deadlineMs: window.untilMs }
+    : scope.budget
 }
 
 /** The depth this scope's manager runs at (the run's root is 0), when its owner was registered. */

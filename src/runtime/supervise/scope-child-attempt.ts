@@ -134,7 +134,7 @@ export class ChildExecutionAttempt<C> {
       await teardownExecutor(
         executor,
         grace,
-        this.admission.deadlineAtMs,
+        this.admission.readUntilMs ?? this.admission.deadlineAtMs,
         this.now,
         live.askTeardown,
       )

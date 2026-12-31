@@ -27,6 +27,7 @@ import { errMessage } from './error-message'
 import type { Inbox, InboxLease } from './inbox'
 import { providerAttemptEvidence } from './materialization'
 import { addResourceSpend, withBudgetResources } from './resources'
+import { readWindows } from './retained-owner-state'
 import type { RouterTranscript } from './router-transcript'
 import { awaitRootWake } from './run-parking'
 import { meterRuntimeOwnedProviderAttempt } from './scope'
@@ -422,18 +423,18 @@ export class DriverBrainTurns {
     return true
   }
 
-  /** After a closed dollar limit stopped the turns: wait, with no model turn, for the workers that
-   *  are still running, so that ending this manager does not cut them off. */
+  /** After a closed dollar limit stopped the turns, or in a read window: wait, with no model turn,
+   *  for the workers that are still running, so that ending this manager does not cut them off. */
   async awaitRunningWork(): Promise<void> {
     const { scope, now, wakePolicy } = this
     const { coord } = this.surface
     const waits = () =>
-      scope.budget.usdStop !== undefined &&
+      (readWindows.has(scope) ||
+        (scope.budget.usdStop !== undefined && !deadlinePassed(scope, now))) &&
       scope.view.inFlight > 0 &&
       !coord.isStopped() &&
       coord.submittedResult() === undefined &&
-      !scope.signal.aborted &&
-      !deadlinePassed(scope, now)
+      !scope.signal.aborted
     while (waits()) {
       const controlClock = this.startControlClock()
       try {
@@ -446,11 +447,13 @@ export class DriverBrainTurns {
             debounceMs: wakePolicy.debounceMs,
           }),
         )
-        if (woken === undefined) return
+        if (woken === undefined) break
       } finally {
         if (controlClock !== undefined) clearInterval(controlClock)
       }
     }
+    // After a cancel or the window's end the run settles without this manager's check.
+    if (readWindows.has(scope)) scope.signal.throwIfAborted()
   }
 
   /** The conversation holding the folded messages dies with this loop; the next entry of this

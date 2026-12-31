@@ -4,6 +4,7 @@ import { RuntimeRunStateError } from '../../errors'
 import { RunCancellationReason } from './abortable'
 import { type BudgetPool, createBudgetPool } from './budget'
 import { environmentsLeftOpen, type RunEnvironmentPlaces } from './environment-places'
+import { openReadWindow, type ReadWindow } from './finished-read-back'
 import { newExecutionAttemptId } from './materialization'
 import { prepareScopeResume, type ScopeResumeState } from './recover-executors'
 import { ownerWorkspaceRetentionFailures } from './retained-owner-evidence'
@@ -30,6 +31,8 @@ export interface OpenedRunTree {
   /** The instant terminal wall-clock `ms` measures from. A resumed run anchors to the ORIGINAL
    *  root instant (the same anchor the absolute deadline uses), so its duration spans processes. */
   readonly runEpochMs: number
+  /** Open when the run was resumed after its deadline and a turn may still be read back. */
+  readonly readWindow?: ReadWindow
 }
 
 export async function openRunTree(opts: SupervisorOpts, now: () => number): Promise<OpenedRunTree> {
@@ -98,7 +101,17 @@ async function resumeRunTree(
   const pool = createBudgetPool(opts.budget, runEpochMs, poolRestore)
   await recordRootSegment(opts, events, runStartedAt, false)
   await recordRootReentered(opts, resumeFrom, runStartedAt)
-  return { rootAttemptId, runStartedAt, prior: events, resumeFrom, pool, runEpochMs }
+  const { deadlineMs } = pool.readout()
+  const readWindow = await openReadWindow(opts.journal, opts.runId, deadlineMs, now())
+  return {
+    rootAttemptId,
+    runStartedAt,
+    prior: events,
+    resumeFrom,
+    pool,
+    runEpochMs,
+    ...(readWindow === undefined ? {} : { readWindow }),
+  }
 }
 
 async function beginRunTree(
