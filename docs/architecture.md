@@ -719,8 +719,8 @@ within-run column splits into in-flight and across-round).
      REAL: grounded steer in the depth loop (strategy.ts), steer_agent down-leg
 
   ② ACROSS-ROUND (between rounds of a loop)
-     harvest this run's traces ──▶ corpus ──▶ render as SKILLS ──▶ inject into next round's profile.systemPrompt
-     → creates/grows the profile's SKILLS from its own experience
+     harvest this run's traces ──▶ corpus ──▶ render as LESSONS ──▶ add to next round's profile instructions
+     → grows the profile's INSTRUCTIONS from its own experience; a whole procedure belongs in resources.skills
      REAL: harvestCorpus (harvest-corpus.ts), renderCorpusToInstructions (personify/corpus.ts)
 
   ③ ACROSS-GENERATION (the flywheel)
