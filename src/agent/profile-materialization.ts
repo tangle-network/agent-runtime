@@ -31,7 +31,7 @@ export type AgentProfileMaterializationAxis =
 
 /** Declares which AgentProfile axes a concrete run path really carries. */
 export interface ProfileMaterializationContract {
-  /** Human-readable run path, e.g. `createSandboxAct` or `prompt-only-message`. */
+  /** Human-readable run path, e.g. `sandbox-profile-execution` or `prompt-only-message`. */
   name: string
   /** Profile axes this run path actually carries into execution. */
   axes: readonly AgentProfileMaterializationAxis[]
@@ -198,15 +198,6 @@ export const promptControlProfileMaterialization = defineProfileMaterializationC
 export const sandboxProfileMaterialization = defineProfileMaterializationContract({
   name: 'sandbox-profile-execution',
   axes: AGENT_PROFILE_MATERIALIZATION_AXES.filter((axis) => axis !== 'proxySecrets'),
-})
-
-/**
- * `createSandboxAct` sends the profile as `backend.profile`; its contract must match Sandbox.
- * `buildBackendOptions` also refuses unsupported secret fields before creating a box.
- */
-export const sandboxActProfileMaterialization = defineProfileMaterializationContract({
-  name: 'createSandboxAct',
-  axes: sandboxProfileMaterialization.axes,
 })
 
 /** Define the profile axes a concrete run path actually carries into execution. */

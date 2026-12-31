@@ -18,8 +18,12 @@
  */
 
 import type { AgentProfile } from '@tangle-network/agent-interface'
-import { type AgentGraph, promptHandle } from '@tangle-network/agent-runtime/kernel'
-import { type RunGraphTestOptions, runGraphWithTestBrain } from '../../src/testing'
+import {
+  type AgentGraph,
+  promptHandle,
+  type RunGraphOptions,
+  runGraph,
+} from '@tangle-network/agent-runtime/kernel'
 import { driverNode, leafSeam, printLedger, scriptedBrain, seen, workerNode } from './shared'
 
 const brief = promptHandle('delegates/worker-brief/v1')
@@ -29,7 +33,7 @@ const ITEMS = ['ticket-101', 'ticket-102', 'ticket-103', 'ticket-104']
 
 export function discoveredFanoutReduce(slots = 2): {
   graph: AgentGraph
-  opts: RunGraphTestOptions
+  opts: RunGraphOptions
   /** The most readers ever live at once. */
   peakLive: () => number
 } {
@@ -69,7 +73,7 @@ export function discoveredFanoutReduce(slots = 2): {
     live -= 1
   }
   const received: AgentProfile[] = []
-  const opts: RunGraphTestOptions = {
+  const opts: RunGraphOptions = {
     runId: 'fan',
     perWorker: { maxIterations: 4, maxTokens: 1_000 },
     workerSlots: slots,
@@ -103,7 +107,7 @@ export function discoveredFanoutReduce(slots = 2): {
 export async function main(): Promise<void> {
   for (const slots of [2, 4]) {
     const { graph, opts, peakLive } = discoveredFanoutReduce(slots)
-    const res = await runGraphWithTestBrain(graph, opts)
+    const res = await runGraph(graph, opts)
     printLedger(`discovered-fanout-reduce (workerSlots ${slots})`, res)
     console.log(`peak concurrent readers: ${peakLive()}`)
   }

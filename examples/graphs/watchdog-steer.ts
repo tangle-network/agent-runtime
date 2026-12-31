@@ -14,12 +14,13 @@
  */
 
 import type { AgentProfile } from '@tangle-network/agent-interface'
-import { type AgentGraph, promptHandle } from '@tangle-network/agent-runtime/kernel'
 import {
-  type RunGraphTestOptions,
-  runGraphWithTestBrain,
-  type ToolLoopChat,
-} from '../../src/testing'
+  type AgentGraph,
+  promptHandle,
+  type RunGraphOptions,
+  runGraph,
+} from '@tangle-network/agent-runtime/kernel'
+import type { ToolLoopChat } from '../../src/testing'
 import { leafSeam, offlineProfile, printLedger } from './shared'
 
 const brief = promptHandle('delegates/worker-brief/v1')
@@ -50,7 +51,7 @@ function onlineFinding(
   return undefined
 }
 
-export function watchdogSteer(): { graph: AgentGraph; opts: RunGraphTestOptions } {
+export function watchdogSteer(): { graph: AgentGraph; opts: RunGraphOptions } {
   // ── The topology: plain data ──
   const graph: AgentGraph = {
     nodes: [
@@ -119,7 +120,7 @@ export function watchdogSteer(): { graph: AgentGraph; opts: RunGraphTestOptions 
     return { content: 'done', toolCalls: [] }
   }
 
-  const opts: RunGraphTestOptions = {
+  const opts: RunGraphOptions = {
     runId: 'wd',
     makeLeafAgent: seam,
     brain,
@@ -132,7 +133,7 @@ export function watchdogSteer(): { graph: AgentGraph; opts: RunGraphTestOptions 
 
 export async function main(): Promise<void> {
   const { graph, opts } = watchdogSteer()
-  const res = await runGraphWithTestBrain(graph, opts)
+  const res = await runGraph(graph, opts)
   printLedger('watchdog-steer', res)
 }
 

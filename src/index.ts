@@ -21,11 +21,6 @@ export type {
   KnowledgeRequirement,
   RunRecord,
 } from '@tangle-network/agent-eval'
-/** Runtime's public names for agent-trace-contract's wire-id rule (`toW3CSpanId`, `toW3CTraceId`). */
-export {
-  toW3CSpanId as padSpanId,
-  toW3CTraceId as padTraceId,
-} from '@tangle-network/agent-trace-contract'
 // ── Backends ──────────────────────────────────────────────────────────
 export { createIterableBackend, createSandboxPromptBackend } from './backends'
 // ── Conversations ─────────────────────────────────────────────

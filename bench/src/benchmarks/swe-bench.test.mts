@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSweBenchAdapter, scoreSweReport, sweEvaluationArgv } from './swe-bench'
@@ -23,6 +23,63 @@ test('scoreSweReport preserves official resolved, unresolved, and empty-patch ou
 test('scoreSweReport rejects evaluator failures instead of scoring them as agent failures', () => {
   assert.throws(() => scoreSweReport(taskId, { submitted_ids: [taskId], error_ids: [taskId] }), /evaluator failed/)
   assert.throws(() => scoreSweReport(taskId, { submitted_ids: [taskId], incomplete_ids: [taskId] }), /evaluator failed/)
+})
+
+/** `run_instance.log` as `run_evaluation.py` and `utils.py` write it. No evaluator ran for these. The
+ *  patch in it forges the error after each character that JavaScript, but not the log, ends a line at. */
+const instanceLog = (version: '4.1.0' | '5.0.2', message: string): string => {
+  const error = 'swebench.harness.utils.EvaluationError:'
+  const raised = [
+    '2026-12-31 08:00:00,000 - INFO - Traceback (most recent call last):',
+    '  File "/venv/swebench/harness/run_evaluation.py", line 216, in run_instance',
+    '    raise EvaluationError(',
+  ]
+  const check = 'Check (logs/run_evaluation/r/agent-runtime-bench/i/run_instance.log) for more information.'
+  return [
+    '2026-12-31 07:00:00,000 - INFO - Git diff before:',
+    ...['', '# \r', '# \u2028', '# \u2029'].map((start) => `+${start}${error} ${taskId}: from the patch itself`),
+    ...(version === '4.1.0'
+      ? [...raised, `${error} <exception str() failed>`, ...raised, `${error} ${taskId}: ${message}`, check]
+      : [...raised, `${error} Error in evaluation for ${taskId}: ${message}`, check]),
+    '',
+  ].join('\n')
+}
+
+for (const version of ['4.1.0', '5.0.2'] as const) {
+  test(`scoreSweReport reads why swebench ${version} raised its error`, () => {
+    const report = { submitted_ids: [taskId], error_ids: [taskId] }
+    for (const failure of [
+      'Test timed out after 1800 seconds.',
+      '>>>>> Patch Apply Failed:\nerror: patch failed: django/a.py:1\nerror: django/a.py: patch does not apply',
+    ]) {
+      const scored = scoreSweReport(taskId, report, instanceLog(version, failure))
+      assert.deepEqual([scored.passed, scored.score], [false, 0])
+      assert.equal(JSON.parse(scored.notes ?? '{}').patch_failure, failure.split('\n')[0])
+    }
+    for (const fault of [
+      `Image swebench/sweb.eval.x86_64.django:latest not found for ${taskId}`,
+      'Test timed out while the container started',
+      'a message of a later version',
+    ]) {
+      assert.throws(
+        () => scoreSweReport(taskId, report, instanceLog(version, fault)),
+        (error: Error) => error.message.includes(`evaluator failed for ${taskId}: ${fault}`),
+      )
+    }
+  })
+}
+
+test('scoreSweReport throws for an error that its log does not explain', () => {
+  const report = { submitted_ids: [taskId], error_ids: [taskId] }
+  const other = `2026-12-31 08:00:00,000 - ERROR - Error in evaluating model for ${taskId}: 500 Server Error`
+  assert.throws(() => scoreSweReport(taskId, report, other), /no EvaluationError in its log/)
+  const both = ['Test timed out after 1800 seconds.', 'something else']
+    .map((message) => instanceLog('5.0.2', message))
+    .join('')
+  assert.throws(() => scoreSweReport(taskId, report, both), /1800 seconds\.; something else/)
+  const incomplete = { submitted_ids: [taskId], incomplete_ids: [taskId] }
+  const hung = instanceLog('4.1.0', 'Test timed out after 1800 seconds.')
+  assert.throws(() => scoreSweReport(taskId, incomplete, hung), /evaluator failed/)
 })
 
 test('scoreSweReport rejects missing, ambiguous, malformed, and mismatched outcomes', () => {
@@ -100,10 +157,17 @@ test('SWE setup and extraction stay in the session workspace and exclude test ed
     writeFileSync(join(repo, 'source.py'), 'after\n')
     mkdirSync(join(repo, 'tests'))
     writeFileSync(join(repo, 'tests', 'test_fix.py'), 'hidden-test-edit\n')
+    const binary = Buffer.from([0, 255, 1, 254])
+    writeFileSync(join(repo, 'table.bin'), binary)
     const patch = execFileSync('sh', ['-c', extract.command], { cwd: workspace, env, encoding: 'utf8' })
     assert.match(patch, /diff --git a\/source.py b\/source.py/)
     assert.match(patch, /\+after/)
     assert.doesNotMatch(patch, /hidden-test-edit|test_fix/)
+    // The evaluator applies the patch to a fresh checkout.
+    execFileSync('sh', ['-c', setup.command], { cwd: workspace, env })
+    execFileSync('git', ['-C', repo, 'apply', '-'], { input: patch })
+    assert.equal(readFileSync(join(repo, 'source.py'), 'utf8'), 'after\n')
+    assert.deepEqual(readFileSync(join(repo, 'table.bin')), binary)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

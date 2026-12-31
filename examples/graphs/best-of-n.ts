@@ -12,13 +12,17 @@
  */
 
 import type { AgentProfile } from '@tangle-network/agent-interface'
-import { type AgentGraph, promptHandle } from '@tangle-network/agent-runtime/kernel'
-import { type RunGraphTestOptions, runGraphWithTestBrain } from '../../src/testing'
+import {
+  type AgentGraph,
+  promptHandle,
+  type RunGraphOptions,
+  runGraph,
+} from '@tangle-network/agent-runtime/kernel'
 import { leafSeam, offlineProfile, printLedger, scriptedBrain } from './shared'
 
 const brief = promptHandle('delegates/worker-brief/v1')
 
-export function bestOfN(): { graph: AgentGraph; opts: RunGraphTestOptions } {
+export function bestOfN(): { graph: AgentGraph; opts: RunGraphOptions } {
   // ── The topology: plain data ──
   const graph: AgentGraph = {
     nodes: [
@@ -46,7 +50,7 @@ export function bestOfN(): { graph: AgentGraph; opts: RunGraphTestOptions } {
   }
 
   const received: AgentProfile[] = []
-  const opts: RunGraphTestOptions = {
+  const opts: RunGraphOptions = {
     runId: 'bon',
     workerSlots: 2,
     makeLeafAgent: leafSeam(received, {
@@ -77,7 +81,7 @@ export function bestOfN(): { graph: AgentGraph; opts: RunGraphTestOptions } {
 
 export async function main(): Promise<void> {
   const { graph, opts } = bestOfN()
-  const res = await runGraphWithTestBrain(graph, opts)
+  const res = await runGraph(graph, opts)
   printLedger('best-of-n', res)
 }
 

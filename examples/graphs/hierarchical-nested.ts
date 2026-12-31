@@ -17,8 +17,12 @@
  */
 
 import type { AgentProfile } from '@tangle-network/agent-interface'
-import { type AgentGraph, promptHandle } from '@tangle-network/agent-runtime/kernel'
-import { type RunGraphTestOptions, runGraphWithTestBrain } from '../../src/testing'
+import {
+  type AgentGraph,
+  promptHandle,
+  type RunGraphOptions,
+  runGraph,
+} from '@tangle-network/agent-runtime/kernel'
 import {
   driverNode,
   leafSeam,
@@ -31,7 +35,7 @@ import {
 
 const brief = promptHandle('delegates/worker-brief/v1')
 
-export function hierarchicalNested(): { graph: AgentGraph; opts: RunGraphTestOptions } {
+export function hierarchicalNested(): { graph: AgentGraph; opts: RunGraphOptions } {
   // ── The topology: plain data — `lead` holds the spawn grant, so it is a nested supervisor ──
   const graph: AgentGraph = {
     nodes: [
@@ -57,7 +61,7 @@ export function hierarchicalNested(): { graph: AgentGraph; opts: RunGraphTestOpt
     name: 'spawn_worker',
     arguments: { profile: { name: node }, task },
   })
-  const opts: RunGraphTestOptions = {
+  const opts: RunGraphOptions = {
     runId: 'h',
     workerSlots: 3,
     // The nested lead's brain: spawn its two workers, wait until BOTH have settled, finish.
@@ -84,7 +88,7 @@ export function hierarchicalNested(): { graph: AgentGraph; opts: RunGraphTestOpt
 
 export async function main(): Promise<void> {
   const { graph, opts } = hierarchicalNested()
-  const res = await runGraphWithTestBrain(graph, opts)
+  const res = await runGraph(graph, opts)
   printLedger('hierarchical-nested', res)
 }
 

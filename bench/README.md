@@ -55,7 +55,7 @@ agent-bench list
 ## SWE-bench judge setup (the one block not in HARNESS.md)
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install swebench   # SWE-bench harness
+python3 -m venv .venv && .venv/bin/pip install swebench==4.1.0   # SWE-bench harness; 5.x cannot grade our dataset
 pnpm install                                              # tsx + link parent
 # Docker daemon must be running (judges build/run per-instance images)
 ```

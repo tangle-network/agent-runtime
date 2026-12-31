@@ -4,8 +4,8 @@
  * sees over the wire. These types are the contract; the JSON schemas under
  * `tools/*` mirror them for the MCP `tools/list` advertisement.
  *
- * Async semantics: `delegate_ui_audit` returns a `taskId` immediately. The
- * product agent polls `delegation_status` until the task transitions to
+ * Async semantics: a consumer's own submit to the queue returns a `taskId`
+ * immediately. The agent polls `delegation_status` until the task transitions to
  * `completed` | `failed` | `cancelled`. `delegate_feedback` +
  * `delegation_history` are synchronous reads / writes against the local
  * task queue + feedback store.
@@ -14,13 +14,12 @@
  */
 
 import type { ResearchSource } from '../profiles/researcher'
-import type { UiFinding, UiLens } from '../profiles/ui-auditor/substrate'
 import type { DelegationTraceSpan } from './delegation-trace'
-import type { CoderOutput } from './detached-coder'
 
 /**
  * Every delegation profile a queued record can carry. One owner: the tool schemas and validators
  * that filter on a profile read this list, so a profile added here cannot be one a tool refuses.
+ * `ui-auditor` is retired: records written before 18.0 carry it, and nothing submits it.
  * @experimental
  */
 export const delegationProfiles = ['coder', 'researcher', 'ui-auditor'] as const
@@ -31,14 +30,7 @@ export type DelegationProfile = (typeof delegationProfiles)[number]
 /** @experimental */
 export type DelegationStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled'
 
-/**
- * Minimal `CoderTask` overrides exposed over the MCP wire. The full
- * `CoderTask` carries fields the kernel synthesizes from `goal` +
- * `repoRoot` — the agent only edits the few that materially gate
- * validator behavior.
- *
- * @experimental
- */
+/** @experimental The checks and limits a `coder` record ran under. */
 export interface DelegateCodeConfig {
   testCmd?: string
   typecheckCmd?: string
@@ -54,10 +46,7 @@ export interface DelegateCodeArgs {
   repoRoot: string
   /** Optional free-form context the agent surfaces in the prompt prelude. */
   contextHint?: string
-  /**
-   * When > 1, dispatches `multiHarnessCoderFanout` across the delegate's configured exact profiles
-   * and picks the highest-scoring passing patch. Default 1.
-   */
+  /** How many profiles wrote a patch for this task. Default 1. */
   variants?: number
   /** Validator + prompt overrides the agent knows for this repo. */
   config?: DelegateCodeConfig
@@ -149,73 +138,7 @@ export interface DelegationError {
 export type DelegationResultPayload =
   | { profile: 'coder'; output: CoderOutput }
   | { profile: 'researcher'; output: ResearchOutputShape }
-  | { profile: 'ui-auditor'; output: UiAuditorDelegationOutput }
-
-/**
- * Wire-shape of a completed UI-audit delegation. The `findings` array
- * contains every finding persisted to the workspace during the run,
- * already enriched with `id` and `createdAt` by the writer. `workspaceDir`
- * is the absolute path to the workspace; `indexFile` is the workspace-
- * relative path to the regenerated index.md.
- *
- * @experimental
- */
-export interface UiAuditorDelegationOutput {
-  workspaceDir: string
-  indexFile: string
-  findings: UiFinding[]
-  /** Total iterations the loop ran for this delegation. */
-  iterations: number
-}
-
-/** @experimental */
-export type UiAuditLensFilter = readonly UiLens[]
-
-/** Optional per-route capture spec the agent surfaces over the wire. */
-export interface DelegateUiAuditRoute {
-  /** Stable route name (used in screenshot filenames + finding metadata). */
-  name: string
-  /** Fully-qualified URL. */
-  url: string
-  /** Viewports to capture at. Defaults to `[{ width: 1280, height: 800 }]`. */
-  viewports?: readonly { width: number; height: number }[]
-  /** Default false. Full-page captures for the broad lenses. */
-  fullPage?: boolean
-  /** Selector to wait for before capture. */
-  waitFor?: string
-}
-
-/** @experimental */
-export interface DelegateUiAuditConfig {
-  /**
-   * Lenses to iterate. Default: every lens except `'other'`. Order is
-   * preserved — the driver iterates lens-by-lens.
-   */
-  lenses?: UiAuditLensFilter
-  /** Maximum total iterations across all (lens × route) pairs. Default 33 (11 lenses × 3 routes). */
-  maxIterations?: number
-  /** Maximum concurrent iterations within a single plan() round. Default 2. */
-  maxConcurrency?: number
-  /** Free-form product context surfaced to the judge. */
-  productContext?: string
-}
-
-/** @experimental */
-export interface DelegateUiAuditArgs {
-  /** Workspace root for the audit (absolute path). */
-  workspaceDir: string
-  /** Routes to audit. Must be non-empty. */
-  routes: readonly DelegateUiAuditRoute[]
-  /** Multi-tenant scope. */
-  namespace?: string
-  config?: DelegateUiAuditConfig
-}
-
-/** @experimental */
-export interface DelegateUiAuditResult {
-  taskId: string
-  estimatedDurationMs?: number
-}
+  | { profile: 'ui-auditor'; output: Readonly<Record<string, unknown>> }
 
 /**
  * Provider-neutral research output carried over the MCP boundary. The MCP
@@ -279,7 +202,8 @@ export interface DelegationHistoryEntry {
   taskId: string
   profile: DelegationProfile
   namespace?: string
-  args: DelegateCodeArgs | DelegateResearchArgs | DelegateUiAuditArgs
+  /** A retired profile's record keeps the arguments it was written with. */
+  args: DelegateCodeArgs | DelegateResearchArgs | Readonly<Record<string, unknown>>
   status: DelegationStatus
   feedback?: DelegationFeedbackSnapshot[]
   costUsd?: number
@@ -300,10 +224,15 @@ export interface DelegationHistoryResult {
   delegations: DelegationHistoryEntry[]
 }
 
-/**
- * Re-export `CoderTask` so callers wiring custom delegates don't have to
- * import from `./profiles` themselves.
- *
- * @experimental
- */
-export type { CoderOutput }
+/** @experimental The result a `coder` record holds. */
+export interface CoderOutput {
+  /** Branch the agent wrote the patch on. */
+  branch: string
+  /** Unified diff (`git diff <base>..HEAD`). */
+  patch: string
+  testResult: { passed: boolean; output: string }
+  typecheckResult: { passed: boolean; output: string }
+  diffStats: { filesChanged: number; insertions: number; deletions: number }
+  /** Optional reviewer commentary surfaced by the agent. */
+  reviewerNotes?: string
+}

@@ -21,11 +21,7 @@ import { discoverDurableSupervisionRun } from '../durable/supervision-discovery'
 import { FileCoordinationLog } from '../runtime/supervise/coordination-log'
 import type { StoredGraph } from '../runtime/supervise/graph-registry'
 import { nodeStreamFile, ROOT_STREAM_FILE } from '../runtime/supervise/root-stream'
-import {
-  legacySupervisorRunsRoot,
-  safeWorkerFile,
-  supervisorRunsRoot,
-} from '../runtime/supervise/run-layout'
+import { safeWorkerFile, supervisorRunsRoot } from '../runtime/supervise/run-layout'
 import { rootCoordinationOwner } from '../runtime/supervise/supervise-identity'
 import type { Spend, SpendChannel, SupervisedResult } from '../runtime/supervise/types'
 import { projectTopGraphRoutes, topGraphChecks } from './top-graph'
@@ -158,31 +154,28 @@ export function loadTopSnapshot(
   const report = (runId: string, sources: readonly TopSnapshotDiagnostic[]): void => {
     for (const source of sources) diagnostics.push({ ...source, runId })
   }
-  // `.loops` is the pre-rename state dir; runs already on disk there stay visible.
-  for (const runsRoot of [supervisorRunsRoot(root), legacySupervisorRunsRoot(root)]) {
-    if (!existsSync(runsRoot)) continue
-    for (const entry of readdirSync(runsRoot)) {
-      const dir = join(runsRoot, entry)
-      if (!isDirectory(dir)) continue
-      discovered += 1
-      const state = readSupervisorState(dir)
-      report(entry, state.diagnostics)
-      if (!state.value) continue
-      const journal = readJournal(dir)
-      const progress = readSourceFile(join(dir, 'progress.ndjson'), 'progress', 'progress.ndjson')
-      const workerEvents = readWorkerEventTails(dir)
-      report(entry, [...journal.diagnostics, ...progress.diagnostics, ...workerEvents.diagnostics])
-      supervisors.push(
-        buildSupervisorView(
-          state.value,
-          dir,
-          journal.value,
-          tailLines(progress.value, 8),
-          now,
-          workerEvents.value,
-        ),
-      )
-    }
+  const runsRoot = supervisorRunsRoot(root)
+  for (const entry of existsSync(runsRoot) ? readdirSync(runsRoot) : []) {
+    const dir = join(runsRoot, entry)
+    if (!isDirectory(dir)) continue
+    discovered += 1
+    const state = readSupervisorState(dir)
+    report(entry, state.diagnostics)
+    if (!state.value) continue
+    const journal = readJournal(dir)
+    const progress = readSourceFile(join(dir, 'progress.ndjson'), 'progress', 'progress.ndjson')
+    const workerEvents = readWorkerEventTails(dir)
+    report(entry, [...journal.diagnostics, ...progress.diagnostics, ...workerEvents.diagnostics])
+    supervisors.push(
+      buildSupervisorView(
+        state.value,
+        dir,
+        journal.value,
+        tailLines(progress.value, 8),
+        now,
+        workerEvents.value,
+      ),
+    )
   }
   supervisors.sort((a, b) => String(b.startedAt ?? '').localeCompare(String(a.startedAt ?? '')))
   return topSnapshot(root, now, supervisors, diagnostics, discovered)

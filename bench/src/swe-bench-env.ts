@@ -13,12 +13,12 @@
  * memorization. Always report this; never claim a "clean" frontier number from this arena alone.
  */
 import { execFile } from 'node:child_process'
-import { cpSync, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join, sep } from 'node:path'
 import { promisify } from 'node:util'
 import type { AgenticSurface, AgenticTask, AgenticTool, ArtifactHandle, SurfaceScore } from '@tangle-network/agent-runtime/kernel'
 import { runVenvPython } from './benchmarks/_harness'
-import { createSweBenchAdapter, type SweBenchAdapterOptions } from './benchmarks/swe-bench'
+import { createSweBenchAdapter, requireGradingHarness, SWE_PATCH_EXCLUDES, type SweBenchAdapterOptions } from './benchmarks/swe-bench'
 import type { BenchTask } from './benchmarks/types'
 import { absoluteSweTempDir } from './swe-temp'
 
@@ -126,11 +126,6 @@ for namespace in ("swebench", None):
 print(json.dumps(candidates))
 `
 
-const SWEBENCH_VERSION_SCRIPT = `
-import importlib.metadata
-print(importlib.metadata.version("swebench"))
-`
-
 /**
  * Cheap string pre-filter for an agent-supplied repo-relative path, applied before the path is
  * joined to a workspace root: rejects absolute paths and any `..` segment, strips a leading `./`.
@@ -149,6 +144,28 @@ export const jailPath = (_root: string, p: string): string | null => {
  * `/tmp/swe-x-evil` from matching the root `/tmp/swe-x`. Pure and side-effect-free.
  */
 export const isInsideJail = (jailRoot: string, real: string): boolean => real === jailRoot || real.startsWith(jailRoot + sep)
+
+/** Everything the agent changed, as the official flow takes it: stage all, then diff what is staged.
+ *  A plain `git diff` leaves out new files, and without `--binary` one binary file makes `git apply`
+ *  refuse the whole patch. The staging uses a copy of the index, so `git status` and
+ *  `git diff` in the workspace stay as the worker knows them. */
+async function workspacePatch(dir: string): Promise<string> {
+  const scratch = mkdtempSync(join(absoluteSweTempDir(), 'swe-index-'))
+  const index = join(scratch, 'index')
+  try {
+    copyFileSync(join(dir, '.git', 'index'), index)
+    const options = {
+      env: { ...process.env, GIT_INDEX_FILE: index },
+      maxBuffer: 20_000_000,
+      timeout: 60_000,
+    }
+    await exec('git', ['-C', dir, 'add', '-A'], options)
+    const { stdout } = await exec('git', ['-C', dir, 'diff', '--cached', '--binary', '--', '.', ...SWE_PATCH_EXCLUDES], options)
+    return stdout
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+}
 
 interface SweImageIdentity {
   id: string
@@ -286,6 +303,8 @@ export async function createSweBenchEnvironment(
   tasks: (offset: number, n: number) => Promise<AgenticTask[]>
   adapter: ReturnType<typeof createSweBenchAdapter>
 }> {
+  // Before a worker spends anything: with the wrong harness no task could be scored.
+  await requireGradingHarness()
   const adapter = createSweBenchAdapter(opts.adapterOptions)
   // WITH-TOOLS arm: expose the jailed `run` tool + use the run-aware seed prompt. Default OFF keeps
   // the established read/edit-only baseline byte-identical.
@@ -507,22 +526,13 @@ export async function createSweBenchEnvironment(
       return `ERROR: unknown tool ${name}`
     },
     async score(_task, handle): Promise<SurfaceScore> {
+      // A missing workspace, an unreadable diff or a failed grader throws: not scored, not a zero.
       const ws = workspaces.get(handle.id)
-      if (!ws) return { passes: 0, total: 1, errored: 1 }
-      let patch = ''
-      try {
-        const r = await exec('git', ['-C', ws.dir, 'diff'], { maxBuffer: 20_000_000, timeout: 60_000 })
-        patch = r.stdout
-      } catch {
-        patch = ''
-      }
+      if (!ws) throw new Error(`swe-bench-env: no workspace ${handle.id} to score`)
+      const patch = await workspacePatch(ws.dir)
       if (!patch.trim()) return { passes: 0, total: 1, errored: 0 }
-      try {
-        const s = await adapter.evaluate(ws.task, patch)
-        return { passes: s.passed ? 1 : 0, total: 1, errored: 0 }
-      } catch {
-        return { passes: 0, total: 1, errored: 1 }
-      }
+      const s = await adapter.evaluate(ws.task, patch)
+      return { passes: s.passed ? 1 : 0, total: 1, errored: 0 }
     },
     async close(handle) {
       const ws = workspaces.get(handle.id)

@@ -172,7 +172,6 @@ export {
 // is evidence a caller may need OUTSIDE a live run — reconciling a finished run, or auditing a seat
 // whose transport forwarded no usage at all.
 export * from './codex-rollout-store'
-export * from './completion'
 // A record's declared check: the frozen evaluator program Runtime runs in a fresh box on the
 // check account, as a manager's completion check and as a version chain's judge.
 export * from './declared-check'
@@ -419,7 +418,6 @@ export {
   type SandboxUsageLedger,
   sumSandboxUsage,
 } from './sandbox-events'
-export type { SandboxEvidenceReceipt } from './sandbox-evidence-retention'
 export {
   createSandboxToolPartState,
   mapSandboxEvent,
@@ -450,7 +448,7 @@ export { ROUTER_CLIENT_HEADER, sharedBoxRefusal, sharedWorkerClientName } from '
 // verifier and the live consumers) + the profile.mcp materializer.
 export * from './stdio-mcp-client'
 // The optimization suite: a domain = an Environment (5 hooks); a Strategy = how the
-// budget is spent to beat its check. Built-ins `sample`/`refine`; author your own with
+// budget is spent to beat its check. Built-ins `sample`/`refine`/`relay`/`board`; author your own with
 // `defineStrategy` (compose shot() + critique(), zero Supervisor ceremony); compare
 // with runBenchmark. The depth/breadth drivers are the reference implementations.
 export {
@@ -467,7 +465,9 @@ export {
   refine,
   runAgentic,
   type StrategyMessage,
+  type StrategyScoring,
   type StrategyShotResult,
+  type StrategyStop,
   type SurfaceScore,
   sample,
 } from './strategy'
@@ -487,7 +487,9 @@ export {
   strategyAuthorContract,
   strategyAuthorSystemPrompt,
 } from './strategy-author'
+export { type BoardOptions, board } from './strategy-board'
 export * from './strategy-evolution'
+export { relay } from './strategy-relay'
 export {
   type AgentTurnBackend,
   type AgentTurnInput,
@@ -791,7 +793,6 @@ export * from './supervise/run-context'
 export {
   cancelWorker,
   fileEscalateQuestion,
-  legacySupervisorRunDir,
   readWorkerCancellation,
   readWorkerSteerAcknowledgement,
   readWorkerSteerRequests,
@@ -903,13 +904,6 @@ export {
   type ToolStepInput,
   type TraceSource,
 } from './supervise/trace-source'
-// The SETTLE-time analyzer: collect a TraceSource's spans and run agent-eval's published batch
-// analyzers (buildTrajectory / stuckLoopView / toolWasteView) — the post-hoc half.
-export { analyzeTrace, type TrajectoryAnalysis } from './supervise/trajectory-recorder'
-// Untracked-artifact fidelity for cloned worker workspaces: `git clone` carries history only, and
-// real workspaces hold compiled build outputs as untracked files a worker's verify gate needs.
-// Promoted from the loops repo (#4519).
-export * from './supervise/untracked-clone'
 export type { UnavailablePausePolicy } from './supervise/upstream-unavailable'
 export { spendFromUsageEvents } from './supervise/usage-metering'
 export type {
@@ -917,10 +911,6 @@ export type {
   WorkerEventEntry,
   WorkerEventPage,
 } from './supervise/worker-events'
-// The bounded settle-evidence block a worker exposes so the brain's next decision is not authored
-// blind. Complementary to `CompletionEvidence` (a pointer), which this block is the target of.
-// Promoted from the loops repo (#4519).
-export * from './supervise/worker-evidence'
 // Exact cross-process attachment to a provider-retained worker process. The durable binding is
 // Runtime-owned and keyed by the supervised worker id; callers never inspect provider state.
 export {
@@ -940,7 +930,6 @@ export * from './supervise/worktree-cli-executor'
 // `selectValidWinner`.
 export * from './supervise/worktree-fanout'
 export * from './supervise-analysts'
-export * from './surface-diff'
 export * from './task-queue'
 // Profile-owned supervisor configuration. The raw driver constructor lives only under `/testing`;
 // production model execution enters through `supervise(AgentProfile)` — except the graph's root,

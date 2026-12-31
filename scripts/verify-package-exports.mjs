@@ -601,7 +601,6 @@ try {
           'driverAgent',
           'loadAgentImprovementProposalFixture',
           'loadAgentProfileImprovementFixture',
-          'runGraphWithTestBrain',
           'superviseWithTestBrain',
           'supervisorAgentWithTestBrain',
         ]
@@ -617,7 +616,6 @@ try {
         const kernel = await import('@tangle-network/agent-runtime/kernel')
         for (const name of [
           'driverAgent',
-          'runGraphWithTestBrain',
           'superviseWithTestBrain',
           'supervisorAgentWithTestBrain',
         ]) {
