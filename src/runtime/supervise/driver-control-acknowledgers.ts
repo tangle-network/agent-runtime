@@ -31,7 +31,7 @@ import {
   writeWorkerCancellation,
   writeWorkerSteerAcknowledgement,
 } from './run-layout'
-import { scopeNodeReaders } from './scope-observation'
+import { cancelOutcome, scopeNodeReaders } from './scope-observation'
 import type { Scope } from './types'
 
 const SPAWN_JOURNAL_FILE = 'spawn-journal.jsonl'
@@ -626,6 +626,17 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
         (n.id === request.worker || n.label === request.worker) && isTerminalNodeStatus(n.status),
     )
     const goneId = settledNode?.id ?? deps.coord.settled().find((w) => w.id === request.worker)?.id
+    const gone = goneId === undefined ? undefined : scopeNodeReaders.get(deps.scope)?.ended(goneId)
+    if (goneId !== undefined && gone?.status === 'cancelled' && !gone.stopped) {
+      write({
+        ...base,
+        effect: 'cancel_requested',
+        workerId: goneId,
+        detail: `worker '${goneId}' was told to stop before; termination not yet proven`,
+        terminated: [],
+      })
+      return
+    }
     if (goneId !== undefined) {
       write({
         ...base,
@@ -653,9 +664,10 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
     if (workerId === undefined) return
     const terminal = deliveredTerminal(workerId)
     if (terminal === undefined) return
-    if (terminal === 'down') {
-      // Runtime stopped waiting for the worker, but nothing has confirmed yet that it stopped.
-      if (scopeNodeReaders.get(deps.scope)?.ended(workerId)?.stopped === false) return
+    const outcome = cancelOutcome(scopeNodeReaders.get(deps.scope)?.ended(workerId))
+    // Runtime stopped waiting for the worker, but nothing has confirmed yet that it stopped.
+    if (outcome === 'stopping') return
+    if (terminal === 'down' && outcome !== 'not-live') {
       write({
         ...record,
         effect: 'cancelled',
@@ -671,7 +683,7 @@ export function createCancelAcknowledger(deps: CancelAcknowledgerDeps): {
       effect: 'not_live',
       observedAt: iso(),
       terminated: [],
-      detail: `worker '${workerId}' settled done despite the abort request; nothing was terminated`,
+      detail: `worker '${workerId}' ended by itself (${terminal}) despite the abort request; nothing was terminated`,
     })
   }
 

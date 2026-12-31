@@ -490,7 +490,7 @@ class ScopeSpawner<Out> {
       retention.closeRetainedWrites,
       budgetGranted,
       permit.ready,
-      args.signal.aborted && recovery !== undefined
+      recovery !== undefined && (args.signal.aborted || recovery.cancellation !== undefined)
         ? (args.resumeFrom?.events
             ?.flatMap((event) =>
               event.id === id && event.kind === 'reconciled' ? [event.spent] : [],

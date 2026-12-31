@@ -153,6 +153,7 @@ export function createProviderExecutor(
   state.fileOutputRequired = options.outputFile !== undefined
   state.pending = admittedEnvironmentId(retention) !== undefined
   state.workspaceControlRef = admittedControlRef(retention)
+  state.dispatchedRun = state.workspaceControlRef
   state.providerSessionId = state.workspaceControlRef?.sessionId ?? null
   let executor!: Executor<unknown>
   const scope: ProviderExecutorScope = {
@@ -259,7 +260,7 @@ export function createProviderExecutor(
     cancel: (request) => cancelExecution(scope, request),
     teardown: (_grace) => teardownExecution(scope),
     heldEnvironments: () => heldEnvironments(scope),
-    executionStopped: () => state.harnessStopped,
+    executionStopped: () => state.harnessStopped && state.currentRun !== undefined,
     heldForContinuation: () => heldForContinuation(scope),
     releaseRetained: scope.nativeControl.withoutRunningHarness((signal) =>
       releaseRetainedExecution(scope, signal),
@@ -303,7 +304,8 @@ async function cancelExecution(
   request: ExecutorCancellationRequest,
 ): Promise<ExecutorCancellation> {
   const { state, provider } = scope
-  const retained = state.retained
+  // The handle of an earlier turn cannot stop the turn that is starting now.
+  const retained = state.retainedSuperseded ? undefined : state.retained
   if (retained) {
     // A concurrent teardown must preserve the source while the exact stop is unresolved.
     if (!state.harnessStopped) state.workspacePreservationRequired = true
@@ -311,6 +313,7 @@ async function cancelExecution(
     const acknowledgement = await retained.cancel(request)
     if (
       state.retained === retained &&
+      !state.retainedSuperseded &&
       sameControlCoordinates(retained.controlRef, target) &&
       acknowledgement.status !== 'conflict' &&
       (acknowledgement.effect === 'cancelled' || acknowledgement.effect === 'not_live')

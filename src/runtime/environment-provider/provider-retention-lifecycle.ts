@@ -6,7 +6,7 @@ import {
   type RetainedNativeStop,
   stopRetainedNativeExecution,
 } from '../retained-native-stop'
-import { awaitAbortable } from '../retained-run-binding'
+import { awaitAbortable, sameControlCoordinates } from '../retained-run-binding'
 import type { RetainedRunHandle } from '../retained-run-types'
 import { bindRuntimeLimits, limitTimeoutSignal, runtimeLimitMs } from '../runtime-limits'
 import { armAcceptedResultGrace, isDeadlineAbortReason } from '../supervise/deadline'
@@ -16,6 +16,8 @@ import { admittedEnvironmentId } from './provider-environment-teardown'
 
 interface ProviderNativeControlState {
   readonly retained: RetainedRunHandle | undefined
+  readonly retainedSuperseded: boolean
+  readonly currentRun: AgentExactRunControlRef | undefined
   harnessStopped: boolean
   workspacePreservationRequired: boolean
   workspaceRunActive: boolean
@@ -30,7 +32,9 @@ export function createProviderNativeControl(
   managerStop: AbortSignal | undefined,
   state: ProviderNativeControlState,
 ) {
-  let nativeStop: Promise<RetainedNativeStop | undefined> | undefined
+  let nativeStop:
+    | { readonly run: AgentExactRunControlRef; readonly answer: Promise<RetainedNativeStop> }
+    | undefined
   const cancelRetainedOnManagerStop = (handle: RetainedRunHandle): void => {
     if (managerStop === undefined) return
     const cancel = (): void => {
@@ -52,28 +56,41 @@ export function createProviderNativeControl(
     else managerStop.addEventListener('abort', stop, { once: true })
   }
   /** Stop the native harness of this executor's retained execution, which local observation ending
-   *  never stops. Undefined when nothing was dispatched. */
+   *  never stops. Undefined when nothing was dispatched. A turn whose dispatch was not answered
+   *  cannot be named: the turn before it is stopped then, so that a release can go on. */
   const stopNativeExecution = (signal?: AbortSignal): Promise<RetainedNativeStop | undefined> => {
-    if (nativeStop !== undefined) return nativeStop
-    const controlRef = state.retained?.controlRef ?? admittedControlRef(retention)
+    const controlRef =
+      state.currentRun ?? state.retained?.controlRef ?? admittedControlRef(retention)
     if (controlRef === undefined) return Promise.resolve(undefined)
+    if (nativeStop !== undefined && sameControlCoordinates(nativeStop.run, controlRef))
+      return nativeStop.answer
+    const handle =
+      state.retained !== undefined && sameControlCoordinates(state.retained.controlRef, controlRef)
+        ? state.retained
+        : undefined
     state.workspacePreservationRequired = true
     const timeout = limitTimeoutSignal(runtimeLimitMs('native-stop-seconds'))
-    const stopping = stopRetainedNativeExecution({
+    const answer: Promise<RetainedNativeStop> = stopRetainedNativeExecution({
       now: retention?.now,
       provider,
       controlRef,
-      ...(state.retained === undefined ? {} : { handle: state.retained }),
+      ...(handle === undefined ? {} : { handle }),
       signal: signal === undefined ? timeout : AbortSignal.any([timeout, signal]),
     }).then((stop) => {
       if (stop.effect === 'cancelled' || stop.effect === 'not_live') {
-        state.harnessStopped = true
-        state.workspacePreservationRequired = false
-      } else if (nativeStop === stopping) nativeStop = undefined
+        // A turn dispatched since then is not stopped by this answer.
+        if (
+          state.currentRun === undefined ||
+          sameControlCoordinates(state.currentRun, controlRef)
+        ) {
+          state.harnessStopped = true
+          state.workspacePreservationRequired = false
+        }
+      } else if (nativeStop?.answer === answer) nativeStop = undefined
       return stop
     })
-    nativeStop = stopping
-    return stopping
+    nativeStop = { run: controlRef, answer }
+    return answer
   }
   /** Stop a retained harness when its turn's deadline or explicit cancellation ends it. */
   const stopEndedHarness = async (signal: AbortSignal): Promise<void> => {

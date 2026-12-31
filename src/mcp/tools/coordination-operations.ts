@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { canonicalCandidateDigest } from '@tangle-network/agent-interface'
 import type { EventBus } from '../../runtime/supervise/event-bus'
-import { scopeNodeReaders } from '../../runtime/supervise/scope-observation'
+import { cancelOutcome, scopeNodeReaders } from '../../runtime/supervise/scope-observation'
 import type { NodeSnapshot } from '../../runtime/supervise/types'
 import type { McpToolDescriptor } from '../server'
 import type { CoordinationToolsOptions } from './coordination-contracts'
@@ -121,11 +121,9 @@ export function createOperatorOperations(deps: {
   const workers = scopeNodeReaders.get(opts.scope)
   /** How a requested cancel ended, once the worker's stop is confirmed. */
   const cancelEnd = (workerId: string): Pick<OperatorReceipt, 'state' | 'outcome'> | undefined => {
-    const ended = workers?.ended(workerId)
-    if (ended === undefined || (ended.status !== 'done' && !ended.stopped)) return undefined
-    return ended.status === 'cancelled'
-      ? { state: 'applied', outcome: 'cancelled' }
-      : { state: 'refused', outcome: 'not-live' }
+    const outcome = cancelOutcome(workers?.ended(workerId))
+    if (outcome === undefined || outcome === 'stopping') return undefined
+    return { state: outcome === 'cancelled' ? 'applied' : 'refused', outcome }
   }
   for (const operation of operations.values()) {
     const { state, workerId } = operation
@@ -176,6 +174,11 @@ export function createOperatorOperations(deps: {
   // A held message is delivered, or dropped, at any time after its first steer event.
   bus.subscribe(({ at, event }) => {
     if (event.type === 'steer') noteSteer(at, event.down)
+    if (event.type !== 'settled') return
+    // Most stops are confirmed by now, so the receipts are stored even if nobody asks for them.
+    for (const { state, workerId, operationId } of operations.values())
+      if (state === 'requested' && workerId === event.worker.id)
+        queueMicrotask(() => void receiptOf(operationId))
   })
 
   // The workers this endpoint can act on. A nested manager keeps its own workers' actions and

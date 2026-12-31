@@ -245,6 +245,16 @@ export function recordedEnd(
   return { status: node.status, stopped: released, released }
 }
 
+/** How a requested cancel ended. `stopping`: nothing has confirmed yet that the worker stopped. */
+export function cancelOutcome(
+  ended: EndedChild | undefined,
+): 'stopping' | 'cancelled' | 'not-live' | undefined {
+  if (ended === undefined) return undefined
+  if (ended.status === 'done') return 'not-live'
+  if (!ended.stopped) return 'stopping'
+  return ended.status === 'cancelled' ? 'cancelled' : 'not-live'
+}
+
 /** Runtime already owns an index of children. A lookup must return the same snapshot as
  * the public tree view without materializing the manager's entire history for each settle. */
 export const scopeNodeReaders = new WeakMap<
