@@ -10,10 +10,10 @@ import { owners, releaseTimeLeft } from './retained-owner-state'
 import {
   closeRetainedSlots,
   hasRetriableTeardowns,
-  nestedManagerScopeReaders,
   NestedScopeNeverMountedError,
-  releasingScopes,
+  nestedManagerScopeReaders,
   RETAINED_RELEASE_TIMEOUT_MS,
+  releasingScopes,
   retainedReleasers,
   retainedSlotClosers,
   retryUnconfirmedTeardowns,
