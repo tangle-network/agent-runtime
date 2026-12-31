@@ -184,6 +184,8 @@ export function createChildRetention({
       return admission.deadlineAtMs
     },
     ...(holdOnSettle === undefined ? {} : { holdOnSettle }),
+    // A continued worker already has its machine and goes on with work that was admitted.
+    ...(continuing === undefined ? { dollarStop: () => args.pool.readout().usdStop } : {}),
     ...(markRecoveryReady && continuing === undefined ? { onReady: markRecoveryReady } : {}),
     onAdmission,
     onResult,

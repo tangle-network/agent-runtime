@@ -180,6 +180,7 @@ async function meterDriverBrainCall(
       ...detail,
       ...(conversationTurn ? { conversation: conversationTurn(res) } : {}),
     },
+    { alreadySpent: true },
   )
   if (evidenceError !== undefined) throw evidenceError
   return res
@@ -402,6 +403,8 @@ export class DriverBrainTurns {
       coord.isStopped() ||
       scope.signal.aborted ||
       poolStarved(scope, opts.perWorker, opts.preserveOwnerTurns) ||
+      // Running workers do not reopen a dollar limit. A flow root's own turns cost nothing.
+      (!this.runtimeScheduled && scope.budget.usdStop !== undefined) ||
       deadlinePassed(scope, now) ||
       (!this.runtimeScheduled &&
         ownTurnsUnbounded(scope, this.poolTokens, this.driverTurns, opts.maxTurns))
@@ -417,6 +420,37 @@ export class DriverBrainTurns {
       opts.onProgressStop?.(decision.reason)
     }
     return true
+  }
+
+  /** After a closed dollar limit stopped the turns: wait, with no model turn, for the workers that
+   *  are still running, so that ending this manager does not cut them off. */
+  async awaitRunningWork(): Promise<void> {
+    const { scope, now, wakePolicy } = this
+    const { coord } = this.surface
+    const waits = () =>
+      scope.budget.usdStop !== undefined &&
+      scope.view.inFlight > 0 &&
+      !coord.isStopped() &&
+      coord.submittedResult() === undefined &&
+      !scope.signal.aborted &&
+      !deadlinePassed(scope, now)
+    while (waits()) {
+      const controlClock = this.startControlClock()
+      try {
+        const woken = await awaitRootWake(
+          scope,
+          coord.awaitWake({
+            signal: scope.signal,
+            heartbeatMs: wakePolicy.heartbeatMs,
+            quietWhileProgressing: true,
+            debounceMs: wakePolicy.debounceMs,
+          }),
+        )
+        if (woken === undefined) return
+      } finally {
+        if (controlClock !== undefined) clearInterval(controlClock)
+      }
+    }
   }
 
   /** The conversation holding the folded messages dies with this loop; the next entry of this

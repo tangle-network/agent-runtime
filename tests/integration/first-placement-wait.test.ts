@@ -14,6 +14,7 @@ import { providerAsExecutor } from '../../src/runtime/environment-provider/provi
 import { createInMemoryRunContext } from '../../src/runtime/supervise/run-context'
 import { createSupervisor } from '../../src/runtime/supervise/supervisor'
 import type { Agent, Settled } from '../../src/runtime/supervise/types'
+import { zeroSpend } from '../../src/runtime/util'
 import { durableRetainedProvider } from '../helpers/durable-retained-provider'
 import { testAgentProfile } from '../kernel/test-agent-profile'
 
@@ -90,7 +91,9 @@ async function service(roomAfter: number, now: () => number) {
         ...session,
         result: async () => {
           await ask('result', { name })
-          return { ...(await session.result()), usage: { inputTokens: 3, outputTokens: 2 } }
+          const cost = name === 'priced' ? { cost: 2 } : {}
+          const usage = { inputTokens: 3, outputTokens: 2, ...cost }
+          return { ...(await session.result()), usage }
         },
       }
     },
@@ -228,3 +231,116 @@ it.each(['worker', 'run'] as const)(
   },
   60_000,
 )
+
+it.each([
+  { maxUsd: 1, creates: 0, queued: 'down' },
+  { maxUsd: 3, creates: 1, queued: 'done' },
+])(
+  'a worker that waits for a machine while two dollars are spent under a limit of $maxUsd ends $queued',
+  async ({ maxUsd, creates, queued }) => {
+    const now = fastClock()
+    const { provider, asked } = await service(0, now)
+    // The service has no room for the first create, and has it once the other worker is paid for.
+    let paid = false
+    let refused = false
+    const crowded: AgentEnvironmentProvider = {
+      ...provider,
+      create: async (input) => {
+        const name = typeof input.profile === 'string' ? input.profile : input.profile.name
+        if (name !== 'queued') await vi.waitUntil(() => refused, { timeout: 5_000 * SPEED })
+        else if (!paid) {
+          refused = true
+          throw Object.assign(new Error('CAPACITY_EXHAUSTED'), {
+            code: 'CAPACITY_EXHAUSTED',
+            status: 503,
+          })
+        }
+        return provider.create(input)
+      },
+    }
+    let settled: Settled<unknown> | undefined
+    const result = await createSupervisor<unknown, unknown>().run(
+      {
+        name: 'root',
+        async act(_task, scope) {
+          const each = { maxIterations: 1, maxTokens: 10 }
+          for (const name of ['queued', 'priced'])
+            expect(
+              scope.spawn(worker(name, crowded, 'until-placed'), 'task', {
+                key: name,
+                label: name,
+                budget: each,
+              }).ok,
+            ).toBe(true)
+          for (let next = await scope.next(); next !== null; next = await scope.next()) {
+            if (next.handle.label === 'priced') paid = true
+            else settled = next
+          }
+          return 'finished'
+        },
+      },
+      'task',
+      {
+        ...createInMemoryRunContext(),
+        runId: `placement-dollar-limit-${maxUsd}`,
+        budget: { maxIterations: 4, maxTokens: 100, maxUsd },
+      },
+    )
+    const story = JSON.stringify(settled)
+    expect(settled?.kind, story).toBe(queued)
+    if (queued === 'down')
+      expect(story).toContain("the run's dollar limit of $1 is closed: $2 is spent")
+    // No environment is asked for once the limit is closed, and the unsent turn costs nothing.
+    expect(asked).toHaveLength(creates)
+    expect(result.spentTotal).toMatchObject({ usd: 2 })
+    expect(result.spentTotal.usdKnown).toBe(queued === 'done' ? false : undefined)
+  },
+  60_000,
+)
+
+it('counts a failed worker before the cleanup that frees its machine', async () => {
+  const seen: Array<string | undefined> = []
+  const result = await createSupervisor<unknown, unknown>().run(
+    {
+      name: 'root',
+      async act(_task, scope) {
+        const failing = Object.assign(
+          { name: 'failing', act: async () => 'unused' },
+          {
+            executorSpec: {
+              profile: testAgentProfile('failing'),
+              harness: null,
+              executor: {
+                runtime: 'failing-test-worker',
+                async *execute() {
+                  yield { kind: 'cost' as const, usd: 2 }
+                  throw new Error('the harness died')
+                },
+                resultArtifact: () => ({ outRef: 'none', out: undefined, spent: zeroSpend() }),
+                teardown: async () => {
+                  seen.push(scope.budget.usdStop)
+                  return { destroyed: true }
+                },
+              },
+            },
+          },
+        )
+        expect(scope.spawn(failing, 'task', { label: 'failing', budget }).ok).toBe(true)
+        const ended = (await scope.next())?.kind
+        seen.push(scope.budget.usdStop)
+        return ended
+      },
+    },
+    'task',
+    {
+      ...createInMemoryRunContext(),
+      runId: 'failed-before-cleanup',
+      budget: { maxIterations: 4, maxTokens: 100, maxUsd: 1 },
+    },
+  )
+  expect(result).toMatchObject({ kind: 'winner', out: 'down' })
+  expect(seen).toHaveLength(2)
+  // The worker's last request has no known price, so the limit is closed in both readings.
+  expect(new Set(seen).size, JSON.stringify(seen)).toBe(1)
+  expect(seen[0]).toContain("the run's dollar limit of $1 is closed")
+})

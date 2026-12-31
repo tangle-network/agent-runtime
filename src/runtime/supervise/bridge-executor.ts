@@ -270,6 +270,7 @@ export const bridgeExecutor: ExecutorFactory<unknown> = (spec, ctx) => {
         sessionId,
         maxTurns,
         ...(ctx.node?.maxUsd === undefined ? {} : { maxUsd: ctx.node.maxUsd }),
+        ...(ctx.node?.underDollarLimit ? { underDollarLimit: true } : {}),
         maxReconnects,
         traceHeaders,
         inbox,

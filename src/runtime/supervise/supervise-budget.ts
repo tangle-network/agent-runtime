@@ -15,7 +15,8 @@ export function exhaustedBudgetChannels(
   const spent: string[] = []
   if (budget.tokensCapped !== false && budget.tokensLeft <= 0)
     spent.push(`tokens: ${-budget.tokensLeft} over the cap`)
-  if (budget.usdCapped && budget.usdLeft <= 0)
+  if (budget.usdStop !== undefined) spent.push(`usd: ${budget.usdStop}`)
+  else if (budget.usdCapped && budget.usdLeft <= 0)
     spent.push(`usd: ${(-budget.usdLeft).toFixed(4)} over the cap`)
   for (const [name, resource] of Object.entries(budget.resources ?? {})) {
     if (!resource.known) spent.push(`resource ${name}: unmetered`)

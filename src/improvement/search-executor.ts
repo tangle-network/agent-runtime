@@ -691,9 +691,8 @@ async function holdFleet(
           result ? spendOf(result) : refusedBeforeWork ? noSpend() : unknownSpend(),
         )
       } catch {
-        // The pool has committed the spend and, for an unknown dollar cost under its cap,
-        // closed dollar admission; its next reservation refuses and stops the searches that
-        // share it. The cell's own result stands.
+        // The pool committed the spend before it threw, and its next reservation refuses and
+        // stops the searches that share it. The cell's own result stands.
       }
     },
   }

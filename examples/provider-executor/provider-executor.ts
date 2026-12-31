@@ -234,8 +234,8 @@ async function main(): Promise<void> {
       describe: 'the worker emitted the expected line',
     },
     // No dollar cap: no provider event carries a billing receipt, so this executor reports its
-    // spend as `usdKnown: false`. A dollar-capped pool REFUSES an unknown dollar cost rather than
-    // comparing against a floor, which is the correct behavior and would stop this run.
+    // spend as `usdKnown: false`. Under a dollar cap a finished worker keeps its result, but its
+    // unknown cost closes the cap, so this run could start no second worker.
     budget: { maxIterations: 10, maxTokens: 200_000 },
     perWorker: { maxIterations: 1, maxTokens: 50_000 },
     runId: 'provider-executor-example',
