@@ -173,29 +173,3 @@ export function generateDelegationSpanId(): string {
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('')
 }
-
-/**
- * Fan one `LoopTraceEvent` stream into several emitters — e.g. the
- * process-wide OTEL exporter AND the per-delegation journal collector.
- * `undefined` entries are skipped; returns `undefined` when nothing is left
- * so callers keep the kernel's "no emitter, no events" fast path.
- *
- * @experimental
- */
-export function composeLoopTraceEmitters(
-  ...emitters: ReadonlyArray<LoopTraceEmitter | undefined>
-): LoopTraceEmitter | undefined {
-  const live = emitters.filter((e): e is LoopTraceEmitter => e !== undefined)
-  if (live.length === 0) return undefined
-  if (live.length === 1) return live[0]
-  return {
-    emit(event: LoopTraceEvent): void | Promise<void> {
-      const pending: Promise<void>[] = []
-      for (const emitter of live) {
-        const result = emitter.emit(event)
-        if (result) pending.push(result)
-      }
-      if (pending.length > 0) return Promise.all(pending).then(() => undefined)
-    },
-  }
-}

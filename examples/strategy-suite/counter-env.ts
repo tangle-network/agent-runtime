@@ -56,8 +56,10 @@ export const counterEnv: Environment = {
   // The deployable CHECK — your own success criterion, never an LLM's opinion.
   async score(task, handle) {
     const goal = taskTarget(task)
-    const count = counters.get(handle.id)?.count ?? 0
-    return { passes: Math.min(count, goal), total: goal, errored: 0 }
+    const counter = counters.get(handle.id)
+    // A check that cannot run throws: a zero would blame the agent.
+    if (!counter) throw new Error(`counter ${handle.id} is closed or unknown`)
+    return { passes: Math.min(counter.count, goal), total: goal, errored: 0 }
   },
   async close(handle) {
     counters.delete(handle.id)

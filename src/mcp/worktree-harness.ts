@@ -3,9 +3,8 @@
  * The ONE worktree-harness execution core. The physical act — run a supervisor-authored
  * `AgentProfile` on a local coding-harness CLI (claude / codex / opencode / pi / kimi-code) against a fresh git
  * worktree off `repoRoot`, capture the diff, derive the test/typecheck PASS signals, then clean
- * up — lives here ONCE. Two executors adapt it to two ports without re-implementing it:
- *   - `createWorktreeCliExecutor` — the `Scope`/`Supervisor` leaf `Executor`.
- *   - `createInProcessExecutor`   — the `runAgentRounds` `SandboxClient` / coder-delegate path.
+ * up — lives here ONCE. `createWorktreeCliExecutor` adapts it to the `Scope`/`Supervisor` leaf
+ * `Executor` port without re-implementing it.
  *
  * §1.5 by construction: prompt + model reach the direct invocation, while file-backed resources
  * are lowered by the shared profile materializer and applied before spawn. Resource instructions

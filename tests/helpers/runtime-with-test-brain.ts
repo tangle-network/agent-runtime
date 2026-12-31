@@ -1,12 +1,3 @@
-import type {
-  AgentGraph,
-  RunGraphOptions,
-  RunGraphTestOptions,
-} from '../../src/runtime/supervise/graph'
-import {
-  runGraphWithTestBrain,
-  runGraph as runProfileGraph,
-} from '../../src/runtime/supervise/graph'
 import type { SuperviseOptions, SuperviseTestOptions } from '../../src/runtime/supervise/supervise'
 import {
   supervise as superviseProfile,
@@ -31,13 +22,6 @@ export function superviseForTest(
   return 'brain' in options
     ? superviseWithTestBrain(profile, task, options)
     : superviseProfile(profile, task, options)
-}
-
-/** Route deterministic graph tests through the explicit test-only brain entry. */
-export function runGraphForTest(graph: AgentGraph, options: RunGraphOptions | RunGraphTestOptions) {
-  return 'brain' in options
-    ? runGraphWithTestBrain(graph, options)
-    : runProfileGraph(graph, options)
 }
 
 /** Route deterministic supervisor construction through the explicit test-only brain entry. */

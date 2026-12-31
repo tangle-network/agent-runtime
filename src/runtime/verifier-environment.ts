@@ -17,8 +17,9 @@
  *
  * The worker gets one built-in tool — `submit_answer` — plus any read-only domain tools
  * the caller adds (a calculator, a retrieval call, a style guide lookup). Every
- * submission is kept; `score()` checks the BEST submission (keep-best is the measured
- * law: workers reach correct answers then revise past them). The refine strategy's
+ * submission is kept; by default `score()` checks the BEST submission, because workers reach
+ * correct answers then revise past them. Every submission is then a guess, and a strategy that
+ * submits more often guesses more: set `counts: 'last'` to compare strategies. The refine strategy's
  * critic reads the submission trajectory like any other trace, so iterate-with-feedback
  * works unchanged on answer domains.
  *
@@ -33,8 +34,12 @@ import type { AgenticTask, AgenticTool, ArtifactHandle, SurfaceScore } from './s
 
 export interface VerifierEnvironmentOptions {
   name: string
-  /** The deployable check over a submitted answer. Graded via passes/total. */
+  /** The deployable check over a submitted answer. Graded via passes/total. Throw when it could
+   *  not run; a wrong answer is `passes: 0`. */
   check(task: AgenticTask, answer: string): Promise<SurfaceScore> | SurfaceScore
+  /** Which submission counts. Default `best`, which rewards submitting often. With `last`, an
+   *  artifact is worth the answer it was left with, as `scoring: 'final'` means elsewhere. */
+  counts?: 'best' | 'last'
   /** Extra domain tools (read-only helpers: calculator, retrieval, style lookup). */
   extraTools?: AgenticTool[]
   /** Executes the extra tools. Required when `extraTools` is set. */
@@ -50,25 +55,25 @@ interface AnswerState {
   submissions: string[]
 }
 
-const submitTool: AgenticTool = {
+const submitTool = (counts: 'best' | 'last'): AgenticTool => ({
   type: 'function',
   function: {
     name: 'submit_answer',
-    description:
-      'Submit your answer for evaluation. You may submit more than once — the best-scoring submission counts. Submit the COMPLETE final answer, not a fragment.',
+    description: `Submit your answer for evaluation. You may submit more than once — the ${counts === 'last' ? 'last' : 'best-scoring'} submission counts. Submit the COMPLETE final answer, not a fragment.`,
     parameters: {
       type: 'object',
       properties: { answer: { type: 'string', description: 'The complete final answer.' } },
       required: ['answer'],
     },
   },
-}
+})
 
 /** Any checkable task as an `Environment`, no tool surface required: the artifact is the worker's answer and the domain is one deployable `check` over it. */
 export function createVerifierEnvironment(opts: VerifierEnvironmentOptions): Environment {
   if (opts.extraTools?.length && !opts.callExtra) {
     throw new Error(`${opts.name}: extraTools requires callExtra`)
   }
+  const counts = opts.counts ?? 'best'
   const states = new Map<string, AnswerState>()
   let seq = 0
 
@@ -83,7 +88,7 @@ export function createVerifierEnvironment(opts: VerifierEnvironmentOptions): Env
     },
 
     async tools() {
-      return [submitTool, ...(opts.extraTools ?? [])]
+      return [submitTool(counts), ...(opts.extraTools ?? [])]
     },
 
     async call(handle, name, args) {
@@ -105,15 +110,16 @@ export function createVerifierEnvironment(opts: VerifierEnvironmentOptions): Env
       return `ERROR: unknown tool ${name}`
     },
 
-    // Keep-best across submissions — the measured law (workers reach correct answers,
-    // then revise past them; final-state scoring undersells every strategy).
     async score(task, handle) {
       const state = states.get(handle.id)
-      if (!state || state.submissions.length === 0) return { passes: 0, total: 1, errored: 0 }
+      if (!state) throw new Error(`${opts.name}: score() on a closed or unknown ${handle.id}`)
+      if (state.submissions.length === 0) return { passes: 0, total: 1, errored: 0 }
       let best: SurfaceScore = { passes: 0, total: 1, errored: 0 }
       const ratio = (s: SurfaceScore) => (s.total > 0 ? s.passes / s.total : 0)
-      for (const answer of state.submissions) {
+      for (const answer of counts === 'last' ? state.submissions.slice(-1) : state.submissions) {
         const s = await opts.check(task, answer)
+        // One answer that could not be scored leaves the best of them unknown.
+        if (!(s.total > 0)) return s
         if (ratio(s) > ratio(best)) best = s
       }
       return best

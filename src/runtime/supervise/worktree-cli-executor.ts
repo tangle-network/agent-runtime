@@ -7,9 +7,8 @@
  * (no `runAgentRounds`/virtual-SandboxInstance shim in between).
  *
  * This is a THIN adapter: the physical act (worktree → profile-aware harness invocation → diff →
- * checks → cleanup) lives ONCE in `runWorktreeHarness` (`../../mcp/worktree-harness`), shared with
- * the `runAgentRounds`/coder-delegate `createInProcessExecutor`. This executor only projects that core's
- * result onto the `Executor` port (artifact + spend) and owns the teardown point. The complete
+ * checks → cleanup) lives ONCE in `runWorktreeHarness` (`../../mcp/worktree-harness`). This executor
+ * only projects that core's result onto the `Executor` port (artifact + spend) and owns the teardown point. The complete
  * profile delivery — direct prompt/model plus materialized file-backed resources — lives there.
  *
  * Token accounting: ordinary harness CLI runs remain `budgetExempt`, and their `Spend` marks

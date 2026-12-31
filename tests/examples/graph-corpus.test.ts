@@ -2,8 +2,8 @@
  * The corpus examples (`examples/graphs/`) run offline end-to-end, and each one's DECISIVE ledger
  * facts hold. The examples come from what 660 Claude Workflow scripts actually do (counts in the
  * README catalog); each test asserts the ledger rows that make its pattern true, through the
- * example's exported factory and the shipped `runGraph` path (`runGraphWithTestBrain` for a graph
- * whose root is driven by a scripted brain). Nothing is mocked below the leaf seam and the driver
+ * example's exported factory and the shipped `runGraph` path (with a scripted `brain` for a graph
+ * whose root is a supervisor). Nothing is mocked below the leaf seam and the driver
  * brain; a flow graph (static-fanout-synthesize, per-item-pipeline, role-chain,
  * isolated-writers-integrate, conditional-skip, loop-until-dry, proof-gate, dependency-waves) has
  * no brain.
@@ -34,7 +34,6 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { digestOfGraph, type GraphResult, runGraph } from '@tangle-network/agent-runtime/kernel'
-import { runGraphWithTestBrain } from '@tangle-network/agent-runtime/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { arms, compareArms } from '../../examples/graphs/arm-comparison'
 import { conditionalSkip } from '../../examples/graphs/conditional-skip'
@@ -183,7 +182,7 @@ describe('examples/graphs corpus — every pattern runs offline with a truthful 
 
   it('discovered-fanout-reduce: N traversals on one edge, workerSlots live at a time, then the reducer', async () => {
     const { graph, opts, peakLive } = discoveredFanoutReduce(2)
-    const res = await runGraphWithTestBrain(graph, opts)
+    const res = await runGraph(graph, opts)
 
     expect(res.result.kind).toBe('winner')
     if (res.result.kind === 'winner') expect(res.result.out).toEqual({ items: 4 })
@@ -203,7 +202,7 @@ describe('examples/graphs corpus — every pattern runs offline with a truthful 
     // The control: the same run with workerSlots 4 has all four readers live together, so the
     // measurement sees the slot limit rather than a ceiling of its own.
     const wide = discoveredFanoutReduce(4)
-    const wideRes = await runGraphWithTestBrain(wide.graph, wide.opts)
+    const wideRes = await runGraph(wide.graph, wide.opts)
     expect(edgesOf(wideRes, 'delegates:lead->reader')).toHaveLength(4)
     expect(wide.peakLive()).toBe(4)
   })
@@ -294,7 +293,7 @@ describe('examples/graphs corpus — every pattern runs offline with a truthful 
 
   it("hierarchical-nested: the lead's workers run under the lead, the integrator under the planner", async () => {
     const { graph, opts } = hierarchicalNested()
-    const res = await runGraphWithTestBrain(graph, opts)
+    const res = await runGraph(graph, opts)
 
     expect(res.result.kind).toBe('winner')
     // Each row names the supervisor that made the delegation (#1774).
@@ -316,7 +315,7 @@ describe('examples/graphs corpus — every pattern runs offline with a truthful 
   it("hierarchical-nested: the planner cannot spawn a node on the lead's edge", async () => {
     const { graph, opts } = hierarchicalNested()
     const replies: string[] = []
-    const res = await runGraphWithTestBrain(graph, {
+    const res = await runGraph(graph, {
       ...opts,
       brain: async (messages) => {
         const tool = messages.filter((m) => m.role === 'tool').map((m) => String(m.content))

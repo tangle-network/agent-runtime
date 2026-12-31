@@ -10,7 +10,9 @@
  *   refine  — attempt → a critic reads the trace → steer the next → repeat. (iterate-with-feedback)
  *
  * Both run at equal budget through the Supervisor's conserved pool; the headline is the
- * paired lift of refine over sample. Author your own strategy with `defineStrategy`.
+ * paired lift of refine over sample. Author your own strategy with `defineStrategy`. Every
+ * strategy is scored on the artifacts it leaves (`scoring: 'final'`), so none gains from
+ * having been checked more often. Equal budget is equal shots, not equal tokens: docs/strategies.md.
  */
 
 import { pairedBootstrap, paretoFrontier } from '@tangle-network/agent-eval'
@@ -22,11 +24,14 @@ import {
   type AgenticTask,
   refine,
   runAgentic,
+  type StrategyScoring,
+  type StrategyStop,
   sample,
 } from './strategy'
 import type { Strategy } from './strategy-author'
 import { armDeadlineTimer } from './supervise/deadline'
 import { concreteModelId } from './supervise/model-policy'
+import { errorMessage } from './util'
 
 /** A checkable task domain — implement these 5 hooks and the suite does the rest. The
  *  same seam as `AgenticSurface`; `Environment` is the RL/gym-standard name for it. */
@@ -85,17 +90,27 @@ export interface BenchmarkCell {
   ms: number
   tokens: { input: number; output: number }
   tokensKnown: boolean
+  /** Shots as the strategy counts them; fewer than the budget when it stopped early. */
+  shots?: number
+  /** What `score` counts; absent when a hand-written driver does not say, or the cell failed. */
+  scoring?: StrategyScoring
+  /** Why the strategy stopped, when it says. */
+  stopped?: StrategyStop
 }
 
 export interface BenchmarkTaskRow {
   taskId: string
-  /** Per-strategy cells; absent when the task errored before completing all strategies. */
+  /** Per-strategy cells. A strategy whose environment failed has none. */
   cells?: Record<string, BenchmarkCell>
   /** Per-strategy failures on this task: the strategy competed, threw, and scored an
    *  honest zero — it loses, it does not poison the row. The message is kept so a later
    *  generation's author can see WHY a candidate died. */
   errors?: Record<string, string>
-  /** Why the task was excluded (infra/setup failure) — never silently dropped. */
+  /** Per-strategy environment faults on this task: its own `open`, `tools`, `score` or `close`
+   *  threw, or its check scored nothing. There is no cell and no zero. */
+  faults?: Record<string, string>
+  /** Why the task was excluded (infra/setup failure) — never silently dropped. One strategy's
+   *  environment fault excludes the task for all, so the means stay over the same tasks. */
   error?: string
 }
 
@@ -115,7 +130,11 @@ export interface BenchmarkStrategySummary {
 export interface BenchmarkReport {
   n: number
   excluded: number
-  /** Per-strategy means (keyed by strategy.name). */
+  /** Tasks on which the environment failed, per strategy; absent when it never did. Every one is
+   *  excluded for all. Different counts can mean that one strategy's own work breaks the check,
+   *  and then the exclusion spares it zeros. */
+  faults?: Record<string, number>
+  /** Per-strategy means (keyed by strategy.name). Empty when every task was excluded. */
   perStrategy: Record<string, BenchmarkStrategySummary>
   /** The full per-task × per-strategy table — the LOSSES an optimizer (GEPA, a
    *  strategy-author, an operator) consumes. Includes errored tasks with the reason. */
@@ -229,6 +248,35 @@ export async function preflightModels(
   }
 }
 
+/** @internal The environment as one run sees it, recording each throw from `open`, `tools`,
+ * `score` or `close`: those are the environment's faults. A check that left nothing to score is
+ * one too. A `call` that throws is a tool error the agent's loop handles. */
+export function faultRecording(environment: Environment, faults: string[]): Environment {
+  const recorded =
+    <A extends unknown[], R>(name: string, method: (...args: A) => Promise<R>) =>
+    async (...args: A): Promise<R> => {
+      try {
+        return await method(...args)
+      } catch (error) {
+        faults.push(`${name}: ${errorMessage(error)}`)
+        throw error
+      }
+    }
+  return {
+    name: environment.name,
+    open: recorded('open', (task) => environment.open(task)),
+    tools: recorded('tools', (task, handle) => environment.tools(task, handle)),
+    call: (handle, name, args) => environment.call(handle, name, args),
+    score: recorded('score', async (task, handle) => {
+      const scored = await environment.score(task, handle)
+      if (!(scored.total > 0 && scored.passes >= 0))
+        throw new Error(`nothing was scored (passes ${scored.passes}, total ${scored.total})`)
+      return scored
+    }),
+    close: recorded('close', (handle) => environment.close(handle)),
+  }
+}
+
 /** Run the requested strategies over the tasks, scored by the Environment's own check.
  *  Resilient: a task whose rollouts fail (transient infra) is excluded from the stats but
  *  reported in `perTask` with the error — never silently dropped. */
@@ -243,19 +291,22 @@ export async function runBenchmark(cfg: BenchmarkConfig): Promise<BenchmarkRepor
   const perTask = await pool(cfg.tasks, concurrency, async (task): Promise<BenchmarkTaskRow> => {
     const cells: Record<string, BenchmarkCell> = {}
     const errors: Record<string, string> = {}
+    const faults: Record<string, string> = {}
     let row: BenchmarkTaskRow
     try {
       // Per-strategy isolation: one strategy throwing (a broken authored candidate, a
       // hallucinated tool name) must not destroy the other strategies' cells for the
       // task. The thrower scores an honest zero — it competed, it failed, it loses.
       for (const s of strategies) {
+        const seen: string[] = []
         try {
           const r = await runAgentic({
             ...cfg.worker,
-            surface: cfg.environment,
+            surface: faultRecording(cfg.environment, seen),
             task,
             strategy: s,
             budget,
+            scoring: 'final',
             ...(cfg.hooks ? { hooks: cfg.hooks } : {}),
           })
           cells[s.name] = {
@@ -267,6 +318,9 @@ export async function runBenchmark(cfg: BenchmarkConfig): Promise<BenchmarkRepor
             ms: r.ms,
             tokens: r.tokens,
             tokensKnown: r.tokensKnown,
+            shots: r.shots,
+            ...(r.scoring ? { scoring: r.scoring } : {}),
+            ...(r.stopped ? { stopped: r.stopped } : {}),
           }
         } catch (e) {
           errors[s.name] = e instanceof Error ? e.message.slice(0, 300) : String(e)
@@ -284,11 +338,20 @@ export async function runBenchmark(cfg: BenchmarkConfig): Promise<BenchmarkRepor
             tokensKnown: false,
           }
         }
+        if (seen.length > 0) {
+          faults[s.name] = seen[0]!.slice(0, 300)
+          delete cells[s.name]
+          delete errors[s.name]
+        }
       }
+      const faulted = Object.entries(faults).map(([name, fault]) => `${name} (${fault})`)
       row = {
         taskId: task.id,
         cells,
         ...(Object.keys(errors).length > 0 ? { errors } : {}),
+        ...(faulted.length > 0
+          ? { faults, error: `environment fault, not compared: ${faulted.join(', ')}` }
+          : {}),
       }
     } catch (e) {
       row = { taskId: task.id, error: e instanceof Error ? e.message.slice(0, 300) : String(e) }
@@ -299,12 +362,13 @@ export async function runBenchmark(cfg: BenchmarkConfig): Promise<BenchmarkRepor
   })
 
   const ok = perTask.filter(
-    (r): r is BenchmarkTaskRow & { cells: Record<string, BenchmarkCell> } => !!r.cells,
+    (r): r is BenchmarkTaskRow & { cells: Record<string, BenchmarkCell> } => !!r.cells && !r.error,
   )
   const mean = (xs: number[]) => (xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : 0)
   const perStrategy: Record<string, BenchmarkStrategySummary> = {}
   for (const s of strategies) {
     const cells = ok.map((r) => r.cells[s.name]).filter((c): c is BenchmarkCell => !!c)
+    if (cells.length === 0) continue
     perStrategy[s.name] = {
       score: mean(cells.map((c) => c.score)),
       resolved: mean(cells.map((c) => (c.resolved ? 1 : 0))),
@@ -322,9 +386,13 @@ export async function runBenchmark(cfg: BenchmarkConfig): Promise<BenchmarkRepor
     ],
   ).frontier.map((c) => c.name)
 
+  const faults = strategies.map(
+    ({ name }) => [name, perTask.filter((row) => row.faults?.[name] !== undefined).length] as const,
+  )
   const report: BenchmarkReport = {
     n: ok.length,
     excluded: perTask.length - ok.length,
+    ...(faults.some(([, count]) => count > 0) ? { faults: Object.fromEntries(faults) } : {}),
     perStrategy,
     perTask,
     pareto: frontier,
@@ -355,11 +423,29 @@ export function printBenchmarkReport(report: BenchmarkReport): void {
       `  ${(report.pareto.includes(s) ? `${s} *` : s).padEnd(16)} ${pct(v.score).padStart(7)} ${pct(v.resolved).padStart(9)} ${`$${v.usd.toFixed(3)}`.padStart(8)} ${(v.ms / 1000).toFixed(0).padStart(6)}s`,
     )
   if (report.pareto.length) console.log(`  * = on the (score, $) Pareto frontier`)
+  if (report.n === 0) console.log('  no task was measured, so nothing was compared')
   for (const row of report.perTask)
     if (row.error) console.log(`  ⚠ ${row.taskId}: ${row.error.slice(0, 120)}`)
+  const faults = Object.entries(report.faults ?? {})
+  if (faults.length > 0)
+    console.log(`  environment faults: ${faults.map(([s, count]) => `${s} ${count}`).join(', ')}`)
+  if (new Set(faults.map(([, count]) => count)).size > 1)
+    console.log(
+      '  ⚠ the faults differ between strategies: one whose own work breaks the check is spared its zeros, so these scores may favour it',
+    )
+  const measured = report.perTask.filter((row) => !row.error)
+  for (const name of Object.keys(report.perStrategy)) {
+    const cells = measured.flatMap((row) => row.cells?.[name] ?? [])
+    const early = cells.filter((cell) => cell.stopped === 'reviewer').length
+    if (early > 0) console.log(`  ${name}: its reviewer ended ${early}/${cells.length} runs early`)
+    if (cells.some((cell) => cell.shots !== undefined && cell.scoring !== 'final'))
+      console.log(`  ⚠ ${name}: not scored on the state it left, so not comparable`)
+  }
   const l = report.refineVsSample
   if (l) {
     const sig = l.low > 0 ? 'SIGNIF +' : l.high < 0 ? 'SIGNIF -' : 'n.s.'
-    console.log(`  refine − sample: ${pp(l.mean)}  CI [${pp(l.low)}, ${pp(l.high)}]  (${sig})`)
+    console.log(
+      `  refine − sample: ${pp(l.mean)}  CI [${pp(l.low)}, ${pp(l.high)}]  n=${l.n}  (${sig})`,
+    )
   }
 }

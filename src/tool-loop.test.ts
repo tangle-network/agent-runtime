@@ -82,7 +82,6 @@ describe('runToolLoop', () => {
       isExecutableTool: isExec,
     })
     expect(r.stopReason).toBe('backstop')
-    expect(r.cappedOut).toBe(true)
     expect(r.toolResults.length).toBe(3)
   })
 

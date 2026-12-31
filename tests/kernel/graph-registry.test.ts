@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AgentProfile } from '@tangle-network/agent-interface'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { AgentGraph, GraphResult } from '../../src/runtime/supervise/graph'
+import { type AgentGraph, type GraphResult, runGraph } from '../../src/runtime/supervise/graph'
 import {
   digestOfGraph,
   graphFromStored,
@@ -22,7 +22,6 @@ import {
 } from '../../src/runtime/supervise/graph-registry'
 import { kernelPromptRegistry, promptHandle } from '../../src/runtime/supervise/prompt-registry'
 import type { Agent, AgentSpec, Executor, ExecutorResult } from '../../src/runtime/supervise/types'
-import { runGraphForTest } from '../helpers/runtime-with-test-brain'
 import { scriptedDriverBrain } from './scripted-brain'
 import { runtimeToolDeclarations, testAgentProfile } from './test-agent-profile'
 
@@ -113,7 +112,7 @@ async function runAndRecord(
   brain: () => ReturnType<typeof scriptedDriverBrain>,
   taskDigest: string,
 ): Promise<{ result: GraphResult; stored: Awaited<ReturnType<typeof recordGraphRun>> }> {
-  const result = await runGraphForTest(graph, {
+  const result = await runGraph(graph, {
     brain: brain(),
     registry: kernelPromptRegistry(),
     makeLeafAgent: leafSeam() as never,
@@ -153,7 +152,7 @@ describe('graph registry — the designer loop', () => {
     expect(replayed.nodes.map((n) => n.id)).toEqual(['root', 'worker'])
     expect(replayed.budget).toEqual(twoNodeGraph().budget)
 
-    const result = await runGraphForTest(replayed, {
+    const result = await runGraph(replayed, {
       brain: solvingBrain(),
       registry: kernelPromptRegistry(),
       makeLeafAgent: leafSeam() as never,

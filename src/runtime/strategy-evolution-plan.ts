@@ -33,8 +33,8 @@ const STRATEGY_EVOLUTION_DEFINITION = {
   node: 'the root strategy by name under the caller executionRef, or an authored module content-addressed by the sha256 of its source',
   edge: 'a text diff from the parent module source to the child; unknown from the root, which has no source here',
   admission:
-    'a module is refused when the reply carries none, it breaks the author contract, or it does not load a default Strategy',
-  cell: 'one runAgentic run on one task, metered as one paid call on the search cost ledger through the Runtime search executor; an environment fault during it is errored and retried, a thrown strategy is failed at score 0, anything else passed at its harness-verified score',
+    'a module is refused when the reply carries none, it breaks the author contract, or its default export is not what defineStrategy returned',
+  cell: 'one runAgentic run on one task, metered as one paid call on the search cost ledger through the Runtime search executor; an environment fault during it, or a check that scored nothing, is errored and retried, a thrown strategy is failed at score 0, anything else passed at the harness-verified score of the artifacts it left',
   proposer:
     'the author reads the strategy contract, the task tools, the train summary, the train results of every strategy and the parent source',
   ship: 'the claim shipped, re-derives from the ledger, cost accounting is complete, and the shipped finalist test lower bound exceeds 0',

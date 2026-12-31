@@ -29,9 +29,10 @@ import {
   pickBestGraph,
   promptHandle,
   recordGraphRun,
+  type RunGraphOptions,
+  runGraph,
   taskShapeDigest,
 } from '@tangle-network/agent-runtime/kernel'
-import { type RunGraphTestOptions, runGraphWithTestBrain } from '../../src/testing'
 import { driverNode, leafSeam, scriptedBrain, seen, workerNode } from './shared'
 
 const brief = promptHandle('delegates/worker-brief/v1')
@@ -49,7 +50,7 @@ const budget = { maxIterations: 40, maxTokens: 100_000 }
 export interface Arm {
   readonly name: string
   readonly graph: AgentGraph
-  readonly opts: RunGraphTestOptions
+  readonly opts: RunGraphOptions
 }
 
 const spawn = (node: string) => ({
@@ -161,7 +162,7 @@ export async function compareArms(registryDir: string): Promise<ArmComparison> {
   const all = arms()
   for (const arm of all) {
     const startedAt = new Date().toISOString()
-    const res = await runGraphWithTestBrain(arm.graph, arm.opts)
+    const res = await runGraph(arm.graph, arm.opts)
     const spent = res.result.spentTotal
     await recordGraphRun(registry, arm.graph, {
       graphDigest: digestOfGraph(arm.graph),

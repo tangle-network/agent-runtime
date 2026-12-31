@@ -34,10 +34,5 @@ export {
   type ProfileMaterializationIssue,
   type ValidateProfileMaterializationOptions,
 } from './profile-materialization'
-export {
-  type CreateSandboxActOptions,
-  createSandboxAct,
-  type SandboxActComposeOverrides,
-} from './sandbox-act'
 export type { AgentSurfaces, ResolvedSurface, SurfaceValidationIssue } from './surfaces'
 export { renderSurfaceIssues, validateSurfaces } from './surfaces'

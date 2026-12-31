@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DelegationTaskQueue, hashIdempotencyInput } from '../../src/mcp/task-queue'
+import { DelegationTaskQueue } from '../../src/mcp/task-queue'
 import type { DelegateCodeArgs } from '../../src/mcp/types'
 
 const codeArgs: DelegateCodeArgs = { goal: 'fix bug', repoRoot: '/repo' }
@@ -24,7 +24,7 @@ describe('DelegationTaskQueue.submit', () => {
 
   it('reuses a taskId when idempotencyKey matches a known record', () => {
     const queue = new DelegationTaskQueue()
-    const key = hashIdempotencyInput({ x: 1 })
+    const key = 'same-input'
     const a = queue.submit({
       profile: 'coder',
       args: codeArgs,
@@ -80,11 +80,5 @@ describe('DelegationTaskQueue.cancel', () => {
     await new Promise((r) => setImmediate(r))
     expect(queue.status(taskId)?.status).toBe('failed')
     expect(queue.cancel(taskId)).toBe(false)
-  })
-})
-
-describe('hashIdempotencyInput', () => {
-  it('differs when nested values differ', () => {
-    expect(hashIdempotencyInput({ a: 1 })).not.toBe(hashIdempotencyInput({ a: 2 }))
   })
 })

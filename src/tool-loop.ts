@@ -132,8 +132,6 @@ export interface ToolLoopResult {
   toolResults: Array<{ call: ToolLoopCall; label: string; outcome: ToolCallOutcome }>
   turns: number
   stopReason: ToolLoopStopReason
-  /** @deprecated Use `stopReason !== 'completed'` instead. */
-  cappedOut: boolean
   /** Each shortening, in order. Absent when every request carried the full history. */
   historyShortened?: HistoryShortened[]
 }
@@ -182,7 +180,7 @@ export async function runToolLoop(opts: RunToolLoopOptions): Promise<ToolLoopRes
   })
   let step = await steps.next()
   while (!step.done) step = await steps.next()
-  return { ...step.value, toolResults, cappedOut: step.value.stopReason !== 'completed' }
+  return { ...step.value, toolResults }
 }
 
 // ── Streaming variant (SSE chat runtimes + per-event telemetry) ────────────

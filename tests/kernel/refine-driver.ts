@@ -1,12 +1,4 @@
-import {
-  type CompletionAnalyst,
-  type CompletionPolicy,
-  type CompletionVerdict,
-  completionAuthorizes,
-  type Driver,
-  type Iteration,
-  type LoopPlanDescription,
-} from '../../src/runtime'
+import type { Driver, Iteration, LoopPlanDescription } from '../../src/runtime'
 
 /**
  * One topology decision for the next round — the move shape the scripted test
@@ -31,10 +23,6 @@ export interface ScriptedDriverOptions<Task, Output> {
   maxIterations?: number
   /** Max branches a single `fanout` move may dispatch (clamped). Default 4. */
   maxFanout?: number
-  /** Optional deployable, non-oracle completion analyst consulted (after a trace
-   *  exists) BEFORE the planner; an authorizing verdict stops the loop. */
-  complete?: CompletionAnalyst<Task, Output>
-  completionPolicy?: CompletionPolicy
   name?: string
 }
 
@@ -42,7 +30,7 @@ export interface ScriptedDriverOptions<Task, Output> {
  * Minimal scripted driver — test scaffolding only. Replays a fixed (or
  * function-computed) sequence of topology moves through the real `runAgentRounds`
  * kernel: it implements `plan`/`decide`/`describePlan`/`selectWinner` so kernel
- * coverage (abort, teardown, lineage prune/fork, completion stop) survives
+ * coverage (abort, teardown, lineage prune/fork) survives
  * without the deleted dynamic `createDriver`. It is NOT a model of an
  * agent-authored planner — it is the smallest deterministic vehicle the kernel
  * tests need. The presence of `describePlan` makes the kernel treat the driver
@@ -61,16 +49,6 @@ export function scriptedDriver<Task, Output>(
       if (history.length >= maxIterations) {
         pending = { kind: 'stop', rationale: `maxIterations (${maxIterations}) reached` }
         return []
-      }
-      if (opts.complete && history.length > 0) {
-        const verdict = (await opts.complete.assess({ task, history })) as CompletionVerdict
-        if (completionAuthorizes(verdict, opts.completionPolicy)) {
-          pending = {
-            kind: 'stop',
-            rationale: `complete (${verdict.determinism}): ${verdict.reasons ?? 'satisfied'}`,
-          }
-          return []
-        }
       }
       const move = await opts.planner({ task, history })
       // Clamp an over-wide fanout rather than reject (a budget concern).

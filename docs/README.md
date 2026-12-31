@@ -36,6 +36,7 @@ These are internal working documents: design theses, research narrative, and roa
 | [concepts.md](./concepts.md) | mental model | The product-API layer cake (chat turns, tasks, runs) — the onramp before the loop/strategy docs. |
 | [glossary.md](./glossary.md) | canonical vocabulary | One definition per term, grounded to `file:line`; drifted synonyms flagged. |
 | [improve.md](./improve.md) | improvement reference | The `improve()` call, the optimizer object, official GEPA and SkillOpt installs, surfaces, redaction, and the proposal→review→activation path. |
+| [strategies.md](./strategies.md) | comparing strategies | What `refine`, `relay`, `sample` and `board` differ in, which pair answers which question, how each is scored, and what stays confounded. |
 | [execution-model.md](./execution-model.md) | the picture | The unified `Executor` port (router/bridge/cli/sandbox/BYO) + two engines, driver vs worker, spawn mechanics. |
 | [agent-bus-protocol.md](./agent-bus-protocol.md) | normative protocol | The multi-agent call bus — depth limits, headers, refusal contract. |
 | [durability.md](./durability.md) | owner map | Every durability primitive across Runtime, Sandbox, Platform Workflows, Agent App, Hub and provider adapters: what each one durably owns, who uses it, and what survives a crash. |

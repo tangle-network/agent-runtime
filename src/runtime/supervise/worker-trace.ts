@@ -78,8 +78,8 @@ export function readWorkerTraceContext(ctx: WorkerTraceSeamCarrier): TraceContex
 }
 
 /**
- * The trace env to merge into a worker's environment — `TRACEPARENT` plus the legacy
- * `TRACE_ID` / `PARENT_SPAN_ID` pair (dual-written for one release) — EMPTY when the run
+ * The trace env to merge into a worker's environment — `TRACEPARENT` plus the older
+ * `TRACE_ID` / `PARENT_SPAN_ID` pair (see `trace-propagation.ts`) — EMPTY when the run
  * records no spans, which is what keeps the untraced path byte-identical. Merge it BELOW the
  * caller's own seam env so a deliberately-set id wins (see the precedence note above).
  */
