@@ -62,9 +62,7 @@ one contract without importing the Tangle sandbox SDK.
   - `src/runtime/in-process-sandbox-client.ts`
   - `src/runtime/supervise/runtime.ts`
   - `src/runtime/supervise/types.ts`
-  - `src/mcp/in-process-executor.ts`
   - `src/runtime/supervise/worktree-cli-executor.ts`
-  - `src/agent/sandbox-act.ts`
 - Installed package types:
   - `@tangle-network/sandbox@0.8.2`
   - `@tangle-network/agent-interface@0.14.0`
@@ -122,7 +120,7 @@ can see which profile fields are honored before a run starts.
 |---|---|---|---|
 | `runLoop` sandbox path | Managed sandbox | `SandboxClient.create` -> `SandboxInstance.streamPrompt` | Needs neutral create/stream/session/workspace contract. |
 | `SandboxLineage` | Managed sandbox with continuation/forking | `box.streamPrompt`, `box.session`, `box.checkpoint`, `box.fork` | Capabilities must say whether sessions, replay, checkpoint, and fork exist. |
-| `createSandboxAct` | Managed sandbox | `createSandboxForSpec` then `box.streamPrompt` | Must keep a direct "run this profile in an environment" entry point. |
+| `createSandboxPromptBackend` | Managed sandbox | `box.streamPrompt` on the caller's sandbox | Must keep a direct "run this profile in an environment" entry point. |
 | `sandboxExecutor` | Managed sandbox via `runLoop` | `Executor.execute` wraps a single sandbox run | Provider should expose an `Executor` view for supervise mode. |
 | `routerInlineExecutor` | Direct model call, no workspace | `Executor.execute` | Not an environment provider; keep as a task executor. |
 | `routerToolsInlineExecutor` | Host tool loop, no isolated workspace | `Executor.execute` plus `deliver` | Could stay executor-only, or implement a minimal provider with no workspace. |

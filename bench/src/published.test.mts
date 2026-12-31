@@ -3,7 +3,8 @@
  * A local OpenAI-compatible endpoint stands in for the target model: it plays the gold tool call for
  * `simple.email_sf_contact_phone_update` (update contact 003001's phone to +1-555-0101) or answers with no tool call. The
  * `limited_zapier` toolset offers the task's own tools directly (`zapier` puts them behind search and execute meta-tools).
- * The publisher's grader must pass the first and fail the second. Needs uv and network for the publisher's checkout.
+ * The publisher's grader must pass the first and fail the second. Needs uv and network for the publisher's checkout;
+ * EnterpriseOps-Gym and Harvey LAB start containers. No case is skipped: without its tools it fails.
  */
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
@@ -23,9 +24,6 @@ const SERVED = 'stand-in-model-2026-12-01'
 async function onlyRow(result: PublishedRun) {
   return validateRunRecord(JSON.parse((await readFile(result.runRecords, 'utf8')).trim()))
 }
-
-let uv = true
-try { execFileSync('uv', ['--version'], { stdio: 'ignore' }) } catch { uv = false }
 
 function assertGoldTask({ taskScores }: PublishedRun) {
   assert.deepEqual(taskScores.map(({ id, passed, score }) => ({ id, passed, score })), [{ id: TASK, passed: true, score: 1 }])
@@ -83,7 +81,7 @@ async function run(gold: boolean, cacheDir: string) {
   }
 }
 
-test('AutomationBench: the publisher\'s grader passes the gold tool call and fails an answer with none', { skip: uv ? false : 'uv is not installed', timeout: 15 * 60_000 }, async () => {
+test('AutomationBench: the publisher\'s grader passes the gold tool call and fails an answer with none', { timeout: 15 * 60_000 }, async () => {
   const cacheDir = await mkdtemp(path.join(tmpdir(), 'agent-bench-published-cache-'))
   try {
     const gold = await run(true, cacheDir)
@@ -173,7 +171,7 @@ async function freePort(): Promise<number> {
   return port
 }
 
-test('AutomationBench on profile and app targets: its runner drives a harness loop through a CLI Bridge, and the publisher\'s grader passes the gold tool call', { skip: uv ? false : 'uv is not installed', timeout: 20 * 60_000 }, async () => {
+test('AutomationBench on profile and app targets: its runner drives a harness loop through a CLI Bridge, and the publisher\'s grader passes the gold tool call', { timeout: 20 * 60_000 }, async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'agent-bench-profile-'))
   const bridge = path.join(root, 'cli-bridge')
   execFileSync('git', ['clone', '--quiet', '--filter=blob:none', '--no-checkout', 'https://github.com/drewstone/cli-bridge.git', bridge])
@@ -254,8 +252,6 @@ test('AutomationBench on profile and app targets: its runner drives a harness lo
 
 /** teams/oracle: an audio call from James Wilson to Alice Johnson, and a 'Project Updates' channel; two SQL state verifiers. */
 const EOG_TASK = 'task_20251121_134729_533_464ee3e0_2dcf2712'
-let docker = true
-try { execFileSync('docker', ['info'], { stdio: 'ignore' }) } catch { docker = false }
 
 /** The gold calls one at a time (create_call, then create_channel), named from the tools the runner offers; or no tool call. */
 function gymStandIn(gold: boolean) {
@@ -282,7 +278,7 @@ function gymStandIn(gold: boolean) {
   return server
 }
 
-test('EnterpriseOps-Gym: the publisher\'s SQL verifiers pass the gold calls and fail an answer with none', { skip: uv && docker ? false : 'uv and docker are required', timeout: 40 * 60_000 }, async () => {
+test('EnterpriseOps-Gym: the publisher\'s SQL verifiers pass the gold calls and fail an answer with none', { timeout: 40 * 60_000 }, async () => {
   await Promise.all([true, false].map(async (gold) => {
     const cacheDir = await mkdtemp(path.join(tmpdir(), 'agent-bench-published-cache-'))
     const server = gymStandIn(gold)
@@ -349,7 +345,7 @@ function harveyStandIn(gold: boolean) {
 }
 
 // The publisher checkout is about 5 GB with its sandbox image, so this test uses the shared cache (~/.cache/agent-bench/published).
-test('Harvey LAB: the publisher\'s harness and rubric grader, with a substituted judge, pass the written answer and fail none', { skip: uv && docker ? false : 'uv and docker are required', timeout: 40 * 60_000 }, async () => {
+test('Harvey LAB: the publisher\'s harness and rubric grader, with a substituted judge, pass the written answer and fail none', { timeout: 40 * 60_000 }, async () => {
   for (const gold of [true, false]) {
     const { server, seen } = harveyStandIn(gold)
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -419,7 +415,7 @@ function prbenchStandIn(answered: boolean) {
   return { server, seen }
 }
 
-test('PRBench: the publisher\'s rubric grader, with a substituted judge, scores the answered task above zero and the unanswered at zero', { skip: uv ? false : 'uv is not installed', timeout: 30 * 60_000 }, async () => {
+test('PRBench: the publisher\'s rubric grader, with a substituted judge, scores the answered task above zero and the unanswered at zero', { timeout: 30 * 60_000 }, async () => {
   const cacheDir = await mkdtemp(path.join(tmpdir(), 'agent-bench-published-cache-'))
   try {
     const scores: number[] = []
@@ -481,7 +477,7 @@ function healthbenchStandIn(answered: boolean) {
   return { server, seen }
 }
 
-test('HealthBench Professional: the publisher\'s rubric grader, with a substituted judge, passes the answer that meets every criterion and scores the other at zero', { skip: uv ? false : 'uv is not installed', timeout: 30 * 60_000 }, async () => {
+test('HealthBench Professional: the publisher\'s rubric grader, with a substituted judge, passes the answer that meets every criterion and scores the other at zero', { timeout: 30 * 60_000 }, async () => {
   const cacheDir = await mkdtemp(path.join(tmpdir(), 'agent-bench-published-cache-'))
   try {
     const scores: Array<{ passed: boolean; score: number }> = []
@@ -545,7 +541,7 @@ function mlcrStandIn(answered: boolean) {
   return { server, seen }
 }
 
-test('MLCR: the publisher\'s runner and scorer, with a substituted judge, pass the row the jury finds correct and fail the other', { skip: uv ? false : 'uv is not installed', timeout: 30 * 60_000 }, async () => {
+test('MLCR: the publisher\'s runner and scorer, with a substituted judge, pass the row the jury finds correct and fail the other', { timeout: 30 * 60_000 }, async () => {
   const cacheDir = await mkdtemp(path.join(tmpdir(), 'agent-bench-published-cache-'))
   try {
     const verdicts: Array<{ passed: boolean; score: number }> = []
