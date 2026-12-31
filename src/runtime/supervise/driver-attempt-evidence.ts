@@ -136,6 +136,9 @@ export interface DriverAttemptRecord {
   /** Why an unmet contract did NOT re-enter the session. Absent when the contract was met, when
    *  the manager has no continuation policy, or when the continuation was sent. */
   readonly repromptRefusedBy?: DriverRepromptRefusal
+  /** On the last attempt: the dollar limit, its own or one above it, that was closed when the loop
+   *  ended, so that no further turn could start. */
+  readonly dollarLimit?: string
   /** For an attempt the provider refused as longer than the model accepts: whether a new
    *  conversation started from a verified handoff, and from what, or why the loop stopped. The
    *  attempt keeps its error and classification as the provider answered them. */

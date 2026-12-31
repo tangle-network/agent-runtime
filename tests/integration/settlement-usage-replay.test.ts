@@ -7,10 +7,13 @@ import type { AgentProfile } from '@tangle-network/agent-interface'
 import { expect, it } from 'vitest'
 import { readSettleRecord, writeSettleRecord } from '../../src/durable/settle-record'
 import { FileSpawnJournal } from '../../src/durable/spawn-journal/journal-store'
+import { createSupervisor } from '../../src/runtime'
 import { createBudgetPool } from '../../src/runtime/supervise/budget'
 import { priceSubscriptionTurn } from '../../src/runtime/supervise/cost-estimate'
 import { sumSpendFromEvents } from '../../src/runtime/supervise/recover-executors'
+import { createFileRunContext } from '../../src/runtime/supervise/run-context'
 import { terminalAccounting } from '../../src/runtime/supervise/supervisor-accounting'
+import { zeroSpend } from '../../src/runtime/util'
 
 // Preserved accounting records only: prompts, transcripts and outputs are excluded.
 const fixtures = join(import.meta.dirname, '../fixtures/durable/settlement-usage')
@@ -148,6 +151,45 @@ it('counts a journal that was cut after the run settled as a floor, and names wh
       spentTotal: { ...spentTotal, tokens: { input: 9_000_000, output: 0 }, tokensKnown: false },
     }
     expect(await recount(inflated, lines)).toEqual([1_121_216, true, 'known', []])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it.each([
+  { lost: '$0.40', correction: { usd: 0.4 }, sealed: { usd: 0.46, usdKnown: true } },
+  { lost: 'no price', correction: { usdKnown: false }, sealed: { usd: 0.06, usdKnown: false } },
+])('counts dollars, not tokens, as a floor when a cut lost only $lost', async (row) => {
+  const dir = await mkdtemp(join(tmpdir(), 'settlement-dollars-'))
+  try {
+    const result = await createSupervisor<unknown, unknown>().run(
+      {
+        name: 'root',
+        async act(_task, scope) {
+          await scope.meter({ ...zeroSpend(), tokens: { input: 50, output: 5 }, usd: 0.06 })
+          await scope.meter({ ...zeroSpend(), ...row.correction })
+          return 'done'
+        },
+      },
+      null,
+      { ...createFileRunContext(dir), resume: false, runId: 'dollars', budget: {} },
+    )
+    expect(result.spentTotal).toMatchObject({
+      usd: expect.closeTo(row.sealed.usd, 8),
+      usdKnown: row.sealed.usdKnown,
+    })
+    await writeSettleRecord(dir, result)
+    const path = join(dir, 'spawn-journal.jsonl')
+    const lines = (await readFile(path, 'utf8')).trimEnd().split('\n')
+    const metered = lines.map((line) => JSON.parse(line).event?.kind === 'metered')
+    expect(metered.filter(Boolean)).toHaveLength(2)
+    const last = metered.lastIndexOf(true)
+    await writeFile(path, `${lines.filter((_line, index) => index !== last).join('\n')}\n`)
+    const counted = await readSettleRecord(dir, { recount: true })
+    expect(counted).toMatchObject({
+      spentTotal: { tokens: { input: 50 }, tokensKnown: true, usd: 0.06, usdKnown: false },
+      spendGaps: [{ id: 'dollars', kind: 'unreported', channels: ['usd'] }],
+    })
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

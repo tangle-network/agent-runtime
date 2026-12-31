@@ -47,6 +47,8 @@ interface StreamBridgeArgs {
   sessionId: string
   maxTurns: number
   maxUsd?: number
+  /** A dollar limit above this node covers its turns. */
+  underDollarLimit?: boolean
   maxReconnects: number
   /** Trace request headers ({@link workerTraceHeaders}); empty when the run records no spans. */
   traceHeaders: Readonly<Record<string, string>>
@@ -191,7 +193,7 @@ async function preflightBridgeTurn(
       : AbortSignal.any([signals.controller.signal, args.stopSignal])
   try {
     if (
-      args.maxUsd !== undefined &&
+      (args.maxUsd !== undefined || args.underDollarLimit) &&
       args.profile.model?.metadata?.credentialSource === 'subscription'
     ) {
       const refusal = subscriptionPricingRefusal(seam.providerModel)

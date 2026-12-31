@@ -63,7 +63,14 @@ export interface BudgetLedger {
   freeUsd: number
   reservedUsd: number
   committedUsd: number
-  // Closes dollar admission: set when unknown dollar cost lands under a dollar-capped root.
+  /** This pool's own dollar limit; absent without one. */
+  readonly maxUsd?: number
+  /** Dollars spent below open tickets and not settled here yet, and how many of those tickets
+   *  already hold work nobody can price. Read by `ledgerDollarStop` only. */
+  activeUsd: number
+  activeUsdUnknown: number
+  // Set once work here had no known dollar cost, with or without a limit here: `ledgerDollarStop`
+  // reads it for every limit above, and it closes this pool's own limit.
   usdTainted: boolean
   // Reporting only: set whenever ANY recorded work carried `usdKnown: false`, capped or not, so
   // the readout never presents a lower bound as a measured dollar total.
@@ -88,7 +95,9 @@ export interface TrackedTicket {
   keep?: ReservationFloor
   child?: BudgetLedger
   stream?: TokenMeasurement
+  streamUsd?: number
   applied?: TokenMeasurement
+  appliedUsd?: { readonly usd: number; readonly unknown: boolean }
   funded?: number
 }
 
@@ -136,6 +145,7 @@ export function ledgerProjectTicket(
   tracked: TrackedTicket,
   held: number,
   settled: number,
+  settledUsd: number,
 ): void {
   const previous = tracked.applied
   const usage = tracked.child ? ledgerTokenReadout(tracked.child) : tracked.stream
@@ -148,12 +158,52 @@ export function ledgerProjectTicket(
     Number(usage?.cacheBreakdownKnown === false) - Number(previous?.cacheBreakdownKnown === false)
   tracked.applied = usage && { ...usage, committedTokens: charge }
   tracked.funded = funded
+  // A worker's stream may price its use only at the end, so just a mounted scope can say unknown.
+  const { child } = tracked
+  const usd = child ? child.committedUsd + child.activeUsd : (tracked.streamUsd ?? 0)
+  const dollars = {
+    usd: Math.max(0, usd - settledUsd),
+    unknown: child !== undefined && (child.usdTainted || child.activeUsdUnknown > 0),
+  }
+  l.activeUsd += dollars.usd - (tracked.appliedUsd?.usd ?? 0)
+  l.activeUsdUnknown += Number(dollars.unknown) - Number(tracked.appliedUsd?.unknown === true)
+  tracked.appliedUsd = dollars
 }
 
+/**
+ * The one dollar rule: why nothing below a limit may start paid work any more. The limit is this
+ * pool's own or any above it, closed once its dollars are used up or can't be known. Work that is
+ * running below it counts as it is metered. A limit of $0 closes with the first dollar spent.
+ */
+export function ledgerDollarStop(
+  l: BudgetLedger,
+): { readonly reason: string; readonly unknown: boolean } | undefined {
+  for (let pool: BudgetLedger | undefined = l; pool; pool = pool.parent?.ledger) {
+    if (pool.maxUsd === undefined) continue
+    const used = pool.committedUsd + pool.activeUsd
+    const unknown = pool.usdTainted || pool.activeUsdUnknown > 0
+    if (!unknown && (used <= 0 || used < pool.maxUsd)) continue
+    const whose = pool.parent === undefined ? "the run's" : pool === l ? 'its own' : "a lead's"
+    const why = unknown
+      ? 'work under it has no known dollar cost'
+      : `$${Number(used.toPrecision(6))} is spent`
+    return { reason: `${whose} dollar limit of $${pool.maxUsd} is closed: ${why}`, unknown }
+  }
+  return undefined
+}
+
+/** Whether a dollar limit here or above covers this pool's work. */
+export function ledgerUnderDollarLimit(l: BudgetLedger): boolean {
+  for (let pool: BudgetLedger | undefined = l; pool; pool = pool.parent?.ledger)
+    if (pool.usdCapped) return true
+  return false
+}
+
+// Use below an open ticket moved: carry it to every pool above, tokens and dollars alike.
 // A grant may be shared by multiple live drivers. Only measured usage exhausts it,
 // never another driver's idle reservation. Observe the very receipt that crosses it,
 // even if the other drivers never send another usage event.
-export function ledgerTokensChanged(l: BudgetLedger): void {
+export function ledgerUseChanged(l: BudgetLedger): void {
   l.parent?.refresh()
   if (!l.tokensCapped || !l.drivers.size) return
   const { tokensLeft, reservedTokens } = ledgerTokenReadout(l)
@@ -198,6 +248,7 @@ export function openBudgetLedger(root: Budget, runStartedAtMs: number): BudgetLe
     tokensCapped: root.maxTokens !== undefined,
     iterationsCapped: root.maxIterations !== undefined,
     usdCapped: root.maxUsd !== undefined,
+    ...(root.maxUsd === undefined ? {} : { maxUsd: root.maxUsd }),
     absoluteDeadlineMs: root.deadlineMs === undefined ? 0 : runStartedAtMs + root.deadlineMs,
     resources: new Map(
       Object.entries(root.resources ?? {}).map(
@@ -221,6 +272,8 @@ export function openBudgetLedger(root: Budget, runStartedAtMs: number): BudgetLe
     freeUsd: root.maxUsd ?? 0,
     reservedUsd: 0,
     committedUsd: 0,
+    activeUsd: 0,
+    activeUsdUnknown: 0,
     usdTainted: false,
     usdMeasured: true,
     freeIterations: root.maxIterations ?? 0,
@@ -242,6 +295,8 @@ function noteUnknowns(l: BudgetLedger, spend: Spend): void {
   if (spend.tokensKnown === false) l.tokensTainted = true
   if (!hasCompleteCacheBreakdown(spend.tokens)) l.cacheBreakdownTainted = true
   if (!budgetUsdKnown(spend)) l.usdMeasured = false
+  // A capped pool decides this where it also consumes its balance.
+  if (!l.usdCapped && !usdLimitHolds(spend)) l.usdTainted = true
 }
 
 /**
@@ -324,10 +379,8 @@ export function ledgerShortfalls(
     else if (limit > state.remaining)
       short(`resource:${name}`, limit, state.remaining, state.reserved)
   }
-  // A pool with no dollar limit of its own spends under the nearest one above it.
-  let dollars = l
-  while (!dollars.usdCapped && dollars.parent) dollars = dollars.parent.ledger
-  if (dollars.usdCapped && dollars.usdTainted) short('usd', wantUsd, 0, 0, true)
+  const closed = ledgerDollarStop(l)
+  if (closed !== undefined) short('usd', wantUsd, 0, 0, closed.unknown)
   const kept = (share = 0, spent: number) => Math.max(0, share - spent)
   // The active turn consumes the owner's kept share before it consumes unallocated funds.
   const tokensFree =
@@ -343,7 +396,7 @@ export function ledgerShortfalls(
   if (l.iterationsCapped && wantIterations > iterationsFree)
     short('iterations', wantIterations, iterationsFree, l.reservedIterations)
   const usdFree = l.freeUsd - kept(keep?.usd, l.ownerSpent.usd)
-  if (l.usdCapped && !l.usdTainted && wantUsd > usdFree)
+  if (l.usdCapped && closed === undefined && wantUsd > usdFree)
     short('usd', wantUsd, usdFree, l.reservedUsd)
   return shortfalls
 }
@@ -543,10 +596,10 @@ export function ledgerRestore(l: BudgetLedger, root: Budget, restore: BudgetPool
     l.committedIterations += iterations
     if (l.tokensCapped) l.freeTokens -= tokens
     if (l.iterationsCapped) l.freeIterations -= iterations
+    // No child dollar ceiling existed, so no remaining dollar capacity here or above is safe.
+    if (uncertain.maxUsd === undefined) l.usdTainted = true
     if (!l.usdCapped) continue
     if (uncertain.maxUsd === undefined) {
-      // No child dollar ceiling existed, so the root's remaining dollar capacity is not safe.
-      l.usdTainted = true
       l.committedUsd += Math.max(0, l.freeUsd)
       l.freeUsd = 0
     } else {

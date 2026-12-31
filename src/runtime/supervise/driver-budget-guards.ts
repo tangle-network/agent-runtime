@@ -17,6 +17,7 @@ export function budgetAdmissionStop(
     (budget.tokensCapped !== false && budget.tokensLeft <= 0) ||
     (budget.iterationsCapped !== false && budget.iterationsLeft <= 0) ||
     (budget.usdCapped && budget.usdLeft <= 0) ||
+    budget.usdStop !== undefined ||
     Object.values(budget.resources ?? {}).some((r) => !r.known || r.remaining <= 0)
   return exhausted ? 'budget-exhausted' : undefined
 }

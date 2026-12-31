@@ -3,7 +3,7 @@ import { closesCursorSlot } from '../../durable/spawn-journal/event-index'
 import { aggregateProviderModelEvidence } from '../../durable/spawn-journal/provider-model-evidence'
 import { loadSpawnForest, type SpawnForest } from '../../durable/spawn-journal/spawn-forest'
 import { RuntimeRunStateError } from '../../errors'
-import { addSpend, unreportedSpend, usdReported, zeroSpend } from '../util'
+import { addSpend, budgetUsd, unreportedSpend, usdReported, zeroSpend } from '../util'
 import { sumMeasuredSpendFromEvents } from './recover-executors'
 import { withBudgetResources } from './resources'
 import { type SettledUsage, settledUsage } from './settled-usage'
@@ -66,14 +66,20 @@ export async function terminalAccounting(
   const recorded = spendGapsFromEvents(forest.events.map((entry) => entry.event))
   const lost = sealed === undefined ? [] : lostSinceSealed(sealed, forest, measured, recorded)
   const gaps = mergeGaps(recorded, lost)
-  const rootLost = lost.some((gap) => gap.id === root)
+  const rootLost = lost.find((gap) => gap.id === root)
+  const withoutLost = (spend: Spend): Spend =>
+    rootLost === undefined
+      ? spend
+      : {
+          ...spend,
+          ...(rootLost.channels.includes('tokens') ? { tokensKnown: false } : {}),
+          usdKnown: false,
+        }
   const childWork = lost.some((gap) => gap.id !== root)
     ? { ...measured.childWork, ...UNREPORTED }
     : measured.childWork
-  const driverInference = rootLost
-    ? { ...measured.driverInference, ...UNREPORTED }
-    : measured.driverInference
-  const owner = rootLost ? { ...(measured.owner ?? zeroSpend()), ...UNREPORTED } : measured.owner
+  const driverInference = withoutLost(measured.driverInference)
+  const owner = rootLost ? withoutLost(measured.owner ?? zeroSpend()) : measured.owner
   const providerModel = aggregateProviderModelEvidence(forest)
   const fleetYield = fleetYieldFromForest(forest)
   const summed = addSpend(childWork, driverInference)
@@ -243,8 +249,10 @@ function spendGapsFromEvents(events: SpawnEvent[]): SpendGap[] {
 
 /**
  * The nodes whose usage a sealed result had and this journal has not: the file was cut or damaged
- * after the run settled. A smaller total proves that only against a total sealed as known. One
- * written before 7.0.0 can hold budgets nobody used, and then it says `tokensKnown: false`.
+ * after the run settled. A smaller total proves that only against a total sealed as known, for
+ * tokens and for dollars alike. One written before 7.0.0 can hold budgets nobody used, and then it
+ * says `tokensKnown: false`. Every version that wrote a settle record (since 0.197.0) states both
+ * flags, so an absent one proves nothing.
  */
 function lostSinceSealed(
   sealed: SealedAccount,
@@ -258,21 +266,40 @@ function lostSinceSealed(
     .map(({ id, label }) => ({ id, label }))
   const own = counted.owner ?? zeroSpend()
   const sealedOwn = sealed.spentSplit?.root
-  const ownLost =
-    sealedOwn !== undefined &&
-    (promptAndOutput(sealedOwn) > promptAndOutput(own) ||
-      (unknownChannels(sealedOwn).includes('tokens') && !unknownChannels(own).includes('tokens')))
-  const unexplained =
-    lost.length === 0 &&
-    !recorded.some((gap) => gap.channels.includes('tokens')) &&
-    sealed.spentTotal.tokensKnown === true &&
-    promptAndOutput(sealed.spentTotal) >
-      promptAndOutput(addSpend(counted.childWork, counted.driverInference))
-  if (ownLost || unexplained) lost.push({ id: forest.root })
-  return lost.map((node) => ({ ...node, kind: 'unreported', channels: ['tokens', 'usd'] }))
+  const total = addSpend(counted.childWork, counted.driverInference)
+  const rootLost = (channel: 'tokens' | 'usd'): boolean => {
+    const unmarked = (spend: Spend) => !unknownChannels(spend).includes(channel)
+    const ownLost =
+      sealedOwn !== undefined &&
+      (exceeds(sealedOwn, own, channel) || (!unmarked(sealedOwn) && unmarked(own)))
+    const sealedKnown = sealed.spentTotal[channel === 'tokens' ? 'tokensKnown' : 'usdKnown']
+    const unexplained =
+      lost.length === 0 &&
+      !recorded.some((gap) => gap.channels.includes(channel)) &&
+      sealedKnown === true &&
+      exceeds(sealed.spentTotal, total, channel)
+    return ownLost || unexplained
+  }
+  // A lost turn takes its price with it. A lost price alone leaves the tokens whole.
+  const root: SpendChannel[] = rootLost('tokens')
+    ? ['tokens', 'usd']
+    : rootLost('usd')
+      ? ['usd']
+      : []
+  const gaps: SpendGap[] = lost.map((node) => ({
+    ...node,
+    kind: 'unreported',
+    channels: ['tokens', 'usd'],
+  }))
+  if (root.length > 0) gaps.push({ id: forest.root, kind: 'unreported', channels: root })
+  return gaps
 }
 
-const promptAndOutput = (spend: Spend): number => spend.tokens.input + spend.tokens.output
+/** Whether `a` holds more of a channel than `b`, in dollars beyond rounding. */
+function exceeds(a: Spend, b: Spend, channel: 'tokens' | 'usd'): boolean {
+  if (channel === 'usd') return budgetUsd(a) - budgetUsd(b) > 1e-9
+  return a.tokens.input + a.tokens.output > b.tokens.input + b.tokens.output
+}
 
 /** One gap for each node and cause, with every channel either list names. */
 function mergeGaps(recorded: SpendGap[], lost: SpendGap[]): SpendGap[] {

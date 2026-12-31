@@ -27,6 +27,11 @@ export class ScopeOwnerMeter {
     return budgetLeases.get(this.args.pool)?.remainingTokens() ?? Infinity
   }
 
+  /** A dollar limit of this pool or of one above it covers the owner's turns. */
+  underDollarLimit(): boolean {
+    return budgetLeases.get(this.args.pool)?.underDollarLimit() ?? false
+  }
+
   guardDriver(stop: AbortController): (() => void) | undefined {
     return budgetLeases.get(this.args.pool)?.guardDriver(stop)
   }

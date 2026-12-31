@@ -732,6 +732,10 @@ class ScopeSpawner<Out> {
     if (gate === 'budget' && !permit.granted) await queue('slot')
     await runAbortable(() => permit.ready, controller.signal, 'slot admission aborted')
     controller.signal.throwIfAborted()
+    // A dollar limit can close while a hire waits here. It cost nothing yet, so it never starts.
+    const { usdStop } = args.pool.readout()
+    if (gate !== undefined && child.recovery === undefined && usdStop !== undefined)
+      throw new ValidationError(`budget-exhausted: ${usdStop}`)
     child.admission.gate = undefined
     child.admission.resumeAt = undefined
     child.admission.grantedAtMs ??= now()

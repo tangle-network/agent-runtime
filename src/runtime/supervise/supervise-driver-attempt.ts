@@ -22,6 +22,7 @@ import { runtimeOwnedPendingExecutorMaterialization } from './materialization'
 import { assertExecutableAgentProfile } from './model-policy'
 import { retainedExecutorSeamKey } from './retained-executor'
 import { assertRetainedOwnerCoordinationRekey } from './retained-owner-environment-recovery'
+import { scopeOwnerTurnDispatched } from './retained-owner-state'
 import {
   beginScopeRetainedOwnerDrive,
   type scopeRetainedOwnerContext,
@@ -127,7 +128,12 @@ export async function executeDriverAttempt(input: DriverAttemptInput): Promise<v
   let transcriptRecorded = false
   const executor = factory(spec, {
     signal: scope.signal,
-    node: scopeOwnerExecutorNodeContext(scope),
+    node: {
+      ...scopeOwnerExecutorNodeContext(scope),
+      ...(scope.budget.usdCapped || !scopeOwnerMeter(scope).underDollarLimit()
+        ? {}
+        : { underDollarLimit: true as const }),
+    },
     seams: {
       [executorObservationSeamKey]: observation,
       ...retainedOwnerSeam(
@@ -204,12 +210,18 @@ function assertTokenAllowance(scope: DriverAttemptInput['scope']): void {
     )
 }
 
-/** A driver with no child in flight starts no turn once a supervisor budget channel is spent. */
+/** A driver starts no turn under a closed dollar limit. Once another budget channel is spent it
+ *  starts none while it has no child in flight. */
 function assertDriverBudget({ scope, now }: DriverAttemptInput): void {
   assertTokenAllowance(scope)
+  const { usdStop, ...budget } = scope.budget
+  if (usdStop !== undefined && !scopeOwnerTurnDispatched(scope))
+    throw new ValidationError(
+      `driveHarnessFromBackend: supervisor budget exhausted (usd: ${usdStop})`,
+    )
   if (scope.view.inFlight > 0) return
   const spent =
-    exhaustedBudgetChannels(scope.budget, now()) ??
+    exhaustedBudgetChannels(budget, now()) ??
     (scope.budget.iterationsCapped !== false && scope.budget.iterationsLeft <= 0
       ? 'iterations: none left'
       : undefined)

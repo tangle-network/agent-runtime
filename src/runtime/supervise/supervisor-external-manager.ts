@@ -174,6 +174,12 @@ async function actExternalManager(
   }
 }
 
+function unacceptedEnd(scope: Scope<unknown>): Error {
+  const { usdStop } = scope.budget
+  const limit = usdStop === undefined ? '' : ` It could start no further turn: ${usdStop}.`
+  return new Error(`The worker ended without an accepted result for its assignment.${limit}`)
+}
+
 /** Return the manager's output in eligibility order, closing its analysis with it. */
 async function settleManagerOutput(
   config: ExternalManagerConfig,
@@ -201,9 +207,7 @@ async function settleManagerOutput(
       await mcp.finishAnalysis({ status: 'done', output: candidate })
       return candidate
     }
-    if (exhaustedBudgetChannels(scope.budget, Date.now()) === undefined) {
-      throw new Error('The worker ended without an accepted result for its assignment.')
-    }
+    if (exhaustedBudgetChannels(scope.budget, Date.now()) === undefined) throw unacceptedEnd(scope)
   } else {
     const finalized = await finalize()
     if (finalized !== undefined) {
@@ -224,9 +228,7 @@ async function settleManagerOutput(
     await mcp.finishAnalysis({ status: 'done', output: harnessResult.out })
     return harnessResult.out
   }
-  if (contractDeclared) {
-    throw new Error('The worker ended without an accepted result for its assignment.')
-  }
+  if (contractDeclared) throw unacceptedEnd(scope)
   await mcp.finishAnalysis({ status: 'done' })
   return undefined
 }

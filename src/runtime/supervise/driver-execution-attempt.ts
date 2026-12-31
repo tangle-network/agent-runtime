@@ -250,6 +250,8 @@ export class DriverExecutionAttempt {
       forceUnknown ? unreportedUse(charge, this.identity.providerProfile) : charge,
       this.nextProviderEvidence(),
       { role: 'driver', runtime: executor.runtime },
+      // A turn that broke off has no answer to keep: its refusal joins the failure.
+      { alreadySpent: !forceUnknown },
     )
     if (this.retainedOwner)
       this.committedOwnerSpend = addRetainedSpend(this.committedOwnerSpend, charge)
@@ -369,7 +371,12 @@ export class DriverExecutionAttempt {
       scope.budget,
     )
     const delta = ownerSpendDelta(total, this.committedOwnerSpend)
-    await meterRuntimeOwnedAccounting(scope, delta, { role: 'driver', runtime: executor.runtime })
+    await meterRuntimeOwnedAccounting(
+      scope,
+      delta,
+      { role: 'driver', runtime: executor.runtime },
+      { alreadySpent: true },
+    )
     this.committedOwnerSpend = addRetainedSpend(this.committedOwnerSpend, delta)
     await this.retainedOwner!.onResult(result)
     this.terminalAccountingCaptured = true
@@ -519,6 +526,7 @@ export class DriverExecutionAttempt {
           ms: 0,
         },
         { role: 'driver', runtime: this.executor.runtime, telemetry: 'unknown' },
+        { alreadySpent: true },
       )
     }
   }
@@ -531,6 +539,7 @@ export class DriverExecutionAttempt {
       withBudgetResources({ ...artifact.spent, iterations: 0 }, this.scope.budget),
       this.nextProviderEvidence(),
       { role: 'driver', runtime: this.executor.runtime },
+      { alreadySpent: true },
     )
     this.captureTerminal(artifact)
   }

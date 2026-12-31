@@ -22,6 +22,7 @@ import { budgetUsd, chargedTokens, unreportedSpend, usdLimitHolds, zeroSpend } f
 import {
   type BudgetLedger,
   ledgerClassifyOverspend,
+  ledgerDollarStop,
   ledgerGuardDriver,
   ledgerObserve,
   ledgerProjectTicket,
@@ -32,7 +33,8 @@ import {
   ledgerShortfalls,
   ledgerTake,
   ledgerTokenReadout,
-  ledgerTokensChanged,
+  ledgerUnderDollarLimit,
+  ledgerUseChanged,
   ledgerValidateUnits,
   measuredTokens,
   openBudgetLedger,
@@ -128,6 +130,9 @@ export type BudgetReadout = Readonly<{
   usdCapped: boolean
   /** False means recorded dollars are a lower bound rather than a complete measurement. */
   usdKnown: boolean
+  /** Present once a dollar limit is used up or can't be known, this pool's own or one above it, and
+   *  names that limit. Nothing below it starts paid work any more; running work goes on. */
+  usdStop?: string
   iterationsLeft: number
   iterationsCapped?: boolean
   deadlineMs: number
@@ -212,8 +217,8 @@ export interface BudgetPool {
    *  settled or unknown ticket is ignored: attribution is leak EVIDENCE, never a lifecycle guard. */
   attribute(ticket: ReservationTicket, holder: ReservationHolder): void
   /** Close the ticket, commit actual cost and refund unused capacity. Unknown/double
-   * tickets throw. Overspend is returned after commit. An unknown dollar cost under a dollar cap
-   * refuses every later reservation; unverifiable capped resource usage throws.
+   * tickets throw. Overspend is returned after commit. A dollar limit, here or above, whose cost is
+   * used up or unknown refuses every later reservation; unverifiable capped resource usage throws.
    * Scope-owned custody backing survives execution until its acknowledged release. */
   reconcile(ticket: ReservationTicket, spent: Spend): BudgetViolation | undefined
   /** Fold a normalized `UsageEvent` stream (or array) into a `Spend`; `ms` is left zero. */
@@ -419,7 +424,7 @@ export function createBudgetPool(
     const { fault } = ledgerSettle(ledger, held, charge, unknownUnderCap)
     // The refund may cover waiting tickets, and a settlement that leaves nothing held ends the
     // wait of any ticket that cannot fit.
-    ledgerTokensChanged(ledger)
+    ledgerUseChanged(ledger)
     grantWaiting()
     // Frozen: the same record reaches the journal, the settlement, and every observer.
     const violation =
@@ -447,12 +452,15 @@ export function createBudgetPool(
       )
     }
     const settlement = ledgerObserve(ledger, spend, unknownUnderCap, !options.partial)
-    ledgerTokensChanged(ledger)
+    ledgerUseChanged(ledger)
     const violation = settlement.fault ?? settlement.rootExceeded
     if (violation) throw new ValidationError(`budget pool: ${violation}`)
   }
 
   function readout(): BudgetReadout {
+    const stop = ledgerDollarStop(ledger)
+    // Under a limit, work nobody can price counts at once, also while the lead above it runs.
+    const unpriced = ledger.usdTainted || (ledger.usdCapped && ledger.activeUsdUnknown > 0)
     return {
       ...(ledger.resources.size
         ? {
@@ -463,9 +471,10 @@ export function createBudgetPool(
         : {}),
       ...ledgerPublicTokens(ledger),
       tokensCapped: ledger.tokensCapped,
-      usdLeft: ledger.usdCapped ? (ledger.usdTainted ? 0 : ledger.freeUsd) : 0,
+      usdLeft: ledger.usdCapped && !unpriced ? ledger.freeUsd : 0,
       usdCapped: ledger.usdCapped,
-      usdKnown: ledger.usdMeasured && !ledger.usdTainted,
+      usdKnown: ledger.usdMeasured && !unpriced,
+      ...(stop === undefined ? {} : { usdStop: stop.reason }),
       iterationsLeft: ledger.freeIterations,
       iterationsCapped: ledger.iterationsCapped,
       deadlineMs: ledger.absoluteDeadlineMs,
@@ -565,7 +574,7 @@ class ReservationLeases {
 
   holdOwnerTokens(tokens?: Spend['tokens'], known?: boolean): number {
     this.ledger.ownerTurn = tokens && measuredTokens(tokens, known)
-    ledgerTokensChanged(this.ledger)
+    ledgerUseChanged(this.ledger)
     return this.remainingTokens()
   }
 
@@ -575,6 +584,10 @@ class ReservationLeases {
 
   guardDriver(stop: AbortController): () => void {
     return ledgerGuardDriver(this.ledger, stop)
+  }
+
+  underDollarLimit(): boolean {
+    return ledgerUnderDollarLimit(this.ledger)
   }
 
   attach(ticket: ReservationTicket, child: ReservationLeases): void {
@@ -590,6 +603,7 @@ class ReservationLeases {
     const tracked = this.tickets.get(ticket.id)
     if (!tracked || tracked.child) return
     tracked.stream = measuredTokens(spend.tokens, spend.tokensKnown)
+    tracked.streamUsd = budgetUsd(spend)
     this.refresh(ticket)
   }
 
@@ -599,9 +613,10 @@ class ReservationLeases {
       const state = this.rebased.get(ticket.id)
       const held = state ? heldAmounts(state.held, this.ledger).tokens : ticket.reserved.tokens
       const settled = state ? chargedTokens(state.spent.tokens) : 0
-      ledgerProjectTicket(this.ledger, tracked, held, settled)
+      const settledUsd = state ? budgetUsd(state.spent) : 0
+      ledgerProjectTicket(this.ledger, tracked, held, settled, settledUsd)
     }
-    ledgerTokensChanged(this.ledger)
+    ledgerUseChanged(this.ledger)
   }
 
   remember(ticket: ReservationTicket, keep: ReservationFloor | undefined): void {
@@ -807,7 +822,8 @@ class ReservationLeases {
       if (tracked.child) tracked.child.parent = undefined
       tracked.child = undefined
       tracked.stream = undefined
-      ledgerProjectTicket(this.ledger, tracked, 0, 0)
+      tracked.streamUsd = undefined
+      ledgerProjectTicket(this.ledger, tracked, 0, 0, 0)
       this.tickets.delete(ticket.id)
     }
     if (!state) return undefined

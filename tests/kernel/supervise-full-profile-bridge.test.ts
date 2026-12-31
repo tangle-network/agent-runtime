@@ -341,7 +341,7 @@ async function callCoordination(url: string, name: string, args: unknown): Promi
   if (!response.ok) throw new Error(`coordination ${name} returned ${response.status}`)
 }
 
-function successStream(content: string): string {
+function successStream(content: string, cost = 0.01): string {
   return [
     `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}`,
     `data: ${JSON.stringify({ usage: { prompt_tokens: 11, completion_tokens: 7, cost: 0.01 } })}`,
@@ -2951,7 +2951,7 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
     expect(result.spentTotal.usdKnown).toBe(false)
   })
 
-  it('refuses a manager with unknown cost under a dollar-capped budget', async () => {
+  it('ends a manager whose finished turn has no known cost at its dollar limit, not as a failure', async () => {
     server = createBridgeServer(async (req, res) => {
       const body = await readJson(req)
       respondWithBridgeStream(res, body, unknownCostStream('managed'))
@@ -2979,15 +2979,11 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
 
     expect(result.kind).toBe('no-winner')
     if (result.kind !== 'no-winner') return
-    // The pool REFUSES an unknown-dollar observation before mutating, so the run fails on the
-    // driver arm carrying the refusal — never an invented figure, never a silently consumed cap.
-    expect(result.reason).toBe('driver-failed')
-    if (result.reason === 'driver-failed') {
-      expect(result.error.message).toMatch(/unknown dollar cost under a dollar-capped budget/)
-    }
+    // The turn is finished and spent, so it is recorded and closes the limit. It is no failure of
+    // the manager, whose answer would have stood.
+    expect(result.reason).toBe('budget-exhausted')
     // The turn carried no receipt, so its dollars are the catalog price of what it presented —
-    // recorded, and explicitly not a measurement. Pricing an estimate does not open the cap: the
-    // refusal above is unchanged.
+    // recorded, and explicitly not a measurement. Pricing an estimate does not open the limit.
     expect(result.spentTotal.usdKnown).toBe(false)
     expect(result.spentTotal.usd).toBeGreaterThan(0)
     expect(result.spentTotal.usdEstimated).toBe(result.spentTotal.usd)
@@ -3319,6 +3315,119 @@ describe('supervise — complete profiles over recursive cli-bridge managers', (
       spentTotal: { usd: expect.any(Number), usdKnown: false },
     })
   })
+
+  it('gives no manager another turn once the limit above it is used up, and keeps the work', async () => {
+    const requests: BridgeRequest[] = []
+    const attempts: DriverAttemptRecord[] = []
+    const firstTurn = firstTurnOf()
+    server = createBridgeServer(async (req, res) => {
+      const body = await readJson(req)
+      requests.push(body)
+      const name = String(body.agent_profile.name)
+      const coordination = body.runtime_attachments?.mcp['agent-runtime-coordination']
+      if (coordination?.url && firstTurn(name)) {
+        await callCoordination(coordination.url, 'spawn_worker', {
+          profile:
+            name === 'pi-leader'
+              ? codexTestProfile('lead', 'Lead one worker.', ['spawn_worker'])
+              : codexTestProfile('worker', 'Return the result.'),
+          task: 'Return RESULT=42.',
+        })
+      }
+      respondWithBridgeStream(
+        res,
+        body,
+        name === 'worker' ? successStream('RESULT=42', 2) : successStream('managed'),
+      )
+    })
+    await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as AddressInfo
+
+    const result = await supervise(
+      codexTestProfile('pi-leader', 'Lead the pursuit.', ['spawn_worker']),
+      'Choose the next experiment.',
+      {
+        backend: {
+          backend: 'bridge',
+          bridgeUrl: `http://127.0.0.1:${port}`,
+          bridgeBearer: 'test-token',
+        },
+        budget: { maxIterations: 20, maxTokens: 100_000, maxUsd: 1 },
+        // No dollar limit of its own for the lead or its worker.
+        perWorker: { maxIterations: 8, maxTokens: 20_000 },
+        maxDepth: 4,
+        onDriverAttempt: (attempt) => void attempts.push(attempt),
+        deliverable: {
+          check: (out: unknown) => (out as { content?: unknown } | null)?.content === 'RESULT=42',
+          describe: 'the measured result',
+        },
+      },
+    )
+
+    // Below the limit each manager would be woken once more with its worker's result.
+    expect(requests.map((request) => request.agent_profile.name)).toEqual([
+      'pi-leader',
+      'lead',
+      'worker',
+    ])
+    expect(result).toMatchObject({ kind: 'winner', out: { content: 'RESULT=42' } })
+    expect(attempts.at(-1)?.dollarLimit).toBe(
+      "the run's dollar limit of $1 is closed: $2.02 is spent",
+    )
+  })
+
+  it.each([
+    { maxUsd: 1, asked: ['pi-leader'] },
+    { maxUsd: undefined, asked: ['pi-leader', 'worker'] },
+  ])(
+    'sends a subscription worker without a price nothing when a limit covers it (run limit $maxUsd)',
+    async ({ maxUsd, asked }) => {
+      const requests: BridgeRequest[] = []
+      const firstTurn = firstTurnOf()
+      server = createBridgeServer(async (req, res) => {
+        const body = await readJson(req)
+        requests.push(body)
+        const name = String(body.agent_profile.name)
+        const coordination = body.runtime_attachments?.mcp['agent-runtime-coordination']
+        if (coordination?.url && firstTurn(name)) {
+          await callCoordination(coordination.url, 'spawn_worker', {
+            profile: {
+              ...codexTestProfile('worker', 'Return the result.'),
+              model: {
+                provider: 'openai',
+                default: 'model-without-a-price',
+                metadata: { credentialSource: 'subscription' },
+              },
+            },
+            task: 'Return RESULT=42.',
+          })
+        }
+        respondWithBridgeStream(res, body, successStream('RESULT=42'))
+      })
+      await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve))
+      const { port } = server.address() as AddressInfo
+
+      await supervise(
+        codexTestProfile('pi-leader', 'Lead the pursuit.', ['spawn_worker']),
+        'Choose the next experiment.',
+        {
+          backend: {
+            backend: 'bridge',
+            bridgeUrl: `http://127.0.0.1:${port}`,
+            bridgeBearer: 'test-token',
+          },
+          budget: {
+            maxIterations: 20,
+            maxTokens: 100_000,
+            ...(maxUsd === undefined ? {} : { maxUsd }),
+          },
+          perWorker: { maxIterations: 8, maxTokens: 20_000 },
+        },
+      )
+
+      expect([...new Set(requests.map((request) => request.agent_profile.name))]).toEqual(asked)
+    },
+  )
 
   it("keeps a leaf's result and its unknown dollar cost under a dollar cap", async () => {
     const requests: BridgeRequest[] = []

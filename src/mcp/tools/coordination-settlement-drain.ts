@@ -114,6 +114,9 @@ export function createSettlementDrain({
           let findings: unknown
           try {
             if (trace === undefined) throw traceFailure
+            const usdStop = opts.scope.budget?.usdStop
+            if (usdStop !== undefined)
+              throw new Error(`budget-exhausted: ${usdStop}; no analyst lens can start`)
             findings = await opts.analysts.run(
               route.kind,
               trace,

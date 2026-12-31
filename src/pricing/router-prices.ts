@@ -44,9 +44,9 @@ function routerTokenPrice(model: string): RouterTokenPrice | undefined {
 /**
  * Why a subscription turn cannot take its seat for want of a catalog price, or undefined. A seat bills
  * no Router price, so only a caller that values the turn in catalog dollars needs one: a node's dollar
- * ceiling (`maxUsd`), which counts each turn's catalog value and would end the node after a turn it
- * cannot price, and a search's subscription lane. A turn under no ceiling runs on any model, and its
- * receipt records the tokens with no dollar value.
+ * ceiling (`maxUsd`) or one above it, which counts each turn's catalog value and would close after
+ * a turn it cannot price, and a search's subscription lane. A turn under no ceiling runs on any
+ * model, and its receipt records the tokens with no dollar value.
  */
 export function subscriptionPricingRefusal(model: string | undefined): string | undefined {
   if (model === undefined || !model.trim()) return 'subscription turn has no model to price'
