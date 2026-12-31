@@ -409,15 +409,49 @@ async function prepareInterruptedExecutors(
       at: new Date(now()).toISOString(),
     })
   }
+  finished.push(...(await settledWorkers(opts, events, terminal, parentId, now)))
   signal.throwIfAborted()
   return { events: (await opts.journal.loadTree(opts.runId)) ?? events, recoveries, finished }
 }
 
 /**
- * What releases the environment of a worker that is settled by its saved result. Its process died
- * between that record and its teardown, and no later process runs the worker again. Undefined when
- * no environment is left, or when it is kept on purpose: with its files, for its owner, or as the
- * only copy of a workspace.
+ * The workers an earlier process settled while their environment still stood, as one that ended over
+ * its budget holds it for a larger one. Only the process that ran a worker can continue it there,
+ * so in this one nothing waits for that environment.
+ */
+async function settledWorkers(
+  opts: ResumeStores,
+  events: SpawnEvent[],
+  terminal: ReadonlySet<NodeId>,
+  parentId: NodeId,
+  now: () => number,
+): Promise<FinishedWorker[]> {
+  const owned = new Map<NodeId, SpawnEvent[]>()
+  for (const event of events) {
+    if (!terminal.has(event.id)) continue
+    // Only what its latest invocation did counts.
+    if (event.kind === 'spawned' || event.kind === 'execution-input') owned.set(event.id, [])
+    owned.get(event.id)?.push(event)
+  }
+  const finished: FinishedWorker[] = []
+  for (const node of events) {
+    if (node.kind !== 'spawned' || node.parent !== parentId) continue
+    const current = owned.get(node.id) ?? []
+    const recorded = current.find(
+      (event): event is RecordedResult => event.kind === 'execution-result',
+    )
+    if (recorded === undefined) continue
+    const unreleased = await finishedWorker(node, recorded, current, events, opts, now)
+    if (unreleased !== undefined) finished.push(unreleased)
+  }
+  return finished
+}
+
+/**
+ * What releases the environment of a worker that ended with a saved result. Its process died before
+ * its teardown, and no later process runs the worker again. Undefined when no environment is left,
+ * when a later worker continues in it, or when it is kept on purpose: with its files, for its
+ * owner, or as the only copy of a workspace.
  */
 async function finishedWorker(
   node: Spawned,
@@ -440,11 +474,30 @@ async function finishedWorker(
         event.environmentId === environment?.environmentId),
   )
   const paused = current.flatMap((event) => (event.kind === 'paused' ? [event] : [])).at(-1)
+  const kept = current.some(
+    (event) =>
+      // The provider closed it, and only its own record still says that its agent may run.
+      (event.kind === 'environment-teardown' &&
+        event.stopUnproven === true &&
+        event.environmentId === environment?.environmentId) ||
+      (event.kind === 'teardown-unconfirmed' &&
+        event.kept?.some(
+          (ref) => ref.keptFor === 'evidence' && ref.environmentId === environment?.environmentId,
+        )),
+  )
+  const continued = events
+    .slice(events.indexOf(node) + 1)
+    .some(
+      (event) =>
+        event.kind === 'spawned' && event.continues?.environmentId === environment?.environmentId,
+    )
   if (
     !recoverExecutor ||
     node.ownedTreeRoot !== undefined ||
     environment === undefined ||
     gone ||
+    continued ||
+    kept ||
     paused?.keptEnvironment !== undefined
   )
     return undefined
