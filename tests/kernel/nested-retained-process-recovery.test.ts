@@ -734,6 +734,7 @@ it.each([
     const provider = durableRetainedProvider(stateFile)
     const creates: string[] = []
     let turns = 0
+    let lenses = 0
     const leaf = () =>
       providerAsExecutor(
         {
@@ -760,6 +761,14 @@ it.each([
         supervisorAgent(managerProfile, {
           blobs,
           perWorker: { maxIterations: 1, maxTokens: 10 },
+          analysts: {
+            kinds: [{ id: 'critique', description: 'Read the evidence', area: 'evidence' }],
+            run: async () => {
+              lenses += 1
+              return []
+            },
+          },
+          analyzeOnSettle: ['critique'],
           makeWorkerAgent: () =>
             Object.assign(
               { name: 'worker', act: async () => 'unused' },
@@ -824,10 +833,27 @@ it.each([
 
       // The provider goes on by itself, and the deadline passes.
       const state = JSON.parse(await readFile(stateFile, 'utf8'))
-      for (const environment of Object.values<{ sessions: Record<string, { status: string }> }>(
-        state.environments,
-      ))
-        for (const session of Object.values(environment.sessions)) session.status = status
+      type Stored = { sessions: Record<string, { status: string; events: unknown[] }> }
+      for (const environment of Object.values<Stored>(state.environments))
+        for (const session of Object.values(environment.sessions)) {
+          session.status = status
+          // One tool call gives the worker a trace that a lens could read.
+          const input = { command: 'true' }
+          session.events.push({
+            id: 'event-3',
+            type: 'message.part.updated',
+            data: {
+              sequence: 3,
+              occurredAt: '2026-08-02T00:00:03.000Z',
+              part: {
+                type: 'tool',
+                tool: 'bash',
+                callID: 'call-1',
+                state: { status: 'completed', input, output: 'ok' },
+              },
+            },
+          })
+        }
       await writeFile(stateFile, JSON.stringify(state))
       const deadlineAt = startedAt + deadlineMs
       const pastDeadline = () =>
@@ -894,6 +920,10 @@ it.each([
       if (read) {
         expect(result.kind, `the finished turn is read back: ${seen}`).toBe('winner')
         expect(JSON.stringify(result)).toContain('durable result')
+        expect(
+          below.find((event) => event.kind === 'settled'),
+          'the worker has a trace to analyze',
+        ).toMatchObject({ trace: { status: 'available' } })
         const reported = result.kind === 'winner' ? result.resultAfterDeadline : undefined
         expect(Date.parse(reported ?? ''), 'the report names the passed deadline').toBeGreaterThan(
           deadlineAt - 1,
@@ -909,6 +939,7 @@ it.each([
       } else
         expect(refusal, 'no new worker').toMatchObject({ ok: false, reason: 'scope-aborted' })
       expect(turns, 'no new manager turn').toBe(1)
+      expect(lenses, 'no analyst lens is called').toBe(0)
       expect(creates, 'no new environment').toHaveLength(1)
       expect(below.filter((event) => event.kind === 'execution-input')).toHaveLength(1)
       expect(below.filter((event) => event.kind === 'execution-result')).toHaveLength(read ? 1 : 0)

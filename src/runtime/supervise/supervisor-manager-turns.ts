@@ -300,8 +300,11 @@ async function finishReadWindow(loop: ManagerTurnLoop, turns: Promise<void>): Pr
     })
     if (wake === undefined) break
   }
+  // After a cancel or the window's end the run settles without this manager's check.
+  scope.signal.throwIfAborted()
   await mcp.drainResolved()
-  if (mcp.submittedResult() || (!loop.contractDeclared && ended === undefined)) return
+  if (mcp.submittedResult() || loop.candidate !== undefined) return
+  if (!loop.contractDeclared && ended === undefined) return
   const candidate = await loop.finalize()
   if (candidate === undefined && ended !== undefined) throw ended.error
   if (loop.contractDeclared) loop.candidate = candidate

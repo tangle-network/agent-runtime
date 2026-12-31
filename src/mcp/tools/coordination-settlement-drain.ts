@@ -1,5 +1,6 @@
 import type { TraceAnalysisStore } from '@tangle-network/agent-eval'
 import type { Settled } from '../../runtime'
+import { lensStop } from '../../runtime/supervise/driver-budget-guards'
 import { errMessage } from '../../runtime/supervise/error-message'
 import type { EventBus } from '../../runtime/supervise/event-bus'
 import { detachedFrozen } from '../../runtime/supervise/snapshot'
@@ -117,9 +118,9 @@ export function createSettlementDrain({
           let findings: unknown
           try {
             if (trace === undefined) throw traceFailure
-            const usdStop = opts.scope.budget?.usdStop
-            if (usdStop !== undefined)
-              throw new Error(`budget-exhausted: ${usdStop}; no analyst lens can start`)
+            const stop = lensStop(opts.scope)
+            if (stop !== undefined)
+              throw new Error(`budget-exhausted: ${stop}; no analyst lens can start`)
             findings = await opts.analysts.run(
               route.kind,
               trace,

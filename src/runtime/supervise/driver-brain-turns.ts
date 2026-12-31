@@ -447,11 +447,13 @@ export class DriverBrainTurns {
             debounceMs: wakePolicy.debounceMs,
           }),
         )
-        if (woken === undefined) return
+        if (woken === undefined) break
       } finally {
         if (controlClock !== undefined) clearInterval(controlClock)
       }
     }
+    // After a cancel or the window's end the run settles without this manager's check.
+    if (readWindows.has(scope)) scope.signal.throwIfAborted()
   }
 
   /** The conversation holding the folded messages dies with this loop; the next entry of this

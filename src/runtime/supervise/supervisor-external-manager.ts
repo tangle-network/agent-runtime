@@ -63,7 +63,7 @@ export function externalSupervisorAgent(build: ExternalManagerBuild): Agent<unkn
       return live.inbox?.(message) ?? false
     },
     resultAccepted: () => Boolean(live.coordinator?.submittedResult()),
-    // A run resumed past its deadline never starts `act`, so its accepted result is only on record.
+    // A run resumed past its deadline may not start `act`: then an accepted result is on record.
     ...settledResult(deps, () =>
       live.coordinator === undefined
         ? acceptedSubmission(deps.priorCoordination?.records)

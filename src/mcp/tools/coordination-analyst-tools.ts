@@ -1,4 +1,5 @@
 import type { TraceAnalysisStore } from '@tangle-network/agent-eval'
+import { lensStop } from '../../runtime/supervise/driver-budget-guards'
 import { isLiveNodeStatus } from '../../runtime/supervise/node-status'
 import { workerTraceAnalysisStore } from '../../runtime/supervise/trace-evidence'
 import type { McpToolDescriptor } from '../server'
@@ -88,12 +89,11 @@ export function mountAnalystsTools({
             reason: `no lens named ${JSON.stringify(kind)} is on this manager's menu; call list_analysts to see what you may run`,
           }
         }
-        // A lens spends from this manager's pool with no reservation, so the limit is read here.
-        const usdStop = opts.scope.budget?.usdStop
-        if (usdStop !== undefined)
+        const stop = lensStop(opts.scope)
+        if (stop !== undefined)
           return {
             error: 'budget-exhausted' as const,
-            reason: `${usdStop}; no analyst lens can start`,
+            reason: `${stop}; no analyst lens can start`,
           }
         return { findings: await opts.analysts?.run(kind, store, analystRunContext(kind, id)) }
       },
